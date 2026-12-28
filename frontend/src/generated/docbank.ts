@@ -4115,6 +4115,18 @@ export interface LocalTextApplyRequest {
   server: LocalTextApplyRequestServer;
 }
 
+export interface LocalTextEnabledRequest {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  enabled: boolean;
+}
+
+export interface LocalTextEnabledResult {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  restart_required: boolean;
+}
+
 export interface LocalTextPlan {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -4212,6 +4224,7 @@ export type LocalTextStatusReason = typeof LocalTextStatusReason[keyof typeof Lo
 export const LocalTextStatusReason = {
   '': '',
   consent_withdrawn: 'consent_withdrawn',
+  turned_off: 'turned_off',
 } as const;
 
 export type LocalTextStatusState = typeof LocalTextStatusState[keyof typeof LocalTextStatusState];
@@ -8869,6 +8882,8 @@ export interface RestartForSettingsRequest {
   readonly $schema?: string;
   /** @nullable */
   open_window?: boolean | null;
+  /** Return 409 work_running instead of restarting while an export or load-file import is queued or running */
+  when_idle?: boolean;
 }
 
 export interface RevertNodeContentRequest {
@@ -9358,6 +9373,12 @@ export interface SetSettingsRequest {
      * @nullable
      */
   map_provider?: string | null;
+}
+
+export interface SettingsRestartOutputBody {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  open_window: boolean;
 }
 
 export interface SourceRequest {
@@ -10285,6 +10306,10 @@ export type ReplacePhotoImportCheckpointBody = {
 export type GetPhotoImportCheckpointHeader200 = {
   checkpoint?: PhotoCheckpointHeader;
   ready: boolean;
+};
+
+export type ShutdownDaemonParams = {
+restart?: boolean;
 };
 
 export type ShutdownDaemonHeaders = {
@@ -11256,7 +11281,7 @@ limit?: number;
 
 export type UploadPushFileParams = {
 /**
- * Virtual filename; must equal the multipart filename
+ * Virtual filename; must equal the multipart filename, where CR and LF are written %0D and %0A
  * @minLength 1
  */
 name: string;
@@ -11580,7 +11605,7 @@ parent_path?: string;
  */
 parent_id?: number;
 /**
- * Virtual filename; must equal the multipart filename
+ * Virtual filename; must equal the multipart filename, where CR and LF are written %0D and %0A
  * @minLength 1
  */
 name: string;
@@ -11804,15 +11829,23 @@ export const getPhotoImportCheckpointHeader = async ( options?: Parameters<typeo
 
 
 
-export const getShutdownDaemonUrl = () => {
+export const getShutdownDaemonUrl = (params?: ShutdownDaemonParams,) => {
+  const normalizedParams = new URLSearchParams();
 
+  Object.entries(params || {}).forEach(([key, value]) => {
 
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
 
+  const stringifiedParams = normalizedParams.toString();
 
-  return `/api/daemon/shutdown`
+  return stringifiedParams.length > 0 ? `/api/daemon/shutdown?${stringifiedParams}` : `/api/daemon/shutdown`
 }
 
-export const shutdownDaemon = async (headers: ShutdownDaemonHeaders, options?: Parameters<typeof sessionEmpty>[1]): Promise<void> => {
+export const shutdownDaemon = async (headers: ShutdownDaemonHeaders,
+    params?: ShutdownDaemonParams, options?: Parameters<typeof sessionEmpty>[1]): Promise<void> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -11828,7 +11861,7 @@ export const shutdownDaemon = async (headers: ShutdownDaemonHeaders, options?: P
     }
     return headers;
   };
-return sessionEmpty<void>(getShutdownDaemonUrl(),
+return sessionEmpty<void>(getShutdownDaemonUrl(params),
   {
     ...options,
     method: 'POST',
@@ -21190,6 +21223,44 @@ export const getDocumentProcessingJob = async (id: string, options?: Parameters<
 
 
 
+export const getSetLocalTextEnabledUrl = () => {
+
+
+
+
+  return `/api/v1/processing/local/enabled`
+}
+
+/**
+ * @summary Turn search by meaning on or off at the next restart, keeping its provider and index
+ */
+export const setLocalTextEnabled = async (localTextEnabledRequest: LocalTextEnabledRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<LocalTextEnabledResult> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<LocalTextEnabledResult>(getSetLocalTextEnabledUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(localTextEnabledRequest)
+  }
+);}
+
+
+
 export const getReportLocalTextLanesUrl = () => {
 
 
@@ -23117,7 +23188,7 @@ export const getRestartForSettingsUrl = () => {
 /**
  * @summary Restart Docbank after changing search by meaning, watched folders, or the photo map
  */
-export const restartForSettings = async (restartForSettingsRequest?: RestartForSettingsRequest, options?: Parameters<typeof sessionEmpty>[1]): Promise<void> => {
+export const restartForSettings = async (restartForSettingsRequest?: RestartForSettingsRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<SettingsRestartOutputBody> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -23133,7 +23204,7 @@ export const restartForSettings = async (restartForSettingsRequest?: RestartForS
     }
     return headers;
   };
-return sessionEmpty<void>(getRestartForSettingsUrl(),
+return sessionJSON<SettingsRestartOutputBody>(getRestartForSettingsUrl(),
   {
     ...options,
     method: 'POST',

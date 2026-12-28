@@ -3616,9 +3616,13 @@ func backupRestoreRequest(opts BackupRestoreOptions) apiclient.BackupRestoreRequ
 	return apiclient.BackupRestoreRequest{Repo: new(opts.Repo), Target: opts.Target, SnapshotID: new(opts.SnapshotID), Overwrite: new(opts.Overwrite), Jobs: new(int64(opts.Jobs)), ForceUnlock: new(opts.ForceUnlock), StoreMap: new(opts.StoreMap)}
 }
 
-func (c *Connection) Shutdown(ctx context.Context, token string) error {
+func (c *Connection) Shutdown(ctx context.Context, token string, restart bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	_, err := c.API().ShutdownDaemon(ctx, &apiclient.ShutdownDaemonRequestOptions{Header: &apiclient.ShutdownDaemonHeaders{XDocbankDaemonToken: token}})
+	opts := &apiclient.ShutdownDaemonRequestOptions{Header: &apiclient.ShutdownDaemonHeaders{XDocbankDaemonToken: token}}
+	if restart {
+		opts.Query = &apiclient.ShutdownDaemonQuery{Restart: &restart}
+	}
+	_, err := c.API().ShutdownDaemon(ctx, opts)
 	return err
 }

@@ -1,6 +1,7 @@
 package report
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,15 +21,22 @@ const (
 	maxPageMapBytes      = 1 << 20
 )
 
-const monthPattern = `(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)`
-const dateTokenPattern = `(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{4}|` + monthPattern + `\s+\d{1,2},?\s+\d{4})`
+const monthPattern = `(?:January|February|March|April|May|June|July|August|September|October|November|December|` +
+	`(?:Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)(?:\\?\.)?)`
+const dayPattern = `\d{1,2}(?:st|nd|rd|th)?`
+
+// Month first or day first, both with a written month. Numeric dates keep
+// their own forms because their order is unknown.
+const writtenDatePattern = monthPattern + `\s+` + dayPattern + `(?:\\?,)?\s+\d{4}|` +
+	dayPattern + `\s+` + monthPattern + `(?:\\?,)?\s+\d{4}`
+const dateTokenPattern = `(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{4}|` + writtenDatePattern + `)`
 const dateLabelPattern = `(?i)\b(document\s+dated|date\s+of\s+document|signed\s+on|` +
 	`executed\s+on|effective\s+date|commencement\s+date|expires\s+on)`
 
 // Rendition Markdown escapes punctuation. Match its original bytes so evidence
 // offsets and quotes still refer to the retained artifact, not decoded text.
 const markdownDateTokenPattern = `(?:\d{4}\\?-\d{2}\\?-\d{2}|` +
-	`\d{1,2}\\?/\d{1,2}\\?/\d{4}|` + monthPattern + `\s+\d{1,2}(?:\\?,)?\s+\d{4})`
+	`\d{1,2}\\?/\d{1,2}\\?/\d{4}|` + writtenDatePattern + `)`
 
 var (
 	labeledDatePattern = regexp.MustCompile(
@@ -37,6 +45,13 @@ var (
 	labeledMarkdownDatePattern = regexp.MustCompile(
 		dateLabelPattern + `\s*(?:\\?[:,-])?\s*(` + markdownDateTokenPattern + `)`)
 	bareMarkdownDatePattern = regexp.MustCompile(`(?i)\b` + markdownDateTokenPattern + `\b`)
+	// Forms whose mentions always count: 2024-06-03, 6/3/2024, and June 3, 2024.
+	basicDatePattern     = regexp.MustCompile(`(?i)^(?:\d{4}|\d{1,2}\\?/|[a-z]+\s+\d{1,2}(?:\\?,)?\s)`)
+	ordinalSuffixPattern = regexp.MustCompile(`(?i)(\d)(?:st|nd|rd|th)\b`)
+	// In "Section 12 May 2024" or "4.3 May 2024" the number before the month
+	// numbers a heading; it is not a day.
+	numberedHeadingPattern = regexp.MustCompile(
+		`(?i)(?:\b(?:section|clause|article|paragraph|page|item|exhibit|schedule|rule)\s+|\d\\?\.)$`)
 )
 
 type pageSpan struct {
@@ -172,6 +187,10 @@ func ExtractContentDates(ctx context.Context, budget Budget, identity Identity, 
 		labeled = append(labeled, byteSpan{start, end})
 		cursor = end
 	}
+	// A statement or a log can name a date on each line. Mentions in the extra
+	// written forms are left out when they would push the document over the limit,
+	// which stops the whole report.
+	var extraForms []byteSpan
 	for cursor := 0; cursor < len(text); {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -192,12 +211,36 @@ func ExtractContentDates(ctx context.Context, budget Budget, identity Identity, 
 		if covered {
 			continue
 		}
-		raw := string(text[start:end])
-		if err := add(start, end, raw, "unclassified", "unclassified"); err != nil {
+		if dayFirst := !bytes.ContainsAny(text[start:end], "-/") && text[start] >= '0' && text[start] <= '9'; dayFirst &&
+			numberedHeadingPattern.Match(text[max(0, start-16):start]) {
+			continue
+		}
+		if !basicDatePattern.Match(text[start:end]) {
+			if len(extraForms) <= maxDocumentDates {
+				extraForms = append(extraForms, byteSpan{start, end})
+			}
+			continue
+		}
+		if err := add(start, end, string(text[start:end]), "unclassified", "unclassified"); err != nil {
+			return nil, err
+		}
+	}
+	if len(result)+len(extraForms) > maxDocumentDates {
+		return result, nil
+	}
+	for _, span := range extraForms {
+		if err := add(span.start, span.end, string(text[span.start:span.end]), "unclassified", "unclassified"); err != nil {
 			return nil, err
 		}
 	}
 	return result, nil
+}
+
+// IsExtraDateMention reports whether candidate is an unlabeled date in the text
+// that is written day first, or with an ordinal or a shortened month. Reports
+// leave these out of a document that has too many dates.
+func IsExtraDateMention(candidate DateCandidate) bool {
+	return candidate.SourceClass == "content" && candidate.Role == "unclassified" && !basicDatePattern.MatchString(candidate.Raw)
 }
 
 func roleForDateLabel(label string) string {
@@ -222,12 +265,15 @@ func normalizeContentToken(raw string) (value, rejection string) {
 	if strings.Contains(raw, "/") {
 		return "", "ambiguous_numeric_date"
 	}
-	clean := strings.ReplaceAll(strings.TrimSpace(raw), ",", "")
+	clean := ordinalSuffixPattern.ReplaceAllString(strings.NewReplacer(",", "", ".", "").Replace(raw), "$1")
 	fields := strings.Fields(clean)
-	if len(fields) == 3 && strings.EqualFold(fields[0], "Sept") {
-		clean = "Sep " + fields[1] + " " + fields[2]
+	for i, field := range fields {
+		if strings.EqualFold(field, "Sept") {
+			fields[i] = "Sep"
+		}
 	}
-	for _, layout := range []string{"January 2 2006", "Jan 2 2006"} {
+	clean = strings.Join(fields, " ")
+	for _, layout := range []string{"January 2 2006", "Jan 2 2006", "2 January 2006", "2 Jan 2006"} {
 		if date, err := time.Parse(layout, clean); err == nil {
 			return date.Format(time.DateOnly), ""
 		}

@@ -73,7 +73,7 @@ func photoXMPReceiptLimit(after any) int {
 	}
 	limit := maxBatchTagReceiptJSONBytes - photoXMPRefusalReserve - photoXMPRemovalReserve
 	if ok && r.Removed != nil {
-		removed, _ := json.Marshal(r.Removed, json.Deterministic(true))
+		removed, _ := json.Marshal(r.Removed, json.Deterministic(true)) //nolint:errchkjson // validation refuses text that JSON cannot hold
 		limit += len(removed) + len(`,"removed":`)
 	}
 	return limit

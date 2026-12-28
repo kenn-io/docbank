@@ -10,22 +10,48 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 )
 
 // ErrEmbeddingAccessRefused means the setup probe received HTTP 401 or 403.
 var ErrEmbeddingAccessRefused = errors.New("the embedding server refused access")
+
+type LocalTextStartupError struct{ Cause error }
+
+func (e *LocalTextStartupError) Error() string { return e.Cause.Error() }
+func (e *LocalTextStartupError) Unwrap() error { return e.Cause }
+
+func (e *LocalTextStartupError) Summary() string {
+	failure, _ := errors.AsType[*url.Error](e.Cause)
+	failure = cmp.Or(failure, &url.Error{Err: e.Cause})
+	root := failure.Err
+	for next := errors.Unwrap(root); next != nil; next = errors.Unwrap(root) {
+		root = next
+	}
+	if target, err := url.Parse(failure.URL); err == nil && target.Scheme == "https" && target.Hostname() != "" {
+		return fmt.Sprintf("The model download from %s failed (%s)", target.Hostname(), root)
+	}
+	if errno, ok := errors.AsType[syscall.Errno](e.Cause); ok || strings.Contains(strings.ToLower(e.Cause.Error()), syscall.ENOSPC.Error()) {
+		root = cmp.Or(errno, syscall.ENOSPC)
+	} else if !strings.HasPrefix(root.Error(), "HTTP ") {
+		return "Docbank couldn't download or start the model."
+	}
+	return fmt.Sprintf("Docbank couldn't download or start the model (%s).", root)
+}
 
 // ErrConversionKeyRejected stops setup when the conversion provider refuses
 // its API key, since every other file would fail the same way.
@@ -128,6 +154,7 @@ type LocalTextPlan struct {
 // LocalTextSetup builds a private service for the reviewed profile. Activation
 // happens on daemon restart, so all consumers keep one effective identity.
 type LocalTextSetup struct {
+	Switch           func(bool) error
 	Service          *Service
 	Previous         *Service
 	Candidate        func(mode, name string) (*Service, error)
@@ -158,12 +185,9 @@ type LocalTextSetup struct {
 	coveredByLocalText bool
 	// watches holds, by name, the configured watches that can route to Selected.
 	watches map[string]config.WatchConfig
-	// StartupFailed reports that the helper failed to start after consent was renewed.
-	StartupFailed func()
 	// skippedStartup holds InitializeInherited's managed argument while the
 	// helper still waits for consent.
 	skippedStartup *bool
-	startupErr     error
 }
 
 func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalTextPlan, *Service, error) {
@@ -624,6 +648,12 @@ func (setup *LocalTextSetup) pendingTargetCount(ctx context.Context) (int, error
 	}
 }
 
+func (setup *LocalTextSetup) SetEnabled(enabled bool) error {
+	setup.mu.Lock()
+	defer setup.mu.Unlock()
+	return setup.Switch(enabled)
+}
+
 func (setup *LocalTextSetup) Apply(ctx context.Context, mode, fingerprint string) (LocalTextPlan, error) {
 	setup.mu.Lock()
 	defer setup.mu.Unlock()
@@ -636,7 +666,8 @@ func (setup *LocalTextSetup) Apply(ctx context.Context, mode, fingerprint string
 		return LocalTextPlan{}, ErrPlanChanged
 	}
 	if err := setup.startTextModels(ctx, plan.Managed, service.profiles[plan.Profile]); err != nil {
-		return LocalTextPlan{}, err
+		slog.WarnContext(ctx, "local text model did not start", "error", err)
+		return LocalTextPlan{}, &LocalTextStartupError{Cause: err}
 	}
 	if err := service.grantProfileConsent(ctx, service.profiles[plan.Profile], nil); err != nil {
 		return LocalTextPlan{}, err
@@ -798,25 +829,28 @@ func (setup *LocalTextSetup) startupEligible(ctx context.Context, managed bool) 
 	return eligible, err
 }
 
-// startedTargets lists targets once any skipped helper has started. A failed
-// start is not retried and holds the lane until the daemon restarts.
+// Recheck consent before each retry of a skipped model start.
 func (setup *LocalTextSetup) startedTargets(ctx context.Context, after string, limit int) ([]store.DocumentSummary, error) {
-	if setup.skippedStartup != nil {
+	for setup.skippedStartup != nil {
 		active, err := setup.Service.ProfileConsentActive(ctx, setup.Selected)
 		if err != nil {
 			return nil, err
 		}
-		if active {
-			managed := *setup.skippedStartup
-			setup.skippedStartup = nil
-			setup.startupErr = setup.inheritedStartup(ctx, managed)
-			if setup.startupErr != nil && setup.StartupFailed != nil {
-				setup.StartupFailed()
-			}
+		if !active {
+			jobs.ReportError(ctx, nil)
+			break
 		}
-	}
-	if setup.startupErr != nil {
-		return nil, setup.startupErr
+		err = setup.inheritedStartup(ctx, *setup.skippedStartup)
+		if err == nil {
+			jobs.ReportError(ctx, nil)
+			setup.skippedStartup = nil
+			break
+		}
+		jobs.ReportErrorSummary(ctx, err, (&LocalTextStartupError{Cause: err}).Summary())
+		jobs.ReportRetryPending(ctx, true)
+		if err := jobs.Idle(ctx, time.Minute, false); err != nil {
+			return nil, err
+		}
 	}
 	return setup.targets(ctx, after, limit)
 }
@@ -938,7 +972,7 @@ func (setup *LocalTextSetup) pendingTargets(ctx context.Context, after string, l
 		// Each pair routes a source to exactly one binding.
 		bindings -= len(profile.mediaFallbackBindings)
 	}
-	if bindings == 0 {
+	if bindings == 0 || setup.Service.meaningOff && profile.portable.Rendition == nil {
 		return nil, nil
 	}
 	var result []store.DocumentSummary
@@ -1054,7 +1088,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 			if err != nil {
 				return err
 			}
-			directOnly = kitMediaType(version.MimeType) && slices.ContainsFunc(profile.portable.Embeddings, func(binding document.EmbeddingBindingV1) bool {
+			directOnly = !setup.Service.meaningOff && kitMediaType(version.MimeType) && slices.ContainsFunc(profile.portable.Embeddings, func(binding document.EmbeddingBindingV1) bool {
 				return binding.InputKind == document.EmbeddingInputOriginalFile
 			})
 			if !directOnly {
@@ -1137,7 +1171,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 			}
 		}
 	}
-	if err == nil && (skipCode != "" || directOnly) {
+	if err == nil && (skipCode != "" || directOnly || setup.Service.meaningOff) {
 		setup.skip(item, skipCode)
 	}
 	return err

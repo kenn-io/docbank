@@ -428,6 +428,7 @@ func scanPhotoCheckout(row scanner) (PhotoCheckout, error) {
 		}
 		return out, err
 	}
+	out.Error = strings.ToValidUTF8(out.Error, "\uFFFD")
 	if err := json.Unmarshal([]byte(skipped), &out.SkippedPhotos); err != nil {
 		return out, err
 	}

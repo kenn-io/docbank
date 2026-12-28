@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -533,7 +534,10 @@ func finishStorageOperationTx(ctx context.Context, tx *sql.Tx, id string, state 
 	return requireOneStorageOperationRow(result, err, id, "finishing")
 }
 
+// boundedStorageOperationError makes an error safe to save. It can name a file
+// whose bytes aren't UTF-8, which PostgreSQL and JSON answers reject.
 func boundedStorageOperationError(message string) string {
+	message = strings.ToValidUTF8(message, "\uFFFD")
 	if len(message) > 4096 {
 		message = message[:4096]
 		for !utf8.ValidString(message) {
@@ -801,6 +805,8 @@ func scanStorageOperation(row scanner) (StorageOperation, error) {
 		return StorageOperation{}, fmt.Errorf("reading storage operation: %w", err)
 	}
 	operation.State = StorageOperationState(state)
+	// Rows saved before errors were sanitized on write can hold any bytes.
+	operation.Error = strings.ToValidUTF8(operation.Error, "\uFFFD")
 	operation.CreatedAt = parseStoredTime(createdAt)
 	operation.UpdatedAt = parseStoredTime(updatedAt)
 	if finishedAt.Valid {

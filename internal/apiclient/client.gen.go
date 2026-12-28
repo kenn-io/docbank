@@ -13177,6 +13177,53 @@ func (c *Client) GetDocumentProcessingJob(ctx context.Context, options *GetDocum
 	return responseParser(ctx, resp)
 }
 
+// SetLocalTextEnabled Turn search by meaning on or off at the next restart, keeping its provider and index
+func (c *Client) SetLocalTextEnabled(ctx context.Context, options *SetLocalTextEnabledRequestOptions, reqEditors ...runtime.RequestEditorFn) (*SetLocalTextEnabledResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/processing/local/enabled",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*SetLocalTextEnabledResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(SetLocalTextEnabledResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "SetLocalTextEnabledResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[SetLocalTextEnabledErrorResponse](resp, "SetLocalTextEnabledErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/processing/local/enabled")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // ReportLocalTextLanes Report embedding lane moves
 func (c *Client) ReportLocalTextLanes(ctx context.Context, options *ReportLocalTextLanesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ReportLocalTextLanesResponse, error) {
 	var err error
@@ -15805,7 +15852,7 @@ func (c *Client) SetSettings(ctx context.Context, options *SetSettingsRequestOpt
 }
 
 // RestartForSettings Restart Docbank after changing search by meaning, watched folders, or the photo map
-func (c *Client) RestartForSettings(ctx context.Context, options *RestartForSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*struct{}, error) {
+func (c *Client) RestartForSettings(ctx context.Context, options *RestartForSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RestartForSettingsResponse, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/settings/restart",
@@ -15819,12 +15866,18 @@ func (c *Client) RestartForSettings(ctx context.Context, options *RestartForSett
 		return nil, fmt.Errorf("error creating request: %w", err)
 	}
 
-	responseParser := func(_ context.Context, resp *runtime.Response) (*struct{}, error) {
+	responseParser := func(_ context.Context, resp *runtime.Response) (*RestartForSettingsResponse, error) {
 		switch resp.StatusCode {
 
 		case 202:
 
-			target := new(struct{})
+			target := new(RestartForSettingsResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "RestartForSettingsResponse", Body: resp.Content, Err: err,
+				}
+			}
 
 			return target, nil
 
@@ -18531,6 +18584,7 @@ func (o *ReplacePhotoImportCheckpointRequestOptions) GetHeader() (map[string]str
 
 // ShutdownDaemonRequestOptions is the options needed to make a request to ShutdownDaemon.
 type ShutdownDaemonRequestOptions struct {
+	Query  *ShutdownDaemonQuery
 	Header *ShutdownDaemonHeaders
 }
 
@@ -18541,7 +18595,13 @@ func (o *ShutdownDaemonRequestOptions) GetPathParams() (map[string]any, error) {
 
 // GetQuery returns the query params as a map.
 func (o *ShutdownDaemonRequestOptions) GetQuery() (map[string]any, error) {
-	return nil, nil
+	encoded, err := json.Marshal(o.Query, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
 }
 
 // GetBody returns the payload in any type that can be marshalled to JSON by the client.
@@ -26753,6 +26813,34 @@ func (o *GetDocumentProcessingJobRequestOptions) GetHeader() (map[string]string,
 	return nil, nil
 }
 
+// SetLocalTextEnabledRequestOptions is the options needed to make a request to SetLocalTextEnabled.
+type SetLocalTextEnabledRequestOptions struct {
+	Body *SetLocalTextEnabledBody
+}
+
+// GetPathParams returns the path params as a map.
+func (o *SetLocalTextEnabledRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *SetLocalTextEnabledRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *SetLocalTextEnabledRequestOptions) GetBody() any {
+	if o.Body == nil {
+		return nil
+	}
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *SetLocalTextEnabledRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // ReportLocalTextLanesRequestOptions is the options needed to make a request to ReportLocalTextLanes.
 type ReportLocalTextLanesRequestOptions struct {
 	Body *ReportLocalTextLanesBody
@@ -31390,6 +31478,8 @@ type ApplyImageReaderBody = ImageReaderApplyRequest
 
 type StartDocumentProcessingBody = StartProcessingRequest
 
+type SetLocalTextEnabledBody = LocalTextEnabledRequest
+
 type ReportLocalTextLanesBody = LocalTextPlanRequest
 
 type PlanLocalTextBody = LocalTextPlanRequest
@@ -31520,6 +31610,10 @@ type ChallengeDaemonQuery struct {
 
 type ChallengeAPIKeyQuery struct {
 	Nonce string `json:"nonce"`
+}
+
+type ShutdownDaemonQuery struct {
+	Restart *bool `json:"restart,omitempty"`
 }
 
 type CancelWebDownloadQuery struct {
@@ -31839,7 +31933,7 @@ type ListPushSourcesQuery struct {
 }
 
 type UploadPushFileQuery struct {
-	// Name Virtual filename; must equal the multipart filename
+	// Name Virtual filename; must equal the multipart filename, where CR and LF are written %0D and %0A
 	Name string `json:"name"`
 
 	// ParentPath Absolute virtual directory for a new source; missing directories are created with its node
@@ -31965,7 +32059,7 @@ type UploadFileQuery struct {
 	// ParentID Stable destination directory node ID
 	ParentID *int64 `json:"parent_id,omitempty"`
 
-	// Name Virtual filename; must equal the multipart filename
+	// Name Virtual filename; must equal the multipart filename, where CR and LF are written %0D and %0A
 	Name string `json:"name"`
 }
 
@@ -33210,6 +33304,10 @@ type GetDocumentProcessingJobResponse = api.ProcessingStatus
 
 type GetDocumentProcessingJobErrorResponse = Error
 
+type SetLocalTextEnabledResponse = api.LocalTextEnabledResult
+
+type SetLocalTextEnabledErrorResponse = Error
+
 type ReportLocalTextLanesResponse = LanesOutputBody
 
 type ReportLocalTextLanesErrorResponse = Error
@@ -33521,6 +33619,8 @@ type GetSettingsErrorResponse = Error
 type SetSettingsResponse = WindowSettings
 
 type SetSettingsErrorResponse = Error
+
+type RestartForSettingsResponse = SettingsRestartOutputBody
 
 type RestartForSettingsErrorResponse = Error
 
@@ -34449,6 +34549,10 @@ type LanesOutputBody struct {
 
 type LocalTextApplyRequest = api.LocalTextApplyRequest
 
+type LocalTextEnabledRequest = api.LocalTextEnabledRequest
+
+type LocalTextEnabledResult = api.LocalTextEnabledResult
+
 type LocalTextLane = processing.LocalTextLane
 
 type LocalTextPlan = api.LocalTextPlan
@@ -35317,6 +35421,9 @@ type RestartForSettingsRequest struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema     *string `json:"$schema,omitempty"`
 	OpenWindow *bool   `json:"open_window,omitempty"`
+
+	// WhenIdle Return 409 work_running instead of restarting while an export or load-file import is queued or running
+	WhenIdle *bool `json:"when_idle,omitempty"`
 }
 
 type RetentionDisclosurePolicyV1 = document.RetentionDisclosurePolicyV1
@@ -35496,6 +35603,12 @@ type SetSettingsRequest struct {
 
 	// MapProvider Photo map to save: off, geoapify, or usgs
 	MapProvider *string `json:"map_provider,omitempty"`
+}
+
+type SettingsRestartOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema     *string `json:"$schema,omitempty"`
+	OpenWindow bool    `json:"open_window"`
 }
 
 type Sort = query.Sort

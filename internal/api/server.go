@@ -67,6 +67,7 @@ type Deps struct {
 	PDFReader             *processing.ImageReaderSetup
 	ImageReaderSource     ImageReaderSource
 	FaceDownloadBytes     func(context.Context) (int64, error)
+	TextDownloadBytes     func(ctx context.Context, models ...string) (int64, error)
 	MissLog               *MissLogService
 	Store                 *store.Store
 	Blobs                 *blob.Store
@@ -74,8 +75,8 @@ type Deps struct {
 	Cfg                   config.Config
 	Logger                *slog.Logger // nil → slog.Default()
 	StartedAt             time.Time
-	ShutdownToken         string           // "" disables the shutdown route
-	Shutdown              func()           // called (async) by the shutdown route
+	ShutdownToken         string // "" disables the shutdown route
+	Shutdown              func(restart bool)
 	Tracker               *ActivityTracker // nil → no idle tracking
 	BackupScheduleWake    chan struct{}    // shared one-slot signal for committed schedule changes
 	Jobs                  *jobs.Supervisor // nil → no registered background jobs
@@ -634,7 +635,7 @@ func (s *Server) registerShutdown(mux *http.ServeMux) {
 		}
 		w.WriteHeader(http.StatusAccepted)
 		if s.deps.Shutdown != nil {
-			go s.deps.Shutdown()
+			go s.deps.Shutdown(r.URL.Query().Get("restart") == "true")
 		}
 	})
 }
@@ -646,5 +647,5 @@ func (s *Server) registerShutdown(mux *http.ServeMux) {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.MarshalWrite(w, v)
+	_ = json.MarshalWrite(w, v) //nolint:errchkjson // the status is already sent, so a failed body write has nowhere to go
 }

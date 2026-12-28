@@ -61,7 +61,7 @@ func newProcessingLocalCommand() *cobra.Command {
 			plan, err := c.API().PlanLocalText(cmd.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &request})
 			if err != nil {
 				if strings.Contains(err.Error(), processing.ErrNothingToMove.Error()) {
-					return withHint(err, "after that setup, run this command again")
+					return withHint(err, "then run this command again")
 				}
 				return err
 			}

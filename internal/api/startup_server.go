@@ -102,7 +102,7 @@ type StartupDeps struct {
 	Logger          *slog.Logger
 	StartedAt       time.Time
 	ShutdownToken   string
-	Shutdown        func()
+	Shutdown        func(bool)
 	Tracker         *ActivityTracker
 	Jobs            *jobs.Supervisor
 	WebURL          string

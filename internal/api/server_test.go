@@ -861,7 +861,7 @@ func TestShutdownRoute(t *testing.T) {
 	called := make(chan struct{}, 1)
 	mutate := func(d *api.Deps) {
 		d.ShutdownToken = "tok"
-		d.Shutdown = func() { called <- struct{}{} }
+		d.Shutdown = func(bool) { called <- struct{}{} }
 	}
 	ts, _ := newTestServer(t, mutate)
 

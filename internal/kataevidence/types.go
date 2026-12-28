@@ -127,7 +127,7 @@ func Digest(domain string, fields ...string) string {
 }
 
 func ID(ref Reference) string {
-	data, _ := json.Marshal(ref)
+	data, _ := json.Marshal(ref) //nolint:errchkjson // a reference holds numbers, UUIDs, and hex digests
 	return Digest("docbank.kata.evidence.v1", string(data))
 }
 

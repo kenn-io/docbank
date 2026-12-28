@@ -2086,7 +2086,9 @@ suppression rules. Inputs include current custodians and operator assertions.
 Preparing inputs in an audited vault does not create unaudited person authority.
 
 Preparation and publication use writer admission. Publication checks the person
-binding epoch, event generation and node revision before writing. Retained
+binding epoch, event generation, node revision and the version's assertion
+revisions before writing. A result that found the review queue full is read again
+once the queue has room. Retained
 generations are insert-only; edges, the current head, publication epoch and change
 events commit together. An identical replay keeps the existing publication, and
 input-only changes do not emit a processed event when the result is unchanged.
@@ -2606,7 +2608,7 @@ uses the internal import/export entry points described above.
 For PostgreSQL tests, start a disposable server, never an operator database:
 
 ```sh
-docker run --detach --rm --name docbank-pg-test \
+docker run --detach --rm --user postgres --name docbank-pg-test \
   --publish 127.0.0.1:15432:5432 \
   --tmpfs /pgdata --env PGDATA=/pgdata/data \
   --env POSTGRES_USER=docbank_test \
@@ -2733,6 +2735,10 @@ each on a native Linux runner. The pipeline sets `VERSION`, `OCI_VERSION`,
 `<arch>.oci.tar` in that directory. Keep those target names, variables, and
 file names stable, and keep the binary's version string the same as in the
 native archives.
+
+The final stage is distroless: it has no shell, so create files and directories
+in the build stage and copy them in. The default target is the stock image. The
+`compose` target adds the first `config.toml` for `deploy/compose`.
 
 To export both archives locally, use a builder that can write OCI archives for
 both architectures, such as a `docker-container` builder:

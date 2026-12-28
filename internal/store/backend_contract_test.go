@@ -1309,7 +1309,15 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkPersonIdentityAuthorityAndSharedContactPoints(t, newPostgresQueryStore)
 		}},
-		{"PersonMutationsAdvanceBindingEpoch", func(t *testing.T) { t.Helper(); checkPersonMutationsAdvanceBindingEpoch(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPersonMutationsAdvanceBindingEpoch(t, newPostgresQueryStore) }},
+		{"PersonEditsKeepOtherDocumentsCurrent", func(t *testing.T) { t.Helper(); checkPersonEditsKeepOtherDocumentsCurrent(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPersonEditsKeepOtherDocumentsCurrent(t, newPostgresQueryStore) }},
+		{"FaceDecisionGivesQueueSpaceToWaitingDocument", func(t *testing.T) {
+			t.Helper()
+			checkFaceDecisionGivesQueueSpaceToWaitingDocument(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkFaceDecisionGivesQueueSpaceToWaitingDocument(t, newPostgresQueryStore)
+		}},
+		{"RetiringAPersonAdvancesBindingEpoch", func(t *testing.T) { t.Helper(); checkRetiringAPersonAdvancesBindingEpoch(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkRetiringAPersonAdvancesBindingEpoch(t, newPostgresQueryStore) }},
 		{"PersonDetailResolvesAlias", func(t *testing.T) { t.Helper(); checkPersonDetailResolvesAlias(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPersonDetailResolvesAlias(t, newPostgresQueryStore) }},
 		{"RetirePersonTombstonesResolution", func(t *testing.T) { t.Helper(); checkRetirePersonTombstonesResolution(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkRetirePersonTombstonesResolution(t, newPostgresQueryStore) }},
 		{"RetirePersonCutsOffInboundMergeAliases", func(t *testing.T) { t.Helper(); checkRetirePersonCutsOffInboundMergeAliases(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkRetirePersonCutsOffInboundMergeAliases(t, newPostgresQueryStore) }},
@@ -1529,12 +1537,12 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkCandidateDecisionsAdvanceBindingEpochEvenWithoutNewAssertions(t, newPostgresQueryStore)
 		}},
-		{"AssertDocumentPersonUsesRevisionFenceAndBindingEpoch", func(t *testing.T) {
+		{"AssertDocumentPersonUsesRevisionFence", func(t *testing.T) {
 			t.Helper()
-			checkAssertDocumentPersonUsesRevisionFenceAndBindingEpoch(t, newTestStore)
+			checkAssertDocumentPersonUsesRevisionFence(t, newTestStore)
 		}, func(t *testing.T) {
 			t.Helper()
-			checkAssertDocumentPersonUsesRevisionFenceAndBindingEpoch(t, newPostgresQueryStore)
+			checkAssertDocumentPersonUsesRevisionFence(t, newPostgresQueryStore)
 		}},
 		{"OpenPersonCandidateReportsQueueCapacity", func(t *testing.T) { t.Helper(); checkOpenPersonCandidateReportsQueueCapacity(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkOpenPersonCandidateReportsQueueCapacity(t, newPostgresQueryStore) }},
 		{"CandidateAuthoritySurvivesPersonMerge", func(t *testing.T) { t.Helper(); checkCandidateAuthoritySurvivesPersonMerge(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkCandidateAuthoritySurvivesPersonMerge(t, newPostgresQueryStore) }},

@@ -316,14 +316,10 @@ func TestRenditionWorkerRetriesTransientCatalogFailuresWithinClaim(t *testing.T)
 				assert.False(t, processed)
 				require.True(t, isRenditionWorkerRetryable(runErr),
 					"claim contention must unwind the daemon operation gate")
-				processed, runErr = worker.RunOne(t.Context())
-				require.NoError(t, runErr)
-				assert.True(t, processed)
-			} else {
-				processed, runErr := worker.RunOne(t.Context())
-				require.NoError(t, runErr)
-				assert.True(t, processed)
 			}
+			processed, runErr := worker.RunOne(t.Context())
+			require.NoError(t, runErr)
+			assert.True(t, processed)
 			assert.Equal(t, 1, provider.calls,
 				"retrying a catalog mutation must not repeat provider egress")
 			current := mustRenditionJob(t, fixture.catalog, job.ID)
@@ -332,99 +328,68 @@ func TestRenditionWorkerRetriesTransientCatalogFailuresWithinClaim(t *testing.T)
 	}
 }
 
-func TestRenditionWorkerReleasesMaintenanceDuringArtifactCatalogRetry(t *testing.T) {
+func TestRenditionWorkerReleasesMaintenanceDuringRetry(t *testing.T) {
 	t.Parallel()
-	fixture := newPublicationFixture(t)
-	provider := newWorkerProvider(t)
-	job := fixture.queueRendition(t, provider.Descriptor())
-	now := time.Now()
-	synctest.Test(t, func(t *testing.T) {
-		time.Sleep(time.Until(now))
-		catalog := &transientRenditionCatalog{Store: fixture.catalog, catalogError: errors.New("catalog full")}
-		catalog.recordFailures.Store(100)
-		gate := newTestOperationGate()
-		worker := fixture.worker(t, RenditionWorkerConfig{Catalog: catalog, Runtime: workerRuntime{provider: provider}, Gate: gate, IdleDelay: time.Second})
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() { _, runErr := worker.RunOne(ctx); done <- runErr }()
-		defer func() {
-			cancel()
-			if err := <-done; err != nil {
-				assert.ErrorIs(t, err, context.Canceled)
-			}
-		}()
-		synctest.Wait()
-		require.Positive(t, catalog.recordAttempts.Load())
-		maintenance := make(chan error, 1)
-		go func() {
-			maintenance <- gate.MaintainContext(ctx, func() error {
-				return fixture.blobs.WithMaintenance(ctx, func() error { return nil })
+	for _, stage := range []string{"artifact catalog", "build save"} {
+		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
+			fixture := newPublicationFixture(t)
+			provider := newWorkerProvider(t)
+			job := fixture.queueRendition(t, provider.Descriptor())
+			now := time.Now()
+			synctest.Test(t, func(t *testing.T) {
+				time.Sleep(time.Until(now))
+				catalog := &transientRenditionCatalog{Store: fixture.catalog}
+				gate := newTestOperationGate()
+				cfg := RenditionWorkerConfig{Catalog: catalog, Runtime: workerRuntime{provider: provider}, Gate: gate, IdleDelay: time.Second}
+				failures, attempts := &catalog.recordFailures, &catalog.recordAttempts
+				if stage == "build save" {
+					catalog.stageError = errors.New("catalog full")
+					failures, attempts = &catalog.stageFailures, &catalog.stageAttempts
+					cfg.LeaseDuration = 3 * time.Second
+				} else {
+					catalog.catalogError = errors.New("catalog full")
+				}
+				failures.Store(100)
+				worker := fixture.worker(t, cfg)
+				ctx, cancel := context.WithCancel(t.Context())
+				done := make(chan error, 1)
+				go func() { _, runErr := worker.RunOne(ctx); done <- runErr }()
+				defer func() {
+					cancel()
+					if err := <-done; err != nil {
+						assert.ErrorIs(t, err, context.Canceled)
+					}
+				}()
+				synctest.Wait()
+				require.Positive(t, attempts.Load())
+				maintenance := make(chan error, 1)
+				go func() {
+					maintenance <- gate.MaintainContext(ctx, func() error {
+						return fixture.blobs.WithMaintenance(ctx, func() error { return nil })
+					})
+				}()
+				synctest.Wait()
+				select {
+				case err := <-maintenance:
+					require.NoError(t, err)
+				default:
+					t.Fatal("maintenance blocked during retry")
+				}
+				if stage == "build save" {
+					time.Sleep(time.Second)
+					synctest.Wait()
+					require.Positive(t, catalog.renewalAttempts.Load())
+				}
+				failures.Store(0)
+				time.Sleep(worker.idleDelay)
+				synctest.Wait()
+				current := mustRenditionJob(t, fixture.catalog, job.ID)
+				require.Equal(t, store.RenditionJobCompleted, current.State)
+				require.Equal(t, 1, provider.calls)
 			})
-		}()
-		synctest.Wait()
-		select {
-		case err := <-maintenance:
-			require.NoError(t, err)
-		default:
-			t.Fatal("maintenance blocked during catalog retry")
-		}
-		catalog.recordFailures.Store(0)
-		time.Sleep(worker.idleDelay)
-		synctest.Wait()
-		current := mustRenditionJob(t, fixture.catalog, job.ID)
-		require.Equal(t, store.RenditionJobCompleted, current.State)
-		require.Equal(t, 1, provider.calls)
-	})
-}
-
-func TestRenditionWorkerRetriesBuildSaveOutsideMaintenanceLocks(t *testing.T) {
-	t.Parallel()
-	fixture := newPublicationFixture(t)
-	provider := newWorkerProvider(t)
-	job := fixture.queueRendition(t, provider.Descriptor())
-	now := time.Now()
-	synctest.Test(t, func(t *testing.T) {
-		time.Sleep(time.Until(now))
-		catalog := &transientRenditionCatalog{Store: fixture.catalog, stageError: errors.New("catalog full")}
-		catalog.stageFailures.Store(100)
-		gate := newTestOperationGate()
-		worker := fixture.worker(t, RenditionWorkerConfig{
-			Catalog: catalog, Runtime: workerRuntime{provider: provider}, Gate: gate, LeaseDuration: 3 * time.Second, IdleDelay: time.Second,
 		})
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() { _, runErr := worker.RunOne(ctx); done <- runErr }()
-		defer func() {
-			cancel()
-			if err := <-done; err != nil {
-				assert.ErrorIs(t, err, context.Canceled)
-			}
-		}()
-		synctest.Wait()
-		require.Positive(t, catalog.stageAttempts.Load())
-		maintenance := make(chan error, 1)
-		go func() {
-			maintenance <- gate.MaintainContext(ctx, func() error {
-				return fixture.blobs.WithMaintenance(ctx, func() error { return nil })
-			})
-		}()
-		synctest.Wait()
-		select {
-		case err := <-maintenance:
-			require.NoError(t, err)
-		default:
-			t.Fatal("maintenance blocked during build save retry")
-		}
-		time.Sleep(time.Second)
-		synctest.Wait()
-		require.Positive(t, catalog.renewalAttempts.Load())
-		catalog.stageFailures.Store(0)
-		time.Sleep(time.Second)
-		synctest.Wait()
-		current := mustRenditionJob(t, fixture.catalog, job.ID)
-		require.Equal(t, store.RenditionJobCompleted, current.State)
-		require.Equal(t, 1, provider.calls)
-	})
+	}
 }
 
 func TestRenditionWorkerBuildSaveStopsOnFencedClaim(t *testing.T) {

@@ -22,7 +22,12 @@ func TestDirectoryChildrenPageUsesLiveChildIndex(t *testing.T) {
 			assert.NotContains(t, plan, "TEMP B-TREE")
 
 			plan = explainQueryPlan(t, s, directoryChildrenCountSQL, s.RootID())
-			assert.Contains(t, plan, "USING COVERING INDEX nodes_live_children")
+			// SQLite 3.55 can count live children from the partial sibling-name
+			// index instead of nodes_live_children. Both are covering lookups.
+			assert.True(t,
+				strings.Contains(plan, "USING COVERING INDEX nodes_live_children") ||
+					strings.Contains(plan, "USING COVERING INDEX live_sibling_names"),
+				plan)
 		})
 	}
 }

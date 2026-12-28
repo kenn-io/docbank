@@ -9034,6 +9034,44 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/internal/api
         name: api
+    LocalTextEnabledRequest:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/LocalTextEnabledRequest.json
+          format: uri
+          readOnly: true
+          type: string
+        enabled:
+          type: boolean
+      required:
+        - enabled
+      type: object
+      x-go-type: api.LocalTextEnabledRequest
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
+    LocalTextEnabledResult:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/LocalTextEnabledResult.json
+          format: uri
+          readOnly: true
+          type: string
+        restart_required:
+          type: boolean
+      required:
+        - restart_required
+      type: object
+      x-go-type: api.LocalTextEnabledResult
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
     LocalTextLane:
       additionalProperties: false
       properties:
@@ -9326,6 +9364,7 @@ components:
           enum:
             - ""
             - consent_withdrawn
+            - turned_off
           type: string
         rebuilding:
           type: boolean
@@ -20492,6 +20531,9 @@ components:
           type:
             - boolean
             - "null"
+        when_idle:
+          description: Return 409 work_running instead of restarting while an export or load-file import is queued or running
+          type: boolean
       type: object
     RetentionDisclosurePolicyV1:
       additionalProperties: false
@@ -21781,6 +21823,21 @@ components:
           type:
             - string
             - "null"
+      type: object
+    SettingsRestartOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/SettingsRestartOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        open_window:
+          type: boolean
+      required:
+        - open_window
       type: object
     Sort:
       additionalProperties: false
@@ -25153,6 +25210,10 @@ paths:
           required: true
           schema:
             type: string
+        - in: query
+          name: restart
+          schema:
+            type: boolean
       responses:
         "202":
           description: Shutdown accepted
@@ -33603,6 +33664,29 @@ paths:
                 $ref: "#/components/schemas/Error"
           description: Error
       summary: Read aggregate document-processing status
+  /api/v1/processing/local/enabled:
+    post:
+      operationId: setLocalTextEnabled
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LocalTextEnabledRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalTextEnabledResult"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Turn search by meaning on or off at the next restart, keeping its provider and index
   /api/v1/processing/local/lanes:
     post:
       operationId: reportLocalTextLanes
@@ -33808,7 +33892,7 @@ paths:
       description: Streams exactly one multipart field named `file`. X-Docbank-Blob-Hash and X-Docbank-Blob-Size are required declarations for the file payload, not the multipart envelope. Success grants node/blob authority only after both match. Records push provenance atomically. Existing source identities keep their node and version changed source bytes; parent_path and name place only new nodes. A new identity always gets its own node.
       operationId: uploadPushFile
       parameters:
-        - description: Virtual filename; must equal the multipart filename
+        - description: Virtual filename; must equal the multipart filename, where CR and LF are written %0D and %0A
           in: query
           name: name
           required: true
@@ -35718,6 +35802,10 @@ paths:
               $ref: "#/components/schemas/RestartForSettingsRequest"
       responses:
         "202":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SettingsRestartOutputBody"
           description: Accepted
         default:
           content:
@@ -36837,7 +36925,7 @@ paths:
           schema:
             format: int64
             type: integer
-        - description: Virtual filename; must equal the multipart filename
+        - description: Virtual filename; must equal the multipart filename, where CR and LF are written %0D and %0A
           in: query
           name: name
           required: true

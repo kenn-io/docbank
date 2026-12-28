@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -32,6 +33,8 @@ func TestNodeByPathUsesLiveNameIndex(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, directory.ID, got.ID)
 			plan := explainQueryPlan(t, s, q.query, q.args...)
+			// SQLite 3.55 reports an index-only lookup as COVERING INDEX.
+			plan = strings.ReplaceAll(plan, "USING COVERING INDEX", "USING INDEX")
 			require.Contains(t, plan, "SEARCH child USING INDEX live_sibling_names (parent_id=? AND name=?)")
 		})
 	}

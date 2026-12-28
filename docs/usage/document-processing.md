@@ -45,12 +45,15 @@ in the background; names and text remain searchable until the first pass
 finishes. During the rebuild, hybrid and automatic searches use
 names and text, and explicit semantic searches report that meaning search is
 unavailable. Documents that cannot be indexed by meaning remain searchable by
-name and text. If the embedding server fails to start, restart the daemon to try
-again. The previous Nomic vectors remain stored but unused. A moved
+name and text. The previous Nomic vectors remain stored but unused. A moved
 recipe replaces the built-in selection for new imports. Mixed recipes keep image and other bindings
 on their configured providers. Local setup moves one profile; other configured
 profiles still need their providers. Restarting the daemon restores the saved
 profile, including existing watches.
+
+Docbank retries a failed download or server start every minute while local
+indexing is on. While Docbank builds the first index, hybrid searches return
+keyword results and say search by meaning isn't ready.
 
 To use a Kit embedding server instead, pass its URL, model, and vector width
 without `--server`.
@@ -69,7 +72,8 @@ can't reach files that stay with Voyage. A text-only model leaves
 media unchanged. The preview lists each moved profile and the providers retained
 within consented profiles, with reasons.
 If nothing can move, the command saves nothing and exits with an error. On a
-new vault, run `docbank processing local --server local` first.
+new vault, turn on Search by meaning first, in **Settings** or with
+`docbank processing local --server local`.
 
 If the server requires an API key, save the key in a
 [secret file](../configuration.md#secret-files) and pass its path, absolute or
@@ -156,30 +160,56 @@ server after consent and plan verification and then starts it. Docbank grants
 consent before saving the selection. If a failure happens before file
 publication, the previous selection stays in place and Docbank reports that
 consent was saved. A later durability failure reports that the new selection was
-published. The CLI restarts and reconnects the daemon before reporting that
-indexing is enabled. If restart fails, the choice stays saved, and you can run
-`docbank daemon start` to activate it.
+published. In a container, the daemon restarts without stopping the container;
+see [Run in a container](containers.md#restart-docbank). The CLI restarts and
+reconnects the daemon before reporting that indexing is enabled. If restart
+fails, the choice stays saved, and you can run `docbank daemon start` to
+activate it.
 
 To set up local text search in the web app:
 
 1. Open **Settings → Search by meaning** (from **Settings** in the sidebar) and
    review the download size.
-2. Choose **Turn on** to approve setup. Setup starts the server and saves the
-   indexing choice for this vault and new imports.
-3. Choose **Restart Docbank** when prompted. For a local browser session,
-   Docbank restarts and signs you back in automatically; on a remote session,
-   run `docbank daemon restart` on the computer running Docbank, then sign in
-   again. Indexing starts after the restart.
+2. Choose **Turn on** to approve setup. Setup downloads any missing files, starts
+   the server, saves the indexing choice for this vault and new imports, and
+   restarts Docbank. Indexing starts after the restart.
+3. On the computer running Docbank, continue in the new window. From another
+   computer, reload the page and sign in again.
 
 A successful built-in setup in the web app or CLI records the choice for other
 tools on this computer that share the built-in server. If another tool recorded
-that choice, Docbank installs any missing shared files and starts indexing at
-its next launch without saving a vault setup. If another tool recorded an
-embedding server and listed Docbank among the apps that use it, Docbank indexes
-through that server at its next launch instead, and **Search by meaning** shows
-the server's address. If setup fails, choose **Turn on** to try again. Existing
-configured providers keep their settings and win over both shared choices.
+that choice while Docbank is running, **Search by meaning** shows **Turn on**.
+Choose it to start now. Otherwise, Docbank installs any missing shared files and
+starts indexing at its next launch without saving a vault setup. If another tool
+recorded an embedding server and listed Docbank among the apps that use it,
+Docbank indexes through that server at its next launch instead, and **Search by
+meaning** shows the server's address. If setup fails, choose **Turn on** to try
+again. Existing configured providers keep their settings and win over both
+shared choices.
 `docbank daemon status --json` reports whether search by meaning is on, off, awaiting a restart, starting, failed, or unreadable.
+
+### Turn off search by meaning
+
+In the web app, open **Settings → Search by meaning** and choose **Turn off**.
+Docbank restarts, and search by meaning stays off after later restarts, even if
+another tool has it on. While it's off:
+
+- Documents searches match names and text, and Photos searches use photo
+  details. Explicit semantic searches and **Similar documents** are unavailable.
+- Docbank doesn't index new files by meaning. Text conversion, photo
+  descriptions, and face suggestions continue.
+- The existing index, your processing consent, and `config.toml` stay unchanged.
+
+Choose **Turn on** to restart with your saved provider. If you followed another
+tool's choice, Docbank uses the current shared choice. Turning search back on
+doesn't restore consent you withdrew. Grant consent again after the restart.
+
+Docbank reuses the index for the same provider and resumes pending media
+indexing. It indexes files added in the meantime, except those that use a
+profile from `config.toml` outside a watched folder. Process those with
+`docbank processing build`.
+
+### Process documents with another profile
 
 For other processing, configure a profile along with its referenced rendition,
 embedding, and retrieval profiles, then pick a name listed by

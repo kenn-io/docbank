@@ -96,6 +96,31 @@ func TestPrepareExtractsNativeTextThenDropsFullBytes(t *testing.T) {
 	}
 }
 
+// A calendar brings many dates of its own before its text is read.
+func TestPrepareLeavesOutExtraDateMentionsThatWouldPassTheLimit(t *testing.T) {
+	t.Parallel()
+	member := testMember()
+	for range 250 {
+		member.Candidates = append(member.Candidates, report.DateCandidate{Document: member.Identity, SourceClass: "embedded", Value: "2024-01-01"})
+	}
+	text := []byte("Signed on 3 March 2024. Paid 2024-04-05. " + strings.Repeat("Paid 3 March 2024. ", 10))
+	digest := sha256.Sum256(text)
+	binding := report.TextBinding{Kind: "native", Document: member.Identity, Size: int64(len(text)),
+		Native: &report.NativeText{Text: text, TextSHA256: hex.EncodeToString(digest[:]), SearchableVersionID: "v1", Status: "ok"}}
+	svc := &ReportService{Source: frameSourceFunc(func(_ context.Context, request report.Request, _ report.CoverageSelection, _, _ report.Budget) (report.Frame, error) {
+		return report.Frame{Request: request, Members: []report.Member{member}, Texts: []report.TextBinding{binding}}, nil
+	}), Budget: report.NewBudget(1 << 20)}
+	defer func() { _ = svc.Budget.Close() }()
+
+	frame, err := svc.Prepare(context.Background(), testRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := frame.Members[0].Candidates[250:]; len(got) != 2 || got[0].Value != "2024-03-03" || got[1].Value != "2024-04-05" {
+		t.Fatalf("content dates: %+v", got)
+	}
+}
+
 func TestStrictCoverageUsesDateEligiblePopulation(t *testing.T) {
 	t.Parallel()
 	inside := testMember()

@@ -12,6 +12,24 @@ import (
 	"go.kenn.io/kit/packstore"
 )
 
+// SQLite accepts any bytes in a text column, so a daemon could save an error
+// that no JSON answer can hold.
+func TestStorageOperationReadRepairsSavedErrorBytes(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	created, err := s.CreateStorageOperation(t.Context(), StorageOperationCreate{
+		Kind: "place", RequestDigest: fakeHash("a5"), RequestJSON: `{}`, PlanJSON: `{}`,
+	})
+	require.NoError(t, err)
+	_, err = s.db.ExecContext(t.Context(), `UPDATE storage_operations SET error=$1 WHERE operation_id=$2`,
+		"caf\xe9.jpg: denied", created.ID)
+	require.NoError(t, err)
+	listed, err := s.StorageOperations(t.Context(), 10)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.Equal(t, "caf\uFFFD.jpg: denied", listed[0].Error)
+}
+
 func checkStorageOperationPersistsProgressAndCancellation(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
@@ -23,6 +41,11 @@ func checkStorageOperationPersistsProgressAndCancellation(t *testing.T, open fun
 	require.NoError(t, err)
 	require.NoError(t, validateUUIDv4(created.ID))
 	assert.Equal(t, StorageOperationQueued, created.State)
+	// A file name in an error may not be UTF-8; PostgreSQL would refuse it.
+	require.NoError(t, s.NoteQueuedStorageOperation(t.Context(), created.ID, "caf\xe9.jpg: denied"))
+	noted, err := s.StorageOperation(t.Context(), created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "caf\uFFFD.jpg: denied", noted.Error)
 	require.NoError(t, s.NoteQueuedStorageOperation(t.Context(), created.ID, strings.Repeat("界", 2000)))
 	queued, err := s.StorageOperation(t.Context(), created.ID)
 	require.NoError(t, err)

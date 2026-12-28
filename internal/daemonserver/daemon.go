@@ -145,7 +145,37 @@ type Ready struct {
 // Serve runs the daemon until ctx ends or a shutdown request arrives.
 // A non-nil ready runs once the runtime record, listeners, and supervised jobs
 // are in place, just before the HTTP servers start.
-func Serve(ctx context.Context, ready func(Ready)) (retErr error) {
+func Serve(ctx context.Context, ready func(Ready)) error {
+	return RunForeground(ctx, ready, false)
+}
+
+// RunForeground keeps handling termination while the vault and listeners are between runs.
+func RunForeground(ctx context.Context, ready func(Ready), inPlace bool) error {
+	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+	var recPath string
+	defer func() { _ = os.Remove(recPath) }()
+	for ctx.Err() == nil {
+		var restart atomic.Bool
+		shutdown := func(again bool) {
+			if again && inPlace {
+				restart.Store(true)
+			} else {
+				cancel()
+			}
+		}
+		err := serveOnce(ctx, ready, inPlace, &recPath, shutdown)
+		if !restart.Load() {
+			return err
+		}
+		if err != nil {
+			slog.Warn("restarting docbank after an unclean shutdown", "error", err)
+		}
+	}
+	return nil
+}
+
+func serveOnce(ctx context.Context, ready func(Ready), inPlace bool, recPath *string, shutdown func(bool)) (retErr error) {
 	fixedEpoch, err := recordtime.StartFixedEpochFromEnv()
 	if err != nil {
 		return err
@@ -158,15 +188,6 @@ func Serve(ctx context.Context, ready func(Ready)) (retErr error) {
 	if err != nil {
 		return err
 	}
-	// This is deliberately the first cleanup registered after acquiring the
-	// vault. LIFO execution removes the runtime record only after supervised
-	// jobs, storage, the lock, and the held root have all finished cleanup.
-	var recPath string
-	defer func() {
-		if recPath != "" {
-			_ = os.Remove(recPath)
-		}
-	}()
 	defer func() { _ = root.Close() }()
 	defer func() { _ = lock.Release() }()
 	if err := docweb.RemoveBootstrap(layout.Root); err != nil {
@@ -218,7 +239,7 @@ func Serve(ctx context.Context, ready func(Ready)) (retErr error) {
 		defer cancel()
 		retErr = errors.Join(retErr, closeLogger(drainCtx))
 	}()
-	sigCtx, sigCancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	sigCtx, sigCancel := context.WithCancel(ctx)
 	defer sigCancel()
 
 	// Embedded vaults can select this upload directory without owning our root.
@@ -372,6 +393,7 @@ func Serve(ctx context.Context, ready func(Ready)) (retErr error) {
 	var stopOnce sync.Once
 	stopCh := make(chan struct{})
 	stop := func() { stopOnce.Do(func() { close(stopCh) }) }
+	requestStop := func(again bool) { shutdown(again); stop() }
 	startedAt := time.Now()
 
 	registerVault := func(v *daemonVault) {
@@ -391,7 +413,7 @@ func Serve(ctx context.Context, ready func(Ready)) (retErr error) {
 		tracker:           tracker,
 		startedAt:         startedAt,
 		shutdownToken:     shutdownToken,
-		stop:              stop,
+		stop:              requestStop,
 		webURL:            webURL,
 		webLoginEnabled:   webLoginEnabled,
 		apiAddr:           addr,
@@ -429,7 +451,7 @@ func Serve(ctx context.Context, ready func(Ready)) (retErr error) {
 			Logger:          logger,
 			StartedAt:       startedAt,
 			ShutdownToken:   shutdownToken,
-			Shutdown:        stop,
+			Shutdown:        requestStop,
 			Tracker:         tracker,
 			Jobs:            jobSupervisor,
 			WebURL:          webURL,
@@ -499,6 +521,9 @@ func Serve(ctx context.Context, ready func(Ready)) (retErr error) {
 		webAddress = webListener.Addr().String()
 	}
 	record := daemonconn.NewRecord(addr, apiKey, shutdownToken, webAddress)
+	if inPlace {
+		record.Metadata[daemonconn.MetaRestartInPlace] = "true"
+	}
 	if background {
 		record.Metadata[daemonconn.MetaIdleTimeout] = idleTimeout.String()
 		if !persistent && len(reasons) > 0 {
@@ -509,10 +534,11 @@ func Serve(ctx context.Context, ready func(Ready)) (retErr error) {
 	if localListener != nil {
 		record.Metadata["network_address"] = listener.Addr().String()
 	}
-	recPath, err = rtStore.Write(record)
+	path, err := rtStore.Write(record)
 	if err != nil {
 		return fmt.Errorf("writing daemon runtime record: %w", err)
 	}
+	*recPath = path
 	if startDeferredMaintenance != nil {
 		if err := startDeferredMaintenance(); err != nil {
 			return err
