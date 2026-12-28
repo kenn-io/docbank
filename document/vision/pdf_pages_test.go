@@ -2,6 +2,7 @@ package vision
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json/v2"
@@ -91,49 +92,6 @@ func TestPDFPagesGLMOCR(t *testing.T) {
 			}
 			require.Len(t, result.Evidence.Units, 1)
 			require.Equal(t, document.EscapeRenditionText(tc.want), result.Evidence.Units[0].Text)
-		})
-	}
-}
-
-func TestPDFPagesGLMOCRAbsentContent(t *testing.T) {
-	for _, tc := range []struct {
-		name, message string
-		pages         int
-	}{
-		{"null", `{"content":null}`, 1},
-		{"missing", `{}`, 1},
-		{"mixed", `{"content":null}`, 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			calls := 0
-			transport := mediatest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
-				calls++
-				w := httptest.NewRecorder()
-				w.Header().Set("Content-Type", "application/json")
-				if calls == 1 {
-					_, _ = fmt.Fprintf(w, `{"choices":[{"message":%s,"finish_reason":"stop"}]}`, tc.message)
-				} else {
-					_, _ = w.Write(mediatest.VisionCompletion("Invoice 48213"))
-				}
-				return w.Result(), nil
-			})
-			p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: "http://synthetic.invalid", Model: "zai-org/GLM-OCR", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Minute, MaxResponseBytes: 1 << 20}, nil, &http.Client{Transport: transport})
-			require.NoError(t, err)
-			upload := mediatest.NewUpload(mediatest.PDFScanPages(tc.pages), document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
-			result, err := document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
-			require.Equal(t, tc.pages, calls)
-			if tc.pages == 1 {
-				var failure *document.RenditionProviderError
-				require.ErrorAs(t, err, &failure)
-				require.Equal(t, document.RenditionErrorMalformedEvidence, failure.Code())
-				return
-			}
-			require.NoError(t, err)
-			require.Len(t, result.Evidence.Omissions, 1)
-			require.Equal(t, "page_unreadable", result.Evidence.Omissions[0].Reason)
-			require.Len(t, result.Evidence.Units, 1)
-			require.Equal(t, "Invoice 48213", result.Evidence.Units[0].Text)
-			require.Equal(t, int64(2), result.Evidence.Units[0].Locator.Start)
 		})
 	}
 }
@@ -356,7 +314,7 @@ func TestPDFPagesEmptyTranscriptions(t *testing.T) {
 }
 
 // badPageProvider reads a scan whose reader answers page badPage with bad and every other page with its words.
-func badPageProvider(t *testing.T, pages, badPage int, bad http.HandlerFunc) (*Provider, *mediatest.Upload, document.RenditionAuthorization) {
+func badPageProvider(t *testing.T, pages, badPage int, model string, bad http.HandlerFunc) (*Provider, *mediatest.Upload, document.RenditionAuthorization) {
 	t.Helper()
 	data := mediatest.PDFScanPages(pages)
 	image, err := pdfproduction.RenderPDFPage(t.Context(), data, badPage-1, 5000, 1600)
@@ -378,7 +336,7 @@ func badPageProvider(t *testing.T, pages, badPage int, bad http.HandlerFunc) (*P
 		reader.ServeHTTP(recorder, request)
 		return recorder.Result(), nil
 	})
-	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: "http://synthetic.invalid", Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, &http.Client{Transport: transport})
+	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: "http://synthetic.invalid", Model: cmp.Or(model, "synthetic"), TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, &http.Client{Transport: transport})
 	require.NoError(t, err)
 	upload := mediatest.NewUpload(data, document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
 	return p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata())
@@ -400,23 +358,25 @@ func statusReply(code int, body string) http.HandlerFunc {
 // A bad reply costs only its page, and fails the scan if no page gets a usable one.
 func TestPDFPagesBadReplies(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		bad     http.HandlerFunc
-		alone   document.RenditionErrorCode
-		skipped bool
+		name, model string
+		bad         http.HandlerFunc
+		alone       document.RenditionErrorCode
+		skipped     bool
 	}{
-		{"oversized", finishedReply(`{"text":"`+strings.Repeat("x", (16<<10)+1)+`"}`, "stop"), document.RenditionErrorMalformedEvidence, true},
-		{"plain words", finishedReply(`not JSON`, "stop"), document.RenditionErrorMalformedEvidence, true},
-		{"null content", statusReply(http.StatusOK, `{"choices":[{"message":{"content":null},"finish_reason":"stop"}]}`), document.RenditionErrorMalformedEvidence, true},
-		{"missing text", finishedReply(`{"other":"value"}`, "stop"), document.RenditionErrorMalformedEvidence, false},
-		{"filtered", finishedReply(`{"text":"words"}`, "content_filter"), document.RenditionErrorPolicyRejected, true},
-		{"refused by filter", statusReply(http.StatusBadRequest, `{"error":{"code":"content_filter"}}`), document.RenditionErrorPolicyRejected, true},
-		{"refused request", statusReply(http.StatusBadRequest, ``), document.RenditionErrorPolicyRejected, false},
-		{"cut off", finishedReply(`{"text":"wor`, "length"), document.RenditionErrorMalformedEvidence, true},
+		{"oversized", "", finishedReply(`{"text":"`+strings.Repeat("x", (16<<10)+1)+`"}`, "stop"), document.RenditionErrorMalformedEvidence, true},
+		{"plain words", "", finishedReply(`not JSON`, "stop"), document.RenditionErrorMalformedEvidence, true},
+		{"null content", "", statusReply(http.StatusOK, `{"choices":[{"message":{"content":null},"finish_reason":"stop"}]}`), document.RenditionErrorMalformedEvidence, true},
+		{"GLM-OCR null content", "zai-org/GLM-OCR", statusReply(http.StatusOK, `{"choices":[{"message":{"content":null},"finish_reason":"stop"}]}`), document.RenditionErrorMalformedEvidence, true},
+		{"GLM-OCR missing content", "zai-org/GLM-OCR", statusReply(http.StatusOK, `{"choices":[{"message":{},"finish_reason":"stop"}]}`), document.RenditionErrorMalformedEvidence, true},
+		{"missing text", "", finishedReply(`{"other":"value"}`, "stop"), document.RenditionErrorMalformedEvidence, false},
+		{"filtered", "", finishedReply(`{"text":"words"}`, "content_filter"), document.RenditionErrorPolicyRejected, true},
+		{"refused by filter", "", statusReply(http.StatusBadRequest, `{"error":{"code":"content_filter"}}`), document.RenditionErrorPolicyRejected, true},
+		{"refused request", "", statusReply(http.StatusBadRequest, ``), document.RenditionErrorPolicyRejected, false},
+		{"cut off", "", finishedReply(`{"text":"wor`, "length"), document.RenditionErrorMalformedEvidence, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				p, upload, auth := badPageProvider(t, 1, 1, tc.bad)
+				p, upload, auth := badPageProvider(t, 1, 1, tc.model, tc.bad)
 				_, err := document.RenderRendition(t.Context(), p, upload, auth)
 				var failure *document.RenditionProviderError
 				require.ErrorAs(t, err, &failure)
@@ -424,10 +384,11 @@ func TestPDFPagesBadReplies(t *testing.T) {
 				if !tc.skipped {
 					return
 				}
-				p, upload, auth = badPageProvider(t, 3, 2, tc.bad)
+				p, upload, auth = badPageProvider(t, 3, 2, tc.model, tc.bad)
 				result, err := document.RenderRendition(t.Context(), p, upload, auth)
 				require.NoError(t, err)
-				if tc.name == "null content" {
+				switch tc.name {
+				case "null content", "GLM-OCR null content", "GLM-OCR missing content":
 					require.Equal(t, int64(3), result.Receipt.Usage.Requests)
 				}
 				require.Equal(t, document.EvidencePartial, result.Evidence.Completeness)
@@ -446,7 +407,7 @@ func TestPDFPagesBadReplies(t *testing.T) {
 func TestPDFPagesCutOffAfterOutages(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tries := 0
-		p, upload, auth := badPageProvider(t, 2, 2, func(w http.ResponseWriter, r *http.Request) {
+		p, upload, auth := badPageProvider(t, 2, 2, "", func(w http.ResponseWriter, r *http.Request) {
 			if tries++; tries < 3 {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return

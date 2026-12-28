@@ -179,21 +179,15 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 		}
 		return "", err
 	}
-	if plainText && raw == nil {
+	var reply struct {
+		Text *string `json:"text"`
+	}
+	if plainText && raw != nil {
+		reply.Text = new(string(raw))
+	} else if decoder := firstObjectDecoder(raw); decoder == nil || json.UnmarshalDecode(decoder, &reply) != nil || reply.Text == nil {
 		return "", provider.Classified(document.RenditionErrorMalformedEvidence, "invalid PDF page response", errPageUnreadable)
 	}
-	page := string(raw)
-	if !plainText {
-		var reply struct {
-			Text *string `json:"text"`
-		}
-		decoder := firstObjectDecoder(raw)
-		if decoder == nil || json.UnmarshalDecode(decoder, &reply) != nil || reply.Text == nil {
-			return "", provider.Classified(document.RenditionErrorMalformedEvidence, "invalid PDF page response", errPageUnreadable)
-		}
-		page = *reply.Text
-	}
-	text := document.EscapeRenditionText(document.StripUnsafeControlCharacters(strings.TrimSpace(page)))
+	text := document.EscapeRenditionText(document.StripUnsafeControlCharacters(strings.TrimSpace(*reply.Text)))
 	if len(text) > 16<<10 {
 		return "", provider.Classified(document.RenditionErrorMalformedEvidence, "PDF page response exceeds limit", errPageUnreadable)
 	}
