@@ -11,6 +11,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -1720,7 +1721,7 @@ func (s *Store) GCBlobsPageFrom(ctx context.Context, after *string, limit int, a
 	if err != nil {
 		return GCCandidateScanPage{}, fmt.Errorf("blob page limit: %w", err)
 	}
-	query, args := unreachableBlobScanQuery(after, queryLimit, afterJobCleanup)
+	query, args := gcBlobScanQuery(after, queryLimit, afterJobCleanup)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return GCCandidateScanPage{}, fmt.Errorf("finding unreachable blobs: %w", err)
@@ -1761,7 +1762,7 @@ func (s *Store) GCBlobsPageFrom(ctx context.Context, after *string, limit int, a
 	return page, nil
 }
 
-const rawBlobPage = `
+var unreachableBlobsStartPageSQL = `
 	WITH raw_page AS MATERIALIZED (
 		SELECT b.hash, l.stored_size AS loose_stored_size
 		FROM blobs b
@@ -1769,15 +1770,40 @@ const rawBlobPage = `
 		  ON l.blob_hash = b.hash
 		 AND l.store_id = (SELECT store_id FROM blob_stores WHERE role = 'primary')
 		 AND l.kind = 'loose'
-`
+		ORDER BY b.hash LIMIT $1
+	)
+	SELECT p.hash, p.loose_stored_size,
+	       ` + blobUnreferencedSQL("p.hash", blobRootReferences, blobGCHolds) + `
+	FROM raw_page p ORDER BY p.hash`
 
-func unreachableBlobScanQuery(after *string, limit int, afterJobCleanup bool) (string, []any) {
-	eligible := blobUnreferencedSQL("p.hash", gcBlobReferences(afterJobCleanup), blobGCHolds)
-	results := `) SELECT p.hash, p.loose_stored_size, ` + eligible + ` FROM raw_page p ORDER BY p.hash`
+var unreachableBlobsResumePageSQL = `
+	WITH raw_page AS MATERIALIZED (
+		SELECT b.hash, l.stored_size AS loose_stored_size
+		FROM blobs b
+		LEFT JOIN blob_locations l
+		  ON l.blob_hash = b.hash
+		 AND l.store_id = (SELECT store_id FROM blob_stores WHERE role = 'primary')
+		 AND l.kind = 'loose'
+		WHERE b.hash > $1 ORDER BY b.hash LIMIT $2
+	)
+	SELECT p.hash, p.loose_stored_size,
+	       ` + blobUnreferencedSQL("p.hash", blobRootReferences, blobGCHolds) + `
+	FROM raw_page p ORDER BY p.hash`
+
+func unreachableBlobScanQuery(after *string, limit int) (string, []any) {
 	if after == nil {
-		return rawBlobPage + `ORDER BY b.hash LIMIT $1` + results, []any{limit}
+		return unreachableBlobsStartPageSQL, []any{limit}
 	}
-	return rawBlobPage + `WHERE b.hash > $1 ORDER BY b.hash LIMIT $2` + results, []any{*after, limit}
+	return unreachableBlobsResumePageSQL, []any{*after, limit}
+}
+
+// gcBlobScanQuery also serves the vault gc preview, which looks past the jobs
+// that cleanup deletes before a real run scans.
+func gcBlobScanQuery(after *string, limit int, afterJobCleanup bool) (string, []any) {
+	query, args := unreachableBlobScanQuery(after, limit)
+	held := blobUnreferencedSQL("p.hash", blobRootReferences, blobGCHolds)
+	eligible := blobUnreferencedSQL("p.hash", gcBlobReferences(afterJobCleanup), blobGCHolds)
+	return strings.Replace(query, held, eligible, 1), args
 }
 
 // BlobsPage returns one bounded hash-keyset page of recorded blob identities.

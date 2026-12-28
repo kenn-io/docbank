@@ -1611,9 +1611,7 @@ func TestBlobInventoryResumeQueriesUseIndexedHashRange(t *testing.T) {
 	}{
 		{name: "verify inventory", query: blobHashesPageQuery,
 			index: "sqlite_autoindex_blobs_1", rangeClause: "(hash>?)"},
-		{name: "unreachable inventory", query: func(after *string, limit int) (string, []any) {
-			return unreachableBlobScanQuery(after, limit, false)
-		},
+		{name: "unreachable inventory", query: unreachableBlobScanQuery,
 			index: "sqlite_autoindex_blobs_1", rangeClause: "(hash>?)"},
 		{name: "pack mapping inventory", query: unreferencedMappingScanQuery,
 			index: "blob_pack_entries_store_hash", rangeClause: "(store_id=? AND blob_hash>?)"},
