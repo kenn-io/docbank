@@ -31,6 +31,8 @@ import (
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -43,8 +45,8 @@ type photoDescriptionFixture struct {
 	catalog *store.Store
 	blobs   *blob.Store
 	written blob.WriteReceipt
-	node    store.Node
-	asset   store.PhotoAsset
+	node    corestore.Node
+	asset   photostore.PhotoAsset
 	recipe  document.VisualPreviewRecipeV1
 	service *Service
 	profile document.ProcessingProfileV1
@@ -258,9 +260,9 @@ func (f *photoDescriptionFixture) waitingDescriptions(t *testing.T) int {
 	return count
 }
 
-func (f *photoDescriptionFixture) suggestions(t *testing.T) []store.PhotoSuggestion {
+func (f *photoDescriptionFixture) suggestions(t *testing.T) []photostore.PhotoSuggestion {
 	t.Helper()
-	prepared, err := f.catalog.PreparePhotoAuthored(t.Context(), store.PhotoSetSelection{AssetIDs: []string{f.asset.ID}})
+	prepared, err := f.catalog.PreparePhotoAuthored(t.Context(), photostore.PhotoSetSelection{AssetIDs: []string{f.asset.ID}})
 	require.NoError(t, err)
 	return prepared.Suggestions
 }
@@ -320,7 +322,7 @@ func checkPhotoDescriptionFlow(t *testing.T, makeFixture photoDescriptionFixture
 	require.NotContains(t, body, f.node.Name, "the file name stays home")
 
 	_, err = f.catalog.ActiveRendition(ctx, f.node.CurrentVersionID, f.service.profiles["vision"].record.Fingerprint)
-	require.ErrorIs(t, err, store.ErrNotFound, "a description attaches nothing")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "a description attaches nothing")
 	suggestions := f.suggestions(t)
 	require.Len(t, suggestions, 1)
 	require.Equal(t, document.PhotoDescription{Caption: "A white panorama.", Tags: []string{"panorama", "harbor"}, VisibleText: "HELLO"}, suggestions[0].Value)
@@ -342,7 +344,7 @@ func checkPhotoDescriptionPlanDuringPreviewPublication(t *testing.T, makeFixture
 	output := preview.Generation.Preview.Output
 	physical, err := f.catalog.PhysicalContent(ctx, output.BlobSHA256)
 	require.NoError(t, err)
-	outputReceipt := store.BlobPhysical{
+	outputReceipt := corestore.BlobPhysical{
 		Encoding: physical.Encoding, StoredBytes: physical.StoredBytes,
 		PackEligible: physical.PackEligible,
 	}
@@ -586,8 +588,8 @@ func TestPhotoDescriptionRetryWaitHoldsNoAdmissionSlotAndRetriesAfterAHeal(t *te
 		f.mu.Unlock()
 		asset, err := f.catalog.PhotoAssetForNode(ctx, first[0].version.NodeID)
 		require.NoError(t, err)
-		authored := func() []store.PhotoSuggestion {
-			prepared, err := f.catalog.PreparePhotoAuthored(t.Context(), store.PhotoSetSelection{AssetIDs: []string{asset.ID}})
+		authored := func() []photostore.PhotoSuggestion {
+			prepared, err := f.catalog.PreparePhotoAuthored(t.Context(), photostore.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 			require.NoError(t, err)
 			return prepared.Suggestions
 		}
@@ -635,7 +637,7 @@ func TestPhotoDescriptionProviderFailureReprobesBeforeFreshPhotoAdmission(t *tes
 		f.runWorker(t, service)
 		freshVersion := mustVersion(t, f.catalog, fresh)
 		asset := mustAssetOf(t, f.catalog, freshVersion.NodeID)
-		prepared, err := f.catalog.PreparePhotoAuthored(ctx, store.PhotoSetSelection{AssetIDs: []string{asset.ID}})
+		prepared, err := f.catalog.PreparePhotoAuthored(ctx, photostore.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 		require.NoError(t, err)
 		require.Len(t, prepared.Suggestions, 1)
 		probes, _ = f.counts()
@@ -747,7 +749,7 @@ func checkPhotoDescriptionHiddenAtPublishRetriesOnceVisible(t *testing.T, makeFi
 	require.NoError(t, f.catalog.SetupPhotoHidden(ctx, "synthetic-passcode"))
 	token, _, err := f.catalog.UnlockPhotoHidden(ctx, "synthetic-passcode")
 	require.NoError(t, err)
-	unlocked := store.WithPhotoHiddenToken(ctx, token)
+	unlocked := photostore.WithPhotoHiddenToken(ctx, token)
 	f.grant(t, f.service, "vision")
 	f.mu.Lock()
 	f.onDescribe = func() {
@@ -897,7 +899,7 @@ func TestPhotoDescriptionUploadsStrippedPreviewBytes(t *testing.T) {
 func TestMergePhotoDescriptionTargetsStopsAtTheSmallestOpenPage(t *testing.T) {
 	t.Parallel()
 	target := func(profile, id string) photoDescriptionTarget {
-		return photoDescriptionTarget{profile: profile, version: store.ContentVersion{ID: id}}
+		return photoDescriptionTarget{profile: profile, version: corestore.ContentVersion{ID: id}}
 	}
 	ids := func(targets []photoDescriptionTarget) []string {
 		out := []string{}

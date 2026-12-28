@@ -16,6 +16,8 @@ import (
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/pack"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -70,7 +72,7 @@ type releasedStorageSchema struct {
 	exportMetadata func(context.Context, *sql.Tx, io.Writer) error
 	// restoreSourceState copies source state that metadata JSONL does not
 	// carry, such as the physical blob catalog, after the import.
-	restoreSourceState func(context.Context, metadataQuerier, *Store) error
+	restoreSourceState func(context.Context, corestore.MetadataQuerier, *Store) error
 	// keepsProcessingIncarnation makes the target adopt the source's current
 	// processing incarnation, so existing consent and backup repository
 	// ownership stay valid.
@@ -269,7 +271,7 @@ func InspectReleasedSchemaUpgrade(
 	if len(drivers) > 1 {
 		return ReleasedSchemaUpgradeStatus{}, errors.New("inspecting database schema: at most one sqlite driver may be supplied")
 	}
-	driver := DefaultSQLiteDriver()
+	driver := corestore.DefaultSQLiteDriver()
 	if len(drivers) == 1 && drivers[0] != nil {
 		driver = drivers[0]
 	}
@@ -327,7 +329,7 @@ func InspectReleasedSchemaUpgrade(
 }
 
 func withDevelopmentSchemaRecovery(path string, err error) error {
-	if errors.Is(err, ErrUnsupportedDevelopmentSchema) {
+	if errors.Is(err, corestore.ErrUnsupportedDevelopmentSchema) {
 		return fmt.Errorf("%w; move the contents of the vault folder \"%s\" aside and keep the moved files, including config.toml. A new vault will be empty and use default settings. Start Docbank again", err, filepath.Dir(path))
 	}
 	return err
@@ -382,7 +384,7 @@ func PrepareReleasedSchemaUpgrade(
 	if len(drivers) > 1 {
 		return errors.New("upgrading database: at most one sqlite driver may be supplied")
 	}
-	driver := DefaultSQLiteDriver()
+	driver := corestore.DefaultSQLiteDriver()
 	if len(drivers) == 1 && drivers[0] != nil {
 		driver = drivers[0]
 	}
@@ -551,7 +553,7 @@ func classifyVersionedDatabaseSchema(ctx context.Context, driver docsqlite.Drive
 	}
 	return databaseSchema{}, fmt.Errorf(
 		"opening database: development schema version %d %w",
-		version, ErrUnsupportedDevelopmentSchema,
+		version, corestore.ErrUnsupportedDevelopmentSchema,
 	)
 }
 
@@ -584,11 +586,11 @@ func validateCurrentSchemaColumns(
 			)
 		}
 	}
-	return validateEmbeddingCatalogSchema(ctx, db)
+	return processingstore.ValidateEmbeddingCatalogSchema(ctx, db)
 }
 
 func canonicalCurrentSchemaColumns(ctx context.Context, driver docsqlite.Driver, scratchDir string) (map[string][]string, error) {
-	if driver == DefaultSQLiteDriver() {
+	if driver == corestore.DefaultSQLiteDriver() {
 		template, err := defaultSchemaTemplate(ctx, scratchDir)
 		if err != nil {
 			return nil, err
@@ -877,8 +879,8 @@ func upgradeDatabaseCopy(ctx context.Context, path, stagePath string, driver doc
 		return err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	target := &Store{db: db, writeDB: db, driver: driver}
-	if err := target.withStorageTx(ctx, func(tx *sql.Tx) error {
+	target := New(&corestore.Core{DB: db, WriteDB: db, Driver: driver})
+	if err := target.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		for _, statement := range statements {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
 				return fmt.Errorf("applying %q: %w", statement, err)
@@ -916,9 +918,9 @@ func rebuildReleasedDatabase(ctx context.Context, source *sql.DB, stagePath, jso
 		_ = closeSource()
 		return err
 	}
-	var incarnation *metadataProcessingIncarnation
+	var incarnation *processingstore.MetadataProcessingIncarnation
 	if sourceSchema.keepsProcessingIncarnation {
-		incarnation = &metadataProcessingIncarnation{Type: metadataProcessingIncarnationType}
+		incarnation = &processingstore.MetadataProcessingIncarnation{Type: processingstore.MetadataProcessingIncarnationType}
 		if err := snapshot.QueryRowContext(ctx, `SELECT i.incarnation_id,i.created_at FROM processing_incarnations i
 			JOIN current_processing_incarnation c ON c.incarnation_id=i.incarnation_id WHERE c.singleton=1`,
 		).Scan(&incarnation.ID, &incarnation.CreatedAt); err != nil {
@@ -1025,30 +1027,30 @@ func importUpgradeJSONL(ctx context.Context, target *Store, path string, sourceS
 	return nil
 }
 
-func restoreV090PhysicalCatalog(ctx context.Context, source metadataQuerier, target *Store) error {
-	return target.withStorageTx(ctx, func(tx *sql.Tx) error {
+func restoreV090PhysicalCatalog(ctx context.Context, source corestore.MetadataQuerier, target *Store) error {
+	return target.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		if err := resetImportedPhysicalCatalog(ctx, tx); err != nil {
 			return err
 		}
 		if err := restoreV090LooseLocations(
-			ctx, source, tx, target.primaryStoreID,
+			ctx, source, tx, target.PrimaryStoreID,
 		); err != nil {
 			return err
 		}
 		packIDs, err := restoreReleasedPackRecords(
-			ctx, source, tx, target.primaryStoreID, "v0.9.0",
+			ctx, source, tx, target.PrimaryStoreID, "v0.9.0",
 		)
 		if err != nil {
 			return err
 		}
 		if err := restoreReleasedPackMappings(
-			ctx, source, tx, target.primaryStoreID, "v0.9.0",
+			ctx, source, tx, target.PrimaryStoreID, "v0.9.0",
 		); err != nil {
 			return err
 		}
 		for _, packID := range packIDs {
 			if err := finalizePackScanHash(
-				ctx, tx, target.primaryStoreID, packID,
+				ctx, tx, target.PrimaryStoreID, packID,
 			); err != nil {
 				return err
 			}
@@ -1057,30 +1059,30 @@ func restoreV090PhysicalCatalog(ctx context.Context, source metadataQuerier, tar
 	})
 }
 
-func restoreV2PhysicalCatalog(ctx context.Context, source metadataQuerier, target *Store) error {
-	return target.withStorageTx(ctx, func(tx *sql.Tx) error {
+func restoreV2PhysicalCatalog(ctx context.Context, source corestore.MetadataQuerier, target *Store) error {
+	return target.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		if err := resetImportedPhysicalCatalog(ctx, tx); err != nil {
 			return err
 		}
 		if err := restoreV2LooseLocations(
-			ctx, source, tx, target.primaryStoreID,
+			ctx, source, tx, target.PrimaryStoreID,
 		); err != nil {
 			return err
 		}
 		packIDs, err := restoreReleasedPackRecords(
-			ctx, source, tx, target.primaryStoreID, "schema-v2",
+			ctx, source, tx, target.PrimaryStoreID, "schema-v2",
 		)
 		if err != nil {
 			return err
 		}
 		if err := restoreReleasedPackMappings(
-			ctx, source, tx, target.primaryStoreID, "schema-v2",
+			ctx, source, tx, target.PrimaryStoreID, "schema-v2",
 		); err != nil {
 			return err
 		}
 		for _, packID := range packIDs {
 			if err := finalizePackScanHash(
-				ctx, tx, target.primaryStoreID, packID,
+				ctx, tx, target.PrimaryStoreID, packID,
 			); err != nil {
 				return err
 			}
@@ -1091,8 +1093,8 @@ func restoreV2PhysicalCatalog(ctx context.Context, source metadataQuerier, targe
 
 // restoreV3SourceState restores the blob catalog and copies unfinished storage
 // operations.
-func restoreV3SourceState(ctx context.Context, source metadataQuerier, target *Store) error {
-	return target.withStorageTx(ctx, func(tx *sql.Tx) error {
+func restoreV3SourceState(ctx context.Context, source corestore.MetadataQuerier, target *Store) error {
+	return target.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		if err := restoreV3PhysicalCatalogTx(ctx, source, tx, target); err != nil {
 			return err
 		}
@@ -1104,8 +1106,8 @@ func restoreV3SourceState(ctx context.Context, source metadataQuerier, target *S
 // unfinished storage work. It also puts back the export state, sessions,
 // embedding jobs, rebuild receipts, and processing authority that metadata
 // import drops for a restore.
-func restoreV28SourceState(ctx context.Context, source metadataQuerier, target *Store) error {
-	return target.withStorageTx(ctx, func(tx *sql.Tx) error {
+func restoreV28SourceState(ctx context.Context, source corestore.MetadataQuerier, target *Store) error {
+	return target.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		if err := restoreV3PhysicalCatalogTx(ctx, source, tx, target); err != nil {
 			return err
 		}
@@ -1140,11 +1142,11 @@ func restoreV28SourceState(ctx context.Context, source metadataQuerier, target *
 
 // restoreV41SourceState also keeps machine-local checkout bindings and file
 // observations, which metadata import clears for a restore.
-func restoreV41SourceState(ctx context.Context, source metadataQuerier, target *Store) error {
+func restoreV41SourceState(ctx context.Context, source corestore.MetadataQuerier, target *Store) error {
 	if err := restoreV28SourceState(ctx, source, target); err != nil {
 		return err
 	}
-	return target.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return target.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		return replaceImportedTables(ctx, source, tx, []string{"photo_checkouts", "photo_checkout_entries"})
 	})
 }
@@ -1164,18 +1166,18 @@ func restoreV41SourceState(ctx context.Context, source metadataQuerier, target *
 //     fresh budget and forget an explicit start.
 //   - The change feed head and retained changes. Node IDs and revisions carry
 //     over unchanged, so a client's cursor stays valid and needs no rescan.
-func restoreV48SourceState(ctx context.Context, source metadataQuerier, target *Store) error {
+func restoreV48SourceState(ctx context.Context, source corestore.MetadataQuerier, target *Store) error {
 	if err := restoreV41SourceState(ctx, source, target); err != nil {
 		return err
 	}
-	return target.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return target.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		if err := copyReleasedTables(ctx, source, tx, []string{"watch_source_absences", "photo_face_scans"}); err != nil {
 			return err
 		}
 		if err := replaceImportedTables(ctx, source, tx, []string{"photo_suggestions"}); err != nil {
 			return err
 		}
-		derivedUploadJobs := `NOT ` + backedUpRenditionJobs(metadataJSONDialect{})
+		derivedUploadJobs := `NOT ` + processingstore.BackedUpRenditionJobs(corestore.MetadataJSONDialect{})
 		if err := copyReleasedRows(ctx, source, tx, "rendition_jobs", derivedUploadJobs); err != nil {
 			return err
 		}
@@ -1194,7 +1196,7 @@ func restoreV48SourceState(ctx context.Context, source metadataQuerier, target *
 // out and starts the epochs over, so an upgrade would otherwise lose replay by
 // operation ID and leave running rebuilds unable to finish. Import writes a
 // placeholder people state row, which the source row replaces.
-func restoreRebuildReceipts(ctx context.Context, source metadataQuerier, tx *sql.Tx) error {
+func restoreRebuildReceipts(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx) error {
 	if err := copyReleasedTables(ctx, source, tx,
 		[]string{"document_event_state", "document_event_builds", "document_people_builds"}); err != nil {
 		return err
@@ -1206,7 +1208,7 @@ func restoreRebuildReceipts(ctx context.Context, source metadataQuerier, tx *sql
 // out: unexpired package preflights, and mailbox uploads with the chunks they
 // have accepted. An upgrade keeps them so the user can continue within the
 // session's lifetime instead of starting again.
-func restoreReleasedSessions(ctx context.Context, source metadataQuerier, tx *sql.Tx) error {
+func restoreReleasedSessions(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx) error {
 	if err := copyReleasedTable(ctx, source, tx, "package_preflights"); err != nil {
 		return err
 	}
@@ -1219,7 +1221,7 @@ func restoreReleasedSessions(ctx context.Context, source metadataQuerier, tx *sq
 
 // replaceImportedTables deletes what metadata import wrote to tables, in
 // reverse foreign-key order, and copies the source rows unchanged.
-func replaceImportedTables(ctx context.Context, source metadataQuerier, tx *sql.Tx, tables []string) error {
+func replaceImportedTables(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx, tables []string) error {
 	for _, table := range slices.Backward(tables) {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
 			return fmt.Errorf("clearing imported %s: %w", table, err)
@@ -1232,7 +1234,7 @@ func replaceImportedTables(ctx context.Context, source metadataQuerier, tx *sql.
 // fails an admitted request that has no rendition job yet, because a restore
 // grants no provider authority. An upgrade keeps that authority, so the
 // request must stay queued for the startup continuation to finish.
-func restoreMediaReceipts(ctx context.Context, source metadataQuerier, tx *sql.Tx) error {
+func restoreMediaReceipts(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx) error {
 	rows, err := source.QueryContext(ctx, `SELECT operation_id,receipt_json FROM media_operations ORDER BY operation_id`)
 	if err != nil {
 		return fmt.Errorf("reading released media receipts: %w", err)
@@ -1257,10 +1259,10 @@ func restoreMediaReceipts(ctx context.Context, source metadataQuerier, tx *sql.T
 // restoreRenditionJobAuthorization puts back the authorization that metadata
 // import clears from unfinished rendition jobs. A restore needs fresh consent,
 // but an upgrade keeps the processing incarnation that authorized these jobs.
-func restoreRenditionJobAuthorization(ctx context.Context, source metadataQuerier, tx *sql.Tx) error {
+func restoreRenditionJobAuthorization(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx) error {
 	rows, err := source.QueryContext(ctx, `SELECT job_id,selected_waiter_id,authorization_grant_id,
 		authorization_incarnation_id,authorization_revocation_fence FROM rendition_jobs
-		WHERE state IN (?,?,?) ORDER BY job_id`, RenditionJobQueued, RenditionJobRunning, RenditionJobRetryWait)
+		WHERE state IN (?,?,?) ORDER BY job_id`, processingstore.RenditionJobQueued, processingstore.RenditionJobRunning, processingstore.RenditionJobRetryWait)
 	if err != nil {
 		return fmt.Errorf("reading released rendition job authorization: %w", err)
 	}
@@ -1284,7 +1286,7 @@ func restoreRenditionJobAuthorization(ctx context.Context, source metadataQuerie
 	return rows.Close()
 }
 
-func copyReleasedTables(ctx context.Context, source metadataQuerier, tx *sql.Tx, tables []string) error {
+func copyReleasedTables(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx, tables []string) error {
 	for _, table := range tables {
 		if err := copyReleasedTable(ctx, source, tx, table); err != nil {
 			return err
@@ -1293,13 +1295,13 @@ func copyReleasedTables(ctx context.Context, source metadataQuerier, tx *sql.Tx,
 	return nil
 }
 
-func copyReleasedTable(ctx context.Context, source metadataQuerier, tx *sql.Tx, table string) error {
+func copyReleasedTable(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx, table string) error {
 	return copyReleasedRows(ctx, source, tx, table, "")
 }
 
 // copyReleasedRows copies the source rows of table that match filter, a SQL
 // WHERE clause or "" for every row, after checking that the columns match.
-func copyReleasedRows(ctx context.Context, source metadataQuerier, tx *sql.Tx, table, filter string) error {
+func copyReleasedRows(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx, table, filter string) error {
 	sourceColumns, err := queryTableColumns(ctx, source, table)
 	if err != nil {
 		return err
@@ -1350,7 +1352,7 @@ func copyReleasedRows(ctx context.Context, source metadataQuerier, tx *sql.Tx, t
 	return rows.Close()
 }
 
-func queryTableColumns(ctx context.Context, q metadataQuerier, table string) ([]string, error) {
+func queryTableColumns(ctx context.Context, q corestore.MetadataQuerier, table string) ([]string, error) {
 	rows, err := q.QueryContext(ctx, `SELECT name FROM pragma_table_info(?) ORDER BY name`, table)
 	if err != nil {
 		return nil, fmt.Errorf("reading %s schema: %w", table, err)
@@ -1388,7 +1390,7 @@ func validateReleasedLayout(ctx context.Context, db *sql.DB, release, layout str
 	return nil
 }
 
-func restoreV3PhysicalCatalogTx(ctx context.Context, source metadataQuerier, tx *sql.Tx, target *Store) error {
+func restoreV3PhysicalCatalogTx(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx, target *Store) error {
 	if err := resetImportedPhysicalCatalog(ctx, tx); err != nil {
 		return err
 	}
@@ -1408,11 +1410,11 @@ func restoreV3PhysicalCatalogTx(ctx context.Context, source metadataQuerier, tx 
 	if err := restoreV3BlobPackEntries(ctx, source, tx); err != nil {
 		return err
 	}
-	target.primaryStoreID = primaryStoreID
+	target.PrimaryStoreID = primaryStoreID
 	return nil
 }
 
-func restoreV3BlobStores(ctx context.Context, source metadataQuerier, tx *sql.Tx) (string, error) {
+func restoreV3BlobStores(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx) (string, error) {
 	rows, err := source.QueryContext(ctx, `
 		SELECT store_id,name,kind,role,lifecycle,binding,ownership_epoch,created_at
 		FROM blob_stores ORDER BY store_id`)
@@ -1433,7 +1435,7 @@ func restoreV3BlobStores(ctx context.Context, source metadataQuerier, tx *sql.Tx
 			binding, ownershipEpoch, createdAt); err != nil {
 			return "", fmt.Errorf("restoring schema-v3 blob store %s: %w", storeID, err)
 		}
-		if role == blobStoreRolePrimary {
+		if role == corestore.BlobStoreRolePrimary {
 			primaryStoreID = storeID
 		}
 	}
@@ -1446,7 +1448,7 @@ func restoreV3BlobStores(ctx context.Context, source metadataQuerier, tx *sql.Tx
 	return primaryStoreID, nil
 }
 
-func restoreV3BlobLocations(ctx context.Context, source metadataQuerier, tx *sql.Tx) error {
+func restoreV3BlobLocations(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx) error {
 	rows, err := source.QueryContext(ctx, `
 		SELECT blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		FROM blob_locations ORDER BY blob_hash,store_id`)
@@ -1473,7 +1475,7 @@ func restoreV3BlobLocations(ctx context.Context, source metadataQuerier, tx *sql
 	return rows.Err()
 }
 
-func restoreV3BlobPacks(ctx context.Context, source metadataQuerier, tx *sql.Tx) error {
+func restoreV3BlobPacks(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx) error {
 	rows, err := source.QueryContext(ctx, `SELECT
 		store_id,pack_id,entry_count,stored_bytes,created_at,scan_hash,
 		live_entries,live_stored_bytes,live_raw_bytes,max_live_stored_len,max_live_raw_len
@@ -1502,7 +1504,7 @@ func restoreV3BlobPacks(ctx context.Context, source metadataQuerier, tx *sql.Tx)
 	return rows.Err()
 }
 
-func restoreV3BlobPackEntries(ctx context.Context, source metadataQuerier, tx *sql.Tx) error {
+func restoreV3BlobPackEntries(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx) error {
 	rows, err := source.QueryContext(ctx, `SELECT
 		blob_hash,store_id,pack_id,pack_offset,stored_len,raw_len,flags,crc32c
 		FROM blob_pack_entries ORDER BY blob_hash,store_id`)
@@ -1538,7 +1540,7 @@ func resetImportedPhysicalCatalog(ctx context.Context, tx *sql.Tx) error {
 
 func restoreV090LooseLocations(
 	ctx context.Context,
-	source metadataQuerier,
+	source corestore.MetadataQuerier,
 	tx *sql.Tx,
 	storeID string,
 ) error {
@@ -1559,9 +1561,9 @@ func restoreV090LooseLocations(
 		if err := rows.Scan(&hash, &size); err != nil {
 			return fmt.Errorf("scanning v0.9.0 loose authority: %w", err)
 		}
-		if err := writeLooseLocationTx(ctx, tx, storeID, hash, BlobPhysical{
-			Encoding: looseEncodingRaw, StoredBytes: size,
-			PackEligible: size <= maxPackEligibleBytes,
+		if err := corestore.WriteLooseLocationTx(ctx, tx, storeID, hash, corestore.BlobPhysical{
+			Encoding: corestore.LooseEncodingRaw, StoredBytes: size,
+			PackEligible: size <= corestore.MaxPackEligibleBytes,
 		}); err != nil {
 			return err
 		}
@@ -1571,7 +1573,7 @@ func restoreV090LooseLocations(
 
 func restoreV2LooseLocations(
 	ctx context.Context,
-	source metadataQuerier,
+	source corestore.MetadataQuerier,
 	tx *sql.Tx,
 	storeID string,
 ) error {
@@ -1589,7 +1591,7 @@ func restoreV2LooseLocations(
 		if err := rows.Scan(&hash, &size, &encoding, &stored, &eligible); err != nil {
 			return fmt.Errorf("scanning schema-v2 loose authority: %w", err)
 		}
-		if err := writeLooseLocationTx(ctx, tx, storeID, hash, BlobPhysical{
+		if err := corestore.WriteLooseLocationTx(ctx, tx, storeID, hash, corestore.BlobPhysical{
 			Encoding: encoding, StoredBytes: stored, PackEligible: eligible,
 		}); err != nil {
 			return err
@@ -1600,7 +1602,7 @@ func restoreV2LooseLocations(
 
 func restoreReleasedPackRecords(
 	ctx context.Context,
-	source metadataQuerier,
+	source corestore.MetadataQuerier,
 	tx *sql.Tx,
 	storeID string,
 	release string,
@@ -1622,7 +1624,7 @@ func restoreReleasedPackRecords(
 			INSERT INTO blob_packs(store_id, pack_id, entry_count, stored_bytes, created_at)
 			VALUES(?, ?, ?, ?, ?)`,
 			storeID, record.PackID, record.EntryCount, record.StoredBytes,
-			record.CreatedAt.UTC().Format(timestampLayout)); err != nil {
+			record.CreatedAt.UTC().Format(corestore.TimestampLayout)); err != nil {
 			return nil, fmt.Errorf("restoring %s pack %s: %w", release, record.PackID, err)
 		}
 		packIDs = append(packIDs, record.PackID)
@@ -1635,7 +1637,7 @@ func restoreReleasedPackRecords(
 
 func restoreReleasedPackMappings(
 	ctx context.Context,
-	source metadataQuerier,
+	source corestore.MetadataQuerier,
 	tx *sql.Tx,
 	storeID string,
 	release string,

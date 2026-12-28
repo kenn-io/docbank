@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store/pgschema"
 )
 
@@ -16,11 +18,11 @@ func ImportPostgresMetadata(ctx context.Context, db *sql.DB, cfg pgschema.Config
 	if _, err := pgschema.Install(ctx, db, cfg); err != nil {
 		return err
 	}
-	s := &Store{db: db, writeDB: db, postgresSchema: cfg.Schema}
+	s := New(&corestore.Core{DB: db, WriteDB: db, PostgresSchema: cfg.Schema})
 	return s.ImportMetadata(ctx, input)
 }
 
-func insertPostgresHiddenFailure(ctx context.Context, tx *sql.Tx, v metadataHiddenFailure, postgres bool) error {
+func insertPostgresHiddenFailure(ctx context.Context, tx *sql.Tx, v photostore.MetadataHiddenFailure, postgres bool) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO photo_hidden_failures(failure_id,occurred_at)
 		OVERRIDING SYSTEM VALUE VALUES($1,$2)`, v.ID, v.OccurredAt)
 	return err
@@ -34,7 +36,7 @@ func (s *Store) refreshImportedCatalogsTx(ctx context.Context, tx *sql.Tx) error
 			node      int64
 		}
 		var members []member
-		if err := queryRows(ctx, tx, `SELECT file_id,node_id,COALESCE(asset_id,'') FROM photo_files
+		if err := corestore.QueryRows(ctx, tx, `SELECT file_id,node_id,COALESCE(asset_id,'') FROM photo_files
             WHERE file_id>$1 ORDER BY file_id LIMIT 100`, []any{after}, func(rows *sql.Rows) error {
 			var item member
 			if err := rows.Scan(&item.id, &item.node, &item.asset); err != nil {
@@ -50,7 +52,7 @@ func (s *Store) refreshImportedCatalogsTx(ctx context.Context, tx *sql.Tx) error
 		}
 		assets := map[string]bool{}
 		for _, item := range members {
-			if err := s.refreshPhotoTimelineTx(ctx, tx, item.node); err != nil {
+			if err := s.RefreshPhotoTimelineTx(ctx, tx, item.node); err != nil {
 				return err
 			}
 			if item.asset != "" {
@@ -59,7 +61,7 @@ func (s *Store) refreshImportedCatalogsTx(ctx context.Context, tx *sql.Tx) error
 			after = item.id
 		}
 		for asset := range assets {
-			if err := s.refreshPhotoAssetWorkTx(ctx, tx, asset); err != nil {
+			if err := s.RefreshPhotoAssetWorkTx(ctx, tx, asset); err != nil {
 				return err
 			}
 		}
@@ -68,7 +70,7 @@ func (s *Store) refreshImportedCatalogsTx(ctx context.Context, tx *sql.Tx) error
         SELECT c.candidate_id,e.value->>'evidence_id',e.value->>'content_version_id'
         FROM person_match_candidates c
         CROSS JOIN LATERAL jsonb_array_elements(convert_from(c.evidence_json,'UTF8')::jsonb) e(value)
-        WHERE c.reason=$1 AND e.value->>'evidence_kind'='face'`, personCandidateReasonFaceMatch); err != nil {
+        WHERE c.reason=$1 AND e.value->>'evidence_kind'='face'`, photostore.PersonCandidateReasonFaceMatch); err != nil {
 		return fmt.Errorf("restoring candidate face membership: %w", err)
 	}
 	return nil

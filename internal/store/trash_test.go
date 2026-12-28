@@ -10,6 +10,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestTrashDeleteUsesParentIndexSQLite(t *testing.T) {
@@ -26,7 +32,7 @@ func TestTrashDeleteUsesParentIndexSQLite(t *testing.T) {
 				s, err := Open(t.Context(), path)
 				require.NoError(t, err)
 				// Simulate a vault created before the trash-parent index existed.
-				_, err = s.db.ExecContext(t.Context(), "DROP INDEX IF EXISTS nodes_trash_parent")
+				_, err = s.DB.ExecContext(t.Context(), "DROP INDEX IF EXISTS nodes_trash_parent")
 				require.NoError(t, err)
 				require.NoError(t, s.Close())
 			}
@@ -44,7 +50,7 @@ func TestTrashDeleteUsesParentIndexSQLite(t *testing.T) {
 func TestRestoreFindsFilesByIDSQLite(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	plan := explainQueryPlan(t, s, s.restoreDescendantsSQL(), "2026-01-01T00:00:01Z", "[1,2,3]", s.RootID())
+	plan := explainQueryPlan(t, s, s.RestoreDescendantsSQL(), "2026-01-01T00:00:01Z", "[1,2,3]", s.RootID())
 	require.Contains(t, plan, "INTEGER PRIMARY KEY")
 	require.NotContains(t, plan, "nodes_trashed")
 }
@@ -65,7 +71,7 @@ func TestTrashAndRestoreRoundTrip(t *testing.T) {
 
 	// Subtree is gone from live views.
 	_, err = s.NodeByPath(ctx, "/docs")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	trashedChild, err := s.NodeByID(ctx, f.ID)
 	require.NoError(t, err)
 	assert.NotNil(t, trashedChild.TrashedAt)
@@ -111,7 +117,7 @@ func TestRestoreChoosesFirstAvailableExactName(t *testing.T) {
 			ctx := t.Context()
 			node, err := s.CreateFile(ctx, s.RootID(), tc.original, fakeHash("a1"), 1, "text/plain")
 			require.NoError(t, err)
-			_, _, err = s.Trash(ctx, node.ID, UnconditionalRev)
+			_, _, err = s.Trash(ctx, node.ID, corestore.UnconditionalRev)
 			require.NoError(t, err)
 			for i, name := range tc.occupied {
 				if i%2 == 0 {
@@ -125,14 +131,14 @@ func TestRestoreChoosesFirstAvailableExactName(t *testing.T) {
 			// the chosen name in the restore destination.
 			old, err := s.Mkdir(ctx, s.RootID(), tc.want)
 			require.NoError(t, err)
-			_, _, err = s.Trash(ctx, old.ID, UnconditionalRev)
+			_, _, err = s.Trash(ctx, old.ID, corestore.UnconditionalRev)
 			require.NoError(t, err)
 			other, err := s.Mkdir(ctx, s.RootID(), "other")
 			require.NoError(t, err)
 			_, err = s.Mkdir(ctx, other.ID, tc.want)
 			require.NoError(t, err)
 
-			restored, path, err := s.Restore(ctx, node.ID, UnconditionalRev)
+			restored, path, err := s.Restore(ctx, node.ID, corestore.UnconditionalRev)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, restored.Name)
 			assert.Equal(t, "/"+tc.want, path)
@@ -150,14 +156,14 @@ func TestRestoreNameCollisionHonorsCanceledSearch(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.Mkdir(t.Context(), s.RootID(), "report (2).pdf")
 	require.NoError(t, err)
-	tx, err := s.writeDB.BeginTx(t.Context(), nil)
+	tx, err := s.WriteDB.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, tx.Rollback()) }()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	// Keep the transaction alive: both point probes succeed, but the longer
 	// suffix search must use the caller's canceled context.
-	_, err = nextFreeNameTx(ctx, tx, s.RootID(), "report.pdf")
+	_, err = auditstore.NextFreeNameTx(ctx, tx, s.RootID(), "report.pdf")
 	require.ErrorIs(t, err, context.Canceled)
 }
 
@@ -181,7 +187,7 @@ func TestNestedTrashRestoreKeepsEarlierTrash(t *testing.T) {
 	_, _, err = s.Restore(ctx, docs.ID, -1)
 	require.NoError(t, err)
 	_, err = s.NodeByPath(ctx, "/docs/inner")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	// inner is still restorable on its own.
 	_, _, err = s.Restore(ctx, inner.ID, -1)
@@ -194,7 +200,7 @@ func TestNestedTrashRestoreKeepsEarlierTrash(t *testing.T) {
 // for "the original parent no longer exists".
 func deleteTrashRoot(t *testing.T, s *Store, id int64) {
 	t.Helper()
-	_, err := s.db.ExecContext(t.Context(), `DELETE FROM nodes WHERE id = ?`, id)
+	_, err := s.DB.ExecContext(t.Context(), `DELETE FROM nodes WHERE id = ?`, id)
 	require.NoError(t, err)
 }
 
@@ -228,14 +234,14 @@ func TestTrashGuards(t *testing.T) {
 	ctx := t.Context()
 
 	_, _, err := s.Trash(ctx, s.RootID(), -1)
-	require.ErrorIs(t, err, ErrIsRoot)
+	require.ErrorIs(t, err, corestore.ErrIsRoot)
 
 	docs, err := s.Mkdir(ctx, s.RootID(), "docs")
 	require.NoError(t, err)
 	_, _, err = s.Trash(ctx, docs.ID, -1)
 	require.NoError(t, err)
 	_, _, err = s.Trash(ctx, docs.ID, -1)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	// Restore of a non-trash-root child is refused.
 	inner, err := s.Mkdir(ctx, s.RootID(), "x")
@@ -245,7 +251,7 @@ func TestTrashGuards(t *testing.T) {
 	_, _, err = s.Trash(ctx, inner.ID, -1)
 	require.NoError(t, err)
 	_, _, err = s.Restore(ctx, leaf.ID, -1)
-	assert.ErrorIs(t, err, ErrNotTrashed)
+	assert.ErrorIs(t, err, corestore.ErrNotTrashed)
 }
 
 func TestTrashPath(t *testing.T) {
@@ -267,7 +273,7 @@ func TestTrashPath(t *testing.T) {
 
 	// Gone from the live tree; restorable as a trash root.
 	_, err = s.NodeByPath(ctx, "/docs")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	roots, err := s.TrashedRoots(ctx)
 	require.NoError(t, err)
 	require.Len(t, roots, 1)
@@ -275,9 +281,9 @@ func TestTrashPath(t *testing.T) {
 
 	// The root and no-longer-resolving paths are refused.
 	_, _, err = s.TrashPath(ctx, "/")
-	require.ErrorIs(t, err, ErrIsRoot)
+	require.ErrorIs(t, err, corestore.ErrIsRoot)
 	_, _, err = s.TrashPath(ctx, "/docs")
-	assert.ErrorIs(t, err, ErrNotFound)
+	assert.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestTrashedRootsPageIsBounded(t *testing.T) {
@@ -320,7 +326,7 @@ func TestTrashedRootsAfterConcurrentChanges(t *testing.T) {
 		_, _, err = s.Trash(ctx, node.ID, node.Revision)
 		require.NoError(t, err)
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE nodes SET trashed_at = $1 WHERE trash_name IS NOT NULL`, "2026-01-01T00:00:00.000000000Z")
+	_, err := s.DB.ExecContext(ctx, `UPDATE nodes SET trashed_at = $1 WHERE trash_name IS NOT NULL`, "2026-01-01T00:00:00.000000000Z")
 	require.NoError(t, err)
 	first, _, err := s.TrashedRootsPage(ctx, 2, 0)
 	require.NoError(t, err)
@@ -386,9 +392,9 @@ func TestTrashEmpty(t *testing.T) {
 	require.ElementsMatch(t, []int64{a.ID, child.ID}, []int64{changes[0].NodeID, changes[1].NodeID})
 	// Subtree rows are gone (cascade), blob row remains (GC's job).
 	var nodeCount, blobCount int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes`).Scan(&nodeCount))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes`).Scan(&nodeCount))
 	assert.Equal(t, 1, nodeCount) // just the root
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM blobs`).Scan(&blobCount))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM blobs`).Scan(&blobCount))
 	assert.Equal(t, 1, blobCount)
 }
 
@@ -396,29 +402,29 @@ func TestTrashEmpty(t *testing.T) {
 func checkTrashEmptyRetainsHeldVersions(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
-	for name, hold := range map[string]func(*testing.T, *Store, Node){
-		"recording": func(t *testing.T, s *Store, n Node) {
+	for name, hold := range map[string]func(*testing.T, *Store, corestore.Node){
+		"recording": func(t *testing.T, s *Store, n corestore.Node) {
 			t.Helper()
 			version, err := s.ContentVersionByID(t.Context(), n.CurrentVersionID)
 			require.NoError(t, err)
 			source := testSHA256([]byte("held-recording"))
-			request := MediaPublicationRequest{Operation: testMediaOperation("submit_supplied_media", "operator"),
+			request := processingstore.MediaPublicationRequest{Operation: testMediaOperation("submit_supplied_media", "operator"),
 				SourceID: source, ContentVersion: version, CaptureJSON: "{}",
-				Occurrence: MediaOccurrenceInput{SourceID: source, Principal: "operator", Ref: "ref", Revision: "1", MessageJSON: "{}"}}
+				Occurrence: processingstore.MediaOccurrenceInput{SourceID: source, Principal: "operator", Ref: "ref", Revision: "1", MessageJSON: "{}"}}
 			request.Operation.SourceID = source
 			_, err = s.RetainSuppliedMedia(t.Context(), request)
 			require.NoError(t, err)
 		},
-		"package": func(t *testing.T, s *Store, n Node) {
+		"package": func(t *testing.T, s *Store, n corestore.Node) {
 			t.Helper()
 			const occurrence = "11111111-1111-4111-8111-111111111111"
-			_, err := s.SealCollectionSnapshot(t.Context(), SnapshotSealRequest{SnapshotID: uuid.New().String(),
-				Members: []CollectionSnapshotMember{{Ordinal: 1, OccurrenceID: occurrence, NodeID: n.ID,
+			_, err := s.SealCollectionSnapshot(t.Context(), productionstore.SnapshotSealRequest{SnapshotID: uuid.New().String(),
+				Members: []querystore.CollectionSnapshotMember{{Ordinal: 1, OccurrenceID: occurrence, NodeID: n.ID,
 					ContentVersionID: n.CurrentVersionID, BlobSHA256: n.BlobHash, Size: n.Size, FamilyID: occurrence,
 					FamilyOrder: 1, DisplayName: n.Name, FrozenFieldsJSON: "{}", DocumentKind: "other"}}})
 			require.NoError(t, err)
 		},
-		"export": func(t *testing.T, s *Store, n Node) {
+		"export": func(t *testing.T, s *Store, n corestore.Node) {
 			t.Helper()
 			_, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(),
 				Kind: "explicit", Members: []bundle.Member{{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}}}, nil)
@@ -436,7 +442,7 @@ func checkTrashEmptyRetainsHeldVersions(t *testing.T, open func(*testing.T) *Sto
 			require.NoError(t, err)
 			hold(t, s, protected)
 			for _, id := range []int64{folder.ID, unrelated.ID} {
-				_, _, err = s.Trash(ctx, id, UnconditionalRev)
+				_, _, err = s.Trash(ctx, id, corestore.UnconditionalRev)
 				require.NoError(t, err)
 			}
 
@@ -451,7 +457,7 @@ func checkTrashEmptyRetainsHeldVersions(t *testing.T, open func(*testing.T) *Sto
 			_, err = s.NodeByID(ctx, protected.ID)
 			require.NoError(t, err)
 			_, err = s.NodeByID(ctx, unrelated.ID)
-			require.ErrorIs(t, err, ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 		})
 	}
 }
@@ -463,7 +469,7 @@ func TestTrashEmptyRemovesProcessedDocumentRenditionAttachment(t *testing.T) {
 	profile := catalogProcessingProfile(t, false)
 	build := catalogRenditionBuild(s, profile)
 	require.NoError(t, s.StageRenditionBuild(ctx, build))
-	attachment := RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(),
 		ContentVersionID: versions[0], BuildID: build.ID, Profile: profile,
 		AttachedAt: "2026-08-24T15:10:00.000000000Z",
@@ -479,9 +485,9 @@ func TestTrashEmptyRemovesProcessedDocumentRenditionAttachment(t *testing.T) {
 	assert.Equal(t, int64(1), report.Deleted)
 
 	var attachments, heads, builds int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_attachments`).Scan(&attachments))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_heads`).Scan(&heads))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&builds))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_attachments`).Scan(&attachments))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_heads`).Scan(&heads))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&builds))
 	assert.Equal(t, []int{0, 0, 1}, []int{attachments, heads, builds},
 		"permanent document deletion revokes version authority while immutable builds remain for GC")
 }
@@ -528,7 +534,7 @@ func TestTrashEmptyRemovesRenditionAttachment(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), receipt.Deleted)
 	_, err = s.ActiveRendition(t.Context(), versions[0], profiles[0].Fingerprint)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestTrashEmptyAdvancesAffectedTagRevisionsOnce(t *testing.T) {
@@ -591,8 +597,8 @@ func TestTrashEmptyWholeSecondTimestamp(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = s.Trash(ctx, d.ID, -1)
 	require.NoError(t, err)
-	stamp := time.Now().UTC().Add(-time.Hour).Truncate(time.Second).Format(timestampLayout)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET trashed_at = ? WHERE id = ?`, stamp, d.ID)
+	stamp := time.Now().UTC().Add(-time.Hour).Truncate(time.Second).Format(corestore.TimestampLayout)
+	_, err = s.DB.ExecContext(t.Context(), `UPDATE nodes SET trashed_at = ? WHERE id = ?`, stamp, d.ID)
 	require.NoError(t, err)
 
 	rep, err := s.TrashEmpty(ctx, time.Hour, true)
@@ -645,7 +651,7 @@ func TestTrashEmptyRetainsCheckoutAndDeletesUnrelatedRoots(t *testing.T) {
 	require.NoError(t, err)
 	asset, lookupErr := s.PhotoAssetForNode(ctx, protected.ID)
 	require.NoError(t, lookupErr)
-	checkout, operation, _, createErr := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
+	checkout, operation, _, createErr := s.CreatePhotoCheckout(ctx, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
 	require.NoError(t, createErr)
 	err = s.FinishPhotoCheckout(ctx, checkout.ID, operation.ID, StorageOperationCompleted, `{}`, "", time.Time{})
 	require.NoError(t, err)
@@ -667,5 +673,5 @@ func TestTrashEmptyRetainsCheckoutAndDeletesUnrelatedRoots(t *testing.T) {
 	_, err = s.NodeByID(ctx, protected.ID)
 	require.NoError(t, err)
 	_, err = s.NodeByID(ctx, unrelated.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }

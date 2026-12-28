@@ -5,18 +5,22 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // Build a real local body receipt from the MIME selection, without a provider.
-func stageEmailBodyForTest(t *testing.T, s *Store, view EmailMetadataView) EmailBodyPublication {
+func stageEmailBodyForTest(t *testing.T, s *Store, view photostore.EmailMetadataView) peoplestore.EmailBodyPublication {
 	t.Helper()
 	publication, _ := stageEmailBodyWithTextForTest(t, s, view)
 	return publication
 }
 
-func stageEmailBodyWithTextForTest(t *testing.T, s *Store, view EmailMetadataView) (EmailBodyPublication, []byte) {
+func stageEmailBodyWithTextForTest(t *testing.T, s *Store, view photostore.EmailMetadataView) (peoplestore.EmailBodyPublication, []byte) {
 	t.Helper()
-	profile, err := emailBodyProfileRecord(view.Evidence.Recipe)
+	profile, err := photostore.EmailBodyProfileRecord(view.Evidence.Recipe)
 	require.NoError(t, err)
 	p, err := document.EmailBodyProfileV1(view.Evidence.Recipe)
 	require.NoError(t, err)
@@ -33,7 +37,7 @@ func stageEmailBodyWithTextForTest(t *testing.T, s *Store, view EmailMetadataVie
 	require.NoError(t, err)
 	rendition, err := document.BuildRenditionV1(evidence, rp)
 	require.NoError(t, err)
-	path, body := emailSelectedBody(view.Evidence)
+	path, body := photostore.EmailSelectedBody(view.Evidence)
 	require.NotNil(t, path)
 	require.NotNil(t, body)
 	recipe, err := document.EmailBodyRecipeFingerprint(view.Evidence.Recipe)
@@ -51,26 +55,26 @@ func stageEmailBodyWithTextForTest(t *testing.T, s *Store, view EmailMetadataVie
 	require.NoError(t, err)
 	authorization, err := document.EmailBodyAuthorizationChecksum(view.Version.BlobHash, view.Version.Size, recipe)
 	require.NoError(t, err)
-	build := RenditionBuildRecord{ID: id, VaultID: s.VaultID(), SourceSHA256: view.Version.BlobHash,
+	build := processingstore.RenditionBuildRecord{ID: id, VaultID: s.VaultID(), SourceSHA256: view.Version.BlobHash,
 		RenditionRequestFingerprint: profile.RenditionRequestFingerprint, EvidenceLexicalFingerprint: profile.EvidenceLexicalFingerprint,
 		CapturedArtifactPolicy: []byte(catalogCapturedPolicy), CapturedArtifactPolicyFingerprint: testSHA256([]byte(catalogCapturedPolicy)),
 		AuthorizationChecksum: authorization, ProviderOperationID: operation, ProviderReceipt: raw,
 		EvidenceChecksum: evidenceHash, RenditionChecksum: rendition.Checksum, MarkdownChecksum: rendition.MarkdownChecksum,
-		Completeness: rendition.Completeness, CompletedAt: nowRFC3339(), DeclaredArtifactCount: 2}
+		Completeness: rendition.Completeness, CompletedAt: corestore.NowRFC3339(), DeclaredArtifactCount: 2}
 	for _, a := range []struct {
 		role string
 		data []byte
 	}{{"normalized_evidence", evidenceBytes}, {"sanitized_markdown", rendition.Markdown}} {
 		hash := testSHA256(a.data)
 		size := int64(len(a.data))
-		require.NoError(t, s.RecordRenditionBlob(t.Context(), hash, size, BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: size}))
-		build.Artifacts = append(build.Artifacts, RenditionArtifactRecord{ID: testSHA256([]byte(id + a.role)), Role: a.role, BlobHash: hash, Checksum: hash, Size: size, State: RenditionArtifactVerified})
+		require.NoError(t, s.RecordRenditionBlob(t.Context(), hash, size, corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: size}))
+		build.Artifacts = append(build.Artifacts, processingstore.RenditionArtifactRecord{ID: testSHA256([]byte(id + a.role)), Role: a.role, BlobHash: hash, Checksum: hash, Size: size, State: processingstore.RenditionArtifactVerified})
 	}
 	for _, u := range rendition.Units {
-		build.Units = append(build.Units, RenditionUnitRecord{ID: u.ID, EvidenceUnitID: u.EvidenceUnitID, Order: u.Order, Checksum: u.Checksum, HeadingPath: u.HeadingPath, Locator: u.Locator})
+		build.Units = append(build.Units, processingstore.RenditionUnitRecord{ID: u.ID, EvidenceUnitID: u.EvidenceUnitID, Order: u.Order, Checksum: u.Checksum, HeadingPath: u.HeadingPath, Locator: u.Locator})
 	}
 	for _, seg := range rendition.LexicalSegments {
-		build.LexicalSegments = append(build.LexicalSegments, RenditionLexicalSegmentRecord{ID: seg.ID, UnitID: seg.UnitID, Order: seg.Order, CharStart: seg.CharStart, CharEnd: seg.CharEnd, Checksum: seg.Checksum, Text: seg.Text})
+		build.LexicalSegments = append(build.LexicalSegments, processingstore.RenditionLexicalSegmentRecord{ID: seg.ID, UnitID: seg.UnitID, Order: seg.Order, CharStart: seg.CharStart, CharEnd: seg.CharEnd, Checksum: seg.Checksum, Text: seg.Text})
 	}
 	for _, w := range rendition.Warnings {
 		build.Warnings = append(build.Warnings, w.Code)
@@ -79,9 +83,9 @@ func stageEmailBodyWithTextForTest(t *testing.T, s *Store, view EmailMetadataVie
 	// Re-observation retains the first build's completion time.
 	build.CompletedAt = "2099-01-01T00:00:00.000000000Z"
 	require.NoError(t, s.StageEmailBodyBuild(t.Context(), build))
-	a := RenditionAttachmentRecord{ID: RenditionAttachmentID(id, view.Version.ID, profile.Fingerprint), VaultID: s.VaultID(), ContentVersionID: view.Version.ID, BuildID: id, Profile: profile, AttachedAt: nowRFC3339()}
-	return EmailBodyPublication{EmailAttachmentID: view.Attachment.ID, PartPath: *path, BodyRecipeFingerprint: recipe, RenditionAttachment: a,
-		RenditionHead: RenditionHeadRecord{ContentVersionID: a.ContentVersionID, ProcessingProfileFingerprint: profile.Fingerprint, AttachmentID: a.ID, PublishedAt: a.AttachedAt}}, rendition.Markdown
+	a := processingstore.RenditionAttachmentRecord{ID: processingstore.RenditionAttachmentID(id, view.Version.ID, profile.Fingerprint), VaultID: s.VaultID(), ContentVersionID: view.Version.ID, BuildID: id, Profile: profile, AttachedAt: corestore.NowRFC3339()}
+	return peoplestore.EmailBodyPublication{EmailAttachmentID: view.Attachment.ID, PartPath: *path, BodyRecipeFingerprint: recipe, RenditionAttachment: a,
+		RenditionHead: corestore.RenditionHeadRecord{ContentVersionID: a.ContentVersionID, ProcessingProfileFingerprint: profile.Fingerprint, AttachmentID: a.ID, PublishedAt: a.AttachedAt}}, rendition.Markdown
 }
 
 func checkEmailBodyPublication(t *testing.T, open func(*testing.T) *Store) {
@@ -109,10 +113,10 @@ func checkEmailBodyPublication(t *testing.T, open func(*testing.T) *Store) {
 	require.Equal(t, `Chosen synthetic body\.`, active.Build.LexicalSegments[0].Text)
 	require.NotEqual(t, "2099-01-01T00:00:00.000000000Z", active.Build.CompletedAt)
 	checkRetentionMetadata(t, s)
-	report, err := s.PurgeDerivatives(t.Context(), PurgeRequest{BuildIDs: []string{publication.RenditionAttachment.BuildID}})
+	report, err := s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{BuildIDs: []string{publication.RenditionAttachment.BuildID}})
 	require.NoError(t, err)
 	require.Equal(t, 1, report.RemovedBuilds)
 	_, err = s.PublishEmailBody(t.Context(), publication)
-	require.ErrorIs(t, err, ErrEmailDerivativeSuppressed)
+	require.ErrorIs(t, err, photostore.ErrEmailDerivativeSuppressed)
 	checkRetentionMetadata(t, s)
 }

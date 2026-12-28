@@ -8,7 +8,8 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 // DocumentEventCatalog is the minimal durable catalog used by the timeline
@@ -17,16 +18,16 @@ type DocumentEventCatalog interface {
 	EnsureDocumentEventRecipe(ctx context.Context, fingerprint string) error
 	MissingDocumentEventTargetsAfter(
 		ctx context.Context, fingerprint, after string, limit int,
-	) ([]store.DocumentEventTarget, error)
+	) ([]peoplestore.DocumentEventTarget, error)
 	LoadDocumentEventEvidence(
-		ctx context.Context, target store.DocumentEventTarget,
-	) (store.DocumentEventEvidenceSnapshot, error)
+		ctx context.Context, target peoplestore.DocumentEventTarget,
+	) (peoplestore.DocumentEventEvidenceSnapshot, error)
 	PublishDocumentEvents(
-		ctx context.Context, target store.DocumentEventTarget,
+		ctx context.Context, target peoplestore.DocumentEventTarget,
 		fingerprint, inputsSHA256 string, canonical []byte,
-	) (store.DocumentEventGeneration, error)
+	) (peoplestore.DocumentEventGeneration, error)
 	RecordDocumentEventAttempt(
-		ctx context.Context, target store.DocumentEventTarget,
+		ctx context.Context, target peoplestore.DocumentEventTarget,
 		inputsSHA256, state string, diagnostics []byte,
 	) error
 	RefreshDocumentEventBuilds(ctx context.Context) error
@@ -39,7 +40,7 @@ type DocumentEventCatalog interface {
 func BackfillDocumentEventTargets(
 	ctx context.Context,
 	catalog DocumentEventCatalog,
-	targets []store.DocumentEventTarget,
+	targets []peoplestore.DocumentEventTarget,
 ) (int, error) {
 	completed := 0
 	var targetErrors error
@@ -65,8 +66,8 @@ func BackfillDocumentEventTargets(
 func prepareDocumentEventTarget(
 	ctx context.Context,
 	catalog DocumentEventCatalog,
-	target store.DocumentEventTarget,
-) (*store.DocumentEventPublication, error) {
+	target peoplestore.DocumentEventTarget,
+) (*peoplestore.DocumentEventPublication, error) {
 	snapshot, err := catalog.LoadDocumentEventEvidence(ctx, target)
 	if err != nil {
 		state, terminal := documentEventTerminalState(err, snapshot.InputsSHA256)
@@ -81,7 +82,7 @@ func prepareDocumentEventTarget(
 	record, _, err := DeriveDocumentEvents(snapshot)
 	if err != nil {
 		state := "failed"
-		if errors.Is(err, store.ErrDocumentEventEvidenceUnavailable) {
+		if errors.Is(err, peoplestore.ErrDocumentEventEvidenceUnavailable) {
 			state = "unavailable"
 		}
 		return nil, catalog.RecordDocumentEventAttempt(
@@ -94,17 +95,17 @@ func prepareDocumentEventTarget(
 			ctx, target, snapshot.InputsSHA256, "failed", []byte("[]"),
 		)
 	}
-	return &store.DocumentEventPublication{Target: target, InputsSHA256: snapshot.InputsSHA256, Canonical: canonical}, nil
+	return &peoplestore.DocumentEventPublication{Target: target, InputsSHA256: snapshot.InputsSHA256, Canonical: canonical}, nil
 }
 
 func documentEventTerminalState(err error, inputsSHA256 string) (string, bool) {
 	if inputsSHA256 == "" {
 		return "", false
 	}
-	if errors.Is(err, store.ErrSourceMetadataCorrupt) {
+	if errors.Is(err, photostore.ErrSourceMetadataCorrupt) {
 		return "failed", true
 	}
-	if errors.Is(err, store.ErrDocumentEventEvidenceUnavailable) {
+	if errors.Is(err, peoplestore.ErrDocumentEventEvidenceUnavailable) {
 		return "unavailable", true
 	}
 	return "", false
@@ -116,29 +117,29 @@ func NewDocumentEventBackfill(
 	catalog DocumentEventCatalog,
 	mutate func(context.Context, func() error) error,
 	logger *slog.Logger,
-) *Backfill[store.DocumentEventTarget] {
+) *Backfill[peoplestore.DocumentEventTarget] {
 	underGate := func(ctx context.Context, fn func() error) error {
 		if mutate == nil {
 			return fn()
 		}
 		return mutate(ctx, fn)
 	}
-	backfill := &Backfill[store.DocumentEventTarget]{
+	backfill := &Backfill[peoplestore.DocumentEventTarget]{
 		Name: "document-events", Page: 25, IdleDelay: time.Second,
 		Mutate: mutate, Logger: logger,
-		Key: func(target store.DocumentEventTarget) string {
+		Key: func(target peoplestore.DocumentEventTarget) string {
 			return target.ContentVersionID
 		},
-		Process: func(ctx context.Context, target store.DocumentEventTarget) error {
+		Process: func(ctx context.Context, target peoplestore.DocumentEventTarget) error {
 			_, err := BackfillDocumentEventTargets(
-				ctx, catalog, []store.DocumentEventTarget{target},
+				ctx, catalog, []peoplestore.DocumentEventTarget{target},
 			)
 			return err
 		},
 	}
 	// Progress counts retained versions; limit that scan during large rebuilds.
 	var lastBuildRefresh time.Time
-	backfill.List = func(ctx context.Context, after string, limit int) ([]store.DocumentEventTarget, error) {
+	backfill.List = func(ctx context.Context, after string, limit int) ([]peoplestore.DocumentEventTarget, error) {
 		if err := underGate(ctx, func() error {
 			return catalog.EnsureDocumentEventRecipe(ctx, DocumentEventsDeriverFingerprint)
 		}); err != nil {
@@ -162,12 +163,12 @@ func NewDocumentEventBackfill(
 type restoreEventCatalog interface {
 	DocumentEventCatalog
 	BumpDocumentEventInputEpoch(ctx context.Context, fingerprint string) (int64, error)
-	PublishDocumentEventPage(ctx context.Context, fingerprint string, page []store.DocumentEventPublication) error
-	DocumentEventRebuildCoverage(ctx context.Context) (store.DocumentEventCoverage, error)
+	PublishDocumentEventPage(ctx context.Context, fingerprint string, page []peoplestore.DocumentEventPublication) error
+	DocumentEventRebuildCoverage(ctx context.Context) (peoplestore.DocumentEventCoverage, error)
 }
 
-func publishRestorePage(ctx context.Context, catalog restoreEventCatalog, targets []store.DocumentEventTarget) error {
-	page := make([]store.DocumentEventPublication, 0, len(targets))
+func publishRestorePage(ctx context.Context, catalog restoreEventCatalog, targets []peoplestore.DocumentEventTarget) error {
+	page := make([]peoplestore.DocumentEventPublication, 0, len(targets))
 	for _, target := range targets {
 		item, err := prepareDocumentEventTarget(ctx, catalog, target)
 		if err != nil {
@@ -201,7 +202,7 @@ func RebuildDocumentEvents(ctx context.Context, catalog restoreEventCatalog) err
 	return nil
 }
 
-func documentEventRestoreIncomplete(coverage store.DocumentEventCoverage) bool {
+func documentEventRestoreIncomplete(coverage peoplestore.DocumentEventCoverage) bool {
 	return coverage.Pending+coverage.Failed != 0
 }
 

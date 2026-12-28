@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
 	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -29,7 +31,7 @@ func TestAuditedInScopeMoveRecordsDescendantPathsAndRoundTrips(t *testing.T) {
 	assert.Equal(t, "Renamed", moved.Name)
 	assert.Equal(t, work.Revision+1, moved.Revision)
 	_, err = s.NodeByPath(t.Context(), "/Projects/Work")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	resolvedChild := mustNodeAt(t, s, "/Projects/Archive/Renamed/child.txt")
 	assert.Equal(t, child.ID, resolvedChild.ID)
 	assert.Equal(t, child.Revision, resolvedChild.Revision)
@@ -39,13 +41,13 @@ func TestAuditedInScopeMoveRecordsDescendantPathsAndRoundTrips(t *testing.T) {
 	assert.Equal(t, archive.Revision+1, updatedArchive.Revision)
 
 	var sequence, records int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT operation_sequence_high_water FROM audit_authority),
 		(SELECT COUNT(*) FROM audit_records)`).Scan(&sequence, &records))
 	assert.Equal(t, int64(2), sequence)
 	assert.Equal(t, int64(15), records)
 	var raw []byte
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT record_json FROM audit_records WHERE kind='path_effect_list'`,
 	).Scan(&raw))
 	effectList, err := audit.UnmarshalJSONRecord(raw)
@@ -70,7 +72,7 @@ func TestAuditedInScopeRenameRecordsOnePathEffect(t *testing.T) {
 	assert.Equal(t, "renamed.txt", renamed.Name)
 	require.NoError(t, s.ValidateMetadata(t.Context()))
 	var effects int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT json_array_length(
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT json_array_length(
 		json_extract(record_json, '$.fields.effects'))
 		FROM audit_records WHERE kind='path_effect_list'`).Scan(&effects))
 	assert.Equal(t, int64(1), effects)
@@ -93,7 +95,7 @@ func TestAuditedBatchMoveRecordsOneAtomicFinalTopology(t *testing.T) {
 	require.NoError(t, s.ValidateMetadata(t.Context()))
 
 	var sequence, moveMutations int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT operation_sequence_high_water FROM audit_authority),
 		(SELECT COUNT(*) FROM audit_records WHERE kind='canonical_mutation')`,
 	).Scan(&sequence, &moveMutations))
@@ -134,11 +136,11 @@ func TestAuditedMoveRejectsRetainedTrashOriginPathChange(t *testing.T) {
 	_, _, err := s.Move(
 		t.Context(), projects.ID, s.RootID(), "RenamedProjects", projects.Revision,
 	)
-	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 	require.ErrorContains(t, err, "trash-origin paths")
 	mustNodeAt(t, s, "/Projects")
 	var sequence int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT operation_sequence_high_water FROM audit_authority`,
 	).Scan(&sequence))
 	assert.Equal(t, int64(1), sequence)
@@ -147,7 +149,7 @@ func TestAuditedMoveRejectsRetainedTrashOriginPathChange(t *testing.T) {
 func TestReplayedAuditTopologyRejectsImpossibleIntermediateState(t *testing.T) {
 	t.Parallel()
 	s := newAuditedMoveStore(t)
-	topology, err := audithistory.CurrentAuditTopology(t.Context(), s.db)
+	topology, err := audithistory.CurrentAuditTopology(t.Context(), s.DB)
 	require.NoError(t, err)
 	report := mustNodeAt(t, s, "/Projects/report.txt")
 
@@ -182,7 +184,7 @@ func TestAuditedMoveRefusesMembershipAndWitnessBoundaryCrossings(t *testing.T) {
 	empty := mustNodeAt(t, s, "/Empty")
 
 	_, _, err := s.Move(t.Context(), report.ID, empty.ID, report.Name, report.Revision)
-	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 	unchanged := mustNode(t, s, report.ID)
 	assert.Equal(t, report, unchanged)
 
@@ -191,7 +193,7 @@ func TestAuditedMoveRefusesMembershipAndWitnessBoundaryCrossings(t *testing.T) {
 	movedOutside, _, err := s.Move(
 		t.Context(), outside.ID, projects.ID, outside.Name, outside.Revision,
 	)
-	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 	assert.Zero(t, movedOutside)
 }
 
@@ -200,7 +202,7 @@ func TestAuditedMoveRollsBackTreeAndHistory(t *testing.T) {
 	s := newAuditedMoveStore(t)
 	work := mustNodeAt(t, s, "/Projects/Work")
 	archive := mustNodeAt(t, s, "/Projects/Archive")
-	mustExec(t, s.db, `CREATE TRIGGER reject_audit_move_scope_advance
+	mustExec(t, s.DB, `CREATE TRIGGER reject_audit_move_scope_advance
 		BEFORE UPDATE ON audit_scopes BEGIN
 		SELECT RAISE(ABORT, 'forced audit move failure'); END`)
 
@@ -210,7 +212,7 @@ func TestAuditedMoveRollsBackTreeAndHistory(t *testing.T) {
 	unchanged := mustNodeAt(t, s, "/Projects/Work/child.txt")
 	assert.Equal(t, work.ID, *unchanged.ParentID)
 	var sequence, records int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT operation_sequence_high_water FROM audit_authority),
 		(SELECT COUNT(*) FROM audit_records)`).Scan(&sequence, &records))
 	assert.Equal(t, int64(1), sequence)
@@ -263,7 +265,7 @@ func TestAuditedBatchMoveRecordsDescendantPaths(t *testing.T) {
 			resolved := mustNodeAt(t, s, childPath)
 			assert.Equal(t, child.ID, resolved.ID)
 			var raw []byte
-			require.NoError(t, s.db.QueryRowContext(t.Context(),
+			require.NoError(t, s.DB.QueryRowContext(t.Context(),
 				`SELECT record_json FROM audit_records WHERE kind='path_effect_list'`).Scan(&raw))
 			effectList, err := audit.UnmarshalJSONRecord(raw)
 			require.NoError(t, err)
@@ -301,10 +303,10 @@ func TestAuditedBatchMoveRejectsLaterItemAboveTrashOrigin(t *testing.T) {
 		{SourcePath: "/first", DestinationPath: "/renamed-first"},
 		{SourcePath: "/second", DestinationPath: "/renamed-second"},
 	})
-	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 	require.ErrorContains(t, err, fmt.Sprintf("moving node %d would change retained trash-origin paths", second.ID))
 	var sequence int64
-	require.NoError(t, s.db.QueryRowContext(ctx,
+	require.NoError(t, s.DB.QueryRowContext(ctx,
 		`SELECT operation_sequence_high_water FROM audit_authority`).Scan(&sequence))
 	assert.Equal(t, int64(1), sequence)
 	unchanged := mustNodeAt(t, s, "/first")
@@ -331,10 +333,10 @@ func TestAuditTrashOriginTopologyMatchesFullReplay(t *testing.T) {
 				ctx := t.Context()
 				projects := mustNodeAt(t, s, "/Projects")
 				var oldFileID int64
-				require.NoError(t, s.db.QueryRowContext(ctx,
+				require.NoError(t, s.DB.QueryRowContext(ctx,
 					`SELECT id FROM nodes WHERE trash_parent=$1 AND trash_name='old.bin'`, projects.ID,
 				).Scan(&oldFileID))
-				_, _, err := s.Restore(ctx, oldFileID, UnconditionalRev)
+				_, _, err := s.Restore(ctx, oldFileID, corestore.UnconditionalRev)
 				require.NoError(t, err)
 				work := mustNodeAt(t, s, "/Projects/Work")
 				child := mustNodeAt(t, s, "/Projects/Work/child.txt")
@@ -343,23 +345,23 @@ func TestAuditTrashOriginTopologyMatchesFullReplay(t *testing.T) {
 				if state == "inherited bridge" {
 					inner := mustDir(t, s, work.ID, "Inner")
 					innerID = inner.ID
-					mustMove(t, s, child.ID, inner.ID, child.Name, UnconditionalRev)
+					mustMove(t, s, child.ID, inner.ID, child.Name, corestore.UnconditionalRev)
 				}
 				if state != "no trash" && state != "outside scope" && state != "inherited trash" {
-					mustTrash(t, s, child.ID, UnconditionalRev)
+					mustTrash(t, s, child.ID, corestore.UnconditionalRev)
 				}
 				if state == "nested trash" || state == "inherited bridge" || state == "inherited trash" || state == "unknown ancestor" {
-					mustTrash(t, s, work.ID, UnconditionalRev)
+					mustTrash(t, s, work.ID, corestore.UnconditionalRev)
 				}
 
-				tx, err := s.db.BeginTx(ctx, nil)
+				tx, err := s.DB.BeginTx(ctx, nil)
 				require.NoError(t, err)
 				defer func() { require.NoError(t, tx.Rollback()) }()
 				switch state {
 				case "outside scope":
-					outside, lookupErr := s.nodeByPath(ctx, tx, "/Empty/outside.txt")
+					outside, lookupErr := s.NodeByPathIn(ctx, tx, "/Empty/outside.txt")
 					require.NoError(t, lookupErr)
-					err = s.trashNodeTx(ctx, tx, outside, nowRFC3339())
+					err = s.trashNodeTx(ctx, tx, outside, corestore.NowRFC3339())
 				case "unknown origin":
 					_, err = tx.ExecContext(ctx, `UPDATE nodes SET trash_parent=NULL WHERE id=$1`, child.ID)
 				case "unknown ancestor":
@@ -368,12 +370,12 @@ func TestAuditTrashOriginTopologyMatchesFullReplay(t *testing.T) {
 				require.NoError(t, err)
 				full, err := audithistory.CurrentAuditTopology(ctx, tx)
 				require.NoError(t, err)
-				members, err := auditScopeMemberSetTx(ctx, tx, testAuditScopeID)
+				members, err := auditstore.AuditScopeMemberSetTx(ctx, tx, testAuditScopeID)
 				require.NoError(t, err)
 				for _, record := range full {
 					id := mustAuditUnsignedField(t, record, vaultrecord.MetadataNodeIDField)
 					oldAffected, oldErr := audithistory.AuditMoveAffectsTrashOrigin(full, members, map[uint64]bool{id: true})
-					answer, err := auditMoveAffectsTrashOriginTx(ctx, tx, testAuditScopeID, int64(id))
+					answer, err := auditstore.AuditMoveAffectsTrashOriginTx(ctx, tx, testAuditScopeID, int64(id))
 					assert.Equal(t, oldAffected != 0, answer, "node %d", id)
 					require.NoError(t, oldErr, "node %d", id)
 					require.NoError(t, err)
@@ -409,47 +411,47 @@ func checkAuditTrashOriginMove(t *testing.T, openStore func(*testing.T) *Store) 
 	require.NoError(t, err)
 	_, err = s.EnableInitialAudit(ctx, plan)
 	require.NoError(t, err)
-	mustTrash(t, s, file.ID, UnconditionalRev)
-	_, _, err = s.Move(ctx, projects.ID, s.RootID(), "Renamed", UnconditionalRev)
-	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	mustTrash(t, s, file.ID, corestore.UnconditionalRev)
+	_, _, err = s.Move(ctx, projects.ID, s.RootID(), "Renamed", corestore.UnconditionalRev)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 	require.ErrorContains(t, err, "trash-origin paths")
 	unchanged := mustNodeAt(t, s, "/Projects/Work")
 	assert.Equal(t, work.ID, unchanged.ID)
 	projects = mustNodeAt(t, s, "/Projects")
-	var beforeNodes []Node
+	var beforeNodes []corestore.Node
 	for _, id := range []int64{s.RootID(), projects.ID, work.ID, file.ID, sibling.ID, unrelated.ID} {
 		node := mustNode(t, s, id)
 		beforeNodes = append(beforeNodes, node)
 	}
 	beforeStatus, err := s.AuditStatus(ctx, nil)
 	require.NoError(t, err)
-	beforeRecords, err := audithistory.LoadInitialAuditRecords(ctx, s.db)
+	beforeRecords, err := audithistory.LoadInitialAuditRecords(ctx, s.DB)
 	require.NoError(t, err)
 	var beforeTrashParent, afterTrashParent int64
 	var beforeTrashName, afterTrashName string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT trash_parent,trash_name FROM nodes WHERE id=$1`, file.ID).Scan(&beforeTrashParent, &beforeTrashName))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT trash_parent,trash_name FROM nodes WHERE id=$1`, file.ID).Scan(&beforeTrashParent, &beforeTrashName))
 	_, err = s.BatchMove(ctx, []BatchMoveRequest{
 		{NodeID: projects.ID, IfRevision: projects.Revision, DestinationPath: "/Renamed"},
 	})
-	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 	require.ErrorContains(t, err, "trash-origin paths")
 	for _, before := range beforeNodes {
 		after := mustNode(t, s, before.ID)
 		assert.Equal(t, before, after, "rejected batch move preserves node %d", before.ID)
 	}
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT trash_parent,trash_name FROM nodes WHERE id=$1`, file.ID).Scan(&afterTrashParent, &afterTrashName))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT trash_parent,trash_name FROM nodes WHERE id=$1`, file.ID).Scan(&afterTrashParent, &afterTrashName))
 	assert.Equal(t, beforeTrashParent, afterTrashParent)
 	assert.Equal(t, beforeTrashName, afterTrashName)
 	afterStatus, err := s.AuditStatus(ctx, nil)
 	require.NoError(t, err)
 	assert.Equal(t, beforeStatus, afterStatus)
-	afterRecords, err := audithistory.LoadInitialAuditRecords(ctx, s.db)
+	afterRecords, err := audithistory.LoadInitialAuditRecords(ctx, s.DB)
 	require.NoError(t, err)
 	require.Len(t, afterRecords, len(beforeRecords))
 	for kind, group := range beforeRecords {
 		assert.ElementsMatch(t, group, afterRecords[kind], kind)
 	}
-	if s.postgresSchema == "" { // Batch-move staging uses SQLite SQL.
+	if s.PostgresSchema == "" { // Batch-move staging uses SQLite SQL.
 		results, err := s.BatchMove(ctx, []BatchMoveRequest{
 			{NodeID: unrelated.ID, IfRevision: unrelated.Revision, DestinationPath: "/Moved"},
 		})
@@ -463,7 +465,7 @@ func checkAuditTrashOriginMove(t *testing.T, openStore func(*testing.T) *Store) 
 	}
 	movedFolder := mustNodeAt(t, s, "/Moved")
 	assert.Equal(t, unrelated.ID, movedFolder.ID)
-	moved, path, err := s.Move(ctx, sibling.ID, s.RootID(), "renamed.txt", UnconditionalRev)
+	moved, path, err := s.Move(ctx, sibling.ID, s.RootID(), "renamed.txt", corestore.UnconditionalRev)
 	require.NoError(t, err)
 	assert.Equal(t, sibling.ID, moved.ID)
 	assert.Equal(t, "/renamed.txt", path)

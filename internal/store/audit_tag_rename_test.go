@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
 	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -39,7 +40,7 @@ func TestAuditedTagRenameWithoutAuditedAssignmentsAdvancesOnlyAllocation(t *test
 	assert.Equal(t, "renamed", renamed.Name)
 
 	var sequence, allocations, scopeEntries, mutations, deltas int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT operation_sequence_high_water FROM audit_authority),
 		(SELECT allocation_entry_count FROM audit_authority),
 		(SELECT entry_count FROM audit_scopes),
@@ -82,7 +83,7 @@ func TestAuditedTagRenameNoOpDoesNotAdvanceHistory(t *testing.T) {
 	assert.Equal(t, tag, unchanged)
 
 	var sequence int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT operation_sequence_high_water FROM audit_authority`,
 	).Scan(&sequence))
 	assert.Equal(t, int64(1), sequence)
@@ -96,7 +97,7 @@ func TestAuditedTagDefinitionChangesAdvanceEveryAffectedScope(t *testing.T) {
 			s, tag, first, second := newMultiScopeAuditedTagStore(t)
 			beforeScopes := auditScopeEntryCounts(t, s)
 			var beforeSequence int64
-			require.NoError(t, s.db.QueryRowContext(t.Context(),
+			require.NoError(t, s.DB.QueryRowContext(t.Context(),
 				`SELECT operation_sequence_high_water FROM audit_authority`,
 			).Scan(&beforeSequence))
 
@@ -108,14 +109,14 @@ func TestAuditedTagDefinitionChangesAdvanceEveryAffectedScope(t *testing.T) {
 				_, err := s.DeleteTag(t.Context(), tag.ID, tag.Revision)
 				require.NoError(t, err)
 				_, err = s.TagByID(t.Context(), tag.ID)
-				require.ErrorIs(t, err, ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 			}
-			for _, prior := range []Node{first, second} {
+			for _, prior := range []corestore.Node{first, second} {
 				node := mustNode(t, s, prior.ID)
 				assert.Equal(t, prior.Revision+1, node.Revision)
 			}
 			var afterSequence int64
-			require.NoError(t, s.db.QueryRowContext(t.Context(),
+			require.NoError(t, s.DB.QueryRowContext(t.Context(),
 				`SELECT operation_sequence_high_water FROM audit_authority`,
 			).Scan(&afterSequence))
 			assert.Equal(t, beforeSequence+1, afterSequence)
@@ -145,11 +146,11 @@ func TestAuditedTagDefinitionChangesAcrossScopesRollBackAtomically(t *testing.T)
 			beforeScopes := auditScopeEntryCounts(t, s)
 			scopeIDs := sortedStringKeys(beforeScopes)
 			require.Len(t, scopeIDs, 2)
-			mustExec(t, s.db, fmt.Sprintf(`CREATE TRIGGER reject_second_scope_advance
+			mustExec(t, s.DB, fmt.Sprintf(`CREATE TRIGGER reject_second_scope_advance
 				BEFORE UPDATE ON audit_scopes WHEN OLD.scope_id='%s' BEGIN
 				SELECT RAISE(ABORT, 'forced second scope failure'); END`, scopeIDs[1]))
 			var beforeSequence int64
-			require.NoError(t, s.db.QueryRowContext(t.Context(),
+			require.NoError(t, s.DB.QueryRowContext(t.Context(),
 				`SELECT operation_sequence_high_water FROM audit_authority`,
 			).Scan(&beforeSequence))
 
@@ -163,13 +164,13 @@ func TestAuditedTagDefinitionChangesAcrossScopesRollBackAtomically(t *testing.T)
 			current, err := s.TagByID(t.Context(), tag.ID)
 			require.NoError(t, err)
 			assert.Equal(t, tag, current)
-			for _, prior := range []Node{first, second} {
+			for _, prior := range []corestore.Node{first, second} {
 				node := mustNode(t, s, prior.ID)
 				assert.Equal(t, prior, node)
 			}
 			assert.Equal(t, beforeScopes, auditScopeEntryCounts(t, s))
 			var afterSequence int64
-			require.NoError(t, s.db.QueryRowContext(t.Context(),
+			require.NoError(t, s.DB.QueryRowContext(t.Context(),
 				`SELECT operation_sequence_high_water FROM audit_authority`,
 			).Scan(&afterSequence))
 			assert.Equal(t, beforeSequence, afterSequence)
@@ -205,7 +206,7 @@ func auditEventScopeIDs(t *testing.T, events []audit.Record) []string {
 
 func auditScopeEntryCounts(t *testing.T, s *Store) map[string]int64 {
 	t.Helper()
-	rows, err := s.db.QueryContext(t.Context(), `SELECT scope_id,entry_count FROM audit_scopes ORDER BY scope_id`)
+	rows, err := s.DB.QueryContext(t.Context(), `SELECT scope_id,entry_count FROM audit_scopes ORDER BY scope_id`)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = rows.Close() })
 	result := make(map[string]int64)
@@ -220,7 +221,7 @@ func auditScopeEntryCounts(t *testing.T, s *Store) map[string]int64 {
 	return result
 }
 
-func newMultiScopeAuditedTagStore(t *testing.T) (*Store, vaultrecord.Tag, Node, Node) {
+func newMultiScopeAuditedTagStore(t *testing.T) (*Store, vaultrecord.Tag, corestore.Node, corestore.Node) {
 	t.Helper()
 	s := newTestStore(t)
 	seedMetadataRoundTrip(t, s)
@@ -245,7 +246,7 @@ func TestAuditedTagRenameRollsBackDefinitionNodesAndHistory(t *testing.T) {
 	t.Parallel()
 	s, tag, report := newAuditedTagStore(t)
 	assigned := mustAssignTag(t, s, tag.ID, report.ID, report.Revision)
-	mustExec(t, s.db, `CREATE TRIGGER reject_audit_tag_rename_scope_advance
+	mustExec(t, s.DB, `CREATE TRIGGER reject_audit_tag_rename_scope_advance
 		BEFORE UPDATE ON audit_scopes BEGIN
 		SELECT RAISE(ABORT, 'forced audit tag rename failure'); END`)
 
@@ -257,7 +258,7 @@ func TestAuditedTagRenameRollsBackDefinitionNodesAndHistory(t *testing.T) {
 	currentNode := mustNode(t, s, report.ID)
 	assert.Equal(t, assigned.Node.Revision, currentNode.Revision)
 	var sequence int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT operation_sequence_high_water FROM audit_authority`,
 	).Scan(&sequence))
 	assert.Equal(t, int64(2), sequence)
@@ -276,7 +277,7 @@ func TestAuditedTagRenameImportRejectsMismatchedCurrentDefinition(t *testing.T) 
 	err = restored.ImportMetadata(t.Context(), bytes.NewReader(malformed))
 	require.ErrorContains(t, err, "replayed audit attachments do not match current metadata")
 	var tagRows, auditRows int64
-	require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, restored.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT COUNT(*) FROM tags),
 		(SELECT COUNT(*) FROM audit_records)`).Scan(&tagRows, &auditRows))
 	assert.Zero(t, tagRows)
@@ -302,7 +303,7 @@ func TestAuditedTagRenameReplayRejectsOmittedMemberEffect(t *testing.T) {
 	require.NoError(t, err)
 	usedDeltas, usedEvents := map[string]bool{}, map[string]bool{}
 	require.NoError(t, replay.ApplyTagAssignment(
-		s.vaultID, mutations[2], allocations[2], entries[2],
+		s.Vault, mutations[2], allocations[2], entries[2],
 		deltas, events, usedDeltas, usedEvents,
 	))
 	malformed := mutations[3]
@@ -311,7 +312,7 @@ func TestAuditedTagRenameReplayRejectsOmittedMemberEffect(t *testing.T) {
 	)
 
 	err = replay.ApplyTagDefinitionRename(
-		s.vaultID, malformed, allocations[3], []string{scope.ScopeID},
+		s.Vault, malformed, allocations[3], []string{scope.ScopeID},
 		map[string]audithistory.StoredAuditRecord{scope.ScopeID: entries[3]},
 		deltas, events, usedDeltas, usedEvents,
 	)

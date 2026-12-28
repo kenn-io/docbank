@@ -15,24 +15,29 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
-func browsePhotoNode(t *testing.T, s *Store, name, hash, mime string) Node {
+func browsePhotoNode(t *testing.T, s *Store, name, hash, mime string) corestore.Node {
 	t.Helper()
 	node := mustFile(t, s, s.RootID(), name, hash, 20, mime)
 	return node
 }
 
-func browsePhotoMetadata(t *testing.T, s *Store, node Node, fingerprint string, fields ...document.SourceMetadataFieldV1) {
+func browsePhotoMetadata(t *testing.T, s *Store, node corestore.Node, fingerprint string, fields ...document.SourceMetadataFieldV1) {
 	t.Helper()
 	mustPublishMetadata(t, s, node.BlobHash, browseHash(fingerprint), photoCanonical(t, fields...))
 }
 
-func browsePhotoPage(t *testing.T, s *Store, raw string) PhotoBrowsePage {
+func browsePhotoPage(t *testing.T, s *Store, raw string) photostore.PhotoBrowsePage {
 	t.Helper()
-	page := mustBrowse(t, s, PhotoBrowseRequest{Query: snapshotTestQuery(t, raw)}, nil)
+	page := mustBrowse(t, s, photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, raw)}, nil)
 	return page
 }
 
@@ -51,7 +56,7 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 		ids = append(ids, asset.ID)
 	}
 	set := mustCreatePhotoSet(t, s, "Live")
-	mustChangeMembers(t, s, set.ID, set.Revision, true, PhotoSetSelection{AssetIDs: ids[:1]})
+	mustChangeMembers(t, s, set.ID, set.Revision, true, photostore.PhotoSetSelection{AssetIDs: ids[:1]})
 	counts, matches, rechecked := 0, 0, 0
 	recordPhotoStatements(t, s, func(statement string) {
 		if isPhotoCount(statement) {
@@ -80,9 +85,9 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 		{"no facets", `{}`, nil, 2, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s.photoSearchMemo = photoSearchMemo{}
+			s.PhotoSearchMemo = corestore.PhotoSearchMemo{}
 			counts = 0
-			page := mustBrowse(t, s, PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Facets: tc.facets}, nil)
+			page := mustBrowse(t, s, photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Facets: tc.facets}, nil)
 			require.Equal(t, tc.total, page.Total)
 			require.Equal(t, tc.counts, counts)
 		})
@@ -96,7 +101,7 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 	second := browsePhotoNode(t, s, "twin two.jpg", browseHash("twin"), "image/jpeg")
 	twin := mustAssetOf(t, s, second.ID)
 	twins := mustCreatePhotoSet(t, s, "Twins")
-	mustChangeMembers(t, s, twins.ID, twins.Revision, true, PhotoSetSelection{AssetIDs: []string{twin.ID}})
+	mustChangeMembers(t, s, twins.ID, twins.Revision, true, photostore.PhotoSetSelection{AssetIDs: []string{twin.ID}})
 	all := []string{"camera", "lens", "year", "location", "set"}
 	for _, tc := range []struct {
 		name, raw string
@@ -109,8 +114,8 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 		{"selected album, duplicates collapsed", `{"text":"twin","filters":{"set_ids":["` + twins.ID + `"],"collapse_duplicates":true}}`, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s.photoSearchMemo = photoSearchMemo{}
-			request := PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Facets: all, PageSize: 1}
+			s.PhotoSearchMemo = corestore.PhotoSearchMemo{}
+			request := photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Facets: all, PageSize: 1}
 			matches, rechecked = 0, 0
 			together := mustBrowse(t, s, request, nil)
 			require.Equal(t, tc.matches, matches)
@@ -122,7 +127,7 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 			request.Facets = nil
 			plain := mustBrowse(t, s, request, nil)
 			require.Equal(t, plain.Total, together.Total)
-			ids := func(page PhotoBrowsePage) (ids []string) {
+			ids := func(page photostore.PhotoBrowsePage) (ids []string) {
 				for _, item := range page.Items {
 					ids = append(ids, item.AssetID)
 				}
@@ -142,10 +147,10 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 
 // expiredPhotoMatch lets the facet deadline pass while the read that lists the
 // matched photos is open.
-type expiredPhotoMatch struct{ metadataQuerier }
+type expiredPhotoMatch struct{ corestore.MetadataQuerier }
 
 func (q expiredPhotoMatch) QueryContext(ctx context.Context, statement string, args ...any) (*sql.Rows, error) {
-	rows, err := q.metadataQuerier.QueryContext(ctx, statement, args...)
+	rows, err := q.MetadataQuerier.QueryContext(ctx, statement, args...)
 	if strings.Contains(statement, "json_group_array(m.arowid)") {
 		<-ctx.Done()
 		synctest.Wait() // database/sql closes the open rows
@@ -154,31 +159,31 @@ func (q expiredPhotoMatch) QueryContext(ctx context.Context, statement string, a
 }
 
 // stalledPhotoSets holds the set count until its deadline passes.
-type stalledPhotoSets struct{ metadataQuerier }
+type stalledPhotoSets struct{ corestore.MetadataQuerier }
 
 func (q stalledPhotoSets) QueryContext(ctx context.Context, statement string, args ...any) (*sql.Rows, error) {
 	if strings.Contains(statement, "photo_set_members") {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	return q.metadataQuerier.QueryContext(ctx, statement, args...)
+	return q.MetadataQuerier.QueryContext(ctx, statement, args...)
 }
 
 func TestPhotoSetTimeoutKeepsOtherFacets(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
-		stall      func(metadataQuerier) metadataQuerier
+		stall      func(corestore.MetadataQuerier) corestore.MetadataQuerier
 		dimensions []string
-		check      func(*testing.T, []SnapshotFacet, compiledQueryFragment)
+		check      func(*testing.T, []photostore.SnapshotFacet, photostore.CompiledQueryFragment)
 	}{
 		// A read cut off by the deadline must not pass as the complete match.
-		{"match read", func(q metadataQuerier) metadataQuerier { return expiredPhotoMatch{q} }, []string{"camera"}, func(t *testing.T, facets []SnapshotFacet, matched compiledQueryFragment) {
+		{"match read", func(q corestore.MetadataQuerier) corestore.MetadataQuerier { return expiredPhotoMatch{q} }, []string{"camera"}, func(t *testing.T, facets []photostore.SnapshotFacet, matched photostore.CompiledQueryFragment) {
 			t.Helper()
 			require.Equal(t, "time_budget_exceeded", facets[0].Reason)
-			require.Empty(t, matched.sql)
+			require.Empty(t, matched.SQL)
 		}},
-		{"set count", func(q metadataQuerier) metadataQuerier { return stalledPhotoSets{q} }, []string{"camera", "lens", "year", "location", "set"}, func(t *testing.T, facets []SnapshotFacet, _ compiledQueryFragment) {
+		{"set count", func(q corestore.MetadataQuerier) corestore.MetadataQuerier { return stalledPhotoSets{q} }, []string{"camera", "lens", "year", "location", "set"}, func(t *testing.T, facets []photostore.SnapshotFacet, _ photostore.CompiledQueryFragment) {
 			t.Helper()
 			for _, facet := range facets[:4] {
 				require.True(t, facet.Available, facet.Dimension)
@@ -192,11 +197,11 @@ func TestPhotoSetTimeoutKeepsOtherFacets(t *testing.T) {
 				s := newTestStore(t)
 				browsePhotoNode(t, s, "shared.jpg", browseHash("shared"), "image/jpeg")
 				compiled := mustPhotoCompiled(t, s, snapshotTestQuery(t, `{"text":"shared"}`))
-				require.NoError(t, s.withLexicalGenerationRead(t.Context(), func(q metadataQuerier, generation LexicalGeneration) error {
-					var matched compiledQueryFragment
-					options := defaultSnapshotMaterializeOptions()
+				require.NoError(t, s.WithLexicalGenerationRead(t.Context(), func(q corestore.MetadataQuerier, generation processingstore.LexicalGeneration) error {
+					var matched photostore.CompiledQueryFragment
+					options := querystore.DefaultSnapshotMaterializeOptions()
 					options.PageMatch = &matched
-					facets, err := materializePhotoFacets(t.Context(), tc.stall(q), compiled, generation.ID, CoverageSelection{}, tc.dimensions, options, new(int64))
+					facets, err := querystore.MaterializePhotoFacets(t.Context(), tc.stall(q), compiled, generation.ID, photostore.CoverageSelection{}, tc.dimensions, options, new(int64))
 					require.NoError(t, err)
 					require.Len(t, facets, len(tc.dimensions))
 					tc.check(t, facets, matched)
@@ -229,16 +234,16 @@ func TestCompilePhotoPredicates(t *testing.T) {
 		{`{"rating_min":3}`, `rating_min:3`}, {`{"rating_max":3}`, `rating_max:3`}, {`{"flags":["pick"]}`, `flag:pick`}, {`{"labels":["red"]}`, `label:red`}, {`{"flags":[""]}`, `flag:""`}, {`{"labels":[""]}`, `label:""`},
 		{`{"kinds":["photo"]}`, `kind:photo`}, {`{"cameras":["Camera A"]}`, `camera:"Camera A"`}, {`{"lenses":["Lens B"]}`, `lens:"Lens B"`}, {`{"locations":["Paris"]}`, `location:Paris`}, {`{"iso_min":0}`, `iso_min:0`}, {`{"iso_max":400}`, `iso_max:400`}, {`{"capture_after":"2024-01-01"}`, `capture_after:2024-01-01`}, {`{"capture_before":"2025-01-01"}`, `capture_before:2025-01-01`}, {`{"gps_bounds":{"south":"-1","west":"170","north":"1","east":"-170"}}`, `gps:"-1,170,1,-170"`}, {`{"asset_ids":["00000000-0000-4000-8000-000000000001"]}`, `asset:00000000-0000-4000-8000-000000000001`},
 	} {
-		typed, err := compileQuery(t.Context(), snapshotTestQuery(t, `{"filters":`+tc.typed+`}`), nil)
+		typed, err := querystore.CompileQuery(t.Context(), snapshotTestQuery(t, `{"filters":`+tc.typed+`}`), nil)
 		require.NoError(t, err)
-		expression, err := compileQuery(t.Context(), query.Query{V: 1, Syntax: "advanced", Mode: "lexical", Text: tc.expression, Sort: query.Sort{Field: "name", Direction: "asc"}}, nil)
+		expression, err := querystore.CompileQuery(t.Context(), query.Query{V: 1, Syntax: "advanced", Mode: "lexical", Text: tc.expression, Sort: query.Sort{Field: "name", Direction: "asc"}}, nil)
 		require.NoError(t, err)
-		require.Equal(t, typed.predicate.args, expression.predicate.args)
-		require.Contains(t, typed.predicate.sql, strings.Trim(expression.predicate.sql, "()"))
-		require.Contains(t, typed.predicate.sql, "?")
+		require.Equal(t, typed.Predicate.Args, expression.Predicate.Args)
+		require.Contains(t, typed.Predicate.SQL, strings.Trim(expression.Predicate.SQL, "()"))
+		require.Contains(t, typed.Predicate.SQL, "?")
 	}
 	for _, text := range []string{`rating:5*`, `camera:A*`, `kind:image`, `iso:1.0`, `capture_after:2023-02-29`, `gps:"0,0,91,0"`, `asset:bad`, `camera:foo NEAR/2 lens:bar`, `name:""`, `camera:""`, `rating:""`, `flag:`, `label:`, `flag:""*`, `label:""*`} {
-		_, err := compileQuery(t.Context(), query.Query{V: 1, Syntax: "advanced", Mode: "lexical", Text: text, Sort: query.Sort{Field: "name", Direction: "asc"}}, nil)
+		_, err := querystore.CompileQuery(t.Context(), query.Query{V: 1, Syntax: "advanced", Mode: "lexical", Text: text, Sort: query.Sort{Field: "name", Direction: "asc"}}, nil)
 		require.Error(t, err)
 	}
 }
@@ -247,13 +252,13 @@ func TestCompilePhotoPredicatesReuseDocumentVersion(t *testing.T) {
 	t.Parallel()
 	for _, text := range []string{`camera:A`, `lens:B`, `iso:100`, `capture_after:2024-01-01`, `gps:"-1,-1,1,1"`, `focus_min:0.5`, `unevaluated:true`} {
 		for _, photos := range []bool{false, true} {
-			compiled, err := (queryCompiler{photoDisplayMetadata: photos}).compile(t.Context(), compilerQuery(t, text), nil)
+			compiled, err := (querystore.QueryCompiler{PhotoDisplayMetadata: photos}).Compile(t.Context(), compilerQuery(t, text), nil)
 			require.NoError(t, err, text)
 			if photos {
-				require.Contains(t, compiled.predicate.sql, "JOIN content_versions v ON v.version_id=display_node.current_version_id", text)
+				require.Contains(t, compiled.Predicate.SQL, "JOIN content_versions v ON v.version_id=display_node.current_version_id", text)
 			} else {
-				require.NotContains(t, compiled.predicate.sql, "FROM content_versions", text)
-				require.Contains(t, compiled.predicate.sql, "cv.", text)
+				require.NotContains(t, compiled.Predicate.SQL, "FROM content_versions", text)
+				require.Contains(t, compiled.Predicate.SQL, "cv.", text)
 			}
 		}
 	}
@@ -286,9 +291,9 @@ func TestPhotoBrowseMetadataMatch(t *testing.T) {
 	hiddenToken, _, err := s.UnlockPhotoHidden(t.Context(), "synthetic-passcode")
 	require.NoError(t, err)
 	for _, set := range []bool{false, true} {
-		compiled, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: set}).compile(t.Context(), snapshotTestQuery(t, `{"filters":{"cameras":["Camera A"]}}`), queryResolver{q: s.db})
+		compiled, err := (querystore.QueryCompiler{PhotoDisplayMetadata: true, PhotoMetadataSet: set}).Compile(t.Context(), snapshotTestQuery(t, `{"filters":{"cameras":["Camera A"]}}`), querystore.QueryResolver{Q: s.DB})
 		require.NoError(t, err)
-		require.Equal(t, []int64{first.ID, second.ID, hidden.ID}, compiledFixtureIDs(t, s.db, compiled, ""))
+		require.Equal(t, []int64{first.ID, second.ID, hidden.ID}, compiledFixtureIDs(t, s.DB, compiled, ""))
 	}
 	for _, tc := range []struct {
 		raw         string
@@ -307,9 +312,9 @@ func TestPhotoBrowseMetadataMatch(t *testing.T) {
 	} {
 		ctx := t.Context()
 		if tc.hidden {
-			ctx = WithPhotoHiddenToken(ctx, hiddenToken)
+			ctx = photostore.WithPhotoHiddenToken(ctx, hiddenToken)
 		}
-		page, err := s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Hidden: tc.hidden, Facets: []string{"camera", "lens"}}, nil)
+		page, err := s.ListPhotoAssets(ctx, photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Hidden: tc.hidden, Facets: []string{"camera", "lens"}}, nil)
 		require.NoError(t, err, tc.raw)
 		require.Equal(t, int64(len(tc.names)), page.Total, tc.raw)
 		names := make([]string, 0, len(page.Items))
@@ -361,7 +366,7 @@ func checkPhotoBrowseMissingDisplayMediaType(t *testing.T, open func(*testing.T)
 	jpeg := browsePhotoNode(t, s, "untagged.jpg", browseHash("untagged-jpeg"), "")
 	mustAssetOf(t, s, jpeg.ID)
 	raw := browsePhotoNode(t, s, "untagged.raw", browseHash("untagged-raw"), "")
-	promoted := mustPromote(t, s, raw.ID, nil, PhotoRoleRAW, PhotoKindPhoto)
+	promoted := mustPromote(t, s, raw.ID, nil, photostore.PhotoRoleRAW, photostore.PhotoKindPhoto)
 	for _, field := range []string{"name", "media_type"} {
 		page := browsePhotoPage(t, s, fmt.Sprintf(`{"sort":{"field":%q,"direction":"asc"}}`, field))
 		require.Equal(t, int64(2), page.Total)
@@ -381,7 +386,7 @@ func checkPhotoBrowseMissingDisplayMediaType(t *testing.T, open func(*testing.T)
 	sidecar := browsePhotoNode(t, s, "metadata.xmp", browseHash("untagged-sidecar"), "application/rdf+xml")
 	asset := mustAssetOf(t, s, jpeg.ID)
 	require.Len(t, asset.Files, 1)
-	mustAttach(t, s, asset.ID, asset.Revision, sidecar.ID, PhotoRoleSidecar, &asset.Files[0].ID)
+	mustAttach(t, s, asset.ID, asset.Revision, sidecar.ID, photostore.PhotoRoleSidecar, &asset.Files[0].ID)
 	unknown := browsePhotoPage(t, s, `{"syntax":"advanced","text":"media_family:unknown AND extension:xmp"}`)
 	require.EqualValues(t, 1, unknown.Total)
 	require.Len(t, unknown.Items, 1)
@@ -391,23 +396,23 @@ func checkPhotoBrowseMissingDisplayMediaType(t *testing.T, open func(*testing.T)
 func checkPhotoBrowsePagesPastLongSortKeys(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s := open(t)
-	shared := strings.Repeat("a", MaxPhotoSortKeyCharacters+100)
+	shared := strings.Repeat("a", photostore.MaxPhotoSortKeyCharacters+100)
 	want := map[string]bool{}
 	for _, name := range []string{shared + "y.jpg", shared + "x.jpg", strings.Repeat("0", 17000) + ".jpg", "b.jpg"} {
 		node := browsePhotoNode(t, s, name, browseHash(name), "image/jpeg")
 		asset := mustAssetOf(t, s, node.ID)
 		want[asset.ID] = true
 	}
-	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"sort":{"field":"name","direction":"asc"}}`), PageSize: 1}
+	request := photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"sort":{"field":"name","direction":"asc"}}`), PageSize: 1}
 	seen := map[string]bool{}
-	var boundary *PhotoBrowsePosition
+	var boundary *photostore.PhotoBrowsePosition
 	for range want {
 		page := mustBrowse(t, s, request, boundary)
 		require.Len(t, page.Items, 1)
 		seen[page.Items[0].AssetID] = true
 		boundary = page.Next
 		if boundary != nil {
-			require.LessOrEqual(t, len(boundary.Key), MaxPhotoSortKeyBytes)
+			require.LessOrEqual(t, len(boundary.Key), photostore.MaxPhotoSortKeyBytes)
 		}
 	}
 	require.Nil(t, boundary)
@@ -423,9 +428,9 @@ func TestPhotoBrowseDisplayMetadata(t *testing.T) {
 	jpeg := browsePhotoNode(t, s, "capture.jpg", browseHash("jpeg-member"), "image/jpeg")
 	require.NoError(t, s.PublishPhotoQualitySignals(ctx, qualityTarget(jpeg), document.PhotoQualitySignals{Focus: 0.1}, ""))
 	jpegAsset := mustAssetOf(t, s, jpeg.ID)
-	mustDetach(t, s, jpegAsset.ID, jpegAsset.Revision, jpegAsset.Files[0].ID, PhotoDetachOptions{})
-	pair := mustPromote(t, s, raw.ID, nil, PhotoRoleRAW, "")
-	pair = mustAttach(t, s, pair.ID, pair.Revision, jpeg.ID, PhotoRoleImage, nil)
+	mustDetach(t, s, jpegAsset.ID, jpegAsset.Revision, jpegAsset.Files[0].ID, photostore.PhotoDetachOptions{})
+	pair := mustPromote(t, s, raw.ID, nil, photostore.PhotoRoleRAW, "")
+	pair = mustAttach(t, s, pair.ID, pair.Revision, jpeg.ID, photostore.PhotoRoleImage, nil)
 	browsePhotoMetadata(t, s, raw, "raw-fields", photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString("Camera A")))
 	browsePhotoMetadata(t, s, jpeg, "jpeg-fields", photoMetadataField("image.exif.lens_model", "image.exif", "LensModel", photoString("Lens B")))
 	require.NoError(t, s.PublishPhotoQualitySignals(ctx, qualityTarget(raw), document.PhotoQualitySignals{Focus: 0.8}, ""))
@@ -445,7 +450,7 @@ func TestPhotoBrowseDisplayMetadata(t *testing.T) {
 		{`NOT lens:"Lens B"`, 1}, {`NOT iso:400`, 1}, {`NOT gps:"-1,-1,1,1"`, 1},
 		{`saved:"Nested camera" AND NOT lens:"Lens B"`, 1},
 	} {
-		page, err := s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "advanced", Mode: "lexical", Text: tc.text, Sort: query.Sort{Field: "name", Direction: "asc"}}, Facets: []string{"camera", "lens", "year"}}, nil)
+		page, err := s.ListPhotoAssets(ctx, photostore.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "advanced", Mode: "lexical", Text: tc.text, Sort: query.Sort{Field: "name", Direction: "asc"}}, Facets: []string{"camera", "lens", "year"}}, nil)
 		require.NoError(t, err, tc.text)
 		require.Equal(t, tc.count, page.Total, tc.text)
 		for _, facet := range page.Facets {
@@ -465,7 +470,7 @@ func TestPhotoBrowseDisplayMetadata(t *testing.T) {
 		{`saved:"Camera match" AND "Lens B"`, 1}, {`saved:"Camera match" AND NOT "Lens B"`, 1},
 	} {
 		ranked := query.Query{V: 1, Syntax: "advanced", Mode: "lexical", Text: tc.text, Sort: query.Sort{Field: "relevance", Direction: "desc"}}
-		page, err := s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: ranked, Facets: []string{"camera", "lens"}}, nil)
+		page, err := s.ListPhotoAssets(ctx, photostore.PhotoBrowseRequest{Query: ranked, Facets: []string{"camera", "lens"}}, nil)
 		require.NoError(t, err, tc.text)
 		require.Equal(t, tc.count, page.Total, tc.text)
 		if tc.count > 0 {
@@ -476,8 +481,8 @@ func TestPhotoBrowseDisplayMetadata(t *testing.T) {
 		}
 	}
 	sidecar := browsePhotoNode(t, s, "paired-sidecar.xmp", browseHash("paired-sidecar"), "application/octet-stream")
-	rawID := fileByRole(pair.Files, PhotoRoleRAW).ID
-	pair = mustAttach(t, s, pair.ID, pair.Revision, sidecar.ID, PhotoRoleSidecar, &rawID)
+	rawID := fileByRole(pair.Files, photostore.PhotoRoleRAW).ID
+	pair = mustAttach(t, s, pair.ID, pair.Revision, sidecar.ID, photostore.PhotoRoleSidecar, &rawID)
 	page := browsePhotoPage(t, s, `{"filters":{"extensions":["xmp"]}}`)
 	require.Equal(t, int64(1), page.Total)
 	require.NotEqual(t, sidecar.ID, page.Items[0].NodeID)
@@ -485,12 +490,12 @@ func TestPhotoBrowseDisplayMetadata(t *testing.T) {
 	require.Empty(t, page.Items, "a sidecar cannot bypass display metadata negation")
 	page = browsePhotoPage(t, s, `{"syntax":"advanced","text":"extension:xmp AND camera:\"Camera A\""}`)
 	require.Len(t, page.Items, 1, "ordinary member predicates combine with display metadata")
-	mustSetDisplay(t, s, pair.ID, pair.Revision, new(fileByRole(pair.Files, PhotoRoleImage).ID))
+	mustSetDisplay(t, s, pair.ID, pair.Revision, new(fileByRole(pair.Files, photostore.PhotoRoleImage).ID))
 	page = browsePhotoPage(t, s, `{"filters":{"lenses":["Lens B"]}}`)
 	require.Len(t, page.Items, 1, "changing the display changes its metadata matches")
 	require.Empty(t, browsePhotoPage(t, s, qualityQuery).Items)
 	require.Len(t, browsePhotoPage(t, s, `{"syntax":"advanced","text":"extension:raw AND focus_max:0.2"}`).Items, 1)
-	snapshot, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: snapshotTestQuery(t, qualityQuery)})
+	snapshot, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: snapshotTestQuery(t, qualityQuery)})
 	require.NoError(t, err)
 	require.Len(t, snapshot.Rows, 1)
 	require.Equal(t, raw.ID, snapshot.Rows[0].NodeID)
@@ -503,9 +508,9 @@ func TestPhotoBrowseIgnoresTrashedPairMember(t *testing.T) {
 	raw := browsePhotoNode(t, s, "capture.raw", browseHash("canon-raw"), "application/octet-stream")
 	jpeg := browsePhotoNode(t, s, "capture.jpg", browseHash("nikon-jpeg"), "image/jpeg")
 	jpegAsset := mustAssetOf(t, s, jpeg.ID)
-	mustDetach(t, s, jpegAsset.ID, jpegAsset.Revision, jpegAsset.Files[0].ID, PhotoDetachOptions{})
-	pair := mustPromote(t, s, raw.ID, nil, PhotoRoleRAW, "")
-	mustAttach(t, s, pair.ID, pair.Revision, jpeg.ID, PhotoRoleImage, nil)
+	mustDetach(t, s, jpegAsset.ID, jpegAsset.Revision, jpegAsset.Files[0].ID, photostore.PhotoDetachOptions{})
+	pair := mustPromote(t, s, raw.ID, nil, photostore.PhotoRoleRAW, "")
+	mustAttach(t, s, pair.ID, pair.Revision, jpeg.ID, photostore.PhotoRoleImage, nil)
 	browsePhotoMetadata(t, s, raw, "canon-fields",
 		photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString("Canon")),
 		photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp("2024-01-01T12:00:00Z", "2024-01-01T12:00:00Z", document.SourceMetadataPrecisionSecond, document.SourceMetadataTimezoneUTC, "")))
@@ -514,7 +519,7 @@ func TestPhotoBrowseIgnoresTrashedPairMember(t *testing.T) {
 	for _, sort := range []string{"capture_time", "relevance"} {
 		for _, collapse := range []bool{false, true} {
 			for _, text := range []string{"Nikon", "Canon"} {
-				page := mustBrowse(t, s, PhotoBrowseRequest{
+				page := mustBrowse(t, s, photostore.PhotoBrowseRequest{
 					Query:  snapshotTestQuery(t, fmt.Sprintf(`{"text":%q,"sort":{"field":%q},"filters":{"collapse_duplicates":%t}}`, text, sort, collapse)),
 					Facets: []string{"camera"},
 				}, nil)
@@ -527,7 +532,7 @@ func TestPhotoBrowseIgnoresTrashedPairMember(t *testing.T) {
 					require.Equal(t, int64(1), page.Total)
 					require.Len(t, page.Items, 1)
 					require.Equal(t, pair.ID, page.Items[0].AssetID)
-					require.Equal(t, []SnapshotFacetValue{{Key: "Canon", Label: "Canon", Count: 1}}, page.Facets[0].Values)
+					require.Equal(t, []photostore.SnapshotFacetValue{{Key: "Canon", Label: "Canon", Count: 1}}, page.Facets[0].Values)
 				}
 			}
 		}
@@ -571,20 +576,20 @@ func TestPhotoBrowseActiveMetadata(t *testing.T) {
 					}
 					q := compilerQuery(t, fmt.Sprintf(`%s:%q`, tc.field, value))
 					for _, set := range []bool{false, true} {
-						compiled, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: set}).compile(t.Context(), q, queryResolver{q: s.db})
+						compiled, err := (querystore.QueryCompiler{PhotoDisplayMetadata: true, PhotoMetadataSet: set}).Compile(t.Context(), q, querystore.QueryResolver{Q: s.DB})
 						require.NoError(t, err)
-						ids := compiledFixtureIDs(t, s.db, compiled, "")
+						ids := compiledFixtureIDs(t, s.DB, compiled, "")
 						if want == 0 {
 							require.Empty(t, ids)
 						} else {
 							require.Equal(t, []int64{node.ID, shared.ID}, ids)
 						}
 						if dense && set && tc.field == "camera" && value == tc.old {
-							plan := explainQueryPlan(t, s, "SELECT n.id FROM nodes n JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE "+compiled.predicate.sql, compiled.predicate.args...)
+							plan := explainQueryPlan(t, s, "SELECT n.id FROM nodes n JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE "+compiled.Predicate.SQL, compiled.Predicate.Args...)
 							require.NotContains(t, plan, "SCAN p")
 						}
 					}
-					page := mustBrowse(t, s, PhotoBrowseRequest{Query: q, Facets: []string{"camera"}}, nil)
+					page := mustBrowse(t, s, photostore.PhotoBrowseRequest{Query: q, Facets: []string{"camera"}}, nil)
 					require.Equal(t, want, page.Total)
 					require.Len(t, page.Items, int(want))
 					require.Equal(t, want, *page.Facets[0].Total)
@@ -600,11 +605,11 @@ func TestPhotoMetadataMatchDensity(t *testing.T) {
 	node := browsePhotoNode(t, s, "density.jpg", browseHash("density"), "image/jpeg")
 	for i := range 3 {
 		browsePhotoMetadata(t, s, node, fmt.Sprint("density", i), photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString(`Camera "A"`)))
-		dense, err := (queryResolver{q: s.db}).photoMetadataHeadsFirst(t.Context(), `Camera "A"`)
+		dense, err := (querystore.QueryResolver{Q: s.DB}).PhotoMetadataHeadsFirst(t.Context(), `Camera "A"`)
 		require.NoError(t, err)
 		require.Equal(t, i >= 1, dense)
 	}
-	dense, err := (queryResolver{q: s.db}).photoMetadataHeadsFirst(t.Context(), "Rare")
+	dense, err := (querystore.QueryResolver{Q: s.DB}).PhotoMetadataHeadsFirst(t.Context(), "Rare")
 	require.NoError(t, err)
 	require.False(t, dense)
 	for _, tc := range []struct {
@@ -613,28 +618,28 @@ func TestPhotoMetadataMatchDensity(t *testing.T) {
 	}{
 		{`Camera "A"`, false}, {"Rare", true},
 	} {
-		compiled, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true}).compile(t.Context(), compilerQuery(t, fmt.Sprintf(`camera:%q`, tc.value)), queryResolver{q: s.db})
+		compiled, err := (querystore.QueryCompiler{PhotoDisplayMetadata: true, PhotoMetadataSet: true}).Compile(t.Context(), compilerQuery(t, fmt.Sprintf(`camera:%q`, tc.value)), querystore.QueryResolver{Q: s.DB})
 		require.NoError(t, err)
-		plan := explainQueryPlan(t, s, "SELECT n.id FROM nodes n JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE "+compiled.predicate.sql, compiled.predicate.args...)
+		plan := explainQueryPlan(t, s, "SELECT n.id FROM nodes n JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE "+compiled.Predicate.SQL, compiled.Predicate.Args...)
 		require.Equal(t, tc.scan, strings.Contains(plan, "SCAN p"), tc.value)
 		if !tc.scan {
-			require.Equal(t, []int64{node.ID}, compiledFixtureIDs(t, s.db, compiled, ""))
+			require.Equal(t, []int64{node.ID}, compiledFixtureIDs(t, s.DB, compiled, ""))
 		}
 	}
 	for i := range 8 {
 		other := browsePhotoNode(t, s, fmt.Sprintf("document-%d.txt", i), browseHash(fmt.Sprint("density-document", i)), "text/plain")
 		browsePhotoMetadata(t, s, other, "document-fields", photoMetadataField("title", "pdf.info", "Title", photoString("Document")))
 	}
-	dense, err = (queryResolver{q: s.db}).photoMetadataHeadsFirst(t.Context(), `Camera "A"`)
+	dense, err = (querystore.QueryResolver{Q: s.DB}).PhotoMetadataHeadsFirst(t.Context(), `Camera "A"`)
 	require.NoError(t, err)
 	require.False(t, dense)
-	compiled, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true}).compile(t.Context(), compilerQuery(t, `camera:"Camera \"A\""`), queryResolver{q: s.db})
+	compiled, err := (querystore.QueryCompiler{PhotoDisplayMetadata: true, PhotoMetadataSet: true}).Compile(t.Context(), compilerQuery(t, `camera:"Camera \"A\""`), querystore.QueryResolver{Q: s.DB})
 	require.NoError(t, err)
-	plan := explainQueryPlan(t, s, "SELECT n.id FROM nodes n JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE "+compiled.predicate.sql, compiled.predicate.args...)
+	plan := explainQueryPlan(t, s, "SELECT n.id FROM nodes n JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE "+compiled.Predicate.SQL, compiled.Predicate.Args...)
 	require.Contains(t, plan, "SCAN p")
 	for i := range 7 {
 		browsePhotoMetadata(t, s, node, fmt.Sprint("mixed-density", i), photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString(`Camera "A"`)))
-		dense, err = (queryResolver{q: s.db}).photoMetadataHeadsFirst(t.Context(), `Camera "A"`)
+		dense, err = (querystore.QueryResolver{Q: s.DB}).PhotoMetadataHeadsFirst(t.Context(), `Camera "A"`)
 		require.NoError(t, err)
 		require.Equal(t, i == 6, dense)
 	}
@@ -654,8 +659,8 @@ func TestPhotoMetadataMatchDensityLazy(t *testing.T) {
 		{"camera:A OR camera:A OR lens:A OR location:A", true, 4},
 	} {
 		calls := 0
-		q := &photoStackGenerationQuerier{DB: s.db, beforeLoad: func() { calls++ }}
-		_, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: tc.set}).compile(t.Context(), compilerQuery(t, tc.text), queryResolver{q: q})
+		q := &photoStackGenerationQuerier{DB: s.DB, beforeLoad: func() { calls++ }}
+		_, err := (querystore.QueryCompiler{PhotoDisplayMetadata: true, PhotoMetadataSet: tc.set}).Compile(t.Context(), compilerQuery(t, tc.text), querystore.QueryResolver{Q: q})
 		require.NoError(t, err)
 		require.Equal(t, tc.want, calls, tc.text)
 	}
@@ -668,7 +673,7 @@ func checkPhotoBrowseEligibility(t *testing.T, open func(*testing.T) *Store) {
 	video := browsePhotoNode(t, s, "included.mp4", browseHash("video"), "video/mp4")
 	browsePhotoNode(t, s, "ordinary.txt", browseHash("ordinary"), "text/plain")
 	require.Equal(t, int64(2), browsePhotoPage(t, s, `{}`).Total)
-	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`), Facets: []string{"camera"}}
+	request := photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`), Facets: []string{"camera"}}
 	page := mustBrowse(t, s, request, nil)
 	require.Equal(t, page.Total, *page.Facets[0].Total)
 	require.Equal(t, int64(1), browsePhotoPage(t, s, `{"filters":{"kinds":["video"]}}`).Total)
@@ -704,9 +709,9 @@ func checkPhotoBrowsePagination(t *testing.T, open func(*testing.T) *Store) {
 		}
 	}
 	for _, direction := range []string{"asc", "desc"} {
-		request := PhotoBrowseRequest{Query: snapshotTestQuery(t, sprintfPhotoSort("capture_time", direction)), PageSize: 2}
+		request := photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, sprintfPhotoSort("capture_time", direction)), PageSize: 2}
 		seen := []string{}
-		var boundary *PhotoBrowsePosition
+		var boundary *photostore.PhotoBrowsePosition
 		missingSeen := false
 		previousKey := ""
 		for {
@@ -715,18 +720,18 @@ func checkPhotoBrowsePagination(t *testing.T, open func(*testing.T) *Store) {
 			for _, row := range page.Items {
 				require.NotContains(t, seen, row.AssetID)
 				seen = append(seen, row.AssetID)
-				if row.position.Missing {
+				if row.Position.Missing {
 					missingSeen = true
 				} else {
 					require.False(t, missingSeen)
 					if previousKey != "" {
 						if direction == "asc" {
-							require.LessOrEqual(t, previousKey, row.position.Key)
+							require.LessOrEqual(t, previousKey, row.Position.Key)
 						} else {
-							require.GreaterOrEqual(t, previousKey, row.position.Key)
+							require.GreaterOrEqual(t, previousKey, row.Position.Key)
 						}
 					}
-					previousKey = row.position.Key
+					previousKey = row.Position.Key
 				}
 			}
 			if page.Next == nil {
@@ -741,7 +746,7 @@ func checkPhotoBrowsePagination(t *testing.T, open func(*testing.T) *Store) {
 	all := browsePhotoPage(t, s, `{"sort":{"field":"capture_time"}}`)
 	equalIDs := []string{}
 	for _, row := range all.Items {
-		if row.position.Key == "2024-01-02T03:04:05.123456789" {
+		if row.Position.Key == "2024-01-02T03:04:05.123456789" {
 			equalIDs = append(equalIDs, row.AssetID)
 		}
 	}
@@ -750,7 +755,7 @@ func checkPhotoBrowsePagination(t *testing.T, open func(*testing.T) *Store) {
 		require.Equal(t, int64(7), browsePhotoPage(t, s, sprintfPhotoSort(field, "desc")).Total)
 	}
 	for _, field := range []string{"path"} {
-		_, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, sprintfPhotoSort(field, "asc"))}, nil)
+		_, err := s.ListPhotoAssets(t.Context(), photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, sprintfPhotoSort(field, "asc"))}, nil)
 		require.Error(t, err)
 	}
 }
@@ -766,7 +771,7 @@ func checkPhotoBrowseSnapshotAndCursorBinding(t *testing.T, open func(*testing.T
 		browsePhotoNode(t, s, fmt.Sprintf("saved-%d.jpg", i), browseHash(fmt.Sprintf("saved-%d", i)), "image/jpeg")
 	}
 	saved := mustSavedQuery(t, s, "Photos", []byte(`{"filters":{"kinds":["photo"]}}`))
-	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"syntax":"advanced","text":"saved:Photos"}`), PageSize: 1}
+	request := photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"syntax":"advanced","text":"saved:Photos"}`), PageSize: 1}
 	page := mustBrowse(t, s, request, nil)
 	require.NotNil(t, page.Next)
 	beyond := *page.Next
@@ -777,11 +782,11 @@ func checkPhotoBrowseSnapshotAndCursorBinding(t *testing.T, open func(*testing.T
 	changed := request
 	changed.PageSize = 2
 	_, err := s.ListPhotoAssets(t.Context(), changed, page.Next)
-	require.ErrorIs(t, err, ErrInvalidPhotoCursor)
-	_, err = s.UpdateSavedQuery(t.Context(), saved.ID, saved.Revision, SavedQueryPatch{Payload: new([]byte(`{"filters":{"kinds":["photo"],"extensions":["jpg"]}}`))})
+	require.ErrorIs(t, err, corestore.ErrInvalidPhotoCursor)
+	_, err = s.UpdateSavedQuery(t.Context(), saved.ID, saved.Revision, querystore.SavedQueryPatch{Payload: new([]byte(`{"filters":{"kinds":["photo"],"extensions":["jpg"]}}`))})
 	require.NoError(t, err)
 	_, err = s.ListPhotoAssets(t.Context(), request, page.Next)
-	require.ErrorIs(t, err, ErrInvalidPhotoCursor)
+	require.ErrorIs(t, err, corestore.ErrInvalidPhotoCursor)
 }
 
 func checkPhotoBrowseDuplicateScope(t *testing.T, open func(*testing.T) *Store) {
@@ -789,7 +794,7 @@ func checkPhotoBrowseDuplicateScope(t *testing.T, open func(*testing.T) *Store) 
 	s := open(t)
 	hash := browseHash("identical")
 	ordinary := browsePhotoNode(t, s, "ordinary.bin", hash, "application/octet-stream")
-	mustExec(t, s.db, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, ordinary.ID)
+	mustExec(t, s.DB, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, ordinary.ID)
 	browsePhotoNode(t, s, "one.jpg", hash, "image/jpeg")
 	browsePhotoNode(t, s, "two.jpg", hash, "image/jpeg")
 	require.Equal(t, int64(2), browsePhotoPage(t, s, `{}`).Total)
@@ -800,10 +805,10 @@ func checkPhotoBrowseDuplicateCopies(t *testing.T, open func(*testing.T) *Store)
 	t.Helper()
 	s := open(t)
 
-	stamp := func(node Node, at string) {
-		mustExec(t, s.db, `UPDATE nodes SET modified_at=$1 WHERE id=$2`, at, node.ID)
+	stamp := func(node corestore.Node, at string) {
+		mustExec(t, s.DB, `UPDATE nodes SET modified_at=$1 WHERE id=$2`, at, node.ID)
 	}
-	camera := func(node Node, fingerprint string) {
+	camera := func(node corestore.Node, fingerprint string) {
 		browsePhotoMetadata(t, s, node, fingerprint, photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("Camera A")))
 	}
 	// Three copies with a modified_at tie, so the node ID breaks it.
@@ -834,21 +839,21 @@ func checkPhotoBrowseDuplicateCopies(t *testing.T, open func(*testing.T) *Store)
 	unique := browsePhotoNode(t, s, "unique.jpg", browseHash("copies-unique"), "image/jpeg")
 	camera(unique, "copies-unique")
 
-	nodes := func(page PhotoBrowsePage) []int64 {
+	nodes := func(page photostore.PhotoBrowsePage) []int64 {
 		ids := make([]int64, len(page.Items))
 		for i, item := range page.Items {
 			ids[i] = item.NodeID
 		}
 		return ids
 	}
-	page := mustBrowse(t, s, PhotoBrowseRequest{
+	page := mustBrowse(t, s, photostore.PhotoBrowseRequest{
 		Query:  snapshotTestQuery(t, `{"sort":{"field":"capture_time","direction":"asc"},"filters":{"collapse_duplicates":true}}`),
 		Facets: []string{"camera"},
 	}, nil)
 	require.Equal(t, int64(4), page.Total)
 	require.ElementsMatch(t, []int64{tieFirst.ID, earlyName.ID, kept.ID, unique.ID}, nodes(page))
 	require.Equal(t, int64(4), *page.Facets[0].Total)
-	tag := func(name string, members ...Node) {
+	tag := func(name string, members ...corestore.Node) {
 		created := mustTag(t, s, name)
 		for _, node := range members {
 			mustAssignTag(t, s, created.ID, node.ID, node.Revision)
@@ -861,7 +866,7 @@ func checkPhotoBrowseDuplicateCopies(t *testing.T, open func(*testing.T) *Store)
 	require.Equal(t, []int64{lateName.ID}, nodes(page))
 	// Text search ranks by relevance, which reads the collapsed population too.
 	// Lexical queries run on SQLite only.
-	if s.postgresSchema == "" {
+	if s.PostgresSchema == "" {
 		// "tie" matches all three tied copies; only the earliest may represent them.
 		page = browsePhotoPage(t, s, `{"text":"tie","sort":{"field":"relevance","direction":"desc"},"filters":{"collapse_duplicates":true}}`)
 		require.Equal(t, int64(1), page.Total)
@@ -891,16 +896,16 @@ func checkPhotoBrowseDuplicateStacksAndCounts(t *testing.T, open func(*testing.T
 	raw := browsePhotoNode(t, s, "pair.raw", browseHash("pair-raw"), "application/octet-stream")
 	jpeg := browsePhotoNode(t, s, "pair.jpg", browseHash("pair-jpeg"), "image/jpeg")
 	jpegAsset := mustAssetOf(t, s, jpeg.ID)
-	mustDetach(t, s, jpegAsset.ID, jpegAsset.Revision, jpegAsset.Files[0].ID, PhotoDetachOptions{})
-	pair := mustPromote(t, s, raw.ID, nil, PhotoRoleRAW, "")
-	pair = mustAttach(t, s, pair.ID, pair.Revision, jpeg.ID, PhotoRoleImage, nil)
+	mustDetach(t, s, jpegAsset.ID, jpegAsset.Revision, jpegAsset.Files[0].ID, photostore.PhotoDetachOptions{})
+	pair := mustPromote(t, s, raw.ID, nil, photostore.PhotoRoleRAW, "")
+	pair = mustAttach(t, s, pair.ID, pair.Revision, jpeg.ID, photostore.PhotoRoleImage, nil)
 	standalone := browsePhotoNode(t, s, "standalone.jpg", browseHash("pair-jpeg"), "image/jpeg")
 	standaloneAsset := mustAssetOf(t, s, standalone.ID)
-	tag := func(name string, members ...Node) {
+	tag := func(name string, members ...corestore.Node) {
 		created := mustTag(t, s, name)
 		for _, node := range members {
 			var revision int64
-			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT revision FROM nodes WHERE id=$1`, node.ID).Scan(&revision))
+			require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT revision FROM nodes WHERE id=$1`, node.ID).Scan(&revision))
 			mustAssignTag(t, s, created.ID, node.ID, revision)
 		}
 	}
@@ -908,13 +913,13 @@ func checkPhotoBrowseDuplicateStacksAndCounts(t *testing.T, open func(*testing.T
 	tag("pairdup", jpeg, standalone)
 	// Tagging touches modified_at, so order the copies afterward.
 	for node, at := range map[int64]string{copied.ID: "2030", standalone.ID: "2020"} {
-		mustExec(t, s.db, `UPDATE nodes SET modified_at=$1 WHERE id=$2`, at+"-01-01T00:00:00.000000000Z", node)
+		mustExec(t, s.DB, `UPDATE nodes SET modified_at=$1 WHERE id=$2`, at+"-01-01T00:00:00.000000000Z", node)
 	}
 
 	collapsed := func(extra string) string {
 		return `{` + extra + `"sort":{"field":"capture_time","direction":"asc"},"filters":{"collapse_duplicates":true}}`
 	}
-	plain := PhotoBrowseRequest{Stacks: true, PageSize: 2, Query: snapshotTestQuery(t, `{"sort":{"field":"capture_time","direction":"asc"}}`)}
+	plain := photostore.PhotoBrowseRequest{Stacks: true, PageSize: 2, Query: snapshotTestQuery(t, `{"sort":{"field":"capture_time","direction":"asc"}}`)}
 	request := plain
 	request.Query = snapshotTestQuery(t, collapsed(""))
 	pages, stacks := stackPages(t, s, request)
@@ -944,7 +949,7 @@ func checkPhotoBrowseDuplicateStacksAndCounts(t *testing.T, open func(*testing.T
 
 	page := browsePhotoPage(t, s, collapsed(""))
 	require.Equal(t, int64(5), page.Total)
-	calendar, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, collapsed("")), Facets: []string{"capture_day"}})
+	calendar, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, collapsed("")), Facets: []string{"capture_day"}})
 	require.NoError(t, err)
 	require.Equal(t, int64(5), *facetByDimension(t, calendar, "capture_day").Total)
 
@@ -971,7 +976,7 @@ func checkPhotoBrowseSavedDuplicateScope(t *testing.T, open func(*testing.T) *St
 			hash := browseHash("saved-duplicate-scope")
 			older := browsePhotoNode(t, s, "older.jpg", hash, "image/jpeg")
 			included := browsePhotoNode(t, s, "included.jpg", hash, "image/jpeg")
-			mustExec(t, s.db, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, older.ID)
+			mustExec(t, s.DB, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, older.ID)
 			asset := mustAssetOf(t, s, older.ID)
 			var err error
 			if scope == "hidden" {
@@ -985,19 +990,19 @@ func checkPhotoBrowseSavedDuplicateScope(t *testing.T, open func(*testing.T) *St
 			definition := `{"syntax":"advanced","text":"camera:\"Camera A\"","filters":{"collapse_duplicates":true}}`
 			mustSavedQuery(t, s, "Photo duplicates", []byte(definition))
 			for _, raw := range []string{definition, `{"syntax":"advanced","text":"saved:\"Photo duplicates\""}`} {
-				page := mustBrowse(t, s, PhotoBrowseRequest{Query: snapshotTestQuery(t, raw), Facets: []string{"camera", "lens"}}, nil)
+				page := mustBrowse(t, s, photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, raw), Facets: []string{"camera", "lens"}}, nil)
 				require.Len(t, page.Items, 1, raw)
 				require.Equal(t, included.ID, page.Items[0].NodeID, raw)
 				require.Equal(t, int64(1), *page.Facets[0].Total, raw)
 			}
 			if scope == "hidden" {
-				page, err := s.ListPhotoAssets(unlockedContext(ctx, t, s, "correct"), PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"syntax":"advanced","text":"saved:\"Photo duplicates\""}`), Hidden: true}, nil)
+				page, err := s.ListPhotoAssets(unlockedContext(ctx, t, s, "correct"), photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"syntax":"advanced","text":"saved:\"Photo duplicates\""}`), Hidden: true}, nil)
 				require.NoError(t, err)
 				require.Len(t, page.Items, 1)
 				require.Equal(t, older.ID, page.Items[0].NodeID)
 			}
 			compiled := compileFixtureQuery(t, s, `saved:"Photo duplicates"`, query.Filters{})
-			require.Equal(t, []int64{older.ID}, compiledFixtureIDs(t, s.db, compiled, ""),
+			require.Equal(t, []int64{older.ID}, compiledFixtureIDs(t, s.DB, compiled, ""),
 				"document queries retain the %s photo as their duplicate representative", scope)
 		})
 	}
@@ -1012,12 +1017,12 @@ func TestSnapshotRejectsPhotoSorts(t *testing.T) {
 		}
 		for _, field := range []string{"capture_time", "import_time", "added_time"} {
 			value := snapshotTestQuery(t, sprintfPhotoSort(field, "asc"))
-			_, err := s.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{Query: value})
+			_, err := s.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{Query: value})
 			require.ErrorContains(t, err, fmt.Sprintf("sort %q is only supported in Photos", field))
 			saved := mustSavedQuery(t, s, fmt.Sprintf("%s-%t", field, populated), []byte(sprintfPhotoSort(field, "asc")))
-			options := defaultSnapshotMaterializeOptions()
-			options.SavedQuery = &savedQuerySnapshotInput{ID: saved.ID, ExpectedRevision: saved.Revision}
-			_, err = s.materializeQuerySnapshot(t.Context(), SnapshotRequest{}, options)
+			options := querystore.DefaultSnapshotMaterializeOptions()
+			options.SavedQuery = &querystore.SavedQuerySnapshotInput{ID: saved.ID, ExpectedRevision: saved.Revision}
+			_, err = s.BuildQuerySnapshot(t.Context(), querystore.SnapshotRequest{}, options)
 			require.ErrorContains(t, err, fmt.Sprintf("sort %q is only supported in Photos", field))
 		}
 	}
@@ -1039,8 +1044,8 @@ func TestPhotoBrowseCaptureTimeTolerance(t *testing.T) {
 	}
 	browsePhotoNode(t, s, "absent.jpg", browseHash("tolerant-absent"), "image/jpeg")
 	for _, direction := range []string{"asc", "desc"} {
-		request := PhotoBrowseRequest{Query: snapshotTestQuery(t, sprintfPhotoSort("capture_time", direction)), PageSize: 2}
-		var boundary *PhotoBrowsePosition
+		request := photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, sprintfPhotoSort("capture_time", direction)), PageSize: 2}
+		var boundary *photostore.PhotoBrowsePosition
 		seen := map[string]bool{}
 		missing := 0
 		previousKey := ""
@@ -1050,22 +1055,22 @@ func TestPhotoBrowseCaptureTimeTolerance(t *testing.T) {
 			for _, row := range page.Items {
 				require.False(t, seen[row.AssetID])
 				seen[row.AssetID] = true
-				if row.position.Missing {
+				if row.Position.Missing {
 					missing++
 				} else {
 					require.Zero(t, missing)
 					if previousKey != "" {
 						if direction == "asc" {
-							require.LessOrEqual(t, previousKey, row.position.Key)
+							require.LessOrEqual(t, previousKey, row.Position.Key)
 						} else {
-							require.GreaterOrEqual(t, previousKey, row.position.Key)
+							require.GreaterOrEqual(t, previousKey, row.Position.Key)
 						}
 					}
-					previousKey = row.position.Key
+					previousKey = row.Position.Key
 				}
 				if row.Name == "tolerant-2.jpg" {
 					require.Equal(t, "2024-01-02T3:04:05", *row.Fields.CaptureTime)
-					require.Equal(t, "2024-01-02T03:04:05.000000000", row.position.Key)
+					require.Equal(t, "2024-01-02T03:04:05.000000000", row.Position.Key)
 				}
 				if row.Name == "tolerant-4.jpg" {
 					require.Nil(t, row.Fields.CaptureTime)
@@ -1095,7 +1100,7 @@ func checkPhotoBrowsePreviewStates(t *testing.T, open func(*testing.T) *Store) {
 	recipe := visualPreviewRecipe()
 	recipe.MaxEdgePixels = 512
 	canonical := readyVisualPreviewWithRecipe(t, node.BlobHash, browseHash("preview-output"), 9, recipe)
-	ready, err := s.PublishVisualPreviewGeneration(t.Context(), node.CurrentVersionID, canonical, &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+	ready, err := s.PublishVisualPreviewGeneration(t.Context(), node.CurrentVersionID, canonical, &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9})
 	require.NoError(t, err)
 	failedRecipe := recipe
 	failedRecipe.MaxEdgePixels = 2560
@@ -1106,15 +1111,15 @@ func checkPhotoBrowsePreviewStates(t *testing.T, open func(*testing.T) *Store) {
 	video := browsePhotoNode(t, s, "clip.mp4", browseHash("preview-video"), "video/mp4")
 	storedVideo := browsePhotoNode(t, s, "poster.mp4", browseHash("preview-video-poster"), "video/mp4")
 	videoCanonical := readyVisualPreviewWithRecipe(t, storedVideo.BlobHash, browseHash("preview-video-output"), 9, recipe)
-	_, err = s.PublishVisualPreviewGeneration(t.Context(), storedVideo.CurrentVersionID, videoCanonical, &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+	_, err = s.PublishVisualPreviewGeneration(t.Context(), storedVideo.CurrentVersionID, videoCanonical, &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9})
 	require.NoError(t, err)
 	unprocessed := browsePhotoNode(t, s, "pending.jpg", browseHash("preview-pending"), "image/jpeg")
 	replacedVideo := browsePhotoNode(t, s, "replaced.mp4", browseHash("preview-video-replaced"), "video/mp4")
 	mustReplace(t, s, replacedVideo.ID, replacedVideo.Revision, browseHash("preview-video-replaced-jpeg"), 20, "image/jpeg")
-	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`), Recipes: map[string]string{"grid": ready.RecipeFingerprint, "fit": failed.RecipeFingerprint, "large": unsupported.RecipeFingerprint}}
+	request := photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`), Recipes: map[string]string{"grid": ready.RecipeFingerprint, "fit": failed.RecipeFingerprint, "large": unsupported.RecipeFingerprint}}
 	page := mustBrowse(t, s, request, nil)
 	require.Len(t, page.Items, 5)
-	byName := make(map[string]PhotoBrowseRow, len(page.Items))
+	byName := make(map[string]photostore.PhotoBrowseRow, len(page.Items))
 	for _, item := range page.Items {
 		byName[item.Name] = item
 	}
@@ -1128,7 +1133,7 @@ func checkPhotoBrowsePreviewStates(t *testing.T, open func(*testing.T) *Store) {
 	require.Equal(t, "unsupported", byName[storedVideo.Name].Previews["fit"].State)
 	require.Equal(t, "unsupported", byName[storedVideo.Name].Previews["large"].State)
 	require.Equal(t, "missing", byName[unprocessed.Name].Previews["grid"].State)
-	require.Equal(t, PhotoKindVideo, byName[replacedVideo.Name].Kind)
+	require.Equal(t, photostore.PhotoKindVideo, byName[replacedVideo.Name].Kind)
 	require.Equal(t, "image/jpeg", byName[replacedVideo.Name].MediaType)
 	targets, err := s.MissingPhotoVisualPreviewTargetsAfter(t.Context(), ready.RecipeFingerprint, "", 100)
 	require.NoError(t, err)
@@ -1145,7 +1150,7 @@ func checkPhotoPreviewGenerationBinding(t *testing.T, open func(*testing.T) *Sto
 	ctx := t.Context()
 	node := browsePhotoNode(t, s, "bound.jpg", browseHash("bound-source"), "image/jpeg")
 	asset := mustAssetOf(t, s, node.ID)
-	generation, err := s.PublishVisualPreviewGeneration(ctx, node.CurrentVersionID, readyVisualPreview(t, node.BlobHash, browseHash("bound-output"), 9), &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+	generation, err := s.PublishVisualPreviewGeneration(ctx, node.CurrentVersionID, readyVisualPreview(t, node.BlobHash, browseHash("bound-output"), 9), &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9})
 	require.NoError(t, err)
 	view, err := s.PhotoVisualPreviewByGeneration(ctx, asset.ID, generation.GenerationID, "", "")
 	require.NoError(t, err)
@@ -1153,14 +1158,14 @@ func checkPhotoPreviewGenerationBinding(t *testing.T, open func(*testing.T) *Sto
 	other := browsePhotoNode(t, s, "other.jpg", browseHash("other-source"), "image/jpeg")
 	otherAsset := mustAssetOf(t, s, other.ID)
 	_, err = s.PhotoVisualPreviewByGeneration(ctx, otherAsset.ID, generation.GenerationID, "", "")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	mustReplace(t, s, node.ID, node.Revision, browseHash("replacement-source"), 20, "image/jpeg")
 	_, err = s.PhotoVisualPreviewByGeneration(ctx, asset.ID, generation.GenerationID, "", "")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	asset = mustAsset(t, s, asset.ID)
 	mustExclude(t, s, asset.ID, asset.Revision)
 	_, err = s.PhotoVisualPreviewByGeneration(ctx, asset.ID, generation.GenerationID, "", "")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func browseHash(value string) string {
@@ -1186,10 +1191,10 @@ func TestPhotoQueryUsesCompiledPopulation(t *testing.T) {
 	compiled, err := s.CompileQuery(ctx, queryValue)
 	require.NoError(t, err)
 	require.Len(t, compiled.Dependencies, 4)
-	page := mustBrowse(t, s, PhotoBrowseRequest{Query: queryValue}, nil)
+	page := mustBrowse(t, s, photostore.PhotoBrowseRequest{Query: queryValue}, nil)
 	require.Equal(t, int64(1), page.Total)
 	require.Equal(t, node.ID, page.Items[0].NodeID)
-	snapshot, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: queryValue})
+	snapshot, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: queryValue})
 	require.NoError(t, err)
 	require.Len(t, snapshot.Rows, 1)
 	require.Equal(t, node.ID, snapshot.Rows[0].NodeID)
@@ -1232,30 +1237,30 @@ func checkPhotoBrowseDisplayAuthorityAndRotation(t *testing.T, open func(*testin
 	detachEnrolledImage(t, s, raw)
 	jpeg := browsePhotoNode(t, s, "display.jpg", browseHash("display-jpeg"), "image/jpeg")
 	jpegAsset := mustAssetOf(t, s, jpeg.ID)
-	mustDetach(t, s, jpegAsset.ID, jpegAsset.Revision, jpegAsset.Files[0].ID, PhotoDetachOptions{})
-	asset := mustPromote(t, s, raw.ID, nil, PhotoRoleRAW, "")
-	asset = mustAttach(t, s, asset.ID, asset.Revision, jpeg.ID, PhotoRoleImage, nil)
-	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: fileByRole(asset.Files, PhotoRoleRAW).ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rotation: new(90)}}})
-	compact := mustBrowse(t, s, PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`), Recipes: map[string]string{"grid": "grid"}}, nil)
+	mustDetach(t, s, jpegAsset.ID, jpegAsset.Revision, jpegAsset.Files[0].ID, photostore.PhotoDetachOptions{})
+	asset := mustPromote(t, s, raw.ID, nil, photostore.PhotoRoleRAW, "")
+	asset = mustAttach(t, s, asset.ID, asset.Revision, jpeg.ID, photostore.PhotoRoleImage, nil)
+	mustEditAuthored(t, s, []photostore.PhotoAuthoredTarget{{FileID: fileByRole(asset.Files, photostore.PhotoRoleRAW).ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rotation: new(90)}}})
+	compact := mustBrowse(t, s, photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`), Recipes: map[string]string{"grid": "grid"}}, nil)
 	require.Len(t, compact.Items, 1)
 	require.Equal(t, 90, compact.Items[0].Rotation)
 	page := browsePhotoPage(t, s, `{}`)
 	require.Equal(t, raw.ID, page.Items[0].NodeID)
 	require.Equal(t, raw.CreatedAt, page.Items[0].ImportTime)
-	mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{Preference: new("image")})
+	mustSetPhotoSettings(t, s, 1, photostore.PhotoSettingsUpdate{Preference: new("image")})
 	page = browsePhotoPage(t, s, `{}`)
 	require.Equal(t, jpeg.ID, page.Items[0].NodeID)
 	require.Equal(t, jpeg.CreatedAt, page.Items[0].ImportTime)
-	compact = mustBrowse(t, s, PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`), Recipes: map[string]string{"grid": "grid"}}, nil)
+	compact = mustBrowse(t, s, photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`), Recipes: map[string]string{"grid": "grid"}}, nil)
 	require.Equal(t, 0, compact.Items[0].Rotation)
 	asset = mustAsset(t, s, asset.ID)
-	rawID := fileByRole(asset.Files, PhotoRoleRAW).ID
+	rawID := fileByRole(asset.Files, photostore.PhotoRoleRAW).ID
 	asset = mustSetDisplay(t, s, asset.ID, asset.Revision, &rawID)
 	require.Equal(t, raw.ID, browsePhotoPage(t, s, `{}`).Items[0].NodeID)
-	asset = mustDetach(t, s, asset.ID, asset.Revision, rawID, PhotoDetachOptions{})
+	asset = mustDetach(t, s, asset.ID, asset.Revision, rawID, photostore.PhotoDetachOptions{})
 	require.Equal(t, jpeg.ID, browsePhotoPage(t, s, `{}`).Items[0].NodeID)
-	jpegID := fileByRole(asset.Files, PhotoRoleImage).ID
-	mustDetach(t, s, asset.ID, asset.Revision, jpegID, PhotoDetachOptions{})
+	jpegID := fileByRole(asset.Files, photostore.PhotoRoleImage).ID
+	mustDetach(t, s, asset.ID, asset.Revision, jpegID, photostore.PhotoDetachOptions{})
 	require.Zero(t, browsePhotoPage(t, s, `{}`).Total)
 }
 
@@ -1281,7 +1286,7 @@ func checkPhotoBrowseReadSnapshot(t *testing.T, open func(*testing.T) *Store) {
 		}
 		done <- nil
 	}()
-	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"filters":{"cameras":["A"]}}`)}
+	request := photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"filters":{"cameras":["A"]}}`)}
 	for range 60 {
 		page := mustBrowse(t, s, request, nil)
 		require.Equal(t, int64(len(page.Items)), page.Total)
@@ -1346,7 +1351,7 @@ func checkPhotoBrowseContinuationRetainsFirstTotal(t *testing.T, open func(*test
 			for _, name := range []string{"a.jpg", "b.jpg"} {
 				browsePhotoNode(t, s, name, browseHash(name), "image/jpeg")
 			}
-			request := PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.query), PageSize: 1}
+			request := photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.query), PageSize: 1}
 			first := mustBrowse(t, s, request, nil)
 			require.Len(t, first.Items, 1)
 			require.Equal(t, "a.jpg", first.Items[0].Name)
@@ -1366,7 +1371,7 @@ func TestPhotoSearchFacetsRespectVisibilityAuthoredAndEmptyValues(t *testing.T) 
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	assertSelectedFacet := func(facet SnapshotFacet, key string) {
+	assertSelectedFacet := func(facet photostore.SnapshotFacet, key string) {
 		t.Helper()
 		selected := false
 		for _, value := range facet.Values {
@@ -1383,7 +1388,7 @@ func TestPhotoSearchFacetsRespectVisibilityAuthoredAndEmptyValues(t *testing.T) 
 		node := browsePhotoNode(t, s, fmt.Sprintf("harbor-%d.jpg", i), browseHash(fmt.Sprint("scope", i)), "image/jpeg")
 		browsePhotoMetadata(t, s, node, fmt.Sprint("scope", i), photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("Canon")))
 		asset := mustAssetOf(t, s, node.ID)
-		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(rating), Flag: new("pick"), Label: new("red")}}})
+		mustEditAuthored(t, s, []photostore.PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(rating), Flag: new("pick"), Label: new("red")}}})
 		if i == 1 {
 			mustHideAsset(t, s, asset.ID, asset.Revision, true)
 		}
@@ -1398,7 +1403,7 @@ func TestPhotoSearchFacetsRespectVisibilityAuthoredAndEmptyValues(t *testing.T) 
 			} {
 				value := snapshotTestQuery(t, raw)
 				value.Sort.Field = field
-				request := PhotoBrowseRequest{Query: value, Hidden: hidden, Facets: []string{"camera", "rating", "flag", "label"}}
+				request := photostore.PhotoBrowseRequest{Query: value, Hidden: hidden, Facets: []string{"camera", "rating", "flag", "label"}}
 				page, err := s.ListPhotoAssets(unlocked, request, nil)
 				require.NoError(t, err)
 				require.Equal(t, int64(1), page.Total)
@@ -1408,7 +1413,7 @@ func TestPhotoSearchFacetsRespectVisibilityAuthoredAndEmptyValues(t *testing.T) 
 				require.Equal(t, int64(1), page.Facets[0].Values[0].Count)
 				if i == 0 && !hidden && field == "name" {
 					for dimension, key := range map[string]string{"rating": "5", "flag": "pick", "label": "red"} {
-						assertSelectedFacet(facetByDimension(t, SnapshotProjection{Facets: page.Facets}, dimension), key)
+						assertSelectedFacet(facetByDimension(t, querystore.SnapshotProjection{Facets: page.Facets}, dimension), key)
 					}
 				}
 			}
@@ -1417,7 +1422,7 @@ func TestPhotoSearchFacetsRespectVisibilityAuthoredAndEmptyValues(t *testing.T) 
 	unratedNode := browsePhotoNode(t, s, "unrated.jpg", browseHash("unrated-facets"), "image/jpeg")
 	unratedAsset := mustAssetOf(t, s, unratedNode.ID)
 	unratedQuery := snapshotTestQuery(t, fmt.Sprintf(`{"filters":{"asset_ids":[%q],"rating_min":0,"rating_max":0,"flags":[""],"labels":[""]}}`, unratedAsset.ID))
-	unrated, err := s.ListPhotoAssets(unlocked, PhotoBrowseRequest{Query: unratedQuery, Facets: []string{"rating", "flag", "label"}}, nil)
+	unrated, err := s.ListPhotoAssets(unlocked, photostore.PhotoBrowseRequest{Query: unratedQuery, Facets: []string{"rating", "flag", "label"}}, nil)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, unrated.Total)
 	require.Len(t, unrated.Facets, 3)
@@ -1426,8 +1431,8 @@ func TestPhotoSearchFacetsRespectVisibilityAuthoredAndEmptyValues(t *testing.T) 
 		assertSelectedFacet(facet, expectedKeys[facet.Dimension])
 	}
 	require.NoError(t, s.LockPhotoHidden(ctx))
-	_, err = s.ListPhotoAssets(unlocked, PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`), Hidden: true, Facets: []string{"camera"}}, nil)
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	_, err = s.ListPhotoAssets(unlocked, photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`), Hidden: true, Facets: []string{"camera"}}, nil)
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 }
 
 func TestPhotoBrowseRelevanceWithSharedPredicates(t *testing.T) {
@@ -1449,9 +1454,9 @@ func TestPhotoBrowseRelevanceWithSharedPredicates(t *testing.T) {
 		{"both", `{"has_duplicates":true,"text_coverage":["complete"]}`, []string{complete.Name}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			page := mustBrowse(t, s, PhotoBrowseRequest{
+			page := mustBrowse(t, s, photostore.PhotoBrowseRequest{
 				Query:    snapshotTestQuery(t, `{"syntax":"advanced","text":"name:harbor","filters":`+tc.filters+`,"sort":{"field":"relevance","direction":"desc"}}`),
-				Coverage: CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint},
+				Coverage: photostore.CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint},
 			}, nil)
 			require.Equal(t, int64(len(tc.want)), page.Total)
 			names := make([]string, len(page.Items))
@@ -1463,9 +1468,9 @@ func TestPhotoBrowseRelevanceWithSharedPredicates(t *testing.T) {
 	}
 }
 
-func mustPhotoCompiled(t *testing.T, s *Store, value query.Query) CompiledQuery {
+func mustPhotoCompiled(t *testing.T, s *Store, value query.Query) photostore.CompiledQuery {
 	t.Helper()
-	compiled, err := (queryCompiler{photoDisplayMetadata: true}).compile(t.Context(), value, queryResolver{q: s.db, postgres: s.postgresSchema != ""})
+	compiled, err := (querystore.QueryCompiler{PhotoDisplayMetadata: true}).Compile(t.Context(), value, querystore.QueryResolver{Q: s.DB, Postgres: s.PostgresSchema != ""})
 	require.NoError(t, err)
 	return compiled
 }
@@ -1482,10 +1487,10 @@ func TestPhotoLexicalActiveHeads(t *testing.T) {
 	require.Zero(t, browsePhotoPage(t, s, `{"filters":{"locations":["Paris"]}}`).Total)
 	require.Equal(t, int64(1), browsePhotoPage(t, s, `{"text":"Canon","sort":{"field":"relevance"}}`).Total)
 	value := snapshotTestQuery(t, `{"text":"Canon"}`)
-	snapshot, err := s.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{Query: value})
+	snapshot, err := s.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{Query: value})
 	require.NoError(t, err)
 	require.Empty(t, snapshot.Rows)
-	hits, _, err := s.SearchPageWithOptions(t.Context(), "Canon", 50, SearchOptions{})
+	hits, _, err := s.SearchPageWithOptions(t.Context(), "Canon", 50, querystore.SearchOptions{})
 	require.NoError(t, err)
 	require.Empty(t, hits)
 	browsePhotoMetadata(t, s, node, "two", photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString("Nikon")))
@@ -1503,7 +1508,7 @@ func TestPhotoYearFacetSelectionRequiresWholeYear(t *testing.T) {
 	} {
 		value := snapshotTestQuery(t, `{}`)
 		value.Filters.CaptureAfter, value.Filters.CaptureBefore = tc.after, tc.before
-		require.Equal(t, tc.selected, snapshotFacetSelected(value, "year")[tc.after[:4]])
+		require.Equal(t, tc.selected, querystore.SnapshotFacetSelected(value, "year")[tc.after[:4]])
 	}
 }
 
@@ -1513,7 +1518,7 @@ func TestPhotoRankingRetainedContentEvidence(t *testing.T) {
 		t.Run(source, func(t *testing.T) {
 			s, _ := newRenditionCatalogFixture(t)
 			profile := catalogProcessingProfile(t, false)
-			var nodes []Node
+			var nodes []corestore.Node
 			for i := range 2 {
 				node := browsePhotoNode(t, s, fmt.Sprintf("retained-%d.jpg", i), browseHash(fmt.Sprint("retained", i)), "image/jpeg")
 				nodes = append(nodes, node)
@@ -1522,18 +1527,18 @@ func TestPhotoRankingRetainedContentEvidence(t *testing.T) {
 					text = strings.Repeat("harbor ", 20) + strings.Repeat("filler ", 20)
 				}
 				if source == "legacy" {
-					require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: node.BlobHash, Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: text}))
-					mustExec(t, s.db, `INSERT INTO text_searchable_versions(version_id) VALUES(?)`, node.CurrentVersionID)
+					require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{BlobHash: node.BlobHash, Extractor: "synthetic", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: text}))
+					mustExec(t, s.DB, `INSERT INTO text_searchable_versions(version_id) VALUES(?)`, node.CurrentVersionID)
 				} else {
 					build := lexicalSearchBuild(s, profile, browseHash(fmt.Sprint("retained-build", i)), text)
 					build.SourceSHA256 = node.BlobHash
 					require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-					attachment := RenditionAttachmentRecord{ID: browseHash(fmt.Sprint("retained-attachment", i)), VaultID: s.VaultID(), ContentVersionID: node.CurrentVersionID, BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime}
+					attachment := processingstore.RenditionAttachmentRecord{ID: browseHash(fmt.Sprint("retained-attachment", i)), VaultID: s.VaultID(), ContentVersionID: node.CurrentVersionID, BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime}
 					require.NoError(t, publishRenditionForTest(t, s, attachment, embeddingCatalogTime, browseHash(fmt.Sprint("retained-generation", i))))
 				}
 			}
 			filename := browsePhotoNode(t, s, "harbor.jpg", browseHash("retained-filename"), "image/jpeg")
-			request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"text":"harbor","sort":{"field":"relevance","direction":"desc"}}`), PageSize: 1}
+			request := photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"text":"harbor","sort":{"field":"relevance","direction":"desc"}}`), PageSize: 1}
 			metadata := browsePhotoNode(t, s, "metadata.jpg", browseHash("retained-metadata"), "image/jpeg")
 			browsePhotoMetadata(t, s, metadata, "retained-metadata-fields", photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("harbor")))
 			expected := []int64{filename.ID, metadata.ID, nodes[1].ID, nodes[0].ID}
@@ -1546,7 +1551,7 @@ func TestPhotoRankingRetainedContentEvidence(t *testing.T) {
 				require.Equal(t, id, page.Items[i].NodeID)
 			}
 			if source == "active_generation" {
-				request.Coverage = CoverageSelection{Configuration: "configured", ProfileFingerprint: browseHash("other-profile")}
+				request.Coverage = photostore.CoverageSelection{Configuration: "configured", ProfileFingerprint: browseHash("other-profile")}
 				page := mustBrowse(t, s, request, nil)
 				require.Equal(t, int64(2), page.Total)
 			}
@@ -1555,17 +1560,17 @@ func TestPhotoRankingRetainedContentEvidence(t *testing.T) {
 	t.Run("sibling authored evidence outranks retained content and technical metadata", func(t *testing.T) {
 		s, _ := newRenditionCatalogFixture(t)
 		asset := authoredPair(t, s)
-		mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{Preference: new("image")})
-		display := fileByRole(asset.Files, PhotoRoleImage)
-		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: display.ID, Revision: display.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("harbor")}}})
+		mustSetPhotoSettings(t, s, 1, photostore.PhotoSettingsUpdate{Preference: new("image")})
+		display := fileByRole(asset.Files, photostore.PhotoRoleImage)
+		mustEditAuthored(t, s, []photostore.PhotoAuthoredTarget{{FileID: display.ID, Revision: display.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("harbor")}}})
 		content := browsePhotoNode(t, s, "retained.cr2", browseHash("retained raw"), "application/octet-stream")
-		retained := mustPromote(t, s, content.ID, nil, PhotoRoleRAW, "")
-		require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: content.BlobHash, Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: "harbor"}))
-		mustExec(t, s.db, `INSERT INTO text_searchable_versions(version_id) VALUES(?)`, content.CurrentVersionID)
+		retained := mustPromote(t, s, content.ID, nil, photostore.PhotoRoleRAW, "")
+		require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{BlobHash: content.BlobHash, Extractor: "synthetic", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "harbor"}))
+		mustExec(t, s.DB, `INSERT INTO text_searchable_versions(version_id) VALUES(?)`, content.CurrentVersionID)
 		page := browsePhotoPage(t, s, `{"text":"harbor","filters":{"extensions":["cr2"]},"sort":{"field":"relevance","direction":"desc"}}`)
 		require.Equal(t, []string{asset.ID, retained.ID}, []string{page.Items[0].AssetID, page.Items[1].AssetID})
-		raw := fileByRole(asset.Files, PhotoRoleRAW)
-		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: raw.ID, Revision: raw.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("mountain")}}})
+		raw := fileByRole(asset.Files, photostore.PhotoRoleRAW)
+		mustEditAuthored(t, s, []photostore.PhotoAuthoredTarget{{FileID: raw.ID, Revision: raw.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("mountain")}}})
 		node := browsePhotoNode(t, s, "plain.jpg", browseHash("technical-mountain"), "image/jpeg")
 		browsePhotoMetadata(t, s, node, "technical-mountain", photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString("mountain mountain mountain")))
 		page = browsePhotoPage(t, s, `{"text":"mountain","sort":{"field":"relevance","direction":"desc"}}`)
@@ -1580,7 +1585,7 @@ func TestPhotoFacetRawOperandsAndBudgets(t *testing.T) {
 	raw := strings.Repeat("ß", 200)
 	var invalidAssetID string
 	var assetIDs []string
-	var nodes []Node
+	var nodes []corestore.Node
 	for i, model := range []string{raw, strings.Repeat("ss", 200)} {
 		node := browsePhotoNode(t, s, fmt.Sprintf("raw-operand-%d.jpg", i), browseHash(fmt.Sprint("raw-operand", i)), "image/jpeg")
 		nodes = append(nodes, node)
@@ -1598,44 +1603,44 @@ func TestPhotoFacetRawOperandsAndBudgets(t *testing.T) {
 	node := browsePhotoNode(t, s, "oversized.jpg", browseHash("oversized"), "image/jpeg")
 	browsePhotoMetadata(t, s, node, "oversized", photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString(oversized)), photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp("2025-01-01", "2025-01-01", document.SourceMetadataPrecisionDate, document.SourceMetadataTimezoneOmitted, "")))
 	value := snapshotTestQuery(t, `{}`)
-	page := mustBrowse(t, s, PhotoBrowseRequest{Query: value, Facets: []string{"camera", "year", "lens"}}, nil)
+	page := mustBrowse(t, s, photostore.PhotoBrowseRequest{Query: value, Facets: []string{"camera", "year", "lens"}}, nil)
 	facets := page.Facets
-	require.Equal(t, SnapshotFacetValue{Key: raw, Label: raw, Count: 2}, facets[0].Values[0])
+	require.Equal(t, photostore.SnapshotFacetValue{Key: raw, Label: raw, Count: 2}, facets[0].Values[0])
 	require.Equal(t, int64(3), *facets[1].Total)
-	require.Equal(t, []SnapshotFacetValue{{Key: raw, Label: raw, Count: 2}}, facets[2].Values)
+	require.Equal(t, []photostore.SnapshotFacetValue{{Key: raw, Label: raw, Count: 2}}, facets[2].Values)
 	require.Equal(t, int64(3), *facets[2].Total)
 	require.Equal(t, int64(1), *facets[2].Missing)
-	page = mustBrowse(t, s, PhotoBrowseRequest{Query: value, Facets: []string{"camera"}}, nil)
+	page = mustBrowse(t, s, photostore.PhotoBrowseRequest{Query: value, Facets: []string{"camera"}}, nil)
 	require.Equal(t, int64(2), page.Facets[0].Values[0].Count)
 	require.Equal(t, raw, page.Facets[0].Values[0].Key)
-	require.Equal(t, SnapshotFacetValue{Key: oversized, Label: oversized, Count: 1}, page.Facets[0].Values[1])
+	require.Equal(t, photostore.SnapshotFacetValue{Key: oversized, Label: oversized, Count: 1}, page.Facets[0].Values[1])
 	require.Zero(t, *page.Facets[0].Missing)
-	options := defaultSnapshotMaterializeOptions()
+	options := querystore.DefaultSnapshotMaterializeOptions()
 	options.FacetMemberLimit = 1
-	facets, err := materializeSharedPhotoFacets(t.Context(), s.db, mustPhotoCompiled(t, s, value), "", CoverageSelection{}, []string{"camera", "year"}, options)
+	facets, err := querystore.MaterializeSharedPhotoFacets(t.Context(), s.DB, mustPhotoCompiled(t, s, value), "", photostore.CoverageSelection{}, []string{"camera", "year"}, options)
 	require.NoError(t, err)
 	require.False(t, facets[0].Available)
 	require.Equal(t, "member_budget_exceeded", facets[0].Reason)
 	options.FacetMemberLimit = 100
 	options.MaxSerializedBytes = 1
-	facets, err = materializeSharedPhotoFacets(t.Context(), s.db, mustPhotoCompiled(t, s, value), "", CoverageSelection{}, []string{"camera", "year"}, options)
+	facets, err = querystore.MaterializeSharedPhotoFacets(t.Context(), s.DB, mustPhotoCompiled(t, s, value), "", photostore.CoverageSelection{}, []string{"camera", "year"}, options)
 	require.NoError(t, err)
 	require.Equal(t, "byte_budget_exceeded", facets[0].Reason)
 	require.Equal(t, int64(2), browsePhotoPage(t, s, fmt.Sprintf(`{"filters":{"cameras":[%q]}}`, raw)).Total)
 	for _, tc := range []struct{ dimension, filter string }{{"camera", "cameras"}, {"lens", "lenses"}} {
 		selected := snapshotTestQuery(t, fmt.Sprintf(`{"filters":{"asset_ids":[%q],%q:[%q]}}`, invalidAssetID, tc.filter, raw))
-		page := mustBrowse(t, s, PhotoBrowseRequest{Query: selected, Facets: []string{tc.dimension}}, nil)
+		page := mustBrowse(t, s, photostore.PhotoBrowseRequest{Query: selected, Facets: []string{tc.dimension}}, nil)
 		facets := page.Facets
-		require.Equal(t, SnapshotFacetValue{Key: raw, Label: raw, Count: 1, Selected: true}, facets[0].Values[0])
+		require.Equal(t, photostore.SnapshotFacetValue{Key: raw, Label: raw, Count: 1, Selected: true}, facets[0].Values[0])
 		require.Equal(t, int64(1), browsePhotoPage(t, s, fmt.Sprintf(`{"filters":{"asset_ids":[%q],%q:[%q]}}`, invalidAssetID, tc.filter, facets[0].Values[0].Key)).Total)
 	}
 	for _, name := range []string{"First album", "Second album"} {
 		album := mustCreatePhotoSet(t, s, name)
-		mustChangeMembers(t, s, album.ID, album.Revision, true, PhotoSetSelection{AssetIDs: assetIDs})
+		mustChangeMembers(t, s, album.ID, album.Revision, true, photostore.PhotoSetSelection{AssetIDs: assetIDs})
 	}
 	deletedOnly := mustAssetOf(t, s, node.ID)
 	deletedAlbum := mustCreatePhotoSet(t, s, "Deleted album")
-	deletedAlbum = mustChangeMembers(t, s, deletedAlbum.ID, deletedAlbum.Revision, true, PhotoSetSelection{AssetIDs: []string{assetIDs[0], deletedOnly.ID}})
+	deletedAlbum = mustChangeMembers(t, s, deletedAlbum.ID, deletedAlbum.Revision, true, photostore.PhotoSetSelection{AssetIDs: []string{assetIDs[0], deletedOnly.ID}})
 	_, err = s.DeletePhotoSet(t.Context(), deletedAlbum.ID, deletedAlbum.Revision)
 	require.NoError(t, err)
 	unassignedNode := browsePhotoNode(t, s, "unassigned.jpg", browseHash("unassigned"), "image/jpeg")
@@ -1654,10 +1659,10 @@ func TestPhotoFacetRawOperandsAndBudgets(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			budgetQuery.Filters.AssetIDs = tc.assetIDs
 			compiled := mustPhotoCompiled(t, s, budgetQuery)
-			options := defaultSnapshotMaterializeOptions()
+			options := querystore.DefaultSnapshotMaterializeOptions()
 			options.FacetMemberLimit = tc.limit - 1
 			for _, dimensions := range [][]string{{"camera"}, {"camera", "set"}, {"set", "camera"}, {"camera", "lens", "year", "location", "set"}} {
-				facets, err := materializePhotoFacets(t.Context(), s.db, compiled, "", CoverageSelection{}, dimensions, options, new(int64))
+				facets, err := querystore.MaterializePhotoFacets(t.Context(), s.DB, compiled, "", photostore.CoverageSelection{}, dimensions, options, new(int64))
 				require.NoError(t, err)
 				require.Len(t, facets, len(dimensions))
 				for i, facet := range facets {
@@ -1672,7 +1677,7 @@ func TestPhotoFacetRawOperandsAndBudgets(t *testing.T) {
 				}
 			}
 			options.FacetMemberLimit = tc.limit
-			facets, err := materializePhotoFacets(t.Context(), s.db, compiled, "", CoverageSelection{}, []string{"set"}, options, new(int64))
+			facets, err := querystore.MaterializePhotoFacets(t.Context(), s.DB, compiled, "", photostore.CoverageSelection{}, []string{"set"}, options, new(int64))
 			require.NoError(t, err)
 			require.True(t, facets[0].Available)
 			require.Equal(t, int64(len(tc.assetIDs)), *facets[0].Total)
@@ -1684,7 +1689,7 @@ func TestPhotoFacetRawOperandsAndBudgets(t *testing.T) {
 		})
 	}
 	budgetQuery.Filters.AssetIDs = assetIDs[:1]
-	albums := mustBrowse(t, s, PhotoBrowseRequest{Query: budgetQuery, Facets: []string{"set"}}, nil)
+	albums := mustBrowse(t, s, photostore.PhotoBrowseRequest{Query: budgetQuery, Facets: []string{"set"}}, nil)
 	require.Equal(t, int64(1), *albums.Facets[0].Total)
 	require.Len(t, albums.Facets[0].Values, 2)
 	require.Equal(t, int64(1), albums.Facets[0].Values[0].Count)
@@ -1696,9 +1701,9 @@ func TestPhotoFacetRawOperandsAndBudgets(t *testing.T) {
 	}
 	selected := snapshotTestQuery(t, `{"filters":{"cameras":["SoNy"]}}`)
 	selected.Filters.AssetIDs = assetIDs
-	page = mustBrowse(t, s, PhotoBrowseRequest{Query: selected, Facets: []string{"camera"}}, nil)
+	page = mustBrowse(t, s, photostore.PhotoBrowseRequest{Query: selected, Facets: []string{"camera"}}, nil)
 	require.Equal(t, int64(2), page.Total)
-	require.Equal(t, []SnapshotFacetValue{{Key: "SONY", Label: "SONY", Count: 2, Selected: true}}, page.Facets[0].Values)
+	require.Equal(t, []photostore.SnapshotFacetValue{{Key: "SONY", Label: "SONY", Count: 2, Selected: true}}, page.Facets[0].Values)
 	require.Equal(t, int64(2), *page.Facets[0].Total)
 	require.Zero(t, *page.Facets[0].Missing)
 }
@@ -1713,17 +1718,17 @@ func TestPhotoRankedCaptureTimeTies(t *testing.T) {
 			browsePhotoMetadata(t, s, node, strconv.Itoa(i), photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp(stamp, stamp, document.SourceMetadataPrecisionSecond, document.SourceMetadataTimezoneOmitted, "")))
 		}
 		var id string
-		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT asset_id FROM photo_files WHERE node_id=?`, node.ID).Scan(&id))
+		require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT asset_id FROM photo_files WHERE node_id=?`, node.ID).Scan(&id))
 		expected = append(expected, id)
 	}
 	slices.Sort(expected[1:3])
 	expected = []string{expected[1], expected[2], expected[0], expected[3]}
-	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"text":"Canon","sort":{"field":"relevance","direction":"desc"}}`), PageSize: 2}
+	request := photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"text":"Canon","sort":{"field":"relevance","direction":"desc"}}`), PageSize: 2}
 	page := mustBrowse(t, s, request, nil)
 	require.Equal(t, int64(4), page.Total)
 	require.Nil(t, page.Next)
-	_, err := s.ListPhotoAssets(t.Context(), request, &PhotoBrowsePosition{})
-	require.ErrorIs(t, err, ErrInvalidPhotoCursor)
+	_, err := s.ListPhotoAssets(t.Context(), request, &photostore.PhotoBrowsePosition{})
+	require.ErrorIs(t, err, corestore.ErrInvalidPhotoCursor)
 	actual := []string{page.Items[0].AssetID, page.Items[1].AssetID}
 	require.Equal(t, expected[:2], actual)
 	request.PageSize = 4
@@ -1748,14 +1753,14 @@ func TestPhotoRankedTotalCountsMatchingPhotosOnce(t *testing.T) {
 	pair := albumAsset(t, s, "paired.jpg")
 	raw := browsePhotoNode(t, s, "Canon-paired.cr2", browseHash("paired-raw"), "application/octet-stream")
 	jpegFileID := pair.Files[0].ID
-	attached := mustAttach(t, s, pair.ID, pair.Revision, raw.ID, PhotoRoleRAW, nil)
+	attached := mustAttach(t, s, pair.ID, pair.Revision, raw.ID, photostore.PhotoRoleRAW, nil)
 	// RAW wins the default display; pin the JPEG so Canon lives only in a non-display file.
 	mustSetDisplay(t, s, pair.ID, attached.Revision, &jpegFileID)
 	hidden := albumAsset(t, s, "Canon-hidden.jpg")
-	mustExec(t, s.db, `UPDATE photo_assets SET hidden_at=? WHERE asset_id=?`, "2024-01-01T00:00:00Z", hidden.ID)
+	mustExec(t, s.DB, `UPDATE photo_assets SET hidden_at=? WHERE asset_id=?`, "2024-01-01T00:00:00Z", hidden.ID)
 	plain := albumAsset(t, s, "Canon-plain.jpg")
 	for _, collapse := range []bool{false, true} {
-		request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"text":"Canon","sort":{"field":"relevance","direction":"desc"}}`), PageSize: 10}
+		request := photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"text":"Canon","sort":{"field":"relevance","direction":"desc"}}`), PageSize: 10}
 		request.Query.Filters.CollapseDuplicates = collapse
 		page := mustBrowse(t, s, request, nil)
 		require.Equal(t, int64(2), page.Total)
@@ -1763,7 +1768,7 @@ func TestPhotoRankedTotalCountsMatchingPhotosOnce(t *testing.T) {
 	}
 }
 
-func ingestMtimePhoto(t *testing.T, s *Store, run IngestRun, name, mtime string) Node {
+func ingestMtimePhoto(t *testing.T, s *Store, run photostore.IngestRun, name, mtime string) corestore.Node {
 	t.Helper()
 	node := mustIngestExact(t, s, run, s.RootID(), name, browseHash(name), 20, "image/jpeg", "/shots/"+name, mtime)
 	return node
@@ -1775,7 +1780,7 @@ func exifCapture(stamp string) document.SourceMetadataFieldV1 {
 }
 
 // observeMtime records another sighting of the node, with new bytes when hash differs.
-func observeMtime(t *testing.T, s *Store, run IngestRun, nodeID int64, hash, mtime string) {
+func observeMtime(t *testing.T, s *Store, run photostore.IngestRun, nodeID int64, hash, mtime string) {
 	t.Helper()
 	current := mustNode(t, s, nodeID)
 	_, _, err := s.ReplaceContentForIngest(t.Context(), run, nodeID, current.Revision, hash, 20, "image/jpeg", "/shots/photo.jpg", mtime)
@@ -1783,7 +1788,7 @@ func observeMtime(t *testing.T, s *Store, run IngestRun, nodeID int64, hash, mti
 }
 
 // revertTo restores an earlier content version of the node and returns the node.
-func revertTo(t *testing.T, s *Store, nodeID int64, versionID string) Node {
+func revertTo(t *testing.T, s *Store, nodeID int64, versionID string) corestore.Node {
 	t.Helper()
 	current := mustNode(t, s, nodeID)
 	node, _, _, err := s.RevertContent(t.Context(), nodeID, current.Revision, versionID)
@@ -1818,9 +1823,9 @@ func checkPhotoBrowsePlacesUndatedPhotosByFileModifiedTime(t *testing.T, open fu
 		"desc": {"newer.jpg", "wallpaper.jpg", "older.jpg", "unknown.jpg"},
 		"asc":  {"older.jpg", "wallpaper.jpg", "newer.jpg", "unknown.jpg"},
 	} {
-		request := PhotoBrowseRequest{Query: snapshotTestQuery(t, fmt.Sprintf(`{"sort":{"field":"capture_time","direction":%q}}`, direction)), PageSize: 1}
+		request := photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, fmt.Sprintf(`{"sort":{"field":"capture_time","direction":%q}}`, direction)), PageSize: 1}
 		var names []string
-		var boundary *PhotoBrowsePosition
+		var boundary *photostore.PhotoBrowsePosition
 		for {
 			page := mustBrowse(t, s, request, boundary)
 			for _, item := range page.Items {
@@ -1860,12 +1865,12 @@ func TestPhotoTimelineKeysMatchCaptureTimeKey(t *testing.T) {
 			precision = "fraction"
 		}
 		var got string
-		require.NoError(t, s.db.QueryRowContext(ctx, "SELECT pl.sort_key FROM photo_timeline pl JOIN photo_files f ON f.file_id=pl.file_id WHERE f.node_id=?", node.ID).Scan(&got))
+		require.NoError(t, s.DB.QueryRowContext(ctx, "SELECT pl.sort_key FROM photo_timeline pl JOIN photo_files f ON f.file_id=pl.file_id WHERE f.node_id=?", node.ID).Scan(&got))
 		require.Equal(t, query.CaptureTimeKey(mtime, precision, "utc", ""), got, mtime)
 	}
 	zero := ingestMtimePhoto(t, s, run, "year-zero.jpg", "0000-01-01T00:00:00Z")
 	var rows int
-	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM photo_timeline pl JOIN photo_files f ON f.file_id=pl.file_id WHERE f.node_id=?", zero.ID).Scan(&rows))
+	require.NoError(t, s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM photo_timeline pl JOIN photo_files f ON f.file_id=pl.file_id WHERE f.node_id=?", zero.ID).Scan(&rows))
 	require.Zero(t, rows, "year 0000 has no sortable key")
 }
 
@@ -1876,8 +1881,8 @@ func TestPhotoTimelineFollowsTheDisplayedBytes(t *testing.T) {
 	earlierStarted := mustIngestRun(t, s, "cli", "first run")
 	laterStarted := mustIngestRun(t, s, "cli", "second run")
 	// Keep the initial binding strictly before later observations, even on a coarse clock.
-	earlierStarted.record.StartedAt = "1999-01-01T00:00:00.000000000Z"
-	laterStarted.record.StartedAt = "1999-01-02T00:00:00.000000000Z"
+	earlierStarted.Record.StartedAt = "1999-01-01T00:00:00.000000000Z"
+	laterStarted.Record.StartedAt = "1999-01-02T00:00:00.000000000Z"
 	node := ingestMtimePhoto(t, s, laterStarted, "photo.jpg", "2024-03-05T10:00:00Z")
 	original := node.CurrentVersionID
 	require.Equal(t, "2024-03-05T10:00:00Z", *photoModifiedTime(t, s, "photo.jpg"))
@@ -1913,10 +1918,10 @@ func TestPhotoTimelineAppliesProvenanceCorrections(t *testing.T) {
 	node := ingestMtimePhoto(t, s, run, "photo.jpg", "2024-03-05T10:00:00Z")
 	require.Equal(t, "2024-03-05T10:00:00Z", *photoModifiedTime(t, s, "photo.jpg"))
 	var identity string
-	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT identity FROM provenance WHERE node_id=?", node.ID).Scan(&identity))
+	require.NoError(t, s.DB.QueryRowContext(ctx, "SELECT identity FROM provenance WHERE node_id=?", node.ID).Scan(&identity))
 	current := mustNode(t, s, node.ID)
 	corrected := "2023-11-04T18:22:03Z"
-	_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
+	_, err = s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{
 		NodeID: node.ID, IfRevision: current.Revision, SourceKind: "agent", SourceDescription: "correct",
 		OriginalPath: "/shots/photo.jpg", OriginalMTime: &corrected, Supersedes: &identity,
 	})
@@ -1946,32 +1951,32 @@ func TestPhotoTimelineRebuildsOnceDespiteSharedBlobVersions(t *testing.T) {
 			observeMtime(t, s, run, node.ID, browseHash(fmt.Sprintf("cropped-%d", i)), "2024-08-09T10:00:00Z")
 			revertTo(t, s, node.ID, original)
 		}
-		generationID := sourceMetadataGenerationID(node.BlobHash, "v1", browseHash("fingerprint"), "checksum")
+		generationID := peoplestore.SourceMetadataGenerationID(node.BlobHash, "v1", browseHash("fingerprint"), "checksum")
 		captureTime := "2024-06-10T12:00:00Z"
 		precision, timezone, offset := "second", "utc", ""
 		var before int64
-		require.NoError(t, s.writeDB.QueryRowContext(ctx, "SELECT total_changes()").Scan(&before))
-		require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		require.NoError(t, s.WriteDB.QueryRowContext(ctx, "SELECT total_changes()").Scan(&before))
+		require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO source_metadata_generations(
 				generation_id,source_sha256,contract_version,extractor_fingerprint,canonical_json,checksum,created_at
 			) VALUES(?,?,'v1',?,'{}','checksum',?)`,
-				generationID, node.BlobHash, browseHash("fingerprint"), nowRFC3339()); err != nil {
+				generationID, node.BlobHash, browseHash("fingerprint"), corestore.NowRFC3339()); err != nil {
 				return err
 			}
-			if _, err := s.insertPhotoTechnicalMetadataTx(ctx, tx, generationID, PhotoTechnicalFields{
+			if _, err := s.InsertPhotoTechnicalMetadataTx(ctx, tx, generationID, photostore.PhotoTechnicalFields{
 				CaptureTime: &captureTime, CaptureTimePrecision: &precision,
 				CaptureTimeTimezone: &timezone, CaptureTimeOffset: &offset,
 			}); err != nil {
 				return err
 			}
 			_, err := tx.ExecContext(ctx, `INSERT INTO source_metadata_heads(source_sha256,generation_id,published_at)
-				VALUES(?,?,?)`, node.BlobHash, generationID, nowRFC3339())
+				VALUES(?,?,?)`, node.BlobHash, generationID, corestore.NowRFC3339())
 			return err
 		}))
 		var after int64
-		require.NoError(t, s.writeDB.QueryRowContext(ctx, "SELECT total_changes()").Scan(&after))
+		require.NoError(t, s.WriteDB.QueryRowContext(ctx, "SELECT total_changes()").Scan(&after))
 		var day string
-		require.NoError(t, s.db.QueryRowContext(ctx,
+		require.NoError(t, s.DB.QueryRowContext(ctx,
 			"SELECT pl.day FROM photo_timeline pl JOIN photo_files f ON f.file_id=pl.file_id WHERE f.node_id=?",
 			node.ID).Scan(&day))
 		require.Equal(t, "2024-06-10", day)
@@ -2013,14 +2018,14 @@ func TestCaptureDateFilterMatchesPhotosWithoutAPhotoRow(t *testing.T) {
 	seedInitialAuditAuthority(t, s, dir.ID)
 	node := mustFile(t, s, dir.ID, "audited.jpg", browseHash("audited"), 20, "image/jpeg")
 	var rows int
-	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM photo_files WHERE node_id=?", node.ID).Scan(&rows))
+	require.NoError(t, s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM photo_files WHERE node_id=?", node.ID).Scan(&rows))
 	require.Zero(t, rows)
 	browsePhotoMetadata(t, s, node, "audited", exifCapture("2024-06-10T12:00:00Z"))
 	for raw, want := range map[string]int{
 		`{"filters":{"capture_after":"2024-06-10","capture_before":"2024-06-11"}}`: 1,
 		`{"filters":{"capture_after":"2024-06-11"}}`:                               0,
 	} {
-		snapshot, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: snapshotTestQuery(t, raw)})
+		snapshot, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: snapshotTestQuery(t, raw)})
 		require.NoError(t, err)
 		require.Len(t, snapshot.Rows, want, raw)
 	}
@@ -2028,11 +2033,11 @@ func TestCaptureDateFilterMatchesPhotosWithoutAPhotoRow(t *testing.T) {
 
 func TestPhotoAuthoredSearch(t *testing.T) {
 	t.Parallel()
-	fixture := func(t *testing.T) (*Store, PhotoFile) {
+	fixture := func(t *testing.T) (*Store, photostore.PhotoFile) {
 		t.Helper()
 		s := newTestStore(t)
 		asset := authoredPair(t, s)
-		var display, other PhotoFile
+		var display, other photostore.PhotoFile
 		for _, file := range asset.Files {
 			if file.ID == *asset.DisplayFileID {
 				display = file
@@ -2040,11 +2045,11 @@ func TestPhotoAuthoredSearch(t *testing.T) {
 				other = file
 			}
 		}
-		for _, target := range []PhotoAuthoredTarget{
+		for _, target := range []photostore.PhotoAuthoredTarget{
 			{FileID: display.ID, Revision: display.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("blue harbor"), Creator: new("Rowan"), Copyright: new("Studio")}},
 			{FileID: other.ID, Revision: other.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("mountain")}},
 		} {
-			mustEditAuthored(t, s, []PhotoAuthoredTarget{target})
+			mustEditAuthored(t, s, []photostore.PhotoAuthoredTarget{target})
 		}
 		return s, display
 	}
@@ -2053,22 +2058,22 @@ func TestPhotoAuthoredSearch(t *testing.T) {
 			t.Parallel()
 			s, raw := fixture(t)
 			asset := mustAssetOf(t, s, raw.NodeID)
-			image := fileByRole(asset.Files, PhotoRoleImage)
+			image := fileByRole(asset.Files, photostore.PhotoRoleImage)
 			asset = mustSetDisplay(t, s, asset.ID, asset.Revision, &image.ID)
 			require.EqualValues(t, 1, browsePhotoPage(t, s, `{"text":"harbor"}`).Total)
 			var err error
 			switch mutation {
 			case "trashed":
-				_, _, err = s.Trash(t.Context(), raw.NodeID, UnconditionalRev)
+				_, _, err = s.Trash(t.Context(), raw.NodeID, corestore.UnconditionalRev)
 			case "detached":
-				_, err = s.DetachPhotoFile(t.Context(), asset.ID, asset.Revision, raw.ID, PhotoDetachOptions{})
+				_, err = s.DetachPhotoFile(t.Context(), asset.ID, asset.Revision, raw.ID, photostore.PhotoDetachOptions{})
 			}
 			require.NoError(t, err)
 			require.EqualValues(t, 1, browsePhotoPage(t, s, `{"text":"mountain"}`).Total)
 			for _, sort := range []string{"name", "relevance"} {
 				for _, collapse := range []bool{false, true} {
 					value := snapshotTestQuery(t, fmt.Sprintf(`{"text":"harbor","sort":{"field":%q},"filters":{"collapse_duplicates":%t}}`, sort, collapse))
-					page := mustBrowse(t, s, PhotoBrowseRequest{Query: value}, nil)
+					page := mustBrowse(t, s, photostore.PhotoBrowseRequest{Query: value}, nil)
 					require.Zero(t, page.Total)
 				}
 			}
@@ -2101,26 +2106,26 @@ func TestPhotoAuthoredSearch(t *testing.T) {
 		indexed := func(want int) {
 			t.Helper()
 			var count int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_authored_fts WHERE rowid=?`, file.NodeID).Scan(&count))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_authored_fts WHERE rowid=?`, file.NodeID).Scan(&count))
 			require.Equal(t, want, count)
 		}
 		indexed(0)
-		mustExec(t, s.db, `UPDATE photo_files SET caption='harbor' WHERE file_id=?`, file.ID)
+		mustExec(t, s.DB, `UPDATE photo_files SET caption='harbor' WHERE file_id=?`, file.ID)
 		indexed(1)
-		mustExec(t, s.db, `UPDATE photo_files SET caption='river' WHERE file_id=?`, file.ID)
+		mustExec(t, s.DB, `UPDATE photo_files SET caption='river' WHERE file_id=?`, file.ID)
 		require.Zero(t, browsePhotoPage(t, s, `{"text":"harbor"}`).Total)
 		require.EqualValues(t, 1, browsePhotoPage(t, s, `{"text":"river"}`).Total)
-		mustExec(t, s.db, `UPDATE photo_files SET role='sidecar' WHERE file_id=?`, file.ID)
+		mustExec(t, s.DB, `UPDATE photo_files SET role='sidecar' WHERE file_id=?`, file.ID)
 		indexed(0)
-		mustExec(t, s.db, `UPDATE photo_files SET creator='Rowan' WHERE file_id=?`, file.ID)
+		mustExec(t, s.DB, `UPDATE photo_files SET creator='Rowan' WHERE file_id=?`, file.ID)
 		indexed(0)
-		mustExec(t, s.db, `UPDATE photo_files SET role=? WHERE file_id=?`, file.Role, file.ID)
+		mustExec(t, s.DB, `UPDATE photo_files SET role=? WHERE file_id=?`, file.Role, file.ID)
 		indexed(1)
-		mustExec(t, s.db, `UPDATE photo_files SET caption='',creator='',copyright='' WHERE file_id=?`, file.ID)
+		mustExec(t, s.DB, `UPDATE photo_files SET caption='',creator='',copyright='' WHERE file_id=?`, file.ID)
 		indexed(0)
-		mustExec(t, s.db, `UPDATE photo_files SET caption='harbor' WHERE file_id=?`, file.ID)
+		mustExec(t, s.DB, `UPDATE photo_files SET caption='harbor' WHERE file_id=?`, file.ID)
 		indexed(1)
-		mustExec(t, s.db, `DELETE FROM photo_files WHERE file_id=?`, file.ID)
+		mustExec(t, s.DB, `DELETE FROM photo_files WHERE file_id=?`, file.ID)
 		indexed(0)
 	})
 }
@@ -2131,7 +2136,7 @@ func checkLookupPhotoFlags(t *testing.T, open func(*testing.T) *Store) {
 	ctx := t.Context()
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
 	ids := []string{"00000000-0000-4000-8000-000000000001"}
-	want := []PhotoFlagRow{}
+	want := []photostore.PhotoFlagRow{}
 	for _, name := range []string{"pick", "reject", "unflagged", "trashed", "excluded", "hidden"} {
 		node := browsePhotoNode(t, s, name+".jpg", browseHash(name), "image/jpeg")
 		asset := mustAssetOf(t, s, node.ID)
@@ -2139,10 +2144,10 @@ func checkLookupPhotoFlags(t *testing.T, open func(*testing.T) *Store) {
 		var err error
 		switch name {
 		case "pick", "reject":
-			_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Flag: new(name)}}})
-			want = append(want, PhotoFlagRow{AssetID: asset.ID, Flag: name})
+			_, err = editPhotoAuthored(ctx, s, []photostore.PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Flag: new(name)}}})
+			want = append(want, photostore.PhotoFlagRow{AssetID: asset.ID, Flag: name})
 		case "unflagged":
-			want = append(want, PhotoFlagRow{AssetID: asset.ID})
+			want = append(want, photostore.PhotoFlagRow{AssetID: asset.ID})
 		case "trashed":
 			_, _, err = s.Trash(ctx, node.ID, node.Revision)
 		case "excluded":
@@ -2153,7 +2158,7 @@ func checkLookupPhotoFlags(t *testing.T, open func(*testing.T) *Store) {
 		require.NoError(t, err)
 	}
 	pair := authoredPair(t, s)
-	var display, other PhotoFile
+	var display, other photostore.PhotoFile
 	for _, file := range pair.Files {
 		if file.ID == *pair.DisplayFileID {
 			display = file
@@ -2161,15 +2166,15 @@ func checkLookupPhotoFlags(t *testing.T, open func(*testing.T) *Store) {
 			other = file
 		}
 	}
-	for _, target := range []PhotoAuthoredTarget{
+	for _, target := range []photostore.PhotoAuthoredTarget{
 		{FileID: other.ID, Revision: other.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("reject")}},
 		{FileID: display.ID, Revision: display.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("pick")}},
 	} {
-		mustEditAuthored(t, s, []PhotoAuthoredTarget{target})
+		mustEditAuthored(t, s, []photostore.PhotoAuthoredTarget{target})
 	}
 	ids = append(ids, pair.ID, pair.ID)
-	want = append(want, PhotoFlagRow{AssetID: pair.ID, Flag: "pick"})
-	slices.SortFunc(want, func(a, b PhotoFlagRow) int { return strings.Compare(a.AssetID, b.AssetID) })
+	want = append(want, photostore.PhotoFlagRow{AssetID: pair.ID, Flag: "pick"})
+	slices.SortFunc(want, func(a, b photostore.PhotoFlagRow) int { return strings.Compare(a.AssetID, b.AssetID) })
 	got, err := s.LookupPhotoFlags(ctx, ids)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
@@ -2195,14 +2200,14 @@ func TestPhotoSourceClaimsFollowCurrentBytesAndRestore(t *testing.T) {
 	type claim struct{ Path, Mtime, Folder string }
 	read := func(s *Store, nodeID int64) claim {
 		var c claim
-		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COALESCE(c.original_path,''), COALESCE(c.original_mtime,''), COALESCE(c.folder_key,'') FROM photo_source_claims c JOIN photo_files f ON f.file_id=c.file_id WHERE f.node_id=?`, nodeID).Scan(&c.Path, &c.Mtime, &c.Folder))
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COALESCE(c.original_path,''), COALESCE(c.original_mtime,''), COALESCE(c.folder_key,'') FROM photo_source_claims c JOIN photo_files f ON f.file_id=c.file_id WHERE f.node_id=?`, nodeID).Scan(&c.Path, &c.Mtime, &c.Folder))
 		return c
 	}
 	first := read(s, node.ID)
 	require.Equal(t, "/first/claims.jpg", first.Path)
 	require.Empty(t, first.Mtime)
 	var timelines int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_timeline t JOIN photo_files f ON f.file_id=t.file_id WHERE f.node_id=?`, node.ID).Scan(&timelines))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_timeline t JOIN photo_files f ON f.file_id=t.file_id WHERE f.node_id=?`, node.ID).Scan(&timelines))
 	require.Zero(t, timelines, "undated files still retain their source claim")
 	current := mustNode(t, s, node.ID)
 	mtime := "2024-03-05T10:00:00Z"
@@ -2214,7 +2219,7 @@ func TestPhotoSourceClaimsFollowCurrentBytesAndRestore(t *testing.T) {
 	require.Equal(t, new(mtime), photoModifiedTime(t, s, "claims.jpg"))
 	browsePhotoMetadata(t, s, node, "claims-exif", exifCapture("2024-06-10T12:00:00Z"))
 	var folder string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT folder_key FROM photo_timeline t JOIN photo_files f ON f.file_id=t.file_id WHERE f.node_id=?`, node.ID).Scan(&folder))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT folder_key FROM photo_timeline t JOIN photo_files f ON f.file_id=t.file_id WHERE f.node_id=?`, node.ID).Scan(&folder))
 	require.Equal(t, "z"+corrected.Folder, folder)
 
 	current = mustNode(t, s, node.ID)
@@ -2237,7 +2242,7 @@ func TestPhotoSourceClaimsFollowCurrentBytesAndRestore(t *testing.T) {
 	datedFolder, ok := query.PhotoFolderKey("cli", "", "/later/dated.jpg")
 	require.True(t, ok)
 	require.Equal(t, datedFolder, read(s, dated.ID).Folder)
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT folder_key FROM photo_timeline t JOIN photo_files f ON f.file_id=t.file_id WHERE f.node_id=?`, dated.ID).Scan(&folder))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT folder_key FROM photo_timeline t JOIN photo_files f ON f.file_id=t.file_id WHERE f.node_id=?`, dated.ID).Scan(&folder))
 	require.Equal(t, "z"+datedFolder, folder)
 }
 
@@ -2266,17 +2271,17 @@ func checkPhotoFacetsCountSharedValuesOnce(t *testing.T, open func(*testing.T) *
 		browsePhotoMetadata(t, s, node, fmt.Sprint("grouped", i), fields...)
 		asset := mustAssetOf(t, s, node.ID)
 		ids = append(ids, asset.ID)
-		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new([]int{3, 4, 5, 4, 3}[i]), Flag: new([]string{"pick", "pick", "reject", "reject", "pick"}[i]), Label: new([]string{"red", "blue", "blue", "blue", "red"}[i])}}})
+		mustEditAuthored(t, s, []photostore.PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new([]int{3, 4, 5, 4, 3}[i]), Flag: new([]string{"pick", "pick", "reject", "reject", "pick"}[i]), Label: new([]string{"red", "blue", "blue", "blue", "red"}[i])}}})
 	}
-	var sets []PhotoSet
+	var sets []photostore.PhotoSet
 	for i, name := range []string{"Live", "Second"} {
 		set := mustCreatePhotoSet(t, s, name)
-		set = mustChangeMembers(t, s, set.ID, set.Revision, true, PhotoSetSelection{AssetIDs: [][]string{ids[:2], ids[:1]}[i]})
+		set = mustChangeMembers(t, s, set.ID, set.Revision, true, photostore.PhotoSetSelection{AssetIDs: [][]string{ids[:2], ids[:1]}[i]})
 		sets = append(sets, set)
 	}
 	for _, raw := range []string{`{}`, `{"filters":{"flags":["pick"]}}`, `{"filters":{"has_duplicates":true}}`} {
 		total, missingCamera, missingSet, missingLocation, live := int64(5), int64(1), int64(3), int64(2), int64(2)
-		want := map[string][]SnapshotFacetValue{
+		want := map[string][]photostore.SnapshotFacetValue{
 			"camera": {{Key: "CANON", Label: "CANON", Count: 3}, {Key: "Model", Label: "Model", Count: 1}},
 			"year":   {{Key: "2023", Label: "2023", Count: 2}, {Key: "2024", Label: "2024", Count: 2}, {Key: "2022", Label: "2022", Count: 1}},
 			"rating": {{Key: "3", Label: "3", Count: 2}, {Key: "4", Label: "4", Count: 2}, {Key: "5", Label: "5", Count: 1}},
@@ -2286,24 +2291,24 @@ func checkPhotoFacetsCountSharedValuesOnce(t *testing.T, open func(*testing.T) *
 		selectedFlag := strings.Contains(raw, "flags")
 		if selectedFlag {
 			total, missingCamera, missingSet, missingLocation = 3, 0, 1, 0
-			want["camera"] = []SnapshotFacetValue{{Key: "CANON", Label: "CANON", Count: 3}}
-			want["year"] = []SnapshotFacetValue{{Key: "2024", Label: "2024", Count: 2}, {Key: "2023", Label: "2023", Count: 1}}
-			want["rating"] = []SnapshotFacetValue{{Key: "3", Label: "3", Count: 2}, {Key: "4", Label: "4", Count: 1}}
-			want["label"] = []SnapshotFacetValue{{Key: "red", Label: "red", Count: 2}, {Key: "blue", Label: "blue", Count: 1}}
+			want["camera"] = []photostore.SnapshotFacetValue{{Key: "CANON", Label: "CANON", Count: 3}}
+			want["year"] = []photostore.SnapshotFacetValue{{Key: "2024", Label: "2024", Count: 2}, {Key: "2023", Label: "2023", Count: 1}}
+			want["rating"] = []photostore.SnapshotFacetValue{{Key: "3", Label: "3", Count: 2}, {Key: "4", Label: "4", Count: 1}}
+			want["label"] = []photostore.SnapshotFacetValue{{Key: "red", Label: "red", Count: 2}, {Key: "blue", Label: "blue", Count: 1}}
 			want["flag"][0].Selected = true
 		}
 		if strings.Contains(raw, "has_duplicates") {
 			total, missingCamera, missingSet, missingLocation, live = 2, 0, 1, 0, 1
-			want["camera"] = []SnapshotFacetValue{{Key: "CANON", Label: "CANON", Count: 2}}
-			want["year"] = []SnapshotFacetValue{{Key: "2024", Label: "2024", Count: 2}}
-			want["rating"] = []SnapshotFacetValue{{Key: "3", Label: "3", Count: 2}}
-			want["flag"] = []SnapshotFacetValue{{Key: "pick", Label: "pick", Count: 2}}
-			want["label"] = []SnapshotFacetValue{{Key: "red", Label: "red", Count: 2}}
+			want["camera"] = []photostore.SnapshotFacetValue{{Key: "CANON", Label: "CANON", Count: 2}}
+			want["year"] = []photostore.SnapshotFacetValue{{Key: "2024", Label: "2024", Count: 2}}
+			want["rating"] = []photostore.SnapshotFacetValue{{Key: "3", Label: "3", Count: 2}}
+			want["flag"] = []photostore.SnapshotFacetValue{{Key: "pick", Label: "pick", Count: 2}}
+			want["label"] = []photostore.SnapshotFacetValue{{Key: "red", Label: "red", Count: 2}}
 		}
-		want["lens"] = []SnapshotFacetValue{{Key: "Lens", Label: "Lens", Count: total}}
-		want["location"] = []SnapshotFacetValue{{Key: "Paris, Paris, France", Label: "Paris, Paris, France", Count: total - missingLocation}}
-		want["set"] = []SnapshotFacetValue{{Key: sets[0].ID, Label: "Live", Count: live}, {Key: sets[1].ID, Label: "Second", Count: 1}}
-		request := PhotoBrowseRequest{Query: snapshotTestQuery(t, raw)}
+		want["lens"] = []photostore.SnapshotFacetValue{{Key: "Lens", Label: "Lens", Count: total}}
+		want["location"] = []photostore.SnapshotFacetValue{{Key: "Paris, Paris, France", Label: "Paris, Paris, France", Count: total - missingLocation}}
+		want["set"] = []photostore.SnapshotFacetValue{{Key: sets[0].ID, Label: "Live", Count: live}, {Key: sets[1].ID, Label: "Second", Count: 1}}
+		request := photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, raw)}
 		for _, dimension := range []string{"camera", "set"} {
 			request.Facets = []string{dimension}
 			page, err := s.ListPhotoAssets(t.Context(), request, nil)
@@ -2312,7 +2317,7 @@ func checkPhotoFacetsCountSharedValuesOnce(t *testing.T, open func(*testing.T) *
 		}
 		compiled := mustPhotoCompiled(t, s, snapshotTestQuery(t, raw))
 		dimensions := []string{"camera", "lens", "year", "location", "set", "rating", "flag", "label"}
-		facets, err := materializePhotoFacets(t.Context(), s.db, compiled, "", CoverageSelection{}, dimensions, defaultSnapshotMaterializeOptions(), new(int64))
+		facets, err := querystore.MaterializePhotoFacets(t.Context(), s.DB, compiled, "", photostore.CoverageSelection{}, dimensions, querystore.DefaultSnapshotMaterializeOptions(), new(int64))
 		require.NoError(t, err, raw)
 		require.Len(t, facets, 8)
 		for i, facet := range facets {
@@ -2342,14 +2347,14 @@ func checkPhotoBrowseMediaTypeCursors(t *testing.T, open func(*testing.T) *Store
 		node := browsePhotoNode(t, s, fmt.Sprintf("mime-%d.jpg", index), browseHash(mediaType), "image/jpeg")
 		// Media type is retained evidence. Seed the raw values while keeping
 		// the native photo enrollment produced by CreateFile.
-		mustExec(t, s.db, `UPDATE content_versions SET mime_type=$1 WHERE version_id=$2`,
-			storedString(s.postgresSchema != "", mediaType), node.CurrentVersionID)
+		mustExec(t, s.DB, `UPDATE content_versions SET mime_type=$1 WHERE version_id=$2`,
+			corestore.StoredString(s.PostgresSchema != "", mediaType), node.CurrentVersionID)
 	}
 	want := []string{types[3], types[0], types[1], types[2]}
 	for _, direction := range []string{"asc", "desc"} {
-		request := PhotoBrowseRequest{Query: snapshotTestQuery(t, sprintfPhotoSort("media_type", direction)), PageSize: 1}
+		request := photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, sprintfPhotoSort("media_type", direction)), PageSize: 1}
 		var got []string
-		var next *PhotoBrowsePosition
+		var next *photostore.PhotoBrowsePosition
 		for range types {
 			page := mustBrowse(t, s, request, next)
 			require.Len(t, page.Items, 1)
@@ -2372,7 +2377,7 @@ func checkPhotoBrowseStructuredFilterPages(t *testing.T, open func(*testing.T) *
 	inland := mustDir(t, s, s.RootID(), "Inland")
 	other := mustIngestRun(t, s, "cli", "Synthetic inland collection")
 	embedded := mustIngestRun(t, s, "Embedded:agent", "Synthetic supplied evidence")
-	ingest := func(run IngestRun, parent Node, name string, size int64, mimeType string) Node {
+	ingest := func(run photostore.IngestRun, parent corestore.Node, name string, size int64, mimeType string) corestore.Node {
 		t.Helper()
 		node := mustIngestExact(t, s, run, parent.ID, name, browseHash(name), size, mimeType, name, "")
 		return node
@@ -2415,9 +2420,9 @@ func checkPhotoBrowseStructuredFilterPages(t *testing.T, open func(*testing.T) *
 			if tc.name != "size desc" {
 				value.Sort = query.Sort{Field: "size", Direction: "asc"}
 			}
-			request := PhotoBrowseRequest{Query: value, PageSize: 1,
-				Coverage: CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint}}
-			var cursor *PhotoBrowsePosition
+			request := photostore.PhotoBrowseRequest{Query: value, PageSize: 1,
+				Coverage: photostore.CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint}}
+			var cursor *photostore.PhotoBrowsePosition
 			for index, want := range tc.want {
 				page := mustBrowse(t, s, request, cursor)
 				require.EqualValues(t, len(tc.want), page.Total)

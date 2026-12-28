@@ -8,6 +8,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func checkExportCompletedMailboxCollectionPinsImportedVersions(t *testing.T, open func(*testing.T) *Store) {
@@ -15,26 +18,26 @@ func checkExportCompletedMailboxCollectionPinsImportedVersions(t *testing.T, ope
 	t.Parallel()
 	s := open(t)
 	_, err := s.ExportMailboxCollectionMembers(t.Context(), "one", uuid.NewString())
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	f := newEmailFixture(t, s, "seed.eml")
-	source, err := emailVersion(t.Context(), s.db, f.publication.ContentVersionID)
+	source, err := photostore.EmailVersion(t.Context(), s.DB, f.publication.ContentVersionID)
 	require.NoError(t, err)
-	c := MailboxContainerRequest{ID: "source\x00\\id", Owner: "one", SHA256: source.BlobHash, Size: source.Size, Format: "mbox"}
+	c := productionstore.MailboxContainerRequest{ID: "source\x00\\id", Owner: "one", SHA256: source.BlobHash, Size: source.Size, Format: "mbox"}
 	_, err = s.BeginMailboxContainer(t.Context(), c)
 	require.NoError(t, err)
-	require.NoError(t, s.PutMailboxChunk(t.Context(), c.Owner, c.ID, MailboxChunk{Index: 0, SHA256: c.SHA256, Size: c.Size}))
+	require.NoError(t, s.PutMailboxChunk(t.Context(), c.Owner, c.ID, productionstore.MailboxChunk{Index: 0, SHA256: c.SHA256, Size: c.Size}))
 	_, err = s.SealMailboxContainer(t.Context(), c.Owner, c.ID, c.SHA256, c.Size)
 	require.NoError(t, err)
-	_, err = s.BeginMailboxJob(t.Context(), c.Owner, MailboxJobRequest{ID: "job\x00\\id", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: MailboxSettings{DestinationID: s.RootID()}})
+	_, err = s.BeginMailboxJob(t.Context(), c.Owner, productionstore.MailboxJobRequest{ID: "job\x00\\id", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: productionstore.MailboxSettings{DestinationID: s.RootID()}})
 	require.NoError(t, err)
 	j, err := s.ClaimMailboxJob(t.Context())
 	require.NoError(t, err)
-	require.NoError(t, s.RegisterMailboxArchive(t.Context(), MailboxArchive{ID: "mailbox:" + j.CollectionID, Owner: c.Owner, Description: "Synthetic"}))
+	require.NoError(t, s.RegisterMailboxArchive(t.Context(), productionstore.MailboxArchive{ID: "mailbox:" + j.CollectionID, Owner: c.Owner, Description: "Synthetic"}))
 	settings, err := j.Settings.Canonical()
 	require.NoError(t, err)
-	location := MailboxLocation{ContainerID: c.ID, Entry: "source.mbox", EntrySHA256: c.SHA256, Sequence: 1, End: c.Size, RawSHA256: c.SHA256, EMLSHA256: c.SHA256, EMLSize: c.Size, Separator: "From synthetic", Labels: []string{}}
-	o := MailboxOccurrence{JobID: j.ID, Ordinal: 1, Location: location}
-	p := MailboxTransferPublication{Owner: c.Owner, Request: MailboxTransferRequest{ArchiveID: "mailbox:" + j.CollectionID, Reference: "0:1", SHA256: c.SHA256, Size: c.Size, Settings: settings, DestinationID: s.RootID(), Name: "message.eml"}, Email: f.publication, Location: &location}
+	location := productionstore.MailboxLocation{ContainerID: c.ID, Entry: "source.mbox", EntrySHA256: c.SHA256, Sequence: 1, End: c.Size, RawSHA256: c.SHA256, EMLSHA256: c.SHA256, EMLSize: c.Size, Separator: "From synthetic", Labels: []string{}}
+	o := productionstore.MailboxOccurrence{JobID: j.ID, Ordinal: 1, Location: location}
+	p := productionstore.MailboxTransferPublication{Owner: c.Owner, Request: productionstore.MailboxTransferRequest{ArchiveID: "mailbox:" + j.CollectionID, Reference: "0:1", SHA256: c.SHA256, Size: c.Size, Settings: settings, DestinationID: s.RootID(), Name: "message.eml"}, Email: f.publication, Location: &location}
 	require.NoError(t, s.CommitMailboxOccurrence(t.Context(), j.ID, j.Claim, o, &p))
 	var r bundle.SourceRequest
 	request := func() bundle.SourceRequest {
@@ -52,7 +55,7 @@ func checkExportCompletedMailboxCollectionPinsImportedVersions(t *testing.T, ope
 	items, err := s.MailboxOccurrences(t.Context(), c.Owner, j.ID, 0, 100)
 	require.NoError(t, err)
 	member := items[0].Target
-	mustReplace(t, s, member.NodeID, UnconditionalRev, fakeHash("ff"), 19, "message/rfc822")
+	mustReplace(t, s, member.NodeID, corestore.UnconditionalRev, fakeHash("ff"), 19, "message/rfc822")
 	retried, err := s.CreateExportSource(t.Context(), c.Owner, r, nil)
 	require.NoError(t, err)
 	require.Equal(t, frozen, retried)
@@ -64,7 +67,7 @@ func checkExportCompletedMailboxCollectionPinsImportedVersions(t *testing.T, ope
 		return nil
 	}))
 	_, err = s.CreateExportSource(t.Context(), "other", request(), nil)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func checkExportPublicationReleasedOnlyAfterRetentionCleanup(t *testing.T, open func(*testing.T) *Store) {
@@ -86,7 +89,7 @@ func checkExportPublicationReleasedOnlyAfterRetentionCleanup(t *testing.T, open 
 	unrelatedPlan, err := s.CreateExportPlan(t.Context(), "owner", bundle.PlanRequest{OperationID: uuid.NewString(), SourceID: unrelatedSource.ID, MemberHash: unrelatedSource.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}}})
 	require.NoError(t, err)
 	require.ErrorIs(t, s.RemoveEmailDocumentPublication(t.Context(), p.OperationID, p.RequestDigest), bundle.ErrRetained)
-	mustExec(t, s.db, `UPDATE export_plans SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, plan.ID)
+	mustExec(t, s.DB, `UPDATE export_plans SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, plan.ID)
 	require.NoError(t, s.CleanupExportAuthority(t.Context()))
 	require.NoError(t, s.RemoveEmailDocumentPublication(t.Context(), p.OperationID, p.RequestDigest))
 	var documents []bundle.Document

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/sqlite"
@@ -20,7 +21,7 @@ func TestDaemonStartReportsUnsupportedDevelopmentSchema(t *testing.T) {
 	catalog, err := store.Open(t.Context(), path)
 	require.NoError(t, err)
 	require.NoError(t, catalog.Close())
-	db, err := store.DefaultSQLiteDriver().Open(path, sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
+	db, err := corestore.DefaultSQLiteDriver().Open(path, sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `UPDATE vault_metadata SET schema_version=40 WHERE singleton=1`)
 	require.NoError(t, err)

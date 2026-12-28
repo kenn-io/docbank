@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // BenchmarkMediaSourcePages includes totals, newest-occurrence selection, and
@@ -23,7 +24,7 @@ func BenchmarkMediaSourcePages(b *testing.B) {
 			ctx := b.Context()
 			const principal = "operator:benchmark"
 			const stamp = "2026-01-01T00:00:00Z"
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				for source := range shape.sources {
 					id := fmt.Sprintf("%064x", source+1)
 					if _, err := tx.ExecContext(ctx, `INSERT INTO media_sources VALUES(?,?,?,?,?,?)`,
@@ -31,7 +32,7 @@ func BenchmarkMediaSourcePages(b *testing.B) {
 						return err
 					}
 					operation := fmt.Sprintf("operation-%d", source)
-					receipt, err := canonical.Marshal(MediaPublicationReceipt{
+					receipt, err := canonical.Marshal(processingstore.MediaPublicationReceipt{
 						VaultUID: s.VaultID(), SourceID: id, OccurrenceID: fmt.Sprintf("%d-0000", source),
 						OperationID: operation, OperationState: "succeeded", CoverageState: "unprocessed",
 						Outcome: "unsupported",

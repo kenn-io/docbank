@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 // BenchmarkAuditedMove measures a complete rename with retained trash elsewhere.
@@ -22,14 +23,14 @@ func BenchmarkAuditedMove(b *testing.B) {
 				require.NoError(b, err)
 				work := mustDir(b, s, projects.ID, "Work")
 				kept := mustDir(b, s, s.RootID(), "Kept")
-				require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+				require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 					for folder := range 100 {
-						dir, err := s.mkdirTx(ctx, tx, s.RootID(), fmt.Sprintf("folder-%03d", folder), "2026-01-01T00:00:00.000000000Z")
+						dir, err := s.MkdirTx(ctx, tx, s.RootID(), fmt.Sprintf("folder-%03d", folder), "2026-01-01T00:00:00.000000000Z")
 						if err != nil {
 							return err
 						}
 						for i := range nodes / 100 {
-							if _, _, err := s.createFileTx(ctx, tx, dir.ID,
+							if _, _, err := s.CreateFileTx(ctx, tx, dir.ID,
 								fmt.Sprintf("file-%06d.txt", i), fmt.Sprintf("%064x", folder*nodes+i+1), 8, "text/plain"); err != nil {
 								return err
 							}
@@ -41,7 +42,7 @@ func BenchmarkAuditedMove(b *testing.B) {
 							count = nodes / 5
 						}
 						for i := range count {
-							file, _, err := s.createFileTx(ctx, tx, kept.ID, fmt.Sprintf("trash-%06d.txt", i), fakeHash("b2"), 8, "text/plain")
+							file, _, err := s.CreateFileTx(ctx, tx, kept.ID, fmt.Sprintf("trash-%06d.txt", i), fakeHash("b2"), 8, "text/plain")
 							if err != nil {
 								return err
 							}
@@ -64,7 +65,7 @@ func BenchmarkAuditedMove(b *testing.B) {
 				name := "Renamed"
 				b.ReportAllocs()
 				for b.Loop() {
-					moved, path, err := s.Move(ctx, work.ID, projects.ID, name, UnconditionalRev)
+					moved, path, err := s.Move(ctx, work.ID, projects.ID, name, corestore.UnconditionalRev)
 					if err != nil || moved.ID != work.ID || path != "/Projects/"+name {
 						b.Fatalf("unexpected move: node=%d path=%q err=%v", moved.ID, path, err)
 					}

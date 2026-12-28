@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
 	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func TestAuditedTagCreationRoundTripsBeforeAssignment(t *testing.T) {
@@ -24,7 +26,7 @@ func TestAuditedTagCreationRoundTripsBeforeAssignment(t *testing.T) {
 	assert.Equal(t, "tag_assign", auditEventKindForSequence(t, s, 3))
 
 	var sequence, allocations, scopeEntries, mutations, deltas int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT operation_sequence_high_water FROM audit_authority),
 		(SELECT allocation_entry_count FROM audit_authority),
 		(SELECT entry_count FROM audit_scopes),
@@ -44,10 +46,10 @@ func TestAuditedTagCreationNameConflictDoesNotAdvanceLineage(t *testing.T) {
 	t.Parallel()
 	s, existing, _ := newAuditedTagStore(t)
 	_, err := s.CreateTag(t.Context(), existing.Name)
-	require.ErrorIs(t, err, ErrExists)
+	require.ErrorIs(t, err, corestore.ErrExists)
 
 	var sequence, deltas int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT operation_sequence_high_water FROM audit_authority),
 		(SELECT COUNT(*) FROM audit_records WHERE kind='attached_metadata_delta')`,
 	).Scan(&sequence, &deltas))
@@ -59,16 +61,16 @@ func TestAuditedTagCreationNameConflictDoesNotAdvanceLineage(t *testing.T) {
 func TestAuditedTagCreationRollsBackWithLineage(t *testing.T) {
 	t.Parallel()
 	s, _, _ := newAuditedTagStore(t)
-	mustExec(t, s.db, `CREATE TRIGGER reject_tag_creation_authority_advance
+	mustExec(t, s.DB, `CREATE TRIGGER reject_tag_creation_authority_advance
 		BEFORE UPDATE ON audit_authority BEGIN
 		SELECT RAISE(ABORT, 'forced tag-creation failure'); END`)
 
 	_, err := s.CreateTag(t.Context(), "rollback")
 	require.ErrorContains(t, err, "forced tag-creation failure")
 	_, err = s.TagByName(t.Context(), "rollback")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	var sequence, deltas int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT operation_sequence_high_water FROM audit_authority),
 		(SELECT COUNT(*) FROM audit_records WHERE kind='attached_metadata_delta')`,
 	).Scan(&sequence, &deltas))
@@ -88,7 +90,7 @@ func TestAuditedTagCreationImportRejectsMissingCurrentDefinition(t *testing.T) {
 	err := restored.ImportMetadata(t.Context(), bytes.NewReader(malformed))
 	require.ErrorContains(t, err, "replayed audit attachments do not match current metadata")
 	var tagRows, auditRows int64
-	require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, restored.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT COUNT(*) FROM tags),
 		(SELECT COUNT(*) FROM audit_records)`).Scan(&tagRows, &auditRows))
 	assert.Zero(t, tagRows)
@@ -109,7 +111,7 @@ func TestAuditedTagCreationReplayRejectsReusedIdentity(t *testing.T) {
 	delta := deltas[digest]
 	existingDefinition, err := audithistory.TagDefinitionAuditRecord(existing)
 	require.NoError(t, err)
-	change, err := makeAttachedMetadataPresenceChange(existingDefinition, true)
+	change, err := auditstore.MakeAttachedMetadataPresenceChange(existingDefinition, true)
 	require.NoError(t, err)
 	delta.Record = mustReplaceAuditRecordField(
 		t, delta.Record, "changes", audit.List(audit.Nested(change)),

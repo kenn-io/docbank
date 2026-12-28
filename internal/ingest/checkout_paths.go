@@ -12,6 +12,7 @@ import (
 	"github.com/cenkalti/backoff/v7"
 
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -22,8 +23,8 @@ import (
 // that is still making progress on a large library, turning a slow-but-
 // successful check into a permanent failure that a caller's retry loop can
 // never outrun.
-func CheckoutPathOverlap(ctx context.Context, checkouts []store.PhotoCheckout, pathname string) (checkoutID string, overlap bool, err error) {
-	candidates := make([]store.PhotoCheckout, 0, len(checkouts))
+func CheckoutPathOverlap(ctx context.Context, checkouts []photostore.PhotoCheckout, pathname string) (checkoutID string, overlap bool, err error) {
+	candidates := make([]photostore.PhotoCheckout, 0, len(checkouts))
 	for _, checkout := range checkouts {
 		if err := ctx.Err(); err != nil {
 			return "", false, err
@@ -54,7 +55,7 @@ func CheckoutPathOverlap(ctx context.Context, checkouts []store.PhotoCheckout, p
 	return pendingID, false, errors.Join(pending, ctx.Err())
 }
 
-func checkoutPathProtection(checkout store.PhotoCheckout, pathname string) bool {
+func checkoutPathProtection(checkout photostore.PhotoCheckout, pathname string) bool {
 	protected, err := PhotoCheckoutProtectsDestination(checkout)
 	if err != nil {
 		slog.Warn("checkout destination cannot be inspected; retaining path protection", "checkout", checkout.ID, "destination", checkout.Destination, "path", pathname, "error", err)
@@ -71,12 +72,12 @@ func checkoutPathProtection(checkout store.PhotoCheckout, pathname string) bool 
 // is the same folder as pathname (to release its recorded protection on
 // reuse) needs the real relationship. Checkouts whose relationship cannot be
 // confirmed are omitted.
-func RelatedCheckouts(ctx context.Context, checkouts []store.PhotoCheckout, pathname string) ([]store.PhotoCheckout, error) {
+func RelatedCheckouts(ctx context.Context, checkouts []photostore.PhotoCheckout, pathname string) ([]photostore.PhotoCheckout, error) {
 	checks, err := checkoutDestinationsRelateToPath(ctx, checkouts, pathname)
 	if err != nil {
 		return nil, err
 	}
-	var related []store.PhotoCheckout
+	var related []photostore.PhotoCheckout
 	for i, check := range checks {
 		if check.related {
 			related = append(related, checkouts[i])
@@ -86,8 +87,8 @@ func RelatedCheckouts(ctx context.Context, checkouts []store.PhotoCheckout, path
 }
 
 // ReleaseClearedCheckoutDestinations persists folder reuse after separation succeeds.
-func ReleaseClearedCheckoutDestinations(ctx context.Context, catalog *store.Store, checkouts []store.PhotoCheckout, pathname string) error {
-	var released []store.PhotoCheckout
+func ReleaseClearedCheckoutDestinations(ctx context.Context, catalog *store.Store, checkouts []photostore.PhotoCheckout, pathname string) error {
+	var released []photostore.PhotoCheckout
 	for _, checkout := range checkouts {
 		if !checkout.RetentionReleased || checkout.Destination == "" {
 			continue
@@ -118,7 +119,7 @@ type destinationCheck struct {
 // pathname, then pathname's tree once for every remaining destination. The
 // returned error reports only cancellation; per-checkout failures are in the
 // checks.
-func checkoutDestinationsRelateToPath(ctx context.Context, checkouts []store.PhotoCheckout, pathname string) ([]destinationCheck, error) {
+func checkoutDestinationsRelateToPath(ctx context.Context, checkouts []photostore.PhotoCheckout, pathname string) ([]destinationCheck, error) {
 	checks := make([]destinationCheck, len(checkouts))
 	var remaining []int
 	var targets []fs.FileInfo

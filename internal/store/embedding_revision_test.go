@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func checkEmbeddingWriteRevision(t *testing.T, open func(*testing.T) *Store) {
@@ -16,18 +17,18 @@ func checkEmbeddingWriteRevision(t *testing.T, open func(*testing.T) *Store) {
 	_, unsubscribe := s.SubscribePhotoEvents()
 	defer unsubscribe()
 	revision := s.WriteRevision()
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		var count int
 		return tx.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes`).Scan(&count)
 	}))
 	require.Equal(t, revision, s.WriteRevision(), "read-only transactions leave the vault idle")
 	rollback := errors.New("synthetic rollback")
-	require.ErrorIs(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	require.ErrorIs(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		mustExec(t, tx, `UPDATE nodes SET name=name WHERE id=$1`, s.RootID())
 		return rollback
 	}), rollback)
 	require.Equal(t, revision, s.WriteRevision(), "rolled-back writes leave the vault idle")
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(t.Context(), `UPDATE nodes SET name=name WHERE id=$1`, s.RootID())
 		return err
 	}))
@@ -52,7 +53,7 @@ func checkVectorReaderAcceptedOwnersAndBookkeeping(t *testing.T, open func(*test
 	require.NoError(t, err)
 	require.Equal(t, generation, lease.Generation)
 	var stored string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT owner FROM vector_index_reader_leases WHERE lease_id=$1`, lease.ID).Scan(&stored))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT owner FROM vector_index_reader_leases WHERE lease_id=$1`, lease.ID).Scan(&stored))
 	require.Equal(t, owner, stored)
 	require.Equal(t, revision, s.WriteRevision(), "search acquisition keeps discovery settled")
 	require.Empty(t, events, "search acquisition keeps photo subscribers quiet")
@@ -70,9 +71,9 @@ func checkVectorReaderAcceptedOwnersAndBookkeeping(t *testing.T, open func(*test
 func TestEmbeddingWriteRevisionIgnoresUnavailableCoverageBookkeeping(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	coverage := []VectorIndexUnavailableCoverage{{
+	coverage := []processingstore.VectorIndexUnavailableCoverage{{
 		VectorSpaceID: hashVectorIndexTest("space"), SourceManifestChecksum: hashVectorIndexTest("source"),
-		Missing: []VectorIndexUnavailableSet{{EmbeddingSetID: hashVectorIndexTest("set"),
+		Missing: []processingstore.VectorIndexUnavailableSet{{EmbeddingSetID: hashVectorIndexTest("set"),
 			VectorSetID: hashVectorIndexTest("vectors"), PayloadBlobHash: hashVectorIndexTest("blob")}},
 		ExternalReembeddingRequired: true,
 	}}
@@ -82,10 +83,10 @@ func TestEmbeddingWriteRevisionIgnoresUnavailableCoverageBookkeeping(t *testing.
 		require.Equal(t, revision, s.WriteRevision(), "periodic coverage replacement keeps discovery settled")
 	}
 	var missing int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM vector_index_unavailable_coverage`).Scan(&missing))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM vector_index_unavailable_coverage`).Scan(&missing))
 	require.Equal(t, 1, missing)
 	require.NoError(t, s.ReplaceVectorIndexUnavailableCoverage(t.Context(), nil))
 	require.Equal(t, revision, s.WriteRevision(), "clearing coverage keeps discovery settled")
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM vector_index_unavailable_coverage`).Scan(&missing))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM vector_index_unavailable_coverage`).Scan(&missing))
 	require.Zero(t, missing)
 }

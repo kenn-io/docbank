@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestMissingProcessingTargetsPagesCurrentLiveVersions(t *testing.T) {
@@ -47,12 +49,12 @@ func checkMissingProcessingTargets(t *testing.T, open func(*testing.T) *Store) {
 	require.NoError(t, err)
 	require.Equal(t, "renamed.pdf", last[0].Name)
 	require.Equal(t, node.CurrentVersionID, last[0].ContentVersionID)
-	key := EmbeddingHeadKey{ContentVersionID: node.CurrentVersionID, BindingID: "local-text", InputKind: document.EmbeddingInputRenditionChunk}
-	mustExec(t, s.db, `INSERT INTO derivative_purge_suppressions(source_sha256,profile_fingerprint,build_id,purged_at,active) VALUES($1,$2,$3,$4,1)`, fakeHash("a1"), derivativeBuildSuppressionProfile, embeddingPurgeScope(key, fakeHash("f1")), "2026-01-01T00:00:00.000000000Z")
-	suppressed, err := s.EmbeddingPurgeSuppressedVersions(t.Context(), fakeHash("f1"), []EmbeddingHeadKey{key})
+	key := processingstore.EmbeddingHeadKey{ContentVersionID: node.CurrentVersionID, BindingID: "local-text", InputKind: document.EmbeddingInputRenditionChunk}
+	mustExec(t, s.DB, `INSERT INTO derivative_purge_suppressions(source_sha256,profile_fingerprint,build_id,purged_at,active) VALUES($1,$2,$3,$4,1)`, fakeHash("a1"), processingstore.DerivativeBuildSuppressionProfile, processingstore.EmbeddingPurgeScope(key, fakeHash("f1")), "2026-01-01T00:00:00.000000000Z")
+	suppressed, err := s.EmbeddingPurgeSuppressedVersions(t.Context(), fakeHash("f1"), []processingstore.EmbeddingHeadKey{key})
 	require.NoError(t, err)
 	require.Equal(t, map[string]bool{node.CurrentVersionID: true}, suppressed)
-	suppressed, err = s.EmbeddingPurgeSuppressedVersions(t.Context(), fakeHash("f2"), []EmbeddingHeadKey{key})
+	suppressed, err = s.EmbeddingPurgeSuppressedVersions(t.Context(), fakeHash("f2"), []processingstore.EmbeddingHeadKey{key})
 	require.NoError(t, err)
 	require.Empty(t, suppressed, "another profile has its own suppression identity")
 }
@@ -64,10 +66,10 @@ func checkLocalTextEmbeddingHeads(t *testing.T, open func(*testing.T) *Store) {
 	require.NoError(t, err)
 	require.False(t, retained)
 	plain := mustFile(t, s, s.RootID(), "unrendered.txt", fakeHash("a1"), 12, "text/plain")
-	publish := func(record EmbeddingSetRecord) {
+	publish := func(record processingstore.EmbeddingSetRecord) {
 		t.Helper()
-		require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
-			FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: version, BindingID: record.BindingID, InputKind: record.InputKind},
+		require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
+			FencingToken: 1, Key: processingstore.EmbeddingHeadKey{ContentVersionID: version, BindingID: record.BindingID, InputKind: record.InputKind},
 			SetID: record.ID, VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 		}))
 	}
@@ -84,7 +86,7 @@ func checkLocalTextEmbeddingHeads(t *testing.T, open func(*testing.T) *Store) {
 	require.NoError(t, err)
 	require.Contains(t, versionIDsForLocalText(items), version)
 	require.Contains(t, versionIDsForLocalText(items), plain.CurrentVersionID)
-	watched := func(watches ...string) []WatchedRenditionTarget {
+	watched := func(watches ...string) []processingstore.WatchedRenditionTarget {
 		t.Helper()
 		items, err := s.MissingWatchedRenditionTargetsAfter(t.Context(), profile.Fingerprint, "", 1, 100, watches)
 		require.NoError(t, err)
@@ -92,19 +94,19 @@ func checkLocalTextEmbeddingHeads(t *testing.T, open func(*testing.T) *Store) {
 	}
 	require.Empty(t, watched("inbox"), "a version no watch recorded is not a watched target")
 	content := mustVersion(t, s, version)
-	mustExec(t, s.db, `INSERT INTO watch_sources(watch_name,source_ref,node_id,blob_hash,size) VALUES($1,$2,$3,$4,$5)`,
-		storedString(s.postgresSchema != "", "inbox"), storedString(s.postgresSchema != "", "nested/report.pdf"),
+	mustExec(t, s.DB, `INSERT INTO watch_sources(watch_name,source_ref,node_id,blob_hash,size) VALUES($1,$2,$3,$4,$5)`,
+		corestore.StoredString(s.PostgresSchema != "", "inbox"), corestore.StoredString(s.PostgresSchema != "", "nested/report.pdf"),
 		content.NodeID, content.BlobHash, content.Size)
 	require.Empty(t, watched(), "no routed watch selects nothing")
 	require.Empty(t, watched("other"), "another watch's source does not admit the version")
 	node := mustNode(t, s, content.NodeID)
-	require.Equal(t, []WatchedRenditionTarget{{
+	require.Equal(t, []processingstore.WatchedRenditionTarget{{
 		NodeID: node.ID, ContentVersionID: version, Name: node.Name,
 		WatchName: "inbox", SourceRef: "nested/report.pdf", MediaType: content.MimeType,
 	}}, watched("other", "inbox"), "a whole-file head does not settle chunk work")
-	mustExec(t, s.db, `UPDATE watch_sources SET size=size+1 WHERE node_id=$1`, content.NodeID)
+	mustExec(t, s.DB, `UPDATE watch_sources SET size=size+1 WHERE node_id=$1`, content.NodeID)
 	require.Empty(t, watched("inbox"), "the watch's latest bytes must be the current version")
-	mustExec(t, s.db, `UPDATE watch_sources SET size=$1 WHERE node_id=$2`, content.Size, content.NodeID)
+	mustExec(t, s.DB, `UPDATE watch_sources SET size=$1 WHERE node_id=$2`, content.Size, content.NodeID)
 	publish(record)
 	require.Empty(t, watched("inbox"))
 	retained, err = s.HasEmbeddingHeads(t.Context(), profile.Fingerprint, "chunk")
@@ -115,7 +117,7 @@ func checkLocalTextEmbeddingHeads(t *testing.T, open func(*testing.T) *Store) {
 		require.NoError(t, err)
 		require.False(t, retained)
 	}
-	mustTrash(t, s, content.NodeID, UnconditionalRev)
+	mustTrash(t, s, content.NodeID, corestore.UnconditionalRev)
 	retained, err = s.HasEmbeddingHeads(t.Context(), profile.Fingerprint, "chunk")
 	require.NoError(t, err)
 	require.True(t, retained, "trashed documents retain reusable vectors")
@@ -128,7 +130,7 @@ func checkLocalTextEmbeddingHeads(t *testing.T, open func(*testing.T) *Store) {
 	})
 }
 
-func versionIDsForLocalText(items []DocumentSummary) []string {
+func versionIDsForLocalText(items []processingstore.DocumentSummary) []string {
 	ids := make([]string, len(items))
 	for i, item := range items {
 		ids[i] = item.ContentVersionID

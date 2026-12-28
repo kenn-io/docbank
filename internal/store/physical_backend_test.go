@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 	"go.kenn.io/kit/packstore/packstoretest"
@@ -34,7 +36,7 @@ func checkPhysicalStorageLifecyclePostgres(t *testing.T) {
 	maintainer, err := packstore.NewMaintainer(catalog, layout, packstore.MaintainerOptions{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, maintainer.Close()) })
-	var nodes []Node
+	var nodes []corestore.Node
 	var hashes []packstore.Hash
 	contents := []string{"first retained document", "second retained document", "surviving document"}
 	for i, content := range contents {
@@ -112,7 +114,7 @@ func checkPhysicalCleanupRecoveryPostgres(t *testing.T) {
 	mustFile(t, s, s.RootID(), "live.txt", liveHash, 13, "text/plain")
 	h := &docbankPackHarness{t: t, store: s}
 	h.SetMember(orphan, true)
-	receipt := GCLooseRetirement{StoreID: s.primaryStoreID, Hash: orphan, Encoding: packstore.LooseEncodingRaw}
+	receipt := GCLooseRetirement{StoreID: s.PrimaryStoreID, Hash: orphan, Encoding: packstore.LooseEncodingRaw}
 	// The first deletion succeeds, the retained original fails: membership and
 	// the cleanup receipt must roll back together.
 	require.Error(t, s.DeleteBlobRowsWithGCRetirements(ctx, []string{orphan.String(), liveHash}, []GCLooseRetirement{receipt}, nil))
@@ -149,7 +151,7 @@ func checkPhysicalCleanupRecoveryPostgres(t *testing.T) {
 	other, err := packstore.ParseHash(fakeHash("cc"))
 	require.NoError(t, err)
 	h.SetMember(other, true)
-	raw := GCLooseRetirement{StoreID: s.primaryStoreID, Hash: other, Encoding: packstore.LooseEncodingRaw}
+	raw := GCLooseRetirement{StoreID: s.PrimaryStoreID, Hash: other, Encoding: packstore.LooseEncodingRaw}
 	compressed := raw
 	compressed.Encoding = packstore.LooseEncodingZstd
 	require.NoError(t, s.DeleteBlobRowsWithGCRetirements(ctx, []string{other.String()}, []GCLooseRetirement{raw, compressed}, nil))
@@ -157,7 +159,7 @@ func checkPhysicalCleanupRecoveryPostgres(t *testing.T) {
 	pending, err = s.PendingGCLooseRetirements(ctx, 10)
 	require.NoError(t, err)
 	require.Equal(t, []GCLooseRetirement{compressed}, pending)
-	require.ErrorIs(t, s.CompleteGCLooseRetirement(ctx, raw), ErrNotFound)
+	require.ErrorIs(t, s.CompleteGCLooseRetirement(ctx, raw), corestore.ErrNotFound)
 	require.NoError(t, s.CompleteGCLooseRetirement(ctx, compressed))
 	checkRetentionMetadata(t, s)
 }
@@ -192,7 +194,7 @@ func checkPackSummaryMutationsPostgres(t *testing.T) {
 	require.EqualValues(t, 1, usage[1].LiveEntries)
 	require.EqualValues(t, 5, usage[1].MaxLiveStoredLen)
 	require.NoError(t, catalog.DeleteIndexEntry(ctx, b))
-	refs, err := s.RepairBlobAuthority(ctx, a.String(), 13, BlobPhysical{Encoding: "raw", StoredBytes: 13, PackEligible: true})
+	refs, err := s.RepairBlobAuthority(ctx, a.String(), 13, corestore.BlobPhysical{Encoding: "raw", StoredBytes: 13, PackEligible: true})
 	require.NoError(t, err)
 	require.Zero(t, refs)
 	usage, err = catalog.ListPackUsage(ctx)
@@ -203,7 +205,7 @@ func checkPackSummaryMutationsPostgres(t *testing.T) {
 		require.Zero(t, item.MaxLiveStoredLen)
 	}
 	var key string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT scan_hash FROM blob_packs WHERE store_id=$1 AND pack_id=$2`, s.primaryStoreID, first).Scan(&key))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT scan_hash FROM blob_packs WHERE store_id=$1 AND pack_id=$2`, s.PrimaryStoreID, first).Scan(&key))
 	require.Equal(t, a.String(), key, "removing the lowest mapping must not change a maintenance cursor")
 	dead, more, err := s.DeadPackUsagePage(ctx, 1)
 	require.NoError(t, err)
@@ -260,7 +262,7 @@ func checkPhysicalMaintenancePagesPostgres(t *testing.T) {
 	blobs, more, err := s.BlobsPage(ctx, inventory[1], 2)
 	require.NoError(t, err)
 	require.False(t, more)
-	require.Equal(t, []BlobInfo{{Hash: hashes[2].String(), Size: 13}, {Hash: hashes[3].String(), Size: 13}}, blobs)
+	require.Equal(t, []auditstore.BlobInfo{{Hash: hashes[2].String(), Size: 13}, {Hash: hashes[3].String(), Size: 13}}, blobs)
 	require.NoError(t, s.DeleteBlobRows(ctx, []string{hashes[2].String(), hashes[3].String()}))
 	mappings, err := s.UnreferencedPackMappingsPage(ctx, nil, 2)
 	require.NoError(t, err)

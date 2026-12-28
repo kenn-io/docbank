@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/consolewindow"
 	"go.kenn.io/kit/embedlocal"
@@ -58,7 +59,7 @@ func HasConsentedTextQuery(ctx context.Context, catalog *store.Store, profiles m
 			if binding.InputKind == document.EmbeddingInputImage || provider == nil || !provider.Descriptor().SupportsTextQuery {
 				continue
 			}
-			authorization, err := catalog.AuthorizeProviderOperation(ctx, store.ProviderOperationAuthorizationRequest{Principal: "daemon:operator", Scope: "document-processing", ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"query_text"}})
+			authorization, err := catalog.AuthorizeProviderOperation(ctx, processingstore.ProviderOperationAuthorizationRequest{Principal: "daemon:operator", Scope: "document-processing", ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"query_text"}})
 			if err == nil {
 				consented = true
 				expiry := authorization.ExpiresAt()
@@ -70,7 +71,7 @@ func HasConsentedTextQuery(ctx context.Context, catalog *store.Store, profiles m
 				}
 				continue
 			}
-			if !errors.Is(err, store.ErrProcessingConsentRequired) && !errors.Is(err, store.ErrProcessingConsentExpired) && !errors.Is(err, store.ErrProcessingConsentRevoked) {
+			if !errors.Is(err, processingstore.ErrProcessingConsentRequired) && !errors.Is(err, processingstore.ErrProcessingConsentExpired) && !errors.Is(err, processingstore.ErrProcessingConsentRevoked) {
 				return false, nil, err
 			}
 		}

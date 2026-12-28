@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 // VaultInfo summarizes the logical authority held by a vault. Physical loose
@@ -21,14 +22,14 @@ type VaultInfo struct {
 
 // Info returns a point-in-time logical inventory without changing the vault.
 func (s *Store) Info(ctx context.Context) (_ VaultInfo, retErr error) {
-	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	defer func() { retErr = corestore.PreserveCanceledDBError(ctx, retErr) }()
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return VaultInfo{}, fmt.Errorf("starting vault inventory: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	info := VaultInfo{VaultID: s.vaultID}
+	info := VaultInfo{VaultID: s.Vault}
 	if err := tx.QueryRowContext(ctx, `
 		SELECT
 			COALESCE(SUM(CASE WHEN parent_id IS NOT NULL AND trashed_at IS NULL AND kind = 'file'

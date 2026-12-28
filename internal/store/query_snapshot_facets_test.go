@@ -11,6 +11,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -22,19 +27,19 @@ func TestQuerySnapshotCaptureDayMatchesPhotoScope(t *testing.T) {
 	detachEnrolledImage(t, s, raw)
 	jpeg := browsePhotoNode(t, s, "pair.jpg", browseHash("calendar-jpeg"), "image/jpeg")
 	asset := mustAssetOf(t, s, jpeg.ID)
-	_, err := s.DetachPhotoFile(ctx, asset.ID, asset.Revision, asset.Files[0].ID, PhotoDetachOptions{})
+	_, err := s.DetachPhotoFile(ctx, asset.ID, asset.Revision, asset.Files[0].ID, photostore.PhotoDetachOptions{})
 	require.NoError(t, err)
-	asset, err = s.PromotePhotoNode(ctx, raw.ID, nil, PhotoRoleRAW, "")
+	asset, err = s.PromotePhotoNode(ctx, raw.ID, nil, photostore.PhotoRoleRAW, "")
 	require.NoError(t, err)
-	asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, jpeg.ID, PhotoRoleImage, nil)
+	asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, jpeg.ID, photostore.PhotoRoleImage, nil)
 	require.NoError(t, err)
 	sidecar := browsePhotoNode(t, s, "pair.xmp", browseHash("calendar-sidecar"), "application/octet-stream")
-	rawID := fileByRole(asset.Files, PhotoRoleRAW).ID
-	asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecar.ID, PhotoRoleSidecar, &rawID)
+	rawID := fileByRole(asset.Files, photostore.PhotoRoleRAW).ID
+	asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecar.ID, photostore.PhotoRoleSidecar, &rawID)
 	require.NoError(t, err)
 	displayNodeID := fileByID(asset.Files, *asset.DisplayFileID).NodeID
 	for _, item := range []struct {
-		node Node
+		node corestore.Node
 		day  string
 	}{{raw, "2024-02-29"}, {jpeg, "2025-01-01"}} {
 		stamp := item.day + "T00:30:00"
@@ -46,13 +51,13 @@ func TestQuerySnapshotCaptureDayMatchesPhotoScope(t *testing.T) {
 		}
 		browsePhotoMetadata(t, s, item.node, item.day, fields...)
 	}
-	_, err = s.CreateSavedQuery(ctx, "Sidecars", "", SavedQueryKindQuery, []byte(`{"filters":{"extensions":["xmp"],"capture_before":"2025-01-01"}}`))
+	_, err = s.CreateSavedQuery(ctx, "Sidecars", "", querystore.SavedQueryKindQuery, []byte(`{"filters":{"extensions":["xmp"],"capture_before":"2025-01-01"}}`))
 	require.NoError(t, err)
 	tag := mustTag(t, s, "Calendar")
 	mustAssignTag(t, s, tag.ID, sidecar.ID, sidecar.Revision)
 	album, err := s.CreatePhotoSet(ctx, "Calendar")
 	require.NoError(t, err)
-	_, err = s.ChangePhotoSetMembers(ctx, album.ID, album.Revision, true, PhotoSetSelection{AssetIDs: []string{asset.ID}})
+	_, err = s.ChangePhotoSetMembers(ctx, album.ID, album.Revision, true, photostore.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.NoError(t, err)
 	for i := range 5 {
 		browsePhotoNode(t, s, fmt.Sprintf("unrelated-%d.txt", i), browseHash(fmt.Sprintf("unrelated-%d", i)), "text/plain")
@@ -62,40 +67,40 @@ func TestQuerySnapshotCaptureDayMatchesPhotoScope(t *testing.T) {
 	hiddenAsset := mustAssetOf(t, s, hidden.ID)
 	require.NoError(t, s.SetupPhotoHidden(ctx, "correct"))
 	mustHideAsset(t, s, hiddenAsset.ID, hiddenAsset.Revision, true)
-	_, err = s.materializeQuerySnapshot(ctx, SnapshotRequest{Query: snapshotTestQuery(t, `{}`)}, snapshotMaterializeOptions{MaxRows: 1})
-	require.ErrorIs(t, err, ErrQuerySnapshotTooLarge)
+	_, err = s.BuildQuerySnapshot(ctx, querystore.SnapshotRequest{Query: snapshotTestQuery(t, `{}`)}, querystore.SnapshotMaterializeOptions{MaxRows: 1})
+	require.ErrorIs(t, err, querystore.ErrQuerySnapshotTooLarge)
 	outside := snapshotTestQuery(t, `{"syntax":"advanced","text":"saved:Sidecars AND capture_after:2025-01-01 AND capture_before:2025-01-02"}`)
-	photos, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{FacetsOnly: true, Query: outside, Facets: []string{"capture_day"}})
+	photos, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{FacetsOnly: true, Query: outside, Facets: []string{"capture_day"}})
 	require.NoError(t, err)
 	require.Zero(t, photos.Total)
 	require.Zero(t, *facetByDimension(t, photos, "capture_day").Total)
 	for _, value := range []string{`{}`, `{"filters":{"extensions":["xmp"]}}`, `{"syntax":"advanced","text":"saved:Sidecars AND capture_before:2025-01-01"}`, `{"filters":{"capture_after":"2024-02-29","capture_before":"2024-03-01"}}`, `{"filters":{"cameras":["Camera A"]}}`, `{"filters":{"collapse_duplicates":true}}`, fmt.Sprintf(`{"filters":{"tag_ids":[%q]}}`, tag.ID), fmt.Sprintf(`{"filters":{"set_ids":[%q]}}`, album.ID), `{"sort":{"field":"capture_time","direction":"desc"}}`, `{"sort":{"field":"import_time","direction":"asc"}}`, fmt.Sprintf(`{"filters":{"set_ids":[%q]},"sort":{"field":"added_time","direction":"desc"}}`, album.ID)} {
-		projection, err := s.materializeQuerySnapshot(ctx, SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, value), Facets: []string{"capture_day"}}, snapshotMaterializeOptions{MaxRows: 1})
+		projection, err := s.BuildQuerySnapshot(ctx, querystore.SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, value), Facets: []string{"capture_day"}}, querystore.SnapshotMaterializeOptions{MaxRows: 1})
 		require.NoError(t, err, value)
 		require.Empty(t, projection.Rows)
 		facet := facetByDimension(t, projection, "capture_day")
 		require.Equal(t, browsePhotoPage(t, s, value).Total, *facet.Total, value)
 		require.Equal(t, map[string]int64{"2024-02-29": 1}, facetCounts(facet), value)
 	}
-	_, err = s.SetPhotoDisplay(ctx, asset.ID, asset.Revision, new(fileByRole(asset.Files, PhotoRoleImage).ID))
+	_, err = s.SetPhotoDisplay(ctx, asset.ID, asset.Revision, new(fileByRole(asset.Files, photostore.PhotoRoleImage).ID))
 	require.NoError(t, err)
-	projection, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, `{}`), Facets: []string{"capture_day"}})
+	projection, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, `{}`), Facets: []string{"capture_day"}})
 	require.NoError(t, err)
 	require.Equal(t, map[string]int64{"2025-01-01": 1}, facetCounts(facetByDimension(t, projection, "capture_day")))
 	browsePhotoMetadata(t, s, jpeg, "updated-jpeg", photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp("2026-01-01T12:00:00", "2026-01-01T12:00:00", document.SourceMetadataPrecisionSecond, document.SourceMetadataTimezoneOmitted, "")))
-	projection, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, `{}`), Facets: []string{"capture_day"}})
+	projection, err = s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, `{}`), Facets: []string{"capture_day"}})
 	require.NoError(t, err)
 	require.Equal(t, map[string]int64{"2026-01-01": 1}, facetCounts(facetByDimension(t, projection, "capture_day")))
 	asset = mustAssetOf(t, s, jpeg.ID)
 	asset, err = s.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, true)
 	require.NoError(t, err)
-	projection, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, `{}`), Facets: []string{"capture_day"}})
+	projection, err = s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, `{}`), Facets: []string{"capture_day"}})
 	require.NoError(t, err)
 	require.Zero(t, *facetByDimension(t, projection, "capture_day").Total)
 	_, err = s.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, false)
 	require.NoError(t, err)
 	mustTrash(t, s, jpeg.ID, jpeg.Revision)
-	projection, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, `{}`), Facets: []string{"capture_day"}})
+	projection, err = s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, `{}`), Facets: []string{"capture_day"}})
 	require.NoError(t, err)
 	require.Zero(t, *facetByDimension(t, projection, "capture_day").Total)
 	for i := range 120 {
@@ -106,7 +111,7 @@ func TestQuerySnapshotCaptureDayMatchesPhotoScope(t *testing.T) {
 	}
 	browsePhotoNode(t, s, "undated.jpg", browseHash("undated-calendar"), "image/jpeg")
 	browsePhotoNode(t, s, "ordinary.txt", browseHash("ordinary-calendar"), "text/plain")
-	request := SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, `{}`), Facets: []string{"capture_day"}}
+	request := querystore.SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, `{}`), Facets: []string{"capture_day"}}
 	projection, err = s.MaterializeQuerySnapshot(t.Context(), request)
 	require.NoError(t, err)
 	facet := facetByDimension(t, projection, "capture_day")
@@ -120,14 +125,14 @@ func TestQuerySnapshotCaptureDayMatchesPhotoScope(t *testing.T) {
 	page := browsePhotoPage(t, s, `{}`)
 	require.Equal(t, page.Total, *facet.Total)
 	// The member limit bounds distinct days, so 121 photos on 120 days fit a 120-day limit.
-	projection, err = s.materializeQuerySnapshot(t.Context(), request, snapshotMaterializeOptions{FacetMemberLimit: 120})
+	projection, err = s.BuildQuerySnapshot(t.Context(), request, querystore.SnapshotMaterializeOptions{FacetMemberLimit: 120})
 	require.NoError(t, err)
 	facet = facetByDimension(t, projection, "capture_day")
 	require.True(t, facet.Available)
 	require.Equal(t, int64(121), *facet.Total)
 	require.Len(t, facet.Values, 120)
 	for _, limit := range []int64{1, 119} {
-		projection, err := s.materializeQuerySnapshot(t.Context(), request, snapshotMaterializeOptions{FacetMemberLimit: limit})
+		projection, err := s.BuildQuerySnapshot(t.Context(), request, querystore.SnapshotMaterializeOptions{FacetMemberLimit: limit})
 		require.NoError(t, err)
 		facet := facetByDimension(t, projection, "capture_day")
 		require.False(t, facet.Available)
@@ -139,10 +144,10 @@ func TestQuerySnapshotCaptureDayMatchesPhotoScope(t *testing.T) {
 
 type snapshotFacetFixture struct {
 	store       *Store
-	selection   CoverageSelection
-	collections []IngestRun
+	selection   photostore.CoverageSelection
+	collections []photostore.IngestRun
 	tags        []vaultrecord.Tag
-	nodes       map[string]Node
+	nodes       map[string]corestore.Node
 }
 
 func newSnapshotFacetFixture(t *testing.T) snapshotFacetFixture {
@@ -175,7 +180,7 @@ func newSnapshotFacetFixture(t *testing.T) snapshotFacetFixture {
 
 	red := mustTag(t, s, "Red")
 	blue := mustTag(t, s, "Blue")
-	for _, target := range []Node{a, c} {
+	for _, target := range []corestore.Node{a, c} {
 		change, assignErr := s.AssignTag(ctx, red.ID, target.ID, target.Revision)
 		require.NoError(t, assignErr)
 		if target.ID == a.ID {
@@ -193,23 +198,23 @@ func newSnapshotFacetFixture(t *testing.T) snapshotFacetFixture {
 		mp3.ID: "2026-04-01T00:00:00Z", bin.ID: "",
 	}
 	for id, modified := range times {
-		mustExec(t, s.db, `UPDATE nodes SET modified_at=? WHERE id=?`, modified, id)
+		mustExec(t, s.DB, `UPDATE nodes SET modified_at=? WHERE id=?`, modified, id)
 	}
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: a.BlobHash, Extractor: "synthetic-snapshot", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "synthetic searchable text",
+		Status: processingstore.ExtractionOK, Text: "synthetic searchable text",
 	}))
-	for _, node := range []Node{a, c} {
-		mustExec(t, s.db, `INSERT INTO text_searchable_versions(version_id) VALUES(?)`, node.CurrentVersionID)
+	for _, node := range []corestore.Node{a, c} {
+		mustExec(t, s.DB, `INSERT INTO text_searchable_versions(version_id) VALUES(?)`, node.CurrentVersionID)
 	}
 	return snapshotFacetFixture{
-		store: s, selection: CoverageSelection{Configuration: "configured", ProfileFingerprint: testSHA256([]byte("facet-profile"))},
-		collections: []IngestRun{first, second}, tags: []vaultrecord.Tag{red, blue},
-		nodes: map[string]Node{"a": a, "b": b, "c": c, "zip": zip, "mp3": mp3, "bin": bin},
+		store: s, selection: photostore.CoverageSelection{Configuration: "configured", ProfileFingerprint: testSHA256([]byte("facet-profile"))},
+		collections: []photostore.IngestRun{first, second}, tags: []vaultrecord.Tag{red, blue},
+		nodes: map[string]corestore.Node{"a": a, "b": b, "c": c, "zip": zip, "mp3": mp3, "bin": bin},
 	}
 }
 
-func facetByDimension(t *testing.T, projection SnapshotProjection, dimension string) SnapshotFacet {
+func facetByDimension(t *testing.T, projection querystore.SnapshotProjection, dimension string) photostore.SnapshotFacet {
 	t.Helper()
 	for _, facet := range projection.Facets {
 		if facet.Dimension == dimension {
@@ -217,10 +222,10 @@ func facetByDimension(t *testing.T, projection SnapshotProjection, dimension str
 		}
 	}
 	require.FailNow(t, "missing facet", dimension)
-	return SnapshotFacet{}
+	return photostore.SnapshotFacet{}
 }
 
-func facetCounts(facet SnapshotFacet) map[string]int64 {
+func facetCounts(facet photostore.SnapshotFacet) map[string]int64 {
 	result := make(map[string]int64, len(facet.Values))
 	for _, value := range facet.Values {
 		result[value.Key] = value.Count
@@ -233,7 +238,7 @@ func facetCounts(facet SnapshotFacet) map[string]int64 {
 func TestQuerySnapshotFacetsCoverEveryDimension(t *testing.T) {
 	t.Parallel()
 	fixture := newSnapshotFacetFixture(t)
-	projection, err := fixture.store.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{
+	projection, err := fixture.store.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{
 		Query: snapshotTestQuery(t, `{}`), Coverage: fixture.selection,
 		Facets: []string{"collections", "tags", "media_family", "extension", "modified", "size", "text_coverage", "duplicates"},
 	})
@@ -287,7 +292,7 @@ func TestQuerySnapshotFacetsCoverEveryDimension(t *testing.T) {
 		"complete": 2, "partial": 0, "failed": 0, "unprocessed": 4, "none": 0, "unavailable": 0,
 	}, facetCounts(facetByDimension(t, projection, "text_coverage")))
 	duplicates := facetByDimension(t, projection, "duplicates")
-	assert.Equal(t, []SnapshotFacetValue{
+	assert.Equal(t, []photostore.SnapshotFacetValue{
 		{Key: "unique", Label: "unique", Count: 4},
 		{Key: "duplicate", Label: "duplicate", Count: 2},
 	}, duplicates.Values)
@@ -296,10 +301,10 @@ func TestQuerySnapshotFacetsCoverEveryDimension(t *testing.T) {
 func TestQuerySnapshotFacetsRetainNestedFiltersAndGlobalDuplicates(t *testing.T) {
 	t.Parallel()
 	fixture := newSnapshotFacetFixture(t)
-	_, err := fixture.store.CreateSavedQuery(t.Context(), "PDFs", "", SavedQueryKindQuery,
+	_, err := fixture.store.CreateSavedQuery(t.Context(), "PDFs", "", querystore.SavedQueryKindQuery,
 		[]byte(`{"filters":{"extensions":["pdf"]}}`))
 	require.NoError(t, err)
-	projection, err := fixture.store.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{
+	projection, err := fixture.store.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{
 		Query:  snapshotTestQuery(t, `{"syntax":"advanced","text":"saved:PDFs"}`),
 		Facets: []string{"extension"},
 	})
@@ -309,7 +314,7 @@ func TestQuerySnapshotFacetsRetainNestedFiltersAndGlobalDuplicates(t *testing.T)
 	assert.Equal(t, map[string]int64{"pdf": 2}, facetCounts(extension))
 	assert.Equal(t, int64(2), *extension.Total)
 
-	projection, err = fixture.store.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{
+	projection, err = fixture.store.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{
 		Query:  snapshotTestQuery(t, `{"syntax":"advanced","text":"name:a.PDF"}`),
 		Facets: []string{"duplicates"},
 	})
@@ -325,7 +330,7 @@ func TestQuerySnapshotFacetsSelfExcludeAndRetainSelectedZero(t *testing.T) {
 	t.Parallel()
 	fixture := newSnapshotFacetFixture(t)
 	value := snapshotTestQuery(t, `{"filters":{"extensions":["pdf"],"media_families":["text"]}}`)
-	projection, err := fixture.store.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{
+	projection, err := fixture.store.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{
 		Query: value, Coverage: fixture.selection, Facets: []string{"extension", "media_family"},
 	})
 	require.NoError(t, err)
@@ -335,7 +340,7 @@ func TestQuerySnapshotFacetsSelfExcludeAndRetainSelectedZero(t *testing.T) {
 	assert.Equal(t, int64(1), *extension.Total)
 	assert.Equal(t, int64(1), *extension.Missing)
 	require.Len(t, extension.Values, 1)
-	assert.Equal(t, SnapshotFacetValue{Key: "pdf", Label: "pdf", Count: 0, Selected: true}, extension.Values[0])
+	assert.Equal(t, photostore.SnapshotFacetValue{Key: "pdf", Label: "pdf", Count: 0, Selected: true}, extension.Values[0])
 
 	media := facetByDimension(t, projection, "media_family")
 	assert.Equal(t, int64(2), *media.Total)
@@ -352,18 +357,18 @@ func TestQuerySnapshotFacetsRetainSelectedModifiedMonth(t *testing.T) {
 	fixture := newSnapshotFacetFixture(t)
 	for _, tc := range []struct {
 		name, after, before string
-		want                []SnapshotFacetValue
+		want                []photostore.SnapshotFacetValue
 	}{
-		{"unobserved month", "2025-07-01T00:00:00Z", "2025-08-01T00:00:00Z", []SnapshotFacetValue{{Key: "2025-07", Label: "2025-07", Selected: true}}},
-		{"december", "2025-12-01T00:00:00Z", "2026-01-01T00:00:00Z", []SnapshotFacetValue{{Key: "2025-12", Label: "2025-12", Selected: true}}},
-		{"partial month", "2025-07-01T00:00:00Z", "2025-07-15T00:00:00Z", []SnapshotFacetValue{}},
-		{"mid-month start", "2025-07-02T00:00:00Z", "2025-08-02T00:00:00Z", []SnapshotFacetValue{}},
-		{"offset", "2025-07-01T00:00:00+02:00", "2025-08-01T00:00:00+02:00", []SnapshotFacetValue{}},
+		{"unobserved month", "2025-07-01T00:00:00Z", "2025-08-01T00:00:00Z", []photostore.SnapshotFacetValue{{Key: "2025-07", Label: "2025-07", Selected: true}}},
+		{"december", "2025-12-01T00:00:00Z", "2026-01-01T00:00:00Z", []photostore.SnapshotFacetValue{{Key: "2025-12", Label: "2025-12", Selected: true}}},
+		{"partial month", "2025-07-01T00:00:00Z", "2025-07-15T00:00:00Z", []photostore.SnapshotFacetValue{}},
+		{"mid-month start", "2025-07-02T00:00:00Z", "2025-08-02T00:00:00Z", []photostore.SnapshotFacetValue{}},
+		{"offset", "2025-07-01T00:00:00+02:00", "2025-08-01T00:00:00+02:00", []photostore.SnapshotFacetValue{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			value := snapshotTestQuery(t, `{"text":"no such document anywhere"}`)
 			value.Filters.ModifiedAfter, value.Filters.ModifiedBefore = tc.after, tc.before
-			projection, err := fixture.store.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{
+			projection, err := fixture.store.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{
 				Query: value, Coverage: fixture.selection, Facets: []string{"modified"},
 			})
 			require.NoError(t, err)
@@ -381,9 +386,9 @@ func TestQuerySnapshotFacetUnavailableStatesAreExplicit(t *testing.T) {
 	mustFile(t, s, s.RootID(), "b.txt", fakeHash("facet-unavailable-b"), 1, "text/plain")
 	value := snapshotTestQuery(t, `{}`)
 
-	withoutFacets, err := s.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{Query: value})
+	withoutFacets, err := s.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{Query: value})
 	require.NoError(t, err)
-	projection, err := s.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{Query: value, Facets: []string{"text_coverage"}})
+	projection, err := s.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{Query: value, Facets: []string{"text_coverage"}})
 	require.NoError(t, err)
 	assert.Greater(t, projection.SerializedBytes, withoutFacets.SerializedBytes,
 		"unavailable facet metadata still consumes cache admission bytes")
@@ -395,8 +400,8 @@ func TestQuerySnapshotFacetUnavailableStatesAreExplicit(t *testing.T) {
 	assert.Nil(t, unavailable.Other)
 	assert.Nil(t, unavailable.Values)
 
-	projection, err = s.materializeQuerySnapshot(t.Context(), SnapshotRequest{Query: value, Facets: []string{"tags"}},
-		snapshotMaterializeOptions{FacetMemberLimit: 1})
+	projection, err = s.BuildQuerySnapshot(t.Context(), querystore.SnapshotRequest{Query: value, Facets: []string{"tags"}},
+		querystore.SnapshotMaterializeOptions{FacetMemberLimit: 1})
 	require.NoError(t, err)
 	unavailable = facetByDimension(t, projection, "tags")
 	assert.False(t, unavailable.Available)
@@ -414,9 +419,9 @@ func TestQuerySnapshotFacetMembershipBudgetBoundsOneMultivalueDocument(t *testin
 		require.NoError(t, assignErr)
 		node = change.Node
 	}
-	projection, err := s.materializeQuerySnapshot(t.Context(), SnapshotRequest{
+	projection, err := s.BuildQuerySnapshot(t.Context(), querystore.SnapshotRequest{
 		Query: snapshotTestQuery(t, `{}`), Facets: []string{"tags"},
-	}, snapshotMaterializeOptions{FacetMemberLimit: 1})
+	}, querystore.SnapshotMaterializeOptions{FacetMemberLimit: 1})
 	require.NoError(t, err)
 	facet := facetByDimension(t, projection, "tags")
 	assert.False(t, facet.Available)
@@ -428,14 +433,14 @@ func TestQuerySnapshotFacetValidationAndParentCancellation(t *testing.T) {
 	s := newTestStore(t)
 	value := snapshotTestQuery(t, `{}`)
 	for _, facets := range [][]string{{"future"}, {"tags", "tags"}, {"camera"}} {
-		_, err := s.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{Query: value, Facets: facets})
+		_, err := s.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{Query: value, Facets: facets})
 		require.Error(t, err)
 	}
-	_, err := s.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{Photos: true, Query: value, Facets: []string{"tags"}})
-	require.ErrorIs(t, err, ErrInvalidSnapshotRequest)
+	_, err := s.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{Photos: true, Query: value, Facets: []string{"tags"}})
+	require.ErrorIs(t, err, querystore.ErrInvalidSnapshotRequest)
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = s.MaterializeQuerySnapshot(canceled, SnapshotRequest{Query: value, Facets: []string{"tags"}})
+	_, err = s.MaterializeQuerySnapshot(canceled, querystore.SnapshotRequest{Query: value, Facets: []string{"tags"}})
 	require.ErrorIs(t, err, context.Canceled)
 }
 
@@ -443,9 +448,9 @@ func TestQuerySnapshotFacetDeadlineKeepsCompletedRows(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	mustFile(t, s, s.RootID(), "a.txt", fakeHash("facet-timeout"), 1, "text/plain")
-	projection, err := s.materializeQuerySnapshot(t.Context(), SnapshotRequest{
+	projection, err := s.BuildQuerySnapshot(t.Context(), querystore.SnapshotRequest{
 		Query: snapshotTestQuery(t, `{}`), Facets: []string{"tags", "size"},
-	}, snapshotMaterializeOptions{FacetTimeout: -time.Nanosecond})
+	}, querystore.SnapshotMaterializeOptions{FacetTimeout: -time.Nanosecond})
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), projection.Total)
 	require.Len(t, projection.Facets, 2)
@@ -455,10 +460,10 @@ func TestQuerySnapshotFacetDeadlineKeepsCompletedRows(t *testing.T) {
 	}
 	browsePhotoNode(t, s, "camera.jpg", browseHash("facet-timeout"), "image/jpeg")
 	compiled := mustPhotoCompiled(t, s, snapshotTestQuery(t, `{}`))
-	options := defaultSnapshotMaterializeOptions()
+	options := querystore.DefaultSnapshotMaterializeOptions()
 	options.BuildTimeout = -time.Nanosecond
 	dimensions := []string{"camera", "lens", "year", "location", "set"}
-	facets, err := materializePhotoFacets(t.Context(), s.db, compiled, "", CoverageSelection{}, dimensions, options, new(int64))
+	facets, err := querystore.MaterializePhotoFacets(t.Context(), s.DB, compiled, "", photostore.CoverageSelection{}, dimensions, options, new(int64))
 	require.NoError(t, err)
 	require.Len(t, facets, len(dimensions))
 	for _, facet := range facets {
@@ -479,7 +484,7 @@ func TestQuerySnapshotFacetTopFiftyAppendsSelectedValues(t *testing.T) {
 		labels[key] = key
 	}
 	selected := map[string]bool{"t": true}
-	values, other := finalizeSnapshotFacetValues(counts, labels, selected, false)
+	values, other := querystore.FinalizeSnapshotFacetValues(counts, labels, selected, false)
 	require.Len(t, values, 51)
 	assert.Equal(t, int64(1), other)
 	assert.True(t, values[len(values)-1].Selected)
@@ -493,8 +498,8 @@ func TestQuerySnapshotRejectsProductionRowOver64KiB(t *testing.T) {
 	node := mustFile(t, s, s.RootID(), "bounded.txt", fakeHash("bounded-row"), 1, "text/plain")
 	tag := mustTag(t, s, strings.Repeat("x", 66<<10))
 	mustAssignTag(t, s, tag.ID, node.ID, node.Revision)
-	_, err := s.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{Query: snapshotTestQuery(t, `{}`)})
-	require.ErrorIs(t, err, ErrQuerySnapshotTooLarge)
+	_, err := s.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{Query: snapshotTestQuery(t, `{}`)})
+	require.ErrorIs(t, err, querystore.ErrQuerySnapshotTooLarge)
 }
 
 func TestCaptureDayFacetCountsFileModifiedTimeDays(t *testing.T) {
@@ -506,7 +511,7 @@ func TestCaptureDayFacetCountsFileModifiedTimeDays(t *testing.T) {
 	dated := ingestMtimePhoto(t, s, run, "c.jpg", "2020-01-01T00:00:00Z")
 	browsePhotoMetadata(t, s, dated, "c", exifCapture("2025-02-03T04:05:06Z"))
 	ingestMtimePhoto(t, s, run, "none.jpg", "")
-	projection, err := s.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{
+	projection, err := s.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{
 		FacetsOnly: true, Query: snapshotTestQuery(t, `{}`), Facets: []string{"capture_day"},
 	})
 	require.NoError(t, err)
@@ -523,7 +528,7 @@ func TestYearFacetCountsFileModifiedTimeYears(t *testing.T) {
 	ingestMtimePhoto(t, s, run, "b.jpg", "2023-06-01T23:59:59Z")
 	dated := ingestMtimePhoto(t, s, run, "c.jpg", "2020-01-01T00:00:00Z")
 	browsePhotoMetadata(t, s, dated, "c", exifCapture("2025-02-03T04:05:06Z"))
-	page := mustBrowse(t, s, PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`), Facets: []string{"year"}}, nil)
+	page := mustBrowse(t, s, photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`), Facets: []string{"year"}}, nil)
 	require.Len(t, page.Facets, 1)
 	require.Equal(t, map[string]int64{"2023": 2, "2025": 1}, facetCounts(page.Facets[0]))
 }
@@ -534,7 +539,7 @@ func TestRaisePhotoScanPageCacheRestoresConnection(t *testing.T) {
 		t.Run(driverCase.name, func(t *testing.T) {
 			t.Parallel()
 			s := newTestStoreWithDriver(t, driverCase.driver)
-			conn, err := s.db.Conn(t.Context())
+			conn, err := s.DB.Conn(t.Context())
 			require.NoError(t, err)
 			defer func() { require.NoError(t, conn.Close()) }()
 			cacheSize := func() int64 {
@@ -543,8 +548,8 @@ func TestRaisePhotoScanPageCacheRestoresConnection(t *testing.T) {
 				return size
 			}
 			before := cacheSize()
-			restore := raisePhotoScanPageCache(t.Context(), conn, false)
-			require.EqualValues(t, -photoScanPageCacheKiB, cacheSize())
+			restore := querystore.RaisePhotoScanPageCache(t.Context(), conn, false)
+			require.EqualValues(t, -querystore.PhotoScanPageCacheKiB, cacheSize())
 			restore()
 			require.Equal(t, before, cacheSize())
 		})

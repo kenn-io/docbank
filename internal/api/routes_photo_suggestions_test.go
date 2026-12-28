@@ -14,9 +14,10 @@ import (
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func TestPhotoSuggestionRoutesPassHiddenCookie(t *testing.T) {
@@ -30,7 +31,7 @@ func TestPhotoSuggestionRoutesPassHiddenCookie(t *testing.T) {
 	asset, err := s.PhotoAssetForNode(ctx, node.ID)
 	require.NoError(t, err)
 	describePhotoForRoute(t, s, node, "synthetic-vision", `{"caption":"A harbor.","tags":["coast"],"visible_text":"QUAYSIDE"}`)
-	prepared, err := s.PreparePhotoAuthored(ctx, store.PhotoSetSelection{AssetIDs: []string{asset.ID}})
+	prepared, err := s.PreparePhotoAuthored(ctx, photostore.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.NoError(t, err)
 	require.Len(t, prepared.Suggestions, 1)
 	id := prepared.Suggestions[0].ID
@@ -39,14 +40,14 @@ func TestPhotoSuggestionRoutesPassHiddenCookie(t *testing.T) {
 	require.NoError(t, err)
 	_, cookie, err := daemonconn.New(ts.URL, testAPIKey).PhotoHidden(ctx, "unlock", "synthetic-passcode", "")
 	require.NoError(t, err)
-	request := store.PhotoSuggestionResponse{AssetID: prepared.Suggestions[0].AssetID, AssetRevision: hidden.Revision, SourceRevision: prepared.Suggestions[0].SourceRevision, NodeRevision: prepared.Suggestions[0].NodeRevision, Response: "accepted", Caption: true, Tags: []string{"coast"}}
+	request := photostore.PhotoSuggestionResponse{AssetID: prepared.Suggestions[0].AssetID, AssetRevision: hidden.Revision, SourceRevision: prepared.Suggestions[0].SourceRevision, NodeRevision: prepared.Suggestions[0].NodeRevision, Response: "accepted", Caption: true, Tags: []string{"coast"}}
 	response, body := do(t, ts, http.MethodPost, "/api/v1/photos/suggestions/"+id+"/response", nil, request)
 	require.Equal(t, http.StatusForbidden, response.StatusCode, body)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/suggestions/"+id+"/response", map[string]string{"Cookie": cookie}, request)
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 }
 
-func describePhotoForRoute(t *testing.T, s *testStore, node store.Node, model, answer string) {
+func describePhotoForRoute(t *testing.T, s *testStore, node corestore.Node, model, answer string) {
 	t.Helper()
 	ctx := t.Context()
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -95,13 +96,13 @@ func TestPhotoRotationResponseRoute(t *testing.T) {
 	asset, err := s.PhotoAssetForNode(ctx, node.ID)
 	require.NoError(t, err)
 	describePhotoForRoute(t, s, node, "synthetic-vision-90", `{"rotation":90}`)
-	prepared, err := s.PreparePhotoAuthored(ctx, store.PhotoSetSelection{AssetIDs: []string{asset.ID}})
+	prepared, err := s.PreparePhotoAuthored(ctx, photostore.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.NoError(t, err)
 	target := prepared.Targets[0]
-	request := store.PhotoSuggestionResponse{AssetID: asset.ID, AssetRevision: target.AssetRevision, SourceRevision: target.Revision, NodeRevision: target.NodeRevision, Response: "accepted", Rotation: new(90)}
+	request := photostore.PhotoSuggestionResponse{AssetID: asset.ID, AssetRevision: target.AssetRevision, SourceRevision: target.Revision, NodeRevision: target.NodeRevision, Response: "accepted", Rotation: new(90)}
 	result, body := do(t, ts, http.MethodPost, "/api/v1/photos/suggestions/"+node.CurrentVersionID+"/response", nil, request)
 	require.Equal(t, http.StatusOK, result.StatusCode, body)
-	prepared, err = s.PreparePhotoAuthored(ctx, store.PhotoSetSelection{AssetIDs: []string{asset.ID}})
+	prepared, err = s.PreparePhotoAuthored(ctx, photostore.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.NoError(t, err)
 	require.Equal(t, 90, prepared.Targets[0].Values.Rotation)
 }

@@ -8,19 +8,22 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
-func validPackageRequest(t *testing.T, s *Store) PackageRequest {
+func validPackageRequest(t *testing.T, s *Store) productionstore.PackageRequest {
 	t.Helper()
 	body := []byte("Synthetic package document")
 	hash := sha256.Sum256(body)
 	node := mustFile(t, s, s.RootID(), "package.txt", hex.EncodeToString(hash[:]), int64(len(body)), "text/plain")
-	snapshotID, err := newUUIDv4()
+	snapshotID, err := corestore.NewUUIDv4()
 	require.NoError(t, err)
 	occurrence := strings.Repeat("f", 32)
-	_, err = s.SealCollectionSnapshot(t.Context(), SnapshotSealRequest{
+	_, err = s.SealCollectionSnapshot(t.Context(), productionstore.SnapshotSealRequest{
 		SnapshotID: snapshotID,
-		Members: []CollectionSnapshotMember{{
+		Members: []querystore.CollectionSnapshotMember{{
 			Ordinal: 1, OccurrenceID: occurrence, NodeID: node.ID,
 			ContentVersionID: node.CurrentVersionID, BlobSHA256: node.BlobHash, Size: int64(len(body)),
 			FamilyID: occurrence, FamilyOrder: 1, DisplayName: node.Name,
@@ -29,19 +32,19 @@ func validPackageRequest(t *testing.T, s *Store) PackageRequest {
 	})
 	require.NoError(t, err)
 	manifestBlob := fakeHash("b2")
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		return s.EnsureBlobTx(t.Context(), tx, manifestBlob, 12)
 	}))
 	profileHash := sha256.Sum256([]byte("{}"))
-	packageID, err := newUUIDv4()
+	packageID, err := corestore.NewUUIDv4()
 	require.NoError(t, err)
-	return PackageRequest{
+	return productionstore.PackageRequest{
 		PackageID: packageID, SnapshotID: snapshotID, Direction: "produced",
 		PackageName: "export-001", PartyLabel: "Example recipient",
 		ProfileJSON: "{}", ProfileSHA256: hex.EncodeToString(profileHash[:]),
 		MappingJSON: "{}", MappingSHA256: hex.EncodeToString(profileHash[:]),
 		ManifestSHA256: fakeHash("b1"), ManifestBlobSHA256: manifestBlob,
-		State: "sealed", Volumes: []PackageVolume{{Ordinal: 1, VolumeName: "VOL001",
+		State: "sealed", Volumes: []productionstore.PackageVolume{{Ordinal: 1, VolumeName: "VOL001",
 			DeclaredRoot: "VOL001", MappedRoot: "VOL001", ResolvedRootSHA256: fakeHash("b3")}},
 	}
 }
@@ -68,9 +71,9 @@ func checkPackageIdentityIsIdempotentAndImmutable(t *testing.T, newStore func(*t
 
 	request.PackageName = "changed-export"
 	_, err = s.CreatePackage(t.Context(), request)
-	require.ErrorIs(t, err, ErrPackageConflict)
-	if s.postgresSchema == "" {
-		_, err = s.db.ExecContext(t.Context(), `UPDATE packages SET package_name='altered' WHERE package_id=$1`, request.PackageID)
+	require.ErrorIs(t, err, querystore.ErrPackageConflict)
+	if s.PostgresSchema == "" {
+		_, err = s.DB.ExecContext(t.Context(), `UPDATE packages SET package_name='altered' WHERE package_id=$1`, request.PackageID)
 		require.ErrorContains(t, err, "package identity is immutable")
 	}
 }
@@ -83,12 +86,12 @@ func TestPackageCreationRequiresDirectionSpecificAdmission(t *testing.T) {
 	received.Direction = "received"
 	received.State = "importing"
 	_, err := s.CreatePackage(t.Context(), received)
-	require.ErrorIs(t, err, ErrPackageConflict, "received imports need their own ingest run")
+	require.ErrorIs(t, err, querystore.ErrPackageConflict, "received imports need their own ingest run")
 
 	produced := base
 	produced.State = "importing"
 	_, err = s.CreatePackage(t.Context(), produced)
-	require.ErrorIs(t, err, ErrPackageConflict, "produced packages begin sealed")
+	require.ErrorIs(t, err, querystore.ErrPackageConflict, "produced packages begin sealed")
 }
 
 func checkPackagesListsStablePagesAndFiltersDirection(t *testing.T, newStore func(*testing.T) *Store) {
@@ -120,5 +123,5 @@ func checkPackagesListsStablePagesAndFiltersDirection(t *testing.T, newStore fun
 	require.NoError(t, err)
 	require.Empty(t, none)
 	_, err = s.Packages(t.Context(), "invalid", "", 2)
-	require.ErrorIs(t, err, ErrPackageConflict)
+	require.ErrorIs(t, err, querystore.ErrPackageConflict)
 }

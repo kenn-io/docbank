@@ -9,7 +9,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -35,7 +38,7 @@ func TestProvenanceCorrectionsUpdateOnlyTheirObservedVersion(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.EnableInitialAudit(t.Context(), plan)
 	require.NoError(t, err)
-	require.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), store.DocumentEventsDeriverFingerprint))
+	require.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), querystore.DocumentEventsDeriverFingerprint))
 	before := publishCorrectionTimeline(t, s, originalVersion)
 
 	node, _, err = s.ReplaceContent(t.Context(), node.ID, node.Revision,
@@ -43,7 +46,7 @@ func TestProvenanceCorrectionsUpdateOnlyTheirObservedVersion(t *testing.T) {
 	require.NoError(t, err)
 	current := publishCorrectionTimeline(t, s, node.CurrentVersionID)
 	for _, mtime := range []*string{new("2024-02-03T04:05:06Z"), new("2024-02-03T04:05:06Z"), nil} {
-		corrected, err := s.AppendNodeProvenance(t.Context(), store.ProvenanceAppendInput{
+		corrected, err := s.AppendNodeProvenance(t.Context(), corestore.ProvenanceAppendInput{
 			NodeID: node.ID, IfRevision: node.Revision, SourceKind: "test",
 			SourceDescription: "synthetic correction", OriginalPath: "/synthetic/report.txt",
 			OriginalMTime: mtime, Supersedes: &identity,
@@ -51,14 +54,14 @@ func TestProvenanceCorrectionsUpdateOnlyTheirObservedVersion(t *testing.T) {
 		require.NoError(t, err)
 		node, identity = corrected.Node, corrected.Fact.Identity
 		_, err = s.DocumentEventsForVersion(t.Context(), originalVersion)
-		require.ErrorIs(t, err, store.ErrNotFound, "a correction retires the superseded timeline head")
-		targets, err := s.MissingDocumentEventTargetsAfter(t.Context(), store.DocumentEventsDeriverFingerprint, "", 10)
+		require.ErrorIs(t, err, corestore.ErrNotFound, "a correction retires the superseded timeline head")
+		targets, err := s.MissingDocumentEventTargetsAfter(t.Context(), querystore.DocumentEventsDeriverFingerprint, "", 10)
 		require.NoError(t, err)
 		require.Len(t, targets, 1, "only the exact observed version needs derivation")
 		assert.Equal(t, originalVersion, targets[0].ContentVersionID)
 		version, err := s.ContentVersionByID(t.Context(), originalVersion)
 		require.NoError(t, err)
-		evidence, err := s.LoadDocumentEventEvidence(t.Context(), store.DocumentEventTarget{
+		evidence, err := s.LoadDocumentEventEvidence(t.Context(), peoplestore.DocumentEventTarget{
 			ContentVersionID: version.ID, NodeID: version.NodeID, BlobHash: version.BlobHash,
 			Size: version.Size, MIMEType: version.MimeType, RecordedAt: version.RecordedAt,
 		})
@@ -91,14 +94,14 @@ func TestProvenanceCorrectionsUpdateOnlyTheirObservedVersion(t *testing.T) {
 	// A node-only assertion has no exact version observation to inherit.
 	var unbound *string
 	for range 2 {
-		appended, err := s.AppendNodeProvenance(t.Context(), store.ProvenanceAppendInput{
+		appended, err := s.AppendNodeProvenance(t.Context(), corestore.ProvenanceAppendInput{
 			NodeID: node.ID, IfRevision: node.Revision, SourceKind: "test",
 			SourceDescription: "synthetic assertion", OriginalPath: "/synthetic/unbound.txt",
 			OriginalMTime: new("2024-03-04T05:06:07Z"), Supersedes: unbound,
 		})
 		require.NoError(t, err)
 		node, unbound = appended.Node, &appended.Fact.Identity
-		targets, err := s.MissingDocumentEventTargetsAfter(t.Context(), store.DocumentEventsDeriverFingerprint, "", 10)
+		targets, err := s.MissingDocumentEventTargetsAfter(t.Context(), querystore.DocumentEventsDeriverFingerprint, "", 10)
 		require.NoError(t, err)
 		assert.Empty(t, targets)
 	}
@@ -113,10 +116,10 @@ func TestProvenanceCorrectionsUpdateOnlyTheirObservedVersion(t *testing.T) {
 	assert.Equal(t, before.Events, restoredView.Events, "restored authority derives the corrected timeline")
 }
 
-func publishCorrectionTimeline(t *testing.T, s *store.Store, versionID string) store.DocumentEventView {
+func publishCorrectionTimeline(t *testing.T, s *store.Store, versionID string) peoplestore.DocumentEventView {
 	t.Helper()
-	require.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), store.DocumentEventsDeriverFingerprint))
-	targets, err := s.MissingDocumentEventTargetsAfter(t.Context(), store.DocumentEventsDeriverFingerprint, "", 10)
+	require.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), querystore.DocumentEventsDeriverFingerprint))
+	targets, err := s.MissingDocumentEventTargetsAfter(t.Context(), querystore.DocumentEventsDeriverFingerprint, "", 10)
 	require.NoError(t, err)
 	for _, target := range targets {
 		if target.ContentVersionID != versionID {
@@ -128,7 +131,7 @@ func publishCorrectionTimeline(t *testing.T, s *store.Store, versionID string) s
 		require.NoError(t, err)
 		canonical, _, err := document.MarshalDocumentEventsV1(record)
 		require.NoError(t, err)
-		_, err = s.PublishDocumentEvents(t.Context(), target, store.DocumentEventsDeriverFingerprint,
+		_, err = s.PublishDocumentEvents(t.Context(), target, querystore.DocumentEventsDeriverFingerprint,
 			evidence.InputsSHA256, canonical)
 		require.NoError(t, err)
 		view, err := s.DocumentEventsForVersion(t.Context(), versionID)
@@ -136,5 +139,5 @@ func publishCorrectionTimeline(t *testing.T, s *store.Store, versionID string) s
 		return view
 	}
 	require.FailNow(t, "version must be selected for timeline derivation", versionID)
-	return store.DocumentEventView{}
+	return peoplestore.DocumentEventView{}
 }

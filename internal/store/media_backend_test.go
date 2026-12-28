@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func checkMediaConsentAndContinuations(t *testing.T, open func(*testing.T) *Store) {
@@ -47,15 +49,15 @@ func checkMediaConsentAndContinuations(t *testing.T, open func(*testing.T) *Stor
 	require.NoError(t, err)
 	pending, err := s.MediaProcessingContinuations(ctx, consent.Principal, "", 1)
 	require.NoError(t, err)
-	require.Equal(t, []MediaPublicationReceipt{bound}, pending)
+	require.Equal(t, []processingstore.MediaPublicationReceipt{bound}, pending)
 	pending, err = s.MediaProcessingContinuations(ctx, consent.Principal, bound.OperationID, 1)
 	require.NoError(t, err)
-	require.Equal(t, []MediaPublicationReceipt{retryReceipt}, pending)
+	require.Equal(t, []processingstore.MediaPublicationReceipt{retryReceipt}, pending)
 	pending, err = s.MediaProcessingContinuations(ctx, "other", "", 10)
 	require.NoError(t, err)
 	require.Empty(t, pending)
 	_, err = s.FailMediaProcessing(ctx, request.Operation.ID, "other")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	failed, err := s.FailMediaProcessing(ctx, request.Operation.ID, consent.Principal)
 	require.NoError(t, err)
 	require.Equal(t, "unavailable", failed.CoverageState)
@@ -67,10 +69,10 @@ func checkMediaConsentAndContinuations(t *testing.T, open func(*testing.T) *Stor
 	require.Empty(t, pending)
 	view, err := s.MediaSourceVersion(ctx, consent.Principal, retained.SourceID, retained.SourceVersionID)
 	require.NoError(t, err)
-	require.Equal(t, []MediaPublicationReceipt{finished, failed}, view.ProcessingReceipts)
+	require.Equal(t, []processingstore.MediaPublicationReceipt{finished, failed}, view.ProcessingReceipts)
 
 	revokeOp := testMediaOperation("revoke_media_acquisition", consent.Principal)
-	revoke := ProcessingConsentRevocationRequest{Principal: consent.Principal, Scope: consent.Scope}
+	revoke := processingstore.ProcessingConsentRevocationRequest{Principal: consent.Principal, Scope: consent.Scope}
 	revoked, err := s.RevokeMediaAcquisitionConsent(ctx, revokeOp, "synthetic-origin", revoke)
 	require.NoError(t, err)
 	revokedAgain, err := s.RevokeMediaAcquisitionConsent(ctx, revokeOp, "synthetic-origin", revoke)
@@ -79,7 +81,7 @@ func checkMediaConsentAndContinuations(t *testing.T, open func(*testing.T) *Stor
 	require.Greater(t, revoked.Fence, grant.Fence)
 	consent.PriorAuthorization = nil
 	_, err = s.AuthorizeProviderOperation(ctx, consent)
-	require.ErrorIs(t, err, ErrProcessingConsentRevoked)
+	require.ErrorIs(t, err, processingstore.ErrProcessingConsentRevoked)
 	_, err = s.MediaSource(ctx, consent.Principal, retained.SourceID)
 	require.NoError(t, err, "revoking acquisition keeps retained content readable")
 	checkRetentionMetadata(t, s)
@@ -94,45 +96,49 @@ func checkMediaPublicationRollbackPostgres(t *testing.T) {
 			ctx := t.Context()
 			hash := testSHA256([]byte("new media content"))
 			sourceID := testSHA256([]byte("new media source"))
-			physical := BlobPhysical{Encoding: "raw", StoredBytes: 17, Created: true}
-			op := MediaOperation{ID: "00000000-0000-4000-8000-000000000091", Principal: "operator:remote",
+			physical := corestore.BlobPhysical{Encoding: "raw", StoredBytes: 17, Created: true}
+			op := processingstore.MediaOperation{ID: "00000000-0000-4000-8000-000000000091", Principal: "operator:remote",
 				Verb: "submit_supplied_media", SourceID: sourceID, RequestSHA256: testSHA256([]byte("new request"))}
 			virtualPath := "/retained/media/original.wav"
-			var publish func() (MediaPublicationReceipt, error)
+			var publish func() (processingstore.MediaPublicationReceipt, error)
 			if operation == "supplied" {
-				request := MediaPublicationRequest{Operation: op, SourceID: sourceID, VirtualPath: virtualPath,
-					ContentVersion: ContentVersion{BlobHash: hash, Size: 17, MimeType: "audio/wav"}, Physical: physical,
-					CaptureJSON: "{}", Occurrence: MediaOccurrenceInput{SourceID: sourceID, Principal: op.Principal,
+				request := processingstore.MediaPublicationRequest{Operation: op, SourceID: sourceID, VirtualPath: virtualPath,
+					ContentVersion: corestore.ContentVersion{BlobHash: hash, Size: 17, MimeType: "audio/wav"}, Physical: physical,
+					CaptureJSON: "{}", Occurrence: processingstore.MediaOccurrenceInput{SourceID: sourceID, Principal: op.Principal,
 						Ref: "recording", Revision: "1", Filename: "original.wav", MessageJSON: "{}"}}
-				publish = func() (MediaPublicationReceipt, error) { return s.RetainSuppliedMedia(ctx, request) }
+				publish = func() (processingstore.MediaPublicationReceipt, error) { return s.RetainSuppliedMedia(ctx, request) }
 			} else {
 				op.Verb = "import_recording_artifact"
 				reference, _ := remoteStoreReference(t, s, sourceID,
 					"00000000-0000-4000-8000-000000000090", "new-occurrence")
 				request := remoteStoreArtifact(op.ID, sourceID, reference.OccurrenceID, "", testSHA256([]byte("new input")), hash, 17, physical)
 				request.Operation, request.VirtualPath = op, virtualPath
-				publish = func() (MediaPublicationReceipt, error) { return s.RetainRemoteRecordingMedia(ctx, request) }
+				publish = func() (processingstore.MediaPublicationReceipt, error) {
+					return s.RetainRemoteRecordingMedia(ctx, request)
+				}
 				if operation == "input" {
 					original := remoteStoreArtifact("00000000-0000-4000-8000-000000000092", sourceID,
 						reference.OccurrenceID, "", testSHA256([]byte("original input")), testSHA256([]byte("original")), 17, physical)
 					retained, err := s.RetainRemoteRecordingMedia(ctx, original)
 					require.NoError(t, err)
 					request.SourceVersionID, request.Kind, request.MediaType = retained.SourceVersionID, "transcript", "text/plain"
-					publish = func() (MediaPublicationReceipt, error) { return s.ImportMediaInputArtifact(ctx, request) }
+					publish = func() (processingstore.MediaPublicationReceipt, error) {
+						return s.ImportMediaInputArtifact(ctx, request)
+					}
 				}
 			}
 			counts := func() map[string]int {
 				result := map[string]int{}
 				for _, table := range []string{"nodes", "content_versions", "blobs", "ingests", "provenance", "media_sources", "media_source_versions", "media_occurrences", "media_input_artifacts", "media_operations"} {
 					var count int
-					require.NoError(t, s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&count))
+					require.NoError(t, s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&count))
 					result[table] = count
 				}
 				return result
 			}
 			before := counts()
 			var role string
-			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
+			require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
 			role = pgx.Identifier{role}.Sanitize()
 			// The receipt is the last write, after core content and media authority.
 			_, err := setup.ExecContext(ctx, "REVOKE INSERT ON documents.media_operations FROM "+role)
@@ -141,9 +147,9 @@ func checkMediaPublicationRollbackPostgres(t *testing.T) {
 			require.ErrorContains(t, err, "permission denied for table media_operations")
 			require.Equal(t, before, counts())
 			_, err = s.NodeByPath(ctx, virtualPath)
-			require.ErrorIs(t, err, ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			_, err = s.MediaOperationReceipt(ctx, op)
-			require.ErrorIs(t, err, ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			_, err = setup.ExecContext(ctx, "GRANT INSERT ON documents.media_operations TO "+role)
 			require.NoError(t, err)
 			receipt, err := publish()
@@ -176,14 +182,14 @@ func checkMediaSnapshotsPostgres(t *testing.T) {
 				case "sources":
 					items, total, more, err := reader.MediaSources(ctx, request.Operation.Principal, "", 10)
 					return struct {
-						Items []MediaSourceProjection
+						Items []processingstore.MediaSourceProjection
 						Total int
 						More  bool
 					}{items, total, more}, err
 				default:
 					items, total, more, err := reader.MediaOccurrences(ctx, request.Operation.Principal, retained.SourceID, "", 10)
 					return struct {
-						Items []MediaOccurrenceProjection
+						Items []processingstore.MediaOccurrenceProjection
 						Total int
 						More  bool
 					}{items, total, more}, err
@@ -191,7 +197,7 @@ func checkMediaSnapshotsPostgres(t *testing.T) {
 			}
 			before, err := read(s)
 			require.NoError(t, err)
-			conn, err := s.db.Conn(ctx)
+			conn, err := s.DB.Conn(ctx)
 			require.NoError(t, err)
 			var cfg *pgx.ConnConfig
 			err = conn.Raw(func(raw any) error {
@@ -219,7 +225,7 @@ func checkMediaSnapshotsPostgres(t *testing.T) {
 			}}
 			db := stdlib.OpenDB(*cfg)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
-			reader := &Store{db: db, rootID: s.rootID, vaultID: s.vaultID, postgresSchema: s.postgresSchema}
+			reader := New(&corestore.Core{DB: db, Root: s.Root, Vault: s.Vault, PostgresSchema: s.PostgresSchema})
 			during, err := read(reader)
 			require.NoError(t, mutationErr)
 			require.True(t, changed)
@@ -227,7 +233,7 @@ func checkMediaSnapshotsPostgres(t *testing.T) {
 			require.Equal(t, before, during)
 			after, err := read(s)
 			if operation == "source" || operation == "version" {
-				require.ErrorIs(t, err, ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 			} else {
 				require.NoError(t, err)
 				require.NotEqual(t, before, after, "the next request sees the committed revocation")
@@ -248,11 +254,11 @@ func checkMediaIdentityConflictsPostgres(t *testing.T) {
 	occurrence := request.Occurrence
 	occurrence.ID, occurrence.SourceVersionID, occurrence.Revision = retained.OccurrenceID, retained.SourceVersionID, "2"
 	_, err = s.RecordMediaOccurrence(ctx, testMediaOperation("declare_occurrence", occurrence.Principal), occurrence)
-	require.ErrorIs(t, err, ErrMediaOccurrenceConflict)
-	require.ErrorIs(t, s.PublishMediaSourceVersion(ctx, MediaSourceVersionInput{
+	require.ErrorIs(t, err, processingstore.ErrMediaOccurrenceConflict)
+	require.ErrorIs(t, s.PublishMediaSourceVersion(ctx, processingstore.MediaSourceVersionInput{
 		ID: retained.SourceVersionID, SourceID: retained.SourceID,
 		Revision: 2, ExpectedHeadRevision: 1, ContentVersionID: retained.ContentVersionID, CaptureJSON: "{}",
-	}), ErrMediaSourceConflict)
+	}), processingstore.ErrMediaSourceConflict)
 	view, err := s.MediaSource(ctx, request.Operation.Principal, retained.SourceID)
 	require.NoError(t, err)
 	require.Equal(t, retained, view.Receipt)
@@ -268,19 +274,19 @@ func checkMediaRevocationRemovesInputBoundRendition(t *testing.T, open func(*tes
 	file := mustFile(t, s, s.RootID(), "recording.wav", catalogSourceHash, 20, "audio/wav")
 	version := mustVersion(t, s, file.CurrentVersionID)
 	sourceID := testSHA256([]byte("rendition-media-source"))
-	publication := MediaPublicationRequest{
+	publication := processingstore.MediaPublicationRequest{
 		Operation: testMediaOperation("submit_supplied_media", principal),
 		SourceID:  sourceID, ContentVersion: version, CaptureJSON: "{}",
-		Occurrence: MediaOccurrenceInput{SourceID: sourceID, Principal: principal, Ref: "recording", Revision: "1", MessageJSON: "{}"},
+		Occurrence: processingstore.MediaOccurrenceInput{SourceID: sourceID, Principal: principal, Ref: "recording", Revision: "1", MessageJSON: "{}"},
 	}
 	publication.Operation.SourceID = sourceID
 	retained, err := s.RetainSuppliedMedia(ctx, publication)
 	require.NoError(t, err)
-	input := MediaInputArtifactRequest{
+	input := processingstore.MediaInputArtifactRequest{
 		Operation: testMediaOperation("import_recording_artifact", publication.Operation.Principal),
 		InputID:   testSHA256([]byte("selected-transcript")), OccurrenceID: retained.OccurrenceID,
 		SourceVersionID: retained.SourceVersionID, VirtualPath: "/transcript.txt", MediaType: "text/plain", ByteLength: 10,
-		Physical: BlobPhysical{Encoding: "raw", StoredBytes: 10, Created: true},
+		Physical: corestore.BlobPhysical{Encoding: "raw", StoredBytes: 10, Created: true},
 		Kind:     "transcript", Origin: "supplied", InputSHA: testSHA256([]byte("transcript")),
 	}
 	input.Operation.SourceID = sourceID
@@ -311,21 +317,21 @@ func checkMediaRevocationRemovesInputBoundRendition(t *testing.T, open func(*tes
 	require.NoError(t, err)
 	embedding := embeddingSetFixture(ctx, s, version.ID, profile.Fingerprint, document.EmbeddingInputRenditionChunk, "chunk", active.Attachment.ID)
 	require.NoError(t, s.StageEmbeddingSet(ctx, embedding))
-	require.NoError(t, s.PublishEmbeddingHead(ctx, EmbeddingHeadRecord{
-		FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: version.ID, BindingID: embedding.BindingID, InputKind: embedding.InputKind},
+	require.NoError(t, s.PublishEmbeddingHead(ctx, processingstore.EmbeddingHeadRecord{
+		FencingToken: 1, Key: processingstore.EmbeddingHeadKey{ContentVersionID: version.ID, BindingID: embedding.BindingID, InputKind: embedding.InputKind},
 		SetID: embedding.ID, VectorSpaceID: embedding.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 	}))
 	original := embeddingSetFixture(ctx, s, version.ID, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 	require.NoError(t, s.StageEmbeddingSet(ctx, original))
-	require.NoError(t, s.PublishEmbeddingHead(ctx, EmbeddingHeadRecord{
-		FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: version.ID, BindingID: original.BindingID, InputKind: original.InputKind},
+	require.NoError(t, s.PublishEmbeddingHead(ctx, processingstore.EmbeddingHeadRecord{
+		FencingToken: 1, Key: processingstore.EmbeddingHeadKey{ContentVersionID: version.ID, BindingID: original.BindingID, InputKind: original.InputKind},
 		SetID: original.ID, VectorSpaceID: original.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 	}))
-	require.NoError(t, s.RecordEmbeddingFailure(ctx, EmbeddingFailureRecord{
+	require.NoError(t, s.RecordEmbeddingFailure(ctx, processingstore.EmbeddingFailureRecord{
 		ContentVersionID: version.ID, ProcessingProfileFingerprint: profile.Fingerprint,
 		BindingID: "chunk-alt", InputKind: document.EmbeddingInputRenditionChunk,
 		AttachmentID: active.Attachment.ID, FencingToken: 1,
-		FailureCode: EmbeddingFailureProviderUnavailable, FailedAt: embeddingCatalogTime,
+		FailureCode: processingstore.EmbeddingFailureProviderUnavailable, FailedAt: embeddingCatalogTime,
 	}))
 	checkRetentionMetadata(t, s)
 	source, err := s.CaptureVectorIndexSource(ctx, embedding.VectorSpace.ID)
@@ -334,20 +340,20 @@ func checkMediaRevocationRemovesInputBoundRendition(t *testing.T, open func(*tes
 	require.Equal(t, source.ManifestChecksum, memoVectorSourceChecksum(t, s, source.VectorSpaceID))
 	require.NoError(t, revokeTestOccurrence(ctx, s, publication.Operation.Principal, retained.OccurrenceID))
 	_, err = s.ActiveRendition(ctx, version.ID, profile.Fingerprint)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	after, err := s.CaptureVectorIndexSource(ctx, source.VectorSpaceID)
 	require.NoError(t, err)
 	require.Len(t, after.Members, 1)
 	require.Equal(t, original.ID, after.Members[0].EmbeddingSetID, "revocation keeps original-file embeddings")
 	require.NotEqual(t, source.ManifestChecksum, after.ManifestChecksum)
 	require.Equal(t, after.ManifestChecksum, memoVectorSourceChecksum(t, s, source.VectorSpaceID), "revocation must invalidate the cached chunk membership")
-	require.NoError(t, s.withReadTx(ctx, func(tx *sql.Tx) error {
-		_, err := loadEmbeddingSetTx(ctx, tx, embedding.ID)
+	require.NoError(t, s.WithReadTx(ctx, func(tx *sql.Tx) error {
+		_, err := processingstore.LoadEmbeddingSetTx(ctx, tx, embedding.ID)
 		return err
 	}))
 	_, err = s.RenditionBuild(ctx, job.ID)
 	require.NoError(t, err, "revocation removes serving authority, not retained evidence")
 	_, _, err = s.EnqueueRenditionJob(ctx, request)
-	require.ErrorIs(t, err, ErrRenditionJobStaleAuthority)
+	require.ErrorIs(t, err, processingstore.ErrRenditionJobStaleAuthority)
 	checkRetentionMetadata(t, s)
 }

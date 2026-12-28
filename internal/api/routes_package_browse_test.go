@@ -15,8 +15,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/loadfile"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestPackageBrowseRoutesPreserveScopedAuthority(t *testing.T) {
@@ -36,7 +39,7 @@ func TestPackageBrowseRoutesPreserveScopedAuthority(t *testing.T) {
 		[]string{first.Items[0].PackageID, remaining.Items[0].PackageID})
 
 	detail := srv.get(t, "/api/v1/packages/by-id/"+received.PackageID)
-	packageDetail := decodeRecorded[store.Package](t, http.StatusOK, detail)
+	packageDetail := decodeRecorded[productionstore.Package](t, http.StatusOK, detail)
 	assert.Equal(t, received.PackageID, packageDetail.PackageID)
 	assert.Equal(t, "received", packageDetail.Direction)
 
@@ -116,13 +119,13 @@ func TestPackageCustodianAndPeopleRoutesReturnCandidatesBeforeExactMutation(t *t
 	pkg, rowID, _ := seedBrowseReceivedPackage(t, catalog, false)
 	person, err := catalog.CreatePerson(t.Context(), "Synthetic Custodian", "operator")
 	require.NoError(t, err)
-	assignment, err := catalog.SetCustodian(t.Context(), store.CustodianRequest{
-		Scope:    store.CustodianScope{Kind: "package", PackageID: pkg.PackageID, PackageRecordID: rowID, HasPackageRecordID: true},
+	assignment, err := catalog.SetCustodian(t.Context(), peoplestore.CustodianRequest{
+		Scope:    peoplestore.CustodianScope{Kind: "package", PackageID: pkg.PackageID, PackageRecordID: rowID, HasPackageRecordID: true},
 		RawLabel: "Sender Owner", Rank: "primary", Basis: "package_column", SourceRef: "CUSTODIAN", IfMatchRevision: 1,
 	})
 	require.NoError(t, err)
-	packageDefault, err := catalog.SetCustodian(t.Context(), store.CustodianRequest{
-		Scope:    store.CustodianScope{Kind: "package", PackageID: pkg.PackageID},
+	packageDefault, err := catalog.SetCustodian(t.Context(), peoplestore.CustodianRequest{
+		Scope:    peoplestore.CustodianScope{Kind: "package", PackageID: pkg.PackageID},
 		RawLabel: "Package Default", Rank: "primary", Basis: "transfer_record", SourceRef: "receipt", IfMatchRevision: 1,
 	})
 	require.NoError(t, err)
@@ -169,13 +172,13 @@ func TestPackageCustodianResolveRejectsOtherScopes(t *testing.T) {
 	replacement, err := catalog.CreatePerson(t.Context(), "Synthetic Replacement", "operator")
 	require.NoError(t, err)
 
-	for _, scope := range []store.CustodianScope{
+	for _, scope := range []peoplestore.CustodianScope{
 		{Kind: "package", PackageID: pkg.PackageID},
 		{Kind: "collection", IngestID: run.ID()},
 		{Kind: "document", NodeID: node.ID, ContentVersionID: node.CurrentVersionID},
 	} {
 		t.Run(scope.Kind, func(t *testing.T) {
-			assignment, err := catalog.SetCustodian(t.Context(), store.CustodianRequest{
+			assignment, err := catalog.SetCustodian(t.Context(), peoplestore.CustodianRequest{
 				Scope: scope, PersonID: original.PersonID, RawLabel: "Synthetic claim",
 				Rank: "primary", Basis: "operator_assigned", SourceRef: "synthetic", IfMatchRevision: 1,
 			})
@@ -237,14 +240,14 @@ func TestPackageLabelCursorContinuesWithMaximumFilters(t *testing.T) {
 	t.Parallel()
 	srv, catalog := newPackageTestServer(t)
 	pkg, rowID, _ := seedBrowseReceivedPackage(t, catalog, false)
-	occurrenceID := store.PackageOccurrenceID(pkg.PackageID, rowID)
+	occurrenceID := productionstore.PackageOccurrenceID(pkg.PackageID, rowID)
 	received, err := catalog.PackageLabels(t.Context(), pkg.PackageID, occurrenceID)
 	require.NoError(t, err)
 	require.Len(t, received, 1)
 	label, labelSet := strings.Repeat("\x01", 256), strings.Repeat("\x02", 256)
-	assigned := make([]store.PackageLabelRow, 0, 2)
+	assigned := make([]productionstore.PackageLabelRow, 0, 2)
 	for _, endpoint := range []string{"begin", "end"} {
-		assigned = append(assigned, store.PackageLabelRow{
+		assigned = append(assigned, productionstore.PackageLabelRow{
 			PackageID: pkg.PackageID, Provenance: "assigned", LabelSet: labelSet,
 			Label: label, OccurrenceID: occurrenceID,
 			ContentVersionID: received[0].ContentVersionID, PageState: "unknown", Endpoint: endpoint,
@@ -279,8 +282,8 @@ func TestPackageCustodianCursorRejectsChangedFilters(t *testing.T) {
 		if label == "Owner C" {
 			personID = person.PersonID
 		}
-		_, err := catalog.SetCustodian(t.Context(), store.CustodianRequest{
-			Scope:    store.CustodianScope{Kind: "package", PackageID: pkg.PackageID},
+		_, err := catalog.SetCustodian(t.Context(), peoplestore.CustodianRequest{
+			Scope:    peoplestore.CustodianScope{Kind: "package", PackageID: pkg.PackageID},
 			PersonID: personID, RawLabel: label, Rank: "additional", Basis: "package_column",
 			SourceRef: "CUSTODIAN", IfMatchRevision: 1,
 		})
@@ -318,7 +321,7 @@ func TestPackageCustodianCursorRejectsChangedFilters(t *testing.T) {
 	}
 }
 
-func seedBrowseReceivedPackage(t *testing.T, catalog *testStore, sensitive bool) (store.Package, string, []byte) {
+func seedBrowseReceivedPackage(t *testing.T, catalog *testStore, sensitive bool) (productionstore.Package, string, []byte) {
 	t.Helper()
 	profile, err := loadfile.ReadProfile("dat-concordance-v1")
 	require.NoError(t, err)
@@ -331,7 +334,7 @@ func seedBrowseReceivedPackage(t *testing.T, catalog *testStore, sensitive bool)
 	manifestHash, manifestSize, err := catalog.Blobs.WriteContext(t.Context(), strings.NewReader("synthetic received manifest"))
 	require.NoError(t, err)
 	require.NoError(t, catalog.RecordBlob(t.Context(), manifestHash, manifestSize,
-		store.BlobPhysical{Encoding: "raw", StoredBytes: manifestSize}))
+		corestore.BlobPhysical{Encoding: "raw", StoredBytes: manifestSize}))
 	run, err := catalog.BeginIngest(t.Context(), "package:loadfile", "synthetic received package")
 	require.NoError(t, err)
 	body := []byte("synthetic received document")
@@ -339,18 +342,18 @@ func seedBrowseReceivedPackage(t *testing.T, catalog *testStore, sensitive bool)
 	node, err := catalog.IngestFileExact(t.Context(), run, catalog.RootID(), "received.txt",
 		hex.EncodeToString(bodyDigest[:]), int64(len(body)), "text/plain", "received.txt", "")
 	require.NoError(t, err)
-	request := store.PackageRequest{
+	request := productionstore.PackageRequest{
 		PackageID: uuid.NewString(), Direction: "received", PackageName: "received-001",
 		PartyLabel: "Synthetic sender", ProfileJSON: string(profileJSON),
 		ProfileSHA256: hex.EncodeToString(profileDigest[:]), MappingJSON: string(mappingJSON),
 		MappingSHA256: hex.EncodeToString(mappingDigest[:]), ManifestSHA256: manifestHash,
 		ManifestBlobSHA256: manifestHash, IngestID: run.ID(), ProducedOn: "2026-09-21T00:00:00Z",
-		State: "importing", Volumes: []store.PackageVolume{{Ordinal: 1, VolumeName: "VOL001",
+		State: "importing", Volumes: []productionstore.PackageVolume{{Ordinal: 1, VolumeName: "VOL001",
 			DeclaredRoot: "VOL001", MappedRoot: "VOL001", ResolvedRootSHA256: testHash("received-root")}},
 	}
 	preflightID := uuid.NewString()
 	owner := "synthetic-operator"
-	_, err = catalog.PutPackagePreflight(t.Context(), store.PackagePreflightRecord{
+	_, err = catalog.PutPackagePreflight(t.Context(), productionstore.PackagePreflightRecord{
 		PreflightID: preflightID, Owner: owner, SourceKind: "root", SourceRef: "synthetic-root-digest",
 		SourceLocator: "synthetic-root", ProfileJSON: request.ProfileJSON, MappingJSON: request.MappingJSON,
 		ProfileSHA256: request.ProfileSHA256, MappingSHA256: request.MappingSHA256,
@@ -358,7 +361,7 @@ func seedBrowseReceivedPackage(t *testing.T, catalog *testStore, sensitive bool)
 		CanonicalJSON: []byte(`{}`), DiagnosticsJSON: []byte(`[]`),
 	})
 	require.NoError(t, err)
-	_, err = catalog.AdmitPackageImport(t.Context(), run, request, store.PackageImportJobRequest{
+	_, err = catalog.AdmitPackageImport(t.Context(), run, request, productionstore.PackageImportJobRequest{
 		ID: uuid.NewString(), Owner: owner, OperationID: uuid.NewString(), RequestSHA256: testHash("synthetic import"),
 		PreflightID: preflightID, PackageID: request.PackageID,
 		JobJSON: []byte(`{"source_kind":"root","source_locator":"synthetic-root"}`),
@@ -368,19 +371,19 @@ func seedBrowseReceivedPackage(t *testing.T, catalog *testStore, sensitive bool)
 	require.NoError(t, err)
 	job, err := catalog.ClaimPackageImportJob(t.Context(), "browse-worker", time.Minute)
 	require.NoError(t, err)
-	rowID, err := store.PackageRecordKey("VOL001/DATA/received.dat", 1, "DOC-A")
+	rowID, err := productionstore.PackageRecordKey("VOL001/DATA/received.dat", 1, "DOC-A")
 	require.NoError(t, err)
-	occurrenceID := store.PackageOccurrenceID(pkg.PackageID, rowID)
+	occurrenceID := productionstore.PackageOccurrenceID(pkg.PackageID, rowID)
 	raw := []byte(`{"BEGBATES":"EXT000001","DOCDATE":"2026-09-21"}`)
 	rawDigest := sha256.Sum256(raw)
-	_, err = catalog.CommitPackageRecordWithLease(t.Context(), job.ID, job.Epoch, job.Token, store.PackageRecordRow{
+	_, err = catalog.CommitPackageRecordWithLease(t.Context(), job.ID, job.Epoch, job.Token, productionstore.PackageRecordRow{
 		PackageID: pkg.PackageID, RowID: rowID, LoadFile: "VOL001/DATA/received.dat", RowOrdinal: 1,
 		OccurrenceID: occurrenceID, RawJSON: raw, RawSHA256: hex.EncodeToString(rawDigest[:]), Sensitive: sensitive,
-	}, []store.PackageLabelRow{{
+	}, []productionstore.PackageLabelRow{{
 		PackageID: pkg.PackageID, Provenance: "received", LabelSet: "sender", Label: "EXT000001",
 		OccurrenceID:     occurrenceID,
 		ContentVersionID: node.CurrentVersionID, PageState: "unknown", Endpoint: "begin",
-	}}, store.PackageImportReceipt{
+	}}, productionstore.PackageImportReceipt{
 		ReceiptID: uuid.NewString(), PackageID: pkg.PackageID, RecordKey: rowID, OccurrenceID: occurrenceID,
 		ContentVersionID: node.CurrentVersionID, State: "committed", ReceiptJSON: []byte("{}"),
 	})
@@ -388,7 +391,7 @@ func seedBrowseReceivedPackage(t *testing.T, catalog *testStore, sensitive bool)
 	return pkg, rowID, raw
 }
 
-func seedBrowseProducedPackage(t *testing.T, catalog *testStore) store.Package {
+func seedBrowseProducedPackage(t *testing.T, catalog *testStore) productionstore.Package {
 	t.Helper()
 	body := "synthetic produced document"
 	hash, size, err := catalog.Blobs.WriteContext(t.Context(), strings.NewReader(body))
@@ -397,8 +400,8 @@ func seedBrowseProducedPackage(t *testing.T, catalog *testStore) store.Package {
 	require.NoError(t, err)
 	snapshotID := uuid.NewString()
 	occurrenceID := strings.Repeat("a", 32)
-	_, err = catalog.SealCollectionSnapshot(t.Context(), store.SnapshotSealRequest{
-		SnapshotID: snapshotID, Members: []store.CollectionSnapshotMember{{
+	_, err = catalog.SealCollectionSnapshot(t.Context(), productionstore.SnapshotSealRequest{
+		SnapshotID: snapshotID, Members: []querystore.CollectionSnapshotMember{{
 			Ordinal: 1, OccurrenceID: occurrenceID, NodeID: node.ID, ContentVersionID: node.CurrentVersionID,
 			BlobSHA256: hash, Size: size, FamilyID: occurrenceID, FamilyOrder: 1,
 			DisplayName: "produced.txt", FrozenFieldsJSON: "{}", DocumentKind: "other",
@@ -408,15 +411,15 @@ func seedBrowseProducedPackage(t *testing.T, catalog *testStore) store.Package {
 	manifestHash, manifestSize, err := catalog.Blobs.WriteContext(t.Context(), strings.NewReader("synthetic produced manifest"))
 	require.NoError(t, err)
 	require.NoError(t, catalog.RecordBlob(t.Context(), manifestHash, manifestSize,
-		store.BlobPhysical{Encoding: "raw", StoredBytes: manifestSize}))
+		corestore.BlobPhysical{Encoding: "raw", StoredBytes: manifestSize}))
 	profileJSON := []byte("{}")
 	profileDigest := sha256.Sum256(profileJSON)
-	request := store.PackageRequest{
+	request := productionstore.PackageRequest{
 		PackageID: uuid.NewString(), SnapshotID: snapshotID, Direction: "produced", PackageName: "produced-001",
 		PartyLabel: "Synthetic recipient", ProfileJSON: string(profileJSON),
 		ProfileSHA256: hex.EncodeToString(profileDigest[:]), MappingJSON: string(profileJSON),
 		MappingSHA256: hex.EncodeToString(profileDigest[:]), ManifestSHA256: manifestHash,
-		ManifestBlobSHA256: manifestHash, State: "sealed", Volumes: []store.PackageVolume{{Ordinal: 1,
+		ManifestBlobSHA256: manifestHash, State: "sealed", Volumes: []productionstore.PackageVolume{{Ordinal: 1,
 			VolumeName: "VOL001", DeclaredRoot: "VOL001", MappedRoot: "VOL001",
 			ResolvedRootSHA256: testHash("produced-root")}},
 	}

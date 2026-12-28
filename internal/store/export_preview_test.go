@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func checkExportPreviewUsesFrozenReceiptsAndOwner(t *testing.T, open func(*testing.T) *Store) {
@@ -30,10 +31,10 @@ func checkExportPreviewUsesFrozenReceiptsAndOwner(t *testing.T, open func(*testi
 		{Role: "pages", UnavailableMembers: 1, UnavailableReason: "No complete retained page recipe in the frozen plan."},
 	}, preview.Roles)
 	_, err = s.ExportPlanPreview(t.Context(), "other", p.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.ExportPlanPreview(t.Context(), "owner", "invalid")
 	require.ErrorIs(t, err, bundle.ErrConflict)
-	mustExec(t, s.db, `UPDATE export_plans SET expires_at=$1 WHERE id=$2`, "2000-01-01T00:00:00Z", p.ID)
+	mustExec(t, s.DB, `UPDATE export_plans SET expires_at=$1 WHERE id=$2`, "2000-01-01T00:00:00Z", p.ID)
 	_, err = s.ExportPlanPreview(t.Context(), "owner", p.ID)
 	require.ErrorIs(t, err, bundle.ErrExpired)
 }

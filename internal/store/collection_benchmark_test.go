@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -22,11 +24,11 @@ func BenchmarkCollectionsPage(b *testing.B) {
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
 			ctx := b.Context()
 			ids := make([]string, collections)
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-				nodes := make([]Node, 100)
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+				nodes := make([]corestore.Node, 100)
 				for i := range nodes {
 					var err error
-					nodes[i], _, err = s.createFileTx(ctx, tx, s.RootID(),
+					nodes[i], _, err = s.CreateFileTx(ctx, tx, s.RootID(),
 						fmt.Sprintf("file-%03d.bin", i), fmt.Sprintf("%064x", i+1),
 						8, "application/octet-stream")
 					if err != nil {
@@ -38,17 +40,17 @@ func BenchmarkCollectionsPage(b *testing.B) {
 					if err != nil {
 						return err
 					}
-					run.record.StartedAt = "2026-01-01T00:00:00.000000000Z"
+					run.Record.StartedAt = "2026-01-01T00:00:00.000000000Z"
 					ids[i] = run.ID()
-					if _, err := s.ensureIngestRunTx(ctx, tx, run); err != nil {
+					if _, err := s.EnsureIngestRunTx(ctx, tx, run); err != nil {
 						return err
 					}
 					for _, node := range nodes {
-						fact := metadataProvenance{
+						fact := corestore.MetadataProvenance{
 							Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: run.ID(),
 							OriginalPath: "/synthetic/" + node.Name,
 						}
-						identity, err := provenanceIdentity(fact)
+						identity, err := corestore.ProvenanceIdentity(fact)
 						if err != nil {
 							return err
 						}
@@ -92,16 +94,16 @@ func BenchmarkCollectionReads(b *testing.B) {
 			ctx := b.Context()
 			target := mustIngestRun(b, s, "cli", "Selected synthetic import")
 			other := mustIngestRun(b, s, "cli", "Unrelated synthetic import")
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				for i := range 100 + unrelated {
 					run := target
 					if i >= 100 {
 						run = other
 					}
 					name := fmt.Sprintf("file-%05d.txt", i)
-					_, _, _, err := s.ingestFileTx(ctx, tx, run, s.RootID(),
+					_, _, _, err := s.IngestFileTx(ctx, tx, run, s.RootID(),
 						name, fmt.Sprintf("%064x", i+1), 8, "text/plain", "/synthetic/"+name, "",
-						ingestFileOptions{})
+						photostore.IngestFileOptions{})
 					if err != nil {
 						return err
 					}
@@ -128,7 +130,7 @@ func BenchmarkCollectionReads(b *testing.B) {
 			})
 			for _, selection := range []struct {
 				name  string
-				run   IngestRun
+				run   photostore.IngestRun
 				files int64
 			}{{"quality", target, 100}, {"quality_other", other, int64(unrelated)}} {
 				if selection.files == 0 {
@@ -137,7 +139,7 @@ func BenchmarkCollectionReads(b *testing.B) {
 				b.Run(selection.name, func(b *testing.B) {
 					b.ReportAllocs()
 					for b.Loop() {
-						report, err := s.CollectionQuality(ctx, selection.run.ID(), CoverageSelection{}, nil)
+						report, err := s.CollectionQuality(ctx, selection.run.ID(), photostore.CoverageSelection{}, nil)
 						if err != nil || report.Collection.FileCount != selection.files ||
 							report.Collection.TotalBytes != 8*selection.files || report.DuplicateDocuments != 0 {
 							b.Fatalf("quality = %+v, err = %v", report, err)
@@ -162,13 +164,13 @@ func BenchmarkCollectionMemberPaths(b *testing.B) {
 			require.NoError(b, err)
 			run := mustIngestRun(b, s, "cli", "Synthetic nested import")
 			paths := make([]string, 1000)
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				for i := range paths {
 					name := fmt.Sprintf("file-%04d.txt", i)
 					paths[i] = prefix + "/" + name
-					_, _, _, err := s.ingestFileTx(ctx, tx, run, parent.ID,
+					_, _, _, err := s.IngestFileTx(ctx, tx, run, parent.ID,
 						name, fmt.Sprintf("%064x", i+1), 8, "text/plain", "/synthetic/"+name, "",
-						ingestFileOptions{})
+						photostore.IngestFileOptions{})
 					if err != nil {
 						return err
 					}

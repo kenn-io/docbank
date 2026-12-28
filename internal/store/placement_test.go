@@ -5,6 +5,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 )
@@ -28,7 +30,7 @@ func checkPlacementPlanUsesRetainedSubtreeAndCompleteReferenceClosure(t *testing
 	require.NoError(t, s.RegisterBlobStore(ctx, destination))
 
 	plan, err := s.PlanPlacement(ctx, PlacementRequest{
-		TargetNodeID: archive.ID, SourceStoreID: s.primaryStoreID,
+		TargetNodeID: archive.ID, SourceStoreID: s.PrimaryStoreID,
 		DestinationStoreID: destination.ID, RetireSource: true,
 	})
 	require.NoError(t, err)
@@ -57,7 +59,7 @@ func checkPlacementCommitCannotExpandRetirementBeyondPreview(t *testing.T, open 
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, destination))
 	plan, err := s.PlanPlacement(ctx, PlacementRequest{
-		TargetNodeID: archive.ID, SourceStoreID: s.primaryStoreID,
+		TargetNodeID: archive.ID, SourceStoreID: s.PrimaryStoreID,
 		DestinationStoreID: destination.ID, RetireSource: true,
 	})
 	require.NoError(t, err)
@@ -67,8 +69,8 @@ func checkPlacementCommitCannotExpandRetirementBeyondPreview(t *testing.T, open 
 	_, err = s.TrashEmpty(ctx, 0, true)
 	require.NoError(t, err)
 	operation, err := s.CreateStorageOperation(ctx, StorageOperationCreate{
-		Kind: storageOperationKindPlace, StoreReferences: []StorageOperationStoreReference{
-			{StoreID: s.primaryStoreID, Role: storageOperationRoleSource},
+		Kind: processingstore.StorageOperationKindPlace, StoreReferences: []StorageOperationStoreReference{
+			{StoreID: s.PrimaryStoreID, Role: storageOperationRoleSource},
 			{StoreID: destination.ID, Role: storageOperationRoleDestination},
 		},
 		RequestDigest: plan.Digest, RequestJSON: `{}`, PlanJSON: `{}`,
@@ -105,27 +107,27 @@ func checkPlacementCommitRejectsPlannedDestinationDrift(t *testing.T, open func(
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, destination))
 	const firstGeneration = "40000000-0000-4000-8000-000000000012"
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES($1,$2,$3,'loose','raw',7,1)`,
 		hash, destination.ID, firstGeneration,
 	)
 	plan, err := s.PlanPlacement(ctx, PlacementRequest{
-		TargetNodeID: file.ID, SourceStoreID: s.primaryStoreID,
+		TargetNodeID: file.ID, SourceStoreID: s.PrimaryStoreID,
 		DestinationStoreID: destination.ID,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, plan.Hashes[0].Destination)
 	const secondGeneration = "40000000-0000-4000-8000-000000000013"
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		UPDATE blob_locations SET generation=$1
 		WHERE blob_hash=$2 AND store_id=$3`,
 		secondGeneration, hash, destination.ID,
 	)
 	operation, err := s.CreateStorageOperation(ctx, StorageOperationCreate{
-		Kind: storageOperationKindPlace, StoreReferences: []StorageOperationStoreReference{
-			{StoreID: s.primaryStoreID, Role: storageOperationRoleSource},
+		Kind: processingstore.StorageOperationKindPlace, StoreReferences: []StorageOperationStoreReference{
+			{StoreID: s.PrimaryStoreID, Role: storageOperationRoleSource},
 			{StoreID: destination.ID, Role: storageOperationRoleDestination},
 		},
 		RequestDigest: plan.Digest, RequestJSON: `{}`, PlanJSON: `{}`,
@@ -137,7 +139,7 @@ func checkPlacementCommitRejectsPlannedDestinationDrift(t *testing.T, open func(
 	actual := *plan.Hashes[0].Destination
 	actual.Generation = secondGeneration
 	_, err = s.CommitPlacement(ctx, operation.ID, plan.Request, plan.Hashes[0], actual)
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 }
 
 func checkPlacementPlanPinsAuditedContentToPrimaryByDefault(t *testing.T, open func(*testing.T) *Store) {
@@ -157,7 +159,7 @@ func checkPlacementPlanPinsAuditedContentToPrimaryByDefault(t *testing.T, open f
 	require.NoError(t, s.RegisterBlobStore(ctx, destination))
 
 	plan, err := s.PlanPlacement(ctx, PlacementRequest{
-		TargetNodeID: archive.ID, SourceStoreID: s.primaryStoreID,
+		TargetNodeID: archive.ID, SourceStoreID: s.PrimaryStoreID,
 		DestinationStoreID: destination.ID, RetireSource: true,
 	})
 	require.NoError(t, err)
@@ -167,7 +169,7 @@ func checkPlacementPlanPinsAuditedContentToPrimaryByDefault(t *testing.T, open f
 	assert.Equal(t, int64(7), plan.AuditPinnedBytes)
 
 	remoteOnly, err := s.PlanPlacement(ctx, PlacementRequest{
-		TargetNodeID: archive.ID, SourceStoreID: s.primaryStoreID,
+		TargetNodeID: archive.ID, SourceStoreID: s.PrimaryStoreID,
 		DestinationStoreID: destination.ID, RetireSource: true,
 		AllowAuditedRemoteOnly: true,
 	})
@@ -209,7 +211,7 @@ func checkEvacuationPlansOnlyAuthorityHeldBySource(t *testing.T, open func(*test
 	)
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, secondary))
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES($1,$2,$3,'loose','raw',4,1)`,
@@ -218,7 +220,7 @@ func checkEvacuationPlansOnlyAuthorityHeldBySource(t *testing.T, open func(*test
 
 	plan, err := s.PlanPlacement(ctx, PlacementRequest{
 		TargetNodeID: s.RootID(), SourceStoreID: secondary.ID,
-		DestinationStoreID: s.primaryStoreID, RetireSource: true,
+		DestinationStoreID: s.PrimaryStoreID, RetireSource: true,
 		Evacuate: true,
 	})
 	require.NoError(t, err)
@@ -237,10 +239,10 @@ func checkEvacuationPlansRetainedBlobsWithoutVersionReferences(t *testing.T, ope
 	)
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, secondary))
-	mustExec(t, s.db, `INSERT INTO blobs(hash,size,created_at) VALUES($1,12,$2)`,
-		hash, nowRFC3339(),
+	mustExec(t, s.DB, `INSERT INTO blobs(hash,size,created_at) VALUES($1,12,$2)`,
+		hash, corestore.NowRFC3339(),
 	)
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES($1,$2,$3,'loose','raw',12,1)`,
@@ -250,7 +252,7 @@ func checkEvacuationPlansRetainedBlobsWithoutVersionReferences(t *testing.T, ope
 
 	plan, err := s.PlanPlacement(ctx, PlacementRequest{
 		TargetNodeID: s.RootID(), SourceStoreID: secondary.ID,
-		DestinationStoreID: s.primaryStoreID, RetireSource: true,
+		DestinationStoreID: s.PrimaryStoreID, RetireSource: true,
 		Evacuate: true,
 	})
 	require.NoError(t, err)
@@ -272,29 +274,29 @@ func checkS3PackedPlacementReportsContainerScratchAndEgress(t *testing.T, open f
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, secondary))
 	packID := pack.NewPackID()
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		INSERT INTO blob_packs(store_id,pack_id,entry_count,stored_bytes,created_at)
 		VALUES($1,$2,1,4096,$3)`,
-		secondary.ID, packID, nowRFC3339(),
+		secondary.ID, packID, corestore.NowRFC3339(),
 	)
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		INSERT INTO blob_pack_entries(
 			blob_hash,store_id,pack_id,pack_offset,stored_len,raw_len,flags,crc32c
 		) VALUES($1,$2,$3,$4,7,7,0,0)`,
 		hash, secondary.ID, packID, pack.MinEntryOffset,
 	)
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,stored_size,pack_eligible
 		) VALUES($1,$2,$3,'packed',7,1)`,
 		hash, secondary.ID, "40000000-0000-4000-8000-000000000005",
 	)
-	mustExec(t, s.db, `DELETE FROM blob_locations WHERE blob_hash=$1 AND store_id=$2`,
-		hash, s.primaryStoreID,
+	mustExec(t, s.DB, `DELETE FROM blob_locations WHERE blob_hash=$1 AND store_id=$2`,
+		hash, s.PrimaryStoreID,
 	)
 	plan, err := s.PlanPlacement(ctx, PlacementRequest{
 		TargetNodeID: s.RootID(), SourceStoreID: secondary.ID,
-		DestinationStoreID: s.primaryStoreID, RetireSource: true,
+		DestinationStoreID: s.PrimaryStoreID, RetireSource: true,
 		Evacuate: true,
 	})
 	require.NoError(t, err)
@@ -312,11 +314,11 @@ func checkPlacementExistingLocalDestinationReportsVerificationRead(t *testing.T,
 	hash := fakeHash("f7")
 	mustFile(t, s, s.RootID(), "present.txt", hash, 11, "text/plain")
 	secondary, err := s.PrepareSecondaryBlobStore(
-		"archive", blobStoreKindFilesystem, "archive",
+		"archive", corestore.BlobStoreKindFilesystem, "archive",
 	)
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, secondary))
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES($1,$2,$3,'loose','raw',11,1)`,
@@ -325,7 +327,7 @@ func checkPlacementExistingLocalDestinationReportsVerificationRead(t *testing.T,
 
 	plan, err := s.PlanPlacement(ctx, PlacementRequest{
 		TargetNodeID: s.RootID(), SourceStoreID: secondary.ID,
-		DestinationStoreID: s.primaryStoreID,
+		DestinationStoreID: s.PrimaryStoreID,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, int64(11), plan.AlreadyPresentBytes)
@@ -345,18 +347,18 @@ func checkPlacementExistingS3PackReportsVerificationEgressAndScratch(t *testing.
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, secondary))
 	packID := pack.NewPackID()
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		INSERT INTO blob_packs(store_id,pack_id,entry_count,stored_bytes,created_at)
 		VALUES($1,$2,1,8192,$3)`,
-		secondary.ID, packID, nowRFC3339(),
+		secondary.ID, packID, corestore.NowRFC3339(),
 	)
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		INSERT INTO blob_pack_entries(
 			blob_hash,store_id,pack_id,pack_offset,stored_len,raw_len,flags,crc32c
 		) VALUES($1,$2,$3,$4,13,13,0,0)`,
 		hash, secondary.ID, packID, pack.MinEntryOffset,
 	)
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,stored_size,pack_eligible
 		) VALUES($1,$2,$3,'packed',13,1)`,
@@ -364,7 +366,7 @@ func checkPlacementExistingS3PackReportsVerificationEgressAndScratch(t *testing.
 	)
 
 	plan, err := s.PlanPlacement(ctx, PlacementRequest{
-		TargetNodeID: s.RootID(), SourceStoreID: s.primaryStoreID,
+		TargetNodeID: s.RootID(), SourceStoreID: s.PrimaryStoreID,
 		DestinationStoreID: secondary.ID,
 	})
 	require.NoError(t, err)
@@ -385,7 +387,7 @@ func checkPlacementExistingS3LooseReportsPhysicalVerificationEgress(t *testing.T
 	secondary, err := s.PrepareSecondaryBlobStore("cold", blobStoreKindS3, "cold")
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, secondary))
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES($1,$2,$3,'loose','zstd',25,1)`,
@@ -393,7 +395,7 @@ func checkPlacementExistingS3LooseReportsPhysicalVerificationEgress(t *testing.T
 	)
 
 	plan, err := s.PlanPlacement(ctx, PlacementRequest{
-		TargetNodeID: s.RootID(), SourceStoreID: s.primaryStoreID,
+		TargetNodeID: s.RootID(), SourceStoreID: s.PrimaryStoreID,
 		DestinationStoreID: secondary.ID,
 	})
 	require.NoError(t, err)

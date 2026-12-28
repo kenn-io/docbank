@@ -10,6 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func checkOpenPersonCandidateReplaysDecisionAndSeparatesNewEvidence(t *testing.T, newStore func(*testing.T) *Store) {
@@ -17,7 +20,7 @@ func checkOpenPersonCandidateReplaysDecisionAndSeparatesNewEvidence(t *testing.T
 	t.Parallel()
 	s := newStore(t)
 	_, versionID := seedPeopleVersion(t, s)
-	firstInput := candidateForTest(t, "name_alias:ada", "Ada", "", []PersonCandidateOccurrence{
+	firstInput := candidateForTest(t, "name_alias:ada", "Ada", "", []photostore.PersonCandidateOccurrence{
 		{ContentVersionID: versionID, Role: "sender", EvidenceKind: "email_generation", EvidenceID: "claim-b"},
 		{ContentVersionID: versionID, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "claim-a"},
 		{ContentVersionID: versionID, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "claim-a"},
@@ -25,7 +28,7 @@ func checkOpenPersonCandidateReplaysDecisionAndSeparatesNewEvidence(t *testing.T
 	first := openCandidateForTest(t, s, firstInput)
 	require.EqualValues(t, 2, first.OccurrenceCount)
 
-	decided := mustDecideCandidate(t, s, CandidateDecision{
+	decided := mustDecideCandidate(t, s, peoplestore.CandidateDecision{
 		CandidateID: first.CandidateID, Action: "reject", ExpectedRevision: first.Revision,
 	})
 	require.Equal(t, "rejected", decided.State)
@@ -35,7 +38,7 @@ func checkOpenPersonCandidateReplaysDecisionAndSeparatesNewEvidence(t *testing.T
 	require.Equal(t, "rejected", replayed.State)
 	require.EqualValues(t, 2, replayed.OccurrenceCount)
 
-	secondInput := candidateForTest(t, "name_alias:ada", "Ada", "", []PersonCandidateOccurrence{{
+	secondInput := candidateForTest(t, "name_alias:ada", "Ada", "", []photostore.PersonCandidateOccurrence{{
 		ContentVersionID: versionID, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "claim-new",
 	}})
 	second := openCandidateForTest(t, s, secondInput)
@@ -60,11 +63,11 @@ func checkDecidePersonCandidateLinksOnlyCapturedOccurrences(t *testing.T, newSto
 	_, capturedVersion := seedPeopleVersion(t, s)
 	_, unrelatedVersion := seedPeopleVersion(t, s)
 	person := mustPerson(t, s, "Ada Lovelace", "operator")
-	candidate := openCandidateForTest(t, s, candidateForTest(t, "name_alias:ada lovelace", "Ada Lovelace", person.PersonID, []PersonCandidateOccurrence{{
+	candidate := openCandidateForTest(t, s, candidateForTest(t, "name_alias:ada lovelace", "Ada Lovelace", person.PersonID, []photostore.PersonCandidateOccurrence{{
 		ContentVersionID: capturedVersion, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "author-claim",
 	}}))
 
-	decided := mustDecideCandidate(t, s, CandidateDecision{
+	decided := mustDecideCandidate(t, s, peoplestore.CandidateDecision{
 		CandidateID: candidate.CandidateID, Action: "link", PersonID: person.PersonID,
 		ExpectedRevision: candidate.Revision,
 	})
@@ -79,10 +82,10 @@ func checkDecidePersonCandidateLinksOnlyCapturedOccurrences(t *testing.T, newSto
 	unrelated := mustAssertions(t, s, unrelatedVersion)
 	require.Empty(t, unrelated)
 
-	_, err := s.DecidePersonCandidate(t.Context(), nil, CandidateDecision{
+	_, err := s.DecidePersonCandidate(t.Context(), nil, peoplestore.CandidateDecision{
 		CandidateID: candidate.CandidateID, Action: "reject", ExpectedRevision: candidate.Revision,
 	})
-	require.ErrorIs(t, err, ErrPersonCandidateDecided)
+	require.ErrorIs(t, err, peoplestore.ErrPersonCandidateDecided)
 }
 
 func TestDocumentCandidateLinkHonorsVisiblePeopleScope(t *testing.T) {
@@ -96,12 +99,12 @@ func TestDocumentCandidateLinkHonorsVisiblePeopleScope(t *testing.T) {
 	asset := mustAssetOf(t, s, photo.ID)
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
 	mustHideAsset(t, s, asset.ID, asset.Revision, true)
-	candidate := openCandidateForTest(t, s, candidateForTest(t, "name_alias:ada", "Ada", "", []PersonCandidateOccurrence{{
+	candidate := openCandidateForTest(t, s, candidateForTest(t, "name_alias:ada", "Ada", "", []photostore.PersonCandidateOccurrence{{
 		ContentVersionID: version, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "author-claim",
 	}}))
-	decision := CandidateDecision{CandidateID: candidate.CandidateID, ExpectedRevision: candidate.Revision, Action: "link", PersonID: person.PersonID}
-	_, err := s.DecidePersonCandidate(WithVisiblePeopleOnly(ctx), nil, decision)
-	require.ErrorIs(t, err, ErrNotFound)
+	decision := peoplestore.CandidateDecision{CandidateID: candidate.CandidateID, ExpectedRevision: candidate.Revision, Action: "link", PersonID: person.PersonID}
+	_, err := s.DecidePersonCandidate(peoplestore.WithVisiblePeopleOnly(ctx), nil, decision)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	assertions := mustAssertions(t, s, version)
 	require.Empty(t, assertions)
 	linked := mustDecideCandidate(t, s, decision)
@@ -116,16 +119,16 @@ func checkDecidePersonCandidateCreatesCuratedPersonAtomically(t *testing.T, newS
 	t.Parallel()
 	s := newStore(t)
 	_, versionID := seedPeopleVersion(t, s)
-	candidate := openCandidateForTest(t, s, candidateForTest(t, "name_alias:grace hopper", "Grace Hopper", "", []PersonCandidateOccurrence{{
+	candidate := openCandidateForTest(t, s, candidateForTest(t, "name_alias:grace hopper", "Grace Hopper", "", []photostore.PersonCandidateOccurrence{{
 		ContentVersionID: versionID, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "author-claim",
 	}}))
 
-	_, err := s.DecidePersonCandidate(t.Context(), nil, CandidateDecision{
+	_, err := s.DecidePersonCandidate(t.Context(), nil, peoplestore.CandidateDecision{
 		CandidateID: candidate.CandidateID, Action: "new_person", ExpectedRevision: candidate.Revision + 1,
 	})
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 
-	decided := mustDecideCandidate(t, s, CandidateDecision{
+	decided := mustDecideCandidate(t, s, peoplestore.CandidateDecision{
 		CandidateID: candidate.CandidateID, Action: "new_person", ExpectedRevision: candidate.Revision,
 	})
 	require.NotEmpty(t, decided.DecidedPersonID)
@@ -144,12 +147,12 @@ func checkCandidateDecisionsAdvanceBindingEpochEvenWithoutNewAssertions(t *testi
 	t.Run("reject", func(t *testing.T) {
 		s := newStore(t)
 		_, versionID := seedPeopleVersion(t, s)
-		candidate := openCandidateForTest(t, s, candidateForTest(t, "name_alias:rejected", "Rejected", "", []PersonCandidateOccurrence{{
+		candidate := openCandidateForTest(t, s, candidateForTest(t, "name_alias:rejected", "Rejected", "", []photostore.PersonCandidateOccurrence{{
 			ContentVersionID: versionID, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "rejected-claim",
 		}}))
 		var epochBefore int64
-		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&epochBefore))
-		mustDecideCandidate(t, s, CandidateDecision{
+		require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&epochBefore))
+		mustDecideCandidate(t, s, peoplestore.CandidateDecision{
 			CandidateID: candidate.CandidateID, Action: "reject", ExpectedRevision: candidate.Revision,
 		})
 		assertCandidateDecisionEpoch(t, s, epochBefore)
@@ -159,15 +162,15 @@ func checkCandidateDecisionsAdvanceBindingEpochEvenWithoutNewAssertions(t *testi
 		s := newStore(t)
 		_, versionID := seedPeopleVersion(t, s)
 		person := mustPerson(t, s, "Existing Person", "operator")
-		mustAssertPerson(t, s, PersonDocumentAssertion{
+		mustAssertPerson(t, s, photostore.PersonDocumentAssertion{
 			ContentVersionID: versionID, PersonID: person.PersonID, Role: "author", Action: "assert", Revision: 1,
 		})
-		candidate := openCandidateForTest(t, s, candidateForTest(t, "name_alias:existing", "Existing Person", person.PersonID, []PersonCandidateOccurrence{{
+		candidate := openCandidateForTest(t, s, candidateForTest(t, "name_alias:existing", "Existing Person", person.PersonID, []photostore.PersonCandidateOccurrence{{
 			ContentVersionID: versionID, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "existing-claim",
 		}}))
 		var epochBefore int64
-		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&epochBefore))
-		mustDecideCandidate(t, s, CandidateDecision{
+		require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&epochBefore))
+		mustDecideCandidate(t, s, peoplestore.CandidateDecision{
 			CandidateID: candidate.CandidateID, Action: "link", PersonID: person.PersonID,
 			ExpectedRevision: candidate.Revision,
 		})
@@ -177,18 +180,18 @@ func checkCandidateDecisionsAdvanceBindingEpochEvenWithoutNewAssertions(t *testi
 	t.Run("pruned evidence", func(t *testing.T) {
 		s := newStore(t)
 		nodeID, versionID := seedPeopleVersion(t, s)
-		candidate := openCandidateForTest(t, s, candidateForTest(t, "name_alias:pruned", "Pruned", "", []PersonCandidateOccurrence{{
+		candidate := openCandidateForTest(t, s, candidateForTest(t, "name_alias:pruned", "Pruned", "", []photostore.PersonCandidateOccurrence{{
 			ContentVersionID: versionID, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "pruned-claim",
 		}}))
-		mustExec(t, s.db, `DELETE FROM nodes WHERE id=$1`, nodeID)
+		mustExec(t, s.DB, `DELETE FROM nodes WHERE id=$1`, nodeID)
 		var epochBefore int64
-		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&epochBefore))
-		decided := mustDecideCandidate(t, s, CandidateDecision{
+		require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&epochBefore))
+		decided := mustDecideCandidate(t, s, peoplestore.CandidateDecision{
 			CandidateID: candidate.CandidateID, Action: "reject", ExpectedRevision: candidate.Revision,
 		})
 		require.Equal(t, "rejected", decided.State)
 		var epoch int64
-		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&epoch))
+		require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&epoch))
 		require.Equal(t, epochBefore+1, epoch)
 	})
 }
@@ -196,7 +199,7 @@ func checkCandidateDecisionsAdvanceBindingEpochEvenWithoutNewAssertions(t *testi
 func assertCandidateDecisionEpoch(t *testing.T, s *Store, epochBefore int64) {
 	t.Helper()
 	var epoch int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&epoch))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&epoch))
 	require.Equal(t, epochBefore+1, epoch)
 }
 
@@ -207,24 +210,24 @@ func checkAssertDocumentPersonUsesRevisionFence(t *testing.T, newStore func(*tes
 	_, versionID := seedPeopleVersion(t, s)
 	person := mustPerson(t, s, "Records Team", "operator")
 
-	created := mustAssertPerson(t, s, PersonDocumentAssertion{
+	created := mustAssertPerson(t, s, photostore.PersonDocumentAssertion{
 		ContentVersionID: versionID, PersonID: person.PersonID, Role: "custodian",
 		Action: "assert", Note: "Reviewed source", Revision: 1,
 	})
 	require.NotEmpty(t, created.AssertionID)
 	require.EqualValues(t, 1, created.Revision)
 
-	updated := mustAssertPerson(t, s, PersonDocumentAssertion{
+	updated := mustAssertPerson(t, s, photostore.PersonDocumentAssertion{
 		AssertionID: created.AssertionID, ContentVersionID: versionID, PersonID: person.PersonID,
 		Role: "custodian", Action: "suppress", Note: "Operator correction", Revision: created.Revision,
 	})
 	require.EqualValues(t, 2, updated.Revision)
 	require.Equal(t, "suppress", updated.Action)
-	_, err := s.AssertDocumentPerson(t.Context(), PersonDocumentAssertion{
+	_, err := s.AssertDocumentPerson(t.Context(), photostore.PersonDocumentAssertion{
 		AssertionID: created.AssertionID, ContentVersionID: versionID, PersonID: person.PersonID,
 		Role: "custodian", Action: "assert", Revision: created.Revision,
 	})
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 }
 
 func checkOpenPersonCandidateReportsQueueCapacity(t *testing.T, newStore func(*testing.T) *Store) {
@@ -232,17 +235,17 @@ func checkOpenPersonCandidateReportsQueueCapacity(t *testing.T, newStore func(*t
 	t.Parallel()
 	s := newStore(t)
 	_, versionID := seedPeopleVersion(t, s)
-	fillFaceCandidateQueue(t, s, versionID, maxOpenPersonCandidates)
+	fillFaceCandidateQueue(t, s, versionID, photostore.MaxOpenPersonCandidates)
 	count, full, err := s.OpenPersonCandidateCount(t.Context())
 	require.NoError(t, err)
-	require.EqualValues(t, maxOpenPersonCandidates, count)
+	require.EqualValues(t, photostore.MaxOpenPersonCandidates, count)
 	require.True(t, full)
 
-	input := candidateForTest(t, "name_alias:overflow", "Overflow", "", []PersonCandidateOccurrence{{
+	input := candidateForTest(t, "name_alias:overflow", "Overflow", "", []photostore.PersonCandidateOccurrence{{
 		ContentVersionID: versionID, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "overflow",
 	}})
 	var retained bool
-	err = s.withLogicalTx(t.Context(), func(tx *sql.Tx) error {
+	err = s.WithLogicalTx(t.Context(), func(tx *sql.Tx) error {
 		candidate, kept, openErr := s.OpenPersonCandidate(t.Context(), tx, input)
 		retained = kept
 		require.Empty(t, candidate.CandidateID)
@@ -257,52 +260,52 @@ func TestPersonCandidateAndAssertionValidation(t *testing.T) {
 	s := newTestStore(t)
 	_, versionID := seedPeopleVersion(t, s)
 	person := mustPerson(t, s, "Ada", "operator")
-	bad := candidateForTest(t, "name_alias:ada", "Ada", "", []PersonCandidateOccurrence{{
+	bad := candidateForTest(t, "name_alias:ada", "Ada", "", []photostore.PersonCandidateOccurrence{{
 		ContentVersionID: versionID, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "claim",
 	}})
 	bad.EvidenceSHA256 = strings.Repeat("f", 64)
-	err := s.withLogicalTx(t.Context(), func(tx *sql.Tx) error {
+	err := s.WithLogicalTx(t.Context(), func(tx *sql.Tx) error {
 		_, _, openErr := s.OpenPersonCandidate(t.Context(), tx, bad)
 		return openErr
 	})
-	require.ErrorIs(t, err, ErrInvalidPerson)
-	depictedDocumentCandidate := candidateForTest(t, "name_alias:ada", "Ada", "", []PersonCandidateOccurrence{{
+	require.ErrorIs(t, err, photostore.ErrInvalidPerson)
+	depictedDocumentCandidate := candidateForTest(t, "name_alias:ada", "Ada", "", []photostore.PersonCandidateOccurrence{{
 		ContentVersionID: versionID, Role: "depicted", EvidenceKind: "source_metadata", EvidenceID: "claim",
 	}})
-	err = s.withLogicalTx(t.Context(), func(tx *sql.Tx) error {
+	err = s.WithLogicalTx(t.Context(), func(tx *sql.Tx) error {
 		_, _, openErr := s.OpenPersonCandidate(t.Context(), tx, depictedDocumentCandidate)
 		return openErr
 	})
-	require.ErrorIs(t, err, ErrInvalidPerson)
+	require.ErrorIs(t, err, photostore.ErrInvalidPerson)
 	_, _, err = s.PersonCandidates(t.Context(), "open", 251, 0)
-	require.ErrorIs(t, err, ErrInvalidPerson)
-	_, err = s.AssertDocumentPerson(t.Context(), PersonDocumentAssertion{
+	require.ErrorIs(t, err, photostore.ErrInvalidPerson)
+	_, err = s.AssertDocumentPerson(t.Context(), photostore.PersonDocumentAssertion{
 		ContentVersionID: versionID, PersonID: person.PersonID, Role: "invented",
 		Action: "assert", Revision: 1,
 	})
-	require.ErrorIs(t, err, ErrInvalidPerson)
-	_, err = s.AssertDocumentPerson(t.Context(), PersonDocumentAssertion{
+	require.ErrorIs(t, err, photostore.ErrInvalidPerson)
+	_, err = s.AssertDocumentPerson(t.Context(), photostore.PersonDocumentAssertion{
 		ContentVersionID: versionID, PersonID: person.PersonID, Role: "author",
-		Action: "assert", Note: strings.Repeat("x", maxPersonAssertionNoteBytes+1), Revision: 1,
+		Action: "assert", Note: strings.Repeat("x", photostore.MaxPersonAssertionNoteBytes+1), Revision: 1,
 	})
-	require.ErrorIs(t, err, ErrInvalidPerson)
+	require.ErrorIs(t, err, photostore.ErrInvalidPerson)
 }
 
-func candidateForTest(t *testing.T, actorKey, displayName, suggestedPersonID string, occurrences []PersonCandidateOccurrence) PersonMatchCandidate {
+func candidateForTest(t *testing.T, actorKey, displayName, suggestedPersonID string, occurrences []photostore.PersonCandidateOccurrence) photostore.PersonMatchCandidate {
 	t.Helper()
 	raw, err := canonical.Marshal(occurrences)
 	require.NoError(t, err)
-	return PersonMatchCandidate{
+	return photostore.PersonMatchCandidate{
 		ActorKey: actorKey, DisplayName: displayName, SuggestedPersonID: suggestedPersonID,
 		Reason: "name_only", Evidence: raw, OccurrenceCount: int64(len(occurrences)),
 	}
 }
 
-func openCandidateForTest(t *testing.T, s *Store, candidate PersonMatchCandidate) PersonMatchCandidate {
+func openCandidateForTest(t *testing.T, s *Store, candidate photostore.PersonMatchCandidate) photostore.PersonMatchCandidate {
 	t.Helper()
-	var opened PersonMatchCandidate
+	var opened photostore.PersonMatchCandidate
 	var retained bool
-	err := s.withLogicalTx(t.Context(), func(tx *sql.Tx) error {
+	err := s.WithLogicalTx(t.Context(), func(tx *sql.Tx) error {
 		var openErr error
 		opened, retained, openErr = s.OpenPersonCandidate(t.Context(), tx, candidate)
 		return openErr
@@ -319,16 +322,16 @@ func checkCandidateAuthoritySurvivesPersonMerge(t *testing.T, newStore func(*tes
 	_, version := seedPeopleVersion(t, s)
 	survivor := mustPerson(t, s, "Survivor", "operator")
 	absorbed := mustPerson(t, s, "Absorbed", "operator")
-	assertion := mustAssertPerson(t, s, PersonDocumentAssertion{
+	assertion := mustAssertPerson(t, s, photostore.PersonDocumentAssertion{
 		ContentVersionID: version, PersonID: absorbed.PersonID, Role: "author", Action: "assert", Revision: 1,
 	})
-	candidate := openCandidateForTest(t, s, candidateForTest(t, "name_alias:absorbed", "Absorbed", absorbed.PersonID, []PersonCandidateOccurrence{{
+	candidate := openCandidateForTest(t, s, candidateForTest(t, "name_alias:absorbed", "Absorbed", absorbed.PersonID, []photostore.PersonCandidateOccurrence{{
 		ContentVersionID: version, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "claim",
 	}}))
-	linked := openCandidateForTest(t, s, candidateForTest(t, "name_alias:linked", "Absorbed", "", []PersonCandidateOccurrence{{
+	linked := openCandidateForTest(t, s, candidateForTest(t, "name_alias:linked", "Absorbed", "", []photostore.PersonCandidateOccurrence{{
 		ContentVersionID: version, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "linked-claim",
 	}}))
-	mustDecideCandidate(t, s, CandidateDecision{CandidateID: linked.CandidateID, Action: "link", PersonID: absorbed.PersonID, ExpectedRevision: linked.Revision})
+	mustDecideCandidate(t, s, peoplestore.CandidateDecision{CandidateID: linked.CandidateID, Action: "link", PersonID: absorbed.PersonID, ExpectedRevision: linked.Revision})
 	operation := uuid.NewString()
 	mustMergePersons(t, s, survivor.PersonID, absorbed.PersonID, operation, survivor.Revision, absorbed.Revision)
 	assertions := mustAssertions(t, s, version)
@@ -352,10 +355,10 @@ func checkCandidateRetirementPreservesAssertionsAndSupersedesSuggestions(t *test
 	s := newStore(t)
 	_, version := seedPeopleVersion(t, s)
 	person := mustPerson(t, s, "Example Person", "operator")
-	assertion := mustAssertPerson(t, s, PersonDocumentAssertion{
+	assertion := mustAssertPerson(t, s, photostore.PersonDocumentAssertion{
 		ContentVersionID: version, PersonID: person.PersonID, Role: "speaker", Action: "assert", Revision: 1,
 	})
-	candidate := openCandidateForTest(t, s, candidateForTest(t, "name_alias:example", "Example Person", person.PersonID, []PersonCandidateOccurrence{{
+	candidate := openCandidateForTest(t, s, candidateForTest(t, "name_alias:example", "Example Person", person.PersonID, []photostore.PersonCandidateOccurrence{{
 		ContentVersionID: version, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "claim",
 	}}))
 	mustRetirePerson(t, s, person.PersonID, person.Revision)
@@ -364,11 +367,11 @@ func checkCandidateRetirementPreservesAssertionsAndSupersedesSuggestions(t *test
 	require.Len(t, superseded, 1)
 	require.Equal(t, candidate.CandidateID, superseded[0].CandidateID)
 	assertions := mustAssertions(t, s, version)
-	require.Equal(t, []PersonDocumentAssertion{assertion}, assertions)
-	_, err = s.AssertDocumentPerson(t.Context(), PersonDocumentAssertion{
+	require.Equal(t, []photostore.PersonDocumentAssertion{assertion}, assertions)
+	_, err = s.AssertDocumentPerson(t.Context(), photostore.PersonDocumentAssertion{
 		ContentVersionID: version, PersonID: person.PersonID, Role: "author", Action: "assert", Revision: 1,
 	})
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func checkCandidateAssertionsMergeMatchingActions(t *testing.T, newStore func(*testing.T) *Store) {
@@ -380,9 +383,9 @@ func checkCandidateAssertionsMergeMatchingActions(t *testing.T, newStore func(*t
 			_, version := seedPeopleVersion(t, s)
 			left := mustPerson(t, s, "Left", "operator")
 			right := mustPerson(t, s, "Right", "operator")
-			var originals []PersonDocumentAssertion
-			for i, person := range []Person{left, right} {
-				assertion := mustAssertPerson(t, s, PersonDocumentAssertion{
+			var originals []photostore.PersonDocumentAssertion
+			for i, person := range []photostore.Person{left, right} {
+				assertion := mustAssertPerson(t, s, photostore.PersonDocumentAssertion{
 					ContentVersionID: version, PersonID: person.PersonID, Role: "author", Action: actions[i], Note: person.DisplayName + " note", Revision: 1,
 				})
 				originals = append(originals, assertion)
@@ -390,16 +393,16 @@ func checkCandidateAssertionsMergeMatchingActions(t *testing.T, newStore func(*t
 			operation := uuid.NewString()
 			receipt, err := s.MergePersons(t.Context(), left.PersonID, right.PersonID, operation, left.Revision, right.Revision)
 			if actions[0] != actions[1] {
-				require.ErrorIs(t, err, ErrPersonMergeConflict)
+				require.ErrorIs(t, err, peoplestore.ErrPersonMergeConflict)
 				assertions := mustAssertions(t, s, version)
 				require.ElementsMatch(t, originals, assertions)
 				return
 			}
 			require.NoError(t, err)
 			assertions := mustAssertions(t, s, version)
-			require.Equal(t, []PersonDocumentAssertion{originals[0]}, assertions)
+			require.Equal(t, []photostore.PersonDocumentAssertion{originals[0]}, assertions)
 			require.Contains(t, receipt.Moved.AssertionIDs, originals[1].AssertionID)
-			require.Equal(t, []PersonMergeDeduplicatedAssertion{{Assertion: originals[1], RetainedAssertionID: originals[0].AssertionID}}, receipt.Moved.DeduplicatedAssertions)
+			require.Equal(t, []peoplestore.PersonMergeDeduplicatedAssertion{{Assertion: originals[1], RetainedAssertionID: originals[0].AssertionID}}, receipt.Moved.DeduplicatedAssertions)
 			replayed := mustMergePersons(t, s, left.PersonID, right.PersonID, operation, left.Revision, right.Revision)
 			require.Equal(t, receipt, replayed)
 		})
@@ -410,10 +413,10 @@ func checkCandidateAuthorityPreventsMetadataImport(t *testing.T, newStore func(*
 	t.Helper()
 	t.Parallel()
 	s := newStore(t)
-	openCandidateForTest(t, s, candidateForTest(t, "name_alias:example", "Example Person", "", []PersonCandidateOccurrence{{
+	openCandidateForTest(t, s, candidateForTest(t, "name_alias:example", "Example Person", "", []photostore.PersonCandidateOccurrence{{
 		ContentVersionID: "00000000-0000-4000-8000-000000000001", Role: "author", EvidenceKind: "source_metadata", EvidenceID: "pruned-claim",
 	}}))
-	err := s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	err := s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		return requirePristineMetadataTarget(t.Context(), tx, false)
 	})
 	require.ErrorContains(t, err, "not pristine")
@@ -434,8 +437,8 @@ func checkCandidateLinksSkipPrunedVersions(t *testing.T, newStore func(*testing.
 		{name: "face link surviving", evidenceKind: "face", action: "link"},
 		{name: "face reject surviving", evidenceKind: "face", action: "reject"},
 		{name: "face reject all pruned", evidenceKind: "face", action: "reject", allPruned: true},
-		{name: "face link all pruned", evidenceKind: "face", action: "link", allPruned: true, wantErr: ErrNotFound},
-		{name: "face new person all pruned", evidenceKind: "face", action: "new_person", allPruned: true, wantErr: ErrNotFound},
+		{name: "face link all pruned", evidenceKind: "face", action: "link", allPruned: true, wantErr: corestore.ErrNotFound},
+		{name: "face new person all pruned", evidenceKind: "face", action: "new_person", allPruned: true, wantErr: corestore.ErrNotFound},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s := newStore(t)
@@ -457,37 +460,37 @@ func checkCandidateLinksSkipPrunedVersions(t *testing.T, newStore func(*testing.
 				face := mustPhotoFace(t, s, current.ID, uuid.NewString(), box, "")
 				currentID = face.FaceID
 			}
-			occurrences := []PersonCandidateOccurrence{{ContentVersionID: node.CurrentVersionID, Role: role, EvidenceKind: test.evidenceKind, EvidenceID: oldID}}
+			occurrences := []photostore.PersonCandidateOccurrence{{ContentVersionID: node.CurrentVersionID, Role: role, EvidenceKind: test.evidenceKind, EvidenceID: oldID}}
 			actor, reason := "name_alias:ada", "name_only"
 			if test.evidenceKind == "face" {
-				actor, reason = "face:"+oldID, personCandidateReasonFaceMatch
+				actor, reason = "face:"+oldID, photostore.PersonCandidateReasonFaceMatch
 			}
 
 			if !test.allPruned {
-				occurrences = append(occurrences, PersonCandidateOccurrence{ContentVersionID: current.ID, Role: role, EvidenceKind: test.evidenceKind, EvidenceID: currentID})
+				occurrences = append(occurrences, photostore.PersonCandidateOccurrence{ContentVersionID: current.ID, Role: role, EvidenceKind: test.evidenceKind, EvidenceID: currentID})
 			}
 			candidate := candidateForTest(t, actor, "Ada", person.PersonID, occurrences)
 			candidate.Reason = reason
 			candidate = openCandidateForTest(t, s, candidate)
 			pruned := mustPrune(t, s, node.ID, updated.Revision, VersionPruneSelector{AllPrior: true})
 			require.Equal(t, 1, pruned.DeletedVersions)
-			decision := CandidateDecision{CandidateID: candidate.CandidateID, Action: test.action, ExpectedRevision: candidate.Revision}
+			decision := peoplestore.CandidateDecision{CandidateID: candidate.CandidateID, Action: test.action, ExpectedRevision: candidate.Revision}
 			if test.action == "link" {
 				decision.PersonID = person.PersonID
 			}
 			decided, err := s.DecidePersonCandidate(ctx, nil, decision)
 			if test.wantErr != nil {
 				require.ErrorIs(t, err, test.wantErr)
-				retained, _, err := s.PersonCandidates(ctx, personCandidateStateOpen, 10, 0)
+				retained, _, err := s.PersonCandidates(ctx, photostore.PersonCandidateStateOpen, 10, 0)
 				require.NoError(t, err)
-				require.Equal(t, []PersonMatchCandidate{candidate}, retained)
+				require.Equal(t, []photostore.PersonMatchCandidate{candidate}, retained)
 				return
 			}
 			require.NoError(t, err)
 			require.Equal(t, candidate.Evidence, decided.Evidence)
 			require.Equal(t, candidate.EvidenceSHA256, decided.EvidenceSHA256)
 			if test.action == "reject" {
-				require.Equal(t, personCandidateStateRejected, decided.State)
+				require.Equal(t, photostore.PersonCandidateStateRejected, decided.State)
 				return
 			}
 			require.Equal(t, "linked", decided.State)
@@ -503,8 +506,8 @@ func checkCandidateLinksSkipPrunedVersions(t *testing.T, newStore func(*testing.
 					require.Equal(t, assertions[0].AssertionID, faces[0].AssertionID)
 				}
 			}
-			_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: decided.DecidedPersonID, Role: role, Action: "assert", Revision: 1})
-			require.ErrorIs(t, err, ErrNotFound)
+			_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: decided.DecidedPersonID, Role: role, Action: "assert", Revision: 1})
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 		})
 	}
 }
@@ -515,14 +518,14 @@ func TestCandidateRejectsInvalidActorKeys(t *testing.T) {
 	_, version := seedPeopleVersion(t, s)
 	for _, key := range []string{"missing-kind", "unknown:person", "name_alias:Not Folded", "external_uid:not-a-digest"} {
 		t.Run(key, func(t *testing.T) {
-			candidate := candidateForTest(t, key, "Example Person", "", []PersonCandidateOccurrence{{
+			candidate := candidateForTest(t, key, "Example Person", "", []photostore.PersonCandidateOccurrence{{
 				ContentVersionID: version, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "claim",
 			}})
-			err := s.withLogicalTx(t.Context(), func(tx *sql.Tx) error {
+			err := s.WithLogicalTx(t.Context(), func(tx *sql.Tx) error {
 				_, _, err := s.OpenPersonCandidate(t.Context(), tx, candidate)
 				return err
 			})
-			require.ErrorIs(t, err, ErrInvalidPerson)
+			require.ErrorIs(t, err, photostore.ErrInvalidPerson)
 		})
 	}
 }
@@ -540,7 +543,7 @@ func checkPersonAssertionDeletionAdvancesBindingEpoch(t *testing.T, newStore fun
 				current, _ := mustReplace(t, s, original.ID, original.Revision, fakeHash("b2"), 20, "text/plain")
 				if asserted {
 					person := mustPerson(t, s, "Example Person", "operator")
-					mustAssertPerson(t, s, PersonDocumentAssertion{
+					mustAssertPerson(t, s, photostore.PersonDocumentAssertion{
 						ContentVersionID: original.CurrentVersionID, PersonID: person.PersonID, Role: "author", Action: "assert", Revision: 1,
 					})
 				}
@@ -556,14 +559,14 @@ func checkPersonAssertionDeletionAdvancesBindingEpoch(t *testing.T, newStore fun
 					return err
 				}
 				var before, preview, after int64
-				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&before))
+				require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&before))
 				require.NoError(t, remove(false))
-				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&preview))
+				require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&preview))
 				require.Equal(t, before, preview)
 				require.NoError(t, remove(true))
 				assertions := mustAssertions(t, s, original.CurrentVersionID)
 				require.Empty(t, assertions)
-				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&after))
+				require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&after))
 				if asserted {
 					require.Greater(t, after, before)
 				} else {

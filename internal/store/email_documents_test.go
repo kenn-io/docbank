@@ -8,6 +8,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestEmailDocumentsReleaseUsesRetryingBegin(t *testing.T) {
@@ -36,7 +39,7 @@ func TestEmailDocumentsReleaseUsesRetryingBegin(t *testing.T) {
 	})
 }
 
-func attachmentRequest(t *testing.T, s *Store, view EmailMetadataView, operation string) document.EmailDocumentPublicationRequest {
+func attachmentRequest(t *testing.T, s *Store, view photostore.EmailMetadataView, operation string) document.EmailDocumentPublicationRequest {
 	t.Helper()
 	dir := mustNode(t, s, s.RootID())
 	return document.EmailDocumentPublicationRequest{OperationID: operation, Parent: document.EmailDocumentIdentity{NodeID: view.Version.NodeID, VersionID: view.Version.ID, SHA256: view.Version.BlobHash, Size: view.Version.Size}, GenerationID: view.Generation.ID, AttachmentID: view.Attachment.ID, DestinationID: dir.ID, DestinationRevision: dir.Revision, Reuse: []document.EmailDocumentReuse{}}
@@ -68,7 +71,7 @@ func checkEmailDocumentsPublicationRetryAndExactOccurrence(t *testing.T, open fu
 	require.Equal(t, receipt, again)
 	req.DestinationRevision++
 	_, err = s.PublishEmailDocuments(t.Context(), req)
-	require.ErrorIs(t, err, ErrEmailDocumentConflict)
+	require.ErrorIs(t, err, processingstore.ErrEmailDocumentConflict)
 	checkRetentionMetadata(t, s)
 }
 
@@ -82,9 +85,9 @@ func checkEmailDocumentsAtomicStaleDestinationAndExplicitReuse(t *testing.T, ope
 	req := attachmentRequest(t, s, view, "mail-stale")
 	req.DestinationRevision++
 	_, err = s.PublishEmailDocuments(t.Context(), req)
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	var count int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), "SELECT count(*) FROM email_document_publications").Scan(&count))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), "SELECT count(*) FROM email_document_publications").Scan(&count))
 	require.Zero(t, count)
 	req = attachmentRequest(t, s, view, "mail-first")
 	first, err := s.PublishEmailDocuments(t.Context(), req)

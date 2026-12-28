@@ -10,7 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/docbank/internal/config"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func registerWatchRoutes(api huma.API, d Deps) {
@@ -79,7 +79,7 @@ func watchTagError(ctx context.Context, d Deps, tags []string) string {
 			return "Tag status unavailable"
 		}
 		if _, err := d.Store.ResolveWatchTag(ctx, name); err != nil {
-			if tagErr, ok := errors.AsType[*store.TagResolutionError](err); ok {
+			if tagErr, ok := errors.AsType[*corestore.TagResolutionError](err); ok {
 				return tagErr.Error()
 			}
 			return "Tag status unavailable"

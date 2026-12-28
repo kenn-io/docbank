@@ -3,21 +3,20 @@ package docbank
 import (
 	"context"
 	"errors"
+	"go.kenn.io/docbank/internal/corestore"
 	"io"
 	"sync"
-
-	"go.kenn.io/docbank/internal/store"
 )
 
 const (
 	// DefaultWalkPageSize is the finite page size used when WalkOptions.PageSize is zero.
 	DefaultWalkPageSize = 500
 	// MaxWalkPageSize is the largest page one Walker may materialize.
-	MaxWalkPageSize = store.MaxWalkPageSize
+	MaxWalkPageSize = corestore.MaxWalkPageSize
 	// MaxWalkDepth is the greatest absolute tree depth one Walker traverses.
-	MaxWalkDepth = store.MaxWalkDepth
+	MaxWalkDepth = corestore.MaxWalkDepth
 	// MaxWalkPathBytes is the largest canonical path one Walker materializes.
-	MaxWalkPathBytes = store.MaxWalkPathBytes
+	MaxWalkPathBytes = corestore.MaxWalkPathBytes
 )
 
 // WalkOptions controls one stable snapshot traversal.
@@ -34,7 +33,7 @@ type WalkEntry struct {
 
 // Walker returns bounded pages from one stable tree snapshot until closed.
 type Walker struct {
-	inner   *store.Walker
+	inner   *corestore.Walker
 	release func()
 
 	closeOnce sync.Once

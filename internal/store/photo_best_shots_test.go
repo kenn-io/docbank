@@ -6,31 +6,33 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
-func bestShotPreparation(t *testing.T, s *Store, ids []string) PhotoAuthoredPreparation {
+func bestShotPreparation(t *testing.T, s *Store, ids []string) photostore.PhotoAuthoredPreparation {
 	t.Helper()
-	prep := mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets})
+	prep := mustPrepareAuthored(t, s, photostore.PhotoSetSelection{AssetIDs: ids, Limit: photostore.MaxPhotoStackTargets})
 	return prep
 }
-func bestShotRequest(t *testing.T, s *Store, ids []string) PhotoStackDecision {
+func bestShotRequest(t *testing.T, s *Store, ids []string) photostore.PhotoStackDecision {
 	t.Helper()
 	prep := bestShotPreparation(t, s, ids)
 	settings, err := s.PhotoSettings(t.Context())
 	require.NoError(t, err)
-	request := PhotoStackDecision{AssetIDs: ids, BurstGapSeconds: settings.BurstGapSeconds, Decision: "all", CurrentID: ids[0]}
+	request := photostore.PhotoStackDecision{AssetIDs: ids, BurstGapSeconds: settings.BurstGapSeconds, Decision: "all", CurrentID: ids[0]}
 	for _, t := range prep.Targets {
-		request.Targets = append(request.Targets, PhotoAuthoredEditTarget{PhotoAuthoredTargetRevision: t.PhotoAuthoredTargetRevision})
+		request.Targets = append(request.Targets, photostore.PhotoAuthoredEditTarget{PhotoAuthoredTargetRevision: t.PhotoAuthoredTargetRevision})
 	}
 	for _, p := range prep.Proposals {
-		request.Responses = append(request.Responses, PhotoBestShotResponse{AssetID: p.AssetID, Flag: p.Flag, Response: "accepted"})
+		request.Responses = append(request.Responses, photostore.PhotoBestShotResponse{AssetID: p.AssetID, Flag: p.Flag, Response: "accepted"})
 	}
 	return request
 }
 func seedBestShots(t *testing.T, s *Store, ids []string) {
 	t.Helper()
-	prep := mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: ids})
+	prep := mustPrepareAuthored(t, s, photostore.PhotoSetSelection{AssetIDs: ids})
 	for i, target := range prep.Targets {
 		node := mustNode(t, s, target.NodeID)
 		require.NoError(t, s.PublishPhotoQualitySignals(t.Context(), qualityTarget(node), document.PhotoQualitySignals{Focus: 0.9 - float64(i)*0.3}, ""))
@@ -60,7 +62,7 @@ func checkPhotoBestShotsDecisions(t *testing.T, newStore func(*testing.T) *Store
 			receipt := mustDecideStack(t, s, request)
 			require.NotEmpty(t, receipt.ReceiptID)
 			var count int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_change_receipts WHERE receipt_id=$1`, receipt.ReceiptID).Scan(&count))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_change_receipts WHERE receipt_id=$1`, receipt.ReceiptID).Scan(&count))
 			require.Equal(t, 1, count)
 			require.Len(t, receipt.After, len(request.Responses))
 			if response == "accepted" {
@@ -76,7 +78,7 @@ func checkPhotoBestShotsDecisions(t *testing.T, newStore func(*testing.T) *Store
 					require.Empty(t, target.Values.Flag)
 					require.NotZero(t, target.Values.Confirmed&vaultrecord.PhotoConfirmedFlag)
 				}
-				mustExec(t, s.db, `UPDATE photo_quality_signals SET focus=1.0-focus`)
+				mustExec(t, s.DB, `UPDATE photo_quality_signals SET focus=1.0-focus`)
 				require.Empty(t, bestShotPreparation(t, s, ids).Proposals)
 			}
 			mustUndoAuthored(t, s, receipt.ReceiptID)
@@ -89,7 +91,7 @@ func checkPhotoBestShotsDecisions(t *testing.T, newStore func(*testing.T) *Store
 				}
 				mustDecideStack(t, s, request)
 				_, err := s.UndoPhotoAuthored(ctx, receipt.ReceiptID)
-				require.ErrorIs(t, err, ErrStaleRevision)
+				require.ErrorIs(t, err, corestore.ErrStaleRevision)
 			}
 		})
 	}
@@ -99,8 +101,8 @@ func checkPhotoBestShotsDecisions(t *testing.T, newStore func(*testing.T) *Store
 		ids := burstPhotos(t, s, 2)
 		first := mustAsset(t, s, ids[0])
 		raw := mustFile(t, s, s.RootID(), "frame-0000.cr2", fakeHash("d4"), 4, "application/octet-stream")
-		mustAttach(t, s, first.ID, first.Revision, raw.ID, PhotoRoleRAW, nil)
-		mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{Preference: new("image")})
+		mustAttach(t, s, first.ID, first.Revision, raw.ID, photostore.PhotoRoleRAW, nil)
+		mustSetPhotoSettings(t, s, 1, photostore.PhotoSettingsUpdate{Preference: new("image")})
 		seedBestShots(t, s, ids)
 		request := bestShotRequest(t, s, ids)
 		require.Len(t, request.Targets, 3)
@@ -131,13 +133,13 @@ func checkPhotoBestShotsReadsAndStaleOffers(t *testing.T, newStore func(*testing
 	require.Len(t, bestShotPreparation(t, s, ids).Proposals, 3)
 	require.Empty(t, events)
 	// Fresh measurements with the same badges are still the displayed choice.
-	mustExec(t, s.db, `UPDATE photo_quality_signals SET focus=focus*0.9`)
+	mustExec(t, s.DB, `UPDATE photo_quality_signals SET focus=focus*0.9`)
 	receipt := mustDecideStack(t, s, request)
 	mustUndoAuthored(t, s, receipt.ReceiptID)
 	request = bestShotRequest(t, s, ids)
-	mustExec(t, s.db, `UPDATE photo_quality_signals SET focus=1.0-focus`)
+	mustExec(t, s.DB, `UPDATE photo_quality_signals SET focus=1.0-focus`)
 	_, err = s.DecidePhotoStack(ctx, request)
-	require.ErrorIs(t, err, ErrStalePhotoStack)
+	require.ErrorIs(t, err, photostore.ErrStalePhotoStack)
 	for _, target := range bestShotPreparation(t, s, ids).Targets {
 		require.Empty(t, target.Values.Flag)
 	}
@@ -149,7 +151,7 @@ func checkPhotoBestShotsFailedEnrichmentPublishesNothing(t *testing.T, newStore 
 	ids := burstPhotos(t, s, 2)
 	seedBestShots(t, s, ids)
 	missing := uuid.NewString()
-	stacks := []PhotoStack{{AssetIDs: ids}, {AssetIDs: []string{missing, ids[0]}}}
+	stacks := []photostore.PhotoStack{{AssetIDs: ids}, {AssetIDs: []string{missing, ids[0]}}}
 	require.Error(t, s.PhotoStackBestShots(t.Context(), stacks, false))
 	require.Empty(t, stacks[0].Proposals)
 	require.Empty(t, stacks[1].Proposals)
@@ -175,8 +177,8 @@ func checkPhotoBestShotsConfirmedWinner(t *testing.T, newStore func(*testing.T) 
 			winner := prep.Targets[0].AssetID
 			require.Equal(t, winner, prep.Proposals[0].AssetID)
 			target := prep.Targets[tc.target]
-			mustEditBatch(t, s, PhotoAuthoredBatch{
-				Targets: []PhotoAuthoredEditTarget{{PhotoAuthoredTargetRevision: target.PhotoAuthoredTargetRevision}},
+			mustEditBatch(t, s, photostore.PhotoAuthoredBatch{
+				Targets: []photostore.PhotoAuthoredEditTarget{{PhotoAuthoredTargetRevision: target.PhotoAuthoredTargetRevision}},
 				Patch:   vaultrecord.PhotoAuthoredPatch{Flag: new(tc.flag)},
 			})
 			offers := bestShotPreparation(t, s, ids).Proposals
@@ -214,9 +216,9 @@ func TestPhotoBestShotsStaleFaces(t *testing.T) {
 	signals := document.PhotoQualitySignals{Focus: 0.9, FaceReports: []document.PhotoFaceReport{{FaceID: face.FaceID, Sharpness: new(0.7), Prominence: 0.25}}}
 	require.NoError(t, s.PublishPhotoQualitySignals(ctx, qualityTarget(node), signals, inputs))
 	require.Len(t, bestShotPreparation(t, s, ids).Proposals, 3)
-	mustExec(t, s.db, `UPDATE photo_faces SET revision=revision+1 WHERE face_id=?`, face.FaceID)
+	mustExec(t, s.DB, `UPDATE photo_faces SET revision=revision+1 WHERE face_id=?`, face.FaceID)
 	require.Len(t, bestShotPreparation(t, s, ids).Proposals, 3)
-	mustExec(t, s.db, `UPDATE photo_faces SET x=0.1,width=0.4,revision=revision+1 WHERE face_id=?`, face.FaceID)
+	mustExec(t, s.DB, `UPDATE photo_faces SET x=0.1,width=0.4,revision=revision+1 WHERE face_id=?`, face.FaceID)
 	require.Len(t, bestShotPreparation(t, s, ids).Proposals, 2)
 	_, inputs, err = s.PhotoQualityFaces(ctx, node.CurrentVersionID)
 	require.NoError(t, err)

@@ -5,8 +5,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 )
 
 var revertJSON bool
@@ -36,7 +36,7 @@ var revertCmd = &cobra.Command{
 			return err
 		}
 		if target.Kind != "file" {
-			return fmt.Errorf("%q: %w", args[0], store.ErrNotFile)
+			return fmt.Errorf("%q: %w", args[0], corestore.ErrNotFile)
 		}
 		receipt, err := c.RevertContent(
 			cmd.Context(), target.ID, target.Revision, args[1],

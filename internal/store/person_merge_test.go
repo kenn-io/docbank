@@ -6,22 +6,26 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestSplitRequiresExplicitMembership(t *testing.T) {
 	t.Parallel()
-	request := PersonSplitRequest{PersonID: "00000000-0000-4000-8000-000000000001",
+	request := peoplestore.PersonSplitRequest{PersonID: "00000000-0000-4000-8000-000000000001",
 		OperationID: "00000000-0000-4000-8000-000000000002", Revision: 1}
-	require.ErrorIs(t, validatePersonSplitRequest(request), ErrInvalidPerson)
+	require.ErrorIs(t, peoplestore.ValidatePersonSplitRequest(request), photostore.ErrInvalidPerson)
 	request.IdentityIDs = []string{"00000000-0000-4000-8000-000000000003"}
-	require.NoError(t, validatePersonSplitRequest(request))
+	require.NoError(t, peoplestore.ValidatePersonSplitRequest(request))
 	request.IdentityIDs = append(request.IdentityIDs, request.IdentityIDs[0])
-	require.Error(t, validatePersonSplitRequest(request))
+	require.Error(t, peoplestore.ValidatePersonSplitRequest(request))
 }
 
-func addTestPersonIdentity(t *testing.T, s *Store, person Person, kind, value, evidenceID string) (Person, PersonIdentity) {
+func addTestPersonIdentity(t *testing.T, s *Store, person photostore.Person, kind, value, evidenceID string) (photostore.Person, peoplestore.PersonIdentity) {
 	t.Helper()
-	identity := mustAddIdentity(t, s, person.PersonID, person.Revision, PersonIdentity{
+	identity := mustAddIdentity(t, s, person.PersonID, person.Revision, peoplestore.PersonIdentity{
 		Kind: kind, ValueDisplay: value, Origin: "operator", EvidenceKind: "operator_assertion",
 		EvidenceID: evidenceID, Confidence: "operator_asserted",
 	})
@@ -40,7 +44,7 @@ func checkMergePersonsDeduplicatesAliasesAndReplaysReceipt(t *testing.T, newStor
 	operationID := uuid.NewString()
 	receipt := mustMergePersons(t, s, survivor.PersonID, absorbed.PersonID, operationID, survivor.Revision, absorbed.Revision)
 	require.Contains(t, receipt.Moved.IdentityIDs, absorbedAlias.IdentityID)
-	require.Equal(t, []PersonMergeDeduplicatedIdentity{{
+	require.Equal(t, []peoplestore.PersonMergeDeduplicatedIdentity{{
 		IdentityID: absorbedAlias.IdentityID, Kind: "name_alias", ValueNormalized: "ada", ValueDisplay: "ADA",
 		Normalization: "casefold", Origin: "operator", EvidenceKind: "operator_assertion",
 		EvidenceID: "absorbed-alias", Confidence: "operator_asserted", RecordedAt: absorbedAlias.RecordedAt,
@@ -53,7 +57,7 @@ func checkMergePersonsDeduplicatesAliasesAndReplaysReceipt(t *testing.T, newStor
 	replayed := mustMergePersons(t, s, survivor.PersonID, absorbed.PersonID, operationID, survivor.Revision, absorbed.Revision)
 	require.Equal(t, receipt, replayed)
 	_, err = s.MergePersons(t.Context(), survivor.PersonID, absorbed.PersonID, operationID, survivor.Revision+1, absorbed.Revision)
-	require.ErrorIs(t, err, ErrPersonMergeConflict)
+	require.ErrorIs(t, err, peoplestore.ErrPersonMergeConflict)
 }
 
 func TestMergePersonsPreservesDuplicateAssertionTimeAndRevision(t *testing.T) {
@@ -71,9 +75,9 @@ func TestMergePersonsPreservesDuplicateAssertionTimeAndRevision(t *testing.T) {
 				keptAssertion.AssertionID:     "2026-01-01T00:00:00.000000000Z",
 				absorbedAssertion.AssertionID: "2026-03-01T00:00:00.000000000Z",
 			} {
-				mustExec(t, s.db, `UPDATE person_document_assertions SET recorded_at=$1 WHERE assertion_id=$2`, recordedAt, assertionID)
+				mustExec(t, s.DB, `UPDATE person_document_assertions SET recorded_at=$1 WHERE assertion_id=$2`, recordedAt, assertionID)
 			}
-			var face PhotoFace
+			var face processingstore.PhotoFace
 			if evidence == "face" {
 				face = mustPhotoFace(t, s, duplicate.CurrentVersionID, uuid.NewString(), document.FaceBox{Width: .2, Height: .2}, absorbed.PersonID)
 			}
@@ -82,7 +86,7 @@ func TestMergePersonsPreservesDuplicateAssertionTimeAndRevision(t *testing.T) {
 			require.Len(t, merged, 1)
 			require.Equal(t, "2026-01-01T00:00:00.000000000Z", merged[0].RecordedAt)
 			require.Equal(t, keptAssertion.Revision, merged[0].Revision)
-			after, _, err := s.PeopleByDisplayName(ctx, "Survivor", "", "", 10, true, PeopleSearchOptions{RecentFirst: true})
+			after, _, err := s.PeopleByDisplayName(ctx, "Survivor", "", "", 10, true, peoplestore.PeopleSearchOptions{RecentFirst: true})
 			require.NoError(t, err)
 			require.Len(t, after, 1)
 			require.Equal(t, "2026-01-01T00:00:00.000000000Z", after[0].RecentRank)
@@ -104,14 +108,14 @@ func checkMergePersonsRejectsMovedRecordsBeyondReceiptLimit(t *testing.T, newSto
 	survivor := mustPerson(t, s, "Ada", "operator")
 	absorbed := mustPerson(t, s, "A. Lovelace", "operator")
 	// Each UUID-length assignment ID takes 38 receipt bytes with its quotes.
-	mustExec(t, s.db, `WITH RECURSIVE seq(value) AS (
+	mustExec(t, s.DB, `WITH RECURSIVE seq(value) AS (
 		VALUES(1) UNION ALL SELECT value+1 FROM seq WHERE value<$1
 	) INSERT INTO custodian_assignments(assignment_id,scope_kind,node_id,content_version_id,person_id,raw_label,raw_label_folded,rank,basis,source_ref,recorded_at)
 	SELECT '00000000-0000-4000-8000-' || substr('000000000000' || CAST(value AS TEXT),length(CAST(value AS TEXT))+1,12),'document',$2,$3,$4,'Synthetic','synthetic','additional','operator_assigned','test',$5 FROM seq`,
-		document.MaxPersonMergeMovedBytes/38+1, nodeID, versionID, absorbed.PersonID, nowRFC3339())
+		document.MaxPersonMergeMovedBytes/38+1, nodeID, versionID, absorbed.PersonID, corestore.NowRFC3339())
 	operationID := uuid.NewString()
 	_, err := s.MergePersons(t.Context(), survivor.PersonID, absorbed.PersonID, operationID, survivor.Revision, absorbed.Revision)
-	require.ErrorIs(t, err, ErrPersonMergeTooLarge)
+	require.ErrorIs(t, err, peoplestore.ErrPersonMergeTooLarge)
 	resolved, through, err := s.PersonByID(t.Context(), absorbed.PersonID)
 	require.NoError(t, err)
 	require.Equal(t, absorbed.PersonID, resolved.PersonID)
@@ -124,12 +128,12 @@ func checkMergeReceiptKeepsExternalTupleComponentsDistinct(t *testing.T, newStor
 	s := newStore(t)
 	survivor := mustPerson(t, s, "Survivor", "operator")
 	absorbed := mustPerson(t, s, "Absorbed", "operator")
-	mustLinkIdentity(t, s, PersonExternalIdentity{PersonID: absorbed.PersonID,
+	mustLinkIdentity(t, s, peoplestore.PersonExternalIdentity{PersonID: absorbed.PersonID,
 		System: "msgvault", ArchiveID: "archive/part", UID: "uid/part", UIDKind: "vcard_uid", UIDState: "current"}, absorbed.Revision)
 	absorbed = mustPersonByID(t, s, absorbed.PersonID)
 	operationID := uuid.NewString()
 	receipt := mustMergePersons(t, s, survivor.PersonID, absorbed.PersonID, operationID, survivor.Revision, absorbed.Revision)
-	require.Equal(t, []PersonExternalUID{{System: "msgvault", ArchiveID: "archive/part", UID: "uid/part"}}, receipt.Moved.ExternalUIDs)
+	require.Equal(t, []peoplestore.PersonExternalUID{{System: "msgvault", ArchiveID: "archive/part", UID: "uid/part"}}, receipt.Moved.ExternalUIDs)
 }
 
 func survivorAliasID(t *testing.T, s *Store, personID string) string {
@@ -146,15 +150,15 @@ func checkMergePersonsRejectsConflictingCurrentExternalUIDs(t *testing.T, newSto
 	s := newStore(t)
 	left := mustPerson(t, s, "Left", "operator")
 	right := mustPerson(t, s, "Right", "operator")
-	for person, uid := range map[Person]string{left: "left", right: "right"} {
-		mustLinkIdentity(t, s, PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault",
+	for person, uid := range map[photostore.Person]string{left: "left", right: "right"} {
+		mustLinkIdentity(t, s, peoplestore.PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault",
 			ArchiveID: "synthetic", UID: uid, UIDKind: "vcard_uid", UIDState: "current"}, person.Revision)
 	}
 	left = mustPersonByID(t, s, left.PersonID)
 	right = mustPersonByID(t, s, right.PersonID)
 	operationID := uuid.NewString()
 	_, err := s.MergePersons(t.Context(), left.PersonID, right.PersonID, operationID, left.Revision, right.Revision)
-	require.ErrorIs(t, err, ErrPersonMergeConflict)
+	require.ErrorIs(t, err, peoplestore.ErrPersonMergeConflict)
 }
 
 func checkMergePersonsPreservesExternalUIDTransitions(t *testing.T, newStore func(*testing.T) *Store) {
@@ -172,8 +176,8 @@ func checkMergePersonsPreservesExternalUIDTransitions(t *testing.T, newStore fun
 			s := newStore(t)
 			survivor := mustPerson(t, s, "Ada", "operator")
 			absorbed := mustPerson(t, s, "Ada Old", "operator")
-			for person, uid := range map[Person]string{survivor: test.survivorUID, absorbed: test.absorbedUID} {
-				mustLinkIdentity(t, s, PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault",
+			for person, uid := range map[photostore.Person]string{survivor: test.survivorUID, absorbed: test.absorbedUID} {
+				mustLinkIdentity(t, s, peoplestore.PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault",
 					ArchiveID: "synthetic", UID: uid, UIDKind: "vcard_uid", UIDState: "current"}, person.Revision)
 			}
 			if test.multihop {
@@ -225,7 +229,7 @@ func checkSplitPersonMovesOnlyExplicitIdentitiesAndReplays(t *testing.T, newStor
 	source, first := addTestPersonIdentity(t, s, source, "email", "Ada@example.test", "first")
 	source, second := addTestPersonIdentity(t, s, source, "email", "other@example.test", "second")
 	operationID := uuid.NewString()
-	request := PersonSplitRequest{PersonID: source.PersonID, OperationID: operationID, DisplayName: "Ada Two",
+	request := peoplestore.PersonSplitRequest{PersonID: source.PersonID, OperationID: operationID, DisplayName: "Ada Two",
 		Revision: source.Revision, IdentityIDs: []string{second.IdentityID}}
 	receipt := mustSplitPerson(t, s, request)
 	require.Equal(t, []string{second.IdentityID}, receipt.MovedIdentityIDs)
@@ -239,7 +243,7 @@ func checkSplitPersonMovesOnlyExplicitIdentitiesAndReplays(t *testing.T, newStor
 	replayed := mustSplitPerson(t, s, request)
 	require.Equal(t, receipt, replayed)
 	request.AssignmentIDs = []string{}
-	request.External = []PersonExternalUID{}
+	request.External = []peoplestore.PersonExternalUID{}
 	replayed = mustSplitPerson(t, s, request)
 	require.Equal(t, receipt, replayed)
 }
@@ -250,17 +254,17 @@ func checkSplitPersonMovesCustodianAndExternalUID(t *testing.T, newStore func(*t
 	s := newStore(t)
 	ctx := t.Context()
 	source := mustPerson(t, s, "Source", "operator")
-	external := mustLinkIdentity(t, s, PersonExternalIdentity{PersonID: source.PersonID,
+	external := mustLinkIdentity(t, s, peoplestore.PersonExternalIdentity{PersonID: source.PersonID,
 		System: "msgvault", ArchiveID: "example-archive", UID: "split-uid", UIDKind: "vcard_uid", UIDState: "current"}, source.Revision)
 	nodeID, versionID := seedPeopleVersion(t, s)
-	assignment := mustSetCustodian(t, s, CustodianRequest{
-		Scope:    CustodianScope{Kind: "document", NodeID: nodeID, ContentVersionID: versionID},
+	assignment := mustSetCustodian(t, s, peoplestore.CustodianRequest{
+		Scope:    peoplestore.CustodianScope{Kind: "document", NodeID: nodeID, ContentVersionID: versionID},
 		PersonID: source.PersonID, RawLabel: "Source", Rank: "primary", Basis: "operator_assigned", IfMatchRevision: 1,
 	})
 	source = mustPersonByID(t, s, source.PersonID)
 	operationID := uuid.NewString()
-	request := PersonSplitRequest{PersonID: source.PersonID, OperationID: operationID, DisplayName: "Split",
-		Revision: source.Revision, IdentityIDs: []string{}, AssignmentIDs: []string{assignment.AssignmentID}, External: []PersonExternalUID{{System: external.System, ArchiveID: external.ArchiveID, UID: external.UID}}}
+	request := peoplestore.PersonSplitRequest{PersonID: source.PersonID, OperationID: operationID, DisplayName: "Split",
+		Revision: source.Revision, IdentityIDs: []string{}, AssignmentIDs: []string{assignment.AssignmentID}, External: []peoplestore.PersonExternalUID{{System: external.System, ArchiveID: external.ArchiveID, UID: external.UID}}}
 	receipt := mustSplitPerson(t, s, request)
 	resolved, err := s.ResolveExternalPersonUID(ctx, external.System, external.ArchiveID, external.UID)
 	require.NoError(t, err)
@@ -269,22 +273,22 @@ func checkSplitPersonMovesCustodianAndExternalUID(t *testing.T, newStore func(*t
 	require.NoError(t, err)
 	require.Len(t, assignments, 1)
 	require.Equal(t, receipt.NewPersonID, *assignments[0].PersonID)
-	require.ErrorIs(t, s.RetireCustodian(ctx, assignment.AssignmentID, assignment.Revision), ErrStaleRevision)
+	require.ErrorIs(t, s.RetireCustodian(ctx, assignment.AssignmentID, assignment.Revision), corestore.ErrStaleRevision)
 	// Rebuild the selector from the identity after its owner and timestamps changed.
 	moved, err := s.PersonExternalIdentities(ctx, receipt.NewPersonID)
 	require.NoError(t, err)
 	require.Len(t, moved, 1)
-	request.External = []PersonExternalUID{{System: moved[0].System, ArchiveID: moved[0].ArchiveID, UID: moved[0].UID}}
+	request.External = []peoplestore.PersonExternalUID{{System: moved[0].System, ArchiveID: moved[0].ArchiveID, UID: moved[0].UID}}
 	replayed := mustSplitPerson(t, s, request)
 	require.Equal(t, receipt, replayed)
 	request.External[0].UID = "different-uid"
 	_, err = s.SplitPerson(ctx, request)
-	require.ErrorIs(t, err, ErrPersonMergeConflict)
+	require.ErrorIs(t, err, peoplestore.ErrPersonMergeConflict)
 	// Merging the split person back must fence the assignment a second time.
 	source = mustPersonByID(t, s, source.PersonID)
 	operationID = uuid.NewString()
 	mustMergePersons(t, s, source.PersonID, receipt.NewPersonID, operationID, source.Revision, 1)
-	require.ErrorIs(t, s.RetireCustodian(ctx, assignment.AssignmentID, assignments[0].Revision), ErrStaleRevision)
+	require.ErrorIs(t, s.RetireCustodian(ctx, assignment.AssignmentID, assignments[0].Revision), corestore.ErrStaleRevision)
 }
 
 func checkPersonSplitMissingAssertion(t *testing.T, newStore func(*testing.T) *Store) {
@@ -292,8 +296,8 @@ func checkPersonSplitMissingAssertion(t *testing.T, newStore func(*testing.T) *S
 	t.Parallel()
 	s := newStore(t)
 	p := mustPerson(t, s, "Ada", "operator")
-	_, err := s.SplitPerson(t.Context(), PersonSplitRequest{PersonID: p.PersonID, OperationID: uuid.NewString(), DisplayName: "Grace", Revision: p.Revision, AssertionIDs: []string{uuid.NewString()}})
-	require.ErrorIs(t, err, ErrPersonMergeConflict)
+	_, err := s.SplitPerson(t.Context(), peoplestore.PersonSplitRequest{PersonID: p.PersonID, OperationID: uuid.NewString(), DisplayName: "Grace", Revision: p.Revision, AssertionIDs: []string{uuid.NewString()}})
+	require.ErrorIs(t, err, peoplestore.ErrPersonMergeConflict)
 }
 
 func checkMergePersonsPreservesKeyFace(t *testing.T, newStore func(*testing.T) *Store) {
@@ -307,10 +311,10 @@ func checkMergePersonsPreservesKeyFace(t *testing.T, newStore func(*testing.T) *
 	mustPhotoFace(t, s, node.CurrentVersionID, uuid.NewString(), document.FaceBox{X: .1, Width: .5, Height: .5}, survivor.PersonID)
 	key := mustPhotoFace(t, s, node.CurrentVersionID, uuid.NewString(), document.FaceBox{X: .7, Width: .1, Height: .1}, absorbed.PersonID)
 	absorbed = mustPersonByID(t, s, absorbed.PersonID)
-	mustDecideFace(t, s, node.CurrentVersionID, PhotoFaceDecisionRequest{Action: "key", Revision: key.Revision, PersonID: absorbed.PersonID, PersonRevision: absorbed.Revision, FaceID: key.FaceID})
+	mustDecideFace(t, s, node.CurrentVersionID, photostore.PhotoFaceDecisionRequest{Action: "key", Revision: key.Revision, PersonID: absorbed.PersonID, PersonRevision: absorbed.Revision, FaceID: key.FaceID})
 	absorbed = mustPersonByID(t, s, absorbed.PersonID)
 	survivor = mustPersonByID(t, s, survivor.PersonID)
 	mustMergePersons(t, s, survivor.PersonID, absorbed.PersonID, uuid.NewString(), survivor.Revision, absorbed.Revision)
-	detail := mustPersonDetail(t, s, survivor.PersonID, PersonAssertionPage{})
+	detail := mustPersonDetail(t, s, survivor.PersonID, photostore.PersonAssertionPage{})
 	require.Equal(t, key.FaceID, detail.KeyFaceID)
 }

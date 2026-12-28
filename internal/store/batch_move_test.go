@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pgtest"
 	"go.kenn.io/docbank/internal/store/pgschema"
 )
@@ -72,7 +73,7 @@ func checkBatchMoveResolvesDestinationParentsInFinalTree(t *testing.T, open func
 		{SourcePath: "/a", DestinationPath: "/x/a"},
 		{SourcePath: "/item.txt", DestinationPath: "/a/item.txt"},
 	})
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	mustNodeAt(t, s, "/a")
 	mustNodeAt(t, s, "/item.txt")
 
@@ -161,7 +162,7 @@ func checkBatchMoveFailureRollsBackWholePlan(t *testing.T, open func(*testing.T)
 		{NodeID: first.ID, IfRevision: first.Revision, DestinationPath: "/dst/first.txt"},
 		{NodeID: second.ID, IfRevision: second.Revision + 1, DestinationPath: "/dst/second.txt"},
 	})
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	mustNodeAt(t, s, "/src/first.txt")
 	mustNodeAt(t, s, "/src/second.txt")
 	children, err := s.Children(ctx, dst.ID)
@@ -180,7 +181,7 @@ func checkBatchMoveChangeWriteRollbackPostgres(t *testing.T) {
 	changes, head, err := s.VaultChanges(ctx, "", 10)
 	require.NoError(t, err)
 	var role string
-	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT current_user").Scan(&role))
+	require.NoError(t, s.DB.QueryRowContext(ctx, "SELECT current_user").Scan(&role))
 	_, err = setup.ExecContext(ctx, "REVOKE INSERT ON documents.vault_changes FROM "+pgx.Identifier{role}.Sanitize())
 	require.NoError(t, err)
 
@@ -189,7 +190,7 @@ func checkBatchMoveChangeWriteRollbackPostgres(t *testing.T) {
 		{SourcePath: "/second.txt", DestinationPath: "/first.txt"},
 	})
 	require.ErrorContains(t, err, "permission denied for table vault_changes")
-	for path, want := range map[string]Node{"/first.txt": first, "/second.txt": second, "/": parent} {
+	for path, want := range map[string]corestore.Node{"/first.txt": first, "/second.txt": second, "/": parent} {
 		got := mustNodeAt(t, s, path)
 		require.Equal(t, want, got, path)
 	}
@@ -211,13 +212,13 @@ func TestBatchMoveRejectsDuplicateSourceAndMissingFinalParent(t *testing.T) {
 		{NodeID: a.ID, IfRevision: a.Revision, DestinationPath: "/renamed"},
 		{SourcePath: "/a", DestinationPath: "/other"},
 	})
-	require.ErrorIs(t, err, ErrInvalidBatchMove)
+	require.ErrorIs(t, err, corestore.ErrInvalidBatchMove)
 
 	_, err = s.BatchMove(ctx, []BatchMoveRequest{
 		{NodeID: a.ID, IfRevision: a.Revision, DestinationPath: "/a/b/a"},
 		{NodeID: b.ID, IfRevision: b.Revision, DestinationPath: "/a/b"},
 	})
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestBatchMoveRejectsCollisionThroughMovedParent(t *testing.T) {
@@ -233,7 +234,7 @@ func TestBatchMoveRejectsCollisionThroughMovedParent(t *testing.T) {
 			{SourcePath: "/a", DestinationPath: destination},
 			{SourcePath: "/file", DestinationPath: destination + "/c"},
 		})
-		require.ErrorIs(t, err, ErrExists, "collisions precede missing-parent errors")
+		require.ErrorIs(t, err, corestore.ErrExists, "collisions precede missing-parent errors")
 	}
 	unchanged := mustNodeAt(t, s, "/a/c")
 	assert.Equal(t, child, unchanged)
@@ -247,7 +248,7 @@ func TestBatchMoveRejectsInvalidNodes(t *testing.T) {
 		s := newTestStore(t)
 		file := mustFile(t, s, s.RootID(), "a.txt", fakeHash("file"), 4, "text/plain")
 		_, err := s.BatchMove(t.Context(), []BatchMoveRequest{{SourcePath: "/a.txt", DestinationPath: "/filed/"}})
-		require.ErrorIs(t, err, ErrInvalidBatchMove)
+		require.ErrorIs(t, err, corestore.ErrInvalidBatchMove)
 		assert.Equal(t, file, mustNodeAt(t, s, "/a.txt"))
 	})
 
@@ -259,7 +260,7 @@ func TestBatchMoveRejectsInvalidNodes(t *testing.T) {
 		other, err := s.CreateFile(ctx, s.RootID(), "other", fakeHash("other"), 5, "text/plain")
 		require.NoError(t, err)
 		_, err = s.BatchMove(ctx, []BatchMoveRequest{{SourcePath: "/other", DestinationPath: "/file/other"}})
-		require.ErrorIs(t, err, ErrNotDir)
+		require.ErrorIs(t, err, corestore.ErrNotDir)
 		unchanged, err := s.NodeByPath(ctx, "/other")
 		require.NoError(t, err)
 		assert.Equal(t, other, unchanged)
@@ -275,7 +276,7 @@ func TestBatchMoveRejectsInvalidNodes(t *testing.T) {
 		file, err = s.NodeByID(ctx, file.ID)
 		require.NoError(t, err)
 		_, err = s.BatchMove(ctx, []BatchMoveRequest{{NodeID: file.ID, IfRevision: file.Revision, DestinationPath: "/restored"}})
-		require.ErrorIs(t, err, ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 		unchanged, err := s.NodeByID(ctx, file.ID)
 		require.NoError(t, err)
 		assert.Equal(t, file, unchanged)

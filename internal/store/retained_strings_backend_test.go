@@ -8,25 +8,30 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func seedNULMailbox(t *testing.T, s *Store) *Store {
 	t.Helper()
 	ctx := t.Context()
-	req := MailboxContainerRequest{ID: "container\x00id", Owner: "owner\x00id", SHA256: fakeHash("a3"), Size: 3, Format: "mbox"}
+	req := productionstore.MailboxContainerRequest{ID: "container\x00id", Owner: "owner\x00id", SHA256: fakeHash("a3"), Size: 3, Format: "mbox"}
 	_, err := s.BeginMailboxContainer(ctx, req)
 	require.NoError(t, err)
-	require.NoError(t, s.RecordRenditionBlob(ctx, req.SHA256, 3, BlobPhysical{Encoding: "raw", StoredBytes: 3, Created: true}))
-	require.NoError(t, s.PutMailboxChunk(ctx, req.Owner, req.ID, MailboxChunk{SHA256: req.SHA256, Size: 3}))
+	require.NoError(t, s.RecordRenditionBlob(ctx, req.SHA256, 3, corestore.BlobPhysical{Encoding: "raw", StoredBytes: 3, Created: true}))
+	require.NoError(t, s.PutMailboxChunk(ctx, req.Owner, req.ID, productionstore.MailboxChunk{SHA256: req.SHA256, Size: 3}))
 	_, err = s.SealMailboxContainer(ctx, req.Owner, req.ID, req.SHA256, 3)
 	require.NoError(t, err)
-	job, err := s.BeginMailboxJob(ctx, req.Owner, MailboxJobRequest{ID: "job\x00id", ContainerID: req.ID, ContainerSHA256: req.SHA256, Settings: MailboxSettings{DestinationID: s.RootID()}})
+	job, err := s.BeginMailboxJob(ctx, req.Owner, productionstore.MailboxJobRequest{ID: "job\x00id", ContainerID: req.ID, ContainerSHA256: req.SHA256, Settings: productionstore.MailboxSettings{DestinationID: s.RootID()}})
 	require.NoError(t, err)
 	claim, err := s.ClaimMailboxJob(ctx)
 	require.NoError(t, err)
 	require.Equal(t, job.ID, claim.ID)
-	require.NoError(t, s.CommitMailboxOccurrence(ctx, claim.ID, claim.Claim, MailboxOccurrence{JobID: job.ID, Ordinal: 1, Outcome: "rejected", Reason: "message\x00error", Location: MailboxLocation{ContainerID: req.ID, Entry: "inbox", EntrySHA256: req.SHA256, Sequence: 1, Start: 0, End: 3, Separator: "From synthetic", RawSHA256: req.SHA256, Labels: []string{}}}, nil))
+	require.NoError(t, s.CommitMailboxOccurrence(ctx, claim.ID, claim.Claim, productionstore.MailboxOccurrence{JobID: job.ID, Ordinal: 1, Outcome: "rejected", Reason: "message\x00error", Location: productionstore.MailboxLocation{ContainerID: req.ID, Entry: "inbox", EntrySHA256: req.SHA256, Sequence: 1, Start: 0, End: 3, Separator: "From synthetic", RawSHA256: req.SHA256, Labels: []string{}}}, nil))
 	require.NoError(t, s.FinishMailboxJob(ctx, claim.ID, claim.Claim, "partial", "partial\x00reason", true))
 	return s
 }
@@ -66,15 +71,15 @@ func seedNULXMP(t *testing.T, s *Store) *Store {
 	for i := range steps {
 		steps[i].Packet = vaultrecord.PhotoXMPPacket{Keywords: []string{}}
 	}
-	plan, mask := PlanPhotoXMP(work, steps, "")
+	plan, mask := photostore.PlanPhotoXMP(work, steps, "")
 	require.Zero(t, mask)
 	require.Zero(t, plan.Conflicts)
-	_, err = s.PublishPhotoXMP(t.Context(), plan, "", 0, BlobPhysical{})
+	_, err = s.PublishPhotoXMP(t.Context(), plan, "", 0, corestore.BlobPhysical{})
 	require.NoError(t, err)
 	work, _, err = s.ClassifyPhotoXMP(t.Context(), raw.ID)
 	require.NoError(t, err)
 	require.Len(t, work.History.Outside, 1)
-	_, err = s.PublishPhotoXMP(t.Context(), PhotoXMPPlan{Work: work, Refusal: "failure\x00reason", State: PhotoXMPStateInvalid}, "", 0, BlobPhysical{})
+	_, err = s.PublishPhotoXMP(t.Context(), photostore.PhotoXMPPlan{Work: work, Refusal: "failure\x00reason", State: photostore.PhotoXMPStateInvalid}, "", 0, corestore.BlobPhysical{})
 	require.NoError(t, err)
 	return s
 }
@@ -82,12 +87,12 @@ func seedNULXMP(t *testing.T, s *Store) *Store {
 func checkNULXMP(t *testing.T, s *Store) {
 	t.Helper()
 	var file string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT file_id FROM photo_files WHERE role='raw'`).Scan(&file))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT file_id FROM photo_files WHERE role='raw'`).Scan(&file))
 	work, _, err := s.ClassifyPhotoXMP(t.Context(), file)
 	require.NoError(t, err)
 	require.Len(t, work.History.Outside, 1)
 	require.Equal(t, "/source\x00/capture.xmp", work.History.Outside[0].Path)
-	require.Equal(t, "failure\x00reason", work.receipt.Reason)
+	require.Equal(t, "failure\x00reason", work.Receipt.Reason)
 	targets, err := s.PhotoXMPTargetsAfter(t.Context(), "", 10)
 	require.NoError(t, err)
 	require.Empty(t, targets)
@@ -101,7 +106,7 @@ func checkRetainedStringNativeWritesPostgres(t *testing.T) {
 		s := newPostgresQueryStore(t)
 		request := testProviderAuthorizationRequest()
 		request.Principal, request.Scope = "operator\x00id", "scope\x00id"
-		grants := []ProcessingConsentGrantRequest{grantRequestForAuthorization(request, nil)}
+		grants := []processingstore.ProcessingConsentGrantRequest{grantRequestForAuthorization(request, nil)}
 		created, err := s.GrantConsentSetIfUndecided(t.Context(), grants)
 		require.NoError(t, err)
 		require.True(t, created)
@@ -154,7 +159,7 @@ func checkRetainedStringNativeWritesPostgres(t *testing.T) {
 		s := seedNULPackageHeader(t, newPostgresQueryStore(t))
 		checkNULPackageHeader(t, s)
 		var preflightID string
-		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT preflight_id FROM package_import_jobs`).Scan(&preflightID))
+		require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT preflight_id FROM package_import_jobs`).Scan(&preflightID))
 		preflight, err := s.PackagePreflight(t.Context(), "owner\x00id", preflightID)
 		require.NoError(t, err)
 		require.Equal(t, "ref\x00source", preflight.SourceRef)
@@ -182,8 +187,8 @@ func checkRetainedStringNativeWritesPostgres(t *testing.T) {
 		t.Parallel()
 		s := seedNULProcessing(t, newPostgresQueryStore(t))
 		var id, fingerprint string
-		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT job_id FROM rendition_jobs`).Scan(&id))
-		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT profile_fingerprint FROM processing_profiles`).Scan(&fingerprint))
+		require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT job_id FROM rendition_jobs`).Scan(&id))
+		require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT profile_fingerprint FROM processing_profiles`).Scan(&fingerprint))
 		targets, err := s.MissingProcessingTargetsAfter(t.Context(), fingerprint, "", 1, 100)
 		require.NoError(t, err)
 		require.NotEmpty(t, targets)
@@ -209,16 +214,16 @@ func checkRetainedStringNativeWritesPostgres(t *testing.T) {
 func seedNULSnapshot(t *testing.T, s *Store) *Store {
 	t.Helper()
 	node := mustFile(t, s, s.RootID(), "snapshot.txt", fakeHash("b7"), 9, "text/plain")
-	id, err := newUUIDv4()
+	id, err := corestore.NewUUIDv4()
 	require.NoError(t, err)
-	_, err = s.SealCollectionSnapshot(t.Context(), SnapshotSealRequest{SnapshotID: id, Members: []CollectionSnapshotMember{{Ordinal: 1, OccurrenceID: "occurrence\x00id", NodeID: node.ID, ContentVersionID: node.CurrentVersionID, BlobSHA256: node.BlobHash, Size: node.Size, FamilyID: "occurrence\x00id", FamilyOrder: 1, DisplayName: "display\x00name", FrozenFieldsJSON: "{}", DocumentKind: "kind\x00value", Representations: []CollectionSnapshotRepresentation{{OccurrenceID: "occurrence\x00id", Role: "custom\x00role", Status: roleAvailable, TextAuthority: "none", ContentVersionID: node.CurrentVersionID, BlobSHA256: node.BlobHash, Size: node.Size, MediaType: "media\x00type"}}}}})
+	_, err = s.SealCollectionSnapshot(t.Context(), productionstore.SnapshotSealRequest{SnapshotID: id, Members: []querystore.CollectionSnapshotMember{{Ordinal: 1, OccurrenceID: "occurrence\x00id", NodeID: node.ID, ContentVersionID: node.CurrentVersionID, BlobSHA256: node.BlobHash, Size: node.Size, FamilyID: "occurrence\x00id", FamilyOrder: 1, DisplayName: "display\x00name", FrozenFieldsJSON: "{}", DocumentKind: "kind\x00value", Representations: []querystore.CollectionSnapshotRepresentation{{OccurrenceID: "occurrence\x00id", Role: "custom\x00role", Status: productionstore.RoleAvailable, TextAuthority: "none", ContentVersionID: node.CurrentVersionID, BlobSHA256: node.BlobHash, Size: node.Size, MediaType: "media\x00type"}}}}})
 	require.NoError(t, err)
 	return s
 }
 func checkNULSnapshot(t *testing.T, s *Store) {
 	t.Helper()
 	var id string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT snapshot_id FROM collection_snapshots`).Scan(&id))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT snapshot_id FROM collection_snapshots`).Scan(&id))
 	members, err := s.SnapshotMembers(t.Context(), id, 0, 10)
 	require.NoError(t, err)
 	require.Len(t, members, 1)
@@ -252,30 +257,30 @@ func seedNULProcessing(t *testing.T, s *Store) *Store {
 		build.LexicalSegments[i].UnitID += "\x00unit"
 	}
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-	require.NoError(t, publishRenditionForTest(t, s, RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0], BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z"}, "2026-08-22T10:02:00.000000000Z", fakeHash("c7")))
+	require.NoError(t, publishRenditionForTest(t, s, processingstore.RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0], BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z"}, "2026-08-22T10:02:00.000000000Z", fakeHash("c7")))
 	request := renditionJobTestRequest(versions[1], profile)
 	request.Authorization.Principal = "operator\x00principal"
 	request.Authorization.Scope = "scope\x00value"
 
 	grantRenditionJobConsent(t, s, request)
 	mustEnqueueRendition(t, s, request)
-	require.NoError(t, s.PutCurrentRenditionRoot(t.Context(), CurrentRenditionRoot{ID: "retained\x00build", Kind: RenditionRootRetention, TargetKind: RenditionRootBuild, TargetID: build.ID, FencingToken: 1, RecordedAt: build.CompletedAt}))
+	require.NoError(t, s.PutCurrentRenditionRoot(t.Context(), processingstore.CurrentRenditionRoot{ID: "retained\x00build", Kind: processingstore.RenditionRootRetention, TargetKind: processingstore.RenditionRootBuild, TargetID: build.ID, FencingToken: 1, RecordedAt: build.CompletedAt}))
 	return s
 }
 func seedNULPackageLabels(t *testing.T, s *Store) *Store {
 	t.Helper()
 	job, record, labels, receipt := receivedRecordPublication(t, s)
 	record.LoadFile = "VOL\x00001.dat"
-	key, err := PackageRecordKey(record.LoadFile, record.RowOrdinal, "DOC-A")
+	key, err := productionstore.PackageRecordKey(record.LoadFile, record.RowOrdinal, "DOC-A")
 	require.NoError(t, err)
 	record.RowID = key
-	record.OccurrenceID = PackageOccurrenceID(record.PackageID, key)
+	record.OccurrenceID = productionstore.PackageOccurrenceID(record.PackageID, key)
 	receipt.RecordKey, receipt.OccurrenceID = key, record.OccurrenceID
 	// Worker receipts retain arbitrary gap paths and member display names.
 	receipt.ReceiptJSON, err = json.Marshal(struct {
-		Member CollectionSnapshotMember `json:"member"`
-		Gaps   []string                 `json:"gaps"`
-	}{Member: CollectionSnapshotMember{DisplayName: "display\x00name", Representations: []CollectionSnapshotRepresentation{{ContentVersionID: receipt.ContentVersionID}}}, Gaps: []string{"outside\x00/path"}})
+		Member querystore.CollectionSnapshotMember `json:"member"`
+		Gaps   []string                            `json:"gaps"`
+	}{Member: querystore.CollectionSnapshotMember{DisplayName: "display\x00name", Representations: []querystore.CollectionSnapshotRepresentation{{ContentVersionID: receipt.ContentVersionID}}}, Gaps: []string{"outside\x00/path"}})
 	require.NoError(t, err)
 	for i := range labels {
 		labels[i].LabelSet = "set\x00id"
@@ -290,7 +295,7 @@ func seedNULPackageLabels(t *testing.T, s *Store) *Store {
 }
 func checkNULPackageLabels(t *testing.T, s *Store) {
 	t.Helper()
-	rows, err := s.LookupPackageLabel(t.Context(), "label\x00value", "", "set\x00id", packageDirectionReceived)
+	rows, err := s.LookupPackageLabel(t.Context(), "label\x00value", "", "set\x00id", productionstore.PackageDirectionReceived)
 	require.NoError(t, err)
 	require.Len(t, rows, 3)
 	require.Equal(t, "set\x00id", rows[0].LabelSet)
@@ -322,7 +327,7 @@ func checkNULMIME(t *testing.T, s *Store) {
 }
 func seedNULSavedQuery(t *testing.T, s *Store) *Store {
 	t.Helper()
-	_, err := s.CreateSavedQuery(t.Context(), "photo query", "", SavedQueryKindQuery, []byte(`{"text":"before\u0000after","filters":{"kinds":["photo"]}}`))
+	_, err := s.CreateSavedQuery(t.Context(), "photo query", "", querystore.SavedQueryKindQuery, []byte(`{"text":"before\u0000after","filters":{"kinds":["photo"]}}`))
 	require.NoError(t, err)
 	return s
 }
@@ -333,7 +338,7 @@ func checkNULSavedQuery(t *testing.T, s *Store) {
 	require.Equal(t, 1, total)
 	require.Len(t, rows, 1)
 	payload := []byte(`{"text":"changed\u0000query","filters":{"kinds":["video"]}}`)
-	_, err = s.UpdateSavedQuery(t.Context(), rows[0].ID, rows[0].Revision, SavedQueryPatch{Payload: &payload})
+	_, err = s.UpdateSavedQuery(t.Context(), rows[0].ID, rows[0].Revision, querystore.SavedQueryPatch{Payload: &payload})
 	require.NoError(t, err)
 	rows, total, err = s.PhotoSavedQueries(t.Context(), 10, 0)
 	require.NoError(t, err)
@@ -408,11 +413,11 @@ func seedNULPackageHeader(t *testing.T, s *Store) *Store {
 	request.PartyLabel = "party\x00label"
 	request.Relation = "relation\x00label"
 	request.ProducedOn = "date\x00label"
-	request.Volumes = []PackageVolume{{Ordinal: 1, VolumeName: "volume\x00name", DeclaredRoot: "declared\x00root", MappedRoot: "mapped\x00root", ResolvedRootSHA256: fakeHash("a4")}}
+	request.Volumes = []productionstore.PackageVolume{{Ordinal: 1, VolumeName: "volume\x00name", DeclaredRoot: "declared\x00root", MappedRoot: "mapped\x00root", ResolvedRootSHA256: fakeHash("a4")}}
 	job := packageImportJobRequest(t, s, request)
 	preflight, err := s.PackagePreflight(t.Context(), job.Owner, job.PreflightID)
 	require.NoError(t, err)
-	preflight.PreflightID, err = newUUIDv4()
+	preflight.PreflightID, err = corestore.NewUUIDv4()
 	require.NoError(t, err)
 	preflight.Owner, preflight.SourceRef, preflight.SourceLocator = "owner\x00id", "ref\x00source", "locator\x00path"
 	_, err = s.PutPackagePreflight(t.Context(), preflight)
@@ -425,11 +430,11 @@ func seedNULPackageHeader(t *testing.T, s *Store) *Store {
 }
 func checkNULPackageHeader(t *testing.T, s *Store) {
 	t.Helper()
-	rows, err := s.Packages(t.Context(), packageDirectionReceived, "", 10)
+	rows, err := s.Packages(t.Context(), productionstore.PackageDirectionReceived, "", 10)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	var operationID string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT operation_id FROM package_import_jobs`).Scan(&operationID))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT operation_id FROM package_import_jobs`).Scan(&operationID))
 	job, err := s.PackageImportJob(t.Context(), "owner\x00id", operationID)
 	require.NoError(t, err)
 	require.Equal(t, "owner\x00id", job.Owner)

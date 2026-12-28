@@ -23,7 +23,7 @@ func checkPeopleRebuildReplay(t *testing.T, newStore func(*testing.T) *Store) {
 	require.Equal(t, int64(2), first.TargetEpoch)
 
 	var count int
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT COUNT(*) FROM document_people_builds WHERE operation_id=$1`, operationID,
 	).Scan(&count))
 	require.Equal(t, 1, count)

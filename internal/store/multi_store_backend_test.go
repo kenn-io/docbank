@@ -16,6 +16,8 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/internal/pgstoretest"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func multiStoreOperation(t *testing.T, s *Store, plan PlacementPlan, kind string) StorageOperation {
@@ -23,7 +25,7 @@ func multiStoreOperation(t *testing.T, s *Store, plan PlacementPlan, kind string
 	raw, err := json.Marshal(plan)
 	require.NoError(t, err)
 	input := StorageOperationCreate{Kind: kind, RequestDigest: plan.Digest, RequestJSON: string(raw), PlanJSON: string(raw), TotalObjects: int64(len(plan.Hashes)), StoreReferences: []StorageOperationStoreReference{{StoreID: plan.Request.SourceStoreID, Role: storageOperationRoleSource}, {StoreID: plan.Request.DestinationStoreID, Role: storageOperationRoleDestination}}}
-	if kind == storageOperationKindEvacuate {
+	if kind == processingstore.StorageOperationKindEvacuate {
 		input.SourceStoreID = plan.Request.SourceStoreID
 	}
 	operation, err := s.CreateStorageOperation(t.Context(), input)
@@ -68,15 +70,15 @@ func checkMultiStorePhysicalRoundTripPostgres(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, primary.Close()) })
 	require.NoError(t, primary.ReplaceOwnership(ctx, primaryOwnership, nil))
-	plan, err := s.PlanPlacement(ctx, PlacementRequest{TargetNodeID: node.ID, SourceStoreID: s.primaryStoreID, DestinationStoreID: secondary.ID, RetireSource: true})
+	plan, err := s.PlanPlacement(ctx, PlacementRequest{TargetNodeID: node.ID, SourceStoreID: s.PrimaryStoreID, DestinationStoreID: secondary.ID, RetireSource: true})
 	require.NoError(t, err)
 	require.Len(t, plan.Hashes, 1)
 	require.NotNil(t, plan.Hashes[0].Source.Pack)
-	operation := multiStoreOperation(t, s, plan, storageOperationKindPlace)
+	operation := multiStoreOperation(t, s, plan, processingstore.StorageOperationKindPlace)
 	moved, err := packstore.Move(ctx, primary, target, packstore.MoveRequest{Source: plan.Hashes[0].Source, Destination: packstore.StoreID(secondary.ID), Identity: packstore.BlobIdentity{Hash: hash, Size: int64(len(content))}})
 	require.NoError(t, err)
 	var role string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
 	role = pgx.Identifier{role}.Sanitize()
 	err = pgstoretest.RevokeColumnUpdates(ctx, setup, role, "blob_packs", "live_entries", "live_stored_bytes", "live_raw_bytes", "max_live_stored_len", "max_live_raw_len")
 	require.NoError(t, err)
@@ -109,15 +111,15 @@ func checkMultiStorePhysicalRoundTripPostgres(t *testing.T) {
 	require.NoError(t, stream.Close())
 	require.Equal(t, content, got)
 	require.NoError(t, s.FinishStorageOperation(ctx, operation.ID, StorageOperationCompleted, `{"copied":true}`, "", time.Now().Add(24*time.Hour)))
-	inbound, err := s.PlanPlacement(ctx, PlacementRequest{TargetNodeID: s.RootID(), SourceStoreID: secondary.ID, DestinationStoreID: s.primaryStoreID, RetireSource: true, Evacuate: true})
+	inbound, err := s.PlanPlacement(ctx, PlacementRequest{TargetNodeID: s.RootID(), SourceStoreID: secondary.ID, DestinationStoreID: s.PrimaryStoreID, RetireSource: true, Evacuate: true})
 	require.NoError(t, err)
 	require.NoError(t, s.BeginBlobStoreEvacuation(ctx, secondary.ID))
-	evacuation := multiStoreOperation(t, s, inbound, storageOperationKindEvacuate)
-	returned, err := packstore.Move(ctx, target, primary, packstore.MoveRequest{Source: inbound.Hashes[0].Source, Destination: packstore.StoreID(s.primaryStoreID), Identity: packstore.BlobIdentity{Hash: hash, Size: int64(len(content))}})
+	evacuation := multiStoreOperation(t, s, inbound, processingstore.StorageOperationKindEvacuate)
+	returned, err := packstore.Move(ctx, target, primary, packstore.MoveRequest{Source: inbound.Hashes[0].Source, Destination: packstore.StoreID(s.PrimaryStoreID), Identity: packstore.BlobIdentity{Hash: hash, Size: int64(len(content))}})
 	require.NoError(t, err)
 	_, err = s.CommitPlacement(ctx, evacuation.ID, inbound.Request, inbound.Hashes[0], returned.Destination)
 	require.NoError(t, err)
-	final, err := s.FinalizeBlobStoreEvacuation(ctx, evacuation.ID, secondary.ID, s.primaryStoreID)
+	final, err := s.FinalizeBlobStoreEvacuation(ctx, evacuation.ID, secondary.ID, s.PrimaryStoreID)
 	require.NoError(t, err)
 	require.False(t, final.Detached)
 	pending, err := s.StorageOperationCleanups(ctx, evacuation.ID)
@@ -128,7 +130,7 @@ func checkMultiStorePhysicalRoundTripPostgres(t *testing.T) {
 	require.True(t, safe)
 	require.NoError(t, target.Retire(ctx, pending[0].Ref))
 	require.NoError(t, s.CompleteStorageOperationCleanup(ctx, evacuation.ID, pending[0]))
-	final, err = s.FinalizeBlobStoreEvacuation(ctx, evacuation.ID, secondary.ID, s.primaryStoreID)
+	final, err = s.FinalizeBlobStoreEvacuation(ctx, evacuation.ID, secondary.ID, s.PrimaryStoreID)
 	require.NoError(t, err)
 	require.True(t, final.Detached)
 	require.NoError(t, s.FinishStorageOperation(ctx, evacuation.ID, StorageOperationCompleted, `{"evacuated":true}`, "", time.Now().Add(24*time.Hour)))
@@ -150,13 +152,13 @@ func checkMultiStoreReadSnapshotsPostgres(t *testing.T) {
 			secondary, err := s.PrepareSecondaryBlobStore("archive", "filesystem", "archive")
 			require.NoError(t, err)
 			require.NoError(t, s.RegisterBlobStore(ctx, secondary))
-			request := PlacementRequest{TargetNodeID: node.ID, SourceStoreID: s.primaryStoreID, DestinationStoreID: secondary.ID}
+			request := PlacementRequest{TargetNodeID: node.ID, SourceStoreID: s.PrimaryStoreID, DestinationStoreID: secondary.ID}
 			before, err := s.PlanPlacement(ctx, request)
 			require.NoError(t, err)
 			destination := before.Hashes[0].Source
 			destination.StoreID = packstore.StoreID(secondary.ID)
 			destination.Generation = "50000000-0000-4000-8000-000000000001"
-			op := multiStoreOperation(t, s, before, storageOperationKindPlace)
+			op := multiStoreOperation(t, s, before, processingstore.StorageOperationKindPlace)
 			var mutationErr error
 			if operation == "placement" {
 				reader := sealedDeliveryReaderAfterSelect(t, s, func() { _, mutationErr = s.CommitPlacement(ctx, op.ID, request, before.Hashes[0], destination) })
@@ -212,13 +214,13 @@ func checkStorageRepairRollbackPostgres(t *testing.T) {
 	secondary, err := s.PrepareSecondaryBlobStore("backup", "filesystem", "backup")
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, secondary))
-	copyPlan, err := s.PlanPlacement(ctx, PlacementRequest{TargetNodeID: node.ID, SourceStoreID: s.primaryStoreID, DestinationStoreID: secondary.ID})
+	copyPlan, err := s.PlanPlacement(ctx, PlacementRequest{TargetNodeID: node.ID, SourceStoreID: s.PrimaryStoreID, DestinationStoreID: secondary.ID})
 	require.NoError(t, err)
-	copyOp := multiStoreOperation(t, s, copyPlan, storageOperationKindPlace)
+	copyOp := multiStoreOperation(t, s, copyPlan, processingstore.StorageOperationKindPlace)
 	backup := packstore.ReadLocation{StoreID: packstore.StoreID(secondary.ID), Generation: "50000000-0000-4000-8000-000000000003", Loose: &packstore.LooseLocation{Encoding: packstore.LooseEncodingRaw, LogicalSize: 12, StoredSize: 12}}
 	_, err = s.CommitPlacement(ctx, copyOp.ID, copyPlan.Request, copyPlan.Hashes[0], backup)
 	require.NoError(t, err)
-	plan, err := s.PlanStorageRecovery(ctx, "repair", hash.String(), s.primaryStoreID)
+	plan, err := s.PlanStorageRecovery(ctx, "repair", hash.String(), s.PrimaryStoreID)
 	require.NoError(t, err)
 	require.NotNil(t, plan.Prior.Pack)
 	raw, err := json.Marshal(plan)
@@ -231,12 +233,12 @@ func checkStorageRepairRollbackPostgres(t *testing.T) {
 	before, err := s.ResolveBlobLocations(ctx, hash)
 	require.NoError(t, err)
 	var role string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
 	role = pgx.Identifier{role}.Sanitize()
 	err = pgstoretest.RevokeColumnUpdates(ctx, setup, role, "storage_operations", "receipt_json")
 	require.NoError(t, err)
 	repaired := backup
-	repaired.StoreID = packstore.StoreID(s.primaryStoreID)
+	repaired.StoreID = packstore.StoreID(s.PrimaryStoreID)
 	repaired.Generation = "50000000-0000-4000-8000-000000000004"
 	deadline := time.Now().Add(24 * time.Hour)
 	require.ErrorContains(t, s.CommitStorageRecovery(ctx, op.ID, plan, repaired, `{"repaired":true}`, deadline), "permission denied")
@@ -248,7 +250,7 @@ func checkStorageRepairRollbackPostgres(t *testing.T) {
 	require.EqualValues(t, 1, usage[0].LiveEntries)
 	stillRunning, err := s.StorageOperation(ctx, op.ID)
 	require.NoError(t, err)
-	require.Equal(t, StorageOperationRunning, stillRunning.State)
+	require.Equal(t, photostore.StorageOperationRunning, stillRunning.State)
 	_, err = setup.ExecContext(ctx, "GRANT UPDATE ON documents.storage_operations TO "+role)
 	require.NoError(t, err)
 	require.NoError(t, s.CommitStorageRecovery(ctx, op.ID, plan, repaired, `{"repaired":true}`, deadline))

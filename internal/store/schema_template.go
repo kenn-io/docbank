@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/kit/atomicfile"
 
+	"go.kenn.io/docbank/internal/corestore"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -46,7 +47,7 @@ func defaultSchemaTemplate(ctx context.Context, scratchDir string) (*builtSchema
 	schemaTemplate.mu.Lock()
 	defer schemaTemplate.mu.Unlock()
 	if schemaTemplate.built == nil || schemaTemplate.schema != schemaSQL {
-		built, err := buildCurrentSchema(ctx, DefaultSQLiteDriver(), scratchDir, true)
+		built, err := buildCurrentSchema(ctx, corestore.DefaultSQLiteDriver(), scratchDir, true)
 		if err != nil {
 			return nil, err
 		}
@@ -63,7 +64,7 @@ func defaultSchemaTemplate(ctx context.Context, scratchDir string) (*builtSchema
 // creates the database and bootstrap applies the schema in its transaction,
 // which reports a schema error and rolls back what it applied.
 func createFromSchemaTemplate(ctx context.Context, path string, driver docsqlite.Driver) {
-	if driver != DefaultSQLiteDriver() {
+	if driver != corestore.DefaultSQLiteDriver() {
 		return
 	}
 	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {

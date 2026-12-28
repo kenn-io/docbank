@@ -12,8 +12,8 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 )
 
 var changesAfter string
@@ -29,7 +29,7 @@ var changesCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		err = printChanges(cmd.OutOrStdout(), cmd.ErrOrStderr(), changesJSON, func(receive func(store.VaultChange) error) (string, error) {
+		err = printChanges(cmd.OutOrStdout(), cmd.ErrOrStderr(), changesJSON, func(receive func(corestore.VaultChange) error) (string, error) {
 			return c.WatchChanges(ctx, changesAfter, changesFollow, nil, receive)
 		})
 		if changesFollow && ctx.Err() != nil && cmd.Context().Err() == nil && errors.Is(err, context.Canceled) {
@@ -39,9 +39,9 @@ var changesCmd = &cobra.Command{
 	},
 }
 
-func printChanges(w, stderr io.Writer, asJSON bool, watch func(func(store.VaultChange) error) (string, error)) error {
+func printChanges(w, stderr io.Writer, asJSON bool, watch func(func(corestore.VaultChange) error) (string, error)) error {
 	encoder := jsontext.NewEncoder(w)
-	cursor, err := watch(func(change store.VaultChange) error {
+	cursor, err := watch(func(change corestore.VaultChange) error {
 		if asJSON {
 			return json.MarshalEncode(encoder, change)
 		}

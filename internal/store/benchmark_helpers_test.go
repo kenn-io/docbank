@@ -3,11 +3,12 @@ package store
 import (
 	"context"
 	"database/sql"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 // bulkBenchmarkFileVersionsTx copies a file into revision-1 nodes with shared
 // content. New node IDs follow lastNodeID; version IDs match the sequence.
-func bulkBenchmarkFileVersionsTx(ctx context.Context, tx *sql.Tx, source Node, lastNodeID int64, count int) error {
+func bulkBenchmarkFileVersionsTx(ctx context.Context, tx *sql.Tx, source corestore.Node, lastNodeID int64, count int) error {
 	_, err := tx.ExecContext(ctx, `WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<$1)
 		INSERT INTO nodes (id,parent_id,name,kind,current_version_id,revision,created_at,modified_at)
 		SELECT $2+i,parent_id,printf('seed-%d.txt',i),kind,

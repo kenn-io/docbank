@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func indexedPhotoRun(t *testing.T, count, seconds int) (imageEmbeddingCatalogFixture, []string) {
@@ -28,18 +29,18 @@ func TestPhotoStackNewestComponentBoundsHistoryReads(t *testing.T) {
 	t.Parallel()
 	f, ids := indexedPhotoRun(t, 30, 20)
 	last := ids[len(ids)-1]
-	vectors, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
+	vectors, err := f.s.NewPhotoStackVectorReader(t.Context(), f.s.DB)
 	require.NoError(t, err)
-	frames, err := f.s.photoStackFrames(t.Context(), f.s.db, []string{last}, false, "")
+	frames, err := f.s.PhotoStackFrames(t.Context(), f.s.DB, []string{last}, false, "")
 	require.NoError(t, err)
-	pager, err := newPhotoStackPager(t.Context(), f.s.db, photoBrowseScope{match: compiledQueryFragment{sql: "1=1"}}, 2, true, "", vectors)
+	pager, err := photostore.NewPhotoStackPager(t.Context(), f.s.DB, photostore.PhotoBrowseScope{Match: photostore.CompiledQueryFragment{SQL: "1=1"}}, 2, true, "", vectors)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, pager.Close()) }()
 	hydrated := 0
-	vectors.onHydrate = func(count int) { hydrated += count }
-	component, err := pager.component(t.Context(), frames[last])
+	vectors.OnHydrate = func(count int) { hydrated += count }
+	component, err := pager.Component(t.Context(), frames[last])
 	require.NoError(t, err)
-	require.Len(t, component.frames, 1)
-	require.Equal(t, last, component.frames[0].AssetID)
+	require.Len(t, component.Frames, 1)
+	require.Equal(t, last, component.Frames[0].AssetID)
 	require.LessOrEqual(t, hydrated, 7, "resolving the newest stack must hydrate only the 120-second window at 20-second spacing")
 }

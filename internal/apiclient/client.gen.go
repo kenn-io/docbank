@@ -15,6 +15,7 @@ import (
 	bundle "go.kenn.io/docbank/document/bundle"
 	redaction "go.kenn.io/docbank/document/redaction"
 	api "go.kenn.io/docbank/internal/api"
+	auditstore "go.kenn.io/docbank/internal/auditstore"
 	backupapp "go.kenn.io/docbank/internal/backupapp"
 	config "go.kenn.io/docbank/internal/config"
 	ingest "go.kenn.io/docbank/internal/ingest"
@@ -23,8 +24,13 @@ import (
 	mailbox "go.kenn.io/docbank/internal/mailbox"
 	pdfproduction "go.kenn.io/docbank/internal/pdfproduction"
 	pdfstamp "go.kenn.io/docbank/internal/pdfstamp"
+	peoplestore "go.kenn.io/docbank/internal/peoplestore"
+	photostore "go.kenn.io/docbank/internal/photostore"
 	processing "go.kenn.io/docbank/internal/processing"
+	processingstore "go.kenn.io/docbank/internal/processingstore"
+	productionstore "go.kenn.io/docbank/internal/productionstore"
 	query "go.kenn.io/docbank/internal/query"
+	querystore "go.kenn.io/docbank/internal/querystore"
 	store "go.kenn.io/docbank/internal/store"
 	vaultrecord "go.kenn.io/docbank/internal/vaultrecord"
 	report "go.kenn.io/docbank/report"
@@ -32538,7 +32544,7 @@ type GetKataContextErrorResponseApplicationProblemPlusJSON503 api.Error
 
 type GetKataContextErrorResponseApplicationProblemPlusJSON504 api.Error
 
-type RegisterMailboxArchiveResponse = store.MailboxArchive
+type RegisterMailboxArchiveResponse = productionstore.MailboxArchive
 
 type RegisterMailboxArchiveErrorResponse = Error
 
@@ -32546,17 +32552,17 @@ type ListUnfinishedMailboxContainersResponse []MailboxContainer
 
 type ListUnfinishedMailboxContainersErrorResponse = Error
 
-type BeginMailboxContainerResponse = store.MailboxContainer
+type BeginMailboxContainerResponse = productionstore.MailboxContainer
 
 type BeginMailboxContainerErrorResponse = Error
 
 type AbortMailboxContainerErrorResponse = Error
 
-type GetMailboxContainerResponse = store.MailboxContainer
+type GetMailboxContainerResponse = productionstore.MailboxContainer
 
 type GetMailboxContainerErrorResponse = Error
 
-type UploadMailboxChunkResponse = store.MailboxChunk
+type UploadMailboxChunkResponse = productionstore.MailboxChunk
 
 type UploadMailboxChunkErrorResponse = Error
 
@@ -32564,7 +32570,7 @@ type PreviewMailboxContainerResponse = mailbox.Preview
 
 type PreviewMailboxContainerErrorResponse = Error
 
-type SealMailboxContainerResponse = store.MailboxContainer
+type SealMailboxContainerResponse = productionstore.MailboxContainer
 
 type SealMailboxContainerErrorResponse = Error
 
@@ -32572,11 +32578,11 @@ type ListMailboxJobsResponse []MailboxJob
 
 type ListMailboxJobsErrorResponse = Error
 
-type BeginMailboxJobResponse = store.MailboxJob
+type BeginMailboxJobResponse = productionstore.MailboxJob
 
 type BeginMailboxJobErrorResponse = Error
 
-type GetMailboxJobResponse = store.MailboxJob
+type GetMailboxJobResponse = productionstore.MailboxJob
 
 type GetMailboxJobErrorResponse = Error
 
@@ -32590,11 +32596,11 @@ type MailboxOccurrencesResponse []MailboxOccurrence
 
 type MailboxOccurrencesErrorResponse = Error
 
-type ResumeMailboxJobResponse = store.MailboxJob
+type ResumeMailboxJobResponse = productionstore.MailboxJob
 
 type ResumeMailboxJobErrorResponse = Error
 
-type TransferMailboxEMLResponse = store.MailboxTransferReceipt
+type TransferMailboxEMLResponse = productionstore.MailboxTransferReceipt
 
 type TransferMailboxEMLErrorResponse = Error
 
@@ -32812,7 +32818,7 @@ type GetPackageContainerResponse = api.PackageContainer
 
 type GetPackageContainerErrorResponse = Error
 
-type UploadPackageChunkResponse = store.MailboxChunk
+type UploadPackageChunkResponse = productionstore.MailboxChunk
 
 type UploadPackageChunkErrorResponse = Error
 
@@ -32932,15 +32938,15 @@ type PageInventoryResponseJSON = api.PageInventoryResponse
 
 type PageInventoryErrorResponse = Error
 
-type CreatePageRenderJobResponse = store.PageRenderJob
+type CreatePageRenderJobResponse = processingstore.PageRenderJob
 
 type CreatePageRenderJobErrorResponse = Error
 
-type GetPageRenderJobResponse = store.PageRenderJob
+type GetPageRenderJobResponse = processingstore.PageRenderJob
 
 type GetPageRenderJobErrorResponse = Error
 
-type CancelPageRenderJobResponse = store.PageRenderJob
+type CancelPageRenderJobResponse = processingstore.PageRenderJob
 
 type CancelPageRenderJobErrorResponse = Error
 
@@ -33116,7 +33122,7 @@ type UnhidePhotoAssetResponse = api.PhotoAsset
 
 type UnhidePhotoAssetErrorResponse = Error
 
-type EditPhotoAuthoredResponse = store.PhotoAuthoredReceipt
+type EditPhotoAuthoredResponse = photostore.PhotoAuthoredReceipt
 
 type EditPhotoAuthoredErrorResponse = Error
 
@@ -33124,15 +33130,15 @@ type PreparePhotoAuthoredResponse = api.PhotoAuthoredPreparation
 
 type PreparePhotoAuthoredErrorResponse = Error
 
-type DecidePhotoStackResponse = store.PhotoAuthoredReceipt
+type DecidePhotoStackResponse = photostore.PhotoAuthoredReceipt
 
 type DecidePhotoStackErrorResponse = Error
 
-type ResolvePhotoXMPResponse = store.PhotoAuthoredReceipt
+type ResolvePhotoXMPResponse = photostore.PhotoAuthoredReceipt
 
 type ResolvePhotoXMPErrorResponse = Error
 
-type UndoPhotoAuthoredResponse = store.PhotoAuthoredReceipt
+type UndoPhotoAuthoredResponse = photostore.PhotoAuthoredReceipt
 
 type UndoPhotoAuthoredErrorResponse = Error
 
@@ -33148,11 +33154,11 @@ type CreatePhotoCheckoutResponse = api.PhotoCheckoutCreateResult
 
 type CreatePhotoCheckoutErrorResponse = Error
 
-type EstimatePhotoCheckoutResponse = store.PhotoCheckoutEstimate
+type EstimatePhotoCheckoutResponse = photostore.PhotoCheckoutEstimate
 
 type EstimatePhotoCheckoutErrorResponse = Error
 
-type GetPhotoCheckoutResponse = store.PhotoCheckoutStatus
+type GetPhotoCheckoutResponse = photostore.PhotoCheckoutStatus
 
 type GetPhotoCheckoutErrorResponse = Error
 
@@ -33164,7 +33170,7 @@ type RebindPhotoCheckoutResponse = api.PhotoCheckoutCreateResult
 
 type RebindPhotoCheckoutErrorResponse = Error
 
-type RetirePhotoCheckoutResponse = store.PhotoCheckout
+type RetirePhotoCheckoutResponse = photostore.PhotoCheckout
 
 type RetirePhotoCheckoutErrorResponse = Error
 
@@ -33176,31 +33182,31 @@ type UndoPhotoFaceDecisionResponse = api.PhotoFaceDecisionResult
 
 type UndoPhotoFaceDecisionErrorResponse = Error
 
-type GetPhotoHiddenStateResponse = store.PhotoHiddenState
+type GetPhotoHiddenStateResponse = photostore.PhotoHiddenState
 
 type GetPhotoHiddenStateErrorResponse = Error
 
-type ChangePhotoHiddenResponse = store.PhotoHiddenState
+type ChangePhotoHiddenResponse = photostore.PhotoHiddenState
 
 type ChangePhotoHiddenErrorResponse = Error
 
-type DisablePhotoHiddenResponse = store.PhotoHiddenState
+type DisablePhotoHiddenResponse = photostore.PhotoHiddenState
 
 type DisablePhotoHiddenErrorResponse = Error
 
-type LockPhotoHiddenResponse = store.PhotoHiddenState
+type LockPhotoHiddenResponse = photostore.PhotoHiddenState
 
 type LockPhotoHiddenErrorResponse = Error
 
-type ResetPhotoHiddenResponse = store.PhotoHiddenState
+type ResetPhotoHiddenResponse = photostore.PhotoHiddenState
 
 type ResetPhotoHiddenErrorResponse = Error
 
-type SetupPhotoHiddenResponse = store.PhotoHiddenState
+type SetupPhotoHiddenResponse = photostore.PhotoHiddenState
 
 type SetupPhotoHiddenErrorResponse = Error
 
-type UnlockPhotoHiddenResponse = store.PhotoHiddenState
+type UnlockPhotoHiddenResponse = photostore.PhotoHiddenState
 
 type UnlockPhotoHiddenErrorResponse = Error
 
@@ -33216,15 +33222,15 @@ type PromotePhotoNodeResponse = api.PhotoAsset
 
 type PromotePhotoNodeErrorResponse = Error
 
-type ListPersonFacePreviewsResponse = store.PersonFacePreviewPage
+type ListPersonFacePreviewsResponse = photostore.PersonFacePreviewPage
 
 type ListPersonFacePreviewsErrorResponse = Error
 
-type PreflightPhotoRejectsResponse = store.PhotoRejectsPreflight
+type PreflightPhotoRejectsResponse = photostore.PhotoRejectsPreflight
 
 type PreflightPhotoRejectsErrorResponse = Error
 
-type MovePhotoRejectsResponse = store.PhotoRejectsMoved
+type MovePhotoRejectsResponse = photostore.PhotoRejectsMoved
 
 type MovePhotoRejectsErrorResponse = Error
 
@@ -33240,7 +33246,7 @@ type GroupPhotoStacksResponseJSON = api.GroupPhotoStacksResponse
 
 type GroupPhotoStacksErrorResponse = Error
 
-type RespondPhotoSuggestionResponse = store.PhotoSuggestion
+type RespondPhotoSuggestionResponse = photostore.PhotoSuggestion
 
 type RespondPhotoSuggestionErrorResponse = Error
 
@@ -33558,7 +33564,7 @@ type SearchDocumentsResponse = api.DocumentSearchReport
 
 type SearchDocumentsErrorResponse = Error
 
-type ListTermReportHistoryResponse = store.TermReportHistoryPage
+type ListTermReportHistoryResponse = querystore.TermReportHistoryPage
 
 type ListTermReportHistoryErrorResponse = Error
 
@@ -34039,7 +34045,7 @@ type BatchTagTarget = api.BatchTagTarget
 
 type BatesAllocation = api.BatesAllocation
 
-type BatesArtifactPage = store.BatesArtifactPage
+type BatesArtifactPage = productionstore.BatesArtifactPage
 
 type BatesCandidate = api.BatesCandidate
 
@@ -34111,7 +34117,7 @@ type CollectionQuality = api.CollectionQuality
 
 type CollectionQualitySummary = api.CollectionQualitySummary
 
-type CollectionSnapshotRepresentation = store.CollectionSnapshotRepresentation
+type CollectionSnapshotRepresentation = querystore.CollectionSnapshotRepresentation
 
 type ContentReference = api.ContentReference
 
@@ -34418,7 +34424,7 @@ type ExportJobList = api.ExportJobList
 
 type FaceBox = document.FaceBox
 
-type FaceCandidate = store.FaceCandidate
+type FaceCandidate = photostore.FaceCandidate
 
 type FaceCandidateDecisionRequest = api.FaceCandidateDecisionRequest
 
@@ -34428,7 +34434,7 @@ type FaceCandidatePage = api.FaceCandidatePage
 
 type FaceSetupApplyRequest = api.FaceSetupApplyRequest
 
-type FaceSuggestionFace = store.FaceSuggestionFace
+type FaceSuggestionFace = photostore.FaceSuggestionFace
 
 type FactDiagnostic = api.FactDiagnostic
 
@@ -34573,35 +34579,35 @@ type Locator = report.Locator
 
 type LookupPhotoFlagsRequest = api.LookupPhotoFlagsRequest
 
-type MailboxArchive = store.MailboxArchive
+type MailboxArchive = productionstore.MailboxArchive
 
 type MailboxArchiveInput = api.MailboxArchiveInput
 
-type MailboxChunk = store.MailboxChunk
+type MailboxChunk = productionstore.MailboxChunk
 
-type MailboxContainer = store.MailboxContainer
+type MailboxContainer = productionstore.MailboxContainer
 
 type MailboxContainerInput = api.MailboxContainerInput
 
 type MailboxEvent = api.MailboxEvent
 
-type MailboxJob = store.MailboxJob
+type MailboxJob = productionstore.MailboxJob
 
 type MailboxJobInput = api.MailboxJobInput
 
-type MailboxLocation = store.MailboxLocation
+type MailboxLocation = productionstore.MailboxLocation
 
-type MailboxOccurrence = store.MailboxOccurrence
+type MailboxOccurrence = productionstore.MailboxOccurrence
 
 type MailboxResumeInput = api.MailboxResumeInput
 
-type MailboxSettings = store.MailboxSettings
+type MailboxSettings = productionstore.MailboxSettings
 
 type MailboxSettingsInput = api.MailboxSettingsInput
 
-type MailboxTransferReceipt = store.MailboxTransferReceipt
+type MailboxTransferReceipt = productionstore.MailboxTransferReceipt
 
-type MailboxTransferRequest = store.MailboxTransferRequest
+type MailboxTransferRequest = productionstore.MailboxTransferRequest
 
 type MediaAcquisitionGrantBody = api.MediaAcquisitionGrantBody
 
@@ -34762,7 +34768,7 @@ type PDFRedactionUnit = redaction.Unit
 
 type PackageBrowseVolume = api.PackageBrowseVolume
 
-type PackageCommittedReceipt = store.PackageCommittedReceipt
+type PackageCommittedReceipt = productionstore.PackageCommittedReceipt
 
 type PackageContainer = api.PackageContainer
 
@@ -34794,7 +34800,7 @@ type PackageImportRequest = api.PackageImportRequest
 
 type PackageLabelCandidatePage = api.PackageLabelCandidatePage
 
-type PackageLabelRow = store.PackageLabelRow
+type PackageLabelRow = productionstore.PackageLabelRow
 
 type PackageMember = api.PackageMember
 
@@ -34812,33 +34818,33 @@ type PackageRecord = api.PackageRecord
 
 type PackageSummary = api.PackageSummary
 
-type PackageTimelineInput = store.PackageTimelineInput
+type PackageTimelineInput = productionstore.PackageTimelineInput
 
 type PackageTimelineInputPage = api.PackageTimelineInputPage
 
 type PackageVolume = api.PackageVolume
 
-type PageBinding = store.PageBinding
+type PageBinding = processingstore.PageBinding
 
 type PageFrameV1 = document.PageFrameV1
 
-type PageFrameView = store.PageFrameView
+type PageFrameView = processingstore.PageFrameView
 
 type PageImageV1 = document.PageImageV1
 
-type PageInventory = store.PageInventory
+type PageInventory = processingstore.PageInventory
 
 type PageInventoryResponse = api.PageInventoryResponse
 
-type PageJobRequest = store.PageJobRequest
+type PageJobRequest = processingstore.PageJobRequest
 
 type PageRational = document.PageRational
 
 type PageRecipeV1 = document.PageRecipeV1
 
-type PageRecipeView = store.PageRecipeView
+type PageRecipeView = processingstore.PageRecipeView
 
-type PageRenderJob = store.PageRenderJob
+type PageRenderJob = processingstore.PageRenderJob
 
 type PageRenderRequest = api.PageRenderRequest
 
@@ -34872,9 +34878,9 @@ type PersonExternalIdentity = api.PersonExternalIdentity
 
 type PersonExternalUID = api.PersonExternalUID
 
-type PersonFacePreview = store.PersonFacePreview
+type PersonFacePreview = photostore.PersonFacePreview
 
-type PersonFacePreviewPage = store.PersonFacePreviewPage
+type PersonFacePreviewPage = photostore.PersonFacePreviewPage
 
 type PersonFilter = query.PersonFilter
 
@@ -34908,7 +34914,7 @@ type PhotoAuthored = vaultrecord.PhotoAuthored
 
 type PhotoAuthoredEditRequest = api.PhotoAuthoredEditRequest
 
-type PhotoAuthoredEditTarget = store.PhotoAuthoredEditTarget
+type PhotoAuthoredEditTarget = photostore.PhotoAuthoredEditTarget
 
 type PhotoAuthoredPatch = vaultrecord.PhotoAuthoredPatch
 
@@ -34916,13 +34922,13 @@ type PhotoAuthoredPreparation = api.PhotoAuthoredPreparation
 
 type PhotoAuthoredPrepareRequest = api.PhotoAuthoredPrepareRequest
 
-type PhotoAuthoredReceipt = store.PhotoAuthoredReceipt
+type PhotoAuthoredReceipt = photostore.PhotoAuthoredReceipt
 
 type PhotoAuthoredSnapshot = vaultrecord.PhotoAuthoredSnapshot
 
 type PhotoBestShotProposal = document.PhotoBestShotProposal
 
-type PhotoBestShotResponse = store.PhotoBestShotResponse
+type PhotoBestShotResponse = photostore.PhotoBestShotResponse
 
 type PhotoBrowsePage = api.PhotoBrowsePage
 
@@ -34930,27 +34936,27 @@ type PhotoBrowseRequest = api.PhotoBrowseRequest
 
 type PhotoBrowseRow = api.PhotoBrowseRow
 
-type PhotoCheckout = store.PhotoCheckout
+type PhotoCheckout = photostore.PhotoCheckout
 
 type PhotoCheckoutCreateRequest = api.PhotoCheckoutCreateRequest
 
 type PhotoCheckoutCreateResult = api.PhotoCheckoutCreateResult
 
-type PhotoCheckoutEntry = store.PhotoCheckoutEntry
+type PhotoCheckoutEntry = photostore.PhotoCheckoutEntry
 
-type PhotoCheckoutEstimate = store.PhotoCheckoutEstimate
+type PhotoCheckoutEstimate = photostore.PhotoCheckoutEstimate
 
 type PhotoCheckoutList = api.PhotoCheckoutList
 
 type PhotoCheckoutRebindRequest = api.PhotoCheckoutRebindRequest
 
-type PhotoCheckoutSelection = store.PhotoCheckoutSelection
+type PhotoCheckoutSelection = photostore.PhotoCheckoutSelection
 
-type PhotoCheckoutSkip = store.PhotoCheckoutSkip
+type PhotoCheckoutSkip = photostore.PhotoCheckoutSkip
 
-type PhotoCheckoutStatus = store.PhotoCheckoutStatus
+type PhotoCheckoutStatus = photostore.PhotoCheckoutStatus
 
-type PhotoCheckoutYears = store.PhotoCheckoutYears
+type PhotoCheckoutYears = photostore.PhotoCheckoutYears
 
 type PhotoCheckpointHeader struct {
 	FormatVersion int64      `json:"formatVersion"`
@@ -34967,7 +34973,7 @@ type PhotoDescription = document.PhotoDescription
 
 type PhotoExportSelection = bundle.PhotoExportSelection
 
-type PhotoFace = store.PhotoFace
+type PhotoFace = processingstore.PhotoFace
 
 type PhotoFaceDecisionRequest = api.PhotoFaceDecisionRequest
 
@@ -34975,7 +34981,7 @@ type PhotoFaceDecisionResult = api.PhotoFaceDecisionResult
 
 type PhotoFacePage = api.PhotoFacePage
 
-type PhotoFacePerson = store.PhotoFacePerson
+type PhotoFacePerson = photostore.PhotoFacePerson
 
 type PhotoFaceReport = document.PhotoFaceReport
 
@@ -34983,13 +34989,13 @@ type PhotoFaceResult = api.PhotoFaceResult
 
 type PhotoFile = api.PhotoFile
 
-type PhotoFlagRow = store.PhotoFlagRow
+type PhotoFlagRow = photostore.PhotoFlagRow
 
 type PhotoFlagsResponse = api.PhotoFlagsResponse
 
 type PhotoHiddenPasscodeRequest = api.PhotoHiddenPasscodeRequest
 
-type PhotoHiddenState = store.PhotoHiddenState
+type PhotoHiddenState = photostore.PhotoHiddenState
 
 type PhotoImportCheckpoint struct {
 	Destination     string    `json:"destination"`
@@ -35002,11 +35008,11 @@ type PhotoImportCheckpoint struct {
 
 type PhotoImportStartRequest = api.PhotoImportStartRequest
 
-type PhotoKeywordDelta = store.PhotoKeywordDelta
+type PhotoKeywordDelta = photostore.PhotoKeywordDelta
 
-type PhotoKeywordEdit = store.PhotoKeywordEdit
+type PhotoKeywordEdit = photostore.PhotoKeywordEdit
 
-type PhotoKeywordNode = store.PhotoKeywordNode
+type PhotoKeywordNode = photostore.PhotoKeywordNode
 
 type PhotoMapRow = api.PhotoMapRow
 
@@ -35016,7 +35022,7 @@ type PhotoMapRowPreviewsStruct struct {
 
 type PhotoPersonAssertion = api.PhotoPersonAssertion
 
-type PhotoPreparedTarget = store.PhotoPreparedTarget
+type PhotoPreparedTarget = photostore.PhotoPreparedTarget
 
 type PhotoPreviewSlot = api.PhotoPreviewSlot
 
@@ -35024,21 +35030,21 @@ type PhotoPreviewSlots = api.PhotoPreviewSlots
 
 type PhotoQualitySignals = document.PhotoQualitySignals
 
-type PhotoRejectMember = store.PhotoRejectMember
+type PhotoRejectMember = photostore.PhotoRejectMember
 
-type PhotoRejectMixed = store.PhotoRejectMixed
+type PhotoRejectMixed = photostore.PhotoRejectMixed
 
-type PhotoRejectTarget = store.PhotoRejectTarget
+type PhotoRejectTarget = photostore.PhotoRejectTarget
 
-type PhotoRejectsMoved = store.PhotoRejectsMoved
+type PhotoRejectsMoved = photostore.PhotoRejectsMoved
 
-type PhotoRejectsPreflight = store.PhotoRejectsPreflight
+type PhotoRejectsPreflight = photostore.PhotoRejectsPreflight
 
 type PhotoRejectsRequest = api.PhotoRejectsRequest
 
 type PhotoRenderProfile = bundle.PhotoRenderProfile
 
-type PhotoRepresentativeChange = store.PhotoRepresentativeChange
+type PhotoRepresentativeChange = auditstore.PhotoRepresentativeChange
 
 type PhotoSettings = api.PhotoSettings
 
@@ -35048,9 +35054,9 @@ type PhotoStack = api.PhotoStack
 
 type PhotoStackDecisionRequest = api.PhotoStackDecisionRequest
 
-type PhotoSuggestion = store.PhotoSuggestion
+type PhotoSuggestion = photostore.PhotoSuggestion
 
-type PhotoSuggestionResponse = store.PhotoSuggestionResponse
+type PhotoSuggestionResponse = photostore.PhotoSuggestionResponse
 
 type PhotoTimeline = api.PhotoTimeline
 
@@ -35058,9 +35064,9 @@ type PhotoTimelineRequest = api.PhotoTimelineRequest
 
 type PhotoXMPResolveRequest = api.PhotoXMPResolveRequest
 
-type PhotoXMPRow = store.PhotoXMPRow
+type PhotoXMPRow = photostore.PhotoXMPRow
 
-type PhotoXMPState = store.PhotoXMPState
+type PhotoXMPState = photostore.PhotoXMPState
 
 type Plan = bundle.Plan
 
@@ -35617,7 +35623,7 @@ type Source = bundle.Source
 
 type SourceMetadata = api.SourceMetadata
 
-type SourceMetadataAttachmentFacts = store.SourceMetadataAttachmentFacts
+type SourceMetadataAttachmentFacts = peoplestore.SourceMetadataAttachmentFacts
 
 type SourceMetadataFieldV1 = document.SourceMetadataFieldV1
 
@@ -35707,11 +35713,11 @@ type TelemetryEventProperties = api.TelemetryEventProperties
 
 type Term = report.Term
 
-type TermReportHistory = store.TermReportHistory
+type TermReportHistory = querystore.TermReportHistory
 
-type TermReportHistoryPage = store.TermReportHistoryPage
+type TermReportHistoryPage = querystore.TermReportHistoryPage
 
-type TermReportSelectionItem = store.TermReportSelectionItem
+type TermReportSelectionItem = querystore.TermReportSelectionItem
 
 type TextCitation = document.TextCitation
 

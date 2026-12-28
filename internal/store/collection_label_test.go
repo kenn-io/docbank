@@ -7,6 +7,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestCollectionLabelFence(t *testing.T) {
@@ -20,8 +23,8 @@ func TestCollectionLabelFence(t *testing.T) {
 
 	initial, err := s.CollectionLabel(ctx, run.ID())
 	require.NoError(t, err)
-	assert.Equal(t, CollectionLabel{
-		IngestID: run.ID(), Revision: 1, UpdatedAt: run.record.StartedAt,
+	assert.Equal(t, querystore.CollectionLabel{
+		IngestID: run.ID(), Revision: 1, UpdatedAt: run.Record.StartedAt,
 	}, initial)
 
 	name := "Review set"
@@ -30,7 +33,7 @@ func TestCollectionLabelFence(t *testing.T) {
 	require.Equal(t, int64(2), label.Revision)
 	other := "Changed set"
 	_, err = s.SetCollectionLabel(ctx, run.ID(), 1, &other)
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	current, err := s.CollectionLabel(ctx, run.ID())
 	require.NoError(t, err)
 	require.Equal(t, label, current)
@@ -69,7 +72,7 @@ func TestCollectionLabelValidationAndCaseSensitiveUniqueness(t *testing.T) {
 	require.NoError(t, err)
 	collision := "Café records"
 	_, err = s.SetCollectionLabel(t.Context(), second.ID(), 2, &collision)
-	require.ErrorIs(t, err, ErrExists)
+	require.ErrorIs(t, err, corestore.ErrExists)
 
 	spaced := "  kept spaces  "
 	cleared, err := s.SetCollectionLabel(t.Context(), first.ID(), 2, nil)
@@ -89,7 +92,7 @@ func TestCollectionLabelNoOpClearAndRetainedEmptyAuthority(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), virtual.Revision)
 	var rows int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM collection_labels`).Scan(&rows))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM collection_labels`).Scan(&rows))
 	assert.Zero(t, rows)
 
 	name := "Review set"
@@ -101,7 +104,7 @@ func TestCollectionLabelNoOpClearAndRetainedEmptyAuthority(t *testing.T) {
 
 	page, err := s.CollectionMembers(t.Context(), run.ID(), 10, 0)
 	require.NoError(t, err)
-	mustTrash(t, s, page.Items[0].Node.ID, UnconditionalRev)
+	mustTrash(t, s, page.Items[0].Node.ID, corestore.UnconditionalRev)
 	collections, total, err := s.Collections(t.Context(), 100, 0)
 	require.NoError(t, err)
 	assert.Empty(t, collections)
@@ -120,7 +123,7 @@ func TestCollectionLabelNoOpClearAndRetainedEmptyAuthority(t *testing.T) {
 	assert.Zero(t, emptyPage.Total)
 	assert.Empty(t, emptyPage.Items)
 	_, err = s.SetCollectionLabel(t.Context(), other.ID(), 1, &name)
-	require.ErrorIs(t, err, ErrExists,
+	require.ErrorIs(t, err, corestore.ErrExists,
 		"a retained empty collection keeps its non-null label unique")
 
 	cleared, err := s.SetCollectionLabel(t.Context(), run.ID(), created.Revision, nil)
@@ -134,22 +137,22 @@ func TestCollectionLabelNoOpClearAndRetainedEmptyAuthority(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, name, *reused.Label)
 	_, err = s.CollectionLabel(t.Context(), "not-a-uuid")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestCollectionLabelRejectsArbitraryEmptyIngest(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	run := mustIngestRun(t, s, "cli", "No committed documents")
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-		_, err := s.ensureIngestRunTx(t.Context(), tx, run)
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+		_, err := s.EnsureIngestRunTx(t.Context(), tx, run)
 		return err
 	}))
 
 	_, err := s.CollectionLabel(t.Context(), run.ID())
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.SetCollectionLabel(t.Context(), run.ID(), 1, new("Invented"))
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestCollectionLabelTimestampNeverMovesBackward(t *testing.T) {
@@ -159,7 +162,7 @@ func TestCollectionLabelTimestampNeverMovesBackward(t *testing.T) {
 	created, err := s.SetCollectionLabel(t.Context(), run.ID(), 1, new("First"))
 	require.NoError(t, err)
 	const future = "2099-01-02T03:04:05.000000000Z"
-	mustExec(t, s.db, `UPDATE collection_labels SET updated_at=? WHERE ingest_id=?`, future, run.ID())
+	mustExec(t, s.DB, `UPDATE collection_labels SET updated_at=? WHERE ingest_id=?`, future, run.ID())
 
 	updated, err := s.SetCollectionLabel(t.Context(), run.ID(), created.Revision, new("Second"))
 	require.NoError(t, err)
@@ -172,7 +175,7 @@ func TestCollectionLabelFirstWriteRaceHasOneWinner(t *testing.T) {
 	run := createCollectionRun(t, s, "note.txt", "a1")
 	names := []string{"First", "Second"}
 	errs := make([]error, 2)
-	labels := make([]CollectionLabel, 2)
+	labels := make([]querystore.CollectionLabel, 2)
 	var start sync.WaitGroup
 	start.Add(1)
 	var workers sync.WaitGroup
@@ -193,7 +196,7 @@ func TestCollectionLabelFirstWriteRaceHasOneWinner(t *testing.T) {
 		if errs[i] == nil {
 			winners++
 			assert.Equal(t, int64(2), labels[i].Revision)
-		} else if assert.ErrorIs(t, errs[i], ErrStaleRevision) {
+		} else if assert.ErrorIs(t, errs[i], corestore.ErrStaleRevision) {
 			stale++
 		}
 	}
@@ -212,13 +215,13 @@ func TestBeginIngestWithLabelPublishesAtomically(t *testing.T) {
 	second, err := s.BeginIngestWithLabel(t.Context(), "cli", "Collision", &name)
 	require.NoError(t, err)
 	var unpublished int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM ingests WHERE id=?`, second.ID()).Scan(&unpublished))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM ingests WHERE id=?`, second.ID()).Scan(&unpublished))
 	assert.Zero(t, unpublished, "preparing a labeled run grants no database authority")
 	_, _, err = s.IngestFile(t.Context(), second, s.RootID(), "second.txt", fakeHash("b2"),
 		8, "text/plain", "/synthetic/second.txt", "")
-	require.ErrorIs(t, err, ErrExists)
+	require.ErrorIs(t, err, corestore.ErrExists)
 	var ingests, nodes, blobs int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT COUNT(*) FROM ingests WHERE id=?),
 		(SELECT COUNT(*) FROM nodes WHERE name='second.txt'),
 		(SELECT COUNT(*) FROM blobs WHERE hash=?)`, second.ID(), fakeHash("b2")).Scan(&ingests, &nodes, &blobs))
@@ -235,7 +238,7 @@ func TestBeginIngestWithLabelPublishesAtomically(t *testing.T) {
 	label, err := s.CollectionLabel(t.Context(), third.ID())
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), label.Revision)
-	assert.Equal(t, third.record.StartedAt, label.UpdatedAt)
+	assert.Equal(t, third.Record.StartedAt, label.UpdatedAt)
 	require.Equal(t, initialName, *label.Label)
 
 	edited := "Edited label"
@@ -257,9 +260,9 @@ func TestBeginIngestWithLabelRejectsCallerSuppliedSourceKind(t *testing.T) {
 			_, err := s.BeginIngestWithLabel(
 				t.Context(), sourceKind, "Opaque", new("Hidden"),
 			)
-			require.ErrorIs(t, err, ErrInvalidCollectionLabel)
+			require.ErrorIs(t, err, querystore.ErrInvalidCollectionLabel)
 			var ingests, labels int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 				(SELECT COUNT(*) FROM ingests),
 				(SELECT COUNT(*) FROM collection_labels)`).Scan(&ingests, &labels))
 			require.Zero(t, ingests)
@@ -294,7 +297,7 @@ func TestCollectionLabelsRejectAllMutationsUnderAudit(t *testing.T) {
 	} {
 		t.Run(mutation.name, func(t *testing.T) {
 			_, err := s.SetCollectionLabel(t.Context(), mutation.ingestID, mutation.revision, mutation.label)
-			require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+			require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 		})
 	}
 
@@ -303,16 +306,16 @@ func TestCollectionLabelsRejectAllMutationsUnderAudit(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = s.IngestFile(t.Context(), run, s.RootID(), "rejected.txt", fakeHash("c3"),
 		3, "text/plain", "/synthetic/rejected.txt", "")
-	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 	var authority int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM ingests WHERE id=?`, run.ID()).Scan(&authority))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM ingests WHERE id=?`, run.ID()).Scan(&authority))
 	assert.Zero(t, authority)
 	current, err := s.CollectionLabel(t.Context(), retained.ID())
 	require.NoError(t, err)
 	require.Equal(t, name, *current.Label)
 }
 
-func createCollectionRun(t *testing.T, s *Store, fileName, hashSeed string) IngestRun {
+func createCollectionRun(t *testing.T, s *Store, fileName, hashSeed string) photostore.IngestRun {
 	t.Helper()
 	run := mustIngestRun(t, s, "cli", "Synthetic "+fileName)
 	_, _, err := s.IngestFile(t.Context(), run, s.RootID(), fileName, fakeHash(hashSeed),

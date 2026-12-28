@@ -16,7 +16,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
@@ -26,20 +31,20 @@ func TestSearchContentHydrationCancellation(t *testing.T) {
 	s := newTestStore(t)
 	node, err := s.CreateFile(t.Context(), s.RootID(), "report.txt", fakeHash("ab"), 7, "text/plain")
 	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
-		BlobHash: node.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "mercury",
+	require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
+		BlobHash: node.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "mercury",
 	}))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	queryer := &searchHydrationCancelQuerier{metadataQuerier: s.db, cancel: cancel}
-	hits, err := leadingContentHits(ctx, queryer, "mercury", ftsQuery("mercury"), "", nil, 2)
+	queryer := &searchHydrationCancelQuerier{MetadataQuerier: s.DB, cancel: cancel}
+	hits, err := querystore.LeadingContentHits(ctx, queryer, "mercury", querystore.FTSQuery("mercury"), "", nil, 2)
 	require.ErrorIs(t, err, context.Canceled)
 	require.ErrorContains(t, err, "loading content hits")
 	require.Nil(t, hits)
 }
 
 type searchHydrationCancelQuerier struct {
-	metadataQuerier
+	corestore.MetadataQuerier
 
 	cancel context.CancelFunc
 }
@@ -48,7 +53,7 @@ func (q *searchHydrationCancelQuerier) QueryContext(ctx context.Context, query s
 	if strings.Contains(query, "FROM json_each(?) page") {
 		q.cancel()
 	}
-	return q.metadataQuerier.QueryContext(ctx, query, args...)
+	return q.MetadataQuerier.QueryContext(ctx, query, args...)
 }
 
 func checkSimilarSharedRowsExpandMembershipBeforeSourceExclusion(t *testing.T, open func(*testing.T) *Store) {
@@ -56,7 +61,7 @@ func checkSimilarSharedRowsExpandMembershipBeforeSourceExclusion(t *testing.T, o
 	t.Parallel()
 	s, sourceVersion, profile, sourceAttachment := seedEmbeddingCatalog(t, open(t))
 	var buildID string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT build_id FROM rendition_attachments WHERE attachment_id=$1`, sourceAttachment).Scan(&buildID))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT build_id FROM rendition_attachments WHERE attachment_id=$1`, sourceAttachment).Scan(&buildID))
 	sourceNode, err := s.ContentVersionByID(t.Context(), sourceVersion)
 	require.NoError(t, err)
 	versions := []string{sourceVersion}
@@ -64,16 +69,16 @@ func checkSimilarSharedRowsExpandMembershipBeforeSourceExclusion(t *testing.T, o
 	for _, name := range []string{"same-a.pdf", "same-b.pdf"} {
 		node, err := s.CreateFile(t.Context(), s.RootID(), name, catalogSourceHash, 20, "application/pdf")
 		require.NoError(t, err)
-		attachment := RenditionAttachmentRecord{ID: testSHA256([]byte(name)), VaultID: s.VaultID(), ContentVersionID: node.CurrentVersionID, BuildID: buildID, Profile: profile, AttachedAt: embeddingCatalogTime}
+		attachment := processingstore.RenditionAttachmentRecord{ID: testSHA256([]byte(name)), VaultID: s.VaultID(), ContentVersionID: node.CurrentVersionID, BuildID: buildID, Profile: profile, AttachedAt: embeddingCatalogTime}
 		require.NoError(t, publishAttachmentForTest(t, s, attachment))
 		versions, attachments = append(versions, node.CurrentVersionID), append(attachments, attachment.ID)
 	}
-	var records []EmbeddingSetRecord
+	var records []processingstore.EmbeddingSetRecord
 	for i, version := range versions {
 		record := embeddingSetFixture(t.Context(), s, version, profile.Fingerprint, document.EmbeddingInputRenditionChunk, "chunk", attachments[i])
 		require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-		require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{FencingToken: 1,
-			Key: EmbeddingHeadKey{ContentVersionID: version, BindingID: "chunk", InputKind: record.InputKind}, SetID: record.ID,
+		require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{FencingToken: 1,
+			Key: processingstore.EmbeddingHeadKey{ContentVersionID: version, BindingID: "chunk", InputKind: record.InputKind}, SetID: record.ID,
 			VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime}))
 		records = append(records, record)
 	}
@@ -86,7 +91,7 @@ func checkSimilarSharedRowsExpandMembershipBeforeSourceExclusion(t *testing.T, o
 		neighbors = append(neighbors, vectorindex.Neighbor{SetID: records[0].VectorSet.ID, InputKey: input.ID, InputChecksum: input.RenderedChecksum, Score: 0.8})
 	}
 	t.Run("ordinary search keeps every document sharing a chunk", func(t *testing.T) {
-		opts := SearchOptions{ContentVersionIDs: versions}
+		opts := querystore.SearchOptions{ContentVersionIDs: versions}
 		ordinary, err := s.ResolveSemanticCandidates(t.Context(), profile.Fingerprint, "chunk", records[0].InputKind,
 			records[0].VectorSpace.ID, source.ManifestChecksum, neighbors, 10, opts, nil)
 		require.NoError(t, err)
@@ -112,11 +117,11 @@ func checkSimilarSharedRowsExpandMembershipBeforeSourceExclusion(t *testing.T, o
 		}
 	})
 	t.Run("selected builds keep every selected document sharing a chunk", func(t *testing.T) {
-		selectedBuilds := make([]SearchSelectedBuild, len(versions))
+		selectedBuilds := make([]querystore.SearchSelectedBuild, len(versions))
 		for i, version := range versions {
-			selectedBuilds[i] = SearchSelectedBuild{ContentVersionID: version, BuildID: buildID}
+			selectedBuilds[i] = querystore.SearchSelectedBuild{ContentVersionID: version, BuildID: buildID}
 		}
-		selectedOptions := SearchOptions{SelectedBuilds: selectedBuilds}
+		selectedOptions := querystore.SearchOptions{SelectedBuilds: selectedBuilds}
 		limited, err := s.ResolveSemanticCandidates(t.Context(), profile.Fingerprint, "chunk", records[0].InputKind,
 			records[0].VectorSpace.ID, source.ManifestChecksum, neighbors, 1, selectedOptions, nil)
 		require.NoError(t, err)
@@ -134,24 +139,24 @@ func checkSimilarSharedRowsExpandMembershipBeforeSourceExclusion(t *testing.T, o
 		require.False(t, all.Truncated)
 	})
 	resolution, err := s.ResolveSimilarCandidates(t.Context(), profile.Fingerprint, "chunk", records[0].InputKind,
-		records[0].VectorSpace.ID, source.ManifestChecksum, neighbors, 1, SearchOptions{ContentVersionIDs: versions}, SimilarSource{NodeID: sourceNode.NodeID, ContentVersionID: sourceVersion})
+		records[0].VectorSpace.ID, source.ManifestChecksum, neighbors, 1, querystore.SearchOptions{ContentVersionIDs: versions}, querystore.SimilarSource{NodeID: sourceNode.NodeID, ContentVersionID: sourceVersion})
 	require.NoError(t, err)
 	require.Len(t, resolution.Candidates, 1)
 	assert.Equal(t, versions[1], resolution.Candidates[0].ContentVersionID)
 	assert.Equal(t, 1, resolution.Candidates[0].DuplicateCount, "duplicate_count=1")
 	t.Log("duplicate_count=1 after shared row expansion and source exclusion")
 	assert.False(t, resolution.Truncated)
-	_, rows, _, err := s.semanticSearchAuthorityFence(t.Context(), profile.Fingerprint, "chunk", records[0].InputKind, records[0].VectorSpace.ID, SearchOptions{ContentVersionIDs: versions}, nil)
+	_, rows, _, err := s.SemanticSearchAuthorityFence(t.Context(), profile.Fingerprint, "chunk", records[0].InputKind, records[0].VectorSpace.ID, querystore.SearchOptions{ContentVersionIDs: versions}, nil)
 	require.NoError(t, err)
 	assert.Len(t, rows, len(neighbors), "only scoring rows are deduplicated")
 	t.Run("shared inputs load only requested identities", func(t *testing.T) {
 		require.Len(t, neighbors, 2)
-		tx, err := s.db.BeginTx(t.Context(), nil)
+		tx, err := s.DB.BeginTx(t.Context(), nil)
 		require.NoError(t, err)
 		defer func() { require.NoError(t, tx.Rollback()) }()
 		for i := range 2 {
-			keys := semanticNeighborKeys(neighbors[i : i+1])
-			members, err := s.loadSemanticMemberships(t.Context(), tx, profile.Fingerprint, "chunk", records[0].InputKind, records[0].VectorSpace.ID, SearchOptions{}, keys)
+			keys := querystore.SemanticNeighborKeys(neighbors[i : i+1])
+			members, err := s.LoadSemanticMemberships(t.Context(), tx, profile.Fingerprint, "chunk", records[0].InputKind, records[0].VectorSpace.ID, querystore.SearchOptions{}, keys)
 			require.NoError(t, err)
 			require.Len(t, members, 1, "a neighbor must not load the other inputs in its set")
 			require.Len(t, members[keys[0]], 3, "all document memberships of the requested row survive")
@@ -159,30 +164,30 @@ func checkSimilarSharedRowsExpandMembershipBeforeSourceExclusion(t *testing.T, o
 	})
 	copyVersion, err := s.ContentVersionByID(t.Context(), versions[2])
 	require.NoError(t, err)
-	_, _, err = s.Trash(t.Context(), copyVersion.NodeID, UnconditionalRev)
+	_, _, err = s.Trash(t.Context(), copyVersion.NodeID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	current, err := s.CaptureVectorIndexSource(t.Context(), records[0].VectorSpace.ID)
 	require.NoError(t, err)
 	resolution, err = s.ResolveSimilarCandidates(t.Context(), profile.Fingerprint, "chunk", records[0].InputKind,
-		records[0].VectorSpace.ID, current.ManifestChecksum, neighbors, 1, SearchOptions{ContentVersionIDs: versions}, SimilarSource{NodeID: sourceNode.NodeID, ContentVersionID: sourceVersion})
+		records[0].VectorSpace.ID, current.ManifestChecksum, neighbors, 1, querystore.SearchOptions{ContentVersionIDs: versions}, querystore.SimilarSource{NodeID: sourceNode.NodeID, ContentVersionID: sourceVersion})
 	require.NoError(t, err)
 	require.Len(t, resolution.Candidates, 1)
 	assert.Zero(t, resolution.Candidates[0].DuplicateCount, "trashed copies do not contribute")
 	copyVersion, err = s.ContentVersionByID(t.Context(), versions[1])
 	require.NoError(t, err)
-	_, _, err = s.ReplaceContent(t.Context(), copyVersion.NodeID, UnconditionalRev, fakeHash("replacement"), 1, "application/pdf")
+	_, _, err = s.ReplaceContent(t.Context(), copyVersion.NodeID, corestore.UnconditionalRev, fakeHash("replacement"), 1, "application/pdf")
 	require.NoError(t, err)
 	current, err = s.CaptureVectorIndexSource(t.Context(), records[0].VectorSpace.ID)
 	require.NoError(t, err)
 	resolution, err = s.ResolveSimilarCandidates(t.Context(), profile.Fingerprint, "chunk", records[0].InputKind,
-		records[0].VectorSpace.ID, current.ManifestChecksum, neighbors, 1, SearchOptions{ContentVersionIDs: versions}, SimilarSource{NodeID: sourceNode.NodeID, ContentVersionID: sourceVersion})
+		records[0].VectorSpace.ID, current.ManifestChecksum, neighbors, 1, querystore.SearchOptions{ContentVersionIDs: versions}, querystore.SimilarSource{NodeID: sourceNode.NodeID, ContentVersionID: sourceVersion})
 	require.NoError(t, err)
 	assert.Empty(t, resolution.Candidates, "historical versions in the fence do not contribute")
-	_, _, err = s.Trash(t.Context(), sourceNode.NodeID, UnconditionalRev)
+	_, _, err = s.Trash(t.Context(), sourceNode.NodeID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	_, err = s.ResolveSimilarCandidates(t.Context(), profile.Fingerprint, "chunk", records[0].InputKind,
-		records[0].VectorSpace.ID, source.ManifestChecksum, neighbors, 1, SearchOptions{ContentVersionIDs: versions}, SimilarSource{NodeID: sourceNode.NodeID, ContentVersionID: sourceVersion})
-	require.ErrorIs(t, err, ErrProcessingSourceFenceStaleVersion)
+		records[0].VectorSpace.ID, source.ManifestChecksum, neighbors, 1, querystore.SearchOptions{ContentVersionIDs: versions}, querystore.SimilarSource{NodeID: sourceNode.NodeID, ContentVersionID: sourceVersion})
+	require.ErrorIs(t, err, processingstore.ErrProcessingSourceFenceStaleVersion)
 }
 
 func checkSimilarDuplicateGroupUsesHighestScoringRepresentative(t *testing.T, open func(*testing.T) *Store) {
@@ -192,18 +197,18 @@ func checkSimilarDuplicateGroupUsesHighestScoringRepresentative(t *testing.T, op
 	sourceNode, err := s.ContentVersionByID(t.Context(), sourceVersion)
 	require.NoError(t, err)
 	var secondVersion string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT version_id FROM content_versions WHERE version_id<>$1 AND blob_hash=$2 LIMIT 1`, sourceVersion, catalogSourceHash).Scan(&secondVersion))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT version_id FROM content_versions WHERE version_id<>$1 AND blob_hash=$2 LIMIT 1`, sourceVersion, catalogSourceHash).Scan(&secondVersion))
 	third, err := s.CreateFile(t.Context(), s.RootID(), "third.txt", catalogSourceHash, 20, "text/plain")
 	require.NoError(t, err)
 	versions := []string{sourceVersion, secondVersion, third.CurrentVersionID}
 	scores := []float64{0.1, 0.2, 0.9}
-	var records []EmbeddingSetRecord
+	var records []processingstore.EmbeddingSetRecord
 	var neighbors []vectorindex.Neighbor
 	for i, version := range versions {
 		record := embeddingSetFixture(t.Context(), s, version, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 		require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-		require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{FencingToken: 1,
-			Key: EmbeddingHeadKey{ContentVersionID: version, BindingID: "optional", InputKind: record.InputKind}, SetID: record.ID,
+		require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{FencingToken: 1,
+			Key: processingstore.EmbeddingHeadKey{ContentVersionID: version, BindingID: "optional", InputKind: record.InputKind}, SetID: record.ID,
 			VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime}))
 		records = append(records, record)
 		neighbors = append(neighbors, vectorindex.Neighbor{SetID: record.VectorSet.ID, InputKey: version,
@@ -214,7 +219,7 @@ func checkSimilarDuplicateGroupUsesHighestScoringRepresentative(t *testing.T, op
 	require.NoError(t, err)
 	resolution, err := s.ResolveSimilarCandidates(t.Context(), profile.Fingerprint, "optional", records[0].InputKind,
 		records[0].VectorSpace.ID, source.ManifestChecksum, neighbors, 1,
-		SearchOptions{ContentVersionIDs: versions}, SimilarSource{NodeID: sourceNode.NodeID, ContentVersionID: sourceVersion})
+		querystore.SearchOptions{ContentVersionIDs: versions}, querystore.SimilarSource{NodeID: sourceNode.NodeID, ContentVersionID: sourceVersion})
 	require.NoError(t, err)
 	require.Len(t, resolution.Candidates, 1)
 	assert.Equal(t, third.ID, resolution.Candidates[0].NodeID)
@@ -227,8 +232,8 @@ func checkSimilarDuplicateGroupUsesHighestScoringRepresentative(t *testing.T, op
 	// The source PDF can be compared against a result scope containing only text.
 	scoped, err := s.ResolveSimilarCandidates(t.Context(), profile.Fingerprint, "optional", records[0].InputKind,
 		records[0].VectorSpace.ID, source.ManifestChecksum, neighbors, 1,
-		SearchOptions{ContentVersionIDs: versions, MIMEType: "text/plain"},
-		SimilarSource{NodeID: sourceNode.NodeID, ContentVersionID: sourceVersion})
+		querystore.SearchOptions{ContentVersionIDs: versions, MIMEType: "text/plain"},
+		querystore.SimilarSource{NodeID: sourceNode.NodeID, ContentVersionID: sourceVersion})
 	require.NoError(t, err)
 	require.Len(t, scoped.Candidates, 1)
 	assert.Equal(t, third.ID, scoped.Candidates[0].NodeID)
@@ -241,12 +246,12 @@ func checkSimilarMissingHeadBeforeLeaseAndSourceFenceBeforeCoverage(t *testing.T
 	s, version, profile, _ := seedEmbeddingCatalog(t, open(t))
 	content, err := s.ContentVersionByID(t.Context(), version)
 	require.NoError(t, err)
-	source := SimilarSource{NodeID: content.NodeID, ContentVersionID: version}
-	_, err = s.AcquireSimilarSearchAuthority(t.Context(), profile.Fingerprint, "optional", "similar-test", time.Now(), time.Minute, SearchOptions{ContentVersionIDs: []string{version}}, source)
-	require.ErrorIs(t, err, ErrSimilarSourceUnavailable, "missing head before absent index")
+	source := querystore.SimilarSource{NodeID: content.NodeID, ContentVersionID: version}
+	_, err = s.AcquireSimilarSearchAuthority(t.Context(), profile.Fingerprint, "optional", "similar-test", time.Now(), time.Minute, querystore.SearchOptions{ContentVersionIDs: []string{version}}, source)
+	require.ErrorIs(t, err, querystore.ErrSimilarSourceUnavailable, "missing head before absent index")
 	t.Log("missing head: unavailable before index lease")
-	_, err = s.AcquireSimilarSearchAuthority(t.Context(), profile.Fingerprint, "optional", "similar-test", time.Now(), time.Minute, SearchOptions{}, source)
-	require.ErrorIs(t, err, ErrInvalidProcessingSourceFence)
+	_, err = s.AcquireSimilarSearchAuthority(t.Context(), profile.Fingerprint, "optional", "similar-test", time.Now(), time.Minute, querystore.SearchOptions{}, source)
+	require.ErrorIs(t, err, processingstore.ErrInvalidProcessingSourceFence)
 }
 
 func checkSimilarOrdinarySemanticSearchPreservesIdenticalDocuments(t *testing.T, open func(*testing.T) *Store) {
@@ -254,21 +259,21 @@ func checkSimilarOrdinarySemanticSearchPreservesIdenticalDocuments(t *testing.T,
 	t.Parallel()
 	s, first, profile, _ := seedEmbeddingCatalog(t, open(t))
 	var second string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT version_id FROM content_versions WHERE version_id<>$1 AND blob_hash=$2 LIMIT 1`, first, catalogSourceHash).Scan(&second))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT version_id FROM content_versions WHERE version_id<>$1 AND blob_hash=$2 LIMIT 1`, first, catalogSourceHash).Scan(&second))
 	var neighbors []vectorindex.Neighbor
 	var space string
 	for _, version := range []string{first, second} {
 		record := embeddingSetFixture(t.Context(), s, version, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 		require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-		require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{FencingToken: 1,
-			Key: EmbeddingHeadKey{ContentVersionID: version, BindingID: "optional", InputKind: record.InputKind}, SetID: record.ID,
+		require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{FencingToken: 1,
+			Key: processingstore.EmbeddingHeadKey{ContentVersionID: version, BindingID: "optional", InputKind: record.InputKind}, SetID: record.ID,
 			VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime}))
 		space = record.VectorSpace.ID
 		neighbors = append(neighbors, vectorindex.Neighbor{SetID: record.VectorSet.ID, InputKey: version, InputChecksum: record.InputGeneration.Inputs[0].RenderedChecksum, Score: 1})
 	}
 	source, err := s.CaptureVectorIndexSource(t.Context(), space)
 	require.NoError(t, err)
-	result, err := s.ResolveSemanticCandidates(t.Context(), profile.Fingerprint, "optional", document.EmbeddingInputOriginalFile, space, source.ManifestChecksum, neighbors, 20, SearchOptions{ContentVersionIDs: []string{first, second}}, nil)
+	result, err := s.ResolveSemanticCandidates(t.Context(), profile.Fingerprint, "optional", document.EmbeddingInputOriginalFile, space, source.ManifestChecksum, neighbors, 20, querystore.SearchOptions{ContentVersionIDs: []string{first, second}}, nil)
 	require.NoError(t, err)
 	require.Len(t, result.Candidates, 2, "ordinary search preserves duplicate content")
 	t.Log("duplicate rows remain separate in ordinary semantic search")
@@ -291,7 +296,7 @@ func TestResolveSemanticCandidatesCollapsesPhotoDuplicatesBeforeLimit(t *testing
 			t.Parallel()
 			f := newImageEmbeddingCatalogFixture(t)
 			s, profile := f.s, f.request.Profile
-			var nodes []Node
+			var nodes []corestore.Node
 			if tc.indexed == "all" {
 				for _, file := range []struct{ name, hash string }{
 					{"duplicate-a.jpg", catalogSourceHash},
@@ -310,20 +315,20 @@ func TestResolveSemanticCandidatesCollapsesPhotoDuplicatesBeforeLimit(t *testing
 				indexed, err := s.CreateFile(t.Context(), s.RootID(), "newer-indexed.jpg",
 					catalogSourceHash, int64(len(catalogBlobContents[catalogSourceHash])), "image/jpeg")
 				require.NoError(t, err)
-				_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET modified_at=? WHERE id=?`,
+				_, err = s.DB.ExecContext(t.Context(), `UPDATE nodes SET modified_at=? WHERE id=?`,
 					"2026-01-01T00:00:00.000000000Z", older.ID)
 				require.NoError(t, err)
-				_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET modified_at=? WHERE id=?`,
+				_, err = s.DB.ExecContext(t.Context(), `UPDATE nodes SET modified_at=? WHERE id=?`,
 					"2026-01-02T00:00:00.000000000Z", indexed.ID)
 				require.NoError(t, err)
-				nodes = []Node{older, indexed}
+				nodes = []corestore.Node{older, indexed}
 			}
 
 			indexedNodes := nodes
 			if tc.indexed == "later" {
 				indexedNodes = nodes[1:]
 			}
-			var records []EmbeddingSetRecord
+			var records []processingstore.EmbeddingSetRecord
 			var neighbors []vectorindex.Neighbor
 			for index, node := range indexedNodes {
 				record, _ := f.forNode(t, node).publish(t)
@@ -336,12 +341,12 @@ func TestResolveSemanticCandidatesCollapsesPhotoDuplicatesBeforeLimit(t *testing
 			}
 			source, err := s.CaptureVectorIndexSource(t.Context(), records[0].VectorSpace.ID)
 			require.NoError(t, err)
-			scope := PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "lexical",
+			scope := photostore.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "lexical",
 				Sort: query.Sort{Field: "name", Direction: "asc"}}}
 			lexicalQuery := scope.Query
 			lexicalQuery.Filters.CollapseDuplicates = true
-			options := SearchOptions{PhotoScope: &scope, PhotoLexicalQuery: &lexicalQuery}
-			_, annRows, _, err := s.semanticSearchAuthorityFence(t.Context(), profile.Fingerprint,
+			options := querystore.SearchOptions{PhotoScope: &scope, PhotoLexicalQuery: &lexicalQuery}
+			_, annRows, _, err := s.SemanticSearchAuthorityFence(t.Context(), profile.Fingerprint,
 				records[0].BindingID, records[0].InputKind, records[0].VectorSpace.ID, options, nil)
 			require.NoError(t, err)
 			wantInputKeys := make([]string, 0, len(tc.wantNodeNames))
@@ -389,20 +394,20 @@ func checkResolveAndRevalidateSemanticCandidatesRespectScopeAndReportCoverage(t 
 	version, err := s.ContentVersionByID(t.Context(), versionID)
 	require.NoError(t, err)
 	excerpt := strings.Repeat("界", 512)
-	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
+	require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 		BlobHash: version.BlobHash, Extractor: "failed-extractor", ExtractorVersion: 1,
-		Status: ExtractionFailed, Error: "synthetic extraction failure",
+		Status: processingstore.ExtractionFailed, Error: "synthetic extraction failure",
 	}))
-	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
+	require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 		BlobHash: version.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: excerpt + " beyond the excerpt limit",
+		Status: processingstore.ExtractionOK, Text: excerpt + " beyond the excerpt limit",
 	}))
 	record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint,
 		document.EmbeddingInputOriginalFile, "optional", "")
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-	require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
+	require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
 		FencingToken: 1,
-		Key: EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID,
+		Key: processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID,
 			InputKind: record.InputKind}, SetID: record.ID, VectorSpaceID: record.VectorSpace.ID,
 		ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 	}))
@@ -417,10 +422,10 @@ func checkResolveAndRevalidateSemanticCandidatesRespectScopeAndReportCoverage(t 
 		[]vectorindex.Neighbor{{
 			SetID: record.VectorSet.ID, InputKey: versionID,
 			InputChecksum: record.InputGeneration.Inputs[0].RenderedChecksum, Score: 0.9}},
-		10, SearchOptions{MIMEType: "application/pdf"}, nil)
+		10, querystore.SearchOptions{MIMEType: "application/pdf"}, nil)
 	require.NoError(t, err)
 	assert.False(t, resolution.Truncated)
-	revalidation, err := s.RevalidateSearchCandidates(t.Context(), nil, SearchOptions{MIMEType: "application/pdf"}, profile.Fingerprint, record.BindingID)
+	revalidation, err := s.RevalidateSearchCandidates(t.Context(), nil, querystore.SearchOptions{MIMEType: "application/pdf"}, profile.Fingerprint, record.BindingID)
 	require.NoError(t, err)
 	require.NotNil(t, revalidation.Coverage)
 	assert.Equal(t, 3, revalidation.Coverage.ScopedDocuments)
@@ -436,7 +441,7 @@ func checkResolveAndRevalidateSemanticCandidatesRespectScopeAndReportCoverage(t 
 		[]vectorindex.Neighbor{{
 			SetID: record.VectorSet.ID, InputKey: versionID,
 			InputChecksum: record.InputGeneration.Inputs[0].RenderedChecksum, Score: 0.9}},
-		10, SearchOptions{MIMEType: "text/plain"}, nil)
+		10, querystore.SearchOptions{MIMEType: "text/plain"}, nil)
 	require.NoError(t, err)
 	assert.Empty(t, filtered.Candidates, "scope filters apply before the semantic document cutoff")
 
@@ -444,7 +449,7 @@ func checkResolveAndRevalidateSemanticCandidatesRespectScopeAndReportCoverage(t 
 		record.InputKind, record.VectorSpace.ID, source.ManifestChecksum,
 		[]vectorindex.Neighbor{{SetID: record.VectorSet.ID, InputKey: versionID,
 			InputChecksum: record.InputGeneration.Inputs[0].RenderedChecksum, Score: 0.9}},
-		1, SearchOptions{}, map[int64]struct{}{resolution.Candidates[0].NodeID: {}})
+		1, querystore.SearchOptions{}, map[int64]struct{}{resolution.Candidates[0].NodeID: {}})
 	require.NoError(t, err)
 	assert.Empty(t, filtered.Candidates, "refills exclude documents already considered for this search")
 	assert.False(t, filtered.Truncated)
@@ -455,15 +460,15 @@ func checkResolveAndRevalidateSemanticCandidatesIsolateSharedVectorSpaceAndCover
 	t.Parallel()
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
 	otherProfile := embeddingCatalogProfileVariant(t)
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-		return ensureProcessingProfileTx(t.Context(), tx, otherProfile, s.postgresSchema != "")
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+		return processingstore.EnsureProcessingProfileTx(t.Context(), tx, otherProfile, s.PostgresSchema != "")
 	}))
 	record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint,
 		document.EmbeddingInputOriginalFile, "optional", "")
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-	require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
+	require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
 		FencingToken: 1,
-		Key: EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID,
+		Key: processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID,
 			InputKind: record.InputKind}, SetID: record.ID, VectorSpaceID: record.VectorSpace.ID,
 		ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 	}))
@@ -482,11 +487,11 @@ func checkResolveAndRevalidateSemanticCandidatesIsolateSharedVectorSpaceAndCover
 		{"other input kind", profile.Fingerprint, "chunk", document.EmbeddingInputRenditionChunk, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, fingerprints, err := embeddingProfileBindingAuthority(t.Context(), s.db, test.profile, test.binding)
+			_, fingerprints, err := processingstore.EmbeddingProfileBindingAuthority(t.Context(), s.DB, test.profile, test.binding)
 			require.NoError(t, err)
 			require.Equal(t, record.VectorSpace.ID, fingerprints.VectorSpace[test.binding])
-			_, rows, _, err := s.semanticSearchAuthorityFence(t.Context(), test.profile,
-				test.binding, test.kind, record.VectorSpace.ID, SearchOptions{ContentVersionIDs: []string{versionID}}, nil)
+			_, rows, _, err := s.SemanticSearchAuthorityFence(t.Context(), test.profile,
+				test.binding, test.kind, record.VectorSpace.ID, querystore.SearchOptions{ContentVersionIDs: []string{versionID}}, nil)
 			require.NoError(t, err)
 			if test.want {
 				require.Len(t, rows, 1)
@@ -499,13 +504,13 @@ func checkResolveAndRevalidateSemanticCandidatesIsolateSharedVectorSpaceAndCover
 				record.VectorSpace.ID, source.ManifestChecksum, []vectorindex.Neighbor{{
 					SetID: record.VectorSet.ID, InputKey: versionID,
 					InputChecksum: record.InputGeneration.Inputs[0].RenderedChecksum, Score: 0.9,
-				}}, 1, SearchOptions{}, nil)
+				}}, 1, querystore.SearchOptions{}, nil)
 			require.NoError(t, err)
 			if test.want {
 				require.Len(t, result.Candidates, 1)
 				assert.Equal(t, record.ID, result.Candidates[0].EmbeddingSetID)
 			} else {
-				revalidation, err := s.RevalidateSearchCandidates(t.Context(), nil, SearchOptions{}, test.profile, test.binding)
+				revalidation, err := s.RevalidateSearchCandidates(t.Context(), nil, querystore.SearchOptions{}, test.profile, test.binding)
 				require.NoError(t, err)
 				require.NotNil(t, revalidation.Coverage)
 				assert.Zero(t, revalidation.Coverage.CompleteDocuments)
@@ -522,17 +527,17 @@ func checkResolveSemanticCandidatesRejectsStaleSourceManifest(t *testing.T, open
 	record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint,
 		document.EmbeddingInputOriginalFile, "optional", "")
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-	require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
+	require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
 		FencingToken: 1,
-		Key: EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID,
+		Key: processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID,
 			InputKind: record.InputKind}, SetID: record.ID, VectorSpaceID: record.VectorSpace.ID,
 		ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 	}))
 
 	_, err := s.ResolveSemanticCandidates(t.Context(), profile.Fingerprint, record.BindingID,
-		record.InputKind, record.VectorSpace.ID, strings.Repeat("f", 64), nil, 10, SearchOptions{}, nil)
+		record.InputKind, record.VectorSpace.ID, strings.Repeat("f", 64), nil, 10, querystore.SearchOptions{}, nil)
 
-	require.ErrorIs(t, err, ErrVectorIndexSourceStale)
+	require.ErrorIs(t, err, processingstore.ErrVectorIndexSourceStale)
 }
 
 func checkRevalidateSearchCandidatesPreservesOrderAtTheCandidateLimit(t *testing.T, open func(*testing.T) *Store) {
@@ -543,17 +548,17 @@ func checkRevalidateSearchCandidatesPreservesOrderAtTheCandidateLimit(t *testing
 	require.NoError(t, err)
 	second, err := s.CreateFile(t.Context(), s.RootID(), "second.txt", fakeHash("second"), 6, "text/plain")
 	require.NoError(t, err)
-	requested := make([]SearchCandidateIdentity, document.MaxRetrievalCandidateLimit)
+	requested := make([]querystore.SearchCandidateIdentity, document.MaxRetrievalCandidateLimit)
 	for i := range requested {
 		node := first
 		if i%2 == 0 {
 			node = second
 		}
-		requested[i] = SearchCandidateIdentity{NodeID: node.ID, ContentVersionID: node.CurrentVersionID,
-			Evidence: []SearchEvidenceIdentity{{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Kind: "node_name", NodeName: node.Name}}}
+		requested[i] = querystore.SearchCandidateIdentity{NodeID: node.ID, ContentVersionID: node.CurrentVersionID,
+			Evidence: []querystore.SearchEvidenceIdentity{{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Kind: "node_name", NodeName: node.Name}}}
 	}
 
-	revalidation, err := s.RevalidateSearchCandidates(t.Context(), requested, SearchOptions{}, "", "")
+	revalidation, err := s.RevalidateSearchCandidates(t.Context(), requested, querystore.SearchOptions{}, "", "")
 
 	require.NoError(t, err)
 	require.Len(t, revalidation.Candidates, len(requested))
@@ -574,37 +579,37 @@ func checkRevalidateSearchCandidatesRefreshesPathsAfterFiltering(t *testing.T, o
 	require.NoError(t, err)
 	second, err := s.CreateFile(ctx, parent.ID, "second.txt", fakeHash("second"), 6, "text/plain")
 	require.NoError(t, err)
-	a := SearchCandidateIdentity{NodeID: first.ID, ContentVersionID: first.CurrentVersionID,
-		Evidence: []SearchEvidenceIdentity{{NodeID: first.ID, ContentVersionID: first.CurrentVersionID, Kind: "node_name", NodeName: first.Name}}}
-	b := SearchCandidateIdentity{NodeID: second.ID, ContentVersionID: second.CurrentVersionID,
-		Evidence: []SearchEvidenceIdentity{{NodeID: second.ID, ContentVersionID: second.CurrentVersionID, Kind: "node_name", NodeName: second.Name}}}
+	a := querystore.SearchCandidateIdentity{NodeID: first.ID, ContentVersionID: first.CurrentVersionID,
+		Evidence: []querystore.SearchEvidenceIdentity{{NodeID: first.ID, ContentVersionID: first.CurrentVersionID, Kind: "node_name", NodeName: first.Name}}}
+	b := querystore.SearchCandidateIdentity{NodeID: second.ID, ContentVersionID: second.CurrentVersionID,
+		Evidence: []querystore.SearchEvidenceIdentity{{NodeID: second.ID, ContentVersionID: second.CurrentVersionID, Kind: "node_name", NodeName: second.Name}}}
 	// Expanded query variants can read the same node before and after a rename.
 	stale := a
-	stale.Evidence = []SearchEvidenceIdentity{{NodeID: first.ID, ContentVersionID: first.CurrentVersionID, Kind: "node_name", NodeName: "renamed.txt"},
+	stale.Evidence = []querystore.SearchEvidenceIdentity{{NodeID: first.ID, ContentVersionID: first.CurrentVersionID, Kind: "node_name", NodeName: "renamed.txt"},
 		{NodeID: first.ID, ContentVersionID: first.CurrentVersionID, Kind: "node_name", NodeName: first.Name}}
 	missing := a
 	missing.NodeID = second.ID + 100
-	requested := []SearchCandidateIdentity{stale, b, missing, a, a}
-	_, _, err = s.Move(ctx, parent.ID, s.RootID(), "moved", UnconditionalRev)
+	requested := []querystore.SearchCandidateIdentity{stale, b, missing, a, a}
+	_, _, err = s.Move(ctx, parent.ID, s.RootID(), "moved", corestore.UnconditionalRev)
 	require.NoError(t, err)
 
-	result, err := s.RevalidateSearchCandidates(ctx, requested, SearchOptions{}, "", "")
+	result, err := s.RevalidateSearchCandidates(ctx, requested, querystore.SearchOptions{}, "", "")
 	require.NoError(t, err)
-	require.Equal(t, []RevalidatedSearchCandidate{
+	require.Equal(t, []querystore.RevalidatedSearchCandidate{
 		{SearchCandidateIdentity: b, Path: "/moved/second.txt"},
 		{SearchCandidateIdentity: a, Path: "/moved/first.txt"},
 		{SearchCandidateIdentity: a, Path: "/moved/first.txt"},
 	}, result.Candidates)
 
-	result, err = s.RevalidateSearchCandidates(ctx, requested[:3], SearchOptions{}, "", "")
+	result, err = s.RevalidateSearchCandidates(ctx, requested[:3], querystore.SearchOptions{}, "", "")
 	require.NoError(t, err)
-	require.Equal(t, []RevalidatedSearchCandidate{
+	require.Equal(t, []querystore.RevalidatedSearchCandidate{
 		{SearchCandidateIdentity: b, Path: "/moved/second.txt"},
 	}, result.Candidates)
 
-	_, _, err = s.Trash(ctx, parent.ID, UnconditionalRev)
+	_, _, err = s.Trash(ctx, parent.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
-	result, err = s.RevalidateSearchCandidates(ctx, requested, SearchOptions{}, "", "")
+	result, err = s.RevalidateSearchCandidates(ctx, requested, querystore.SearchOptions{}, "", "")
 	require.NoError(t, err)
 	require.Empty(t, result.Candidates)
 }
@@ -617,26 +622,26 @@ func checkRevalidateSearchCandidatesAppliesCurrentScopeAndBlobEvidence(t *testin
 	require.NoError(t, err)
 	pdf, err := s.CreateFile(t.Context(), s.RootID(), "paper.pdf", fakeHash("pdf"), 3, "application/pdf")
 	require.NoError(t, err)
-	requested := []SearchCandidateIdentity{
+	requested := []querystore.SearchCandidateIdentity{
 		{NodeID: text.ID, ContentVersionID: text.CurrentVersionID,
-			Evidence: []SearchEvidenceIdentity{{NodeID: text.ID, ContentVersionID: text.CurrentVersionID, Kind: "content_blob", BlobHash: text.BlobHash}}},
+			Evidence: []querystore.SearchEvidenceIdentity{{NodeID: text.ID, ContentVersionID: text.CurrentVersionID, Kind: "content_blob", BlobHash: text.BlobHash}}},
 		{NodeID: pdf.ID, ContentVersionID: pdf.CurrentVersionID,
-			Evidence: []SearchEvidenceIdentity{{NodeID: pdf.ID, ContentVersionID: pdf.CurrentVersionID, Kind: "content_blob", BlobHash: pdf.BlobHash}}},
+			Evidence: []querystore.SearchEvidenceIdentity{{NodeID: pdf.ID, ContentVersionID: pdf.CurrentVersionID, Kind: "content_blob", BlobHash: pdf.BlobHash}}},
 	}
 
 	revalidation, err := s.RevalidateSearchCandidates(t.Context(), requested,
-		SearchOptions{MIMEType: "application/pdf"}, "", "")
+		querystore.SearchOptions{MIMEType: "application/pdf"}, "", "")
 
 	require.NoError(t, err)
 	require.Len(t, revalidation.Candidates, 1)
 	assert.Equal(t, pdf.ID, revalidation.Candidates[0].NodeID)
 	requested[1].Evidence[0].BlobHash = fakeHash("stale-pdf")
-	revalidation, err = s.RevalidateSearchCandidates(t.Context(), requested, SearchOptions{}, "", "")
+	revalidation, err = s.RevalidateSearchCandidates(t.Context(), requested, querystore.SearchOptions{}, "", "")
 	require.NoError(t, err)
 	require.Len(t, revalidation.Candidates, 1)
 	assert.Equal(t, text.ID, revalidation.Candidates[0].NodeID)
 	requested[1].Evidence[0].BlobHash = ""
-	revalidation, err = s.RevalidateSearchCandidates(t.Context(), requested, SearchOptions{}, "", "")
+	revalidation, err = s.RevalidateSearchCandidates(t.Context(), requested, querystore.SearchOptions{}, "", "")
 	require.NoError(t, err)
 	require.Len(t, revalidation.Candidates, 1, "content evidence without a hash must be discarded")
 	assert.Equal(t, text.ID, revalidation.Candidates[0].NodeID)
@@ -644,15 +649,15 @@ func checkRevalidateSearchCandidatesAppliesCurrentScopeAndBlobEvidence(t *testin
 	require.NoError(t, err)
 	tagged, err := s.AssignTag(t.Context(), tag.ID, text.ID, text.Revision)
 	require.NoError(t, err)
-	revalidation, err = s.RevalidateSearchCandidates(t.Context(), requested[:1], SearchOptions{}, "", "")
+	revalidation, err = s.RevalidateSearchCandidates(t.Context(), requested[:1], querystore.SearchOptions{}, "", "")
 	require.NoError(t, err)
 	require.Len(t, revalidation.Candidates, 1, "a tag edit must not discard current content evidence")
-	nameMatch := SearchCandidateIdentity{NodeID: text.ID, ContentVersionID: text.CurrentVersionID,
-		Evidence: []SearchEvidenceIdentity{{NodeID: text.ID, ContentVersionID: text.CurrentVersionID, Kind: "node_name", NodeName: text.Name}}}
+	nameMatch := querystore.SearchCandidateIdentity{NodeID: text.ID, ContentVersionID: text.CurrentVersionID,
+		Evidence: []querystore.SearchEvidenceIdentity{{NodeID: text.ID, ContentVersionID: text.CurrentVersionID, Kind: "node_name", NodeName: text.Name}}}
 	_, _, err = s.Move(t.Context(), text.ID, s.RootID(), "renamed.txt", tagged.Node.Revision)
 	require.NoError(t, err)
 	revalidation, err = s.RevalidateSearchCandidates(t.Context(),
-		[]SearchCandidateIdentity{requested[0], nameMatch}, SearchOptions{}, "", "")
+		[]querystore.SearchCandidateIdentity{requested[0], nameMatch}, querystore.SearchOptions{}, "", "")
 	require.NoError(t, err)
 	require.Len(t, revalidation.Candidates, 1, "a rename must discard only the stale name match")
 	assert.Equal(t, requested[0], revalidation.Candidates[0].SearchCandidateIdentity)
@@ -666,20 +671,20 @@ func TestRevalidateSearchCandidatesRechecksPhotoMetadataMatch(t *testing.T) {
 		captioned := browsePhotoNode(t, s, "plain.jpg", browseHash("captioned"), "image/jpeg")
 		named := browsePhotoNode(t, s, "sunset-b.jpg", browseHash("named"), "image/jpeg")
 		file := mustPhotoAsset(t, s, captioned.ID).Files[0]
-		_, err := editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: file.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("sunset")}}})
+		_, err := editPhotoAuthored(t.Context(), s, []photostore.PhotoAuthoredTarget{{FileID: file.ID, Revision: file.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("sunset")}}})
 		require.NoError(t, err)
 		authored := snapshotTestQuery(t, `{"text":"sunset"}`)
-		opts := SearchOptions{PhotoScope: &PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`)}, PhotoLexicalQuery: &authored}
+		opts := querystore.SearchOptions{PhotoScope: &photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`)}, PhotoLexicalQuery: &authored}
 		hits, _, err := s.SearchExplainedLexicalCandidates(t.Context(), "sunset", 10, opts, false)
 		require.NoError(t, err)
 		require.Len(t, hits, 2)
-		requested := make([]SearchCandidateIdentity, 0, len(hits))
+		requested := make([]querystore.SearchCandidateIdentity, 0, len(hits))
 		for _, hit := range hits {
-			requested = append(requested, SearchCandidateIdentity{NodeID: hit.Node.ID, ContentVersionID: hit.Node.CurrentVersionID,
-				Evidence: []SearchEvidenceIdentity{{NodeID: hit.Node.ID, ContentVersionID: hit.Node.CurrentVersionID, Kind: "node_name", NodeName: hit.Node.Name}}})
+			requested = append(requested, querystore.SearchCandidateIdentity{NodeID: hit.Node.ID, ContentVersionID: hit.Node.CurrentVersionID,
+				Evidence: []querystore.SearchEvidenceIdentity{{NodeID: hit.Node.ID, ContentVersionID: hit.Node.CurrentVersionID, Kind: "node_name", NodeName: hit.Node.Name}}})
 		}
 		file = mustPhotoAsset(t, s, captioned.ID).Files[0]
-		_, err = editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: file.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("")}}})
+		_, err = editPhotoAuthored(t.Context(), s, []photostore.PhotoAuthoredTarget{{FileID: file.ID, Revision: file.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("")}}})
 		require.NoError(t, err)
 
 		revalidation, err := s.RevalidateSearchCandidates(t.Context(), requested, opts, "", "")
@@ -694,23 +699,23 @@ func TestRevalidateSearchCandidatesRechecksPhotoMetadataMatch(t *testing.T) {
 		matched := browsePhotoNode(t, s, "sunset.jpg", original.BlobHash, "image/jpeg")
 		other := browsePhotoNode(t, s, "sunset-other.jpg", browseHash("other"), "image/jpeg")
 		lexical := snapshotTestQuery(t, `{"text":"sunset","filters":{"collapse_duplicates":true}}`)
-		opts := SearchOptions{PhotoScope: &PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`)}, PhotoLexicalQuery: &lexical}
-		valid := SearchCandidateIdentity{NodeID: matched.ID, ContentVersionID: matched.CurrentVersionID,
-			Evidence: []SearchEvidenceIdentity{
+		opts := querystore.SearchOptions{PhotoScope: &photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`)}, PhotoLexicalQuery: &lexical}
+		valid := querystore.SearchCandidateIdentity{NodeID: matched.ID, ContentVersionID: matched.CurrentVersionID,
+			Evidence: []querystore.SearchEvidenceIdentity{
 				{NodeID: matched.ID, ContentVersionID: matched.CurrentVersionID, Kind: "node_name", NodeName: matched.Name},
 				{NodeID: original.ID, ContentVersionID: original.CurrentVersionID, Kind: "content_blob", BlobHash: original.BlobHash},
 			}}
-		wrongPhoto := SearchCandidateIdentity{NodeID: matched.ID, ContentVersionID: matched.CurrentVersionID,
-			Evidence: []SearchEvidenceIdentity{{NodeID: other.ID, ContentVersionID: other.CurrentVersionID, Kind: "node_name", NodeName: other.Name}}}
+		wrongPhoto := querystore.SearchCandidateIdentity{NodeID: matched.ID, ContentVersionID: matched.CurrentVersionID,
+			Evidence: []querystore.SearchEvidenceIdentity{{NodeID: other.ID, ContentVersionID: other.CurrentVersionID, Kind: "node_name", NodeName: other.Name}}}
 
-		result, err := s.RevalidateSearchCandidates(t.Context(), []SearchCandidateIdentity{valid, wrongPhoto}, opts, "", "")
+		result, err := s.RevalidateSearchCandidates(t.Context(), []querystore.SearchCandidateIdentity{valid, wrongPhoto}, opts, "", "")
 		require.NoError(t, err)
 		require.Len(t, result.Candidates, 1, "each source must be a current copy of the displayed photo")
 		require.Equal(t, valid, result.Candidates[0].SearchCandidateIdentity)
 
 		_, _, err = s.Trash(t.Context(), original.ID, original.Revision)
 		require.NoError(t, err)
-		result, err = s.RevalidateSearchCandidates(t.Context(), []SearchCandidateIdentity{valid}, opts, "", "")
+		result, err = s.RevalidateSearchCandidates(t.Context(), []querystore.SearchCandidateIdentity{valid}, opts, "", "")
 		require.NoError(t, err)
 		require.Empty(t, result.Candidates, "a live displayed photo must not hide stale evidence from another copy")
 	})
@@ -724,25 +729,25 @@ func TestRevalidateSearchCandidatesRequiresCurrentActiveRenditionEvidence(t *tes
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
 	generation, err := s.StageLexicalGeneration(t.Context(), hashVectorIndexTest("revalidation-lexical"))
 	require.NoError(t, err)
-	attachment := RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(),
+	attachment := processingstore.RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(),
 		ContentVersionID: versions[0], BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(t.Context(), attachment, RenditionHeadRecord{
+	require.NoError(t, s.PublishRenditionAndLexicalHeads(t.Context(), attachment, corestore.RenditionHeadRecord{
 		ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
 		AttachmentID: attachment.ID, PublishedAt: embeddingCatalogTime}, generation.ID))
 	var nodeID int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT n.id FROM nodes n JOIN content_versions cv
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT n.id FROM nodes n JOIN content_versions cv
 		ON cv.node_id=n.id WHERE cv.version_id=?`, versions[0]).Scan(&nodeID))
-	requested := []SearchCandidateIdentity{{NodeID: nodeID, ContentVersionID: versions[0],
-		Evidence: []SearchEvidenceIdentity{{NodeID: nodeID, ContentVersionID: versions[0], Kind: "rendition_segment", BuildID: build.ID,
+	requested := []querystore.SearchCandidateIdentity{{NodeID: nodeID, ContentVersionID: versions[0],
+		Evidence: []querystore.SearchEvidenceIdentity{{NodeID: nodeID, ContentVersionID: versions[0], Kind: "rendition_segment", BuildID: build.ID,
 			SegmentID: build.LexicalSegments[0].ID}}}}
 
-	revalidation, err := s.RevalidateSearchCandidates(t.Context(), requested, SearchOptions{}, "", "")
+	revalidation, err := s.RevalidateSearchCandidates(t.Context(), requested, querystore.SearchOptions{}, "", "")
 	require.NoError(t, err)
 	require.Len(t, revalidation.Candidates, 1)
 
-	_, err = s.db.ExecContext(t.Context(), `DELETE FROM rendition_lexical_heads`)
+	_, err = s.DB.ExecContext(t.Context(), `DELETE FROM rendition_lexical_heads`)
 	require.NoError(t, err)
-	revalidation, err = s.RevalidateSearchCandidates(t.Context(), requested, SearchOptions{}, "", "")
+	revalidation, err = s.RevalidateSearchCandidates(t.Context(), requested, querystore.SearchOptions{}, "", "")
 	require.NoError(t, err)
 	assert.Empty(t, revalidation.Candidates)
 }
@@ -753,23 +758,23 @@ func TestRevalidateSearchCandidatesRejectsStaleSemanticSourceAndHead(t *testing.
 	record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint,
 		document.EmbeddingInputOriginalFile, "optional", "")
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-	require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
-		Key: EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID,
+	require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
+		Key: processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID,
 			InputKind: record.InputKind}, SetID: record.ID, VectorSpaceID: record.VectorSpace.ID,
 		ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime, FencingToken: 1,
 	}))
 	source, err := s.CaptureVectorIndexSource(t.Context(), record.VectorSpace.ID)
 	require.NoError(t, err)
 	var nodeID int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT n.id FROM nodes n JOIN content_versions cv
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT n.id FROM nodes n JOIN content_versions cv
 		ON cv.node_id=n.id WHERE cv.version_id=?`, versionID).Scan(&nodeID))
-	requested := []SearchCandidateIdentity{{NodeID: nodeID, ContentVersionID: versionID,
-		Evidence: []SearchEvidenceIdentity{{NodeID: nodeID, ContentVersionID: versionID, Kind: "embedding", VectorSpaceID: record.VectorSpace.ID,
+	requested := []querystore.SearchCandidateIdentity{{NodeID: nodeID, ContentVersionID: versionID,
+		Evidence: []querystore.SearchEvidenceIdentity{{NodeID: nodeID, ContentVersionID: versionID, Kind: "embedding", VectorSpaceID: record.VectorSpace.ID,
 			EmbeddingSetID: record.ID, InputGenerationID: record.InputGeneration.ID,
 			InputID: record.InputGeneration.Inputs[0].ID, InputKind: record.InputKind,
 			SourceManifestChecksum: source.ManifestChecksum}}}}
 
-	revalidation, err := s.RevalidateSearchCandidates(t.Context(), requested, SearchOptions{},
+	revalidation, err := s.RevalidateSearchCandidates(t.Context(), requested, querystore.SearchOptions{},
 		profile.Fingerprint, record.BindingID)
 	require.NoError(t, err)
 	require.Len(t, revalidation.Candidates, 1)
@@ -777,11 +782,11 @@ func TestRevalidateSearchCandidatesRejectsStaleSemanticSourceAndHead(t *testing.
 	assert.Equal(t, 2, revalidation.Coverage.ScopedDocuments)
 	assert.Equal(t, 1, revalidation.Coverage.CompleteDocuments)
 
-	_, err = s.db.ExecContext(t.Context(), `DELETE FROM embedding_heads WHERE embedding_set_id=?`, record.ID)
+	_, err = s.DB.ExecContext(t.Context(), `DELETE FROM embedding_heads WHERE embedding_set_id=?`, record.ID)
 	require.NoError(t, err)
-	_, err = s.RevalidateSearchCandidates(t.Context(), requested, SearchOptions{},
+	_, err = s.RevalidateSearchCandidates(t.Context(), requested, querystore.SearchOptions{},
 		profile.Fingerprint, record.BindingID)
-	require.ErrorIs(t, err, ErrVectorIndexSourceStale)
+	require.ErrorIs(t, err, processingstore.ErrVectorIndexSourceStale)
 }
 
 func TestChunkSemanticCandidatesAndRevalidationCoverageTrackEvidenceChecksum(t *testing.T) {
@@ -790,8 +795,8 @@ func TestChunkSemanticCandidatesAndRevalidationCoverageTrackEvidenceChecksum(t *
 	record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint,
 		document.EmbeddingInputRenditionChunk, "chunk", attachmentID)
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-	require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
-		Key: EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID,
+	require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
+		Key: processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID,
 			InputKind: record.InputKind}, SetID: record.ID, VectorSpaceID: record.VectorSpace.ID,
 		ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime, FencingToken: 1,
 	}))
@@ -803,39 +808,39 @@ func TestChunkSemanticCandidatesAndRevalidationCoverageTrackEvidenceChecksum(t *
 
 	resolution, err := s.ResolveSemanticCandidates(t.Context(), profile.Fingerprint, record.BindingID,
 		record.InputKind, record.VectorSpace.ID, source.ManifestChecksum,
-		[]vectorindex.Neighbor{neighbor}, 10, SearchOptions{}, nil)
+		[]vectorindex.Neighbor{neighbor}, 10, querystore.SearchOptions{}, nil)
 	require.NoError(t, err)
 	require.Len(t, resolution.Candidates, 1)
 	assert.Empty(t, resolution.Candidates[0].Excerpt,
 		"retrieval resolves rendition-chunk text from the exact retained input")
 
 	var nodeID int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT n.id FROM nodes n JOIN content_versions cv
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT n.id FROM nodes n JOIN content_versions cv
 		ON cv.node_id=n.id WHERE cv.version_id=?`, versionID).Scan(&nodeID))
-	requested := []SearchCandidateIdentity{{NodeID: nodeID,
-		ContentVersionID: versionID, Evidence: []SearchEvidenceIdentity{{NodeID: nodeID, ContentVersionID: versionID, Kind: "embedding",
+	requested := []querystore.SearchCandidateIdentity{{NodeID: nodeID,
+		ContentVersionID: versionID, Evidence: []querystore.SearchEvidenceIdentity{{NodeID: nodeID, ContentVersionID: versionID, Kind: "embedding",
 			VectorSpaceID: record.VectorSpace.ID, EmbeddingSetID: record.ID,
 			InputGenerationID: record.InputGeneration.ID, InputID: record.InputGeneration.Inputs[0].ID,
 			InputKind: record.InputKind, SourceManifestChecksum: source.ManifestChecksum}}}}
 
-	revalidation, err := s.RevalidateSearchCandidates(t.Context(), requested, SearchOptions{}, profile.Fingerprint, record.BindingID)
+	revalidation, err := s.RevalidateSearchCandidates(t.Context(), requested, querystore.SearchOptions{}, profile.Fingerprint, record.BindingID)
 	require.NoError(t, err)
 	require.NotNil(t, revalidation.Coverage)
 	require.Equal(t, 1, revalidation.Coverage.CompleteDocuments)
 
-	_, err = s.db.ExecContext(t.Context(), `DROP TRIGGER rendition_builds_immutable_update`)
+	_, err = s.DB.ExecContext(t.Context(), `DROP TRIGGER rendition_builds_immutable_update`)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE rendition_builds SET evidence_checksum=? WHERE build_id=(
+	_, err = s.DB.ExecContext(t.Context(), `UPDATE rendition_builds SET evidence_checksum=? WHERE build_id=(
 		SELECT build_id FROM rendition_attachments WHERE attachment_id=?)`, fakeHash("inconsistent"), attachmentID)
 	require.NoError(t, err)
 
 	resolution, err = s.ResolveSemanticCandidates(t.Context(), profile.Fingerprint, record.BindingID,
 		record.InputKind, record.VectorSpace.ID, source.ManifestChecksum,
-		[]vectorindex.Neighbor{neighbor}, 10, SearchOptions{}, nil)
+		[]vectorindex.Neighbor{neighbor}, 10, querystore.SearchOptions{}, nil)
 	require.NoError(t, err)
 	assert.Empty(t, resolution.Candidates)
 
-	revalidation, err = s.RevalidateSearchCandidates(t.Context(), requested, SearchOptions{},
+	revalidation, err = s.RevalidateSearchCandidates(t.Context(), requested, querystore.SearchOptions{},
 		profile.Fingerprint, record.BindingID)
 	require.NoError(t, err)
 	assert.Empty(t, revalidation.Candidates)
@@ -855,15 +860,15 @@ func TestReduceSemanticCandidatesExhaustsNeighborsWithoutDatabaseWork(t *testing
 	neighbors[missed] = vectorindex.Neighbor{
 		SetID: "eligible", InputKey: "eligible-input", InputChecksum: fakeHash("eligible"), Score: 0.75,
 	}
-	key := semanticEligibilityKey{
+	key := querystore.SemanticEligibilityKey{
 		VectorSetID: "eligible", InputID: "eligible-input", InputChecksum: fakeHash("eligible"),
 	}
-	eligible := map[semanticEligibilityKey][]SemanticSearchCandidate{
+	eligible := map[querystore.SemanticEligibilityKey][]querystore.SemanticSearchCandidate{
 		key: {{NodeID: 42, ContentVersionID: "version-42", EmbeddingSetID: "embedding-set", InputGenerationID: "generation",
 			InputKind: document.EmbeddingInputOriginalFile}},
 	}
 
-	candidates, truncated, next := reduceSemanticCandidates("vault", fakeHash("space"), neighbors, 10, eligible, nil)
+	candidates, truncated, next := querystore.ReduceSemanticCandidates("vault", fakeHash("space"), neighbors, 10, eligible, nil)
 
 	assert.False(t, truncated)
 	assert.Equal(t, len(neighbors), next)
@@ -875,23 +880,23 @@ func TestReduceSemanticCandidatesExhaustsNeighborsWithoutDatabaseWork(t *testing
 func TestReduceSemanticCandidatesKeepsBestChunkPerDocument(t *testing.T) {
 	t.Parallel()
 	spaceID := fakeHash("space")
-	firstKey := semanticEligibilityKey{VectorSetID: "set", InputID: "chunk-1", InputChecksum: fakeHash("chunk-1")}
-	secondKey := semanticEligibilityKey{VectorSetID: "set", InputID: "chunk-2", InputChecksum: fakeHash("chunk-2")}
-	eligible := map[semanticEligibilityKey][]SemanticSearchCandidate{
+	firstKey := querystore.SemanticEligibilityKey{VectorSetID: "set", InputID: "chunk-1", InputChecksum: fakeHash("chunk-1")}
+	secondKey := querystore.SemanticEligibilityKey{VectorSetID: "set", InputID: "chunk-2", InputChecksum: fakeHash("chunk-2")}
+	eligible := map[querystore.SemanticEligibilityKey][]querystore.SemanticSearchCandidate{
 		firstKey: {{NodeID: 42, ContentVersionID: "version-42", EmbeddingSetID: "embedding-set", InputGenerationID: "generation",
 			InputKind: document.EmbeddingInputRenditionChunk}},
 		secondKey: {{NodeID: 42, ContentVersionID: "version-42", EmbeddingSetID: "embedding-set", InputGenerationID: "generation",
 			InputKind: document.EmbeddingInputRenditionChunk}},
 	}
 
-	thirdKey := semanticEligibilityKey{VectorSetID: "other-set", InputID: "chunk-3", InputChecksum: fakeHash("chunk-3")}
-	eligible[thirdKey] = []SemanticSearchCandidate{{NodeID: 43, ContentVersionID: "version-43"}}
+	thirdKey := querystore.SemanticEligibilityKey{VectorSetID: "other-set", InputID: "chunk-3", InputChecksum: fakeHash("chunk-3")}
+	eligible[thirdKey] = []querystore.SemanticSearchCandidate{{NodeID: 43, ContentVersionID: "version-43"}}
 	neighbors := []vectorindex.Neighbor{
 		{SetID: firstKey.VectorSetID, InputKey: firstKey.InputID, InputChecksum: firstKey.InputChecksum, Score: 0.9},
 		{SetID: secondKey.VectorSetID, InputKey: secondKey.InputID, InputChecksum: secondKey.InputChecksum, Score: 0.8},
 		{SetID: thirdKey.VectorSetID, InputKey: thirdKey.InputID, InputChecksum: thirdKey.InputChecksum, Score: 0.7},
 	}
-	candidates, truncated, next := reduceSemanticCandidates("vault", spaceID, neighbors, 1, eligible, nil)
+	candidates, truncated, next := querystore.ReduceSemanticCandidates("vault", spaceID, neighbors, 1, eligible, nil)
 
 	assert.True(t, truncated)
 	require.Equal(t, 2, next, "resume at the next document after duplicate chunks")
@@ -899,13 +904,13 @@ func TestReduceSemanticCandidatesKeepsBestChunkPerDocument(t *testing.T) {
 	assert.Equal(t, "chunk-1", candidates[0].InputID)
 	assert.InDelta(t, 0.9, candidates[0].Score, 1e-12)
 
-	candidates, truncated, consumed := reduceSemanticCandidates("vault", spaceID, neighbors[next:], 1, eligible, nil)
+	candidates, truncated, consumed := querystore.ReduceSemanticCandidates("vault", spaceID, neighbors[next:], 1, eligible, nil)
 	require.Len(t, candidates, 1)
 	assert.Equal(t, int64(43), candidates[0].NodeID)
 	assert.False(t, truncated)
 	assert.Equal(t, len(neighbors), next+consumed)
 
-	candidates, truncated, consumed = reduceSemanticCandidates("vault", spaceID, neighbors, 1, eligible,
+	candidates, truncated, consumed = querystore.ReduceSemanticCandidates("vault", spaceID, neighbors, 1, eligible,
 		map[int64]struct{}{42: {}})
 	require.Len(t, candidates, 1)
 	assert.Equal(t, int64(43), candidates[0].NodeID, "previously selected chunks cannot consume a refill page")
@@ -920,13 +925,13 @@ func TestAcquireSemanticSearchAuthorityUnavailableBindings(t *testing.T) {
 		name, profile, binding string
 		want                   error
 	}{
-		{name: "unknown binding", profile: profile.Fingerprint, binding: "missing", want: ErrNotFound},
-		{name: "unprocessed profile", profile: strings.Repeat("f", 64), binding: "optional", want: ErrVectorIndexUnavailable},
-		{name: "unbuilt vector space", profile: profile.Fingerprint, binding: "optional", want: ErrVectorIndexUnavailable},
+		{name: "unknown binding", profile: profile.Fingerprint, binding: "missing", want: corestore.ErrNotFound},
+		{name: "unprocessed profile", profile: strings.Repeat("f", 64), binding: "optional", want: processingstore.ErrVectorIndexUnavailable},
+		{name: "unbuilt vector space", profile: profile.Fingerprint, binding: "optional", want: processingstore.ErrVectorIndexUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := s.AcquireSemanticSearchAuthority(t.Context(), tc.profile,
-				tc.binding, "reader", time.Now().UTC(), time.Minute, SearchOptions{})
+				tc.binding, "reader", time.Now().UTC(), time.Minute, querystore.SearchOptions{})
 			require.ErrorIs(t, err, tc.want)
 		})
 	}
@@ -939,22 +944,22 @@ func checkAcquireSemanticSearchAuthorityUsesStoredDescriptor(t *testing.T, open 
 	record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint,
 		document.EmbeddingInputOriginalFile, "optional", "")
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-	require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
+	require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
 		FencingToken: 1,
-		Key: EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID,
+		Key: processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID,
 			InputKind: record.InputKind}, SetID: record.ID, VectorSpaceID: record.VectorSpace.ID,
 		ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 	}))
 	_, err := s.AcquireSemanticSearchAuthority(t.Context(), profile.Fingerprint,
-		record.BindingID, "unindexed-reader", time.Now().UTC(), time.Minute, SearchOptions{})
-	require.ErrorIs(t, err, ErrVectorIndexUnavailable)
+		record.BindingID, "unindexed-reader", time.Now().UTC(), time.Minute, querystore.SearchOptions{})
+	require.ErrorIs(t, err, processingstore.ErrVectorIndexUnavailable)
 	source, err := s.CaptureVectorIndexSource(t.Context(), record.VectorSpace.ID)
 	require.NoError(t, err)
 	stored := semanticIndexFixture(t, s, record, source, time.Now().UTC())
 
 	now := time.Now().UTC()
 	authority, err := s.AcquireSemanticSearchAuthority(t.Context(), profile.Fingerprint,
-		record.BindingID, "retrieval-test", now, time.Minute, SearchOptions{MIMEType: "application/pdf"})
+		record.BindingID, "retrieval-test", now, time.Minute, querystore.SearchOptions{MIMEType: "application/pdf"})
 	require.NoError(t, err)
 	assert.Equal(t, record.VectorSpace.Descriptor, authority.VectorSpace.Descriptor)
 	assert.False(t, authority.BindingRequired)
@@ -968,7 +973,7 @@ func checkAcquireSemanticSearchAuthorityUsesStoredDescriptor(t *testing.T, open 
 	require.NoError(t, s.ReleaseVectorIndexGeneration(t.Context(), authority.Lease.ID,
 		authority.Lease.FencingToken, now))
 	authority, err = s.AcquireSemanticSearchAuthority(t.Context(), profile.Fingerprint,
-		record.BindingID, "whole-space-reader", now, time.Minute, SearchOptions{})
+		record.BindingID, "whole-space-reader", now, time.Minute, querystore.SearchOptions{})
 	require.NoError(t, err)
 	assert.True(t, authority.WholeSpace)
 	assert.Nil(t, authority.ANNRows)
@@ -976,7 +981,7 @@ func checkAcquireSemanticSearchAuthorityUsesStoredDescriptor(t *testing.T, open 
 		authority.Lease.FencingToken, now))
 
 	authority, err = s.AcquireSemanticSearchAuthority(t.Context(), profile.Fingerprint,
-		record.BindingID, "reader", now, time.Minute, SearchOptions{
+		record.BindingID, "reader", now, time.Minute, querystore.SearchOptions{
 			ContentVersionIDs: []string{"123e4567-e89b-42d3-a456-426614174001"},
 		})
 	require.NoError(t, err)
@@ -997,30 +1002,30 @@ func checkSearchExplainedLexicalCandidatesCitesActiveRenditionSegment(t *testing
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
 	generation, err := s.StageLexicalGeneration(t.Context(), hashVectorIndexTest("e9-lexical"))
 	require.NoError(t, err)
-	attachment := RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(),
+	attachment := processingstore.RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(),
 		ContentVersionID: versions[0], BuildID: build.ID, Profile: profile,
 		AttachedAt: embeddingCatalogTime}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(t.Context(), attachment, RenditionHeadRecord{
+	require.NoError(t, s.PublishRenditionAndLexicalHeads(t.Context(), attachment, corestore.RenditionHeadRecord{
 		ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
 		AttachmentID: attachment.ID, PublishedAt: embeddingCatalogTime}, generation.ID))
 
-	candidates, truncated, err := s.SearchExplainedLexicalCandidates(t.Context(), "mercury", 10, SearchOptions{}, false)
+	candidates, truncated, err := s.SearchExplainedLexicalCandidates(t.Context(), "mercury", 10, querystore.SearchOptions{}, false)
 	require.NoError(t, err)
 	assert.False(t, truncated)
 	require.Len(t, candidates, 1)
 	assert.Equal(t, build.ID, candidates[0].BuildID)
 	assert.Equal(t, build.LexicalSegments[0].ID, candidates[0].SegmentID)
 	assert.Contains(t, candidates[0].Excerpt, "mercury")
-	assert.LessOrEqual(t, len([]rune(candidates[0].Excerpt)), maxExplainedSearchExcerptRunes)
+	assert.LessOrEqual(t, len([]rune(candidates[0].Excerpt)), querystore.MaxExplainedSearchExcerptRunes)
 	assert.Equal(t, versions[0], candidates[0].Node.CurrentVersionID)
-	requested := []SearchCandidateIdentity{{NodeID: candidates[0].Node.ID, ContentVersionID: versions[0],
-		Evidence: []SearchEvidenceIdentity{{NodeID: candidates[0].Node.ID, ContentVersionID: versions[0],
+	requested := []querystore.SearchCandidateIdentity{{NodeID: candidates[0].Node.ID, ContentVersionID: versions[0],
+		Evidence: []querystore.SearchEvidenceIdentity{{NodeID: candidates[0].Node.ID, ContentVersionID: versions[0],
 			Kind: "rendition_segment", BuildID: build.ID, SegmentID: build.LexicalSegments[0].ID}}}}
-	revalidated, err := s.RevalidateSearchCandidates(t.Context(), requested, SearchOptions{}, "", "")
+	revalidated, err := s.RevalidateSearchCandidates(t.Context(), requested, querystore.SearchOptions{}, "", "")
 	require.NoError(t, err)
 	require.Len(t, revalidated.Candidates, 1)
 	requested[0].Evidence[0].SegmentID += "-missing"
-	revalidated, err = s.RevalidateSearchCandidates(t.Context(), requested, SearchOptions{}, "", "")
+	revalidated, err = s.RevalidateSearchCandidates(t.Context(), requested, querystore.SearchOptions{}, "", "")
 	require.NoError(t, err)
 	require.Empty(t, revalidated.Candidates)
 	t.Run("image interpretation", func(t *testing.T) {
@@ -1042,9 +1047,9 @@ func checkSearchExplainedLexicalCandidatesCitesActiveRenditionSegment(t *testing
 		require.NoError(t, s.StageRenditionBuild(t.Context(), build))
 		generation, err := s.StageLexicalGeneration(t.Context(), hashVectorIndexTest("image-lexical"))
 		require.NoError(t, err)
-		attachment := RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: node.CurrentVersionID, BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime}
-		require.NoError(t, s.PublishRenditionAndLexicalHeads(t.Context(), attachment, RenditionHeadRecord{ContentVersionID: node.CurrentVersionID, ProcessingProfileFingerprint: profile.Fingerprint, AttachmentID: attachment.ID, PublishedAt: embeddingCatalogTime}, generation.ID))
-		candidates, _, err := s.SearchExplainedLexicalCandidates(t.Context(), "partners", 10, SearchOptions{}, false)
+		attachment := processingstore.RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: node.CurrentVersionID, BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime}
+		require.NoError(t, s.PublishRenditionAndLexicalHeads(t.Context(), attachment, corestore.RenditionHeadRecord{ContentVersionID: node.CurrentVersionID, ProcessingProfileFingerprint: profile.Fingerprint, AttachmentID: attachment.ID, PublishedAt: embeddingCatalogTime}, generation.ID))
+		candidates, _, err := s.SearchExplainedLexicalCandidates(t.Context(), "partners", 10, querystore.SearchOptions{}, false)
 		require.NoError(t, err)
 		require.Len(t, candidates, 1)
 		assert.Contains(t, candidates[0].Excerpt, document.ImageUnderstandingHeading+" / Visible text (best-effort transcription)")
@@ -1063,7 +1068,7 @@ func checkSearchExplainedLexicalCandidatesIncludesNamePath(t *testing.T, open fu
 	_, err = s.CreateFile(t.Context(), docs.ID, "alpha.pdf", fakeHash("alpha"), 1, "application/pdf")
 	require.NoError(t, err)
 
-	candidates, truncated, err := s.SearchExplainedLexicalCandidates(t.Context(), "alpha", 10, SearchOptions{}, false)
+	candidates, truncated, err := s.SearchExplainedLexicalCandidates(t.Context(), "alpha", 10, querystore.SearchOptions{}, false)
 
 	require.NoError(t, err)
 	assert.False(t, truncated)
@@ -1089,9 +1094,9 @@ func checkSearchExplainedContentPathsFollowRankAndMoves(t *testing.T, open func(
 		_, err := s.CreateFile(ctx, file.parent, file.name, fakeHash("a1"), 1, "text/plain")
 		require.NoError(t, err)
 	}
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: fakeHash("a1"), Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "mercury notes",
+		Status: processingstore.ExtractionOK, Text: "mercury notes",
 	}))
 	for _, generation := range []bool{false, true} {
 		if generation {
@@ -1099,7 +1104,7 @@ func checkSearchExplainedContentPathsFollowRankAndMoves(t *testing.T, open func(
 			require.NoError(t, err)
 		}
 		for _, first := range []bool{false, true} {
-			hits, truncated, err := s.SearchExplainedLexicalCandidates(ctx, "mercury", 2, SearchOptions{}, first)
+			hits, truncated, err := s.SearchExplainedLexicalCandidates(ctx, "mercury", 2, querystore.SearchOptions{}, first)
 			require.NoError(t, err)
 			require.True(t, truncated)
 			require.Len(t, hits, 2)
@@ -1107,9 +1112,9 @@ func checkSearchExplainedContentPathsFollowRankAndMoves(t *testing.T, open func(
 			require.Equal(t, "/middle.txt", hits[1].Path)
 		}
 	}
-	_, _, err = s.Move(ctx, folder.ID, s.RootID(), "moved", UnconditionalRev)
+	_, _, err = s.Move(ctx, folder.ID, s.RootID(), "moved", corestore.UnconditionalRev)
 	require.NoError(t, err)
-	hits, truncated, err := s.SearchExplainedLexicalCandidates(ctx, "mercury", 3, SearchOptions{}, true)
+	hits, truncated, err := s.SearchExplainedLexicalCandidates(ctx, "mercury", 3, querystore.SearchOptions{}, true)
 	require.NoError(t, err)
 	require.False(t, truncated)
 	require.Len(t, hits, 3)
@@ -1129,11 +1134,11 @@ func checkSearchPathsPreserveResultOrder(t *testing.T, open func(*testing.T) *St
 	require.NoError(t, err)
 	rootFile, err := s.CreateFile(ctx, s.RootID(), "summary.txt", fakeHash("root-summary"), 1, "text/plain")
 	require.NoError(t, err)
-	hits := []SearchHit{
+	hits := []querystore.SearchHit{
 		{Node: rootFile}, {Node: file}, {Node: directory},
-		{Node: Node{ID: s.RootID()}}, {Node: file},
+		{Node: corestore.Node{ID: s.RootID()}}, {Node: file},
 	}
-	require.NoError(t, s.addSearchPaths(ctx, hits))
+	require.NoError(t, s.AddSearchPaths(ctx, hits))
 	paths := make([]string, len(hits))
 	for i, hit := range hits {
 		paths[i] = hit.Path
@@ -1143,7 +1148,7 @@ func checkSearchPathsPreserveResultOrder(t *testing.T, open func(*testing.T) *St
 		"/", "/資料/reports/summary.txt",
 	}, paths)
 
-	_, _, err = s.Move(ctx, directory.ID, s.RootID(), "renamed", UnconditionalRev)
+	_, _, err = s.Move(ctx, directory.ID, s.RootID(), "renamed", corestore.UnconditionalRev)
 	require.NoError(t, err)
 	page, truncated, err := s.SearchPage(ctx, "summary", 10)
 	require.NoError(t, err)
@@ -1152,10 +1157,10 @@ func checkSearchPathsPreserveResultOrder(t *testing.T, open func(*testing.T) *St
 	require.Equal(t, "/renamed/summary.txt", page[0].Path)
 	require.Equal(t, "/summary.txt", page[1].Path)
 
-	require.ErrorIs(t, s.addSearchPaths(ctx, []SearchHit{
-		{Node: file}, {Node: Node{ID: -1}}, {Node: rootFile},
-	}), ErrNotFound)
-	require.NoError(t, s.addSearchPaths(ctx, nil))
+	require.ErrorIs(t, s.AddSearchPaths(ctx, []querystore.SearchHit{
+		{Node: file}, {Node: corestore.Node{ID: -1}}, {Node: rootFile},
+	}), corestore.ErrNotFound)
+	require.NoError(t, s.AddSearchPaths(ctx, nil))
 }
 
 func checkSearchExplainedLexicalCandidatesBoundsLongNameExcerpt(t *testing.T, open func(*testing.T) *Store) {
@@ -1166,12 +1171,12 @@ func checkSearchExplainedLexicalCandidatesBoundsLongNameExcerpt(t *testing.T, op
 	_, err := s.CreateFile(t.Context(), s.RootID(), name, fakeHash("long-name"), 1, "application/pdf")
 	require.NoError(t, err)
 
-	candidates, _, err := s.SearchExplainedLexicalCandidates(t.Context(), "alpha", 10, SearchOptions{}, false)
+	candidates, _, err := s.SearchExplainedLexicalCandidates(t.Context(), "alpha", 10, querystore.SearchOptions{}, false)
 
 	require.NoError(t, err)
 	require.Len(t, candidates, 1)
 	assert.Equal(t, "/"+name, candidates[0].Path)
-	assert.Equal(t, string([]rune(name)[:maxExplainedSearchExcerptRunes]), candidates[0].Excerpt)
+	assert.Equal(t, string([]rune(name)[:querystore.MaxExplainedSearchExcerptRunes]), candidates[0].Excerpt)
 }
 
 func checkSearchExplainedLexicalCandidatesRanksFilteredNamesBeforeLimit(t *testing.T, open func(*testing.T) *Store) {
@@ -1198,15 +1203,15 @@ func checkSearchExplainedLexicalCandidatesRanksFilteredNamesBeforeLimit(t *testi
 	require.NoError(t, err)
 	trashed, err := s.CreateFile(ctx, docs.ID, "tax tax tax tax tax.pdf", fakeHash("trashed"), 1, "application/pdf")
 	require.NoError(t, err)
-	for _, node := range []Node{outside, text, trashed} {
+	for _, node := range []corestore.Node{outside, text, trashed} {
 		_, err = s.AssignTag(ctx, tag.ID, node.ID, node.Revision)
 		require.NoError(t, err)
 	}
-	_, _, err = s.Trash(ctx, trashed.ID, UnconditionalRev)
+	_, _, err = s.Trash(ctx, trashed.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 
 	candidates, truncated, err := s.SearchExplainedLexicalCandidates(ctx, "tax", 2,
-		SearchOptions{TagID: tag.ID, UnderNodeID: docs.ID, MIMEType: "application/pdf"}, false)
+		querystore.SearchOptions{TagID: tag.ID, UnderNodeID: docs.ID, MIMEType: "application/pdf"}, false)
 	require.NoError(t, err)
 	require.Len(t, candidates, 2)
 	assert.True(t, truncated)
@@ -1234,7 +1239,7 @@ func checkSearchFindsLiveNodesOnly(t *testing.T, open func(*testing.T) *Store) {
 	require.Len(t, hits, 1)
 	assert.Equal(t, "tax-return-2024.pdf", hits[0].Node.Name)
 	assert.Equal(t, "/docs/tax-return-2024.pdf", hits[0].Path)
-	assert.Equal(t, SearchMatchName, hits[0].Match)
+	assert.Equal(t, querystore.SearchMatchName, hits[0].Match)
 }
 
 func checkSearchPrefixAndRename(t *testing.T, open func(*testing.T) *Store) {
@@ -1283,7 +1288,7 @@ func checkSearchPreparedWordsAndPhrases(t *testing.T, open func(*testing.T) *Sto
 	}
 	content, err := s.CreateFile(t.Context(), words.ID, "memo.txt", fakeHash("bc"), 4, "text/plain")
 	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: content.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "Refunds take five days."}))
+	require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{BlobHash: content.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "Refunds take five days."}))
 	for _, tc := range []struct {
 		query  string
 		parent int64
@@ -1317,18 +1322,18 @@ func checkSearchPreparedWordsAndPhrases(t *testing.T, open func(*testing.T) *Sto
 		{`"the" "of"`, stops.ID, []string{"the of.pdf"}, []string{`"the"`, `"of"`}},
 		{`"the" "of" and`, stops.ID, nil, []string{"and", `"the"`, `"of"`}},
 	} {
-		hits, _, err := s.SearchPageWithOptions(t.Context(), tc.query, 20, SearchOptions{UnderNodeID: tc.parent})
+		hits, _, err := s.SearchPageWithOptions(t.Context(), tc.query, 20, querystore.SearchOptions{UnderNodeID: tc.parent})
 		require.NoError(t, err)
 		var names []string
 		for _, hit := range hits {
 			names = append(names, hit.Node.Name)
 		}
-		if s.postgresSchema != "" {
+		if s.PostgresSchema != "" {
 			require.ElementsMatch(t, tc.want, names, tc.query) // Native relevance scores differ; membership does not.
 		} else {
 			require.Equal(t, tc.want, names, tc.query)
 		}
-		require.Equal(t, tc.terms, SearchRequiredTerms(tc.query), tc.query)
+		require.Equal(t, tc.terms, querystore.SearchRequiredTerms(tc.query), tc.query)
 	}
 	hits, _, err := s.SearchPage(t.Context(), "cases", 20)
 	require.NoError(t, err)
@@ -1437,7 +1442,7 @@ func checkSearchPageFiltersNameAndContentMatchesByTag(t *testing.T, open func(*t
 	tag, err := s.CreateTag(ctx, "taxes")
 	require.NoError(t, err)
 
-	hits, truncated, err := s.SearchPageWithOptions(ctx, "quarterly", 10, SearchOptions{TagID: tag.ID})
+	hits, truncated, err := s.SearchPageWithOptions(ctx, "quarterly", 10, querystore.SearchOptions{TagID: tag.ID})
 	require.NoError(t, err)
 	assert.Empty(t, hits, "an existing tag with no assignments is a valid search scope")
 	assert.False(t, truncated)
@@ -1458,26 +1463,26 @@ func checkSearchPageFiltersNameAndContentMatchesByTag(t *testing.T, open func(*t
 	require.NoError(t, err)
 	_, err = s.AssignTag(ctx, tag.ID, contentMatch.ID, contentMatch.Revision)
 	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: contentMatch.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "quarterly tax notes",
+		Status: processingstore.ExtractionOK, Text: "quarterly tax notes",
 	}))
 
 	hits, truncated, err = s.SearchPageWithOptions(
-		ctx, "quarterly", 10, SearchOptions{TagID: tag.ID},
+		ctx, "quarterly", 10, querystore.SearchOptions{TagID: tag.ID},
 	)
 	require.NoError(t, err)
 	require.Len(t, hits, 2)
 	assert.False(t, truncated)
 	assert.Equal(t, nameMatch.ID, hits[0].Node.ID)
-	assert.Equal(t, SearchMatchName, hits[0].Match)
+	assert.Equal(t, querystore.SearchMatchName, hits[0].Match)
 	assert.Equal(t, contentMatch.ID, hits[1].Node.ID)
-	assert.Equal(t, SearchMatchContent, hits[1].Match)
+	assert.Equal(t, querystore.SearchMatchContent, hits[1].Match)
 	assert.NotEqual(t, untagged.ID, hits[0].Node.ID)
 	assert.NotEqual(t, untagged.ID, hits[1].Node.ID)
 
 	candidates, truncated, err := s.SearchExplainedLexicalCandidates(
-		ctx, "quarterly", 10, SearchOptions{TagID: tag.ID}, false,
+		ctx, "quarterly", 10, querystore.SearchOptions{TagID: tag.ID}, false,
 	)
 	require.NoError(t, err)
 	require.Len(t, candidates, 2)
@@ -1486,15 +1491,15 @@ func checkSearchPageFiltersNameAndContentMatchesByTag(t *testing.T, open func(*t
 	assert.Equal(t, contentMatch.ID, candidates[1].Node.ID)
 
 	hits, truncated, err = s.SearchPageWithOptions(
-		ctx, "quarterly", 1, SearchOptions{TagID: tag.ID},
+		ctx, "quarterly", 1, querystore.SearchOptions{TagID: tag.ID},
 	)
 	require.NoError(t, err)
 	assert.Len(t, hits, 1)
 	assert.True(t, truncated)
 
 	for _, id := range []string{"11111111-1111-4111-8111-111111111111", "not-a-uuid"} {
-		_, _, err = s.SearchPageWithOptions(ctx, "quarterly", 10, SearchOptions{TagID: id})
-		require.ErrorIs(t, err, ErrNotFound)
+		_, _, err = s.SearchPageWithOptions(ctx, "quarterly", 10, querystore.SearchOptions{TagID: id})
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 	}
 }
 
@@ -1527,13 +1532,13 @@ func checkSearchPageFiltersCurrentMediaTypeWithParameters(t *testing.T, open fun
 	require.NoError(t, err)
 	_, err = s.AssignTag(ctx, tag.ID, contentMatch.ID, contentMatch.Revision)
 	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: contentMatch.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "quarterly notes",
+		Status: processingstore.ExtractionOK, Text: "quarterly notes",
 	}))
 
 	hits, truncated, err := s.SearchPageWithOptions(
-		ctx, "quarterly", 10, SearchOptions{MIMEType: "TEXT/PLAIN"},
+		ctx, "quarterly", 10, querystore.SearchOptions{MIMEType: "TEXT/PLAIN"},
 	)
 	require.NoError(t, err)
 	assert.False(t, truncated)
@@ -1541,9 +1546,9 @@ func checkSearchPageFiltersCurrentMediaTypeWithParameters(t *testing.T, open fun
 	assert.Equal(t, untaggedText.ID, hits[0].Node.ID)
 	assert.Equal(t, nameMatch.ID, hits[1].Node.ID)
 	assert.Equal(t, contentMatch.ID, hits[2].Node.ID)
-	assert.Equal(t, SearchMatchContent, hits[2].Match)
+	assert.Equal(t, querystore.SearchMatchContent, hits[2].Match)
 
-	hits, _, err = s.SearchPageWithOptions(ctx, "quarterly", 10, SearchOptions{
+	hits, _, err = s.SearchPageWithOptions(ctx, "quarterly", 10, querystore.SearchOptions{
 		TagID: tag.ID, MIMEType: "text/plain",
 	})
 	require.NoError(t, err)
@@ -1552,15 +1557,15 @@ func checkSearchPageFiltersCurrentMediaTypeWithParameters(t *testing.T, open fun
 	assert.Equal(t, contentMatch.ID, hits[1].Node.ID)
 
 	_, _, err = s.SearchPageWithOptions(
-		ctx, "quarterly", 10, SearchOptions{MIMEType: "text/plain; charset=utf-8"},
+		ctx, "quarterly", 10, querystore.SearchOptions{MIMEType: "text/plain; charset=utf-8"},
 	)
 	require.ErrorContains(t, err, "must not include parameters")
 	_, _, err = s.SearchPageWithOptions(
-		ctx, "quarterly", 10, SearchOptions{MIMEType: "not a media type"},
+		ctx, "quarterly", 10, querystore.SearchOptions{MIMEType: "not a media type"},
 	)
 	require.ErrorContains(t, err, "is invalid")
 	_, _, err = s.SearchPageWithOptions(
-		ctx, "quarterly", 10, SearchOptions{MIMEType: "text/*"},
+		ctx, "quarterly", 10, querystore.SearchOptions{MIMEType: "text/*"},
 	)
 	require.ErrorContains(t, err, "must not contain wildcards")
 }
@@ -1594,7 +1599,7 @@ func checkSearchPageFiltersDescendantsByStableDirectory(t *testing.T, open func(
 	require.NoError(t, err)
 
 	hits, truncated, err := s.SearchPageWithOptions(
-		ctx, "quarterly", 10, SearchOptions{UnderNodeID: scope.ID},
+		ctx, "quarterly", 10, querystore.SearchOptions{UnderNodeID: scope.ID},
 	)
 	require.NoError(t, err)
 	assert.False(t, truncated)
@@ -1605,7 +1610,7 @@ func checkSearchPageFiltersDescendantsByStableDirectory(t *testing.T, open func(
 		assert.NotEqual(t, scope.ID, hit.Node.ID, "the selected directory is not its own descendant")
 	}
 
-	hits, _, err = s.SearchPageWithOptions(ctx, "quarterly", 10, SearchOptions{
+	hits, _, err = s.SearchPageWithOptions(ctx, "quarterly", 10, querystore.SearchOptions{
 		TagID: tag.ID, MIMEType: "application/pdf", UnderNodeID: scope.ID,
 	})
 	require.NoError(t, err)
@@ -1613,17 +1618,17 @@ func checkSearchPageFiltersDescendantsByStableDirectory(t *testing.T, open func(
 	assert.Equal(t, insidePDF.ID, hits[0].Node.ID)
 
 	_, _, err = s.SearchPageWithOptions(
-		ctx, "quarterly", 10, SearchOptions{UnderNodeID: insidePDF.ID},
+		ctx, "quarterly", 10, querystore.SearchOptions{UnderNodeID: insidePDF.ID},
 	)
-	require.ErrorIs(t, err, ErrNotDir)
+	require.ErrorIs(t, err, corestore.ErrNotDir)
 	trashed, err := s.Mkdir(ctx, s.RootID(), "old-quarterly")
 	require.NoError(t, err)
 	_, _, err = s.Trash(ctx, trashed.ID, trashed.Revision)
 	require.NoError(t, err)
 	_, _, err = s.SearchPageWithOptions(
-		ctx, "quarterly", 10, SearchOptions{UnderNodeID: trashed.ID},
+		ctx, "quarterly", 10, querystore.SearchOptions{UnderNodeID: trashed.ID},
 	)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func checkSearchContentScopeFollowsMovedDirectories(t *testing.T, open func(*testing.T) *Store) {
@@ -1639,13 +1644,13 @@ func checkSearchContentScopeFollowsMovedDirectories(t *testing.T, open func(*tes
 	require.NoError(t, err)
 	file, err := s.CreateFile(ctx, deep.ID, "notes.txt", fakeHash("a1"), 4, "text/plain")
 	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: file.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "quarterly notes",
+		Status: processingstore.ExtractionOK, Text: "quarterly notes",
 	}))
-	requested := []SearchCandidateIdentity{{NodeID: file.ID, ContentVersionID: file.CurrentVersionID,
-		Evidence: []SearchEvidenceIdentity{{NodeID: file.ID, ContentVersionID: file.CurrentVersionID, Kind: "content_blob", BlobHash: file.BlobHash}}}}
-	opts := SearchOptions{UnderNodeID: scope.ID}
+	requested := []querystore.SearchCandidateIdentity{{NodeID: file.ID, ContentVersionID: file.CurrentVersionID,
+		Evidence: []querystore.SearchEvidenceIdentity{{NodeID: file.ID, ContentVersionID: file.CurrentVersionID, Kind: "content_blob", BlobHash: file.BlobHash}}}}
+	opts := querystore.SearchOptions{UnderNodeID: scope.ID}
 	branch, err = s.NodeByID(ctx, branch.ID)
 	require.NoError(t, err)
 	for _, step := range []struct {
@@ -1674,7 +1679,7 @@ func checkSearchContentScopeFollowsMovedDirectories(t *testing.T, open func(*tes
 		}
 		require.Len(t, hits, 1)
 		require.Equal(t, file.ID, hits[0].Node.ID)
-		require.Equal(t, SearchMatchContent, hits[0].Match)
+		require.Equal(t, querystore.SearchMatchContent, hits[0].Match)
 		require.Equal(t, step.path, hits[0].Path)
 		require.Len(t, explained, 1)
 		require.Equal(t, file.ID, explained[0].Node.ID)
@@ -1706,9 +1711,9 @@ func checkSearchPageFiltersByModificationTime(t *testing.T, open func(*testing.T
 		ctx, s.RootID(), "quarterly-boundary.txt", fakeHash("1e"), 4, "text/plain",
 	)
 	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: contentMatch.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "quarterly notes",
+		Status: processingstore.ExtractionOK, Text: "quarterly notes",
 	}))
 	for id, stamp := range map[int64]string{
 		old.ID:          "2026-01-01T00:00:00.000000000Z",
@@ -1716,11 +1721,11 @@ func checkSearchPageFiltersByModificationTime(t *testing.T, open func(*testing.T
 		contentMatch.ID: "2026-01-02T12:00:00.000000000Z",
 		boundary.ID:     "2026-01-03T00:00:00.000000000Z",
 	} {
-		_, err = s.db.ExecContext(ctx, `UPDATE nodes SET modified_at=$1 WHERE id=$2`, stamp, id)
+		_, err = s.DB.ExecContext(ctx, `UPDATE nodes SET modified_at=$1 WHERE id=$2`, stamp, id)
 		require.NoError(t, err)
 	}
 
-	hits, truncated, err := s.SearchPageWithOptions(ctx, "quarterly", 10, SearchOptions{
+	hits, truncated, err := s.SearchPageWithOptions(ctx, "quarterly", 10, querystore.SearchOptions{
 		ModifiedSince:  "2026-01-01T19:00:00-05:00",
 		ModifiedBefore: "2026-01-03T00:00:00Z",
 	})
@@ -1728,19 +1733,19 @@ func checkSearchPageFiltersByModificationTime(t *testing.T, open func(*testing.T
 	assert.False(t, truncated)
 	require.Len(t, hits, 2)
 	assert.Equal(t, nameMatch.ID, hits[0].Node.ID)
-	assert.Equal(t, SearchMatchName, hits[0].Match)
+	assert.Equal(t, querystore.SearchMatchName, hits[0].Match)
 	assert.Equal(t, contentMatch.ID, hits[1].Node.ID)
-	assert.Equal(t, SearchMatchContent, hits[1].Match)
+	assert.Equal(t, querystore.SearchMatchContent, hits[1].Match)
 
-	since, before, err := NormalizeSearchTimeBounds(
+	since, before, err := querystore.NormalizeSearchTimeBounds(
 		"2026-01-01T19:00:00-05:00", "2026-01-03T01:00:00+01:00",
 	)
 	require.NoError(t, err)
 	assert.Equal(t, "2026-01-02T00:00:00.000000000Z", since)
 	assert.Equal(t, "2026-01-03T00:00:00.000000000Z", before)
-	_, _, err = NormalizeSearchTimeBounds("yesterday", "")
+	_, _, err = querystore.NormalizeSearchTimeBounds("yesterday", "")
 	require.ErrorContains(t, err, "absolute RFC3339 timestamp")
-	_, _, err = NormalizeSearchTimeBounds(
+	_, _, err = querystore.NormalizeSearchTimeBounds(
 		"2026-01-03T00:00:00Z", "2026-01-03T00:00:00Z",
 	)
 	require.ErrorContains(t, err, "must be earlier")
@@ -1765,34 +1770,34 @@ func checkSearchPageAllowsOnlyBoundedQuerylessFilters(t *testing.T, open func(*t
 		old.ID:   "2026-01-01T00:00:00.000000000Z",
 		newer.ID: "2026-01-03T00:00:00.000000000Z",
 	} {
-		_, err = s.db.ExecContext(ctx, `UPDATE nodes SET modified_at=$1 WHERE id=$2`, stamp, id)
+		_, err = s.DB.ExecContext(ctx, `UPDATE nodes SET modified_at=$1 WHERE id=$2`, stamp, id)
 		require.NoError(t, err)
 	}
-	hits, truncated, err := s.SearchPageWithOptions(ctx, "", 10, SearchOptions{TagID: tag.ID})
+	hits, truncated, err := s.SearchPageWithOptions(ctx, "", 10, querystore.SearchOptions{TagID: tag.ID})
 	require.NoError(t, err)
 	require.False(t, truncated)
 	require.Len(t, hits, 1)
 	assert.Equal(t, newer.ID, hits[0].Node.ID)
-	assert.Equal(t, SearchMatchFilter, hits[0].Match)
+	assert.Equal(t, querystore.SearchMatchFilter, hits[0].Match)
 
-	hits, truncated, err = s.SearchPageWithOptions(ctx, " ", 1, SearchOptions{
+	hits, truncated, err = s.SearchPageWithOptions(ctx, " ", 1, querystore.SearchOptions{
 		ModifiedSince: "2026-01-01T00:00:00Z", ModifiedBefore: "2026-01-04T00:00:00Z",
 	})
 	require.NoError(t, err)
 	assert.True(t, truncated)
 	require.Len(t, hits, 1)
 	assert.Equal(t, newer.ID, hits[0].Node.ID)
-	assert.Equal(t, SearchMatchFilter, hits[0].Match)
+	assert.Equal(t, querystore.SearchMatchFilter, hits[0].Match)
 
-	for _, opts := range []SearchOptions{
+	for _, opts := range []querystore.SearchOptions{
 		{}, {MIMEType: "text/plain"}, {UnderNodeID: s.RootID()},
 	} {
 		_, _, err = s.SearchPageWithOptions(ctx, "", 10, opts)
-		require.ErrorIs(t, err, ErrSearchQueryRequired)
+		require.ErrorIs(t, err, querystore.ErrSearchQueryRequired)
 	}
-	_, _, err = s.SearchPageWithOptions(ctx, "", 10, SearchOptions{MIMEType: "not a media type"})
+	_, _, err = s.SearchPageWithOptions(ctx, "", 10, querystore.SearchOptions{MIMEType: "not a media type"})
 	require.ErrorContains(t, err, "is invalid")
-	_, _, err = s.SearchPageWithOptions(ctx, "", 10, SearchOptions{ModifiedSince: "yesterday"})
+	_, _, err = s.SearchPageWithOptions(ctx, "", 10, querystore.SearchOptions{ModifiedSince: "yesterday"})
 	require.ErrorContains(t, err, "absolute RFC3339 timestamp")
 }
 
@@ -1814,16 +1819,16 @@ func TestSearchFilterPagePathsAndTies(t *testing.T) {
 	require.NoError(t, err)
 	root, err := s.NodeByID(ctx, s.RootID())
 	require.NoError(t, err)
-	for _, node := range []Node{root, nested, first, second, trashed} {
+	for _, node := range []corestore.Node{root, nested, first, second, trashed} {
 		_, err = s.AssignTag(ctx, tag.ID, node.ID, -1)
 		require.NoError(t, err)
 	}
 	_, _, err = s.Trash(ctx, trashed.ID, -1)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `UPDATE nodes SET modified_at=?`, "2026-01-01T00:00:00.000000000Z")
+	_, err = s.DB.ExecContext(ctx, `UPDATE nodes SET modified_at=?`, "2026-01-01T00:00:00.000000000Z")
 	require.NoError(t, err)
 
-	opts := SearchOptions{TagID: tag.ID, ModifiedSince: "2026-01-01T00:00:00Z"}
+	opts := querystore.SearchOptions{TagID: tag.ID, ModifiedSince: "2026-01-01T00:00:00Z"}
 	hits, truncated, err := s.SearchPageWithOptions(ctx, "", 2, opts)
 	require.NoError(t, err)
 	require.Len(t, hits, 2)
@@ -1868,13 +1873,13 @@ func checkSearchContentFollowsStableNameMatches(t *testing.T, open func(*testing
 		ctx, s.RootID(), "scan.pdf", bodyMatch.BlobHash, 5, "application/pdf",
 	)
 	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: nameMatch.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "unrelated body",
+		Status: processingstore.ExtractionOK, Text: "unrelated body",
 	}))
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: bodyMatch.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "quarterly forecast assumptions",
+		Status: processingstore.ExtractionOK, Text: "quarterly forecast assumptions",
 	}))
 
 	hits, truncated, err := s.SearchPage(ctx, "quarterly", 10)
@@ -1882,9 +1887,9 @@ func checkSearchContentFollowsStableNameMatches(t *testing.T, open func(*testing
 	require.Len(t, hits, 2)
 	assert.False(t, truncated)
 	assert.Equal(t, nameMatch.ID, hits[0].Node.ID)
-	assert.Equal(t, SearchMatchName, hits[0].Match)
+	assert.Equal(t, querystore.SearchMatchName, hits[0].Match)
 	assert.Equal(t, bodyMatch.ID, hits[1].Node.ID)
-	assert.Equal(t, SearchMatchContent, hits[1].Match)
+	assert.Equal(t, querystore.SearchMatchContent, hits[1].Match)
 	assert.NotEqual(t, unsupported.ID, hits[1].Node.ID,
 		"a shared blob does not make an unsupported current MIME searchable")
 
@@ -1922,12 +1927,12 @@ func TestSearchAttachmentEligibilityKeepsSharedBuildVersionScoped(t *testing.T) 
 	generation, err := s.StageLexicalGeneration(ctx, fakeHash("91"))
 	require.NoError(t, err)
 
-	first := RenditionAttachmentRecord{
+	first := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(),
 		ContentVersionID: versions[0], BuildID: build.ID, Profile: profile,
 		AttachedAt: "2026-08-22T10:00:00.000000000Z",
 	}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, first, RenditionHeadRecord{
+	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, first, corestore.RenditionHeadRecord{
 		ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
 		AttachmentID: first.ID, PublishedAt: "2026-08-22T10:01:00.000000000Z",
 	}, generation.ID))
@@ -1937,19 +1942,19 @@ func TestSearchAttachmentEligibilityKeepsSharedBuildVersionScoped(t *testing.T) 
 	assert.False(t, truncated)
 	require.Len(t, hits, 1)
 	assert.Equal(t, versions[0], hits[0].Node.CurrentVersionID)
-	assert.Equal(t, SearchMatchContent, hits[0].Match)
+	assert.Equal(t, querystore.SearchMatchContent, hits[0].Match)
 
 	secondProfile := catalogProcessingProfile(t, true)
-	second := RenditionAttachmentRecord{
+	second := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentSecond, VaultID: s.VaultID(),
 		ContentVersionID: versions[1], BuildID: build.ID, Profile: secondProfile,
 		AttachedAt: "2026-08-22T10:02:00.000000000Z",
 	}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, second, RenditionHeadRecord{
+	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, second, corestore.RenditionHeadRecord{
 		ContentVersionID: versions[1], ProcessingProfileFingerprint: secondProfile.Fingerprint,
 		AttachmentID: second.ID, PublishedAt: "2026-08-22T10:03:00.000000000Z",
 	}, generation.ID))
-	hits, _, err = s.SearchPageWithOptions(ctx, "mercury", 10, SearchOptions{MIMEType: "application/pdf"})
+	hits, _, err = s.SearchPageWithOptions(ctx, "mercury", 10, querystore.SearchOptions{MIMEType: "application/pdf"})
 	require.NoError(t, err)
 	require.Len(t, hits, 2, "independently headed attachments may share one vault-local build")
 	assert.Equal(t, "synthetic-source-a.pdf", hits[0].Node.Name)
@@ -1985,11 +1990,11 @@ func TestLexicalGenerationBuildFailureLeavesNoReadablePartialGeneration(t *testi
 	require.NoError(t, s.StageRenditionBuild(ctx, firstBuild))
 	firstGeneration, err := s.StageLexicalGeneration(ctx, fakeHash("92"))
 	require.NoError(t, err)
-	firstAttachment := RenditionAttachmentRecord{
+	firstAttachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
 		BuildID: firstBuild.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z",
 	}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, firstAttachment, RenditionHeadRecord{
+	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, firstAttachment, corestore.RenditionHeadRecord{
 		ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
 		AttachmentID: firstAttachment.ID, PublishedAt: "2026-08-22T10:01:00.000000000Z",
 	}, firstGeneration.ID))
@@ -1999,7 +2004,7 @@ func TestLexicalGenerationBuildFailureLeavesNoReadablePartialGeneration(t *testi
 	)
 	require.NoError(t, s.StageRenditionBuild(ctx, secondBuild))
 	secondGenerationID := fakeHash("93")
-	_, err = s.db.ExecContext(t.Context(), `
+	_, err = s.DB.ExecContext(t.Context(), `
 		CREATE TRIGGER fail_lexical_generation_catalog
 		BEFORE INSERT ON rendition_lexical_generations
 		WHEN new.generation_id = '`+secondGenerationID+`'
@@ -2009,7 +2014,7 @@ func TestLexicalGenerationBuildFailureLeavesNoReadablePartialGeneration(t *testi
 	_, err = s.StageLexicalGeneration(ctx, secondGenerationID)
 	require.ErrorContains(t, err, "injected failure after FTS build")
 	var partialRows int
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT COUNT(*) FROM rendition_lexical_index WHERE build_id=?`, secondBuild.ID,
 	).Scan(&partialRows))
 	assert.Zero(t, partialRows)
@@ -2035,11 +2040,11 @@ func TestLexicalGenerationHeadFailureRollsBackAttachmentAndBothHeads(t *testing.
 	require.NoError(t, s.StageRenditionBuild(ctx, firstBuild))
 	firstGeneration, err := s.StageLexicalGeneration(ctx, fakeHash("94"))
 	require.NoError(t, err)
-	firstAttachment := RenditionAttachmentRecord{
+	firstAttachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
 		BuildID: firstBuild.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z",
 	}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, firstAttachment, RenditionHeadRecord{
+	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, firstAttachment, corestore.RenditionHeadRecord{
 		ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
 		AttachmentID: firstAttachment.ID, PublishedAt: "2026-08-22T10:01:00.000000000Z",
 	}, firstGeneration.ID))
@@ -2050,17 +2055,17 @@ func TestLexicalGenerationHeadFailureRollsBackAttachmentAndBothHeads(t *testing.
 	require.NoError(t, s.StageRenditionBuild(ctx, secondBuild))
 	secondGeneration, err := s.StageLexicalGeneration(ctx, fakeHash("95"))
 	require.NoError(t, err)
-	secondAttachment := RenditionAttachmentRecord{
+	secondAttachment := processingstore.RenditionAttachmentRecord{
 		ID: fakeHash("53"), VaultID: s.VaultID(), ContentVersionID: secondVersion,
 		BuildID: secondBuild.ID, Profile: profile, AttachedAt: "2026-08-22T10:02:00.000000000Z",
 	}
-	_, err = s.db.ExecContext(t.Context(), `
+	_, err = s.DB.ExecContext(t.Context(), `
 		CREATE TRIGGER fail_lexical_head_flip
 		BEFORE UPDATE ON rendition_lexical_heads
 		BEGIN SELECT RAISE(ABORT, 'injected failure before head flip'); END`)
 	require.NoError(t, err)
 
-	err = s.PublishRenditionAndLexicalHeads(ctx, secondAttachment, RenditionHeadRecord{
+	err = s.PublishRenditionAndLexicalHeads(ctx, secondAttachment, corestore.RenditionHeadRecord{
 		ContentVersionID: secondVersion, ProcessingProfileFingerprint: profile.Fingerprint,
 		AttachmentID: secondAttachment.ID, PublishedAt: "2026-08-22T10:03:00.000000000Z",
 	}, secondGeneration.ID)
@@ -2073,7 +2078,7 @@ func TestLexicalGenerationHeadFailureRollsBackAttachmentAndBothHeads(t *testing.
 	require.NoError(t, err)
 	assert.Equal(t, firstGeneration, active)
 	var attachments int
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT COUNT(*) FROM rendition_attachments WHERE attachment_id=?`, secondAttachment.ID,
 	).Scan(&attachments))
 	assert.Zero(t, attachments)
@@ -2098,21 +2103,21 @@ func TestLexicalGenerationPublicationRejectsForbiddenArtifacts(t *testing.T) {
 	attachmentProfile := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
 		profile.RetentionDisclosure.RetainSanitizedMarkdown = false
 	})
-	attachment := RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(),
 		ContentVersionID: versions[0], BuildID: build.ID, Profile: attachmentProfile,
 		AttachedAt: "2026-08-22T10:00:00.000000000Z",
 	}
-	err = s.PublishRenditionAndLexicalHeads(ctx, attachment, RenditionHeadRecord{
+	err = s.PublishRenditionAndLexicalHeads(ctx, attachment, corestore.RenditionHeadRecord{
 		ContentVersionID: versions[0], ProcessingProfileFingerprint: attachmentProfile.Fingerprint,
 		AttachmentID: attachment.ID, PublishedAt: "2026-08-22T10:01:00.000000000Z",
 	}, generation.ID)
 	require.ErrorContains(t, err, `artifact role "sanitized_markdown" is forbidden`)
 
 	_, err = s.ActiveRendition(ctx, versions[0], attachmentProfile.Fingerprint)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.ActiveLexicalGeneration(ctx)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestLexicalGenerationPublicationRejectsGenerationMissingPublishedBuild(t *testing.T) {
@@ -2131,20 +2136,20 @@ func TestLexicalGenerationPublicationRejectsGenerationMissingPublishedBuild(t *t
 	require.NoError(t, s.StageRenditionBuild(ctx, secondBuild))
 	currentGeneration, err := s.StageLexicalGeneration(ctx, fakeHash("9e"))
 	require.NoError(t, err)
-	secondAttachment := RenditionAttachmentRecord{
+	secondAttachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentSecond, VaultID: s.VaultID(), ContentVersionID: secondVersion,
 		BuildID: secondBuild.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z",
 	}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, secondAttachment, RenditionHeadRecord{
+	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, secondAttachment, corestore.RenditionHeadRecord{
 		ContentVersionID: secondVersion, ProcessingProfileFingerprint: profile.Fingerprint,
 		AttachmentID: secondAttachment.ID, PublishedAt: "2026-08-22T10:01:00.000000000Z",
 	}, currentGeneration.ID))
 
-	firstAttachment := RenditionAttachmentRecord{
+	firstAttachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
 		BuildID: firstBuild.ID, Profile: profile, AttachedAt: "2026-08-22T10:02:00.000000000Z",
 	}
-	err = s.PublishRenditionAndLexicalHeads(ctx, firstAttachment, RenditionHeadRecord{
+	err = s.PublishRenditionAndLexicalHeads(ctx, firstAttachment, corestore.RenditionHeadRecord{
 		ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
 		AttachmentID: firstAttachment.ID, PublishedAt: "2026-08-22T10:03:00.000000000Z",
 	}, staleGeneration.ID)
@@ -2154,7 +2159,7 @@ func TestLexicalGenerationPublicationRejectsGenerationMissingPublishedBuild(t *t
 	require.NoError(t, err)
 	assert.Equal(t, currentGeneration, active)
 	_, err = s.ActiveRendition(ctx, versions[0], profile.Fingerprint)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestLexicalGenerationRejectsOutOfOrderStagedSnapshot(t *testing.T) {
@@ -2176,20 +2181,20 @@ func TestLexicalGenerationRejectsOutOfOrderStagedSnapshot(t *testing.T) {
 	require.NoError(t, s.StageRenditionBuild(ctx, secondBuild))
 	newerGeneration, err := s.StageLexicalGeneration(ctx, fakeHash("ab"))
 	require.NoError(t, err)
-	secondAttachment := RenditionAttachmentRecord{
+	secondAttachment := processingstore.RenditionAttachmentRecord{
 		ID: fakeHash("ac"), VaultID: s.VaultID(), ContentVersionID: secondVersion,
 		BuildID: secondBuild.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z",
 	}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, secondAttachment, RenditionHeadRecord{
+	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, secondAttachment, corestore.RenditionHeadRecord{
 		ContentVersionID: secondVersion, ProcessingProfileFingerprint: profile.Fingerprint,
 		AttachmentID: secondAttachment.ID, PublishedAt: "2026-08-22T10:01:00.000000000Z",
 	}, newerGeneration.ID))
 
-	firstAttachment := RenditionAttachmentRecord{
+	firstAttachment := processingstore.RenditionAttachmentRecord{
 		ID: fakeHash("ad"), VaultID: s.VaultID(), ContentVersionID: versions[0],
 		BuildID: firstBuild.ID, Profile: profile, AttachedAt: "2026-08-22T10:02:00.000000000Z",
 	}
-	err = s.PublishRenditionAndLexicalHeads(ctx, firstAttachment, RenditionHeadRecord{
+	err = s.PublishRenditionAndLexicalHeads(ctx, firstAttachment, corestore.RenditionHeadRecord{
 		ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
 		AttachmentID: firstAttachment.ID, PublishedAt: "2026-08-22T10:03:00.000000000Z",
 	}, olderGeneration.ID)
@@ -2198,7 +2203,7 @@ func TestLexicalGenerationRejectsOutOfOrderStagedSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, newerGeneration, active)
 	_, err = s.ActiveRendition(ctx, versions[0], profile.Fingerprint)
-	require.ErrorIs(t, err, ErrNotFound, "the rejected publication rolls back its rendition head")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "the rejected publication rolls back its rendition head")
 	hits, _, err := s.SearchPage(ctx, "venus", 10)
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
@@ -2215,11 +2220,11 @@ func TestLexicalGenerationReaderLeasePinsAndEnumeratesExactRoots(t *testing.T) {
 	require.NoError(t, s.StageRenditionBuild(ctx, firstBuild))
 	firstGeneration, err := s.StageLexicalGeneration(ctx, fakeHash("96"))
 	require.NoError(t, err)
-	firstAttachment := RenditionAttachmentRecord{
+	firstAttachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
 		BuildID: firstBuild.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z",
 	}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, firstAttachment, RenditionHeadRecord{
+	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, firstAttachment, corestore.RenditionHeadRecord{
 		ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
 		AttachmentID: firstAttachment.ID, PublishedAt: "2026-08-22T10:01:00.000000000Z",
 	}, firstGeneration.ID))
@@ -2227,7 +2232,7 @@ func TestLexicalGenerationReaderLeasePinsAndEnumeratesExactRoots(t *testing.T) {
 	firstLease, err := s.AcquireLexicalGeneration(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, firstGeneration, firstLease.Generation)
-	assert.Equal(t, []LexicalGenerationRoot{{
+	assert.Equal(t, []querystore.LexicalGenerationRoot{{
 		GenerationID: firstGeneration.ID, ReaderCount: 1,
 	}}, s.LeasedLexicalGenerationRoots())
 
@@ -2237,28 +2242,28 @@ func TestLexicalGenerationReaderLeasePinsAndEnumeratesExactRoots(t *testing.T) {
 	require.NoError(t, s.StageRenditionBuild(ctx, secondBuild))
 	secondGeneration, err := s.StageLexicalGeneration(ctx, fakeHash("97"))
 	require.NoError(t, err)
-	secondAttachment := RenditionAttachmentRecord{
+	secondAttachment := processingstore.RenditionAttachmentRecord{
 		ID: fakeHash("57"), VaultID: s.VaultID(), ContentVersionID: secondVersion,
 		BuildID: secondBuild.ID, Profile: profile, AttachedAt: "2026-08-22T10:02:00.000000000Z",
 	}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, secondAttachment, RenditionHeadRecord{
+	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, secondAttachment, corestore.RenditionHeadRecord{
 		ContentVersionID: secondVersion, ProcessingProfileFingerprint: profile.Fingerprint,
 		AttachmentID: secondAttachment.ID, PublishedAt: "2026-08-22T10:03:00.000000000Z",
 	}, secondGeneration.ID))
-	assert.Equal(t, []LexicalGenerationRoot{{
+	assert.Equal(t, []querystore.LexicalGenerationRoot{{
 		GenerationID: firstGeneration.ID, ReaderCount: 1,
 	}}, s.LeasedLexicalGenerationRoots(), "the old generation remains rooted after the head flip")
 
 	secondLease, err := s.AcquireLexicalGeneration(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, secondGeneration, secondLease.Generation)
-	assert.Equal(t, []LexicalGenerationRoot{
+	assert.Equal(t, []querystore.LexicalGenerationRoot{
 		{GenerationID: firstGeneration.ID, ReaderCount: 1},
 		{GenerationID: secondGeneration.ID, ReaderCount: 1},
 	}, s.LeasedLexicalGenerationRoots())
 
 	require.NoError(t, firstLease.Release())
-	assert.Equal(t, []LexicalGenerationRoot{{
+	assert.Equal(t, []querystore.LexicalGenerationRoot{{
 		GenerationID: secondGeneration.ID, ReaderCount: 1,
 	}}, s.LeasedLexicalGenerationRoots())
 	require.NoError(t, firstLease.Release(), "release is idempotent")
@@ -2280,11 +2285,11 @@ func checkLexicalGenerationReadSnapshotCannotMixPublicationEpochs(t *testing.T, 
 	require.NoError(t, s.StageRenditionBuild(ctx, firstBuild))
 	firstGeneration, err := s.StageLexicalGeneration(ctx, fakeHash("9a"))
 	require.NoError(t, err)
-	firstAttachment := RenditionAttachmentRecord{
+	firstAttachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
 		BuildID: firstBuild.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z",
 	}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, firstAttachment, RenditionHeadRecord{
+	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, firstAttachment, corestore.RenditionHeadRecord{
 		ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
 		AttachmentID: firstAttachment.ID, PublishedAt: "2026-08-22T10:01:00.000000000Z",
 	}, firstGeneration.ID))
@@ -2297,26 +2302,26 @@ func checkLexicalGenerationReadSnapshotCannotMixPublicationEpochs(t *testing.T, 
 	require.NoError(t, s.StageRenditionBuild(ctx, secondBuild))
 	secondGeneration, err := s.StageLexicalGeneration(ctx, fakeHash("9b"))
 	require.NoError(t, err)
-	secondAttachment := RenditionAttachmentRecord{
+	secondAttachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentSecond, VaultID: s.VaultID(), ContentVersionID: versions[0],
 		BuildID: secondBuild.ID, Profile: profile, AttachedAt: "2026-08-22T10:02:00.000000000Z",
 	}
 
 	var visibleBuildIDs []string
-	err = s.withLexicalGenerationRead(ctx, func(
-		queryer metadataQuerier, generation LexicalGeneration,
+	err = s.WithLexicalGenerationRead(ctx, func(
+		queryer corestore.MetadataQuerier, generation processingstore.LexicalGeneration,
 	) (retErr error) {
 		assert.Equal(t, firstGeneration, generation)
-		require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, secondAttachment, RenditionHeadRecord{
+		require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, secondAttachment, corestore.RenditionHeadRecord{
 			ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
 			AttachmentID: secondAttachment.ID, PublishedAt: "2026-08-22T10:03:00.000000000Z",
 		}, secondGeneration.ID))
-		assert.Equal(t, []LexicalGenerationRoot{{
+		assert.Equal(t, []querystore.LexicalGenerationRoot{{
 			GenerationID: firstGeneration.ID, ReaderCount: 1,
 		}}, s.LeasedLexicalGenerationRoots(), "the selected old generation remains externally rooted")
 
-		if s.postgresSchema != "" {
-			statement, err := postgresContentSearch("epoch", generation.ID, SearchOptions{})
+		if s.PostgresSchema != "" {
+			statement, err := querystore.PostgresContentSearch("epoch", generation.ID, querystore.SearchOptions{})
 			if err != nil {
 				return err
 			}
@@ -2326,9 +2331,9 @@ func checkLexicalGenerationReadSnapshotCannotMixPublicationEpochs(t *testing.T, 
 			}
 			defer func() { retErr = errors.Join(retErr, rows.Close()) }()
 			for rows.Next() {
-				var candidate ExplainedLexicalCandidate
+				var candidate querystore.ExplainedLexicalCandidate
 				var rowID int64
-				if _, err := scanExplainedLexicalRow(rows, &candidate, &rowID); err != nil {
+				if _, err := querystore.ScanExplainedLexicalRow(rows, &candidate, &rowID); err != nil {
 					return err
 				}
 				visibleBuildIDs = append(visibleBuildIDs, candidate.BuildID)
@@ -2385,7 +2390,7 @@ func TestLexicalGenerationReuseRejectsSameCountContentSubstitution(t *testing.T)
 	generationID := fakeHash("98")
 	_, err := s.StageLexicalGeneration(ctx, generationID)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `
+	_, err = s.DB.ExecContext(ctx, `
 		UPDATE rendition_lexical_index SET text='substituted venus phrase'
 		WHERE build_id=?`, build.ID)
 	require.NoError(t, err)
@@ -2399,7 +2404,7 @@ func TestLexicalGenerationReuseRejectsSameCountContentSubstitution(t *testing.T)
 		_, err := s.StageLexicalGeneration(ctx, freshID)
 		require.ErrorContains(t, err, "has a different immutable manifest")
 		var count int
-		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rendition_lexical_generations
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM rendition_lexical_generations
 			WHERE generation_id=?`, freshID).Scan(&count))
 		assert.Zero(t, count, "failed staging rolls back the new generation")
 	})
@@ -2417,23 +2422,23 @@ func TestLexicalGenerationPublicationRejectsSameCountContentSubstitution(t *test
 	generationID := fakeHash("99")
 	_, err := s.StageLexicalGeneration(ctx, generationID)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `
+	_, err = s.DB.ExecContext(ctx, `
 		UPDATE rendition_lexical_index SET text='substituted venus phrase'
 		WHERE build_id=?`, build.ID)
 	require.NoError(t, err)
-	attachment := RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
 		BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z",
 	}
 
-	err = s.PublishRenditionAndLexicalHeads(ctx, attachment, RenditionHeadRecord{
+	err = s.PublishRenditionAndLexicalHeads(ctx, attachment, corestore.RenditionHeadRecord{
 		ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
 		AttachmentID: attachment.ID, PublishedAt: "2026-08-22T10:01:00.000000000Z",
 	}, generationID)
 	require.ErrorContains(t, err, generationID,
 		"substituted index text must be rejected before the head can move")
 	_, err = s.ActiveLexicalGeneration(ctx)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestLexicalGenerationPublicationRejectsMissingZeroSegmentBuildMembership(t *testing.T) {
@@ -2447,18 +2452,18 @@ func TestLexicalGenerationPublicationRejectsMissingZeroSegmentBuildMembership(t 
 	build.Units = nil
 	build.LexicalSegments = nil
 	require.NoError(t, s.StageRenditionBuild(ctx, build))
-	attachment := RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
 		BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-22T10:04:00.000000000Z",
 	}
 
-	err = s.PublishRenditionAndLexicalHeads(ctx, attachment, RenditionHeadRecord{
+	err = s.PublishRenditionAndLexicalHeads(ctx, attachment, corestore.RenditionHeadRecord{
 		ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
 		AttachmentID: attachment.ID, PublishedAt: "2026-08-22T10:05:00.000000000Z",
 	}, generation.ID)
 	require.ErrorContains(t, err, "does not exactly contain build")
 	_, err = s.ActiveLexicalGeneration(ctx)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 // Publishing a new lexical generation must not copy text an earlier one
@@ -2470,23 +2475,23 @@ func TestPublishCollectsSupersededLexicalGenerationsWithoutCopyingText(t *testin
 	s, versions := newRenditionCatalogFixture(t)
 	ctx := t.Context()
 	profile := catalogProcessingProfile(t, false)
-	publish := func(build RenditionBuildRecord, version, attachmentID, generationID string) {
+	publish := func(build processingstore.RenditionBuildRecord, version, attachmentID, generationID string) {
 		t.Helper()
 		require.NoError(t, s.StageRenditionBuild(ctx, build))
 		generation, err := s.StageLexicalGeneration(ctx, generationID)
 		require.NoError(t, err)
-		attachment := RenditionAttachmentRecord{
+		attachment := processingstore.RenditionAttachmentRecord{
 			ID: attachmentID, VaultID: s.VaultID(), ContentVersionID: version,
 			BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z",
 		}
-		require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, attachment, RenditionHeadRecord{
+		require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, attachment, corestore.RenditionHeadRecord{
 			ContentVersionID: version, ProcessingProfileFingerprint: profile.Fingerprint,
 			AttachmentID: attachment.ID, PublishedAt: "2026-08-22T10:01:00.000000000Z",
 		}, generation.ID))
 	}
 	counts := func() (generations, indexRows, ftsRows int) {
 		t.Helper()
-		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+		require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 			(SELECT COUNT(*) FROM rendition_lexical_generations),
 			(SELECT COUNT(*) FROM rendition_lexical_index),
 			(SELECT COUNT(*) FROM rendition_lexical_fts)`).Scan(&generations, &indexRows, &ftsRows))
@@ -2495,7 +2500,7 @@ func TestPublishCollectsSupersededLexicalGenerationsWithoutCopyingText(t *testin
 
 	publish(lexicalSearchBuild(s, profile, fakeHash("c1"), "first mercury phrase"),
 		versions[0], catalogAttachmentFirst, fakeHash("d1"))
-	replacement := func(seed, text string) (RenditionBuildRecord, string) {
+	replacement := func(seed, text string) (processingstore.RenditionBuildRecord, string) {
 		t.Helper()
 		sourceHash := fakeHash(seed + "e")
 		node, err := s.CreateFile(ctx, s.RootID(), "replacement-"+seed+".pdf",
@@ -2541,7 +2546,7 @@ func TestPublishRenditionExtendsTheCurrentLexicalHead(t *testing.T) {
 	ctx := t.Context()
 	profile := catalogProcessingProfile(t, false)
 	words := []string{"mercury", "venus", "mars"}
-	var generations []LexicalGeneration
+	var generations []processingstore.LexicalGeneration
 	streamIDs := make(map[string]struct{})
 	for index, word := range words {
 		build := lexicalSearchBuild(s, profile, testSHA256([]byte("extend-"+word)), word+" phrase")
@@ -2550,18 +2555,18 @@ func TestPublishRenditionExtendsTheCurrentLexicalHead(t *testing.T) {
 			build, version = lexicalSearchReplacementBuild(t, s, profile, build.ID, word+" phrase")
 		}
 		require.NoError(t, s.StageRenditionBuild(ctx, build))
-		attachment := RenditionAttachmentRecord{
+		attachment := processingstore.RenditionAttachmentRecord{
 			ID: testSHA256([]byte("extend-attachment-" + word)), VaultID: s.VaultID(), ContentVersionID: version,
 			BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z",
 		}
-		generation, err := s.PublishRendition(ctx, attachment, RenditionHeadRecord{
+		generation, err := s.PublishRendition(ctx, attachment, corestore.RenditionHeadRecord{
 			ContentVersionID: version, ProcessingProfileFingerprint: profile.Fingerprint,
 			AttachmentID: attachment.ID, PublishedAt: "2026-08-22T10:01:00.000000000Z",
 		})
 		require.NoError(t, err)
 		generations = append(generations, generation)
 		var streamID string
-		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT stream_id FROM rendition_lexical_generations
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT stream_id FROM rendition_lexical_generations
 			WHERE generation_id=$1`, generation.ID).Scan(&streamID))
 		streamIDs[streamID] = struct{}{}
 	}
@@ -2572,7 +2577,7 @@ func TestPublishRenditionExtendsTheCurrentLexicalHead(t *testing.T) {
 	assert.Equal(t, generations[len(generations)-1], head)
 	assert.Equal(t, len(words), head.BuildCount)
 	var liveGenerations, streamBuilds int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT
 		(SELECT COUNT(*) FROM rendition_lexical_generations),
 		(SELECT COUNT(*) FROM rendition_lexical_stream_builds)`).Scan(&liveGenerations, &streamBuilds))
 	assert.Equal(t, []int{1, len(words)}, []int{liveGenerations, streamBuilds},
@@ -2601,7 +2606,7 @@ func TestPublishDrainsSupersededLexicalBacklogInBatches(t *testing.T) {
 		build := lexicalSearchBuild(s, profile, testSHA256([]byte(seed+"-build")), seed+" phrase")
 		build.SourceSHA256 = sourceHash
 		require.NoError(t, s.StageRenditionBuild(ctx, build))
-		attachment := RenditionAttachmentRecord{
+		attachment := processingstore.RenditionAttachmentRecord{
 			ID: testSHA256([]byte(seed + "-attachment")), VaultID: s.VaultID(),
 			ContentVersionID: node.CurrentVersionID, BuildID: build.ID, Profile: profile,
 			AttachedAt: "2026-08-22T10:00:00.000000000Z",
@@ -2612,28 +2617,28 @@ func TestPublishDrainsSupersededLexicalBacklogInBatches(t *testing.T) {
 	superseded := func() int {
 		t.Helper()
 		var count int
-		require.NoError(t, s.db.QueryRowContext(ctx,
+		require.NoError(t, s.DB.QueryRowContext(ctx,
 			`SELECT COUNT(*) FROM rendition_lexical_superseded`).Scan(&count))
 		return count
 	}
 
 	// Reader leases hold every generation, building a backlog the next
 	// flips can collect once the leases go away.
-	var leases []*LexicalGenerationLease
-	for index := range lexicalCollectionBatch + 2 {
+	var leases []*querystore.LexicalGenerationLease
+	for index := range querystore.LexicalCollectionBatch + 2 {
 		publish(index)
 		lease, err := s.AcquireLexicalGeneration(ctx)
 		require.NoError(t, err)
 		leases = append(leases, lease)
 	}
-	require.Equal(t, lexicalCollectionBatch+1, superseded())
+	require.Equal(t, querystore.LexicalCollectionBatch+1, superseded())
 	for _, lease := range leases {
 		require.NoError(t, lease.Release())
 	}
 
-	publish(lexicalCollectionBatch + 2)
+	publish(querystore.LexicalCollectionBatch + 2)
 	assert.Equal(t, 2, superseded(), "one flip collects one batch")
-	publish(lexicalCollectionBatch + 3)
+	publish(querystore.LexicalCollectionBatch + 3)
 	assert.Zero(t, superseded(), "the next flip collects the rest")
 }
 
@@ -2655,23 +2660,23 @@ func TestPublicationDoesNotDeadlockAgainstDerivativePurge(t *testing.T) {
 	release := make(chan struct{})
 	published := make(chan error, 1)
 	go func() {
-		published <- s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		published <- s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 			close(inTransaction)
 			<-release
-			return s.publishLexicalHeadTx(ctx, tx, generation.ID)
+			return s.PublishLexicalHeadTx(ctx, tx, generation.ID)
 		})
 	}()
 	<-inTransaction
-	waits := s.writeDB.Stats().WaitCount
+	waits := s.WriteDB.Stats().WaitCount
 	purged := make(chan error, 1)
 	go func() {
-		_, err := s.PurgeDerivatives(ctx, PurgeRequest{})
+		_, err := s.PurgeDerivatives(ctx, processingstore.PurgeRequest{})
 		purged <- err
 	}()
 	// Release the publication only once the purge holds whatever it takes
 	// before the write transaction and is queued for the writer connection.
 	waitCtx, cancelWait := context.WithTimeout(ctx, poolWaitBudget)
-	purgeErr, finished, err := waitForPoolWaiter(waitCtx, s.writeDB, waits, purged)
+	purgeErr, finished, err := waitForPoolWaiter(waitCtx, s.WriteDB, waits, purged)
 	cancelWait()
 	require.NoError(t, err)
 	if finished {
@@ -2701,11 +2706,11 @@ func TestAcquireLexicalGenerationSerializesWithPublication(t *testing.T) {
 	require.NoError(t, s.StageRenditionBuild(ctx, first))
 	firstGeneration, err := s.StageLexicalGeneration(ctx, fakeHash("e3"))
 	require.NoError(t, err)
-	attachment := RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
 		BuildID: first.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z",
 	}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, attachment, RenditionHeadRecord{
+	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, attachment, corestore.RenditionHeadRecord{
 		ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
 		AttachmentID: attachment.ID, PublishedAt: "2026-08-22T10:01:00.000000000Z",
 	}, firstGeneration.ID))
@@ -2722,26 +2727,26 @@ func TestAcquireLexicalGenerationSerializesWithPublication(t *testing.T) {
 	release := make(chan struct{})
 	published := make(chan error, 1)
 	go func() {
-		published <- s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		published <- s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 			close(inTransaction)
 			<-release
-			return s.publishLexicalHeadTx(ctx, tx, secondGeneration.ID)
+			return s.PublishLexicalHeadTx(ctx, tx, secondGeneration.ID)
 		})
 	}()
 	<-inTransaction
 	type acquired struct {
-		lease *LexicalGenerationLease
+		lease *querystore.LexicalGenerationLease
 		err   error
 	}
 	leases := make(chan acquired, 1)
-	waits := s.writeDB.Stats().WaitCount
+	waits := s.WriteDB.Stats().WaitCount
 	go func() {
 		lease, err := s.AcquireLexicalGeneration(ctx)
 		leases <- acquired{lease: lease, err: err}
 	}()
 	// The in-flight publication keeps the lease queued for the writer.
 	waitCtx, cancelWait := context.WithTimeout(ctx, poolWaitBudget)
-	early, finished, err := waitForPoolWaiter(waitCtx, s.writeDB, waits, leases)
+	early, finished, err := waitForPoolWaiter(waitCtx, s.WriteDB, waits, leases)
 	cancelWait()
 	require.NoError(t, err)
 	if finished {
@@ -2757,8 +2762,8 @@ func TestAcquireLexicalGenerationSerializesWithPublication(t *testing.T) {
 }
 
 func lexicalSearchBuild(
-	s *Store, profile ProcessingProfileRecord, buildID, text string,
-) RenditionBuildRecord {
+	s *Store, profile processingstore.ProcessingProfileRecord, buildID, text string,
+) processingstore.RenditionBuildRecord {
 	build := catalogRenditionBuild(s, profile)
 	build.ID = buildID
 	build.LexicalSegments[0].Text = text
@@ -2768,8 +2773,8 @@ func lexicalSearchBuild(
 }
 
 func lexicalSearchReplacementBuild(
-	t *testing.T, s *Store, profile ProcessingProfileRecord, buildID, text string,
-) (RenditionBuildRecord, string) {
+	t *testing.T, s *Store, profile processingstore.ProcessingProfileRecord, buildID, text string,
+) (processingstore.RenditionBuildRecord, string) {
 	t.Helper()
 	sourceHash := fakeHash(buildID[:2] + "d8")
 	node, err := s.CreateFile(
@@ -2792,11 +2797,11 @@ func TestSeedTextExtractionQueuePublishesCachedScript(t *testing.T) {
 	script, err := s.CreateFile(ctx, s.RootID(), "backup.sh", node.BlobHash, node.Size, "application/x-shellscript")
 	require.NoError(t, err)
 	// Older vaults only marked the .txt version as searchable.
-	_, err = s.db.ExecContext(ctx, `DELETE FROM text_searchable_versions WHERE version_id=?`, script.CurrentVersionID)
+	_, err = s.DB.ExecContext(ctx, `DELETE FROM text_searchable_versions WHERE version_id=?`, script.CurrentVersionID)
 	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: node.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: text,
+		Status: processingstore.ExtractionOK, Text: text,
 	}))
 	_, err = s.MigrateLegacyPlainText(ctx)
 	require.NoError(t, err)
@@ -2819,19 +2824,19 @@ func TestSeedTextExtractionQueueSettledWithoutWriter(t *testing.T) {
 	_, err = s.CreateFile(ctx, s.RootID(), "scan.pdf", fakeHash("c3"), 30, "application/pdf")
 	require.NoError(t, err)
 	for _, hash := range []string{first.BlobHash, second.BlobHash} {
-		require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+		require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 			BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
-			Status: ExtractionOK, Text: "synthetic text",
+			Status: processingstore.ExtractionOK, Text: "synthetic text",
 		}))
 	}
 	lock := holdTestSQLiteWriter(t, s)
 	require.NoError(t, s.SeedTextExtractionQueue(ctx, "plain-text", 1))
 	require.NoError(t, lock.Rollback())
 
-	_, err = s.db.ExecContext(ctx, `DELETE FROM text_searchable_versions WHERE version_id=?`, first.CurrentVersionID)
+	_, err = s.DB.ExecContext(ctx, `DELETE FROM text_searchable_versions WHERE version_id=?`, first.CurrentVersionID)
 	require.NoError(t, err)
 	require.NoError(t, s.SeedTextExtractionQueue(ctx, "plain-text", 1))
-	rows, err := s.db.QueryContext(ctx, `SELECT version_id FROM text_searchable_versions ORDER BY version_id`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT version_id FROM text_searchable_versions ORDER BY version_id`)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
 	var restored []string
@@ -2868,7 +2873,7 @@ func checkPendingAndFailedTextExtractions(t *testing.T, open func(*testing.T) *S
 	)
 	require.NoError(t, err)
 
-	_, err = s.db.ExecContext(t.Context(), `DELETE FROM text_extraction_queue`)
+	_, err = s.DB.ExecContext(t.Context(), `DELETE FROM text_extraction_queue`)
 	require.NoError(t, err)
 	pending, err := s.PendingTextExtractions(ctx, 10)
 	require.NoError(t, err)
@@ -2883,9 +2888,9 @@ func checkPendingAndFailedTextExtractions(t *testing.T, open func(*testing.T) *S
 	assert.NotEqual(t, oldTextHash, textNode.BlobHash,
 		"startup discovery should seed selected versions, not retained history")
 
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: textNode.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionFailed, Error: "not valid UTF-8",
+		Status: processingstore.ExtractionFailed, Error: "not valid UTF-8",
 	}))
 	pending, err = s.PendingTextExtractions(ctx, 10)
 	require.NoError(t, err)
@@ -2900,13 +2905,13 @@ func checkPendingAndFailedTextExtractions(t *testing.T, open func(*testing.T) *S
 
 	_, err = s.MigrateLegacyPlainText(ctx)
 	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: textNode.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionFailed, Error: "content is not UTF-8 plain text",
+		Status: processingstore.ExtractionFailed, Error: "content is not UTF-8 plain text",
 	}))
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: jsonNode.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionFailed, Error: "content is not readable plain text",
+		Status: processingstore.ExtractionFailed, Error: "content is not readable plain text",
 	}))
 	require.NoError(t, s.SeedTextExtractionQueue(ctx, "plain-text", 1))
 	pending, err = s.PendingTextExtractions(ctx, 10)
@@ -2922,9 +2927,9 @@ func TestSeedSkipsNewerUTF8Failure(t *testing.T) {
 	hash := fakeHash("a9")
 	_, err := s.CreateFile(ctx, s.RootID(), "versioned.txt", hash, 10, "text/plain")
 	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 2,
-		Status: ExtractionFailed, Error: "content is not UTF-8 plain text",
+		Status: processingstore.ExtractionFailed, Error: "content is not UTF-8 plain text",
 	}))
 	require.NoError(t, s.SeedTextExtractionQueue(ctx, "plain-text", 1))
 	pending, err := s.PendingTextExtractions(ctx, 10)
@@ -2941,19 +2946,19 @@ func TestRecordExtractionRejectsVersionDowngrade(t *testing.T) {
 	hash := fakeHash("a9")
 	_, err := s.CreateFile(ctx, s.RootID(), "versioned.txt", hash, 10, "text/plain")
 	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 2,
-		Status: ExtractionOK, Text: "newer-version-authority",
+		Status: processingstore.ExtractionOK, Text: "newer-version-authority",
 	}))
 
-	err = s.RecordExtraction(ctx, ExtractionResult{
+	err = s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "downgraded-authority",
+		Status: processingstore.ExtractionOK, Text: "downgraded-authority",
 	})
 	require.Error(t, err)
 	var version int64
 	var text string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 		SELECT extractor_version,text FROM extracted_text
 		WHERE blob_hash=? AND extractor='plain-text'`, hash,
 	).Scan(&version, &text))
@@ -2973,16 +2978,16 @@ func TestRecordExtractionRejectsSameVersionFailureAfterSuccess(t *testing.T) {
 	hash := fakeHash("aa")
 	_, err := s.CreateFile(ctx, s.RootID(), "stable.txt", hash, 10, "text/plain")
 	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "stable-extraction-authority",
+		Status: processingstore.ExtractionOK, Text: "stable-extraction-authority",
 	}))
 	_, err = s.MigrateLegacyPlainText(ctx)
 	require.NoError(t, err)
 
-	err = s.RecordExtraction(ctx, ExtractionResult{
+	err = s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionFailed, Error: "synthetic later failure",
+		Status: processingstore.ExtractionFailed, Error: "synthetic later failure",
 	})
 	require.ErrorContains(t, err, "cannot replace a successful extraction")
 	_, err = s.MigrateLegacyPlainText(ctx)
@@ -3012,18 +3017,18 @@ func checkRecordExtractionNotifiesCurrentLiveNodesOnce(t *testing.T, open func(*
 	require.NoError(t, err)
 	_, cursor, err := s.VaultChanges(ctx, "", 500)
 	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "stable-extraction-authority",
+		Status: processingstore.ExtractionOK, Text: "stable-extraction-authority",
 	}))
 	changes, cursor, err := s.VaultChanges(ctx, cursor, 500)
 	require.NoError(t, err)
 	require.Len(t, changes, 2)
 	require.ElementsMatch(t, []int64{first.ID, second.ID}, []int64{changes[0].NodeID, changes[1].NodeID})
 	require.Equal(t, "processed", changes[0].Kind)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "stable-extraction-authority",
+		Status: processingstore.ExtractionOK, Text: "stable-extraction-authority",
 	}))
 	changes, _, err = s.VaultChanges(ctx, cursor, 500)
 	require.NoError(t, err)
@@ -3035,14 +3040,14 @@ func checkRecordExtractionNotifiesCurrentLiveNodesOnce(t *testing.T, open func(*
 // rendition transition.
 func TestRecordExtractionRejectsUnsupportedVersionAfterLegacyMigration(t *testing.T) {
 	t.Parallel()
-	for name, replacement := range map[string]ExtractionResult{
+	for name, replacement := range map[string]peoplestore.ExtractionResult{
 		"failure": {
 			Extractor: "plain-text", ExtractorVersion: 2,
-			Status: ExtractionFailed, Error: "synthetic newer failure",
+			Status: processingstore.ExtractionFailed, Error: "synthetic newer failure",
 		},
 		"success": {
 			Extractor: "plain-text", ExtractorVersion: 2,
-			Status: ExtractionOK, Text: "unsupported-newer-authority",
+			Status: processingstore.ExtractionOK, Text: "unsupported-newer-authority",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -3051,9 +3056,9 @@ func TestRecordExtractionRejectsUnsupportedVersionAfterLegacyMigration(t *testin
 			hash := fakeHash("ab")
 			_, err := s.CreateFile(ctx, s.RootID(), "stable.txt", hash, 10, "text/plain")
 			require.NoError(t, err)
-			require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+			require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 				BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
-				Status: ExtractionOK, Text: "stable-version-one-authority",
+				Status: processingstore.ExtractionOK, Text: "stable-version-one-authority",
 			}))
 			_, err = s.MigrateLegacyPlainText(ctx)
 			require.NoError(t, err)
@@ -3063,11 +3068,11 @@ func TestRecordExtractionRejectsUnsupportedVersionAfterLegacyMigration(t *testin
 			require.ErrorContains(t, err, "unsupported newer plain-text extraction")
 			var version int64
 			var status, text string
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT extractor_version,status,text
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT extractor_version,status,text
 				FROM extracted_text WHERE blob_hash=? AND extractor='plain-text'`, hash,
 			).Scan(&version, &status, &text))
 			assert.Equal(t, int64(1), version)
-			assert.Equal(t, ExtractionOK, status)
+			assert.Equal(t, processingstore.ExtractionOK, status)
 			assert.Equal(t, "stable-version-one-authority", text)
 			hits, _, searchErr := s.SearchPage(ctx, "stable-version-one-authority", 20)
 			require.NoError(t, searchErr)
@@ -3081,9 +3086,9 @@ func checkRecordExtractionRetiresFailureAfterLegacyMigration(t *testing.T, open 
 	t.Parallel()
 	s := open(t)
 	ctx := t.Context()
-	seedLegacyMigrationRow(t, s, "published.txt", "ac", ExtractionResult{
+	seedLegacyMigrationRow(t, s, "published.txt", "ac", peoplestore.ExtractionResult{
 		Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "published lexical authority",
+		Status: processingstore.ExtractionOK, Text: "published lexical authority",
 	})
 	_, err := s.MigrateLegacyPlainText(ctx)
 	require.NoError(t, err)
@@ -3091,9 +3096,9 @@ func checkRecordExtractionRetiresFailureAfterLegacyMigration(t *testing.T, open 
 	failedHash := fakeHash("ad")
 	_, err = s.CreateFile(ctx, s.RootID(), "failed.txt", failedHash, 1, "text/plain")
 	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: failedHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionFailed, Error: "synthetic terminal failure",
+		Status: processingstore.ExtractionFailed, Error: "synthetic terminal failure",
 	}))
 
 	pending, err := s.PendingTextExtractions(ctx, 10)
@@ -3103,7 +3108,7 @@ func checkRecordExtractionRetiresFailureAfterLegacyMigration(t *testing.T, open 
 
 func TestPendingTextExtractionsLooksUpNodesByID(t *testing.T) {
 	t.Parallel()
-	plan := explainQueryPlan(t, newTestStore(t), pendingTextExtractionsQuery, nowRFC3339(), 64)
+	plan := explainQueryPlan(t, newTestStore(t), peoplestore.PendingTextExtractionsQuery, corestore.NowRFC3339(), 64)
 	require.Contains(t, plan, "SEARCH n USING INTEGER PRIMARY KEY", plan)
 }
 
@@ -3122,7 +3127,7 @@ func checkPendingTextExtractionsSkipsSupersededQueuedContent(t *testing.T, open 
 	require.NoError(t, err)
 
 	var queued int
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT COUNT(*) FROM text_extraction_queue`,
 	).Scan(&queued))
 	assert.Equal(t, 2, queued, "the stale queue hint should exercise dequeue validation")
@@ -3168,7 +3173,7 @@ func TestFTSPrefixPreparationPreservesBytes(t *testing.T) {
 		"alpha\u00a0日本語":     `"alpha"* "日本語"*`,
 		`name:thing (value)`: `"name:thing"* "(value)"*`,
 	} {
-		assert.Equal(t, expected, ftsQuery(input))
+		assert.Equal(t, expected, querystore.FTSQuery(input))
 	}
 }
 
@@ -3176,7 +3181,7 @@ func checkSearchContentFirstDefaultParity(t *testing.T, open func(*testing.T) *S
 	t.Helper()
 	t.Parallel()
 	s := open(t)
-	nodes := make(map[string]Node)
+	nodes := make(map[string]corestore.Node)
 	for index, name := range []string{"mércury-a.txt", "mercury-b.txt", "notes.txt"} {
 		node, err := s.CreateFile(t.Context(), s.RootID(), name, fakeHash(fmt.Sprintf("%02x", index+1)), 1, "text/plain")
 		require.NoError(t, err)
@@ -3186,7 +3191,7 @@ func checkSearchContentFirstDefaultParity(t *testing.T, open func(*testing.T) *S
 	names := []string{"mercury-b.txt", "mércury-a.txt", "notes.txt"}
 	kinds := []string{"node_name", "node_name", "content_blob"}
 	for _, limit := range []int{1, 2, 3} {
-		hits, overflow, err := s.SearchExplainedLexicalCandidates(t.Context(), "mercury", limit, SearchOptions{}, false)
+		hits, overflow, err := s.SearchExplainedLexicalCandidates(t.Context(), "mercury", limit, querystore.SearchOptions{}, false)
 		require.NoError(t, err)
 		require.Len(t, hits, limit)
 		require.Equal(t, limit < len(names), overflow)
@@ -3220,7 +3225,7 @@ func checkSearchContentFirstPageBoundary(t *testing.T, open func(*testing.T) *St
 				require.NoError(t, err)
 				seedCachedPlainText(t, s, node.BlobHash, test.texts[index])
 			}
-			hits, truncated, err := s.SearchExplainedLexicalCandidates(t.Context(), "mercury", 1, SearchOptions{}, true)
+			hits, truncated, err := s.SearchExplainedLexicalCandidates(t.Context(), "mercury", 1, querystore.SearchOptions{}, true)
 			require.NoError(t, err)
 			require.Len(t, hits, 1)
 			require.Equal(t, "content_blob", hits[0].EvidenceKind)
@@ -3243,7 +3248,7 @@ func checkSearchContentFirstFence(t *testing.T, open func(*testing.T) *Store) {
 			ids = append(ids, node.CurrentVersionID)
 		}
 	}
-	hits, truncated, err := s.SearchExplainedLexicalCandidates(t.Context(), "mercury", 2, SearchOptions{ContentVersionIDs: ids}, true)
+	hits, truncated, err := s.SearchExplainedLexicalCandidates(t.Context(), "mercury", 2, querystore.SearchOptions{ContentVersionIDs: ids}, true)
 	require.NoError(t, err)
 	require.False(t, truncated)
 	require.Len(t, hits, 2)
@@ -3282,7 +3287,7 @@ func checkSearchContentFirstNodeStates(t *testing.T, open func(*testing.T) *Stor
 			}
 			require.NoError(t, err)
 			for _, preference := range []bool{false, true} {
-				hits, _, err := s.SearchExplainedLexicalCandidates(t.Context(), "mercury", 10, SearchOptions{}, preference)
+				hits, _, err := s.SearchExplainedLexicalCandidates(t.Context(), "mercury", 10, querystore.SearchOptions{}, preference)
 				require.NoError(t, err)
 				if state == "live_file" {
 					require.Len(t, hits, 1)
@@ -3321,7 +3326,7 @@ func checkSearchContentFirstContentVersions(t *testing.T, open func(*testing.T) 
 					fenced = node.CurrentVersionID
 				}
 			}
-			hits, _, err := s.SearchExplainedLexicalCandidates(t.Context(), "mercury", 1, SearchOptions{ContentVersionIDs: []string{fenced}}, true)
+			hits, _, err := s.SearchExplainedLexicalCandidates(t.Context(), "mercury", 1, querystore.SearchOptions{ContentVersionIDs: []string{fenced}}, true)
 			require.NoError(t, err)
 			if state == "historical" || state == "pruned" {
 				require.Empty(t, hits)
@@ -3354,12 +3359,12 @@ func checkSearchContentFirstPriority(t *testing.T, open func(*testing.T) *Store)
 		require.NoError(t, err)
 		_, _, err = s.Move(t.Context(), version.NodeID, s.RootID(), fmt.Sprintf("mercury-%d.pdf", index), -1)
 		require.NoError(t, err)
-		attachment := RenditionAttachmentRecord{ID: []string{catalogAttachmentFirst, catalogAttachmentSecond}[index], VaultID: s.VaultID(), ContentVersionID: id, BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime}
+		attachment := processingstore.RenditionAttachmentRecord{ID: []string{catalogAttachmentFirst, catalogAttachmentSecond}[index], VaultID: s.VaultID(), ContentVersionID: id, BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime}
 		require.NoError(t, publishRenditionForTest(t, s, attachment, embeddingCatalogTime, fakeHash("c8")))
 	}
 	_, err := s.CreateFile(t.Context(), s.RootID(), "mercury-tail.txt", fakeHash("03"), 1, "text/plain")
 	require.NoError(t, err)
-	hits, truncated, err := s.SearchExplainedLexicalCandidates(t.Context(), "mercury", 3, SearchOptions{}, true)
+	hits, truncated, err := s.SearchExplainedLexicalCandidates(t.Context(), "mercury", 3, querystore.SearchOptions{}, true)
 	require.NoError(t, err)
 	require.False(t, truncated)
 	require.Len(t, hits, 3)
@@ -3373,7 +3378,7 @@ func checkSearchContentFirstPriority(t *testing.T, open func(*testing.T) *Store)
 	require.Equal(t, "node_name", hits[2].EvidenceKind)
 	require.Equal(t, "mercury-tail.txt", hits[2].Node.Name)
 	for _, contentFirst := range []bool{false, true} {
-		selected, truncated, err := s.SearchExplainedLexicalCandidates(t.Context(), "mercury", 3, SearchOptions{SelectedBuilds: []SearchSelectedBuild{{ContentVersionID: versions[0], BuildID: build.ID}}}, contentFirst)
+		selected, truncated, err := s.SearchExplainedLexicalCandidates(t.Context(), "mercury", 3, querystore.SearchOptions{SelectedBuilds: []querystore.SearchSelectedBuild{{ContentVersionID: versions[0], BuildID: build.ID}}}, contentFirst)
 		require.NoError(t, err)
 		require.False(t, truncated)
 		require.Equal(t, hits[:1], selected, "selected builds exclude filename matches in either ordering mode")
@@ -3395,15 +3400,15 @@ func TestSearchContentFirstGenerationSources(t *testing.T) {
 				seedCachedPlainText(t, s, version.BlobHash, build.LexicalSegments[0].Text)
 			} else {
 				require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-				attachment := RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0], BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime}
+				attachment := processingstore.RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0], BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime}
 				require.NoError(t, publishRenditionForTest(t, s, attachment, embeddingCatalogTime, fakeHash("c9")))
 			}
-			hits, truncated, err := s.SearchExplainedLexicalCandidates(t.Context(), "mercury", 1, SearchOptions{}, true)
+			hits, truncated, err := s.SearchExplainedLexicalCandidates(t.Context(), "mercury", 1, querystore.SearchOptions{}, true)
 			require.NoError(t, err)
 			require.False(t, truncated)
 			require.Len(t, hits, 1)
 			require.Contains(t, hits[0].Excerpt, "mercury")
-			require.LessOrEqual(t, len([]rune(hits[0].Excerpt)), maxExplainedSearchExcerptRunes)
+			require.LessOrEqual(t, len([]rune(hits[0].Excerpt)), querystore.MaxExplainedSearchExcerptRunes)
 			if source == "legacy" {
 				require.Equal(t, "content_blob", hits[0].EvidenceKind)
 				require.Equal(t, version.BlobHash, hits[0].BlobHash)
@@ -3423,7 +3428,7 @@ func checkResolveSemanticCandidatesPagesPastIneligibleNeighbors(t *testing.T, op
 	s, version, profile, _ := seedEmbeddingCatalog(t, open(t))
 	first, err := s.ContentVersionByID(t.Context(), version)
 	require.NoError(t, err)
-	nodes := []Node{{ID: first.NodeID, CurrentVersionID: version}}
+	nodes := []corestore.Node{{ID: first.NodeID, CurrentVersionID: version}}
 	for i := range 4 {
 		node, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("page-%d.txt", i), testSHA256(fmt.Appendf(nil, "page-%d", i)), 20, "text/plain")
 		require.NoError(t, err)
@@ -3434,8 +3439,8 @@ func checkResolveSemanticCandidatesPagesPastIneligibleNeighbors(t *testing.T, op
 	for i, node := range nodes {
 		record := embeddingSetFixture(t.Context(), s, node.CurrentVersionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 		require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-		require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{FencingToken: 1,
-			Key:   EmbeddingHeadKey{ContentVersionID: node.CurrentVersionID, BindingID: record.BindingID, InputKind: record.InputKind},
+		require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{FencingToken: 1,
+			Key:   processingstore.EmbeddingHeadKey{ContentVersionID: node.CurrentVersionID, BindingID: record.BindingID, InputKind: record.InputKind},
 			SetID: record.ID, VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime}))
 		space = record.VectorSpace.ID
 		neighbors = append(neighbors, vectorindex.Neighbor{SetID: record.VectorSet.ID, InputKey: node.CurrentVersionID,
@@ -3444,7 +3449,7 @@ func checkResolveSemanticCandidatesPagesPastIneligibleNeighbors(t *testing.T, op
 	source, err := s.CaptureVectorIndexSource(t.Context(), space)
 	require.NoError(t, err)
 	result, err := s.ResolveSemanticCandidates(t.Context(), profile.Fingerprint, "optional", document.EmbeddingInputOriginalFile,
-		space, source.ManifestChecksum, neighbors, 1, SearchOptions{}, map[int64]struct{}{nodes[0].ID: {}, nodes[1].ID: {}, nodes[2].ID: {}})
+		space, source.ManifestChecksum, neighbors, 1, querystore.SearchOptions{}, map[int64]struct{}{nodes[0].ID: {}, nodes[1].ID: {}, nodes[2].ID: {}})
 	require.NoError(t, err)
 	require.Len(t, result.Candidates, 1)
 	assert.Equal(t, nodes[3].ID, result.Candidates[0].NodeID)
@@ -3459,7 +3464,7 @@ func TestSimilarCandidatesCountUnvisitedCopiesKeepBoundaryTiesAndStopBeforeTiedT
 	require.NoError(t, err)
 	// The oldest copy is last among the top-score ties. The low-score copy
 	// lies beyond the stopping prefix but must still count toward the group.
-	var nodes []Node
+	var nodes []corestore.Node
 	for _, file := range []struct{ name, hash, modified string }{
 		{"old.txt", testSHA256([]byte("copy-group")), "2026-01-01"},
 		{"new.txt", testSHA256([]byte("copy-group")), "2026-01-02"},
@@ -3469,7 +3474,7 @@ func TestSimilarCandidatesCountUnvisitedCopiesKeepBoundaryTiesAndStopBeforeTiedT
 	} {
 		node, err := s.CreateFile(t.Context(), s.RootID(), file.name, file.hash, 20, "text/plain")
 		require.NoError(t, err)
-		_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET modified_at=? WHERE id=?`, file.modified, node.ID)
+		_, err = s.DB.ExecContext(t.Context(), `UPDATE nodes SET modified_at=? WHERE id=?`, file.modified, node.ID)
 		require.NoError(t, err)
 		nodes = append(nodes, node)
 	}
@@ -3479,11 +3484,11 @@ func TestSimilarCandidatesCountUnvisitedCopiesKeepBoundaryTiesAndStopBeforeTiedT
 	var neighbors []vectorindex.Neighbor
 	var space string
 	versions := []string{version}
-	for _, node := range append([]Node{{ID: sourceNode.NodeID, CurrentVersionID: version}}, nodes...) {
+	for _, node := range append([]corestore.Node{{ID: sourceNode.NodeID, CurrentVersionID: version}}, nodes...) {
 		record := embeddingSetFixture(t.Context(), s, node.CurrentVersionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 		require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-		require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{FencingToken: 1,
-			Key:   EmbeddingHeadKey{ContentVersionID: node.CurrentVersionID, BindingID: record.BindingID, InputKind: record.InputKind},
+		require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{FencingToken: 1,
+			Key:   processingstore.EmbeddingHeadKey{ContentVersionID: node.CurrentVersionID, BindingID: record.BindingID, InputKind: record.InputKind},
 			SetID: record.ID, VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime}))
 		space = record.VectorSpace.ID
 		if node.ID == sourceNode.NodeID {
@@ -3505,7 +3510,7 @@ func TestSimilarCandidatesCountUnvisitedCopiesKeepBoundaryTiesAndStopBeforeTiedT
 	require.NoError(t, err)
 	t.Run("copy counting and boundary ties", func(t *testing.T) {
 		result, err := s.ResolveSimilarCandidates(t.Context(), profile.Fingerprint, "optional", document.EmbeddingInputOriginalFile,
-			space, source.ManifestChecksum, neighbors, 1, SearchOptions{ContentVersionIDs: versions}, SimilarSource{NodeID: sourceNode.NodeID, ContentVersionID: version})
+			space, source.ManifestChecksum, neighbors, 1, querystore.SearchOptions{ContentVersionIDs: versions}, querystore.SimilarSource{NodeID: sourceNode.NodeID, ContentVersionID: version})
 		require.NoError(t, err)
 		require.Len(t, result.Candidates, 1)
 		assert.Equal(t, nodes[0].ID, result.Candidates[0].NodeID)
@@ -3521,11 +3526,11 @@ func TestSimilarCandidatesCountUnvisitedCopiesKeepBoundaryTiesAndStopBeforeTiedT
 		}
 		neighbors[0].Score = 1
 		loaded := 0
-		result := SimilarSearchResolution{}
-		err := s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-			return s.similarCandidatesTx(t.Context(), semanticMembershipCountingQuerier{metadataQuerier: tx, loaded: &loaded},
+		result := querystore.SimilarSearchResolution{}
+		err := s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+			return s.SimilarCandidatesTx(t.Context(), semanticMembershipCountingQuerier{MetadataQuerier: tx, loaded: &loaded},
 				profile.Fingerprint, "optional", document.EmbeddingInputOriginalFile, space, neighbors, 1,
-				SearchOptions{ContentVersionIDs: versions}, SimilarSource{NodeID: sourceNode.NodeID}, &result)
+				querystore.SearchOptions{ContentVersionIDs: versions}, querystore.SimilarSource{NodeID: sourceNode.NodeID}, &result)
 		})
 		require.NoError(t, err)
 		require.Len(t, result.Candidates, 1)
@@ -3537,7 +3542,7 @@ func TestSimilarCandidatesCountUnvisitedCopiesKeepBoundaryTiesAndStopBeforeTiedT
 }
 
 type semanticMembershipCountingQuerier struct {
-	metadataQuerier
+	corestore.MetadataQuerier
 
 	loaded *int
 }
@@ -3554,7 +3559,7 @@ func (q semanticMembershipCountingQuerier) QueryContext(ctx context.Context, que
 		}
 		*q.loaded += len(keys)
 	}
-	return q.metadataQuerier.QueryContext(ctx, query, args...)
+	return q.MetadataQuerier.QueryContext(ctx, query, args...)
 }
 
 func TestSemanticAcquisitionSkipsUnscopedRowsAndMatchesVersionFence(t *testing.T) {
@@ -3568,14 +3573,14 @@ func TestSemanticAcquisitionSkipsUnscopedRowsAndMatchesVersionFence(t *testing.T
 		versions = append(versions, node.CurrentVersionID)
 	}
 	var space string
-	publish := func(t *testing.T, record EmbeddingSetRecord, fence int64) {
+	publish := func(t *testing.T, record processingstore.EmbeddingSetRecord, fence int64) {
 		t.Helper()
-		require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 			return s.EnsureBlobTx(ctx, tx, record.VectorSet.PayloadBlobHash, int64(len(record.VectorSet.Payload)))
 		}))
 		require.NoError(t, s.StageEmbeddingSet(ctx, record))
-		require.NoError(t, s.PublishEmbeddingHead(ctx, EmbeddingHeadRecord{FencingToken: fence,
-			Key:   EmbeddingHeadKey{ContentVersionID: record.ContentVersionID, BindingID: record.BindingID, InputKind: record.InputKind},
+		require.NoError(t, s.PublishEmbeddingHead(ctx, processingstore.EmbeddingHeadRecord{FencingToken: fence,
+			Key:   processingstore.EmbeddingHeadKey{ContentVersionID: record.ContentVersionID, BindingID: record.BindingID, InputKind: record.InputKind},
 			SetID: record.ID, VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime}))
 		space = record.VectorSpace.ID
 	}
@@ -3587,18 +3592,18 @@ func TestSemanticAcquisitionSkipsUnscopedRowsAndMatchesVersionFence(t *testing.T
 		record := embeddingSetFixture(ctx, s, version, profile.Fingerprint, document.EmbeddingInputOriginalFile, binding, "")
 		publish(t, record, 1)
 	}
-	counted := &membershipCountingQuerier{metadataQuerier: s.db}
-	rows, wholeSpace, err := s.semanticANNRowsForSourceTx(ctx, counted, profile.Fingerprint, "optional", document.EmbeddingInputOriginalFile, space, SearchOptions{})
+	counted := &membershipCountingQuerier{MetadataQuerier: s.DB}
+	rows, wholeSpace, err := s.SemanticANNRowsForSourceTx(ctx, counted, profile.Fingerprint, "optional", document.EmbeddingInputOriginalFile, space, querystore.SearchOptions{})
 	require.NoError(t, err)
 	require.True(t, wholeSpace)
 	require.Nil(t, rows)
 	require.Zero(t, counted.queries, "unscoped acquisition must not read the catalog")
-	opts := SearchOptions{ContentVersionIDs: versions}
-	rows, _, err = s.semanticANNRowsForSourceTx(ctx, s.db, profile.Fingerprint, "optional", document.EmbeddingInputOriginalFile, space, opts)
+	opts := querystore.SearchOptions{ContentVersionIDs: versions}
+	rows, _, err = s.SemanticANNRowsForSourceTx(ctx, s.DB, profile.Fingerprint, "optional", document.EmbeddingInputOriginalFile, space, opts)
 	require.NoError(t, err)
-	filter, args := searchFilterSQL(opts, false, 0)
+	filter, args := querystore.SearchFilterSQL(opts, false, 0)
 	args = append([]any{space, profile.Fingerprint, "optional", document.EmbeddingInputOriginalFile}, args...)
-	oldRows, err := s.db.QueryContext(ctx, `SELECT evr.vector_set_id,evr.input_id,evr.checksum `+semanticMembershipSQL(`FROM embedding_sets es`, 0)+filter, args...)
+	oldRows, err := s.DB.QueryContext(ctx, `SELECT evr.vector_set_id,evr.input_id,evr.checksum `+querystore.SemanticMembershipSQL(`FROM embedding_sets es`, 0)+filter, args...)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, oldRows.Close()) }()
 	var want []vectorindex.RowIdentity
@@ -3616,15 +3621,15 @@ func TestSemanticSparseFilteredAcquisitionUsesEmbeddingCandidates(t *testing.T) 
 	s, version, profile, _ := newEmbeddingCatalogFixture(t)
 	record := embeddingSetFixture(t.Context(), s, version, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-	require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{FencingToken: 1,
-		Key:   EmbeddingHeadKey{ContentVersionID: version, BindingID: record.BindingID, InputKind: record.InputKind},
+	require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{FencingToken: 1,
+		Key:   processingstore.EmbeddingHeadKey{ContentVersionID: version, BindingID: record.BindingID, InputKind: record.InputKind},
 		SetID: record.ID, VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime}))
 	for i := range 16 {
 		_, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("unembedded-%d.pdf", i), testSHA256(fmt.Appendf(nil, "unembedded-%d", i)), 20, "application/pdf")
 		require.NoError(t, err)
 	}
-	q := &semanticScanPlanQuerier{metadataQuerier: s.db, store: s, t: t}
-	_, _, err := s.semanticANNRowsForSourceTx(t.Context(), q, profile.Fingerprint, "optional", record.InputKind, record.VectorSpace.ID, SearchOptions{MIMEType: "application/pdf"})
+	q := &semanticScanPlanQuerier{MetadataQuerier: s.DB, store: s, t: t}
+	_, _, err := s.SemanticANNRowsForSourceTx(t.Context(), q, profile.Fingerprint, "optional", record.InputKind, record.VectorSpace.ID, querystore.SearchOptions{MIMEType: "application/pdf"})
 	require.NoError(t, err)
 	// Start with embedding candidates. Materializing all matching files makes
 	// sparse semantic searches grow with unembedded files.
@@ -3634,9 +3639,9 @@ func TestSemanticSparseFilteredAcquisitionUsesEmbeddingCandidates(t *testing.T) 
 func TestSemanticVersionFenceAcquisitionUsesKeyLookups(t *testing.T) {
 	t.Parallel()
 	s, record, _ := newPublishedVectorIndexFixture(t)
-	q := &semanticScanPlanQuerier{metadataQuerier: s.db, store: s, t: t}
-	rows, wholeSpace, err := s.semanticANNRowsForSourceTx(t.Context(), q, record.ProcessingProfileFingerprint, record.BindingID,
-		record.InputKind, record.VectorSpace.ID, SearchOptions{ContentVersionIDs: []string{record.ContentVersionID}})
+	q := &semanticScanPlanQuerier{MetadataQuerier: s.DB, store: s, t: t}
+	rows, wholeSpace, err := s.SemanticANNRowsForSourceTx(t.Context(), q, record.ProcessingProfileFingerprint, record.BindingID,
+		record.InputKind, record.VectorSpace.ID, querystore.SearchOptions{ContentVersionIDs: []string{record.ContentVersionID}})
 	require.NoError(t, err)
 	require.False(t, wholeSpace)
 	require.Equal(t, []vectorindex.RowIdentity{{SetID: record.VectorSet.ID, InputKey: record.InputGeneration.Inputs[0].ID,
@@ -3648,7 +3653,7 @@ func TestSemanticVersionFenceAcquisitionUsesKeyLookups(t *testing.T) {
 }
 
 type semanticScanPlanQuerier struct {
-	metadataQuerier
+	corestore.MetadataQuerier
 
 	store *Store
 	t     *testing.T
@@ -3657,7 +3662,7 @@ type semanticScanPlanQuerier struct {
 
 func (q *semanticScanPlanQuerier) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	q.plan = explainQueryPlan(q.t, q.store, query, args...)
-	return q.metadataQuerier.QueryContext(ctx, query, args...)
+	return q.MetadataQuerier.QueryContext(ctx, query, args...)
 }
 
 func TestSemanticSearchReadsDoNotWaitForOpenWriter(t *testing.T) {
@@ -3665,7 +3670,7 @@ func TestSemanticSearchReadsDoNotWaitForOpenWriter(t *testing.T) {
 	s, record, source := newPublishedVectorIndexFixture(t)
 	version, err := s.ContentVersionByID(t.Context(), record.InputGeneration.SourceVersionID)
 	require.NoError(t, err)
-	opts := SearchOptions{ContentVersionIDs: []string{version.ID}}
+	opts := querystore.SearchOptions{ContentVersionIDs: []string{version.ID}}
 	neighbor := vectorindex.Neighbor{SetID: record.VectorSet.ID, InputKey: record.InputGeneration.Inputs[0].ID, InputChecksum: record.InputGeneration.Inputs[0].RenderedChecksum, Score: 0.8}
 	for _, name := range []string{"fence", "similar", "similar-source-fence", "stale-index"} {
 		t.Run(name, func(t *testing.T) {
@@ -3674,27 +3679,27 @@ func TestSemanticSearchReadsDoNotWaitForOpenWriter(t *testing.T) {
 				semanticIndexFixture(t, s, record, source, now)
 				publishVectorIndexMembersForTest(t, s, record, 2)
 			}
-			tx, err := s.writeDB.BeginTx(t.Context(), nil)
+			tx, err := s.WriteDB.BeginTx(t.Context(), nil)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, tx.Rollback()) }()
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			switch name {
 			case "stale-index":
-				_, err := s.AcquireSemanticSearchAuthority(ctx, record.ProcessingProfileFingerprint, record.BindingID, "stale-search", time.Now().UTC(), time.Minute, SearchOptions{})
-				require.ErrorIs(t, err, ErrVectorIndexSourceStale)
+				_, err := s.AcquireSemanticSearchAuthority(ctx, record.ProcessingProfileFingerprint, record.BindingID, "stale-search", time.Now().UTC(), time.Minute, querystore.SearchOptions{})
+				require.ErrorIs(t, err, processingstore.ErrVectorIndexSourceStale)
 			case "fence":
-				got, _, _, err := s.semanticSearchAuthorityFence(ctx, record.ProcessingProfileFingerprint, record.BindingID, record.InputKind, source.VectorSpaceID, opts, nil)
+				got, _, _, err := s.SemanticSearchAuthorityFence(ctx, record.ProcessingProfileFingerprint, record.BindingID, record.InputKind, source.VectorSpaceID, opts, nil)
 				require.NoError(t, err)
 				require.Equal(t, source.ManifestChecksum, got)
 			case "similar":
-				got, err := s.ResolveSimilarCandidates(ctx, record.ProcessingProfileFingerprint, record.BindingID, record.InputKind, source.VectorSpaceID, source.ManifestChecksum, []vectorindex.Neighbor{neighbor}, 10, opts, SimilarSource{NodeID: version.NodeID, ContentVersionID: version.ID})
+				got, err := s.ResolveSimilarCandidates(ctx, record.ProcessingProfileFingerprint, record.BindingID, record.InputKind, source.VectorSpaceID, source.ManifestChecksum, []vectorindex.Neighbor{neighbor}, 10, opts, querystore.SimilarSource{NodeID: version.NodeID, ContentVersionID: version.ID})
 				require.NoError(t, err)
 				require.Equal(t, 1, got.CompleteDocuments)
 			case "similar-source-fence":
 				now := time.Now().UTC()
-				_, err := s.AcquireSimilarSearchAuthority(ctx, record.ProcessingProfileFingerprint, "binding-without-head", "reader", now, time.Minute, opts, SimilarSource{NodeID: version.NodeID, ContentVersionID: version.ID})
-				require.ErrorIs(t, err, ErrSimilarSourceUnavailable)
+				_, err := s.AcquireSimilarSearchAuthority(ctx, record.ProcessingProfileFingerprint, "binding-without-head", "reader", now, time.Minute, opts, querystore.SimilarSource{NodeID: version.NodeID, ContentVersionID: version.ID})
+				require.ErrorIs(t, err, querystore.ErrSimilarSourceUnavailable)
 			}
 		})
 	}
@@ -3709,27 +3714,27 @@ func TestAcquireSemanticSearchAuthorityReleasesLeaseOnFenceCancellation(t *testi
 	defer cancel()
 	release := make(chan struct{})
 	close(release)
-	readDB := s.db
-	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(query string) {
+	readDB := s.DB
+	s.DB = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(query string) {
 		// Cancel eligibility loading after the lease and source checks succeed.
 		if strings.Contains(query, "SELECT evr.vector_set_id,evr.input_id,evr.checksum") {
 			cancel()
 		}
 	}})
 	t.Cleanup(func() {
-		require.NoError(t, s.db.Close())
+		require.NoError(t, s.DB.Close())
 		require.NoError(t, readDB.Close())
 	})
-	_, err := s.AcquireSemanticSearchAuthority(ctx, first.ProcessingProfileFingerprint, first.BindingID, "canceled-search", now, time.Minute, SearchOptions{MIMEType: "text/plain"})
+	_, err := s.AcquireSemanticSearchAuthority(ctx, first.ProcessingProfileFingerprint, first.BindingID, "canceled-search", now, time.Minute, querystore.SearchOptions{MIMEType: "text/plain"})
 	require.ErrorIs(t, err, context.Canceled)
 	var leases int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM vector_index_reader_leases`).Scan(&leases))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM vector_index_reader_leases`).Scan(&leases))
 	require.Zero(t, leases)
 }
 
 // semanticIndexFixture publishes the space's index with record's exact
 // canonical vectors.
-func semanticIndexFixture(t *testing.T, s *Store, record EmbeddingSetRecord, source VectorIndexSource, now time.Time) VectorIndexGenerationRecord {
+func semanticIndexFixture(t *testing.T, s *Store, record processingstore.EmbeddingSetRecord, source processingstore.VectorIndexSource, now time.Time) processingstore.VectorIndexGenerationRecord {
 	t.Helper()
 	set, _, err := document.DecodeVectorSetV1(record.VectorSet.Payload, document.VectorBounds{MaxRows: 100, MaxDimension: record.VectorSpace.Descriptor.Dimension, MaxBytes: len(record.VectorSet.Payload)})
 	require.NoError(t, err)
@@ -3776,12 +3781,12 @@ func TestSearchPageLeadingContentMatchesGrouped(t *testing.T) {
 					second.Checksum = testSHA256([]byte(second.Text))
 					build.LexicalSegments = append(build.LexicalSegments, second)
 					require.NoError(t, s.StageRenditionBuild(ctx, build))
-					attachment := RenditionAttachmentRecord{ID: fakeHash(fmt.Sprintf("%02x", i+64)), VaultID: s.VaultID(), ContentVersionID: node.CurrentVersionID, BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime}
+					attachment := processingstore.RenditionAttachmentRecord{ID: fakeHash(fmt.Sprintf("%02x", i+64)), VaultID: s.VaultID(), ContentVersionID: node.CurrentVersionID, BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime}
 					require.NoError(t, publishAttachmentForTest(t, s, attachment))
 				}
 				if !generation {
 					for j, body := range []string{text, text + strings.Repeat(" filler", 50)} {
-						require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: node.BlobHash, Extractor: []string{"plain-text", "synthetic"}[j], ExtractorVersion: 1, Status: ExtractionOK, Text: body}))
+						require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: node.BlobHash, Extractor: []string{"plain-text", "synthetic"}[j], ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: body}))
 					}
 				}
 				switch name {
@@ -3794,21 +3799,21 @@ func TestSearchPageLeadingContentMatchesGrouped(t *testing.T) {
 				}
 				require.NoError(t, err)
 			}
-			names, err := nameSearchCandidates(ftsQuery("mercury"))
+			names, err := querystore.NameSearchCandidates(querystore.FTSQuery("mercury"))
 			require.NoError(t, err)
-			rows, err := s.db.QueryContext(ctx, nameSearchPageSQL(names.SQL, ""), append(names.Args, 1000)...)
+			rows, err := s.DB.QueryContext(ctx, querystore.NameSearchPageSQL(names.SQL, ""), append(names.Args, 1000)...) //nolint:rowserrcheck // ScanSearchRows checks rows.Err and closes rows.
 			require.NoError(t, err)
-			grouped, err := scanSearchRows(rows, SearchMatchName, "mercury")
+			grouped, err := querystore.ScanSearchRows(rows, querystore.SearchMatchName, "mercury")
 			require.NoError(t, err)
 			require.Len(t, grouped, 1)
 			require.Equal(t, "mercury.txt", grouped[0].Node.Name)
-			require.NoError(t, s.withLexicalGenerationRead(ctx, func(queryer metadataQuerier, generation LexicalGeneration) error {
-				cte, from, rank, args := contentSearchMatches(ftsQuery("mercury"), generation.ID, nil)
-				rows, err := queryer.QueryContext(ctx, `WITH `+cte+` SELECT `+nodeCols+` FROM `+from+` WHERE n.trashed_at IS NULL ORDER BY `+rank+`,n.name,n.id`, args...)
+			require.NoError(t, s.WithLexicalGenerationRead(ctx, func(queryer corestore.MetadataQuerier, generation processingstore.LexicalGeneration) error {
+				cte, from, rank, args := photostore.ContentSearchMatches(querystore.FTSQuery("mercury"), generation.ID, nil)
+				rows, err := queryer.QueryContext(ctx, `WITH `+cte+` SELECT `+corestore.NodeCols+` FROM `+from+` WHERE n.trashed_at IS NULL ORDER BY `+rank+`,n.name,n.id`, args...) //nolint:rowserrcheck // ScanSearchRows checks rows.Err and closes rows.
 				if err != nil {
 					return err
 				}
-				content, err := scanSearchRows(rows, SearchMatchContent, "mercury")
+				content, err := querystore.ScanSearchRows(rows, querystore.SearchMatchContent, "mercury")
 				if err != nil {
 					return err
 				}
@@ -3819,7 +3824,7 @@ func TestSearchPageLeadingContentMatchesGrouped(t *testing.T) {
 				}
 				return nil
 			}))
-			require.NoError(t, s.addSearchPaths(ctx, grouped))
+			require.NoError(t, s.AddSearchPaths(ctx, grouped))
 			for _, limit := range []int{1, 2, 5, len(grouped) - 1, len(grouped), 1000} {
 				hits, truncated, err := s.SearchPage(ctx, "mercury", limit)
 				require.NoError(t, err)
@@ -3835,7 +3840,7 @@ func TestSearchPageLeadingContentMatchesGrouped(t *testing.T) {
 
 			// The filtered page must exclude name/content overlap and still
 			// detect the eighth matching file beyond the seven-hit page.
-			hits, truncated, err := s.SearchPageWithOptions(ctx, "mercury", 7, SearchOptions{MIMEType: "text/plain"})
+			hits, truncated, err := s.SearchPageWithOptions(ctx, "mercury", 7, querystore.SearchOptions{MIMEType: "text/plain"})
 			require.NoError(t, err)
 			ids = ids[:0]
 			for _, hit := range hits {

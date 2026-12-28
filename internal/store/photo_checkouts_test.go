@@ -20,13 +20,16 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestPhotoCheckoutSelections(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	var assets []PhotoAsset
+	var assets []photostore.PhotoAsset
 	for _, v := range []struct {
 		name, date string
 		size       int64
@@ -36,32 +39,32 @@ func TestPhotoCheckoutSelections(t *testing.T) {
 		if v.name == "first.jpg" {
 			run := mustIngestRun(t, s, "photo-import", t.TempDir())
 			group := photoImportTestGroup(
-				photoImportTestMember("first.ARW", PhotoRoleRAW, browseHash("raw"), "image/x-sony-arw"),
-				photoImportTestMember("first.jpg", PhotoRoleImage, browseHash(v.name), "image/jpeg"),
-				photoImportTestMember("first.ARW.XMP", PhotoRoleSidecar, browseHash("xmp"), "application/rdf+xml"))
+				photoImportTestMember("first.ARW", photostore.PhotoRoleRAW, browseHash("raw"), "image/x-sony-arw"),
+				photoImportTestMember("first.jpg", photostore.PhotoRoleImage, browseHash(v.name), "image/jpeg"),
+				photoImportTestMember("first.ARW.XMP", photostore.PhotoRoleSidecar, browseHash("xmp"), "application/rdf+xml"))
 			group.Members[0].Size = v.size + 1
 			group.Members[1].Size = v.size
 			group.Members[2].Size = v.size + 2
 			result := mustIngestGroup(t, s, run, group)
 			asset = result.Asset
-			n = mustNode(t, s, fileByRole(asset.Files, PhotoRoleRAW).NodeID)
+			n = mustNode(t, s, fileByRole(asset.Files, photostore.PhotoRoleRAW).NodeID)
 		}
 		assets = append(assets, asset)
 		browsePhotoMetadata(t, s, n, v.date, photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp(v.date, v.date, document.SourceMetadataPrecisionDate, document.SourceMetadataTimezoneOmitted, "")))
 	}
 	a, b, c := assets[0], assets[1], assets[2]
 	set := mustCreatePhotoSet(t, s, "Trip")
-	mustChangeMembers(t, s, set.ID, set.Revision, true, PhotoSetSelection{AssetIDs: []string{a.ID, b.ID}})
+	mustChangeMembers(t, s, set.ID, set.Revision, true, photostore.PhotoSetSelection{AssetIDs: []string{a.ID, b.ID}})
 	for _, test := range []struct {
-		selection            PhotoCheckoutSelection
+		selection            photostore.PhotoCheckoutSelection
 		assets, files, bytes int64
-		selected             []PhotoAsset
+		selected             []photostore.PhotoAsset
 	}{
-		{PhotoCheckoutSelection{All: true}, 3, 5, 93, []PhotoAsset{a, b, c}},
-		{PhotoCheckoutSelection{AssetIDs: []string{a.ID, a.ID}}, 1, 3, 33, []PhotoAsset{a}},
-		{PhotoCheckoutSelection{AlbumIDs: []string{set.ID}}, 2, 4, 53, []PhotoAsset{a, b}},
-		{PhotoCheckoutSelection{Years: &PhotoCheckoutYears{From: 2024, To: 2025}}, 2, 4, 53, []PhotoAsset{a, b}},
-		{PhotoCheckoutSelection{AssetIDs: []string{c.ID}, AlbumIDs: []string{set.ID}, Years: &PhotoCheckoutYears{From: 2024, To: 2025}}, 3, 5, 93, []PhotoAsset{a, b, c}},
+		{photostore.PhotoCheckoutSelection{All: true}, 3, 5, 93, []photostore.PhotoAsset{a, b, c}},
+		{photostore.PhotoCheckoutSelection{AssetIDs: []string{a.ID, a.ID}}, 1, 3, 33, []photostore.PhotoAsset{a}},
+		{photostore.PhotoCheckoutSelection{AlbumIDs: []string{set.ID}}, 2, 4, 53, []photostore.PhotoAsset{a, b}},
+		{photostore.PhotoCheckoutSelection{Years: &photostore.PhotoCheckoutYears{From: 2024, To: 2025}}, 2, 4, 53, []photostore.PhotoAsset{a, b}},
+		{photostore.PhotoCheckoutSelection{AssetIDs: []string{c.ID}, AlbumIDs: []string{set.ID}, Years: &photostore.PhotoCheckoutYears{From: 2024, To: 2025}}, 3, 5, 93, []photostore.PhotoAsset{a, b, c}},
 	} {
 		estimate, err := s.EstimatePhotoCheckout(ctx, test.selection)
 		require.NoError(t, err)
@@ -91,14 +94,14 @@ func TestPhotoCheckoutSelections(t *testing.T) {
 	for _, file := range a.Files {
 		eligibleFiles = append(eligibleFiles, file.ID)
 	}
-	for _, selection := range []PhotoCheckoutSelection{
+	for _, selection := range []photostore.PhotoCheckoutSelection{
 		{AssetIDs: []string{a.ID, b.ID, c.ID}, AlbumIDs: []string{set.ID}},
 		{All: true},
-		{Years: &PhotoCheckoutYears{From: 2024, To: 2025}},
+		{Years: &photostore.PhotoCheckoutYears{From: 2024, To: 2025}},
 	} {
 		estimate, err := s.EstimatePhotoCheckout(ctx, selection)
 		require.NoError(t, err)
-		require.Equal(t, PhotoCheckoutEstimate{Assets: 1, Files: 3, Bytes: 33}, estimate)
+		require.Equal(t, photostore.PhotoCheckoutEstimate{Assets: 1, Files: 3, Bytes: 33}, estimate)
 		checkout := mustCheckout(t, s, selection, t.TempDir(), "", estimate.Bytes)
 		entries := mustCheckoutEntries(t, s, checkout.ID)
 		var selectedFiles []string
@@ -112,9 +115,9 @@ func TestPhotoCheckoutSelections(t *testing.T) {
 func TestPhotoCheckoutMetadata(t *testing.T) {
 	t.Parallel()
 	type fixture struct {
-		asset, second PhotoAsset
-		checkout      PhotoCheckout
-		entries       []PhotoCheckoutEntry
+		asset, second photostore.PhotoAsset
+		checkout      photostore.PhotoCheckout
+		entries       []photostore.PhotoCheckoutEntry
 		snapshot      []byte
 	}
 	makeFixture := func(t *testing.T, s *Store) fixture {
@@ -124,9 +127,9 @@ func TestPhotoCheckoutMetadata(t *testing.T) {
 		dir := mustDir(t, s, s.RootID(), "duplicate")
 		node := mustFile(t, s, dir.ID, "second.jpg", browseHash("duplicate"), 20, "image/jpeg")
 		duplicate := mustAssetOf(t, s, node.ID)
-		mustDetach(t, s, duplicate.ID, duplicate.Revision, duplicate.Files[0].ID, PhotoDetachOptions{})
-		second = mustAttach(t, s, second.ID, second.Revision, node.ID, PhotoRoleImage, nil)
-		c := mustCheckout(t, s, PhotoCheckoutSelection{AssetIDs: []string{a.ID, second.ID}}, "machine-local-checkout", "", 100)
+		mustDetach(t, s, duplicate.ID, duplicate.Revision, duplicate.Files[0].ID, photostore.PhotoDetachOptions{})
+		second = mustAttach(t, s, second.ID, second.Revision, node.ID, photostore.PhotoRoleImage, nil)
+		c := mustCheckout(t, s, photostore.PhotoCheckoutSelection{AssetIDs: []string{a.ID, second.ID}}, "machine-local-checkout", "", 100)
 		require.EqualValues(t, 1, c.SkippedPhotoCount)
 		require.Len(t, c.SkippedPhotos, 1)
 		entries := mustCheckoutEntries(t, s, c.ID)
@@ -160,14 +163,14 @@ func TestPhotoCheckoutMetadata(t *testing.T) {
 			require.Equal(t, string(f.snapshot), roundtrip.String())
 			t.Run("committed receipt survives scan and restore", func(t *testing.T) {
 				original := f.entries[0]
-				c, commit, err := s.PreparePhotoCheckoutOperation(t.Context(), PhotoCheckoutInspection{CheckoutID: f.checkout.ID}, StorageOperationKindPhotoCheckoutCommit)
+				c, commit, err := s.PreparePhotoCheckoutOperation(t.Context(), photostore.PhotoCheckoutInspection{CheckoutID: f.checkout.ID}, processingstore.StorageOperationKindPhotoCheckoutCommit)
 				require.NoError(t, err)
 				_, err = s.ClaimStorageOperation(t.Context(), commit.ID)
 				require.NoError(t, err)
 				hash := browseHash("committed edit")
-				require.NoError(t, s.CommitPhotoCheckoutEntry(t.Context(), c, original, hash, 23, "image/png", BlobPhysical{Encoding: "raw", StoredBytes: 23}))
+				require.NoError(t, s.CommitPhotoCheckoutEntry(t.Context(), c, original, hash, 23, "image/png", corestore.BlobPhysical{Encoding: "raw", StoredBytes: 23}))
 				require.NoError(t, s.FinishPhotoCheckoutOperation(t.Context(), c, StorageOperationCompleted, `{"files":1}`, ""))
-				scan, _, err := s.PreparePhotoCheckoutOperation(t.Context(), PhotoCheckoutInspection{CheckoutID: c.ID}, StorageOperationKindPhotoCheckoutScan)
+				scan, _, err := s.PreparePhotoCheckoutOperation(t.Context(), photostore.PhotoCheckoutInspection{CheckoutID: c.ID}, processingstore.StorageOperationKindPhotoCheckoutScan)
 				require.NoError(t, err)
 				_, err = s.ClaimStorageOperation(t.Context(), scan.LastOperationID)
 				require.NoError(t, err)
@@ -177,7 +180,7 @@ func TestPhotoCheckoutMetadata(t *testing.T) {
 				require.NotEqual(t, commit.ID, status.Checkout.LastOperationID)
 				require.Equal(t, scan.LastOperationID, status.Checkout.LastOperationID)
 				_, err = s.CheckPhotoCheckoutCommitEntry(t.Context(), status.Checkout, status.Entries[0])
-				require.ErrorIs(t, err, ErrStaleRevision, "a scan cannot authorize a commit")
+				require.ErrorIs(t, err, corestore.ErrStaleRevision, "a scan cannot authorize a commit")
 				committed, err := s.CheckPhotoCheckoutCommitEntry(t.Context(), c, original)
 				require.NoError(t, err)
 				require.True(t, committed, "a later scan must preserve the earlier commit receipt")
@@ -222,7 +225,7 @@ func TestPhotoCheckoutMetadata(t *testing.T) {
 								lines = append(lines, line)
 							}
 							invalid := newTestStoreWithDriver(t, driver.driver)
-							require.ErrorIs(t, invalid.ImportMetadata(t.Context(), bytes.NewReader(bytes.Join(lines, []byte{'\n'}))), ErrInvalidPhotoCheckout)
+							require.ErrorIs(t, invalid.ImportMetadata(t.Context(), bytes.NewReader(bytes.Join(lines, []byte{'\n'}))), photostore.ErrInvalidPhotoCheckout)
 						})
 					}
 				})
@@ -259,9 +262,9 @@ func TestPhotoCheckoutMetadata(t *testing.T) {
 					if !bytes.Contains(line, []byte(`"operation":"checkout_commit"`)) {
 						continue
 					}
-					var receipt metadataPhotoReceipt
+					var receipt photostore.MetadataPhotoReceipt
 					require.NoError(t, json.Unmarshal(line, &receipt))
-					var after checkoutCommitState
+					var after photostore.CheckoutCommitState
 					require.NoError(t, json.Unmarshal([]byte(receipt.AfterJSON), &after))
 					after.FileID = ""
 					encoded, err := json.Marshal(after)
@@ -273,7 +276,7 @@ func TestPhotoCheckoutMetadata(t *testing.T) {
 				}
 				require.True(t, corrupted)
 				invalid := newTestStoreWithDriver(t, driver.driver)
-				require.ErrorIs(t, invalid.ImportMetadata(t.Context(), bytes.NewReader(bytes.Join(lines, []byte{'\n'}))), ErrInvalidPhotoCheckout)
+				require.ErrorIs(t, invalid.ImportMetadata(t.Context(), bytes.NewReader(bytes.Join(lines, []byte{'\n'}))), photostore.ErrInvalidPhotoCheckout)
 			})
 			t.Run("retired checkout round trip", func(t *testing.T) {
 				retired, err := s.RetirePhotoCheckout(t.Context(), f.checkout.ID)
@@ -300,7 +303,7 @@ func TestPhotoCheckoutMetadata(t *testing.T) {
 			if !bytes.Contains(line, []byte(`"type":"photo_checkout_entry"`)) {
 				continue
 			}
-			var entry metadataPhotoCheckoutEntry
+			var entry photostore.MetadataPhotoCheckoutEntry
 			require.NoError(t, json.Unmarshal(line, &entry))
 			entry.Path = colonPath
 			encoded, err := json.Marshal(entry)
@@ -318,13 +321,13 @@ func TestPhotoCheckoutMetadata(t *testing.T) {
 	})
 	for _, bad := range []struct {
 		name   string
-		mutate func(*metadataPhotoCheckoutEntry, fixture)
+		mutate func(*photostore.MetadataPhotoCheckoutEntry, fixture)
 		path   bool
 	}{
-		{"unsafe-path", func(entry *metadataPhotoCheckoutEntry, _ fixture) { entry.Path = "../photo.jpg" }, true},
-		{"size", func(entry *metadataPhotoCheckoutEntry, _ fixture) { entry.Size++ }, false},
-		{"file", func(entry *metadataPhotoCheckoutEntry, f fixture) { entry.FileID = f.second.Files[0].ID }, false},
-		{"asset", func(entry *metadataPhotoCheckoutEntry, _ fixture) {
+		{"unsafe-path", func(entry *photostore.MetadataPhotoCheckoutEntry, _ fixture) { entry.Path = "../photo.jpg" }, true},
+		{"size", func(entry *photostore.MetadataPhotoCheckoutEntry, _ fixture) { entry.Size++ }, false},
+		{"file", func(entry *photostore.MetadataPhotoCheckoutEntry, f fixture) { entry.FileID = f.second.Files[0].ID }, false},
+		{"asset", func(entry *photostore.MetadataPhotoCheckoutEntry, _ fixture) {
 			entry.AssetID = "00000000-0000-4000-8000-000000000001"
 		}, false},
 	} {
@@ -336,7 +339,7 @@ func TestPhotoCheckoutMetadata(t *testing.T) {
 				if len(line) == 0 {
 					continue
 				}
-				var entry metadataPhotoCheckoutEntry
+				var entry photostore.MetadataPhotoCheckoutEntry
 				require.NoError(t, json.Unmarshal(line, &entry))
 				if entry.Type == "photo_checkout_entry" {
 					bad.mutate(&entry, f)
@@ -350,7 +353,7 @@ func TestPhotoCheckoutMetadata(t *testing.T) {
 			invalid := newTestStore(t)
 			err := invalid.ImportMetadata(t.Context(), bytes.NewReader(bytes.Join(lines, []byte{'\n'})))
 			if bad.path {
-				require.ErrorIs(t, err, ErrInvalidPhotoCheckout)
+				require.ErrorIs(t, err, photostore.ErrInvalidPhotoCheckout)
 			} else {
 				require.ErrorContains(t, err, "photo checkout frozen bases do not match content versions")
 			}
@@ -363,7 +366,7 @@ type checkoutRejectedCase struct {
 	limit                                      int64
 	withAsset, explicitSelection, auditRefusal bool
 	setSelection, overflow                     bool
-	selection                                  PhotoCheckoutSelection
+	selection                                  photostore.PhotoCheckoutSelection
 	expectedErr                                error
 	errorText                                  string
 }
@@ -371,13 +374,13 @@ type checkoutRejectedCase struct {
 func TestPhotoCheckoutCreateInputValidation(t *testing.T) {
 	t.Parallel()
 	checkPhotoCheckoutRejected(t, newTestStore, []checkoutRejectedCase{
-		{name: "all with assets", limit: 100, setSelection: true, selection: PhotoCheckoutSelection{All: true, AssetIDs: []string{"00000000-0000-4000-8000-000000000001"}}, errorText: "all cannot be combined"},
+		{name: "all with assets", limit: 100, setSelection: true, selection: photostore.PhotoCheckoutSelection{All: true, AssetIDs: []string{"00000000-0000-4000-8000-000000000001"}}, errorText: "all cannot be combined"},
 		{name: "empty selection", limit: 100, setSelection: true, errorText: "select assets, albums, years, or all"},
-		{name: "invalid asset ID", limit: 100, setSelection: true, selection: PhotoCheckoutSelection{AssetIDs: []string{"bad"}}},
-		{name: "invalid album ID", limit: 100, setSelection: true, selection: PhotoCheckoutSelection{AlbumIDs: []string{"bad"}}},
-		{name: "invalid year start", limit: 100, setSelection: true, selection: PhotoCheckoutSelection{Years: &PhotoCheckoutYears{From: 0, To: 2024}}},
-		{name: "invalid year range", limit: 100, setSelection: true, selection: PhotoCheckoutSelection{Years: &PhotoCheckoutYears{From: 2025, To: 2024}}},
-		{name: "invalid year end", limit: 100, setSelection: true, selection: PhotoCheckoutSelection{Years: &PhotoCheckoutYears{From: 2024, To: 10000}}},
+		{name: "invalid asset ID", limit: 100, setSelection: true, selection: photostore.PhotoCheckoutSelection{AssetIDs: []string{"bad"}}},
+		{name: "invalid album ID", limit: 100, setSelection: true, selection: photostore.PhotoCheckoutSelection{AlbumIDs: []string{"bad"}}},
+		{name: "invalid year start", limit: 100, setSelection: true, selection: photostore.PhotoCheckoutSelection{Years: &photostore.PhotoCheckoutYears{From: 0, To: 2024}}},
+		{name: "invalid year range", limit: 100, setSelection: true, selection: photostore.PhotoCheckoutSelection{Years: &photostore.PhotoCheckoutYears{From: 2025, To: 2024}}},
+		{name: "invalid year end", limit: 100, setSelection: true, selection: photostore.PhotoCheckoutSelection{Years: &photostore.PhotoCheckoutYears{From: 2024, To: 10000}}},
 		{name: "negative limit", limit: -1, withAsset: true, explicitSelection: true, errorText: "byte_limit must be nonnegative"},
 		{name: "all without limit", withAsset: true, errorText: "all requires a positive byte_limit"},
 	})
@@ -388,8 +391,8 @@ func checkPhotoCheckoutCreateValidation(t *testing.T, newStore func(*testing.T) 
 	t.Parallel()
 	checkPhotoCheckoutRejected(t, newStore, []checkoutRejectedCase{
 		{name: "empty all", limit: 100, errorText: "selection contains no files"},
-		{name: "empty years", withAsset: true, setSelection: true, selection: PhotoCheckoutSelection{Years: &PhotoCheckoutYears{From: 1900, To: 1900}}, errorText: "selection contains no files"},
-		{name: "unknown asset ID", limit: 100, setSelection: true, selection: PhotoCheckoutSelection{AssetIDs: []string{"00000000-0000-4000-8000-000000000001"}}, expectedErr: ErrNotFound},
+		{name: "empty years", withAsset: true, setSelection: true, selection: photostore.PhotoCheckoutSelection{Years: &photostore.PhotoCheckoutYears{From: 1900, To: 1900}}, errorText: "selection contains no files"},
+		{name: "unknown asset ID", limit: 100, setSelection: true, selection: photostore.PhotoCheckoutSelection{AssetIDs: []string{"00000000-0000-4000-8000-000000000001"}}, expectedErr: corestore.ErrNotFound},
 		{name: "byte overflow", limit: 100, withAsset: true, overflow: true},
 		{name: "audit refusal", limit: 100, withAsset: true, explicitSelection: true, auditRefusal: true},
 		{name: "insufficient limit", limit: 19, withAsset: true, errorText: "selected bytes exceed byte_limit"},
@@ -401,23 +404,23 @@ func checkPhotoCheckoutRejected(t *testing.T, newStore func(*testing.T) *Store, 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newStore(t)
-			selection := PhotoCheckoutSelection{All: true}
+			selection := photostore.PhotoCheckoutSelection{All: true}
 			if tc.setSelection {
 				selection = tc.selection
 			}
 			expectedErr := tc.expectedErr
 			if expectedErr == nil {
-				expectedErr = ErrInvalidPhotoCheckout
+				expectedErr = photostore.ErrInvalidPhotoCheckout
 			}
-			var asset PhotoAsset
+			var asset photostore.PhotoAsset
 			if tc.withAsset {
 				asset = albumAsset(t, s, "photo.jpg")
 				if tc.explicitSelection {
-					selection = PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}
+					selection = photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}
 				}
 				if tc.auditRefusal {
 					seedInitialAuditAuthority(t, s, s.RootID())
-					expectedErr = ErrAuditMutationUnsupported
+					expectedErr = corestore.ErrAuditMutationUnsupported
 				}
 			}
 			if tc.overflow {
@@ -441,9 +444,9 @@ func checkPhotoCheckoutRejected(t *testing.T, newStore func(*testing.T) *Store, 
 func TestPhotoCheckoutOperationEligibility(t *testing.T) {
 	t.Parallel()
 	for _, state := range []string{"queued", "running", "unbound", "retired", "retirement pending"} {
-		c := PhotoCheckout{Destination: "checkout", State: "completed", DestinationReserved: true}
-		require.NoError(t, ValidatePhotoCheckoutScanOrCommit(c, StorageOperationKindPhotoCheckoutScan))
-		require.NoError(t, ValidatePhotoCheckoutScanOrCommit(c, StorageOperationKindPhotoCheckoutCommit))
+		c := photostore.PhotoCheckout{Destination: "checkout", State: "completed", DestinationReserved: true}
+		require.NoError(t, photostore.ValidatePhotoCheckoutScanOrCommit(c, processingstore.StorageOperationKindPhotoCheckoutScan))
+		require.NoError(t, photostore.ValidatePhotoCheckoutScanOrCommit(c, processingstore.StorageOperationKindPhotoCheckoutCommit))
 		switch state {
 		case "queued", "running":
 			c.LastOperationState = state
@@ -455,9 +458,9 @@ func TestPhotoCheckoutOperationEligibility(t *testing.T) {
 			c.RetirementRequested = true
 		}
 		for _, operation := range []struct{ kind, name string }{
-			{StorageOperationKindPhotoCheckoutScan, "scan"},
-			{StorageOperationKindPhotoCheckoutCommit, "commit"},
-			{StorageOperationKindPhotoCheckoutRebind, "rebind"},
+			{processingstore.StorageOperationKindPhotoCheckoutScan, "scan"},
+			{processingstore.StorageOperationKindPhotoCheckoutCommit, "commit"},
+			{processingstore.StorageOperationKindPhotoCheckoutRebind, "rebind"},
 		} {
 			if state == "unbound" && operation.name == "rebind" {
 				continue
@@ -465,11 +468,11 @@ func TestPhotoCheckoutOperationEligibility(t *testing.T) {
 			t.Run(state+"/"+operation.name, func(t *testing.T) {
 				var err error
 				if operation.name == "rebind" {
-					err = ValidatePhotoCheckoutRebind(c, "")
+					err = photostore.ValidatePhotoCheckoutRebind(c, "")
 				} else {
-					err = ValidatePhotoCheckoutScanOrCommit(c, operation.kind)
+					err = photostore.ValidatePhotoCheckoutScanOrCommit(c, operation.kind)
 				}
-				require.ErrorIs(t, err, ErrInvalidPhotoCheckout)
+				require.ErrorIs(t, err, photostore.ErrInvalidPhotoCheckout)
 				require.ErrorContains(t, err, "before "+operation.name)
 			})
 		}
@@ -481,9 +484,9 @@ func checkPhotoCheckoutStatusTracksOperationAcrossPauseAndFinish(t *testing.T, n
 	t.Parallel()
 	s := newStore(t)
 	albumAsset(t, s, "photo.jpg")
-	checkout, op, _, err := s.CreatePhotoCheckout(t.Context(), PhotoCheckoutSelection{All: true}, "checkout", "", 20)
+	checkout, op, _, err := s.CreatePhotoCheckout(t.Context(), photostore.PhotoCheckoutSelection{All: true}, "checkout", "", 20)
 	require.NoError(t, err)
-	require.Equal(t, StorageOperationKindPhotoCheckout, op.Kind)
+	require.Equal(t, processingstore.StorageOperationKindPhotoCheckout, op.Kind)
 	require.Equal(t, op.ID, checkout.OperationID)
 	require.Equal(t, int64(1), op.TotalObjects)
 	status, err := s.PhotoCheckoutStatus(t.Context(), checkout.ID, "", 100)
@@ -537,7 +540,7 @@ func checkPhotoCheckoutStatusTracksOperationAcrossPauseAndFinish(t *testing.T, n
 	require.Equal(t, retired, again)
 	t.Run("status paging", func(t *testing.T) {
 		albumAsset(t, s, "second.jpg")
-		checkout := mustCheckout(t, s, PhotoCheckoutSelection{All: true}, "paged-checkout", "", 40)
+		checkout := mustCheckout(t, s, photostore.PhotoCheckoutSelection{All: true}, "paged-checkout", "", 40)
 		first, err := s.PhotoCheckoutStatus(t.Context(), checkout.ID, "", 1)
 		require.NoError(t, err)
 		require.Len(t, first.Entries, 1)
@@ -552,11 +555,11 @@ func checkPhotoCheckoutStatusTracksOperationAcrossPauseAndFinish(t *testing.T, n
 	t.Run("child operations preserve lifecycle", func(t *testing.T) {
 		s := newStore(t)
 		albumAsset(t, s, "partial.jpg")
-		c, op, _, err := s.CreatePhotoCheckout(t.Context(), PhotoCheckoutSelection{All: true}, "checkout", "identity", 20)
+		c, op, _, err := s.CreatePhotoCheckout(t.Context(), photostore.PhotoCheckoutSelection{All: true}, "checkout", "identity", 20)
 		require.NoError(t, err)
 		require.NoError(t, s.ClaimPhotoCheckout(t.Context(), c.ID, op.ID))
 		require.NoError(t, s.FinishPhotoCheckout(t.Context(), c.ID, op.ID, StorageOperationFailed, "{}", "partial", time.Now().Add(time.Hour)))
-		c, op, err = s.PreparePhotoCheckoutOperation(t.Context(), PhotoCheckoutInspection{CheckoutID: c.ID}, StorageOperationKindPhotoCheckoutRebind)
+		c, op, err = s.PreparePhotoCheckoutOperation(t.Context(), photostore.PhotoCheckoutInspection{CheckoutID: c.ID}, processingstore.StorageOperationKindPhotoCheckoutRebind)
 		require.NoError(t, err)
 		require.NoError(t, s.BindPhotoCheckout(t.Context(), c.ID, "checkout", "identity", op.ID, nil))
 		require.NoError(t, s.FinishPhotoCheckoutOperation(t.Context(), c, StorageOperationCompleted, "{}", ""))
@@ -565,13 +568,13 @@ func checkPhotoCheckoutStatusTracksOperationAcrossPauseAndFinish(t *testing.T, n
 			if creationState == "completed" {
 				s = newStore(t)
 				albumAsset(t, s, "photo.jpg")
-				c, op, _, err = s.CreatePhotoCheckout(t.Context(), PhotoCheckoutSelection{All: true}, "checkout", "identity", 100)
+				c, op, _, err = s.CreatePhotoCheckout(t.Context(), photostore.PhotoCheckoutSelection{All: true}, "checkout", "identity", 100)
 				require.NoError(t, err)
 				require.NoError(t, s.FinishPhotoCheckout(t.Context(), c.ID, op.ID, StorageOperationCompleted, "{}", "", time.Now().Add(time.Hour)))
 				outcome, operationError, wantError = StorageOperationFailed, "working file changed", "working file changed"
 			}
-			for _, kind := range []string{StorageOperationKindPhotoCheckoutScan, StorageOperationKindPhotoCheckoutCommit} {
-				c, op, err = s.PreparePhotoCheckoutOperation(t.Context(), PhotoCheckoutInspection{CheckoutID: c.ID}, kind)
+			for _, kind := range []string{processingstore.StorageOperationKindPhotoCheckoutScan, processingstore.StorageOperationKindPhotoCheckoutCommit} {
+				c, op, err = s.PreparePhotoCheckoutOperation(t.Context(), photostore.PhotoCheckoutInspection{CheckoutID: c.ID}, kind)
 				require.NoError(t, err)
 				_, err = s.ClaimStorageOperation(t.Context(), op.ID)
 				require.NoError(t, err)
@@ -597,9 +600,9 @@ func checkPhotoCheckoutConflictsAndEntryPaths(t *testing.T, newStore func(*testi
 		paths                                 map[string]string
 	}{
 		{name: "separate ingests", sidecar: "IMG.ARW.XMP", captureDate: "2024-06-15", paths: map[string]string{"raw": "2024/06/15/%s/IMG.ARW", "jpeg": "2024/06/15/%s/IMG.JPG", "sidecar": "2024/06/15/%s/IMG.ARW.XMP"}},
-		{name: "trashed target", sidecar: "IMG.ARW.XMP", trashRole: PhotoRoleRAW, paths: map[string]string{"jpeg": "undated/%s/IMG.JPG"}},
+		{name: "trashed target", sidecar: "IMG.ARW.XMP", trashRole: photostore.PhotoRoleRAW, paths: map[string]string{"jpeg": "undated/%s/IMG.JPG"}},
 		{name: "explicit differently named sidecar", sidecar: "unrelated.XMP", paths: map[string]string{"raw": "undated/%s/IMG.ARW", "jpeg": "undated/%s/IMG.JPG", "sidecar": "undated/%s/unrelated.XMP"}},
-		{name: "trashed conflicting sidecar", sidecar: "unrelated.XMP", trashRole: PhotoRoleSidecar, paths: map[string]string{"raw": "undated/%s/IMG.ARW", "jpeg": "undated/%s/IMG.JPG"}},
+		{name: "trashed conflicting sidecar", sidecar: "unrelated.XMP", trashRole: photostore.PhotoRoleSidecar, paths: map[string]string{"raw": "undated/%s/IMG.ARW", "jpeg": "undated/%s/IMG.JPG"}},
 		{name: "multiple sidecars", multipleSidecars: true, paths: map[string]string{"raw": "undated/%s/IMG.ARW", "jpeg": "undated/%s/IMG.JPG", "first sidecar": "undated/%s/IMG.XMP", "second sidecar": "undated/%s/RENAMED.ARW.XMP"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -607,25 +610,25 @@ func checkPhotoCheckoutConflictsAndEntryPaths(t *testing.T, newStore func(*testi
 
 			source := t.TempDir()
 			run := mustIngestRun(t, s, "photo-import", source)
-			members := []PhotoImportMember{
-				photoImportTestMember(filepath.Join(source, "IMG.ARW"), PhotoRoleRAW, browseHash("raw"), "image/x-sony-arw"),
-				photoImportTestMember(filepath.Join(source, "IMG.JPG"), PhotoRoleImage, browseHash("jpeg"), "image/jpeg"),
+			members := []photostore.PhotoImportMember{
+				photoImportTestMember(filepath.Join(source, "IMG.ARW"), photostore.PhotoRoleRAW, browseHash("raw"), "image/x-sony-arw"),
+				photoImportTestMember(filepath.Join(source, "IMG.JPG"), photostore.PhotoRoleImage, browseHash("jpeg"), "image/jpeg"),
 			}
 			if tc.multipleSidecars {
-				members = append(members, photoImportTestMember(filepath.Join(source, "IMG.XMP"), PhotoRoleSidecar, browseHash("first sidecar"), "application/rdf+xml"))
+				members = append(members, photoImportTestMember(filepath.Join(source, "IMG.XMP"), photostore.PhotoRoleSidecar, browseHash("first sidecar"), "application/rdf+xml"))
 			}
 			result := mustIngestGroup(t, s, run, photoImportTestGroup(members...))
 			if tc.multipleSidecars {
 				// An import adds a copy to the one sidecar, so a second sidecar is attached.
 				run = mustIngestRun(t, s, "photo-import", source)
 				node := mustIngestExact(t, s, run, s.RootID(), "RENAMED.ARW.XMP", browseHash("second sidecar"), 20, "application/rdf+xml", filepath.Join(source, "RENAMED.ARW.XMP"), "")
-				target := fileByRole(result.Asset.Files, PhotoRoleRAW).ID
-				result.Asset = mustAttach(t, s, result.Asset.ID, result.Asset.Revision, node.ID, PhotoRoleSidecar, &target)
+				target := fileByRole(result.Asset.Files, photostore.PhotoRoleRAW).ID
+				result.Asset = mustAttach(t, s, result.Asset.ID, result.Asset.Revision, node.ID, photostore.PhotoRoleSidecar, &target)
 			} else {
 				run = mustIngestRun(t, s, "photo-import", source)
 				node := mustIngestExact(t, s, run, s.RootID(), tc.sidecar, browseHash("sidecar"), 20, "application/rdf+xml", filepath.Join(source, tc.sidecar), "")
-				target := fileByRole(result.Asset.Files, PhotoRoleRAW).ID
-				result.Asset = mustAttach(t, s, result.Asset.ID, result.Asset.Revision, node.ID, PhotoRoleSidecar, &target)
+				target := fileByRole(result.Asset.Files, photostore.PhotoRoleRAW).ID
+				result.Asset = mustAttach(t, s, result.Asset.ID, result.Asset.Revision, node.ID, photostore.PhotoRoleSidecar, &target)
 				for i, file := range result.Asset.Files {
 					node := mustNode(t, s, file.NodeID)
 					node = mustMove(t, s, node.ID, s.RootID(), fmt.Sprintf("virtual-%d.dat", i), node.Revision)
@@ -635,10 +638,10 @@ func checkPhotoCheckoutConflictsAndEntryPaths(t *testing.T, newStore func(*testi
 				}
 			}
 			if tc.captureDate != "" {
-				node := mustNode(t, s, fileByRole(result.Asset.Files, PhotoRoleRAW).NodeID)
+				node := mustNode(t, s, fileByRole(result.Asset.Files, photostore.PhotoRoleRAW).NodeID)
 				browsePhotoMetadata(t, s, node, tc.captureDate, photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp(tc.captureDate, tc.captureDate, document.SourceMetadataPrecisionDate, document.SourceMetadataTimezoneOmitted, "")))
 			}
-			checkout := mustCheckout(t, s, PhotoCheckoutSelection{AssetIDs: []string{result.Asset.ID}}, "checkout", "", 0)
+			checkout := mustCheckout(t, s, photostore.PhotoCheckoutSelection{AssetIDs: []string{result.Asset.ID}}, "checkout", "", 0)
 			entries := mustCheckoutEntries(t, s, checkout.ID)
 			expected := make(map[string]string, len(tc.paths))
 			for _, file := range result.Asset.Files {
@@ -663,29 +666,29 @@ func checkPhotoCheckoutConflictsAndEntryPaths(t *testing.T, newStore func(*testi
 		run := mustIngestRun(t, s, "photo-import", t.TempDir())
 		source := filepath.Join(t.TempDir(), "camera")
 		result := mustIngestGroup(t, s, run, photoImportTestGroup(
-			photoImportTestMember(filepath.Join(source, "IMG.ARW"), PhotoRoleRAW, browseHash("raw"), "image/x-sony-arw"),
-			photoImportTestMember(filepath.Join(source, "IMG.JPG"), PhotoRoleImage, browseHash("jpeg"), "image/jpeg"),
+			photoImportTestMember(filepath.Join(source, "IMG.ARW"), photostore.PhotoRoleRAW, browseHash("raw"), "image/x-sony-arw"),
+			photoImportTestMember(filepath.Join(source, "IMG.JPG"), photostore.PhotoRoleImage, browseHash("jpeg"), "image/jpeg"),
 		))
 		sidecarRun := mustIngestRun(t, s, "photo-import", source)
 		sidecar := mustIngestExact(t, s, sidecarRun, s.RootID(), "IMG.ARW.XMP", browseHash("xmp"), 4, "application/rdf+xml", filepath.Join(source, "IMG.ARW.XMP"), "")
-		target := fileByRole(result.Asset.Files, PhotoRoleRAW).ID
-		result.Asset = mustAttach(t, s, result.Asset.ID, result.Asset.Revision, sidecar.ID, PhotoRoleSidecar, &target)
+		target := fileByRole(result.Asset.Files, photostore.PhotoRoleRAW).ID
+		result.Asset = mustAttach(t, s, result.Asset.ID, result.Asset.Revision, sidecar.ID, photostore.PhotoRoleSidecar, &target)
 		laterRun := mustIngestRun(t, s, "photo-import", "renamed duplicates")
 		for _, observation := range []struct {
-			run  IngestRun
+			run  photostore.IngestRun
 			name string
 		}{{run, "AAA"}, {laterRun, "RENAMED"}} {
-			members := []PhotoImportMember{
-				photoImportTestMember(filepath.Join(source, observation.name+".ARW"), PhotoRoleRAW, browseHash("raw"), "image/x-sony-arw"),
-				photoImportTestMember(filepath.Join(source, observation.name+".JPG"), PhotoRoleImage, browseHash("jpeg"), "image/jpeg"),
+			members := []photostore.PhotoImportMember{
+				photoImportTestMember(filepath.Join(source, observation.name+".ARW"), photostore.PhotoRoleRAW, browseHash("raw"), "image/x-sony-arw"),
+				photoImportTestMember(filepath.Join(source, observation.name+".JPG"), photostore.PhotoRoleImage, browseHash("jpeg"), "image/jpeg"),
 			}
 			if observation.name == "RENAMED" {
-				members = append(members, photoImportTestMember(filepath.Join(source, "RENAMED.ARW.XMP"), PhotoRoleSidecar, browseHash("xmp"), "application/rdf+xml"))
+				members = append(members, photoImportTestMember(filepath.Join(source, "RENAMED.ARW.XMP"), photostore.PhotoRoleSidecar, browseHash("xmp"), "application/rdf+xml"))
 			}
 			duplicate := mustIngestGroup(t, s, observation.run, photoImportTestGroup(members...))
 			require.Equal(t, result.Asset.ID, duplicate.Asset.ID)
 		}
-		raw := fileByRole(result.Asset.Files, PhotoRoleRAW)
+		raw := fileByRole(result.Asset.Files, photostore.PhotoRoleRAW)
 		rawNode := mustNode(t, s, raw.NodeID)
 		originalRAWVersion := rawNode.CurrentVersionID
 		rawNode, _ = mustReplace(t, s, rawNode.ID, rawNode.Revision, browseHash("replacement raw"), 20, "image/x-sony-arw")
@@ -700,7 +703,7 @@ func checkPhotoCheckoutConflictsAndEntryPaths(t *testing.T, newStore func(*testi
 			node = mustNode(t, s, node.ID)
 			mustMove(t, s, node.ID, s.RootID(), fmt.Sprintf("virtual-%d.%s", i, strings.TrimPrefix(filepath.Ext(node.Name), ".")), node.Revision)
 		}
-		checkout := mustCheckout(t, s, PhotoCheckoutSelection{AssetIDs: []string{result.Asset.ID}}, "checkout", "", 0)
+		checkout := mustCheckout(t, s, photostore.PhotoCheckoutSelection{AssetIDs: []string{result.Asset.ID}}, "checkout", "", 0)
 		entries := mustCheckoutEntries(t, s, checkout.ID)
 		names := make([]string, 0, len(entries))
 		for _, entry := range entries {
@@ -721,20 +724,20 @@ func checkPhotoCheckoutConflictsAndEntryPaths(t *testing.T, newStore func(*testi
 			}
 			s := newStore(t)
 			ctx := t.Context()
-			var asset PhotoAsset
+			var asset photostore.PhotoAsset
 			if tc.sourcePath == "" {
 				asset = albumAsset(t, s, tc.basename)
 				node := mustNode(t, s, asset.Files[0].NodeID)
-				_, err := s.AppendNodeProvenance(ctx, ProvenanceAppendInput{NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent", SourceDescription: "synthetic", OriginalPath: filepath.Join(t.TempDir(), "ignored.jpg")})
+				_, err := s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent", SourceDescription: "synthetic", OriginalPath: filepath.Join(t.TempDir(), "ignored.jpg")})
 				require.NoError(t, err)
 			} else {
 				run := mustIngestRun(t, s, "photo-import", t.TempDir())
-				member := photoImportTestMember(tc.sourcePath, PhotoRoleImage, browseHash("capture"), "image/jpeg")
+				member := photoImportTestMember(tc.sourcePath, photostore.PhotoRoleImage, browseHash("capture"), "image/jpeg")
 				member.Name = "renamed.JPG"
 				result := mustIngestGroup(t, s, run, photoImportTestGroup(member))
 				asset = result.Asset
 			}
-			checkout := mustCheckout(t, s, PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
+			checkout := mustCheckout(t, s, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
 			entries := mustCheckoutEntries(t, s, checkout.ID)
 			require.Len(t, entries, 1)
 			require.Equal(t, "undated/"+asset.ID+"/"+tc.basename, entries[0].Path)
@@ -751,7 +754,7 @@ func checkPhotoCheckoutPreservesNodeBasenameWithoutProvenance(t *testing.T, newS
 	s := newStore(t)
 
 	asset := albumAsset(t, s, `C:\capture.jpg`)
-	checkout := mustCheckout(t, s, PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
+	checkout := mustCheckout(t, s, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
 	entries := mustCheckoutEntries(t, s, checkout.ID)
 	require.Len(t, entries, 1)
 	require.Equal(t, "undated/"+asset.ID+`/C:\capture.jpg`, entries[0].Path)
@@ -766,7 +769,7 @@ func checkPhotoCheckoutSkipsNamesTooLongForTheDestination(t *testing.T, newStore
 	tooLong := albumAsset(t, s, strings.Repeat("a", 252)+".jpg")
 	// 404 UTF-8 bytes but 204 UTF-16 units, as a Windows source can record.
 	wide := albumAsset(t, s, strings.Repeat("é", 200)+".jpg")
-	checkout, _, estimate, err := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{AssetIDs: []string{kept.ID, tooLong.ID, wide.ID}}, "checkout", "", 0)
+	checkout, _, estimate, err := s.CreatePhotoCheckout(ctx, photostore.PhotoCheckoutSelection{AssetIDs: []string{kept.ID, tooLong.ID, wide.ID}}, "checkout", "", 0)
 	require.NoError(t, err)
 	skipped := map[string]string{}
 	for _, skip := range checkout.SkippedPhotos {
@@ -794,7 +797,7 @@ func checkPhotoCheckoutNamesURLImportsByDocument(t *testing.T, newStore func(*te
 	node, _, err := s.IngestFile(ctx, run, s.RootID(), "filing.png", browseHash("png"), 20, "image/png", source, "")
 	require.NoError(t, err)
 	asset := mustAssetOf(t, s, node.ID)
-	checkout := mustCheckout(t, s, PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
+	checkout := mustCheckout(t, s, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
 	require.Empty(t, checkout.SkippedPhotos)
 	entries := mustCheckoutEntries(t, s, checkout.ID)
 	require.Len(t, entries, 1)
@@ -811,30 +814,30 @@ func checkPhotoCheckoutEntryRequiresFrozenEligibleSource(t *testing.T, newStore 
 			source := t.TempDir()
 			run := mustIngestRun(t, s, "photo-import", source)
 			result := mustIngestGroup(t, s, run, photoImportTestGroup(
-				photoImportTestMember(filepath.Join(source, "IMG.ARW"), PhotoRoleRAW, browseHash("raw"), "image/x-sony-arw"),
-				photoImportTestMember(filepath.Join(source, "IMG.JPG"), PhotoRoleImage, browseHash("jpeg"), "image/jpeg"),
-				photoImportTestMember(filepath.Join(source, "IMG.ARW.XMP"), PhotoRoleSidecar, browseHash("xmp"), "application/rdf+xml")))
+				photoImportTestMember(filepath.Join(source, "IMG.ARW"), photostore.PhotoRoleRAW, browseHash("raw"), "image/x-sony-arw"),
+				photoImportTestMember(filepath.Join(source, "IMG.JPG"), photostore.PhotoRoleImage, browseHash("jpeg"), "image/jpeg"),
+				photoImportTestMember(filepath.Join(source, "IMG.ARW.XMP"), photostore.PhotoRoleSidecar, browseHash("xmp"), "application/rdf+xml")))
 			asset := result.Asset
-			asset = mustSetDisplay(t, s, asset.ID, asset.Revision, new(fileByRole(asset.Files, PhotoRoleImage).ID))
-			checkout := mustCheckout(t, s, PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
+			asset = mustSetDisplay(t, s, asset.ID, asset.Revision, new(fileByRole(asset.Files, photostore.PhotoRoleImage).ID))
+			checkout := mustCheckout(t, s, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
 			entries := mustCheckoutEntries(t, s, checkout.ID)
-			sidecar := fileByRole(asset.Files, PhotoRoleSidecar)
-			raw := fileByRole(asset.Files, PhotoRoleRAW)
+			sidecar := fileByRole(asset.Files, photostore.PhotoRoleSidecar)
+			raw := fileByRole(asset.Files, photostore.PhotoRoleRAW)
 			var err error
 			if mutation == "detached own file" {
-				mustDetach(t, s, asset.ID, asset.Revision, raw.ID, PhotoDetachOptions{ClearDependentSidecars: true})
+				mustDetach(t, s, asset.ID, asset.Revision, raw.ID, photostore.PhotoDetachOptions{ClearDependentSidecars: true})
 				after := mustCheckoutEntries(t, s, checkout.ID)
 				require.Equal(t, entries, after)
 				for _, entry := range entries {
 					if entry.FileID == raw.ID {
 						err = s.PublishPhotoCheckoutEntry(ctx, entry, func() (bool, error) { t.Fatal("detached source installed"); return false, nil })
-						require.ErrorIs(t, err, ErrPhotoCheckoutSourceUnavailable)
+						require.ErrorIs(t, err, photostore.ErrPhotoCheckoutSourceUnavailable)
 						return
 					}
 				}
 				t.Fatal("frozen RAW entry missing")
 			}
-			var entry PhotoCheckoutEntry
+			var entry photostore.PhotoCheckoutEntry
 			for _, e := range entries {
 				if e.FileID == sidecar.ID {
 					entry = e
@@ -850,13 +853,13 @@ func checkPhotoCheckoutEntryRequiresFrozenEligibleSource(t *testing.T, newStore 
 				require.NoError(t, lookupErr)
 				_, _, err = s.Trash(ctx, node.ID, node.Revision)
 			case "retargeted":
-				asset = mustDetach(t, s, asset.ID, asset.Revision, sidecar.ID, PhotoDetachOptions{})
-				_, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecar.NodeID, PhotoRoleSidecar, new(fileByRole(asset.Files, PhotoRoleImage).ID))
+				asset = mustDetach(t, s, asset.ID, asset.Revision, sidecar.ID, photostore.PhotoDetachOptions{})
+				_, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecar.NodeID, photostore.PhotoRoleSidecar, new(fileByRole(asset.Files, photostore.PhotoRoleImage).ID))
 			}
 			require.NoError(t, err)
 			called := false
 			err = s.PublishPhotoCheckoutEntry(ctx, entry, func() (bool, error) { called = true; return true, nil })
-			require.ErrorIs(t, err, ErrPhotoCheckoutSourceUnavailable)
+			require.ErrorIs(t, err, photostore.ErrPhotoCheckoutSourceUnavailable)
 			require.False(t, called)
 		})
 	}
@@ -884,7 +887,7 @@ func TestPhotoCheckoutBackupRetentionAcrossLifecycleStates(t *testing.T) {
 					asset := albumAsset(t, s, "published.jpg")
 					second := albumAsset(t, s, "unpublished.jpg")
 					node := mustNode(t, s, asset.Files[0].NodeID)
-					checkout, op, _, err := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{AssetIDs: []string{asset.ID, second.ID}}, "checkout", "", 0)
+					checkout, op, _, err := s.CreatePhotoCheckout(ctx, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID, second.ID}}, "checkout", "", 0)
 					require.NoError(t, err)
 					require.NoError(t, s.ClaimPhotoCheckout(ctx, checkout.ID, op.ID))
 					entries := mustCheckoutEntries(t, s, checkout.ID)
@@ -907,7 +910,7 @@ func TestPhotoCheckoutBackupRetentionAcrossLifecycleStates(t *testing.T) {
 					case "queued":
 						require.NoError(t, s.DeferStorageOperation(ctx, op.ID, errors.New("waiting")))
 					case "completed", "failed", "cancelled":
-						require.NoError(t, s.FinishPhotoCheckout(ctx, checkout.ID, op.ID, StorageOperationState(tc.state), "{}", "result", retainUntil))
+						require.NoError(t, s.FinishPhotoCheckout(ctx, checkout.ID, op.ID, photostore.StorageOperationState(tc.state), "{}", "result", retainUntil))
 					}
 					updated, _ := mustReplace(t, s, node.ID, node.Revision, browseHash("replacement"), 30, "image/jpeg")
 					unpublished := mustNode(t, s, second.Files[0].NodeID)
@@ -959,7 +962,7 @@ func TestPhotoCheckoutBackupRetentionAcrossLifecycleStates(t *testing.T) {
 							_, err = s.PruneExpiredStorageOperations(ctx, time.Now())
 							require.NoError(t, err)
 							_, err = s.StorageOperation(ctx, op.ID)
-							require.ErrorIs(t, err, ErrNotFound)
+							require.ErrorIs(t, err, corestore.ErrNotFound)
 						}
 						pruned = mustPrune(t, restored, node.ID, updated.Revision, selector)
 						require.Equal(t, 1, pruned.DeletedVersions)
@@ -979,7 +982,7 @@ func TestPhotoCheckoutPublicationOrdersEligibilityMutationsAndRecordsCancellatio
 			asset := albumAsset(t, s, "photo.jpg")
 			other := albumAsset(t, s, "other.jpg")
 			require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
-			checkout, _, _, err := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
+			checkout, _, _, err := s.CreatePhotoCheckout(ctx, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
 			require.NoError(t, err)
 			entries, err := s.PhotoCheckoutEntries(ctx, checkout.ID)
 			require.NoError(t, err)
@@ -1015,7 +1018,7 @@ func TestPhotoCheckoutPublicationOrdersEligibilityMutationsAndRecordsCancellatio
 					case "photo trash":
 						_, err = s.TrashPhotoAsset(ctx, asset.ID, asset.Revision)
 					case "node trash":
-						_, _, err = s.Trash(ctx, asset.Files[0].NodeID, UnconditionalRev)
+						_, _, err = s.Trash(ctx, asset.Files[0].NodeID, corestore.UnconditionalRev)
 					case "path trash":
 						_, _, err = s.TrashPath(ctx, "/photos-to-trash")
 					}
@@ -1032,8 +1035,8 @@ func TestPhotoCheckoutPublicationOrdersEligibilityMutationsAndRecordsCancellatio
 				} else {
 					// Trash waits on the tree RWMutex, which synctest cannot see
 					// as durably blocked. A queued writer makes TryRLock fail.
-					for s.photoPublicationTreeMu.TryRLock() {
-						s.photoPublicationTreeMu.RUnlock()
+					for s.PhotoPublicationTreeMu.TryRLock() {
+						s.PhotoPublicationTreeMu.RUnlock()
 						select {
 						case err := <-changed:
 							t.Fatalf("eligibility changed during installation: %v", err)
@@ -1048,7 +1051,7 @@ func TestPhotoCheckoutPublicationOrdersEligibilityMutationsAndRecordsCancellatio
 				require.NoError(t, <-published)
 				require.NoError(t, <-changed)
 				err = s.PublishPhotoCheckoutEntry(ctx, entries[0], func() (bool, error) { t.Fatal("ineligible source installed"); return false, nil })
-				require.ErrorIs(t, err, ErrPhotoCheckoutSourceUnavailable)
+				require.ErrorIs(t, err, photostore.ErrPhotoCheckoutSourceUnavailable)
 			}
 			if mutation == "node trash" || mutation == "path trash" {
 				exercise(t, t.Context(), false)
@@ -1061,7 +1064,7 @@ func TestPhotoCheckoutPublicationOrdersEligibilityMutationsAndRecordsCancellatio
 		t.Parallel()
 		s := newTestStore(t)
 		asset := albumAsset(t, s, "photo.jpg")
-		checkout := mustCheckout(t, s, PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
+		checkout := mustCheckout(t, s, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
 		entries := mustCheckoutEntries(t, s, checkout.ID)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -1082,7 +1085,7 @@ func checkPreserveUncertainPhotoCheckoutHoldsSurvivesClearedPublication(t *testi
 	ctx := t.Context()
 	asset := albumAsset(t, s, "photo.jpg")
 	node := mustNode(t, s, asset.Files[0].NodeID)
-	checkout, op, _, err := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
+	checkout, op, _, err := s.CreatePhotoCheckout(ctx, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
 	require.NoError(t, err)
 	require.NoError(t, s.ClaimPhotoCheckout(ctx, checkout.ID, op.ID))
 	entries := mustCheckoutEntries(t, s, checkout.ID)
@@ -1118,7 +1121,7 @@ func checkPhotoCheckoutRetireAfterAuditActivation(t *testing.T, newStore func(*t
 	s := newStore(t)
 	ctx := t.Context()
 	asset := albumAsset(t, s, "photo.jpg")
-	checkout, operation, _, err := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
+	checkout, operation, _, err := s.CreatePhotoCheckout(ctx, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
 	require.NoError(t, err)
 	require.NoError(t, s.FinishPhotoCheckout(ctx, checkout.ID, operation.ID, StorageOperationCompleted, "{}", "", time.Time{}))
 	seedInitialAuditAuthority(t, s, s.RootID())
@@ -1139,7 +1142,7 @@ func checkPhotoCheckoutYearFolderUsesTimelineDay(t *testing.T, newStore func(*te
 	run := mustIngestRun(t, s, "photo-import", t.TempDir())
 	node := mustIngestExact(t, s, run, s.RootID(), "photo.jpg", browseHash("mtime-photo"), 1, "image/jpeg", "photo.jpg", "2026-03-14T12:00:00Z")
 	asset := mustAssetOf(t, s, node.ID)
-	checkout := mustCheckout(t, s, PhotoCheckoutSelection{Years: &PhotoCheckoutYears{From: 2026, To: 2026}}, t.TempDir(), "", 0)
+	checkout := mustCheckout(t, s, photostore.PhotoCheckoutSelection{Years: &photostore.PhotoCheckoutYears{From: 2026, To: 2026}}, t.TempDir(), "", 0)
 	entries := mustCheckoutEntries(t, s, checkout.ID)
 	require.Len(t, entries, 1)
 	require.Equal(t, "2026/03/14/"+asset.ID+"/photo.jpg", entries[0].Path)
@@ -1154,12 +1157,12 @@ func checkPhotoCheckoutCreationRejectsSelectionPurgedBeforeCommit(t *testing.T, 
 	ctx := t.Context()
 	kept := albumAsset(t, s, "kept.jpg")
 	purged := albumAsset(t, s, "purged.jpg")
-	selection := PhotoCheckoutSelection{AssetIDs: []string{kept.ID, purged.ID}}
-	var entries []PhotoCheckoutEntry
-	var estimate PhotoCheckoutEstimate
-	require.NoError(t, s.withReadTx(ctx, func(tx *sql.Tx) error {
+	selection := photostore.PhotoCheckoutSelection{AssetIDs: []string{kept.ID, purged.ID}}
+	var entries []photostore.PhotoCheckoutEntry
+	var estimate photostore.PhotoCheckoutEstimate
+	require.NoError(t, s.WithReadTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		entries, estimate, err = s.checkoutEntriesTx(ctx, tx, selection)
+		entries, estimate, err = s.CheckoutEntriesTx(ctx, tx, selection)
 		return err
 	}))
 	require.Len(t, entries, 2)
@@ -1168,14 +1171,14 @@ func checkPhotoCheckoutCreationRejectsSelectionPurgedBeforeCommit(t *testing.T, 
 	_, err := s.TrashEmpty(ctx, 0, true)
 	require.NoError(t, err)
 
-	checkout, operation, _, err := s.insertPhotoCheckout(ctx, selection, "checkout", "", 0, func(*sql.Tx) ([]PhotoCheckoutEntry, PhotoCheckoutEstimate, error) {
+	checkout, operation, _, err := s.insertPhotoCheckout(ctx, selection, "checkout", "", 0, func(*sql.Tx) ([]photostore.PhotoCheckoutEntry, photostore.PhotoCheckoutEstimate, error) {
 		return entries, estimate, nil
 	})
-	require.ErrorIs(t, err, errPhotoCheckoutSelectionStale)
+	require.ErrorIs(t, err, photostore.ErrPhotoCheckoutSelectionStale)
 	_, err = s.PhotoCheckout(ctx, checkout.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.StorageOperation(ctx, operation.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	checkouts, err := s.ListPhotoCheckouts(ctx)
 	require.NoError(t, err)
 	require.Empty(t, checkouts)
@@ -1197,7 +1200,7 @@ func checkPhotoCheckoutSkipsDuplicateNamesWithBoundedDetails(t *testing.T, newSt
 	good := albumAsset(t, s, "good.jpg")
 	duplicateAssets := map[string][]string{}
 	for i := range 25 {
-		var assets []PhotoAsset
+		var assets []photostore.PhotoAsset
 		for _, folder := range []string{"first", "second"} {
 			name := fmt.Sprintf("%s-%d", folder, i)
 			dir := mustDir(t, s, s.RootID(), name)
@@ -1206,11 +1209,11 @@ func checkPhotoCheckoutSkipsDuplicateNamesWithBoundedDetails(t *testing.T, newSt
 			assets = append(assets, asset)
 		}
 		first, second := assets[0], assets[1]
-		mustDetach(t, s, second.ID, second.Revision, second.Files[0].ID, PhotoDetachOptions{})
-		first = mustAttach(t, s, first.ID, first.Revision, second.Files[0].NodeID, PhotoRoleImage, nil)
+		mustDetach(t, s, second.ID, second.Revision, second.Files[0].ID, photostore.PhotoDetachOptions{})
+		first = mustAttach(t, s, first.ID, first.Revision, second.Files[0].NodeID, photostore.PhotoRoleImage, nil)
 		duplicateAssets[first.ID] = []string{first.Files[0].ID, first.Files[1].ID}
 	}
-	selection := PhotoCheckoutSelection{All: true}
+	selection := photostore.PhotoCheckoutSelection{All: true}
 	estimate, err := s.EstimatePhotoCheckout(t.Context(), selection)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), estimate.Assets)
@@ -1238,7 +1241,7 @@ func checkPhotoCheckoutSkipsDuplicateNamesWithBoundedDetails(t *testing.T, newSt
 	listed, err := s.ListPhotoCheckouts(ctx)
 	require.NoError(t, err)
 	require.Len(t, listed, 1)
-	for _, actual := range []PhotoCheckout{status.Checkout, listed[0]} {
+	for _, actual := range []photostore.PhotoCheckout{status.Checkout, listed[0]} {
 		require.Equal(t, int64(25), actual.SkippedPhotoCount)
 		require.Equal(t, estimate.SkippedPhotos, actual.SkippedPhotos)
 	}
@@ -1252,18 +1255,18 @@ func checkPhotoCheckoutSkipsDuplicateNamesWithBoundedDetails(t *testing.T, newSt
 	}
 	for _, test := range []struct {
 		name      string
-		selection PhotoCheckoutSelection
-		skips     []PhotoCheckoutSkip
+		selection photostore.PhotoCheckoutSelection
+		skips     []photostore.PhotoCheckoutSkip
 	}{
-		{"one skipped photo", PhotoCheckoutSelection{AssetIDs: []string{estimate.SkippedPhotos[0].AssetID}}, estimate.SkippedPhotos[:1]},
-		{"all skipped photos", PhotoCheckoutSelection{AssetIDs: duplicateIDs}, estimate.SkippedPhotos},
+		{"one skipped photo", photostore.PhotoCheckoutSelection{AssetIDs: []string{estimate.SkippedPhotos[0].AssetID}}, estimate.SkippedPhotos[:1]},
+		{"all skipped photos", photostore.PhotoCheckoutSelection{AssetIDs: duplicateIDs}, estimate.SkippedPhotos},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, estimateErr := s.EstimatePhotoCheckout(ctx, test.selection)
 			checkout, _, _, createErr := s.CreatePhotoCheckout(ctx, test.selection, "checkout", "", 0)
 			require.Empty(t, checkout.ID)
-			require.ErrorIs(t, createErr, ErrInvalidPhotoCheckout)
-			require.ErrorIs(t, estimateErr, ErrInvalidPhotoCheckout)
+			require.ErrorIs(t, createErr, photostore.ErrInvalidPhotoCheckout)
+			require.ErrorIs(t, estimateErr, photostore.ErrInvalidPhotoCheckout)
 			require.Equal(t, len(test.skips), strings.Count(estimateErr.Error(), "has the same name"))
 			for _, skip := range test.skips {
 				require.ErrorContains(t, estimateErr, skip.AssetID)
@@ -1282,7 +1285,7 @@ func checkPhotoCheckoutSkipsDuplicateNamesWithBoundedDetails(t *testing.T, newSt
 		for _, name := range []string{"second:.jpg", "valid.jpg"} {
 			mustFile(t, s, s.RootID(), name, browseHash(name), 10, "image/jpeg")
 		}
-		selection := PhotoCheckoutSelection{All: true}
+		selection := photostore.PhotoCheckoutSelection{All: true}
 		estimate, err := s.EstimatePhotoCheckout(t.Context(), selection)
 		require.NoError(t, err)
 		require.Equal(t, int64(2), estimate.SkippedPhotoCount)
@@ -1306,12 +1309,12 @@ func TestPhotoCheckoutObservationBatchesKeepSummaryAndRollback(t *testing.T) {
 	for i := range 258 {
 		albumAsset(t, s, fmt.Sprintf("photo-%03d.jpg", i))
 	}
-	c := mustCheckout(t, s, PhotoCheckoutSelection{All: true}, "checkout", "identity", 1<<30)
+	c := mustCheckout(t, s, photostore.PhotoCheckoutSelection{All: true}, "checkout", "identity", 1<<30)
 	entries := mustCheckoutEntries(t, s, c.ID)
 	require.Len(t, entries, 258)
-	observations := make([]PhotoCheckoutObservation, 0, len(entries))
+	observations := make([]photostore.PhotoCheckoutObservation, 0, len(entries))
 	for i, e := range entries {
-		observation := PhotoCheckoutObservation{FileID: e.FileID, State: "missing"}
+		observation := photostore.PhotoCheckoutObservation{FileID: e.FileID, State: "missing"}
 		if i < 129 {
 			observation.Identity, observation.Hash, observation.Size, observation.State = "file-identity", e.Hash, e.Size, "edited"
 		}
@@ -1321,7 +1324,7 @@ func TestPhotoCheckoutObservationBatchesKeepSummaryAndRollback(t *testing.T) {
 	// seeking each entry by its complete key instead of scanning the checkout.
 	batch, err := json.Marshal(observations[:256])
 	require.NoError(t, err)
-	rows, err := s.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+s.photoCheckoutObservationsSQL(false), string(batch), c.ID)
+	rows, err := s.DB.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+s.PhotoCheckoutObservationsSQL(false), string(batch), c.ID)
 	require.NoError(t, err)
 	defer func() { _ = rows.Close() }()
 	var plan []string
@@ -1345,12 +1348,12 @@ func TestPhotoCheckoutObservationBatchesKeepSummaryAndRollback(t *testing.T) {
 	}
 	observations[0].Hash, observations[0].State = "", "pending"
 	// Refuse an update in the second batch after the first batch changed a row.
-	mustExec(t, s.db, fmt.Sprintf(`CREATE TRIGGER fail_checkout_observation BEFORE UPDATE ON photo_checkout_entries WHEN NEW.file_id='%s' BEGIN SELECT RAISE(ABORT, 'observation write refused'); END`, entries[257].FileID))
+	mustExec(t, s.DB, fmt.Sprintf(`CREATE TRIGGER fail_checkout_observation BEFORE UPDATE ON photo_checkout_entries WHEN NEW.file_id='%s' BEGIN SELECT RAISE(ABORT, 'observation write refused'); END`, entries[257].FileID))
 	require.ErrorContains(t, s.ObservePhotoCheckoutEntries(t.Context(), c.ID, "identity", observations), "observation write refused")
 	counts, _, err = s.PhotoCheckoutWorkingSummary(t.Context(), c.ID, 10)
 	require.NoError(t, err)
 	require.Equal(t, map[string]int64{"clean": 129, "missing": 129}, counts)
-	mustExec(t, s.db, `DROP TRIGGER fail_checkout_observation`)
+	mustExec(t, s.DB, `DROP TRIGGER fail_checkout_observation`)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.ErrorIs(t, s.ObservePhotoCheckoutEntries(ctx, c.ID, "identity", observations), context.Canceled)
@@ -1362,15 +1365,15 @@ func TestPhotoCheckoutObservationBatchesKeepSummaryAndRollback(t *testing.T) {
 func checkPhotoCheckoutScanOrCommitRequiresReservation(t *testing.T, newStore func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
-	for _, kind := range []string{StorageOperationKindPhotoCheckoutScan, StorageOperationKindPhotoCheckoutCommit} {
+	for _, kind := range []string{processingstore.StorageOperationKindPhotoCheckoutScan, processingstore.StorageOperationKindPhotoCheckoutCommit} {
 		t.Run(kind, func(t *testing.T) {
 			s := newStore(t)
 			albumAsset(t, s, "photo.jpg")
-			c, op, _, err := s.CreatePhotoCheckout(t.Context(), PhotoCheckoutSelection{All: true}, "checkout", "identity", 100)
+			c, op, _, err := s.CreatePhotoCheckout(t.Context(), photostore.PhotoCheckoutSelection{All: true}, "checkout", "identity", 100)
 			require.NoError(t, err)
 			require.NoError(t, s.FinishPhotoCheckout(t.Context(), c.ID, op.ID, StorageOperationCancelled, "{}", "cancelled", time.Now().Add(time.Hour)))
-			_, _, err = s.PreparePhotoCheckoutOperation(t.Context(), PhotoCheckoutInspection{CheckoutID: c.ID}, kind)
-			require.ErrorIs(t, err, ErrInvalidPhotoCheckout)
+			_, _, err = s.PreparePhotoCheckoutOperation(t.Context(), photostore.PhotoCheckoutInspection{CheckoutID: c.ID}, kind)
+			require.ErrorIs(t, err, photostore.ErrInvalidPhotoCheckout)
 		})
 	}
 }

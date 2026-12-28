@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -21,14 +22,14 @@ func mustScanWithHints(tb testing.TB, target *Watcher, root *watchRoot, hints wa
 }
 
 // mustContentVersions returns a file's first ten versions.
-func mustContentVersions(tb testing.TB, target *store.Store, nodeID int64) ([]store.ContentVersion, int) {
+func mustContentVersions(tb testing.TB, target *store.Store, nodeID int64) ([]corestore.ContentVersion, int) {
 	tb.Helper()
 	result1, result2, err := target.ContentVersions(tb.Context(), nodeID, 10, 0)
 	require.NoError(tb, err)
 	return result1, result2
 }
 
-func mustNodeAt(tb testing.TB, target *store.Store, path string) store.Node {
+func mustNodeAt(tb testing.TB, target *store.Store, path string) corestore.Node {
 	tb.Helper()
 	result, err := target.NodeByPath(tb.Context(), path)
 	require.NoError(tb, err)

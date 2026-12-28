@@ -6,6 +6,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func checkDocumentPeopleAuthorityInputs(t *testing.T, newStore func(*testing.T) *Store) {
@@ -15,16 +18,16 @@ func checkDocumentPeopleAuthorityInputs(t *testing.T, newStore func(*testing.T) 
 
 	version := seedDocumentPeopleEvent(t, s, "authority.txt", "a1", nil)
 	person := mustPerson(t, s, "Records Team", "operator")
-	assignment := mustSetCustodian(t, s, CustodianRequest{
-		Scope:    CustodianScope{Kind: "document", NodeID: version.NodeID, ContentVersionID: version.ID},
+	assignment := mustSetCustodian(t, s, peoplestore.CustodianRequest{
+		Scope:    peoplestore.CustodianScope{Kind: "document", NodeID: version.NodeID, ContentVersionID: version.ID},
 		PersonID: person.PersonID, RawLabel: "Records Team", Rank: "primary", Basis: "operator_assigned", IfMatchRevision: 1,
 	})
-	assertion := mustAssertPerson(t, s, PersonDocumentAssertion{
+	assertion := mustAssertPerson(t, s, photostore.PersonDocumentAssertion{
 		ContentVersionID: version.ID, PersonID: person.PersonID, Role: "author", Action: "suppress", Revision: 1,
 	})
 	input := mustPeopleInputs(t, s, version.ID)
-	require.Equal(t, []CustodianAssignment{assignment}, input.Custodians)
-	require.Equal(t, []PersonDocumentAssertion{assertion}, input.Assertions)
+	require.Equal(t, []peoplestore.CustodianAssignment{assignment}, input.Custodians)
+	require.Equal(t, []photostore.PersonDocumentAssertion{assertion}, input.Assertions)
 	require.Equal(t, person, input.Persons[person.PersonID])
 }
 
@@ -34,13 +37,13 @@ func checkDocumentPeopleEvidenceIDs(t *testing.T, newStore func(*testing.T) *Sto
 	s := newStore(t)
 	ctx := t.Context()
 	person := mustPerson(t, s, "Ada", "operator")
-	mustAddIdentity(t, s, person.PersonID, person.Revision, PersonIdentity{
+	mustAddIdentity(t, s, person.PersonID, person.Revision, peoplestore.PersonIdentity{
 		Kind: "email", ValueDisplay: "ada@example.test", Origin: "operator",
 		EvidenceKind: "operator_assertion", EvidenceID: "known-address", Confidence: "operator_asserted",
 	})
 	version, target := ingestDocumentEventTarget(t, s, "evidence.txt", "a1")
-	mustExec(t, s.db, `INSERT INTO document_event_state(singleton,contract_version,deriver_fingerprint,input_epoch,publication_epoch,updated_at) VALUES(1,$1,$2,1,1,$3)`,
-		document.DocumentEventsContractV1, fakeHash("e0"), nowRFC3339())
+	mustExec(t, s.DB, `INSERT INTO document_event_state(singleton,contract_version,deriver_fingerprint,input_epoch,publication_epoch,updated_at) VALUES(1,$1,$2,1,1,$3)`,
+		document.DocumentEventsContractV1, fakeHash("e0"), corestore.NowRFC3339())
 	record := documentEventRecord(t, s.VaultID(), version.ID, "a1")
 	record.Events[0].EvidenceID = "metadata/\x00\\claim"
 	record.Sources[0].EvidenceID = "metadata/\x00\\claim"
@@ -55,12 +58,12 @@ func checkDocumentPeopleEvidenceIDs(t *testing.T, newStore func(*testing.T) *Sto
 	mustPublishPeople(t, s, documentPeoplePublicationForInput(t, input))
 	edges, head, err := s.DocumentPeopleForVersion(ctx, version.ID)
 	require.NoError(t, err)
-	require.Equal(t, documentPeopleStatePublished, head.State)
+	require.Equal(t, peoplestore.DocumentPeopleStatePublished, head.State)
 	require.Len(t, edges, 1)
 	require.Equal(t, person.PersonID, edges[0].PersonID)
 	require.Equal(t, "metadata/\x00\\claim", edges[0].EvidenceID)
 	var evidenceID string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT evidence_id FROM document_people WHERE content_version_id=$1`, version.ID).Scan(&evidenceID))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT evidence_id FROM document_people WHERE content_version_id=$1`, version.ID).Scan(&evidenceID))
 	require.Equal(t, "metadata/\x00\\claim", evidenceID)
 }
 
@@ -85,7 +88,7 @@ func checkDocumentPeopleSnapshotsPostgres(t *testing.T) {
 		require.Equal(t, before, during)
 		require.Equal(t, publication.People.Edges, edges)
 		_, _, err = s.DocumentPeopleForVersion(ctx, version.ID)
-		require.ErrorIs(t, err, ErrNotFound, "the next read must withhold stale attribution")
+		require.ErrorIs(t, err, corestore.ErrNotFound, "the next read must withhold stale attribution")
 	})
 	t.Run("coverage", func(t *testing.T) {
 		t.Parallel()
@@ -125,8 +128,8 @@ func checkDocumentPeopleRollbackPostgres(t *testing.T) {
 			s := openPostgresStore(t, owner, login)
 			ctx := t.Context()
 			version := seedDocumentPeopleEvent(t, s, "rollback.txt", "a1", nil)
-			var publication DocumentPeoplePublication
-			var original DocumentPeopleHead
+			var publication peoplestore.DocumentPeoplePublication
+			var original peoplestore.DocumentPeopleHead
 			if operation == "publish" {
 				input := mustPeopleInputs(t, s, version.ID)
 				publication = documentPeoplePublicationForInput(t, input)
@@ -137,7 +140,7 @@ func checkDocumentPeopleRollbackPostgres(t *testing.T) {
 			_, cursor, err := s.VaultChanges(ctx, "", 500)
 			require.NoError(t, err)
 			var role string
-			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
+			require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
 			table := map[string]string{"provision": "person_identities", "publish": "document_people_heads", "rebuild": "document_people_builds"}[operation]
 			_, err = setup.ExecContext(ctx, "REVOKE INSERT ON documents."+table+" FROM "+pgx.Identifier{role}.Sanitize())
 			require.NoError(t, err)
@@ -148,7 +151,7 @@ func checkDocumentPeopleRollbackPostgres(t *testing.T) {
 				require.Empty(t, input.ContentVersionID)
 				for _, table := range []string{"persons", "person_identities"} {
 					var count int
-					require.NoError(t, s.db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count))
+					require.NoError(t, s.DB.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count))
 					require.Zero(t, count)
 				}
 			case "publish":
@@ -161,16 +164,16 @@ func checkDocumentPeopleRollbackPostgres(t *testing.T) {
 				require.Equal(t, original, head)
 				require.Equal(t, publication.People.Edges, edges)
 				var generations, retainedEdges int
-				require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM document_people_generations`).Scan(&generations))
+				require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM document_people_generations`).Scan(&generations))
 				require.Equal(t, 1, generations)
-				require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM document_people`).Scan(&retainedEdges))
+				require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM document_people`).Scan(&retainedEdges))
 				require.Equal(t, 1, retainedEdges)
 			case "rebuild":
 				const operationID = "00000000-0000-4000-8000-000000000001"
 				_, err := s.RebuildDocumentPeople(ctx, operationID)
 				require.ErrorContains(t, err, "permission denied for table "+table)
 				_, err = s.DocumentPeopleBuild(ctx, operationID)
-				require.ErrorIs(t, err, ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 			}
 			after, err := s.DocumentPeopleCoverage(ctx)
 			require.NoError(t, err)

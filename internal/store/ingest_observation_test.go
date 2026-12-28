@@ -7,6 +7,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func TestOperationalReimportKeepsVersionAndAddsMembership(t *testing.T) {
@@ -38,7 +40,7 @@ func TestOperationalReimportKeepsVersionAndAddsMembership(t *testing.T) {
 	assert.False(t, replayAdded)
 	assert.Equal(t, second.Revision, replayed.Revision)
 	var facts int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT COUNT(*) FROM provenance WHERE node_id=? AND ingest_id=?`, second.ID, secondRun.ID(),
 	).Scan(&facts))
 	assert.Equal(t, int64(1), facts)
@@ -146,11 +148,11 @@ func TestReplaceContentForIngestRollsBackOnLabelConflict(t *testing.T) {
 		ctx, conflictRun, first.ID, first.Revision, fakeHash("b2"), 8,
 		"text/markdown", "/synthetic/note.txt", "",
 	)
-	require.ErrorIs(t, err, ErrExists)
+	require.ErrorIs(t, err, corestore.ErrExists)
 	unchanged := mustNode(t, s, first.ID)
 	assert.Equal(t, first, unchanged)
 	var versions, ingests int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT COUNT(*) FROM content_versions WHERE node_id=?),
 		(SELECT COUNT(*) FROM ingests WHERE id=?)`, first.ID, conflictRun.ID()).Scan(&versions, &ingests))
 	assert.Equal(t, int64(1), versions)
@@ -173,11 +175,11 @@ func TestReplaceContentForIngestRejectsStaleRevisionBeforePublishingRun(t *testi
 		ctx, run, first.ID, first.Revision-1, fakeHash("b2"), 8,
 		"text/markdown", "/synthetic/note.txt", "",
 	)
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	unchanged := mustNode(t, s, first.ID)
 	assert.Equal(t, first, unchanged)
 	var ingests, facts int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT COUNT(*) FROM ingests WHERE id=?),
 		(SELECT COUNT(*) FROM provenance WHERE ingest_id=?)`, run.ID(), run.ID()).Scan(&ingests, &facts))
 	assert.Zero(t, ingests)
@@ -190,16 +192,16 @@ func checkIngestObservationCurrentVersionAndLabel(t *testing.T, open func(*testi
 		t.Run(fmt.Sprintf("returning mtime/replace=%t", replace), func(t *testing.T) {
 			s := open(t)
 			ctx := t.Context()
-			var node Node
-			var last IngestRun
+			var node corestore.Node
+			var last photostore.IngestRun
 			for i, input := range []struct{ path, mtime string }{{"/source/note.txt", "2025-01-01T00:00:00Z"}, {"/source/note.txt", "2025-01-02T00:00:00Z"}, {"/other/note.txt", "2025-01-01T00:00:00Z"}, {"/source/note.txt", "2025-01-01T00:00:00Z"}} {
 				run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
 				require.NoError(t, err)
 				if replace && i == 0 {
-					run.record.StartedAt = "2099-01-01T00:00:00.000000000Z"
+					run.Record.StartedAt = "2099-01-01T00:00:00.000000000Z"
 				}
 				if replace && i > 0 {
-					var receipt ContentWriteReceipt
+					var receipt corestore.ContentWriteReceipt
 					receipt, _, err = s.ReplaceContentForIngest(ctx, run, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", input.path, input.mtime)
 					node = receipt.Node
 				} else {
@@ -231,7 +233,7 @@ func checkIngestObservationCurrentVersionAndLabel(t *testing.T, open func(*testi
 			require.NoError(t, err)
 			assert.Equal(t, before, s.WriteRevision())
 			_, err = s.CollectionByID(ctx, last.ID())
-			assert.ErrorIs(t, err, ErrNotFound)
+			assert.ErrorIs(t, err, corestore.ErrNotFound)
 		})
 	}
 	for _, operation := range []string{"membership", "replace", "labeled-membership", "labeled-replace"} {
@@ -268,7 +270,7 @@ func checkIngestObservationCurrentVersionAndLabel(t *testing.T, open func(*testi
 					require.NoError(t, e)
 					node, _, _, err = s.IngestFileWithMembershipPlanned(ctx, run, plan, "note.txt", fakeHash("a1"), 4, "text/plain", source, "")
 				default:
-					var receipt ContentWriteReceipt
+					var receipt corestore.ContentWriteReceipt
 					receipt, _, err = s.ReplaceContentForIngest(ctx, run, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", source, "")
 					node = receipt.Node
 				}
@@ -276,7 +278,7 @@ func checkIngestObservationCurrentVersionAndLabel(t *testing.T, open func(*testi
 				collection, err := s.CollectionByID(ctx, run.ID())
 				if iteration == 1 && label == nil {
 					assert.Equal(t, before, node.Revision)
-					assert.ErrorIs(t, err, ErrNotFound)
+					assert.ErrorIs(t, err, corestore.ErrNotFound)
 				} else {
 					require.NoError(t, err)
 					assert.Equal(t, int64(1), collection.FileCount)
@@ -290,9 +292,9 @@ func checkIngestObservationCurrentVersionAndLabel(t *testing.T, open func(*testi
 func TestCanonicalSourceSet(t *testing.T) {
 	t.Parallel()
 	for _, desc := range []string{"Synthetic import", "[]", `["/a",]`, `["/a" "/b"]`, `["/a", ]`, `[/a]`} {
-		assert.Empty(t, canonicalSourceSet("cli", desc), desc)
+		assert.Empty(t, photostore.CanonicalSourceSet("cli", desc), desc)
 	}
-	assert.Empty(t, canonicalSourceSet("watch", DescribeSourceSet([]string{"/a"})))
+	assert.Empty(t, photostore.CanonicalSourceSet("watch", photostore.DescribeSourceSet([]string{"/a"})))
 }
 
 func TestIngestRepeatedScanOfIdenticalInputsIsNoOp(t *testing.T) {
@@ -309,12 +311,12 @@ func TestIngestRepeatedScanOfIdenticalInputsIsNoOp(t *testing.T) {
 		}
 		return run.Stored(), before
 	}
-	both := DescribeSourceSet([]string{"/a", "/b"})
+	both := photostore.DescribeSourceSet([]string{"/a", "/b"})
 	stored, _ := scan(both, "/a/note.txt", "/b/note.txt")
 	require.True(t, stored)
 
 	// Reordering the same roots stays silent, whichever path is visited first.
-	reordered := DescribeSourceSet([]string{"/b", "/a"})
+	reordered := photostore.DescribeSourceSet([]string{"/b", "/a"})
 	for _, paths := range [][]string{{"/a/note.txt", "/b/note.txt"}, {"/b/note.txt", "/a/note.txt"}} {
 		stored, before := scan(reordered, paths...)
 		assert.False(t, stored)
@@ -338,7 +340,7 @@ func TestIngestRepeatedScanOfIdenticalInputsIsNoOp(t *testing.T) {
 	if view.SourceMetadata.Attachment.SourcePath == "/a/note.txt" {
 		otherRoot = "/b"
 	}
-	only := DescribeSourceSet([]string{otherRoot})
+	only := photostore.DescribeSourceSet([]string{otherRoot})
 	stored, _ = scan(only, otherRoot+"/note.txt")
 	assert.True(t, stored)
 	stored, before = scan(only, otherRoot+"/note.txt")
@@ -350,7 +352,7 @@ func TestIngestSourceSetReturnsToEarlierMtime(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	desc := DescribeSourceSet([]string{"/a", "/b"})
+	desc := photostore.DescribeSourceSet([]string{"/a", "/b"})
 	first := mustIngestRun(t, s, "cli", desc)
 	node, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/a/note.txt", "2025-01-01T00:00:00Z")
 	require.NoError(t, err)
@@ -372,15 +374,15 @@ func checkIngestOverlappingRunsObserveCommitOrder(t *testing.T, open func(*testi
 	s := open(t)
 	ctx := t.Context()
 	first := mustIngestRun(t, s, "cli", "Synthetic import")
-	first.record.StartedAt = "2020-01-01T00:00:00.000000000Z"
+	first.Record.StartedAt = "2020-01-01T00:00:00.000000000Z"
 	node, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-01T00:00:00Z")
 	require.NoError(t, err)
 	older := mustIngestRun(t, s, "cli", "Synthetic import")
 	newer := mustIngestRun(t, s, "cli", "Synthetic import")
-	older.record.StartedAt = "2021-01-01T00:00:00.000000000Z"
-	newer.record.StartedAt = "2022-01-01T00:00:00.000000000Z"
+	older.Record.StartedAt = "2021-01-01T00:00:00.000000000Z"
+	newer.Record.StartedAt = "2022-01-01T00:00:00.000000000Z"
 	for _, input := range []struct {
-		run   IngestRun
+		run   photostore.IngestRun
 		mtime string
 	}{{newer, "2025-01-02T00:00:00Z"}, {older, "2025-01-01T00:00:00Z"}} {
 		receipt, _, err := s.ReplaceContentForIngest(ctx, input.run, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", "/source/note.txt", input.mtime)

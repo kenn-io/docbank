@@ -17,9 +17,10 @@ import (
 	"go.kenn.io/docbank/document/pagerender"
 	"go.kenn.io/docbank/document/redaction"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pdfproduction"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/redactiontest"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func recipientBuildFixture(t *testing.T) (preparationFixture, RedactionRenderRequest, *pagerender.Runtime) {
@@ -63,7 +64,7 @@ func TestBuildRecipientPackageChecksRetainedPDF(t *testing.T) {
 	require.NoError(t, err)
 	written := mustWriteBlob(t, f.blobs, source)
 	require.NoError(t, source.Close())
-	_, err = f.catalog.PublishBatesArtifact(ctx, store.BatesArtifactPublication{
+	_, err = f.catalog.PublishBatesArtifact(ctx, productionstore.BatesArtifactPublication{
 		ArtifactID: allocation.AllocationID, AllocationID: allocation.AllocationID,
 		BlobSHA256: written.Hash, Size: written.Size, PageCount: 1, RecipeJSON: encoded, Pages: pages,
 	}, processingBlobPhysical(t, written))
@@ -85,7 +86,7 @@ func TestBuildRecipientPackage(t *testing.T) {
 	require.ErrorIs(t, err, ErrRecipientPackageNotPublished)
 	artifact, err := f.service.PublishNumberedPDF(ctx, request, runtime)
 	require.NoError(t, err)
-	mustTrash(t, f.catalog, f.request.Selection.NodeID, store.UnconditionalRev)
+	mustTrash(t, f.catalog, f.request.Selection.NodeID, corestore.UnconditionalRev)
 	_, err = f.catalog.TrashEmpty(ctx, 0, true)
 	require.NoError(t, err)
 
@@ -282,7 +283,7 @@ func TestBuildRecipientPackageMultipleDocuments(t *testing.T) {
 	require.NoError(t, err)
 	written := mustWriteBlob(t, f.blobs, source)
 	require.NoError(t, source.Close())
-	_, err = f.catalog.PublishBatesArtifact(ctx, store.BatesArtifactPublication{
+	_, err = f.catalog.PublishBatesArtifact(ctx, productionstore.BatesArtifactPublication{
 		ArtifactID: allocation.AllocationID, AllocationID: allocation.AllocationID,
 		BlobSHA256: written.Hash, Size: written.Size, PageCount: 1, RecipeJSON: encoded, Pages: pages,
 	}, processingBlobPhysical(t, written))

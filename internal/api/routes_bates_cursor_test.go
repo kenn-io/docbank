@@ -5,14 +5,14 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestBatesCandidateCursorsAreSignedSelectorBoundAndSupportEvidenceContinuation(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 9, 21, 12, 0, 0, 0, time.UTC)
 	service := newDocumentCursorTestService(&now)
-	position := store.BatesArtifactPosition{CreatedAt: now.Format(time.RFC3339Nano),
+	position := productionstore.BatesArtifactPosition{CreatedAt: now.Format(time.RFC3339Nano),
 		ArtifactID: "11111111-1111-4111-8111-111111111111"}
 	cursor, err := encodeBatesCandidateCursor(service, "bates_label", "OUR000001", 0, position)
 	require.NoError(t, err)

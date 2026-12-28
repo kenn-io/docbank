@@ -17,9 +17,12 @@ import (
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -73,7 +76,7 @@ func TestVisualPreviewBackfillProcessesGridAndLeavesLegacyHeadEmpty(t *testing.T
 		require.NoError(t, err)
 		encoding, err := receipt.EncodingName()
 		require.NoError(t, err)
-		node, err := catalog.CreateFile(t.Context(), catalog.RootID(), name, receipt.Hash, receipt.Size, "image/jpeg", store.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize, PackEligible: receipt.PackEligible, Created: receipt.Created})
+		node, err := catalog.CreateFile(t.Context(), catalog.RootID(), name, receipt.Hash, receipt.Size, "image/jpeg", corestore.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize, PackEligible: receipt.PackEligible, Created: receipt.Created})
 		require.NoError(t, err)
 		_, err = catalog.PhotoAssetForNode(t.Context(), node.ID)
 		require.NoError(t, err)
@@ -88,17 +91,17 @@ func TestVisualPreviewBackfillProcessesGridAndLeavesLegacyHeadEmpty(t *testing.T
 	backfill, err := newVisualPreviewBackfill(catalog, blobs, api.NewOperationGate(), slog.Default())
 	require.NoError(t, err)
 	backfill.DrainOnce = true
-	control, err := catalog.SetLaneControl(t.Context(), store.LaneControl{Lane: store.VisualPreviewLane, Paused: true, Concurrency: 1}, 1)
+	control, err := catalog.SetLaneControl(t.Context(), processingstore.LaneControl{Lane: processingstore.VisualPreviewLane, Paused: true, Concurrency: 1}, 1)
 	require.NoError(t, err)
 	readControl := backfill.Control
 	process := backfill.Process
 	var processed atomic.Int32
-	backfill.Process = func(ctx context.Context, target store.PhotoVisualPreviewTarget) error {
+	backfill.Process = func(ctx context.Context, target photostore.PhotoVisualPreviewTarget) error {
 		processed.Add(1)
 		return process(ctx, target)
 	}
 	pausedReads := 0
-	backfill.Control = func(ctx context.Context) (store.LaneControl, error) {
+	backfill.Control = func(ctx context.Context) (processingstore.LaneControl, error) {
 		current, err := readControl(ctx)
 		if err != nil || !current.Paused {
 			return current, err
@@ -106,7 +109,7 @@ func TestVisualPreviewBackfillProcessesGridAndLeavesLegacyHeadEmpty(t *testing.T
 		pausedReads++
 		require.Zero(t, processed.Load())
 		_, err = catalog.ContentVersionVisualPreviewByRecipe(ctx, versions[1], fingerprint)
-		require.ErrorIs(t, err, store.ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 		if pausedReads == 2 {
 			control.Paused = false
 			_, err = catalog.SetLaneControl(ctx, control, control.Revision)
@@ -122,7 +125,7 @@ func TestVisualPreviewBackfillProcessesGridAndLeavesLegacyHeadEmpty(t *testing.T
 	require.Equal(t, document.VisualPreviewReady, view.Generation.Preview.State)
 	require.Equal(t, 512, view.Generation.Preview.Output.Width)
 	_, err = catalog.ContentVersionVisualPreview(t.Context(), versions[1])
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	remaining, err := catalog.MissingPhotoVisualPreviewTargetsAfter(t.Context(), fingerprint, "", 100)
 	require.NoError(t, err)
 	require.Empty(t, remaining)
@@ -144,7 +147,7 @@ func TestVisualPreviewBackfillMovesPastPhotoWithoutMediaType(t *testing.T) {
 		require.NoError(t, err)
 		encoding, err := receipt.EncodingName()
 		require.NoError(t, err)
-		node, err := catalog.CreateFile(t.Context(), catalog.RootID(), entry.name, receipt.Hash, receipt.Size, entry.mediaType, store.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize, PackEligible: receipt.PackEligible, Created: receipt.Created})
+		node, err := catalog.CreateFile(t.Context(), catalog.RootID(), entry.name, receipt.Hash, receipt.Size, entry.mediaType, corestore.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize, PackEligible: receipt.PackEligible, Created: receipt.Created})
 		require.NoError(t, err)
 		_, err = catalog.PhotoAssetForNode(t.Context(), node.ID)
 		require.NoError(t, err)

@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
 
@@ -27,18 +29,18 @@ func BenchmarkSearchRevalidation(b *testing.B) {
 			prefix := strings.Repeat("/folder", depth)
 			parent, err := s.MkdirAll(ctx, prefix)
 			require.NoError(b, err)
-			candidates := make([]SearchCandidateIdentity, 1000)
+			candidates := make([]querystore.SearchCandidateIdentity, 1000)
 			paths := make([]string, len(candidates))
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				for i := range candidates {
 					name := fmt.Sprintf("report-%04d.txt", i)
-					node, _, err := s.createFileTx(ctx, tx, parent.ID, name,
+					node, _, err := s.CreateFileTx(ctx, tx, parent.ID, name,
 						fmt.Sprintf("%064x", i+1), 8, "text/plain")
 					if err != nil {
 						return err
 					}
-					candidates[i] = SearchCandidateIdentity{NodeID: node.ID, ContentVersionID: node.CurrentVersionID,
-						Evidence: []SearchEvidenceIdentity{{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Kind: "node_name", NodeName: node.Name}}}
+					candidates[i] = querystore.SearchCandidateIdentity{NodeID: node.ID, ContentVersionID: node.CurrentVersionID,
+						Evidence: []querystore.SearchEvidenceIdentity{{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Kind: "node_name", NodeName: node.Name}}}
 					paths[i] = prefix + "/" + name
 				}
 				return nil
@@ -47,7 +49,7 @@ func BenchmarkSearchRevalidation(b *testing.B) {
 				b.Run(fmt.Sprintf("candidates=%d", count), func(b *testing.B) {
 					b.ReportAllocs()
 					for b.Loop() {
-						result, err := s.RevalidateSearchCandidates(ctx, candidates[:count], SearchOptions{}, "", "")
+						result, err := s.RevalidateSearchCandidates(ctx, candidates[:count], querystore.SearchOptions{}, "", "")
 						if err != nil || len(result.Candidates) != count {
 							b.Fatalf("candidates=%d err=%v", len(result.Candidates), err)
 						}
@@ -87,7 +89,7 @@ func BenchmarkNameSearch(b *testing.B) {
 			b.Run("explained", func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
-					hits, truncated, err := s.SearchExplainedLexicalCandidates(b.Context(), "report", 50, SearchOptions{}, false)
+					hits, truncated, err := s.SearchExplainedLexicalCandidates(b.Context(), "report", 50, querystore.SearchOptions{}, false)
 					require.NoError(b, err)
 					require.Len(b, hits, 50)
 					require.True(b, truncated)
@@ -108,10 +110,10 @@ func BenchmarkFencedLexicalSearch(b *testing.B) {
 	b.Cleanup(func() { require.NoError(b, s.Close()) })
 
 	versionIDs := make([]string, docs)
-	require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		for i := range docs {
 			hash := fmt.Sprintf("%064x", i+1)
-			node, _, err := s.createFileTx(ctx, tx, s.RootID(), fmt.Sprintf("doc-%05d.txt", i), hash, 32, "text/plain")
+			node, _, err := s.CreateFileTx(ctx, tx, s.RootID(), fmt.Sprintf("doc-%05d.txt", i), hash, 32, "text/plain")
 			if err != nil {
 				return err
 			}
@@ -120,9 +122,9 @@ func BenchmarkFencedLexicalSearch(b *testing.B) {
 			if i == 0 {
 				text += " rareneedle"
 			}
-			if err := insertExtractedTextMetadata(ctx, tx, metadataExtractedText{
+			if err := querystore.InsertExtractedTextMetadata(ctx, tx, querystore.MetadataExtractedText{
 				BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
-				Status: ExtractionOK, Attempts: 1, Text: &text, ExtractedAt: "2026-01-01T00:00:00.000000000Z",
+				Status: processingstore.ExtractionOK, Attempts: 1, Text: &text, ExtractedAt: "2026-01-01T00:00:00.000000000Z",
 			}, false); err != nil {
 				return err
 			}
@@ -132,7 +134,7 @@ func BenchmarkFencedLexicalSearch(b *testing.B) {
 	_, err = s.MigrateLegacyPlainText(ctx)
 	require.NoError(b, err)
 
-	sparseFence := make([]string, MaxSearchSourceFenceIDs)
+	sparseFence := make([]string, processingstore.MaxSearchSourceFenceIDs)
 	sparseFence[0] = versionIDs[0]
 	for i := 1; i < len(sparseFence); i++ {
 		sparseFence[i] = fmt.Sprintf("11111111-1111-4111-8111-%012d", i)
@@ -149,9 +151,9 @@ func BenchmarkFencedLexicalSearch(b *testing.B) {
 		{name: "rare", query: "rareneedle", ids: versionIDs, want: 1},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
-			for _, fenceSize := range []int{1, 100, 1000, MaxSearchSourceFenceIDs} {
+			for _, fenceSize := range []int{1, 100, 1000, processingstore.MaxSearchSourceFenceIDs} {
 				b.Run(fmt.Sprintf("fence=%d", fenceSize), func(b *testing.B) {
-					opts := SearchOptions{ContentVersionIDs: tc.ids[:fenceSize]}
+					opts := querystore.SearchOptions{ContentVersionIDs: tc.ids[:fenceSize]}
 					want := min(fenceSize, tc.want)
 					b.ReportAllocs()
 					for b.Loop() {
@@ -177,18 +179,20 @@ func BenchmarkSemanticMemberships(b *testing.B) {
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
 			profile := embeddingCatalogProfile(b)
 			node := mustFile(b, s, s.RootID(), "seed.txt", catalogSourceHash, 20, "text/plain")
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error { return ensureProcessingProfileTx(ctx, tx, profile, s.postgresSchema != "") }))
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+				return processingstore.EnsureProcessingProfileTx(ctx, tx, profile, s.PostgresSchema != "")
+			}))
 			record := embeddingSetFixture(ctx, s, node.CurrentVersionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 			require.NoError(b, s.StageEmbeddingSet(ctx, record))
-			require.NoError(b, s.PublishEmbeddingHead(ctx, EmbeddingHeadRecord{FencingToken: 1,
-				Key:   EmbeddingHeadKey{ContentVersionID: node.CurrentVersionID, BindingID: record.BindingID, InputKind: record.InputKind},
+			require.NoError(b, s.PublishEmbeddingHead(ctx, processingstore.EmbeddingHeadRecord{FencingToken: 1,
+				Key:   processingstore.EmbeddingHeadKey{ContentVersionID: node.CurrentVersionID, BindingID: record.BindingID, InputKind: record.InputKind},
 				SetID: record.ID, VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime}))
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				_, err := tx.ExecContext(ctx, `CREATE TEMP TABLE bench_members(n INTEGER,hash TEXT,version TEXT,generation TEXT,set_id TEXT,vectors TEXT,payload_hash TEXT,payload_size INTEGER,manifest TEXT)`)
 				if err != nil {
 					return err
 				}
-				var samples []EmbeddingSetRecord
+				var samples []processingstore.EmbeddingSetRecord
 				insert, err := tx.PrepareContext(ctx, `INSERT INTO bench_members VALUES (?,?,?,?,?,?,?,?,?)`)
 				if err != nil {
 					return err
@@ -216,12 +220,12 @@ func BenchmarkSemanticMemberships(b *testing.B) {
 						sample.InputGeneration.ID = testSHA256([]byte(version + "generation"))
 						sample.InputGeneration.SourceVersionID = version
 						sample.InputGeneration.GenerationChecksum = hash
-						sample.InputGeneration.Inputs = []EmbeddingInputReference{{ID: version, RenderedChecksum: hash}}
-						sample.VectorSet = EmbeddingVectorSetRecord{ID: checksum, ContractVersion: record.VectorSet.ContractVersion,
+						sample.InputGeneration.Inputs = []processingstore.EmbeddingInputReference{{ID: version, RenderedChecksum: hash}}
+						sample.VectorSet = processingstore.EmbeddingVectorSetRecord{ID: checksum, ContractVersion: record.VectorSet.ContractVersion,
 							VectorSpaceID: record.VectorSpace.ID, PayloadBlobHash: testSHA256(payload), PayloadChecksum: checksum, Payload: payload}
 						samples = append(samples, sample)
 					}
-					manifest := embeddingVectorManifestChecksum([]EmbeddingVectorRowRecord{{RowID: version, InputID: version, Dimensions: 8, Checksum: hash}})
+					manifest := processingstore.EmbeddingVectorManifestChecksum([]processingstore.EmbeddingVectorRowRecord{{RowID: version, InputID: version, Dimensions: 8, Checksum: hash}})
 					if _, err := insert.ExecContext(ctx, i, hash, version, testSHA256([]byte(version+"generation")), testSHA256([]byte(version+"set")), checksum, testSHA256(payload), len(payload), manifest); err != nil {
 						return err
 					}
@@ -247,14 +251,14 @@ func BenchmarkSemanticMemberships(b *testing.B) {
 					}
 				}
 				for _, sample := range samples {
-					sample, err := normalizeEmbeddingSetRecord(sample)
+					sample, err := processingstore.NormalizeEmbeddingSetRecord(sample)
 					if err != nil {
 						return err
 					}
-					if err := validateEmbeddingSetRecord(sample); err != nil {
+					if err := processingstore.ValidateEmbeddingSetRecord(sample); err != nil {
 						return err
 					}
-					if err := validateEmbeddingSetFencesTx(ctx, tx, sample); err != nil {
+					if err := processingstore.ValidateEmbeddingSetFencesTx(ctx, tx, sample); err != nil {
 						return err
 					}
 				}
@@ -265,7 +269,7 @@ func BenchmarkSemanticMemberships(b *testing.B) {
 			require.NoError(b, err)
 			require.Len(b, source.Members, count)
 			neighbors := make([]vectorindex.Neighbor, count-1)
-			rows, err := s.db.QueryContext(ctx, `SELECT es.vector_set_id,es.content_version_id,cv.blob_hash FROM embedding_sets es JOIN content_versions cv ON cv.version_id=es.content_version_id WHERE es.embedding_set_id<>? ORDER BY cv.version_id`, record.ID)
+			rows, err := s.DB.QueryContext(ctx, `SELECT es.vector_set_id,es.content_version_id,cv.blob_hash FROM embedding_sets es JOIN content_versions cv ON cv.version_id=es.content_version_id WHERE es.embedding_set_id<>? ORDER BY cv.version_id`, record.ID)
 			require.NoError(b, err)
 			defer func() { require.NoError(b, rows.Close()) }()
 			for i := 0; rows.Next(); i++ {
@@ -273,7 +277,7 @@ func BenchmarkSemanticMemberships(b *testing.B) {
 			}
 			require.NoError(b, rows.Err())
 
-			tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+			tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 			require.NoError(b, err)
 			defer func() { require.NoError(b, tx.Rollback()) }()
 			b.Run("unscoped-acquisition", func(b *testing.B) {
@@ -287,7 +291,7 @@ func BenchmarkSemanticMemberships(b *testing.B) {
 					defer func() {
 						require.NoError(b, s.ReleaseVectorIndexGeneration(context.WithoutCancel(ctx), lease.ID, lease.FencingToken, now))
 					}()
-					current, _, _, err := s.semanticSearchAuthorityFence(ctx, profile.Fingerprint, record.BindingID, record.InputKind, record.VectorSpace.ID, SearchOptions{}, nil)
+					current, _, _, err := s.SemanticSearchAuthorityFence(ctx, profile.Fingerprint, record.BindingID, record.InputKind, record.VectorSpace.ID, querystore.SearchOptions{}, nil)
 					if err != nil {
 						b.Fatal(err)
 					}
@@ -301,17 +305,17 @@ func BenchmarkSemanticMemberships(b *testing.B) {
 					acquire()
 				}
 				var leases int
-				require.NoError(b, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM vector_index_reader_leases`).Scan(&leases))
+				require.NoError(b, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM vector_index_reader_leases`).Scan(&leases))
 				require.Zero(b, leases, "acquisition must release reader leases")
 			})
 			b.Run("cold-fenced", func(b *testing.B) {
-				opts := SearchOptions{}
+				opts := querystore.SearchOptions{}
 				for _, neighbor := range neighbors[:20] {
 					opts.ContentVersionIDs = append(opts.ContentVersionIDs, neighbor.InputKey)
 				}
 				b.ReportAllocs()
 				for b.Loop() {
-					rows, _, err := s.semanticANNRowsForSourceTx(ctx, tx, profile.Fingerprint, record.BindingID, record.InputKind, record.VectorSpace.ID, opts)
+					rows, _, err := s.SemanticANNRowsForSourceTx(ctx, tx, profile.Fingerprint, record.BindingID, record.InputKind, record.VectorSpace.ID, opts)
 					if err != nil {
 						b.Fatal(err)
 					}
@@ -321,7 +325,7 @@ func BenchmarkSemanticMemberships(b *testing.B) {
 				}
 			})
 			b.Run("all", func(b *testing.B) {
-				opts := SearchOptions{}
+				opts := querystore.SearchOptions{}
 				ranked := make([]vectorindex.Neighbor, 0, len(neighbors))
 				// Interleave copies so an ordinary page starts with distinct groups.
 				for replica := range 100 {
@@ -365,17 +369,17 @@ func BenchmarkSemanticMemberships(b *testing.B) {
 							b.StartTimer()
 							switch operation {
 							case "authority":
-								rows, err := s.semanticANNRowsTx(ctx, tx, profile.Fingerprint, record.BindingID, record.InputKind, record.VectorSpace.ID, opts)
+								rows, err := s.SemanticANNRowsTx(ctx, tx, profile.Fingerprint, record.BindingID, record.InputKind, record.VectorSpace.ID, opts)
 								require.NoError(b, err)
 								require.Len(b, rows, count)
 							case "resolve":
-								var result SemanticSearchResolution
-								require.NoError(b, s.semanticCandidatesTx(ctx, tx, profile.Fingerprint, record.BindingID, record.InputKind, record.VectorSpace.ID, ranked, 20, opts, nil, &result))
+								var result querystore.SemanticSearchResolution
+								require.NoError(b, s.SemanticCandidatesTx(ctx, tx, profile.Fingerprint, record.BindingID, record.InputKind, record.VectorSpace.ID, ranked, 20, opts, nil, &result))
 								require.Len(b, result.Candidates, 20)
 								require.True(b, result.Truncated)
 							case "similar":
-								var result SimilarSearchResolution
-								require.NoError(b, s.similarCandidatesTx(ctx, tx, profile.Fingerprint, record.BindingID, record.InputKind, record.VectorSpace.ID, ranked, 20, opts, SimilarSource{NodeID: node.ID}, &result))
+								var result querystore.SimilarSearchResolution
+								require.NoError(b, s.SimilarCandidatesTx(ctx, tx, profile.Fingerprint, record.BindingID, record.InputKind, record.VectorSpace.ID, ranked, 20, opts, querystore.SimilarSource{NodeID: node.ID}, &result))
 								require.Len(b, result.Candidates, 20)
 								require.True(b, result.Truncated)
 							}

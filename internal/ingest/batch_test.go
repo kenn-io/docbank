@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
@@ -49,7 +50,7 @@ func TestAddRecoversMissingAuthorityWhenLaterInputPublishesFirst(t *testing.T) {
 			hash := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
 			require.NoError(t, store.NewPackCatalog(ing.Store).DeleteIndexEntry(t.Context(), packstore.Hash(hash)))
 			_, err = ing.Store.PhysicalContent(t.Context(), hash)
-			require.ErrorIs(t, err, store.ErrPhysicalAuthorityMissing)
+			require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 			loose, err := ing.Blobs.List(t.Context())
 			require.NoError(t, err)
 			require.Empty(t, loose)
@@ -233,7 +234,7 @@ func TestAddOverlapsDurableWritesBeforeMetadata(t *testing.T) {
 					require.Len(t, children, 32)
 				}
 				_, err = ing.Store.PhysicalContent(t.Context(), failedHash)
-				require.ErrorIs(t, err, store.ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 			case "success":
 				require.NoError(t, importErr)
 				assert.Empty(t, report.Failed)
@@ -294,13 +295,13 @@ func TestAddCancellationCleansUncommittedPackedDuplicates(t *testing.T) {
 	})
 	require.ErrorIs(t, err, context.Canceled)
 	require.Len(t, report.Failed, 1)
-	require.ErrorIs(t, report.Failed[0].Err, store.ErrExists)
+	require.ErrorIs(t, report.Failed[0].Err, corestore.ErrExists)
 	assert.Empty(t, report.IngestID)
 	loose, err := ing.Blobs.List(t.Context())
 	require.NoError(t, err)
 	assert.Empty(t, loose, "cancellation must clean the seven remaining prepared duplicates")
 	_, err = ing.Store.NodeByPath(t.Context(), "/new")
-	assert.ErrorIs(t, err, store.ErrNotFound)
+	assert.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestAddKeepsFileAndDirectoryOrder(t *testing.T) {
@@ -332,7 +333,7 @@ func TestAddKeepsFileAndDirectoryOrder(t *testing.T) {
 				assert.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte(content))), node.BlobHash)
 			}
 			_, err = ing.Store.NodeByPath(t.Context(), "/inbox/album/photo.txt")
-			assert.ErrorIs(t, err, store.ErrNotFound)
+			assert.ErrorIs(t, err, corestore.ErrNotFound)
 		})
 	}
 }

@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
@@ -21,57 +23,57 @@ func TestPhotoHiddenLifecycle(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	now := time.Now().UTC()
-	s.photoHiddenNow = func() time.Time { return now }
+	s.PhotoHiddenNow = func() time.Time { return now }
 	node := mustFile(t, s, s.RootID(), "private.jpg", fakeHash("a1"), 4, "image/jpeg")
 	asset := mustAssetOf(t, s, node.ID)
 	_, err := s.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
-	require.ErrorIs(t, err, ErrHiddenNotConfigured)
+	require.ErrorIs(t, err, photostore.ErrHiddenNotConfigured)
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
 	unchanged := mustHideAsset(t, s, asset.ID, asset.Revision, false)
 	require.Equal(t, asset, unchanged)
 	asset = mustHideAsset(t, s, asset.ID, asset.Revision, true)
 	require.NotNil(t, asset.HiddenAt)
 	_, err = s.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision-1, true)
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	value, err := query.Parse([]byte(`{"v":1,"syntax":"advanced","mode":"lexical","text":"","sort":{"field":"name","direction":"asc"}}`))
 	require.NoError(t, err)
-	page := mustBrowse(t, s, PhotoBrowseRequest{Query: value}, nil)
+	page := mustBrowse(t, s, photostore.PhotoBrowseRequest{Query: value}, nil)
 	assert.Empty(t, page.Items)
 	assert.Zero(t, page.Total)
-	_, err = s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: value, Hidden: true}, nil)
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	_, err = s.ListPhotoAssets(ctx, photostore.PhotoBrowseRequest{Query: value, Hidden: true}, nil)
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	_, err = s.PhotoAssetByID(ctx, asset.ID)
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	_, err = s.PhotoAssetForNode(ctx, node.ID)
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	mustNode(t, s, node.ID)
 	unlocked := unlockedContext(ctx, t, s, "synthetic-passcode")
 	var receiptsBefore, receiptsAfter int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_change_receipts`).Scan(&receiptsBefore))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_change_receipts`).Scan(&receiptsBefore))
 	unchanged, err = s.SetPhotoAssetHidden(unlocked, asset.ID, asset.Revision, true)
 	require.NoError(t, err)
 	require.Equal(t, asset, unchanged)
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_change_receipts`).Scan(&receiptsAfter))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_change_receipts`).Scan(&receiptsAfter))
 	require.Equal(t, receiptsBefore, receiptsAfter)
 	_, err = s.PhotoAssetByID(unlocked, asset.ID)
 	require.NoError(t, err)
 	_, err = s.PhotoAssetForNode(unlocked, node.ID)
 	require.NoError(t, err)
-	page, err = s.ListPhotoAssets(unlocked, PhotoBrowseRequest{Query: value, Hidden: true}, nil)
+	page, err = s.ListPhotoAssets(unlocked, photostore.PhotoBrowseRequest{Query: value, Hidden: true}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), page.Total)
 	now = now.Add(5 * time.Minute)
-	_, err = s.ListPhotoAssets(unlocked, PhotoBrowseRequest{Query: value, Hidden: true}, nil)
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	_, err = s.ListPhotoAssets(unlocked, photostore.PhotoBrowseRequest{Query: value, Hidden: true}, nil)
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	require.NoError(t, s.ResetPhotoHidden(ctx))
-	asset, err = photoAssetByIDQuery(ctx, s.db, asset.ID)
+	asset, err = photostore.PhotoAssetByIDQuery(ctx, s.DB, asset.ID)
 	require.NoError(t, err)
 	assert.NotNil(t, asset.HiddenAt)
 	require.NoError(t, s.SetupPhotoHidden(ctx, "replacement"))
 	require.NoError(t, s.DisablePhotoHidden(ctx, "replacement"))
 	asset = mustAsset(t, s, asset.ID)
 	assert.Nil(t, asset.HiddenAt)
-	require.NoError(t, validatePhotoMetadataState(ctx, s.db, vaultrecord.CurrentStorageSchemaVersion, false))
+	require.NoError(t, photostore.ValidatePhotoMetadataState(ctx, s.DB, vaultrecord.CurrentStorageSchemaVersion, false))
 }
 
 func checkPhotoHiddenPasscodeNormalization(t *testing.T, newStore func(*testing.T) *Store) {
@@ -91,7 +93,7 @@ func checkPhotoHiddenPasscodeNormalization(t *testing.T, newStore func(*testing.
 			_, _, err = s.UnlockPhotoHidden(ctx, "r\u00e9placement")
 			require.NoError(t, err)
 			_, _, err = s.UnlockPhotoHidden(ctx, "caf\u00e9")
-			require.ErrorIs(t, err, ErrHiddenPasscode)
+			require.ErrorIs(t, err, photostore.ErrHiddenPasscode)
 			require.NoError(t, s.DisablePhotoHidden(ctx, "r\u00e9placement"))
 		})
 	}
@@ -111,11 +113,11 @@ func checkPhotoHiddenRestorePreservesHidden(t *testing.T, newStore func(*testing
 	trashed := mustNode(t, s, nodes[0].ID)
 	_, _, err := s.Restore(ctx, trashed.ID, trashed.Revision)
 	require.NoError(t, err)
-	current, err := photoAssetByIDQuery(ctx, s.db, asset.ID)
+	current, err := photostore.PhotoAssetByIDQuery(ctx, s.DB, asset.ID)
 	require.NoError(t, err)
 	assert.Equal(t, asset.HiddenAt, current.HiddenAt)
 	_, err = s.PhotoAssetByID(ctx, asset.ID)
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	checkRetentionMetadata(t, s)
 }
 
@@ -132,13 +134,13 @@ func TestPhotoHiddenChangeRevokesAndFailedDisableIsAtomic(t *testing.T) {
 	node := mustFile(t, s, s.RootID(), "private.jpg", fakeHash("a1"), 4, "image/jpeg")
 	asset := mustAssetOf(t, s, node.ID)
 	asset = mustHideAsset(t, s, asset.ID, asset.Revision, true)
-	_, err = s.writeDB.ExecContext(t.Context(), `CREATE TRIGGER deny_unhide BEFORE UPDATE OF hidden_at ON photo_assets BEGIN SELECT RAISE(ABORT,'synthetic refusal'); END`)
+	_, err = s.WriteDB.ExecContext(t.Context(), `CREATE TRIGGER deny_unhide BEFORE UPDATE OF hidden_at ON photo_assets BEGIN SELECT RAISE(ABORT,'synthetic refusal'); END`)
 	require.NoError(t, err)
 	require.Error(t, s.DisablePhotoHidden(ctx, "replacement"))
 	state, err = s.PhotoHiddenState(ctx)
 	require.NoError(t, err)
 	assert.True(t, state.Configured)
-	asset, err = photoAssetByIDQuery(ctx, s.db, asset.ID)
+	asset, err = photostore.PhotoAssetByIDQuery(ctx, s.DB, asset.ID)
 	require.NoError(t, err)
 	assert.NotNil(t, asset.HiddenAt)
 }
@@ -146,19 +148,19 @@ func TestPhotoHiddenChangeRevokesAndFailedDisableIsAtomic(t *testing.T) {
 func TestPhotoHiddenValidatesBoundedHashesAndPasscodes(t *testing.T) {
 	t.Parallel()
 	for _, passcode := range []string{"", strings.Repeat("x", 1025), "\n", "\r", "secret\nword", "secret\rword", "secret\r\nword"} {
-		require.ErrorIs(t, validHiddenPasscode(passcode), ErrInvalidHiddenPasscode)
+		require.ErrorIs(t, photostore.ValidHiddenPasscode(passcode), photostore.ErrInvalidHiddenPasscode)
 	}
 	for _, hash := range []string{
 		"argon2id$m=19456,t=2,p=1$AA$AA",
 		"argon2id$m=999999,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
 	} {
-		_, _, err := hiddenHashParts(hash)
+		_, _, err := photostore.HiddenHashParts(hash)
 		require.Error(t, err)
 	}
-	assert.Empty(t, hiddenTokenDigest("AAAA"))
-	assert.Empty(t, hiddenTokenDigest(strings.Repeat("x", 1000)))
+	assert.Empty(t, photostore.HiddenTokenDigest("AAAA"))
+	assert.Empty(t, photostore.HiddenTokenDigest(strings.Repeat("x", 1000)))
 	_, _, err := newTestStore(t).UnlockPhotoHidden(t.Context(), "")
-	require.ErrorIs(t, err, ErrInvalidHiddenPasscode)
+	require.ErrorIs(t, err, photostore.ErrInvalidHiddenPasscode)
 }
 
 func TestPhotoHiddenAlbumPopulationAndCursor(t *testing.T) {
@@ -168,7 +170,7 @@ func TestPhotoHiddenAlbumPopulationAndCursor(t *testing.T) {
 	a := albumAsset(t, s, "first.jpg")
 	b := albumAsset(t, s, "second.jpg")
 	set := mustCreatePhotoSet(t, s, "Synthetic album")
-	set = mustChangeMembers(t, s, set.ID, set.Revision, true, PhotoSetSelection{AssetIDs: []string{a.ID, b.ID}})
+	set = mustChangeMembers(t, s, set.ID, set.Revision, true, photostore.PhotoSetSelection{AssetIDs: []string{a.ID, b.ID}})
 	cover := &a.ID
 	set, err := s.UpdatePhotoSet(ctx, set.ID, set.Revision, nil, nil, &cover)
 	require.NoError(t, err)
@@ -191,32 +193,32 @@ func TestPhotoHiddenAlbumPopulationAndCursor(t *testing.T) {
 	copied, err := s.DuplicatePhotoSet(ctx, set.ID, set.Revision, "Copy")
 	require.NoError(t, err)
 	require.Nil(t, copied.CoverAssetID)
-	set = mustChangeMembers(t, s, set.ID, set.Revision, true, PhotoSetSelection{AssetIDs: []string{b.ID}})
+	set = mustChangeMembers(t, s, set.ID, set.Revision, true, photostore.PhotoSetSelection{AssetIDs: []string{b.ID}})
 	require.Nil(t, set.CoverAssetID)
 	visible := browsePhotoPage(t, s, `{"filters":{"set_ids":["`+set.ID+`"]},"sort":{"field":"name","direction":"asc"}}`)
 	require.Len(t, visible.Items, 1)
 	assert.Equal(t, b.ID, visible.Items[0].AssetID)
 	duplicate := mustCreatePhotoSet(t, s, "Selected query")
 	value := snapshotTestQuery(t, `{}`)
-	duplicate = mustChangeMembers(t, s, duplicate.ID, duplicate.Revision, true, PhotoSetSelection{Query: &value})
-	ids, err := photoSetMemberIDs(ctx, s.db, duplicate.ID)
+	duplicate = mustChangeMembers(t, s, duplicate.ID, duplicate.Revision, true, photostore.PhotoSetSelection{Query: &value})
+	ids, err := photostore.PhotoSetMemberIDs(ctx, s.DB, duplicate.ID)
 	require.NoError(t, err)
 	assert.Equal(t, []string{b.ID}, ids)
 	mustHideAsset(t, s, b.ID, b.Revision, true)
 	token, _, err := s.UnlockPhotoHidden(ctx, "correct")
 	require.NoError(t, err)
-	unlocked := WithPhotoHiddenToken(ctx, token)
+	unlocked := photostore.WithPhotoHiddenToken(ctx, token)
 	summary, err = s.PhotoSet(unlocked, set.ID, "")
 	require.NoError(t, err)
 	require.Equal(t, &a.ID, summary.CoverAssetID)
-	first, err := s.ListPhotoAssets(unlocked, PhotoBrowseRequest{Query: value, Hidden: true, PageSize: 1}, nil)
+	first, err := s.ListPhotoAssets(unlocked, photostore.PhotoBrowseRequest{Query: value, Hidden: true, PageSize: 1}, nil)
 	require.NoError(t, err)
 	require.NotNil(t, first.Next)
-	_, err = s.ListPhotoAssets(unlocked, PhotoBrowseRequest{Query: value, PageSize: 1}, first.Next)
-	require.ErrorIs(t, err, ErrInvalidPhotoCursor)
+	_, err = s.ListPhotoAssets(unlocked, photostore.PhotoBrowseRequest{Query: value, PageSize: 1}, first.Next)
+	require.ErrorIs(t, err, corestore.ErrInvalidPhotoCursor)
 	require.NoError(t, s.LockPhotoHidden(ctx))
-	_, err = s.ListPhotoAssets(unlocked, PhotoBrowseRequest{Query: value, Hidden: true, PageSize: 1}, first.Next)
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	_, err = s.ListPhotoAssets(unlocked, photostore.PhotoBrowseRequest{Query: value, Hidden: true, PageSize: 1}, first.Next)
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 }
 
 func TestPhotoHiddenAuditRestartAndDurableLockout(t *testing.T) {
@@ -224,7 +226,7 @@ func TestPhotoHiddenAuditRestartAndDurableLockout(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	now := time.Now().UTC()
-	s.photoHiddenNow = func() time.Time { return now }
+	s.PhotoHiddenNow = func() time.Time { return now }
 	node := mustFile(t, s, s.RootID(), "private.jpg", fakeHash("a1"), 4, "image/jpeg")
 	asset := mustAssetOf(t, s, node.ID)
 	require.NoError(t, s.SetupPhotoHidden(ctx, "correct"))
@@ -232,32 +234,32 @@ func TestPhotoHiddenAuditRestartAndDurableLockout(t *testing.T) {
 	_, err := s.initializeAuditAuthority(ctx, s.RootID(), "api", nil)
 	require.NoError(t, err)
 	reopen := func() {
-		path, driver := s.path, s.driver
+		path, driver := s.path, s.Driver
 		require.NoError(t, s.Close())
 		s, err = Open(t.Context(), path, driver)
 		require.NoError(t, err)
-		s.photoHiddenNow = func() time.Time { return now }
+		s.PhotoHiddenNow = func() time.Time { return now }
 	}
 	reopen()
 	defer func() { require.NoError(t, s.Close()) }()
 	token, _, err := s.UnlockPhotoHidden(ctx, "correct")
 	require.NoError(t, err)
-	_, err = s.PhotoAssetByID(WithPhotoHiddenToken(ctx, token), asset.ID)
+	_, err = s.PhotoAssetByID(photostore.WithPhotoHiddenToken(ctx, token), asset.ID)
 	require.NoError(t, err)
 	reopen()
-	_, err = s.PhotoAssetByID(WithPhotoHiddenToken(ctx, token), asset.ID)
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	_, err = s.PhotoAssetByID(photostore.WithPhotoHiddenToken(ctx, token), asset.ID)
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	token, _, err = s.UnlockPhotoHidden(ctx, "correct")
 	require.NoError(t, err)
 	require.NoError(t, s.LockPhotoHidden(ctx))
-	_, err = s.PhotoAssetByID(WithPhotoHiddenToken(ctx, token), asset.ID)
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	_, err = s.PhotoAssetByID(photostore.WithPhotoHiddenToken(ctx, token), asset.ID)
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	for range 4 {
 		_, _, err = s.UnlockPhotoHidden(ctx, "wrong")
-		require.ErrorIs(t, err, ErrHiddenPasscode)
+		require.ErrorIs(t, err, photostore.ErrHiddenPasscode)
 	}
 	reopen()
-	var lockout *HiddenLockoutError
+	var lockout *photostore.HiddenLockoutError
 	_, _, err = s.UnlockPhotoHidden(ctx, "wrong")
 	require.ErrorAs(t, err, &lockout)
 	reopen()
@@ -275,23 +277,23 @@ func TestPhotoHiddenAuditRestartAndDurableLockout(t *testing.T) {
 	assert.Nil(t, state.LockedFor)
 	token, _, err = s.UnlockPhotoHidden(ctx, "correct")
 	require.NoError(t, err)
-	state, err = s.PhotoHiddenState(WithPhotoHiddenToken(ctx, token))
+	state, err = s.PhotoHiddenState(photostore.WithPhotoHiddenToken(ctx, token))
 	require.NoError(t, err)
 	require.NotNil(t, state.ExpiresIn)
 	assert.Equal(t, int64(300), *state.ExpiresIn)
 	now = now.Add(299*time.Second + time.Second/5)
-	state, err = s.PhotoHiddenState(WithPhotoHiddenToken(ctx, token))
+	state, err = s.PhotoHiddenState(photostore.WithPhotoHiddenToken(ctx, token))
 	require.NoError(t, err)
 	require.NotNil(t, state.ExpiresIn)
 	assert.Equal(t, int64(1), *state.ExpiresIn)
 	now = now.Add(time.Second)
-	state, err = s.PhotoHiddenState(WithPhotoHiddenToken(ctx, token))
+	state, err = s.PhotoHiddenState(photostore.WithPhotoHiddenToken(ctx, token))
 	require.NoError(t, err)
 	assert.Nil(t, state.ExpiresAt)
 	assert.Nil(t, state.ExpiresIn)
 	token, _, err = s.UnlockPhotoHidden(ctx, "correct")
 	require.NoError(t, err)
-	_, err = s.PhotoAssetByID(WithPhotoHiddenToken(ctx, token), asset.ID)
+	_, err = s.PhotoAssetByID(photostore.WithPhotoHiddenToken(ctx, token), asset.ID)
 	require.NoError(t, err)
 	var backup bytes.Buffer
 	require.NoError(t, s.ExportMetadata(ctx, &backup))
@@ -299,15 +301,15 @@ func TestPhotoHiddenAuditRestartAndDurableLockout(t *testing.T) {
 	require.Contains(t, backup.String(), `"hidden_at"`)
 	require.Contains(t, backup.String(), `"operation":"hide"`)
 	require.NotContains(t, backup.String(), token)
-	require.NotContains(t, backup.String(), hiddenTokenDigest(token))
+	require.NotContains(t, backup.String(), photostore.HiddenTokenDigest(token))
 	require.NotContains(t, backup.String(), "photo_hidden_session")
 	_, err = s.VerifyAudit(ctx, nil)
 	require.NoError(t, err)
 	target := newTestStore(t)
-	target.photoHiddenNow = func() time.Time { return now }
+	target.PhotoHiddenNow = func() time.Time { return now }
 	require.NoError(t, target.ImportMetadata(ctx, &backup))
-	_, err = target.PhotoAssetByID(WithPhotoHiddenToken(ctx, token), asset.ID)
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	_, err = target.PhotoAssetByID(photostore.WithPhotoHiddenToken(ctx, token), asset.ID)
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	restored, err := target.PhotoAssetByID(unlockedContext(ctx, t, target, "correct"), asset.ID)
 	require.NoError(t, err)
 	require.NotNil(t, restored.HiddenAt)
@@ -365,9 +367,9 @@ func TestPhotoHiddenLockoutMetadata(t *testing.T) {
 			target := newTestStore(t)
 			require.NoError(t, target.ImportMetadata(ctx, &backup))
 			var count int
-			require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_hidden_failures`).Scan(&count))
+			require.NoError(t, target.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_hidden_failures`).Scan(&count))
 			require.Equal(t, failures, count)
-			var lockout *HiddenLockoutError
+			var lockout *photostore.HiddenLockoutError
 			_, _, err := target.UnlockPhotoHidden(ctx, "wrong")
 			require.ErrorAs(t, err, &lockout)
 			_, _, err = target.UnlockPhotoHidden(ctx, "correct")
@@ -385,11 +387,11 @@ func checkPhotoHiddenDisableRecordsEveryAsset(t *testing.T, newStore func(*testi
 	for i := range 3 {
 		albumAsset(t, s, fmt.Sprintf("synthetic-%d.jpg", i))
 	}
-	mustExec(t, s.db, `UPDATE photo_assets SET hidden_at=$1`, time.Now().UTC().Format(timestampLayout))
+	mustExec(t, s.DB, `UPDATE photo_assets SET hidden_at=$1`, time.Now().UTC().Format(corestore.TimestampLayout))
 	require.NoError(t, s.DisablePhotoHidden(ctx, "correct"))
 	var hidden, receipts int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_assets WHERE hidden_at IS NOT NULL`).Scan(&hidden))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_change_receipts WHERE operation='unhide'`).Scan(&receipts))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_assets WHERE hidden_at IS NOT NULL`).Scan(&hidden))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_change_receipts WHERE operation='unhide'`).Scan(&receipts))
 	require.Zero(t, hidden)
 	require.Equal(t, 3, receipts)
 }
@@ -403,24 +405,30 @@ func checkPhotoHiddenMutationGate(t *testing.T, newStore func(*testing.T) *Store
 	require.NoError(t, s.SetupPhotoHidden(ctx, "correct"))
 	asset = mustHideAsset(t, s, asset.ID, asset.Revision, true)
 	var receipts int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_change_receipts`).Scan(&receipts))
-	mutations := []func() (PhotoAsset, error){
-		func() (PhotoAsset, error) { return s.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, false) },
-		func() (PhotoAsset, error) { return s.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, true) },
-		func() (PhotoAsset, error) { return s.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true) },
-		func() (PhotoAsset, error) { return s.TrashPhotoAsset(ctx, asset.ID, asset.Revision) },
-		func() (PhotoAsset, error) {
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_change_receipts`).Scan(&receipts))
+	mutations := []func() (photostore.PhotoAsset, error){
+		func() (photostore.PhotoAsset, error) {
+			return s.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, false)
+		},
+		func() (photostore.PhotoAsset, error) {
+			return s.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, true)
+		},
+		func() (photostore.PhotoAsset, error) {
+			return s.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
+		},
+		func() (photostore.PhotoAsset, error) { return s.TrashPhotoAsset(ctx, asset.ID, asset.Revision) },
+		func() (photostore.PhotoAsset, error) {
 			return s.PromotePhotoNode(ctx, asset.Files[0].NodeID, &asset.Revision, "", "")
 		},
 	}
 	for _, mutate := range mutations {
 		_, err := mutate()
-		require.ErrorIs(t, err, ErrHiddenLocked)
+		require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	}
 	var afterReceipts int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_change_receipts`).Scan(&afterReceipts))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_change_receipts`).Scan(&afterReceipts))
 	require.Equal(t, receipts, afterReceipts)
-	stored, err := photoAssetByIDQuery(ctx, s.db, asset.ID)
+	stored, err := photostore.PhotoAssetByIDQuery(ctx, s.DB, asset.ID)
 	require.NoError(t, err)
 	require.Equal(t, asset, stored)
 }
@@ -435,14 +443,14 @@ func checkPhotoHiddenCoverAndPromoteAuthorization(t *testing.T, newStore func(*t
 	checkOwner := func(ctx context.Context, want error) {
 		_, err := s.CreatePhotoAsset(ctx, asset.Files[0].NodeID, "", "")
 		require.ErrorIs(t, err, want)
-		if errors.Is(want, ErrHiddenLocked) {
+		if errors.Is(want, photostore.ErrHiddenLocked) {
 			require.NotContains(t, err.Error(), asset.ID)
 		} else {
 			require.ErrorContains(t, err, asset.ID)
 		}
 		_, err = s.AttachPhotoFile(ctx, target.ID, target.Revision, asset.Files[0].NodeID, "", nil)
 		require.ErrorIs(t, err, want)
-		if errors.Is(want, ErrHiddenLocked) {
+		if errors.Is(want, photostore.ErrHiddenLocked) {
 			require.NotContains(t, err.Error(), asset.ID)
 		} else {
 			require.ErrorContains(t, err, asset.ID)
@@ -451,35 +459,35 @@ func checkPhotoHiddenCoverAndPromoteAuthorization(t *testing.T, newStore func(*t
 		require.NoError(t, err)
 		require.Equal(t, target, unchanged)
 	}
-	checkOwner(ctx, ErrPhotoNodeOwned)
+	checkOwner(ctx, corestore.ErrPhotoNodeOwned)
 	album, err := s.CreatePhotoSet(ctx, "Synthetic")
 	require.NoError(t, err)
-	album, err = s.ChangePhotoSetMembers(ctx, album.ID, album.Revision, true, PhotoSetSelection{AssetIDs: []string{asset.ID}})
+	album, err = s.ChangePhotoSetMembers(ctx, album.ID, album.Revision, true, photostore.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.NoError(t, err)
 	cover := &target.ID
 	_, err = s.UpdatePhotoSet(ctx, album.ID, album.Revision, nil, nil, &cover)
-	require.ErrorIs(t, err, ErrInvalidPhotoAlbum)
+	require.ErrorIs(t, err, photostore.ErrInvalidPhotoAlbum)
 	require.NoError(t, s.SetupPhotoHidden(ctx, "correct"))
 	asset, err = s.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
 	require.NoError(t, err)
-	checkOwner(ctx, ErrHiddenLocked)
+	checkOwner(ctx, photostore.ErrHiddenLocked)
 	cover = &asset.ID
 	_, err = s.UpdatePhotoSet(ctx, album.ID, album.Revision, nil, nil, &cover)
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	other, err := s.CreatePhotoSet(ctx, "Empty")
 	require.NoError(t, err)
 	_, err = s.UpdatePhotoSet(ctx, other.ID, other.Revision, nil, nil, &cover)
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	token, _, err := s.UnlockPhotoHidden(ctx, "correct")
 	require.NoError(t, err)
-	unlocked := WithPhotoHiddenToken(ctx, token)
-	checkOwner(unlocked, ErrPhotoNodeOwned)
+	unlocked := photostore.WithPhotoHiddenToken(ctx, token)
+	checkOwner(unlocked, corestore.ErrPhotoNodeOwned)
 	_, err = s.UpdatePhotoSet(unlocked, other.ID, other.Revision, nil, nil, &cover)
-	require.ErrorIs(t, err, ErrInvalidPhotoAlbum)
+	require.ErrorIs(t, err, photostore.ErrInvalidPhotoAlbum)
 	_, err = s.PromotePhotoNode(ctx, asset.Files[0].NodeID, nil, "", "")
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	_, err = s.PromotePhotoNode(unlocked, asset.Files[0].NodeID, nil, "", "")
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	require.ErrorContains(t, err, "needs its revision")
 	_, err = s.UpdatePhotoSet(unlocked, album.ID, album.Revision, nil, nil, &cover)
 	require.NoError(t, err)
@@ -493,13 +501,13 @@ func checkPhotoHiddenUnlockLifetimeOverride(t *testing.T, newStore func(*testing
 	t.Parallel()
 	s := newStore(t)
 	now := time.Now().UTC()
-	s.photoHiddenNow = func() time.Time { return now }
+	s.PhotoHiddenNow = func() time.Time { return now }
 	require.NoError(t, s.SetupPhotoHidden(t.Context(), "synthetic-passcode"))
-	settings := mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{HiddenUnlockLifetimeSeconds: new(int64(900))})
+	settings := mustSetPhotoSettings(t, s, 1, photostore.PhotoSettingsUpdate{HiddenUnlockLifetimeSeconds: new(int64(900))})
 	_, expiry, err := s.UnlockPhotoHidden(t.Context(), "synthetic-passcode")
 	require.NoError(t, err)
 	require.Equal(t, now.Add(15*time.Minute), expiry)
-	mustSetPhotoSettings(t, s, settings.Revision, PhotoSettingsUpdate{ResetHiddenUnlockLifetime: true})
+	mustSetPhotoSettings(t, s, settings.Revision, photostore.PhotoSettingsUpdate{ResetHiddenUnlockLifetime: true})
 	_, expiry, err = s.UnlockPhotoHidden(t.Context(), "synthetic-passcode")
 	require.NoError(t, err)
 	require.Equal(t, now.Add(5*time.Minute), expiry)

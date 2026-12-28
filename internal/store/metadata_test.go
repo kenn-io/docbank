@@ -15,6 +15,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"go.kenn.io/docbank/sqlite/modernc"
@@ -28,24 +33,24 @@ func TestMetadataRoundTripsPersonAuthority(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
 			file := mustFile(t, s, s.RootID(), "source.txt", metadataHashCurrent, 9, "text/plain",
-				BlobPhysical{Encoding: "raw", StoredBytes: 9, PackEligible: true, Created: true})
+				corestore.BlobPhysical{Encoding: "raw", StoredBytes: 9, PackEligible: true, Created: true})
 			require.NoError(t, s.ExportMetadata(ctx, io.Discard))
 			var err error
 			switch kind {
 			case "candidate", "rejected_candidate":
-				candidate := openCandidateForTest(t, s, candidateForTest(t, "name_alias:example", "Example Person", "", []PersonCandidateOccurrence{{
+				candidate := openCandidateForTest(t, s, candidateForTest(t, "name_alias:example", "Example Person", "", []photostore.PersonCandidateOccurrence{{
 					ContentVersionID: file.CurrentVersionID, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "claim",
 				}}))
 				if kind == "rejected_candidate" {
-					_, err = s.DecidePersonCandidate(ctx, nil, CandidateDecision{CandidateID: candidate.CandidateID, Action: "reject", ExpectedRevision: candidate.Revision})
+					_, err = s.DecidePersonCandidate(ctx, nil, peoplestore.CandidateDecision{CandidateID: candidate.CandidateID, Action: "reject", ExpectedRevision: candidate.Revision})
 				}
 			case "person":
 				_, err = s.CreatePerson(ctx, "Example Person", "operator")
 			case "external_alias":
 				err = s.RecordExternalUIDAliases(ctx, "msgvault", "example-archive", "current", []string{"retired"})
 			case "unresolved_custodian":
-				_, err = s.SetCustodian(ctx, CustodianRequest{
-					Scope:    CustodianScope{Kind: "document", NodeID: file.ID, ContentVersionID: file.CurrentVersionID},
+				_, err = s.SetCustodian(ctx, peoplestore.CustodianRequest{
+					Scope:    peoplestore.CustodianScope{Kind: "document", NodeID: file.ID, ContentVersionID: file.CurrentVersionID},
 					RawLabel: "Example Person", Rank: "primary", Basis: "operator_assigned", IfMatchRevision: 1,
 				})
 			}
@@ -93,7 +98,7 @@ func TestAuxiliaryChecksumMetadataRoundTripsAndRejectsMalformedMD5(t *testing.T)
 		name   string
 		driver docsqlite.Driver
 	}{
-		{name: "default", driver: DefaultSQLiteDriver()},
+		{name: "default", driver: corestore.DefaultSQLiteDriver()},
 		{name: "pure Go", driver: modernc.Driver{}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -102,7 +107,7 @@ func TestAuxiliaryChecksumMetadataRoundTripsAndRejectsMalformedMD5(t *testing.T)
 			t.Cleanup(func() { require.NoError(t, source.Close()) })
 			const md5sum = "f6fdffe48c908deb0f4c3bd36c032e72"
 			mustFile(t, source, source.RootID(), "source.bin",
-				metadataHashCurrent, 9, "application/octet-stream", BlobPhysical{
+				metadataHashCurrent, 9, "application/octet-stream", corestore.BlobPhysical{
 					Encoding: "raw", StoredBytes: 9, PackEligible: true,
 					Created: true, MD5: md5sum,
 				})
@@ -133,7 +138,7 @@ func TestAuxiliaryChecksumMetadataRoundTripsAndRejectsMalformedMD5(t *testing.T)
 					err = rejected.ImportMetadata(t.Context(), strings.NewReader(malformed))
 					require.ErrorContains(t, err, "canonical lowercase MD5")
 					_, err = rejected.BlobChecksums(t.Context(), metadataHashCurrent)
-					require.ErrorIs(t, err, ErrNotFound)
+					require.ErrorIs(t, err, corestore.ErrNotFound)
 				})
 			}
 		})
@@ -145,18 +150,18 @@ func TestBackupExcludesCrashPendingDerivativeErasureAcrossMetadataRoundTrip(t *t
 	s := newTestStore(t)
 	pending := fakeHash("95")
 	require.NoError(t, s.RecordRenditionBlob(t.Context(), pending, 12,
-		BlobPhysical{Encoding: "raw", StoredBytes: 12, PackEligible: true, Created: true}))
-	purged, err := s.PurgeDerivatives(t.Context(), PurgeRequest{})
+		corestore.BlobPhysical{Encoding: "raw", StoredBytes: 12, PackEligible: true, Created: true}))
+	purged, err := s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{})
 	require.NoError(t, err)
 	require.Equal(t, []string{pending}, purged.PhysicalDerivativeBlobsPendingGC)
-	_, err = s.db.ExecContext(t.Context(), `DELETE FROM rendition_blob_staging WHERE blob_hash=?`, pending)
+	_, err = s.DB.ExecContext(t.Context(), `DELETE FROM rendition_blob_staging WHERE blob_hash=?`, pending)
 	require.NoError(t, err,
 		"simulate a committed derivative whose manifest was removed before physical collection")
 
 	snapshot, err := s.BeginMetadataSnapshot(t.Context())
 	require.NoError(t, err)
 	var authorized int
-	require.NoError(t, snapshot.QueryRowContext(t.Context(), BackupBlobAuthorityCTE()+
+	require.NoError(t, snapshot.QueryRowContext(t.Context(), corestore.BackupBlobAuthorityCTE()+
 		`SELECT COUNT(*) FROM backup_authorized_blobs WHERE hash=?`, pending).Scan(&authorized))
 	require.Zero(t, authorized)
 	var exported bytes.Buffer
@@ -175,7 +180,7 @@ func TestMetadataJSONLRoundTripPreservesLogicalState(t *testing.T) {
 	ctx := context.Background()
 	source := newTestStore(t)
 	sourceVaultID := source.VaultID()
-	require.NoError(t, validateUUIDv4(sourceVaultID))
+	require.NoError(t, corestore.ValidateUUIDv4(sourceVaultID))
 	seedMetadataRoundTrip(t, source)
 	watchRun, err := source.BeginIngest(ctx, "watch", "sessions")
 	require.NoError(t, err)
@@ -198,13 +203,13 @@ func TestMetadataJSONLRoundTripPreservesLogicalState(t *testing.T) {
 	lostFile, err := source.CreateFile(ctx, lostParent.ID, "lost.txt",
 		"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", 6, "text/plain")
 	require.NoError(t, err)
-	_, _, err = source.Trash(ctx, lostFile.ID, UnconditionalRev)
+	_, _, err = source.Trash(ctx, lostFile.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
-	_, _, err = source.Trash(ctx, lostParent.ID, UnconditionalRev)
+	_, _, err = source.Trash(ctx, lostParent.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
-	_, err = source.db.ExecContext(ctx, `DELETE FROM nodes WHERE id = ?`, lostParent.ID)
+	_, err = source.DB.ExecContext(ctx, `DELETE FROM nodes WHERE id = ?`, lostParent.ID)
 	require.NoError(t, err)
-	require.NoError(t, source.withStorageTx(ctx, func(tx *sql.Tx) error {
+	require.NoError(t, source.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO nodes(id,parent_id,name,kind,created_at,modified_at)
 			VALUES(100,1,'later-deleted','dir','2026-02-04T00:00:00.000000000Z','2026-02-04T00:00:00.000000000Z')`); err != nil {
 			return err
@@ -247,7 +252,7 @@ func TestMetadataJSONLRoundTripPreservesLogicalState(t *testing.T) {
 	assert.Equal(t, int64(1), target.RootID())
 	var importedTrashParent sql.NullInt64
 	var importedTrashName sql.NullString
-	require.NoError(t, target.db.QueryRowContext(ctx,
+	require.NoError(t, target.DB.QueryRowContext(ctx,
 		`SELECT trash_parent, trash_name FROM nodes WHERE id = ?`, lostFile.ID).
 		Scan(&importedTrashParent, &importedTrashName))
 	assert.False(t, importedTrashParent.Valid)
@@ -278,14 +283,14 @@ func TestMetadataJSONLRoundTripPreservesLogicalState(t *testing.T) {
 	assert.False(t, truncated)
 	require.Len(t, results, 1, "content FTS must be rebuilt from extracted-text metadata")
 	assert.Equal(t, node.ID, results[0].Node.ID)
-	assert.Equal(t, SearchMatchContent, results[0].Match)
+	assert.Equal(t, querystore.SearchMatchContent, results[0].Match)
 
 	var packRows int64
-	require.NoError(t, target.db.QueryRowContext(ctx,
+	require.NoError(t, target.DB.QueryRowContext(ctx,
 		`SELECT (SELECT COUNT(*) FROM blob_packs)
 		      + (SELECT COUNT(*) FROM blob_pack_entries)`).Scan(&packRows))
 	assert.Zero(t, packRows, "physical pack authority is reconstructed separately")
-	restoredLostFile, _, err := target.Restore(ctx, lostFile.ID, UnconditionalRev)
+	restoredLostFile, _, err := target.Restore(ctx, lostFile.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	restoredLostPath, err := target.Path(ctx, restoredLostFile.ID)
 	require.NoError(t, err)
@@ -314,7 +319,7 @@ func TestMetadataImportQueuesOnlyCurrentTextVersions(t *testing.T) {
 		"retained historical versions must not be queued for ordinary search")
 
 	var searchable []string
-	rows, err := target.db.QueryContext(ctx,
+	rows, err := target.DB.QueryContext(ctx,
 		`SELECT version_id FROM text_searchable_versions ORDER BY version_id`)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
@@ -335,24 +340,24 @@ func TestImportMetadataRejectsInvalidProvenanceAuthorityAndRollsBack(t *testing.
 	prior := firstProvenanceRecord(t, exported)
 
 	dangling := strings.Repeat("d", 64)
-	crossNode := metadataProvenance{
+	crossNode := corestore.MetadataProvenance{
 		Type: vaultrecord.MetadataProvenanceType, NodeID: 11, IngestID: prior.IngestID,
 		OriginalPath: "/source/cross-node.txt", Supersedes: &prior.Identity,
 	}
 	var err error
-	crossNode.Identity, err = provenanceIdentity(crossNode)
+	crossNode.Identity, err = corestore.ProvenanceIdentity(crossNode)
 	require.NoError(t, err)
-	firstSuccessor := metadataProvenance{
+	firstSuccessor := corestore.MetadataProvenance{
 		Type: vaultrecord.MetadataProvenanceType, NodeID: prior.NodeID, IngestID: prior.IngestID,
 		OriginalPath: "/source/corrected-one.txt", Supersedes: &prior.Identity,
 	}
-	firstSuccessor.Identity, err = provenanceIdentity(firstSuccessor)
+	firstSuccessor.Identity, err = corestore.ProvenanceIdentity(firstSuccessor)
 	require.NoError(t, err)
-	secondSuccessor := metadataProvenance{
+	secondSuccessor := corestore.MetadataProvenance{
 		Type: vaultrecord.MetadataProvenanceType, NodeID: prior.NodeID, IngestID: prior.IngestID,
 		OriginalPath: "/source/corrected-two.txt", Supersedes: &prior.Identity,
 	}
-	secondSuccessor.Identity, err = provenanceIdentity(secondSuccessor)
+	secondSuccessor.Identity, err = corestore.ProvenanceIdentity(secondSuccessor)
 	require.NoError(t, err)
 
 	tests := []struct {
@@ -362,14 +367,14 @@ func TestImportMetadataRejectsInvalidProvenanceAuthorityAndRollsBack(t *testing.
 	}{
 		{
 			name: "identity mismatch",
-			input: mutateFirstProvenanceRecord(t, exported, false, func(record *metadataProvenance) {
+			input: mutateFirstProvenanceRecord(t, exported, false, func(record *corestore.MetadataProvenance) {
 				record.OriginalPath = "/source/altered.txt"
 			}),
 			want: "provenance identity does not match",
 		},
 		{
 			name: "dangling predecessor",
-			input: mutateFirstProvenanceRecord(t, exported, true, func(record *metadataProvenance) {
+			input: mutateFirstProvenanceRecord(t, exported, true, func(record *corestore.MetadataProvenance) {
 				record.Supersedes = &dangling
 			}),
 			want: "provenance supersedes a missing fact",
@@ -409,17 +414,17 @@ func TestImportMetadataRejectsWatchSourceRetargetedToDirectoryAndRollsBack(t *te
 		}
 		require.NoError(t, json.Unmarshal(line, &kind))
 		switch kind.Type {
-		case metadataWatchSourceType:
-			var record metadataWatchSource
+		case photostore.MetadataWatchSourceType:
+			var record photostore.MetadataWatchSource
 			require.NoError(t, json.Unmarshal(line, &record))
 			record.NodeID = source.RootID()
 			lines[index], err = json.Marshal(record)
 			require.NoError(t, err)
 		case vaultrecord.MetadataProvenanceType:
-			var record metadataProvenance
+			var record corestore.MetadataProvenance
 			require.NoError(t, json.Unmarshal(line, &record))
 			record.NodeID = source.RootID()
-			record.Identity, err = provenanceIdentity(record)
+			record.Identity, err = corestore.ProvenanceIdentity(record)
 			require.NoError(t, err)
 			lines[index], err = json.Marshal(record)
 			require.NoError(t, err)
@@ -451,8 +456,8 @@ func TestImportMetadataRejectsWatchSourcesSharingNodeAndRollsBack(t *testing.T) 
 	for line := range bytes.SplitSeq(bytes.TrimSpace(exported), []byte{'\n'}) {
 		malformed.Write(line)
 		malformed.WriteByte('\n')
-		var record metadataWatchSource
-		if err := json.Unmarshal(line, &record); err != nil || record.Type != metadataWatchSourceType {
+		var record photostore.MetadataWatchSource
+		if err := json.Unmarshal(line, &record); err != nil || record.Type != photostore.MetadataWatchSourceType {
 			continue
 		}
 		record.WatchName = "other"
@@ -472,7 +477,7 @@ func TestMetadataRelationsRejectProvenanceCycle(t *testing.T) {
 	seedMetadataRoundTrip(t, source)
 	firstIdentity := strings.Repeat("d", 64)
 	secondIdentity := strings.Repeat("e", 64)
-	mustExec(t, source.db, `INSERT INTO provenance(
+	mustExec(t, source.DB, `INSERT INTO provenance(
 		identity,node_id,ingest_id,original_path,original_mtime,supersedes
 	) VALUES
 		(?,10,?,'/cycle/one',NULL,?),
@@ -480,7 +485,7 @@ func TestMetadataRelationsRejectProvenanceCycle(t *testing.T) {
 		firstIdentity, metadataIngestID, secondIdentity,
 		secondIdentity, metadataIngestID, firstIdentity)
 	require.ErrorContains(t,
-		validateMetadataRelations(t.Context(), source.db),
+		validateMetadataRelations(t.Context(), source.DB),
 		"provenance supersession graph contains a cycle",
 	)
 }
@@ -519,8 +524,8 @@ func TestImportMetadataRejectsInvalidUTF8AndRollsBack(t *testing.T) {
 			err := target.ImportMetadata(t.Context(), bytes.NewReader(tt.input))
 			require.Error(t, err)
 			var nodes, tags int64
-			require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes`).Scan(&nodes))
-			require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM tags`).Scan(&tags))
+			require.NoError(t, target.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes`).Scan(&nodes))
+			require.NoError(t, target.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM tags`).Scan(&tags))
 			assert.Equal(t, int64(1), nodes)
 			assert.Zero(t, tags)
 		})
@@ -537,7 +542,7 @@ func TestImportMetadataAcceptsValidSurrogatePair(t *testing.T) {
 	target := newTestStore(t)
 	require.NoError(t, target.ImportMetadata(t.Context(), strings.NewReader(input)))
 	var name string
-	require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT name FROM tags WHERE id=?`, metadataTagID).Scan(&name))
+	require.NoError(t, target.DB.QueryRowContext(t.Context(), `SELECT name FROM tags WHERE id=?`, metadataTagID).Scan(&name))
 	assert.Equal(t, "archive 😀", name)
 }
 
@@ -650,7 +655,7 @@ func TestExportMetadataRejectsMalformedContentVersion(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			source := newTestStore(t)
 			seedMetadataRoundTrip(t, source)
-			mustExec(t, source.db, tt.statement, metadataVersionCurrent)
+			mustExec(t, source.DB, tt.statement, metadataVersionCurrent)
 			var exported bytes.Buffer
 			err := source.ExportMetadata(t.Context(), &exported)
 			require.ErrorContains(t, err, tt.want)
@@ -690,7 +695,7 @@ func TestExportMetadataRejectsForeignKeyCorruption(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			source := newTestStore(t)
 			seedMetadataRoundTrip(t, source)
-			conn, err := source.db.Conn(t.Context())
+			conn, err := source.DB.Conn(t.Context())
 			require.NoError(t, err)
 			mustExec(t, conn, `PRAGMA foreign_keys=OFF`)
 			mustExec(t, conn, tt.statement)
@@ -706,7 +711,7 @@ func TestExportMetadataRejectsForeignKeyCorruption(t *testing.T) {
 func TestExportMetadataRejectsMissingRoot(t *testing.T) {
 	t.Parallel()
 	source := newTestStore(t)
-	conn, err := source.db.Conn(t.Context())
+	conn, err := source.DB.Conn(t.Context())
 	require.NoError(t, err)
 	mustExec(t, conn, `PRAGMA foreign_keys=OFF`)
 	mustExec(t, conn, `DELETE FROM nodes`)
@@ -721,7 +726,7 @@ func TestExportMetadataRejectsRegressedNodeSequence(t *testing.T) {
 	t.Parallel()
 	source := newTestStore(t)
 	seedMetadataRoundTrip(t, source)
-	mustExec(t, source.db, `UPDATE sqlite_sequence SET seq=1 WHERE name='nodes'`)
+	mustExec(t, source.DB, `UPDATE sqlite_sequence SET seq=1 WHERE name='nodes'`)
 
 	var exported bytes.Buffer
 	err := source.ExportMetadata(t.Context(), &exported)
@@ -988,7 +993,7 @@ func TestImportMetadataRejectsOperationalRestoreState(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			target := newTestStore(t)
-			conn, err := target.db.Conn(t.Context())
+			conn, err := target.DB.Conn(t.Context())
 			require.NoError(t, err)
 			mustExec(t, conn, `PRAGMA foreign_keys=OFF`)
 			mustExec(t, conn, test.insert)
@@ -998,7 +1003,7 @@ func TestImportMetadataRejectsOperationalRestoreState(t *testing.T) {
 			err = target.ImportMetadata(t.Context(), strings.NewReader(test.input))
 			require.ErrorContains(t, err, "not pristine")
 			var rows int
-			require.NoError(t, target.db.QueryRowContext(t.Context(), test.countQuery).Scan(&rows))
+			require.NoError(t, target.DB.QueryRowContext(t.Context(), test.countQuery).Scan(&rows))
 			assert.Equal(t, 1, rows, "rejected restore must preserve the target for inspection")
 		})
 	}
@@ -1009,7 +1014,7 @@ func TestImportMetadataRejectsLexicalProjectionState(t *testing.T) {
 	target := newTestStore(t)
 	generation, err := target.StageLexicalGeneration(t.Context(), fakeHash("cf"))
 	require.NoError(t, err)
-	mustExec(t, target.db, `INSERT INTO rendition_lexical_heads(singleton,generation_id) VALUES(1,?)`, generation.ID)
+	mustExec(t, target.DB, `INSERT INTO rendition_lexical_heads(singleton,generation_id) VALUES(1,?)`, generation.ID)
 
 	input := `{"type":"meta","format":"docbank-metadata","version":1,"vault_id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","node_sequence":1}` + "\n"
 	err = target.ImportMetadata(t.Context(), strings.NewReader(input))
@@ -1024,7 +1029,7 @@ func TestMetadataCodecCorruptWaiterFailsExport(t *testing.T) {
 	s, versions := newRenditionCatalogFixture(t)
 	request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
 	_, waiter := queueRendition(t, s, request)
-	mustExec(t, s.db, `UPDATE rendition_job_waiters SET state='synthetic-invalid' WHERE waiter_id=?`, waiter.ID)
+	mustExec(t, s.DB, `UPDATE rendition_job_waiters SET state='synthetic-invalid' WHERE waiter_id=?`, waiter.ID)
 
 	var exported bytes.Buffer
 	err := s.ExportMetadata(t.Context(), &exported)
@@ -1066,7 +1071,7 @@ func TestImportMetadataRejectsUnknownVersionAndFields(t *testing.T) {
 func TestExportMetadataRejectsMalformedVaultIdentity(t *testing.T) {
 	t.Parallel()
 	source := newTestStore(t)
-	mustExec(t, source.db, `UPDATE vault_metadata SET vault_uid = 'not-a-uuid' WHERE singleton = 1`)
+	mustExec(t, source.DB, `UPDATE vault_metadata SET vault_uid = 'not-a-uuid' WHERE singleton = 1`)
 
 	var exported bytes.Buffer
 	err := source.ExportMetadata(t.Context(), &exported)
@@ -1083,7 +1088,7 @@ func TestMetadataExportRejectsMalformedStableRecordIDs(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			source := newTestStore(t)
-			mustExec(t, source.db, insert)
+			mustExec(t, source.DB, insert)
 			var exported bytes.Buffer
 			err := source.ExportMetadata(t.Context(), &exported)
 			require.ErrorContains(t, err, "canonical UUIDv4")
@@ -1112,12 +1117,12 @@ func seedMetadataRoundTrip(t *testing.T, s *Store) {
 	t.Helper()
 	ctx := context.Background()
 	originalMTime := "2025-12-31T23:00:00.12Z"
-	provenanceID, err := provenanceIdentity(metadataProvenance{
+	provenanceID, err := corestore.ProvenanceIdentity(corestore.MetadataProvenance{
 		Type: vaultrecord.MetadataProvenanceType, NodeID: 10, IngestID: metadataIngestID,
 		OriginalPath: "/source/report.txt", OriginalMTime: &originalMTime,
 	})
 	require.NoError(t, err)
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		statements := []string{
 			`UPDATE nodes SET created_at='2026-01-01T00:00:00.000000000Z', modified_at='2026-01-02T00:00:00.000000000Z' WHERE id=1`,
 			`INSERT INTO blobs(hash,size,created_at) VALUES
@@ -1190,7 +1195,7 @@ func seedMetadataRoundTrip(t *testing.T, s *Store) {
 	}))
 }
 
-func firstProvenanceRecord(t *testing.T, input []byte) metadataProvenance {
+func firstProvenanceRecord(t *testing.T, input []byte) corestore.MetadataProvenance {
 	t.Helper()
 	for line := range bytes.SplitSeq(bytes.TrimSpace(input), []byte{'\n'}) {
 		var kind struct {
@@ -1200,23 +1205,23 @@ func firstProvenanceRecord(t *testing.T, input []byte) metadataProvenance {
 		if kind.Type != vaultrecord.MetadataProvenanceType {
 			continue
 		}
-		var record metadataProvenance
+		var record corestore.MetadataProvenance
 		require.NoError(t, json.Unmarshal(line, &record))
 		return record
 	}
 	require.FailNow(t, "metadata lacks provenance record")
-	return metadataProvenance{}
+	return corestore.MetadataProvenance{}
 }
 
 func mutateFirstProvenanceRecord(
-	t *testing.T, input []byte, recomputeIdentity bool, mutate func(*metadataProvenance),
+	t *testing.T, input []byte, recomputeIdentity bool, mutate func(*corestore.MetadataProvenance),
 ) []byte {
 	t.Helper()
-	return editMetadataRecord(t, input, vaultrecord.MetadataProvenanceType, func(record *metadataProvenance) {
+	return editMetadataRecord(t, input, vaultrecord.MetadataProvenanceType, func(record *corestore.MetadataProvenance) {
 		mutate(record)
 		if recomputeIdentity {
 			var err error
-			record.Identity, err = provenanceIdentity(*record)
+			record.Identity, err = corestore.ProvenanceIdentity(*record)
 			require.NoError(t, err)
 		}
 	})
@@ -1280,7 +1285,7 @@ func TestProcessingMetadataRoundTripsHeadedEmptyLexicalGeneration(t *testing.T) 
 	generation, err := source.StageLexicalGeneration(t.Context(), fakeHash("ce"))
 	require.NoError(t, err)
 	require.Zero(t, generation.BuildCount)
-	mustExec(t, source.db, `INSERT INTO rendition_lexical_heads(singleton,generation_id) VALUES(1,?)`, generation.ID)
+	mustExec(t, source.DB, `INSERT INTO rendition_lexical_heads(singleton,generation_id) VALUES(1,?)`, generation.ID)
 
 	exported := exportMetadata(t, source)
 	assert.Contains(t, string(exported), `"generation_id":"`+generation.ID+`"`)
@@ -1314,8 +1319,8 @@ func TestProcessingMetadataClearsPublishedJobGenerationAfterCollection(t *testin
 	attachment, err := s.ActiveRendition(t.Context(), versions[0], profile.Fingerprint)
 	require.NoError(t, err)
 	require.NoError(t, s.PublishRenditionAndLexicalHeads(t.Context(), attachment.Attachment,
-		RenditionHeadRecord{ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
-			AttachmentID: publishedWaiter.AttachmentID, PublishedAt: now.Add(5 * time.Second).Format(timestampLayout)},
+		corestore.RenditionHeadRecord{ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
+			AttachmentID: publishedWaiter.AttachmentID, PublishedAt: now.Add(5 * time.Second).Format(corestore.TimestampLayout)},
 		newGeneration.ID))
 
 	// The head flip collects the generation the job published. Restoring
@@ -1329,7 +1334,7 @@ func TestProcessingMetadataClearsPublishedJobGenerationAfterCollection(t *testin
 
 	require.NoError(t, s.ValidateMetadata(t.Context()))
 	var retainedGeneration sql.NullString
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT lexical_generation_id FROM rendition_jobs WHERE job_id=?`, job.ID,
 	).Scan(&retainedGeneration))
 	assert.False(t, retainedGeneration.Valid,
@@ -1348,7 +1353,7 @@ func TestProcessingMetadataNilHeadingPathRoundTripsAsEmptyArray(t *testing.T) {
 	build := catalogRenditionBuild(source, profile)
 	build.Units[0].HeadingPath = nil
 	require.NoError(t, source.StageRenditionBuild(t.Context(), build))
-	attachment := RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: source.VaultID(), ContentVersionID: versions[0],
 		BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z",
 	}
@@ -1382,11 +1387,11 @@ func TestProcessingMetadataImportRejectsInvalidAuthorityTransactionally(t *testi
 	for name, mutate := range map[string]func(*testing.T, []byte) []byte{
 		"conflicting duplicate lexical generation": func(t *testing.T, input []byte) []byte {
 			t.Helper()
-			duplicate := mutateFirstProcessingMetadataRecord(t, input, metadataLexicalGenerationType, func(fields map[string]jsontext.Value) {
+			duplicate := mutateFirstProcessingMetadataRecord(t, input, processingstore.MetadataLexicalGenerationType, func(fields map[string]jsontext.Value) {
 				fields["built_at"] = jsontext.Value(`"2026-08-23T12:00:00.000000000Z"`)
 				fields["headed"] = jsontext.Value(`false`)
 			})
-			line := firstProcessingMetadataRecord(t, duplicate, metadataLexicalGenerationType)
+			line := firstProcessingMetadataRecord(t, duplicate, processingstore.MetadataLexicalGenerationType)
 			return append(append(bytes.Clone(input), line...), '\n')
 		},
 		"duplicate immutable profile": func(t *testing.T, input []byte) []byte {
@@ -1418,7 +1423,7 @@ func TestProcessingMetadataImportRejectsInvalidAuthorityTransactionally(t *testi
 			require.Error(t, err)
 
 			var processingRows, nodes int
-			require.NoError(t, target.db.QueryRowContext(t.Context(), `
+			require.NoError(t, target.DB.QueryRowContext(t.Context(), `
 				SELECT
 				  (SELECT COUNT(*) FROM processing_profiles)
 				    + (SELECT COUNT(*) FROM rendition_builds)
@@ -1440,15 +1445,15 @@ func TestProcessingMetadataImportRejectsInvalidAuthorityTransactionally(t *testi
 
 func seedProcessingMetadataCatalog(
 	t *testing.T, s *Store,
-) ([]string, []ProcessingProfileRecord, RenditionBuildRecord) {
+) ([]string, []processingstore.ProcessingProfileRecord, processingstore.RenditionBuildRecord) {
 	t.Helper()
 	versions := seedRenditionCatalogVersions(t, s)
-	profiles := []ProcessingProfileRecord{
+	profiles := []processingstore.ProcessingProfileRecord{
 		catalogProcessingProfile(t, false), catalogProcessingProfile(t, true),
 	}
 	build := catalogRenditionBuild(s, profiles[0])
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-	attachments := []RenditionAttachmentRecord{
+	attachments := []processingstore.RenditionAttachmentRecord{
 		{ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
 			BuildID: build.ID, Profile: profiles[0], AttachedAt: "2026-08-22T10:00:00.000000000Z"},
 		{ID: catalogAttachmentSecond, VaultID: s.VaultID(), ContentVersionID: versions[1],
@@ -1457,7 +1462,7 @@ func seedProcessingMetadataCatalog(
 	for index, attachment := range attachments {
 		require.NoError(t, publishRenditionForTest(
 			t, s, attachment,
-			time.Date(2026, time.August, 22, 10, 2+index, 0, 0, time.UTC).Format(timestampLayout),
+			time.Date(2026, time.August, 22, 10, 2+index, 0, 0, time.UTC).Format(corestore.TimestampLayout),
 			fakeHash("c9"),
 		))
 	}
@@ -1549,38 +1554,38 @@ func TestProcessingMetadataAppendedGenerationRoundTrip(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s := newTestStore(t)
-	seedLegacyMigrationRow(t, s, "a.txt", "a1", ExtractionResult{
-		Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "aauthority",
+	seedLegacyMigrationRow(t, s, "a.txt", "a1", peoplestore.ExtractionResult{
+		Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "aauthority",
 	})
 	_, err := s.MigrateLegacyPlainText(ctx)
 	require.NoError(t, err)
 	b := mustFile(t, s, s.RootID(), "b.txt", fakeHash("b1"), 10, "text/plain")
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: b.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "bauthority",
+		Status: processingstore.ExtractionOK, Text: "bauthority",
 	}))
 	head, err := s.ActiveLexicalGeneration(ctx)
 	require.NoError(t, err)
-	members, err := lexicalGenerationBuildIDsTx(ctx, s.db, head.ID)
+	members, err := photostore.LexicalGenerationBuildIDsTx(ctx, s.DB, head.ID)
 	require.NoError(t, err)
-	segments, err := readLexicalManifestRowsTx(ctx, s.db, head.ID, "")
+	segments, err := photostore.ReadLexicalManifestRowsTx(ctx, s.DB, head.ID, "")
 	require.NoError(t, err)
 	exported := exportMetadata(t, s)
-	var record metadataLexicalGeneration
-	require.NoError(t, json.Unmarshal(firstProcessingMetadataRecord(t, exported, metadataLexicalGenerationType), &record))
+	var record processingstore.MetadataLexicalGeneration
+	require.NoError(t, json.Unmarshal(firstProcessingMetadataRecord(t, exported, processingstore.MetadataLexicalGenerationType), &record))
 	assert.Equal(t, members, record.BuildIDs)
-	assert.Equal(t, lexicalManifestDigest(segments), record.ManifestDigest)
-	assert.Equal(t, lexicalBuildDigest(members), record.BuildDigest)
+	assert.Equal(t, photostore.LexicalManifestDigest(segments), record.ManifestDigest)
+	assert.Equal(t, photostore.LexicalBuildDigest(members), record.BuildDigest)
 	restored := restoreMetadata(t, exported)
-	restoredMembers, err := lexicalGenerationBuildIDsTx(ctx, restored.db, head.ID)
+	restoredMembers, err := photostore.LexicalGenerationBuildIDsTx(ctx, restored.DB, head.ID)
 	require.NoError(t, err)
 	assert.Equal(t, members, restoredMembers)
 	roundTrip := exportMetadata(t, restored)
 	assert.Equal(t, string(exported), string(roundTrip))
 	c := mustFile(t, restored, restored.RootID(), "c.txt", fakeHash("c1"), 10, "text/plain")
-	require.NoError(t, restored.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, restored.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: c.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "cauthority",
+		Status: processingstore.ExtractionOK, Text: "cauthority",
 	}))
 	after, err := restored.ActiveLexicalGeneration(ctx)
 	require.NoError(t, err)

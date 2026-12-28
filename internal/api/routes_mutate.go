@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -118,7 +119,7 @@ func registerMutateRoutes(api huma.API, d Deps, g *gate) {
 				name = *in.Body.NewName
 			}
 			if parent == nil {
-				return FromStoreError(fmt.Errorf("node %d: %w", in.ID, store.ErrIsRoot))
+				return FromStoreError(fmt.Errorf("node %d: %w", in.ID, corestore.ErrIsRoot))
 			}
 			n, path, err := d.Store.Move(ctx, in.ID, *parent, name, rev)
 			if err != nil {

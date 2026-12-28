@@ -11,8 +11,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -21,7 +23,7 @@ func TestRetentionMaintenanceExpiresRecordsHourly(t *testing.T) {
 		catalog, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"))
 		require.NoError(t, err)
 		defer func() { require.NoError(t, catalog.Close()) }()
-		record := store.PackagePreflightRecord{
+		record := productionstore.PackagePreflightRecord{
 			PreflightID: "11111111-1111-4111-8111-111111111111", Owner: "synthetic", SourceKind: "root", SourceRef: "synthetic-root",
 			ProfileSHA256: strings.Repeat("a", 64), MappingSHA256: strings.Repeat("b", 64),
 			ManifestSHA256: strings.Repeat("c", 64), ManifestBlobSHA256: strings.Repeat("c", 64),
@@ -54,9 +56,9 @@ func TestRetentionMaintenanceExpiresRecordsHourly(t *testing.T) {
 		synctest.Wait()
 		require.Zero(t, supervisor.WorkIdleFor(), "removing records restarts the idle window")
 		_, err = catalog.PackagePreflight(t.Context(), record.Owner, record.PreflightID)
-		require.ErrorIs(t, err, store.ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 		_, err = catalog.StorageOperation(t.Context(), operation.ID)
-		require.ErrorIs(t, err, store.ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 		// Reusing the primary key proves maintenance deleted the expired row.
 		_, err = catalog.PutPackagePreflight(t.Context(), record)
 		require.NoError(t, err)

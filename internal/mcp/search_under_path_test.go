@@ -9,8 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestSearchUnderPathToolsScope(t *testing.T) {
@@ -19,8 +20,8 @@ func TestSearchUnderPathToolsScope(t *testing.T) {
 	require.NoError(t, err)
 	for index, text := range []string{"The cooling period is 7 days.", "The cooling period is 15 days.", "The cooling period is 30 days."} {
 		member := f.addFile(t, string(rune('a'+index))+".txt", text)
-		require.NoError(t, f.catalog.RecordExtraction(t.Context(), store.ExtractionResult{
-			BlobHash: member.SHA256, Extractor: "plain-text", ExtractorVersion: 1, Status: store.ExtractionOK, Text: text,
+		require.NoError(t, f.catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
+			BlobHash: member.SHA256, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: text,
 		}))
 		if index < 2 {
 			node, err := f.catalog.NodeByID(t.Context(), member.NodeID)

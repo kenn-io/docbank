@@ -5,12 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/querystore"
 	pathpkg "path"
 	"strings"
 	"time"
 
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
 )
 
 const maxDocumentSummaryResolutions = 100
@@ -84,16 +85,16 @@ func (c *Connection) ResolveDocumentSummaries(
 
 func validateDocumentSummaryResolveRequest(request api.DocumentSummaryResolveRequest) error {
 	if len(request.Identities) == 0 || len(request.Identities) > maxDocumentSummaryResolutions {
-		return store.ErrInvalidDocumentQuery
+		return corestore.ErrInvalidDocumentQuery
 	}
 	seen := make(map[api.DocumentIdentity]struct{}, len(request.Identities))
 	for _, identity := range request.Identities {
 		if identity.NodeID <= 0 || !validUUIDv4(identity.ContentVersionID) ||
-			!strings.HasPrefix(identity.Path, "/") || len(identity.Path) > store.MaxWalkPathBytes {
-			return store.ErrInvalidDocumentQuery
+			!strings.HasPrefix(identity.Path, "/") || len(identity.Path) > corestore.MaxWalkPathBytes {
+			return corestore.ErrInvalidDocumentQuery
 		}
 		if _, duplicate := seen[identity]; duplicate {
-			return store.ErrInvalidDocumentQuery
+			return corestore.ErrInvalidDocumentQuery
 		}
 		seen[identity] = struct{}{}
 	}
@@ -106,7 +107,7 @@ func validateDocumentQuery(query api.DocumentQuery) error {
 		return err
 	}
 	if len(query.Cursor) > api.MaxDocumentCursorBytes {
-		return store.ErrInvalidDocumentCursor
+		return corestore.ErrInvalidDocumentCursor
 	}
 	return nil
 }
@@ -158,11 +159,11 @@ func validateDocumentSummary(item api.DocumentSummary, index int) error {
 	return nil
 }
 
-func normalizeClientDocumentQuery(query api.DocumentQuery) (store.DocumentCatalogQuery, error) {
-	return store.NormalizeDocumentCatalogQuery(store.DocumentCatalogQuery{
+func normalizeClientDocumentQuery(query api.DocumentQuery) (querystore.DocumentCatalogQuery, error) {
+	return querystore.NormalizeDocumentCatalogQuery(querystore.DocumentCatalogQuery{
 		SourcePresent: query.SourcePresent,
-		PathPrefix:    query.PathPrefix, Sort: store.DocumentCatalogSort(query.Sort),
-		Direction: store.DocumentCatalogDirection(query.Direction), PageSize: query.PageSize,
+		PathPrefix:    query.PathPrefix, Sort: querystore.DocumentCatalogSort(query.Sort),
+		Direction: querystore.DocumentCatalogDirection(query.Direction), PageSize: query.PageSize,
 	})
 }
 

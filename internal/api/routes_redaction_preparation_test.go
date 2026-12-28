@@ -15,8 +15,8 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/redactiontest"
-	"go.kenn.io/docbank/internal/store"
 )
 
 //nolint:paralleltest // Qualified PDFium accounts for process-wide RSS.
@@ -34,7 +34,7 @@ func TestRedactionPreparationHTTP(t *testing.T) {
 	require.NoError(t, err)
 	node, err := s.CreateFile(t.Context(), s.RootID(), "native.pdf", hash, size, "application/pdf")
 	require.NoError(t, err)
-	request := processing.RedactionPreparationRequest{Selection: store.PageBinding{NodeID: node.ID,
+	request := processing.RedactionPreparationRequest{Selection: processingstore.PageBinding{NodeID: node.ID,
 		Revision: node.Revision, Source: document.PageSource{VersionID: node.CurrentVersionID, SHA256: hash, Size: size}}}
 	const path = "/api/v1/redaction/prepare"
 	response, body := do(t, ts, http.MethodPost, path, nil, request)
@@ -76,7 +76,7 @@ func TestRedactionPreparationHTTP(t *testing.T) {
 			require.NoError(t, err)
 			node, err := s.CreateFile(t.Context(), s.RootID(), sample.name+".pdf", hash, size, "application/pdf")
 			require.NoError(t, err)
-			req := processing.RedactionPreparationRequest{Selection: store.PageBinding{NodeID: node.ID,
+			req := processing.RedactionPreparationRequest{Selection: processingstore.PageBinding{NodeID: node.ID,
 				Revision: node.Revision, Source: document.PageSource{VersionID: node.CurrentVersionID, SHA256: hash, Size: size}}}
 			prepared, err := client.PrepareNativePDF(t.Context(), req)
 			require.NoError(t, err)

@@ -30,8 +30,11 @@ import (
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/backup"
 	"uuid"
@@ -137,7 +140,7 @@ func TestExportRevocationInterruptsActiveWorkBehindMaintenance(t *testing.T) {
 		require.Equal(t, http.StatusNoContent, <-revoked)
 		require.NoError(t, <-finished)
 		_, err = s.ExportJob(t.Context(), owner, job.ID)
-		require.ErrorIs(t, err, store.ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 	})
 }
 
@@ -256,7 +259,7 @@ func TestExportAPIWorkerVerifiedTicketPreservesRetainedArchive(t *testing.T) {
 	response, body = do(t, ts, http.MethodDelete, "/api/v1/exports/jobs/"+job.ID, nil, nil)
 	require.Equal(t, http.StatusNoContent, response.StatusCode, body)
 	_, err = client.GetExportJob(t.Context(), &apiclient.GetExportJobRequestOptions{PathParams: &apiclient.GetExportJobPath{ID: job.ID}})
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestExportOversizedSourceStillReturnsLimit(t *testing.T) {
@@ -274,7 +277,7 @@ func TestExportOversizedSourceStillReturnsLimit(t *testing.T) {
 func TestExportRejectsSavedPhotoSnapshot(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
-	saved, err := s.CreateSavedQuery(t.Context(), "Photos", "", store.SavedQueryKindQuery, []byte(`{}`))
+	saved, err := s.CreateSavedQuery(t.Context(), "Photos", "", querystore.SavedQueryKindQuery, []byte(`{}`))
 	require.NoError(t, err)
 	response, body := do(t, ts, http.MethodPost, "/api/v1/saved-queries/"+saved.ID+"/runs",
 		map[string]string{"If-Match": `"1"`}, map[string]any{"photos": true})
@@ -289,13 +292,13 @@ func TestExportSavedQueryRetryDoesNotRerunChangedDefinition(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
 	n := createFileWithContent(t, ts, s, "/first.txt", "first synthetic")
-	saved, err := s.CreateSavedQuery(t.Context(), "All synthetic", "", store.SavedQueryKindQuery, []byte(`{}`))
+	saved, err := s.CreateSavedQuery(t.Context(), "All synthetic", "", querystore.SavedQueryKindQuery, []byte(`{}`))
 	require.NoError(t, err)
 	request := bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "saved_query", SavedQueryID: saved.ID, SavedQueryRevision: saved.Revision}
 	response, body := do(t, ts, http.MethodPost, "/api/v1/exports/sources", nil, request)
 	first := decodeReply[bundle.Source](t, http.StatusOK, response, body)
 	require.Equal(t, 1, first.Total)
-	_, err = s.UpdateSavedQuery(t.Context(), saved.ID, saved.Revision, store.SavedQueryPatch{Payload: new([]byte(`{"text":"nothingmatches"}`))})
+	_, err = s.UpdateSavedQuery(t.Context(), saved.ID, saved.Revision, querystore.SavedQueryPatch{Payload: new([]byte(`{"text":"nothingmatches"}`))})
 	require.NoError(t, err)
 	createFileWithContent(t, ts, s, "/second.txt", "second synthetic")
 	response, body = do(t, ts, http.MethodPost, "/api/v1/exports/sources", nil, request)
@@ -397,7 +400,7 @@ func TestExportDerivedRolesFreezeReceiptsAcrossHeadReplacement(t *testing.T) {
 	fixture := publishRenditionTextFixture(t, s, cfg, node)
 	n := fixture.node
 	selected := document.PageSource{VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}
-	request := store.PageJobRequest{NodeID: n.ID, Revision: n.Revision, Source: selected, Pages: []int{1}, DPI: 72, RuntimeFingerprint: testHash("synthetic-page-runtime")}
+	request := processingstore.PageJobRequest{NodeID: n.ID, Revision: n.Revision, Source: selected, Pages: []int{1}, DPI: 72, RuntimeFingerprint: testHash("synthetic-page-runtime")}
 	_, err := s.QueuePageJob(t.Context(), uuid.New().String(), request)
 	require.NoError(t, err)
 	claim, err := s.ClaimPageJob(t.Context())
@@ -414,14 +417,14 @@ func TestExportDerivedRolesFreezeReceiptsAcrossHeadReplacement(t *testing.T) {
 	require.NoError(t, png.Encode(&pixels, image.NewRGBA(image.Rect(0, 0, 72, 72))))
 	imageHash, imageSize, err := s.Blobs.WriteContext(t.Context(), bytes.NewReader(pixels.Bytes()))
 	require.NoError(t, err)
-	require.NoError(t, s.PublishPageImage(t.Context(), claim, document.PageImageV1{Contract: document.PageImageContractV1, Source: selected, Page: 1, FrameSHA256: frameHash, RecipeSHA256: recipeHash, SHA256: imageHash, Size: imageSize, Width: 72, Height: 72}, recipe, &store.BlobPhysical{Encoding: "raw", StoredBytes: imageSize}))
+	require.NoError(t, s.PublishPageImage(t.Context(), claim, document.PageImageV1{Contract: document.PageImageContractV1, Source: selected, Page: 1, FrameSHA256: frameHash, RecipeSHA256: recipeHash, SHA256: imageHash, Size: imageSize, Width: 72, Height: 72}, recipe, &corestore.BlobPhysical{Encoding: "raw", StoredBytes: imageSize}))
 	require.NoError(t, s.FinishPageJob(t.Context(), claim, "completed", ""))
 	source, err := s.CreateExportSource(t.Context(), "master", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: []bundle.Member{{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}}}, nil)
 	require.NoError(t, err)
 	plan, err := s.CreateExportPlan(t.Context(), "master", bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}, {Role: "text", ProfileFingerprint: fixture.profile.Fingerprint}, {Role: "pages", RecipeSHA256: recipeHash}}})
 	require.NoError(t, err)
 	require.Equal(t, 3, plan.RoleEntries)
-	_, err = s.PurgeDerivatives(t.Context(), store.PurgeRequest{ContentVersionIDs: []string{n.CurrentVersionID}})
+	_, err = s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{ContentVersionIDs: []string{n.CurrentVersionID}})
 	require.ErrorIs(t, err, bundle.ErrRetained)
 	newHash, newSize, err := s.Blobs.WriteContext(t.Context(), bytes.NewReader([]byte("new synthetic head")))
 	require.NoError(t, err)
@@ -459,14 +462,14 @@ func TestExportDerivedRolesFreezeReceiptsAcrossHeadReplacement(t *testing.T) {
 	restoredRoot := filepath.Join(t.TempDir(), "restored")
 	_, err = backupapp.Restore(t.Context(), repository, "synthetic-export-test", backup.RestoreOptions{TargetDir: restoredRoot, Jobs: 1})
 	require.NoError(t, err)
-	restored, err := store.OpenForRestore(t.Context(), filepath.Join(restoredRoot, "docbank.db"), store.DefaultSQLiteDriver())
+	restored, err := store.OpenForRestore(t.Context(), filepath.Join(restoredRoot, "docbank.db"), corestore.DefaultSQLiteDriver())
 	require.NoError(t, err)
 	defer func() { require.NoError(t, restored.Close()) }()
 	restoredBlobs, err := blob.New(store.NewPackCatalog(restored), filepath.Join(restoredRoot, "blobs"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, restoredBlobs.Close()) }()
 	_, err = restored.ExportPlan(t.Context(), "master", plan.ID)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	roleCount := 0
 	require.NoError(t, restored.WalkExportDocuments(t.Context(), plan.ID, func(doc bundle.Document) error {
 		for _, role := range doc.Roles {
@@ -492,9 +495,9 @@ func TestExportDerivedRolesFreezeReceiptsAcrossHeadReplacement(t *testing.T) {
 func TestSavedSearchDateErrorKeepsCodeOutOfMessage(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
-	_, err := s.CreateSavedQuery(t.Context(), "broken", "", store.SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"date:2025-07"}`))
+	_, err := s.CreateSavedQuery(t.Context(), "broken", "", querystore.SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"date:2025-07"}`))
 	require.NoError(t, err)
-	_, err = s.CreateSavedQuery(t.Context(), "skipped day", "", store.SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"date:2011-12-30","timezone":"Pacific/Apia"}`))
+	_, err = s.CreateSavedQuery(t.Context(), "skipped day", "", querystore.SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"date:2011-12-30","timezone":"Pacific/Apia"}`))
 	require.NoError(t, err)
 	for _, tc := range []struct{ text, code string }{
 		{"saved:broken", "invalid_date"},

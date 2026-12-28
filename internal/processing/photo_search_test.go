@@ -6,8 +6,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func newMixedImageTextProfileService(t *testing.T, f *photoDescriptionFixture, x photoSearchFixture) (*Service, string, string) {
@@ -81,6 +81,6 @@ func TestDocumentSearchSelectsTextBindingInMixedProfile(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, original, prepared.bindingID)
 		err = service.ValidateSearch(t.Context(), SearchRequest{Profile: "mixed", Query: "synthetic", Mode: "hybrid", BindingID: image})
-		require.ErrorIs(t, err, store.ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 	})
 }

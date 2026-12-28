@@ -14,8 +14,8 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/ingest"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -42,11 +42,11 @@ func photoXMPResolveFixture(t *testing.T, caption string) (*httptest.Server, str
 	asset, err := s.PhotoAssetForNode(ctx, photo.ID)
 	require.NoError(t, err)
 	file := asset.Files[0]
-	_, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecar.ID, store.PhotoRoleSidecar, &file.ID)
+	_, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecar.ID, photostore.PhotoRoleSidecar, &file.ID)
 	require.NoError(t, err)
-	prepared, err := s.PreparePhotoAuthored(ctx, store.PhotoSetSelection{AssetIDs: []string{asset.ID}})
+	prepared, err := s.PreparePhotoAuthored(ctx, photostore.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.NoError(t, err)
-	_, err = s.EditPhotoAuthoredBatch(ctx, store.PhotoAuthoredBatch{Targets: apiEditTargets(prepared.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(5)}})
+	_, err = s.EditPhotoAuthoredBatch(ctx, photostore.PhotoAuthoredBatch{Targets: apiEditTargets(prepared.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(5)}})
 	require.NoError(t, err)
 
 	require.NoError(t, processing.SyncPhotoXMPBackground(ctx, &ingest.Ingester{Store: s.Store, Blobs: s.Blobs}, file.ID))
@@ -78,7 +78,7 @@ func TestPhotoXMPResolveRouteValidation(t *testing.T) {
 	ts, path, conflictID, _ = photoXMPResolveFixture(t, "Outside")
 	response, body = do(t, ts, http.MethodPost, path, nil, api.PhotoXMPResolveRequest{ConflictID: conflictID, Choice: "catalog"})
 	require.Equal(t, http.StatusOK, response.StatusCode, "Any import must return its authored receipt to refresh sibling views")
-	var imported store.PhotoAuthoredReceipt
+	var imported photostore.PhotoAuthoredReceipt
 	require.NoError(t, json.Unmarshal([]byte(body), &imported))
 	require.NotEmpty(t, imported.ReceiptID)
 	require.Len(t, imported.After, 1)
@@ -114,10 +114,10 @@ func TestPhotoAuthoredRoutes(t *testing.T) {
 	require.Equal(t, http.StatusOK, allowedResponse.StatusCode, allowedBody)
 }
 
-func apiEditTargets(prepared []store.PhotoPreparedTarget) []store.PhotoAuthoredEditTarget {
-	targets := make([]store.PhotoAuthoredEditTarget, len(prepared))
+func apiEditTargets(prepared []photostore.PhotoPreparedTarget) []photostore.PhotoAuthoredEditTarget {
+	targets := make([]photostore.PhotoAuthoredEditTarget, len(prepared))
 	for i, target := range prepared {
-		targets[i] = store.PhotoAuthoredEditTarget{PhotoAuthoredTargetRevision: target.PhotoAuthoredTargetRevision}
+		targets[i] = photostore.PhotoAuthoredEditTarget{PhotoAuthoredTargetRevision: target.PhotoAuthoredTargetRevision}
 	}
 	return targets
 }
@@ -127,7 +127,7 @@ func TestPhotoStackDecisionValidatesSiblingIDs(t *testing.T) {
 	ts, _ := newTestServer(t, nil)
 	id := "40000000-0000-4000-8000-000000000001"
 	for _, sibling := range []string{"malformed", "40000000-0000-4000-8000-000000000002"} {
-		request := api.PhotoStackDecisionRequest{BurstGapSeconds: 2, AssetIDs: []string{id, sibling}, CurrentID: id, Decision: "all", Targets: []store.PhotoAuthoredEditTarget{{AssetID: id, AssetRevision: 1, FileID: id, Revision: 1, NodeRevision: 1}}}
+		request := api.PhotoStackDecisionRequest{BurstGapSeconds: 2, AssetIDs: []string{id, sibling}, CurrentID: id, Decision: "all", Targets: []photostore.PhotoAuthoredEditTarget{{AssetID: id, AssetRevision: 1, FileID: id, Revision: 1, NodeRevision: 1}}}
 		res, body := do(t, ts, http.MethodPost, "/api/v1/photos/authored/stack", nil, request)
 		if sibling == "malformed" {
 			require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
@@ -142,12 +142,12 @@ func TestPhotoStackDecisionBounds(t *testing.T) {
 	t.Parallel()
 	ts, _ := newTestServer(t, nil)
 	ids := make([]string, 500)
-	targets := make([]store.PhotoAuthoredEditTarget, 2000)
+	targets := make([]photostore.PhotoAuthoredEditTarget, 2000)
 	for i := range ids {
 		ids[i] = fmt.Sprintf("40000000-0000-4000-8000-%012d", i)
 	}
 	for i := range targets {
-		targets[i] = store.PhotoAuthoredEditTarget{AssetID: ids[i/4], AssetRevision: math.MaxInt64, FileID: fmt.Sprintf("50000000-0000-4000-8000-%012d", i), Revision: math.MaxInt64, NodeRevision: math.MaxInt64, ContentVersionID: fmt.Sprintf("60000000-0000-4000-8000-%012d", i)}
+		targets[i] = photostore.PhotoAuthoredEditTarget{AssetID: ids[i/4], AssetRevision: math.MaxInt64, FileID: fmt.Sprintf("50000000-0000-4000-8000-%012d", i), Revision: math.MaxInt64, NodeRevision: math.MaxInt64, ContentVersionID: fmt.Sprintf("60000000-0000-4000-8000-%012d", i)}
 	}
 	request := api.PhotoStackDecisionRequest{BurstGapSeconds: 30, AssetIDs: ids, Targets: targets, Decision: "representative", CurrentID: ids[0], SelectedIDs: ids}
 	encoded, err := json.Marshal(request)
@@ -220,12 +220,12 @@ func TestPhotoAuthoredReceiptsRetainFlagOwner(t *testing.T) {
 		_, err = s.PublishSourceMetadata(ctx, node.BlobHash, processing.SourceMetadataExtractorFingerprint, generation.CanonicalJSON)
 		require.NoError(t, err)
 	}
-	prepared, err := s.PreparePhotoAuthored(ctx, store.PhotoSetSelection{AssetIDs: ids})
+	prepared, err := s.PreparePhotoAuthored(ctx, photostore.PhotoSetSelection{AssetIDs: ids})
 	require.NoError(t, err)
 	response, body := do(t, ts, http.MethodPost, "/api/v1/photos/authored/stack", nil, api.PhotoStackDecisionRequest{BurstGapSeconds: 2, AssetIDs: ids, Targets: apiEditTargets(prepared.Targets), Decision: "current", CurrentID: ids[0]})
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	require.Contains(t, body, `"flag_owner":""`)
-	var receipt store.PhotoAuthoredReceipt
+	var receipt photostore.PhotoAuthoredReceipt
 	require.NoError(t, json.Unmarshal([]byte(body), &receipt))
 	require.Len(t, receipt.After, 2)
 	require.Equal(t, "return", receipt.After[0].Values.FlagOwner)
@@ -236,7 +236,7 @@ func TestPhotoAuthoredReceiptsRetainFlagOwner(t *testing.T) {
 	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/authored/"+undo.ReceiptID+"/undo", nil, nil)
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	require.Contains(t, body, `"flag_owner":"return"`)
-	prepared, err = s.PreparePhotoAuthored(ctx, store.PhotoSetSelection{AssetIDs: ids})
+	prepared, err = s.PreparePhotoAuthored(ctx, photostore.PhotoSetSelection{AssetIDs: ids})
 	require.NoError(t, err)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/authored/edit", nil, api.PhotoAuthoredEditRequest{Targets: apiEditTargets(prepared.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(4)}})
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
@@ -260,7 +260,7 @@ func TestPhotoBestShotBrowserBatch(t *testing.T) {
 		require.NoError(t, err)
 		_, err = s.PublishSourceMetadata(ctx, node.BlobHash, processing.SourceMetadataExtractorFingerprint, canonical)
 		require.NoError(t, err)
-		require.NoError(t, s.PublishPhotoQualitySignals(ctx, store.PhotoVisualPreviewTarget{VersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash, Size: 20, MediaType: "image/jpeg"}, document.PhotoQualitySignals{Focus: 0.9 - float64(i)*0.5}, ""))
+		require.NoError(t, s.PublishPhotoQualitySignals(ctx, photostore.PhotoVisualPreviewTarget{VersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash, Size: 20, MediaType: "image/jpeg"}, document.PhotoQualitySignals{Focus: 0.9 - float64(i)*0.5}, ""))
 		asset, err := s.PhotoAssetForNode(ctx, node.ID)
 		require.NoError(t, err)
 		ids = append(ids, asset.ID)
@@ -276,10 +276,10 @@ func TestPhotoBestShotBrowserBatch(t *testing.T) {
 	require.Len(t, offers, 2)
 	request := api.PhotoStackDecisionRequest{AssetIDs: ids, BurstGapSeconds: 2, Decision: "all", CurrentID: ids[0], Targets: apiEditTargets(prepared.Targets)}
 	for _, p := range offers {
-		request.Responses = append(request.Responses, store.PhotoBestShotResponse{AssetID: p.AssetID, Flag: p.Flag, Response: "accepted"})
+		request.Responses = append(request.Responses, photostore.PhotoBestShotResponse{AssetID: p.AssetID, Flag: p.Flag, Response: "accepted"})
 	}
 	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/authored/stack", browser, request)
-	receipt := decodeReply[store.PhotoAuthoredReceipt](t, http.StatusOK, response, body)
+	receipt := decodeReply[photostore.PhotoAuthoredReceipt](t, http.StatusOK, response, body)
 	require.NotEmpty(t, receipt.ReceiptID)
 	require.Len(t, receipt.After, 2)
 	require.ElementsMatch(t, []string{"pick", "reject"}, []string{receipt.After[0].Values.Flag, receipt.After[1].Values.Flag})

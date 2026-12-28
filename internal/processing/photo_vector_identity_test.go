@@ -5,8 +5,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
 )
 
 type selectedImageProvider struct{ *embeddingWorkerProvider }
@@ -20,7 +20,7 @@ func TestPhotoEmbeddingPreservesSelectedVectorIdentity(t *testing.T) {
 	x := newPhotoSearchFixture(t, func(provider *embeddingWorkerProvider) document.EmbeddingProvider {
 		return selectedImageProvider{provider}
 	})
-	result := mustSearchPhotos(t, x.service, store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "harbor", Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
+	result := mustSearchPhotos(t, x.service, photostore.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "harbor", Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
 	require.Empty(t, result.FallbackReason)
 	require.Equal(t, "semantic", result.ActualMode)
 	require.Len(t, result.Members, 1)

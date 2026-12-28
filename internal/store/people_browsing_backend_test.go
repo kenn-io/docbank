@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/peoplestore"
 )
 
 func checkPeopleBrowseUnicode(t *testing.T, newStore func(*testing.T) *Store) {
@@ -29,7 +30,7 @@ func checkPeopleBrowseUnicode(t *testing.T, newStore func(*testing.T) *Store) {
 		{"ane", []string{}},
 	} {
 		for _, recent := range []bool{false, true} {
-			options := PeopleSearchOptions{RecentFirst: recent}
+			options := peoplestore.PeopleSearchOptions{RecentFirst: recent}
 			var names []string
 			afterName, afterID := "", ""
 			for {
@@ -55,7 +56,7 @@ func checkPeopleBrowseSnapshotPostgres(t *testing.T) {
 	asset := albumAsset(t, s, "portrait.jpg")
 	node := requireNodeByID(t, s, asset.Files[0].NodeID)
 	mustMarkPerson(t, s, node.CurrentVersionID, person.PersonID, "")
-	options := PeopleSearchOptions{PhotoSummary: true}
+	options := peoplestore.PeopleSearchOptions{PhotoSummary: true}
 	before, _, err := s.PeopleByDisplayName(ctx, "", "", "", 10, true, options)
 	require.NoError(t, err)
 	require.Len(t, before, 1)
@@ -77,16 +78,16 @@ func checkPeopleBrowseNameIndexPostgres(t *testing.T) {
 	s := newPostgresQueryStore(t)
 	ctx := t.Context()
 	// A populated catalog lets PostgreSQL choose a plan without disabling scans.
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		for i := range 2000 {
-			if _, err := s.createPersonTx(ctx, tx, fmt.Sprintf("Person %04d", i), "operator"); err != nil {
+			if _, err := s.CreatePersonTx(ctx, tx, fmt.Sprintf("Person %04d", i), "operator"); err != nil {
 				return err
 			}
 		}
 		return nil
 	}))
 	// Planning must also work before autovacuum has collected statistics.
-	rows, err := s.db.QueryContext(ctx, "EXPLAIN (COSTS OFF) "+s.peopleNamePageSQL("", 1), []byte(""), "", 24, 0, 0)
+	rows, err := s.DB.QueryContext(ctx, "EXPLAIN (COSTS OFF) "+s.PeopleNamePageSQL("", 1), []byte(""), "", 24, 0, 0)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
 	var plan []string
@@ -97,7 +98,7 @@ func checkPeopleBrowseNameIndexPostgres(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	require.Contains(t, strings.Join(plan, "\n"), "Index Scan using persons_name_folded")
-	page, _, err := s.PeopleByDisplayName(ctx, "", "", "", 24, false, PeopleSearchOptions{})
+	page, _, err := s.PeopleByDisplayName(ctx, "", "", "", 24, false, peoplestore.PeopleSearchOptions{})
 	require.NoError(t, err)
 	require.Len(t, page, 24)
 	require.Equal(t, "Person 0000", page[0].DisplayName)

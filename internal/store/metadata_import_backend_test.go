@@ -18,7 +18,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/pgtest"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store/pgschema"
 )
 
@@ -77,24 +83,24 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 		s := newTestStore(t)
 		node := mustFile(t, s, s.RootID(), "recording.wav", fakeHash("d6"), 10, "audio/wav")
 		sourceID := "source\x00id"
-		_, err := s.RetainMediaReference(t.Context(), MediaReferencePublicationRequest{Operation: MediaOperation{ID: "00000000-0000-4000-8000-000000000801", Principal: "operator", Verb: "submit_remote_recording", SourceID: sourceID, RequestSHA256: fakeHash("d5")}, Provider: "url", OriginScope: "scope", IdentitySHA256: fakeHash("d4"), Outcome: "unsupported", Occurrence: MediaOccurrenceInput{ID: "appearance\x00id", SourceID: sourceID, Principal: "operator", Ref: "ref", Revision: "1", Filename: "recording.wav", MessageJSON: "{}"}})
+		_, err := s.RetainMediaReference(t.Context(), processingstore.MediaReferencePublicationRequest{Operation: processingstore.MediaOperation{ID: "00000000-0000-4000-8000-000000000801", Principal: "operator", Verb: "submit_remote_recording", SourceID: sourceID, RequestSHA256: fakeHash("d5")}, Provider: "url", OriginScope: "scope", IdentitySHA256: fakeHash("d4"), Outcome: "unsupported", Occurrence: processingstore.MediaOccurrenceInput{ID: "appearance\x00id", SourceID: sourceID, Principal: "operator", Ref: "ref", Revision: "1", Filename: "recording.wav", MessageJSON: "{}"}})
 		require.NoError(t, err)
-		require.NoError(t, s.PublishMediaSourceVersion(t.Context(), MediaSourceVersionInput{ID: "version\x00id", SourceID: sourceID, ContentVersionID: node.CurrentVersionID, CaptureJSON: "{}", Revision: 1, BindOccurrenceIDs: []string{"appearance\x00id"}}))
-		_, err = s.ImportMediaInputArtifact(t.Context(), MediaInputArtifactRequest{Operation: MediaOperation{ID: "00000000-0000-4000-8000-000000000802", Principal: "operator", Verb: "import_recording_artifact", SourceID: sourceID, RequestSHA256: fakeHash("d3")}, InputID: "input\x00id", OccurrenceID: "appearance\x00id", SourceVersionID: "version\x00id", VirtualPath: "/inputs/transcript.txt", MediaType: "text/plain", ByteLength: 12, Physical: BlobPhysical{Encoding: "raw", StoredBytes: 12, Created: true}, Kind: "transcript", Origin: "origin\x00value", Provider: "provider\x00value", Language: "language\x00value", InputSHA: fakeHash("d2")})
+		require.NoError(t, s.PublishMediaSourceVersion(t.Context(), processingstore.MediaSourceVersionInput{ID: "version\x00id", SourceID: sourceID, ContentVersionID: node.CurrentVersionID, CaptureJSON: "{}", Revision: 1, BindOccurrenceIDs: []string{"appearance\x00id"}}))
+		_, err = s.ImportMediaInputArtifact(t.Context(), processingstore.MediaInputArtifactRequest{Operation: processingstore.MediaOperation{ID: "00000000-0000-4000-8000-000000000802", Principal: "operator", Verb: "import_recording_artifact", SourceID: sourceID, RequestSHA256: fakeHash("d3")}, InputID: "input\x00id", OccurrenceID: "appearance\x00id", SourceVersionID: "version\x00id", VirtualPath: "/inputs/transcript.txt", MediaType: "text/plain", ByteLength: 12, Physical: corestore.BlobPhysical{Encoding: "raw", StoredBytes: 12, Created: true}, Kind: "transcript", Origin: "origin\x00value", Provider: "provider\x00value", Language: "language\x00value", InputSHA: fakeHash("d2")})
 		require.NoError(t, err)
 		return s
 	}
 	seeds["NUL archive identities"] = func(t *testing.T) *Store {
 		t.Helper()
 		s := newTestStore(t)
-		require.NoError(t, s.RegisterMailboxArchive(t.Context(), MailboxArchive{ID: "archive\x00id", Owner: "owner\x00id", Description: "description"}))
+		require.NoError(t, s.RegisterMailboxArchive(t.Context(), productionstore.MailboxArchive{ID: "archive\x00id", Owner: "owner\x00id", Description: "description"}))
 		email := newEmailFixture(t, s, "archive.eml")
-		source, err := emailVersion(t.Context(), s.db, email.publication.ContentVersionID)
+		source, err := photostore.EmailVersion(t.Context(), s.DB, email.publication.ContentVersionID)
 		require.NoError(t, err)
 		run := mustIngestRun(t, s, "mailbox", "Synthetic archive")
-		settings, err := (MailboxSettings{DestinationID: s.RootID()}).Canonical()
+		settings, err := (productionstore.MailboxSettings{DestinationID: s.RootID()}).Canonical()
 		require.NoError(t, err)
-		_, err = s.PublishMailboxTransfer(t.Context(), MailboxTransferPublication{Owner: "owner\x00id", Run: run, Request: MailboxTransferRequest{ArchiveID: "archive\x00id", Reference: "reference\x00original", SHA256: source.BlobHash, Size: source.Size, Settings: settings, DestinationID: s.RootID(), Name: "message.eml"}, Email: email.publication})
+		_, err = s.PublishMailboxTransfer(t.Context(), productionstore.MailboxTransferPublication{Owner: "owner\x00id", Run: run, Request: productionstore.MailboxTransferRequest{ArchiveID: "archive\x00id", Reference: "reference\x00original", SHA256: source.BlobHash, Size: source.Size, Settings: settings, DestinationID: s.RootID(), Name: "message.eml"}, Email: email.publication})
 		require.NoError(t, err)
 
 		return s
@@ -104,9 +110,9 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 		s := newTestStore(t)
 		node, face := faceForDecisionTest(t, s, "")
 		person := mustPerson(t, s, "Candidate\x00Name", "operator")
-		_, err := s.AssertDocumentPerson(t.Context(), PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: person.PersonID, Role: "author", Action: "assert", Note: "note\x00evidence", Revision: 1})
+		_, err := s.AssertDocumentPerson(t.Context(), photostore.PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: person.PersonID, Role: "author", Action: "assert", Note: "note\x00evidence", Revision: 1})
 		require.NoError(t, err)
-		_, err = s.DecidePhotoFace(t.Context(), node.CurrentVersionID, PhotoFaceDecisionRequest{FaceID: face.FaceID, PersonID: person.PersonID, Action: "name", Revision: face.Revision})
+		_, err = s.DecidePhotoFace(t.Context(), node.CurrentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: face.FaceID, PersonID: person.PersonID, Action: "name", Revision: face.Revision})
 		require.NoError(t, err)
 		return s
 	}
@@ -114,30 +120,30 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 		t.Helper()
 		s := newTestStore(t)
 		node := browsePhotoNode(t, s, "portrait.jpg", fakeHash("d9"), "image/jpeg")
-		require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-			return s.publishFaceDetectionTx(t.Context(), tx, node.CurrentVersionID, fakeHash("d8"), document.FaceDetection{Faces: []document.FaceObservation{{Box: document.FaceBox{Width: .3, Height: .4}}}}, time.Now())
+		require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+			return s.PublishFaceDetectionTx(t.Context(), tx, node.CurrentVersionID, fakeHash("d8"), document.FaceDetection{Faces: []document.FaceObservation{{Box: document.FaceBox{Width: .3, Height: .4}}}}, time.Now())
 		}))
 		faces, _, _, err := s.PhotoFacePersonNames(t.Context(), node.CurrentVersionID)
 		require.NoError(t, err)
 		require.Len(t, faces, 1)
 		face := faces[0]
-		raw, err := json.Marshal([]PersonCandidateOccurrence{{ContentVersionID: node.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: face.FaceID}})
+		raw, err := json.Marshal([]photostore.PersonCandidateOccurrence{{ContentVersionID: node.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: face.FaceID}})
 		require.NoError(t, err)
-		candidate, err := normalizePersonCandidate(PersonMatchCandidate{ActorKey: "face:" + face.FaceID, DisplayName: "Face\x00Name", Reason: personCandidateReasonFaceMatch, Evidence: raw})
+		candidate, err := photostore.NormalizePersonCandidate(photostore.PersonMatchCandidate{ActorKey: "face:" + face.FaceID, DisplayName: "Face\x00Name", Reason: photostore.PersonCandidateReasonFaceMatch, Evidence: raw})
 		require.NoError(t, err)
-		require.NoError(t, s.withLogicalTx(t.Context(), func(tx *sql.Tx) error {
+		require.NoError(t, s.WithLogicalTx(t.Context(), func(tx *sql.Tx) error {
 			_, retained, err := s.OpenPersonCandidate(t.Context(), tx, candidate)
 			require.True(t, retained)
 			return err
 		}))
-		_, err = s.DecidePhotoFace(t.Context(), node.CurrentVersionID, PhotoFaceDecisionRequest{FaceID: face.FaceID, Action: "dismiss", Revision: face.Revision})
+		_, err = s.DecidePhotoFace(t.Context(), node.CurrentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: face.FaceID, Action: "dismiss", Revision: face.Revision})
 		require.NoError(t, err)
 		return s
 	}
 	seeds["NUL archive"] = func(t *testing.T) *Store {
 		t.Helper()
 		s := newTestStore(t)
-		require.NoError(t, s.RegisterMailboxArchive(t.Context(), MailboxArchive{ID: "archive", Owner: "operator", Description: "archive\x00description"}))
+		require.NoError(t, s.RegisterMailboxArchive(t.Context(), productionstore.MailboxArchive{ID: "archive", Owner: "operator", Description: "archive\x00description"}))
 		return s
 	}
 	seeds["NUL photo facts"] = func(t *testing.T) *Store {
@@ -151,7 +157,7 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 		t.Helper()
 		s := newTestStore(t)
 		source := fakeHash("c6")
-		_, err := s.RetainMediaReference(t.Context(), MediaReferencePublicationRequest{Operation: MediaOperation{ID: "00000000-0000-4000-8000-000000000801", Principal: "operator", Verb: "submit_remote_recording", RequestSHA256: fakeHash("c5"), SourceID: source}, Provider: "url\x00provider", OriginScope: "scope\x00origin", IdentitySHA256: fakeHash("c4"), Outcome: "unsupported", Occurrence: MediaOccurrenceInput{ID: "occurrence", SourceID: source, Principal: "operator", Ref: "ref", Revision: "1", Filename: "recording.wav", MessageJSON: "{}"}})
+		_, err := s.RetainMediaReference(t.Context(), processingstore.MediaReferencePublicationRequest{Operation: processingstore.MediaOperation{ID: "00000000-0000-4000-8000-000000000801", Principal: "operator", Verb: "submit_remote_recording", RequestSHA256: fakeHash("c5"), SourceID: source}, Provider: "url\x00provider", OriginScope: "scope\x00origin", IdentitySHA256: fakeHash("c4"), Outcome: "unsupported", Occurrence: processingstore.MediaOccurrenceInput{ID: "occurrence", SourceID: source, Principal: "operator", Ref: "ref", Revision: "1", Filename: "recording.wav", MessageJSON: "{}"}})
 		require.NoError(t, err)
 		return s
 	}
@@ -167,7 +173,7 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 		require.NoError(t, err)
 		return s
 	}
-	for name, input := range map[string]ProvenanceAppendInput{
+	for name, input := range map[string]corestore.ProvenanceAppendInput{
 		"NUL source reference":   {SourceKind: "agent", SourceDescription: "supplied source", OriginalPath: "opaque://source\x00reference \\u0000 café"},
 		"NUL caller source kind": {SourceKind: "agent\x00kind \\u0000 café", SourceDescription: "supplied source", OriginalPath: "opaque://source"},
 	} {
@@ -204,13 +210,13 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 		mustPerson(t, s, "Zoe", "operator")
 		version := seedDocumentPeopleEvent(t, s, "claim.txt", "c9", nil)
 		node := mustNode(t, s, version.NodeID)
-		_, err := s.SetCustodian(t.Context(), CustodianRequest{Scope: CustodianScope{Kind: "document", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}, PersonID: person.PersonID, RawLabel: "Ada\x00label", Rank: "primary", Basis: "operator_assigned", SourceRef: "claim\x00reference", IfMatchRevision: 1})
+		_, err := s.SetCustodian(t.Context(), peoplestore.CustodianRequest{Scope: peoplestore.CustodianScope{Kind: "document", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}, PersonID: person.PersonID, RawLabel: "Ada\x00label", Rank: "primary", Basis: "operator_assigned", SourceRef: "claim\x00reference", IfMatchRevision: 1})
 		require.NoError(t, err)
-		_, err = s.LinkExternalIdentity(t.Context(), PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault", ArchiveID: "synthetic", UID: "synthetic-id", UIDKind: "vcard_uid", UIDState: "current", DisplayNameSnapshot: "Ada\x00snapshot"}, person.Revision)
+		_, err = s.LinkExternalIdentity(t.Context(), peoplestore.PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault", ArchiveID: "synthetic", UID: "synthetic-id", UIDKind: "vcard_uid", UIDState: "current", DisplayNameSnapshot: "Ada\x00snapshot"}, person.Revision)
 		require.NoError(t, err)
 		person, _, err = s.PersonByID(t.Context(), person.PersonID)
 		require.NoError(t, err)
-		_, err = s.AddPersonIdentity(t.Context(), person.PersonID, person.Revision, PersonIdentity{Kind: "email", ValueDisplay: "evidence@example.test", Origin: "operator", EvidenceKind: "operator_assertion", EvidenceID: "claim\x00\\evidence", Confidence: "operator_asserted"})
+		_, err = s.AddPersonIdentity(t.Context(), person.PersonID, person.Revision, peoplestore.PersonIdentity{Kind: "email", ValueDisplay: "evidence@example.test", Origin: "operator", EvidenceKind: "operator_assertion", EvidenceID: "claim\x00\\evidence", Confidence: "operator_asserted"})
 		require.NoError(t, err)
 		asset := albumAsset(t, s, "portrait.jpg")
 		photo := requireNodeByID(t, s, asset.Files[0].NodeID)
@@ -222,8 +228,8 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 		t.Helper()
 		s := newTestStore(t)
 		node := mustFile(t, s, s.RootID(), "text.txt", fakeHash("c8"), 15, "text/plain")
-		require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: node.BlobHash, Extractor: "custom\x00extractor", ExtractorVersion: 1, Status: ExtractionOK, Text: "before\x00after café"}))
-		require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: node.BlobHash, Extractor: "failed\x00extractor", ExtractorVersion: 1, Status: ExtractionFailed, Error: "failure\x00detail"}))
+		require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{BlobHash: node.BlobHash, Extractor: "custom\x00extractor", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "before\x00after café"}))
+		require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{BlobHash: node.BlobHash, Extractor: "failed\x00extractor", ExtractorVersion: 1, Status: processingstore.ExtractionFailed, Error: "failure\x00detail"}))
 		return s
 	}
 	seeds["large extraction"] = func(t *testing.T) *Store {
@@ -234,8 +240,8 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 			fmt.Fprintf(&text, "word%d ", i)
 		}
 		node := mustFile(t, s, s.RootID(), "large.txt", testSHA256([]byte(text.String())), int64(text.Len()), "text/plain")
-		require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: node.BlobHash,
-			Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: text.String()}))
+		require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{BlobHash: node.BlobHash,
+			Extractor: "synthetic", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: text.String()}))
 		return s
 	}
 	for name, text := range map[string]string{"NUL leading email text": " \x00after", "NUL email text": "before\x00after"} {
@@ -247,7 +253,7 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 			require.NoError(t, err)
 			receipt, err := s.PublishEmailDocuments(t.Context(), attachmentRequest(t, s, view, "native-nul"))
 			require.NoError(t, err)
-			require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: receipt.Relations[0].Child.SHA256, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: text}))
+			require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{BlobHash: receipt.Relations[0].Child.SHA256, Extractor: processingstore.LegacyPlainTextExtractor, ExtractorVersion: processingstore.LegacyPlainTextExtractorVersion, Status: processingstore.ExtractionOK, Text: text}))
 			_, err = s.MigrateLegacyPlainText(t.Context())
 			require.NoError(t, err)
 			return s
@@ -272,7 +278,7 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 	seeds["mailbox job"] = func(t *testing.T) *Store {
 		t.Helper()
 		s := seeds["mailbox"](t)
-		_, err := s.BeginMailboxJob(t.Context(), "operator", MailboxJobRequest{ID: "queued-job", ContainerID: "synthetic-mailbox", ContainerSHA256: fakeHash("ac"), Settings: MailboxSettings{DestinationID: s.RootID()}})
+		_, err := s.BeginMailboxJob(t.Context(), "operator", productionstore.MailboxJobRequest{ID: "queued-job", ContainerID: "synthetic-mailbox", ContainerSHA256: fakeHash("ac"), Settings: productionstore.MailboxSettings{DestinationID: s.RootID()}})
 		require.NoError(t, err)
 		return s
 	}
@@ -292,7 +298,7 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 		t.Helper()
 		s := newTestStore(t)
 		plan := exportPlanFixture(t, s, "operator")
-		id, err := newUUIDv4()
+		id, err := corestore.NewUUIDv4()
 		require.NoError(t, err)
 		job, err := s.QueueExportJob(t.Context(), "operator", bundle.JobRequest{OperationID: id, PlanID: plan.ID, Fingerprint: plan.Fingerprint})
 		require.NoError(t, err)
@@ -306,10 +312,10 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 		t.Helper()
 		s := newTestStore(t)
 		node := mustFile(t, s, s.RootID(), "report.txt", fakeHash("a3"), 12, "text/plain")
-		id, err := newUUIDv4()
+		id, err := corestore.NewUUIDv4()
 		require.NoError(t, err)
 		occurrence := strings.Repeat("c", 32)
-		_, err = s.SealCollectionSnapshot(t.Context(), SnapshotSealRequest{SnapshotID: id, Members: []CollectionSnapshotMember{{Ordinal: 1, OccurrenceID: occurrence, NodeID: node.ID, ContentVersionID: node.CurrentVersionID, BlobSHA256: node.BlobHash, Size: node.Size, FamilyID: occurrence, FamilyOrder: 1, DisplayName: node.Name, FrozenFieldsJSON: "{}", DocumentKind: "other", Representations: []CollectionSnapshotRepresentation{{OccurrenceID: occurrence, Role: "native", Status: roleAvailable, TextAuthority: "none", ContentVersionID: node.CurrentVersionID, BlobSHA256: node.BlobHash, MediaType: node.MimeType, Size: node.Size}}}}})
+		_, err = s.SealCollectionSnapshot(t.Context(), productionstore.SnapshotSealRequest{SnapshotID: id, Members: []querystore.CollectionSnapshotMember{{Ordinal: 1, OccurrenceID: occurrence, NodeID: node.ID, ContentVersionID: node.CurrentVersionID, BlobSHA256: node.BlobHash, Size: node.Size, FamilyID: occurrence, FamilyOrder: 1, DisplayName: node.Name, FrozenFieldsJSON: "{}", DocumentKind: "other", Representations: []querystore.CollectionSnapshotRepresentation{{OccurrenceID: occurrence, Role: "native", Status: productionstore.RoleAvailable, TextAuthority: "none", ContentVersionID: node.CurrentVersionID, BlobSHA256: node.BlobHash, MediaType: node.MimeType, Size: node.Size}}}}})
 		require.NoError(t, err)
 		return s
 	}
@@ -318,11 +324,11 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 		s := newTestStore(t)
 		retained, err := s.RetainSuppliedMedia(t.Context(), suppliedMediaPublicationFixture(t, s))
 		require.NoError(t, err)
-		_, err = s.ImportMediaInputArtifact(t.Context(), MediaInputArtifactRequest{
-			Operation: MediaOperation{ID: "00000000-0000-4000-8000-000000000064", Principal: "operator", Verb: "import_recording_artifact", SourceID: retained.SourceID, RequestSHA256: testSHA256([]byte("artifact-request"))},
+		_, err = s.ImportMediaInputArtifact(t.Context(), processingstore.MediaInputArtifactRequest{
+			Operation: processingstore.MediaOperation{ID: "00000000-0000-4000-8000-000000000064", Principal: "operator", Verb: "import_recording_artifact", SourceID: retained.SourceID, RequestSHA256: testSHA256([]byte("artifact-request"))},
 			InputID:   testSHA256([]byte("artifact")), OccurrenceID: retained.OccurrenceID, SourceVersionID: retained.SourceVersionID,
 			VirtualPath: "/media-input/transcript.txt", MediaType: "text/plain", ByteLength: 20,
-			Physical: BlobPhysical{Encoding: "raw", StoredBytes: 20, Created: true}, Kind: "transcript", Origin: "supplied", Language: "en", InputSHA: testSHA256([]byte("transcript")),
+			Physical: corestore.BlobPhysical{Encoding: "raw", StoredBytes: 20, Created: true}, Kind: "transcript", Origin: "supplied", Language: "en", InputSHA: testSHA256([]byte("transcript")),
 		})
 		require.NoError(t, err)
 		return s
@@ -331,9 +337,9 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 		t.Helper()
 		s := newTestStore(t)
 		node := mustFile(t, s, s.RootID(), "photo.raw", fakeHash("11"), 12, "image/x-raw")
-		_, err := s.PublishVisualPreview(t.Context(), node.CurrentVersionID, readyVisualPreview(t, node.BlobHash, fakeHash("22"), 9), &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+		_, err := s.PublishVisualPreview(t.Context(), node.CurrentVersionID, readyVisualPreview(t, node.BlobHash, fakeHash("22"), 9), &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9})
 		require.NoError(t, err)
-		require.NoError(t, s.RecordVerifiedBlobChecksum(t.Context(), BlobChecksumRecord{BlobSHA256: node.BlobHash, MD5: strings.Repeat("a", 32)}))
+		require.NoError(t, s.RecordVerifiedBlobChecksum(t.Context(), corestore.BlobChecksumRecord{BlobSHA256: node.BlobHash, MD5: strings.Repeat("a", 32)}))
 		return s
 	}
 	seeds["audit and moved parents"] = func(t *testing.T) *Store {
@@ -380,7 +386,7 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 		node, face := faceForDecisionTest(t, s, "")
 		buildFaceMatchCandidateForTest(t, s, node.CurrentVersionID, face.FaceID, 1, 0)
 		person := mustPerson(t, s, "Example Person", "operator")
-		_, err := s.AssertDocumentPerson(t.Context(), PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: person.PersonID, Role: "author", Action: "assert", Revision: 1})
+		_, err := s.AssertDocumentPerson(t.Context(), photostore.PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: person.PersonID, Role: "author", Action: "assert", Revision: 1})
 		require.NoError(t, err)
 		require.NoError(t, s.SetupPhotoHidden(t.Context(), "synthetic-passcode"))
 		return s
@@ -478,7 +484,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 			require.Equal(t, input.String(), string(roundTrip))
 			projections := func(store *Store) []string {
 				var result []string
-				require.NoError(t, queryRows(ctx, store.db, `SELECT file_id,sort_key,day,COALESCE(modified_time,''),COALESCE(folder_key,'') FROM photo_timeline ORDER BY file_id`, nil, func(rows *sql.Rows) error {
+				require.NoError(t, corestore.QueryRows(ctx, store.DB, `SELECT file_id,sort_key,day,COALESCE(modified_time,''),COALESCE(folder_key,'') FROM photo_timeline ORDER BY file_id`, nil, func(rows *sql.Rows) error {
 					var file, sortKey, day, modified, folder string
 					if err := rows.Scan(&file, &sortKey, &day, &modified, &folder); err != nil {
 						return err
@@ -486,7 +492,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 					result = append(result, file, sortKey, day, modified, folder)
 					return nil
 				}))
-				require.NoError(t, queryRows(ctx, store.db, `SELECT asset_id FROM photo_xmp_unsettled ORDER BY asset_id`, nil, func(rows *sql.Rows) error {
+				require.NoError(t, corestore.QueryRows(ctx, store.DB, `SELECT asset_id FROM photo_xmp_unsettled ORDER BY asset_id`, nil, func(rows *sql.Rows) error {
 					var asset string
 					if err := rows.Scan(&asset); err != nil {
 						return err
@@ -500,8 +506,8 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 			if name == "photo projection pages" {
 				for _, store := range []*Store{source, runtime, recovered} {
 					var timeline, pending int
-					require.NoError(t, store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_timeline`).Scan(&timeline))
-					require.NoError(t, store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_xmp_unsettled`).Scan(&pending))
+					require.NoError(t, store.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_timeline`).Scan(&timeline))
+					require.NoError(t, store.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_xmp_unsettled`).Scan(&pending))
 					require.Equal(t, 205, timeline)
 					require.Equal(t, 205, pending)
 				}
@@ -577,8 +583,8 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 					receipt, err := store.MailboxTransfer(ctx, "owner\x00id", "archive\x00id", "reference\x00original")
 					require.NoError(t, err)
 					require.Equal(t, "archive\x00id", receipt.Request.ArchiveID)
-					require.NoError(t, store.RegisterMailboxArchive(ctx, MailboxArchive{ID: "archive\x00id", Owner: "owner\x00id", Description: "description"}))
-					require.NoError(t, store.RegisterMailboxArchive(ctx, MailboxArchive{ID: "new\x00archive", Owner: "owner\x00id", Description: "new"}))
+					require.NoError(t, store.RegisterMailboxArchive(ctx, productionstore.MailboxArchive{ID: "archive\x00id", Owner: "owner\x00id", Description: "description"}))
+					require.NoError(t, store.RegisterMailboxArchive(ctx, productionstore.MailboxArchive{ID: "new\x00archive", Owner: "owner\x00id", Description: "new"}))
 				}
 			}
 			if name == "NUL media identities and inputs" {
@@ -596,7 +602,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 					visible, err := store.MediaInputBindingVisible(ctx, "operator", "source\x00id", "version\x00id", "input\x00id")
 					require.NoError(t, err)
 					require.True(t, visible)
-					_, err = store.ImportMediaInputArtifact(ctx, MediaInputArtifactRequest{Operation: MediaOperation{ID: "00000000-0000-4000-8000-000000000803", Principal: "operator", Verb: "import_recording_artifact", SourceID: "source\x00id", RequestSHA256: fakeHash("d3")}, InputID: "input\x00id", OccurrenceID: "appearance\x00id", SourceVersionID: "version\x00id", VirtualPath: "/inputs/transcript.txt", MediaType: "text/plain", ByteLength: 12, Physical: BlobPhysical{Encoding: "raw", StoredBytes: 12}, Kind: "transcript", Origin: "origin\x00value", Provider: "provider\x00value", Language: "language\x00value", InputSHA: fakeHash("d2")})
+					_, err = store.ImportMediaInputArtifact(ctx, processingstore.MediaInputArtifactRequest{Operation: processingstore.MediaOperation{ID: "00000000-0000-4000-8000-000000000803", Principal: "operator", Verb: "import_recording_artifact", SourceID: "source\x00id", RequestSHA256: fakeHash("d3")}, InputID: "input\x00id", OccurrenceID: "appearance\x00id", SourceVersionID: "version\x00id", VirtualPath: "/inputs/transcript.txt", MediaType: "text/plain", ByteLength: 12, Physical: corestore.BlobPhysical{Encoding: "raw", StoredBytes: 12}, Kind: "transcript", Origin: "origin\x00value", Provider: "provider\x00value", Language: "language\x00value", InputSHA: fakeHash("d2")})
 					require.NoError(t, err)
 					page, total, more, err := store.MediaOccurrences(ctx, "operator", "source\x00id", "appearance\x00id", 10)
 					require.NoError(t, err)
@@ -611,7 +617,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 				for _, store := range []*Store{runtime, recovered} {
 					node := mustNodeAt(t, store, "/portrait.jpg")
 					person := mustPerson(t, store, "Author", "operator")
-					assertion, err := store.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: person.PersonID, Role: "author", Action: "assert", Note: "new\x00note", Revision: 1})
+					assertion, err := store.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: person.PersonID, Role: "author", Action: "assert", Note: "new\x00note", Revision: 1})
 					require.NoError(t, err)
 					require.Equal(t, "new\x00note", assertion.Note)
 				}
@@ -619,8 +625,8 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 
 			if name == "NUL archive" {
 				for _, store := range []*Store{runtime, recovered} {
-					require.NoError(t, store.RegisterMailboxArchive(ctx, MailboxArchive{ID: "archive", Owner: "operator", Description: "archive\x00description"}))
-					require.NoError(t, store.RegisterMailboxArchive(ctx, MailboxArchive{ID: "new-archive", Owner: "operator", Description: "new\x00description"}))
+					require.NoError(t, store.RegisterMailboxArchive(ctx, productionstore.MailboxArchive{ID: "archive", Owner: "operator", Description: "archive\x00description"}))
+					require.NoError(t, store.RegisterMailboxArchive(ctx, productionstore.MailboxArchive{ID: "new-archive", Owner: "operator", Description: "new\x00description"}))
 				}
 			}
 
@@ -640,7 +646,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 			if name == "NUL face receipt" {
 				for _, store := range []*Store{runtime, recovered} {
 					var id string
-					require.NoError(t, store.db.QueryRowContext(ctx, `SELECT receipt_id FROM photo_change_receipts WHERE operation='face_decision' LIMIT 1`).Scan(&id))
+					require.NoError(t, store.DB.QueryRowContext(ctx, `SELECT receipt_id FROM photo_change_receipts WHERE operation='face_decision' LIMIT 1`).Scan(&id))
 					_, err = store.UndoPhotoFaceDecision(ctx, id)
 					require.NoError(t, err)
 					candidates, _, err := store.PersonCandidates(ctx, "open", 10, 0)
@@ -651,10 +657,10 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 					faces, _, _, err := store.PhotoFacePersonNames(ctx, node.CurrentVersionID)
 					require.NoError(t, err)
 					require.Len(t, faces, 1)
-					_, err = store.DecidePhotoFace(ctx, node.CurrentVersionID, PhotoFaceDecisionRequest{FaceID: faces[0].FaceID, Action: "dismiss", Revision: faces[0].Revision})
+					_, err = store.DecidePhotoFace(ctx, node.CurrentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: faces[0].FaceID, Action: "dismiss", Revision: faces[0].Revision})
 					require.NoError(t, err)
-					require.NoError(t, store.withStorageTx(ctx, func(tx *sql.Tx) error {
-						return store.publishFaceDetectionTx(ctx, tx, node.CurrentVersionID, fakeHash("b9"), document.FaceDetection{}, time.Now())
+					require.NoError(t, store.WithStorageTx(ctx, func(tx *sql.Tx) error {
+						return store.PublishFaceDetectionTx(ctx, tx, node.CurrentVersionID, fakeHash("b9"), document.FaceDetection{}, time.Now())
 					}))
 					protected, _, _, err := store.PhotoFacePersonNames(ctx, node.CurrentVersionID)
 					require.NoError(t, err)
@@ -662,37 +668,37 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 					require.Equal(t, faces[0].FaceID, protected[0].FaceID)
 					fresh, _, err := store.CreatePhotoFace(ctx, node.CurrentVersionID, "00000000-0000-4000-8000-000000000903", document.FaceBox{Width: .1, Height: .1}, "")
 					require.NoError(t, err)
-					_, err = store.DecidePhotoFace(ctx, node.CurrentVersionID, PhotoFaceDecisionRequest{FaceID: fresh.FaceID, Action: "name", PersonName: "New\x00Person", Revision: fresh.Revision})
+					_, err = store.DecidePhotoFace(ctx, node.CurrentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: fresh.FaceID, Action: "name", PersonName: "New\x00Person", Revision: fresh.Revision})
 					require.NoError(t, err)
 					require.NoError(t, store.ValidateMetadata(ctx))
 				}
 			}
 			if name == "NUL person name" {
-				first, _, err := source.PeopleByDisplayName(ctx, "", "", "", 1, false, PeopleSearchOptions{})
+				first, _, err := source.PeopleByDisplayName(ctx, "", "", "", 1, false, peoplestore.PeopleSearchOptions{})
 				require.NoError(t, err)
 				require.Equal(t, "Ada\x00李明", first[0].DisplayName)
 				for _, store := range []*Store{runtime, recovered} {
-					page, _, err := store.PeopleByDisplayName(ctx, "", "", "", 1, false, PeopleSearchOptions{})
+					page, _, err := store.PeopleByDisplayName(ctx, "", "", "", 1, false, peoplestore.PeopleSearchOptions{})
 					require.NoError(t, err)
 					require.Equal(t, first, page)
 					identities, err := store.PersonIdentities(ctx, page[0].PersonID)
 					require.NoError(t, err)
 					require.Len(t, identities, 1)
 					require.Equal(t, "claim\x00\\evidence", identities[0].EvidenceID)
-					next, _, err := store.PeopleByDisplayName(ctx, "", page[0].DisplayNameFolded, page[0].PersonID, 1, false, PeopleSearchOptions{})
+					next, _, err := store.PeopleByDisplayName(ctx, "", page[0].DisplayNameFolded, page[0].PersonID, 1, false, peoplestore.PeopleSearchOptions{})
 					require.NoError(t, err)
 					require.Len(t, next, 1)
 					require.Equal(t, "Zoe", next[0].DisplayName)
-					recent, _, err := store.PeopleByDisplayName(ctx, "", "", "", 10, false, PeopleSearchOptions{RecentFirst: true})
+					recent, _, err := store.PeopleByDisplayName(ctx, "", "", "", 10, false, peoplestore.PeopleSearchOptions{RecentFirst: true})
 					require.NoError(t, err)
 					require.Len(t, recent, 2)
 					require.Equal(t, "Ada\x00李明", recent[0].DisplayName)
 					require.NotEmpty(t, recent[0].RecentRank)
-					continued, _, err := store.PeopleByDisplayName(ctx, "Ada", recent[0].DisplayNameFolded, recent[0].PersonID, 10, false, PeopleSearchOptions{RecentFirst: true, AfterRecent: recent[0].RecentRank})
+					continued, _, err := store.PeopleByDisplayName(ctx, "Ada", recent[0].DisplayNameFolded, recent[0].PersonID, 10, false, peoplestore.PeopleSearchOptions{RecentFirst: true, AfterRecent: recent[0].RecentRank})
 					require.NoError(t, err)
 					require.Empty(t, continued)
 					for prefix, count := range map[string]int{"Ada": 1, "李": 1, "Ada\x00李": 1, "a\x00李": 0, "明": 0} {
-						matches, _, err := store.PeopleByDisplayName(ctx, prefix, "", "", 10, false, PeopleSearchOptions{})
+						matches, _, err := store.PeopleByDisplayName(ctx, prefix, "", "", 10, false, peoplestore.PeopleSearchOptions{})
 						require.NoError(t, err, prefix)
 						require.Len(t, matches, count, prefix)
 					}
@@ -700,7 +706,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 						mustPerson(t, store, name, "operator")
 					}
 					for _, prefix := range []string{"a\x00Y", "明", "Fun"} {
-						matches, _, err := store.PeopleByDisplayName(ctx, prefix, "", "", 10, false, PeopleSearchOptions{})
+						matches, _, err := store.PeopleByDisplayName(ctx, prefix, "", "", 10, false, peoplestore.PeopleSearchOptions{})
 						require.NoError(t, err)
 						require.Len(t, matches, 1)
 					}
@@ -711,14 +717,14 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 					record := documentEventRecord(t, store.VaultID(), node.CurrentVersionID, "c9")
 					raw, _, err := document.MarshalDocumentEventsV1(record)
 					require.NoError(t, err)
-					_, err = store.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, store, target), raw)
+					_, err = store.PublishDocumentEvents(ctx, target, querystore.DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, store, target), raw)
 					require.NoError(t, err)
 					input, err := store.PrepareDocumentPeopleInputs(ctx, node.CurrentVersionID)
 					require.NoError(t, err)
 					require.Len(t, input.Custodians, 1)
 					claim := input.Custodians[0]
 					require.Equal(t, "Ada\x00label", claim.RawLabel)
-					publication := DocumentPeoplePublication{People: document.DocumentPeopleV1{ContractVersion: document.PersonContractV1, ContentVersionID: input.ContentVersionID, EventGenerationID: input.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{{PersonID: *claim.PersonID, Role: "custodian", EvidenceKind: "custodian_assignment", EvidenceID: claim.AssignmentID, Confidence: "operator_asserted", Basis: "operator_assigned", RawLabel: claim.RawLabel, ClaimCount: 1}}}, InputsSHA256: fakeHash("c3"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision}
+					publication := peoplestore.DocumentPeoplePublication{People: document.DocumentPeopleV1{ContractVersion: document.PersonContractV1, ContentVersionID: input.ContentVersionID, EventGenerationID: input.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{{PersonID: *claim.PersonID, Role: "custodian", EvidenceKind: "custodian_assignment", EvidenceID: claim.AssignmentID, Confidence: "operator_asserted", Basis: "operator_assigned", RawLabel: claim.RawLabel, ClaimCount: 1}}}, InputsSHA256: fakeHash("c3"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision}
 					_, err = store.PublishDocumentPeople(ctx, publication)
 					require.NoError(t, err)
 					edges, _, err := store.DocumentPeopleForVersion(ctx, node.CurrentVersionID)
@@ -736,13 +742,13 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 			if name == "large extraction" {
 				node := mustNodeAt(t, runtime, "/large.txt")
 				var original, retained string
-				require.NoError(t, source.db.QueryRowContext(ctx, `SELECT text FROM extracted_text WHERE blob_hash=$1`, node.BlobHash).Scan(&original))
-				require.NoError(t, runtime.RecordExtraction(ctx, ExtractionResult{BlobHash: node.BlobHash,
-					Extractor: "synthetic", ExtractorVersion: 2, Status: ExtractionOK, Text: original}))
-				require.NoError(t, runtime.db.QueryRowContext(ctx, `SELECT text FROM extracted_text WHERE blob_hash=$1`, node.BlobHash).Scan(&retained))
+				require.NoError(t, source.DB.QueryRowContext(ctx, `SELECT text FROM extracted_text WHERE blob_hash=$1`, node.BlobHash).Scan(&original))
+				require.NoError(t, runtime.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: node.BlobHash,
+					Extractor: "synthetic", ExtractorVersion: 2, Status: processingstore.ExtractionOK, Text: original}))
+				require.NoError(t, runtime.DB.QueryRowContext(ctx, `SELECT text FROM extracted_text WHERE blob_hash=$1`, node.BlobHash).Scan(&retained))
 				require.Equal(t, original, retained)
-				require.NoError(t, runtime.RecordExtraction(ctx, ExtractionResult{BlobHash: node.BlobHash,
-					Extractor: legacyPlainTextExtractor, ExtractorVersion: 1, Status: ExtractionOK, Text: original}))
+				require.NoError(t, runtime.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: node.BlobHash,
+					Extractor: processingstore.LegacyPlainTextExtractor, ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: original}))
 				migration, err := runtime.MigrateLegacyPlainText(ctx)
 				require.NoError(t, err)
 				active, err := runtime.ActiveRendition(ctx, node.CurrentVersionID, migration.ProfileFingerprint)
@@ -768,12 +774,12 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 					require.Equal(t, "text.txt", hits[0].Node.Name)
 				}
 				node := mustNodeAt(t, runtime, "/text.txt")
-				require.NoError(t, runtime.RecordExtraction(ctx, ExtractionResult{BlobHash: node.BlobHash, Extractor: "custom\x00extractor", ExtractorVersion: 2, Status: ExtractionOK, Text: "new\x00text"}))
+				require.NoError(t, runtime.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: node.BlobHash, Extractor: "custom\x00extractor", ExtractorVersion: 2, Status: processingstore.ExtractionOK, Text: "new\x00text"}))
 				require.NoError(t, runtime.SeedTextExtractionQueue(ctx, "custom\x00extractor", 2))
 				var got string
-				require.NoError(t, runtime.db.QueryRowContext(ctx, `SELECT text FROM extracted_text WHERE blob_hash=$1 AND extractor=$2`, node.BlobHash, []byte("custom\x00extractor")).Scan(&got))
+				require.NoError(t, runtime.DB.QueryRowContext(ctx, `SELECT text FROM extracted_text WHERE blob_hash=$1 AND extractor=$2`, node.BlobHash, []byte("custom\x00extractor")).Scan(&got))
 				require.Equal(t, "new\x00text", got)
-				require.NoError(t, runtime.RecordExtraction(ctx, ExtractionResult{BlobHash: node.BlobHash, Extractor: "failed\x00extractor", ExtractorVersion: 1, Status: ExtractionFailed, Error: "error\x00detail"}))
+				require.NoError(t, runtime.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: node.BlobHash, Extractor: "failed\x00extractor", ExtractorVersion: 1, Status: processingstore.ExtractionFailed, Error: "error\x00detail"}))
 				require.NoError(t, runtime.ValidateMetadata(ctx))
 			}
 			if name == "NUL leading email text" || name == "NUL email text" {
@@ -793,7 +799,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 					require.Equal(t, want, got)
 				}
 				child := want.Items[0].Relation.Child
-				require.NoError(t, runtime.RecordExtraction(ctx, ExtractionResult{BlobHash: child.SHA256, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: "new\x00body"}))
+				require.NoError(t, runtime.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: child.SHA256, Extractor: processingstore.LegacyPlainTextExtractor, ExtractorVersion: processingstore.LegacyPlainTextExtractorVersion, Status: processingstore.ExtractionOK, Text: "new\x00body"}))
 				got, err := runtime.EmailDocumentRelations(ctx, query)
 				require.NoError(t, err)
 				require.Equal(t, "indexed", got.Items[0].State)
@@ -809,14 +815,14 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 					require.Equal(t, "recording\x00name.mp3", items[0].Filename)
 					require.Equal(t, "person\x00ref", items[0].PersonRef)
 					require.Equal(t, "speaker\x00label", items[0].SpeakerLabel)
-					in := MediaOccurrenceInput{ID: items[0].OccurrenceID, SourceID: items[0].SourceID, SourceVersionID: items[0].SourceVersionID, Principal: "operator\x00principal", Ref: items[0].Ref, Revision: items[0].Revision, Filename: items[0].Filename, PersonRef: items[0].PersonRef, SpeakerLabel: items[0].SpeakerLabel, MessageJSON: items[0].MessageJSON}
+					in := processingstore.MediaOccurrenceInput{ID: items[0].OccurrenceID, SourceID: items[0].SourceID, SourceVersionID: items[0].SourceVersionID, Principal: "operator\x00principal", Ref: items[0].Ref, Revision: items[0].Revision, Filename: items[0].Filename, PersonRef: items[0].PersonRef, SpeakerLabel: items[0].SpeakerLabel, MessageJSON: items[0].MessageJSON}
 					// A native exact replay must find the binary caller revision.
 					_, err = store.RecordMediaOccurrence(ctx, testMediaOperation("declare_occurrence", in.Principal), in)
 					require.NoError(t, err)
 					_, err = store.RecordMediaOccurrenceRevocation(ctx, testMediaOperation("revoke_occurrence", in.Principal), in.ID, in.Revision)
 					require.NoError(t, err)
 					_, err = store.MediaOccurrence(ctx, in.Principal, in.ID)
-					require.ErrorIs(t, err, ErrNotFound)
+					require.ErrorIs(t, err, corestore.ErrNotFound)
 				}
 			}
 			if name == "NUL operational photo source" {
@@ -833,7 +839,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 					require.Equal(t, 1, total)
 					require.Equal(t, "cli\x00kind", collections[0].SourceKind)
 					var path string
-					require.NoError(t, store.db.QueryRowContext(ctx, `SELECT original_path FROM photo_source_claims`).Scan(&path))
+					require.NoError(t, store.DB.QueryRowContext(ctx, `SELECT original_path FROM photo_source_claims`).Scan(&path))
 					require.Equal(t, "/source/\x00reference/photo.jpg", path)
 				}
 				run := mustIngestRun(t, runtime, "cli\x00kind", "operational source")
@@ -856,7 +862,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 					require.Zero(t, total)
 					require.Empty(t, collections)
 				}
-				_, err = runtime.AppendNodeProvenance(ctx, ProvenanceAppendInput{NodeID: node.ID, IfRevision: node.Revision, SourceKind: "new\x00kind", SourceDescription: "new source", OriginalPath: "opaque://new\x00reference"})
+				_, err = runtime.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{NodeID: node.ID, IfRevision: node.Revision, SourceKind: "new\x00kind", SourceDescription: "new source", OriginalPath: "opaque://new\x00reference"})
 				require.NoError(t, err)
 				got, err := runtime.NodeProvenance(ctx, node.ID, 10, 0)
 				require.NoError(t, err)
@@ -880,9 +886,9 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 					collections, total, err := store.Collections(ctx, 10, 0)
 					require.NoError(t, err)
 					require.Equal(t, 1, total)
-					require.Equal(t, []Collection{collection}, collections)
+					require.Equal(t, []querystore.Collection{collection}, collections)
 				}
-				_, err = runtime.AppendNodeProvenance(ctx, ProvenanceAppendInput{NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent", SourceDescription: "new\x00source", OriginalPath: "opaque://new-reference"})
+				_, err = runtime.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent", SourceDescription: "new\x00source", OriginalPath: "opaque://new-reference"})
 				require.NoError(t, err)
 				got, err := runtime.NodeProvenance(ctx, node.ID, 10, 0)
 				require.NoError(t, err)
@@ -895,7 +901,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 				_, _, err := runtime.UnlockPhotoHidden(ctx, "wrong-passcode")
 				require.Error(t, err)
 				var count, lastID int64
-				require.NoError(t, runtime.db.QueryRowContext(ctx, `SELECT COUNT(*),MAX(failure_id) FROM photo_hidden_failures`).Scan(&count, &lastID))
+				require.NoError(t, runtime.DB.QueryRowContext(ctx, `SELECT COUNT(*),MAX(failure_id) FROM photo_hidden_failures`).Scan(&count, &lastID))
 				require.Equal(t, int64(5), count)
 				require.Equal(t, int64(5), lastID)
 			}
@@ -911,7 +917,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 				require.Empty(t, visible, "restored candidate face membership must hide evidence from hidden photos")
 			}
 			if name == "audit and moved parents" {
-				sequence, err := source.auditNodeSequence(ctx, source.db)
+				sequence, err := source.AuditNodeSequence(ctx, source.DB)
 				require.NoError(t, err)
 				node := mustDir(t, runtime, runtime.RootID(), "after-transfer")
 				require.Equal(t, sequence+1, node.ID)
@@ -941,25 +947,25 @@ func seedMetadataImportMailbox(t *testing.T) *Store {
 	ctx := t.Context()
 	s := newTestStore(t)
 	email := newEmailFixture(t, s, "seed.eml")
-	source, err := emailVersion(ctx, s.db, email.publication.ContentVersionID)
+	source, err := photostore.EmailVersion(ctx, s.DB, email.publication.ContentVersionID)
 	require.NoError(t, err)
-	c := MailboxContainerRequest{ID: "source", Owner: "operator", SHA256: source.BlobHash, Size: source.Size, Format: "mbox"}
+	c := productionstore.MailboxContainerRequest{ID: "source", Owner: "operator", SHA256: source.BlobHash, Size: source.Size, Format: "mbox"}
 	_, err = s.BeginMailboxContainer(ctx, c)
 	require.NoError(t, err)
-	require.NoError(t, s.PutMailboxChunk(ctx, c.Owner, c.ID, MailboxChunk{Index: 0, SHA256: c.SHA256, Size: c.Size}))
+	require.NoError(t, s.PutMailboxChunk(ctx, c.Owner, c.ID, productionstore.MailboxChunk{Index: 0, SHA256: c.SHA256, Size: c.Size}))
 	_, err = s.SealMailboxContainer(ctx, c.Owner, c.ID, c.SHA256, c.Size)
 	require.NoError(t, err)
-	_, err = s.BeginMailboxJob(ctx, c.Owner, MailboxJobRequest{ID: "job", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: MailboxSettings{DestinationID: s.RootID()}})
+	_, err = s.BeginMailboxJob(ctx, c.Owner, productionstore.MailboxJobRequest{ID: "job", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: productionstore.MailboxSettings{DestinationID: s.RootID()}})
 	require.NoError(t, err)
 	job, err := s.ClaimMailboxJob(ctx)
 	require.NoError(t, err)
-	require.NoError(t, s.RegisterMailboxArchive(ctx, MailboxArchive{ID: "mailbox:" + job.CollectionID, Owner: c.Owner, Description: "Synthetic archive"}))
+	require.NoError(t, s.RegisterMailboxArchive(ctx, productionstore.MailboxArchive{ID: "mailbox:" + job.CollectionID, Owner: c.Owner, Description: "Synthetic archive"}))
 	settings, err := job.Settings.Canonical()
 	require.NoError(t, err)
-	location := MailboxLocation{ContainerID: c.ID, Entry: "source.mbox", EntrySHA256: c.SHA256, Sequence: 1, End: c.Size, RawSHA256: c.SHA256, EMLSHA256: c.SHA256, EMLSize: c.Size, Separator: "From synthetic", Labels: []string{}}
-	occurrence := MailboxOccurrence{JobID: job.ID, Ordinal: 1, Location: location}
+	location := productionstore.MailboxLocation{ContainerID: c.ID, Entry: "source.mbox", EntrySHA256: c.SHA256, Sequence: 1, End: c.Size, RawSHA256: c.SHA256, EMLSHA256: c.SHA256, EMLSize: c.Size, Separator: "From synthetic", Labels: []string{}}
+	occurrence := productionstore.MailboxOccurrence{JobID: job.ID, Ordinal: 1, Location: location}
 	require.NoError(t, s.StartMailboxOccurrence(ctx, job.ID, job.Claim, occurrence))
-	publication := MailboxTransferPublication{Owner: c.Owner, Request: MailboxTransferRequest{ArchiveID: "mailbox:" + job.CollectionID, Reference: "0:1", SHA256: c.SHA256, Size: c.Size, Settings: settings, DestinationID: s.RootID(), Name: "message.eml"}, Email: email.publication, Location: &location}
+	publication := productionstore.MailboxTransferPublication{Owner: c.Owner, Request: productionstore.MailboxTransferRequest{ArchiveID: "mailbox:" + job.CollectionID, Reference: "0:1", SHA256: c.SHA256, Size: c.Size, Settings: settings, DestinationID: s.RootID(), Name: "message.eml"}, Email: email.publication, Location: &location}
 	require.NoError(t, s.CommitMailboxOccurrence(ctx, job.ID, job.Claim, occurrence, &publication))
 	require.NoError(t, s.FinishMailboxJob(ctx, job.ID, job.Claim, "complete", "", true))
 	return s
@@ -985,7 +991,7 @@ func seedMetadataImportPages(t *testing.T) *Store {
 	t.Helper()
 	s := newTestStore(t)
 	request := pageStoreRequest(t, s)
-	id, err := newUUIDv4()
+	id, err := corestore.NewUUIDv4()
 	require.NoError(t, err)
 	job, err := s.QueuePageJob(t.Context(), id, request)
 	require.NoError(t, err)
@@ -994,7 +1000,7 @@ func seedMetadataImportPages(t *testing.T) *Store {
 	frames := pageStoreFrames(t, request)
 	require.NoError(t, s.PublishPageFrames(t.Context(), claim, frames))
 	recipe := pageStoreRecipe()
-	require.NoError(t, s.PublishPageImage(t.Context(), claim, pageStoreImage(t, frames[0], recipe), recipe, &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 10}))
+	require.NoError(t, s.PublishPageImage(t.Context(), claim, pageStoreImage(t, frames[0], recipe), recipe, &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 10}))
 	require.NoError(t, s.CancelPageJob(t.Context(), job.ID, request.Binding()))
 	return s
 }
@@ -1085,7 +1091,7 @@ func checkMetadataImportAdmissionPostgres(t *testing.T) {
 	require.NoError(t, setup.QueryRowContext(ctx, `SHOW search_path`).Scan(&originalPath))
 	runtime := newPostgresSchemaStore(t, setup, cfg)
 	release := pgtest.ReserveSchemaInstall(t)
-	err := ImportPostgresMetadata(ctx, runtime.db, cfg, bytes.NewReader(input))
+	err := ImportPostgresMetadata(ctx, runtime.DB, cfg, bytes.NewReader(input))
 	release()
 	require.ErrorContains(t, err, "schema owner role")
 	mustDir(t, runtime, runtime.RootID(), "keep-this")
@@ -1120,7 +1126,7 @@ func checkMetadataImportKeepsFreshConsentPostgres(t *testing.T) {
 	release()
 	runtime := newPostgresSchemaStore(t, setup, cfg)
 	_, err = runtime.AuthorizeProviderOperation(ctx, request)
-	require.ErrorIs(t, err, ErrProcessingConsentRequired)
+	require.ErrorIs(t, err, processingstore.ErrProcessingConsentRequired)
 	grantConsentFor(t, runtime, request)
 	_, err = runtime.AuthorizeProviderOperation(ctx, request)
 	require.NoError(t, err)

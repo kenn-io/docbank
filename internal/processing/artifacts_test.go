@@ -23,7 +23,10 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/maintenance"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
 )
@@ -59,7 +62,7 @@ func TestPublishRenditionPublishesVerifiedArtifactsAndHeads(t *testing.T) {
 			assert.Equal(t, artifact.MD5, checksum.MD5)
 			assert.Len(t, artifact.MD5, 32)
 		} else {
-			require.ErrorIs(t, checksumErr, store.ErrNotFound)
+			require.ErrorIs(t, checksumErr, corestore.ErrNotFound)
 			assert.Empty(t, artifact.MD5)
 		}
 	}
@@ -71,7 +74,7 @@ func TestPublishRenditionPublishesVerifiedArtifactsAndHeads(t *testing.T) {
 	hits := mustSearchPage(t, fixture.catalog, "mercury")
 	require.Len(t, hits, 1)
 	assert.Equal(t, fixture.versionID, hits[0].Node.CurrentVersionID)
-	assert.Equal(t, store.SearchMatchContent, hits[0].Match)
+	assert.Equal(t, querystore.SearchMatchContent, hits[0].Match)
 }
 
 func TestPublishRenditionExactRetryIgnoresDerivedMD5(t *testing.T) {
@@ -107,7 +110,7 @@ func TestAuxiliaryChecksumBackfillResumesAndReadsPackedOnlyContent(t *testing.T)
 		require.NoError(t, encodingErr)
 		_, createErr := catalog.CreateFile(t.Context(), catalog.RootID(),
 			"legacy-"+strconv.Itoa(index)+".bin", receipt.Hash, receipt.Size,
-			"application/octet-stream", store.BlobPhysical{
+			"application/octet-stream", corestore.BlobPhysical{
 				Encoding: encoding, StoredBytes: receipt.StoredSize,
 				PackEligible: receipt.PackEligible, Created: receipt.Created,
 			})
@@ -194,18 +197,18 @@ func TestPublishRenditionRejectsArtifactReceiptMismatchBeforeCatalogAuthority(t 
 	snapshot, err := fixture.catalog.BeginMetadataSnapshot(t.Context())
 	require.NoError(t, err)
 	var authorized int
-	require.NoError(t, snapshot.QueryRowContext(t.Context(), store.BackupBlobAuthorityCTE()+
+	require.NoError(t, snapshot.QueryRowContext(t.Context(), corestore.BackupBlobAuthorityCTE()+
 		`SELECT COUNT(*) FROM backup_authorized_blobs WHERE hash=?`, actualHash).Scan(&authorized))
 	require.NoError(t, snapshot.Close())
 	assert.Zero(t, authorized, "a rejected receipt must remain non-backup staging")
-	purged, err := fixture.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{})
+	purged, err := fixture.catalog.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{})
 	require.NoError(t, err)
 	assert.Contains(t, purged.PhysicalDerivativeBlobsPendingGC, actualHash,
 		"abandoned receipt bytes must remain discoverable for exact physical erasure")
 	_, err = fixture.catalog.ActiveRendition(
 		t.Context(), fixture.versionID, fixture.profile.Fingerprint,
 	)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestPublishRenditionRejectsRetentionAndConcreteProfileBoundsBeforeWriting(t *testing.T) {
@@ -288,7 +291,7 @@ func TestPublishRenditionRejectsRetentionAndConcreteProfileBoundsBeforeWriting(t
 			require.ErrorContains(t, err, testCase.want)
 			for _, artifact := range staged.Build.Artifacts {
 				_, lookupErr := fixture.catalog.PhysicalContent(t.Context(), artifact.BlobHash)
-				require.ErrorIs(t, lookupErr, store.ErrNotFound,
+				require.ErrorIs(t, lookupErr, corestore.ErrNotFound,
 					"profile and captured-policy failures must precede retained-byte writes")
 			}
 		})
@@ -352,7 +355,7 @@ func TestPublishRenditionRejectsForgedProducerGraph(t *testing.T) {
 					strconv.Itoa(segment.CharStart), strconv.Itoa(segment.CharEnd), segment.Text,
 				)
 				segment.ID = "lexical_segment_" + segment.Checksum
-				staged.Build.LexicalSegments[0] = store.RenditionLexicalSegmentRecord{
+				staged.Build.LexicalSegments[0] = processingstore.RenditionLexicalSegmentRecord{
 					ID: segment.ID, UnitID: segment.UnitID, Order: segment.Order,
 					CharStart: segment.CharStart, CharEnd: segment.CharEnd,
 					Checksum: segment.Checksum, Text: segment.Text,
@@ -373,7 +376,7 @@ func TestPublishRenditionRejectsForgedProducerGraph(t *testing.T) {
 					unit.Text, strings.Join(unit.HeadingPath, "\x00"),
 				)
 				unit.ID = "rendition_unit_" + unit.Checksum
-				staged.Build.Units[0] = store.RenditionUnitRecord{
+				staged.Build.Units[0] = processingstore.RenditionUnitRecord{
 					ID: unit.ID, EvidenceUnitID: unit.EvidenceUnitID, Order: unit.Order,
 					Checksum: unit.Checksum, HeadingPath: append([]string(nil), unit.HeadingPath...),
 					Locator: unit.Locator,
@@ -395,7 +398,7 @@ func TestPublishRenditionRejectsForgedProducerGraph(t *testing.T) {
 					strconv.Itoa(segment.CharStart), strconv.Itoa(segment.CharEnd), segment.Text,
 				)
 				segment.ID = "lexical_segment_" + segment.Checksum
-				staged.Build.LexicalSegments[0] = store.RenditionLexicalSegmentRecord{
+				staged.Build.LexicalSegments[0] = processingstore.RenditionLexicalSegmentRecord{
 					ID: segment.ID, UnitID: segment.UnitID, Order: segment.Order,
 					CharStart: segment.CharStart, CharEnd: segment.CharEnd,
 					Checksum: segment.Checksum, Text: segment.Text,
@@ -415,7 +418,7 @@ func TestPublishRenditionRejectsForgedProducerGraph(t *testing.T) {
 
 			_, err := publisher.PublishRendition(t.Context(), staged)
 			require.ErrorContains(t, err, testCase.want)
-			purged, purgeErr := fixture.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{})
+			purged, purgeErr := fixture.catalog.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{})
 			require.NoError(t, purgeErr)
 			for _, artifact := range staged.Build.Artifacts {
 				assert.Contains(t, purged.PhysicalDerivativeBlobsPendingGC, artifact.BlobHash,
@@ -424,7 +427,7 @@ func TestPublishRenditionRejectsForgedProducerGraph(t *testing.T) {
 			_, err = fixture.catalog.ActiveRendition(
 				t.Context(), fixture.versionID, fixture.profile.Fingerprint,
 			)
-			require.ErrorIs(t, err, store.ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 		})
 	}
 }
@@ -496,7 +499,7 @@ func TestPublishRenditionExcludesDerivativePurgeAcrossEveryStagingBoundary(t *te
 				purgeDone := make(chan error, 1)
 				go func() {
 					_, purgeErr := maintenance.PurgeDerivatives(
-						t.Context(), fixture.catalog, fixture.blobs, store.PurgeRequest{})
+						t.Context(), fixture.catalog, fixture.blobs, processingstore.PurgeRequest{})
 					purgeDone <- purgeErr
 				}()
 				synctest.Wait()
@@ -525,7 +528,7 @@ type publicationFixture struct {
 	catalog         *store.Store
 	databasePath    string
 	blobs           *blob.Store
-	profile         store.ProcessingProfileRecord
+	profile         processingstore.ProcessingProfileRecord
 	evidencePolicy  document.EvidencePolicy
 	renditionPolicy document.RenditionPolicy
 	versionID       string
@@ -619,23 +622,23 @@ func (f *publicationFixture) stageForSource(
 	for index, warning := range rendition.Warnings {
 		warnings[index] = warning.Code
 	}
-	units := make([]store.RenditionUnitRecord, len(rendition.Units))
+	units := make([]processingstore.RenditionUnitRecord, len(rendition.Units))
 	for index, unit := range rendition.Units {
-		units[index] = store.RenditionUnitRecord{
+		units[index] = processingstore.RenditionUnitRecord{
 			ID: unit.ID, EvidenceUnitID: unit.EvidenceUnitID, Order: unit.Order,
 			Checksum: unit.Checksum, HeadingPath: append([]string(nil), unit.HeadingPath...),
 			Locator: unit.Locator,
 		}
 	}
-	segments := make([]store.RenditionLexicalSegmentRecord, len(rendition.LexicalSegments))
+	segments := make([]processingstore.RenditionLexicalSegmentRecord, len(rendition.LexicalSegments))
 	for index, segment := range rendition.LexicalSegments {
-		segments[index] = store.RenditionLexicalSegmentRecord{
+		segments[index] = processingstore.RenditionLexicalSegmentRecord{
 			ID: segment.ID, UnitID: segment.UnitID, Order: segment.Order,
 			CharStart: segment.CharStart, CharEnd: segment.CharEnd,
 			Checksum: segment.Checksum, Text: segment.Text,
 		}
 	}
-	build := store.RenditionBuildRecord{
+	build := processingstore.RenditionBuildRecord{
 		ID: processingHash(ids.build), VaultID: f.catalog.VaultID(),
 		SourceSHA256:                      sourceHash,
 		RenditionRequestFingerprint:       f.profile.RenditionRequestFingerprint,
@@ -648,15 +651,15 @@ func (f *publicationFixture) stageForSource(
 		MarkdownChecksum: markdownHash, Completeness: document.EvidenceComplete,
 		Warnings: warnings, CompletedAt: "2026-08-22T09:00:00.000000000Z",
 		DeclaredArtifactCount: 2,
-		Artifacts: []store.RenditionArtifactRecord{
+		Artifacts: []processingstore.RenditionArtifactRecord{
 			{ID: "artifact_" + processingHash(ids.build+"21"), Role: "normalized_evidence", BlobHash: evidenceHash,
-				Size: int64(len(evidence)), Checksum: evidenceHash, State: store.RenditionArtifactVerified},
+				Size: int64(len(evidence)), Checksum: evidenceHash, State: processingstore.RenditionArtifactVerified},
 			{ID: "artifact_" + processingHash(ids.build+"22"), Role: "sanitized_markdown", BlobHash: markdownHash,
-				Size: int64(len(markdownBytes)), Checksum: markdownHash, State: store.RenditionArtifactVerified},
+				Size: int64(len(markdownBytes)), Checksum: markdownHash, State: processingstore.RenditionArtifactVerified},
 		},
 		Units: units, LexicalSegments: segments,
 	}
-	attachment := store.RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: processingHash(ids.attachment), VaultID: f.catalog.VaultID(),
 		ContentVersionID: versionID, BuildID: build.ID, Profile: f.profile,
 		AttachedAt: "2026-08-22T10:00:00.000000000Z",
@@ -664,7 +667,7 @@ func (f *publicationFixture) stageForSource(
 	return StagedRendition{
 		Rendition: rendition, RenditionPolicy: f.renditionPolicy,
 		Build: build, Attachment: attachment,
-		Head: store.RenditionHeadRecord{
+		Head: corestore.RenditionHeadRecord{
 			ContentVersionID: versionID, ProcessingProfileFingerprint: f.profile.Fingerprint,
 			AttachmentID: attachment.ID, PublishedAt: "2026-08-22T10:01:00.000000000Z",
 		},
@@ -683,7 +686,7 @@ func (f *publicationFixture) mustSourceHash() string {
 	return node.BlobHash
 }
 
-func processingProfile(tb testing.TB) store.ProcessingProfileRecord {
+func processingProfile(tb testing.TB) processingstore.ProcessingProfileRecord {
 	tb.Helper()
 	profile := document.ProcessingProfileV1{
 		ContractVersion: document.ProcessingProfileContractV1,
@@ -710,7 +713,7 @@ func processingProfile(tb testing.TB) store.ProcessingProfileRecord {
 		},
 	}
 	canonical, fingerprints := mustCanonicalProfile(tb, profile)
-	return store.ProcessingProfileRecord{
+	return processingstore.ProcessingProfileRecord{
 		Fingerprint: fingerprints.Profile, CanonicalProfile: jsontext.Value(canonical),
 		RenditionRequestFingerprint:    fingerprints.RenditionRequest,
 		EvidenceLexicalFingerprint:     fingerprints.EvidenceLexical,
@@ -731,7 +734,7 @@ func updateStagedProfile(
 		staged.Attachment.Profile.CanonicalProfile, &profile, json.RejectUnknownMembers(true)))
 	mutate(&profile)
 	canonical, fingerprints := mustCanonicalProfile(t, profile)
-	staged.Attachment.Profile = store.ProcessingProfileRecord{
+	staged.Attachment.Profile = processingstore.ProcessingProfileRecord{
 		Fingerprint: fingerprints.Profile, CanonicalProfile: jsontext.Value(canonical),
 		RenditionRequestFingerprint:    fingerprints.RenditionRequest,
 		EvidenceLexicalFingerprint:     fingerprints.EvidenceLexical,
@@ -746,11 +749,11 @@ func updateStagedProfile(
 	staged.Build.EvidenceLexicalFingerprint = fingerprints.EvidenceLexical
 }
 
-func processingBlobPhysical(tb testing.TB, receipt blob.WriteReceipt) store.BlobPhysical {
+func processingBlobPhysical(tb testing.TB, receipt blob.WriteReceipt) corestore.BlobPhysical {
 	tb.Helper()
 	encoding, err := receipt.EncodingName()
 	require.NoError(tb, err)
-	return store.BlobPhysical{
+	return corestore.BlobPhysical{
 		Encoding: encoding, StoredBytes: receipt.StoredSize,
 		PackEligible: receipt.PackEligible, MD5: receipt.MD5, Created: receipt.Created,
 	}
@@ -799,7 +802,7 @@ func (c *blockingPublicationCatalog) block(boundary string) {
 }
 
 func (c *blockingPublicationCatalog) RecordRenditionBlob(
-	ctx context.Context, hash string, size int64, physical store.BlobPhysical,
+	ctx context.Context, hash string, size int64, physical corestore.BlobPhysical,
 ) error {
 	if err := c.renditionPublicationCatalog.RecordRenditionBlob(
 		ctx, hash, size, physical); err != nil {
@@ -810,7 +813,7 @@ func (c *blockingPublicationCatalog) RecordRenditionBlob(
 }
 
 func (c *blockingPublicationCatalog) StageRenditionBuild(
-	ctx context.Context, record store.RenditionBuildRecord,
+	ctx context.Context, record processingstore.RenditionBuildRecord,
 ) error {
 	if err := c.renditionPublicationCatalog.StageRenditionBuild(ctx, record); err != nil {
 		return err
@@ -820,7 +823,7 @@ func (c *blockingPublicationCatalog) StageRenditionBuild(
 }
 
 func (c *failAfterCatalogStage) StageRenditionBuild(
-	ctx context.Context, record store.RenditionBuildRecord,
+	ctx context.Context, record processingstore.RenditionBuildRecord,
 ) error {
 	if err := c.renditionPublicationCatalog.StageRenditionBuild(ctx, record); err != nil {
 		return err

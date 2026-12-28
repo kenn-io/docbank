@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 type backendColumn struct {
@@ -198,11 +199,11 @@ func describeBackendSchema(t *testing.T, s *Store) map[string]backendTable {
 	t.Helper()
 	ctx := t.Context()
 	query := `SELECT name FROM pragma_table_list WHERE schema='main' AND type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`
-	if s.postgresSchema != "" {
+	if s.PostgresSchema != "" {
 		query = `SELECT relname FROM pg_class WHERE relnamespace=current_schema()::regnamespace AND relkind='r' ORDER BY relname`
 	}
 	var tables []string
-	require.NoError(t, queryRows(ctx, s.db, query, nil, func(rows *sql.Rows) error {
+	require.NoError(t, corestore.QueryRows(ctx, s.DB, query, nil, func(rows *sql.Rows) error {
 		var name string
 		if err := rows.Scan(&name); err != nil {
 			return err
@@ -222,9 +223,9 @@ func describeBackendSchema(t *testing.T, s *Store) map[string]backendTable {
 			Indexes:     describeBackendIndexes(t, s, table),
 		}
 	}
-	if s.postgresSchema != "" {
+	if s.PostgresSchema != "" {
 		var wrong []string
-		require.NoError(t, queryRows(ctx, s.db, `SELECT r.relname||'.'||a.attname
+		require.NoError(t, corestore.QueryRows(ctx, s.DB, `SELECT r.relname||'.'||a.attname
    FROM pg_attribute a JOIN pg_class r ON r.oid=a.attrelid
    JOIN pg_collation c ON c.oid=a.attcollation
    WHERE r.relnamespace=current_schema()::regnamespace AND r.relkind='r'
@@ -244,7 +245,7 @@ func describeBackendSchema(t *testing.T, s *Store) map[string]backendTable {
 func describeBackendColumns(t *testing.T, s *Store, table string) map[string]backendColumn {
 	t.Helper()
 	query := `SELECT name,type,"notnull",pk FROM pragma_table_info($1)`
-	if s.postgresSchema != "" {
+	if s.PostgresSchema != "" {
 		query = `SELECT a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull,
    COALESCE(array_position(c.conkey,a.attnum),0)
    FROM pg_attribute a JOIN pg_class r ON r.oid=a.attrelid
@@ -253,7 +254,7 @@ func describeBackendColumns(t *testing.T, s *Store, table string) map[string]bac
     AND a.attnum>0 AND NOT a.attisdropped`
 	}
 	columns := map[string]backendColumn{}
-	require.NoError(t, queryRows(t.Context(), s.db, query, []any{table}, func(rows *sql.Rows) error {
+	require.NoError(t, corestore.QueryRows(t.Context(), s.DB, query, []any{table}, func(rows *sql.Rows) error {
 		var name string
 		var column backendColumn
 		if err := rows.Scan(&name, &column.Kind, &column.Required, &column.PrimaryPosition); err != nil {
@@ -286,7 +287,7 @@ func describeBackendColumns(t *testing.T, s *Store, table string) map[string]bac
 func describeBackendForeignKeys(t *testing.T, s *Store, table string) []string {
 	t.Helper()
 	query := `SELECT CAST(id AS TEXT),"from","table","to",on_delete,on_update FROM pragma_foreign_key_list($1) ORDER BY id,seq`
-	if s.postgresSchema != "" {
+	if s.PostgresSchema != "" {
 		query = `SELECT c.oid::text,a.attname,rr.relname,ra.attname,c.confdeltype::text,c.confupdtype::text
    FROM pg_constraint c JOIN pg_class r ON r.oid=c.conrelid JOIN pg_class rr ON rr.oid=c.confrelid
    JOIN LATERAL unnest(c.conkey,c.confkey) WITH ORDINALITY AS k(local_id,remote_id,position) ON true
@@ -296,7 +297,7 @@ func describeBackendForeignKeys(t *testing.T, s *Store, table string) []string {
    ORDER BY c.oid,k.position`
 	}
 	groups := map[string][]string{}
-	require.NoError(t, queryRows(t.Context(), s.db, query, []any{table}, func(rows *sql.Rows) error {
+	require.NoError(t, corestore.QueryRows(t.Context(), s.DB, query, []any{table}, func(rows *sql.Rows) error {
 		var id, from, target, to, onDelete, onUpdate string
 		if err := rows.Scan(&id, &from, &target, &to, &onDelete, &onUpdate); err != nil {
 			return err
@@ -329,7 +330,7 @@ func describeBackendForeignKeys(t *testing.T, s *Store, table string) []string {
 
 func describeBackendIndexes(t *testing.T, s *Store, table string) map[string]backendIndex {
 	t.Helper()
-	if s.postgresSchema != "" {
+	if s.PostgresSchema != "" {
 		return describePostgresIndexes(t, s, table)
 	}
 	type indexHeader struct {
@@ -339,7 +340,7 @@ func describeBackendIndexes(t *testing.T, s *Store, table string) map[string]bac
 		partial bool
 	}
 	var headers []indexHeader
-	require.NoError(t, queryRows(t.Context(), s.db,
+	require.NoError(t, corestore.QueryRows(t.Context(), s.DB,
 		`SELECT name,"unique",origin,partial FROM pragma_index_list($1) WHERE origin<>'pk'`, []any{table}, func(rows *sql.Rows) error {
 			var h indexHeader
 			if err := rows.Scan(&h.name, &h.unique, &h.origin, &h.partial); err != nil {
@@ -351,7 +352,7 @@ func describeBackendIndexes(t *testing.T, s *Store, table string) map[string]bac
 	indexes := map[string]backendIndex{}
 	for _, h := range headers {
 		index := backendIndex{Unique: h.unique, Partial: h.partial}
-		require.NoError(t, queryRows(t.Context(), s.db,
+		require.NoError(t, corestore.QueryRows(t.Context(), s.DB,
 			`SELECT COALESCE(name,'<expression>'),"desc" FROM pragma_index_xinfo($1) WHERE "key"=1 ORDER BY seqno`, []any{h.name}, func(rows *sql.Rows) error {
 				var name string
 				var descending bool
@@ -376,7 +377,7 @@ func describeBackendIndexes(t *testing.T, s *Store, table string) map[string]bac
 func describePostgresIndexes(t *testing.T, s *Store, table string) map[string]backendIndex {
 	t.Helper()
 	indexes := map[string]backendIndex{}
-	require.NoError(t, queryRows(t.Context(), s.db, `
+	require.NoError(t, corestore.QueryRows(t.Context(), s.DB, `
   SELECT ir.relname, i.indisunique, i.indpred IS NOT NULL, c.contype IS NOT NULL,
    COALESCE(a.attname,'<expression>'), (i.indoption[k.position-1] & 1)=1
   FROM pg_index i JOIN pg_class r ON r.oid=i.indrelid JOIN pg_class ir ON ir.oid=i.indexrelid

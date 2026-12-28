@@ -10,6 +10,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -26,11 +30,11 @@ func TestExternalIdentityWritesRemainExportable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newTestStore(t)
 			person := mustPerson(t, s, "Example Person", "operator")
-			identity := PersonExternalIdentity{PersonID: person.PersonID,
+			identity := peoplestore.PersonExternalIdentity{PersonID: person.PersonID,
 				System: "msgvault", ArchiveID: "synthetic", UID: "uid-one", UIDKind: "vcard_uid", UIDState: "current",
 				LastSeenRevision: tc.revision, DisplayNameSnapshot: tc.snapshot}
 			_, err := s.LinkExternalIdentity(t.Context(), identity, person.Revision)
-			require.ErrorIs(t, err, ErrInvalidPerson)
+			require.ErrorIs(t, err, photostore.ErrInvalidPerson)
 			require.NoError(t, s.ExportMetadata(t.Context(), io.Discard))
 
 			identity.LastSeenRevision = new(int64(0))
@@ -45,10 +49,10 @@ func TestCustodianWritesRemainExportable(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	version := seedDocumentPeopleEvent(t, s, "custodian.txt", "a1", nil)
-	request := CustodianRequest{Scope: CustodianScope{Kind: "document", NodeID: version.NodeID, ContentVersionID: version.ID},
+	request := peoplestore.CustodianRequest{Scope: peoplestore.CustodianScope{Kind: "document", NodeID: version.NodeID, ContentVersionID: version.ID},
 		RawLabel: "Records Team", Rank: "primary", Basis: "operator_assigned", SourceRef: "receipt\xff", IfMatchRevision: 1}
 	_, err := s.SetCustodian(t.Context(), request)
-	require.ErrorIs(t, err, ErrInvalidPerson)
+	require.ErrorIs(t, err, photostore.ErrInvalidPerson)
 	require.NoError(t, s.ExportMetadata(t.Context(), io.Discard))
 
 	request.SourceRef = "receipt-é"
@@ -63,37 +67,37 @@ func TestPersonMetadataRoundTrip(t *testing.T) {
 	person, err := source.UpdatePerson(t.Context(), person.PersonID, person.Revision, "Ada Lovelace")
 	require.NoError(t, err)
 	require.Equal(t, "curated", person.State)
-	identity := mustAddIdentity(t, source, person.PersonID, person.Revision, PersonIdentity{
+	identity := mustAddIdentity(t, source, person.PersonID, person.Revision, peoplestore.PersonIdentity{
 		Kind: "email", ValueDisplay: "ada@example.test", Origin: "operator",
 		EvidenceKind: "operator_assertion", EvidenceID: "identity-1", Confidence: "operator_asserted",
 	})
 	person = mustPersonByID(t, source, person.PersonID)
 	require.NoError(t, source.RecordExternalUIDAliases(t.Context(), "msgvault", "synthetic", "person-current", []string{"person-retired"}))
-	mustLinkIdentity(t, source, PersonExternalIdentity{
+	mustLinkIdentity(t, source, peoplestore.PersonExternalIdentity{
 		PersonID: person.PersonID, System: "msgvault", ArchiveID: "synthetic", UID: "person-current",
 		UIDKind: "vcard_uid", UIDState: "current", DisplayNameSnapshot: person.DisplayName,
 	}, person.Revision)
 	person = mustPersonByID(t, source, person.PersonID)
 	version := seedDocumentPeopleEvent(t, source, "metadata.txt", "a1", nil)
-	assignment := mustSetCustodian(t, source, CustodianRequest{Scope: CustodianScope{Kind: "document", NodeID: version.NodeID, ContentVersionID: version.ID},
+	assignment := mustSetCustodian(t, source, peoplestore.CustodianRequest{Scope: peoplestore.CustodianScope{Kind: "document", NodeID: version.NodeID, ContentVersionID: version.ID},
 		PersonID: person.PersonID, RawLabel: person.DisplayName, Rank: "primary", Basis: "operator_assigned", SourceRef: "synthetic", IfMatchRevision: 1})
-	mustAssertPerson(t, source, PersonDocumentAssertion{ContentVersionID: version.ID,
+	mustAssertPerson(t, source, photostore.PersonDocumentAssertion{ContentVersionID: version.ID,
 		PersonID: person.PersonID, Role: "author", Action: "assert", Note: "synthetic", Revision: 1})
-	evidence, err := canonical.Marshal([]PersonCandidateOccurrence{{ContentVersionID: version.ID, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "claim-1"}})
+	evidence, err := canonical.Marshal([]photostore.PersonCandidateOccurrence{{ContentVersionID: version.ID, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "claim-1"}})
 	require.NoError(t, err)
-	require.NoError(t, source.withLogicalTx(t.Context(), func(tx *sql.Tx) error {
-		_, _, err := source.OpenPersonCandidate(t.Context(), tx, PersonMatchCandidate{ActorKey: "name_alias:ada lovelace",
+	require.NoError(t, source.WithLogicalTx(t.Context(), func(tx *sql.Tx) error {
+		_, _, err := source.OpenPersonCandidate(t.Context(), tx, photostore.PersonMatchCandidate{ActorKey: "name_alias:ada lovelace",
 			DisplayName: person.DisplayName, SuggestedPersonID: person.PersonID, Reason: "name_only", Evidence: evidence})
 		return err
 	}))
 	absorbed := mustPerson(t, source, "Grace Hopper", "operator")
-	mustAssertPerson(t, source, PersonDocumentAssertion{ContentVersionID: version.ID,
+	mustAssertPerson(t, source, photostore.PersonDocumentAssertion{ContentVersionID: version.ID,
 		PersonID: absorbed.PersonID, Role: "author", Action: "assert", Note: "merged decision", Revision: 1})
 	mergeOperation := uuid.NewString()
 	mustMergePersons(t, source, person.PersonID, absorbed.PersonID, mergeOperation, person.Revision, absorbed.Revision)
 	person = mustPersonByID(t, source, person.PersonID)
 	splitOperation := uuid.NewString()
-	split := mustSplitPerson(t, source, PersonSplitRequest{PersonID: person.PersonID, OperationID: splitOperation,
+	split := mustSplitPerson(t, source, peoplestore.PersonSplitRequest{PersonID: person.PersonID, OperationID: splitOperation,
 		DisplayName: "Ada Byron", Revision: person.Revision, IdentityIDs: []string{identity.IdentityID}, AssignmentIDs: []string{assignment.AssignmentID}})
 	person = mustPersonByID(t, source, person.PersonID)
 	var data bytes.Buffer
@@ -142,7 +146,7 @@ func TestPersonMetadataRoundTrip(t *testing.T) {
 			case "retire survivor":
 				require.Equal(t, "retired", mustRetirePerson(t, s, personID, current.Revision).State)
 				var aliasReason string
-				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT reason FROM person_aliases WHERE retired_person_id=?`, personID).Scan(&aliasReason))
+				require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT reason FROM person_aliases WHERE retired_person_id=?`, personID).Scan(&aliasReason))
 				require.Equal(t, "deleted", aliasReason)
 			default:
 				survivor := mustPerson(t, s, "Later Survivor", "operator")
@@ -171,16 +175,16 @@ func TestPersonMetadataRoundTrip(t *testing.T) {
 func TestMetadataCustodianScopeRequiresNullUnusedCoordinates(t *testing.T) {
 	t.Parallel()
 	const id = "80000000-0000-4000-8000-000000000001"
-	for _, scope := range []metadataCustodianAssignment{
+	for _, scope := range []peoplestore.MetadataCustodianAssignment{
 		{ScopeKind: "document", NodeID: new(int64(2)), ContentVersionID: new(id), IngestID: new("")},
 		{ScopeKind: "collection", IngestID: new(id), NodeID: new(int64(0))},
 		{ScopeKind: "collection", IngestID: new(id), ContentVersionID: new("")},
 	} {
-		scope.Type, scope.AssignmentID, scope.Revision = metadataCustodianAssignmentType, id, 1
+		scope.Type, scope.AssignmentID, scope.Revision = peoplestore.MetadataCustodianAssignmentType, id, 1
 		scope.RawLabel, scope.RawLabelFolded = "Synthetic", "synthetic"
 		scope.Rank, scope.Basis = "primary", "operator_assigned"
 		scope.RecordedAt = "2024-01-02T03:04:05.000000000Z"
-		require.ErrorContains(t, validateMetadataCustodianAssignment(scope), "scope coordinates")
+		require.ErrorContains(t, peoplestore.ValidateMetadataCustodianAssignment(scope), "scope coordinates")
 	}
 }
 
@@ -192,7 +196,7 @@ func TestPersonMetadataRejectsDuplicateCorruptAndMismatchedAuthority(t *testing.
 	var exported bytes.Buffer
 	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
 
-	duplicate := metadataPerson{Type: metadataPersonType, PersonID: person.PersonID,
+	duplicate := peoplestore.MetadataPerson{Type: peoplestore.MetadataPersonType, PersonID: person.PersonID,
 		DisplayName: person.DisplayName, DisplayNameFolded: person.DisplayNameFolded, Origin: person.Origin,
 		State: person.State, Revision: person.Revision, CreatedAt: person.CreatedAt, UpdatedAt: person.UpdatedAt}
 	corruptID := uuid.NewString()
@@ -200,7 +204,7 @@ func TestPersonMetadataRejectsDuplicateCorruptAndMismatchedAuthority(t *testing.
 	corrupt.PersonID, corrupt.DisplayNameFolded = corruptID, "wrong fold"
 	wrongNode := version.NodeID + 1000
 	personID := person.PersonID
-	wrongScope := metadataCustodianAssignment{Type: metadataCustodianAssignmentType,
+	wrongScope := peoplestore.MetadataCustodianAssignment{Type: peoplestore.MetadataCustodianAssignmentType,
 		AssignmentID: "80000000-0000-4000-8000-000000000001", ScopeKind: "document",
 		NodeID: &wrongNode, ContentVersionID: &version.ID, PersonID: &personID,
 		RawLabel: person.DisplayName, RawLabelFolded: person.DisplayNameFolded,
@@ -226,13 +230,13 @@ func TestPersonMetadataRejectsInvalidCandidateAndAliasBounds(t *testing.T) {
 		source := newTestStore(t)
 		person := mustPerson(t, source, "Synthetic Person", "operator")
 		version, _ := ingestDocumentEventTarget(t, source, "candidate.txt", "c1")
-		occurrences := []PersonCandidateOccurrence{{ContentVersionID: version.ID, Role: "author",
+		occurrences := []photostore.PersonCandidateOccurrence{{ContentVersionID: version.ID, Role: "author",
 			EvidenceKind: "source_metadata", EvidenceID: "claim-1"}}
 		evidence, err := canonical.Marshal(occurrences)
 		require.NoError(t, err)
 		digest := fakeSHA256(evidence)
-		candidate := metadataPersonMatchCandidate{
-			Type: metadataPersonCandidateType, CandidateID: "80000000-0000-4000-8000-000000000001",
+		candidate := photostore.MetadataPersonMatchCandidate{
+			Type: photostore.MetadataPersonCandidateType, CandidateID: "80000000-0000-4000-8000-000000000001",
 			ActorKey: "name_alias:synthetic person", DisplayName: person.DisplayName, Reason: "name_only",
 			EvidenceJSON: evidence, EvidenceSHA256: digest, OccurrenceCount: 1, Revision: 1,
 			State: "superseded", DecidedPersonID: &person.PersonID, CreatedAt: person.CreatedAt,
@@ -247,26 +251,26 @@ func TestPersonMetadataRejectsInvalidCandidateAndAliasBounds(t *testing.T) {
 	t.Run("open candidate queue", func(t *testing.T) {
 		s := newTestStore(t)
 		version, _ := ingestDocumentEventTarget(t, s, "queue.txt", "c2")
-		occurrences := []PersonCandidateOccurrence{{ContentVersionID: version.ID, Role: "author",
+		occurrences := []photostore.PersonCandidateOccurrence{{ContentVersionID: version.ID, Role: "author",
 			EvidenceKind: "source_metadata", EvidenceID: "claim-2"}}
 		evidence, err := canonical.Marshal(occurrences)
 		require.NoError(t, err)
 		digest := fakeSHA256(evidence)
-		mustExec(t, s.db, `WITH RECURSIVE seq(value) AS (
+		mustExec(t, s.DB, `WITH RECURSIVE seq(value) AS (
 			VALUES(1) UNION ALL SELECT value+1 FROM seq WHERE value<?
 		) INSERT INTO person_match_candidates(candidate_id,actor_key,display_name,reason,evidence_json,evidence_sha256,occurrence_count,revision,state,created_at)
 		SELECT printf('80000000-0000-4000-8000-%012x',value),printf('name_alias:synthetic-%d',value),'Synthetic','name_only',?,?,1,1,'open',? FROM seq`,
-			maxOpenPersonCandidates+1, evidence, digest, nowRFC3339())
-		require.ErrorContains(t, validatePersonMetadataState(t.Context(), s.db, vaultrecord.CurrentStorageSchemaVersion), "candidate queue")
+			photostore.MaxOpenPersonCandidates+1, evidence, digest, corestore.NowRFC3339())
+		require.ErrorContains(t, peoplestore.ValidatePersonMetadataState(t.Context(), s.DB, vaultrecord.CurrentStorageSchemaVersion), "candidate queue")
 	})
 
 	t.Run("external UID alias hop limit", func(t *testing.T) {
 		s := newTestStore(t)
-		mustExec(t, s.db, `WITH RECURSIVE seq(value) AS (
+		mustExec(t, s.DB, `WITH RECURSIVE seq(value) AS (
 			VALUES(0) UNION ALL SELECT value+1 FROM seq WHERE value<32
 		) INSERT INTO person_external_uid_aliases(system,archive_id,retired_uid,surviving_uid,observed_at)
-		SELECT 'msgvault','synthetic',printf('uid-%02d',value),printf('uid-%02d',value+1),? FROM seq`, nowRFC3339())
-		require.ErrorContains(t, validatePersonMetadataState(t.Context(), s.db, vaultrecord.CurrentStorageSchemaVersion), "hop limit")
+		SELECT 'msgvault','synthetic',printf('uid-%02d',value),printf('uid-%02d',value+1),? FROM seq`, corestore.NowRFC3339())
+		require.ErrorContains(t, peoplestore.ValidatePersonMetadataState(t.Context(), s.DB, vaultrecord.CurrentStorageSchemaVersion), "hop limit")
 	})
 }
 
@@ -276,14 +280,14 @@ func TestPersonAndPackageCustodiansMetadataRoundTrip(t *testing.T) {
 	ctx := t.Context()
 	pkg, node := seedReceivedPackage(t, source, "person-restore")
 	commitReceivedLabel(t, source, pkg, node.CurrentVersionID, "PER000001")
-	recordKey, err := PackageRecordKey("VOL001.dat", 1, "DOC-A")
+	recordKey, err := productionstore.PackageRecordKey("VOL001.dat", 1, "DOC-A")
 	require.NoError(t, err)
 	person := mustPerson(t, source, "Synthetic Custodian", "operator")
-	for _, scope := range []CustodianScope{
+	for _, scope := range []peoplestore.CustodianScope{
 		{Kind: "package", PackageID: pkg.PackageID},
 		{Kind: "package", PackageID: pkg.PackageID, PackageRecordID: recordKey, HasPackageRecordID: true},
 	} {
-		mustSetCustodian(t, source, CustodianRequest{Scope: scope, PersonID: person.PersonID,
+		mustSetCustodian(t, source, peoplestore.CustodianRequest{Scope: scope, PersonID: person.PersonID,
 			RawLabel: person.DisplayName, Rank: "primary", Basis: "package_column", SourceRef: "Custodian", IfMatchRevision: 1})
 	}
 	var exported bytes.Buffer
@@ -305,7 +309,7 @@ func TestPersonAndPackageCustodiansMetadataRoundTrip(t *testing.T) {
 	require.NoError(t, target.ImportMetadata(ctx, bytes.NewReader(exported.Bytes())))
 	got := mustPersonByID(t, target, person.PersonID)
 	require.Equal(t, person, got)
-	for _, scope := range []CustodianScope{
+	for _, scope := range []peoplestore.CustodianScope{
 		{Kind: "package", PackageID: pkg.PackageID, HasPackageRecordID: true},
 		{Kind: "package", PackageID: pkg.PackageID, PackageRecordID: recordKey, HasPackageRecordID: true},
 	} {
@@ -317,22 +321,22 @@ func TestPersonAndPackageCustodiansMetadataRoundTrip(t *testing.T) {
 	var repeated bytes.Buffer
 	require.NoError(t, target.ExportMetadata(ctx, &repeated))
 	require.Equal(t, exported.Bytes(), repeated.Bytes())
-	mustExec(t, target.db, `UPDATE custodian_assignments SET package_record_id='missing' WHERE package_record_id=?`, recordKey)
+	mustExec(t, target.DB, `UPDATE custodian_assignments SET package_record_id='missing' WHERE package_record_id=?`, recordKey)
 	require.ErrorContains(t, target.ExportMetadata(ctx, &bytes.Buffer{}), "custodian scope authority")
 }
 
 func TestCustodianPackageScopeRequiresExplicitExistingRecord(t *testing.T) {
 	t.Parallel()
-	require.Error(t, validateCustodianScope(CustodianScope{Kind: "package", PackageID: "package-a", PackageRecordID: "record-a"}))
+	require.Error(t, peoplestore.ValidateCustodianScope(peoplestore.CustodianScope{Kind: "package", PackageID: "package-a", PackageRecordID: "record-a"}))
 	s := newTestStore(t)
-	request := CustodianRequest{Scope: CustodianScope{Kind: "package", PackageID: "missing"},
+	request := peoplestore.CustodianRequest{Scope: peoplestore.CustodianScope{Kind: "package", PackageID: "missing"},
 		RawLabel: "Synthetic", Rank: "primary", Basis: "package_column", IfMatchRevision: 1}
 	_, err := s.SetCustodian(t.Context(), request)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	pkg, _ := seedReceivedPackage(t, s, "scope-validation")
 	request.Scope.PackageID = pkg.PackageID
 	request.Scope.PackageRecordID = "missing"
 	request.Scope.HasPackageRecordID = true
 	_, err = s.SetCustodian(t.Context(), request)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }

@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -20,20 +21,20 @@ func TestNodeProvenanceReturnsStableBoundedHistory(t *testing.T) {
 	require.True(t, added)
 
 	var originalIdentity string
-	require.NoError(t, s.db.QueryRowContext(ctx,
+	require.NoError(t, s.DB.QueryRowContext(ctx,
 		`SELECT identity FROM provenance WHERE node_id=?`, node.ID,
 	).Scan(&originalIdentity))
-	successorIngest, err := newUUIDv4()
+	successorIngest, err := corestore.NewUUIDv4()
 	require.NoError(t, err)
 	successorMTime := "2026-07-01T12:00:00.000000000Z"
-	successor := metadataProvenance{
+	successor := corestore.MetadataProvenance{
 		Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: successorIngest,
 		OriginalPath: "/corrected/report.txt", OriginalMTime: &successorMTime,
 		Supersedes: &originalIdentity,
 	}
-	successor.Identity, err = provenanceIdentity(successor)
+	successor.Identity, err = corestore.ProvenanceIdentity(successor)
 	require.NoError(t, err)
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO ingests(id,started_at,source_kind,source_desc)
 			VALUES(?,?,?,?)`, successorIngest, "2099-01-01T00:00:00.000000000Z",
 			"watch", "agent-sessions"); err != nil {
@@ -76,9 +77,9 @@ func TestNodeProvenanceRejectsDirectoriesAndInvalidPages(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	_, err := s.NodeProvenance(t.Context(), s.RootID(), 10, 0)
-	require.ErrorIs(t, err, ErrNotFile)
+	require.ErrorIs(t, err, corestore.ErrNotFile)
 	_, err = s.NodeProvenance(t.Context(), 99999, 10, 0)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.NodeProvenance(t.Context(), s.RootID(), 0, 0)
 	require.ErrorContains(t, err, "limit")
 	_, err = s.NodeProvenance(t.Context(), s.RootID(), 10, -1)

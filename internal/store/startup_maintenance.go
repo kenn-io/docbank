@@ -194,7 +194,7 @@ func applyCriticalSchema(ctx context.Context, tx *sql.Tx) error {
 }
 
 func (s *Store) missingNonUniqueIndexStmts(ctx context.Context) ([]schemaIndexStmt, error) {
-	if s.postgresSchema != "" {
+	if s.PostgresSchema != "" {
 		return nil, nil
 	}
 	parsed := currentParsedSchema()
@@ -202,7 +202,7 @@ func (s *Store) missingNonUniqueIndexStmts(ctx context.Context) ([]schemaIndexSt
 		return nil, nil
 	}
 	existing := make(map[string]struct{}, len(parsed.nonUniqueIndexes))
-	if err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+	if err := s.WithReadTx(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='index'`)
 		if err != nil {
 			return fmt.Errorf("reading existing sqlite indexes: %w", err)
@@ -245,7 +245,7 @@ func (s *Store) MissingNonUniqueIndexes(ctx context.Context) ([]string, error) {
 // CleanupStaleUpgradeFiles removes leftover released-schema upgrade staging
 // files beside a current-schema SQLite database.
 func (s *Store) CleanupStaleUpgradeFiles() error {
-	if s.postgresSchema != "" || s.path == "" {
+	if s.PostgresSchema != "" || s.path == "" {
 		return nil
 	}
 	return cleanupStaleUpgradeFiles(s.path)
@@ -270,7 +270,7 @@ func (s *Store) EnsureNonUniqueIndexes(
 			return created, err
 		}
 		if err := mutate(ctx, func() error {
-			return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				if _, execErr := tx.ExecContext(ctx, idx.sql); execErr != nil {
 					return fmt.Errorf("creating index %s: %w", idx.name, execErr)
 				}

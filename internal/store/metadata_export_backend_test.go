@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func checkMetadataExportRecovery(t *testing.T, open func(*testing.T) *Store) {
@@ -76,7 +77,7 @@ func checkMetadataSnapshotPinnedPostgres(t *testing.T) {
 	require.Equal(t, before.Bytes(), pinned.Bytes())
 	require.Equal(t, pinned.Bytes(), backup.Bytes())
 	var retained int
-	require.NoError(t, snapshot.QueryRowContext(ctx, BackupBlobAuthorityCTE()+`SELECT COUNT(*) FROM backup_authorized_blobs`).Scan(&retained))
+	require.NoError(t, snapshot.QueryRowContext(ctx, corestore.BackupBlobAuthorityCTE()+`SELECT COUNT(*) FROM backup_authorized_blobs`).Scan(&retained))
 	require.Equal(t, 1, retained)
 	require.NoError(t, s.ExportMetadata(ctx, &after))
 	require.NotEqual(t, pinned.Bytes(), after.Bytes())
@@ -110,10 +111,10 @@ func checkMetadataBackupAuthority(t *testing.T, open func(*testing.T) *Store) {
 	file := mustFile(t, s, s.RootID(), "retained.txt", fakeHash("b1"), 5, "text/plain")
 	staged := fakeHash("b2")
 	require.NoError(t, s.RecordRenditionBlob(ctx, staged, 7,
-		BlobPhysical{Encoding: "raw", StoredBytes: 7, PackEligible: true, Created: true}))
+		corestore.BlobPhysical{Encoding: "raw", StoredBytes: 7, PackEligible: true, Created: true}))
 	// The same staging mechanism must not hide bytes retained by a document.
 	require.NoError(t, s.RecordRenditionBlob(ctx, file.BlobHash, 5,
-		BlobPhysical{Encoding: "raw", StoredBytes: 5, PackEligible: true, Created: true}))
+		corestore.BlobPhysical{Encoding: "raw", StoredBytes: 5, PackEligible: true, Created: true}))
 	snapshot, err := s.BeginMetadataSnapshot(ctx)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, snapshot.Close()) }()
@@ -169,7 +170,7 @@ func checkMetadataExportFailures(t *testing.T, open func(*testing.T) *Store) {
 	require.ErrorIs(t, s.ExportMetadata(ctx, io.Discard), context.Canceled)
 	writeErr := errors.New("metadata destination unavailable")
 	require.ErrorIs(t, s.ExportMetadata(t.Context(), failedMetadataWriter{writeErr}), writeErr)
-	require.Zero(t, s.db.Stats().InUse)
+	require.Zero(t, s.DB.Stats().InUse)
 	// Closing a failed snapshot releases its connection without closing the
 	// Store's caller-owned pool or leaving a transaction behind.
 	mustDir(t, s, s.RootID(), "after-failure")

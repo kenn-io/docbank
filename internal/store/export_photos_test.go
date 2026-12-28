@@ -12,6 +12,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -31,11 +35,11 @@ func TestPhotoExportPlanRetainsAndRechecksCapturedAuthority(t *testing.T) {
 	inputs, err := s.ExportPhotoInputs(ctx, "owner", r)
 	require.NoError(t, err)
 	require.Len(t, inputs, 1)
-	a := PreparedPhotoExport{Input: inputs[0], Receipt: bundle.PhotoRenderReceipt{Version: bundle.PhotoRenderReceiptVersion, Profile: r.PhotoRender.Canonical(), Source: m, Width: 10, Height: 20, EmbeddedPreview: true}, SHA256: fakeHash("b3"), Size: 99, Physical: BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 99, Created: true}}
+	a := productionstore.PreparedPhotoExport{Input: inputs[0], Receipt: bundle.PhotoRenderReceipt{Version: bundle.PhotoRenderReceiptVersion, Profile: r.PhotoRender.Canonical(), Source: m, Width: 10, Height: 20, EmbeddedPreview: true}, SHA256: fakeHash("b3"), Size: 99, Physical: corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 99, Created: true}}
 	asset, err := s.PhotoAssetForNode(ctx, n.ID)
 	require.NoError(t, err)
 	rating := 4
-	_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: asset.Files[0].Revision, Patch: vaultrecord.PhotoAuthoredPatch{Rating: &rating}}})
+	_, err = editPhotoAuthored(ctx, s, []photostore.PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: asset.Files[0].Revision, Patch: vaultrecord.PhotoAuthoredPatch{Rating: &rating}}})
 	require.NoError(t, err)
 	pinnedRequest := r
 	pinnedRequest.SourceID, pinnedRequest.MemberHash = pinnedSource.ID, pinnedSource.MemberHash
@@ -43,17 +47,17 @@ func TestPhotoExportPlanRetainsAndRechecksCapturedAuthority(t *testing.T) {
 	require.ErrorIs(t, err, bundle.ErrConflict)
 	require.ErrorContains(t, err, fmt.Sprintf("photo %d", n.ID))
 	require.ErrorContains(t, err, n.Name)
-	_, err = s.SealPhotoExportPlan(ctx, "owner", r, []PreparedPhotoExport{a})
+	_, err = s.SealPhotoExportPlan(ctx, "owner", r, []productionstore.PreparedPhotoExport{a})
 	require.ErrorIs(t, err, bundle.ErrConflict)
 	require.ErrorContains(t, err, fmt.Sprintf("photo %d", n.ID))
 	require.ErrorContains(t, err, n.Name)
 	var roots int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM export_role_roots`).Scan(&roots))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM export_role_roots`).Scan(&roots))
 	require.Zero(t, roots)
 	inputs, err = s.ExportPhotoInputs(ctx, "owner", r)
 	require.NoError(t, err)
 	a.Input = inputs[0]
-	plan, err := s.SealPhotoExportPlan(ctx, "owner", r, []PreparedPhotoExport{a})
+	plan, err := s.SealPhotoExportPlan(ctx, "owner", r, []productionstore.PreparedPhotoExport{a})
 	require.NoError(t, err)
 	preview, err := s.ExportPlanPreview(ctx, "owner", plan.ID)
 	require.NoError(t, err)
@@ -70,7 +74,7 @@ func TestPhotoExportPlanRetainsAndRechecksCapturedAuthority(t *testing.T) {
 	_, _, err = s.ExportPlanReplay(ctx, "owner", changed)
 	require.ErrorIs(t, err, bundle.ErrConflict)
 	_, _, err = s.ExportPlanReplay(ctx, "other", r)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	var metadata, backup bytes.Buffer
 	require.NoError(t, s.ExportMetadata(ctx, &metadata))
 	snapshot, err := s.BeginMetadataSnapshot(ctx)
@@ -80,22 +84,22 @@ func TestPhotoExportPlanRetainsAndRechecksCapturedAuthority(t *testing.T) {
 	for _, data := range [][]byte{metadata.Bytes(), backup.Bytes()} {
 		restored := restoreMetadata(t, data)
 		_, err = restored.ExportPlan(ctx, "owner", plan.ID)
-		require.ErrorIs(t, err, ErrNotFound)
-		restoredPlan, err := loadExportPlan(t.Context(), restored.db, plan.ID)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
+		restoredPlan, err := productionstore.LoadExportPlan(t.Context(), restored.DB, plan.ID)
 		require.NoError(t, err)
 		require.Equal(t, plan, restoredPlan)
-		role, err := a.role()
+		role, err := a.Role()
 		require.NoError(t, err)
 		var docs []bundle.Document
 		require.NoError(t, restored.WalkExportDocuments(t.Context(), plan.ID, func(d bundle.Document) error { docs = append(docs, d); return nil }))
 		require.Len(t, docs, 1)
 		require.Equal(t, m, docs[0].Member)
 		require.Equal(t, []bundle.Role{role}, docs[0].Roles)
-		fingerprint, err := exportPlanFingerprint(t.Context(), restored.db, restoredPlan)
+		fingerprint, err := productionstore.ExportPlanFingerprint(t.Context(), restored.DB, restoredPlan)
 		require.NoError(t, err)
 		require.Equal(t, plan.Fingerprint, fingerprint)
 		var restoredRoots int
-		require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT count(*) FROM export_role_roots WHERE plan_id=? AND blob_hash=?`, plan.ID, a.SHA256).Scan(&restoredRoots))
+		require.NoError(t, restored.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM export_role_roots WHERE plan_id=? AND blob_hash=?`, plan.ID, a.SHA256).Scan(&restoredRoots))
 		require.Equal(t, 1, restoredRoots)
 	}
 	// Tags change pixels' metadata snapshot even when the source bytes remain the same.
@@ -109,7 +113,7 @@ func TestPhotoExportPlanRetainsAndRechecksCapturedAuthority(t *testing.T) {
 	inputs, err = s.ExportPhotoInputs(ctx, "owner", r)
 	require.NoError(t, err)
 	require.Equal(t, []string{"shared"}, inputs[0].Keywords)
-	_, err = s.SealPhotoExportPlan(ctx, "owner", r, []PreparedPhotoExport{a})
+	_, err = s.SealPhotoExportPlan(ctx, "owner", r, []productionstore.PreparedPhotoExport{a})
 	require.ErrorIs(t, err, bundle.ErrConflict)
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
 	asset, err = s.PhotoAssetForNode(ctx, n.ID)
@@ -122,7 +126,7 @@ func TestPhotoExportPlanRetainsAndRechecksCapturedAuthority(t *testing.T) {
 	require.ErrorContains(t, err, "photo "+asset.ID)
 	token, _, err := s.UnlockPhotoHidden(ctx, "synthetic-passcode")
 	require.NoError(t, err)
-	unlocked := WithPhotoHiddenToken(ctx, token)
+	unlocked := photostore.WithPhotoHiddenToken(ctx, token)
 	members, _, err := s.ResolvePhotoExportMembers(unlocked, bundle.PhotoExportSelection{Hidden: true, AssetIDs: []string{asset.ID}, Query: snapshotTestQuery(t, `{ "sort": { "field": "name", "direction": "asc" } }`)})
 	require.NoError(t, err)
 	source, err = s.CreateExportSource(unlocked, "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: members}, nil)
@@ -131,21 +135,21 @@ func TestPhotoExportPlanRetainsAndRechecksCapturedAuthority(t *testing.T) {
 	inputs, err = s.ExportPhotoInputs(unlocked, "owner", r)
 	require.NoError(t, err)
 	a.Input, a.Receipt.Source = inputs[0], members[0]
-	plan, err = s.SealPhotoExportPlan(unlocked, "owner", r, []PreparedPhotoExport{a})
+	plan, err = s.SealPhotoExportPlan(unlocked, "owner", r, []productionstore.PreparedPhotoExport{a})
 	require.NoError(t, err)
 	r.OperationID = uuid.New().String()
 	require.NoError(t, s.LockPhotoHidden(ctx))
-	_, err = s.SealPhotoExportPlan(unlocked, "owner", r, []PreparedPhotoExport{a})
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	_, err = s.SealPhotoExportPlan(unlocked, "owner", r, []productionstore.PreparedPhotoExport{a})
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	require.NotContains(t, err.Error(), n.Name)
 	_, err = s.ExportPhotoInputs(unlocked, "owner", r)
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	require.NotContains(t, err.Error(), n.Name)
 	_, err = s.ExportPlan(ctx, "owner", plan.ID)
 	require.NoError(t, err)
 	token, _, err = s.UnlockPhotoHidden(ctx, "synthetic-passcode")
 	require.NoError(t, err)
-	unlocked = WithPhotoHiddenToken(ctx, token)
+	unlocked = photostore.WithPhotoHiddenToken(ctx, token)
 	for _, hidden := range []bool{false, true} {
 		asset, err = s.PhotoAssetForNode(unlocked, n.ID)
 		require.NoError(t, err)
@@ -165,7 +169,7 @@ func TestPhotoExportPlanRetainsAndRechecksCapturedAuthority(t *testing.T) {
 		_, err = s.ExportPhotoInputs(unlocked, "owner", r)
 		require.ErrorIs(t, err, bundle.ErrConflict)
 		require.ErrorContains(t, err, "left the selected scope")
-		_, err = s.SealPhotoExportPlan(unlocked, "owner", r, []PreparedPhotoExport{a})
+		_, err = s.SealPhotoExportPlan(unlocked, "owner", r, []productionstore.PreparedPhotoExport{a})
 		require.ErrorIs(t, err, bundle.ErrConflict)
 		require.ErrorContains(t, err, "left the selected scope")
 	}
@@ -176,9 +180,9 @@ func TestPhotoExportResolvesCompleteScopeAndSelectedDisplayMembers(t *testing.T)
 	s := newTestStore(t)
 	ctx := t.Context()
 	var selected []string
-	for index := range MaxDocumentCatalogPageSize + 1 {
+	for index := range querystore.MaxDocumentCatalogPageSize + 1 {
 		n := browsePhotoNode(t, s, fmt.Sprintf("frame-%04d.jpg", index), fakeHash("a4"), "image/jpeg")
-		if index == MaxDocumentCatalogPageSize {
+		if index == querystore.MaxDocumentCatalogPageSize {
 			a := mustAssetOf(t, s, n.ID)
 			selected = []string{a.ID}
 		}
@@ -197,29 +201,29 @@ func TestPhotoExportResolvesCompleteScopeAndSelectedDisplayMembers(t *testing.T)
 	selection.Query.Filters.AssetIDs = []string{uuid.New().String()}
 	_, _, err = s.ResolvePhotoExportMembers(ctx, selection)
 	require.ErrorIs(t, err, bundle.ErrConflict)
-	require.ErrorContains(t, err, fmt.Sprintf("photo %d (frame-%04d.jpg)", members[0].NodeID, MaxDocumentCatalogPageSize))
+	require.ErrorContains(t, err, fmt.Sprintf("photo %d (frame-%04d.jpg)", members[0].NodeID, querystore.MaxDocumentCatalogPageSize))
 	selection.Query.Filters.AssetIDs = nil
 	selection.Query.Filters.CollapseDuplicates = true
 	_, _, err = s.ResolvePhotoExportMembers(ctx, selection)
 	require.ErrorIs(t, err, bundle.ErrConflict)
-	require.ErrorContains(t, err, fmt.Sprintf("photo %d (frame-%04d.jpg)", members[0].NodeID, MaxDocumentCatalogPageSize))
+	require.ErrorContains(t, err, fmt.Sprintf("photo %d (frame-%04d.jpg)", members[0].NodeID, querystore.MaxDocumentCatalogPageSize))
 	selection.Query.Filters.CollapseDuplicates = false
 	selection.Query.Text = "name:frame-0000.jpg"
 	_, _, err = s.ResolvePhotoExportMembers(ctx, selection)
 	require.ErrorIs(t, err, bundle.ErrConflict)
-	require.ErrorContains(t, err, fmt.Sprintf("photo %d (frame-%04d.jpg)", members[0].NodeID, MaxDocumentCatalogPageSize))
+	require.ErrorContains(t, err, fmt.Sprintf("photo %d (frame-%04d.jpg)", members[0].NodeID, querystore.MaxDocumentCatalogPageSize))
 	mustTrash(t, s, members[0].NodeID, members[0].Revision)
 	selection.Query.Text = ""
 	_, _, err = s.ResolvePhotoExportMembers(ctx, selection)
 	require.ErrorIs(t, err, bundle.ErrConflict)
-	require.ErrorContains(t, err, fmt.Sprintf("photo %d (frame-%04d.jpg)", members[0].NodeID, MaxDocumentCatalogPageSize))
+	require.ErrorContains(t, err, fmt.Sprintf("photo %d (frame-%04d.jpg)", members[0].NodeID, querystore.MaxDocumentCatalogPageSize))
 	selection.AssetIDs = []string{uuid.New().String()}
 	_, _, err = s.ResolvePhotoExportMembers(ctx, selection)
 	require.ErrorIs(t, err, bundle.ErrConflict)
 	require.ErrorContains(t, err, "photo "+selection.AssetIDs[0])
 	selection.Hidden = true
 	_, _, err = s.ResolvePhotoExportMembers(ctx, selection)
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 }
 
 func TestPhotoExportRejectsNonDisplayMember(t *testing.T) {
@@ -227,7 +231,7 @@ func TestPhotoExportRejectsNonDisplayMember(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	asset := authoredPair(t, s)
-	file := fileByRole(asset.Files, PhotoRoleImage)
+	file := fileByRole(asset.Files, photostore.PhotoRoleImage)
 	n := mustNode(t, s, file.NodeID)
 	m := bundle.Member{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}
 	source, err := s.CreateExportSource(ctx, "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: []bundle.Member{m}}, nil)
@@ -248,7 +252,7 @@ func TestPhotoExportSourceRejectsDuplicateAssetIDsBeforeReservation(t *testing.T
 	})
 	require.ErrorIs(t, err, bundle.ErrConflict)
 	var count int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM export_sources`).Scan(&count))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM export_sources`).Scan(&count))
 	require.Zero(t, count)
 }
 
@@ -262,7 +266,7 @@ func TestPhotoExportCancellationAndPlanOptionValidation(t *testing.T) {
 	request := bundle.PlanRequest{Roles: []bundle.RolePolicy{{Role: "photo_rendered"}}, PhotoRender: &bundle.PhotoRenderProfile{Format: "png", RemoveGPS: true}}
 	for _, policy := range []string{"", "preserve", "collapse_exact_content"} {
 		request.DuplicatePolicy = policy
-		err = validatePhotoPlanRequest(&request)
+		err = productionstore.ValidatePhotoPlanRequest(&request)
 		if policy == "collapse_exact_content" {
 			require.ErrorIs(t, err, bundle.ErrConflict)
 		} else {
@@ -272,7 +276,7 @@ func TestPhotoExportCancellationAndPlanOptionValidation(t *testing.T) {
 	}
 	request.DuplicatePolicy = ""
 	request.VolumeLimits = &bundle.VolumeLimits{Roles: 1, RoleBytes: 1024}
-	require.ErrorIs(t, validatePhotoPlanRequest(&request), bundle.ErrConflict)
+	require.ErrorIs(t, productionstore.ValidatePhotoPlanRequest(&request), bundle.ErrConflict)
 }
 
 func TestPhotoExportPreparationAdmissionAndExportCapacity(t *testing.T) {
@@ -314,7 +318,7 @@ func TestPhotoExportInputCaptureBoundsKeywordsWithoutWaitingForWriter(t *testing
 	m := bundle.Member{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}
 	source, err := s.CreateExportSource(ctx, "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: []bundle.Member{m}}, nil)
 	require.NoError(t, err)
-	tags, err := s.writeDB.BeginTx(ctx, nil)
+	tags, err := s.WriteDB.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer func() { _ = tags.Rollback() }()
 	const keywordCount = 32
@@ -326,7 +330,7 @@ func TestPhotoExportInputCaptureBoundsKeywordsWithoutWaitingForWriter(t *testing
 		require.NoError(t, err)
 	}
 	require.NoError(t, tags.Commit())
-	writer, err := s.writeDB.BeginTx(ctx, nil)
+	writer, err := s.WriteDB.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer func() { _ = writer.Rollback() }()
 	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -341,7 +345,7 @@ func TestPhotoExportInputCaptureBoundsKeywordsWithoutWaitingForWriter(t *testing
 	require.NoError(t, err)
 	require.Len(t, inputs[0].Keywords, keywordCount)
 	require.NoError(t, writer.Rollback())
-	tag := mustTag(t, s, strings.Repeat("x", maxPhotoExportKeywordBytes))
+	tag := mustTag(t, s, strings.Repeat("x", photostore.MaxPhotoExportKeywordBytes))
 	mustAssignTag(t, s, tag.ID, n.ID, n.Revision)
 	_, err = s.ExportPhotoInputs(ctx, "owner", request)
 	require.ErrorIs(t, err, bundle.ErrLimit)

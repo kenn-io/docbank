@@ -9,6 +9,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestDuplicatesFindsOnlyLiveCurrentContent(t *testing.T) {
@@ -51,7 +54,7 @@ func TestDuplicatesFindsOnlyLiveCurrentContent(t *testing.T) {
 	assert.Zero(t, page.Total)
 	assert.Zero(t, page.TotalReferences)
 
-	refs, total, err := s.ContentReferencesByHash(ctx, duplicateHash, 10, 0, ContentReferenceOptions{})
+	refs, total, err := s.ContentReferencesByHash(ctx, duplicateHash, 10, 0, processingstore.ContentReferenceOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, 2, total, "the historical content lookup remains unchanged")
 	assert.Contains(t, duplicateReferenceVersionIDs(refs), historicalVersion)
@@ -67,7 +70,7 @@ func TestDuplicatesFindsOnlyLiveCurrentContent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, page.Items)
 	assert.Zero(t, page.TotalReferences)
-	refs, total, err = s.ContentReferencesByHash(ctx, duplicateHash, 10, 0, ContentReferenceOptions{})
+	refs, total, err = s.ContentReferencesByHash(ctx, duplicateHash, 10, 0, processingstore.ContentReferenceOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, 3, total)
 	assert.Contains(t, duplicateReferenceNodeIDs(refs), first.ID)
@@ -84,14 +87,14 @@ func TestDuplicateGroupByHashUsesExactLiveCurrentRelation(t *testing.T) {
 	group, err := s.DuplicateGroupByHash(ctx, hash, 12)
 	require.NoError(t, err)
 	require.Equal(t, 2, group.ReferenceCount)
-	refs := make([]ContentReference, 0, len(group.References))
+	refs := make([]processingstore.ContentReference, 0, len(group.References))
 	for _, reference := range group.References {
 		refs = append(refs, reference.Reference)
 	}
 	require.Equal(t, []int64{first.ID, second.ID}, duplicateReferenceNodeIDs(refs))
 
 	_, err = s.DuplicateGroupByHash(ctx, fakeHash("5678"), 12)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestDuplicateReferencesKeepCurrentVersionMetadata(t *testing.T) {
@@ -101,7 +104,7 @@ func TestDuplicateReferencesKeepCurrentVersionMetadata(t *testing.T) {
 	hash := fakeHash("74")
 	first := mustFile(t, s, s.RootID(), "original.txt", hash, 12, "text/plain")
 	original := first.CurrentVersionID
-	require.NoError(t, s.RecordVerifiedBlobChecksum(ctx, BlobChecksumRecord{
+	require.NoError(t, s.RecordVerifiedBlobChecksum(ctx, corestore.BlobChecksumRecord{
 		BlobSHA256: hash, MD5: "0123456789abcdef0123456789abcdef",
 	}))
 	first, _ = mustReplace(t, s, first.ID, first.Revision,
@@ -116,7 +119,7 @@ func TestDuplicateReferencesKeepCurrentVersionMetadata(t *testing.T) {
 	group, err := s.DuplicateGroupByHash(ctx, hash, 12)
 	require.NoError(t, err)
 	require.Len(t, group.References, 2)
-	assert.Equal(t, ContentReference{
+	assert.Equal(t, processingstore.ContentReference{
 		Node: first, Version: version, Path: "/nested/review/renamed.txt", IsCurrent: true,
 	}, group.References[0].Reference)
 	assert.NotEqual(t, first.Revision, version.NodeRevision)
@@ -130,7 +133,7 @@ func TestDuplicateCollectionPreviewCountsAtLimit(t *testing.T) {
 	hash := fakeHash("34")
 	first := mustFile(t, s, s.RootID(), "first.txt", hash, 12, "text/plain")
 	second := mustFile(t, s, s.RootID(), "second.txt", hash, 12, "text/plain")
-	all := make([]DuplicateCollection, 0)
+	all := make([]querystore.DuplicateCollection, 0)
 	for _, count := range []int{0, 1, 16, 17, 33} {
 		t.Run(fmt.Sprintf("memberships=%d", count), func(t *testing.T) {
 			for len(all) < count {
@@ -143,15 +146,15 @@ func TestDuplicateCollectionPreviewCountsAtLimit(t *testing.T) {
 				require.NoError(t, err)
 				addCollectionMembership(t, s, run, first.ID,
 					fmt.Sprintf("/synthetic/source-%02d.txt", index), nil)
-				all = append(all, DuplicateCollection{ID: run.ID(), Label: label})
+				all = append(all, querystore.DuplicateCollection{ID: run.ID(), Label: label})
 			}
-			want := append([]DuplicateCollection{}, all...)
+			want := append([]querystore.DuplicateCollection{}, all...)
 			sort.Slice(want, func(i, j int) bool { return want[i].ID < want[j].ID })
 			want = want[:min(count, 16)]
 			group, err := s.DuplicateGroupByHash(ctx, hash, 12)
 			require.NoError(t, err)
 			require.Len(t, group.References, 2)
-			refs := make(map[int64]DuplicateReference)
+			refs := make(map[int64]querystore.DuplicateReference)
 			for _, ref := range group.References {
 				refs[ref.Reference.Node.ID] = ref
 			}
@@ -194,7 +197,7 @@ func TestDuplicateReferencesExposeActiveOperationalCollections(t *testing.T) {
 	superseded := mustIngestRun(t, s, "cli", "Superseded import")
 	addCollectionMembership(t, s, superseded, first.ID, "/synthetic/old.txt", nil)
 	var prior string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT identity FROM provenance
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT identity FROM provenance
 		WHERE ingest_id=? AND node_id=?`, superseded.ID(), first.ID).Scan(&prior))
 	correction, err := s.BeginIngestWithLabel(ctx, "cli", "Corrected import", new("Corrected"))
 	require.NoError(t, err)
@@ -206,7 +209,7 @@ func TestDuplicateReferencesExposeActiveOperationalCollections(t *testing.T) {
 	page, err := s.Duplicates(ctx, 10, 0)
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
-	var got DuplicateReference
+	var got querystore.DuplicateReference
 	for _, ref := range page.Items[0].References {
 		if ref.Reference.Node.ID == first.ID {
 			got = ref
@@ -232,8 +235,8 @@ func TestDuplicateReferencesAndCollectionsAreBounded(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	hash := fakeHash("44")
-	nodes := make([]Node, 17)
-	otherNodes := make([]Node, 17)
+	nodes := make([]corestore.Node, 17)
+	otherNodes := make([]corestore.Node, 17)
 	for index := range nodes {
 		nodes[index] = mustFile(t, s, s.RootID(), fmt.Sprintf("copy-%02d.txt", index),
 			hash, 5, "text/plain")
@@ -242,14 +245,14 @@ func TestDuplicateReferencesAndCollectionsAreBounded(t *testing.T) {
 	}
 
 	base := time.Date(2026, time.September, 11, 12, 0, 0, 0, time.UTC)
-	early := base.Add(time.Nanosecond).Format(timestampLayout)
-	tied := base.Add(2 * time.Nanosecond).Format(timestampLayout)
-	later := base.Add(3 * time.Nanosecond).Format(timestampLayout)
+	early := base.Add(time.Nanosecond).Format(corestore.TimestampLayout)
+	tied := base.Add(2 * time.Nanosecond).Format(corestore.TimestampLayout)
+	later := base.Add(3 * time.Nanosecond).Format(corestore.TimestampLayout)
 	for _, node := range nodes {
-		mustExec(t, s.db, `UPDATE nodes SET modified_at=? WHERE id=?`, later, node.ID)
+		mustExec(t, s.DB, `UPDATE nodes SET modified_at=? WHERE id=?`, later, node.ID)
 	}
-	mustExec(t, s.db, `UPDATE nodes SET modified_at=? WHERE id=?`, early, nodes[2].ID)
-	mustExec(t, s.db, `UPDATE nodes SET modified_at=? WHERE id IN (?,?)`,
+	mustExec(t, s.DB, `UPDATE nodes SET modified_at=? WHERE id=?`, early, nodes[2].ID)
+	mustExec(t, s.DB, `UPDATE nodes SET modified_at=? WHERE id IN (?,?)`,
 		tied, nodes[1].ID, nodes[3].ID)
 
 	collectionIDs := make([]string, 17)
@@ -299,7 +302,7 @@ func TestDuplicatesPagesGroupsByHashWithExactTotals(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	hashes := []string{fakeHash("c3"), fakeHash("a1"), fakeHash("b2")}
-	memberships := make(map[int64]DuplicateCollection)
+	memberships := make(map[int64]querystore.DuplicateCollection)
 	for index, hash := range hashes {
 		label := new(fmt.Sprintf("Collection %d", index))
 		run, err := s.BeginIngestWithLabel(ctx, "cli", "Synthetic group", label)
@@ -309,7 +312,7 @@ func TestDuplicatesPagesGroupsByHashWithExactTotals(t *testing.T) {
 				fmt.Sprintf("group-%d-copy-%d.txt", index, replica), hash, int64(index+1), "text/plain")
 			if replica == 0 {
 				addCollectionMembership(t, s, run, node.ID, "/synthetic/source.txt", nil)
-				memberships[node.ID] = DuplicateCollection{ID: run.ID(), Label: label}
+				memberships[node.ID] = querystore.DuplicateCollection{ID: run.ID(), Label: label}
 			}
 		}
 	}
@@ -327,7 +330,7 @@ func TestDuplicatesPagesGroupsByHashWithExactTotals(t *testing.T) {
 		require.Len(t, group.References, counts[index])
 		for _, ref := range group.References {
 			if want, ok := memberships[ref.Reference.Node.ID]; ok {
-				assert.Equal(t, []DuplicateCollection{want}, ref.Collections)
+				assert.Equal(t, []querystore.DuplicateCollection{want}, ref.Collections)
 				assert.Equal(t, 1, ref.CollectionCount)
 			} else {
 				assert.Empty(t, ref.Collections)
@@ -364,7 +367,7 @@ func TestDuplicatesRejectsMalformedBounds(t *testing.T) {
 		limit, offset int
 	}{{0, 0}, {101, 0}, {1, -1}} {
 		page, err := s.Duplicates(t.Context(), test.limit, test.offset)
-		require.ErrorIs(t, err, ErrInvalidDuplicatePage)
+		require.ErrorIs(t, err, querystore.ErrInvalidDuplicatePage)
 		assert.Empty(t, page)
 	}
 }
@@ -383,11 +386,11 @@ func TestDuplicatesPropagatesCancellationAndBackendErrors(t *testing.T) {
 		require.NoError(t, s.Close())
 		_, err := s.Duplicates(t.Context(), 10, 0)
 		require.Error(t, err)
-		assert.NotErrorIs(t, err, ErrInvalidDuplicatePage)
+		assert.NotErrorIs(t, err, querystore.ErrInvalidDuplicatePage)
 	})
 }
 
-func duplicateReferenceVersionIDs(refs []ContentReference) []string {
+func duplicateReferenceVersionIDs(refs []processingstore.ContentReference) []string {
 	ids := make([]string, 0, len(refs))
 	for _, ref := range refs {
 		ids = append(ids, ref.Version.ID)
@@ -395,7 +398,7 @@ func duplicateReferenceVersionIDs(refs []ContentReference) []string {
 	return ids
 }
 
-func duplicateReferenceNodeIDs(refs []ContentReference) []int64 {
+func duplicateReferenceNodeIDs(refs []processingstore.ContentReference) []int64 {
 	ids := make([]int64, 0, len(refs))
 	for _, ref := range refs {
 		ids = append(ids, ref.Node.ID)
@@ -403,7 +406,7 @@ func duplicateReferenceNodeIDs(refs []ContentReference) []int64 {
 	return ids
 }
 
-func duplicateCollectionIDs(collections []DuplicateCollection) []string {
+func duplicateCollectionIDs(collections []querystore.DuplicateCollection) []string {
 	ids := make([]string, 0, len(collections))
 	for _, collection := range collections {
 		ids = append(ids, collection.ID)

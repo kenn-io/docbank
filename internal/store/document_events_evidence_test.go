@@ -8,6 +8,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestDocumentEventEvidenceLoadsExactBindingAndChangesWithMTime(t *testing.T) {
@@ -31,7 +34,7 @@ func TestDocumentEventEvidenceLoadsExactBindingAndChangesWithMTime(t *testing.T)
 	require.NoError(t, err)
 	require.Equal(t, before, rebuilt.InputsSHA256,
 		"epoch and dirty revision are publication fences, not evidence identity")
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(t.Context(), `DROP TRIGGER provenance_immutable_update`); err != nil {
 			return err
 		}
@@ -63,10 +66,10 @@ func TestDocumentEventEvidenceCorruptionCanBeFencedAsTerminalFailure(t *testing.
 	require.NoError(t, err)
 	generation, err := s.PublishSourceMetadata(t.Context(), node.BlobHash, fakeHash("f82"), canonical)
 	require.NoError(t, err)
-	require.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), DocumentEventsDeriverFingerprint))
+	require.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), querystore.DocumentEventsDeriverFingerprint))
 	target := requireDocumentEventTarget(t, s, node.CurrentVersionID)
 
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(t.Context(), `DROP TRIGGER source_metadata_generations_immutable_update`); err != nil {
 			return err
 		}
@@ -75,26 +78,26 @@ func TestDocumentEventEvidenceCorruptionCanBeFencedAsTerminalFailure(t *testing.
 		return err
 	}))
 	snapshot, err := s.LoadDocumentEventEvidence(t.Context(), target)
-	require.ErrorIs(t, err, ErrSourceMetadataCorrupt)
+	require.ErrorIs(t, err, photostore.ErrSourceMetadataCorrupt)
 	require.NotEmpty(t, snapshot.InputsSHA256, "semantic corruption still returns captured manifest proof")
 	require.Equal(t, generation.GenerationID, snapshot.MetadataGeneration.GenerationID)
 
 	require.NoError(t, s.RecordDocumentEventAttempt(t.Context(), target, snapshot.InputsSHA256,
 		"failed", []byte(`[{"code":"source_metadata_corrupt"}]`)))
-	targets, err := s.MissingDocumentEventTargetsAfter(t.Context(), DocumentEventsDeriverFingerprint, "", 10)
+	targets, err := s.MissingDocumentEventTargetsAfter(t.Context(), querystore.DocumentEventsDeriverFingerprint, "", 10)
 	require.NoError(t, err)
 	require.Empty(t, targets, "a captured corrupt authority must not hot retry")
 
-	mustExec(t, s.db, `UPDATE source_metadata_generations
+	mustExec(t, s.DB, `UPDATE source_metadata_generations
 		SET canonical_json=?,contract_version='source-metadata/v2' WHERE generation_id=?`, canonical, generation.GenerationID)
 	_, _, err = s.ActiveSourceMetadata(t.Context(), node.BlobHash)
-	require.ErrorIs(t, err, ErrSourceMetadataCorrupt)
+	require.ErrorIs(t, err, photostore.ErrSourceMetadataCorrupt)
 
 	_, err = s.PublishSourceMetadata(t.Context(), node.BlobHash, fakeHash("f82b"), mustSourceMetadata(t, "replacement"))
 	require.NoError(t, err)
 	err = s.RecordDocumentEventAttempt(t.Context(), target, snapshot.InputsSHA256,
 		"failed", []byte(`[{"code":"source_metadata_corrupt"}]`))
-	require.ErrorIs(t, err, ErrDocumentEventInputsChanged)
+	require.ErrorIs(t, err, peoplestore.ErrDocumentEventInputsChanged)
 }
 
 func TestDocumentEventEvidenceRetainsCompleteDigestBeyondDerivationBound(t *testing.T) {
@@ -110,14 +113,14 @@ func TestDocumentEventEvidenceRetainsCompleteDigestBeyondDerivationBound(t *test
 	t.Run("one over is fenceable and hashes omitted suffix", func(t *testing.T) {
 		s, target := documentEventTargetWithBindings(t, document.MaxDocumentEvents)
 		snapshot, err := s.LoadDocumentEventEvidence(t.Context(), target)
-		require.ErrorIs(t, err, ErrDocumentEventEvidenceUnavailable)
+		require.ErrorIs(t, err, peoplestore.ErrDocumentEventEvidenceUnavailable)
 		require.Len(t, snapshot.Bindings, document.MaxDocumentEvents-1)
 		require.NotEmpty(t, snapshot.InputsSHA256)
 
 		require.NoError(t, s.RecordDocumentEventAttempt(t.Context(), target, snapshot.InputsSHA256,
 			"unavailable", []byte(`[{"code":"evidence_bound"}]`)))
 		lastIdentity := fakeHash(fmt.Sprintf("%04x", document.MaxDocumentEvents))
-		require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+		require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 			if _, err := tx.ExecContext(t.Context(), `DROP TRIGGER provenance_version_bindings_immutable_update`); err != nil {
 				return err
 			}
@@ -128,7 +131,7 @@ func TestDocumentEventEvidenceRetainsCompleteDigestBeyondDerivationBound(t *test
 		}))
 		err = s.RecordDocumentEventAttempt(t.Context(), target, snapshot.InputsSHA256,
 			"unavailable", []byte(`[{"code":"evidence_bound"}]`))
-		require.ErrorIs(t, err, ErrDocumentEventInputsChanged)
+		require.ErrorIs(t, err, peoplestore.ErrDocumentEventInputsChanged)
 	})
 }
 
@@ -158,10 +161,10 @@ func TestDocumentEventEvidenceHashesSourceMetadataAsBlobBytes(t *testing.T) {
 			canonical := mustSourceMetadata(t, "bytes")
 			generation, err := s.PublishSourceMetadata(t.Context(), node.BlobHash, fakeHash("b87f"), canonical)
 			require.NoError(t, err)
-			require.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), DocumentEventsDeriverFingerprint))
+			require.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), querystore.DocumentEventsDeriverFingerprint))
 			target := requireDocumentEventTarget(t, s, node.CurrentVersionID)
 			raw := test.raw(canonical)
-			require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+			require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 				if _, err := tx.ExecContext(t.Context(), `DROP TRIGGER source_metadata_generations_immutable_update`); err != nil {
 					return err
 				}
@@ -171,7 +174,7 @@ func TestDocumentEventEvidenceHashesSourceMetadataAsBlobBytes(t *testing.T) {
 			}))
 
 			snapshot, err := s.LoadDocumentEventEvidence(t.Context(), target)
-			require.ErrorIs(t, err, ErrSourceMetadataCorrupt)
+			require.ErrorIs(t, err, photostore.ErrSourceMetadataCorrupt)
 			require.NotEmpty(t, snapshot.InputsSHA256)
 			require.Equal(t, raw, snapshot.MetadataGeneration.CanonicalJSON)
 			require.NoError(t, s.RecordDocumentEventAttempt(t.Context(), target, snapshot.InputsSHA256,
@@ -193,14 +196,14 @@ func checkF10PublicationDirtiesOnlyWhenActiveHeadChanges(t *testing.T, open func
 	require.Equal(t, int64(1), documentEventDirtyRevision(t, s, node.CurrentVersionID))
 	require.Equal(t, int64(1), documentEventDirtyRevision(t, s, copyNode.CurrentVersionID))
 	version := mustVersion(t, s, node.CurrentVersionID)
-	target := DocumentEventTarget{
+	target := peoplestore.DocumentEventTarget{
 		ContentVersionID: node.CurrentVersionID, BlobHash: node.BlobHash, MIMEType: node.MimeType,
 		RecordedAt: version.RecordedAt,
 		NodeID:     node.ID, Size: node.Size, InputEpoch: 1, InputRevision: 1,
 	}
 	beforePublicationTime, err := s.LoadDocumentEventEvidence(t.Context(), target)
 	require.NoError(t, err)
-	mustExec(t, s.db, `UPDATE source_metadata_heads SET published_at=$1 WHERE source_sha256=$2`,
+	mustExec(t, s.DB, `UPDATE source_metadata_heads SET published_at=$1 WHERE source_sha256=$2`,
 		"2099-01-01T00:00:00Z", node.BlobHash)
 	afterPublicationTime, err := s.LoadDocumentEventEvidence(t.Context(), target)
 	require.NoError(t, err)
@@ -221,17 +224,17 @@ func checkDocumentEventPublicationRequiresCapturedManifestDigest(t *testing.T, o
 	t.Helper()
 	s := open(t)
 	version, _ := ingestDocumentEventTarget(t, s, "publish.txt", "e84")
-	require.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), DocumentEventsDeriverFingerprint))
+	require.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), querystore.DocumentEventsDeriverFingerprint))
 	target := requireDocumentEventTarget(t, s, version.ID)
 	snapshot, err := s.LoadDocumentEventEvidence(t.Context(), target)
 	require.NoError(t, err)
 	canonical := mustMarshalDocumentEvents(t,
 		documentEventRecord(t, s.VaultID(), version.ID, "e85"))
 
-	_, err = s.PublishDocumentEvents(t.Context(), target, DocumentEventsDeriverFingerprint,
+	_, err = s.PublishDocumentEvents(t.Context(), target, querystore.DocumentEventsDeriverFingerprint,
 		fakeHash("e86"), canonical)
-	require.ErrorIs(t, err, ErrDocumentEventInputsChanged)
-	_, err = s.PublishDocumentEvents(t.Context(), target, DocumentEventsDeriverFingerprint,
+	require.ErrorIs(t, err, peoplestore.ErrDocumentEventInputsChanged)
+	_, err = s.PublishDocumentEvents(t.Context(), target, querystore.DocumentEventsDeriverFingerprint,
 		snapshot.InputsSHA256, canonical)
 	require.NoError(t, err)
 }
@@ -252,16 +255,16 @@ func mustSourceMetadata(t *testing.T, title string) []byte {
 func documentEventDirtyRevision(t *testing.T, s *Store, versionID string) int64 {
 	t.Helper()
 	var revision int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COALESCE((SELECT revision
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COALESCE((SELECT revision
 		FROM document_event_dirty WHERE content_version_id=$1),0)`, versionID).Scan(&revision))
 	return revision
 }
 
-func documentEventTargetWithBindings(t *testing.T, count int) (*Store, DocumentEventTarget) {
+func documentEventTargetWithBindings(t *testing.T, count int) (*Store, peoplestore.DocumentEventTarget) {
 	t.Helper()
 	s := newTestStore(t)
 	node := mustFile(t, s, s.RootID(), "bounded.pdf", fakeHash("b0bd"), 8, "application/pdf")
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		for index := range count {
 			ingestID := fmt.Sprintf("10000000-0000-4000-8000-%012x", index+1)
 			identity := fakeHash(fmt.Sprintf("%04x", index+1))
@@ -281,6 +284,6 @@ func documentEventTargetWithBindings(t *testing.T, count int) (*Store, DocumentE
 		}
 		return nil
 	}))
-	require.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), DocumentEventsDeriverFingerprint))
+	require.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), querystore.DocumentEventsDeriverFingerprint))
 	return s, requireDocumentEventTarget(t, s, node.CurrentVersionID)
 }

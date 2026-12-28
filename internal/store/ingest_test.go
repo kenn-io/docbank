@@ -10,6 +10,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -36,13 +39,13 @@ func TestResolveIngestNameDrivesFromSmallerSide(t *testing.T) {
 				mustFile(t, s, s.RootID(), fmt.Sprintf("file-%d.txt", i), fmt.Sprintf("%064x", i+1000), 1, "text/plain")
 			}
 			prior := mustFile(t, s, s.RootID(), "report (2).txt", fakeHash("a1"), 1, "text/plain")
-			require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				if caseIndex == 0 {
-					query, err := resolveIngestCandidatesQueryTx(ctx, tx, fakeHash("c3"), s.RootID())
+					query, err := photostore.ResolveIngestCandidatesQueryTx(ctx, tx, fakeHash("c3"), s.RootID())
 					require.NoError(t, err)
 					assert.Empty(t, query, "new content needs no candidate query")
 				}
-				query, err := resolveIngestCandidatesQueryTx(ctx, tx, fakeHash("a1"), s.RootID())
+				query, err := photostore.ResolveIngestCandidatesQueryTx(ctx, tx, fakeHash("a1"), s.RootID())
 				require.NoError(t, err)
 				plan := explainQueryPlan(t, s, query, fakeHash("a1"), s.RootID())
 				if tc.blobFirst {
@@ -51,7 +54,7 @@ func TestResolveIngestNameDrivesFromSmallerSide(t *testing.T) {
 				} else {
 					assert.Contains(t, plan, "SEARCH candidate USING INDEX nodes_live_children")
 				}
-				name, id, skipped, err := resolveIngestNameTx(ctx, tx, s.RootID(), "report.txt", fakeHash("a1"), "cli", "report.txt")
+				name, id, skipped, err := photostore.ResolveIngestNameTx(ctx, tx, s.RootID(), "report.txt", fakeHash("a1"), "cli", "report.txt")
 				require.NoError(t, err)
 				assert.True(t, skipped)
 				assert.Equal(t, prior.ID, id)
@@ -76,7 +79,7 @@ func checkFindUploadedFile(t *testing.T, s *Store) {
 	_, _, err = s.IngestFile(ctx, cli, s.RootID(), "cli.pdf", fakeHash("c3"), 13, "application/pdf", "cli.pdf", "")
 	require.NoError(t, err)
 	var before int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM nodes) + (SELECT COUNT(*) FROM ingests) + (SELECT COUNT(*) FROM provenance) + (SELECT COUNT(*) FROM blobs)`).Scan(&before))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM nodes) + (SELECT COUNT(*) FROM ingests) + (SELECT COUNT(*) FROM provenance) + (SELECT COUNT(*) FROM blobs)`).Scan(&before))
 	matched, found, err := s.FindUploadedFile(ctx, s.RootID(), "report.pdf", fakeHash("b2"), 11)
 	require.NoError(t, err)
 	require.True(t, found)
@@ -94,9 +97,9 @@ func checkFindUploadedFile(t *testing.T, s *Store) {
 	require.NoError(t, err)
 	require.False(t, found)
 	var after int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM nodes) + (SELECT COUNT(*) FROM ingests) + (SELECT COUNT(*) FROM provenance) + (SELECT COUNT(*) FROM blobs)`).Scan(&after))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM nodes) + (SELECT COUNT(*) FROM ingests) + (SELECT COUNT(*) FROM provenance) + (SELECT COUNT(*) FROM blobs)`).Scan(&after))
 	require.Equal(t, before, after)
-	mustMove(t, s, node.ID, s.RootID(), "renamed.pdf", UnconditionalRev)
+	mustMove(t, s, node.ID, s.RootID(), "renamed.pdf", corestore.UnconditionalRev)
 	matched, found, err = s.FindUploadedFile(ctx, s.RootID(), "report.pdf", fakeHash("b2"), 11)
 	require.NoError(t, err)
 	require.True(t, found)
@@ -115,8 +118,8 @@ func TestPDFWakeAfterIngestTransaction(t *testing.T) {
 	pdfWake := s.PDFAdded()
 	textWake := s.TextAdded()
 
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		_, _, _, err := s.ingestFileTx(ctx, tx, run, parent, "report.pdf", fakeHash("a1"), 10, "application/pdf; version=1.7", "/src/docs/report.pdf", "", ingestFileOptions{})
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		_, _, _, err := s.IngestFileTx(ctx, tx, run, parent, "report.pdf", fakeHash("a1"), 10, "application/pdf; version=1.7", "/src/docs/report.pdf", "", photostore.IngestFileOptions{})
 		assert.Empty(t, pdfWake)
 		assert.Empty(t, textWake)
 		return err
@@ -127,16 +130,16 @@ func TestPDFWakeAfterIngestTransaction(t *testing.T) {
 	<-pdfWake
 
 	hash := fakeHash("b2")
-	var note ContentWriteReceipt
+	var note corestore.ContentWriteReceipt
 	ingestNote := func(tx *sql.Tx) error {
 		var err error
-		note, _, _, err = s.ingestFileTx(ctx, tx, run, parent, "note.md", hash, 11, "text/markdown", "/src/docs/note.md", "", ingestFileOptions{})
+		note, _, _, err = s.IngestFileTx(ctx, tx, run, parent, "note.md", hash, 11, "text/markdown", "/src/docs/note.md", "", photostore.IngestFileOptions{})
 		assert.Empty(t, pdfWake)
 		assert.Empty(t, textWake)
 		return err
 	}
 	rollback := errors.New("roll back")
-	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err = s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		if err := ingestNote(tx); err != nil {
 			return err
 		}
@@ -146,16 +149,16 @@ func TestPDFWakeAfterIngestTransaction(t *testing.T) {
 	require.Empty(t, pdfWake)
 	require.Empty(t, textWake)
 
-	require.NoError(t, s.withStorageTx(ctx, ingestNote))
+	require.NoError(t, s.WithStorageTx(ctx, ingestNote))
 	require.Empty(t, pdfWake)
 	require.Len(t, textWake, 1)
 	<-textWake
 
-	_, err = s.PurgeDerivatives(ctx, PurgeRequest{ContentVersionIDs: []string{note.Node.CurrentVersionID}})
+	_, err = s.PurgeDerivatives(ctx, processingstore.PurgeRequest{ContentVersionIDs: []string{note.Node.CurrentVersionID}})
 	require.NoError(t, err)
 	// Purge suppresses only this version, even when a new file shares its blob.
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		return s.queueVersionTextTx(ctx, tx, note.Node.CurrentVersionID, hash, "text/markdown", 11)
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		return s.QueueVersionTextTx(ctx, tx, note.Node.CurrentVersionID, hash, "text/markdown", 11)
 	}))
 	require.Empty(t, pdfWake)
 	require.Empty(t, textWake)
@@ -164,11 +167,11 @@ func TestPDFWakeAfterIngestTransaction(t *testing.T) {
 	require.Len(t, textWake, 1)
 	<-textWake
 
-	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		if _, _, _, err := s.ingestFileTx(ctx, tx, run, parent, "both.pdf", fakeHash("c3"), 12, "application/pdf", "/src/docs/both.pdf", "", ingestFileOptions{}); err != nil {
+	err = s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		if _, _, _, err := s.IngestFileTx(ctx, tx, run, parent, "both.pdf", fakeHash("c3"), 12, "application/pdf", "/src/docs/both.pdf", "", photostore.IngestFileOptions{}); err != nil {
 			return err
 		}
-		_, _, _, err := s.ingestFileTx(ctx, tx, run, parent, "both.txt", fakeHash("d4"), 13, "text/plain", "/src/docs/both.txt", "", ingestFileOptions{})
+		_, _, _, err := s.IngestFileTx(ctx, tx, run, parent, "both.txt", fakeHash("d4"), 13, "text/plain", "/src/docs/both.txt", "", photostore.IngestFileOptions{})
 		return err
 	})
 	require.NoError(t, err)
@@ -230,7 +233,7 @@ func TestIngestFileIdempotency(t *testing.T) {
 	require.Equal(t, "raw", physical.Encoding)
 	skipped, added, err = s.IngestFile(ctx, ing, s.RootID(),
 		"report.pdf", fakeHash("b2"), 11, "application/pdf", "/other/report.pdf", "",
-		BlobPhysical{Encoding: "zstd", StoredBytes: 7, PackEligible: true, Created: true})
+		corestore.BlobPhysical{Encoding: "zstd", StoredBytes: 7, PackEligible: true, Created: true})
 	require.NoError(t, err)
 	assert.False(t, added)
 	assert.Equal(t, n2.ID, skipped.ID)
@@ -246,13 +249,13 @@ func TestIngestFileIdempotency(t *testing.T) {
 	require.True(t, added)
 	assert.Equal(t, "report (3).pdf", n3.Name)
 
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(t.Context(), `DELETE FROM blob_locations WHERE blob_hash=?`, fakeHash("a1"))
 		return err
 	}))
 	_, _, err = s.IngestFile(ctx, ing, s.RootID(),
 		"report.pdf", fakeHash("a1"), 10, "application/pdf", "/src/docs/report.pdf", "")
-	require.ErrorIs(t, err, ErrPhysicalAuthorityMissing)
+	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 }
 
 func TestFilesystemIngestDoesNotAdoptEmbeddedOpaqueReference(t *testing.T) {
@@ -294,7 +297,7 @@ func TestIngestSharedContentOriginRules(t *testing.T) {
 		t.Run(tc.label, func(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
-			var prior Node
+			var prior corestore.Node
 			var err error
 			if tc.kind == "" {
 				prior, err = s.CreateFile(ctx, s.RootID(), tc.name, fakeHash("a1"), 1, "application/octet-stream")
@@ -405,7 +408,7 @@ func TestIngestFileRecordsProvenance(t *testing.T) {
 	ctx := t.Context()
 
 	ing := mustIngestRun(t, s, "cli", "test")
-	require.NoError(t, validateUUIDv4(ing.ID()))
+	require.NoError(t, corestore.ValidateUUIDv4(ing.ID()))
 	n, added, err := s.IngestFile(ctx, ing, s.RootID(),
 		"a.txt", fakeHash("a1"), 1, "text/plain", "/orig/a.txt", "2026-01-02T03:04:05Z")
 	require.NoError(t, err)
@@ -413,7 +416,7 @@ func TestIngestFileRecordsProvenance(t *testing.T) {
 
 	var identity, origPath, origMtime string
 	var supersedes sql.NullString
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT identity, original_path, original_mtime, supersedes
 		 FROM provenance WHERE node_id = ?`,
 		n.ID).Scan(&identity, &origPath, &origMtime, &supersedes))
@@ -421,11 +424,11 @@ func TestIngestFileRecordsProvenance(t *testing.T) {
 	assert.Equal(t, "2026-01-02T03:04:05Z", origMtime)
 	assert.False(t, supersedes.Valid)
 	var storedIngestID string
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT ingest_id FROM provenance WHERE node_id = ?`, n.ID,
 	).Scan(&storedIngestID))
 	assert.Equal(t, ing.ID(), storedIngestID)
-	wantIdentity, err := provenanceIdentity(metadataProvenance{
+	wantIdentity, err := corestore.ProvenanceIdentity(corestore.MetadataProvenance{
 		Type: vaultrecord.MetadataProvenanceType, NodeID: n.ID, IngestID: ing.ID(),
 		OriginalPath: origPath, OriginalMTime: &origMtime,
 	})
@@ -443,7 +446,7 @@ func TestSyncWatchedContentFollowsMovedNodeWithoutOverwritingIndependentEdit(t *
 	require.NoError(t, err)
 	destination, err := s.MkdirAll(ctx, "/organized")
 	require.NoError(t, err)
-	moved := mustMove(t, s, node.ID, destination.ID, "renamed.jsonl", UnconditionalRev)
+	moved := mustMove(t, s, node.ID, destination.ID, "renamed.jsonl", corestore.UnconditionalRev)
 
 	updated, version, changed, err := s.SyncWatchedContent(
 		ctx, "sessions", "daily/session.jsonl",
@@ -459,7 +462,7 @@ func TestSyncWatchedContentFollowsMovedNodeWithoutOverwritingIndependentEdit(t *
 	unchanged, noVersion, changed, err := s.SyncWatchedContent(
 		ctx, "sessions", "daily/session.jsonl",
 		fakeHash("b2"), 2, "application/json", false,
-		BlobPhysical{Encoding: "zstd", StoredBytes: 1, PackEligible: true, Created: true},
+		corestore.BlobPhysical{Encoding: "zstd", StoredBytes: 1, PackEligible: true, Created: true},
 	)
 	require.NoError(t, err)
 	assert.False(t, changed)
@@ -473,23 +476,23 @@ func TestSyncWatchedContentFollowsMovedNodeWithoutOverwritingIndependentEdit(t *
 	unchanged, noVersion, changed, err = s.SyncWatchedContent(
 		ctx, "sessions", "daily/session.jsonl",
 		fakeHash("b2"), 2, "application/json", false,
-		BlobPhysical{Encoding: "zstd", StoredBytes: 1, PackEligible: true},
+		corestore.BlobPhysical{Encoding: "zstd", StoredBytes: 1, PackEligible: true},
 	)
 	require.NoError(t, err)
 	assert.False(t, changed)
 	assert.Equal(t, manuallyEdited, unchanged)
 	assert.Empty(t, noVersion.ID)
 
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(t.Context(), `DELETE FROM blob_locations WHERE blob_hash=?`, fakeHash("c3"))
 		return err
 	}))
 	missingNode, missingVersion, missingChanged, err := s.SyncWatchedContent(
 		ctx, "sessions", "daily/session.jsonl",
 		fakeHash("b2"), 2, "application/json", false,
-		BlobPhysical{Encoding: "zstd", StoredBytes: 1, PackEligible: true},
+		corestore.BlobPhysical{Encoding: "zstd", StoredBytes: 1, PackEligible: true},
 	)
-	require.ErrorIs(t, err, ErrPhysicalAuthorityMissing)
+	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 	assert.Empty(t, missingNode.Kind)
 	assert.Empty(t, missingVersion.ID)
 	assert.False(t, missingChanged)
@@ -504,7 +507,7 @@ func TestWatchSourceLookupUsesPrimaryKeyAtArchiveScale(t *testing.T) {
 		"session.jsonl", fakeHash("a1"), 1, "application/json", "daily/session.jsonl", "")
 	require.NoError(t, err)
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.DB.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	nodeStmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO nodes(parent_id,name,kind,current_version_id,created_at,modified_at)
@@ -524,11 +527,11 @@ func TestWatchSourceLookupUsesPrimaryKeyAtArchiveScale(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { require.NoError(t, watchStmt.Close()) }()
 	const seeded = 20
-	stamp := nowRFC3339()
+	stamp := corestore.NowRFC3339()
 	for i := range seeded {
-		versionID, idErr := newUUIDv4()
+		versionID, idErr := corestore.NewUUIDv4()
 		require.NoError(t, idErr)
-		operationID, idErr := newUUIDv4()
+		operationID, idErr := corestore.NewUUIDv4()
 		require.NoError(t, idErr)
 		name := fmt.Sprintf("file-%05d", i)
 		result, execErr := nodeStmt.ExecContext(
@@ -548,7 +551,7 @@ func TestWatchSourceLookupUsesPrimaryKeyAtArchiveScale(t *testing.T) {
 	}
 	require.NoError(t, tx.Commit())
 
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.DB.QueryContext(ctx, `
 		EXPLAIN QUERY PLAN
 		SELECT node_id, blob_hash, size FROM watch_sources
 		WHERE watch_name = ? AND source_ref = ?`, "archive", fmt.Sprintf("file-%05d", seeded-1))
@@ -576,14 +579,14 @@ func TestIngestAndProvenanceFactsAreImmutable(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, added)
 
-	_, err = s.db.ExecContext(t.Context(), `UPDATE ingests SET source_desc='rewritten' WHERE id=?`, ingestID.ID())
+	_, err = s.DB.ExecContext(t.Context(), `UPDATE ingests SET source_desc='rewritten' WHERE id=?`, ingestID.ID())
 	require.ErrorContains(t, err, "ingest records are immutable")
-	_, err = s.db.ExecContext(t.Context(), `UPDATE provenance SET original_path='/rewritten' WHERE node_id=?`, node.ID)
+	_, err = s.DB.ExecContext(t.Context(), `UPDATE provenance SET original_path='/rewritten' WHERE node_id=?`, node.ID)
 	require.ErrorContains(t, err, "provenance records are immutable")
 
 	var sourceDesc, originalPath string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT source_desc FROM ingests WHERE id=?`, ingestID.ID()).Scan(&sourceDesc))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT original_path FROM provenance WHERE node_id=?`, node.ID).Scan(&originalPath))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT source_desc FROM ingests WHERE id=?`, ingestID.ID()).Scan(&sourceDesc))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT original_path FROM provenance WHERE node_id=?`, node.ID).Scan(&originalPath))
 	assert.Equal(t, "source", sourceDesc)
 	assert.Equal(t, "/source/a.txt", originalPath)
 }
@@ -599,16 +602,16 @@ func TestIngestIdempotencyUsesActiveProvenanceLeaf(t *testing.T) {
 	require.True(t, added)
 
 	var priorIdentity string
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT identity FROM provenance WHERE node_id=?`, node.ID,
 	).Scan(&priorIdentity))
-	corrected := metadataProvenance{
+	corrected := corestore.MetadataProvenance{
 		Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: ingestID.ID(),
 		OriginalPath: "/corrected/renamed.pdf", Supersedes: &priorIdentity,
 	}
-	corrected.Identity, err = provenanceIdentity(corrected)
+	corrected.Identity, err = corestore.ProvenanceIdentity(corrected)
 	require.NoError(t, err)
-	mustExec(t, s.db, `INSERT INTO provenance(
+	mustExec(t, s.DB, `INSERT INTO provenance(
 		identity,node_id,ingest_id,original_path,original_mtime,supersedes
 	) VALUES(?,?,?,?,?,?)`, corrected.Identity, corrected.NodeID, corrected.IngestID,
 		corrected.OriginalPath, corrected.OriginalMTime, corrected.Supersedes)
@@ -637,8 +640,8 @@ func TestBeginIngestAllocatesDistinctUUIDs(t *testing.T) {
 	first := mustIngestRun(t, s, "cli", "first")
 	second := mustIngestRun(t, s, "cli", "second")
 
-	require.NoError(t, validateUUIDv4(first.ID()))
-	require.NoError(t, validateUUIDv4(second.ID()))
+	require.NoError(t, corestore.ValidateUUIDv4(first.ID()))
+	require.NoError(t, corestore.ValidateUUIDv4(second.ID()))
 	assert.NotEqual(t, first.ID(), second.ID())
 }
 
@@ -652,7 +655,7 @@ func TestIngestRejectsNonUTF8MetadataBeforeCommit(t *testing.T) {
 		"valid.txt", fakeHash("a1"), 1, "text/plain", invalid, "")
 	require.ErrorContains(t, err, "provenance original_path: not valid UTF-8")
 	_, err = s.NodeByPath(ctx, "/valid.txt")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	_, err = s.BeginIngest(ctx, "cli", invalid)
 	require.ErrorContains(t, err, "ingest source_desc: not valid UTF-8")
@@ -702,7 +705,7 @@ func TestIngestFileMatchesURLBySourceNotName(t *testing.T) {
 	original, added, err := s.IngestFile(ctx, urlRun, dir.ID, "filing.txt", fakeHash("a1"), 1, "text/plain", "https://example.com/download?id=7", "")
 	require.NoError(t, err)
 	require.True(t, added)
-	moved := mustMove(t, s, original.ID, dir.ID, "reviewed.txt", UnconditionalRev)
+	moved := mustMove(t, s, original.ID, dir.ID, "reviewed.txt", corestore.UnconditionalRev)
 	before, err := s.NodeProvenance(ctx, moved.ID, 100, 0)
 	require.NoError(t, err)
 	retryRun := mustIngestRun(t, s, "url", `{"version":1,"requested_url":"https://example.com/download?id=7","final_url":"https://example.com/filing.txt","fetched_at":"2026-10-01T12:34:56Z"}`)
@@ -778,11 +781,11 @@ func TestIngestMatchesOnlyLiveCurrentContentInDestination(t *testing.T) {
 			switch state {
 			case "other directory":
 				dir := mustDir(t, s, s.RootID(), "other")
-				mustMove(t, s, original.ID, dir.ID, original.Name, UnconditionalRev)
+				mustMove(t, s, original.ID, dir.ID, original.Name, corestore.UnconditionalRev)
 			case "trashed":
-				mustTrash(t, s, original.ID, UnconditionalRev)
+				mustTrash(t, s, original.ID, corestore.UnconditionalRev)
 			case "old version":
-				mustReplace(t, s, original.ID, UnconditionalRev,
+				mustReplace(t, s, original.ID, corestore.UnconditionalRev,
 					fakeHash("b2"), 1, "application/pdf")
 				wantName = "report (2).pdf"
 			}
@@ -811,12 +814,12 @@ func TestIngestFileExactTaggedRollsBackOnMissingTag(t *testing.T) {
 			mustTag(t, s, "café")
 			mustTag(t, s, "2026")
 			run := mustIngestRun(t, s, "watch", "receipts")
-			for name, want := range map[string]error{"missing": ErrNotFound, "": vaultrecord.ErrInvalidTag} {
+			for name, want := range map[string]error{"missing": corestore.ErrNotFound, "": vaultrecord.ErrInvalidTag} {
 				_, err := s.IngestFileExactTagged(t.Context(), run, parent, "receipt.txt", fakeHash("a1"), 10, "text/plain", "receipt.txt", "", []string{"café", name}, false)
 				require.ErrorIs(t, err, want)
-				require.ErrorAs(t, err, new(*TagResolutionError))
+				require.ErrorAs(t, err, new(*corestore.TagResolutionError))
 				var retained int
-				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT (SELECT COUNT(*) FROM nodes WHERE name = 'receipt.txt') + (SELECT COUNT(*) FROM provenance WHERE original_path = 'receipt.txt')`).Scan(&retained))
+				require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT (SELECT COUNT(*) FROM nodes WHERE name = 'receipt.txt') + (SELECT COUNT(*) FROM provenance WHERE original_path = 'receipt.txt')`).Scan(&retained))
 				assert.Zero(t, retained)
 			}
 			node, err := s.IngestFileExactTagged(t.Context(), run, parent, "receipt.txt", fakeHash("a1"), 10, "text/plain", "receipt.txt", "", []string{"café", "cafe\u0301", "café", "2026"}, false)
@@ -832,9 +835,9 @@ func TestIngestFileExactTaggedRollsBackOnMissingTag(t *testing.T) {
 
 func TestPDFWakeIgnoresWritesBeforeSubscription(t *testing.T) {
 	t.Parallel()
-	var signal workSignal
-	signal.notify()
+	var signal corestore.WorkSignal
+	signal.Notify()
 	synctest.Test(t, func(t *testing.T) {
-		require.Empty(t, signal.channel())
+		require.Empty(t, signal.Channel())
 	})
 }

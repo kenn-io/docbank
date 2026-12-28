@@ -9,9 +9,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/redaction"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pdfproduction"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/redactiontest"
-	"go.kenn.io/docbank/internal/store"
 )
 
 //nolint:paralleltest // Qualified PDFium accounts for process-wide RSS.
@@ -31,8 +32,8 @@ func TestRedactionPreparationDeterministic(t *testing.T) {
 	var buffer bytes.Buffer
 	require.NoError(t, pdf.Output(&buffer))
 	receipt := mustWriteBlob(t, f.blobs, &buffer)
-	node, version := mustReplace(t, f.catalog, f.request.Selection.NodeID, store.UnconditionalRev, receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
-	f.request.Selection = store.PageBinding{NodeID: node.ID, Revision: node.Revision, Source: document.PageSource{VersionID: version.ID, SHA256: receipt.Hash, Size: receipt.Size}}
+	node, version := mustReplace(t, f.catalog, f.request.Selection.NodeID, corestore.UnconditionalRev, receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
+	f.request.Selection = processingstore.PageBinding{NodeID: node.ID, Revision: node.Revision, Source: document.PageSource{VersionID: version.ID, SHA256: receipt.Hash, Size: receipt.Size}}
 	first := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	second := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	require.Len(t, first.Frames, 2)

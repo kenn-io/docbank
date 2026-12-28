@@ -9,6 +9,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestScopedSearchPlansStartFromMatches(t *testing.T) {
@@ -20,14 +24,14 @@ func TestScopedSearchPlansStartFromMatches(t *testing.T) {
 	for i := range 8 {
 		mustFile(t, s, s.RootID(), "copy-"+strconv.Itoa(i)+".txt", file.BlobHash, 4, "text/plain")
 	}
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: file.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "mercury"}))
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: file.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "mercury"}))
 	for _, published := range []bool{false, true} {
 		if published {
 			_, err := s.MigrateLegacyPlainText(ctx)
 			require.NoError(t, err)
 		}
 		var generationID string
-		require.NoError(t, s.withLexicalGenerationRead(ctx, func(_ metadataQuerier, generation LexicalGeneration) error {
+		require.NoError(t, s.WithLexicalGenerationRead(ctx, func(_ corestore.MetadataQuerier, generation processingstore.LexicalGeneration) error {
 			generationID = generation.ID
 			return nil
 		}))
@@ -55,7 +59,7 @@ func TestScopedSearchResultsFollowTopology(t *testing.T) {
 	for i, parent := range []int64{nested.ID, nested.ID, s.RootID()} {
 		mustFile(t, s, parent, "copy-"+strconv.Itoa(i)+".txt", fakeHash("b2"), 4, "text/plain")
 	}
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: fakeHash("b2"), Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "mercury"}))
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: fakeHash("b2"), Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "mercury"}))
 	for _, published := range []bool{false, true} {
 		if published {
 			_, err := s.MigrateLegacyPlainText(ctx)
@@ -65,23 +69,23 @@ func TestScopedSearchResultsFollowTopology(t *testing.T) {
 			var err error
 			switch state {
 			case "trash":
-				_, _, err = s.Trash(ctx, nested.ID, UnconditionalRev)
+				_, _, err = s.Trash(ctx, nested.ID, corestore.UnconditionalRev)
 			case "restore":
-				_, _, err = s.Restore(ctx, nested.ID, UnconditionalRev)
+				_, _, err = s.Restore(ctx, nested.ID, corestore.UnconditionalRev)
 			case "restored-root":
-				mustTrash(t, s, scope.ID, UnconditionalRev)
-				_, _, err = s.Restore(ctx, scope.ID, UnconditionalRev)
+				mustTrash(t, s, scope.ID, corestore.UnconditionalRev)
+				_, _, err = s.Restore(ctx, scope.ID, corestore.UnconditionalRev)
 			}
 			require.NoError(t, err)
 			all, _, err := s.SearchPage(ctx, "mercury", 50)
 			require.NoError(t, err)
-			var want []SearchHit
+			var want []querystore.SearchHit
 			for _, hit := range all {
 				if strings.HasPrefix(hit.Path, "/scope/") {
 					want = append(want, hit)
 				}
 			}
-			opts := SearchOptions{UnderNodeID: scope.ID}
+			opts := querystore.SearchOptions{UnderNodeID: scope.ID}
 			hits, more, err := s.SearchPageWithOptions(ctx, "mercury", 50, opts)
 			require.NoError(t, err)
 			assert.False(t, more)
@@ -101,7 +105,7 @@ func TestScopedSearchResultsFollowTopology(t *testing.T) {
 func TestRenditionAttachmentBuildIndexAddedOnReopen(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	mustExec(t, s.db, `DROP INDEX rendition_attachments_build`)
+	mustExec(t, s.DB, `DROP INDEX rendition_attachments_build`)
 	require.NoError(t, s.Close())
 	reopened, err := Open(t.Context(), s.path)
 	require.NoError(t, err)
@@ -115,7 +119,7 @@ func TestPublishedSearchExcludesUnprocessedCopies(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	file := mustFile(t, s, s.RootID(), "inside.txt", fakeHash("b2"), 4, "text/plain")
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: file.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "mercury"}))
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: file.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "mercury"}))
 	_, err := s.MigrateLegacyPlainText(ctx)
 	require.NoError(t, err)
 	// Copies imported after publication have no rendition attachment.
@@ -127,7 +131,7 @@ func TestPublishedSearchExcludesUnprocessedCopies(t *testing.T) {
 	assert.False(t, more)
 	require.Len(t, hits, 1)
 	assert.Equal(t, file.ID, hits[0].Node.ID)
-	explained, more, err := s.SearchExplainedLexicalCandidates(ctx, "mercury", 50, SearchOptions{}, false)
+	explained, more, err := s.SearchExplainedLexicalCandidates(ctx, "mercury", 50, querystore.SearchOptions{}, false)
 	require.NoError(t, err)
 	assert.False(t, more)
 	require.Len(t, explained, 1)
@@ -145,8 +149,8 @@ func TestFencedLexicalSearchPlansAvoidAttachmentFenceLoop(t *testing.T) {
 			name = "mercury-0.txt"
 		}
 		file := mustFile(t, s, s.RootID(), name, fakeHash("f"+strconv.Itoa(i)), 16, "text/plain")
-		require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
-			BlobHash: file.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "mercury common",
+		require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
+			BlobHash: file.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "mercury common",
 		}))
 		versionIDs = append(versionIDs, file.CurrentVersionID)
 	}
@@ -160,30 +164,30 @@ func TestFencedLexicalSearchPlansAvoidAttachmentFenceLoop(t *testing.T) {
 			require.NoError(t, err)
 		}
 		var generationID string
-		require.NoError(t, s.withLexicalGenerationRead(ctx, func(_ metadataQuerier, generation LexicalGeneration) error {
+		require.NoError(t, s.WithLexicalGenerationRead(ctx, func(_ corestore.MetadataQuerier, generation processingstore.LexicalGeneration) error {
 			generationID = generation.ID
 			return nil
 		}))
 		for _, analyzed := range []bool{false, true} {
 			if analyzed {
-				mustExec(t, s.db, `ANALYZE`)
+				mustExec(t, s.DB, `ANALYZE`)
 			}
 			for _, explained := range []bool{false, true} {
 				var queries []string
 				func() {
-					readDB := s.db
+					readDB := s.DB
 					release := make(chan struct{})
 					close(release)
-					s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(query string) {
+					s.DB = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(query string) {
 						if strings.Contains(query, "WITH name_matches AS") || strings.Contains(query, "content_fts MATCH") || strings.Contains(query, "rendition_lexical_fts MATCH") {
 							queries = append(queries, query)
 						}
 					}})
 					defer func() {
-						require.NoError(t, s.db.Close())
-						s.db = readDB
+						require.NoError(t, s.DB.Close())
+						s.DB = readDB
 					}()
-					opts := SearchOptions{ContentVersionIDs: fence}
+					opts := querystore.SearchOptions{ContentVersionIDs: fence}
 					if explained {
 						_, _, err := s.SearchExplainedLexicalCandidates(ctx, "mercury", 50, opts, true)
 						require.NoError(t, err)
@@ -196,12 +200,12 @@ func TestFencedLexicalSearchPlansAvoidAttachmentFenceLoop(t *testing.T) {
 				for i, query := range queries {
 					var args []any
 					if i == 0 {
-						names, err := nameSearchCandidates(ftsQuery("mercury"))
+						names, err := querystore.NameSearchCandidates(querystore.FTSQuery("mercury"))
 						require.NoError(t, err)
 						args = append(args, names.Args...)
 						args = append(args, string(encodedFence), 51)
 					} else {
-						args = []any{ftsQuery("mercury")}
+						args = []any{querystore.FTSQuery("mercury")}
 						if generationID != "" {
 							args = append(args, generationID)
 						}
@@ -240,13 +244,13 @@ func TestFencedLexicalSearchReturnsOnlyFencedMatches(t *testing.T) {
 	trashed := mustFile(t, s, scope.ID, "trashed.txt", fakeHash("c3"), 8, "text/plain")
 	replaced := mustFile(t, s, scope.ID, "replaced.txt", fakeHash("c4"), 8, "text/plain")
 	oldReplacedVersion := replaced.CurrentVersionID
-	mustReplace(t, s, replaced.ID, UnconditionalRev, fakeHash("c5"), 8, "text/plain")
-	mustTrash(t, s, trashed.ID, UnconditionalRev)
-	mustAssignTag(t, s, tag.ID, fencedShared.ID, UnconditionalRev)
+	mustReplace(t, s, replaced.ID, corestore.UnconditionalRev, fakeHash("c5"), 8, "text/plain")
+	mustTrash(t, s, trashed.ID, corestore.UnconditionalRev)
+	mustAssignTag(t, s, tag.ID, fencedShared.ID, corestore.UnconditionalRev)
 
 	for _, hash := range []string{sharedHash, fakeHash("c2"), fakeHash("c3"), fakeHash("c4"), fakeHash("c5")} {
-		require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
-			BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "mercury",
+		require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
+			BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "mercury",
 		}))
 	}
 
@@ -263,7 +267,7 @@ func TestFencedLexicalSearchReturnsOnlyFencedMatches(t *testing.T) {
 			_, err := s.MigrateLegacyPlainText(ctx)
 			require.NoError(t, err)
 		}
-		opts := SearchOptions{ContentVersionIDs: fence}
+		opts := querystore.SearchOptions{ContentVersionIDs: fence}
 		hits, more, err := s.SearchPageWithOptions(ctx, "mercury", 50, opts)
 		require.NoError(t, err)
 		assert.False(t, more)
@@ -276,7 +280,7 @@ func TestFencedLexicalSearchReturnsOnlyFencedMatches(t *testing.T) {
 		require.Len(t, explained, 2, "published=%v", published)
 		assert.ElementsMatch(t, []int64{fencedName.ID, fencedShared.ID}, []int64{explained[0].Node.ID, explained[1].Node.ID})
 
-		narrow := SearchOptions{ContentVersionIDs: fence, UnderNodeID: scope.ID, TagID: tag.ID}
+		narrow := querystore.SearchOptions{ContentVersionIDs: fence, UnderNodeID: scope.ID, TagID: tag.ID}
 		explainedNarrow, more, err := s.SearchExplainedLexicalCandidates(ctx, "mercury", 50, narrow, true)
 		require.NoError(t, err)
 		assert.False(t, more)
@@ -289,19 +293,19 @@ func scopedSearchQueryPlans(t *testing.T, s *Store, scopeID int64, generationID 
 	t.Helper()
 	var queries []string
 	func() {
-		readDB := s.db
+		readDB := s.DB
 		release := make(chan struct{})
 		close(release)
-		s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(query string) {
+		s.DB = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(query string) {
 			if strings.Contains(query, "WITH name_matches AS") || strings.Contains(query, "content_fts MATCH") || strings.Contains(query, "rendition_lexical_fts MATCH") {
 				queries = append(queries, query)
 			}
 		}})
 		defer func() {
-			require.NoError(t, s.db.Close())
-			s.db = readDB
+			require.NoError(t, s.DB.Close())
+			s.DB = readDB
 		}()
-		opts := SearchOptions{UnderNodeID: scopeID}
+		opts := querystore.SearchOptions{UnderNodeID: scopeID}
 		if explained {
 			_, _, err := s.SearchExplainedLexicalCandidates(t.Context(), "mercury", 50, opts, false)
 			require.NoError(t, err)
@@ -313,9 +317,9 @@ func scopedSearchQueryPlans(t *testing.T, s *Store, scopeID int64, generationID 
 	require.Len(t, queries, 2)
 	plans := make([]string, len(queries))
 	for i, query := range queries {
-		args := []any{ftsQuery("mercury")}
+		args := []any{querystore.FTSQuery("mercury")}
 		if i == 0 {
-			names, err := nameSearchCandidates(ftsQuery("mercury"))
+			names, err := querystore.NameSearchCandidates(querystore.FTSQuery("mercury"))
 			require.NoError(t, err)
 			args = names.Args
 		} else if generationID != "" {

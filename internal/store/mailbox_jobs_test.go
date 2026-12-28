@@ -6,6 +6,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestPendingMailboxJobs(t *testing.T) {
@@ -26,14 +29,14 @@ func TestPendingMailboxJobs(t *testing.T) {
 			check(false)
 			for i := range 3 {
 				owner := fmt.Sprintf("owner-%d", i)
-				req := MailboxContainerRequest{ID: fmt.Sprintf("source-%d", i), Owner: owner, SHA256: fakeHash("aa"), Size: 3, Format: "mbox"}
+				req := productionstore.MailboxContainerRequest{ID: fmt.Sprintf("source-%d", i), Owner: owner, SHA256: fakeHash("aa"), Size: 3, Format: "mbox"}
 				_, err := s.BeginMailboxContainer(ctx, req)
 				require.NoError(t, err)
-				require.NoError(t, s.RecordRenditionBlob(ctx, req.SHA256, 3, BlobPhysical{Encoding: "raw", StoredBytes: 3, PackEligible: true, Created: true}))
-				require.NoError(t, s.PutMailboxChunk(ctx, owner, req.ID, MailboxChunk{Index: 0, SHA256: req.SHA256, Size: 3}))
+				require.NoError(t, s.RecordRenditionBlob(ctx, req.SHA256, 3, corestore.BlobPhysical{Encoding: "raw", StoredBytes: 3, PackEligible: true, Created: true}))
+				require.NoError(t, s.PutMailboxChunk(ctx, owner, req.ID, productionstore.MailboxChunk{Index: 0, SHA256: req.SHA256, Size: 3}))
 				_, err = s.SealMailboxContainer(ctx, owner, req.ID, req.SHA256, 3)
 				require.NoError(t, err)
-				_, err = s.BeginMailboxJob(ctx, owner, MailboxJobRequest{ID: fmt.Sprintf("job-%d", i), ContainerID: req.ID, ContainerSHA256: req.SHA256, Settings: MailboxSettings{DestinationID: s.RootID()}})
+				_, err = s.BeginMailboxJob(ctx, owner, productionstore.MailboxJobRequest{ID: fmt.Sprintf("job-%d", i), ContainerID: req.ID, ContainerSHA256: req.SHA256, Settings: productionstore.MailboxSettings{DestinationID: s.RootID()}})
 				require.NoError(t, err)
 				check(i < 2)
 				if i < 2 {
@@ -52,20 +55,20 @@ func TestMailboxJobClaimCheckpointCancellationAndContinuation(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	req := MailboxContainerRequest{ID: "source", Owner: "one", SHA256: fakeHash("aa"), Size: 3, Format: "mbox"}
+	req := productionstore.MailboxContainerRequest{ID: "source", Owner: "one", SHA256: fakeHash("aa"), Size: 3, Format: "mbox"}
 	_, err := s.BeginMailboxContainer(ctx, req)
 	require.NoError(t, err)
-	require.NoError(t, s.RecordRenditionBlob(ctx, req.SHA256, 3, BlobPhysical{Encoding: "raw", StoredBytes: 3, PackEligible: true, Created: true}))
-	require.NoError(t, s.PutMailboxChunk(ctx, "one", "source", MailboxChunk{Index: 0, SHA256: req.SHA256, Size: 3}))
+	require.NoError(t, s.RecordRenditionBlob(ctx, req.SHA256, 3, corestore.BlobPhysical{Encoding: "raw", StoredBytes: 3, PackEligible: true, Created: true}))
+	require.NoError(t, s.PutMailboxChunk(ctx, "one", "source", productionstore.MailboxChunk{Index: 0, SHA256: req.SHA256, Size: 3}))
 	_, err = s.SealMailboxContainer(ctx, "one", "source", req.SHA256, 3)
 	require.NoError(t, err)
-	request := MailboxJobRequest{ID: "job", ContainerID: "source", ContainerSHA256: req.SHA256, Settings: MailboxSettings{Dialect: "mboxrd", DestinationID: s.RootID()}}
+	request := productionstore.MailboxJobRequest{ID: "job", ContainerID: "source", ContainerSHA256: req.SHA256, Settings: productionstore.MailboxSettings{Dialect: "mboxrd", DestinationID: s.RootID()}}
 	job, err := s.BeginMailboxJob(ctx, "one", request)
 	require.NoError(t, err)
 	claimed, err := s.ClaimMailboxJob(ctx)
 	require.NoError(t, err)
 	require.Equal(t, job.ID, claimed.ID)
-	occurrence := MailboxOccurrence{JobID: job.ID, Ordinal: 1, Outcome: "rejected", Reason: "synthetic malformed message", Location: MailboxLocation{ContainerID: "source", Entry: "source.mbox", EntrySHA256: req.SHA256, Sequence: 1, Start: 0, End: 3, Separator: "From synthetic", RawSHA256: req.SHA256, Labels: []string{}}}
+	occurrence := productionstore.MailboxOccurrence{JobID: job.ID, Ordinal: 1, Outcome: "rejected", Reason: "synthetic malformed message", Location: productionstore.MailboxLocation{ContainerID: "source", Entry: "source.mbox", EntrySHA256: req.SHA256, Sequence: 1, Start: 0, End: 3, Separator: "From synthetic", RawSHA256: req.SHA256, Labels: []string{}}}
 	require.NoError(t, s.CommitMailboxOccurrence(ctx, claimed.ID, claimed.Claim, occurrence, nil))
 	pending := occurrence
 	pending.Ordinal = 2
@@ -106,7 +109,7 @@ func TestMailboxJobClaimCheckpointCancellationAndContinuation(t *testing.T) {
 	require.NoError(t, s.FinishMailboxJob(ctx, lastClaim.ID, lastClaim.Claim, "partial", "rejected messages", true))
 	_, resumeErr := s.ResumeMailboxJob(ctx, "one", request, false)
 	for _, err := range []error{resumeErr, s.CancelMailboxJob(ctx, "one", job.ID)} {
-		require.ErrorIs(t, err, ErrMailboxConflict)
+		require.ErrorIs(t, err, corestore.ErrMailboxConflict)
 		require.ErrorContains(t, err, "already finished")
 	}
 }
@@ -116,56 +119,56 @@ func TestMailboxCheckpointFailureRollsBackMessageAndReceipt(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	f := newEmailFixture(t, s, "seed.eml")
-	source, err := emailVersion(ctx, s.db, f.publication.ContentVersionID)
+	source, err := photostore.EmailVersion(ctx, s.DB, f.publication.ContentVersionID)
 	require.NoError(t, err)
-	c := MailboxContainerRequest{ID: "source", Owner: "one", SHA256: source.BlobHash, Size: source.Size, Format: "mbox"}
+	c := productionstore.MailboxContainerRequest{ID: "source", Owner: "one", SHA256: source.BlobHash, Size: source.Size, Format: "mbox"}
 	_, err = s.BeginMailboxContainer(ctx, c)
 	require.NoError(t, err)
-	require.NoError(t, s.PutMailboxChunk(ctx, c.Owner, c.ID, MailboxChunk{Index: 0, SHA256: c.SHA256, Size: c.Size}))
+	require.NoError(t, s.PutMailboxChunk(ctx, c.Owner, c.ID, productionstore.MailboxChunk{Index: 0, SHA256: c.SHA256, Size: c.Size}))
 	_, err = s.SealMailboxContainer(ctx, c.Owner, c.ID, c.SHA256, c.Size)
 	require.NoError(t, err)
-	_, err = s.BeginMailboxJob(ctx, c.Owner, MailboxJobRequest{ID: "job", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: MailboxSettings{DestinationID: s.RootID()}})
+	_, err = s.BeginMailboxJob(ctx, c.Owner, productionstore.MailboxJobRequest{ID: "job", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: productionstore.MailboxSettings{DestinationID: s.RootID()}})
 	require.NoError(t, err)
 	j, err := s.ClaimMailboxJob(ctx)
 	require.NoError(t, err)
-	require.NoError(t, s.RegisterMailboxArchive(ctx, MailboxArchive{ID: "mailbox:" + j.CollectionID, Owner: c.Owner, Description: "Synthetic"}))
+	require.NoError(t, s.RegisterMailboxArchive(ctx, productionstore.MailboxArchive{ID: "mailbox:" + j.CollectionID, Owner: c.Owner, Description: "Synthetic"}))
 	settings, err := j.Settings.Canonical()
 	require.NoError(t, err)
-	location := MailboxLocation{ContainerID: c.ID, Entry: "source.mbox", EntrySHA256: c.SHA256, Sequence: 1, End: c.Size, RawSHA256: c.SHA256, EMLSHA256: c.SHA256, EMLSize: c.Size, Separator: "From synthetic", Labels: []string{}}
-	o := MailboxOccurrence{JobID: j.ID, Ordinal: 1, Location: location}
+	location := productionstore.MailboxLocation{ContainerID: c.ID, Entry: "source.mbox", EntrySHA256: c.SHA256, Sequence: 1, End: c.Size, RawSHA256: c.SHA256, EMLSHA256: c.SHA256, EMLSize: c.Size, Separator: "From synthetic", Labels: []string{}}
+	o := productionstore.MailboxOccurrence{JobID: j.ID, Ordinal: 1, Location: location}
 	require.NoError(t, s.StartMailboxOccurrence(ctx, j.ID, j.Claim, o))
-	p := MailboxTransferPublication{Owner: c.Owner, Request: MailboxTransferRequest{ArchiveID: "mailbox:" + j.CollectionID, Reference: "0:1", SHA256: c.SHA256, Size: c.Size, Settings: settings, DestinationID: s.RootID(), Name: "message.eml"}, Email: f.publication, Location: &location}
+	p := productionstore.MailboxTransferPublication{Owner: c.Owner, Request: productionstore.MailboxTransferRequest{ArchiveID: "mailbox:" + j.CollectionID, Reference: "0:1", SHA256: c.SHA256, Size: c.Size, Settings: settings, DestinationID: s.RootID(), Name: "message.eml"}, Email: f.publication, Location: &location}
 	var before int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM nodes`).Scan(&before))
-	mustExec(t, s.db, `CREATE TRIGGER fail_mailbox_checkpoint BEFORE UPDATE ON mailbox_jobs BEGIN SELECT RAISE(ABORT,'synthetic checkpoint rollback'); END`)
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM nodes`).Scan(&before))
+	mustExec(t, s.DB, `CREATE TRIGGER fail_mailbox_checkpoint BEFORE UPDATE ON mailbox_jobs BEGIN SELECT RAISE(ABORT,'synthetic checkpoint rollback'); END`)
 	require.Error(t, s.CommitMailboxOccurrence(ctx, j.ID, j.Claim, o, &p))
 	var after, receipts int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM nodes`).Scan(&after))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM nodes`).Scan(&after))
 	require.Equal(t, before, after)
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM mailbox_transfer_receipts`).Scan(&receipts))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM mailbox_transfer_receipts`).Scan(&receipts))
 	require.Zero(t, receipts)
 	unchanged, err := s.MailboxJob(ctx, c.Owner, j.ID)
 	require.NoError(t, err)
 	require.Zero(t, unchanged.Checkpoint)
 	require.Equal(t, int64(1), unchanged.Pending)
-	mustExec(t, s.db, `DROP TRIGGER fail_mailbox_checkpoint`)
+	mustExec(t, s.DB, `DROP TRIGGER fail_mailbox_checkpoint`)
 	require.NoError(t, s.CommitMailboxOccurrence(ctx, j.ID, j.Claim, o, &p))
 	require.NoError(t, s.ValidateMetadata(ctx))
 	var original []byte
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT occurrence_json FROM mailbox_occurrences WHERE job_id=?`, j.ID).Scan(&original))
-	var changed MailboxOccurrence
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT occurrence_json FROM mailbox_occurrences WHERE job_id=?`, j.ID).Scan(&original))
+	var changed productionstore.MailboxOccurrence
 	require.NoError(t, json.Unmarshal(original, &changed))
 	changed.Location.RawSHA256 = fakeHash("ab")
 	raw, err := json.Marshal(changed)
 	require.NoError(t, err)
-	mustExec(t, s.db, `UPDATE mailbox_occurrences SET occurrence_json=? WHERE job_id=?`, raw, j.ID)
+	mustExec(t, s.DB, `UPDATE mailbox_occurrences SET occurrence_json=? WHERE job_id=?`, raw, j.ID)
 	require.Error(t, s.ValidateMetadata(ctx), "occurrence and transfer location must agree exactly")
-	mustExec(t, s.db, `UPDATE mailbox_occurrences SET occurrence_json=? WHERE job_id=?`, original, j.ID)
+	mustExec(t, s.DB, `UPDATE mailbox_occurrences SET occurrence_json=? WHERE job_id=?`, original, j.ID)
 	var originalReceipt []byte
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT receipt_json FROM mailbox_transfer_receipts`).Scan(&originalReceipt))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT receipt_json FROM mailbox_transfer_receipts`).Scan(&originalReceipt))
 	for _, field := range []string{"hash", "size"} {
 		t.Run("emitted_"+field, func(t *testing.T) {
-			var receipt MailboxTransferReceipt
+			var receipt productionstore.MailboxTransferReceipt
 			require.NoError(t, json.Unmarshal(originalReceipt, &receipt))
 			require.NoError(t, json.Unmarshal(original, &changed))
 			if field == "hash" {
@@ -178,15 +181,15 @@ func TestMailboxCheckpointFailureRollsBackMessageAndReceipt(t *testing.T) {
 			require.NoError(t, marshalErr)
 			rawReceipt, marshalErr := json.Marshal(receipt)
 			require.NoError(t, marshalErr)
-			_, updateErr := s.db.ExecContext(t.Context(), `UPDATE mailbox_occurrences SET occurrence_json=? WHERE job_id=?`, rawOccurrence, j.ID)
+			_, updateErr := s.DB.ExecContext(t.Context(), `UPDATE mailbox_occurrences SET occurrence_json=? WHERE job_id=?`, rawOccurrence, j.ID)
 			require.NoError(t, updateErr)
-			_, updateErr = s.db.ExecContext(t.Context(), `UPDATE mailbox_transfer_receipts SET receipt_json=?`, rawReceipt)
+			_, updateErr = s.DB.ExecContext(t.Context(), `UPDATE mailbox_transfer_receipts SET receipt_json=?`, rawReceipt)
 			require.NoError(t, updateErr)
 			require.Error(t, s.ValidateMetadata(ctx), "matching locations must still identify the retained EML target")
 		})
 	}
-	mustExec(t, s.db, `UPDATE mailbox_occurrences SET occurrence_json=? WHERE job_id=?`, original, j.ID)
-	mustExec(t, s.db, `UPDATE mailbox_transfer_receipts SET receipt_json=?`, originalReceipt)
+	mustExec(t, s.DB, `UPDATE mailbox_occurrences SET occurrence_json=? WHERE job_id=?`, original, j.ID)
+	mustExec(t, s.DB, `UPDATE mailbox_transfer_receipts SET receipt_json=?`, originalReceipt)
 	require.NoError(t, s.ValidateMetadata(ctx))
 }
 
@@ -196,38 +199,38 @@ func TestMailboxJobResumesAfterDecoderChange(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	c := MailboxContainerRequest{ID: "source", Owner: "one", SHA256: fakeHash("aa"), Size: 3, Format: "mbox"}
+	c := productionstore.MailboxContainerRequest{ID: "source", Owner: "one", SHA256: fakeHash("aa"), Size: 3, Format: "mbox"}
 	_, err := s.BeginMailboxContainer(ctx, c)
 	require.NoError(t, err)
-	require.NoError(t, s.RecordRenditionBlob(ctx, c.SHA256, c.Size, BlobPhysical{Encoding: "raw", StoredBytes: c.Size, PackEligible: true, Created: true}))
-	require.NoError(t, s.PutMailboxChunk(ctx, c.Owner, c.ID, MailboxChunk{Index: 0, SHA256: c.SHA256, Size: c.Size}))
+	require.NoError(t, s.RecordRenditionBlob(ctx, c.SHA256, c.Size, corestore.BlobPhysical{Encoding: "raw", StoredBytes: c.Size, PackEligible: true, Created: true}))
+	require.NoError(t, s.PutMailboxChunk(ctx, c.Owner, c.ID, productionstore.MailboxChunk{Index: 0, SHA256: c.SHA256, Size: c.Size}))
 	_, err = s.SealMailboxContainer(ctx, c.Owner, c.ID, c.SHA256, c.Size)
 	require.NoError(t, err)
-	job, err := s.BeginMailboxJob(ctx, c.Owner, MailboxJobRequest{ID: "job", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: MailboxSettings{DestinationID: s.RootID()}})
+	job, err := s.BeginMailboxJob(ctx, c.Owner, productionstore.MailboxJobRequest{ID: "job", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: productionstore.MailboxSettings{DestinationID: s.RootID()}})
 	require.NoError(t, err)
 	require.NoError(t, s.CancelMailboxJob(ctx, c.Owner, job.ID))
 	older := job.MailboxJobRequest
 	recipe := func(value string) {
-		mustExec(t, s.db, `UPDATE mailbox_jobs SET job_json=replace(job_json,?,?)`, older.Settings.Recipe, value)
+		mustExec(t, s.DB, `UPDATE mailbox_jobs SET job_json=replace(job_json,?,?)`, older.Settings.Recipe, value)
 		older.Settings.Recipe = value
 	}
 	recipe("docbank-mailbox/v0:older-decoder")
 	_, err = s.ResumeMailboxJob(ctx, c.Owner, older, false)
-	require.ErrorIs(t, err, ErrMailboxConflict, "another mailbox format counts positions differently")
+	require.ErrorIs(t, err, corestore.ErrMailboxConflict, "another mailbox format counts positions differently")
 
 	recipe("docbank-mailbox/v1:older-decoder")
 	resumed, err := s.ResumeMailboxJob(ctx, c.Owner, older, false)
 	require.NoError(t, err)
-	require.Equal(t, mailboxJobQueued, resumed.State)
+	require.Equal(t, productionstore.MailboxJobQueued, resumed.State)
 	older.ID = "new"
 	_, err = s.BeginMailboxJob(ctx, c.Owner, older)
-	require.ErrorIs(t, err, ErrMailboxConflict)
+	require.ErrorIs(t, err, corestore.ErrMailboxConflict)
 }
 
 func TestMailboxCompleteCannotHidePendingOccurrence(t *testing.T) {
 	t.Parallel()
-	j := MailboxJob{ID: "job", ContainerID: "source", ContainerSHA256: fakeHash("aa"), Settings: MailboxSettings{DestinationID: 1}, Owner: "one", State: "complete", CollectionID: "11111111-1111-4111-8111-111111111111", StartedAt: "2026-09-12T00:00:00.000000000Z", Checkpoint: 1, Imported: 1, Pending: 1, ScannedTail: true}
-	require.Error(t, validateMailboxJob(j))
+	j := productionstore.MailboxJob{ID: "job", ContainerID: "source", ContainerSHA256: fakeHash("aa"), Settings: productionstore.MailboxSettings{DestinationID: 1}, Owner: "one", State: "complete", CollectionID: "11111111-1111-4111-8111-111111111111", StartedAt: "2026-09-12T00:00:00.000000000Z", Checkpoint: 1, Imported: 1, Pending: 1, ScannedTail: true}
+	require.Error(t, productionstore.ValidateMailboxJob(j))
 }
 
 func TestMailboxLabelTagsRemainAvailableWhileJobIsActive(t *testing.T) {
@@ -239,31 +242,31 @@ func TestMailboxLabelTagsRemainAvailableWhileJobIsActive(t *testing.T) {
 			if mode == "audited" {
 				seedInitialAuditAuthority(t, s, s.RootID())
 			}
-			c := MailboxContainerRequest{ID: "source", Owner: "one", SHA256: fakeHash("aa"), Size: 3, Format: "mbox"}
+			c := productionstore.MailboxContainerRequest{ID: "source", Owner: "one", SHA256: fakeHash("aa"), Size: 3, Format: "mbox"}
 			_, err := s.BeginMailboxContainer(ctx, c)
 			require.NoError(t, err)
-			require.NoError(t, s.RecordRenditionBlob(ctx, c.SHA256, c.Size, BlobPhysical{Encoding: "raw", StoredBytes: c.Size, PackEligible: true, Created: true}))
-			require.NoError(t, s.PutMailboxChunk(ctx, c.Owner, c.ID, MailboxChunk{Index: 0, SHA256: c.SHA256, Size: c.Size}))
+			require.NoError(t, s.RecordRenditionBlob(ctx, c.SHA256, c.Size, corestore.BlobPhysical{Encoding: "raw", StoredBytes: c.Size, PackEligible: true, Created: true}))
+			require.NoError(t, s.PutMailboxChunk(ctx, c.Owner, c.ID, productionstore.MailboxChunk{Index: 0, SHA256: c.SHA256, Size: c.Size}))
 			_, err = s.SealMailboxContainer(ctx, c.Owner, c.ID, c.SHA256, c.Size)
 			require.NoError(t, err)
-			request := MailboxJobRequest{ID: "job", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: MailboxSettings{
+			request := productionstore.MailboxJobRequest{ID: "job", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: productionstore.MailboxSettings{
 				DestinationID: s.RootID(), LabelTags: map[string]string{"Project": "00000000-0000-4000-8000-000000000001"},
 			}}
 			_, err = s.BeginMailboxJob(ctx, c.Owner, request)
-			require.ErrorIs(t, err, ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			_, err = s.MailboxJob(ctx, c.Owner, request.ID)
-			require.ErrorIs(t, err, ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 
 			tag := mustTag(t, s, "Project")
 			request.Settings.LabelTags["Project"] = tag.ID
 			_, err = s.BeginMailboxJob(ctx, c.Owner, request)
 			require.NoError(t, err)
 			_, err = s.DeleteTag(ctx, tag.ID, tag.Revision)
-			require.ErrorIs(t, err, ErrMailboxConflict)
+			require.ErrorIs(t, err, corestore.ErrMailboxConflict)
 			job, err := s.ClaimMailboxJob(ctx)
 			require.NoError(t, err)
 			_, err = s.DeleteTag(ctx, tag.ID, tag.Revision)
-			require.ErrorIs(t, err, ErrMailboxConflict)
+			require.ErrorIs(t, err, corestore.ErrMailboxConflict)
 			unrelated := mustTag(t, s, "Unrelated")
 			_, err = s.DeleteTag(ctx, unrelated.ID, unrelated.Revision)
 			require.NoError(t, err)
@@ -272,7 +275,7 @@ func TestMailboxLabelTagsRemainAvailableWhileJobIsActive(t *testing.T) {
 			_, err = s.DeleteTag(ctx, tag.ID, tag.Revision)
 			require.NoError(t, err)
 			_, err = s.ResumeMailboxJob(ctx, c.Owner, request, true)
-			require.ErrorIs(t, err, ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			job, err = s.MailboxJob(ctx, c.Owner, request.ID)
 			require.NoError(t, err)
 			require.Equal(t, "partial", job.State)

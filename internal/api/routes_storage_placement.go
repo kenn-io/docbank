@@ -11,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -92,7 +93,7 @@ func registerStoragePlacementRoutes(api huma.API, d Deps, g *gate) {
 			return nil, FromStoreError(err)
 		}
 		if source.Role == "primary" {
-			return nil, FromStoreError(store.ErrBlobStorePrimary)
+			return nil, FromStoreError(corestore.ErrBlobStorePrimary)
 		}
 		primary, err := d.Store.PrimaryBlobStore(ctx)
 		if err != nil {
@@ -297,20 +298,20 @@ func createPlacementOperation(
 
 func placementStores(
 	ctx context.Context, d Deps, sourceSelector, destinationSelector string,
-) (store.BlobStore, store.BlobStore, error) {
+) (corestore.BlobStore, corestore.BlobStore, error) {
 	if sourceSelector == "" {
 		sourceSelector = d.Store.PrimaryBlobStoreID()
 	}
 	source, err := d.Store.BlobStoreBySelector(ctx, sourceSelector)
 	if err != nil {
-		return store.BlobStore{}, store.BlobStore{}, FromStoreError(err)
+		return corestore.BlobStore{}, corestore.BlobStore{}, FromStoreError(err)
 	}
 	destination, err := d.Store.BlobStoreBySelector(ctx, destinationSelector)
 	if err != nil {
-		return store.BlobStore{}, store.BlobStore{}, FromStoreError(err)
+		return corestore.BlobStore{}, corestore.BlobStore{}, FromStoreError(err)
 	}
 	if source.ID == destination.ID {
-		return store.BlobStore{}, store.BlobStore{}, NewError(
+		return corestore.BlobStore{}, corestore.BlobStore{}, NewError(
 			http.StatusUnprocessableEntity, "validation",
 			"source and destination stores must differ",
 		)

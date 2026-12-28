@@ -8,11 +8,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func citationForAttachment(t *testing.T, s *Store, attachmentID string) document.TextCitation {
 	t.Helper()
-	attachment, err := loadRenditionAttachment(t.Context(), s.db, attachmentID)
+	attachment, err := processingstore.LoadRenditionAttachment(t.Context(), s.DB, attachmentID)
 	require.NoError(t, err)
 	version := mustVersion(t, s, attachment.ContentVersionID)
 	build, err := s.RenditionBuild(t.Context(), attachment.BuildID)
@@ -40,9 +43,9 @@ func TestRetainedTextCitationAuthority(t *testing.T) {
 			require.Equal(t, int64(len(catalogBlobContents[catalogMarkdownBlobHash])), artifact.Size)
 			switch action {
 			case "rename":
-				_, _, err = s.Move(t.Context(), citation.NodeID, s.RootID(), "renamed.pdf", UnconditionalRev)
+				_, _, err = s.Move(t.Context(), citation.NodeID, s.RootID(), "renamed.pdf", corestore.UnconditionalRev)
 			case "source replacement", "prune":
-				_, _, err = s.ReplaceContent(t.Context(), citation.NodeID, UnconditionalRev,
+				_, _, err = s.ReplaceContent(t.Context(), citation.NodeID, corestore.UnconditionalRev,
 					fakeHash("99"), 3, "text/plain")
 			case "head replacement":
 				build := catalogRenditionBuild(s, profile)
@@ -58,16 +61,16 @@ func TestRetainedTextCitationAuthority(t *testing.T) {
 					build.LexicalSegments[i].UnitID += "_new"
 				}
 				require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-				err = publishRenditionForTest(t, s, RenditionAttachmentRecord{
+				err = publishRenditionForTest(t, s, processingstore.RenditionAttachmentRecord{
 					ID: fakeHash("97"), VaultID: s.VaultID(), ContentVersionID: versionID,
 					BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime,
 				}, embeddingCatalogTime, fakeHash("96"))
 			case "trash":
-				_, _, err = s.Trash(t.Context(), citation.NodeID, UnconditionalRev)
+				_, _, err = s.Trash(t.Context(), citation.NodeID, corestore.UnconditionalRev)
 			}
 			require.NoError(t, err)
 			if action == "prune" {
-				_, err = s.PruneContentVersions(t.Context(), citation.NodeID, UnconditionalRev,
+				_, err = s.PruneContentVersions(t.Context(), citation.NodeID, corestore.UnconditionalRev,
 					VersionPruneSelector{VersionIDs: []string{versionID}}, true)
 				require.NoError(t, err)
 			}
@@ -79,7 +82,7 @@ func TestRetainedTextCitationAuthority(t *testing.T) {
 				require.Equal(t, artifact, got)
 			}
 			if action == "trash" {
-				_, _, err = s.Restore(t.Context(), citation.NodeID, UnconditionalRev)
+				_, _, err = s.Restore(t.Context(), citation.NodeID, corestore.UnconditionalRev)
 				require.NoError(t, err)
 				got, err = s.RetainedTextCitation(t.Context(), citation)
 				require.NoError(t, err)
@@ -88,7 +91,7 @@ func TestRetainedTextCitationAuthority(t *testing.T) {
 			if action == "source replacement" || action == "head replacement" {
 				_, _, err = s.CurrentRenditionByAttachment(t.Context(), citation.NodeID,
 					versionID, citation.ContentSHA256, attachmentID)
-				require.ErrorIs(t, err, ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 			}
 		})
 	}
@@ -134,23 +137,23 @@ func TestRetainedTextCitationSuppression(t *testing.T) {
 	chunk := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint,
 		document.EmbeddingInputRenditionChunk, "chunk", attachmentID)
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), chunk))
-	require.NoError(t, s.PutCurrentRenditionRoot(t.Context(), CurrentRenditionRoot{
-		ID: "citation-embedding-pin", Kind: RenditionRootBackupPin,
-		TargetKind: RenditionRootEmbeddingSet, TargetID: chunk.ID,
+	require.NoError(t, s.PutCurrentRenditionRoot(t.Context(), processingstore.CurrentRenditionRoot{
+		ID: "citation-embedding-pin", Kind: processingstore.RenditionRootBackupPin,
+		TargetKind: processingstore.RenditionRootEmbeddingSet, TargetID: chunk.ID,
 		FencingToken: 1, RecordedAt: embeddingCatalogTime,
 	}))
 	version := mustVersion(t, s, versionID)
 	other := mustFile(t, s, s.RootID(), "shared.pdf",
 		version.BlobHash, version.Size, version.MimeType)
-	otherAttachment := RenditionAttachmentRecord{
+	otherAttachment := processingstore.RenditionAttachmentRecord{
 		ID: fakeHash("94"), VaultID: s.VaultID(), ContentVersionID: other.CurrentVersionID,
 		BuildID: citation.BuildID, Profile: profile, AttachedAt: embeddingCatalogTime,
 	}
 	require.NoError(t, publishRenditionForTest(t, s, otherAttachment, embeddingCatalogTime, fakeHash("93")))
 	otherCitation := citationForAttachment(t, s, otherAttachment.ID)
-	_, err := s.PurgeDerivatives(t.Context(), PurgeRequest{AttachmentIDs: []string{attachmentID}})
+	_, err := s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{AttachmentIDs: []string{attachmentID}})
 	require.NoError(t, err)
-	_, err = loadRenditionAttachment(t.Context(), s.db, attachmentID)
+	_, err = processingstore.LoadRenditionAttachment(t.Context(), s.DB, attachmentID)
 	require.NoError(t, err, "the embedding root must leave the purged attachment retained")
 	_, err = s.RetainedTextCitation(t.Context(), citation)
 	require.ErrorIs(t, err, document.ErrCitationUnavailable)
@@ -160,10 +163,10 @@ func TestRetainedTextCitationSuppression(t *testing.T) {
 
 func TestRetainedTextChecksLegacySegments(t *testing.T) {
 	t.Parallel()
-	build := RenditionBuildRecord{
-		ProviderOperationID: legacyPlainTextProvider,
+	build := processingstore.RenditionBuildRecord{
+		ProviderOperationID: processingstore.LegacyPlainTextProvider,
 		MarkdownChecksum:    testSHA256([]byte("one\ntwo")),
-		LexicalSegments:     []RenditionLexicalSegmentRecord{{Text: "one\n"}, {Text: "two"}},
+		LexicalSegments:     []processingstore.RenditionLexicalSegmentRecord{{Text: "one\n"}, {Text: "two"}},
 	}
 	text, err := build.RetainedText()
 	require.NoError(t, err)
@@ -181,9 +184,9 @@ func TestLegacyCitationSurvivesEditAndRestart(t *testing.T) {
 	s, err := Open(ctx, path)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	seedLegacyMigrationRow(t, s, "notes.txt", "91", ExtractionResult{
-		Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion,
-		Status: ExtractionOK, Text: "old notes",
+	seedLegacyMigrationRow(t, s, "notes.txt", "91", peoplestore.ExtractionResult{
+		Extractor: processingstore.LegacyPlainTextExtractor, ExtractorVersion: processingstore.LegacyPlainTextExtractorVersion,
+		Status: processingstore.ExtractionOK, Text: "old notes",
 	})
 	report, err := s.MigrateLegacyPlainText(ctx)
 	require.NoError(t, err)
@@ -199,7 +202,7 @@ func TestLegacyCitationSurvivesEditAndRestart(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = s.ActiveRendition(ctx, node.CurrentVersionID, report.ProfileFingerprint)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	text, err := s.RetainedTextCitation(ctx, citation)
 	require.NoError(t, err)
 	require.Equal(t, "old", string(text.Inline[citation.Start:citation.End]))

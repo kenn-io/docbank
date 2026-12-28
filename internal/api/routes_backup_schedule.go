@@ -9,8 +9,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
-
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 // BackupSchedule reports runtime overrides beside the schedule they produce.
@@ -84,10 +83,10 @@ func registerBackupScheduleRoutes(api huma.API, d Deps, g *gate) {
 		case body.IntervalSeconds == nil && body.KeepLast == nil && !body.ResetInterval && !body.ResetKeepLast:
 			return nil, huma.Error422UnprocessableEntity("Set or reset interval_seconds or keep_last")
 		}
-		update := store.PhotoSettingsUpdate{
+		update := photostore.PhotoSettingsUpdate{
 			BackupIntervalSeconds: body.IntervalSeconds, ResetBackupInterval: body.ResetInterval,
 			BackupKeepLast: body.KeepLast, ResetBackupKeepLast: body.ResetKeepLast,
-			ValidateSchedule: func(next store.PhotoSettings) error {
+			ValidateSchedule: func(next photostore.PhotoSettings) error {
 				if err := effectiveBackupConfig(d.backupConfig(), next).ValidateSchedule(); err != nil {
 					return NewError(http.StatusUnprocessableEntity, "validation", err.Error())
 				}
@@ -119,7 +118,7 @@ func registerBackupScheduleRoutes(api huma.API, d Deps, g *gate) {
 	})
 }
 
-func backupScheduleResponse(d Deps, settings store.PhotoSettings) *backupScheduleOutput {
+func backupScheduleResponse(d Deps, settings photostore.PhotoSettings) *backupScheduleOutput {
 	cfg := effectiveBackupConfig(d.backupConfig(), settings)
 	return &backupScheduleOutput{ETag: revisionETag(settings.Revision), Body: BackupSchedule{
 		IntervalSeconds: settings.BackupIntervalSeconds, KeepLast: settings.BackupKeepLast,

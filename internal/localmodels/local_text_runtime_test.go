@@ -28,6 +28,7 @@ import (
 	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/embedlocal"
@@ -739,7 +740,7 @@ func TestLocalTextStatusQueryConsent(t *testing.T) {
 			}
 		}
 		require.NotEmpty(t, disclosure)
-		_, err = catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{Principal: "daemon:operator", Scope: "document-processing", ProfileFingerprint: summary.Fingerprint, DisclosureFingerprint: disclosure, InputClasses: []string{"query_text"}})
+		_, err = catalog.GrantConsent(t.Context(), processingstore.ProcessingConsentGrantRequest{Principal: "daemon:operator", Scope: "document-processing", ProfileFingerprint: summary.Fingerprint, DisclosureFingerprint: disclosure, InputClasses: []string{"query_text"}})
 		require.NoError(t, err)
 		status, err := TextStatus(t.Context(), profiles, service, &processing.LocalTextSetup{Service: service}, layout.Root, config.LocalTextConfig{}, false, true, false, phaseNone)
 		require.NoError(t, err)

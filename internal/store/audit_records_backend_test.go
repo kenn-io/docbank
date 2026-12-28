@@ -8,6 +8,7 @@ import (
 
 	"go.kenn.io/docbank/internal/audit"
 	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/auditstore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -17,7 +18,7 @@ func auditRecordFixture(t *testing.T) map[string][]audithistory.StoredAuditRecor
 	source := newTestStore(t)
 	seedInitialAuditAuthority(t, source, source.RootID())
 	require.NoError(t, source.ValidateMetadata(ctx))
-	records, err := audithistory.LoadInitialAuditRecords(ctx, source.db)
+	records, err := audithistory.LoadInitialAuditRecords(ctx, source.DB)
 	require.NoError(t, err)
 	return records
 }
@@ -30,7 +31,7 @@ func checkAuditRecordsPostgres(t *testing.T) {
 	records := auditRecordFixture(t)
 
 	t.Run("canonical records and indexes", func(t *testing.T) {
-		tx, err := destination.writeDB.BeginTx(ctx, nil)
+		tx, err := destination.WriteDB.BeginTx(ctx, nil)
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback() }()
 		for kind, group := range records {
@@ -38,7 +39,7 @@ func checkAuditRecordsPostgres(t *testing.T) {
 				continue
 			}
 			for _, record := range group {
-				require.NoError(t, insertAuditRecord(ctx, tx, record.Record))
+				require.NoError(t, auditstore.InsertAuditRecord(ctx, tx, record.Record))
 			}
 		}
 		// The loader checks every stored index against its
@@ -75,7 +76,7 @@ func TestAuditRecordValidationSQLite(t *testing.T) {
 		{"zero scope count", mustReplaceAuditRecordField(t, records["scope_chain_entry"][0].Record, "entry_count", audit.Unsigned(0)), "must be positive"},
 		{"zero event node", mustReplaceAuditRecordField(t, event, audithistory.AuditEventField, audit.Nested(invalidNode)), "must be positive"},
 		{"overflow sequence", mustReplaceAuditRecordField(t, records["canonical_mutation"][0].Record, "operation_sequence", audit.Unsigned(math.MaxInt64+1)), "exceeds storage integer range"},
-		{"nested kind", audit.Record{Kind: auditEventIdentityKind, Fields: []audit.Field{
+		{"nested kind", audit.Record{Kind: auditstore.AuditEventIdentityKind, Fields: []audit.Field{
 			{Name: audithistory.AuditOperationIDField, Value: mustAuditUUID(t, testAuditOperationID)},
 			{Name: audithistory.AuditEventOrdinalField, Value: audit.Unsigned(0)},
 		}}, "record kind"},
@@ -87,11 +88,11 @@ func TestAuditRecordValidationSQLite(t *testing.T) {
 			require.NoError(t, err)
 			value := audithistory.MetadataAuditRecord{Type: vaultrecord.MetadataAuditRecordType,
 				Digest: mustAuditRecordDigest(t, tc.record), Record: raw}
-			tx, err := destination.writeDB.BeginTx(ctx, nil)
+			tx, err := destination.WriteDB.BeginTx(ctx, nil)
 			require.NoError(t, err)
 			defer func() { _ = tx.Rollback() }()
-			require.ErrorContains(t, insertAuditRecord(ctx, tx, tc.record), tc.want)
-			require.ErrorContains(t, importAuditRecord(ctx, tx, value, false), tc.want)
+			require.ErrorContains(t, auditstore.InsertAuditRecord(ctx, tx, tc.record), tc.want)
+			require.ErrorContains(t, auditstore.ImportAuditRecord(ctx, tx, value, false), tc.want)
 			var count int
 			require.NoError(t, tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_records`).Scan(&count))
 			require.Zero(t, count)

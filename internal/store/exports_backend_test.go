@@ -12,7 +12,10 @@ import (
 
 	"go.kenn.io/docbank/document/bundle"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pgstoretest"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func exportPlanFixture(t *testing.T, s *Store, owner string) bundle.Plan {
@@ -39,7 +42,7 @@ func checkExportJobPublicationAndRelease(t *testing.T, open func(*testing.T) *St
 	require.NoError(t, err)
 	require.Equal(t, job, replay)
 	_, err = s.QueueExportJob(ctx, "other", request)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	changed := request
 	changed.Fingerprint = fakeHash("ee")
 	_, err = s.QueueExportJob(ctx, "owner", changed)
@@ -62,7 +65,7 @@ func checkExportJobPublicationAndRelease(t *testing.T, open func(*testing.T) *St
 	require.NoError(t, err)
 	require.True(t, retained)
 	called := false
-	require.ErrorIs(t, s.ReleaseExportJob(ctx, "other", job.ID, func() error { called = true; return nil }), ErrNotFound)
+	require.ErrorIs(t, s.ReleaseExportJob(ctx, "other", job.ID, func() error { called = true; return nil }), corestore.ErrNotFound)
 	require.False(t, called)
 	failure := errors.New("synthetic archive removal failure")
 	require.ErrorIs(t, s.ReleaseExportJob(ctx, "owner", job.ID, func() error { return failure }), failure)
@@ -72,7 +75,7 @@ func checkExportJobPublicationAndRelease(t *testing.T, open func(*testing.T) *St
 	require.NoError(t, s.ReleaseExportJob(ctx, "owner", job.ID, func() error { called = true; return nil }))
 	require.True(t, called)
 	_, err = s.ExportJob(ctx, "owner", job.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	checkRetentionMetadata(t, s)
 }
 
@@ -100,16 +103,16 @@ func checkExportRestartRevocationAndCleanup(t *testing.T, open func(*testing.T) 
 			}
 			require.ErrorIs(t, s.CheckExportClaim(ctx, current), bundle.ErrFenced)
 			require.NoError(t, s.CancelExportJob(ctx, owner, job.ID))
-			mustExec(t, s.db, `UPDATE export_jobs SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, job.ID)
+			mustExec(t, s.DB, `UPDATE export_jobs SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, job.ID)
 			expired, err := s.ExpiredExportJobs(ctx)
 			require.NoError(t, err)
 			require.Equal(t, []string{job.ID}, expired)
 			require.NoError(t, s.DeleteExpiredExportJob(ctx, job.ID))
-			mustExec(t, s.db, `UPDATE export_plans SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, plan.ID)
-			mustExec(t, s.db, `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, plan.Source.ID)
+			mustExec(t, s.DB, `UPDATE export_plans SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, plan.ID)
+			mustExec(t, s.DB, `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, plan.Source.ID)
 			require.NoError(t, s.CleanupExportAuthority(ctx))
 			var roots int
-			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM export_members)+(SELECT count(*) FROM export_documents)+(SELECT count(*) FROM export_role_roots)`).Scan(&roots))
+			require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM export_members)+(SELECT count(*) FROM export_documents)+(SELECT count(*) FROM export_role_roots)`).Scan(&roots))
 			require.Zero(t, roots)
 			checkRetentionMetadata(t, s)
 		})
@@ -147,14 +150,14 @@ func checkExportPlanRollbackPostgres(t *testing.T) {
 	require.NoError(t, err)
 	request := bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}}}
 	var role string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
 	role = pgx.Identifier{role}.Sanitize()
 	err = pgstoretest.RevokeColumnUpdates(ctx, setup, role, "export_plans", "canonical_json")
 	require.NoError(t, err)
 	_, err = s.CreateExportPlan(ctx, "owner", request)
 	require.ErrorContains(t, err, "permission denied")
 	var retained int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM export_plans)+(SELECT count(*) FROM export_documents)+(SELECT count(*) FROM export_role_roots)`).Scan(&retained))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM export_plans)+(SELECT count(*) FROM export_documents)+(SELECT count(*) FROM export_role_roots)`).Scan(&retained))
 	require.Zero(t, retained)
 	_, err = setup.ExecContext(ctx, "GRANT UPDATE ON documents.export_plans TO "+role)
 	require.NoError(t, err)
@@ -173,7 +176,7 @@ func checkExportReadSnapshotsPostgres(t *testing.T) {
 			plan := exportPlanFixture(t, s, "owner")
 			var writeErr error
 			reader := sealedDeliveryReaderAfterSelect(t, s, func() {
-				writeErr = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+				writeErr = s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 					_, err := tx.ExecContext(ctx, `UPDATE export_plans SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, plan.ID)
 					return err
 				})
@@ -199,7 +202,7 @@ func checkExportReadSnapshotsPostgres(t *testing.T) {
 			}
 			require.NoError(t, writeErr)
 			_, err := s.ExportPlan(ctx, "owner", plan.ID)
-			require.ErrorIs(t, err, ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 		})
 	}
 }
@@ -243,9 +246,9 @@ func checkExportEmailInspection(t *testing.T, open func(*testing.T) *Store) {
 	require.Equal(t, 1, preview.Total)
 	require.Equal(t, 3, plan.RoleEntries)
 	_, err = s.ExportAttachmentPublications(ctx, "other", source.ID, 0)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.ExportEmailPDFRecipes(ctx, "other", source.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	checkRetentionMetadata(t, s)
 }
 
@@ -264,7 +267,7 @@ func checkExportFinishRollbackPostgres(t *testing.T) {
 	before, err := s.ExportJob(ctx, "owner", job.ID)
 	require.NoError(t, err)
 	var role, deadline string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT current_user,expires_at FROM export_plans WHERE id=$1`, plan.ID).Scan(&role, &deadline))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT current_user,expires_at FROM export_plans WHERE id=$1`, plan.ID).Scan(&role, &deadline))
 	role = pgx.Identifier{role}.Sanitize()
 	err = pgstoretest.RevokeColumnUpdates(ctx, setup, role, "export_jobs", "archive_name")
 	require.NoError(t, err)
@@ -274,7 +277,7 @@ func checkExportFinishRollbackPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, before, after)
 	var retained string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT expires_at FROM export_plans WHERE id=$1`, plan.ID).Scan(&retained))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT expires_at FROM export_plans WHERE id=$1`, plan.ID).Scan(&retained))
 	require.Equal(t, deadline, retained)
 	require.NoError(t, s.CheckExportClaim(ctx, claim))
 	_, err = setup.ExecContext(ctx, "GRANT UPDATE ON documents.export_jobs TO "+role)
@@ -296,18 +299,18 @@ func checkExplicitPhotoExportPostgres(t *testing.T) {
 	inputs, err := s.ExportPhotoInputs(ctx, "owner", request)
 	require.NoError(t, err)
 	require.Len(t, inputs, 1)
-	artifact := PreparedPhotoExport{Input: inputs[0], Receipt: bundle.PhotoRenderReceipt{Version: bundle.PhotoRenderReceiptVersion, Profile: request.PhotoRender.Canonical(), Source: member, Width: 10, Height: 20}, SHA256: fakeHash("e7"), Size: 99, Physical: BlobPhysical{Encoding: "raw", StoredBytes: 99, Created: true}}
+	artifact := productionstore.PreparedPhotoExport{Input: inputs[0], Receipt: bundle.PhotoRenderReceipt{Version: bundle.PhotoRenderReceiptVersion, Profile: request.PhotoRender.Canonical(), Source: member, Width: 10, Height: 20}, SHA256: fakeHash("e7"), Size: 99, Physical: corestore.BlobPhysical{Encoding: "raw", StoredBytes: 99, Created: true}}
 	tag := mustTag(t, s, "new-keyword")
 	mustAssignTag(t, s, tag.ID, node.ID, node.Revision)
-	_, err = s.SealPhotoExportPlan(ctx, "owner", request, []PreparedPhotoExport{artifact})
+	_, err = s.SealPhotoExportPlan(ctx, "owner", request, []productionstore.PreparedPhotoExport{artifact})
 	require.ErrorIs(t, err, bundle.ErrConflict)
 	_, err = s.BlobInfo(ctx, artifact.SHA256)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	inputs, err = s.ExportPhotoInputs(ctx, "owner", request)
 	require.NoError(t, err)
 	require.Equal(t, []string{"new-keyword"}, inputs[0].Keywords)
 	artifact.Input = inputs[0]
-	plan, err := s.SealPhotoExportPlan(ctx, "owner", request, []PreparedPhotoExport{artifact})
+	plan, err := s.SealPhotoExportPlan(ctx, "owner", request, []productionstore.PreparedPhotoExport{artifact})
 	require.NoError(t, err)
 	preview, err := s.ExportPlanPreview(ctx, "owner", plan.ID)
 	require.NoError(t, err)
@@ -327,7 +330,7 @@ func checkExportWorkerFailureAndCapacity(t *testing.T, open func(*testing.T) *St
 	}
 	third := bundle.JobRequest{OperationID: uuid.New().String(), PlanID: plan.ID, Fingerprint: plan.Fingerprint}
 	_, ownerCapacity := s.QueueExportJob(ctx, "owner", third)
-	require.ErrorIs(t, ownerCapacity, ErrExportJobCapacity)
+	require.ErrorIs(t, ownerCapacity, productionstore.ErrExportJobCapacity)
 	require.NotErrorIs(t, ownerCapacity, bundle.ErrLimit)
 	queued, err := s.ExportJobs(ctx, "owner")
 	require.NoError(t, err)
@@ -357,7 +360,7 @@ func checkExportWorkerFailureAndCapacity(t *testing.T, open func(*testing.T) *St
 	waiting := exportPlanFixture(t, s, "waiting-owner")
 	global := bundle.JobRequest{OperationID: uuid.New().String(), PlanID: waiting.ID, Fingerprint: waiting.Fingerprint}
 	_, err = s.QueueExportJob(ctx, "waiting-owner", global)
-	require.ErrorIs(t, err, ErrExportJobCapacity)
+	require.ErrorIs(t, err, productionstore.ErrExportJobCapacity)
 	require.Equal(t, ownerCapacity.Error(), err.Error())
 	claim, err = s.ClaimExportJob(ctx)
 	require.NoError(t, err)
@@ -380,7 +383,7 @@ func checkExportDiscoverySnapshotsPostgres(t *testing.T) {
 			require.NoError(t, publishAttachmentForTest(t, s, attachment))
 			version := mustVersion(t, s, attachment.ContentVersionID)
 			mutate := func() error {
-				_, err := s.PurgeDerivatives(ctx, PurgeRequest{ContentVersionIDs: []string{version.ID}})
+				_, err := s.PurgeDerivatives(ctx, processingstore.PurgeRequest{ContentVersionIDs: []string{version.ID}})
 				return err
 			}
 			if operation == "publications" {

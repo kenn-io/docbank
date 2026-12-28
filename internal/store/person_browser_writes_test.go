@@ -9,6 +9,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func checkBrowserMergeHiddenCustodian(t *testing.T, newStore func(*testing.T) *Store, scopeKinds []string) {
@@ -25,17 +29,17 @@ func checkBrowserMergeHiddenCustodian(t *testing.T, newStore func(*testing.T) *S
 				ctx := t.Context()
 				survivor := mustPerson(t, s, "Ada", "operator")
 				absorbed := mustPerson(t, s, "Grace", "operator")
-				for _, person := range []Person{survivor, absorbed} {
+				for _, person := range []photostore.Person{survivor, absorbed} {
 					photo := browsePhotoNode(t, s, person.DisplayName+".jpg", fakeHash(person.DisplayName), "image/jpeg")
 					mustMarkPerson(t, s, photo.CurrentVersionID, person.PersonID, "")
 				}
 				hidden := browsePhotoNode(t, s, "hidden.jpg", fakeHash("hidden"), "image/jpeg")
-				scope := CustodianScope{Kind: "document", NodeID: hidden.ID, ContentVersionID: hidden.CurrentVersionID}
+				scope := peoplestore.CustodianScope{Kind: "document", NodeID: hidden.ID, ContentVersionID: hidden.CurrentVersionID}
 				switch scopeKind {
 				case "collection":
 					ingest := mustIngestRun(t, s, "cli", "Synthetic photos")
 					addCollectionMembership(t, s, ingest, hidden.ID, "hidden.jpg", nil)
-					scope = CustodianScope{Kind: "collection", IngestID: ingest.ID()}
+					scope = peoplestore.CustodianScope{Kind: "collection", IngestID: ingest.ID()}
 				case "package", "package-snapshot", "package-record":
 					request, run, _ := prepareReceivedPackage(t, s, "synthetic-custody")
 					_, err := s.AdmitPackageImport(ctx, run, request, packageImportJobRequest(t, s, request))
@@ -43,12 +47,12 @@ func checkBrowserMergeHiddenCustodian(t *testing.T, newStore func(*testing.T) *S
 					hidden = mustIngestExact(t, s, run, s.RootID(), "package-hidden.jpg", fakeHash("abc123"), 20, "image/jpeg", "package-hidden.jpg", "")
 					pkg, err := s.Package(ctx, request.PackageID)
 					require.NoError(t, err)
-					scope = CustodianScope{Kind: "package", PackageID: pkg.PackageID}
+					scope = peoplestore.CustodianScope{Kind: "package", PackageID: pkg.PackageID}
 					if scopeKind != "package" {
 						commitReceivedLabel(t, s, pkg, hidden.CurrentVersionID, "PHOTO000001")
 					}
 					if scopeKind == "package-record" {
-						scope.PackageRecordID, err = PackageRecordKey("VOL001.dat", 1, "DOC-A")
+						scope.PackageRecordID, err = productionstore.PackageRecordKey("VOL001.dat", 1, "DOC-A")
 						require.NoError(t, err)
 						scope.HasPackageRecordID = true
 					}
@@ -57,7 +61,7 @@ func checkBrowserMergeHiddenCustodian(t *testing.T, newStore func(*testing.T) *S
 				if ownerRole == "survivor" {
 					owner = survivor
 				}
-				assignment := mustSetCustodian(t, s, CustodianRequest{Scope: scope, PersonID: owner.PersonID,
+				assignment := mustSetCustodian(t, s, peoplestore.CustodianRequest{Scope: scope, PersonID: owner.PersonID,
 					RawLabel: owner.DisplayName, Rank: "primary", Basis: "operator_assigned", IfMatchRevision: 1})
 				if ownerRole == "unrelated hidden" {
 					hidden = browsePhotoNode(t, s, "unrelated.jpg", fakeHash("unrelated"), "image/jpeg")
@@ -67,28 +71,28 @@ func checkBrowserMergeHiddenCustodian(t *testing.T, newStore func(*testing.T) *S
 				mustHideAsset(t, s, asset.ID, asset.Revision, true)
 				require.NoError(t, s.LockPhotoHidden(ctx))
 				operation := uuid.NewString()
-				_, err := s.MergePersons(WithVisiblePeopleOnly(ctx), survivor.PersonID, absorbed.PersonID, operation, survivor.Revision, absorbed.Revision)
+				_, err := s.MergePersons(peoplestore.WithVisiblePeopleOnly(ctx), survivor.PersonID, absorbed.PersonID, operation, survivor.Revision, absorbed.Revision)
 				if ownerRole == "unrelated hidden" {
 					require.NoError(t, err)
-					after, err := s.custodianByID(ctx, assignment.AssignmentID)
+					after, err := s.CustodianByID(ctx, assignment.AssignmentID)
 					require.NoError(t, err)
 					require.Equal(t, survivor.PersonID, *after.PersonID)
 					require.Equal(t, assignment.Revision+1, after.Revision)
 					return
 				}
-				require.ErrorIs(t, err, ErrHiddenLocked)
-				after, err := s.custodianByID(ctx, assignment.AssignmentID)
+				require.ErrorIs(t, err, photostore.ErrHiddenLocked)
+				after, err := s.CustodianByID(ctx, assignment.AssignmentID)
 				require.NoError(t, err)
 				require.Equal(t, assignment, after)
-				for _, person := range []Person{survivor, absorbed} {
+				for _, person := range []photostore.Person{survivor, absorbed} {
 					after, through, err := s.PersonByID(ctx, person.PersonID)
 					require.NoError(t, err)
 					require.Empty(t, through)
 					require.Equal(t, person, after)
 				}
-				_, err = s.MergePersons(WithVisiblePeopleOnly(unlockedContext(ctx, t, s, "synthetic-passcode")), survivor.PersonID, absorbed.PersonID, operation, survivor.Revision, absorbed.Revision)
+				_, err = s.MergePersons(peoplestore.WithVisiblePeopleOnly(unlockedContext(ctx, t, s, "synthetic-passcode")), survivor.PersonID, absorbed.PersonID, operation, survivor.Revision, absorbed.Revision)
 				require.NoError(t, err)
-				after, err = s.custodianByID(ctx, assignment.AssignmentID)
+				after, err = s.CustodianByID(ctx, assignment.AssignmentID)
 				require.NoError(t, err)
 				require.Equal(t, survivor.PersonID, *after.PersonID)
 				expectedRevision := assignment.Revision
@@ -114,7 +118,7 @@ func checkBrowserMergeRequiresHiddenUnlock(t *testing.T, newStore func(*testing.
 						ctx := t.Context()
 						left := mustPerson(t, s, "Ada", "operator")
 						right := mustPerson(t, s, "Grace", "operator")
-						for _, person := range []Person{left, right} {
+						for _, person := range []photostore.Person{left, right} {
 							photo := browsePhotoNode(t, s, person.DisplayName+".jpg", fakeHash(person.DisplayName), "image/jpeg")
 							mustMarkPerson(t, s, photo.CurrentVersionID, person.PersonID, "")
 						}
@@ -129,16 +133,16 @@ func checkBrowserMergeRequiresHiddenUnlock(t *testing.T, newStore func(*testing.
 						mustHideAsset(t, s, asset.ID, asset.Revision, true)
 						write := ctx
 						if client != "api key" {
-							write = WithVisiblePeopleOnly(ctx)
+							write = peoplestore.WithVisiblePeopleOnly(ctx)
 						}
 						if client == "unlocked browser" {
 							token, _, err := s.UnlockPhotoHidden(ctx, "synthetic-passcode")
 							require.NoError(t, err)
-							write = WithPhotoHiddenToken(write, token)
+							write = photostore.WithPhotoHiddenToken(write, token)
 						}
 						_, err := s.MergePersons(write, left.PersonID, right.PersonID, uuid.NewString(), left.Revision, right.Revision)
 						if client == "browser" {
-							require.ErrorIs(t, err, ErrHiddenLocked)
+							require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 							require.ErrorContains(t, err, "unlock Hidden and retry the merge")
 							assertions := mustAssertions(t, s, hidden.CurrentVersionID)
 							require.Len(t, assertions, 1)
@@ -163,7 +167,7 @@ func checkBrowserMergeRequiresHiddenUnlock(t *testing.T, newStore func(*testing.
 				ctx := t.Context()
 				left := mustPerson(t, s, "Ada", "operator")
 				right := mustPerson(t, s, "Grace", "operator")
-				for _, person := range []Person{left, right} {
+				for _, person := range []photostore.Person{left, right} {
 					photo := browsePhotoNode(t, s, person.DisplayName+".jpg", fakeHash(person.DisplayName), "image/jpeg")
 					mustMarkPerson(t, s, photo.CurrentVersionID, person.PersonID, "")
 				}
@@ -177,13 +181,13 @@ func checkBrowserMergeRequiresHiddenUnlock(t *testing.T, newStore func(*testing.
 				asset := mustAssetOf(t, s, hidden.ID)
 				require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
 				mustHideAsset(t, s, asset.ID, asset.Revision, true)
-				_, err := s.MergePersons(WithVisiblePeopleOnly(ctx), left.PersonID, right.PersonID, uuid.NewString(), left.Revision, right.Revision)
-				require.ErrorIs(t, err, ErrHiddenLocked)
+				_, err := s.MergePersons(peoplestore.WithVisiblePeopleOnly(ctx), left.PersonID, right.PersonID, uuid.NewString(), left.Revision, right.Revision)
+				require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 				unlocked := unlockedContext(ctx, t, s, "synthetic-passcode")
 				after, _, _, err := s.PhotoFacePersonNames(unlocked, hidden.CurrentVersionID)
 				require.NoError(t, err)
 				require.Equal(t, before, after, "a refused merge preserves the rejection and face revision")
-				_, err = s.MergePersons(WithVisiblePeopleOnly(unlocked), left.PersonID, right.PersonID, uuid.NewString(), left.Revision, right.Revision)
+				_, err = s.MergePersons(peoplestore.WithVisiblePeopleOnly(unlocked), left.PersonID, right.PersonID, uuid.NewString(), left.Revision, right.Revision)
 				require.NoError(t, err)
 				after, _, _, err = s.PhotoFacePersonNames(unlocked, hidden.CurrentVersionID)
 				require.NoError(t, err)
@@ -222,22 +226,22 @@ func TestBrowserPersonWritesRequireVisibility(t *testing.T) {
 		return person.Revision
 	}
 	visible := mustPerson(t, s, "Visible", "operator")
-	browser := WithVisiblePeopleOnly(ctx)
+	browser := peoplestore.WithVisiblePeopleOnly(ctx)
 	for _, concealed := range []string{sensitiveID, hiddenOnly.PersonID} {
 		// A stale revision does not reveal that a concealed person exists.
 		for _, stale := range []int64{0, 1} {
 			_, err = s.UpdatePerson(browser, concealed, revision(concealed)+stale, "Renamed")
-			require.ErrorIs(t, err, ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 		}
 		_, err = s.MergePersons(browser, visible.PersonID, concealed, uuid.NewString(), revision(visible.PersonID), revision(concealed))
-		require.ErrorIs(t, err, ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 		_, err = s.MergePersons(browser, concealed, visible.PersonID, uuid.NewString(), revision(concealed), revision(visible.PersonID))
-		require.ErrorIs(t, err, ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 	}
 	// API-key writes keep their full scope; unlocking restores Hidden-only people.
 	_, err = s.UpdatePerson(ctx, sensitiveID, revision(sensitiveID), "Sensitive Renamed")
 	require.NoError(t, err)
-	_, err = s.UpdatePerson(WithVisiblePeopleOnly(unlocked), hiddenOnly.PersonID, revision(hiddenOnly.PersonID), "Hidden Renamed")
+	_, err = s.UpdatePerson(peoplestore.WithVisiblePeopleOnly(unlocked), hiddenOnly.PersonID, revision(hiddenOnly.PersonID), "Hidden Renamed")
 	require.NoError(t, err)
 
 	t.Run("replays the receipt after the absorbed person retires", func(t *testing.T) {
@@ -258,8 +262,8 @@ func TestBrowserPersonWritesRequireVisibility(t *testing.T) {
 		_, err = s.MarkPersonInPhoto(unlocked, hiddenPhoto.CurrentVersionID, lin.PersonID, "")
 		require.NoError(t, err)
 		_, err = s.MergePersons(browser, visible.PersonID, absorbed.PersonID, operation, survivorRevision, absorbed.Revision)
-		require.ErrorIs(t, err, ErrNotFound)
-		replayed, err = s.MergePersons(WithVisiblePeopleOnly(unlocked), visible.PersonID, absorbed.PersonID, operation, survivorRevision, absorbed.Revision)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
+		replayed, err = s.MergePersons(peoplestore.WithVisiblePeopleOnly(unlocked), visible.PersonID, absorbed.PersonID, operation, survivorRevision, absorbed.Revision)
 		require.NoError(t, err)
 		require.Equal(t, first, replayed)
 	})
@@ -285,7 +289,7 @@ func TestBrowserWriteFenceMatchesBrowserList(t *testing.T) {
 	type evidence struct{ assertion, people, identity string }
 	type visibility struct {
 		name             string
-		version          Node
+		version          corestore.Node
 		evidence         evidence
 		locked, unlocked bool
 	}
@@ -308,18 +312,18 @@ func TestBrowserWriteFenceMatchesBrowserList(t *testing.T) {
 		people[person.PersonID] = test
 		e := test.evidence
 		if e.assertion != "" {
-			_, err = s.db.ExecContext(ctx, `INSERT INTO person_document_assertions(assertion_id,content_version_id,person_id,role,action,note,recorded_at) VALUES($1,$2,$3,$4,'assert','',$5)`,
-				uuid.NewString(), test.version.CurrentVersionID, person.PersonID, e.assertion, nowRFC3339())
+			_, err = s.DB.ExecContext(ctx, `INSERT INTO person_document_assertions(assertion_id,content_version_id,person_id,role,action,note,recorded_at) VALUES($1,$2,$3,$4,'assert','',$5)`,
+				uuid.NewString(), test.version.CurrentVersionID, person.PersonID, e.assertion, corestore.NowRFC3339())
 			require.NoError(t, err)
 		}
 		if e.people != "" {
-			_, err = s.db.ExecContext(ctx, `INSERT INTO document_people(content_version_id,node_id,person_id,generation_id,role,actor_key,evidence_kind,evidence_id,confidence,basis,raw_label,claim_count,sensitive) VALUES($1,$2,$3,'g','author','actor','header','e','exact','header',$4,1,$5)`,
+			_, err = s.DB.ExecContext(ctx, `INSERT INTO document_people(content_version_id,node_id,person_id,generation_id,role,actor_key,evidence_kind,evidence_id,confidence,basis,raw_label,claim_count,sensitive) VALUES($1,$2,$3,'g','author','actor','header','e','exact','header',$4,1,$5)`,
 				test.version.CurrentVersionID, test.version.ID, person.PersonID, test.name, e.people)
 			require.NoError(t, err)
 		}
 		if e.identity != "" {
-			_, err = s.db.ExecContext(ctx, `INSERT INTO person_identities(identity_id,person_id,kind,value_normalized,value_display,scope_kind,scope_value,normalization,origin,evidence_kind,evidence_id,confidence,recorded_at) VALUES($1,$2,'email',$3,$4,'','','email_v1','derived','header','e',$5,$6)`,
-				uuid.NewString(), person.PersonID, person.PersonID+"@example.test", person.PersonID+"@example.test", e.identity, nowRFC3339())
+			_, err = s.DB.ExecContext(ctx, `INSERT INTO person_identities(identity_id,person_id,kind,value_normalized,value_display,scope_kind,scope_value,normalization,origin,evidence_kind,evidence_id,confidence,recorded_at) VALUES($1,$2,'email',$3,$4,'','','email_v1','derived','header','e',$5,$6)`,
+				uuid.NewString(), person.PersonID, person.PersonID+"@example.test", person.PersonID+"@example.test", e.identity, corestore.NowRFC3339())
 			require.NoError(t, err)
 		}
 	}
@@ -327,28 +331,28 @@ func TestBrowserWriteFenceMatchesBrowserList(t *testing.T) {
 		name     string
 		ctx      context.Context
 		unlocked bool
-	}{{"locked", ctx, false}, {"unlocked", WithPhotoHiddenToken(ctx, token), true}} {
+	}{{"locked", ctx, false}, {"unlocked", photostore.WithPhotoHiddenToken(ctx, token), true}} {
 		t.Run(scope.name, func(t *testing.T) {
-			listed, _, err := s.PeopleByDisplayName(scope.ctx, "", "", "", 251, true, PeopleSearchOptions{})
+			listed, _, err := s.PeopleByDisplayName(scope.ctx, "", "", "", 251, true, peoplestore.PeopleSearchOptions{})
 			require.NoError(t, err)
 			shown := map[string]bool{}
 			for _, person := range listed {
 				shown[person.PersonID] = true
 			}
-			browser := WithVisiblePeopleOnly(scope.ctx)
+			browser := peoplestore.WithVisiblePeopleOnly(scope.ctx)
 			for id, test := range people {
 				want := test.locked
 				if scope.unlocked {
 					want = test.unlocked
 				}
 				require.Equal(t, want, shown[id], "%s listed", test.name)
-				err := s.withLogicalTx(browser, func(tx *sql.Tx) error {
-					return s.fenceVisiblePeopleTx(browser, tx, id)
+				err := s.WithLogicalTx(browser, func(tx *sql.Tx) error {
+					return s.FenceVisiblePeopleTx(browser, tx, id)
 				})
 				if want {
 					require.NoError(t, err, "%s editable", test.name)
 				} else {
-					require.ErrorIs(t, err, ErrNotFound, "%s concealed", test.name)
+					require.ErrorIs(t, err, corestore.ErrNotFound, "%s concealed", test.name)
 				}
 			}
 		})

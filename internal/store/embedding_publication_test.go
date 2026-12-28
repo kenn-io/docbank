@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 )
@@ -21,19 +23,19 @@ func TestRenditionPublicationRevokesStaleChunkEmbeddingHead(t *testing.T) {
 	s, versionID, profile, attachmentID := newEmbeddingCatalogFixture(t)
 	chunk := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, document.EmbeddingInputRenditionChunk, "chunk", attachmentID)
 	direct := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
-	for _, record := range []EmbeddingSetRecord{chunk, direct} {
+	for _, record := range []processingstore.EmbeddingSetRecord{chunk, direct} {
 		require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-		require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
+		require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
 			FencingToken: 1,
-			Key:          EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID, InputKind: record.InputKind},
+			Key:          processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID, InputKind: record.InputKind},
 			SetID:        record.ID, VectorSpaceID: record.VectorSpace.ID,
 			ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 		}))
 	}
-	failure := EmbeddingFailureRecord{
+	failure := processingstore.EmbeddingFailureRecord{
 		ContentVersionID: versionID, ProcessingProfileFingerprint: profile.Fingerprint,
 		BindingID: chunk.BindingID, InputKind: chunk.InputKind, AttachmentID: attachmentID,
-		FencingToken: 2, FailureCode: EmbeddingFailureProviderUnavailable, FailedAt: embeddingCatalogTime,
+		FencingToken: 2, FailureCode: processingstore.EmbeddingFailureProviderUnavailable, FailedAt: embeddingCatalogTime,
 	}
 	unbound := failure
 	unbound.AttachmentID = ""
@@ -49,7 +51,7 @@ func TestRenditionPublicationRevokesStaleChunkEmbeddingHead(t *testing.T) {
 	build.CapturedArtifactPolicy = jsontext.Value(`{"roles":[{"max_count":1,"min_count":1,"role":"normalized_evidence"},{"max_count":1,"min_count":0,"role":"provider_markdown"},{"max_count":1,"min_count":1,"role":"sanitized_markdown"}],"version":1}`)
 	build.CapturedArtifactPolicyFingerprint = testSHA256(build.CapturedArtifactPolicy)
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-	replacement := RenditionAttachmentRecord{
+	replacement := processingstore.RenditionAttachmentRecord{
 		ID: testSHA256([]byte("replacement-embedding-attachment")), VaultID: s.VaultID(), ContentVersionID: versionID,
 		BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime,
 	}
@@ -57,11 +59,11 @@ func TestRenditionPublicationRevokesStaleChunkEmbeddingHead(t *testing.T) {
 		testSHA256([]byte("replacement-embedding-lexical-generation"))))
 
 	var headID string
-	err := s.db.QueryRowContext(t.Context(), `SELECT embedding_set_id FROM embedding_heads WHERE embedding_set_id=?`, chunk.ID).Scan(&headID)
+	err := s.DB.QueryRowContext(t.Context(), `SELECT embedding_set_id FROM embedding_heads WHERE embedding_set_id=?`, chunk.ID).Scan(&headID)
 	require.ErrorIs(t, err, sql.ErrNoRows)
 	assert.Equal(t, direct.ID, embeddingHeadSetIDForTest(t, s, versionID, profile.Fingerprint, direct.BindingID, direct.InputKind))
 	var failures int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_failures WHERE binding_id=?`, chunk.BindingID).Scan(&failures))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_failures WHERE binding_id=?`, chunk.BindingID).Scan(&failures))
 	assert.Zero(t, failures, "replacing the rendition clears its previous failure status")
 	failure.FencingToken = 3
 	require.ErrorContains(t, s.RecordEmbeddingFailure(t.Context(), failure), "attachment is not current")
@@ -80,13 +82,13 @@ func TestRenditionPublicationRevokesStaleChunkEmbeddingHead(t *testing.T) {
 	restored := restoreMetadata(t, exported.Bytes())
 	require.NoError(t, restored.RecordEmbeddingFailure(t.Context(), currentFailure))
 	require.ErrorContains(t, restored.RecordEmbeddingFailure(t.Context(), failure), "attachment is not current")
-	staleFailure := mutateFirstProcessingMetadataRecord(t, exported.Bytes(), metadataEmbeddingFailureType,
+	staleFailure := mutateFirstProcessingMetadataRecord(t, exported.Bytes(), processingstore.MetadataEmbeddingFailureType,
 		func(fields map[string]jsontext.Value) { fields["attachment_id"] = jsonStringForTest(t, attachmentID) })
 	rejectedFailure := newTestStore(t)
 	require.ErrorContains(t, rejectedFailure.ImportMetadata(t.Context(), bytes.NewReader(staleFailure)), "attachment is not current")
-	staleHead, err := json.Marshal(metadataEmbeddingHead{
+	staleHead, err := json.Marshal(processingstore.MetadataEmbeddingHead{
 		FencingToken: 1,
-		Type:         metadataEmbeddingHeadType, ContentVersionID: versionID, BindingID: chunk.BindingID,
+		Type:         processingstore.MetadataEmbeddingHeadType, ContentVersionID: versionID, BindingID: chunk.BindingID,
 		InputKind: chunk.InputKind, SetID: chunk.ID, VectorSpaceID: chunk.VectorSpace.ID,
 		ProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 	})
@@ -104,12 +106,12 @@ func TestEmbeddingPublicationRejectsOlderWorker(t *testing.T) {
 	newer := cloneEmbeddingSetRecord(older)
 	newer.ID = testSHA256([]byte("newer-worker-set"))
 	newer.InputGeneration.ID = testSHA256([]byte("newer-worker-generation"))
-	for _, set := range []EmbeddingSetRecord{older, newer} {
+	for _, set := range []processingstore.EmbeddingSetRecord{older, newer} {
 		require.NoError(t, s.StageEmbeddingSet(t.Context(), set))
 	}
-	head := EmbeddingHeadRecord{
+	head := processingstore.EmbeddingHeadRecord{
 		FencingToken: 2,
-		Key:          EmbeddingHeadKey{ContentVersionID: versionID, BindingID: newer.BindingID, InputKind: newer.InputKind},
+		Key:          processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: newer.BindingID, InputKind: newer.InputKind},
 		SetID:        newer.ID, VectorSpaceID: newer.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint,
 		PublishedAt: embeddingCatalogTime,
 	}
@@ -117,7 +119,7 @@ func TestEmbeddingPublicationRejectsOlderWorker(t *testing.T) {
 	require.NoError(t, s.PublishEmbeddingHead(t.Context(), head), "an exact retry is idempotent")
 	stale := head
 	stale.SetID, stale.FencingToken = older.ID, 1
-	stale.PublishedAt = nowRFC3339()
+	stale.PublishedAt = corestore.NowRFC3339()
 	require.ErrorContains(t, s.PublishEmbeddingHead(t.Context(), stale), "fencing token")
 	assert.Equal(t, newer.ID, embeddingHeadSetIDForTest(t, s, versionID, profile.Fingerprint, head.Key.BindingID, head.Key.InputKind))
 	stale.FencingToken = head.FencingToken
@@ -138,27 +140,27 @@ func TestEmbeddingFailureRejectsOlderWorkerAfterPublication(t *testing.T) {
 	s, versionID, profile, _ := newEmbeddingCatalogFixture(t)
 	set := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), set))
-	failure := EmbeddingFailureRecord{
+	failure := processingstore.EmbeddingFailureRecord{
 		FencingToken:     1,
 		ContentVersionID: versionID, ProcessingProfileFingerprint: profile.Fingerprint,
 		BindingID: set.BindingID, InputKind: set.InputKind,
-		FailureCode: EmbeddingFailureProviderUnavailable, FailedAt: embeddingCatalogTime,
+		FailureCode: processingstore.EmbeddingFailureProviderUnavailable, FailedAt: embeddingCatalogTime,
 	}
 	unfenced := failure
 	unfenced.FencingToken = 0
 	require.ErrorContains(t, s.RecordEmbeddingFailure(t.Context(), unfenced), "fencing token")
 	require.NoError(t, s.RecordEmbeddingFailure(t.Context(), failure))
-	head := EmbeddingHeadRecord{
+	head := processingstore.EmbeddingHeadRecord{
 		FencingToken: 2,
-		Key:          EmbeddingHeadKey{ContentVersionID: versionID, BindingID: set.BindingID, InputKind: set.InputKind},
+		Key:          processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: set.BindingID, InputKind: set.InputKind},
 		SetID:        set.ID, VectorSpaceID: set.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint,
 		PublishedAt: embeddingCatalogTime,
 	}
 	require.NoError(t, s.PublishEmbeddingHead(t.Context(), head))
-	failure.FailedAt = nowRFC3339()
+	failure.FailedAt = corestore.NowRFC3339()
 	require.ErrorContains(t, s.RecordEmbeddingFailure(t.Context(), failure), "fencing token")
 	var failures int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_failures`).Scan(&failures))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_failures`).Scan(&failures))
 	assert.Zero(t, failures, "a late failure must not replace a newer successful outcome")
 	assert.Equal(t, set.ID, embeddingHeadSetIDForTest(t, s, versionID, profile.Fingerprint, set.BindingID, set.InputKind))
 	failure.FencingToken = head.FencingToken
@@ -170,18 +172,18 @@ func TestEmbeddingFailureRejectsOlderWorkerAfterPublication(t *testing.T) {
 	exported := exportMetadata(t, s)
 	restored := restoreMetadata(t, exported)
 	require.NoError(t, restored.RecordEmbeddingFailure(t.Context(), failure))
-	failure.FailureCode = EmbeddingFailureInputRejected
+	failure.FailureCode = processingstore.EmbeddingFailureInputRejected
 	require.ErrorContains(t, restored.RecordEmbeddingFailure(t.Context(), failure), "fencing token", "a token cannot name two outcomes")
 	failure.FencingToken = 1
 	require.ErrorContains(t, restored.RecordEmbeddingFailure(t.Context(), failure), "fencing token")
 	require.ErrorContains(t, restored.PublishEmbeddingHead(t.Context(), head), "fencing token", "an old success must not clear a newer failure")
 	head.FencingToken = 4
 	require.NoError(t, restored.PublishEmbeddingHead(t.Context(), head))
-	require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_failures`).Scan(&failures))
+	require.NoError(t, restored.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_failures`).Scan(&failures))
 	assert.Zero(t, failures)
 
 	// Import must enforce the same ordering as live failure writes.
-	stale := mutateFirstProcessingMetadataRecord(t, exported, metadataEmbeddingFailureType,
+	stale := mutateFirstProcessingMetadataRecord(t, exported, processingstore.MetadataEmbeddingFailureType,
 		func(fields map[string]jsontext.Value) { fields["fencing_token"] = jsontext.Value(`1`) })
 	rejected := newTestStore(t)
 	require.ErrorContains(t, rejected.ImportMetadata(t.Context(), bytes.NewReader(stale)), "fencing token")
@@ -194,18 +196,18 @@ func TestEmbeddingRestoreRetainsHeadsForNonLiveVersions(t *testing.T) {
 			s, versionID, profile, attachmentID := newEmbeddingCatalogFixture(t)
 			chunk := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, document.EmbeddingInputRenditionChunk, "chunk", attachmentID)
 			require.NoError(t, s.StageEmbeddingSet(t.Context(), chunk))
-			require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
-				Key:   EmbeddingHeadKey{ContentVersionID: versionID, BindingID: chunk.BindingID, InputKind: chunk.InputKind},
+			require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
+				Key:   processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: chunk.BindingID, InputKind: chunk.InputKind},
 				SetID: chunk.ID, VectorSpaceID: chunk.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint,
 				PublishedAt: embeddingCatalogTime, FencingToken: 1,
 			}))
 			var nodeID, revision int64
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT id,revision FROM nodes WHERE current_version_id=?`, versionID).Scan(&nodeID, &revision))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT id,revision FROM nodes WHERE current_version_id=?`, versionID).Scan(&nodeID, &revision))
 			if mutation == "trash" {
 				mustTrash(t, s, nodeID, revision)
 			} else {
 				hash := testSHA256([]byte("replacement document"))
-				require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+				require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 					return s.EnsureBlobTx(t.Context(), tx, hash, 20)
 				}))
 				mustReplace(t, s, nodeID, revision, hash, 20, "application/pdf")
@@ -231,22 +233,22 @@ func TestEmbeddingPurgeRejectsStalePublication(t *testing.T) {
 			s, versionID, profile, _ := newEmbeddingCatalogFixture(t)
 			record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 			require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-			head := EmbeddingHeadRecord{
+			head := processingstore.EmbeddingHeadRecord{
 				FencingToken: 1,
-				Key:          EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID, InputKind: record.InputKind},
+				Key:          processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID, InputKind: record.InputKind},
 				SetID:        record.ID, VectorSpaceID: record.VectorSpace.ID,
 				ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 			}
 			require.NoError(t, s.PublishEmbeddingHead(t.Context(), head))
 			if retained {
-				require.NoError(t, s.PutCurrentRenditionRoot(t.Context(), CurrentRenditionRoot{
-					ID: "purged-embedding-reader", Kind: RenditionRootReaderLease,
-					TargetKind: RenditionRootEmbeddingSet, TargetID: record.ID, FencingToken: 1,
+				require.NoError(t, s.PutCurrentRenditionRoot(t.Context(), processingstore.CurrentRenditionRoot{
+					ID: "purged-embedding-reader", Kind: processingstore.RenditionRootReaderLease,
+					TargetKind: processingstore.RenditionRootEmbeddingSet, TargetID: record.ID, FencingToken: 1,
 					RecordedAt: embeddingCatalogTime, ExpiresAt: "2099-08-25T10:00:00.000000000Z",
 				}))
 				seedInitialAuditAuthority(t, s, s.RootID())
 			}
-			_, err := s.PurgeDerivatives(t.Context(), PurgeRequest{ContentVersionIDs: []string{versionID}})
+			_, err := s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{ContentVersionIDs: []string{versionID}})
 			require.NoError(t, err)
 			require.ErrorContains(t, s.StageEmbeddingSet(t.Context(), record), "purge")
 			require.Error(t, s.PublishEmbeddingHead(t.Context(), head))
@@ -263,9 +265,9 @@ func TestEmbeddingPurgeRejectsStalePublication(t *testing.T) {
 			require.ErrorContains(t, restored.StageEmbeddingSet(t.Context(), record), "purge")
 			require.Error(t, restored.PublishEmbeddingHead(t.Context(), head))
 
-			require.NoError(t, restored.AuthorizeEmbeddingRebuild(t.Context(), EmbeddingRebuildAuthorization{
+			require.NoError(t, restored.AuthorizeEmbeddingRebuild(t.Context(), processingstore.EmbeddingRebuildAuthorization{
 				Key: head.Key, ProcessingProfileFingerprint: profile.Fingerprint,
-				SetID: replacement.ID, AuthorizedAt: nowRFC3339(),
+				SetID: replacement.ID, AuthorizedAt: corestore.NowRFC3339(),
 			}))
 			require.ErrorContains(t, restored.StageEmbeddingSet(t.Context(), record), "purge",
 				"authorizing the replacement must not authorize stale work")
@@ -275,7 +277,7 @@ func TestEmbeddingPurgeRejectsStalePublication(t *testing.T) {
 			assert.Equal(t, replacement.ID, embeddingHeadSetIDForTest(t, restored, versionID,
 				profile.Fingerprint, head.Key.BindingID, head.Key.InputKind))
 			require.NoError(t, restored.ValidateMetadata(t.Context()))
-			_, err = restored.PurgeDerivatives(t.Context(), PurgeRequest{ContentVersionIDs: []string{versionID}})
+			_, err = restored.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{ContentVersionIDs: []string{versionID}})
 			require.NoError(t, err)
 			require.ErrorContains(t, restored.StageEmbeddingSet(t.Context(), replacement), "purge",
 				"a later purge must revoke the earlier rebuild authorization")
@@ -289,15 +291,15 @@ func checkEmbeddingAttachmentPurgeLeavesDirectBindingPublishable(t *testing.T, o
 	s, versionID, profile, attachmentID := seedEmbeddingCatalog(t, open(t))
 	chunk := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, document.EmbeddingInputRenditionChunk, "chunk", attachmentID)
 	direct := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
-	for _, record := range []EmbeddingSetRecord{chunk, direct} {
+	for _, record := range []processingstore.EmbeddingSetRecord{chunk, direct} {
 		require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
 	}
-	_, err := s.PurgeDerivatives(t.Context(), PurgeRequest{AttachmentIDs: []string{attachmentID}})
+	_, err := s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{AttachmentIDs: []string{attachmentID}})
 	require.NoError(t, err)
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), direct))
-	require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
+	require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
 		FencingToken: 1,
-		Key:          EmbeddingHeadKey{ContentVersionID: versionID, BindingID: direct.BindingID, InputKind: direct.InputKind},
+		Key:          processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: direct.BindingID, InputKind: direct.InputKind},
 		SetID:        direct.ID, VectorSpaceID: direct.VectorSpace.ID,
 		ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 	}))
@@ -315,9 +317,9 @@ func checkEmbeddingPurgeFencesWorkBeforeStaging(t *testing.T, open func(*testing
 		t.Run(name, func(t *testing.T) {
 			s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
 			record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
-			request := PurgeRequest{ContentVersionIDs: []string{versionID}}
+			request := processingstore.PurgeRequest{ContentVersionIDs: []string{versionID}}
 			if all {
-				request = PurgeRequest{All: true}
+				request = processingstore.PurgeRequest{All: true}
 			}
 			_, err := s.PurgeDerivatives(t.Context(), request)
 			require.NoError(t, err)
@@ -333,19 +335,19 @@ func checkEmbeddingPurgeFencesUnstagedChunkBindings(t *testing.T, open func(*tes
 		t.Run(selector, func(t *testing.T) {
 			s, versionID, profile, attachmentID := seedEmbeddingCatalog(t, open(t))
 			var buildID string
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT build_id FROM rendition_attachments WHERE attachment_id=$1`, attachmentID).Scan(&buildID))
-			request := PurgeRequest{AttachmentIDs: []string{attachmentID}}
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT build_id FROM rendition_attachments WHERE attachment_id=$1`, attachmentID).Scan(&buildID))
+			request := processingstore.PurgeRequest{AttachmentIDs: []string{attachmentID}}
 			if selector == "build" {
-				request = PurgeRequest{BuildIDs: []string{buildID}}
+				request = processingstore.PurgeRequest{BuildIDs: []string{buildID}}
 			}
 			_, err := s.PurgeDerivatives(t.Context(), request)
 			require.NoError(t, err)
 			// An unstaged binding must have a durable fence that an explicit
 			// rebuild can supersede, even after its attachment has been removed.
-			require.NoError(t, s.AuthorizeEmbeddingRebuild(t.Context(), EmbeddingRebuildAuthorization{
-				Key:                          EmbeddingHeadKey{ContentVersionID: versionID, BindingID: "chunk", InputKind: document.EmbeddingInputRenditionChunk},
+			require.NoError(t, s.AuthorizeEmbeddingRebuild(t.Context(), processingstore.EmbeddingRebuildAuthorization{
+				Key:                          processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: "chunk", InputKind: document.EmbeddingInputRenditionChunk},
 				ProcessingProfileFingerprint: profile.Fingerprint, SetID: testSHA256([]byte("unstaged-rebuild-set")),
-				AuthorizedAt: nowRFC3339(),
+				AuthorizedAt: corestore.NowRFC3339(),
 			}))
 		})
 	}
@@ -358,14 +360,14 @@ func checkEmbeddingHistoricalRenditionPurgePreservesCurrentBinding(t *testing.T,
 		t.Run(selector, func(t *testing.T) {
 			s, versionID, profile, oldAttachmentID := seedEmbeddingCatalog(t, open(t))
 			var oldBuildID string
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT build_id FROM rendition_attachments WHERE attachment_id=$1`, oldAttachmentID).Scan(&oldBuildID))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT build_id FROM rendition_attachments WHERE attachment_id=$1`, oldAttachmentID).Scan(&oldBuildID))
 			build := catalogRenditionBuild(s, profile)
 			build.ID = testSHA256([]byte("replacement-embedding-build"))
 			build.EvidenceChecksum = embeddingCatalogEvidence(t).Checksum
 			build.CapturedArtifactPolicy = jsontext.Value(`{"roles":[{"max_count":1,"min_count":1,"role":"normalized_evidence"},{"max_count":1,"min_count":0,"role":"provider_markdown"},{"max_count":1,"min_count":1,"role":"sanitized_markdown"}],"version":1}`)
 			build.CapturedArtifactPolicyFingerprint = testSHA256(build.CapturedArtifactPolicy)
 			require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-			replacement := RenditionAttachmentRecord{
+			replacement := processingstore.RenditionAttachmentRecord{
 				ID: testSHA256([]byte("replacement-embedding-attachment")), VaultID: s.VaultID(), ContentVersionID: versionID,
 				BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime,
 			}
@@ -373,29 +375,29 @@ func checkEmbeddingHistoricalRenditionPurgePreservesCurrentBinding(t *testing.T,
 				testSHA256([]byte("replacement-embedding-lexical-generation"))))
 			set := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, document.EmbeddingInputRenditionChunk, "chunk", replacement.ID)
 			require.NoError(t, s.StageEmbeddingSet(t.Context(), set))
-			head := EmbeddingHeadRecord{
-				Key:   EmbeddingHeadKey{ContentVersionID: versionID, BindingID: set.BindingID, InputKind: set.InputKind},
+			head := processingstore.EmbeddingHeadRecord{
+				Key:   processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: set.BindingID, InputKind: set.InputKind},
 				SetID: set.ID, VectorSpaceID: set.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint,
 				PublishedAt: embeddingCatalogTime, FencingToken: 1,
 			}
 			require.NoError(t, s.PublishEmbeddingHead(t.Context(), head))
-			failure := EmbeddingFailureRecord{
+			failure := processingstore.EmbeddingFailureRecord{
 				ContentVersionID: versionID, ProcessingProfileFingerprint: profile.Fingerprint,
 				BindingID: set.BindingID, InputKind: set.InputKind, AttachmentID: replacement.ID,
-				FencingToken: 2, FailureCode: EmbeddingFailureProviderUnavailable, FailedAt: embeddingCatalogTime,
+				FencingToken: 2, FailureCode: processingstore.EmbeddingFailureProviderUnavailable, FailedAt: embeddingCatalogTime,
 			}
 			require.NoError(t, s.RecordEmbeddingFailure(t.Context(), failure))
-			request := PurgeRequest{AttachmentIDs: []string{oldAttachmentID}}
+			request := processingstore.PurgeRequest{AttachmentIDs: []string{oldAttachmentID}}
 			if selector == "build" {
-				request = PurgeRequest{BuildIDs: []string{oldBuildID}}
+				request = processingstore.PurgeRequest{BuildIDs: []string{oldBuildID}}
 			}
 			_, err := s.PurgeDerivatives(t.Context(), request)
 			require.NoError(t, err)
 			var oldAttachments, failures int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_attachments WHERE attachment_id=$1`, oldAttachmentID).Scan(&oldAttachments))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_attachments WHERE attachment_id=$1`, oldAttachmentID).Scan(&oldAttachments))
 			assert.Zero(t, oldAttachments, "the selected historical rendition is purged")
 			assert.Equal(t, set.ID, embeddingHeadSetIDForTest(t, s, versionID, profile.Fingerprint, set.BindingID, set.InputKind))
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_failures WHERE attachment_id=$1`, replacement.ID).Scan(&failures))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_failures WHERE attachment_id=$1`, replacement.ID).Scan(&failures))
 			assert.Equal(t, 1, failures, "purging history must preserve current failure status")
 			require.NoError(t, s.RecordEmbeddingFailure(t.Context(), failure))
 			require.NoError(t, s.StageEmbeddingSet(t.Context(), set))
@@ -413,20 +415,20 @@ func checkEmbeddingHistoricalPurgeRemovesPendingChunkJobs(t *testing.T, open fun
 			t.Run(selector+"/"+state, func(t *testing.T) {
 				s, versionID, profile, attachmentID := seedEmbeddingCatalog(t, open(t))
 				var buildID string
-				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT build_id FROM rendition_attachments WHERE attachment_id=$1`, attachmentID).Scan(&buildID))
-				record, err := normalizeEmbeddingSetRecord(embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint,
+				require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT build_id FROM rendition_attachments WHERE attachment_id=$1`, attachmentID).Scan(&buildID))
+				record, err := processingstore.NormalizeEmbeddingSetRecord(embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint,
 					document.EmbeddingInputRenditionChunk, "chunk", attachmentID))
 				require.NoError(t, err)
 				binding := workerProfileEmbeddingBinding(t, profile, "chunk")
 				consent := grantEmbeddingConsent(t, s, profile, binding, "operator:purge-test")
-				job, err := s.EnqueueEmbeddingJob(t.Context(), EmbeddingJobRequest{
+				job, err := s.EnqueueEmbeddingJob(t.Context(), processingstore.EmbeddingJobRequest{
 					ContentVersionID: versionID, Profile: profile, BindingID: binding.Name,
 					Descriptor: record.VectorSpace.Descriptor, InputGeneration: record.InputGeneration, Authorization: consent,
 				})
 				require.NoError(t, err)
 				at := time.Now().UTC()
-				var claim EmbeddingJobClaim
-				var work EmbeddingJobWork
+				var claim processingstore.EmbeddingJobClaim
+				var work processingstore.EmbeddingJobWork
 				if state == "running" {
 					var found bool
 					claim, work, found, err = s.ClaimEmbeddingWork(t.Context(), job.ID, "purge-worker", at, time.Minute,
@@ -442,40 +444,40 @@ func checkEmbeddingHistoricalPurgeRemovesPendingChunkJobs(t *testing.T, open fun
 				build.CapturedArtifactPolicy = jsontext.Value(`{"roles":[{"max_count":1,"min_count":1,"role":"normalized_evidence"},{"max_count":1,"min_count":0,"role":"provider_markdown"},{"max_count":1,"min_count":1,"role":"sanitized_markdown"}],"version":1}`)
 				build.CapturedArtifactPolicyFingerprint = testSHA256(build.CapturedArtifactPolicy)
 				require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-				replacement := RenditionAttachmentRecord{
+				replacement := processingstore.RenditionAttachmentRecord{
 					ID: testSHA256([]byte("pending-purge-replacement-attachment")), VaultID: s.VaultID(),
 					ContentVersionID: versionID, BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime,
 				}
 				require.NoError(t, publishRenditionForTest(t, s, replacement, embeddingCatalogTime,
 					testSHA256([]byte("pending-purge-replacement-lexical"))))
-				current, err := normalizeEmbeddingSetRecord(embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint,
+				current, err := processingstore.NormalizeEmbeddingSetRecord(embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint,
 					document.EmbeddingInputRenditionChunk, "chunk", replacement.ID))
 				require.NoError(t, err)
-				replacementJob, err := s.EnqueueEmbeddingJob(t.Context(), EmbeddingJobRequest{
+				replacementJob, err := s.EnqueueEmbeddingJob(t.Context(), processingstore.EmbeddingJobRequest{
 					ContentVersionID: versionID, Profile: profile, BindingID: binding.Name,
 					Descriptor: current.VectorSpace.Descriptor, InputGeneration: current.InputGeneration, Authorization: consent,
 				})
 				require.NoError(t, err)
 
 				// Neither job has staged a set; purge must select their input generations directly.
-				request := PurgeRequest{AttachmentIDs: []string{attachmentID}}
+				request := processingstore.PurgeRequest{AttachmentIDs: []string{attachmentID}}
 				if selector == "build" {
-					request = PurgeRequest{BuildIDs: []string{buildID}}
+					request = processingstore.PurgeRequest{BuildIDs: []string{buildID}}
 				}
 				report, err := s.PurgeDerivatives(t.Context(), request)
 				require.NoError(t, err)
 				assert.Equal(t, 1, report.RemovedEmbeddingInputGenerations)
 				_, err = s.EmbeddingJobByID(t.Context(), job.ID)
-				require.ErrorIs(t, err, ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 				var generations, roots int
-				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+				require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 					(SELECT COUNT(*) FROM embedding_input_generations WHERE generation_id=$1),
 					(SELECT COUNT(*) FROM current_rendition_roots WHERE root_id=$2)`,
 					record.InputGeneration.ID, job.ID).Scan(&generations, &roots))
 				assert.Zero(t, generations)
 				assert.Zero(t, roots)
 				if state == "running" {
-					require.ErrorIs(t, s.ValidateEmbeddingWork(t.Context(), claim, work, at), ErrEmbeddingJobFenced)
+					require.ErrorIs(t, s.ValidateEmbeddingWork(t.Context(), claim, work, at), processingstore.ErrEmbeddingJobFenced)
 				}
 				currentClaim, currentWork, found, err := s.ClaimEmbeddingWork(t.Context(), replacementJob.ID,
 					"replacement-worker", time.Now().UTC(), time.Minute, []string{current.VectorSpace.Descriptor.Fingerprint})
@@ -493,20 +495,20 @@ func TestEmbeddingScopedPurgeClearsAndFencesFailures(t *testing.T) {
 		t.Run(selector, func(t *testing.T) {
 			s, versionID, profile, attachmentID := newEmbeddingCatalogFixture(t)
 			var buildID string
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT build_id FROM rendition_attachments WHERE attachment_id=?`, attachmentID).Scan(&buildID))
-			chunk := EmbeddingFailureRecord{
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT build_id FROM rendition_attachments WHERE attachment_id=?`, attachmentID).Scan(&buildID))
+			chunk := processingstore.EmbeddingFailureRecord{
 				FencingToken:     1,
 				ContentVersionID: versionID, ProcessingProfileFingerprint: profile.Fingerprint,
 				BindingID: "chunk", InputKind: document.EmbeddingInputRenditionChunk, AttachmentID: attachmentID,
-				FailureCode: EmbeddingFailureProviderUnavailable, FailedAt: embeddingCatalogTime,
+				FailureCode: processingstore.EmbeddingFailureProviderUnavailable, FailedAt: embeddingCatalogTime,
 			}
 			direct := chunk
 			direct.AttachmentID = ""
 			direct.BindingID, direct.InputKind = "optional", document.EmbeddingInputOriginalFile
-			for _, failure := range []EmbeddingFailureRecord{chunk, direct} {
+			for _, failure := range []processingstore.EmbeddingFailureRecord{chunk, direct} {
 				require.NoError(t, s.RecordEmbeddingFailure(t.Context(), failure))
 			}
-			requests := map[string]PurgeRequest{
+			requests := map[string]processingstore.PurgeRequest{
 				"attachment": {AttachmentIDs: []string{attachmentID}},
 				"build":      {BuildIDs: []string{buildID}},
 				"version":    {ContentVersionIDs: []string{versionID}},
@@ -517,13 +519,13 @@ func TestEmbeddingScopedPurgeClearsAndFencesFailures(t *testing.T) {
 			_, err := s.PurgeDerivatives(t.Context(), requests[selector])
 			require.NoError(t, err)
 			var chunkFailures int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_failures
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_failures
 				WHERE content_version_id=? AND profile_fingerprint=? AND binding_id='chunk'`,
 				versionID, profile.Fingerprint).Scan(&chunkFailures))
 			assert.Zero(t, chunkFailures)
 			require.ErrorContains(t, s.RecordEmbeddingFailure(t.Context(), chunk), "purge suppression")
 			var directFailures int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_failures
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_failures
 				WHERE content_version_id=? AND profile_fingerprint=? AND binding_id='optional'`,
 				versionID, profile.Fingerprint).Scan(&directFailures))
 			if selector == "attachment" || selector == "build" {
@@ -538,12 +540,12 @@ func TestEmbeddingScopedPurgeClearsAndFencesFailures(t *testing.T) {
 			restored := newTestStore(t)
 			require.NoError(t, restored.ImportMetadata(t.Context(), &exported))
 			require.ErrorContains(t, restored.RecordEmbeddingFailure(t.Context(), chunk), "purge suppression")
-			require.NoError(t, restored.AuthorizeEmbeddingRebuild(t.Context(), EmbeddingRebuildAuthorization{
-				Key:                          EmbeddingHeadKey{ContentVersionID: versionID, BindingID: chunk.BindingID, InputKind: chunk.InputKind},
+			require.NoError(t, restored.AuthorizeEmbeddingRebuild(t.Context(), processingstore.EmbeddingRebuildAuthorization{
+				Key:                          processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: chunk.BindingID, InputKind: chunk.InputKind},
 				ProcessingProfileFingerprint: profile.Fingerprint, SetID: testSHA256([]byte("failure-rebuild-set")),
-				AuthorizedAt: nowRFC3339(),
+				AuthorizedAt: corestore.NowRFC3339(),
 			}))
-			chunk.FailedAt = nowRFC3339()
+			chunk.FailedAt = corestore.NowRFC3339()
 			require.ErrorContains(t, restored.RecordEmbeddingFailure(t.Context(), chunk), "attachment is not current",
 				"rebuild authorization does not make a purged rendition current again")
 		})
@@ -567,7 +569,7 @@ func TestEmbeddingWritesRequirePhysicalBlobAuthority(t *testing.T) {
 				blobs := map[string]string{"source": catalogSourceHash, "vectors": record.VectorSet.PayloadBlobHash,
 					"generation": record.InputGeneration.GenerationBlobHash, "evidence": testSHA256(record.InputGeneration.EvidenceJSON)}
 				var size int64
-				require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT size FROM blobs WHERE hash=?`, blobs[missing]).Scan(&size))
+				require.NoError(t, restored.DB.QueryRowContext(t.Context(), `SELECT size FROM blobs WHERE hash=?`, blobs[missing]).Scan(&size))
 				hash, err := packstore.ParseHash(blobs[missing])
 				require.NoError(t, err)
 				packID := pack.NewPackID()
@@ -580,20 +582,20 @@ func TestEmbeddingWritesRequirePhysicalBlobAuthority(t *testing.T) {
 				}}}))
 				require.NoError(t, catalog.DeleteIndexEntry(t.Context(), hash))
 				_, err = restored.PhysicalContent(t.Context(), blobs[missing])
-				require.ErrorIs(t, err, ErrPhysicalAuthorityMissing)
+				require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 				write := func() error {
 					if operation == "stage" {
 						return restored.StageEmbeddingSet(t.Context(), record)
 					}
-					return restored.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
+					return restored.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
 						FencingToken: 1,
-						Key:          EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID, InputKind: record.InputKind},
+						Key:          processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID, InputKind: record.InputKind},
 						SetID:        record.ID, VectorSpaceID: record.VectorSpace.ID,
 						ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 					})
 				}
-				require.ErrorIs(t, write(), ErrPhysicalAuthorityMissing)
-				_, err = restored.RepairBlobAuthority(t.Context(), blobs[missing], size, BlobPhysical{Encoding: "raw", StoredBytes: size})
+				require.ErrorIs(t, write(), corestore.ErrPhysicalAuthorityMissing)
+				_, err = restored.RepairBlobAuthority(t.Context(), blobs[missing], size, corestore.BlobPhysical{Encoding: "raw", StoredBytes: size})
 				require.NoError(t, err)
 				require.NoError(t, write())
 			})

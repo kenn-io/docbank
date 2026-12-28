@@ -10,13 +10,18 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 const legacyMigrationTimestamp = "2026-08-22T12:00:00.000000000Z"
 
 func TestLegacyPlainTextProfileOwnsCanonicalJSON(t *testing.T) {
 	t.Parallel()
-	profile, err := legacyPlainTextProfile()
+	profile, err := processingstore.LegacyPlainTextProfile()
 	require.NoError(t, err)
 	wantJSON := string(profile.CanonicalProfile)
 	wantFingerprint := profile.Fingerprint
@@ -26,11 +31,11 @@ func TestLegacyPlainTextProfileOwnsCanonicalJSON(t *testing.T) {
 	// imports, migrations, or purge checks, including those in other vaults.
 	clear(profile.CanonicalProfile)
 	profile.Fingerprint = "caller-modified"
-	again, err := legacyPlainTextProfile()
+	again, err := processingstore.LegacyPlainTextProfile()
 	require.NoError(t, err)
 	require.JSONEq(t, wantJSON, string(again.CanonicalProfile))
 	require.Equal(t, wantFingerprint, again.Fingerprint)
-	_, err = normalizeProcessingProfileRecord(again)
+	_, err = processingstore.NormalizeProcessingProfileRecord(again)
 	require.NoError(t, err)
 }
 
@@ -43,14 +48,14 @@ func TestLegacyLexicalGenerationIdentityIncludesZeroSegmentBuildMembership(t *te
 	first.Units = nil
 	first.LexicalSegments = nil
 	require.NoError(t, s.StageRenditionBuild(ctx, first))
-	var firstGeneration LexicalGeneration
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	var firstGeneration processingstore.LexicalGeneration
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		firstGeneration, err = stageLegacyLexicalGenerationTx(ctx, tx, false)
+		firstGeneration, err = querystore.StageLegacyLexicalGenerationTx(ctx, tx, false)
 		return err
 	}))
 	secondSource := fakeHash("7b")
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		return s.EnsureBlobTx(t.Context(), tx, secondSource, 7)
 	}))
 	second := cloneCatalogBuild(first)
@@ -58,10 +63,10 @@ func TestLegacyLexicalGenerationIdentityIncludesZeroSegmentBuildMembership(t *te
 	second.SourceSHA256 = secondSource
 	second.ProviderOperationID = "zero-segment-membership-change"
 	require.NoError(t, s.StageRenditionBuild(ctx, second))
-	var secondGeneration LexicalGeneration
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	var secondGeneration processingstore.LexicalGeneration
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		secondGeneration, err = stageLegacyLexicalGenerationTx(ctx, tx, false)
+		secondGeneration, err = querystore.StageLegacyLexicalGenerationTx(ctx, tx, false)
 		return err
 	}))
 	assert.NotEqual(t, firstGeneration.ID, secondGeneration.ID)
@@ -76,7 +81,7 @@ func TestProviderFreeLexicalRebuildReplacesZeroSegmentMembership(t *testing.T) {
 	first.Units = nil
 	first.LexicalSegments = nil
 	require.NoError(t, s.StageRenditionBuild(ctx, first))
-	attachment := RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
 		BuildID: first.ID, Profile: profile, AttachedAt: "2026-08-23T12:01:00.000000000Z",
 	}
@@ -86,9 +91,9 @@ func TestProviderFreeLexicalRebuildReplacesZeroSegmentMembership(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, initial.BuildCount)
 
-	mustExec(t, s.db, `DELETE FROM rendition_lexical_heads`)
+	mustExec(t, s.DB, `DELETE FROM rendition_lexical_heads`)
 	secondSource := fakeHash("7d")
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		return s.EnsureBlobTx(t.Context(), tx, secondSource, 7)
 	}))
 	second := cloneCatalogBuild(first)
@@ -103,7 +108,7 @@ func TestProviderFreeLexicalRebuildReplacesZeroSegmentMembership(t *testing.T) {
 	assert.NotEqual(t, initial.ID, rebuilt.ID)
 	assert.Equal(t, 2, rebuilt.BuildCount)
 	assert.NotEqual(t, initial.ManifestDigest, rebuilt.ManifestDigest)
-	members, err := lexicalGenerationBuildIDsTx(ctx, s.db, rebuilt.ID)
+	members, err := photostore.LexicalGenerationBuildIDsTx(ctx, s.DB, rebuilt.ID)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{first.ID, second.ID}, members)
 }
@@ -115,7 +120,7 @@ func TestLegacyPlainTextBuildFingerprintUsesExactStoredBytes(t *testing.T) {
 	text := []byte("Cafe\u0301\r\nline\rtrail")
 	assert.Equal(t,
 		"10fb8bb322c770ba112a9a5bb5438369705cfccd95b43a301db1b0005d3833b2",
-		legacyPlainTextBuildFingerprint(fakeHash("61"), "plain-text", 1, "ok", text),
+		processingstore.LegacyPlainTextBuildFingerprint(fakeHash("61"), "plain-text", 1, "ok", text),
 	)
 }
 
@@ -131,25 +136,25 @@ func TestMigrateLegacyPlainTextCutsOverExactEligibleRows(t *testing.T) {
 	first := mustFile(t, s, s.RootID(), "report-eligible.txt", eligibleHash, int64(len(exactText)), "text/plain")
 	second := mustFile(t, s, s.RootID(), "shared-eligible.txt", eligibleHash, int64(len(exactText)), "text/plain")
 	seedCachedPlainText(t, s, eligibleHash, exactText)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: eligibleHash, Extractor: "other", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "same-blob-competitor",
+		Status: processingstore.ExtractionOK, Text: "same-blob-competitor",
 	}))
 
-	failedHash := seedLegacyMigrationRow(t, s, "failed.txt", "62", ExtractionResult{
-		Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionFailed, Error: "synthetic failure",
+	failedHash := seedLegacyMigrationRow(t, s, "failed.txt", "62", peoplestore.ExtractionResult{
+		Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionFailed, Error: "synthetic failure",
 	})
-	unknownHash := seedLegacyMigrationRow(t, s, "unknown.txt", "63", ExtractionResult{
-		Extractor: "other", ExtractorVersion: 1, Status: ExtractionOK, Text: "unknown-authority-token",
+	unknownHash := seedLegacyMigrationRow(t, s, "unknown.txt", "63", peoplestore.ExtractionResult{
+		Extractor: "other", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "unknown-authority-token",
 	})
 	invalidHash := fakeHash("65")
 	mustFile(t, s, s.RootID(), "invalid.txt", invalidHash, 1, "text/plain")
-	mustExec(t, s.db, `INSERT INTO extracted_text(
+	mustExec(t, s.DB, `INSERT INTO extracted_text(
 		blob_hash,extractor,extractor_version,status,error,attempts,text,extracted_at
 	) VALUES(?, 'plain-text', 1, 'ok', NULL, 1, CAST(X'80' AS TEXT), ?)`,
 		invalidHash, legacyMigrationTimestamp)
 	missingRowHash := fakeHash("66")
-	mustExec(t, s.db, `INSERT INTO extracted_text(
+	mustExec(t, s.DB, `INSERT INTO extracted_text(
 		blob_hash,extractor,extractor_version,status,error,attempts,text,extracted_at
 	) VALUES(?, 'plain-text', 1, 'ok', NULL, 1, 'dangling', ?)`,
 		missingRowHash, legacyMigrationTimestamp)
@@ -184,12 +189,12 @@ func TestMigrateLegacyPlainTextCutsOverExactEligibleRows(t *testing.T) {
 	assert.Empty(t, hits, "unknown extractors must not keep serving from the portable cache")
 
 	var builds, units, segments, attachments, heads, legacyFTS int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&builds))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_units`).Scan(&units))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_lexical_segments`).Scan(&segments))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_attachments`).Scan(&attachments))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_heads`).Scan(&heads))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM content_fts`).Scan(&legacyFTS))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&builds))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_units`).Scan(&units))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_lexical_segments`).Scan(&segments))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_attachments`).Scan(&attachments))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_heads`).Scan(&heads))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM content_fts`).Scan(&legacyFTS))
 	assert.Equal(t, 1, builds, "a shared blob owns one immutable build")
 	assert.Equal(t, 1, units)
 	assert.Equal(t, 1, segments)
@@ -198,7 +203,7 @@ func TestMigrateLegacyPlainTextCutsOverExactEligibleRows(t *testing.T) {
 	assert.Zero(t, legacyFTS, "the retained portable cache is non-serving")
 
 	var unitID, evidenceUnitID, storedText string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 		SELECT u.unit_id,u.evidence_unit_id,l.text
 		FROM rendition_units u JOIN rendition_lexical_segments l USING(build_id)
 	`).Scan(&unitID, &evidenceUnitID, &storedText))
@@ -207,14 +212,14 @@ func TestMigrateLegacyPlainTextCutsOverExactEligibleRows(t *testing.T) {
 	assert.Equal(t, []byte(exactText), []byte(storedText), "migration must not normalize Unicode or newlines")
 
 	var sourceHash, providerOperation string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 		SELECT source_sha256,provider_operation_id FROM rendition_builds
 	`).Scan(&sourceHash, &providerOperation))
 	assert.Equal(t, eligibleHash, sourceHash)
 	assert.Equal(t, "plain-text/legacy-v1", providerOperation)
 
 	var canonicalProfile string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT canonical_profile FROM processing_profiles`).Scan(&canonicalProfile))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT canonical_profile FROM processing_profiles`).Scan(&canonicalProfile))
 	assert.Contains(t, canonicalProfile, `"adapter_contract":"plain-text/legacy-v1"`)
 
 	queued := queuedLegacyHashes(t, s)
@@ -230,7 +235,7 @@ func TestMigrateLegacyPlainTextCutsOverExactEligibleRows(t *testing.T) {
 	}
 
 	var retainedRows int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM extracted_text`).Scan(&retainedRows))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM extracted_text`).Scan(&retainedRows))
 	assert.Equal(t, 6, retainedRows, "portable legacy rows remain recoverable")
 }
 
@@ -241,7 +246,7 @@ func TestMigrateLegacyPlainTextRollsBackOneAtomicCutover(t *testing.T) {
 	s := newTestStore(t)
 	mustFile(t, s, s.RootID(), "atomic.txt", fakeHash("71"), 32, "text/plain")
 	seedCachedPlainText(t, s, fakeHash("71"), "atomic legacy text")
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		CREATE TRIGGER reject_legacy_head BEFORE INSERT ON rendition_heads BEGIN
 			SELECT RAISE(ABORT, 'synthetic legacy head failure');
 		END`)
@@ -254,11 +259,11 @@ func TestMigrateLegacyPlainTextRollsBackOneAtomicCutover(t *testing.T) {
 		"rendition_lexical_segments", "rendition_attachments", "rendition_heads",
 	} {
 		var count int
-		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM `+table).Scan(&count))
+		require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM `+table).Scan(&count))
 		assert.Zero(t, count, table+" must roll back")
 	}
 	var legacyFTS int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM content_fts`).Scan(&legacyFTS))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM content_fts`).Scan(&legacyFTS))
 	assert.Equal(t, 1, legacyFTS, "legacy serving remains intact when cutover aborts")
 }
 
@@ -270,7 +275,7 @@ func TestMigrateLegacyPlainTextRejectsCorruptStagedProjection(t *testing.T) {
 	s := newTestStore(t)
 	mustFile(t, s, s.RootID(), "projection.txt", fakeHash("77"), 32, "text/plain")
 	seedCachedPlainText(t, s, fakeHash("77"), "staged-projection-authority")
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		CREATE TRIGGER erase_staged_projection
 		AFTER INSERT ON rendition_lexical_generation_manifests BEGIN
 			DELETE FROM rendition_lexical_index WHERE build_id IN (
@@ -281,9 +286,9 @@ func TestMigrateLegacyPlainTextRejectsCorruptStagedProjection(t *testing.T) {
 	_, err := s.MigrateLegacyPlainText(t.Context())
 	require.ErrorContains(t, err, "has a different immutable manifest")
 	var legacyFTS, lexicalHeads, renditionHeads int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM content_fts`).Scan(&legacyFTS))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_lexical_heads`).Scan(&lexicalHeads))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_heads`).Scan(&renditionHeads))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM content_fts`).Scan(&legacyFTS))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_lexical_heads`).Scan(&lexicalHeads))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_heads`).Scan(&renditionHeads))
 	assert.Equal(t, 1, legacyFTS, "the prior authority survives rejected publication")
 	assert.Zero(t, lexicalHeads)
 	assert.Zero(t, renditionHeads)
@@ -294,17 +299,17 @@ func TestMigrateLegacyPlainTextRejectsCorruptStagedProjection(t *testing.T) {
 func TestPostCutoverExtractionPublishesRenditionAuthority(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	hash := seedLegacyMigrationRow(t, s, "repair.txt", "72", ExtractionResult{
-		Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionFailed,
+	hash := seedLegacyMigrationRow(t, s, "repair.txt", "72", peoplestore.ExtractionResult{
+		Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionFailed,
 		Error: "synthetic pre-cutover failure",
 	})
 	initial, err := s.MigrateLegacyPlainText(t.Context())
 	require.NoError(t, err)
 	_, cursor, err := s.VaultChanges(t.Context(), "", 500)
 	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
+	require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 		BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "repaired-legacy-authority",
+		Status: processingstore.ExtractionOK, Text: "repaired-legacy-authority",
 	}))
 
 	changes, _, err := s.VaultChanges(t.Context(), cursor, 500)
@@ -312,14 +317,14 @@ func TestPostCutoverExtractionPublishesRenditionAuthority(t *testing.T) {
 	require.Len(t, changes, 1, "rendition publication emits one change without a duplicate from the cache")
 
 	var cached, builds, heads int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM content_fts`).Scan(&cached))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&builds))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_heads`).Scan(&heads))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM content_fts`).Scan(&cached))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&builds))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_heads`).Scan(&heads))
 	assert.Zero(t, cached, "the portable cache remains fenced")
 	assert.Equal(t, 1, builds)
 	assert.Equal(t, 1, heads)
 	var generationID string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 		SELECT generation_id FROM rendition_lexical_heads WHERE singleton=1
 	`).Scan(&generationID))
 	assert.NotEqual(t, initial.LexicalGenerationID, generationID)
@@ -327,7 +332,7 @@ func TestPostCutoverExtractionPublishesRenditionAuthority(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
 	assert.Equal(t, "/repair.txt", hits[0].Path)
-	assert.Equal(t, SearchMatchContent, hits[0].Match)
+	assert.Equal(t, querystore.SearchMatchContent, hits[0].Match)
 }
 
 func TestPostCutoverIdenticalReExtractionPreservesImmutableRecords(t *testing.T) {
@@ -348,11 +353,11 @@ func TestPostCutoverIdenticalReExtractionPreservesImmutableRecords(t *testing.T)
 	require.NoError(t, err)
 
 	var buildID, completedAt, firstAttachmentID, firstAttachedAt string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 		SELECT build_id,completed_at FROM rendition_builds
 		WHERE source_sha256=?`, hash,
 	).Scan(&buildID, &completedAt))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 		SELECT attachment_id,attached_at FROM rendition_attachments
 		WHERE content_version_id=?`, first.CurrentVersionID,
 	).Scan(&firstAttachmentID, &firstAttachedAt))
@@ -362,9 +367,9 @@ func TestPostCutoverIdenticalReExtractionPreservesImmutableRecords(t *testing.T)
 	require.NoError(t, err)
 
 	second := mustFile(t, s, s.RootID(), "second.txt", hash, int64(len(text)), "text/plain")
-	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
+	require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 		BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: text,
+		Status: processingstore.ExtractionOK, Text: text,
 	}))
 
 	unchanged, err := s.ActiveLexicalGeneration(t.Context())
@@ -379,7 +384,7 @@ func TestPostCutoverIdenticalReExtractionPreservesImmutableRecords(t *testing.T)
 		`SELECT COUNT(*) FROM text_extraction_queue`: &queued,
 		`SELECT COUNT(*) FROM content_fts`:           &cached,
 	} {
-		require.NoError(t, s.db.QueryRowContext(t.Context(), query).Scan(destination))
+		require.NoError(t, s.DB.QueryRowContext(t.Context(), query).Scan(destination))
 	}
 	assert.Equal(t, 1, builds)
 	assert.Equal(t, 2, attachments)
@@ -387,10 +392,10 @@ func TestPostCutoverIdenticalReExtractionPreservesImmutableRecords(t *testing.T)
 	assert.Zero(t, queued)
 	assert.Zero(t, cached)
 	var stableCompletedAt, stableAttachmentID, stableAttachedAt string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 		SELECT completed_at FROM rendition_builds WHERE build_id=?`, buildID,
 	).Scan(&stableCompletedAt))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 		SELECT attachment_id,attached_at FROM rendition_attachments
 		WHERE content_version_id=?`, first.CurrentVersionID,
 	).Scan(&stableAttachmentID, &stableAttachedAt))
@@ -398,7 +403,7 @@ func TestPostCutoverIdenticalReExtractionPreservesImmutableRecords(t *testing.T)
 	assert.Equal(t, firstAttachmentID, stableAttachmentID)
 	assert.Equal(t, firstAttachedAt, stableAttachedAt)
 	var secondAttachedAt string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 		SELECT attached_at FROM rendition_attachments WHERE content_version_id=?`,
 		second.CurrentVersionID,
 	).Scan(&secondAttachedAt))
@@ -424,14 +429,14 @@ func TestFirstPublicationFailureKeepsExtractionQueued(t *testing.T) {
 	const text = "first publication"
 	hash := fakeHash("79")
 	mustFile(t, s, s.RootID(), "first.txt", hash, int64(len(text)), "text/plain")
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		CREATE TRIGGER reject_first_head BEFORE INSERT ON rendition_heads BEGIN
 			SELECT RAISE(ABORT, 'synthetic first publication failure');
 		END`)
 
-	err := s.RecordExtraction(t.Context(), ExtractionResult{
+	err := s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 		BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: text,
+		Status: processingstore.ExtractionOK, Text: text,
 	})
 	require.ErrorContains(t, err, "synthetic first publication failure")
 	assert.Equal(t, []string{hash}, queuedLegacyHashes(t, s))
@@ -449,23 +454,23 @@ func TestPostCutoverPublicationFailureKeepsExtractionQueued(t *testing.T) {
 	initial, err := s.MigrateLegacyPlainText(t.Context())
 	require.NoError(t, err)
 	mustFile(t, s, s.RootID(), "waiting.txt", hash, int64(len(text)), "text/plain")
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		CREATE TRIGGER reject_reextraction_head BEFORE INSERT ON rendition_heads BEGIN
 			SELECT RAISE(ABORT, 'synthetic reextraction publication failure');
 		END`)
 
-	err = s.RecordExtraction(t.Context(), ExtractionResult{
+	err = s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 		BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: text,
+		Status: processingstore.ExtractionOK, Text: text,
 	})
 	require.ErrorContains(t, err, "synthetic reextraction publication failure")
 	var queued int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 		SELECT COUNT(*) FROM text_extraction_queue WHERE blob_hash=?`, hash,
 	).Scan(&queued))
 	assert.Equal(t, 1, queued, "failed publication remains retryable")
 	var generationID string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 		SELECT generation_id FROM rendition_lexical_heads WHERE singleton=1
 	`).Scan(&generationID))
 	assert.Equal(t, initial.LexicalGenerationID, generationID)
@@ -474,12 +479,12 @@ func TestPostCutoverPublicationFailureKeepsExtractionQueued(t *testing.T) {
 	require.Len(t, hits, 1, "the prior lexical generation remains sole serving authority")
 	assert.Equal(t, "/published.txt", hits[0].Path)
 
-	mustExec(t, s.db, `DROP TRIGGER reject_reextraction_head`)
-	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
+	mustExec(t, s.DB, `DROP TRIGGER reject_reextraction_head`)
+	require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 		BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: text,
+		Status: processingstore.ExtractionOK, Text: text,
 	}))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 		SELECT COUNT(*) FROM text_extraction_queue WHERE blob_hash=?`, hash,
 	).Scan(&queued))
 	assert.Zero(t, queued)
@@ -499,18 +504,18 @@ func TestPurgedLegacyDerivativeStaysSuppressedAcrossRestartUntilExplicitAuthoriz
 	hash := fakeHash("7a")
 	node := mustFile(t, s, s.RootID(), "sensitive.txt", hash,
 		int64(len(text)), "text/plain")
-	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
-		BlobHash: hash, Extractor: legacyPlainTextExtractor,
-		ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: text,
+	require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
+		BlobHash: hash, Extractor: processingstore.LegacyPlainTextExtractor,
+		ExtractorVersion: processingstore.LegacyPlainTextExtractorVersion, Status: processingstore.ExtractionOK, Text: text,
 	}))
 	_, err = s.MigrateLegacyPlainText(t.Context())
 	require.NoError(t, err)
 	var buildID string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 		SELECT build_id FROM rendition_builds WHERE source_sha256=?`, hash).Scan(&buildID))
-	profile, err := legacyPlainTextProfile()
+	profile, err := processingstore.LegacyPlainTextProfile()
 	require.NoError(t, err)
-	_, err = s.PurgeDerivatives(t.Context(), PurgeRequest{
+	_, err = s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{
 		ContentVersionIDs: []string{node.CurrentVersionID},
 	})
 	require.NoError(t, err)
@@ -520,41 +525,41 @@ func TestPurgedLegacyDerivativeStaysSuppressedAcrossRestartUntilExplicitAuthoriz
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	require.NoError(t, s.SeedTextExtractionQueue(t.Context(),
-		legacyPlainTextExtractor, legacyPlainTextExtractorVersion))
+		processingstore.LegacyPlainTextExtractor, processingstore.LegacyPlainTextExtractorVersion))
 	pending, err := s.PendingTextExtractions(t.Context(), 10)
 	require.NoError(t, err)
 	assert.Empty(t, pending)
 	var builds int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&builds))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&builds))
 	assert.Zero(t, builds)
 
-	require.NoError(t, s.AuthorizeDerivativeRebuild(t.Context(), DerivativeRebuildAuthorization{
+	require.NoError(t, s.AuthorizeDerivativeRebuild(t.Context(), processingstore.DerivativeRebuildAuthorization{
 		SourceSHA256: hash, ProfileFingerprint: profile.Fingerprint,
 		ContentVersionID: node.CurrentVersionID,
 		PurgedBuildID:    buildID, SupersedingBuildID: buildID,
 		AuthorizedAt: "2026-08-23T17:30:00.000000000Z",
 	}))
 	require.NoError(t, s.SeedTextExtractionQueue(t.Context(),
-		legacyPlainTextExtractor, legacyPlainTextExtractorVersion))
+		processingstore.LegacyPlainTextExtractor, processingstore.LegacyPlainTextExtractorVersion))
 	pending, err = s.PendingTextExtractions(t.Context(), 10)
 	require.NoError(t, err)
 	require.Len(t, pending, 1)
 	assert.Equal(t, hash, pending[0].BlobHash)
 	second := mustFile(t, s, s.RootID(), "same-source-new-version.txt", hash,
 		int64(len(text)), "text/plain")
-	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
-		BlobHash: hash, Extractor: legacyPlainTextExtractor,
-		ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: text,
+	require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
+		BlobHash: hash, Extractor: processingstore.LegacyPlainTextExtractor,
+		ExtractorVersion: processingstore.LegacyPlainTextExtractorVersion, Status: processingstore.ExtractionOK, Text: text,
 	}))
 	pending, err = s.PendingTextExtractions(t.Context(), 10)
 	require.NoError(t, err)
 	assert.Empty(t, pending, "the worker must retire exactly suppressed extraction work")
 	_, err = s.MigrateLegacyPlainText(t.Context())
 	require.NoError(t, err)
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&builds))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&builds))
 	assert.Zero(t, builds, "a new version sharing the source cannot recreate an exactly suppressed build")
 	_, err = s.ActiveRendition(t.Context(), second.CurrentVersionID, profile.Fingerprint)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestLegacyMigrationRestartKeepsUnsuppressedVersionSharingPurgedBlob(t *testing.T) {
@@ -568,16 +573,16 @@ func TestLegacyMigrationRestartKeepsUnsuppressedVersionSharingPurgedBlob(t *test
 		int64(len(text)), "text/plain")
 	second := mustFile(t, s, s.RootID(), "second.txt", hash,
 		int64(len(text)), "text/plain")
-	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
-		BlobHash: hash, Extractor: legacyPlainTextExtractor,
-		ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: text,
+	require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
+		BlobHash: hash, Extractor: processingstore.LegacyPlainTextExtractor,
+		ExtractorVersion: processingstore.LegacyPlainTextExtractorVersion, Status: processingstore.ExtractionOK, Text: text,
 	}))
 	_, err = s.MigrateLegacyPlainText(t.Context())
 	require.NoError(t, err)
-	profile, err := legacyPlainTextProfile()
+	profile, err := processingstore.LegacyPlainTextProfile()
 	require.NoError(t, err)
 
-	_, err = s.PurgeDerivatives(t.Context(), PurgeRequest{
+	_, err = s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{
 		ContentVersionIDs: []string{first.CurrentVersionID},
 	})
 	require.NoError(t, err)
@@ -590,7 +595,7 @@ func TestLegacyMigrationRestartKeepsUnsuppressedVersionSharingPurgedBlob(t *test
 	require.NoError(t, err,
 		"a suppressed version must be excluded from compatibility expectations")
 	_, err = s.ActiveRendition(t.Context(), first.CurrentVersionID, profile.Fingerprint)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	active, err := s.ActiveRendition(t.Context(), second.CurrentVersionID, profile.Fingerprint)
 	require.NoError(t, err)
 	assert.Equal(t, hash, active.Build.SourceSHA256)
@@ -601,7 +606,7 @@ func TestLegacyMigrationRestartKeepsUnsuppressedVersionSharingPurgedBlob(t *test
 func TestLegacyMigrationPreservesSearchAcrossSegmentBoundary(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	text := "left-boundary " + strings.Repeat("x", legacyPlainTextSegmentRunes) +
+	text := "left-boundary " + strings.Repeat("x", processingstore.LegacyPlainTextSegmentRunes) +
 		" right-boundary"
 	hash := fakeHash("73")
 	mustFile(t, s, s.RootID(), "boundary.txt", hash, int64(len(text)), "text/plain")
@@ -624,12 +629,12 @@ func TestLegacyMigrationAllowsLaterPublicationAfterSegmentCoalescing(t *testing.
 	t.Parallel()
 	s, _ := newRenditionCatalogFixture(t)
 	ctx := t.Context()
-	text := strings.Repeat("x", legacyPlainTextSegmentRunes) + " later-publication-boundary"
+	text := strings.Repeat("x", processingstore.LegacyPlainTextSegmentRunes) + " later-publication-boundary"
 	hash := fakeHash("7a")
 	mustFile(t, s, s.RootID(), "legacy-long.txt", hash, int64(len(text)), "text/plain")
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: text,
+		Status: processingstore.ExtractionOK, Text: text,
 	}))
 	_, err := s.MigrateLegacyPlainText(ctx)
 	require.NoError(t, err)
@@ -641,11 +646,11 @@ func TestLegacyMigrationAllowsLaterPublicationAfterSegmentCoalescing(t *testing.
 	require.NoError(t, s.StageRenditionBuild(ctx, build))
 	generation, err := s.StageLexicalGeneration(ctx, fakeHash("7c"))
 	require.NoError(t, err)
-	attachment := RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: fakeHash("7d"), VaultID: s.VaultID(), ContentVersionID: versionID,
 		BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-22T13:00:00.000000000Z",
 	}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, attachment, RenditionHeadRecord{
+	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, attachment, corestore.RenditionHeadRecord{
 		ContentVersionID: versionID, ProcessingProfileFingerprint: profile.Fingerprint,
 		AttachmentID: attachment.ID, PublishedAt: "2026-08-22T13:01:00.000000000Z",
 	}, generation.ID))
@@ -672,7 +677,7 @@ func TestLegacyMigrationRestoresTrashedContentSearch(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
 	assert.Equal(t, "/archived.txt", hits[0].Path)
-	assert.Equal(t, SearchMatchContent, hits[0].Match)
+	assert.Equal(t, querystore.SearchMatchContent, hits[0].Match)
 }
 
 // Mutation caught: silently accepting an unsupported newer extractor result
@@ -680,9 +685,9 @@ func TestLegacyMigrationRestoresTrashedContentSearch(t *testing.T) {
 func TestLegacyMigrationRejectsUnsupportedNewerExtraction(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	seedLegacyMigrationRow(t, s, "newer.txt", "7f", ExtractionResult{
+	seedLegacyMigrationRow(t, s, "newer.txt", "7f", peoplestore.ExtractionResult{
 		Extractor: "plain-text", ExtractorVersion: 2,
-		Status: ExtractionOK, Text: "newer-extractor-authority",
+		Status: processingstore.ExtractionOK, Text: "newer-extractor-authority",
 	})
 	before, _, err := s.SearchPage(t.Context(), "newer-extractor-authority", 20)
 	require.NoError(t, err)
@@ -701,8 +706,8 @@ func TestFirstExtractionPublicationPreservesSearch(t *testing.T) {
 	s := newTestStore(t)
 	mustFile(t, s, s.RootID(), "older.txt", fakeHash("71"), 32, "text/plain")
 	seedCachedPlainText(t, s, fakeHash("71"), "orchard")
-	seedLegacyMigrationRow(t, s, "new.txt", "72", ExtractionResult{
-		Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "meadow",
+	seedLegacyMigrationRow(t, s, "new.txt", "72", peoplestore.ExtractionResult{
+		Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "meadow",
 	})
 
 	hits, _, err := s.SearchPage(t.Context(), "orchard", 20)
@@ -714,11 +719,11 @@ func TestFirstExtractionPublicationPreservesSearch(t *testing.T) {
 func TestFirstExtractionPublicationRetriesEarlierFailures(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	failed := seedLegacyMigrationRow(t, s, "failed.txt", "71", ExtractionResult{
-		Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionFailed, Error: "synthetic failure",
+	failed := seedLegacyMigrationRow(t, s, "failed.txt", "71", peoplestore.ExtractionResult{
+		Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionFailed, Error: "synthetic failure",
 	})
-	seedLegacyMigrationRow(t, s, "new.txt", "72", ExtractionResult{
-		Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "meadow",
+	seedLegacyMigrationRow(t, s, "new.txt", "72", peoplestore.ExtractionResult{
+		Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "meadow",
 	})
 
 	assert.Equal(t, []string{failed}, queuedLegacyHashes(t, s))
@@ -739,8 +744,8 @@ func TestOpenMigratesLegacyPlainTextInCurrentSchema(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	var heads, legacyFTS int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_heads`).Scan(&heads))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM content_fts`).Scan(&legacyFTS))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_heads`).Scan(&heads))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM content_fts`).Scan(&legacyFTS))
 	assert.Equal(t, 1, heads)
 	assert.Zero(t, legacyFTS)
 	hits, _, err := s.SearchPage(t.Context(), "current-schema-legacy-text", 20)
@@ -757,14 +762,14 @@ func checkMigrateLegacyPlainTextRetryPreservesQueuedWork(t *testing.T, open func
 	s := open(t)
 	mustFile(t, s, s.RootID(), "stable.txt", fakeHash("76"), 32, "text/plain")
 	seedCachedPlainText(t, s, fakeHash("76"), "stable immutable legacy build")
-	hash := seedLegacyMigrationRow(t, s, "retry.txt", "75", ExtractionResult{
+	hash := seedLegacyMigrationRow(t, s, "retry.txt", "75", peoplestore.ExtractionResult{
 		Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionFailed, Error: "synthetic retry failure",
+		Status: processingstore.ExtractionFailed, Error: "synthetic retry failure",
 	})
 	first, err := s.MigrateLegacyPlainText(t.Context())
 	require.NoError(t, err)
 	const scheduled = "2030-01-02T03:04:05.000000000Z"
-	mustExec(t, s.db, `UPDATE text_extraction_queue SET next_attempt_at=$1 WHERE blob_hash=$2`, scheduled, hash)
+	mustExec(t, s.DB, `UPDATE text_extraction_queue SET next_attempt_at=$1 WHERE blob_hash=$2`, scheduled, hash)
 
 	second, err := s.MigrateLegacyPlainText(t.Context())
 	require.NoError(t, err)
@@ -773,7 +778,7 @@ func checkMigrateLegacyPlainTextRetryPreservesQueuedWork(t *testing.T, open func
 	assert.Zero(t, second.MigratedBuilds)
 	assert.Zero(t, second.QueuedBlobs)
 	var stored string
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT next_attempt_at FROM text_extraction_queue WHERE blob_hash=$1`, hash,
 	).Scan(&stored))
 	assert.Equal(t, scheduled, stored)
@@ -781,7 +786,7 @@ func checkMigrateLegacyPlainTextRetryPreservesQueuedWork(t *testing.T, open func
 		"rendition_lexical_generations", "rendition_lexical_generation_manifests",
 	} {
 		var count int
-		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM `+table).Scan(&count))
+		require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM `+table).Scan(&count))
 		assert.Equal(t, 1, count, table)
 	}
 }
@@ -806,7 +811,7 @@ func TestLegacyMigrationSettlesSupersededText(t *testing.T) {
 			first, err := s.MigrateLegacyPlainText(ctx)
 			require.NoError(t, err)
 			_, err = s.ActiveRendition(ctx, old.CurrentVersionID, first.ProfileFingerprint)
-			require.ErrorIs(t, err, ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 
 			report, err := s.MigrateLegacyPlainText(ctx)
 			require.NoError(t, err)
@@ -815,7 +820,7 @@ func TestLegacyMigrationSettlesSupersededText(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, hits)
 			var builds int
-			require.NoError(t, s.db.QueryRowContext(t.Context(),
+			require.NoError(t, s.DB.QueryRowContext(t.Context(),
 				`SELECT count(*) FROM rendition_builds WHERE source_sha256=?`, hash,
 			).Scan(&builds))
 			assert.Equal(t, 1, builds, "retained content keeps its immutable build")
@@ -830,15 +835,15 @@ func TestLegacyMigrationKeepsTerminalFailuresRetired(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	ctx := t.Context()
-	seedLegacyMigrationRow(t, s, "stable.txt", "93", ExtractionResult{
+	seedLegacyMigrationRow(t, s, "stable.txt", "93", peoplestore.ExtractionResult{
 		Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "stable searchable content",
+		Status: processingstore.ExtractionOK, Text: "stable searchable content",
 	})
 	_, err = s.MigrateLegacyPlainText(ctx)
 	require.NoError(t, err)
-	seedLegacyMigrationRow(t, s, "failed.txt", "94", ExtractionResult{
+	seedLegacyMigrationRow(t, s, "failed.txt", "94", peoplestore.ExtractionResult{
 		Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionFailed, Error: "synthetic terminal failure",
+		Status: processingstore.ExtractionFailed, Error: "synthetic terminal failure",
 	})
 	report, err := s.MigrateLegacyPlainText(ctx)
 	require.NoError(t, err)
@@ -847,9 +852,9 @@ func TestLegacyMigrationKeepsTerminalFailuresRetired(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, pending, "migration must not revive completed terminal failures")
 
-	seedLegacyMigrationRow(t, s, "fresh.txt", "95", ExtractionResult{
+	seedLegacyMigrationRow(t, s, "fresh.txt", "95", peoplestore.ExtractionResult{
 		Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "fresh searchable content",
+		Status: processingstore.ExtractionOK, Text: "fresh searchable content",
 	})
 	pending, err = s.PendingTextExtractions(ctx, 10)
 	require.NoError(t, err)
@@ -870,7 +875,7 @@ func TestLegacyMigrationKeepsTerminalFailuresRetired(t *testing.T) {
 func requireNoRenditionHeads(t *testing.T, s *Store) {
 	t.Helper()
 	var heads int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_heads`).Scan(&heads))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_heads`).Scan(&heads))
 	require.Zero(t, heads)
 }
 
@@ -878,17 +883,17 @@ func requireNoRenditionHeads(t *testing.T, s *Store) {
 func seedCachedPlainText(t *testing.T, s *Store, hash, text string) {
 	t.Helper()
 	ctx := t.Context()
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		result := ExtractionResult{BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: text}
-		if err := s.storeExtractionTx(ctx, tx, result, legacyMigrationTimestamp); err != nil {
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		result := peoplestore.ExtractionResult{BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: text}
+		if err := s.StoreExtractionTx(ctx, tx, result, legacyMigrationTimestamp); err != nil {
 			return err
 		}
-		return finishTextExtractionTx(ctx, tx, hash)
+		return peoplestore.FinishTextExtractionTx(ctx, tx, hash)
 	}))
 }
 
 func seedLegacyMigrationRow(
-	t *testing.T, s *Store, name, hashSuffix string, result ExtractionResult,
+	t *testing.T, s *Store, name, hashSuffix string, result peoplestore.ExtractionResult,
 ) string {
 	t.Helper()
 	hash := fakeHash(hashSuffix)
@@ -901,7 +906,7 @@ func seedLegacyMigrationRow(
 
 func queuedLegacyHashes(t *testing.T, s *Store) []string {
 	t.Helper()
-	rows, err := s.db.QueryContext(t.Context(), `SELECT blob_hash FROM text_extraction_queue ORDER BY blob_hash`)
+	rows, err := s.DB.QueryContext(t.Context(), `SELECT blob_hash FROM text_extraction_queue ORDER BY blob_hash`)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
 	var hashes []string
@@ -926,27 +931,27 @@ func TestPostCutoverExtractionLeavesOtherDocumentsToOpen(t *testing.T) {
 			require.NoError(t, s.Close())
 		}
 	})
-	seedLegacyMigrationRow(t, s, "a.txt", "a1", ExtractionResult{
-		Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "firstauthority",
+	seedLegacyMigrationRow(t, s, "a.txt", "a1", peoplestore.ExtractionResult{
+		Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "firstauthority",
 	})
-	seedLegacyMigrationRow(t, s, "b.txt", "b1", ExtractionResult{
-		Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "preservedauthority",
+	seedLegacyMigrationRow(t, s, "b.txt", "b1", peoplestore.ExtractionResult{
+		Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "preservedauthority",
 	})
 	first := mustNodeAt(t, s, "/a.txt")
 	report, err := s.MigrateLegacyPlainText(ctx)
 	require.NoError(t, err)
 	mustReplace(t, s, first.ID, first.Revision, fakeHash("a2"), 1, "application/octet-stream")
 	fresh := mustFile(t, s, s.RootID(), "c.txt", fakeHash("c1"), 14, "text/plain")
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: fresh.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "freshauthority",
+		Status: processingstore.ExtractionOK, Text: "freshauthority",
 	}))
 	for query, path := range map[string]string{"preservedauthority": "/b.txt"} {
 		hits, _, err := s.SearchPage(ctx, query, 20)
 		require.NoError(t, err)
 		require.Len(t, hits, 1)
 		assert.Equal(t, path, hits[0].Path)
-		assert.Equal(t, SearchMatchContent, hits[0].Match)
+		assert.Equal(t, querystore.SearchMatchContent, hits[0].Match)
 	}
 	_, err = s.ActiveRendition(ctx, first.CurrentVersionID, report.ProfileFingerprint)
 	require.NoError(t, err, "publishing another blob leaves this historical head for open to settle")
@@ -955,7 +960,7 @@ func TestPostCutoverExtractionLeavesOtherDocumentsToOpen(t *testing.T) {
 	s, err = Open(ctx, dbPath)
 	require.NoError(t, err)
 	_, err = s.ActiveRendition(ctx, first.CurrentVersionID, report.ProfileFingerprint)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestPostCutoverExtractionAppendsSearchSnapshot(t *testing.T) {
@@ -963,8 +968,8 @@ func TestPostCutoverExtractionAppendsSearchSnapshot(t *testing.T) {
 	ctx := t.Context()
 	s := newTestStore(t)
 	for _, name := range []string{"a", "b"} {
-		seedLegacyMigrationRow(t, s, name+".txt", name+"1", ExtractionResult{
-			Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: name + "authority",
+		seedLegacyMigrationRow(t, s, name+".txt", name+"1", peoplestore.ExtractionResult{
+			Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: name + "authority",
 		})
 	}
 	_, err := s.MigrateLegacyPlainText(ctx)
@@ -972,22 +977,22 @@ func TestPostCutoverExtractionAppendsSearchSnapshot(t *testing.T) {
 	lease, err := s.AcquireLexicalGeneration(ctx)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, lease.Release()) })
-	before, err := lexicalGenerationBuildIDsTx(ctx, s.db, lease.Generation.ID)
+	before, err := photostore.LexicalGenerationBuildIDsTx(ctx, s.DB, lease.Generation.ID)
 	require.NoError(t, err)
 	require.Len(t, before, 2)
 
 	fresh := mustFile(t, s, s.RootID(), "c.txt", fakeHash("c1"), 10, "text/plain")
-	extraction := ExtractionResult{
+	extraction := peoplestore.ExtractionResult{
 		BlobHash: fresh.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "cauthority",
+		Status: processingstore.ExtractionOK, Text: "cauthority",
 	}
 	require.NoError(t, s.RecordExtraction(ctx, extraction))
 	hits, _, err := s.SearchPage(ctx, "cauthority", 20)
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
 	assert.Equal(t, "/c.txt", hits[0].Path)
-	assert.Equal(t, SearchMatchContent, hits[0].Match)
-	buildIDs, err := lexicalBuildIDsTx(ctx, s.db,
+	assert.Equal(t, querystore.SearchMatchContent, hits[0].Match)
+	buildIDs, err := photostore.LexicalBuildIDsTx(ctx, s.DB,
 		`SELECT build_id FROM rendition_builds WHERE source_sha256=$1`, []any{fresh.BlobHash})
 	require.NoError(t, err)
 	require.Len(t, buildIDs, 1)
@@ -995,28 +1000,28 @@ func TestPostCutoverExtractionAppendsSearchSnapshot(t *testing.T) {
 	sort.Strings(want)
 	head, err := s.ActiveLexicalGeneration(ctx)
 	require.NoError(t, err)
-	members, err := lexicalGenerationBuildIDsTx(ctx, s.db, head.ID)
+	members, err := photostore.LexicalGenerationBuildIDsTx(ctx, s.DB, head.ID)
 	require.NoError(t, err)
 	assert.Equal(t, want, members)
 	var count int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rendition_lexical_stream_builds`).Scan(&count))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM rendition_lexical_stream_builds`).Scan(&count))
 	assert.Equal(t, len(want), count, "generations share one membership row per build")
-	members, err = lexicalGenerationBuildIDsTx(ctx, s.db, lease.Generation.ID)
+	members, err = photostore.LexicalGenerationBuildIDsTx(ctx, s.DB, lease.Generation.ID)
 	require.NoError(t, err)
 	assert.Equal(t, before, members, "the reader keeps exactly its original documents")
 
 	require.NoError(t, lease.Release())
 	fresh = mustFile(t, s, s.RootID(), "d.txt", fakeHash("d1"), 10, "text/plain")
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: fresh.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "dauthority",
+		Status: processingstore.ExtractionOK, Text: "dauthority",
 	}))
 	head, err = s.ActiveLexicalGeneration(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, 4, head.BuildCount)
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rendition_lexical_stream_builds`).Scan(&count))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM rendition_lexical_stream_builds`).Scan(&count))
 	assert.Equal(t, 4, count, "later appends keep sharing the stream")
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rendition_lexical_generations
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM rendition_lexical_generations
 		WHERE generation_id=?`, lease.Generation.ID).Scan(&count))
 	assert.Zero(t, count, "the released snapshot is collected on the next publication")
 }

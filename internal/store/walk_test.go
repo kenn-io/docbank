@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/docbank/internal/corestore"
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"go.kenn.io/docbank/sqlite/modernc"
 )
@@ -19,7 +20,7 @@ import (
 func TestBeginWalkPageSizeBounds(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	walker, err := s.BeginWalk(t.Context(), "/", MaxWalkPageSize+1, false)
+	walker, err := s.BeginWalk(t.Context(), "/", corestore.MaxWalkPageSize+1, false)
 	if walker != nil {
 		t.Cleanup(func() { require.NoError(t, walker.Close()) })
 	}
@@ -32,7 +33,7 @@ func TestWalkerConcurrentNextAndClose(t *testing.T) {
 	s := newTestStore(t)
 
 	type nextResult struct {
-		page []WalkEntry
+		page []corestore.WalkEntry
 		err  error
 	}
 	for range 100 {
@@ -80,7 +81,7 @@ func checkWalkOrdersDuplicatePathsByNodeIDAndOptionallyIncludesTrash(t *testing.
 	withTrash, err := s.BeginWalk(t.Context(), "/", 1, true)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, withTrash.Close()) })
-	assert.Equal(t, []WalkEntry{
+	assert.Equal(t, []corestore.WalkEntry{
 		{Path: "/", Node: root},
 		{Path: "/same.txt", Node: trashed},
 		{Path: "/same.txt", Node: live},
@@ -89,7 +90,7 @@ func checkWalkOrdersDuplicatePathsByNodeIDAndOptionallyIncludesTrash(t *testing.
 	liveOnly, err := s.BeginWalk(t.Context(), "/", 1, false)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, liveOnly.Close()) })
-	assert.Equal(t, []WalkEntry{
+	assert.Equal(t, []corestore.WalkEntry{
 		{Path: "/", Node: root},
 		{Path: "/same.txt", Node: live},
 	}, collectStoreWalk(t, liveOnly))
@@ -118,7 +119,7 @@ func checkWalkNonRootScopeNeverSeedsRequestedRootsSibling(t *testing.T, open fun
 	walker, err := s.BeginWalk(t.Context(), "/scope", 1, false)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, walker.Close()) })
-	assert.Equal(t, []WalkEntry{
+	assert.Equal(t, []corestore.WalkEntry{
 		{Path: "/scope", Node: scope},
 		{Path: "/scope/child", Node: child},
 	}, collectStoreWalk(t, walker))
@@ -173,7 +174,7 @@ func TestWalkLiveOnlySeekUsesPartialIndexAcrossTrashedCardinality(t *testing.T) 
 				}
 				t.Run(name+" plan", func(t *testing.T) {
 					s := newTestStoreWithDriver(t, driver.driver)
-					query, args := walkSeekQuery(s.RootID(), false, "middle", 1, first, false)
+					query, args := corestore.WalkSeekQuery(s.RootID(), false, "middle", 1, first, false)
 					plan := explainQueryPlan(t, s, query, args...)
 					// SQLite 3.55 reports an index-only lookup as COVERING INDEX.
 					plan = strings.ReplaceAll(plan, "USING COVERING INDEX", "USING INDEX")
@@ -181,7 +182,7 @@ func TestWalkLiveOnlySeekUsesPartialIndexAcrossTrashedCardinality(t *testing.T) 
 				})
 			}
 
-			var baseline WalkStats
+			var baseline corestore.WalkStats
 			for _, trashed := range []int{0, 4000} {
 				s := newTestStoreWithDriver(t, driver.driver)
 				insertTrashedWalkSiblings(t, s, trashed/2, "a")
@@ -196,7 +197,7 @@ func TestWalkLiveOnlySeekUsesPartialIndexAcrossTrashedCardinality(t *testing.T) 
 				require.NoError(t, err)
 				require.Len(t, page, 2)
 				assert.Equal(t, "/", page[0].Path)
-				assert.Equal(t, WalkEntry{Path: "/middle", Node: live}, page[1])
+				assert.Equal(t, corestore.WalkEntry{Path: "/middle", Node: live}, page[1])
 				stats := walker.Stats()
 				assert.Equal(t, int64(2), stats.LastPageRowsExamined)
 				assert.Equal(t, int64(2), stats.LastPageIndexedSeeks)
@@ -216,10 +217,10 @@ func TestWalkIncludeTrashUsesBoundedDuplicateRangeSeeksAcrossCardinality(t *test
 	for _, driver := range walkTestDrivers() {
 		t.Run(driver.name, func(t *testing.T) {
 			s := newTestStoreWithDriver(t, driver.driver)
-			query, args := walkSeekQuery(s.RootID(), true, "duplicate", 1, false, false)
+			query, args := corestore.WalkSeekQuery(s.RootID(), true, "duplicate", 1, false, false)
 			plan := explainQueryPlan(t, s, query, args...)
 			assert.Contains(t, plan, "parent_id=? AND name=? AND id>?")
-			query, args = walkNextNameSeekQuery(s.RootID(), "duplicate", false)
+			query, args = corestore.WalkNextNameSeekQuery(s.RootID(), "duplicate", false)
 			plan = explainQueryPlan(t, s, query, args...)
 			assert.Contains(t, plan, "parent_id=? AND name>?")
 
@@ -266,7 +267,7 @@ func TestWalkIncludeTrashUsesBoundedDuplicateRangeSeeksAcrossCardinality(t *test
 
 func explainQueryPlan(t *testing.T, s *Store, query string, args ...any) string {
 	t.Helper()
-	rows, err := s.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
+	rows, err := s.DB.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
 	var details []string
@@ -282,7 +283,7 @@ func explainQueryPlan(t *testing.T, s *Store, query string, args ...any) string 
 
 func insertTrashedWalkSiblings(t *testing.T, s *Store, count int, prefix string) {
 	t.Helper()
-	tx, err := s.db.BeginTx(t.Context(), nil)
+	tx, err := s.DB.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
 	for i := range count {
@@ -299,7 +300,7 @@ func insertTrashedWalkSiblings(t *testing.T, s *Store, count int, prefix string)
 
 func insertDuplicateTrashedWalkSiblings(t *testing.T, s *Store, count int) []int64 {
 	t.Helper()
-	tx, err := s.db.BeginTx(t.Context(), nil)
+	tx, err := s.DB.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
 	ids := make([]int64, 0, count)
@@ -327,7 +328,7 @@ func walkTestDrivers() []struct {
 		name   string
 		driver docsqlite.Driver
 	}{
-		{name: "build default", driver: DefaultSQLiteDriver()},
+		{name: "build default", driver: corestore.DefaultSQLiteDriver()},
 		{name: "pure Go", driver: modernc.Driver{}},
 	}
 }
@@ -351,7 +352,7 @@ func TestWalkOrdersWideDuplicateDirectoryFrontierGlobally(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, walker.Close()) })
 	entries := collectStoreWalk(t, walker)
-	want := append([]WalkEntry(nil), entries...)
+	want := append([]corestore.WalkEntry(nil), entries...)
 	sort.Slice(want, func(i, j int) bool {
 		if want[i].Path != want[j].Path {
 			return want[i].Path < want[j].Path
@@ -375,8 +376,8 @@ func TestWalkEnforcesDepthAndPathBoundsIncrementally(t *testing.T) {
 			depth     int
 			wantError bool
 		}{
-			{name: "at limit", depth: MaxWalkDepth},
-			{name: "past limit", depth: MaxWalkDepth + 1, wantError: true},
+			{name: "at limit", depth: corestore.MaxWalkDepth},
+			{name: "past limit", depth: corestore.MaxWalkDepth + 1, wantError: true},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				s := newTestStore(t)
@@ -386,7 +387,7 @@ func TestWalkEnforcesDepthAndPathBoundsIncrementally(t *testing.T) {
 					parentID = dir.ID
 				}
 
-				walker, err := s.BeginWalk(t.Context(), "/", MaxWalkPageSize, false)
+				walker, err := s.BeginWalk(t.Context(), "/", corestore.MaxWalkPageSize, false)
 				require.NoError(t, err)
 				t.Cleanup(func() { require.NoError(t, walker.Close()) })
 				page, err := walker.Next(t.Context())
@@ -396,14 +397,14 @@ func TestWalkEnforcesDepthAndPathBoundsIncrementally(t *testing.T) {
 					return
 				}
 				require.NoError(t, err)
-				assert.Len(t, page, MaxWalkDepth+1)
+				assert.Len(t, page, corestore.MaxWalkDepth+1)
 			})
 		}
 	})
 
 	t.Run("path bytes", func(t *testing.T) {
 		s := newTestStore(t)
-		mustDir(t, s, s.RootID(), strings.Repeat("x", MaxWalkPathBytes))
+		mustDir(t, s, s.RootID(), strings.Repeat("x", corestore.MaxWalkPathBytes))
 
 		walker, err := s.BeginWalk(t.Context(), "/", 2, false)
 		require.NoError(t, err)
@@ -428,7 +429,7 @@ func TestWalkMidPageCancellationRollsBackFrontierAndStats(t *testing.T) {
 func checkWalkMidPageCancellationRollsBackFrontierAndStats(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s := open(t)
-	children := make([]Node, 0, 40)
+	children := make([]corestore.Node, 0, 40)
 	for i := range 40 {
 		name := fmt.Sprintf("child-%02d", i)
 		child := mustDir(t, s, s.RootID(), name)
@@ -441,7 +442,7 @@ func checkWalkMidPageCancellationRollsBackFrontierAndStats(t *testing.T, open fu
 	before := walker.Stats()
 
 	cancelCtx, cancel := context.WithCancel(t.Context())
-	walker.pageContextErr = func(ctx context.Context, rowsExamined int64) error {
+	walker.PageContextErr = func(ctx context.Context, rowsExamined int64) error {
 		if rowsExamined == 1 {
 			cancel()
 		}
@@ -456,9 +457,9 @@ func checkWalkMidPageCancellationRollsBackFrontierAndStats(t *testing.T, open fu
 	page, err = walker.Next(t.Context())
 	require.NoError(t, err)
 	require.Len(t, page, 20)
-	assert.Equal(t, WalkEntry{Path: "/", Node: root}, page[0])
+	assert.Equal(t, corestore.WalkEntry{Path: "/", Node: root}, page[0])
 	for i := 1; i < 20; i++ {
-		assert.Equal(t, WalkEntry{
+		assert.Equal(t, corestore.WalkEntry{
 			Path: fmt.Sprintf("/child-%02d", i-1), Node: children[i-1],
 		}, page[i])
 	}
@@ -471,9 +472,9 @@ func newTestStoreWithDriver(t *testing.T, driver docsqlite.Driver) *Store {
 	return s
 }
 
-func collectStoreWalk(t *testing.T, walker *Walker) []WalkEntry {
+func collectStoreWalk(t *testing.T, walker *corestore.Walker) []corestore.WalkEntry {
 	t.Helper()
-	var entries []WalkEntry
+	var entries []corestore.WalkEntry
 	for {
 		page, err := walker.Next(t.Context())
 		if err != nil {

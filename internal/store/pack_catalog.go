@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"strings"
 	"time"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -38,7 +38,7 @@ func (c *PackCatalog) ResolveLocations(
 
 // PrimaryStoreID identifies the built-in filesystem backend.
 func (c *PackCatalog) PrimaryStoreID() packstore.StoreID {
-	return packstore.StoreID(c.store.primaryStoreID)
+	return packstore.StoreID(c.store.PrimaryStoreID)
 }
 
 // PrimaryOwnership is the fixed local namespace identity. Unlike secondary
@@ -104,7 +104,7 @@ func (c *PackRestoreCatalog) ReplaceRestoredPacks(
 		return fmt.Errorf("beginning restored pack catalog replacement: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	primary, err := primaryBlobStoreTx(ctx, tx)
+	primary, err := corestore.PrimaryBlobStoreTx(ctx, tx)
 	if err != nil {
 		return fmt.Errorf("reading restored primary blob store: %w", err)
 	}
@@ -129,7 +129,7 @@ func insertRestoredPacksTx(ctx context.Context, tx *sql.Tx, storeID string, reco
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO blob_packs (store_id, pack_id, entry_count, stored_bytes, created_at)
 			VALUES ($1, $2, $3, $4, $5)`, storeID, record.PackID, record.EntryCount, record.StoredBytes,
-			record.CreatedAt.UTC().Format(timestampLayout)); err != nil {
+			record.CreatedAt.UTC().Format(corestore.TimestampLayout)); err != nil {
 			return fmt.Errorf("recording restored blob pack %s: %w", record.PackID, err)
 		}
 	}
@@ -147,7 +147,7 @@ func insertRestoredPacksTx(ctx context.Context, tx *sql.Tx, storeID string, reco
 }
 
 func (c *PackCatalog) Resolve(ctx context.Context, hash packstore.Hash) (packstore.Location, error) {
-	row := c.store.db.QueryRowContext(ctx, `
+	row := c.store.DB.QueryRowContext(ctx, `
 		SELECT l.encoding, l.stored_size,
 		       i.pack_id, i.pack_offset, i.stored_len, i.raw_len, i.flags, i.crc32c
 		FROM blobs b
@@ -155,7 +155,7 @@ func (c *PackCatalog) Resolve(ctx context.Context, hash packstore.Hash) (packsto
 		  ON l.blob_hash = b.hash AND l.store_id = $1
 		LEFT JOIN blob_pack_entries i
 		  ON i.blob_hash = l.blob_hash AND i.store_id = l.store_id
-		WHERE b.hash = $2`, c.store.primaryStoreID, hash.String())
+		WHERE b.hash = $2`, c.store.PrimaryStoreID, hash.String())
 	var looseEncoding, packID sql.NullString
 	var looseStored sql.NullInt64
 	var offset, stored, raw, flags, crc sql.NullInt64
@@ -171,7 +171,7 @@ func (c *PackCatalog) Resolve(ctx context.Context, hash packstore.Hash) (packsto
 	if !packID.Valid {
 		if !looseEncoding.Valid || !looseStored.Valid {
 			return packstore.Location{}, fmt.Errorf(
-				"resolving blob %s: %w", hash, ErrPhysicalAuthorityMissing,
+				"resolving blob %s: %w", hash, corestore.ErrPhysicalAuthorityMissing,
 			)
 		}
 		return location, nil
@@ -191,7 +191,7 @@ func (c *PackCatalog) Resolve(ctx context.Context, hash packstore.Hash) (packsto
 }
 
 func (c *PackCatalog) ListReferences(ctx context.Context) (packstore.ReferenceInventory, error) {
-	rows, err := c.store.db.QueryContext(ctx, `SELECT hash FROM blobs ORDER BY hash`)
+	rows, err := c.store.DB.QueryContext(ctx, `SELECT hash FROM blobs ORDER BY hash`)
 	if err != nil {
 		return packstore.ReferenceInventory{}, fmt.Errorf("listing blob references: %w", err)
 	}
@@ -219,11 +219,11 @@ func (c *PackCatalog) ListReferences(ctx context.Context) (packstore.ReferenceIn
 }
 
 func (c *PackCatalog) ListUnpacked(ctx context.Context) ([]packstore.Candidate, error) {
-	rows, err := c.store.db.QueryContext(ctx, `
+	rows, err := c.store.DB.QueryContext(ctx, `
 		SELECT b.hash, b.size, l.encoding
 		FROM blobs b JOIN blob_locations l ON l.blob_hash = b.hash
 		WHERE l.store_id = $1 AND l.kind = $2 AND l.pack_eligible = 1
-		ORDER BY b.hash`, c.store.primaryStoreID, blobLocationKindLoose)
+		ORDER BY b.hash`, c.store.PrimaryStoreID, corestore.BlobLocationKindLoose)
 	if err != nil {
 		return nil, fmt.Errorf("listing unpacked blobs: %w", err)
 	}
@@ -244,8 +244,8 @@ func (c *PackCatalog) ListUnpacked(ctx context.Context) ([]packstore.Candidate, 
 		}
 		path := hash.String()[:2] + "/" + hash.String()
 		switch encoding {
-		case looseEncodingRaw:
-		case looseEncodingZstd:
+		case corestore.LooseEncodingRaw:
+		case corestore.LooseEncodingZstd:
 			path += ".zst"
 		default:
 			return nil, fmt.Errorf("unpacked blob %s has invalid loose encoding %q", hash, encoding)
@@ -263,14 +263,14 @@ func (c *PackCatalog) ListIndexed(ctx context.Context) ([]packstore.IndexEntry, 
 	return c.listEntries(ctx, `
 		SELECT blob_hash, pack_id, pack_offset, stored_len, raw_len, flags, crc32c
 		FROM blob_pack_entries WHERE store_id = $1 ORDER BY blob_hash`,
-		c.store.primaryStoreID)
+		c.store.PrimaryStoreID)
 }
 
 func (c *PackCatalog) ListPackRecords(ctx context.Context) ([]packstore.PackRecord, error) {
-	rows, err := c.store.db.QueryContext(ctx, `
+	rows, err := c.store.DB.QueryContext(ctx, `
 		SELECT pack_id, entry_count, stored_bytes, created_at
 		FROM blob_packs WHERE store_id = $1 ORDER BY created_at, pack_id`,
-		c.store.primaryStoreID)
+		c.store.PrimaryStoreID)
 	if err != nil {
 		return nil, fmt.Errorf("listing blob packs: %w", err)
 	}
@@ -294,15 +294,15 @@ func (c *PackCatalog) ListPackEntries(ctx context.Context, packID string) ([]pac
 		SELECT blob_hash, pack_id, pack_offset, stored_len, raw_len, flags, crc32c
 		FROM blob_pack_entries
 		WHERE store_id = $1 AND pack_id = $2 ORDER BY blob_hash`,
-		c.store.primaryStoreID, packID)
+		c.store.PrimaryStoreID, packID)
 }
 
 func (c *PackCatalog) HasPackRecord(ctx context.Context, packID string) (bool, error) {
 	var exists bool
-	if err := c.store.db.QueryRowContext(ctx,
+	if err := c.store.DB.QueryRowContext(ctx,
 		`SELECT EXISTS(
 			SELECT 1 FROM blob_packs WHERE store_id = $1 AND pack_id = $2
-		)`, c.store.primaryStoreID, packID).Scan(&exists); err != nil {
+		)`, c.store.PrimaryStoreID, packID).Scan(&exists); err != nil {
 		return false, fmt.Errorf("checking blob pack %s: %w", packID, err)
 	}
 	return exists, nil
@@ -310,13 +310,13 @@ func (c *PackCatalog) HasPackRecord(ctx context.Context, packID string) (bool, e
 
 func (c *PackCatalog) PruneUnreferenced(ctx context.Context) (int64, error) {
 	var out int64
-	err := c.store.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err := c.store.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `
 		DELETE FROM blob_pack_entries
 		WHERE store_id = $1
 		  AND NOT EXISTS (
 			SELECT 1 FROM blobs b WHERE b.hash = blob_pack_entries.blob_hash
-		  )`, c.store.primaryStoreID)
+		  )`, c.store.PrimaryStoreID)
 		if err != nil {
 			return fmt.Errorf("pruning unreferenced pack mappings: %w", err)
 		}
@@ -343,21 +343,21 @@ func (c *PackCatalog) writePack(ctx context.Context, record packstore.PackRecord
 	if err := record.Validate(); err != nil {
 		return fmt.Errorf("validating blob pack %s: %w", record.PackID, err)
 	}
-	return c.store.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return c.store.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		hashes := make([]string, 0, len(adoptions))
 		for _, adoption := range adoptions {
 			hashes = append(hashes, adoption.Entry.Hash.String())
 		}
-		packs, err := c.store.packSummaryKeysTx(ctx, tx, hashes)
+		packs, err := c.store.PackSummaryKeysTx(ctx, tx, hashes)
 		if err != nil {
 			return err
 		}
-		packs = append(packs, [2]string{c.store.primaryStoreID, record.PackID})
+		packs = append(packs, [2]string{c.store.PrimaryStoreID, record.PackID})
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO blob_packs (store_id, pack_id, entry_count, stored_bytes, created_at)
-			VALUES ($1, $2, $3, $4, $5)`, c.store.primaryStoreID, record.PackID,
+			VALUES ($1, $2, $3, $4, $5)`, c.store.PrimaryStoreID, record.PackID,
 			record.EntryCount, record.StoredBytes,
-			record.CreatedAt.UTC().Format(timestampLayout)); err != nil {
+			record.CreatedAt.UTC().Format(corestore.TimestampLayout)); err != nil {
 			return fmt.Errorf("recording blob pack %s: %w", record.PackID, err)
 		}
 		for _, adoption := range adoptions {
@@ -369,15 +369,15 @@ func (c *PackCatalog) writePack(ctx context.Context, record packstore.PackRecord
 					adoption.Entry.Hash, adoption.Entry.PackID, record.PackID)
 			}
 			if err := writeAdoption(
-				ctx, tx, c.store.primaryStoreID, adoption.Entry, replace,
+				ctx, tx, c.store.PrimaryStoreID, adoption.Entry, replace,
 			); err != nil {
 				return err
 			}
 		}
-		if err := finalizePackScanHash(ctx, tx, c.store.primaryStoreID, record.PackID); err != nil {
+		if err := finalizePackScanHash(ctx, tx, c.store.PrimaryStoreID, record.PackID); err != nil {
 			return err
 		}
-		return c.store.refreshPackSummariesTx(ctx, tx, packs)
+		return c.store.RefreshPackSummariesTx(ctx, tx, packs)
 	})
 }
 
@@ -411,7 +411,7 @@ func writeAdoption(
 	entry packstore.IndexEntry,
 	replace bool,
 ) error {
-	generation, err := blobLocationGeneration()
+	generation, err := corestore.BlobLocationGeneration()
 	if err != nil {
 		return err
 	}
@@ -427,8 +427,8 @@ func writeAdoption(
 			encoding=NULL,
 			stored_size=excluded.stored_size,
 			pack_eligible=excluded.pack_eligible`,
-		entry.Hash.String(), storeID, generation, blobLocationKindPacked,
-		entry.StoredLen, entry.RawLen, maxPackEligibleBytes, entry.Hash.String(),
+		entry.Hash.String(), storeID, generation, corestore.BlobLocationKindPacked,
+		entry.StoredLen, entry.RawLen, corestore.MaxPackEligibleBytes, entry.Hash.String(),
 	)
 	if err != nil {
 		return fmt.Errorf("recording packed blob location %s: %w", entry.Hash, err)
@@ -475,10 +475,10 @@ func writeAdoption(
 // versions, and immutable pack bytes are preserved; only the packed mapping is
 // retired so maintenance can reclaim its dead bytes later.
 func (s *Store) RepairBlobAuthority(
-	ctx context.Context, hash string, size int64, physical BlobPhysical,
+	ctx context.Context, hash string, size int64, physical corestore.BlobPhysical,
 ) (int64, error) {
 	var references int64
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		references, err = s.repairBlobAuthorityTx(ctx, tx, hash, size, physical)
 		return err
@@ -493,15 +493,15 @@ func (s *Store) RepairBlobAuthority(
 // before the restored database is published. A rejected receipt leaves the
 // entire batch unchanged.
 func (s *Store) RecordRestoredLooseContent(ctx context.Context, receipts []packstore.WriteResult) error {
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		for _, receipt := range receipts {
-			encoding, err := looseEncodingName(receipt.Encoding)
+			encoding, err := corestore.LooseEncodingName(receipt.Encoding)
 			if err != nil {
 				return fmt.Errorf("recording restored blob %s: %w", receipt.Hash, err)
 			}
-			if _, err := s.repairBlobAuthorityTx(ctx, tx, receipt.Hash.String(), receipt.Size, BlobPhysical{
+			if _, err := s.repairBlobAuthorityTx(ctx, tx, receipt.Hash.String(), receipt.Size, corestore.BlobPhysical{
 				Encoding: encoding, StoredBytes: receipt.StoredSize,
-				PackEligible: receipt.Size <= maxPackEligibleBytes,
+				PackEligible: receipt.Size <= corestore.MaxPackEligibleBytes,
 			}); err != nil {
 				return fmt.Errorf("recording restored blob %s: %w", receipt.Hash, err)
 			}
@@ -511,9 +511,9 @@ func (s *Store) RecordRestoredLooseContent(ctx context.Context, receipts []packs
 }
 
 func (s *Store) repairBlobAuthorityTx(
-	ctx context.Context, tx *sql.Tx, hash string, size int64, physical BlobPhysical,
+	ctx context.Context, tx *sql.Tx, hash string, size int64, physical corestore.BlobPhysical,
 ) (int64, error) {
-	storage, err := normalizeBlobPhysical(size, []BlobPhysical{physical})
+	storage, err := corestore.NormalizeBlobPhysical(size, []corestore.BlobPhysical{physical})
 	if err != nil {
 		return 0, fmt.Errorf("recording repaired blob %s: %w", hash, err)
 	}
@@ -521,7 +521,7 @@ func (s *Store) repairBlobAuthorityTx(
 	var recordedSize int64
 	err = tx.QueryRowContext(ctx, `SELECT size FROM blobs WHERE hash = $1`, hash).Scan(&recordedSize)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, ErrNotFound
+		return 0, corestore.ErrNotFound
 	}
 	if err != nil {
 		return 0, fmt.Errorf("reading repaired blob %s: %w", hash, err)
@@ -530,7 +530,7 @@ func (s *Store) repairBlobAuthorityTx(
 		return 0, fmt.Errorf("blob %s: recorded size %d does not match repaired size %d",
 			hash, recordedSize, size)
 	}
-	if err := ensureBlobChecksumTx(ctx, tx, BlobChecksumRecord{
+	if err := corestore.EnsureBlobChecksumTx(ctx, tx, corestore.BlobChecksumRecord{
 		BlobSHA256: hash, MD5: storage.MD5,
 	}); err != nil {
 		return 0, err
@@ -540,14 +540,14 @@ func (s *Store) repairBlobAuthorityTx(
 	).Scan(&references); err != nil {
 		return 0, fmt.Errorf("counting repaired blob references %s: %w", hash, err)
 	}
-	if err := s.writeLooseDocumentLocationTx(ctx, tx, hash, storage); err != nil {
+	if err := s.WriteLooseDocumentLocationTx(ctx, tx, hash, storage); err != nil {
 		return 0, err
 	}
 	return references, nil
 }
 
 func (c *PackCatalog) DeletePackRecord(ctx context.Context, packID string) error {
-	return c.store.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return c.store.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM blob_locations
 			WHERE store_id=$1 AND kind=$2
@@ -555,14 +555,14 @@ func (c *PackCatalog) DeletePackRecord(ctx context.Context, packID string) error
 			    SELECT blob_hash FROM blob_pack_entries
 			    WHERE store_id=$3 AND pack_id=$4
 			  )`,
-			c.store.primaryStoreID, blobLocationKindPacked,
-			c.store.primaryStoreID, packID,
+			c.store.PrimaryStoreID, corestore.BlobLocationKindPacked,
+			c.store.PrimaryStoreID, packID,
 		); err != nil {
 			return fmt.Errorf("revoking blob pack %s locations: %w", packID, err)
 		}
 		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM blob_packs WHERE store_id = $1 AND pack_id = $2`,
-			c.store.primaryStoreID, packID,
+			c.store.PrimaryStoreID, packID,
 		); err != nil {
 			return fmt.Errorf("deleting blob pack %s: %w", packID, err)
 		}
@@ -571,36 +571,36 @@ func (c *PackCatalog) DeletePackRecord(ctx context.Context, packID string) error
 }
 
 func (c *PackCatalog) DeleteIndexEntry(ctx context.Context, hash packstore.Hash) error {
-	return c.store.withStorageTx(ctx, func(tx *sql.Tx) error {
-		packs, err := c.store.packSummaryKeysTx(ctx, tx, []string{hash.String()})
+	return c.store.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		packs, err := c.store.PackSummaryKeysTx(ctx, tx, []string{hash.String()})
 		if err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM blob_pack_entries WHERE blob_hash = $1 AND store_id = $2`,
-			hash.String(), c.store.primaryStoreID); err != nil {
+			hash.String(), c.store.PrimaryStoreID); err != nil {
 			return fmt.Errorf("deleting packed blob mapping %s: %w", hash, err)
 		}
 		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM blob_locations
 			WHERE blob_hash = $1 AND store_id = $2 AND kind = $3`,
-			hash.String(), c.store.primaryStoreID, blobLocationKindPacked); err != nil {
+			hash.String(), c.store.PrimaryStoreID, corestore.BlobLocationKindPacked); err != nil {
 			return fmt.Errorf("revoking packed blob location %s: %w", hash, err)
 		}
-		return c.store.refreshPackSummariesTx(ctx, tx, packs)
+		return c.store.RefreshPackSummariesTx(ctx, tx, packs)
 	})
 }
 
 func (c *PackCatalog) ListPackUsage(ctx context.Context) ([]packstore.PackUsage, error) {
 	// SQLite triggers and PostgreSQL mutation helpers maintain these summaries
 	// when mappings or blob membership change. Reporting usage visits packs.
-	rows, err := c.store.db.QueryContext(ctx, `
+	rows, err := c.store.DB.QueryContext(ctx, `
 		SELECT pack_id, entry_count, stored_bytes, created_at,
 		       live_entries, live_stored_bytes, live_raw_bytes,
 		       max_live_stored_len, max_live_raw_len
 		FROM blob_packs
 		WHERE store_id = $1
-		ORDER BY created_at, pack_id`, c.store.primaryStoreID)
+		ORDER BY created_at, pack_id`, c.store.PrimaryStoreID)
 	if err != nil {
 		return nil, fmt.Errorf("listing blob pack usage: %w", err)
 	}
@@ -614,7 +614,7 @@ func (c *PackCatalog) ListPackUsage(ctx context.Context) ([]packstore.PackUsage,
 			&usage.MaxLiveStoredLen, &usage.MaxLiveRawLen); err != nil {
 			return nil, fmt.Errorf("scanning blob pack usage: %w", err)
 		}
-		createdAt, err := time.Parse(timestampLayout, created)
+		createdAt, err := time.Parse(corestore.TimestampLayout, created)
 		if err != nil {
 			return nil, fmt.Errorf("parsing blob pack %s creation time: %w", packID, err)
 		}
@@ -632,7 +632,7 @@ func (c *PackCatalog) ListLivePackEntries(ctx context.Context, packID string) ([
 		SELECT i.blob_hash, i.pack_id, i.pack_offset, i.stored_len, i.raw_len, i.flags, i.crc32c
 		FROM blob_pack_entries i JOIN blobs b ON b.hash = i.blob_hash
 		WHERE i.store_id = $1 AND i.pack_id = $2 ORDER BY i.blob_hash`,
-		c.store.primaryStoreID, packID)
+		c.store.PrimaryStoreID, packID)
 }
 
 func (c *PackCatalog) CommitRepack(ctx context.Context, sourceIDs []string,
@@ -670,8 +670,8 @@ func (c *PackCatalog) CommitRepack(ctx context.Context, sourceIDs []string,
 		}
 		expected[move.NewEntry.Hash] = move.OldPackID
 	}
-	return c.store.withStorageTx(ctx, func(tx *sql.Tx) error {
-		actual, err := c.store.liveMappingsForPacks(ctx, tx, c.store.primaryStoreID, sourceIDs)
+	return c.store.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		actual, err := c.store.liveMappingsForPacks(ctx, tx, c.store.PrimaryStoreID, sourceIDs)
 		if err != nil {
 			return err
 		}
@@ -688,14 +688,14 @@ func (c *PackCatalog) CommitRepack(ctx context.Context, sourceIDs []string,
 				INSERT INTO blob_packs (
 					store_id, pack_id, entry_count, stored_bytes, created_at
 				) VALUES ($1, $2, $3, $4, $5)`,
-				c.store.primaryStoreID, record.PackID, record.EntryCount, record.StoredBytes,
-				record.CreatedAt.UTC().Format(timestampLayout)); err != nil {
+				c.store.PrimaryStoreID, record.PackID, record.EntryCount, record.StoredBytes,
+				record.CreatedAt.UTC().Format(corestore.TimestampLayout)); err != nil {
 				return fmt.Errorf("recording replacement pack %s: %w", record.PackID, err)
 			}
 		}
 		for _, move := range moves {
 			e := move.NewEntry
-			generation, err := blobLocationGeneration()
+			generation, err := corestore.BlobLocationGeneration()
 			if err != nil {
 				return err
 			}
@@ -705,7 +705,7 @@ func (c *PackCatalog) CommitRepack(ctx context.Context, sourceIDs []string,
 				WHERE blob_hash = $7 AND store_id = $8 AND pack_id = $9
 				  AND EXISTS (SELECT 1 FROM blobs WHERE hash = $10)`,
 				e.PackID, e.Offset, e.StoredLen, e.RawLen, e.Flags, e.CRC32C,
-				e.Hash.String(), c.store.primaryStoreID, move.OldPackID, e.Hash.String())
+				e.Hash.String(), c.store.PrimaryStoreID, move.OldPackID, e.Hash.String())
 			if err != nil {
 				return fmt.Errorf("moving packed blob %s: %w", e.Hash, err)
 			}
@@ -716,26 +716,26 @@ func (c *PackCatalog) CommitRepack(ctx context.Context, sourceIDs []string,
 				UPDATE blob_locations
 				SET generation = $1, stored_size = $2
 				WHERE blob_hash = $3 AND store_id = $4`,
-				generation, e.StoredLen, e.Hash.String(), c.store.primaryStoreID,
+				generation, e.StoredLen, e.Hash.String(), c.store.PrimaryStoreID,
 			); err != nil {
 				return fmt.Errorf("advancing repacked blob %s generation: %w", e.Hash, err)
 			}
 		}
 		for _, record := range records {
 			if err := finalizePackScanHash(
-				ctx, tx, c.store.primaryStoreID, record.PackID,
+				ctx, tx, c.store.PrimaryStoreID, record.PackID,
 			); err != nil {
 				return err
 			}
 		}
 		packs := make([][2]string, 0, len(sourceIDs)+len(records))
 		for _, id := range sourceIDs {
-			packs = append(packs, [2]string{c.store.primaryStoreID, id})
+			packs = append(packs, [2]string{c.store.PrimaryStoreID, id})
 		}
 		for _, record := range records {
-			packs = append(packs, [2]string{c.store.primaryStoreID, record.PackID})
+			packs = append(packs, [2]string{c.store.PrimaryStoreID, record.PackID})
 		}
-		return c.store.refreshPackSummariesTx(ctx, tx, packs)
+		return c.store.RefreshPackSummariesTx(ctx, tx, packs)
 	})
 }
 
@@ -752,10 +752,10 @@ func (s *Store) liveMappingsForPacks(
 	if err != nil {
 		return nil, err
 	}
-	d := metadataJSONDialect{postgres: s.postgresSchema != ""}
+	d := corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}
 	query := `SELECT i.blob_hash, i.pack_id FROM blob_pack_entries i
         JOIN blobs b ON b.hash = i.blob_hash
-        WHERE i.store_id = $1 AND i.pack_id IN (SELECT value FROM ` + d.arrayValues("$2") + `)`
+        WHERE i.store_id = $1 AND i.pack_id IN (SELECT value FROM ` + d.ArrayValues("$2") + `)`
 	rows, err := tx.QueryContext(ctx, query, storeID, string(encoded))
 	if err != nil {
 		return nil, fmt.Errorf("checking repack mappings: %w", err)
@@ -778,13 +778,13 @@ func (s *Store) liveMappingsForPacks(
 
 func (c *PackCatalog) DeleteEmptyPackRecord(ctx context.Context, packID string) (bool, error) {
 	var out bool
-	err := c.store.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err := c.store.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `
 		DELETE FROM blob_packs WHERE store_id = $1 AND pack_id = $2
 		  AND NOT EXISTS (
 			SELECT 1 FROM blob_pack_entries WHERE store_id = $3 AND pack_id = $4
 		  )`,
-			c.store.primaryStoreID, packID, c.store.primaryStoreID, packID)
+			c.store.PrimaryStoreID, packID, c.store.PrimaryStoreID, packID)
 		if err != nil {
 			return fmt.Errorf("deleting empty blob pack %s: %w", packID, err)
 		}
@@ -799,21 +799,21 @@ func (c *PackCatalog) DeleteEmptyPackRecord(ctx context.Context, packID string) 
 }
 
 func (c *PackCatalog) ClearPackMetadata(ctx context.Context) error {
-	return c.store.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return c.store.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		// Unpack has already restored every mapped object as canonical raw
 		// loose content. Re-establish that physical authority before retiring
 		// the pack catalog so status and later pack passes are immediately
 		// truthful without requiring a reopen migration.
-		unpacked, err := unpackedBlobAuthority(ctx, tx, c.store.primaryStoreID)
+		unpacked, err := unpackedBlobAuthority(ctx, tx, c.store.PrimaryStoreID)
 		if err != nil {
 			return err
 		}
 		for _, item := range unpacked {
-			if err := writeLooseLocationTx(
-				ctx, tx, c.store.primaryStoreID, item.hash,
-				BlobPhysical{
-					Encoding: looseEncodingRaw, StoredBytes: item.size,
-					PackEligible: item.size <= maxPackEligibleBytes,
+			if err := corestore.WriteLooseLocationTx(
+				ctx, tx, c.store.PrimaryStoreID, item.hash,
+				corestore.BlobPhysical{
+					Encoding: corestore.LooseEncodingRaw, StoredBytes: item.size,
+					PackEligible: item.size <= corestore.MaxPackEligibleBytes,
 				},
 			); err != nil {
 				return err
@@ -821,12 +821,12 @@ func (c *PackCatalog) ClearPackMetadata(ctx context.Context) error {
 		}
 		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM blob_pack_entries WHERE store_id = $1`,
-			c.store.primaryStoreID); err != nil {
+			c.store.PrimaryStoreID); err != nil {
 			return fmt.Errorf("restoring loose authority for unpacked blobs: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM blob_packs WHERE store_id = $1`,
-			c.store.primaryStoreID); err != nil {
+			c.store.PrimaryStoreID); err != nil {
 			return fmt.Errorf("clearing blob pack records: %w", err)
 		}
 		return nil
@@ -864,7 +864,7 @@ func unpackedBlobAuthority(
 }
 
 func (c *PackCatalog) listEntries(ctx context.Context, query string, args ...any) ([]packstore.IndexEntry, error) {
-	rows, err := c.store.db.QueryContext(ctx, query, args...)
+	rows, err := c.store.DB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("listing packed blob mappings: %w", err)
 	}
@@ -883,9 +883,7 @@ func (c *PackCatalog) listEntries(ctx context.Context, query string, args ...any
 	return result, nil
 }
 
-type scanner interface{ Scan(dest ...any) error }
-
-func scanPackEntry(row scanner) (packstore.IndexEntry, error) {
+func scanPackEntry(row corestore.Scanner) (packstore.IndexEntry, error) {
 	var raw string
 	var entry packstore.IndexEntry
 	var flags, crc int64
@@ -906,13 +904,13 @@ func scanPackEntry(row scanner) (packstore.IndexEntry, error) {
 	return entry, nil
 }
 
-func scanPackRecord(row scanner) (packstore.PackRecord, error) {
+func scanPackRecord(row corestore.Scanner) (packstore.PackRecord, error) {
 	var record packstore.PackRecord
 	var created string
 	if err := row.Scan(&record.PackID, &record.EntryCount, &record.StoredBytes, &created); err != nil {
 		return packstore.PackRecord{}, fmt.Errorf("scanning blob pack: %w", err)
 	}
-	createdAt, err := time.Parse(timestampLayout, created)
+	createdAt, err := time.Parse(corestore.TimestampLayout, created)
 	if err != nil {
 		return packstore.PackRecord{}, fmt.Errorf("parsing blob pack %s creation time: %w", record.PackID, err)
 	}
@@ -932,12 +930,4 @@ func requireOneRow(result sql.Result, operation string) error {
 		return fmt.Errorf("%s: expected one affected row, got %d", operation, n)
 	}
 	return nil
-}
-
-func placeholders(n int) string {
-	values := make([]string, n)
-	for i := range values {
-		values[i] = "?"
-	}
-	return strings.Join(values, ",")
 }

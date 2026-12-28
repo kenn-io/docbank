@@ -14,6 +14,8 @@ import (
 	"go.kenn.io/docbank/document"
 
 	"go.kenn.io/docbank/internal/pgstoretest"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func faceDetectionResult(t *testing.T, faces ...document.FaceObservation) *document.RenditionResult {
@@ -72,7 +74,7 @@ func checkPhotoFaceDetectionJob(t *testing.T, newStore func(*testing.T) *Store) 
 		require.NoError(t, err)
 		require.Empty(t, targets, "completion includes an empty result")
 		joined, waiter := mustEnqueueRendition(t, s, request)
-		require.Equal(t, RenditionJobCompleted, joined.State)
+		require.Equal(t, processingstore.RenditionJobCompleted, joined.State)
 		require.Equal(t, "published", waiter.State)
 	}
 	require.NotEmpty(t, originalID)
@@ -102,14 +104,14 @@ func checkPhotoAnalysisPublicationRollbackPostgres(t *testing.T) {
 			_, checkpoint, err := s.VaultChanges(ctx, "", 500)
 			require.NoError(t, err)
 			var role string
-			require.NoError(t, s.db.QueryRowContext(ctx, "SELECT current_user").Scan(&role))
+			require.NoError(t, s.DB.QueryRowContext(ctx, "SELECT current_user").Scan(&role))
 			_, err = setup.ExecContext(ctx, fmt.Sprintf(`REVOKE INSERT ON documents.%s FROM %q`, table, role))
 			require.NoError(t, err)
 			_, err = s.PublishPhotoDescription(ctx, claim, result, at)
 			require.ErrorContains(t, err, "permission denied")
 			for _, catalog := range []string{"photo_suggestions", "photo_faces", "photo_face_scans"} {
 				var count int
-				require.NoError(t, s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+catalog).Scan(&count))
+				require.NoError(t, s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+catalog).Scan(&count))
 				require.Zero(t, count, catalog)
 			}
 			changes, _, err := s.VaultChanges(ctx, checkpoint, 500)
@@ -136,18 +138,18 @@ func checkPhotoSuggestionResponseRollbackPostgres(t *testing.T) {
 	ctx := t.Context()
 	asset := albumAsset(t, s, "respond.jpg")
 	proposal := putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "Harbor", Tags: []string{"Coast"}})
-	before := mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}})
+	before := mustPrepareAuthored(t, s, photostore.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	queue := xmpTargets(t, s)
 	_, checkpoint, err := s.VaultChanges(ctx, "", 500)
 	require.NoError(t, err)
 	var role string
-	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT current_user").Scan(&role))
+	require.NoError(t, s.DB.QueryRowContext(ctx, "SELECT current_user").Scan(&role))
 	err = pgstoretest.RevokeColumnUpdates(ctx, setup, pgx.Identifier{role}.Sanitize(), "photo_suggestions", "caption")
 	require.NoError(t, err)
-	request := PhotoSuggestionResponse{AssetID: proposal.AssetID, AssetRevision: proposal.AssetRevision, SourceRevision: proposal.SourceRevision, NodeRevision: proposal.NodeRevision, Response: "accepted", Caption: true, Tags: []string{"Coast"}}
+	request := photostore.PhotoSuggestionResponse{AssetID: proposal.AssetID, AssetRevision: proposal.AssetRevision, SourceRevision: proposal.SourceRevision, NodeRevision: proposal.NodeRevision, Response: "accepted", Caption: true, Tags: []string{"Coast"}}
 	_, err = s.RespondPhotoSuggestion(ctx, proposal.ID, request)
 	require.ErrorContains(t, err, "permission denied")
-	after := mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}})
+	after := mustPrepareAuthored(t, s, photostore.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.Equal(t, before, after, "authored values, revisions and pending suggestions all roll back")
 	require.Equal(t, queue, xmpTargets(t, s))
 	_, count, err := s.Tags(ctx, 10, 0)
@@ -173,15 +175,15 @@ func checkPhotoAnalysisTargetPlan(t *testing.T, newStore func(*testing.T) *Store
 	fingerprints, err := document.CurrentPhotoQualityFingerprints()
 	require.NoError(t, err)
 	ctx := t.Context()
-	err = s.withReadTx(ctx, func(tx *sql.Tx) error {
+	err = s.WithReadTx(ctx, func(tx *sql.Tx) error {
 		prefix := "EXPLAIN QUERY PLAN "
-		if s.postgresSchema != "" {
+		if s.PostgresSchema != "" {
 			if _, err := tx.ExecContext(ctx, "SET LOCAL enable_seqscan=off"); err != nil {
 				return err
 			}
 			prefix = "EXPLAIN (COSTS OFF) "
 		}
-		rows, err := tx.QueryContext(ctx, prefix+s.photoDescriptionTargetsSQL(photoSuggestionSettledSQL("g.content_version_id", "$3", false)), "", fingerprints.GridRecipe, request.Profile.RenditionRequestFingerprint, false, request.Profile.Fingerprint, document.FaceDetectionProviderID, false, 10)
+		rows, err := tx.QueryContext(ctx, prefix+s.PhotoDescriptionTargetsSQL(photostore.PhotoSuggestionSettledSQL("g.content_version_id", "$3", false)), "", fingerprints.GridRecipe, request.Profile.RenditionRequestFingerprint, false, request.Profile.Fingerprint, document.FaceDetectionProviderID, false, 10)
 		if err != nil {
 			return err
 		}
@@ -189,7 +191,7 @@ func checkPhotoAnalysisTargetPlan(t *testing.T, newStore func(*testing.T) *Store
 		var lines []string
 		for rows.Next() {
 			var line string
-			if s.postgresSchema != "" {
+			if s.PostgresSchema != "" {
 				err = rows.Scan(&line)
 			} else {
 				var id, parent, unused int
@@ -202,7 +204,7 @@ func checkPhotoAnalysisTargetPlan(t *testing.T, newStore func(*testing.T) *Store
 		}
 		plan := strings.Join(lines, "\n")
 		require.Contains(t, plan, "visual_preview_generations_ready", "target discovery uses the ready-preview index")
-		if s.postgresSchema == "" {
+		if s.PostgresSchema == "" {
 			require.Contains(t, plan, "SEARCH g USING INDEX visual_preview_generations_ready (recipe_fingerprint=? AND content_version_id>?)", "SQLite seeks the recipe and cursor rather than scanning previews")
 		}
 		return rows.Err()

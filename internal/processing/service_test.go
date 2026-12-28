@@ -25,7 +25,8 @@ import (
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/plaintext"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestRenditionReadinessPreservesMalformedJSONForPlaintext(t *testing.T) {
@@ -215,7 +216,7 @@ func TestProcessingServicePlanFingerprintSealsDisclosure(t *testing.T) {
 
 func TestAggregateStatusNeverReportsUnfinishedEmbeddingsAsCompleted(t *testing.T) {
 	t.Parallel()
-	embeddings := []store.EmbeddingJobStatus{{ID: "a", State: "completed", ReusedRows: 2}, {ID: "b", State: "abandoned", ProviderCalls: 3}}
+	embeddings := []processingstore.EmbeddingJobStatus{{ID: "a", State: "completed", ReusedRows: 2}, {ID: "b", State: "abandoned", ProviderCalls: 3}}
 	status := aggregateStatus("a", nil, embeddings)
 	require.Equal(t, "abandoned", status.State)
 	require.Equal(t, 1, status.CompletedBindings)
@@ -235,12 +236,12 @@ func TestInspectionPolicyCanonicalizesDeclaredMediaTypeForDurableReplay(t *testi
 		portable: document.ProcessingProfileV1{Rendition: &document.RenditionBindingV1{
 			MaxDocumentBytes: 1024, DisclosureFingerprint: strings.Repeat("1", 64),
 		}},
-		record: store.ProcessingProfileRecord{Fingerprint: strings.Repeat("2", 64)},
+		record: processingstore.ProcessingProfileRecord{Fingerprint: strings.Repeat("2", 64)},
 		provider: inertRenditionProvider{descriptor: document.RenditionDescriptor{
 			Fingerprint: strings.Repeat("3", 64),
 		}},
 	}
-	policy := inspectionPolicy("document.txt", store.ContentVersion{
+	policy := inspectionPolicy("document.txt", corestore.ContentVersion{
 		ID: "00000000-0000-4000-8000-000000000001", BlobHash: strings.Repeat("4", 64),
 		Size: 12, MimeType: "text/plain; charset=utf-8",
 	}, profile)
@@ -275,7 +276,7 @@ func frontmatterHashForService(value string) string {
 	return fmt.Sprintf("%064s", value)
 }
 
-func embeddingServiceFixture(t *testing.T, fixture publicationFixture, fake *embeddingWorkerFixture, request store.EmbeddingJobRequest, classify func(error) (EmbeddingProviderFailure, time.Duration)) (configuredProfile, *Service) {
+func embeddingServiceFixture(t *testing.T, fixture publicationFixture, fake *embeddingWorkerFixture, request processingstore.EmbeddingJobRequest, classify func(error) (EmbeddingProviderFailure, time.Duration)) (configuredProfile, *Service) {
 	t.Helper()
 	provider := &embeddingWorkerProvider{runtime: fake.runtime, binding: request.BindingID, descriptor: request.Descriptor}
 	runtime, err := NewProviderEmbeddingRuntime(provider, fixture.blobs, t.TempDir(), classify)
@@ -407,8 +408,8 @@ func TestProcessingServiceReturnsAfterEmbeddingRetryBudget(t *testing.T) {
 		require.Len(t, jobIDs, 1)
 		status := mustEmbeddingJob(t, fixture.catalog, jobIDs[0])
 		require.Equal(t, "retry_wait", status.State)
-		require.Equal(t, store.EmbeddingJobMaxClaims, status.ClaimCount)
-		require.Equal(t, store.EmbeddingFailureProviderUnavailable, status.FailureCode)
+		require.Equal(t, processingstore.EmbeddingJobMaxClaims, status.ClaimCount)
+		require.Equal(t, processingstore.EmbeddingFailureProviderUnavailable, status.FailureCode)
 	})
 }
 
@@ -477,12 +478,12 @@ func TestProcessingServiceAnnouncesFirstEmbeddingBeforeLaterEnqueues(t *testing.
 			version := mustVersion(t, fixture.catalog, original.ContentVersionID)
 			selector := Selector{NodeID: version.NodeID, ContentVersionID: version.ID, Profile: "direct"}
 			plan := mustPlan(t, service, selector)
-			var grants []store.ProcessingConsentGrantRequest
+			var grants []processingstore.ProcessingConsentGrantRequest
 			for _, binding := range profile.Embeddings {
 				if stop == "later-consent-missing" && binding.Name == "third" {
 					continue
 				}
-				grants = append(grants, store.ProcessingConsentGrantRequest{
+				grants = append(grants, processingstore.ProcessingConsentGrantRequest{
 					Principal: original.Authorization.Principal, Scope: original.Authorization.Scope,
 					ProfileFingerprint: plan.ProfileFingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
 					InputClasses: []string{string(binding.InputKind)}, RetainedArtifactClasses: []string{"embedding_vector_set"},
@@ -505,7 +506,7 @@ func TestProcessingServiceAnnouncesFirstEmbeddingBeforeLaterEnqueues(t *testing.
 			require.NoError(t, readErr)
 			if stop == "later-consent-missing" {
 				require.ErrorIs(t, err, ErrConsentRequired)
-				require.ErrorIs(t, err, store.ErrProcessingConsentRequired)
+				require.ErrorIs(t, err, processingstore.ErrProcessingConsentRequired)
 				require.Len(t, jobs, 2)
 				processed, workerErr := worker.RunJob(t.Context(), jobs[0].ID)
 				require.NoError(t, workerErr)
@@ -601,7 +602,7 @@ func TestProcessingServiceCoverageMissingClassesTakePrecedenceOverRebuilding(t *
 				}
 			}
 			canonical, fingerprints := mustCanonicalProfile(t, portable)
-			request.Profile = store.ProcessingProfileRecord{
+			request.Profile = processingstore.ProcessingProfileRecord{
 				Fingerprint: fingerprints.Profile, CanonicalProfile: canonical,
 				RenditionRequestFingerprint:    fingerprints.RenditionRequest,
 				EvidenceLexicalFingerprint:     fingerprints.EvidenceLexical,
@@ -618,8 +619,8 @@ func TestProcessingServiceCoverageMissingClassesTakePrecedenceOverRebuilding(t *
 			request.Authorization.ProfileFingerprint = fingerprints.Profile
 			// Enqueue registers the new profile before its consent check.
 			_, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
-			require.ErrorIs(t, err, store.ErrProcessingConsentRequired)
-			mustConsent(t, fixture.catalog, store.ProcessingConsentGrantRequest{
+			require.ErrorIs(t, err, processingstore.ErrProcessingConsentRequired)
+			mustConsent(t, fixture.catalog, processingstore.ProcessingConsentGrantRequest{
 				Principal: request.Authorization.Principal, Scope: request.Authorization.Scope,
 				ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: request.Authorization.DisclosureFingerprint,
 				InputClasses: request.Authorization.InputClasses, RetainedArtifactClasses: request.Authorization.RetainedArtifactClasses,
@@ -650,7 +651,7 @@ func TestAggregateStatusUsesBindingActivation(t *testing.T) {
 	for _, activation := range []document.EmbeddingActivation{document.EmbeddingRequired, document.EmbeddingOptional} {
 		for _, state := range []string{"failed", "abandoned"} {
 			t.Run(string(activation)+"/"+state, func(t *testing.T) {
-				embeddings := []store.EmbeddingJobStatus{{ID: "a", State: "completed", Activation: document.EmbeddingRequired}, {ID: "b", State: state, Activation: activation}}
+				embeddings := []processingstore.EmbeddingJobStatus{{ID: "a", State: "completed", Activation: document.EmbeddingRequired}, {ID: "b", State: state, Activation: activation}}
 				status := aggregateStatus("a", nil, embeddings)
 				want := state
 				if activation == document.EmbeddingOptional {
@@ -658,7 +659,7 @@ func TestAggregateStatusUsesBindingActivation(t *testing.T) {
 				}
 				require.Equal(t, want, status.State)
 				require.Equal(t, 1, status.CompletedBindings)
-				embeddings = append(embeddings, store.EmbeddingJobStatus{ID: "c", State: "failed", Activation: document.EmbeddingRequired})
+				embeddings = append(embeddings, processingstore.EmbeddingJobStatus{ID: "c", State: "failed", Activation: document.EmbeddingRequired})
 				require.Equal(t, "failed", aggregateStatus("a", nil, embeddings).State, "required failure must take precedence")
 			})
 		}
@@ -676,7 +677,7 @@ func TestProcessingServiceRejectsRevokedRenditionWaiter(t *testing.T) {
 	request.Authorization.Principal = "operator:revoked"
 	grantWorkerConsent(t, fixture.catalog, request)
 	_, rejected := mustEnqueueRendition(t, fixture.catalog, request)
-	_, err := fixture.catalog.RevokeConsent(t.Context(), store.ProcessingConsentRevocationRequest{
+	_, err := fixture.catalog.RevokeConsent(t.Context(), processingstore.ProcessingConsentRevocationRequest{
 		Principal: request.Authorization.Principal, Scope: request.Authorization.Scope,
 	})
 	require.NoError(t, err)
@@ -689,7 +690,7 @@ func TestProcessingServiceRejectsRevokedRenditionWaiter(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, processed)
 	current := mustRenditionJob(t, fixture.catalog, job.ID)
-	require.Equal(t, store.RenditionJobCompleted, current.State)
+	require.Equal(t, processingstore.RenditionJobCompleted, current.State)
 	service := &Service{catalog: fixture.catalog}
 	result, err := service.renditionResult(t.Context(), published.ID)
 	require.NoError(t, err)
@@ -742,7 +743,7 @@ func TestEmbeddingOnlyConsentPreconditions(t *testing.T) {
 					service.Stop()
 					config.MeaningOff = false
 					lane = &LocalTextSetup{Service: mustService(t, config), Selected: selector.Profile}
-					require.Contains(t, mustTargets(t, lane, 10), store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name})
+					require.Contains(t, mustTargets(t, lane, 10), processingstore.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name})
 					return
 				}
 				if phase != "missing" {
@@ -764,18 +765,18 @@ func TestEmbeddingOnlyConsentPreconditions(t *testing.T) {
 				job, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: false})
 				jobs, readErr := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), version.ID, plan.ProfileFingerprint)
 				if phase == "missing" || phase == "revoked" || phase == "expired-before" {
-					require.ErrorIs(t, readErr, store.ErrNotFound)
+					require.ErrorIs(t, readErr, corestore.ErrNotFound)
 				} else {
 					require.NoError(t, readErr)
 				}
 				switch phase {
 				case "missing":
 					require.ErrorIs(t, err, ErrConsentRequired)
-					require.ErrorIs(t, err, store.ErrProcessingConsentRequired)
+					require.ErrorIs(t, err, processingstore.ErrProcessingConsentRequired)
 				case "revoked":
-					require.ErrorIs(t, err, store.ErrProcessingConsentRevoked)
+					require.ErrorIs(t, err, processingstore.ErrProcessingConsentRevoked)
 				case "expired-before", "expired-during":
-					require.ErrorIs(t, err, store.ErrProcessingConsentExpired)
+					require.ErrorIs(t, err, processingstore.ErrProcessingConsentExpired)
 				default:
 					if phase == "provider-authorization" {
 						require.ErrorIs(t, err, ErrEmbeddingAuthorizationHeld)
@@ -971,7 +972,7 @@ func TestProcessingServiceCoverageReportsRebuildWhilePreviousGenerationServes(t 
 	)
 	require.NoError(t, err)
 	require.NoError(t, fixture.catalog.MarkRenditionJobFailed(
-		t.Context(), claim, store.RenditionFailureTerminal, now.Add(time.Second),
+		t.Context(), claim, processingstore.RenditionFailureTerminal, now.Add(time.Second),
 	))
 	coverage, err = service.Coverage(t.Context(), "private", SourceFence{
 		VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{fixture.versionID},

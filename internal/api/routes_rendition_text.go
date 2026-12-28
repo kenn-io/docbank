@@ -15,8 +15,10 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 const renditionTextMaxBytes int64 = 16 << 20
@@ -84,26 +86,26 @@ type renditionTextReceipt struct {
 	PageCoverage     string                 `json:"page_coverage,omitempty" enum:"unavailable"`
 }
 
-func exactRenditionTextSource(ctx context.Context, d Deps, request renditionTextRequest) (store.ContentVersionView, error) {
+func exactRenditionTextSource(ctx context.Context, d Deps, request renditionTextRequest) (corestore.ContentVersionView, error) {
 	view, err := d.Store.ContentVersionViewByID(ctx, request.NodeID, request.VersionID)
 	if err != nil {
-		return store.ContentVersionView{}, FromStoreError(err)
+		return corestore.ContentVersionView{}, FromStoreError(err)
 	}
 	if view.Node.IsDir() || view.Node.TrashedAt != nil {
-		return store.ContentVersionView{}, NewError(http.StatusNotFound, "not_found", "The selected document is not live.")
+		return corestore.ContentVersionView{}, NewError(http.StatusNotFound, "not_found", "The selected document is not live.")
 	}
 	if view.Node.Revision != request.Revision || view.Version.BlobHash != request.BlobHash ||
 		view.Version.Size != request.Size {
-		return store.ContentVersionView{}, NewError(http.StatusConflict, "rendition_selection_stale",
+		return corestore.ContentVersionView{}, NewError(http.StatusConflict, "rendition_selection_stale",
 			"The selected document or version changed; refresh it before reading text.")
 	}
 	return view, nil
 }
 
-func renditionTextState(request renditionTextRequest, selection collectionProfileSelection) (renditionTextProfile, store.RenditionTextBinding, string, error) {
+func renditionTextState(request renditionTextRequest, selection collectionProfileSelection) (renditionTextProfile, processingstore.RenditionTextBinding, string, error) {
 	profile := renditionTextProfile{Name: selection.Name, Configuration: selection.Coverage.Configuration,
 		Fingerprint: selection.Coverage.ProfileFingerprint}
-	binding := store.RenditionTextBinding{NodeID: request.NodeID, NodeRevision: request.Revision,
+	binding := processingstore.RenditionTextBinding{NodeID: request.NodeID, NodeRevision: request.Revision,
 		ContentVersionID: request.VersionID, SourceSHA256: request.BlobHash, SourceSize: request.Size}
 	coverageState := ""
 	if request.Observed != nil {
@@ -141,7 +143,7 @@ func absentRenditionState(coverage string) string {
 }
 
 // Prefer a scan covering every typed page. Otherwise include it only if it adds pages.
-func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest, version store.ContentVersion, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, string, error) {
+func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest, version corestore.ContentVersion, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, string, error) {
 	if mediaType, _, _ := mime.ParseMediaType(version.MimeType); request.Profile != "" || mediaType != "application/pdf" {
 		return request, selection, "", nil
 	}
@@ -165,20 +167,20 @@ func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest,
 			return request, selection, "", err
 		}
 		_, err = d.Store.ActiveRenditionMetadata(ctx, version.ID, selected.Coverage.ProfileFingerprint)
-		if !errors.Is(err, store.ErrNotFound) {
+		if !errors.Is(err, corestore.ErrNotFound) {
 			return request, selected, "", FromStoreError(err)
 		}
 	}
 	name, fingerprint := processing.PDFTextProfileName, processingProfileFingerprint(d, processing.PDFTextProfileName)
 	scanned := scannedPDFProfileFingerprint(d)
 	read, err := d.Store.ActiveRendition(ctx, version.ID, scanned)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err != nil && !errors.Is(err, corestore.ErrNotFound) {
 		return request, selection, "", FromStoreError(err)
 	}
 	request.Observed = nil
 	if len(read.Build.Units) > 0 {
 		layer, err := d.Store.ActiveRendition(ctx, version.ID, fingerprint)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
+		if err != nil && !errors.Is(err, corestore.ErrNotFound) {
 			return request, selection, "", FromStoreError(err)
 		}
 		// A text layer not read yet may have pages the scanned reading lacks.
@@ -195,7 +197,7 @@ func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest,
 	return request, selection.configured(name, fingerprint), "", nil
 }
 
-func renditionTextPages(build store.RenditionBuildRecord) []int {
+func renditionTextPages(build processingstore.RenditionBuildRecord) []int {
 	hasText := make(map[string]bool)
 	for _, segment := range build.LexicalSegments {
 		hasText[segment.UnitID] = true
@@ -221,7 +223,7 @@ func recordingTextSelection(ctx context.Context, d Deps, request renditionTextRe
 		if err == nil {
 			return request, selection, nil
 		}
-		if !errors.Is(err, store.ErrNotFound) {
+		if !errors.Is(err, corestore.ErrNotFound) {
 			return request, selection, FromStoreError(err)
 		}
 	}
@@ -231,7 +233,7 @@ func recordingTextSelection(ctx context.Context, d Deps, request renditionTextRe
 			continue
 		}
 		_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, fingerprint)
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, corestore.ErrNotFound) {
 			continue
 		}
 		if err != nil {
@@ -246,7 +248,7 @@ func recordingTextSelection(ctx context.Context, d Deps, request renditionTextRe
 // configured answers the selection from one named profile.
 func (selection collectionProfileSelection) configured(name, fingerprint string) collectionProfileSelection {
 	selection.Name = name
-	selection.Coverage = store.CoverageSelection{Configuration: "configured", ProfileFingerprint: fingerprint}
+	selection.Coverage = photostore.CoverageSelection{Configuration: "configured", ProfileFingerprint: fingerprint}
 	return selection
 }
 
@@ -262,7 +264,7 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 			request.Observed.ProfileFingerprint == "" || request.Observed.AttachmentID == "" || request.Observed.BuildID == "" {
 			return renditionTextReceipt{}, NewError(http.StatusUnprocessableEntity, "invalid_rendition_selection", "An exact rendition requires an observed profile fingerprint, attachment, and build.")
 		}
-		selection.Coverage = store.CoverageSelection{Configuration: "configured", ProfileFingerprint: request.Observed.ProfileFingerprint}
+		selection.Coverage = photostore.CoverageSelection{Configuration: "configured", ProfileFingerprint: request.Observed.ProfileFingerprint}
 	} else {
 		selection, err = selectCollectionProfile(d, request.Profile, true)
 		if err != nil {
@@ -313,15 +315,15 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		return receipt, nil
 	}
 	view, err := d.Store.ResolveRenditionText(ctx, binding)
-	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrRenditionTextUnavailable) ||
-		errors.Is(err, store.ErrRenditionTextFailed) {
-		if request.Observed == nil && errors.Is(err, store.ErrRenditionTextFailed) {
+	if errors.Is(err, corestore.ErrNotFound) || errors.Is(err, processingstore.ErrRenditionTextUnavailable) ||
+		errors.Is(err, processingstore.ErrRenditionTextFailed) {
+		if request.Observed == nil && errors.Is(err, processingstore.ErrRenditionTextFailed) {
 			coverage = "failed"
 		}
 		receipt.State = absentRenditionState(coverage)
 		return receipt, nil
 	}
-	if errors.Is(err, store.ErrRenditionTextStale) {
+	if errors.Is(err, processingstore.ErrRenditionTextStale) {
 		return renditionTextReceipt{}, NewError(http.StatusConflict, "rendition_selection_stale",
 			"The selected rendition generation changed; refresh the snapshot.")
 	}
@@ -381,12 +383,12 @@ func registerRenditionTextRoutes(api huma.API, d Deps) {
 			BuildID            string `query:"build_id" pattern:"^[0-9a-f]{64}$"`
 			ArtifactID         string `query:"artifact_id" maxLength:"128"`
 		}) (*huma.StreamResponse, error) {
-			view, err := d.Store.ResolveRenditionText(ctx, store.RenditionTextBinding{NodeID: in.NodeID,
+			view, err := d.Store.ResolveRenditionText(ctx, processingstore.RenditionTextBinding{NodeID: in.NodeID,
 				NodeRevision: in.Revision, ContentVersionID: in.VersionID, SourceSHA256: in.BlobHash,
 				SourceSize: in.Size, ProfileFingerprint: in.ProfileFingerprint,
 				GenerationID: in.GenerationID, AttachmentID: in.AttachmentID, BuildID: in.BuildID})
-			if errors.Is(err, store.ErrRenditionTextStale) || errors.Is(err, store.ErrNotFound) ||
-				errors.Is(err, store.ErrRenditionTextUnavailable) || errors.Is(err, store.ErrRenditionTextFailed) {
+			if errors.Is(err, processingstore.ErrRenditionTextStale) || errors.Is(err, corestore.ErrNotFound) ||
+				errors.Is(err, processingstore.ErrRenditionTextUnavailable) || errors.Is(err, processingstore.ErrRenditionTextFailed) {
 				return nil, NewError(http.StatusConflict, "rendition_selection_stale",
 					"The selected rendition is no longer available; refresh the snapshot.")
 			}

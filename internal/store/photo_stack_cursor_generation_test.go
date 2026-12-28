@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestPhotoStackCursorSurvivesIndexPublication(t *testing.T) {
@@ -54,14 +56,14 @@ func TestPhotoStackCursorSurvivesIndexPublication(t *testing.T) {
 				return stackPhoto(t, s, run, source, stamp, document.SourceMetadataPrecisionSecond)
 			})
 			index := newCursorIndexFixture(f)
-			var before VectorIndexGenerationRecord
+			var before processingstore.VectorIndexGenerationRecord
 			if len(sc.indexed) > 0 {
 				for _, id := range sc.indexed {
 					index.publish(t, id, []float64{1, 0, 0, 0, 0, 0, 0, 0})
 				}
 				before = index.generation(t, "cursor-generation-before")
 			}
-			cursors := make([]*PhotoBrowsePosition, len(sc.directions))
+			cursors := make([]*photostore.PhotoBrowsePosition, len(sc.directions))
 			for i, d := range sc.directions {
 				request := captureRequest(t, d.name)
 				request.PageSize = d.size
@@ -94,7 +96,7 @@ func TestPhotoStackCursorSurvivesIndexPublication(t *testing.T) {
 	}
 }
 
-func stackAssetIDs(stacks []PhotoStack) [][]string {
+func stackAssetIDs(stacks []photostore.PhotoStack) [][]string {
 	ids := make([][]string, len(stacks))
 	for i, stack := range stacks {
 		ids[i] = stack.AssetIDs
@@ -124,25 +126,25 @@ func (x *cursorIndexFixture) publish(t *testing.T, assetID string, values []floa
 }
 
 // add accumulates a vector set the caller published itself.
-func (x *cursorIndexFixture) add(record EmbeddingSetRecord, vector document.VectorSetV1) {
+func (x *cursorIndexFixture) add(record processingstore.EmbeddingSetRecord, vector document.VectorSetV1) {
 	x.vectors, x.checksums, x.space = append(x.vectors, vector), append(x.checksums, record.VectorSet.ID), record.VectorSpace.ID
 }
 
 // generation publishes the space's current membership, using the
 // accumulated vectors for the sets they name.
-func (x *cursorIndexFixture) generation(t *testing.T, label string) VectorIndexGenerationRecord {
+func (x *cursorIndexFixture) generation(t *testing.T, label string) processingstore.VectorIndexGenerationRecord {
 	t.Helper()
 	return x.publishGeneration(t, label, false)
 }
 
 // replaceGeneration builds and publishes a new generation ID rather than
 // updating the current head in place.
-func (x *cursorIndexFixture) replaceGeneration(t *testing.T, label string) VectorIndexGenerationRecord {
+func (x *cursorIndexFixture) replaceGeneration(t *testing.T, label string) processingstore.VectorIndexGenerationRecord {
 	t.Helper()
 	return x.publishGeneration(t, label, true)
 }
 
-func (x *cursorIndexFixture) publishGeneration(t *testing.T, label string, rebuild bool) VectorIndexGenerationRecord {
+func (x *cursorIndexFixture) publishGeneration(t *testing.T, label string, rebuild bool) processingstore.VectorIndexGenerationRecord {
 	t.Helper()
 	vectors := make(map[string][][]float32, len(x.vectors))
 	for i, set := range x.vectors {

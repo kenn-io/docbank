@@ -3,14 +3,13 @@ package retrieval
 import (
 	"context"
 	"errors"
+	"go.kenn.io/docbank/internal/querystore"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"go.kenn.io/docbank/internal/store"
 )
 
 const (
@@ -109,7 +108,7 @@ const (
 type ProviderOperation struct {
 	Stage                          ProviderStage
 	ProfileID                      string
-	Scope                          store.SearchOptions
+	Scope                          querystore.SearchOptions
 	InputClass                     ProviderInputClass
 	VariantLimit                   int
 	CandidateCount                 int

@@ -8,10 +8,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
-func seedWatchRebind(t *testing.T, s *Store, ref, name string) Node {
+func seedWatchRebind(t *testing.T, s *Store, ref, name string) corestore.Node {
 	t.Helper()
 	run := mustIngestRun(t, s, "watch", "notes")
 	node, err := s.IngestFileExact(t.Context(), run, s.RootID(), name,
@@ -39,7 +41,7 @@ func TestRebindWatchedSourcePreservesHistoryAndAdoptsAtCurrentRef(t *testing.T) 
 	assert.Equal(t, node.ID, cursors[0].NodeID)
 	assert.Equal(t, fakeHash("a1"), cursors[0].Hash)
 	var original string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT original_path FROM provenance WHERE node_id=?`, node.ID).Scan(&original))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT original_path FROM provenance WHERE node_id=?`, node.ID).Scan(&original))
 	assert.Equal(t, "draft.md", original)
 	snapshot := exportMetadata(t, s)
 	restored := restoreMetadata(t, snapshot)
@@ -52,11 +54,11 @@ func TestRebindWatchedSourcePreservesHistoryAndAdoptsAtCurrentRef(t *testing.T) 
 	_, total, err := restored.ContentVersions(ctx, node.ID, 10, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 2, total)
-	_, outcome, err := restored.AcceptPush(ctx, PushSource{Name: "notes", Ref: "notes/final.md"},
+	_, outcome, err := restored.AcceptPush(ctx, photostore.PushSource{Name: "notes", Ref: "notes/final.md"},
 		PushContent{RunID: testRunID(t), ParentPath: "/", Name: "final.md", Hash: fakeHash("a1"), Size: 5, MIMEType: "text/plain"})
 	require.NoError(t, err)
 	assert.Equal(t, "skipped", outcome)
-	adopted := requirePushCursor(t, restored, PushSource{Name: "notes", Ref: "notes/final.md"})
+	adopted := requirePushCursor(t, restored, photostore.PushSource{Name: "notes", Ref: "notes/final.md"})
 	assert.Equal(t, node.ID, adopted.NodeID)
 }
 
@@ -64,33 +66,33 @@ func TestRebindWatchedSourceRejectsOwnersAndDestinationConflicts(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
-		setup func(*testing.T, *Store, Node)
+		setup func(*testing.T, *Store, corestore.Node)
 		retry bool
 	}{
-		{"watch destination", func(t *testing.T, s *Store, _ Node) {
+		{"watch destination", func(t *testing.T, s *Store, _ corestore.Node) {
 			t.Helper()
 			seedWatchRebind(t, s, "notes/final.md", "other.md")
 		}, false},
-		{"push owns node", func(t *testing.T, s *Store, node Node) {
+		{"push owns node", func(t *testing.T, s *Store, node corestore.Node) {
 			t.Helper()
-			_, _, err := s.AcceptPush(t.Context(), PushSource{Name: "notes", Ref: "draft.md"},
+			_, _, err := s.AcceptPush(t.Context(), photostore.PushSource{Name: "notes", Ref: "draft.md"},
 				PushContent{RunID: testRunID(t), ParentPath: "/", Name: "draft.md", Hash: fakeHash("b2"), Size: 6, MIMEType: "text/plain"})
 			require.NoError(t, err)
 		}, false},
-		{"push destination key", func(t *testing.T, s *Store, _ Node) {
+		{"push destination key", func(t *testing.T, s *Store, _ corestore.Node) {
 			t.Helper()
-			_, _, err := s.AcceptPush(t.Context(), PushSource{Name: "notes", Ref: "notes/final.md"},
+			_, _, err := s.AcceptPush(t.Context(), photostore.PushSource{Name: "notes", Ref: "notes/final.md"},
 				PushContent{RunID: testRunID(t), ParentPath: "/", Name: "pushed.md", Hash: fakeHash("c3"), Size: 7, MIMEType: "text/plain"})
 			require.NoError(t, err)
 		}, false},
-		{"push destination key on retry", func(t *testing.T, s *Store, node Node) {
+		{"push destination key on retry", func(t *testing.T, s *Store, node corestore.Node) {
 			t.Helper()
 			_, err := s.RebindWatchedSource(t.Context(), "notes", "draft.md", "notes/final.md", node.ID)
 			require.NoError(t, err)
-			_, _, err = s.AcceptPush(t.Context(), PushSource{Name: "notes", Ref: "other.md"},
+			_, _, err = s.AcceptPush(t.Context(), photostore.PushSource{Name: "notes", Ref: "other.md"},
 				PushContent{RunID: testRunID(t), ParentPath: "/", Name: "pushed.md", Hash: fakeHash("c3"), Size: 7, MIMEType: "text/plain"})
 			require.NoError(t, err)
-			mustExec(t, s.db, `UPDATE push_sources SET source_ref='notes/final.md' WHERE push_name='notes' AND source_ref='other.md'`)
+			mustExec(t, s.DB, `UPDATE push_sources SET source_ref='notes/final.md' WHERE push_name='notes' AND source_ref='other.md'`)
 		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -113,7 +115,7 @@ func TestRebindWatchedSourceRejectsOwnersAndDestinationConflicts(t *testing.T) {
 				}
 				require.NotZero(t, pushedID)
 				assert.NotEqual(t, node.ID, pushedID)
-				selected, outcome, err := s.AcceptPush(t.Context(), PushSource{Name: "notes", Ref: "notes/final.md"},
+				selected, outcome, err := s.AcceptPush(t.Context(), photostore.PushSource{Name: "notes", Ref: "notes/final.md"},
 					PushContent{RunID: testRunID(t), ParentPath: "/", Name: "pushed.md",
 						Hash: fakeHash("c3"), Size: 7, MIMEType: "text/plain"})
 				require.NoError(t, err)
@@ -136,7 +138,7 @@ func TestReboundWatchPathReuseAndBackupRemainValid(t *testing.T) {
 	require.NoError(t, err)
 	parent, err := s.MkdirAll(ctx, "/organized")
 	require.NoError(t, err)
-	mustMove(t, s, original.ID, parent.ID, "moved.md", UnconditionalRev)
+	mustMove(t, s, original.ID, parent.ID, "moved.md", corestore.UnconditionalRev)
 	reused := seedWatchRebind(t, s, "draft.md", "draft.md")
 	assert.NotEqual(t, original.ID, reused.ID)
 	updated, _, _, err := s.SyncWatchedContent(ctx, "notes", "draft.md", fakeHash("c3"), 7, "text/plain", true)
@@ -176,14 +178,14 @@ func TestWatchProvenanceOneOwnerCannotHaveConflictingOriginalPaths(t *testing.T)
 	ctx := t.Context()
 	node := seedWatchRebind(t, s, "draft.md", "draft.md")
 	run := mustIngestRun(t, s, "watch", "notes")
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		if _, err := s.ensureIngestRunTx(ctx, tx, run); err != nil {
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		if _, err := s.EnsureIngestRunTx(ctx, tx, run); err != nil {
 			return err
 		}
-		fact := metadataProvenance{Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID,
+		fact := corestore.MetadataProvenance{Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID,
 			IngestID: run.ID(), OriginalPath: "different.md"}
 		var err error
-		fact.Identity, err = provenanceIdentity(fact)
+		fact.Identity, err = corestore.ProvenanceIdentity(fact)
 		if err != nil {
 			return err
 		}
@@ -191,7 +193,7 @@ func TestWatchProvenanceOneOwnerCannotHaveConflictingOriginalPaths(t *testing.T)
 			fact.Identity, fact.NodeID, fact.IngestID, fact.OriginalPath)
 		return err
 	}))
-	err := validateWatchSourceRelations(ctx, s.db)
+	err := validateWatchSourceRelations(ctx, s.DB)
 	require.ErrorContains(t, err, "conflicting original paths")
 }
 
@@ -205,8 +207,8 @@ func TestRenamedWatchMetadataRejectsForgedOwner(t *testing.T) {
 	data := exportMetadata(t, s)
 	var forged bytes.Buffer
 	for line := range bytes.SplitSeq(bytes.TrimSpace(data), []byte{'\n'}) {
-		var record metadataWatchSource
-		if json.Unmarshal(line, &record) == nil && record.Type == metadataWatchSourceType {
+		var record photostore.MetadataWatchSource
+		if json.Unmarshal(line, &record) == nil && record.Type == photostore.MetadataWatchSourceType {
 			record.WatchName = "forged"
 			line, err = json.Marshal(record)
 			require.NoError(t, err)
@@ -243,7 +245,7 @@ func TestRebindWatchedSourceDoesNotRequireRevisionAdvance(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	node := seedWatchRebind(t, s, "draft.md", "draft.md")
-	mustExec(t, s.db, `UPDATE nodes SET revision=9223372036854775807 WHERE id=?`, node.ID)
+	mustExec(t, s.DB, `UPDATE nodes SET revision=9223372036854775807 WHERE id=?`, node.ID)
 	rebound, err := s.RebindWatchedSource(t.Context(), "notes", "draft.md", "final.md", node.ID)
 	require.NoError(t, err)
 	assert.Equal(t, int64(9223372036854775807), rebound.Revision)

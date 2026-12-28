@@ -7,11 +7,15 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/report"
 )
 
 type recordingMetadataQuerier struct {
-	next    metadataQuerier
+	next    corestore.MetadataQuerier
 	queries []string
 }
 
@@ -42,9 +46,9 @@ func TestTermReportNativeTextRejectsBeforeLoading(t *testing.T) {
 			text := strings.Repeat("é", tc.runes)
 			hash := testSHA256([]byte(text))
 			node := mustFile(t, s, s.RootID(), "native.txt", hash, int64(len(text)), "text/plain")
-			require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
+			require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 				BlobHash: hash, Extractor: "synthetic-native", ExtractorVersion: 1,
-				Status: ExtractionOK, Text: text,
+				Status: processingstore.ExtractionOK, Text: text,
 			}))
 			identity := report.Identity{NodeID: node.ID, VersionID: node.CurrentVersionID, SHA256: hash}
 			frame := report.Frame{Members: []report.Member{{Identity: identity}}}
@@ -53,10 +57,10 @@ func TestTermReportNativeTextRejectsBeforeLoading(t *testing.T) {
 			textBudget := report.NewBudget(tc.textBudget)
 			defer func() { _ = textBudget.Close() }()
 			var recorded recordingMetadataQuerier
-			err := s.withLexicalGenerationRead(t.Context(), func(q metadataQuerier, _ LexicalGeneration) error {
+			err := s.WithLexicalGenerationRead(t.Context(), func(q corestore.MetadataQuerier, _ processingstore.LexicalGeneration) error {
 				recorded.next = q
-				return readTermReportNativeText(t.Context(), &recorded, termReportVersion{identity: identity}, 0,
-					budget, textBudget, &frame, s.postgresSchema != "")
+				return querystore.ReadTermReportNativeText(t.Context(), &recorded, querystore.TermReportVersion{Identity: identity}, 0,
+					budget, textBudget, &frame, s.PostgresSchema != "")
 			})
 			require.ErrorIs(t, err, tc.wantErr)
 			require.Len(t, recorded.queries, 1, "rejected native text must not run the payload SELECT query")
@@ -82,9 +86,9 @@ func BenchmarkTermReportNativeTextRejectsBeforeLoading(b *testing.B) {
 			text := strings.Repeat("é", tc.runes)
 			hash := testSHA256([]byte(text))
 			node := mustFile(b, s, s.RootID(), "native.txt", hash, int64(len(text)), "text/plain")
-			require.NoError(b, s.RecordExtraction(b.Context(), ExtractionResult{
+			require.NoError(b, s.RecordExtraction(b.Context(), peoplestore.ExtractionResult{
 				BlobHash: hash, Extractor: "synthetic-native", ExtractorVersion: 1,
-				Status: ExtractionOK, Text: text,
+				Status: processingstore.ExtractionOK, Text: text,
 			}))
 			identity := report.Identity{NodeID: node.ID, VersionID: node.CurrentVersionID, SHA256: hash}
 			b.ReportAllocs()
@@ -92,9 +96,9 @@ func BenchmarkTermReportNativeTextRejectsBeforeLoading(b *testing.B) {
 				frame := report.Frame{Members: []report.Member{{Identity: identity}}}
 				budget := report.NewBudget(1024)
 				textBudget := report.NewBudget(tc.textBudget)
-				err := s.withLexicalGenerationRead(b.Context(), func(q metadataQuerier, _ LexicalGeneration) error {
-					return readTermReportNativeText(b.Context(), q, termReportVersion{identity: identity}, 0,
-						budget, textBudget, &frame, s.postgresSchema != "")
+				err := s.WithLexicalGenerationRead(b.Context(), func(q corestore.MetadataQuerier, _ processingstore.LexicalGeneration) error {
+					return querystore.ReadTermReportNativeText(b.Context(), q, querystore.TermReportVersion{Identity: identity}, 0,
+						budget, textBudget, &frame, s.PostgresSchema != "")
 				})
 				_ = budget.Close()
 				_ = textBudget.Close()
@@ -112,10 +116,10 @@ func checkTermReportNativeTextBindsSelectedRow(t *testing.T, open func(*testing.
 	const text = "dated 2024-05-06 café"
 	hash := testSHA256([]byte(text))
 	node := mustFile(t, s, s.RootID(), "native.txt", hash, int64(len(text)), "text/plain")
-	for _, result := range []ExtractionResult{
-		{Extractor: "older", Status: ExtractionOK, Text: "other text"},
-		{Extractor: "selected", Status: ExtractionOK, Text: text},
-		{Extractor: "failed", Status: ExtractionFailed, Error: "synthetic failure"},
+	for _, result := range []peoplestore.ExtractionResult{
+		{Extractor: "older", Status: processingstore.ExtractionOK, Text: "other text"},
+		{Extractor: "selected", Status: processingstore.ExtractionOK, Text: text},
+		{Extractor: "failed", Status: processingstore.ExtractionFailed, Error: "synthetic failure"},
 	} {
 		result.BlobHash, result.ExtractorVersion = hash, 1
 		require.NoError(t, s.RecordExtraction(t.Context(), result))
@@ -126,9 +130,9 @@ func checkTermReportNativeTextBindsSelectedRow(t *testing.T, open func(*testing.
 	defer func() { _ = budget.Close() }()
 	textBudget := report.NewBudget(int64(len(text)))
 	defer func() { _ = textBudget.Close() }()
-	require.NoError(t, s.withLexicalGenerationRead(t.Context(), func(q metadataQuerier, _ LexicalGeneration) error {
-		return readTermReportNativeText(t.Context(), q, termReportVersion{identity: identity}, 0,
-			budget, textBudget, &frame, s.postgresSchema != "")
+	require.NoError(t, s.WithLexicalGenerationRead(t.Context(), func(q corestore.MetadataQuerier, _ processingstore.LexicalGeneration) error {
+		return querystore.ReadTermReportNativeText(t.Context(), q, querystore.TermReportVersion{Identity: identity}, 0,
+			budget, textBudget, &frame, s.PostgresSchema != "")
 	}))
 	require.Len(t, frame.Texts, 1)
 	require.Equal(t, "selected", frame.Texts[0].Native.ExtractorID)

@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/pgtest"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store/pgschema"
 	"go.kenn.io/docbank/report"
 )
@@ -21,7 +22,7 @@ func checkTermReportHistoryRetainsReusableRequestAcrossMetadataRoundTrip(t *test
 	request := report.Request{Version: 1, AllDocuments: true, Timezone: "UTC", CoverageMode: "strict",
 		Terms: []report.Term{{Number: 1, Expression: "alpha", Syntax: "simple",
 			Dates: report.DateRange{Start: "2024-01-01", End: "2026-12-31"}}}}
-	item := TermReportHistory{Request: request, Summary: report.Summary{
+	item := querystore.TermReportHistory{Request: request, Summary: report.Summary{
 		ID: strings.Repeat("a", 48), State: report.StateComplete, ObservedAt: now, ExpiresAt: now.Add(30 * time.Minute),
 		Terms: request.Terms, Counts: []report.Counts{{Hits: 2}},
 	}}
@@ -54,7 +55,7 @@ func checkTermReportHistoryRetainsReusableRequestAcrossMetadataRoundTrip(t *test
 
 	exported := exportMetadata(t, s)
 	require.Contains(t, string(exported), `"type":"term_report_history"`)
-	restored := restoreTermReportHistory(t, s.postgresSchema != "", exported)
+	restored := restoreTermReportHistory(t, s.PostgresSchema != "", exported)
 	restoredPage, err := restored.ListTermReportHistory(ctx, 0, 50)
 	require.NoError(t, err)
 	require.Equal(t, page, restoredPage)
@@ -66,7 +67,7 @@ func checkTermReportHistoryRetainsReusableRequestAcrossMetadataRoundTrip(t *test
 		}
 		frame, err := restored.MaterializeTermReportFrame(ctx, receipt.Request, report.CoverageSelection{Configuration: "unconfigured"}, budget, budget)
 		if receipt.Summary.ID == fmt.Sprintf("%048x", 1) {
-			require.ErrorIs(t, err, ErrReportSelectionChanged)
+			require.ErrorIs(t, err, querystore.ErrReportSelectionChanged)
 		} else {
 			require.NoError(t, err)
 			require.Len(t, frame.Members, 1)
@@ -85,7 +86,7 @@ func checkTermReportHistoryBoundsRetentionAcrossRestore(t *testing.T, open func(
 	start := time.Date(2026, 9, 20, 15, 0, 0, 0, time.UTC)
 	for i := range 101 {
 		now := start.Add(time.Duration(i) * time.Second)
-		receipt := TermReportHistory{Request: request, Summary: report.Summary{
+		receipt := querystore.TermReportHistory{Request: request, Summary: report.Summary{
 			ID: fmt.Sprintf("%048x", i+1), State: report.StateComplete, ObservedAt: now,
 			ExpiresAt: now.Add(30 * time.Minute), Terms: request.Terms,
 		}}
@@ -102,7 +103,7 @@ func checkTermReportHistoryBoundsRetentionAcrossRestore(t *testing.T, open func(
 	require.Equal(t, fmt.Sprintf("%048x", 2), last.Items[49].Summary.ID)
 	// The bounded request and receipt list is portable metadata.
 	exported := exportMetadata(t, s)
-	restored := restoreTermReportHistory(t, s.postgresSchema != "", exported)
+	restored := restoreTermReportHistory(t, s.PostgresSchema != "", exported)
 	restoredPage, err := restored.ListTermReportHistory(ctx, 0, 50)
 	require.NoError(t, err)
 	require.Equal(t, page, restoredPage)
@@ -120,7 +121,7 @@ func TestTermReportHistoryAcceptsMaximumValidTermText(t *testing.T) {
 	_, err := report.NormalizeRequest(request)
 	require.NoError(t, err)
 	now := time.Date(2026, 9, 20, 16, 0, 0, 0, time.UTC)
-	item := TermReportHistory{Request: request, Summary: report.Summary{
+	item := querystore.TermReportHistory{Request: request, Summary: report.Summary{
 		ID: strings.Repeat("b", 48), State: report.StateComplete, ObservedAt: now,
 		ExpiresAt: now.Add(30 * time.Minute), Terms: request.Terms,
 	}}
@@ -136,10 +137,10 @@ func TestTermReportHistoryAcceptsMaximumValidTermText(t *testing.T) {
 	page, err = s.ListTermReportHistory(t.Context(), 0, 2)
 	require.NoError(t, err)
 	require.Equal(t, 2, page.Total)
-	require.Equal(t, []TermReportHistory{second}, page.Items)
+	require.Equal(t, []querystore.TermReportHistory{second}, page.Items)
 	page, err = s.ListTermReportHistory(t.Context(), 1, 2)
 	require.NoError(t, err)
-	require.Equal(t, []TermReportHistory{item}, page.Items)
+	require.Equal(t, []querystore.TermReportHistory{item}, page.Items)
 }
 
 func restoreTermReportHistory(t *testing.T, postgres bool, exported []byte) *Store {

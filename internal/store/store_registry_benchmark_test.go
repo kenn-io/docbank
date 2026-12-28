@@ -33,11 +33,11 @@ func BenchmarkBlobStoreInventory(b *testing.B) {
 					require.NoError(b, err)
 					require.NoError(b, s.RegisterBlobStore(b.Context(), secondary))
 					if registered == 1 {
-						mustExec(b, s.db, `
+						mustExec(b, s.DB, `
 						INSERT INTO blob_locations
 						SELECT blob_hash, ?, generation, kind, encoding, stored_size, pack_eligible
 						FROM blob_locations WHERE store_id=? LIMIT ?`,
-							secondary.ID, s.primaryStoreID, files/2)
+							secondary.ID, s.PrimaryStoreID, files/2)
 					}
 					registered++
 				}
@@ -54,7 +54,7 @@ func BenchmarkBlobStoreInventory(b *testing.B) {
 							AuthoritativeObjects: int64(files), LogicalBytes: int64(files * 128),
 							StoredBytes: int64(files * 128), SoleAuthorityObjects: affected,
 							AffectedDocuments: affected,
-						}, inventory[s.primaryStoreID])
+						}, inventory[s.PrimaryStoreID])
 					}
 				})
 			}
@@ -73,7 +73,7 @@ func BenchmarkBlobStoreUnreadableObjects(b *testing.B) {
 			secondary, err := s.PrepareSecondaryBlobStore("archive", "filesystem", "archive")
 			require.NoError(b, err)
 			require.NoError(b, s.RegisterBlobStore(b.Context(), secondary))
-			require.NoError(b, s.withStorageTx(b.Context(), func(tx *sql.Tx) error {
+			require.NoError(b, s.WithStorageTx(b.Context(), func(tx *sql.Tx) error {
 				for i := range objects {
 					if err := s.EnsureBlobTx(b.Context(), tx, fmt.Sprintf("%064x", i+1), 128); err != nil {
 						return err
@@ -83,7 +83,7 @@ func BenchmarkBlobStoreUnreadableObjects(b *testing.B) {
 					INSERT INTO blob_locations
 					SELECT blob_hash, ?, generation, kind, encoding, stored_size, pack_eligible
 					FROM blob_locations WHERE store_id=? LIMIT ?`,
-					secondary.ID, s.primaryStoreID, objects/2)
+					secondary.ID, s.PrimaryStoreID, objects/2)
 				return err
 			}))
 			for _, tc := range []struct {
@@ -91,14 +91,14 @@ func BenchmarkBlobStoreUnreadableObjects(b *testing.B) {
 				online map[string]bool
 				want   map[string]int64
 			}{
-				{"all-online", map[string]bool{s.primaryStoreID: true, secondary.ID: true},
+				{"all-online", map[string]bool{s.PrimaryStoreID: true, secondary.ID: true},
 					map[string]int64{}},
-				{"secondary-offline", map[string]bool{s.primaryStoreID: true},
+				{"secondary-offline", map[string]bool{s.PrimaryStoreID: true},
 					map[string]int64{}},
 				{"primary-offline", map[string]bool{secondary.ID: true},
-					map[string]int64{s.primaryStoreID: int64(objects / 2)}},
+					map[string]int64{s.PrimaryStoreID: int64(objects / 2)}},
 				{"all-offline", nil,
-					map[string]int64{s.primaryStoreID: int64(objects), secondary.ID: int64(objects / 2)}},
+					map[string]int64{s.PrimaryStoreID: int64(objects), secondary.ID: int64(objects / 2)}},
 			} {
 				b.Run(tc.name, func(b *testing.B) {
 					b.ReportAllocs()

@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/ingest"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -41,7 +42,7 @@ func (p *PushUploads) Upload(ctx context.Context, conn *Connection, folder confi
 		return api.PushUploadReceipt{}, err
 	}
 	defer release()
-	receipt, err := conn.PushUpload(ctx, store.PushSource{
+	receipt, err := conn.PushUpload(ctx, photostore.PushSource{
 		Name: folder.Name, Ref: ref,
 		ModifiedAt: file.Info.ModTime().UTC().Format(time.RFC3339Nano),
 	}, store.PushContent{

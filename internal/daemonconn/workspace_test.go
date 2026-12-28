@@ -11,7 +11,7 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestWorkspaceClientRoundTripsExactPagesAndSavedRuns(t *testing.T) {
@@ -36,7 +36,7 @@ func TestWorkspaceClientRoundTripsExactPagesAndSavedRuns(t *testing.T) {
 	}
 
 	saved, err := c.CreateSavedQuery(t.Context(), api.SavedQueryCreateRequest{
-		Name: "All files", Kind: store.SavedQueryKindQuery, Payload: api.SavedQueryPayload(`{}`),
+		Name: "All files", Kind: querystore.SavedQueryKindQuery, Payload: api.SavedQueryPayload(`{}`),
 	})
 	require.NoError(t, err)
 	run, err := c.RunSavedQuery(t.Context(), saved.ID, saved.Revision, api.SavedQueryRunRequest{PageSize: 50, Facets: facets})
@@ -50,7 +50,7 @@ func TestWorkspaceClientRoundTripsExactPagesAndSavedRuns(t *testing.T) {
 	}
 
 	_, err = c.ReadWorkspaceQueryPage(t.Context(), strings.Repeat("0", 32), "opaque")
-	require.ErrorIs(t, err, store.ErrSnapshotGone)
+	require.ErrorIs(t, err, querystore.ErrSnapshotGone)
 }
 
 func TestWorkspaceClientRejectsInvalidRequestsBeforeTransport(t *testing.T) {
@@ -85,6 +85,6 @@ func TestWorkspaceClientRejectsSuccessfulResponseWithoutSnapshotAuthority(t *tes
 
 	_, err := c.CreateWorkspaceQuery(t.Context(), api.WorkspaceQueryCreateRequest{Query: api.QueryPayload(`{}`)})
 	require.Error(t, err)
-	require.NotErrorIs(t, err, store.ErrSnapshotGone)
+	require.NotErrorIs(t, err, querystore.ErrSnapshotGone)
 	assert.Contains(t, err.Error(), "snapshot authority")
 }

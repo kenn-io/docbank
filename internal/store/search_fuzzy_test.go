@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"go.kenn.io/docbank/internal/querystore"
 	"strings"
 	"testing"
 )
@@ -29,12 +30,12 @@ func TestFuzzyWordEdits(t *testing.T) {
 		{"invoice", "invoicex\u0301s.pdf", false, 0},
 	} {
 		t.Run(tc.query+"/"+tc.name, func(t *testing.T) {
-			q, err := parseFuzzyQuery(tc.query)
+			q, err := querystore.ParseFuzzyQuery(tc.query)
 			if err != nil {
 				t.Fatal(err)
 			}
-			r, ok := matchFuzzyComponents(q, []string{tc.name})
-			if ok != tc.match || ok && r.edits != tc.edits {
+			r, ok := querystore.MatchFuzzyComponents(q, []string{tc.name})
+			if ok != tc.match || ok && r.Edits != tc.edits {
 				t.Fatalf("rank=%+v match=%v", r, ok)
 			}
 		})
@@ -46,7 +47,7 @@ func TestFuzzyWordEdits(t *testing.T) {
 func TestFuzzyParse(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{"", "   "} {
-		if _, err := parseFuzzyQuery(raw); !errors.Is(err, ErrFuzzyQuery) {
+		if _, err := querystore.ParseFuzzyQuery(raw); !errors.Is(err, querystore.ErrFuzzyQuery) {
 			t.Errorf("%q: got %v, want ErrFuzzyQuery", raw, err)
 		}
 	}
@@ -68,16 +69,16 @@ func TestFuzzyParse(t *testing.T) {
 		{"https://example.com", false}, {"cases/./invoice", false}, {"../invoice", false},
 		{"cases/!!!", false}, {"!!!", false}, {"/", false},
 	} {
-		q, err := parseFuzzyQuery(tc.raw)
-		if err != nil || q.eligible != tc.eligible {
+		q, err := querystore.ParseFuzzyQuery(tc.raw)
+		if err != nil || q.Eligible != tc.eligible {
 			t.Errorf("%q: %+v %v", tc.raw, q, err)
 		}
 	}
-	q, err := parseFuzzyQuery(`invoice" OR *`)
+	q, err := querystore.ParseFuzzyQuery(`invoice" OR *`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fuzzyAnchor(q); got != `"i"* "or"*` {
+	if got := querystore.FuzzyAnchor(q); got != `"i"* "or"*` {
 		t.Fatalf("unsafe/wrong anchor %q", got)
 	}
 }
@@ -101,12 +102,12 @@ func TestFuzzyPathAndRank(t *testing.T) {
 		{"invoice", []string{"invoices-invoice.pdf"}, true, 0, 0, 0},
 		{"cases", []string{"cases", "invoice.pdf"}, false, 0, 0, 0},
 	} {
-		q, err := parseFuzzyQuery(tc.query)
+		q, err := querystore.ParseFuzzyQuery(tc.query)
 		if err != nil {
 			t.Fatal(err)
 		}
-		r, ok := matchFuzzyComponents(q, tc.path)
-		if ok != tc.match || ok && r != (fuzzyRank{tc.edits, tc.prefixes, tc.suffix}) {
+		r, ok := querystore.MatchFuzzyComponents(q, tc.path)
+		if ok != tc.match || ok && r != (querystore.FuzzyRank{Edits: tc.edits, Prefixes: tc.prefixes, Suffix: tc.suffix}) {
 			t.Errorf("%q %v: %+v %v", tc.query, tc.path, r, ok)
 		}
 	}
@@ -114,17 +115,17 @@ func TestFuzzyPathAndRank(t *testing.T) {
 
 // referenceFuzzyWord enumerates legal edits rather than sharing verification
 // or character-count code with the optimized matcher.
-func referenceFuzzyWord(query, candidate string) (fuzzyRank, bool) {
+func referenceFuzzyWord(query, candidate string) (querystore.FuzzyRank, bool) {
 	if strings.HasPrefix(candidate, query) {
 		suffix := len(candidate) - len(query)
 		p := 0
 		if suffix > 0 {
 			p = 1
 		}
-		return fuzzyRank{0, p, suffix}, true
+		return querystore.FuzzyRank{Edits: 0, Prefixes: p, Suffix: suffix}, true
 	}
 	if len(query) < 5 || len(candidate) == 0 || query[0] != candidate[0] {
-		return fuzzyRank{}, false
+		return querystore.FuzzyRank{}, false
 	}
 	variants := map[string]bool{}
 	letter := func(b byte) bool { return b >= 'a' && b <= 'z' }
@@ -144,7 +145,7 @@ func referenceFuzzyWord(query, candidate string) (fuzzyRank, bool) {
 			variants[query[:i]+string(c)+query[i:]] = true
 		}
 	}
-	best := fuzzyRank{1, 2, 1000}
+	best := querystore.FuzzyRank{Edits: 1, Prefixes: 2, Suffix: 1000}
 	ok := false
 	for v := range variants {
 		if strings.HasPrefix(candidate, v) {
@@ -153,8 +154,8 @@ func referenceFuzzyWord(query, candidate string) (fuzzyRank, bool) {
 			if suffix > 0 {
 				p = 1
 			}
-			r := fuzzyRank{1, p, suffix}
-			if !ok || r.prefixes < best.prefixes || r.prefixes == best.prefixes && r.suffix < best.suffix {
+			r := querystore.FuzzyRank{Edits: 1, Prefixes: p, Suffix: suffix}
+			if !ok || r.Prefixes < best.Prefixes || r.Prefixes == best.Prefixes && r.Suffix < best.Suffix {
 				best = r
 				ok = true
 			}
@@ -177,12 +178,12 @@ func checkFuzzyReference(t *testing.T, query, candidate string) {
 		return
 	}
 	query, candidate = word(query), word(candidate)
-	q, err := parseFuzzyQuery(query)
+	q, err := querystore.ParseFuzzyQuery(query)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want, wok := referenceFuzzyWord(query, candidate)
-	got, ok := matchFuzzyComponents(q, []string{candidate})
+	got, ok := querystore.MatchFuzzyComponents(q, []string{candidate})
 	if ok != wok || ok && got != want {
 		t.Fatalf("query=%q candidate=%q: %+v %v want %+v %v", query, candidate, got, ok, want, wok)
 	}

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestMailboxJobQuota(t *testing.T) {
@@ -12,7 +13,7 @@ func TestMailboxJobQuota(t *testing.T) {
 	ctx := t.Context()
 	c := sealedMailboxContainer(t, s)
 	start := func(id string) error {
-		_, err := s.BeginMailboxJob(ctx, c.Owner, MailboxJobRequest{ID: id, ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: MailboxSettings{DestinationID: s.RootID()}})
+		_, err := s.BeginMailboxJob(ctx, c.Owner, productionstore.MailboxJobRequest{ID: id, ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: productionstore.MailboxSettings{DestinationID: s.RootID()}})
 		return err
 	}
 	require.NoError(t, start("first"))
@@ -20,6 +21,6 @@ func TestMailboxJobQuota(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, start("second"))
 	err = start("third")
-	require.ErrorIs(t, err, ErrMailboxLimit)
+	require.ErrorIs(t, err, productionstore.ErrMailboxLimit)
 	require.EqualError(t, err, "2 mailbox imports are already queued or running; try again when one finishes")
 }

@@ -14,6 +14,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -21,22 +24,22 @@ func TestPhotoSourceClassification(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name string
-		kind PhotoSourceKind
+		kind photostore.PhotoSourceKind
 		role string
 		mime string
 	}{
-		{name: "capture.ARW", kind: PhotoSourceRAW, role: PhotoRoleRAW, mime: "image/x-sony-arw"},
-		{name: "capture.dNg", kind: PhotoSourceRAW, role: PhotoRoleRAW, mime: "image/x-adobe-dng"},
-		{name: "capture.CR3", kind: PhotoSourceRAW, role: PhotoRoleRAW, mime: "image/x-canon-cr3"},
-		{name: "capture.JPEG", kind: PhotoSourceImage, role: PhotoRoleImage, mime: "image/jpeg"},
-		{name: "capture.MP4", kind: PhotoSourceVideo, role: PhotoRoleVideo, mime: "video/mp4"},
-		{name: "capture.XMP", kind: PhotoSourceSidecar, role: PhotoRoleSidecar, mime: "application/rdf+xml"},
-		{name: "capture.mp3", kind: PhotoSourceUnsupported},
-		{name: "capture.mp2", kind: PhotoSourceUnsupported},
+		{name: "capture.ARW", kind: photostore.PhotoSourceRAW, role: photostore.PhotoRoleRAW, mime: "image/x-sony-arw"},
+		{name: "capture.dNg", kind: photostore.PhotoSourceRAW, role: photostore.PhotoRoleRAW, mime: "image/x-adobe-dng"},
+		{name: "capture.CR3", kind: photostore.PhotoSourceRAW, role: photostore.PhotoRoleRAW, mime: "image/x-canon-cr3"},
+		{name: "capture.JPEG", kind: photostore.PhotoSourceImage, role: photostore.PhotoRoleImage, mime: "image/jpeg"},
+		{name: "capture.MP4", kind: photostore.PhotoSourceVideo, role: photostore.PhotoRoleVideo, mime: "video/mp4"},
+		{name: "capture.XMP", kind: photostore.PhotoSourceSidecar, role: photostore.PhotoRoleSidecar, mime: "application/rdf+xml"},
+		{name: "capture.mp3", kind: photostore.PhotoSourceUnsupported},
+		{name: "capture.mp2", kind: photostore.PhotoSourceUnsupported},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			source := ClassifyPhotoSource(test.name)
+			source := photostore.ClassifyPhotoSource(test.name)
 			assert.Equal(t, test.kind, source.Kind)
 			assert.Equal(t, test.role, source.Role)
 			assert.Equal(t, test.mime, source.MediaType)
@@ -46,9 +49,9 @@ func TestPhotoSourceClassification(t *testing.T) {
 
 func TestPhotoNodeFactsKeepVideoFamily(t *testing.T) {
 	t.Parallel()
-	video := photoNodeFacts(Node{Name: "capture.MP4", MimeType: "video/mp4"})
+	video := photostore.PhotoFactsOf(corestore.Node{Name: "capture.MP4", MimeType: "video/mp4"})
 	assert.Equal(t, "audio_video", video.MediaFamily)
-	assert.Equal(t, PhotoKindVideo, video.AssetKind)
+	assert.Equal(t, photostore.PhotoKindVideo, video.AssetKind)
 }
 
 func checkOrdinaryPhotoMediaEnrollment(t *testing.T, open func(*testing.T) *Store) {
@@ -61,9 +64,9 @@ func checkOrdinaryPhotoMediaEnrollment(t *testing.T, open func(*testing.T) *Stor
 		mime string
 		role string
 	}{
-		{name: "capture.ARW", mime: "image/x-sony-arw", role: PhotoRoleImage},
-		{name: "capture.JPG", mime: "image/jpeg", role: PhotoRoleImage},
-		{name: "capture.WEBP", mime: "image/webp", role: PhotoRoleImage},
+		{name: "capture.ARW", mime: "image/x-sony-arw", role: photostore.PhotoRoleImage},
+		{name: "capture.JPG", mime: "image/jpeg", role: photostore.PhotoRoleImage},
+		{name: "capture.WEBP", mime: "image/webp", role: photostore.PhotoRoleImage},
 	} {
 		file, err := s.CreateFile(ctx, s.RootID(), test.name, fakeHash(test.name), 4, test.mime)
 		require.NoError(t, err)
@@ -74,13 +77,13 @@ func checkOrdinaryPhotoMediaEnrollment(t *testing.T, open func(*testing.T) *Stor
 	}
 }
 
-func photoImportTestMember(path, role, hash, mediaType string) PhotoImportMember {
-	return PhotoImportMember{Name: filepath.Base(path), Role: role, BlobHash: hash,
+func photoImportTestMember(path, role, hash, mediaType string) photostore.PhotoImportMember {
+	return photostore.PhotoImportMember{Name: filepath.Base(path), Role: role, BlobHash: hash,
 		Size: 4, MediaType: mediaType, OriginalPath: path}
 }
 
-func photoImportTestGroup(members ...PhotoImportMember) PhotoImportGroup {
-	return PhotoImportGroup{Members: members, DestinationID: 1}
+func photoImportTestGroup(members ...photostore.PhotoImportMember) photostore.PhotoImportGroup {
+	return photostore.PhotoImportGroup{Members: members, DestinationID: 1}
 }
 
 func checkPhotoImportLateSidecarUpdatesLockedHiddenAsset(t *testing.T, open func(*testing.T) *Store) {
@@ -91,19 +94,19 @@ func checkPhotoImportLateSidecarUpdatesLockedHiddenAsset(t *testing.T, open func
 	root := filepath.Join(t.TempDir(), "camera")
 	run, err := s.BeginIngest(ctx, "photo-import", root)
 	require.NoError(t, err)
-	raw := photoImportTestMember(filepath.Join(root, "IMG.ARW"), PhotoRoleRAW, fakeHash("hidden-raw"), "image/x-sony-arw")
+	raw := photoImportTestMember(filepath.Join(root, "IMG.ARW"), photostore.PhotoRoleRAW, fakeHash("hidden-raw"), "image/x-sony-arw")
 	first, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(raw))
 	require.NoError(t, err)
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
 	hidden, err := s.SetPhotoAssetHidden(ctx, first.Asset.ID, first.Asset.Revision, true)
 	require.NoError(t, err)
-	xmp := photoImportTestMember(filepath.Join(root, "IMG.XMP"), PhotoRoleSidecar, fakeHash("hidden-xmp"), "application/rdf+xml")
+	xmp := photoImportTestMember(filepath.Join(root, "IMG.XMP"), photostore.PhotoRoleSidecar, fakeHash("hidden-xmp"), "application/rdf+xml")
 	updated, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(raw, xmp))
 	require.NoError(t, err)
 	require.Equal(t, hidden.ID, updated.Asset.ID)
 	require.Equal(t, hidden.HiddenAt, updated.Asset.HiddenAt)
 	require.Len(t, updated.Asset.Files, 2)
-	require.Equal(t, PhotoRoleSidecar, fileByRole(updated.Asset.Files, PhotoRoleSidecar).Role)
+	require.Equal(t, photostore.PhotoRoleSidecar, fileByRole(updated.Asset.Files, photostore.PhotoRoleSidecar).Role)
 }
 
 func checkPhotoImportAtomicGroup(t *testing.T, open func(*testing.T) *Store) {
@@ -115,22 +118,22 @@ func checkPhotoImportAtomicGroup(t *testing.T, open func(*testing.T) *Store) {
 	require.NoError(t, err)
 	root := filepath.Join(t.TempDir(), "camera")
 	group := photoImportTestGroup(
-		photoImportTestMember(filepath.Join(root, "IMG_0001.ARW"), PhotoRoleRAW, fakeHash("raw"), "image/x-sony-arw"),
-		photoImportTestMember(filepath.Join(root, "IMG_0001.JPG"), PhotoRoleImage, fakeHash("jpg"), "image/jpeg"),
-		photoImportTestMember(filepath.Join(root, "IMG_0001.XMP"), PhotoRoleSidecar, fakeHash("xmp"), "application/rdf+xml"),
+		photoImportTestMember(filepath.Join(root, "IMG_0001.ARW"), photostore.PhotoRoleRAW, fakeHash("raw"), "image/x-sony-arw"),
+		photoImportTestMember(filepath.Join(root, "IMG_0001.JPG"), photostore.PhotoRoleImage, fakeHash("jpg"), "image/jpeg"),
+		photoImportTestMember(filepath.Join(root, "IMG_0001.XMP"), photostore.PhotoRoleSidecar, fakeHash("xmp"), "application/rdf+xml"),
 	)
 	result, err := s.IngestPhotoGroup(ctx, run, group)
 	require.NoError(t, err)
 	assert.True(t, result.Added)
 	assert.Len(t, result.Asset.Files, 3)
-	assert.Equal(t, PhotoRoleRAW, fileByRole(result.Asset.Files, PhotoRoleRAW).Role)
+	assert.Equal(t, photostore.PhotoRoleRAW, fileByRole(result.Asset.Files, photostore.PhotoRoleRAW).Role)
 
 	var nodes int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes WHERE kind='file'`).Scan(&nodes))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes WHERE kind='file'`).Scan(&nodes))
 	bad := photoImportTestGroup(
-		photoImportTestMember(filepath.Join(root, "IMG_0002.ARW"), PhotoRoleRAW, fakeHash("raw2"), "image/x-sony-arw"),
-		photoImportTestMember(filepath.Join(root, "IMG_0002.JPG"), PhotoRoleImage, fakeHash("jpg2"), "image/jpeg"),
-		photoImportTestMember(filepath.Join(root, "IMG_0002.XMP"), PhotoRoleSidecar, "", "application/rdf+xml"),
+		photoImportTestMember(filepath.Join(root, "IMG_0002.ARW"), photostore.PhotoRoleRAW, fakeHash("raw2"), "image/x-sony-arw"),
+		photoImportTestMember(filepath.Join(root, "IMG_0002.JPG"), photostore.PhotoRoleImage, fakeHash("jpg2"), "image/jpeg"),
+		photoImportTestMember(filepath.Join(root, "IMG_0002.XMP"), photostore.PhotoRoleSidecar, "", "application/rdf+xml"),
 	)
 	plan, err := s.PreparePhotoImportDestination(ctx, "/new/photos")
 	require.NoError(t, err)
@@ -140,9 +143,9 @@ func checkPhotoImportAtomicGroup(t *testing.T, open func(*testing.T) *Store) {
 	require.Error(t, err)
 	assert.Equal(t, beforePlan, plan)
 	_, err = s.NodeByPath(ctx, "/new")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	var after int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes WHERE kind='file'`).Scan(&after))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes WHERE kind='file'`).Scan(&after))
 	assert.Equal(t, nodes, after)
 
 	rerun, err := s.IngestPhotoGroup(ctx, run, group)
@@ -162,17 +165,17 @@ func checkPhotoImportQualifiedSidecarTargets(t *testing.T, open func(*testing.T)
 			root := t.TempDir()
 			run, err := s.BeginIngest(ctx, "photo-import", root)
 			require.NoError(t, err)
-			members := []PhotoImportMember{
-				photoImportTestMember(filepath.Join(root, "capture.ARW"), PhotoRoleRAW, fakeHash("a1"), "image/x-sony-arw"),
-				photoImportTestMember(filepath.Join(root, "capture.JPG"), PhotoRoleImage, fakeHash("b2"), "image/jpeg"),
-				photoImportTestMember(filepath.Join(root, "capture.ARW.xmp"), PhotoRoleSidecar, fakeHash("c3"), "application/rdf+xml"),
-				photoImportTestMember(filepath.Join(root, "capture.JPG.xmp"), PhotoRoleSidecar, fakeHash("d4"), "application/rdf+xml"),
+			members := []photostore.PhotoImportMember{
+				photoImportTestMember(filepath.Join(root, "capture.ARW"), photostore.PhotoRoleRAW, fakeHash("a1"), "image/x-sony-arw"),
+				photoImportTestMember(filepath.Join(root, "capture.JPG"), photostore.PhotoRoleImage, fakeHash("b2"), "image/jpeg"),
+				photoImportTestMember(filepath.Join(root, "capture.ARW.xmp"), photostore.PhotoRoleSidecar, fakeHash("c3"), "application/rdf+xml"),
+				photoImportTestMember(filepath.Join(root, "capture.JPG.xmp"), photostore.PhotoRoleSidecar, fakeHash("d4"), "application/rdf+xml"),
 			}
 			if mode == "ambiguous" {
-				members[2] = photoImportTestMember(filepath.Join(root, "capture.jpg"), PhotoRoleImage, fakeHash("e5"), "image/jpeg")
+				members[2] = photoImportTestMember(filepath.Join(root, "capture.jpg"), photostore.PhotoRoleImage, fakeHash("e5"), "image/jpeg")
 			}
 			if mode == "unqualified RAW sidecar" {
-				members[3] = photoImportTestMember(filepath.Join(root, "capture.xmp"), PhotoRoleSidecar, fakeHash("d4"), "application/rdf+xml")
+				members[3] = photoImportTestMember(filepath.Join(root, "capture.xmp"), photostore.PhotoRoleSidecar, fakeHash("d4"), "application/rdf+xml")
 			}
 			if mode == "qualified JPEG first" {
 				members[0], members[3] = members[3], members[0]
@@ -182,12 +185,12 @@ func checkPhotoImportQualifiedSidecarTargets(t *testing.T, open func(*testing.T)
 			if mode == "ambiguous" {
 				require.Len(t, result.Asset.Files, 3)
 				_, err = s.PhotoAssetForNode(ctx, result.Nodes[3].ID)
-				require.ErrorIs(t, err, ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 				return
 			}
-			raw, jpg := fileByRole(result.Asset.Files, PhotoRoleRAW), fileByRole(result.Asset.Files, PhotoRoleImage)
+			raw, jpg := fileByRole(result.Asset.Files, photostore.PhotoRoleRAW), fileByRole(result.Asset.Files, photostore.PhotoRoleImage)
 			for _, f := range result.Asset.Files {
-				if f.Role != PhotoRoleSidecar {
+				if f.Role != photostore.PhotoRoleSidecar {
 					continue
 				}
 				node, err := s.NodeByID(ctx, f.NodeID)
@@ -210,8 +213,8 @@ func checkPhotoImportSeparatePhotosAreReported(t *testing.T, open func(*testing.
 	run, err := s.BeginIngest(ctx, "photo-import", t.TempDir())
 	require.NoError(t, err)
 	root := filepath.Join(t.TempDir(), "camera")
-	raw := photoImportTestMember(filepath.Join(root, "IMG.ARW"), PhotoRoleRAW, fakeHash("separate-raw"), "image/x-sony-arw")
-	image := photoImportTestMember(filepath.Join(root, "IMG.JPG"), PhotoRoleImage, fakeHash("separate-image"), "image/jpeg")
+	raw := photoImportTestMember(filepath.Join(root, "IMG.ARW"), photostore.PhotoRoleRAW, fakeHash("separate-raw"), "image/x-sony-arw")
+	image := photoImportTestMember(filepath.Join(root, "IMG.JPG"), photostore.PhotoRoleImage, fakeHash("separate-image"), "image/jpeg")
 	rawResult, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(raw))
 	require.NoError(t, err)
 	// The same JPEG bytes first seen elsewhere become their own photo.
@@ -225,7 +228,7 @@ func checkPhotoImportSeparatePhotosAreReported(t *testing.T, open func(*testing.
 	require.NoError(t, err)
 	assert.True(t, rerun.Skipped)
 	require.NotNil(t, rerun.Ambiguity)
-	assert.Equal(t, PhotoImportSeparatePhotos, rerun.Ambiguity.Reason)
+	assert.Equal(t, photostore.PhotoImportSeparatePhotos, rerun.Ambiguity.Reason)
 	assert.ElementsMatch(t, []string{rawResult.Asset.ID, imageResult.Asset.ID},
 		[]string{rerun.Ambiguity.Files[0].AssetID, rerun.Ambiguity.Files[1].AssetID})
 	for _, id := range []string{rawResult.Asset.ID, imageResult.Asset.ID} {
@@ -244,15 +247,15 @@ func checkPhotoImportMultipleRAWsImportAlone(t *testing.T, open func(*testing.T)
 	run, err := s.BeginIngest(ctx, "photo-import", t.TempDir())
 	require.NoError(t, err)
 	root := t.TempDir()
-	arw := photoImportTestMember(filepath.Join(root, "IMG.ARW"), PhotoRoleRAW, fakeHash("arw"), "image/x-sony-arw")
-	dng := photoImportTestMember(filepath.Join(root, "IMG.DNG"), PhotoRoleRAW, fakeHash("dng"), "image/x-adobe-dng")
-	jpeg := photoImportTestMember(filepath.Join(root, "IMG.JPG"), PhotoRoleImage, fakeHash("jpeg"), "image/jpeg")
-	xmp := photoImportTestMember(filepath.Join(root, "IMG.XMP"), PhotoRoleSidecar, fakeHash("xmp"), "application/rdf+xml")
+	arw := photoImportTestMember(filepath.Join(root, "IMG.ARW"), photostore.PhotoRoleRAW, fakeHash("arw"), "image/x-sony-arw")
+	dng := photoImportTestMember(filepath.Join(root, "IMG.DNG"), photostore.PhotoRoleRAW, fakeHash("dng"), "image/x-adobe-dng")
+	jpeg := photoImportTestMember(filepath.Join(root, "IMG.JPG"), photostore.PhotoRoleImage, fakeHash("jpeg"), "image/jpeg")
+	xmp := photoImportTestMember(filepath.Join(root, "IMG.XMP"), photostore.PhotoRoleSidecar, fakeHash("xmp"), "application/rdf+xml")
 	result, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(arw, dng, jpeg, xmp))
 	require.NoError(t, err)
 	assert.True(t, result.Added)
 	require.NotNil(t, result.Ambiguity)
-	assert.Equal(t, PhotoImportMultipleRAW, result.Ambiguity.Reason)
+	assert.Equal(t, photostore.PhotoImportMultipleRAW, result.Ambiguity.Reason)
 	require.Len(t, result.Ambiguity.Files, 4)
 	assets := make(map[string]struct{})
 	for index, node := range result.Nodes[:3] {
@@ -263,30 +266,30 @@ func checkPhotoImportMultipleRAWsImportAlone(t *testing.T, open func(*testing.T)
 	}
 	assert.Len(t, assets, 3)
 	_, err = s.PhotoAssetForNode(ctx, result.Nodes[3].ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	assert.Empty(t, result.Ambiguity.Files[3].AssetID)
 	var files int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes WHERE kind='file'`).Scan(&files))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes WHERE kind='file'`).Scan(&files))
 	rerun, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(arw, dng, jpeg, xmp))
 	require.NoError(t, err)
 	assert.True(t, rerun.Skipped)
 	require.NotNil(t, rerun.Ambiguity)
 	var after int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes WHERE kind='file'`).Scan(&after))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes WHERE kind='file'`).Scan(&after))
 	assert.Equal(t, files, after)
 
 	// A second RAW arriving later leaves the established pair untouched.
 	later := t.TempDir()
-	raw := photoImportTestMember(filepath.Join(later, "PAIR.ARW"), PhotoRoleRAW, fakeHash("pair-raw"), "image/x-sony-arw")
-	image := photoImportTestMember(filepath.Join(later, "PAIR.JPG"), PhotoRoleImage, fakeHash("pair-jpeg"), "image/jpeg")
+	raw := photoImportTestMember(filepath.Join(later, "PAIR.ARW"), photostore.PhotoRoleRAW, fakeHash("pair-raw"), "image/x-sony-arw")
+	image := photoImportTestMember(filepath.Join(later, "PAIR.JPG"), photostore.PhotoRoleImage, fakeHash("pair-jpeg"), "image/jpeg")
 	paired, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(raw, image))
 	require.NoError(t, err)
 	require.Len(t, paired.Asset.Files, 2)
-	extra := photoImportTestMember(filepath.Join(later, "PAIR.DNG"), PhotoRoleRAW, fakeHash("pair-dng"), "image/x-adobe-dng")
+	extra := photoImportTestMember(filepath.Join(later, "PAIR.DNG"), photostore.PhotoRoleRAW, fakeHash("pair-dng"), "image/x-adobe-dng")
 	reported, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(extra, raw, image))
 	require.NoError(t, err)
 	require.NotNil(t, reported.Ambiguity)
-	assert.Equal(t, PhotoImportMultipleRAW, reported.Ambiguity.Reason)
+	assert.Equal(t, photostore.PhotoImportMultipleRAW, reported.Ambiguity.Reason)
 	unchanged, err := s.PhotoAssetByID(ctx, paired.Asset.ID)
 	require.NoError(t, err)
 	assert.Len(t, unchanged.Files, 2)
@@ -304,13 +307,13 @@ func checkPhotoImportLoneSidecarWaitsForItsImage(t *testing.T, open func(*testin
 	run, err := s.BeginIngest(ctx, "photo-import", "browser: Card")
 	require.NoError(t, err)
 	root := "browser:" + source + "/Card"
-	xmp := photoImportTestMember(root+"/IMG.XMP", PhotoRoleSidecar, fakeHash("lone-xmp"), "application/rdf+xml")
+	xmp := photoImportTestMember(root+"/IMG.XMP", photostore.PhotoRoleSidecar, fakeHash("lone-xmp"), "application/rdf+xml")
 	alone, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(xmp))
 	require.NoError(t, err)
 	assert.True(t, alone.Added)
 	require.Len(t, alone.Nodes, 1)
 	_, err = s.PhotoAssetForNode(ctx, alone.Nodes[0].ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	again, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(xmp))
 	require.NoError(t, err)
@@ -325,11 +328,11 @@ func checkPhotoImportLoneSidecarWaitsForItsImage(t *testing.T, open func(*testin
 	require.True(t, replayed.Skipped)
 	require.Len(t, replayed.Nodes, 1)
 	require.Equal(t, alone.Nodes[0].ID, replayed.Nodes[0].ID)
-	jpeg := photoImportTestMember(root+"/IMG.JPG", PhotoRoleImage, fakeHash("lone-jpeg"), "image/jpeg")
+	jpeg := photoImportTestMember(root+"/IMG.JPG", photostore.PhotoRoleImage, fakeHash("lone-jpeg"), "image/jpeg")
 	paired, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(jpeg, xmp))
 	require.NoError(t, err)
 	require.Len(t, paired.Asset.Files, 2)
-	assert.Equal(t, alone.Nodes[0].ID, fileByRole(paired.Asset.Files, PhotoRoleSidecar).NodeID)
+	assert.Equal(t, alone.Nodes[0].ID, fileByRole(paired.Asset.Files, photostore.PhotoRoleSidecar).NodeID)
 }
 
 func checkPhotoImportOperatorPairedRAWsAreSettled(t *testing.T, open func(*testing.T) *Store) {
@@ -340,16 +343,16 @@ func checkPhotoImportOperatorPairedRAWsAreSettled(t *testing.T, open func(*testi
 	run, err := s.BeginIngest(ctx, "photo-import", t.TempDir())
 	require.NoError(t, err)
 	root := t.TempDir()
-	arw := photoImportTestMember(filepath.Join(root, "IMG.ARW"), PhotoRoleRAW, fakeHash("paired-arw"), "image/x-sony-arw")
-	dng := photoImportTestMember(filepath.Join(root, "IMG.DNG"), PhotoRoleRAW, fakeHash("paired-dng"), "image/x-adobe-dng")
+	arw := photoImportTestMember(filepath.Join(root, "IMG.ARW"), photostore.PhotoRoleRAW, fakeHash("paired-arw"), "image/x-sony-arw")
+	dng := photoImportTestMember(filepath.Join(root, "IMG.DNG"), photostore.PhotoRoleRAW, fakeHash("paired-dng"), "image/x-adobe-dng")
 	first, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(arw, dng))
 	require.NoError(t, err)
 	require.NotNil(t, first.Ambiguity)
 	target := mustPhotoAsset(t, s, first.Nodes[0].ID)
 	other := mustPhotoAsset(t, s, first.Nodes[1].ID)
-	_, err = s.DetachPhotoFile(ctx, other.ID, other.Revision, other.Files[0].ID, PhotoDetachOptions{})
+	_, err = s.DetachPhotoFile(ctx, other.ID, other.Revision, other.Files[0].ID, photostore.PhotoDetachOptions{})
 	require.NoError(t, err)
-	_, err = s.AttachPhotoFile(ctx, target.ID, target.Revision, first.Nodes[1].ID, PhotoRoleRAW, nil)
+	_, err = s.AttachPhotoFile(ctx, target.ID, target.Revision, first.Nodes[1].ID, photostore.PhotoRoleRAW, nil)
 	require.NoError(t, err)
 
 	rerun, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(arw, dng))
@@ -369,23 +372,23 @@ func checkPhotoImportDedupObservation(t *testing.T, open func(*testing.T) *Store
 	firstRoot := filepath.Join(t.TempDir(), "first")
 	secondRoot := filepath.Join(t.TempDir(), "second")
 	_, err = s.IngestPhotoGroup(ctx, run, photoImportTestGroup(
-		photoImportTestMember(filepath.Join(firstRoot, "IMG.ARW"), PhotoRoleRAW, hash, "image/x-sony-arw")))
+		photoImportTestMember(filepath.Join(firstRoot, "IMG.ARW"), photostore.PhotoRoleRAW, hash, "image/x-sony-arw")))
 	require.NoError(t, err)
 	_, err = s.IngestPhotoGroup(ctx, run, photoImportTestGroup(
-		photoImportTestMember(filepath.Join(secondRoot, "IMG.DNG"), PhotoRoleRAW, hash, "image/x-adobe-dng")))
+		photoImportTestMember(filepath.Join(secondRoot, "IMG.DNG"), photostore.PhotoRoleRAW, hash, "image/x-adobe-dng")))
 	require.NoError(t, err)
 	var nodes int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes WHERE kind='file'`).Scan(&nodes))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes WHERE kind='file'`).Scan(&nodes))
 	assert.Equal(t, 1, nodes)
 	result, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(
-		photoImportTestMember(filepath.Join(secondRoot, "IMG.JPG"), PhotoRoleImage, fakeHash("same-jpg"), "image/jpeg"),
-		photoImportTestMember(filepath.Join(secondRoot, "IMG.DNG"), PhotoRoleRAW, hash, "image/x-adobe-dng")))
+		photoImportTestMember(filepath.Join(secondRoot, "IMG.JPG"), photostore.PhotoRoleImage, fakeHash("same-jpg"), "image/jpeg"),
+		photoImportTestMember(filepath.Join(secondRoot, "IMG.DNG"), photostore.PhotoRoleRAW, hash, "image/x-adobe-dng")))
 	require.NoError(t, err)
 	asset, err := s.PhotoAssetForNode(ctx, result.Nodes[0].ID)
 	require.NoError(t, err)
 	assert.Len(t, asset.Files, 2)
 	var observations int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM provenance WHERE original_path=$1`, filepath.Join(secondRoot, "IMG.DNG")).Scan(&observations))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM provenance WHERE original_path=$1`, filepath.Join(secondRoot, "IMG.DNG")).Scan(&observations))
 	assert.Equal(t, 1, observations)
 }
 
@@ -402,12 +405,12 @@ func checkPhotoImportReusesOrdinaryRAWInAnotherFolder(t *testing.T, open func(*t
 	run, err := s.BeginIngest(ctx, "photo-import", t.TempDir())
 	require.NoError(t, err)
 	result, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(
-		photoImportTestMember(filepath.Join(t.TempDir(), "cam", "capture.ARW"), PhotoRoleRAW, hash, "image/x-sony-arw")))
+		photoImportTestMember(filepath.Join(t.TempDir(), "cam", "capture.ARW"), photostore.PhotoRoleRAW, hash, "image/x-sony-arw")))
 	require.NoError(t, err)
 	assert.True(t, result.Skipped)
 	assert.Equal(t, ordinary.ID, result.Nodes[0].ID)
 	var nodes int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes WHERE kind='file'`).Scan(&nodes))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes WHERE kind='file'`).Scan(&nodes))
 	assert.Equal(t, 1, nodes)
 }
 
@@ -416,7 +419,7 @@ func photoImportTestHash(seed string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func publishTestPhotoCaptureMetadata(t *testing.T, s *Store, blobHash, fingerprint, captureTime, makeName, modelName, serial string) PhotoCaptureIdentity {
+func publishTestPhotoCaptureMetadata(t *testing.T, s *Store, blobHash, fingerprint, captureTime, makeName, modelName, serial string) photostore.PhotoCaptureIdentity {
 	t.Helper()
 	var fields []document.SourceMetadataFieldV1
 	if captureTime != "" {
@@ -454,7 +457,7 @@ func publishTestPhotoCaptureMetadata(t *testing.T, s *Store, blobHash, fingerpri
 		_, err = s.PublishSourceMetadata(t.Context(), blobHash, fingerprint, canonical)
 		require.NoError(t, err)
 	}
-	return PhotoCaptureIdentityFromMetadata(metadata)
+	return photostore.PhotoCaptureIdentityFromMetadata(metadata)
 }
 
 func checkPhotoImportEditedSourceBecomesNewVersion(t *testing.T, open func(*testing.T) *Store) {
@@ -465,12 +468,12 @@ func checkPhotoImportEditedSourceBecomesNewVersion(t *testing.T, open func(*test
 	run, err := s.BeginIngest(ctx, "photo-import", t.TempDir())
 	require.NoError(t, err)
 	root := filepath.Join(t.TempDir(), "cam")
-	raw := photoImportTestMember(filepath.Join(root, "IMG_0001.ARW"), PhotoRoleRAW, photoImportTestHash("raw"), "image/x-sony-arw")
-	jpg := func(hash string) PhotoImportMember {
-		return photoImportTestMember(filepath.Join(root, "IMG_0001.JPG"), PhotoRoleImage, photoImportTestHash(hash), "image/jpeg")
+	raw := photoImportTestMember(filepath.Join(root, "IMG_0001.ARW"), photostore.PhotoRoleRAW, photoImportTestHash("raw"), "image/x-sony-arw")
+	jpg := func(hash string) photostore.PhotoImportMember {
+		return photoImportTestMember(filepath.Join(root, "IMG_0001.JPG"), photostore.PhotoRoleImage, photoImportTestHash(hash), "image/jpeg")
 	}
-	xmp := func(hash string) PhotoImportMember {
-		return photoImportTestMember(filepath.Join(root, "IMG_0001.XMP"), PhotoRoleSidecar, photoImportTestHash(hash), "application/rdf+xml")
+	xmp := func(hash string) photostore.PhotoImportMember {
+		return photoImportTestMember(filepath.Join(root, "IMG_0001.XMP"), photostore.PhotoRoleSidecar, photoImportTestHash(hash), "application/rdf+xml")
 	}
 	first, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(raw, jpg("jpg-v1"), xmp("xmp-v1")))
 	require.NoError(t, err)
@@ -481,7 +484,7 @@ func checkPhotoImportEditedSourceBecomesNewVersion(t *testing.T, open func(*test
 	require.NoError(t, err)
 	assert.True(t, edited.Added)
 	editedJPEGGroup := photoImportTestGroup(raw, jpg("jpg-v2"), xmp("xmp-v2"))
-	editedJPEGGroup.CaptureIdentities = map[string]PhotoCaptureIdentity{photoImportTestHash("jpg-v2"): captureID}
+	editedJPEGGroup.CaptureIdentities = map[string]photostore.PhotoCaptureIdentity{photoImportTestHash("jpg-v2"): captureID}
 	_, err = s.IngestPhotoGroup(ctx, run, editedJPEGGroup)
 	require.NoError(t, err)
 
@@ -490,9 +493,9 @@ func checkPhotoImportEditedSourceBecomesNewVersion(t *testing.T, open func(*test
 	for _, file := range asset.Files {
 		roles[file.Role]++
 	}
-	assert.Equal(t, map[string]int{PhotoRoleRAW: 1, PhotoRoleImage: 1, PhotoRoleSidecar: 1}, roles)
+	assert.Equal(t, map[string]int{photostore.PhotoRoleRAW: 1, photostore.PhotoRoleImage: 1, photostore.PhotoRoleSidecar: 1}, roles)
 	var files int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes WHERE kind='file'`).Scan(&files))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes WHERE kind='file'`).Scan(&files))
 	assert.Equal(t, 3, files)
 	current, err := s.NodeByID(ctx, sidecar.ID)
 	require.NoError(t, err)
@@ -516,17 +519,17 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 		run, err := s.BeginIngest(ctx, "photo-import", card)
 		require.NoError(t, err)
 
-		card1 := photoImportTestMember(path, PhotoRoleImage, photoImportTestHash("card-1-jpg"), "image/jpeg")
+		card1 := photoImportTestMember(path, photostore.PhotoRoleImage, photoImportTestHash("card-1-jpg"), "image/jpeg")
 		first, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(card1))
 		require.NoError(t, err)
 		require.True(t, first.Added)
 		publishTestPhotoCaptureMetadata(t, s, card1.BlobHash, extractor, "2025-01-10T09:00:00", "Canon", "Canon EOS R5", "BODY-1")
 
 		// Different capture time from the same camera on a reused memory card creates a new photo.
-		card2 := photoImportTestMember(path, PhotoRoleImage, photoImportTestHash("card-2-jpg"), "image/jpeg")
+		card2 := photoImportTestMember(path, photostore.PhotoRoleImage, photoImportTestHash("card-2-jpg"), "image/jpeg")
 		card2ID := publishTestPhotoCaptureMetadata(t, nil, card2.BlobHash, extractor, "2025-02-15T14:30:00", "Canon", "Canon EOS R5", "BODY-1")
 		card2Group := photoImportTestGroup(card2)
-		card2Group.CaptureIdentities = map[string]PhotoCaptureIdentity{card2.BlobHash: card2ID}
+		card2Group.CaptureIdentities = map[string]photostore.PhotoCaptureIdentity{card2.BlobHash: card2ID}
 		second, err := s.IngestPhotoGroup(ctx, run, card2Group)
 		require.NoError(t, err)
 		require.True(t, second.Added)
@@ -551,15 +554,15 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 		assert.Equal(t, second.Nodes[0].ID, rerunCard2.Nodes[0].ID)
 
 		// Editing card 2's photo in place (same capture time and camera) updates card 2 and leaves card 1 untouched.
-		card2Edited := photoImportTestMember(path, PhotoRoleImage, photoImportTestHash("card-2-jpg-edited"), "image/jpeg")
-		candidates, err := s.PhotoImportChangedSourceCandidates(ctx, []PhotoImportMember{card2Edited}, extractor)
+		card2Edited := photoImportTestMember(path, photostore.PhotoRoleImage, photoImportTestHash("card-2-jpg-edited"), "image/jpeg")
+		candidates, err := s.PhotoImportChangedSourceCandidates(ctx, []photostore.PhotoImportMember{card2Edited}, extractor)
 		require.NoError(t, err)
 		assert.Equal(t, []int{0}, candidates.Incoming)
 		require.Len(t, candidates.Prior, 1, "only stale-extractor prior blob needs on-demand extraction")
 		assert.Equal(t, card2.BlobHash, candidates.Prior[0].SourceSHA256)
 
 		card2EditGroup := photoImportTestGroup(card2Edited)
-		card2EditGroup.CaptureIdentities = map[string]PhotoCaptureIdentity{card2Edited.BlobHash: card2ID}
+		card2EditGroup.CaptureIdentities = map[string]photostore.PhotoCaptureIdentity{card2Edited.BlobHash: card2ID}
 		editedSecond, err := s.IngestPhotoGroup(ctx, run, card2EditGroup)
 		require.NoError(t, err)
 		assert.True(t, editedSecond.Added)
@@ -579,16 +582,16 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 		run, err := s.BeginIngest(ctx, "photo-import", card)
 		require.NoError(t, err)
 
-		card1 := photoImportTestMember(path, PhotoRoleImage, photoImportTestHash("subsec-1"), "image/jpeg")
+		card1 := photoImportTestMember(path, photostore.PhotoRoleImage, photoImportTestHash("subsec-1"), "image/jpeg")
 		first, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(card1))
 		require.NoError(t, err)
 		publishTestPhotoCaptureMetadata(t, s, card1.BlobHash, extractor, "2025-01-10T09:00:00.25", "Canon", "Canon EOS R5", "BODY-1")
 
 		// Equivalent subsecond precision (.25 vs .250) with the same camera is treated as an edit.
-		sameSubsec := photoImportTestMember(path, PhotoRoleImage, photoImportTestHash("subsec-1-edit"), "image/jpeg")
+		sameSubsec := photoImportTestMember(path, photostore.PhotoRoleImage, photoImportTestHash("subsec-1-edit"), "image/jpeg")
 		sameSubsecID := publishTestPhotoCaptureMetadata(t, nil, sameSubsec.BlobHash, extractor, "2025-01-10T09:00:00.250", "CANON", "canon eos r5", "BODY-1")
 		sameSubsecGroup := photoImportTestGroup(sameSubsec)
-		sameSubsecGroup.CaptureIdentities = map[string]PhotoCaptureIdentity{sameSubsec.BlobHash: sameSubsecID}
+		sameSubsecGroup.CaptureIdentities = map[string]photostore.PhotoCaptureIdentity{sameSubsec.BlobHash: sameSubsecID}
 		edited, err := s.IngestPhotoGroup(ctx, run, sameSubsecGroup)
 		require.NoError(t, err)
 		assert.Equal(t, first.Nodes[0].ID, edited.Nodes[0].ID)
@@ -597,7 +600,7 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 		for _, tc := range []struct {
 			name string
 			hash string
-			id   PhotoCaptureIdentity
+			id   photostore.PhotoCaptureIdentity
 		}{
 			{
 				name: "different subseconds",
@@ -635,9 +638,9 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 				id:   publishTestPhotoCaptureMetadata(t, nil, photoImportTestHash("no-time"), extractor, "", "Canon", "Canon EOS R5", "BODY-1"),
 			},
 		} {
-			member := photoImportTestMember(path, PhotoRoleImage, photoImportTestHash(tc.hash), "image/jpeg")
+			member := photoImportTestMember(path, photostore.PhotoRoleImage, photoImportTestHash(tc.hash), "image/jpeg")
 			group := photoImportTestGroup(member)
-			group.CaptureIdentities = map[string]PhotoCaptureIdentity{member.BlobHash: tc.id}
+			group.CaptureIdentities = map[string]photostore.PhotoCaptureIdentity{member.BlobHash: tc.id}
 			res, err := s.IngestPhotoGroup(ctx, run, group)
 			require.NoError(t, err, tc.name)
 			assert.True(t, res.Added, tc.name)
@@ -649,9 +652,9 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 	t.Run("docbank_edit_survives_another_card", func(t *testing.T) {
 		s := open(t)
 		path := filepath.Join(t.TempDir(), "IMG_0001.JPG")
-		card := func(hash string) PhotoImportGroup {
-			group := photoImportTestGroup(photoImportTestMember(path, PhotoRoleImage, fakeHash(hash), "image/jpeg"))
-			group.CaptureIdentities = map[string]PhotoCaptureIdentity{
+		card := func(hash string) photostore.PhotoImportGroup {
+			group := photoImportTestGroup(photoImportTestMember(path, photostore.PhotoRoleImage, fakeHash(hash), "image/jpeg"))
+			group.CaptureIdentities = map[string]photostore.PhotoCaptureIdentity{
 				fakeHash("a"): {CaptureSortKey: "2025-01-10", CameraModel: "synthetic"}, fakeHash("crop"): {CaptureSortKey: "2025-01-10", CameraModel: "synthetic"},
 				fakeHash("b"): {CaptureSortKey: "2025-02-15", CameraModel: "synthetic"},
 			}
@@ -666,7 +669,7 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 	})
 
 	t.Run("maker_alone_is_not_a_camera", func(t *testing.T) {
-		assert.False(t, PhotoCaptureIdentity{CaptureSortKey: "2025-01-10T09:00:00", CameraMake: "canon"}.Complete())
+		assert.False(t, photostore.PhotoCaptureIdentity{CaptureSortKey: "2025-01-10T09:00:00", CameraMake: "canon"}.Complete())
 	})
 
 	t.Run("paired_raw_jpeg_xmp_reuse", func(t *testing.T) {
@@ -679,9 +682,9 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 		jpgPath := filepath.Join(pairedDir, "DSC_0001.JPG")
 		xmpPath := filepath.Join(pairedDir, "DSC_0001.XMP")
 
-		shot1RAW := photoImportTestMember(rawPath, PhotoRoleRAW, photoImportTestHash("shot1-raw"), "image/x-sony-arw")
-		shot1JPG := photoImportTestMember(jpgPath, PhotoRoleImage, photoImportTestHash("shot1-jpg"), "image/jpeg")
-		shot1XMP := photoImportTestMember(xmpPath, PhotoRoleSidecar, photoImportTestHash("shot1-xmp"), "application/rdf+xml")
+		shot1RAW := photoImportTestMember(rawPath, photostore.PhotoRoleRAW, photoImportTestHash("shot1-raw"), "image/x-sony-arw")
+		shot1JPG := photoImportTestMember(jpgPath, photostore.PhotoRoleImage, photoImportTestHash("shot1-jpg"), "image/jpeg")
+		shot1XMP := photoImportTestMember(xmpPath, photostore.PhotoRoleSidecar, photoImportTestHash("shot1-xmp"), "application/rdf+xml")
 		shot1, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(shot1RAW, shot1JPG, shot1XMP))
 		require.NoError(t, err)
 		require.Len(t, shot1.Asset.Files, 3)
@@ -689,11 +692,11 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 		publishTestPhotoCaptureMetadata(t, s, shot1JPG.BlobHash, extractor, "2025-03-01T10:00:00", "SONY", "ILCE-7M4", "")
 
 		shot2ID := publishTestPhotoCaptureMetadata(t, nil, photoImportTestHash("shot2"), extractor, "2025-04-01T10:00:00", "SONY", "ILCE-7M4", "")
-		shot2RAW := photoImportTestMember(rawPath, PhotoRoleRAW, photoImportTestHash("shot2-raw"), "image/x-sony-arw")
-		shot2JPG := photoImportTestMember(jpgPath, PhotoRoleImage, photoImportTestHash("shot2-jpg"), "image/jpeg")
-		shot2XMP := photoImportTestMember(xmpPath, PhotoRoleSidecar, photoImportTestHash("shot2-xmp"), "application/rdf+xml")
+		shot2RAW := photoImportTestMember(rawPath, photostore.PhotoRoleRAW, photoImportTestHash("shot2-raw"), "image/x-sony-arw")
+		shot2JPG := photoImportTestMember(jpgPath, photostore.PhotoRoleImage, photoImportTestHash("shot2-jpg"), "image/jpeg")
+		shot2XMP := photoImportTestMember(xmpPath, photostore.PhotoRoleSidecar, photoImportTestHash("shot2-xmp"), "application/rdf+xml")
 		shot2Group := photoImportTestGroup(shot2RAW, shot2JPG, shot2XMP)
-		shot2Group.CaptureIdentities = map[string]PhotoCaptureIdentity{shot2RAW.BlobHash: shot2ID, shot2JPG.BlobHash: shot2ID}
+		shot2Group.CaptureIdentities = map[string]photostore.PhotoCaptureIdentity{shot2RAW.BlobHash: shot2ID, shot2JPG.BlobHash: shot2ID}
 		shot2, err := s.IngestPhotoGroup(ctx, run, shot2Group)
 		require.NoError(t, err)
 		assert.True(t, shot2.Added)
@@ -709,10 +712,10 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 
 		// Even an identical-bytes XMP on a 3rd card stays attached to the 3rd photo rather than stealing shot 1's sidecar.
 		shot3ID := publishTestPhotoCaptureMetadata(t, nil, photoImportTestHash("shot3"), extractor, "2025-05-01T10:00:00", "SONY", "ILCE-7M4", "")
-		shot3RAW := photoImportTestMember(rawPath, PhotoRoleRAW, photoImportTestHash("shot3-raw"), "image/x-sony-arw")
-		shot3XMP := photoImportTestMember(xmpPath, PhotoRoleSidecar, shot1XMP.BlobHash, "application/rdf+xml")
+		shot3RAW := photoImportTestMember(rawPath, photostore.PhotoRoleRAW, photoImportTestHash("shot3-raw"), "image/x-sony-arw")
+		shot3XMP := photoImportTestMember(xmpPath, photostore.PhotoRoleSidecar, shot1XMP.BlobHash, "application/rdf+xml")
 		shot3Group := photoImportTestGroup(shot3RAW, shot3XMP)
-		shot3Group.CaptureIdentities = map[string]PhotoCaptureIdentity{shot3RAW.BlobHash: shot3ID}
+		shot3Group.CaptureIdentities = map[string]photostore.PhotoCaptureIdentity{shot3RAW.BlobHash: shot3ID}
 		shot3, err := s.IngestPhotoGroup(ctx, run, shot3Group)
 		require.NoError(t, err)
 		assert.True(t, shot3.Added)
@@ -727,7 +730,7 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 		assert.Equal(t, shot3.Nodes[1].ID, again.Nodes[1].ID)
 
 		// Editing shot 2's XMP while re-importing shot 2 updates shot 2's sidecar and leaves shot 1's sidecar untouched.
-		shot2XMPEdited := photoImportTestMember(xmpPath, PhotoRoleSidecar, photoImportTestHash("shot2-xmp-v2"), "application/rdf+xml")
+		shot2XMPEdited := photoImportTestMember(xmpPath, photostore.PhotoRoleSidecar, photoImportTestHash("shot2-xmp-v2"), "application/rdf+xml")
 		updatedShot2, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(shot2RAW, shot2JPG, shot2XMPEdited))
 		require.NoError(t, err)
 		assert.True(t, updatedShot2.Added)
@@ -752,9 +755,9 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 		dir := filepath.Join(t.TempDir(), "multi")
 		run, err := s.BeginIngest(ctx, "photo-import", dir)
 		require.NoError(t, err)
-		arw := photoImportTestMember(filepath.Join(dir, "IMG_0001.ARW"), PhotoRoleRAW, photoImportTestHash("multi-arw"), "image/x-sony-arw")
-		dng := photoImportTestMember(filepath.Join(dir, "IMG_0001.DNG"), PhotoRoleRAW, photoImportTestHash("multi-dng"), "image/x-adobe-dng")
-		xmp := photoImportTestMember(filepath.Join(dir, "IMG_0001.XMP"), PhotoRoleSidecar, photoImportTestHash("multi-xmp-v1"), "application/rdf+xml")
+		arw := photoImportTestMember(filepath.Join(dir, "IMG_0001.ARW"), photostore.PhotoRoleRAW, photoImportTestHash("multi-arw"), "image/x-sony-arw")
+		dng := photoImportTestMember(filepath.Join(dir, "IMG_0001.DNG"), photostore.PhotoRoleRAW, photoImportTestHash("multi-dng"), "image/x-adobe-dng")
+		xmp := photoImportTestMember(filepath.Join(dir, "IMG_0001.XMP"), photostore.PhotoRoleSidecar, photoImportTestHash("multi-xmp-v1"), "application/rdf+xml")
 
 		first, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(arw, xmp))
 		require.NoError(t, err)
@@ -764,7 +767,7 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 		second, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(arw, dng, xmp))
 		require.NoError(t, err)
 		require.NotNil(t, second.Ambiguity)
-		assert.Equal(t, PhotoImportMultipleRAW, second.Ambiguity.Reason)
+		assert.Equal(t, photostore.PhotoImportMultipleRAW, second.Ambiguity.Reason)
 
 		// Repeating the ambiguous group with unchanged files skips and keeps the existing sidecar.
 		third, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(arw, dng, xmp))
@@ -782,7 +785,7 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 		assert.Equal(t, sidecarID, thirdCreateOnly.Nodes[2].ID)
 
 		// Editing the XMP updates the photo's existing sidecar rather than creating an unattached copy.
-		xmpEdited := photoImportTestMember(filepath.Join(dir, "IMG_0001.XMP"), PhotoRoleSidecar, photoImportTestHash("multi-xmp-v2"), "application/rdf+xml")
+		xmpEdited := photoImportTestMember(filepath.Join(dir, "IMG_0001.XMP"), photostore.PhotoRoleSidecar, photoImportTestHash("multi-xmp-v2"), "application/rdf+xml")
 		edited, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(arw, dng, xmpEdited))
 		require.NoError(t, err)
 		assert.True(t, edited.Added)
@@ -803,19 +806,19 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 		xmpPath := filepath.Join(dir, "IMG_0001.XMP")
 
 		// Card 1 is ambiguous (ARW+DNG+XMP), leaving its XMP unattached.
-		c1ARW := photoImportTestMember(arwPath, PhotoRoleRAW, photoImportTestHash("u1-arw"), "image/x-sony-arw")
-		c1DNG := photoImportTestMember(dngPath, PhotoRoleRAW, photoImportTestHash("u1-dng"), "image/x-adobe-dng")
-		c1XMP := photoImportTestMember(xmpPath, PhotoRoleSidecar, photoImportTestHash("u1-xmp"), "application/rdf+xml")
+		c1ARW := photoImportTestMember(arwPath, photostore.PhotoRoleRAW, photoImportTestHash("u1-arw"), "image/x-sony-arw")
+		c1DNG := photoImportTestMember(dngPath, photostore.PhotoRoleRAW, photoImportTestHash("u1-dng"), "image/x-adobe-dng")
+		c1XMP := photoImportTestMember(xmpPath, photostore.PhotoRoleSidecar, photoImportTestHash("u1-xmp"), "application/rdf+xml")
 		c1, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(c1ARW, c1DNG, c1XMP))
 		require.NoError(t, err)
 		require.NotNil(t, c1.Ambiguity)
 		unattachedXMPID := c1.Nodes[2].ID
 		_, err = s.PhotoAssetForNode(ctx, unattachedXMPID)
-		require.ErrorIs(t, err, ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 		publishTestPhotoCaptureMetadata(t, s, c1ARW.BlobHash, extractor, "2025-06-01T10:00:00", "SONY", "ILCE-7M4", "")
 
 		// Editing the unattached XMP while rescanning Card 1 updates the single unattached file in place.
-		c1XMPEdited := photoImportTestMember(xmpPath, PhotoRoleSidecar, photoImportTestHash("u1-xmp-v2"), "application/rdf+xml")
+		c1XMPEdited := photoImportTestMember(xmpPath, photostore.PhotoRoleSidecar, photoImportTestHash("u1-xmp-v2"), "application/rdf+xml")
 		c1Edit, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(c1ARW, c1DNG, c1XMPEdited))
 		require.NoError(t, err)
 		assert.True(t, c1Edit.Added)
@@ -825,11 +828,11 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 		assert.Equal(t, c1XMPEdited.BlobHash, updatedUnattached.BlobHash)
 
 		// Card 2 has a different RAW and different XMP at the same paths.
-		c2ARW := photoImportTestMember(arwPath, PhotoRoleRAW, photoImportTestHash("u2-arw"), "image/x-sony-arw")
-		c2XMP := photoImportTestMember(xmpPath, PhotoRoleSidecar, photoImportTestHash("u2-xmp"), "application/rdf+xml")
+		c2ARW := photoImportTestMember(arwPath, photostore.PhotoRoleRAW, photoImportTestHash("u2-arw"), "image/x-sony-arw")
+		c2XMP := photoImportTestMember(xmpPath, photostore.PhotoRoleSidecar, photoImportTestHash("u2-xmp"), "application/rdf+xml")
 		c2ID := publishTestPhotoCaptureMetadata(t, nil, c2ARW.BlobHash, extractor, "2025-07-01T10:00:00", "SONY", "ILCE-7M4", "")
 		c2Group := photoImportTestGroup(c2ARW, c2XMP)
-		c2Group.CaptureIdentities = map[string]PhotoCaptureIdentity{c2ARW.BlobHash: c2ID}
+		c2Group.CaptureIdentities = map[string]photostore.PhotoCaptureIdentity{c2ARW.BlobHash: c2ID}
 		c2, err := s.IngestPhotoGroup(ctx, run, c2Group)
 		require.NoError(t, err)
 		assert.True(t, c2.Added)
@@ -842,7 +845,7 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 		require.NoError(t, err)
 		assert.Equal(t, c1XMPEdited.BlobHash, keptXMP.BlobHash)
 		_, err = s.PhotoAssetForNode(ctx, unattachedXMPID)
-		require.ErrorIs(t, err, ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 	})
 
 	t.Run("reattached_sidecar_unchanged_rescan_reports_ambiguity", func(t *testing.T) {
@@ -851,26 +854,26 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 		dir := filepath.Join(t.TempDir(), "reattached")
 		run, err := s.BeginIngest(ctx, "photo-import", dir)
 		require.NoError(t, err)
-		arw := photoImportTestMember(filepath.Join(dir, "IMG_0001.ARW"), PhotoRoleRAW, photoImportTestHash("re-arw"), "image/x-sony-arw")
-		xmp := photoImportTestMember(filepath.Join(dir, "IMG_0001.XMP"), PhotoRoleSidecar, photoImportTestHash("re-xmp"), "application/rdf+xml")
-		other := photoImportTestMember(filepath.Join(dir, "IMG_0002.JPG"), PhotoRoleImage, photoImportTestHash("re-other"), "image/jpeg")
+		arw := photoImportTestMember(filepath.Join(dir, "IMG_0001.ARW"), photostore.PhotoRoleRAW, photoImportTestHash("re-arw"), "image/x-sony-arw")
+		xmp := photoImportTestMember(filepath.Join(dir, "IMG_0001.XMP"), photostore.PhotoRoleSidecar, photoImportTestHash("re-xmp"), "application/rdf+xml")
+		other := photoImportTestMember(filepath.Join(dir, "IMG_0002.JPG"), photostore.PhotoRoleImage, photoImportTestHash("re-other"), "image/jpeg")
 
 		first, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(arw, xmp))
 		require.NoError(t, err)
 		otherRes, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(other))
 		require.NoError(t, err)
-		sidecarFile := fileByRole(first.Asset.Files, PhotoRoleSidecar)
-		_, err = s.DetachPhotoFile(ctx, first.Asset.ID, first.Asset.Revision, sidecarFile.ID, PhotoDetachOptions{})
+		sidecarFile := fileByRole(first.Asset.Files, photostore.PhotoRoleSidecar)
+		_, err = s.DetachPhotoFile(ctx, first.Asset.ID, first.Asset.Revision, sidecarFile.ID, photostore.PhotoDetachOptions{})
 		require.NoError(t, err)
-		otherImage := fileByRole(otherRes.Asset.Files, PhotoRoleImage)
-		_, err = s.AttachPhotoFile(ctx, otherRes.Asset.ID, otherRes.Asset.Revision, first.Nodes[1].ID, PhotoRoleSidecar, &otherImage.ID)
+		otherImage := fileByRole(otherRes.Asset.Files, photostore.PhotoRoleImage)
+		_, err = s.AttachPhotoFile(ctx, otherRes.Asset.ID, otherRes.Asset.Revision, first.Nodes[1].ID, photostore.PhotoRoleSidecar, &otherImage.ID)
 		require.NoError(t, err)
 
 		rescan, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(arw, xmp))
 		require.NoError(t, err)
 		assert.True(t, rescan.Skipped)
 		require.NotNil(t, rescan.Ambiguity)
-		assert.Equal(t, PhotoImportSeparatePhotos, rescan.Ambiguity.Reason)
+		assert.Equal(t, photostore.PhotoImportSeparatePhotos, rescan.Ambiguity.Reason)
 		assert.Equal(t, first.Nodes[1].ID, rescan.Nodes[1].ID)
 	})
 
@@ -883,18 +886,18 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 
 			// Simulate a vault already hit by the old bug: one node with versions [A, B]
 			// where A and B have complete, different capture identities and B is current.
-			photoA := photoImportTestMember(path, PhotoRoleImage, photoImportTestHash("swap-a"), "image/jpeg")
+			photoA := photoImportTestMember(path, photostore.PhotoRoleImage, photoImportTestHash("swap-a"), "image/jpeg")
 			first := importPhotoJob(t, s, photoImportTestGroup(photoA))
 			photoBHash := photoImportTestHash("swap-b")
 			swapped := importPhotoJob(t, s, sameCapture(photoImportTestGroup(
-				photoImportTestMember(path, PhotoRoleImage, photoBHash, "image/jpeg")), photoA.BlobHash, photoBHash))
+				photoImportTestMember(path, photostore.PhotoRoleImage, photoBHash, "image/jpeg")), photoA.BlobHash, photoBHash))
 			replaced := swapped.Nodes[0]
 			require.Equal(t, first.Nodes[0].ID, replaced.ID)
 			photoAID := publishTestPhotoCaptureMetadata(t, s, photoA.BlobHash, extractor, "2025-01-10T09:00:00", "Canon", "Canon EOS R5", "BODY-1")
 			publishTestPhotoCaptureMetadata(t, s, photoBHash, extractor, "2025-02-15T14:30:00", "Canon", "Canon EOS R5", "BODY-1")
 
 			// Candidate lookup must still include A and B so complete identities can be compared.
-			candidates, err := s.PhotoImportChangedSourceCandidates(ctx, []PhotoImportMember{photoA}, staleExtractor)
+			candidates, err := s.PhotoImportChangedSourceCandidates(ctx, []photostore.PhotoImportMember{photoA}, staleExtractor)
 			require.NoError(t, err)
 			assert.Equal(t, []int{0}, candidates.Incoming)
 			require.Len(t, candidates.Prior, 1)
@@ -902,10 +905,10 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 
 			// Mounting card A again must add A as a new photo instead of replacing current photo B.
 			remount := photoImportTestGroup(photoA)
-			remount.CaptureIdentities = map[string]PhotoCaptureIdentity{photoA.BlobHash: photoAID}
+			remount.CaptureIdentities = map[string]photostore.PhotoCaptureIdentity{photoA.BlobHash: photoAID}
 			if unreadable {
 				// The drive that holds B is away, so B can't be compared.
-				remount.CaptureIdentities[photoBHash] = PhotoCaptureIdentity{Unreadable: true}
+				remount.CaptureIdentities[photoBHash] = photostore.PhotoCaptureIdentity{Unreadable: true}
 			}
 			res := importPhotoJob(t, s, remount)
 			assert.True(t, res.Added)
@@ -930,19 +933,19 @@ func checkPhotoImportCreateOnlyPreservesGroupContent(t *testing.T, open func(*te
 	}{
 		{
 			name:         "all members changed",
-			changedRoles: []string{PhotoRoleRAW, PhotoRoleImage, PhotoRoleSidecar},
-			wantRoles:    map[string]int{PhotoRoleRAW: 1, PhotoRoleImage: 1, PhotoRoleSidecar: 1},
+			changedRoles: []string{photostore.PhotoRoleRAW, photostore.PhotoRoleImage, photostore.PhotoRoleSidecar},
+			wantRoles:    map[string]int{photostore.PhotoRoleRAW: 1, photostore.PhotoRoleImage: 1, photostore.PhotoRoleSidecar: 1},
 		},
 		{
 			name:         "sidecar changed",
-			changedRoles: []string{PhotoRoleSidecar},
-			wantRoles:    map[string]int{PhotoRoleRAW: 1, PhotoRoleImage: 1, PhotoRoleSidecar: 2},
+			changedRoles: []string{photostore.PhotoRoleSidecar},
+			wantRoles:    map[string]int{photostore.PhotoRoleRAW: 1, photostore.PhotoRoleImage: 1, photostore.PhotoRoleSidecar: 2},
 			sameAsset:    true,
 		},
 		{
 			name:         "video changed",
-			changedRoles: []string{PhotoRoleVideo},
-			wantRoles:    map[string]int{PhotoRoleVideo: 1},
+			changedRoles: []string{photostore.PhotoRoleVideo},
+			wantRoles:    map[string]int{photostore.PhotoRoleVideo: 1},
 			video:        true,
 		},
 	} {
@@ -953,18 +956,18 @@ func checkPhotoImportCreateOnlyPreservesGroupContent(t *testing.T, open func(*te
 			run, err := s.BeginIngest(ctx, "photo-import", root)
 			require.NoError(t, err)
 			group := photoImportTestGroup(
-				photoImportTestMember(filepath.Join(root, "IMG.ARW"), PhotoRoleRAW, fakeHash("raw-v1"), "image/x-sony-arw"),
-				photoImportTestMember(filepath.Join(root, "IMG.JPG"), PhotoRoleImage, fakeHash("jpg-v1"), "image/jpeg"),
-				photoImportTestMember(filepath.Join(root, "IMG.XMP"), PhotoRoleSidecar, fakeHash("xmp-v1"), "application/rdf+xml"),
+				photoImportTestMember(filepath.Join(root, "IMG.ARW"), photostore.PhotoRoleRAW, fakeHash("raw-v1"), "image/x-sony-arw"),
+				photoImportTestMember(filepath.Join(root, "IMG.JPG"), photostore.PhotoRoleImage, fakeHash("jpg-v1"), "image/jpeg"),
+				photoImportTestMember(filepath.Join(root, "IMG.XMP"), photostore.PhotoRoleSidecar, fakeHash("xmp-v1"), "application/rdf+xml"),
 			)
 			if test.video {
-				group = photoImportTestGroup(photoImportTestMember(filepath.Join(root, "IMG.MOV"), PhotoRoleVideo, fakeHash("mov-v1"), "video/quicktime"))
+				group = photoImportTestGroup(photoImportTestMember(filepath.Join(root, "IMG.MOV"), photostore.PhotoRoleVideo, fakeHash("mov-v1"), "video/quicktime"))
 			}
 			group.CreateOnly = true
 			first, err := s.IngestPhotoGroup(ctx, run, group)
 			require.NoError(t, err)
 			require.Len(t, first.Nodes, len(group.Members))
-			originals := make([]Node, len(first.Nodes))
+			originals := make([]corestore.Node, len(first.Nodes))
 			for i, node := range first.Nodes {
 				originals[i], err = s.NodeByID(ctx, node.ID)
 				require.NoError(t, err)
@@ -995,13 +998,13 @@ func checkPhotoImportCreateOnlyPreservesGroupContent(t *testing.T, open func(*te
 			}
 			asset := mustPhotoAsset(t, s, edited.Nodes[0].ID)
 			if test.video {
-				assert.Equal(t, PhotoKindVideo, asset.Kind)
+				assert.Equal(t, photostore.PhotoKindVideo, asset.Kind)
 			}
 			roles := make(map[string]int)
-			raw := fileByRole(asset.Files, PhotoRoleRAW)
+			raw := fileByRole(asset.Files, photostore.PhotoRoleRAW)
 			for _, file := range asset.Files {
 				roles[file.Role]++
-				if file.Role == PhotoRoleSidecar {
+				if file.Role == photostore.PhotoRoleSidecar {
 					require.NotNil(t, file.SidecarOfID)
 					assert.Equal(t, raw.ID, *file.SidecarOfID)
 				}
@@ -1018,8 +1021,8 @@ func checkPhotoImportEditedSourceLeavesSharedNodeAlone(t *testing.T, open func(*
 	ctx := t.Context()
 	run, err := s.BeginIngest(ctx, "photo-import", t.TempDir())
 	require.NoError(t, err)
-	first := photoImportTestMember(filepath.Join(t.TempDir(), "a", "IMG.ARW"), PhotoRoleRAW, photoImportTestHash("raw-v1"), "image/x-sony-arw")
-	second := photoImportTestMember(filepath.Join(t.TempDir(), "b", "IMG.ARW"), PhotoRoleRAW, photoImportTestHash("raw-v1"), "image/x-sony-arw")
+	first := photoImportTestMember(filepath.Join(t.TempDir(), "a", "IMG.ARW"), photostore.PhotoRoleRAW, photoImportTestHash("raw-v1"), "image/x-sony-arw")
+	second := photoImportTestMember(filepath.Join(t.TempDir(), "b", "IMG.ARW"), photostore.PhotoRoleRAW, photoImportTestHash("raw-v1"), "image/x-sony-arw")
 	original, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(first))
 	require.NoError(t, err)
 	shared, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(second))
@@ -1029,7 +1032,7 @@ func checkPhotoImportEditedSourceLeavesSharedNodeAlone(t *testing.T, open func(*
 	first.BlobHash = photoImportTestHash("raw-v2")
 	captureID := publishTestPhotoCaptureMetadata(t, s, photoImportTestHash("raw-v1"), photoImportTestHash("extractor"), "2025-01-10T09:00:00", "SONY", "ILCE-7M4", "SER-1")
 	editedGroup := photoImportTestGroup(first)
-	editedGroup.CaptureIdentities = map[string]PhotoCaptureIdentity{first.BlobHash: captureID}
+	editedGroup.CaptureIdentities = map[string]photostore.PhotoCaptureIdentity{first.BlobHash: captureID}
 	edited, err := s.IngestPhotoGroup(ctx, run, editedGroup)
 	require.NoError(t, err)
 	assert.NotEqual(t, original.Nodes[0].ID, edited.Nodes[0].ID)
@@ -1048,7 +1051,7 @@ func editImportedNode(t *testing.T, s *Store, nodeID int64, hash string) {
 }
 
 // importPhotoJob imports group as its own import job, as every real import is.
-func importPhotoJob(t *testing.T, s *Store, group PhotoImportGroup) PhotoImportResult {
+func importPhotoJob(t *testing.T, s *Store, group photostore.PhotoImportGroup) photostore.PhotoImportResult {
 	t.Helper()
 	run, err := s.BeginIngest(t.Context(), "photo-import", t.TempDir())
 	require.NoError(t, err)
@@ -1059,11 +1062,11 @@ func importPhotoJob(t *testing.T, s *Store, group PhotoImportGroup) PhotoImportR
 
 // assertImportKeeps imports group again and requires it to report every file
 // as already there, leaving each node on the given bytes and adding no file.
-func assertImportKeeps(t *testing.T, s *Store, group PhotoImportGroup, nodes []Node, hashes ...string) {
+func assertImportKeeps(t *testing.T, s *Store, group photostore.PhotoImportGroup, nodes []corestore.Node, hashes ...string) {
 	t.Helper()
 	count := func() (files, photos int) {
-		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes WHERE kind='file'`).Scan(&files))
-		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_assets`).Scan(&photos))
+		require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes WHERE kind='file'`).Scan(&files))
+		require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_assets`).Scan(&photos))
 		return files, photos
 	}
 	files, photos := count()
@@ -1111,11 +1114,11 @@ func checkPhotoImportUnchangedSourceKeepsEdit(t *testing.T, open func(*testing.T
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s := open(t)
-			source := func(folder string, createOnly bool) PhotoImportGroup {
+			source := func(folder string, createOnly bool) photostore.PhotoImportGroup {
 				group := photoImportTestGroup()
 				group.CreateOnly = createOnly
 				for _, file := range test.files {
-					kind := ClassifyPhotoSource(file)
+					kind := photostore.ClassifyPhotoSource(file)
 					group.Members = append(group.Members,
 						photoImportTestMember("browser:"+folder+"/"+file, kind.Role, fakeHash(file), kind.MediaType))
 				}
@@ -1146,31 +1149,31 @@ func checkPhotoImportUnchangedSourceKeepsEdit(t *testing.T, open func(*testing.T
 	t.Run("edited JPEG sidecar after RAW joins", func(t *testing.T) {
 		s := open(t)
 		root := t.TempDir()
-		jpg := photoImportTestMember(filepath.Join(root, "IMG.JPG"), PhotoRoleImage, fakeHash("sidecar-jpg"), "image/jpeg")
-		xmp := photoImportTestMember(filepath.Join(root, "IMG.XMP"), PhotoRoleSidecar, fakeHash("sidecar-xmp"), "application/rdf+xml")
-		raw := photoImportTestMember(filepath.Join(root, "IMG.ARW"), PhotoRoleRAW, fakeHash("sidecar-raw"), "image/x-sony-arw")
+		jpg := photoImportTestMember(filepath.Join(root, "IMG.JPG"), photostore.PhotoRoleImage, fakeHash("sidecar-jpg"), "image/jpeg")
+		xmp := photoImportTestMember(filepath.Join(root, "IMG.XMP"), photostore.PhotoRoleSidecar, fakeHash("sidecar-xmp"), "application/rdf+xml")
+		raw := photoImportTestMember(filepath.Join(root, "IMG.ARW"), photostore.PhotoRoleRAW, fakeHash("sidecar-raw"), "image/x-sony-arw")
 		first := importPhotoJob(t, s, photoImportTestGroup(jpg, xmp))
 		joined := importPhotoJob(t, s, photoImportTestGroup(jpg, raw))
 		require.Equal(t, first.Asset.ID, joined.Asset.ID)
-		jpegFile := fileByRole(joined.Asset.Files, PhotoRoleImage)
+		jpegFile := fileByRole(joined.Asset.Files, photostore.PhotoRoleImage)
 		editImportedNode(t, s, first.Nodes[1].ID, "sidecar-xmp-edit")
 
 		browser := photoImportTestGroup(
-			photoImportTestMember("browser:card/IMG.ARW", PhotoRoleRAW, fakeHash("sidecar-raw"), "image/x-sony-arw"),
-			photoImportTestMember("browser:card/IMG.JPG", PhotoRoleImage, fakeHash("sidecar-jpg"), "image/jpeg"),
-			photoImportTestMember("browser:card/IMG.XMP", PhotoRoleSidecar, fakeHash("sidecar-xmp"), "application/rdf+xml"),
+			photoImportTestMember("browser:card/IMG.ARW", photostore.PhotoRoleRAW, fakeHash("sidecar-raw"), "image/x-sony-arw"),
+			photoImportTestMember("browser:card/IMG.JPG", photostore.PhotoRoleImage, fakeHash("sidecar-jpg"), "image/jpeg"),
+			photoImportTestMember("browser:card/IMG.XMP", photostore.PhotoRoleSidecar, fakeHash("sidecar-xmp"), "application/rdf+xml"),
 		)
 		browser.CreateOnly = true
-		assertImportKeeps(t, s, browser, []Node{joined.Nodes[1], first.Nodes[0], first.Nodes[1]}, "sidecar-raw", "sidecar-jpg", "sidecar-xmp-edit")
+		assertImportKeeps(t, s, browser, []corestore.Node{joined.Nodes[1], first.Nodes[0], first.Nodes[1]}, "sidecar-raw", "sidecar-jpg", "sidecar-xmp-edit")
 		asset := mustPhotoAsset(t, s, first.Nodes[0].ID)
-		sidecar := fileByRole(asset.Files, PhotoRoleSidecar)
+		sidecar := fileByRole(asset.Files, photostore.PhotoRoleSidecar)
 		require.NotNil(t, sidecar.SidecarOfID)
 		assert.Equal(t, jpegFile.ID, *sidecar.SidecarOfID)
 	})
 	t.Run("pruned imported version retained", func(t *testing.T) {
 		s := open(t)
 		root := t.TempDir()
-		cliMember := photoImportTestMember(filepath.Join(root, "IMG.JPG"), PhotoRoleImage, fakeHash("prune-img"), "image/jpeg")
+		cliMember := photoImportTestMember(filepath.Join(root, "IMG.JPG"), photostore.PhotoRoleImage, fakeHash("prune-img"), "image/jpeg")
 		first := importPhotoJob(t, s, photoImportTestGroup(cliMember))
 		editImportedNode(t, s, first.Nodes[0].ID, "prune-img-edit")
 		current, err := s.NodeByID(t.Context(), first.Nodes[0].ID)
@@ -1182,17 +1185,17 @@ func checkPhotoImportUnchangedSourceKeepsEdit(t *testing.T, open func(*testing.T
 		require.Equal(t, first.Nodes[0].CurrentVersionID, pruned.DependencyRetained[0].ID)
 
 		assertImportKeeps(t, s, photoImportTestGroup(cliMember), first.Nodes, "prune-img-edit")
-		browser := photoImportTestGroup(photoImportTestMember("browser:card/IMG.JPG", PhotoRoleImage, fakeHash("prune-img"), "image/jpeg"))
+		browser := photoImportTestGroup(photoImportTestMember("browser:card/IMG.JPG", photostore.PhotoRoleImage, fakeHash("prune-img"), "image/jpeg"))
 		browser.CreateOnly = true
 		assertImportKeeps(t, s, browser, first.Nodes, "prune-img-edit")
 	})
 }
 
 // sameCapture says that all these bytes show the same exposure, as edits do.
-func sameCapture(group PhotoImportGroup, hashes ...string) PhotoImportGroup {
-	group.CaptureIdentities = map[string]PhotoCaptureIdentity{}
+func sameCapture(group photostore.PhotoImportGroup, hashes ...string) photostore.PhotoImportGroup {
+	group.CaptureIdentities = map[string]photostore.PhotoCaptureIdentity{}
 	for _, hash := range hashes {
-		group.CaptureIdentities[hash] = PhotoCaptureIdentity{CaptureSortKey: "2025-01-10T09:00:00", CameraModel: "synthetic"}
+		group.CaptureIdentities[hash] = photostore.PhotoCaptureIdentity{CaptureSortKey: "2025-01-10T09:00:00", CameraModel: "synthetic"}
 	}
 	return group
 }
@@ -1202,15 +1205,15 @@ func checkPhotoImportSourceChangedBackInstalls(t *testing.T, open func(*testing.
 	t.Parallel()
 	s := open(t)
 	root := t.TempDir()
-	source := func(folder, hash string) PhotoImportGroup {
-		return sameCapture(photoImportTestGroup(photoImportTestMember(filepath.Join(root, folder, "IMG.JPG"), PhotoRoleImage, fakeHash(hash), "image/jpeg")),
+	source := func(folder, hash string) photostore.PhotoImportGroup {
+		return sameCapture(photoImportTestGroup(photoImportTestMember(filepath.Join(root, folder, "IMG.JPG"), photostore.PhotoRoleImage, fakeHash(hash), "image/jpeg")),
 			fakeHash("a"), fakeHash("b"), fakeHash("crop"), fakeHash("pruned-a"), fakeHash("pruned-b"), fakeHash("pruned-c"))
 	}
 	first := importPhotoJob(t, s, source("one", "a"))
 	importPhotoJob(t, s, source("two", "a"))
 	editImportedNode(t, s, first.Nodes[0].ID, "crop")
 
-	var changed Node
+	var changed corestore.Node
 	for _, hash := range []string{"b", "a"} {
 		result := importPhotoJob(t, s, source("one", hash))
 		assert.True(t, result.Added)
@@ -1252,18 +1255,18 @@ func checkPhotoImportDuplicateRawNextToSeparateJPEGIsReported(t *testing.T, open
 	require.NoError(t, err)
 	first := filepath.Join(t.TempDir(), "first")
 	second := filepath.Join(t.TempDir(), "second")
-	raw := photoImportTestMember(filepath.Join(first, "IMG.ARW"), PhotoRoleRAW, fakeHash("same-raw"), "image/x-sony-arw")
-	jpeg := photoImportTestMember(filepath.Join(second, "IMG.JPG"), PhotoRoleImage, fakeHash("same-jpg"), "image/jpeg")
+	raw := photoImportTestMember(filepath.Join(first, "IMG.ARW"), photostore.PhotoRoleRAW, fakeHash("same-raw"), "image/x-sony-arw")
+	jpeg := photoImportTestMember(filepath.Join(second, "IMG.JPG"), photostore.PhotoRoleImage, fakeHash("same-jpg"), "image/jpeg")
 	_, err = s.IngestPhotoGroup(ctx, run, photoImportTestGroup(raw))
 	require.NoError(t, err)
 	jpegResult, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(jpeg))
 	require.NoError(t, err)
-	duplicate := photoImportTestMember(filepath.Join(second, "IMG.ARW"), PhotoRoleRAW, raw.BlobHash, raw.MediaType)
+	duplicate := photoImportTestMember(filepath.Join(second, "IMG.ARW"), photostore.PhotoRoleRAW, raw.BlobHash, raw.MediaType)
 	reported, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(duplicate, jpeg))
 	require.NoError(t, err)
 	assert.True(t, reported.Skipped)
 	require.NotNil(t, reported.Ambiguity)
-	assert.Equal(t, PhotoImportSeparatePhotos, reported.Ambiguity.Reason)
+	assert.Equal(t, photostore.PhotoImportSeparatePhotos, reported.Ambiguity.Reason)
 	jpegAsset, err := s.PhotoAssetByID(ctx, jpegResult.Asset.ID)
 	require.NoError(t, err)
 	assert.Len(t, jpegAsset.Files, 1)
@@ -1277,14 +1280,14 @@ func checkPhotoImportVideoWithSameNameJPEG(t *testing.T, open func(*testing.T) *
 	run, err := s.BeginIngest(ctx, "photo-import", t.TempDir())
 	require.NoError(t, err)
 	root := t.TempDir()
-	jpeg := photoImportTestMember(filepath.Join(root, "IMG.JPG"), PhotoRoleImage, fakeHash("jpg"), "image/jpeg")
+	jpeg := photoImportTestMember(filepath.Join(root, "IMG.JPG"), photostore.PhotoRoleImage, fakeHash("jpg"), "image/jpeg")
 	image, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(jpeg))
 	require.NoError(t, err)
-	video := photoImportTestMember(filepath.Join(root, "IMG.MOV"), PhotoRoleVideo, fakeHash("mov"), "video/quicktime")
+	video := photoImportTestMember(filepath.Join(root, "IMG.MOV"), photostore.PhotoRoleVideo, fakeHash("mov"), "video/quicktime")
 	clip, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(video))
 	require.NoError(t, err)
 	assert.NotEqual(t, image.Asset.ID, clip.Asset.ID)
-	assert.Equal(t, PhotoKindVideo, clip.Asset.Kind)
+	assert.Equal(t, photostore.PhotoKindVideo, clip.Asset.Kind)
 	assert.Len(t, clip.Asset.Files, 1)
 }
 
@@ -1298,13 +1301,13 @@ func checkPhotoImportSidecarDedupStaysWithinSourceGroup(t *testing.T, open func(
 	root := filepath.Join(t.TempDir(), "camera")
 	sidecarHash := fakeHash("shared-sidecar")
 	first, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(
-		photoImportTestMember(filepath.Join(root, "IMG_0001.ARW"), PhotoRoleRAW, fakeHash("raw-one"), "image/x-sony-arw"),
-		photoImportTestMember(filepath.Join(root, "IMG_0001.XMP"), PhotoRoleSidecar, sidecarHash, "application/rdf+xml"),
+		photoImportTestMember(filepath.Join(root, "IMG_0001.ARW"), photostore.PhotoRoleRAW, fakeHash("raw-one"), "image/x-sony-arw"),
+		photoImportTestMember(filepath.Join(root, "IMG_0001.XMP"), photostore.PhotoRoleSidecar, sidecarHash, "application/rdf+xml"),
 	))
 	require.NoError(t, err)
 	second, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(
-		photoImportTestMember(filepath.Join(root, "IMG_0002.ARW"), PhotoRoleRAW, fakeHash("raw-two"), "image/x-sony-arw"),
-		photoImportTestMember(filepath.Join(root, "IMG_0002.XMP"), PhotoRoleSidecar, sidecarHash, "application/rdf+xml"),
+		photoImportTestMember(filepath.Join(root, "IMG_0002.ARW"), photostore.PhotoRoleRAW, fakeHash("raw-two"), "image/x-sony-arw"),
+		photoImportTestMember(filepath.Join(root, "IMG_0002.XMP"), photostore.PhotoRoleSidecar, sidecarHash, "application/rdf+xml"),
 	))
 	require.NoError(t, err)
 	assert.NotEqual(t, first.Asset.ID, second.Asset.ID)
@@ -1321,18 +1324,18 @@ func checkPhotoSidecarImageTarget(t *testing.T, open func(*testing.T) *Store) {
 	require.NoError(t, err)
 	asset, err := s.PhotoAssetForNode(ctx, image.ID)
 	require.NoError(t, err)
-	_, err = s.DetachPhotoFile(ctx, asset.ID, asset.Revision, asset.Files[0].ID, PhotoDetachOptions{})
+	_, err = s.DetachPhotoFile(ctx, asset.ID, asset.Revision, asset.Files[0].ID, photostore.PhotoDetachOptions{})
 	require.NoError(t, err)
-	asset, err = s.PromotePhotoNode(ctx, image.ID, nil, PhotoRoleImage, PhotoKindPhoto)
+	asset, err = s.PromotePhotoNode(ctx, image.ID, nil, photostore.PhotoRoleImage, photostore.PhotoKindPhoto)
 	require.NoError(t, err)
 	sidecar, err := s.CreateFile(ctx, s.RootID(), "IMG.XMP", fakeHash("sidecar"), 4, "application/rdf+xml")
 	require.NoError(t, err)
-	imageFile := fileByRole(asset.Files, PhotoRoleImage)
-	asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecar.ID, PhotoRoleSidecar, &imageFile.ID)
+	imageFile := fileByRole(asset.Files, photostore.PhotoRoleImage)
+	asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecar.ID, photostore.PhotoRoleSidecar, &imageFile.ID)
 	require.NoError(t, err)
-	_, err = s.DetachPhotoFile(ctx, asset.ID, asset.Revision, imageFile.ID, PhotoDetachOptions{})
+	_, err = s.DetachPhotoFile(ctx, asset.ID, asset.Revision, imageFile.ID, photostore.PhotoDetachOptions{})
 	require.Error(t, err)
-	asset, err = s.DetachPhotoFile(ctx, asset.ID, asset.Revision, imageFile.ID, PhotoDetachOptions{ClearDependentSidecars: true})
+	asset, err = s.DetachPhotoFile(ctx, asset.ID, asset.Revision, imageFile.ID, photostore.PhotoDetachOptions{ClearDependentSidecars: true})
 	require.NoError(t, err)
 	assert.Empty(t, asset.Files)
 }
@@ -1350,9 +1353,9 @@ func TestPhotoSidecarImageLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	sidecarTwo, err := s.CreateFile(ctx, s.RootID(), "lifecycle-two.XMP", fakeHash("a3"), 4, "application/rdf+xml")
 	require.NoError(t, err)
-	asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecarOne.ID, PhotoRoleSidecar, &imageFile.ID)
+	asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecarOne.ID, photostore.PhotoRoleSidecar, &imageFile.ID)
 	require.NoError(t, err)
-	asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecarTwo.ID, PhotoRoleSidecar, &imageFile.ID)
+	asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecarTwo.ID, photostore.PhotoRoleSidecar, &imageFile.ID)
 	require.NoError(t, err)
 	require.Len(t, asset.Files, 3)
 
@@ -1364,9 +1367,9 @@ func TestPhotoSidecarImageLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, restoredAsset.Files, 3)
 
-	_, err = s.DetachPhotoFile(ctx, asset.ID, asset.Revision, imageFile.ID, PhotoDetachOptions{})
+	_, err = s.DetachPhotoFile(ctx, asset.ID, asset.Revision, imageFile.ID, photostore.PhotoDetachOptions{})
 	require.ErrorIs(t, err, vaultrecord.ErrInvalidPhotoAsset)
-	asset, err = s.DetachPhotoFile(ctx, asset.ID, asset.Revision, imageFile.ID, PhotoDetachOptions{ClearDependentSidecars: true})
+	asset, err = s.DetachPhotoFile(ctx, asset.ID, asset.Revision, imageFile.ID, photostore.PhotoDetachOptions{ClearDependentSidecars: true})
 	require.NoError(t, err)
 	assert.Empty(t, asset.Files)
 
@@ -1377,7 +1380,7 @@ func TestPhotoSidecarImageLifecycle(t *testing.T) {
 	purgeFile := purgeAsset.Files[0]
 	purgeSidecar, err := s.CreateFile(ctx, s.RootID(), "purge.XMP", fakeHash("b2"), 4, "application/rdf+xml")
 	require.NoError(t, err)
-	purgeAsset, err = s.AttachPhotoFile(ctx, purgeAsset.ID, purgeAsset.Revision, purgeSidecar.ID, PhotoRoleSidecar, &purgeFile.ID)
+	purgeAsset, err = s.AttachPhotoFile(ctx, purgeAsset.ID, purgeAsset.Revision, purgeSidecar.ID, photostore.PhotoRoleSidecar, &purgeFile.ID)
 	require.NoError(t, err)
 	_, err = s.TrashPhotoAsset(ctx, purgeAsset.ID, purgeAsset.Revision)
 	require.NoError(t, err)
@@ -1387,7 +1390,7 @@ func TestPhotoSidecarImageLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, purgedAsset.Files)
 	_, err = s.NodeByID(ctx, purgeSidecar.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func checkPhotoImportNodeStates(t *testing.T, open func(*testing.T) *Store) {
@@ -1414,7 +1417,7 @@ func checkPhotoImportNodeStates(t *testing.T, open func(*testing.T) *Store) {
 	require.NotNil(t, trashedFile.TrashedAt)
 
 	group := photoImportTestGroup(photoImportTestMember(
-		filepath.Join(t.TempDir(), "state.JPG"), PhotoRoleImage, fakeHash("state-import"), "image/jpeg"))
+		filepath.Join(t.TempDir(), "state.JPG"), photostore.PhotoRoleImage, fakeHash("state-import"), "image/jpeg"))
 	group.DestinationID = s.RootID()
 	result, err := s.IngestPhotoGroup(ctx, run, group)
 	require.NoError(t, err)
@@ -1423,9 +1426,9 @@ func checkPhotoImportNodeStates(t *testing.T, open func(*testing.T) *Store) {
 	_, err = s.TrashEmpty(ctx, 0, true)
 	require.NoError(t, err)
 	_, err = s.NodeByID(ctx, directory.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.NodeByID(ctx, file.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func checkPhotoImportVersionStates(t *testing.T, open func(*testing.T) *Store) {
@@ -1457,7 +1460,7 @@ func checkPhotoImportVersionStates(t *testing.T, open func(*testing.T) *Store) {
 	require.NoError(t, err)
 	assert.True(t, receipt.Changed)
 	_, err = s.ContentVersionByID(ctx, replacement.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestPhotoImportMembershipStates(t *testing.T) {
@@ -1468,11 +1471,11 @@ func TestPhotoImportMembershipStates(t *testing.T) {
 	require.NoError(t, err)
 	automatic, err := s.PhotoAssetForNode(ctx, image.ID)
 	require.NoError(t, err)
-	assert.Equal(t, PhotoRoleImage, automatic.Files[0].Role)
+	assert.Equal(t, photostore.PhotoRoleImage, automatic.Files[0].Role)
 	excluded, err := s.SetPhotoAssetExcluded(ctx, automatic.ID, automatic.Revision, true)
 	require.NoError(t, err)
 	assert.NotNil(t, excluded.ExcludedAt)
-	explicit, err := s.PromotePhotoNode(ctx, image.ID, &excluded.Revision, PhotoRoleImage, PhotoKindPhoto)
+	explicit, err := s.PromotePhotoNode(ctx, image.ID, &excluded.Revision, photostore.PhotoRoleImage, photostore.PhotoKindPhoto)
 	require.NoError(t, err)
 	assert.Nil(t, explicit.ExcludedAt)
 
@@ -1480,24 +1483,24 @@ func TestPhotoImportMembershipStates(t *testing.T) {
 	require.NoError(t, err)
 	root := filepath.Join(t.TempDir(), "camera")
 	group := photoImportTestGroup(
-		photoImportTestMember(filepath.Join(root, "MEM.ARW"), PhotoRoleRAW, fakeHash("membership-raw"), "image/x-sony-arw"),
-		photoImportTestMember(filepath.Join(root, "MEM.JPG"), PhotoRoleImage, fakeHash("membership-jpg"), "image/jpeg"),
+		photoImportTestMember(filepath.Join(root, "MEM.ARW"), photostore.PhotoRoleRAW, fakeHash("membership-raw"), "image/x-sony-arw"),
+		photoImportTestMember(filepath.Join(root, "MEM.JPG"), photostore.PhotoRoleImage, fakeHash("membership-jpg"), "image/jpeg"),
 	)
 	group.DestinationID = s.RootID()
 	groupResult, err := s.IngestPhotoGroup(ctx, run, group)
 	require.NoError(t, err)
 	groupAsset, err := s.PhotoAssetByID(ctx, groupResult.Asset.ID)
 	require.NoError(t, err)
-	imageFile := fileByRole(groupAsset.Files, PhotoRoleImage)
+	imageFile := fileByRole(groupAsset.Files, photostore.PhotoRoleImage)
 	groupAsset, err = s.SetPhotoDisplay(ctx, groupAsset.ID, groupAsset.Revision, &imageFile.ID)
 	require.NoError(t, err)
 	preference := "raw"
-	_, err = s.SetPhotoSettings(ctx, 1, PhotoSettingsUpdate{Preference: &preference})
+	_, err = s.SetPhotoSettings(ctx, 1, photostore.PhotoSettingsUpdate{Preference: &preference})
 	require.NoError(t, err)
 	groupAsset, err = s.PhotoAssetByID(ctx, groupAsset.ID)
 	require.NoError(t, err)
 	assert.Equal(t, imageFile.ID, *groupAsset.DisplayFileID)
-	assert.Equal(t, PhotoRoleRAW, fileByRole(groupAsset.Files, PhotoRoleRAW).Role)
+	assert.Equal(t, photostore.PhotoRoleRAW, fileByRole(groupAsset.Files, photostore.PhotoRoleRAW).Role)
 }
 
 func TestPhotoImportMetadata(t *testing.T) {
@@ -1508,11 +1511,11 @@ func TestPhotoImportMetadata(t *testing.T) {
 	require.NoError(t, err)
 	camera := filepath.Join(t.TempDir(), "camera")
 	jpeg, err := source.IngestPhotoGroup(ctx, ingestRun, photoImportTestGroup(
-		photoImportTestMember(filepath.Join(camera, "IMG.JPG"), PhotoRoleImage, fakeHash("a1"), "image/jpeg")))
+		photoImportTestMember(filepath.Join(camera, "IMG.JPG"), photostore.PhotoRoleImage, fakeHash("a1"), "image/jpeg")))
 	require.NoError(t, err)
 	paired, err := source.IngestPhotoGroup(ctx, ingestRun, photoImportTestGroup(
-		photoImportTestMember(filepath.Join(camera, "IMG.ARW"), PhotoRoleRAW, fakeHash("b2"), "image/x-sony-arw"),
-		photoImportTestMember(filepath.Join(camera, "IMG.JPG"), PhotoRoleImage, fakeHash("a1"), "image/jpeg")))
+		photoImportTestMember(filepath.Join(camera, "IMG.ARW"), photostore.PhotoRoleRAW, fakeHash("b2"), "image/x-sony-arw"),
+		photoImportTestMember(filepath.Join(camera, "IMG.JPG"), photostore.PhotoRoleImage, fakeHash("a1"), "image/jpeg")))
 	require.NoError(t, err)
 	assert.Equal(t, jpeg.Asset.ID, paired.Asset.ID)
 	var exported bytes.Buffer
@@ -1530,9 +1533,9 @@ func checkPhotoImportOperationLifecycle(t *testing.T, open func(*testing.T) *Sto
 	t.Parallel()
 	s := open(t)
 	ctx := t.Context()
-	operation, err := s.CreateLocalOperation(ctx, StorageOperationKindPhotoImport, `{"source_root":"/camera","destination":"/photos"}`)
+	operation, err := s.CreateLocalOperation(ctx, processingstore.StorageOperationKindPhotoImport, `{"source_root":"/camera","destination":"/photos"}`)
 	require.NoError(t, err)
-	assert.Equal(t, StorageOperationQueued, operation.State)
+	assert.Equal(t, photostore.StorageOperationQueued, operation.State)
 	require.Error(t, s.SetStorageOperationTotal(ctx, operation.ID, 3))
 	_, err = s.ClaimStorageOperation(ctx, operation.ID)
 	require.NoError(t, err)
@@ -1541,11 +1544,11 @@ func checkPhotoImportOperationLifecycle(t *testing.T, open func(*testing.T) *Sto
 	require.NoError(t, s.NoteQueuedStorageOperation(ctx, operation.ID, "Waiting for import input"))
 	queued, err := s.StorageOperation(ctx, operation.ID)
 	require.NoError(t, err)
-	require.Equal(t, StorageOperationQueued, queued.State)
+	require.Equal(t, photostore.StorageOperationQueued, queued.State)
 	require.Equal(t, "Waiting for import input", queued.Error)
 	resumed, err := s.ClaimStorageOperation(ctx, operation.ID)
 	require.NoError(t, err)
-	require.Equal(t, StorageOperationRunning, resumed.State)
+	require.Equal(t, photostore.StorageOperationRunning, resumed.State)
 	require.Empty(t, resumed.Error)
 	require.NoError(t, s.AdvanceStorageOperation(ctx, operation.ID, "", 1, 0, 0, `{"added":1}`))
 	require.NoError(t, s.RequestStorageOperationCancel(ctx, operation.ID))
@@ -1569,7 +1572,7 @@ func checkFinalizeLocalOperationSettlesCancelRace(t *testing.T, open func(*testi
 	s := open(t)
 	ctx := t.Context()
 	start := func() string {
-		operation, err := s.CreateLocalOperation(ctx, StorageOperationKindPhotoImport, `{"source_root":"/camera","destination":"/photos"}`)
+		operation, err := s.CreateLocalOperation(ctx, processingstore.StorageOperationKindPhotoImport, `{"source_root":"/camera","destination":"/photos"}`)
 		require.NoError(t, err)
 		_, err = s.ClaimStorageOperation(ctx, operation.ID)
 		require.NoError(t, err)
@@ -1579,7 +1582,7 @@ func checkFinalizeLocalOperationSettlesCancelRace(t *testing.T, open func(*testi
 	cancelled, err := s.FinalizeLocalOperation(ctx, finalized)
 	require.NoError(t, err)
 	assert.False(t, cancelled)
-	require.ErrorIs(t, s.RequestStorageOperationCancel(ctx, finalized), ErrStorageOperationTerminal)
+	require.ErrorIs(t, s.RequestStorageOperationCancel(ctx, finalized), corestore.ErrStorageOperationTerminal)
 
 	requested := start()
 	require.NoError(t, s.RequestStorageOperationCancel(ctx, requested))
@@ -1598,10 +1601,10 @@ func checkPhotoImportRefusesAuditedVault(t *testing.T, open func(*testing.T) *St
 	seedInitialAuditAuthority(t, s, destination.ID)
 	run, err := s.BeginIngest(ctx, "photo-import", t.TempDir())
 	require.NoError(t, err)
-	group := photoImportTestGroup(photoImportTestMember(filepath.Join(t.TempDir(), "capture.JPG"), PhotoRoleImage, fakeHash("audited"), "image/jpeg"))
+	group := photoImportTestGroup(photoImportTestMember(filepath.Join(t.TempDir(), "capture.JPG"), photostore.PhotoRoleImage, fakeHash("audited"), "image/jpeg"))
 	group.DestinationID = destination.ID
 	_, err = s.IngestPhotoGroup(ctx, run, group)
-	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 }
 
 func checkPhotoImportDestinationCreatesAndReusesPath(t *testing.T, open func(*testing.T) *Store) {
@@ -1625,7 +1628,7 @@ func checkPhotoImportDestinationCreatesAndReusesPath(t *testing.T, open func(*te
 	_, err = s.CreateFile(ctx, s.RootID(), "file", fakeHash("photo-import-destination-file"), 4, "text/plain")
 	require.NoError(t, err)
 	_, err = s.EnsurePhotoImportDestination(ctx, "/file/child")
-	require.ErrorIs(t, err, ErrNotDir)
+	require.ErrorIs(t, err, corestore.ErrNotDir)
 }
 
 func checkPhotoImportDestinationRollsBackOnInvalidComponent(t *testing.T, open func(*testing.T) *Store) {
@@ -1640,7 +1643,7 @@ func checkPhotoImportDestinationRollsBackOnInvalidComponent(t *testing.T, open f
 	require.ErrorIs(t, err, vaultrecord.ErrInvalidName)
 
 	_, err = s.NodeByPath(ctx, "/rollback")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	after, err := s.NodeByID(ctx, s.RootID())
 	require.NoError(t, err)
 	assert.Equal(t, before.Revision, after.Revision)
@@ -1661,19 +1664,19 @@ func checkPhotoImportDestinationRejectsAuditedVault(t *testing.T, open func(*tes
 	require.NoError(t, err)
 
 	_, err = s.PreparePhotoImportDestination(ctx, "/audited/new/nested")
-	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 	_, err = s.EnsurePhotoImportDestination(ctx, "/audited/new/nested")
-	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 	_, err = s.NodeByPath(ctx, "/audited/new")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.NodeByPath(ctx, "/audited/new/nested")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	after, err := s.NodeByID(ctx, parent.ID)
 	require.NoError(t, err)
 	assert.Equal(t, before.Revision, after.Revision)
 }
 
-func mustPhotoAsset(t *testing.T, s *Store, nodeID int64) PhotoAsset {
+func mustPhotoAsset(t *testing.T, s *Store, nodeID int64) photostore.PhotoAsset {
 	t.Helper()
 	asset, err := s.PhotoAssetForNode(t.Context(), nodeID)
 	require.NoError(t, err)
@@ -1688,7 +1691,7 @@ func checkPreparePhotoImportDestination(t *testing.T, open func(*testing.T) *Sto
 	_, err := s.PreparePhotoImportDestination(ctx, "/")
 	require.NoError(t, err)
 	// Enter the real writer path so both engines hold their writer lock.
-	require.NoError(t, s.withStorageTx(ctx, func(*sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(ctx, func(*sql.Tx) error {
 		// A hang guard: preparation must finish while the writer remains held.
 		readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
@@ -1696,7 +1699,7 @@ func checkPreparePhotoImportDestination(t *testing.T, open func(*testing.T) *Sto
 		return err
 	}))
 	_, err = s.NodeByPath(ctx, "/missing")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.EnsurePhotoImportDestination(ctx, "/photos/existing")
 	require.NoError(t, err)
 	_, err = s.PreparePhotoImportDestination(ctx, "/photos/existing/new")
@@ -1704,7 +1707,7 @@ func checkPreparePhotoImportDestination(t *testing.T, open func(*testing.T) *Sto
 	_, err = s.CreateFile(ctx, s.RootID(), "file", fakeHash("destination-check"), 4, "text/plain")
 	require.NoError(t, err)
 	_, err = s.PreparePhotoImportDestination(ctx, "/file/child")
-	require.ErrorIs(t, err, ErrNotDir)
+	require.ErrorIs(t, err, corestore.ErrNotDir)
 	_, err = s.PreparePhotoImportDestination(ctx, "/missing/.")
 	require.ErrorIs(t, err, vaultrecord.ErrInvalidName)
 }
@@ -1717,11 +1720,11 @@ func checkBrowserPhotoDirectoryContinuation(t *testing.T, open func(*testing.T) 
 	for _, source := range []string{"first", "second"} {
 		run, err := s.BeginIngest(ctx, "photo-import", "browser: selection")
 		require.NoError(t, err)
-		member := photoImportTestMember("browser:"+source+"/preview.JPG", PhotoRoleImage, fakeHash(source), "image/jpeg")
+		member := photoImportTestMember("browser:"+source+"/preview.JPG", photostore.PhotoRoleImage, fakeHash(source), "image/jpeg")
 		_, err = s.IngestPhotoGroup(ctx, run, photoImportTestGroup(member))
 		require.NoError(t, err)
 	}
-	members := []PhotoImportMember{
+	members := []photostore.PhotoImportMember{
 		{OriginalPath: "browser:new/Card/renamed.JPG", BlobHash: fakeHash("first")},
 		{OriginalPath: "browser:new/Card/sibling.JPG", BlobHash: fakeHash("new")},
 		{OriginalPath: "browser:new/Other/independent.JPG", BlobHash: fakeHash("unmatched")},
@@ -1731,18 +1734,18 @@ func checkBrowserPhotoDirectoryContinuation(t *testing.T, open func(*testing.T) 
 	require.NoError(t, err)
 	require.Equal(t, []string{"browser:first/renamed.JPG", "browser:first/sibling.JPG", "browser:new/Other/independent.JPG", "browser:first/unhashed.JPG"}, resolved)
 	members = append(members,
-		PhotoImportMember{OriginalPath: "browser:new/Card/another.JPG", BlobHash: fakeHash("second")},
-		PhotoImportMember{OriginalPath: "browser:new/Separate/preview.JPG", BlobHash: fakeHash("first")})
+		photostore.PhotoImportMember{OriginalPath: "browser:new/Card/another.JPG", BlobHash: fakeHash("second")},
+		photostore.PhotoImportMember{OriginalPath: "browser:new/Separate/preview.JPG", BlobHash: fakeHash("first")})
 	resolved, err = s.ResolveBrowserPhotoPaths(ctx, members)
 	require.NoError(t, err)
 	require.Equal(t, []string{"browser:new/Card/renamed.JPG", "browser:new/Card/sibling.JPG", "browser:new/Other/independent.JPG", "browser:new/Card/unhashed.JPG", "browser:new/Card/another.JPG", "browser:first/preview.JPG"}, resolved)
 	// A photo edited in Docbank still lends its folder to new pictures.
 	run, err := s.BeginIngest(ctx, "photo-import", "browser: selection")
 	require.NoError(t, err)
-	edited, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(photoImportTestMember("browser:third/preview.JPG", PhotoRoleImage, fakeHash("third"), "image/jpeg")))
+	edited, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(photoImportTestMember("browser:third/preview.JPG", photostore.PhotoRoleImage, fakeHash("third"), "image/jpeg")))
 	require.NoError(t, err)
 	editImportedNode(t, s, edited.Nodes[0].ID, "third-edit")
-	resolved, err = s.ResolveBrowserPhotoPaths(ctx, []PhotoImportMember{
+	resolved, err = s.ResolveBrowserPhotoPaths(ctx, []photostore.PhotoImportMember{
 		{OriginalPath: "browser:new/Edited/preview.JPG", BlobHash: fakeHash("third")},
 		{OriginalPath: "browser:new/Edited/sibling.JPG", BlobHash: fakeHash("new")},
 	})
@@ -1751,10 +1754,10 @@ func checkBrowserPhotoDirectoryContinuation(t *testing.T, open func(*testing.T) 
 	// A photo edited through a photo checkout still lends its browser folder to new pictures.
 	run, err = s.BeginIngest(ctx, "photo-import", "browser: selection")
 	require.NoError(t, err)
-	checkedOut, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(photoImportTestMember("browser:checkout/preview.JPG", PhotoRoleImage, fakeHash("checkout"), "image/jpeg")))
+	checkedOut, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(photoImportTestMember("browser:checkout/preview.JPG", photostore.PhotoRoleImage, fakeHash("checkout"), "image/jpeg")))
 	require.NoError(t, err)
 	checkoutEditAsset(t, s, checkedOut.Asset.ID, "checkout-edit")
-	resolved, err = s.ResolveBrowserPhotoPaths(ctx, []PhotoImportMember{
+	resolved, err = s.ResolveBrowserPhotoPaths(ctx, []photostore.PhotoImportMember{
 		{OriginalPath: "browser:new/Checkout/preview.JPG", BlobHash: fakeHash("checkout")},
 		{OriginalPath: "browser:new/Checkout/sibling.JPG", BlobHash: fakeHash("new")},
 	})
@@ -1763,15 +1766,15 @@ func checkBrowserPhotoDirectoryContinuation(t *testing.T, open func(*testing.T) 
 	// A genuine filesystem claim on the current version still takes priority over earlier browser history.
 	run, err = s.BeginIngest(ctx, "photo-import", "browser: selection")
 	require.NoError(t, err)
-	takenOver, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(photoImportTestMember("browser:taken-over/preview.JPG", PhotoRoleImage, fakeHash("taken-over-v1"), "image/jpeg")))
+	takenOver, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(photoImportTestMember("browser:taken-over/preview.JPG", photostore.PhotoRoleImage, fakeHash("taken-over-v1"), "image/jpeg")))
 	require.NoError(t, err)
 	editImportedNode(t, s, takenOver.Nodes[0].ID, "taken-over-v2")
 	fsRun, err := s.BeginIngest(ctx, "photo-import", "/card")
 	require.NoError(t, err)
-	fsMatch, err := s.IngestPhotoGroup(ctx, fsRun, photoImportTestGroup(photoImportTestMember("/card/taken-over.JPG", PhotoRoleImage, fakeHash("taken-over-v2"), "image/jpeg")))
+	fsMatch, err := s.IngestPhotoGroup(ctx, fsRun, photoImportTestGroup(photoImportTestMember("/card/taken-over.JPG", photostore.PhotoRoleImage, fakeHash("taken-over-v2"), "image/jpeg")))
 	require.NoError(t, err)
 	require.Equal(t, takenOver.Nodes[0].ID, fsMatch.Nodes[0].ID)
-	resolved, err = s.ResolveBrowserPhotoPaths(ctx, []PhotoImportMember{
+	resolved, err = s.ResolveBrowserPhotoPaths(ctx, []photostore.PhotoImportMember{
 		{OriginalPath: "browser:new/FS/preview.JPG", BlobHash: fakeHash("taken-over-v1")},
 		{OriginalPath: "browser:new/FS/sibling.JPG", BlobHash: fakeHash("new")},
 	})
@@ -1784,11 +1787,11 @@ func checkBrowserPhotoDirectoryContinuation(t *testing.T, open func(*testing.T) 
 	require.NoError(t, err)
 	browserRun, err := s.BeginIngest(ctx, "photo-import", "browser: selection")
 	require.NoError(t, err)
-	matched, err := s.IngestPhotoGroup(ctx, browserRun, photoImportTestGroup(photoImportTestMember("browser:from-url/preview.JPG", PhotoRoleImage, fakeHash("from-url"), "image/jpeg")))
+	matched, err := s.IngestPhotoGroup(ctx, browserRun, photoImportTestGroup(photoImportTestMember("browser:from-url/preview.JPG", photostore.PhotoRoleImage, fakeHash("from-url"), "image/jpeg")))
 	require.NoError(t, err)
 	require.Equal(t, urlNode.ID, matched.Nodes[0].ID)
 	editImportedNode(t, s, urlNode.ID, "from-url-edit")
-	resolved, err = s.ResolveBrowserPhotoPaths(ctx, []PhotoImportMember{
+	resolved, err = s.ResolveBrowserPhotoPaths(ctx, []photostore.PhotoImportMember{
 		{OriginalPath: "browser:new/URL/preview.JPG", BlobHash: fakeHash("from-url")},
 		{OriginalPath: "browser:new/URL/sibling.JPG", BlobHash: fakeHash("new")},
 	})
@@ -1798,7 +1801,7 @@ func checkBrowserPhotoDirectoryContinuation(t *testing.T, open func(*testing.T) 
 	for _, state := range []string{"hidden", "excluded"} {
 		run, err := s.BeginIngest(ctx, "photo-import", "browser: "+state)
 		require.NoError(t, err)
-		result, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(photoImportTestMember("browser:"+state+"/preview.JPG", PhotoRoleImage, fakeHash(state), "image/jpeg")))
+		result, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(photoImportTestMember("browser:"+state+"/preview.JPG", photostore.PhotoRoleImage, fakeHash(state), "image/jpeg")))
 		require.NoError(t, err)
 		if state == "hidden" {
 			require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
@@ -1807,7 +1810,7 @@ func checkBrowserPhotoDirectoryContinuation(t *testing.T, open func(*testing.T) 
 			_, err = s.SetPhotoAssetExcluded(ctx, result.Asset.ID, result.Asset.Revision, true)
 		}
 		require.NoError(t, err)
-		resolved, err = s.ResolveBrowserPhotoPaths(ctx, []PhotoImportMember{
+		resolved, err = s.ResolveBrowserPhotoPaths(ctx, []photostore.PhotoImportMember{
 			{OriginalPath: "browser:new/" + state + "/preview.JPG", BlobHash: fakeHash(state)},
 			{OriginalPath: "browser:new/" + state + "/sibling.JPG", BlobHash: fakeHash("new")},
 		})
@@ -1822,10 +1825,10 @@ func checkBrowserPhotoSizeCandidates(t *testing.T, open func(*testing.T) *Store)
 	s := open(t)
 	ctx := t.Context()
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
-	ingest := func(source, name string, size int64) PhotoImportResult {
+	ingest := func(source, name string, size int64) photostore.PhotoImportResult {
 		run, err := s.BeginIngest(ctx, "photo-import", "browser: selection")
 		require.NoError(t, err)
-		member := photoImportTestMember(source+"/"+name, PhotoRoleImage, fakeHash(name), "image/jpeg")
+		member := photoImportTestMember(source+"/"+name, photostore.PhotoRoleImage, fakeHash(name), "image/jpeg")
 		member.Size = size
 		result, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(member))
 		require.NoError(t, err)
@@ -1847,9 +1850,9 @@ func checkBrowserPhotoSizeCandidates(t *testing.T, open func(*testing.T) *Store)
 	require.NoError(t, err)
 	run, err := s.BeginIngest(ctx, "photo-import", "browser: selection")
 	require.NoError(t, err)
-	image := photoImportTestMember("browser:prior/paired.JPG", PhotoRoleImage, fakeHash("paired"), "image/jpeg")
+	image := photoImportTestMember("browser:prior/paired.JPG", photostore.PhotoRoleImage, fakeHash("paired"), "image/jpeg")
 	image.Size = 16
-	sidecar := photoImportTestMember("browser:prior/paired.JPG.xmp", PhotoRoleSidecar, fakeHash("paired-xmp"), "application/rdf+xml")
+	sidecar := photoImportTestMember("browser:prior/paired.JPG.xmp", photostore.PhotoRoleSidecar, fakeHash("paired-xmp"), "application/rdf+xml")
 	sidecar.Size = 17
 	_, err = s.IngestPhotoGroup(ctx, run, photoImportTestGroup(image, sidecar))
 	require.NoError(t, err)
@@ -1865,29 +1868,29 @@ func checkBrowserPhotoSizeCandidates(t *testing.T, open func(*testing.T) *Store)
 func checkoutEditAsset(t *testing.T, s *Store, assetID, hash string) {
 	t.Helper()
 	ctx := t.Context()
-	c, op, _, err := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{AssetIDs: []string{assetID}}, t.TempDir(), "directory-identity", 0)
+	c, op, _, err := s.CreatePhotoCheckout(ctx, photostore.PhotoCheckoutSelection{AssetIDs: []string{assetID}}, t.TempDir(), "directory-identity", 0)
 	require.NoError(t, err)
 	require.NoError(t, s.ClaimPhotoCheckout(ctx, c.ID, op.ID))
 	entries := mustCheckoutEntries(t, s, c.ID)
 	require.Len(t, entries, 1)
 	require.NoError(t, s.PublishPhotoCheckoutEntry(ctx, entries[0], func() (bool, error) { return true, nil }))
 	require.NoError(t, s.FinishPhotoCheckout(ctx, c.ID, op.ID, StorageOperationCompleted, "{}", "", time.Now().Add(time.Hour)))
-	c, op, err = s.PreparePhotoCheckoutOperation(ctx, PhotoCheckoutInspection{CheckoutID: c.ID}, StorageOperationKindPhotoCheckoutCommit)
+	c, op, err = s.PreparePhotoCheckoutOperation(ctx, photostore.PhotoCheckoutInspection{CheckoutID: c.ID}, processingstore.StorageOperationKindPhotoCheckoutCommit)
 	require.NoError(t, err)
 	_, err = s.ClaimStorageOperation(ctx, op.ID)
 	require.NoError(t, err)
-	require.NoError(t, s.CommitPhotoCheckoutEntry(ctx, c, entries[0], fakeHash(hash), 23, "image/jpeg", BlobPhysical{Encoding: "raw", StoredBytes: 23}))
+	require.NoError(t, s.CommitPhotoCheckoutEntry(ctx, c, entries[0], fakeHash(hash), 23, "image/jpeg", corestore.BlobPhysical{Encoding: "raw", StoredBytes: 23}))
 	require.NoError(t, s.FinishPhotoCheckoutOperation(ctx, c, StorageOperationCompleted, `{"files":1}`, ""))
 }
 
-func importDisplayPhoto(t *testing.T, s *Store, stem string, extensions ...string) PhotoAsset {
+func importDisplayPhoto(t *testing.T, s *Store, stem string, extensions ...string) photostore.PhotoAsset {
 	t.Helper()
 	root := t.TempDir()
 	run := mustIngestRun(t, s, "photo-import", root)
-	var members []PhotoImportMember
+	var members []photostore.PhotoImportMember
 	for _, ext := range extensions {
 		name := stem + ext
-		source := ClassifyPhotoSource(name)
+		source := photostore.ClassifyPhotoSource(name)
 		members = append(members, photoImportTestMember(filepath.Join(root, name), source.Role, browseHash(name), source.MediaType))
 	}
 	return mustIngestGroup(t, s, run, photoImportTestGroup(members...)).Asset
@@ -1897,32 +1900,32 @@ func TestPhotoImportPreviewDisplay(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	cr3 := importDisplayPhoto(t, s, "canon", ".CR3", ".jpg")
-	require.Equal(t, fileByRole(cr3.Files, PhotoRoleImage).ID, *cr3.DisplayFileID)
+	require.Equal(t, fileByRole(cr3.Files, photostore.PhotoRoleImage).ID, *cr3.DisplayFileID)
 	arw := importDisplayPhoto(t, s, "sony", ".ARW", ".jpg")
-	require.Equal(t, fileByRole(arw.Files, PhotoRoleRAW).ID, *arw.DisplayFileID)
+	require.Equal(t, fileByRole(arw.Files, photostore.PhotoRoleRAW).ID, *arw.DisplayFileID)
 	lone := importDisplayPhoto(t, s, "single", ".CR3")
 	require.Equal(t, lone.Files[0].ID, *lone.DisplayFileID)
 }
 
 func TestPhotoPreviewDisplayOrder(t *testing.T) {
 	t.Parallel()
-	files := []PhotoFile{
-		{ID: "1", Role: PhotoRoleRAW},
-		{ID: "2", Role: PhotoRoleImage, previewable: photoPreviewable("image/tiff")},
-		{ID: "3", Role: PhotoRoleImage, previewable: photoPreviewable("image/jpeg")},
+	files := []photostore.PhotoFile{
+		{ID: "1", Role: photostore.PhotoRoleRAW},
+		{ID: "2", Role: photostore.PhotoRoleImage, Previewable: photostore.PhotoPreviewable("image/tiff")},
+		{ID: "3", Role: photostore.PhotoRoleImage, Previewable: photostore.PhotoPreviewable("image/jpeg")},
 	}
-	require.Equal(t, "3", *selectPhotoDisplay(files, nil, nil).FileID)
-	require.Equal(t, "3", *selectPhotoDisplay(files[1:], nil, nil).FileID)
-	require.Equal(t, "3", *selectPhotoDisplay(files, new("image"), nil).FileID)
-	require.Equal(t, "3", *selectPhotoDisplay(files, new("raw"), nil).FileID)
-	require.Equal(t, "1", *selectPhotoDisplay(files[:2], nil, nil).FileID)
-	files = append(files, PhotoFile{ID: "4", Role: PhotoRoleRAW, previewable: true})
-	require.Equal(t, "4", *selectPhotoDisplay(files, nil, nil).FileID)
-	trashedRAW := []PhotoFile{
-		{ID: "1", Role: PhotoRoleRAW, previewable: true, trashed: true},
-		{ID: "2", Role: PhotoRoleImage, previewable: photoPreviewable("image/tiff")},
+	require.Equal(t, "3", *photostore.SelectPhotoDisplay(files, nil, nil).FileID)
+	require.Equal(t, "3", *photostore.SelectPhotoDisplay(files[1:], nil, nil).FileID)
+	require.Equal(t, "3", *photostore.SelectPhotoDisplay(files, new("image"), nil).FileID)
+	require.Equal(t, "3", *photostore.SelectPhotoDisplay(files, new("raw"), nil).FileID)
+	require.Equal(t, "1", *photostore.SelectPhotoDisplay(files[:2], nil, nil).FileID)
+	files = append(files, photostore.PhotoFile{ID: "4", Role: photostore.PhotoRoleRAW, Previewable: true})
+	require.Equal(t, "4", *photostore.SelectPhotoDisplay(files, nil, nil).FileID)
+	trashedRAW := []photostore.PhotoFile{
+		{ID: "1", Role: photostore.PhotoRoleRAW, Previewable: true, Trashed: true},
+		{ID: "2", Role: photostore.PhotoRoleImage, Previewable: photostore.PhotoPreviewable("image/tiff")},
 	}
-	require.Equal(t, "2", *selectPhotoDisplay(trashedRAW, nil, nil).FileID)
+	require.Equal(t, "2", *photostore.SelectPhotoDisplay(trashedRAW, nil, nil).FileID)
 }
 
 // checkPhotoJoiningFileFillsOnlyMissingDecisions joins a RAW to a rated JPEG by
@@ -1938,19 +1941,19 @@ func checkPhotoJoiningFileFillsOnlyMissingDecisions(t *testing.T, open func(*tes
 	edit := func(assetID, role string, patch vaultrecord.PhotoAuthoredPatch) {
 		t.Helper()
 		file := fileByRole(mustAsset(t, s, assetID).Files, role)
-		_, err := editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: file.Revision, Patch: patch}})
+		_, err := editPhotoAuthored(ctx, s, []photostore.PhotoAuthoredTarget{{FileID: file.ID, Revision: file.Revision, Patch: patch}})
 		require.NoError(t, err)
 	}
-	importJPEG := func(name string) (PhotoImportMember, string) {
+	importJPEG := func(name string) (photostore.PhotoImportMember, string) {
 		t.Helper()
-		member := photoImportTestMember(filepath.Join(root, name+".JPG"), PhotoRoleImage, fakeHash(name+"-jpg"), "image/jpeg")
+		member := photoImportTestMember(filepath.Join(root, name+".JPG"), photostore.PhotoRoleImage, fakeHash(name+"-jpg"), "image/jpeg")
 		result, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(member))
 		require.NoError(t, err)
 		return member, result.Asset.ID
 	}
-	importWithRAW := func(name string, jpg PhotoImportMember) PhotoAsset {
+	importWithRAW := func(name string, jpg photostore.PhotoImportMember) photostore.PhotoAsset {
 		t.Helper()
-		raw := photoImportTestMember(filepath.Join(root, name+".DNG"), PhotoRoleRAW, fakeHash(name+"-raw"), "image/x-adobe-dng")
+		raw := photoImportTestMember(filepath.Join(root, name+".DNG"), photostore.PhotoRoleRAW, fakeHash(name+"-raw"), "image/x-adobe-dng")
 		result, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(jpg, raw))
 		require.NoError(t, err)
 		return result.Asset
@@ -1958,11 +1961,11 @@ func checkPhotoJoiningFileFillsOnlyMissingDecisions(t *testing.T, open func(*tes
 
 	// Importing the card folder shows the RAW with every decision.
 	jpg, id := importJPEG("IMG_0001")
-	edit(id, PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Rating: new(5), Flag: new("pick"), Label: new("red"),
+	edit(id, photostore.PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Rating: new(5), Flag: new("pick"), Label: new("red"),
 		Caption: new("Harbor"), Creator: new("Ada"), Copyright: new("2026 Ada"), Rotation: new(90)})
-	rated := fileByRole(mustAsset(t, s, id).Files, PhotoRoleImage).Authored()
+	rated := fileByRole(mustAsset(t, s, id).Files, photostore.PhotoRoleImage).Authored()
 	joined := importWithRAW("IMG_0001", jpg)
-	shown := fileByRole(joined.Files, PhotoRoleRAW)
+	shown := fileByRole(joined.Files, photostore.PhotoRoleRAW)
 	require.Equal(t, shown.ID, *joined.DisplayFileID)
 	require.Equal(t, rated, shown.Authored())
 	for _, filter := range []string{`{"filters":{"rating_min":5}}`, `{"filters":{"flags":["pick"]}}`, `{"filters":{"labels":["red"]}}`} {
@@ -1970,28 +1973,28 @@ func checkPhotoJoiningFileFillsOnlyMissingDecisions(t *testing.T, open func(*tes
 	}
 
 	_, id = importJPEG("IMG_0002")
-	edit(id, PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Rating: new(5)})
+	edit(id, photostore.PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Rating: new(5)})
 	raw := mustFile(t, s, s.RootID(), "attached.cr2", fakeHash("fill-raw"), 4, "image/x-canon-cr2")
 	detachEnrolledImage(t, s, raw)
-	attached := mustAttach(t, s, id, mustAsset(t, s, id).Revision, raw.ID, PhotoRoleRAW, nil)
-	assert.Equal(t, 5, fileByRole(attached.Files, PhotoRoleRAW).Rating)
+	attached := mustAttach(t, s, id, mustAsset(t, s, id).Revision, raw.ID, photostore.PhotoRoleRAW, nil)
+	assert.Equal(t, 5, fileByRole(attached.Files, photostore.PhotoRoleRAW).Rating)
 
 	// A reattached file keeps its confirmed zero and gains the label it lacks.
-	edit(id, PhotoRoleRAW, vaultrecord.PhotoAuthoredPatch{Rating: new(0)})
+	edit(id, photostore.PhotoRoleRAW, vaultrecord.PhotoAuthoredPatch{Rating: new(0)})
 	current := mustAsset(t, s, id)
-	mustDetach(t, s, id, current.Revision, fileByRole(current.Files, PhotoRoleRAW).ID, PhotoDetachOptions{})
-	edit(id, PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Label: new("red")})
-	attached = mustAttach(t, s, id, mustAsset(t, s, id).Revision, raw.ID, PhotoRoleRAW, nil)
-	reattached := fileByRole(attached.Files, PhotoRoleRAW)
+	mustDetach(t, s, id, current.Revision, fileByRole(current.Files, photostore.PhotoRoleRAW).ID, photostore.PhotoDetachOptions{})
+	edit(id, photostore.PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Label: new("red")})
+	attached = mustAttach(t, s, id, mustAsset(t, s, id).Revision, raw.ID, photostore.PhotoRoleRAW, nil)
+	reattached := fileByRole(attached.Files, photostore.PhotoRoleRAW)
 	assert.Zero(t, reattached.Rating)
 	assert.Equal(t, "red", reattached.Label)
 
 	// An import reaches a locked hidden photo.
 	jpg, id = importJPEG("IMG_0003")
-	edit(id, PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Rating: new(4)})
+	edit(id, photostore.PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Rating: new(4)})
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
 	mustHideAsset(t, s, id, mustAsset(t, s, id).Revision, true)
-	assert.Equal(t, 4, fileByRole(importWithRAW("IMG_0003", jpg).Files, PhotoRoleRAW).Rating)
+	assert.Equal(t, 4, fileByRole(importWithRAW("IMG_0003", jpg).Files, photostore.PhotoRoleRAW).Rating)
 	checkRetentionMetadata(t, s)
 }
 
@@ -2005,12 +2008,12 @@ func checkPhotoImportCaptureTime(t *testing.T, open func(*testing.T) *Store) {
 	s := open(t)
 	run, err := s.BeginIngest(t.Context(), "photo-import", "takeout")
 	require.NoError(t, err)
-	member := func(path, hash, captured string) PhotoImportMember {
-		m := photoImportTestMember(path, PhotoRoleImage, browseHash(hash), "image/jpeg")
+	member := func(path, hash, captured string) photostore.PhotoImportMember {
+		m := photoImportTestMember(path, photostore.PhotoRoleImage, browseHash(hash), "image/jpeg")
 		m.OriginalMtime, m.CaptureTime = "2026-12-20T12:00:00Z", captured
 		return m
 	}
-	item := func(s *Store, name string) PhotoBrowseRow {
+	item := func(s *Store, name string) photostore.PhotoBrowseRow {
 		t.Helper()
 		for _, row := range browsePhotoPage(t, s, `{}`).Items {
 			if row.Name == name {
@@ -2018,7 +2021,7 @@ func checkPhotoImportCaptureTime(t *testing.T, open func(*testing.T) *Store) {
 			}
 		}
 		require.Fail(t, "photo not listed", name)
-		return PhotoBrowseRow{}
+		return photostore.PhotoBrowseRow{}
 	}
 	requireCaptured := func(s *Store, name, day string) {
 		t.Helper()
@@ -2078,7 +2081,7 @@ func TestPhotoImportCaptureTimeLocalDay(t *testing.T) { //nolint:paralleltest //
 	time.Local = location
 	s := newTestStore(t)
 	run := mustIngestRun(t, s, "photo-import", "takeout")
-	member := photoImportTestMember("/a/evening.jpg", PhotoRoleImage, browseHash("evening"), "image/jpeg")
+	member := photoImportTestMember("/a/evening.jpg", photostore.PhotoRoleImage, browseHash("evening"), "image/jpeg")
 	member.CaptureTime = "2015-07-05T01:30:00Z"
 	mustIngestGroup(t, s, run, photoImportTestGroup(member))
 	page := browsePhotoPage(t, s, `{"filters":{"capture_after":"2015-07-04","capture_before":"2015-07-05"}}`)

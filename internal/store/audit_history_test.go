@@ -6,13 +6,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func TestAuditHistoryListingErrorsIdentifyTarget(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	seedInitialAuditAuthority(t, s, s.RootID())
-	mustExec(t, s.db, `UPDATE audit_records SET record_json='invalid' WHERE kind='event'`)
+	mustExec(t, s.DB, `UPDATE audit_records SET record_json='invalid' WHERE kind='event'`)
 
 	_, err := s.AuditHistory(t.Context(), s.RootID(), 1, "")
 	require.ErrorContains(t, err, fmt.Sprintf("listing audit history for node %d", s.RootID()))
@@ -56,7 +58,7 @@ func TestAuditHistoryPagesCanonicalNodeEvents(t *testing.T) {
 	assert.Equal(t, moved.Revision, first.Items[0].ResultingNodeRevision)
 	assert.Equal(t, "node_create", first.Items[1].Kind)
 	require.NotEmpty(t, first.NextCursor)
-	require.NoError(t, ValidateAuditHistoryCursor(first.NextCursor, file.ID))
+	require.NoError(t, auditstore.ValidateAuditHistoryCursor(first.NextCursor, file.ID))
 
 	second, err := s.AuditHistory(t.Context(), file.ID, 2, first.NextCursor)
 	require.NoError(t, err)
@@ -68,7 +70,7 @@ func TestAuditHistoryPagesCanonicalNodeEvents(t *testing.T) {
 
 	all, err := s.AuditHistory(t.Context(), file.ID, 500, "")
 	require.NoError(t, err)
-	var paged []AuditEvent
+	var paged []auditstore.AuditEvent
 	cursor := ""
 	for i, event := range all.Items {
 		page, err := s.AuditHistory(t.Context(), file.ID, 1, cursor)
@@ -78,8 +80,8 @@ func TestAuditHistoryPagesCanonicalNodeEvents(t *testing.T) {
 		paged = append(paged, page.Items...)
 		wantCursor := ""
 		if i+1 < len(all.Items) {
-			wantCursor = encodeAuditHistoryCursor(auditHistoryCursor{
-				nodeID: file.ID, sequence: event.OperationSequence, ordinal: event.Ordinal, eventID: event.ID,
+			wantCursor = auditstore.EncodeAuditHistoryCursor(auditstore.AuditHistoryCursor{
+				NodeID: file.ID, Sequence: event.OperationSequence, Ordinal: event.Ordinal, EventID: event.ID,
 			})
 		}
 		require.Equal(t, wantCursor, page.NextCursor)
@@ -95,13 +97,13 @@ func TestAuditHistoryPagesCanonicalNodeEvents(t *testing.T) {
 	assert.Equal(t, file.ID, byPath.Node.ID)
 
 	_, err = s.AuditHistory(t.Context(), outside.ID, 10, "")
-	require.ErrorIs(t, err, ErrAuditNotEnrolled)
+	require.ErrorIs(t, err, corestore.ErrAuditNotEnrolled)
 	_, err = s.AuditHistory(t.Context(), file.ID, 10,
-		encodeAuditHistoryCursor(auditHistoryCursor{
-			nodeID: outside.ID, sequence: 1, ordinal: 0,
-			eventID: fakeHash("a711"),
+		auditstore.EncodeAuditHistoryCursor(auditstore.AuditHistoryCursor{
+			NodeID: outside.ID, Sequence: 1, Ordinal: 0,
+			EventID: fakeHash("a711"),
 		}))
-	require.ErrorIs(t, err, ErrInvalidAuditCursor)
+	require.ErrorIs(t, err, corestore.ErrInvalidAuditCursor)
 	require.NoError(t, s.ValidateMetadata(t.Context()))
 }
 
@@ -153,7 +155,7 @@ func TestAuditScopeHistoryPagesEveryMemberEvent(t *testing.T) {
 	assert.Greater(t, first.Total, len(first.Items))
 	require.Len(t, first.Items, 5)
 	require.NotEmpty(t, first.NextCursor)
-	require.NoError(t, ValidateAuditScopeHistoryCursor(first.NextCursor, scopeID))
+	require.NoError(t, auditstore.ValidateAuditScopeHistoryCursor(first.NextCursor, scopeID))
 	for _, event := range first.Items {
 		assert.Equal(t, scopeID, event.ScopeID)
 	}
@@ -179,7 +181,7 @@ func TestAuditScopeHistoryPagesEveryMemberEvent(t *testing.T) {
 
 	all, err := s.AuditScopeHistory(t.Context(), scopeID, 500, "")
 	require.NoError(t, err)
-	var paged []AuditEvent
+	var paged []auditstore.AuditEvent
 	cursor := ""
 	for i, event := range all.Items {
 		page, err := s.AuditScopeHistory(t.Context(), scopeID, 1, cursor)
@@ -189,8 +191,8 @@ func TestAuditScopeHistoryPagesEveryMemberEvent(t *testing.T) {
 		paged = append(paged, page.Items...)
 		wantCursor := ""
 		if i+1 < len(all.Items) {
-			wantCursor = encodeAuditScopeHistoryCursor(auditScopeHistoryCursor{
-				scopeID: scopeID, sequence: event.OperationSequence, ordinal: event.Ordinal, eventID: event.ID,
+			wantCursor = auditstore.EncodeAuditScopeHistoryCursor(auditstore.AuditScopeHistoryCursor{
+				ScopeID: scopeID, Sequence: event.OperationSequence, Ordinal: event.Ordinal, EventID: event.ID,
 			})
 		}
 		require.Equal(t, wantCursor, page.NextCursor)
@@ -200,9 +202,9 @@ func TestAuditScopeHistoryPagesEveryMemberEvent(t *testing.T) {
 
 	otherScope := "11111111-1111-4111-8111-111111111111"
 	_, err = s.AuditScopeHistory(t.Context(), otherScope, 10, "")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.AuditScopeHistory(t.Context(), otherScope, 10, first.NextCursor)
-	require.ErrorIs(t, err, ErrInvalidAuditCursor)
+	require.ErrorIs(t, err, corestore.ErrInvalidAuditCursor)
 }
 
 func TestAuditHistoryPreservesTrashAndRestoreCoordinates(t *testing.T) {
@@ -216,8 +218,8 @@ func TestAuditHistoryPreservesTrashAndRestoreCoordinates(t *testing.T) {
 	trashedPath := findAuditHistoryEvent(t, page.Items, "node_path")
 	require.NotNil(t, trashedPath.OldPath)
 	require.NotNil(t, trashedPath.NewPath)
-	assert.Equal(t, AuditPathState{Path: "/Projects/Work", State: "live"}, *trashedPath.OldPath)
-	assert.Equal(t, AuditPathState{
+	assert.Equal(t, auditstore.AuditPathState{Path: "/Projects/Work", State: "live"}, *trashedPath.OldPath)
+	assert.Equal(t, auditstore.AuditPathState{
 		Path: "@trash/known/Projects/Work", State: "trash",
 	}, *trashedPath.NewPath)
 
@@ -290,7 +292,7 @@ func TestAuditHistoryProjectsTagAndProvenanceChanges(t *testing.T) {
 	})
 }
 
-func findAuditHistoryEvent(t *testing.T, events []AuditEvent, kind string) AuditEvent {
+func findAuditHistoryEvent(t *testing.T, events []auditstore.AuditEvent, kind string) auditstore.AuditEvent {
 	t.Helper()
 	for _, event := range events {
 		if event.Kind == kind {
@@ -298,7 +300,7 @@ func findAuditHistoryEvent(t *testing.T, events []AuditEvent, kind string) Audit
 		}
 	}
 	require.FailNow(t, "audit event not found", "kind=%s", kind)
-	return AuditEvent{}
+	return auditstore.AuditEvent{}
 }
 
 func TestAuditHistoryPagesUseEventOrderIndexes(t *testing.T) {
@@ -310,10 +312,10 @@ func TestAuditHistoryPagesUseEventOrderIndexes(t *testing.T) {
 				query, index string
 				args         []any
 			}{
-				{auditScopeHistoryPageSQL, "audit_record_event_scope", []any{testAuditScopeID, 11}},
-				{auditScopeHistoryCursorPageSQL, "audit_record_event_scope", []any{testAuditScopeID, 2, 0, fakeHash("a720"), 11}},
-				{auditNodeHistoryPageSQL, "audit_record_event_node", []any{s.RootID(), 11}},
-				{auditNodeHistoryCursorPageSQL, "audit_record_event_node", []any{s.RootID(), 2, 0, fakeHash("a720"), 11}},
+				{auditstore.AuditScopeHistoryPageSQL, "audit_record_event_scope", []any{testAuditScopeID, 11}},
+				{auditstore.AuditScopeHistoryCursorPageSQL, "audit_record_event_scope", []any{testAuditScopeID, 2, 0, fakeHash("a720"), 11}},
+				{auditstore.AuditNodeHistoryPageSQL, "audit_record_event_node", []any{s.RootID(), 11}},
+				{auditstore.AuditNodeHistoryCursorPageSQL, "audit_record_event_node", []any{s.RootID(), 2, 0, fakeHash("a720"), 11}},
 			} {
 				plan := explainQueryPlan(t, s, tc.query, tc.args...)
 				assert.Contains(t, plan, "USING INDEX "+tc.index)

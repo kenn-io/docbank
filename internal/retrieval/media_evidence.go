@@ -11,7 +11,7 @@ import (
 	"sync"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -38,7 +38,7 @@ func MediaTimeSpanFromLocator(locator document.EvidenceLocatorV1) (*MediaTimeSpa
 type MediaEvidenceResolver struct {
 	blobs  MediaEvidenceBlobReader
 	mu     sync.Mutex
-	cache  map[store.SearchMediaEvidence]map[string]mediaEvidenceInput
+	cache  map[querystore.SearchMediaEvidence]map[string]mediaEvidenceInput
 	inputs int
 	bytes  int64
 }
@@ -54,10 +54,10 @@ type mediaEvidenceInput struct {
 }
 
 func NewMediaEvidenceResolver(blobs MediaEvidenceBlobReader) *MediaEvidenceResolver {
-	return &MediaEvidenceResolver{blobs: blobs, cache: make(map[store.SearchMediaEvidence]map[string]mediaEvidenceInput)}
+	return &MediaEvidenceResolver{blobs: blobs, cache: make(map[querystore.SearchMediaEvidence]map[string]mediaEvidenceInput)}
 }
 
-func (resolver *MediaEvidenceResolver) resolveInput(ctx context.Context, artifacts store.SearchMediaEvidence,
+func (resolver *MediaEvidenceResolver) resolveInput(ctx context.Context, artifacts querystore.SearchMediaEvidence,
 	inputID string,
 ) (mediaEvidenceInput, error) {
 	if err := ctx.Err(); err != nil {
@@ -107,7 +107,7 @@ func mediaEvidenceInputBytes(inputs map[string]mediaEvidenceInput) int64 {
 	return total
 }
 
-func (resolver *MediaEvidenceResolver) load(ctx context.Context, artifacts store.SearchMediaEvidence) (map[string]mediaEvidenceInput, error) {
+func (resolver *MediaEvidenceResolver) load(ctx context.Context, artifacts querystore.SearchMediaEvidence) (map[string]mediaEvidenceInput, error) {
 	if artifacts.BuildID == "" || artifacts.GenerationBlobHash == "" || artifacts.GenerationEncodedSize <= 0 ||
 		artifacts.GenerationChecksum == "" || artifacts.EvidenceFingerprint == "" ||
 		artifacts.EvidenceEncodedSize <= 0 || artifacts.InputCount <= 0 {

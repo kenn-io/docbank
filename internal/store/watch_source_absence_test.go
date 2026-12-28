@@ -6,12 +6,15 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func requireAbsence(t *testing.T, s *Store, ref string, want string) {
 	t.Helper()
 	var got string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COALESCE((SELECT absent_since FROM watch_source_absences WHERE watch_name='notes' AND source_ref=?),'')`, ref).Scan(&got))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COALESCE((SELECT absent_since FROM watch_source_absences WHERE watch_name='notes' AND source_ref=?),'')`, ref).Scan(&got))
 	require.Equal(t, want, got)
 }
 
@@ -24,32 +27,32 @@ func TestSourcePresentSearchAndCatalog(t *testing.T) {
 		seedWatchRebind(t, s, ref, ref)
 	}
 	require.NoError(t, s.ReconcileWatchSourcePresence(ctx, "notes", WatchPresenceScan{ListedDirs: []string{""}, RegularFiles: []string{"draft-0.md", "draft-2.md", "draft-4.md"}}, time.Now()))
-	hits, _, err := s.SearchPageWithOptions(ctx, "draft", 10, SearchOptions{})
+	hits, _, err := s.SearchPageWithOptions(ctx, "draft", 10, querystore.SearchOptions{})
 	require.NoError(t, err)
 	require.Len(t, hits, 5)
-	hits, _, err = s.SearchPageWithOptions(ctx, "draft", 10, SearchOptions{SourcePresent: true})
+	hits, _, err = s.SearchPageWithOptions(ctx, "draft", 10, querystore.SearchOptions{SourcePresent: true})
 	require.NoError(t, err)
 	require.Len(t, hits, 3)
-	fuzzy, _, _, err := discoverUnbudgeted(t, s, "darft", 10, SearchOptions{SourcePresent: true})
+	fuzzy, _, _, err := discoverUnbudgeted(t, s, "darft", 10, querystore.SearchOptions{SourcePresent: true})
 	require.NoError(t, err)
 	require.Len(t, fuzzy, 3)
-	q := DocumentCatalogQuery{SourcePresent: true, PageSize: 2}
-	first, err := s.ListDocuments(ctx, q, nil, DocumentCatalogTraversalNext)
+	q := querystore.DocumentCatalogQuery{SourcePresent: true, PageSize: 2}
+	first, err := s.ListDocuments(ctx, q, nil, querystore.DocumentCatalogTraversalNext)
 	require.NoError(t, err)
 	require.Equal(t, []string{"/draft-0.md", "/draft-2.md"}, documentCatalogPaths(first.Items))
 	require.False(t, first.HasPrevious)
 	require.True(t, first.HasNext)
-	next, err := s.ListDocuments(ctx, q, &first.LastPosition, DocumentCatalogTraversalNext)
+	next, err := s.ListDocuments(ctx, q, &first.LastPosition, querystore.DocumentCatalogTraversalNext)
 	require.NoError(t, err)
 	require.Equal(t, []string{"/draft-4.md"}, documentCatalogPaths(next.Items))
 	require.True(t, next.HasPrevious)
 	require.False(t, next.HasNext)
-	back, err := s.ListDocuments(ctx, q, &next.FirstPosition, DocumentCatalogTraversalPrevious)
+	back, err := s.ListDocuments(ctx, q, &next.FirstPosition, querystore.DocumentCatalogTraversalPrevious)
 	require.NoError(t, err)
 	require.Equal(t, documentCatalogPaths(first.Items), documentCatalogPaths(back.Items))
-	_, _, err = s.AcceptPush(ctx, PushSource{Name: "notes", Ref: "draft-1.md"}, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "draft-1.md", Hash: fakeHash("b2"), Size: 6, MIMEType: "text/plain"})
+	_, _, err = s.AcceptPush(ctx, photostore.PushSource{Name: "notes", Ref: "draft-1.md"}, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "draft-1.md", Hash: fakeHash("b2"), Size: 6, MIMEType: "text/plain"})
 	require.NoError(t, err)
-	hits, _, err = s.SearchPageWithOptions(ctx, "draft", 10, SearchOptions{SourcePresent: true})
+	hits, _, err = s.SearchPageWithOptions(ctx, "draft", 10, querystore.SearchOptions{SourcePresent: true})
 	require.NoError(t, err)
 	require.Len(t, hits, 4, "a push-owned node is exempt even with a marked watch cursor")
 }
@@ -60,9 +63,9 @@ func TestSourcePresentFenceCountsBeforeCap(t *testing.T) {
 	insertProcessingFenceFiles(t, s, 4096)
 	seedWatchRebind(t, s, "gone.md", "gone.md")
 	require.NoError(t, s.ReconcileWatchSourcePresence(t.Context(), "notes", WatchPresenceScan{ListedDirs: []string{""}}, time.Now()))
-	_, err := s.ResolveProcessingSourceFence(t.Context(), ProcessingSourceFenceRequest{Filters: &SearchOptions{}})
-	require.ErrorIs(t, err, ErrProcessingSourceFenceScopeTooLarge)
-	filtered, err := s.ResolveProcessingSourceFence(t.Context(), ProcessingSourceFenceRequest{Filters: &SearchOptions{SourcePresent: true}})
+	_, err := s.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{Filters: &querystore.SearchOptions{}})
+	require.ErrorIs(t, err, processingstore.ErrProcessingSourceFenceScopeTooLarge)
+	filtered, err := s.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{Filters: &querystore.SearchOptions{SourcePresent: true}})
 	require.NoError(t, err)
 	require.Equal(t, 4096, filtered.ObservedScopeCount)
 	require.Len(t, filtered.ContentVersionIDs, 4096)
@@ -143,7 +146,7 @@ func TestWatchSourceAbsenceCascadeAndRebind(t *testing.T) {
 		requireAbsence(t, s, ref, "2026-01-02T03:04:05Z")
 	}
 	mark("draft.md")
-	mustExec(t, s.db, `UPDATE watch_sources SET source_ref='moved.md' WHERE watch_name='notes'`)
+	mustExec(t, s.DB, `UPDATE watch_sources SET source_ref='moved.md' WHERE watch_name='notes'`)
 	requireAbsence(t, s, "moved.md", "2026-01-02T03:04:05Z")
 	_, err := s.RebindWatchedSource(ctx, "notes", "moved.md", "final.md", node.ID)
 	require.NoError(t, err)
@@ -158,7 +161,7 @@ func TestWatchSourceAbsenceCascadeAndRebind(t *testing.T) {
 	require.NoError(t, s.DeleteWatchSourceAbsencesExcept(ctx, []string{"other"}))
 	requireAbsence(t, s, "final.md", "")
 	mark("final.md")
-	mustExec(t, s.db, `DELETE FROM watch_sources WHERE watch_name='notes'`)
+	mustExec(t, s.DB, `DELETE FROM watch_sources WHERE watch_name='notes'`)
 	requireAbsence(t, s, "final.md", "")
 }
 

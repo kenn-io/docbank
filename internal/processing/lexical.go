@@ -5,16 +5,17 @@ package processing
 import (
 	"context"
 
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
 // LexicalGeneration identifies one complete immutable search projection.
-type LexicalGeneration = store.LexicalGeneration
+type LexicalGeneration = processingstore.LexicalGeneration
 
 type lexicalGenerationStore interface {
 	StageLexicalGeneration(
 		ctx context.Context, generationID string,
-	) (store.LexicalGeneration, error)
+	) (processingstore.LexicalGeneration, error)
 }
 
 // RebuildLexicalGeneration builds a complete unreachable FTS generation.

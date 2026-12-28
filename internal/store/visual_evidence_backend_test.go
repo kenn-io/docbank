@@ -9,7 +9,10 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pgstoretest"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func checkPreviewBatchRecipes(t *testing.T, open func(*testing.T) *Store) {
@@ -19,16 +22,16 @@ func checkPreviewBatchRecipes(t *testing.T, open func(*testing.T) *Store) {
 	ctx := t.Context()
 	var versions []string
 	recipes := make(map[string]string)
-	expected := make(map[string]map[string]VisualPreviewGeneration)
+	expected := make(map[string]map[string]processingstore.VisualPreviewGeneration)
 	for i := range 2 {
 		node := mustFile(t, s, s.RootID(), fmt.Sprintf("photo-%d.jpg", i), fakeHash(fmt.Sprintf("%02x", 0x41+i)), 12, "image/jpeg")
 		versions = append(versions, node.CurrentVersionID)
-		expected[node.CurrentVersionID] = make(map[string]VisualPreviewGeneration)
+		expected[node.CurrentVersionID] = make(map[string]processingstore.VisualPreviewGeneration)
 		for j, edge := range []int{512, 2560, 4096} {
 			recipe := visualPreviewRecipe()
 			recipe.MaxEdgePixels = edge
 			canonical := readyVisualPreviewWithRecipe(t, node.BlobHash, fakeHash("43"), 9, recipe)
-			generation, err := s.PublishVisualPreviewGeneration(ctx, node.CurrentVersionID, canonical, &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+			generation, err := s.PublishVisualPreviewGeneration(ctx, node.CurrentVersionID, canonical, &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9})
 			require.NoError(t, err)
 			if j < 2 {
 				recipes[strconv.Itoa(edge)] = generation.RecipeFingerprint
@@ -38,7 +41,7 @@ func checkPreviewBatchRecipes(t *testing.T, open func(*testing.T) *Store) {
 	}
 	// Repeated and absent versions must not add results; unrequested recipes stay out.
 	versions = append(versions, versions[0], "d7adc0ca-cfdc-4c33-a6d8-06a2b13c50bc")
-	got, err := photoPreviewGenerations(ctx, s.db, versions, recipes)
+	got, err := photostore.PhotoPreviewGenerations(ctx, s.DB, versions, recipes)
 	require.NoError(t, err)
 	require.Equal(t, expected, got)
 }
@@ -50,14 +53,14 @@ func checkVisualPreviewPublicationRollbackPostgres(t *testing.T) {
 	s := openPostgresStore(t, owner, login)
 	ctx := t.Context()
 	node := mustFile(t, s, s.RootID(), "photo.jpg", fakeHash("61"), 12, "image/jpeg")
-	physical := &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9}
+	physical := &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9}
 	first, err := s.PublishVisualPreview(ctx, node.CurrentVersionID, readyVisualPreview(t, node.BlobHash, fakeHash("62"), 9), physical)
 	require.NoError(t, err)
 	recipe := visualPreviewRecipe()
 	recipe.MaxEdgePixels = 512
 	next := readyVisualPreviewWithRecipe(t, node.BlobHash, fakeHash("63"), 9, recipe)
 	var role string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
 	role = pgx.Identifier{role}.Sanitize()
 	// Fail the head write after the output blob and generation have been inserted.
 	err = pgstoretest.RevokeColumnUpdates(ctx, setup, role, "visual_preview_heads", "generation_id", "published_at")
@@ -68,9 +71,9 @@ func checkVisualPreviewPublicationRollbackPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, first.GenerationID, view.Generation.GenerationID)
 	_, err = s.BlobInfo(ctx, fakeHash("63"))
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	var count int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM visual_preview_generations`).Scan(&count))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM visual_preview_generations`).Scan(&count))
 	require.Equal(t, 1, count)
 	_, err = setup.ExecContext(ctx, "GRANT UPDATE ON documents.visual_preview_heads TO "+role)
 	require.NoError(t, err)
@@ -103,7 +106,7 @@ func checkVisualEvidenceSnapshotsPostgres(t *testing.T) {
 					_, err = s.PruneContentVersions(ctx, node.ID, updated.Revision, VersionPruneSelector{VersionIDs: []string{versionID}}, true)
 					return err
 				}
-				generation, err := s.PublishVisualPreview(ctx, versionID, readyVisualPreview(t, node.BlobHash, fakeHash("72"), 9), &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+				generation, err := s.PublishVisualPreview(ctx, versionID, readyVisualPreview(t, node.BlobHash, fakeHash("72"), 9), &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9})
 				require.NoError(t, err)
 				read = func(reader *Store) (any, error) {
 					if operation == "preview-head" {
@@ -117,7 +120,7 @@ func checkVisualEvidenceSnapshotsPostgres(t *testing.T) {
 				require.NoError(t, publishAttachmentForTest(t, s, attachment))
 				versionID = attachment.ContentVersionID
 				mutate = func() error {
-					_, err := s.PurgeDerivatives(ctx, PurgeRequest{ContentVersionIDs: []string{versionID}})
+					_, err := s.PurgeDerivatives(ctx, processingstore.PurgeRequest{ContentVersionIDs: []string{versionID}})
 					return err
 				}
 				read = func(reader *Store) (any, error) {
@@ -129,7 +132,7 @@ func checkVisualEvidenceSnapshotsPostgres(t *testing.T) {
 			}
 			before, err := read(s)
 			require.NoError(t, err)
-			conn, err := s.db.Conn(ctx)
+			conn, err := s.DB.Conn(ctx)
 			require.NoError(t, err)
 			var cfg *pgx.ConnConfig
 			err = conn.Raw(func(raw any) error {
@@ -150,7 +153,7 @@ func checkVisualEvidenceSnapshotsPostgres(t *testing.T) {
 			}}
 			db := stdlib.OpenDB(*cfg)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
-			reader := &Store{db: db, rootID: s.rootID, vaultID: s.vaultID, postgresSchema: s.postgresSchema}
+			reader := New(&corestore.Core{DB: db, Root: s.Root, Vault: s.Vault, PostgresSchema: s.PostgresSchema})
 			during, err := read(reader)
 			require.NoError(t, mutationErr)
 			require.True(t, changed)
@@ -161,7 +164,7 @@ func checkVisualEvidenceSnapshotsPostgres(t *testing.T) {
 				require.NoError(t, err)
 				require.Empty(t, after)
 			} else {
-				require.ErrorIs(t, err, ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 			}
 		})
 	}

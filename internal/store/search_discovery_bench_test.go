@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"fmt"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/querystore"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -23,7 +25,7 @@ func benchmarkDiscoveryFixture(b *testing.B, count int) (*Store, int64, int64, i
 			b.Error(err)
 		}
 	})
-	tx, err := s.writeDB.BeginTx(b.Context(), nil)
+	tx, err := s.WriteDB.BeginTx(b.Context(), nil)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -68,7 +70,7 @@ func benchmarkDiscoveryFixture(b *testing.B, count int) (*Store, int64, int64, i
 	return s, scope, target, deepTarget
 }
 
-var benchmarkDiscoveryHits []SearchHit
+var benchmarkDiscoveryHits []querystore.SearchHit
 
 func BenchmarkSearchDiscovery(b *testing.B) {
 	for _, size := range []int{1000, 10000, 50000} {
@@ -77,28 +79,28 @@ func BenchmarkSearchDiscovery(b *testing.B) {
 			ctx := b.Context()
 			// Core recall oracles isolate semantics from scheduling. Timed calls
 			// below still use the public 200 ms budget and report actual recall.
-			deps := s.discoveryDependencies()
-			deps.budget = context.WithCancel
-			discover := func(query string, limit int, opts SearchOptions) ([]SearchHit, bool, FuzzyReceipt, error) {
-				return s.searchDiscoveryPage(ctx, query, limit, opts, deps)
+			deps := s.DiscoveryDependencies()
+			deps.Budget = context.WithCancel
+			discover := func(query string, limit int, opts querystore.SearchOptions) ([]querystore.SearchHit, bool, querystore.FuzzyReceipt, error) {
+				return s.DiscoverySearchPage(ctx, query, limit, opts, deps)
 			}
-			ordinary, oldTr, err := s.SearchPageWithOptions(ctx, "ordinary", 10, SearchOptions{})
+			ordinary, oldTr, err := s.SearchPageWithOptions(ctx, "ordinary", 10, querystore.SearchOptions{})
 			if err != nil {
 				b.Fatal(err)
 			}
-			exact, tr, r, err := discover("ordinary", 10, SearchOptions{})
+			exact, tr, r, err := discover("ordinary", 10, querystore.SearchOptions{})
 			if err != nil {
 				b.Fatal(err)
 			}
 			if !reflect.DeepEqual(ordinary, exact) || tr != oldTr || r.Status != "not_run" {
 				b.Fatal("ordinary/exact-page identity changed")
 			}
-			scopedHits, _, scopedReceipt, scopedErr := discover("invocie", 100, SearchOptions{UnderNodeID: scope})
+			scopedHits, _, scopedReceipt, scopedErr := discover("invocie", 100, querystore.SearchOptions{UnderNodeID: scope})
 			if scopedErr != nil || scopedReceipt.Status != "complete" || len(scopedHits) != 25 {
 				b.Fatalf("scoped invoice oracle: hits=%d receipt=%+v error=%v", len(scopedHits), scopedReceipt, scopedErr)
 			}
 			if size == 1000 {
-				common, _, coverage, err := discover("invocie", size, SearchOptions{})
+				common, _, coverage, err := discover("invocie", size, querystore.SearchOptions{})
 				if err != nil || coverage.Status != "complete" || len(common) != size-53 {
 					b.Fatalf("uncapped common-prefix oracle: hits=%d expected=%d receipt=%+v error=%v", len(common), size-53, coverage, err)
 				}
@@ -108,7 +110,7 @@ func BenchmarkSearchDiscovery(b *testing.B) {
 			}
 			for _, tc := range []struct {
 				name, query         string
-				opts                SearchOptions
+				opts                querystore.SearchOptions
 				ordinary, selective bool
 				targetID            int64
 			}{
@@ -117,8 +119,8 @@ func BenchmarkSearchDiscovery(b *testing.B) {
 				{name: "selective", query: "zreprot", selective: true},
 				{name: "common-prefix", query: "invocie"},
 				{name: "path", query: "cases/scoped/zreprot", selective: true},
-				{name: "scoped", query: "zreprot", opts: SearchOptions{UnderNodeID: scope}, selective: true},
-				{name: "scoped-common", query: "invocie", opts: SearchOptions{UnderNodeID: scope}},
+				{name: "scoped", query: "zreprot", opts: querystore.SearchOptions{UnderNodeID: scope}, selective: true},
+				{name: "scoped-common", query: "invocie", opts: querystore.SearchOptions{UnderNodeID: scope}},
 				{name: "deep-path", query: "deep-19/dreprot", selective: true, targetID: deepTarget},
 			} {
 				b.Run(tc.name, func(b *testing.B) {
@@ -195,7 +197,7 @@ func BenchmarkSearchDiscovery(b *testing.B) {
 }
 
 func BenchmarkFuzzy(b *testing.B) {
-	q, err := parseFuzzyQuery("invocie")
+	q, err := querystore.ParseFuzzyQuery("invocie")
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -203,14 +205,14 @@ func BenchmarkFuzzy(b *testing.B) {
 	b.ReportAllocs()
 	for range b.N {
 		for _, c := range candidates {
-			_, _ = matchFuzzyComponents(q, []string{c})
+			_, _ = querystore.MatchFuzzyComponents(q, []string{c})
 		}
 	}
 }
 
 func benchmarkDiscoveryPlan(b *testing.B, s *Store) {
 	b.Helper()
-	rows, err := s.db.QueryContext(b.Context(), `EXPLAIN QUERY PLAN SELECT n.id FROM `+nodeFrom+` JOIN nodes_fts ON nodes_fts.rowid=n.id WHERE nodes_fts MATCH ? AND n.trashed_at IS NULL AND n.parent_id IS NOT NULL ORDER BY n.id LIMIT 2049`, `"i"*`)
+	rows, err := s.DB.QueryContext(b.Context(), `EXPLAIN QUERY PLAN SELECT n.id FROM `+corestore.NodeFrom+` JOIN nodes_fts ON nodes_fts.rowid=n.id WHERE nodes_fts MATCH ? AND n.trashed_at IS NULL AND n.parent_id IS NOT NULL ORDER BY n.id LIMIT 2049`, `"i"*`)
 	if err != nil {
 		b.Fatal(err)
 	}

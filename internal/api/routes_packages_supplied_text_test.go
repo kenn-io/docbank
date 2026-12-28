@@ -14,8 +14,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestPackageImportKeepsPasswordLockedPDF(t *testing.T) {
@@ -75,7 +78,7 @@ func TestPackageImportIndexesSuppliedTextWithOrWithoutNative(t *testing.T) {
 			members, err := catalog.SnapshotMembers(t.Context(), pkg.SnapshotID, 0, 10)
 			require.NoError(t, err)
 			require.Len(t, members, 1)
-			var supplied *store.CollectionSnapshotRepresentation
+			var supplied *querystore.CollectionSnapshotRepresentation
 			for index := range members[0].Representations {
 				if members[0].Representations[index].Role == "supplied_text" {
 					supplied = &members[0].Representations[index]
@@ -85,7 +88,7 @@ func TestPackageImportIndexesSuppliedTextWithOrWithoutNative(t *testing.T) {
 			require.NotNil(t, supplied)
 			if testCase.native {
 				require.NotEqual(t, members[0].ContentVersionID, supplied.ContentVersionID)
-				var originals []store.CollectionSnapshotRepresentation
+				var originals []querystore.CollectionSnapshotRepresentation
 				for _, rep := range members[0].Representations {
 					if rep.Role == "native" && rep.Status == "available" {
 						originals = append(originals, rep)
@@ -106,7 +109,7 @@ func TestPackageImportIndexesSuppliedTextWithOrWithoutNative(t *testing.T) {
 				require.NotEmpty(t, supplied.LexicalGenerationID)
 				require.Len(t, report.Hits, 1)
 				require.Equal(t, members[0].ContentVersionID, report.Hits[0].Node.CurrentVersionID)
-				require.Equal(t, store.SearchMatchContent, report.Hits[0].Match)
+				require.Equal(t, querystore.SearchMatchContent, report.Hits[0].Match)
 			} else {
 				require.Equal(t, "none", supplied.TextAuthority)
 				require.Empty(t, supplied.LexicalGenerationID)
@@ -192,9 +195,9 @@ func TestPackageImportTerminalFailureRemovesOnlyUnreceiptedDocuments(t *testing.
 	}
 	shared := createFileWithContent(t, srv.ts, catalog, "/shared.txt", nativeB)
 	_, job := admitPackageImport(t, srv, root, true)
-	secondKey, err := store.PackageRecordKey("records.dat", 3, "DOC-B")
+	secondKey, err := productionstore.PackageRecordKey("records.dat", 3, "DOC-B")
 	require.NoError(t, err)
-	occurrence := store.PackageOccurrenceID(job.PackageID, secondKey)
+	occurrence := productionstore.PackageOccurrenceID(job.PackageID, secondKey)
 	// Fail once both B files have been staged, before B gets a receipt.
 	injected := false
 	worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
@@ -203,7 +206,7 @@ func TestPackageImportTerminalFailureRemovesOnlyUnreceiptedDocuments(t *testing.
 			if !injected {
 				if _, err := catalog.NodeByPath(ctx, "/"+job.PackageID+"/"+occurrence+"-01-supplied_text.txt"); err == nil {
 					injected = true
-					return store.ErrPackageConflict
+					return querystore.ErrPackageConflict
 				}
 			}
 			return fn()
@@ -211,7 +214,7 @@ func TestPackageImportTerminalFailureRemovesOnlyUnreceiptedDocuments(t *testing.
 	})
 	require.NoError(t, err)
 	_, err = worker.ProcessOnce(ctx)
-	require.ErrorIs(t, err, store.ErrPackageConflict)
+	require.ErrorIs(t, err, querystore.ErrPackageConflict)
 	require.True(t, injected)
 	status := packageImportStatus(t, srv, job)
 	require.Equal(t, "failed", status.State)
@@ -222,23 +225,23 @@ func TestPackageImportTerminalFailureRemovesOnlyUnreceiptedDocuments(t *testing.
 	require.Empty(t, pkg.SnapshotID)
 
 	_, err = catalog.PackageImportHead(ctx, job.PackageID, secondKey)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	for _, suffix := range []string{"-00-native.bin", "-01-supplied_text.txt"} {
 		_, err = catalog.NodeByPath(ctx, "/"+job.PackageID+"/"+occurrence+suffix)
-		require.ErrorIs(t, err, store.ErrNotFound, "unreceipted documents must be removed")
+		require.ErrorIs(t, err, corestore.ErrNotFound, "unreceipted documents must be removed")
 	}
 	unreachable, err := catalog.UnreachableBlobs(ctx)
 	require.NoError(t, err)
-	require.Contains(t, unreachable, store.BlobInfo{Hash: testHash(suppliedB), Size: int64(len(suppliedB))},
+	require.Contains(t, unreachable, auditstore.BlobInfo{Hash: testHash(suppliedB), Size: int64(len(suppliedB))},
 		"unreceipted versions must no longer keep unique bytes live")
 
-	firstKey, err := store.PackageRecordKey("records.dat", 2, "DOC-A")
+	firstKey, err := productionstore.PackageRecordKey("records.dat", 2, "DOC-A")
 	require.NoError(t, err)
 	first, err := catalog.PackageImportHead(ctx, job.PackageID, firstKey)
 	require.NoError(t, err)
 	require.Equal(t, "committed", first.State)
 	var receipt struct {
-		Member *store.CollectionSnapshotMember `json:"member"`
+		Member *querystore.CollectionSnapshotMember `json:"member"`
 	}
 	require.NoError(t, json.Unmarshal(first.ReceiptJSON, &receipt))
 	require.NotNil(t, receipt.Member)

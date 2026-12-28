@@ -5,8 +5,8 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
 )
 
 type PhotoRejectsRequest struct {
@@ -16,12 +16,12 @@ type PhotoRejectsRequest struct {
 }
 
 type MovePhotoRejectsRequest struct {
-	Hidden  bool                      `json:"hidden,omitempty"`
-	Targets []store.PhotoRejectTarget `json:"targets" minItems:"1" maxItems:"1000"`
+	Hidden  bool                           `json:"hidden,omitempty"`
+	Targets []photostore.PhotoRejectTarget `json:"targets" minItems:"1" maxItems:"1000"`
 }
 
-type PhotoRejectsPreflight = store.PhotoRejectsPreflight
-type PhotoRejectsMoved = store.PhotoRejectsMoved
+type PhotoRejectsPreflight = photostore.PhotoRejectsPreflight
+type PhotoRejectsMoved = photostore.PhotoRejectsMoved
 
 func registerPhotoRejectRoutes(api huma.API, d Deps, g *gate) {
 	huma.Register(api, huma.Operation{
@@ -37,10 +37,10 @@ func registerPhotoRejectRoutes(api huma.API, d Deps, g *gate) {
 		if err != nil {
 			return nil, err
 		}
-		result, err := d.Store.PreflightPhotoRejects(ctx, store.PhotoRejectsRequest{
+		result, err := d.Store.PreflightPhotoRejects(ctx, photostore.PhotoRejectsRequest{
 			Query:  value,
 			Hidden: in.Body.Hidden,
-			Coverage: store.CoverageSelection{
+			Coverage: photostore.CoverageSelection{
 				Configuration:      in.Body.Coverage.Configuration,
 				ProfileFingerprint: in.Body.Coverage.ProfileFingerprint,
 			},

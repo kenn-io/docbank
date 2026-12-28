@@ -9,7 +9,12 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/querystore"
 
 	"github.com/stretchr/testify/require"
 )
@@ -33,7 +38,7 @@ func TestRoleSearchOperandSets(t *testing.T) {
 	for _, edge := range []struct{ version, person, role string }{
 		{email.ID, a.PersonID, "sender"}, {email.ID, b.PersonID, "recipient"}, {email.ID, c.PersonID, "copied"}, {email.ID, d.PersonID, "blind_copy"}, {pdf.ID, a.PersonID, "author"}, {pdf.ID, e.PersonID, "custodian"}, {email.ID, e.PersonID, "speaker"},
 	} {
-		_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: edge.version, PersonID: edge.person, Role: edge.role, Action: "assert", Revision: 1})
+		_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: edge.version, PersonID: edge.person, Role: edge.role, Action: "assert", Revision: 1})
 		require.NoError(t, err)
 	}
 	for _, tc := range []struct {
@@ -47,7 +52,7 @@ func TestRoleSearchOperandSets(t *testing.T) {
 	} {
 		t.Run(tc.text, func(t *testing.T) {
 			q := snapshotTestQuery(t, fmt.Sprintf(`{"syntax":"advanced","text":%q}`, tc.text))
-			projection, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: q})
+			projection, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: q})
 			require.NoError(t, err)
 			var names []string
 			for _, row := range projection.Rows {
@@ -57,7 +62,7 @@ func TestRoleSearchOperandSets(t *testing.T) {
 		})
 	}
 	structured := snapshotTestQuery(t, fmt.Sprintf(`{"filters":{"people":[{"person_id":%q,"roles":["sender","organizer"]},{"person_id":%q,"roles":["recipient"]}]}}`, a.PersonID, b.PersonID))
-	selected, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: structured})
+	selected, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: structured})
 	require.NoError(t, err)
 	require.Len(t, selected.Rows, 1)
 	require.Equal(t, "email.txt", selected.Rows[0].Name)
@@ -71,21 +76,21 @@ func checkRoleSearchMatchesAndPeopleFacet(t *testing.T, open func(*testing.T) *S
 	person, err := s.CreatePerson(ctx, "Indigo Sender", "operator")
 	require.NoError(t, err)
 	for _, edge := range []struct{ id, role string }{{person.PersonID, "sender"}, {person.PersonID, "speaker"}} {
-		_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: edge.id, Role: edge.role, Action: "assert", Revision: 1})
+		_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: edge.id, Role: edge.role, Action: "assert", Revision: 1})
 		require.NoError(t, err)
 	}
 	for _, role := range []string{"author", "last_saved_by", "custodian", "recipient", "copied", "organizer", "attendee", "participant", "blind_copy"} {
-		_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: person.PersonID, Role: role, Action: "assert", Revision: 1})
+		_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: person.PersonID, Role: role, Action: "assert", Revision: 1})
 		require.NoError(t, err)
 	}
 	photo := browsePhotoNode(t, s, "portrait.txt", fakeHash("fac1"), "text/plain")
 	for _, role := range []string{"sender", "participant"} {
-		_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: photo.CurrentVersionID, PersonID: person.PersonID, Role: role, Action: "assert", Revision: 1})
+		_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: photo.CurrentVersionID, PersonID: person.PersonID, Role: role, Action: "assert", Revision: 1})
 		require.NoError(t, err)
 	}
 	publishRoleFixtures(t, s)
 	value := snapshotTestQuery(t, `{"syntax":"advanced","text":"from:\"Indigo Sender\""}`)
-	projection, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value, Facets: []string{"person_role"}})
+	projection, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value, Facets: []string{"person_role"}})
 	require.NoError(t, err)
 	require.Len(t, projection.Rows, 2)
 	for _, row := range projection.Rows {
@@ -114,7 +119,7 @@ func checkRoleSearchCurrentPersonRelation(t *testing.T) {
 	direct, err := s.CreatePerson(ctx, "Direct Relation", "operator")
 	require.NoError(t, err)
 	for _, role := range []string{"blind_copy", "speaker"} {
-		_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: direct.PersonID, Role: role, Action: "assert", Revision: 1})
+		_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: direct.PersonID, Role: role, Action: "assert", Revision: 1})
 		require.NoError(t, err)
 	}
 	input, err := s.PrepareDocumentPeopleInputs(ctx, version.ID)
@@ -123,12 +128,12 @@ func checkRoleSearchCurrentPersonRelation(t *testing.T) {
 	_, err = s.PublishDocumentPeople(ctx, publication)
 	require.NoError(t, err)
 	check := func(safe bool, person, role string, want bool) {
-		relation := currentDocumentPersonEdgesSQL("cv.version_id", safe)
+		relation := querystore.CurrentDocumentPersonEdgesSQL("cv.version_id", safe)
 		statement := `SELECT EXISTS(SELECT 1 FROM ` + relation + ` edge WHERE edge.person_id=? AND edge.role=?) FROM nodes n JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE n.id=?`
 		var found bool
-		state, err := effectiveDocumentEventState(ctx, s.db, DocumentEventsDeriverFingerprint)
+		state, err := querystore.EffectiveDocumentEventState(ctx, s.DB, querystore.DocumentEventsDeriverFingerprint)
 		require.NoError(t, err)
-		err = s.db.QueryRowContext(ctx, statement, document.PersonResolverFingerprint(), state.InputEpoch, state.ContractVersion, state.DeriverFingerprint, person, role, version.NodeID).Scan(&found)
+		err = s.DB.QueryRowContext(ctx, statement, document.PersonResolverFingerprint(), state.InputEpoch, state.ContractVersion, state.DeriverFingerprint, person, role, version.NodeID).Scan(&found)
 		require.NoError(t, err)
 		require.Equal(t, want, found)
 	}
@@ -139,7 +144,7 @@ func checkRoleSearchCurrentPersonRelation(t *testing.T) {
 			want   int
 		}{{"", positive}, {"NOT ", negative}} {
 			value := snapshotTestQuery(t, fmt.Sprintf(`{"syntax":"advanced","text":%q}`, tc.prefix+"author:Ada"))
-			result, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+			result, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value})
 			require.NoError(t, err)
 			require.Len(t, result.Rows, tc.want)
 		}
@@ -149,22 +154,22 @@ func checkRoleSearchCurrentPersonRelation(t *testing.T) {
 	check(false, direct.PersonID, "blind_copy", true)
 	check(true, direct.PersonID, "blind_copy", false)
 	check(true, direct.PersonID, "speaker", true)
-	_, err = s.db.ExecContext(ctx, `UPDATE document_event_state SET input_epoch=input_epoch+1`)
+	_, err = s.DB.ExecContext(ctx, `UPDATE document_event_state SET input_epoch=input_epoch+1`)
 	require.NoError(t, err)
 	check(false, published.PersonID, published.Role, false)
 	checkQueries(0, 0)
 	check(false, direct.PersonID, "blind_copy", true)
-	_, err = s.db.ExecContext(ctx, `UPDATE document_event_state SET input_epoch=input_epoch-1`)
+	_, err = s.DB.ExecContext(ctx, `UPDATE document_event_state SET input_epoch=input_epoch-1`)
 	require.NoError(t, err)
 	check(false, published.PersonID, published.Role, true)
-	_, err = s.db.ExecContext(ctx, `UPDATE document_event_attempts SET state='failed' WHERE content_version_id=$1`, version.ID)
+	_, err = s.DB.ExecContext(ctx, `UPDATE document_event_attempts SET state='failed' WHERE content_version_id=$1`, version.ID)
 	require.NoError(t, err)
 	check(false, published.PersonID, published.Role, false)
 	checkQueries(0, 0)
 	check(false, direct.PersonID, "blind_copy", true)
-	_, err = s.db.ExecContext(ctx, `UPDATE document_event_attempts SET state='indexed' WHERE content_version_id=$1`, version.ID)
+	_, err = s.DB.ExecContext(ctx, `UPDATE document_event_attempts SET state='indexed' WHERE content_version_id=$1`, version.ID)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `UPDATE document_people_state SET binding_epoch=binding_epoch+1`)
+	_, err = s.DB.ExecContext(ctx, `UPDATE document_people_state SET binding_epoch=binding_epoch+1`)
 	require.NoError(t, err)
 	check(false, published.PersonID, published.Role, false)
 	check(false, direct.PersonID, "blind_copy", true)
@@ -181,29 +186,29 @@ func checkRoleSearchNegationWithPendingPeople(t *testing.T, open func(*testing.T
 	input, err := s.PrepareDocumentPeopleInputs(ctx, version.ID)
 	require.NoError(t, err)
 	negative := snapshotTestQuery(t, `{"syntax":"advanced","text":"NOT from:\"Sender Person\""}`)
-	result, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: negative})
+	result, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: negative})
 	require.NoError(t, err)
 	require.Empty(t, result.Rows)
 	orQuery := snapshotTestQuery(t, `{"syntax":"advanced","text":"NOT from:\"Sender Person\" OR name:sender"}`)
-	result, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: orQuery})
+	result, err = s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: orQuery})
 	require.NoError(t, err)
 	require.Len(t, result.Rows, 1)
-	_, err = s.CreateSavedQuery(ctx, "Pending role", "", SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"from:\"Sender Person\""}`))
+	_, err = s.CreateSavedQuery(ctx, "Pending role", "", querystore.SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"from:\"Sender Person\""}`))
 	require.NoError(t, err)
-	_, err = s.CreateSavedQuery(ctx, "Nested pending role", "", SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"saved:\"Pending role\""}`))
+	_, err = s.CreateSavedQuery(ctx, "Nested pending role", "", querystore.SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"saved:\"Pending role\""}`))
 	require.NoError(t, err)
-	result, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: snapshotTestQuery(t, `{"syntax":"advanced","text":"NOT saved:\"Nested pending role\""}`)})
+	result, err = s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: snapshotTestQuery(t, `{"syntax":"advanced","text":"NOT saved:\"Nested pending role\""}`)})
 	require.NoError(t, err)
 	require.Empty(t, result.Rows)
-	_, err = s.CreateSavedQuery(ctx, "Collapsed sender", "", SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"from:\"Sender Person\"","filters":{"collapse_duplicates":true}}`))
+	_, err = s.CreateSavedQuery(ctx, "Collapsed sender", "", querystore.SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"from:\"Sender Person\"","filters":{"collapse_duplicates":true}}`))
 	require.NoError(t, err)
-	result, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: snapshotTestQuery(t, `{"syntax":"advanced","text":"NOT saved:\"Collapsed sender\""}`)})
+	result, err = s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: snapshotTestQuery(t, `{"syntax":"advanced","text":"NOT saved:\"Collapsed sender\""}`)})
 	require.NoError(t, err)
 	require.Empty(t, result.Rows)
 	person := input.Bindings[input.Actors[0].ActorKey][0]
-	_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: person.PersonID, Role: "sender", Action: "assert", Revision: 1})
+	_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: person.PersonID, Role: "sender", Action: "assert", Revision: 1})
 	require.NoError(t, err)
-	result, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: snapshotTestQuery(t, `{"syntax":"advanced","text":"from:\"Sender Person\""}`)})
+	result, err = s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: snapshotTestQuery(t, `{"syntax":"advanced","text":"from:\"Sender Person\""}`)})
 	require.NoError(t, err)
 	require.Len(t, result.Rows, 1)
 	_, err = s.CreatePerson(ctx, "Absent Person", "operator")
@@ -212,7 +217,7 @@ func checkRoleSearchNegationWithPendingPeople(t *testing.T, open func(*testing.T
 	require.NoError(t, err)
 	_, err = s.PublishDocumentPeople(ctx, documentPeoplePublicationForInput(t, input))
 	require.NoError(t, err)
-	result, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: snapshotTestQuery(t, `{"syntax":"advanced","text":"NOT from:\"Absent Person\""}`)})
+	result, err = s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: snapshotTestQuery(t, `{"syntax":"advanced","text":"NOT from:\"Absent Person\""}`)})
 	require.NoError(t, err)
 	require.Len(t, result.Rows, 1)
 }
@@ -221,7 +226,7 @@ func TestRoleSearchPeopleFacetIncomplete(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	version := seedCurrentRoleSearchEvent(t, s, "pending.txt", "a5", []document.DocumentEventActorV1{})
-	result, err := s.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{Query: snapshotTestQuery(t, `{}`), Facets: []string{"person_role"}})
+	result, err := s.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{Query: snapshotTestQuery(t, `{}`), Facets: []string{"person_role"}})
 	require.NoError(t, err)
 	require.Len(t, result.Facets, 1)
 	require.False(t, result.Facets[0].Available)
@@ -230,7 +235,7 @@ func TestRoleSearchPeopleFacetIncomplete(t *testing.T) {
 	person, err := s.CreatePerson(t.Context(), "Pending Person", "operator")
 	require.NoError(t, err)
 	query := snapshotTestQuery(t, fmt.Sprintf(`{"filters":{"people":[{"person_id":%q,"roles":["author"]}]}}`, person.PersonID))
-	selected, err := s.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{Query: query, Facets: []string{"person_role"}})
+	selected, err := s.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{Query: query, Facets: []string{"person_role"}})
 	require.NoError(t, err)
 	require.False(t, selected.Facets[0].Available)
 	require.Len(t, selected.Facets[0].Values, 1)
@@ -238,12 +243,12 @@ func TestRoleSearchPeopleFacetIncomplete(t *testing.T) {
 	require.Equal(t, "Pending Person", selected.Facets[0].Values[0].Label)
 	require.Equal(t, []string{person.PersonID}, selected.Facets[0].Values[0].SelectedPersonIDs)
 	publishRoleFixtures(t, s)
-	result, err = s.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{Query: snapshotTestQuery(t, `{}`), Facets: []string{"person_role"}})
+	result, err = s.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{Query: snapshotTestQuery(t, `{}`), Facets: []string{"person_role"}})
 	require.NoError(t, err)
 	require.True(t, result.Facets[0].Available)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE document_event_attempts SET state='failed' WHERE content_version_id=$1`, version.ID)
+	_, err = s.DB.ExecContext(t.Context(), `UPDATE document_event_attempts SET state='failed' WHERE content_version_id=$1`, version.ID)
 	require.NoError(t, err)
-	result, err = s.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{Query: snapshotTestQuery(t, `{}`), Facets: []string{"person_role"}})
+	result, err = s.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{Query: snapshotTestQuery(t, `{}`), Facets: []string{"person_role"}})
 	require.NoError(t, err)
 	require.False(t, result.Facets[0].Available)
 	require.Equal(t, "people_evidence_incomplete", result.Facets[0].Reason)
@@ -269,12 +274,12 @@ func TestRoleSearchPeopleFacetRetainsExpressionAndPersonFilter(t *testing.T) {
 		{second.ID, selected.PersonID, "author"}, {third.ID, anchor.PersonID, "sender"},
 		{fourth.ID, anchor.PersonID, "sender"}, {fourth.ID, other.PersonID, "recipient"},
 	} {
-		_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: edge.version, PersonID: edge.person, Role: edge.role, Action: "assert", Revision: 1})
+		_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: edge.version, PersonID: edge.person, Role: edge.role, Action: "assert", Revision: 1})
 		require.NoError(t, err)
 	}
 	publishRoleFixtures(t, s)
 	value := snapshotTestQuery(t, fmt.Sprintf(`{"syntax":"advanced","text":"name:keep AND NOT path:/outside.txt","filters":{"person_ids":[%q],"people":[{"person_id":%q,"roles":["author"]}]}}`, anchor.PersonID, selected.PersonID))
-	projection, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value, Facets: []string{"person_role"}})
+	projection, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value, Facets: []string{"person_role"}})
 	require.NoError(t, err)
 	require.Empty(t, projection.Rows)
 	facet := facetByDimension(t, projection, "person_role")
@@ -301,22 +306,22 @@ func TestRoleSearchBetweenCurrentVersionAndMergedPeople(t *testing.T) {
 	require.NoError(t, err)
 	b, err := s.CreatePerson(ctx, "Second Person", "operator")
 	require.NoError(t, err)
-	_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: old.ID, PersonID: a.PersonID, Role: "sender", Action: "assert", Revision: 1})
+	_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: old.ID, PersonID: a.PersonID, Role: "sender", Action: "assert", Revision: 1})
 	require.NoError(t, err)
 	node, err := s.NodeByID(ctx, old.NodeID)
 	require.NoError(t, err)
 	_, current, err := s.ReplaceContent(ctx, node.ID, node.Revision, fakeHash("e2"), 20, "text/plain")
 	require.NoError(t, err)
-	_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: current.ID, PersonID: b.PersonID, Role: "recipient", Action: "assert", Revision: 1})
+	_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: current.ID, PersonID: b.PersonID, Role: "recipient", Action: "assert", Revision: 1})
 	require.NoError(t, err)
 	value := snapshotTestQuery(t, `{"syntax":"advanced","text":"between:(\"First Person\", \"Second Person\")"}`)
-	result, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+	result, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value})
 	require.NoError(t, err)
 	require.Empty(t, result.Rows)
 	_, err = s.MergePersons(ctx, a.PersonID, b.PersonID, "11111111-1111-4111-8111-111111111111", a.Revision, b.Revision)
 	require.NoError(t, err)
 	value = snapshotTestQuery(t, fmt.Sprintf(`{"syntax":"advanced","text":"between:(%s,%s)"}`, a.PersonID, b.PersonID))
-	_, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+	_, err = s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value})
 	require.ErrorContains(t, err, "between: needs two different people")
 }
 
@@ -336,13 +341,13 @@ func TestPublishedBccActorQueryPrivacy(t *testing.T) {
 	id := publication.People.Edges[0].PersonID
 	for _, operand := range []string{"person", "to", "bcc"} {
 		value := snapshotTestQuery(t, fmt.Sprintf(`{"syntax":"advanced","text":%q}`, operand+`:"Bcc Person"`))
-		result, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+		result, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value})
 		require.NoError(t, err)
 		require.Len(t, result.Rows, 1)
 		if operand != "person" {
 			require.Equal(t, []string{"blind_copy"}, result.Rows[0].MatchedRoles)
 		}
-		safe, err := s.MaterializeQuerySnapshot(WithSafeRoleSearch(ctx), SnapshotRequest{Query: value})
+		safe, err := s.MaterializeQuerySnapshot(querystore.WithSafeRoleSearch(ctx), querystore.SnapshotRequest{Query: value})
 		if operand == "bcc" {
 			require.ErrorContains(t, err, "bcc searches are unavailable here")
 		} else {
@@ -365,31 +370,31 @@ func TestPublishedBccActorQueryPrivacy(t *testing.T) {
 	_, err = s.PublishDocumentPeople(ctx, publication)
 	require.NoError(t, err)
 	sensitiveQuery := snapshotTestQuery(t, `{"syntax":"advanced","text":"author:\"Sensitive Author\""}`)
-	fullResult, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: sensitiveQuery})
+	fullResult, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: sensitiveQuery})
 	require.NoError(t, err)
 	require.Len(t, fullResult.Rows, 1)
-	safeResult, err := s.MaterializeQuerySnapshot(WithSafeRoleSearch(ctx), SnapshotRequest{Query: sensitiveQuery})
+	safeResult, err := s.MaterializeQuerySnapshot(querystore.WithSafeRoleSearch(ctx), querystore.SnapshotRequest{Query: sensitiveQuery})
 	require.NoError(t, err)
 	require.Empty(t, safeResult.Rows)
 
 	forbidden := snapshotTestQuery(t, fmt.Sprintf(`{"filters":{"people":[{"person_id":%q,"roles":["blind_copy"]}]}}`, id))
-	_, err = s.MaterializeQuerySnapshot(WithSafeRoleSearch(ctx), SnapshotRequest{Query: forbidden})
+	_, err = s.MaterializeQuerySnapshot(querystore.WithSafeRoleSearch(ctx), querystore.SnapshotRequest{Query: forbidden})
 	require.ErrorContains(t, err, "Bcc searches are unavailable here.")
-	_, err = s.CreateSavedQuery(ctx, "Forbidden role", "", SavedQueryKindQuery, fmt.Appendf(nil, `{"filters":{"people":[{"person_id":%q,"roles":["blind_copy"]}]}}`, id))
+	_, err = s.CreateSavedQuery(ctx, "Forbidden role", "", querystore.SavedQueryKindQuery, fmt.Appendf(nil, `{"filters":{"people":[{"person_id":%q,"roles":["blind_copy"]}]}}`, id))
 	require.NoError(t, err)
 	saved := snapshotTestQuery(t, `{"syntax":"advanced","text":"saved:\"Forbidden role\""}`)
-	_, err = s.MaterializeQuerySnapshot(WithSafeRoleSearch(ctx), SnapshotRequest{Query: saved})
+	_, err = s.MaterializeQuerySnapshot(querystore.WithSafeRoleSearch(ctx), querystore.SnapshotRequest{Query: saved})
 	require.ErrorContains(t, err, "Bcc searches are unavailable here.")
 	other := seedCurrentRoleSearchEvent(t, s, "visible.txt", "f4", []document.DocumentEventActorV1{})
 	visible, err := s.CreatePerson(ctx, "Visible Person", "operator")
 	require.NoError(t, err)
 	for _, edge := range []struct{ version, role string }{{version.ID, "blind_copy"}, {other.ID, "sender"}} {
-		_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: edge.version, PersonID: visible.PersonID, Role: edge.role, Action: "assert", Revision: 1})
+		_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: edge.version, PersonID: visible.PersonID, Role: edge.role, Action: "assert", Revision: 1})
 		require.NoError(t, err)
 	}
 	publishRoleFixtures(t, s)
 	value := snapshotTestQuery(t, fmt.Sprintf(`{"syntax":"advanced","text":"name:bcc","filters":{"people":[{"person_id":%q,"roles":["blind_copy"]},{"person_id":%q,"roles":["blind_copy"]}]}}`, visible.PersonID, id))
-	result, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value, Facets: []string{"person_role"}})
+	result, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value, Facets: []string{"person_role"}})
 	require.NoError(t, err)
 	require.Len(t, result.Facets, 1)
 	facet := result.Facets[0]
@@ -403,14 +408,14 @@ func TestPublishedBccActorQueryPrivacy(t *testing.T) {
 	require.True(t, facet.Values[0].Selected)
 	require.Zero(t, facet.Values[0].Count)
 	require.Empty(t, facet.Values[0].Roles)
-	_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: visible.PersonID, Role: "sender", Action: "assert", Revision: 1})
+	_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: visible.PersonID, Role: "sender", Action: "assert", Revision: 1})
 	require.NoError(t, err)
 	publishRoleFixtures(t, s)
 	betweenValue := snapshotTestQuery(t, `{"syntax":"advanced","text":"between:(\"Bcc Person\", \"Visible Person\")"}`)
-	betweenResult, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: betweenValue})
+	betweenResult, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: betweenValue})
 	require.NoError(t, err)
 	require.Len(t, betweenResult.Rows, 1)
-	betweenResult, err = s.MaterializeQuerySnapshot(WithSafeRoleSearch(ctx), SnapshotRequest{Query: betweenValue})
+	betweenResult, err = s.MaterializeQuerySnapshot(querystore.WithSafeRoleSearch(ctx), querystore.SnapshotRequest{Query: betweenValue})
 	require.NoError(t, err)
 	require.Empty(t, betweenResult.Rows)
 }
@@ -425,32 +430,32 @@ func checkRoleSearchSavedRunPreservesMergedDefinitionReceipt(t *testing.T, open 
 	require.NoError(t, err)
 	retired, err := s.CreatePerson(ctx, "Saved Retired", "operator")
 	require.NoError(t, err)
-	_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: retired.PersonID, Role: "speaker", Action: "assert", Revision: 1})
+	_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: retired.PersonID, Role: "speaker", Action: "assert", Revision: 1})
 	require.NoError(t, err)
-	_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: retired.PersonID, Role: "author", Action: "assert", Revision: 1})
+	_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: retired.PersonID, Role: "author", Action: "assert", Revision: 1})
 	require.NoError(t, err)
 	payload := fmt.Appendf(nil, `{"filters":{"people":[{"person_id":%q,"roles":["speaker"]},{"person_id":%q,"roles":["author","sender"]},{"person_id":%q,"roles":["speaker"]}]}}`, retired.PersonID, retired.PersonID, survivor.PersonID)
-	definition, err := s.CreateSavedQuery(ctx, "Merged person", "", SavedQueryKindQuery, payload)
+	definition, err := s.CreateSavedQuery(ctx, "Merged person", "", querystore.SavedQueryKindQuery, payload)
 	require.NoError(t, err)
 	_, err = s.MergePersons(ctx, survivor.PersonID, retired.PersonID, "11111111-1111-4111-8111-111111111111", survivor.Revision, retired.Revision)
 	require.NoError(t, err)
-	_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: absent.ID, PersonID: survivor.PersonID, Role: "speaker", Action: "assert", Revision: 1})
+	_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: absent.ID, PersonID: survivor.PersonID, Role: "speaker", Action: "assert", Revision: 1})
 	require.NoError(t, err)
-	_, err = s.CreateSavedQuery(ctx, "Nested merged person", "", SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"saved:\"Merged person\""}`))
+	_, err = s.CreateSavedQuery(ctx, "Nested merged person", "", querystore.SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"saved:\"Merged person\""}`))
 	require.NoError(t, err)
 	negative := snapshotTestQuery(t, `{"syntax":"advanced","text":"NOT saved:\"Nested merged person\""}`)
-	pending, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: negative})
+	pending, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: negative})
 	require.NoError(t, err)
 	require.Empty(t, pending.Rows)
 
 	publishRoleFixtures(t, s)
-	confirmed, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: negative})
+	confirmed, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: negative})
 	require.NoError(t, err)
 	require.Len(t, confirmed.Rows, 1)
 	require.Equal(t, absent.ID, confirmed.Rows[0].ContentVersionID)
 
 	value := snapshotTestQuery(t, string(payload))
-	result, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value, Facets: []string{"person_role"}})
+	result, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value, Facets: []string{"person_role"}})
 	require.NoError(t, err)
 	require.Len(t, result.Rows, 1)
 	require.Equal(t, version.ID, result.Rows[0].ContentVersionID)
@@ -461,9 +466,9 @@ func checkRoleSearchSavedRunPreservesMergedDefinitionReceipt(t *testing.T, open 
 	wantIDs := []string{retired.PersonID, survivor.PersonID}
 	slices.Sort(wantIDs)
 	require.Equal(t, wantIDs, result.Facets[0].Values[0].SelectedPersonIDs)
-	service := newQuerySnapshotService(s, querySnapshotServiceOptions{})
+	service := querystore.NewQuerySnapshotServiceWith(s.Query, querystore.QuerySnapshotServiceOptions{})
 	t.Cleanup(func() { require.NoError(t, service.Close()) })
-	run, page, err := service.RunSaved(ctx, "owner", definition.ID, definition.Revision, SnapshotRequest{Facets: []string{"person_role"}}, nil)
+	run, page, err := service.RunSaved(ctx, "owner", definition.ID, definition.Revision, querystore.SnapshotRequest{Facets: []string{"person_role"}}, nil)
 	require.NoError(t, err)
 	require.Len(t, page.Rows, 1)
 	require.Equal(t, version.ID, page.Rows[0].ContentVersionID)
@@ -485,19 +490,19 @@ func TestRoleSearchSupports64PeopleFilters(t *testing.T) {
 	label := "Capacity collection"
 	_, err = s.SetCollectionLabel(ctx, collection.ID(), 1, &label)
 	require.NoError(t, err)
-	_, err = s.CreateSavedQuery(ctx, "Capacity saved", "", SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"collection:\"Capacity collection\""}`))
+	_, err = s.CreateSavedQuery(ctx, "Capacity saved", "", querystore.SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"collection:\"Capacity collection\""}`))
 	require.NoError(t, err)
 	roles := `["author","last_saved_by","custodian","sender","recipient","copied","organizer","attendee","participant","speaker","depicted"]`
 	entries := make([]string, 64)
 	for i := range entries {
 		person, err := s.CreatePerson(ctx, fmt.Sprintf("Capacity Person %02d", i), "operator")
 		require.NoError(t, err)
-		_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: person.PersonID, Role: "speaker", Action: "assert", Revision: 1})
+		_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: person.PersonID, Role: "speaker", Action: "assert", Revision: 1})
 		require.NoError(t, err)
 		entries[i] = fmt.Sprintf(`{"person_id":%q,"roles":%s}`, person.PersonID, roles)
 	}
 	value := snapshotTestQuery(t, `{"syntax":"advanced","text":"saved:\"Capacity saved\"","filters":{"people":[`+strings.Join(entries, ",")+`]}}`)
-	result, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+	result, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value})
 	require.NoError(t, err)
 	require.Len(t, result.Rows, 1)
 	require.Equal(t, []string{"speaker"}, result.Rows[0].MatchedRoles)
@@ -514,19 +519,19 @@ func TestRoleSearchPeopleFacetMembershipBudget(t *testing.T) {
 	second, err := s.CreatePerson(ctx, "Budget Second", "operator")
 	require.NoError(t, err)
 	for _, role := range []string{"author", "sender"} {
-		_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: first.PersonID, Role: role, Action: "assert", Revision: 1})
+		_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: first.PersonID, Role: role, Action: "assert", Revision: 1})
 		require.NoError(t, err)
 	}
 	publishRoleFixtures(t, s)
-	request := SnapshotRequest{Query: snapshotTestQuery(t, `{}`), Facets: []string{"person_role"}}
-	one, err := s.materializeQuerySnapshot(ctx, request, snapshotMaterializeOptions{FacetMemberLimit: 1})
+	request := querystore.SnapshotRequest{Query: snapshotTestQuery(t, `{}`), Facets: []string{"person_role"}}
+	one, err := s.BuildQuerySnapshot(ctx, request, querystore.SnapshotMaterializeOptions{FacetMemberLimit: 1})
 	require.NoError(t, err)
 	require.True(t, one.Facets[0].Available)
-	_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: second.PersonID, Role: "recipient", Action: "assert", Revision: 1})
+	_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: second.PersonID, Role: "recipient", Action: "assert", Revision: 1})
 	require.NoError(t, err)
 	publishRoleFixtures(t, s)
 	request.Query = snapshotTestQuery(t, fmt.Sprintf(`{"filters":{"people":[{"person_id":%q,"roles":["author"]}]}}`, first.PersonID))
-	limited, err := s.materializeQuerySnapshot(ctx, request, snapshotMaterializeOptions{FacetMemberLimit: 1})
+	limited, err := s.BuildQuerySnapshot(ctx, request, querystore.SnapshotMaterializeOptions{FacetMemberLimit: 1})
 	require.NoError(t, err)
 	require.False(t, limited.Facets[0].Available)
 	require.Equal(t, "member_budget_exceeded", limited.Facets[0].Reason)
@@ -534,7 +539,7 @@ func TestRoleSearchPeopleFacetMembershipBudget(t *testing.T) {
 	require.Equal(t, first.PersonID, limited.Facets[0].Values[0].Key)
 	require.Equal(t, "Budget First", limited.Facets[0].Values[0].Label)
 	require.Equal(t, []string{first.PersonID}, limited.Facets[0].Values[0].SelectedPersonIDs)
-	exact, err := s.materializeQuerySnapshot(ctx, request, snapshotMaterializeOptions{FacetMemberLimit: 2})
+	exact, err := s.BuildQuerySnapshot(ctx, request, querystore.SnapshotMaterializeOptions{FacetMemberLimit: 2})
 	require.NoError(t, err)
 	require.True(t, exact.Facets[0].Available)
 	require.EqualValues(t, 1, *exact.Facets[0].Total)
@@ -552,12 +557,12 @@ func TestRoleSearchChipsShowHeldRoles(t *testing.T) {
 	b, err := s.CreatePerson(ctx, "Branch Beta", "operator")
 	require.NoError(t, err)
 	for _, edge := range []struct{ version, person, role string }{{first.ID, a.PersonID, "sender"}, {first.ID, b.PersonID, "recipient"}, {second.ID, b.PersonID, "recipient"}} {
-		_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: edge.version, PersonID: edge.person, Role: edge.role, Action: "assert", Revision: 1})
+		_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: edge.version, PersonID: edge.person, Role: edge.role, Action: "assert", Revision: 1})
 		require.NoError(t, err)
 	}
-	_, err = s.CreateSavedQuery(ctx, "Branch saved", "", SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"from:\"Branch Alpha\""}`))
+	_, err = s.CreateSavedQuery(ctx, "Branch saved", "", querystore.SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"from:\"Branch Alpha\""}`))
 	require.NoError(t, err)
-	_, err = s.CreateSavedQuery(ctx, "Branch outer", "", SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"saved:\"Branch saved\""}`))
+	_, err = s.CreateSavedQuery(ctx, "Branch outer", "", querystore.SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"saved:\"Branch saved\""}`))
 	require.NoError(t, err)
 	publishRoleFixtures(t, s)
 	for _, tc := range []struct {
@@ -575,7 +580,7 @@ func TestRoleSearchChipsShowHeldRoles(t *testing.T) {
 	} {
 		t.Run(tc.text, func(t *testing.T) {
 			value := snapshotTestQuery(t, fmt.Sprintf(`{"syntax":"advanced","text":%q,"filters":{"collapse_duplicates":true}}`, tc.text))
-			result, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+			result, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value})
 			require.NoError(t, err)
 			require.Len(t, result.Rows, 1)
 			require.ElementsMatch(t, tc.roles, result.Rows[0].MatchedRoles)
@@ -590,12 +595,12 @@ func TestRoleSearchHiddenPersonScope(t *testing.T) {
 	hidden := browsePhotoNode(t, s, "saved-hidden.jpg", fakeHash("saved-hidden"), "image/jpeg")
 	person, err := s.CreatePerson(ctx, "Hidden Depicted", "operator")
 	require.NoError(t, err)
-	_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: hidden.CurrentVersionID, PersonID: person.PersonID, Role: "depicted", Action: "assert", Revision: 1})
+	_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: hidden.CurrentVersionID, PersonID: person.PersonID, Role: "depicted", Action: "assert", Revision: 1})
 	require.NoError(t, err)
 	public := browsePhotoNode(t, s, "open.txt", fakeHash("open"), "text/plain")
 	visible, err := s.CreatePerson(ctx, "Visible Sender", "operator")
 	require.NoError(t, err)
-	_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: public.CurrentVersionID, PersonID: visible.PersonID, Role: "sender", Action: "assert", Revision: 1})
+	_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: public.CurrentVersionID, PersonID: visible.PersonID, Role: "sender", Action: "assert", Revision: 1})
 	require.NoError(t, err)
 	asset, err := s.PhotoAssetForNode(ctx, hidden.ID)
 	require.NoError(t, err)
@@ -603,19 +608,19 @@ func TestRoleSearchHiddenPersonScope(t *testing.T) {
 	_, err = s.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
 	require.NoError(t, err)
 	publishRoleFixtures(t, s)
-	structured, err := s.CreateSavedQuery(ctx, "Hidden structured", "", SavedQueryKindQuery, fmt.Appendf(nil, `{"filters":{"people":[{"person_id":%q,"roles":["depicted"]}]}}`, person.PersonID))
+	structured, err := s.CreateSavedQuery(ctx, "Hidden structured", "", querystore.SavedQueryKindQuery, fmt.Appendf(nil, `{"filters":{"people":[{"person_id":%q,"roles":["depicted"]}]}}`, person.PersonID))
 	require.NoError(t, err)
-	nested, err := s.CreateSavedQuery(ctx, "Hidden nested", "", SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"saved:\"Hidden structured\""}`))
+	nested, err := s.CreateSavedQuery(ctx, "Hidden nested", "", querystore.SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"saved:\"Hidden structured\""}`))
 	require.NoError(t, err)
-	service := newQuerySnapshotService(s, querySnapshotServiceOptions{})
+	service := querystore.NewQuerySnapshotServiceWith(s.Query, querystore.QuerySnapshotServiceOptions{})
 	t.Cleanup(func() { require.NoError(t, service.Close()) })
-	safe := WithSafeRoleSearch(ctx)
+	safe := querystore.WithSafeRoleSearch(ctx)
 	value := snapshotTestQuery(t, `{"syntax":"advanced","text":"from:\"Visible Sender\""}`)
-	projection, err := s.MaterializeQuerySnapshot(safe, SnapshotRequest{Query: value, Facets: []string{"person_role"}})
+	projection, err := s.MaterializeQuerySnapshot(safe, querystore.SnapshotRequest{Query: value, Facets: []string{"person_role"}})
 	require.NoError(t, err)
 	require.Len(t, projection.Rows, 1)
 	require.Equal(t, public.ID, projection.Rows[0].NodeID)
-	projection, err = s.MaterializeQuerySnapshot(safe, SnapshotRequest{Query: snapshotTestQuery(t, `{}`), Facets: []string{"person_role"}})
+	projection, err = s.MaterializeQuerySnapshot(safe, querystore.SnapshotRequest{Query: snapshotTestQuery(t, `{}`), Facets: []string{"person_role"}})
 	require.NoError(t, err)
 	require.True(t, projection.Facets[0].Available)
 	var facetPeople []string
@@ -624,37 +629,37 @@ func TestRoleSearchHiddenPersonScope(t *testing.T) {
 	}
 	require.Contains(t, facetPeople, visible.PersonID)
 	require.NotContains(t, facetPeople, person.PersonID)
-	for _, saved := range []SavedQuery{structured, nested} {
-		_, page, err := service.RunSaved(safe, "owner", saved.ID, saved.Revision, SnapshotRequest{}, nil)
+	for _, saved := range []querystore.SavedQuery{structured, nested} {
+		_, page, err := service.RunSaved(safe, "owner", saved.ID, saved.Revision, querystore.SnapshotRequest{}, nil)
 		require.NoError(t, err)
 		require.Empty(t, page.Rows)
-		_, page, err = service.RunSaved(ctx, "owner", saved.ID, saved.Revision, SnapshotRequest{}, nil)
+		_, page, err = service.RunSaved(ctx, "owner", saved.ID, saved.Revision, querystore.SnapshotRequest{}, nil)
 		require.NoError(t, err)
 		require.Len(t, page.Rows, 1)
 	}
 }
 
-func seedCurrentRoleSearchEvent(t *testing.T, s *Store, name, seed string, actors []document.DocumentEventActorV1) ContentVersion {
+func seedCurrentRoleSearchEvent(t *testing.T, s *Store, name, seed string, actors []document.DocumentEventActorV1) corestore.ContentVersion {
 	t.Helper()
-	return seedDocumentPeopleEvent(t, s, name, seed, actors, DocumentEventsDeriverFingerprint)
+	return seedDocumentPeopleEvent(t, s, name, seed, actors, querystore.DocumentEventsDeriverFingerprint)
 }
 
 func publishRoleFixtures(t *testing.T, s *Store) {
 	t.Helper()
 	ctx := t.Context()
-	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, DocumentEventsDeriverFingerprint))
-	targets, err := s.MissingDocumentEventTargetsAfter(ctx, DocumentEventsDeriverFingerprint, "", 1000)
+	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, querystore.DocumentEventsDeriverFingerprint))
+	targets, err := s.MissingDocumentEventTargetsAfter(ctx, querystore.DocumentEventsDeriverFingerprint, "", 1000)
 	require.NoError(t, err)
 	for _, target := range targets {
 		record := documentEventRecord(t, s.VaultID(), target.ContentVersionID, "aa")
-		record.DocumentKind = DocumentEventKindForMIMEType(target.MIMEType)
+		record.DocumentKind = querystore.DocumentEventKindForMIMEType(target.MIMEType)
 		record.Events[0].Actors = nil
 		raw, _, err := document.MarshalDocumentEventsV1(record)
 		require.NoError(t, err)
-		_, err = s.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), raw)
+		_, err = s.PublishDocumentEvents(ctx, target, querystore.DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), raw)
 		require.NoError(t, err)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT version_id FROM content_versions`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT version_id FROM content_versions`)
 	require.NoError(t, err)
 	defer func() { _ = rows.Close() }()
 	var ids []string
@@ -678,7 +683,7 @@ func publishRoleFixtures(t *testing.T, s *Store) {
 		}
 		raw, err := canonical.Marshal(input)
 		require.NoError(t, err)
-		_, err = s.PublishDocumentPeople(ctx, DocumentPeoplePublication{People: document.DocumentPeopleV1{ContractVersion: document.PersonContractV1, ContentVersionID: id, EventGenerationID: input.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{}}, InputsSHA256: fakeSHA256(raw), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, NodeRevision: input.NodeRevision, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions})
+		_, err = s.PublishDocumentPeople(ctx, peoplestore.DocumentPeoplePublication{People: document.DocumentPeopleV1{ContractVersion: document.PersonContractV1, ContentVersionID: id, EventGenerationID: input.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{}}, InputsSHA256: fakeSHA256(raw), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, NodeRevision: input.NodeRevision, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions})
 		require.NoError(t, err)
 	}
 }
@@ -699,13 +704,13 @@ func TestRoleSearchMentionsRequireDocumentContent(t *testing.T) {
 	require.NoError(t, err)
 	seedCompiledLegacyText(t, s, body, "A note for Willow Finch")
 	value := snapshotTestQuery(t, `{"syntax":"advanced","text":"mentions:\"Linden Vale\""}`)
-	result, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+	result, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value})
 	require.NoError(t, err)
 	require.Len(t, result.Rows, 1)
 	require.Equal(t, "neutral.txt", result.Rows[0].Name)
 	require.Equal(t, []string{"mentioned"}, result.Rows[0].MatchedRoles)
 	value = snapshotTestQuery(t, `{"syntax":"advanced","text":"mentions:\"Linden Vale\" OR name:Vale"}`)
-	result, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+	result, err = s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value})
 	require.NoError(t, err)
 	require.Len(t, result.Rows, 2)
 	for _, row := range result.Rows {
@@ -725,14 +730,14 @@ func TestRoleSearchMentionsRequireDocumentContent(t *testing.T) {
 	require.NoError(t, err)
 	seedCompiledLegacyText(t, s, file, "Null Name")
 	value = snapshotTestQuery(t, fmt.Sprintf(`{"syntax":"advanced","text":"mentions:%s"}`, person.PersonID))
-	result, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+	result, err = s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value})
 	require.NoError(t, err)
 	require.Len(t, result.Rows, 1)
 	require.Equal(t, "alias.txt", result.Rows[0].Name)
 	person, err = s.CreatePerson(ctx, "Only\x00Null", "operator")
 	require.NoError(t, err)
 	value = snapshotTestQuery(t, fmt.Sprintf(`{"syntax":"advanced","text":"mentions:%s"}`, person.PersonID))
-	result, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+	result, err = s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value})
 	require.NoError(t, err)
 	require.Empty(t, result.Rows)
 	survivor, err := s.CreatePerson(ctx, "Merge Survivor", "operator")
@@ -748,14 +753,14 @@ func TestRoleSearchMentionsRequireDocumentContent(t *testing.T) {
 		seedCompiledLegacyText(t, s, file, text)
 	}
 	value = snapshotTestQuery(t, fmt.Sprintf(`{"syntax":"advanced","text":"mentions:%s"}`, retired.PersonID))
-	result, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+	result, err = s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value})
 	require.NoError(t, err)
 	require.Len(t, result.Rows, 2)
 	require.ElementsMatch(t, []string{"merged-0.txt", "merged-1.txt"}, []string{result.Rows[0].Name, result.Rows[1].Name})
 	person, err = s.CreatePerson(ctx, "Ｊory Pellham", "operator")
 	require.NoError(t, err)
 	person, _ = addTestPersonIdentity(t, s, person, "name_alias", `A "OR" *`, "quoted-alias")
-	_, err = s.AddPersonIdentity(ctx, person.PersonID, person.Revision, PersonIdentity{
+	_, err = s.AddPersonIdentity(ctx, person.PersonID, person.Revision, peoplestore.PersonIdentity{
 		Kind: "name_alias", ValueDisplay: "Derived Alias", Origin: "derived",
 		EvidenceKind: "source_metadata", EvidenceID: "derived-alias", Confidence: "name_candidate",
 	})
@@ -783,7 +788,7 @@ func TestRoleSearchMentionsRequireDocumentContent(t *testing.T) {
 	seedCompiledLegacyText(t, s, ascii, "Jory Pellham")
 	compiled, err := s.CompileQuery(ctx, compilerQuery(t, `mentions:"Ｊory Pellham"`))
 	require.NoError(t, err)
-	require.ElementsMatch(t, []int64{quoted.ID, last.ID, derived.ID, ascii.ID}, compiledFixtureIDs(t, s.db, compiled, ""))
+	require.ElementsMatch(t, []int64{quoted.ID, last.ID, derived.ID, ascii.ID}, compiledFixtureIDs(t, s.DB, compiled, ""))
 }
 
 func checkRoleSearchMentionsSelectedRendition(t *testing.T, open func(*testing.T) *Store) {
@@ -799,10 +804,10 @@ func checkRoleSearchMentionsSelectedRendition(t *testing.T, open func(*testing.T
 	require.NoError(t, s.StageRenditionBuild(ctx, build))
 	generation, err := s.StageLexicalGeneration(ctx, fakeHash("ce04"))
 	require.NoError(t, err)
-	attachment := RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0], BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, attachment, RenditionHeadRecord{ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint, AttachmentID: attachment.ID, PublishedAt: embeddingCatalogTime}, generation.ID))
+	attachment := processingstore.RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0], BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime}
+	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, attachment, corestore.RenditionHeadRecord{ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint, AttachmentID: attachment.ID, PublishedAt: embeddingCatalogTime}, generation.ID))
 	value := snapshotTestQuery(t, `{"syntax":"advanced","text":"mentions:\"Linden Vale\""}`)
-	projection, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+	projection, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value})
 	require.NoError(t, err)
 	require.Equal(t, generation.ID, projection.Generation.GenerationID)
 	require.Len(t, projection.Rows, 1)

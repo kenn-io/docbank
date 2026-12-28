@@ -3,6 +3,8 @@ package processing
 import (
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"os"
@@ -12,12 +14,12 @@ import (
 
 // Seed the exact oldest supported released schema with real synthetic EML
 // bytes, then enter the ordinary current-schema upgrade before rendering.
-func releasedEmailPDFFixture(t *testing.T) (emailPipelineFixture, store.EmailTarget) {
+func releasedEmailPDFFixture(t *testing.T) (emailPipelineFixture, peoplestore.EmailTarget) {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	dbPath := filepath.Join(root, "docbank.db")
-	driver := store.DefaultSQLiteDriver()
+	driver := corestore.DefaultSQLiteDriver()
 	db, err := driver.Open(dbPath, docsqlite.OpenOptions{Access: docsqlite.Create, TransactionMode: docsqlite.Immediate})
 	require.NoError(t, err)
 	schema, err := os.ReadFile(filepath.Join("..", "store", "testdata", "schema-v0.9.0.sql"))
@@ -55,5 +57,5 @@ func releasedEmailPDFFixture(t *testing.T) (emailPipelineFixture, store.EmailTar
 	require.NoError(t, os.Mkdir(spool, 0700))
 	v := mustVersion(t, catalog, version)
 	require.Equal(t, hash, v.BlobHash)
-	return emailPipelineFixture{catalog, blobs, spool}, store.EmailTarget{Version: v}
+	return emailPipelineFixture{catalog, blobs, spool}, peoplestore.EmailTarget{Version: v}
 }

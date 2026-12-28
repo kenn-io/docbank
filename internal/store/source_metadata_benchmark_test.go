@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/peoplestore"
 )
 
 // BenchmarkMissingSourceMetadataTargets includes caught-up worker scans as
@@ -21,10 +22,10 @@ func BenchmarkMissingSourceMetadataTargets(b *testing.B) {
 			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
 			ctx := b.Context()
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				for blob := range corpus.blobs {
 					for replica := range corpus.copies {
-						_, _, err := s.createFileTx(ctx, tx, s.RootID(),
+						_, _, err := s.CreateFileTx(ctx, tx, s.RootID(),
 							fmt.Sprintf("source-%04d-copy-%03d.pdf", blob, replica),
 							fmt.Sprintf("%064x", blob+1), int64(blob+1), "application/pdf")
 						if err != nil {
@@ -90,7 +91,7 @@ func BenchmarkNodeSourceMetadataView(b *testing.B) {
 				b.Run(fmt.Sprintf("by_path=%t", byPath), func(b *testing.B) {
 					b.ReportAllocs()
 					for b.Loop() {
-						var view NodeSourceMetadataView
+						var view peoplestore.NodeSourceMetadataView
 						var err error
 						if byPath {
 							view, err = s.NodeSourceMetadataViewByPath(b.Context(), path)

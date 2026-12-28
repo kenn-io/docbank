@@ -10,8 +10,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/kataevidence"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -136,7 +136,7 @@ func kataProblem(err error) error {
 		return NewError(422, "invalid_kata_evidence", err.Error())
 	case errors.Is(err, kataevidence.ErrChanged), errors.Is(err, kataevidence.ErrConflict):
 		return NewError(409, "kata_evidence_changed", err.Error())
-	case errors.Is(err, kataevidence.ErrUnavailable), errors.Is(err, store.ErrNotFound), errors.Is(err, document.ErrCitationUnavailable):
+	case errors.Is(err, kataevidence.ErrUnavailable), errors.Is(err, corestore.ErrNotFound), errors.Is(err, document.ErrCitationUnavailable):
 		return NewError(404, "kata_evidence_unavailable", "selected document passage is unavailable")
 	case errors.Is(err, kataevidence.ErrEntryLimit):
 		return NewError(409, "kata_evidence_limit", err.Error())

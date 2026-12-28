@@ -6,12 +6,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func TestEveryBlobReferenceLeadsAnIndex(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	rows, err := s.db.QueryContext(t.Context(), `
+	rows, err := s.DB.QueryContext(t.Context(), `
 		SELECT tables.name || '.' || fk."from"
 		FROM pragma_table_list() AS tables, pragma_foreign_key_list(tables.name) AS fk
 		WHERE tables.schema = 'main' AND fk."table" = 'blobs'
@@ -35,7 +37,7 @@ func TestEveryBlobReferenceLeadsAnIndex(t *testing.T) {
 
 // Every consumer of blob reachability must agree on one rule: GC candidates,
 // the derivative purge inventory, version-prune reference counts, and backup
-// capture all read blobRootReferences. This fixture holds one blob per root
+// capture all read BlobRootReferences. This fixture holds one blob per root
 // kind, one blob per GC hold, and one orphan, and checks each consumer against
 // the same answer.
 func TestBlobReachabilityRuleAgreesAcrossConsumers(t *testing.T) {
@@ -47,12 +49,12 @@ func TestBlobReachabilityRuleAgreesAcrossConsumers(t *testing.T) {
 	previewOutput := fakeHash("71")
 	_, err := s.PublishVisualPreview(ctx, versions[0],
 		readyVisualPreview(t, catalogSourceHash, previewOutput, 9),
-		&BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+		&corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9})
 	require.NoError(t, err)
 	staged, orphan, purgePending := fakeHash("72"), fakeHash("73"), fakeHash("74")
 	require.NoError(t, s.RecordRenditionBlob(ctx, staged, 5,
-		BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 5, Created: true}))
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 5, Created: true}))
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		if err := s.EnsureBlobTx(t.Context(), tx, orphan, 3); err != nil {
 			return err
 		}
@@ -76,8 +78,8 @@ func TestBlobReachabilityRuleAgreesAcrossConsumers(t *testing.T) {
 	assert.Equal(t, []string{orphan}, pageHashes)
 
 	references := make(map[string]int)
-	rows, err := s.db.QueryContext(ctx, `SELECT blob_hash, COUNT(*) FROM (
-		`+blobReferenceRowsSQL(blobRootReferences)+`
+	rows, err := s.DB.QueryContext(ctx, `SELECT blob_hash, COUNT(*) FROM (
+		`+corestore.BlobReferenceRowsSQL(corestore.BlobRootReferences)+`
 		) GROUP BY blob_hash`)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
@@ -98,7 +100,7 @@ func TestBlobReachabilityRuleAgreesAcrossConsumers(t *testing.T) {
 	}
 
 	authorized := make(map[string]struct{})
-	authorizedRows, err := s.db.QueryContext(ctx, BackupBlobAuthorityCTE()+
+	authorizedRows, err := s.DB.QueryContext(ctx, corestore.BackupBlobAuthorityCTE()+
 		`SELECT hash FROM backup_authorized_blobs`)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, authorizedRows.Close()) }()
@@ -121,14 +123,14 @@ func TestBlobReachabilityRuleAgreesAcrossConsumers(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{purgePending}, blobHashes(purgeTargets))
 
-	mustExec(t, s.db, `DELETE FROM rendition_blob_staging WHERE blob_hash=?`, staged)
+	mustExec(t, s.DB, `DELETE FROM rendition_blob_staging WHERE blob_hash=?`, staged)
 	unreachable, err = s.UnreachableBlobs(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, []string{staged, orphan}, blobHashes(unreachable),
 		"staged bytes become collectible once no manifest claims them")
 }
 
-func blobHashes(blobs []BlobInfo) []string {
+func blobHashes(blobs []auditstore.BlobInfo) []string {
 	hashes := make([]string, 0, len(blobs))
 	for _, blob := range blobs {
 		hashes = append(hashes, blob.Hash)

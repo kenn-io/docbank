@@ -11,7 +11,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func TestBackupScheduleAPI(t *testing.T) {
@@ -25,7 +25,7 @@ func TestBackupScheduleAPI(t *testing.T) {
 		d.Jobs = jobs.New(t.Context(), slog.New(slog.DiscardHandler))
 		require.NoError(t, d.Jobs.Shutdown(t.Context()))
 	})
-	_, err := s.SetPhotoSettings(t.Context(), 1, store.PhotoSettingsUpdate{Preference: new("image")})
+	_, err := s.SetPhotoSettings(t.Context(), 1, photostore.PhotoSettingsUpdate{Preference: new("image")})
 	require.NoError(t, err)
 	schedule := func(body string) api.BackupSchedule {
 		t.Helper()

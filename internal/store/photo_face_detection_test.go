@@ -12,6 +12,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestPhotoFaceDetectionReconciliation(t *testing.T) {
@@ -25,7 +28,7 @@ func TestPhotoFaceDetectionReconciliation(t *testing.T) {
 	require.NoError(t, scan("b1", first, other))
 	faces := read()
 	require.Len(t, faces, 2)
-	var original PhotoFace
+	var original processingstore.PhotoFace
 	for _, f := range faces {
 		if f.Box == first.Box {
 			original = f
@@ -120,7 +123,7 @@ func checkPhotoFaceDetectionProtectsCandidatesAndUndoReceipts(t *testing.T, post
 			}
 			face := read()[0]
 			person := mustPerson(t, s, "Ada", "operator")
-			var receipt PhotoFaceDecisionReceipt
+			var receipt photostore.PhotoFaceDecisionReceipt
 			switch action {
 			case "manual":
 				// The manually placed box has no detector or person assignment.
@@ -128,7 +131,7 @@ func checkPhotoFaceDetectionProtectsCandidatesAndUndoReceipts(t *testing.T, post
 				buildFaceMatchCandidateForTest(t, s, version, face.FaceID, 0, 0)
 			default:
 				decision := "name"
-				request := PhotoFaceDecisionRequest{FaceID: face.FaceID, Revision: face.Revision, Action: decision}
+				request := photostore.PhotoFaceDecisionRequest{FaceID: face.FaceID, Revision: face.Revision, Action: decision}
 				request.PersonID = person.PersonID
 
 				receipt = mustDecideFace(t, s, version, request)
@@ -165,30 +168,30 @@ func checkPhotoFaceDetectionCapacityRollback(t *testing.T, newStore func(*testin
 	ctx := t.Context()
 	node := browsePhotoNode(t, s, "portrait.jpg", fakeHash("a1"), "image/jpeg")
 	version := node.CurrentVersionID
-	automatic := PhotoFace{FaceID: uuid.New().String(), ContentVersionID: version, Box: document.FaceBox{X: .5, Y: .5, Width: .1, Height: .1}, Facing: new(.9), DetectorFingerprint: fakeHash("b0"), Revision: 1, CreatedAt: nowRFC3339()}
-	require.NoError(t, s.withLogicalTx(ctx, func(tx *sql.Tx) error {
+	automatic := processingstore.PhotoFace{FaceID: uuid.New().String(), ContentVersionID: version, Box: document.FaceBox{X: .5, Y: .5, Width: .1, Height: .1}, Facing: new(.9), DetectorFingerprint: fakeHash("b0"), Revision: 1, CreatedAt: corestore.NowRFC3339()}
+	require.NoError(t, s.WithLogicalTx(ctx, func(tx *sql.Tx) error {
 		for range document.MaxPhotoRecordsPerVersion - 1 {
-			if err := insertPhotoFaceTx(ctx, tx, PhotoFace{FaceID: uuid.New().String(), ContentVersionID: version, Box: document.FaceBox{Width: .1, Height: .1}, Revision: 1, CreatedAt: nowRFC3339()}); err != nil {
+			if err := photostore.InsertPhotoFaceTx(ctx, tx, processingstore.PhotoFace{FaceID: uuid.New().String(), ContentVersionID: version, Box: document.FaceBox{Width: .1, Height: .1}, Revision: 1, CreatedAt: corestore.NowRFC3339()}); err != nil {
 				return err
 			}
 		}
-		return insertPhotoFaceTx(ctx, tx, automatic)
+		return photostore.InsertPhotoFaceTx(ctx, tx, automatic)
 	}))
 	scan := func() error {
-		return s.withStorageTx(ctx, func(tx *sql.Tx) error {
-			return s.publishFaceDetectionTx(ctx, tx, version, fakeHash("b1"), document.FaceDetection{Faces: []document.FaceObservation{{Box: automatic.Box, Facing: new(.4)}, {Box: document.FaceBox{X: .8, Y: .8, Width: .1, Height: .1}}}}, time.Now())
+		return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+			return s.PublishFaceDetectionTx(ctx, tx, version, fakeHash("b1"), document.FaceDetection{Faces: []document.FaceObservation{{Box: automatic.Box, Facing: new(.4)}, {Box: document.FaceBox{X: .8, Y: .8, Width: .1, Height: .1}}}}, time.Now())
 		})
 	}
-	require.ErrorIs(t, scan(), ErrPhotoFaceLimit)
-	saved, err := photoFacesQuery(ctx, s.db, version)
+	require.ErrorIs(t, scan(), photostore.ErrPhotoFaceLimit)
+	saved, err := processingstore.PhotoFacesQuery(ctx, s.DB, version)
 	require.NoError(t, err)
-	index := slices.IndexFunc(saved, func(face PhotoFace) bool { return face.FaceID == automatic.FaceID })
+	index := slices.IndexFunc(saved, func(face processingstore.PhotoFace) bool { return face.FaceID == automatic.FaceID })
 	require.NotEqual(t, -1, index, "the matched face remains after rollback")
 	require.Equal(t, automatic, saved[index], "the matched update rolls back before the capacity error")
 	var count int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_faces`).Scan(&count))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_faces`).Scan(&count))
 	require.Equal(t, 1000, count)
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_face_scans`).Scan(&count))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_face_scans`).Scan(&count))
 	require.Zero(t, count)
 }
 
@@ -202,12 +205,12 @@ func TestPhotoFaceDetectionReleasedFaces(t *testing.T) {
 			node := createReleasedFixtureFile(t, legacy, "portrait.jpg", fakeHash("a1"), 4, "image/jpeg")
 			seedReleasedPhotoAsset(t, db, node.ID)
 			faceID := uuid.New().String()
-			mustExec(t, db, `INSERT INTO photo_faces(face_id,content_version_id,x,y,width,height,revision,created_at) VALUES(?,?,0,0,0.2,0.3,1,?)`, faceID, node.CurrentVersionID, nowRFC3339())
+			mustExec(t, db, `INSERT INTO photo_faces(face_id,content_version_id,x,y,width,height,revision,created_at) VALUES(?,?,0,0,0.2,0.3,1,?)`, faceID, node.CurrentVersionID, corestore.NowRFC3339())
 			require.NoError(t, db.Close())
 			upgraded, err := Open(t.Context(), path, driver.driver)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, upgraded.Close()) }()
-			faces, err := photoFacesQuery(ctx, upgraded.db, node.CurrentVersionID)
+			faces, err := processingstore.PhotoFacesQuery(ctx, upgraded.DB, node.CurrentVersionID)
 			require.NoError(t, err)
 			require.Len(t, faces, 1)
 			require.Equal(t, faceID, faces[0].FaceID)
@@ -229,11 +232,11 @@ func checkPhotoFaceDetectionStableOverlap(t *testing.T, newStore func(*testing.T
 			s := newStore(t)
 			ctx := t.Context()
 			node := browsePhotoNode(t, s, "portrait.jpg", fakeHash("a1"), "image/jpeg")
-			original := PhotoFace{FaceID: "10000000-0000-4000-8000-000000000001", ContentVersionID: node.CurrentVersionID, Box: document.FaceBox{Width: .2, Height: .2}, Revision: 1, CreatedAt: nowRFC3339(), DetectorFingerprint: fakeHash("b1")}
-			require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error { return insertPhotoFaceTx(ctx, tx, original) }))
+			original := processingstore.PhotoFace{FaceID: "10000000-0000-4000-8000-000000000001", ContentVersionID: node.CurrentVersionID, Box: document.FaceBox{Width: .2, Height: .2}, Revision: 1, CreatedAt: corestore.NowRFC3339(), DetectorFingerprint: fakeHash("b1")}
+			require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error { return photostore.InsertPhotoFaceTx(ctx, tx, original) }))
 			observation := document.FaceObservation{Box: document.FaceBox{X: shift, Width: .2, Height: .2}, Facing: new(.3)}
-			require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-				return s.publishFaceDetectionTx(ctx, tx, node.CurrentVersionID, fakeHash("b2"), document.FaceDetection{Faces: []document.FaceObservation{observation}}, time.Now())
+			require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+				return s.PublishFaceDetectionTx(ctx, tx, node.CurrentVersionID, fakeHash("b2"), document.FaceDetection{Faces: []document.FaceObservation{observation}}, time.Now())
 			}))
 			faces, _ := mustFacesOf(t, s, node.CurrentVersionID)
 			require.Len(t, faces, 1)
@@ -249,13 +252,13 @@ func checkPhotoFaceDetectionStableOverlap(t *testing.T, newStore func(*testing.T
 	node := browsePhotoNode(t, s, "portrait.jpg", fakeHash("a1"), "image/jpeg")
 	ids := []string{"10000000-0000-4000-8000-000000000001", "10000000-0000-4000-8000-000000000002"}
 	box := document.FaceBox{Width: .2, Height: .2}
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		for _, id := range ids {
-			if err := insertPhotoFaceTx(ctx, tx, PhotoFace{FaceID: id, ContentVersionID: node.CurrentVersionID, Box: box, Revision: 1, CreatedAt: nowRFC3339(), DetectorFingerprint: fakeHash("b1")}); err != nil {
+			if err := photostore.InsertPhotoFaceTx(ctx, tx, processingstore.PhotoFace{FaceID: id, ContentVersionID: node.CurrentVersionID, Box: box, Revision: 1, CreatedAt: corestore.NowRFC3339(), DetectorFingerprint: fakeHash("b1")}); err != nil {
 				return err
 			}
 		}
-		return s.publishFaceDetectionTx(ctx, tx, node.CurrentVersionID, fakeHash("b2"), document.FaceDetection{Faces: []document.FaceObservation{{Box: box, Facing: new(.3)}, {Box: box, Facing: new(.7)}}}, time.Now())
+		return s.PublishFaceDetectionTx(ctx, tx, node.CurrentVersionID, fakeHash("b2"), document.FaceDetection{Faces: []document.FaceObservation{{Box: box, Facing: new(.3)}, {Box: box, Facing: new(.7)}}}, time.Now())
 	}))
 	faces, _ := mustFacesOf(t, s, node.CurrentVersionID)
 	require.Len(t, faces, 2)
@@ -293,8 +296,8 @@ func TestPhotoFaceDetectionLooseManualBox(t *testing.T) {
 			for i, box := range tc.boxes {
 				observations[i].Box = box
 			}
-			require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-				return s.publishFaceDetectionTx(ctx, tx, node.CurrentVersionID, fakeHash("b1"), document.FaceDetection{Faces: observations}, time.Now())
+			require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+				return s.PublishFaceDetectionTx(ctx, tx, node.CurrentVersionID, fakeHash("b1"), document.FaceDetection{Faces: observations}, time.Now())
 			}))
 			faces, _ := mustFacesOf(t, s, node.CurrentVersionID)
 			require.Len(t, faces, tc.want)
@@ -324,12 +327,12 @@ func newFaceDetectionTestFixture(t *testing.T) *faceDetectionTestFixture {
 }
 
 func (f *faceDetectionTestFixture) scan(detector string, observations ...document.FaceObservation) error {
-	return f.s.withStorageTx(f.t.Context(), func(tx *sql.Tx) error {
-		return f.s.publishFaceDetectionTx(f.t.Context(), tx, f.version, fakeHash(detector), document.FaceDetection{Faces: observations}, time.Now())
+	return f.s.WithStorageTx(f.t.Context(), func(tx *sql.Tx) error {
+		return f.s.PublishFaceDetectionTx(f.t.Context(), tx, f.version, fakeHash(detector), document.FaceDetection{Faces: observations}, time.Now())
 	})
 }
 
-func (f *faceDetectionTestFixture) read() []PhotoFace {
+func (f *faceDetectionTestFixture) read() []processingstore.PhotoFace {
 	f.t.Helper()
 	faces, _, _, err := f.s.PhotoFacePersonNames(f.t.Context(), f.version)
 	require.NoError(f.t, err)

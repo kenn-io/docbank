@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 	"go.kenn.io/kit/packstore/packstoretest"
@@ -63,8 +64,8 @@ func TestListPackUsageTracksMembershipAndRepack(t *testing.T) {
 
 	// Restore membership directly to exercise the blob-insert trigger. SetMember
 	// also publishes loose authority, which removes the old primary mapping.
-	mustExec(t, s.db, `INSERT INTO blobs(hash, size, created_at) VALUES (?, 31, ?)`,
-		dead.String(), created.Format(timestampLayout))
+	mustExec(t, s.DB, `INSERT INTO blobs(hash, size, created_at) VALUES (?, 31, ?)`,
+		dead.String(), created.Format(corestore.TimestampLayout))
 	revived := []packstore.PackUsage{{
 		PackID: first, EntryCount: 3, StoredBytes: 30, CreatedAt: created,
 		LiveEntries: 3, LiveStoredBytes: 30, LiveRawBytes: 71,
@@ -103,7 +104,7 @@ func TestPackAdoptionClearsLooseAuthority(t *testing.T) {
 	hash, err := packstore.ParseHash("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	require.NoError(t, err)
 	mustFile(t, s, s.RootID(), "compressed.txt", hash.String(), 20, "text/plain",
-		BlobPhysical{Encoding: "zstd", StoredBytes: 9, PackEligible: true})
+		corestore.BlobPhysical{Encoding: "zstd", StoredBytes: 9, PackEligible: true})
 
 	packID := pack.NewPackID()
 	record := packstore.PackRecord{
@@ -120,16 +121,16 @@ func TestPackAdoptionClearsLooseAuthority(t *testing.T) {
 
 	physical, err := s.PhysicalContent(t.Context(), hash.String())
 	require.NoError(t, err)
-	assert.Equal(t, PhysicalContent{
+	assert.Equal(t, corestore.PhysicalContent{
 		Kind: "packed", Encoding: "raw", LogicalBytes: 20, StoredBytes: 9, PackEligible: true,
 	}, physical)
 	var kind string
 	var encoding any
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 		SELECT kind, encoding FROM blob_locations
 		WHERE blob_hash = ? AND store_id = ?`,
-		hash.String(), s.primaryStoreID).Scan(&kind, &encoding))
-	assert.Equal(t, blobLocationKindPacked, kind)
+		hash.String(), s.PrimaryStoreID).Scan(&kind, &encoding))
+	assert.Equal(t, corestore.BlobLocationKindPacked, kind)
 	assert.Nil(t, encoding)
 
 	// A later logical reference through the legacy raw-default API must not
@@ -160,9 +161,9 @@ func TestDeletingPackRevokesItsPackedLocations(t *testing.T) {
 	require.NoError(t, catalog.DeletePackRecord(ctx, packID))
 
 	_, err = s.PhysicalContent(ctx, hash.String())
-	require.ErrorIs(t, err, ErrPhysicalAuthorityMissing)
+	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 	_, err = catalog.Resolve(ctx, hash)
-	require.ErrorIs(t, err, ErrPhysicalAuthorityMissing)
+	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 }
 
 func TestLogicalWritesRejectMissingPhysicalAuthority(t *testing.T) {
@@ -172,7 +173,7 @@ func TestLogicalWritesRejectMissingPhysicalAuthority(t *testing.T) {
 	missingHash, err := packstore.ParseHash(fakeHash("deadbeef"))
 	require.NoError(t, err)
 	original := mustFile(t, s, s.RootID(), "original.txt", missingHash.String(), 20, "text/plain",
-		BlobPhysical{Encoding: "raw", StoredBytes: 20, PackEligible: true})
+		corestore.BlobPhysical{Encoding: "raw", StoredBytes: 20, PackEligible: true})
 
 	packID := pack.NewPackID()
 	require.NoError(t, NewPackCatalog(s).RecordPack(ctx, packstore.PackRecord{
@@ -184,28 +185,28 @@ func TestLogicalWritesRejectMissingPhysicalAuthority(t *testing.T) {
 	}}}))
 	require.NoError(t, NewPackCatalog(s).DeleteIndexEntry(ctx, missingHash))
 	_, err = s.PhysicalContent(ctx, missingHash.String())
-	require.ErrorIs(t, err, ErrPhysicalAuthorityMissing)
+	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 	_, err = NewPackCatalog(s).Resolve(ctx, missingHash)
-	require.ErrorIs(t, err, ErrPhysicalAuthorityMissing)
+	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 
 	var nodesBefore, versionsBefore int64
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes`).Scan(&nodesBefore))
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM content_versions`).Scan(&versionsBefore))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes`).Scan(&nodesBefore))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM content_versions`).Scan(&versionsBefore))
 	_, err = s.CreateFile(ctx, s.RootID(), "duplicate.txt", missingHash.String(), 20, "text/plain",
-		BlobPhysical{Encoding: "raw", StoredBytes: 20, PackEligible: true})
-	require.ErrorIs(t, err, ErrPhysicalAuthorityMissing)
+		corestore.BlobPhysical{Encoding: "raw", StoredBytes: 20, PackEligible: true})
+	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 	var nodesAfter, versionsAfter int64
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes`).Scan(&nodesAfter))
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM content_versions`).Scan(&versionsAfter))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes`).Scan(&nodesAfter))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM content_versions`).Scan(&versionsAfter))
 	assert.Equal(t, nodesBefore, nodesAfter)
 	assert.Equal(t, versionsBefore, versionsAfter)
 
 	targetHash := fakeHash("replacement-target")
 	target := mustFile(t, s, s.RootID(), "target.txt", targetHash, 7, "text/plain",
-		BlobPhysical{Encoding: "raw", StoredBytes: 7, PackEligible: true})
+		corestore.BlobPhysical{Encoding: "raw", StoredBytes: 7, PackEligible: true})
 	_, _, err = s.ReplaceContent(ctx, target.ID, target.Revision, missingHash.String(), 20, "text/plain",
-		BlobPhysical{Encoding: "raw", StoredBytes: 20, PackEligible: true})
-	require.ErrorIs(t, err, ErrPhysicalAuthorityMissing)
+		corestore.BlobPhysical{Encoding: "raw", StoredBytes: 20, PackEligible: true})
+	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 	unchanged := mustNode(t, s, target.ID)
 	assert.Equal(t, target.Revision, unchanged.Revision)
 	assert.Equal(t, targetHash, unchanged.BlobHash)
@@ -238,7 +239,7 @@ func TestRevertRejectsMissingPhysicalAuthority(t *testing.T) {
 	revertedNode, revertedVersion, revertedSource, err := s.RevertContent(
 		ctx, file.ID, file.Revision, oldVersionID,
 	)
-	require.ErrorIs(t, err, ErrPhysicalAuthorityMissing)
+	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 	assert.Empty(t, revertedNode.Kind)
 	assert.Empty(t, revertedVersion.ID)
 	assert.Empty(t, revertedSource.ID)
@@ -254,9 +255,9 @@ func TestRepairBlobAuthorityPreservesReferences(t *testing.T) {
 	hash := fakeHash("a11ce")
 	replacementHash := fakeHash("b0b")
 	first := mustFile(t, s, s.RootID(), "first.txt", hash, 20, "text/plain",
-		BlobPhysical{Encoding: "raw", StoredBytes: 20, PackEligible: true})
+		corestore.BlobPhysical{Encoding: "raw", StoredBytes: 20, PackEligible: true})
 	mustReplace(t, s, first.ID, first.Revision, replacementHash, 9, "text/plain",
-		BlobPhysical{Encoding: "raw", StoredBytes: 9, PackEligible: true})
+		corestore.BlobPhysical{Encoding: "raw", StoredBytes: 9, PackEligible: true})
 	mustFile(t, s, s.RootID(), "second.txt", hash, 20, "text/plain")
 
 	parsed, err := packstore.ParseHash(hash)
@@ -271,30 +272,30 @@ func TestRepairBlobAuthorityPreservesReferences(t *testing.T) {
 	}}}))
 
 	_, err = s.RepairBlobAuthority(ctx, hash, 21,
-		BlobPhysical{Encoding: "zstd", StoredBytes: 8, PackEligible: true})
+		corestore.BlobPhysical{Encoding: "zstd", StoredBytes: 8, PackEligible: true})
 	require.Error(t, err)
 	physical, err := s.PhysicalContent(ctx, hash)
 	require.NoError(t, err)
 	assert.Equal(t, "packed", physical.Kind)
 
 	references, err := s.RepairBlobAuthority(ctx, hash, 20,
-		BlobPhysical{Encoding: "zstd", StoredBytes: 8, PackEligible: true,
+		corestore.BlobPhysical{Encoding: "zstd", StoredBytes: 8, PackEligible: true,
 			MD5: "f6fdffe48c908deb0f4c3bd36c032e72"})
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), references)
 	physical, err = s.PhysicalContent(ctx, hash)
 	require.NoError(t, err)
-	assert.Equal(t, PhysicalContent{
+	assert.Equal(t, corestore.PhysicalContent{
 		Kind: "loose", Encoding: "zstd", LogicalBytes: 20,
 		StoredBytes: 8, PackEligible: true,
 	}, physical)
 
 	var versions int64
-	require.NoError(t, s.db.QueryRowContext(ctx,
+	require.NoError(t, s.DB.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM content_versions WHERE blob_hash = ?`, hash).Scan(&versions))
 	assert.Equal(t, int64(2), versions)
 	var mappings int64
-	require.NoError(t, s.db.QueryRowContext(ctx,
+	require.NoError(t, s.DB.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM blob_pack_entries WHERE blob_hash = ?`, hash).Scan(&mappings))
 	assert.Zero(t, mappings)
 	checksum, err := s.BlobChecksums(ctx, hash)
@@ -306,8 +307,8 @@ func TestRepairBlobAuthorityRequiresExistingMembership(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	_, err := s.RepairBlobAuthority(t.Context(), fakeHash("missing"), 10,
-		BlobPhysical{Encoding: "raw", StoredBytes: 10, PackEligible: true})
-	require.ErrorIs(t, err, ErrNotFound)
+		corestore.BlobPhysical{Encoding: "raw", StoredBytes: 10, PackEligible: true})
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 type docbankPackHarness struct {
@@ -325,9 +326,9 @@ func (h *docbankPackHarness) Catalog() packstore.Catalog { return NewPackCatalog
 func (h *docbankPackHarness) SetMember(hash packstore.Hash, member bool) {
 	h.t.Helper()
 	if member {
-		err := h.store.withStorageTx(h.t.Context(), func(tx *sql.Tx) error {
-			return h.store.EnsureBlobTx(h.t.Context(), tx, hash.String(), 13, BlobPhysical{
-				Encoding: looseEncodingRaw, StoredBytes: 13, PackEligible: true,
+		err := h.store.WithStorageTx(h.t.Context(), func(tx *sql.Tx) error {
+			return h.store.EnsureBlobTx(h.t.Context(), tx, hash.String(), 13, corestore.BlobPhysical{
+				Encoding: corestore.LooseEncodingRaw, StoredBytes: 13, PackEligible: true,
 				Created: true,
 			})
 		})
@@ -340,15 +341,15 @@ func (h *docbankPackHarness) SetMember(hash packstore.Hash, member bool) {
 
 func (h *docbankPackHarness) SetCandidate(candidate packstore.Candidate) {
 	h.t.Helper()
-	_, err := h.store.db.ExecContext(h.t.Context(), `UPDATE blobs SET size = $1 WHERE hash = $2`,
+	_, err := h.store.DB.ExecContext(h.t.Context(), `UPDATE blobs SET size = $1 WHERE hash = $2`,
 		candidate.Size, candidate.Hash.String())
 	require.NoError(h.t, err)
-	_, err = h.store.db.ExecContext(h.t.Context(), `
+	_, err = h.store.DB.ExecContext(h.t.Context(), `
 		UPDATE blob_locations
 		SET stored_size = $1, pack_eligible = CASE WHEN CAST($2 AS BIGINT) <= $3 THEN 1 ELSE 0 END
 		WHERE blob_hash = $4 AND store_id = $5`,
-		candidate.Size, candidate.Size, maxPackEligibleBytes,
-		candidate.Hash.String(), h.store.primaryStoreID)
+		candidate.Size, candidate.Size, corestore.MaxPackEligibleBytes,
+		candidate.Hash.String(), h.store.PrimaryStoreID)
 	require.NoError(h.t, err)
 }
 

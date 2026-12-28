@@ -15,8 +15,9 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/openaicompat"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 type authorizationTestRuntime struct {
@@ -165,7 +166,7 @@ func TestEmbeddingHoldSurvivesTransientProbe(t *testing.T) {
 	generation := work.InputGeneration
 	_, _, code, err := worker.executeBatches(t.Context(), EmbeddingWorkClaim{}, work, &generation, &EmbeddingAttemptReceipt{}, fixture.now)
 	require.Error(t, err)
-	require.Equal(t, store.EmbeddingFailureProviderUnavailable, code)
+	require.Equal(t, processingstore.EmbeddingFailureProviderUnavailable, code)
 	require.Equal(t, deadline, worker.holds.deadline(key))
 }
 
@@ -175,7 +176,7 @@ type holdDuringAuthorizationCatalog struct {
 	hold func()
 }
 
-func (c holdDuringAuthorizationCatalog) BeginEmbeddingProviderEgress(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, prior *store.ProviderOperationAuthorization, now time.Time) (store.ProviderOperationAuthorization, *store.ProviderEgressFence, error) {
+func (c holdDuringAuthorizationCatalog) BeginEmbeddingProviderEgress(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, prior *processingstore.ProviderOperationAuthorization, now time.Time) (processingstore.ProviderOperationAuthorization, *processingstore.ProviderEgressFence, error) {
 	authorization, fence, err := c.embeddingWorkerCatalog.BeginEmbeddingProviderEgress(ctx, claim, work, prior, now)
 	c.hold()
 	return authorization, fence, err
@@ -193,11 +194,11 @@ func TestEmbeddingHoldInstalledDuringAuthorizationStopsCall(t *testing.T) {
 	generation := work.InputGeneration
 	_, _, code, err := worker.executeBatches(t.Context(), EmbeddingWorkClaim{}, work, &generation, &EmbeddingAttemptReceipt{}, fixture.now)
 	require.Error(t, err)
-	require.Equal(t, store.EmbeddingFailureAuthorization, code)
+	require.Equal(t, processingstore.EmbeddingFailureAuthorization, code)
 	require.Zero(t, fixture.runtime.callCount(work.Binding.Name))
 }
 
-func rejectingEmbeddingRuntime(t *testing.T, fixture publicationFixture, fake *embeddingWorkerFixture, request store.EmbeddingJobRequest) *ProviderEmbeddingRuntime {
+func rejectingEmbeddingRuntime(t *testing.T, fixture publicationFixture, fake *embeddingWorkerFixture, request processingstore.EmbeddingJobRequest) *ProviderEmbeddingRuntime {
 	t.Helper()
 	runtime, err := NewProviderEmbeddingRuntime(&embeddingWorkerProvider{runtime: fake.runtime, binding: request.BindingID, descriptor: request.Descriptor}, fixture.blobs, t.TempDir(), func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 })
 	require.NoError(t, err)
@@ -241,11 +242,11 @@ func checkEmbeddingHoldSurvivesAnEmptyQueue(t *testing.T, makeFixture publicatio
 				require.True(t, service.PendingEmbeddingRetries(), "a rejected key keeps the daemon alive for its retry")
 				var err error
 				if revoked {
-					_, err = fixture.catalog.RevokeConsent(t.Context(), store.ProcessingConsentRevocationRequest{Principal: request.Authorization.Principal, Scope: request.Authorization.Scope})
+					_, err = fixture.catalog.RevokeConsent(t.Context(), processingstore.ProcessingConsentRevocationRequest{Principal: request.Authorization.Principal, Scope: request.Authorization.Scope})
 				} else {
 					version, versionErr := fixture.catalog.ContentVersionByID(t.Context(), request.ContentVersionID)
 					require.NoError(t, versionErr)
-					_, _, err = fixture.catalog.Trash(t.Context(), version.NodeID, store.UnconditionalRev)
+					_, _, err = fixture.catalog.Trash(t.Context(), version.NodeID, corestore.UnconditionalRev)
 				}
 				require.NoError(t, err)
 				now = now.Add(time.Minute)
@@ -262,7 +263,7 @@ func checkEmbeddingHoldSurvivesAnEmptyQueue(t *testing.T, makeFixture publicatio
 				request.InputGeneration.ID = workerHash("new-generation")
 				request.InputGeneration.SourceVersionID = node.CurrentVersionID
 				request.InputGeneration.GenerationChecksum = node.BlobHash
-				request.InputGeneration.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: node.BlobHash}}
+				request.InputGeneration.Inputs = []processingstore.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: node.BlobHash}}
 				job := mustEnqueueEmbedding(t, fixture.catalog, request)
 				wake <- struct{}{}
 				synctest.Wait()

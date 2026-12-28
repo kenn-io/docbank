@@ -9,23 +9,25 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func checkPhotoSetReceiptsAndOrdering(t *testing.T, newStore func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
 	s := newStore(t)
-	s.photoSetReceiptChunkSize = 2
+	s.PhotoSetReceiptChunkSize = 2
 	ctx := t.Context()
 	var ids []string
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		for i := range 3 {
 			name := fmt.Sprintf("photo-%03d.jpg", i)
-			node, _, err := s.createFileTx(ctx, tx, s.RootID(), name, browseHash(name), 20, "image/jpeg")
+			node, _, err := s.CreateFileTx(ctx, tx, s.RootID(), name, browseHash(name), 20, "image/jpeg")
 			if err != nil {
 				return err
 			}
-			asset, err := s.insertPhotoAssetTx(ctx, tx, node.ID, PhotoRoleImage, PhotoKindPhoto)
+			asset, err := s.InsertPhotoAssetTx(ctx, tx, node.ID, photostore.PhotoRoleImage, photostore.PhotoKindPhoto)
 			if err != nil {
 				return err
 			}
@@ -34,8 +36,8 @@ func checkPhotoSetReceiptsAndOrdering(t *testing.T, newStore func(*testing.T) *S
 		return nil
 	}))
 	set := mustCreatePhotoSet(t, s, "a")
-	set = mustChangeMembers(t, s, set.ID, set.Revision, true, PhotoSetSelection{AssetIDs: append(slices.Clone(ids), ids[0])})
-	rows, err := s.db.QueryContext(ctx, `SELECT before_revision,after_revision,after_json FROM photo_change_receipts WHERE set_id=$1 AND operation='set_add'`, set.ID)
+	set = mustChangeMembers(t, s, set.ID, set.Revision, true, photostore.PhotoSetSelection{AssetIDs: append(slices.Clone(ids), ids[0])})
+	rows, err := s.DB.QueryContext(ctx, `SELECT before_revision,after_revision,after_json FROM photo_change_receipts WHERE set_id=$1 AND operation='set_add'`, set.ID)
 	require.NoError(t, err)
 	defer func() { _ = rows.Close() }()
 	var recorded []string
@@ -45,8 +47,8 @@ func checkPhotoSetReceiptsAndOrdering(t *testing.T, newStore func(*testing.T) *S
 		var raw string
 		require.NoError(t, rows.Scan(&before, &after, &raw))
 		var receipt struct {
-			Set PhotoSet `json:"set"`
-			IDs []string `json:"asset_ids"`
+			Set photostore.PhotoSet `json:"set"`
+			IDs []string            `json:"asset_ids"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(raw), &receipt))
 		require.EqualValues(t, 1, before)
@@ -60,10 +62,10 @@ func checkPhotoSetReceiptsAndOrdering(t *testing.T, newStore func(*testing.T) *S
 	require.NoError(t, rows.Close())
 	require.ElementsMatch(t, []int{2, 1}, chunks)
 	require.ElementsMatch(t, ids, recorded)
-	noop := mustChangeMembers(t, s, set.ID, set.Revision, true, PhotoSetSelection{AssetIDs: ids})
+	noop := mustChangeMembers(t, s, set.ID, set.Revision, true, photostore.PhotoSetSelection{AssetIDs: ids})
 	require.Equal(t, set, noop)
 	var count int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_change_receipts WHERE set_id=$1 AND operation='set_add'`, set.ID).Scan(&count))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_change_receipts WHERE set_id=$1 AND operation='set_add'`, set.ID).Scan(&count))
 	require.Equal(t, 2, count)
 	for _, name := range []string{"_x", "Z", "B", "b", "star"} {
 		album := mustCreatePhotoSet(t, s, name)
@@ -91,7 +93,7 @@ func checkPhotoSetHiddenSummaries(t *testing.T, newStore func(*testing.T) *Store
 	hidden := albumAsset(t, s, "hidden-cover.jpg")
 	visible := albumAsset(t, s, "visible.jpg")
 	album := mustCreatePhotoSet(t, s, "Hidden cover")
-	album = mustChangeMembers(t, s, album.ID, album.Revision, true, PhotoSetSelection{AssetIDs: []string{hidden.ID, visible.ID}})
+	album = mustChangeMembers(t, s, album.ID, album.Revision, true, photostore.PhotoSetSelection{AssetIDs: []string{hidden.ID, visible.ID}})
 	cover := &hidden.ID
 	album, err := s.UpdatePhotoSet(ctx, album.ID, album.Revision, nil, nil, &cover)
 	require.NoError(t, err)
@@ -104,14 +106,14 @@ func checkPhotoSetHiddenSummaries(t *testing.T, newStore func(*testing.T) *Store
 	copied, err := s.DuplicatePhotoSet(ctx, album.ID, album.Revision, "Copy")
 	require.NoError(t, err)
 	require.Nil(t, copied.CoverAssetID)
-	_, err = s.ChangePhotoSetMembers(ctx, album.ID, album.Revision, false, PhotoSetSelection{AssetIDs: []string{hidden.ID}})
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	_, err = s.ChangePhotoSetMembers(ctx, album.ID, album.Revision, false, photostore.PhotoSetSelection{AssetIDs: []string{hidden.ID}})
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	unlocked := unlockedContext(ctx, t, s, "synthetic-passcode")
 	summary, err = s.PhotoSet(unlocked, copied.ID, "")
 	require.NoError(t, err)
 	require.Equal(t, &hidden.ID, summary.CoverAssetID)
 	require.EqualValues(t, 1, summary.IncludedCount, "album summaries always use visible covers")
-	_, err = s.ChangePhotoSetMembers(unlocked, album.ID, album.Revision, false, PhotoSetSelection{AssetIDs: []string{hidden.ID}})
+	_, err = s.ChangePhotoSetMembers(unlocked, album.ID, album.Revision, false, photostore.PhotoSetSelection{AssetIDs: []string{hidden.ID}})
 	require.NoError(t, err)
 	summary, err = s.PhotoSet(unlocked, album.ID, "")
 	require.NoError(t, err)
@@ -129,7 +131,7 @@ func checkPhotoSetSnapshotsPostgres(t *testing.T) {
 			ctx := t.Context()
 			asset := albumAsset(t, s, "snapshot.jpg")
 			album := mustCreatePhotoSet(t, s, "Before")
-			album = mustChangeMembers(t, s, album.ID, album.Revision, true, PhotoSetSelection{AssetIDs: []string{asset.ID}})
+			album = mustChangeMembers(t, s, album.ID, album.Revision, true, photostore.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 			before := mustPhotoSet(t, s, album.ID, "")
 			reader := postgresSnapshotReader(t, s, func() {
 				_, err := s.DeletePhotoSet(ctx, album.ID, album.Revision)
@@ -138,13 +140,13 @@ func checkPhotoSetSnapshotsPostgres(t *testing.T) {
 			if list {
 				during, err := reader.ListPhotoSets(ctx, "")
 				require.NoError(t, err)
-				require.Equal(t, []PhotoSetSummary{before}, during)
+				require.Equal(t, []photostore.PhotoSetSummary{before}, during)
 			} else {
 				during := mustPhotoSet(t, reader, album.ID, "")
 				require.Equal(t, before, during)
 			}
 			_, err := s.PhotoSet(ctx, album.ID, "")
-			require.ErrorIs(t, err, ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 		})
 	}
 }
@@ -161,14 +163,14 @@ func checkPhotoSetRollbackPostgres(t *testing.T) {
 			first := albumAsset(t, s, "first.jpg")
 			second := albumAsset(t, s, "second.jpg")
 			album := mustCreatePhotoSet(t, s, "Kept")
-			album = mustChangeMembers(t, s, album.ID, album.Revision, true, PhotoSetSelection{AssetIDs: []string{first.ID}})
+			album = mustChangeMembers(t, s, album.ID, album.Revision, true, photostore.PhotoSetSelection{AssetIDs: []string{first.ID}})
 			before := mustPhotoSet(t, s, album.ID, "")
 			var role string
-			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
+			require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
 			_, err := setup.ExecContext(ctx, "REVOKE INSERT ON documents.photo_change_receipts FROM "+pgx.Identifier{role}.Sanitize())
 			require.NoError(t, err)
 			var receipts int
-			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_change_receipts`).Scan(&receipts))
+			require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_change_receipts`).Scan(&receipts))
 			run := func() error {
 				var err error
 				switch operation {
@@ -177,9 +179,9 @@ func checkPhotoSetRollbackPostgres(t *testing.T) {
 				case "update":
 					_, err = s.UpdatePhotoSet(ctx, album.ID, album.Revision, new("Rolled back"), nil, nil)
 				case "add":
-					_, err = s.ChangePhotoSetMembers(ctx, album.ID, album.Revision, true, PhotoSetSelection{AssetIDs: []string{second.ID}})
+					_, err = s.ChangePhotoSetMembers(ctx, album.ID, album.Revision, true, photostore.PhotoSetSelection{AssetIDs: []string{second.ID}})
 				case "remove":
-					_, err = s.ChangePhotoSetMembers(ctx, album.ID, album.Revision, false, PhotoSetSelection{AssetIDs: []string{first.ID}})
+					_, err = s.ChangePhotoSetMembers(ctx, album.ID, album.Revision, false, photostore.PhotoSetSelection{AssetIDs: []string{first.ID}})
 				case "duplicate":
 					_, err = s.DuplicatePhotoSet(ctx, album.ID, album.Revision, "Rolled back")
 				case "delete":
@@ -190,12 +192,12 @@ func checkPhotoSetRollbackPostgres(t *testing.T) {
 			require.ErrorContains(t, run(), "permission denied")
 			albums, err := s.ListPhotoSets(ctx, "")
 			require.NoError(t, err)
-			require.Equal(t, []PhotoSetSummary{before}, albums)
-			ids, err := photoSetMemberIDs(ctx, s.db, album.ID)
+			require.Equal(t, []photostore.PhotoSetSummary{before}, albums)
+			ids, err := photostore.PhotoSetMemberIDs(ctx, s.DB, album.ID)
 			require.NoError(t, err)
 			require.Equal(t, []string{first.ID}, ids)
 			var after int
-			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_change_receipts`).Scan(&after))
+			require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_change_receipts`).Scan(&after))
 			require.Equal(t, receipts, after)
 		})
 	}

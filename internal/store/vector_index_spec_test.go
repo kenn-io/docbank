@@ -19,6 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store/pgschema"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
@@ -136,7 +138,7 @@ func checkVectorIndexLifecycleConform(t *testing.T, open func(*testing.T) *Store
 	s1ID, s2ID := d.rows[0].SetID, d.rows[1].SetID
 	// Find node ID for the second document so we can trash/restore s2 cleanly.
 	var node2ID int64
-	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT n.id FROM nodes n
+	require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT n.id FROM nodes n
 		JOIN embedding_sets e ON e.content_version_id=n.current_version_id
 		WHERE e.vector_set_id=$1`, s2ID).Scan(&node2ID))
 	vecs := map[string][][]float32{
@@ -153,12 +155,12 @@ func checkVectorIndexLifecycleConform(t *testing.T, open func(*testing.T) *Store
 
 	observe := func(leasedGen string, readOutcome string) map[string]any {
 		var headID, headSum string
-		err := d.s.db.QueryRowContext(ctx, `SELECT generation_id, source_manifest_checksum FROM vector_index_heads WHERE vector_space_id=$1`, d.space).Scan(&headID, &headSum)
+		err := d.s.DB.QueryRowContext(ctx, `SELECT generation_id, source_manifest_checksum FROM vector_index_heads WHERE vector_space_id=$1`, d.space).Scan(&headID, &headSum)
 		require.NoError(t, err)
 		genExists := map[string]bool{"g1": false, "g2": false}
 		reclaiming := map[string]bool{"g1": false, "g2": false}
 		kitData := map[string][]string{"g1": {}, "g2": {}}
-		rows, err := d.s.db.QueryContext(ctx, `SELECT generation_id, reclaiming FROM vector_index_generations WHERE vector_space_id=$1`, d.space)
+		rows, err := d.s.DB.QueryContext(ctx, `SELECT generation_id, reclaiming FROM vector_index_generations WHERE vector_space_id=$1`, d.space)
 		require.NoError(t, err)
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
@@ -171,7 +173,7 @@ func checkVectorIndexLifecycleConform(t *testing.T, open func(*testing.T) *Store
 			}
 		}
 		require.NoError(t, rows.Err())
-		srows, err := d.s.db.QueryContext(ctx, `SELECT generation_id, vector_set_id, set_key FROM vector_index_sets WHERE vector_space_id=$1`, d.space)
+		srows, err := d.s.DB.QueryContext(ctx, `SELECT generation_id, vector_set_id, set_key FROM vector_index_sets WHERE vector_space_id=$1`, d.space)
 		require.NoError(t, err)
 		defer func() { _ = srows.Close() }()
 		for srows.Next() {
@@ -198,14 +200,14 @@ func checkVectorIndexLifecycleConform(t *testing.T, open func(*testing.T) *Store
 					dst[fmt.Sprintf("unknown_%d", docKey)] = true
 				}
 			}
-			if d.s.postgresSchema != "" {
+			if d.s.PostgresSchema != "" {
 				var kitID int64
-				err := d.s.db.QueryRowContext(ctx, `SELECT id FROM vector_store_generations WHERE gen_key=$1`, gid).Scan(&kitID)
+				err := d.s.DB.QueryRowContext(ctx, `SELECT id FROM vector_store_generations WHERE gen_key=$1`, gid).Scan(&kitID)
 				if errors.Is(err, sql.ErrNoRows) {
 					continue
 				}
 				require.NoError(t, err)
-				require.NoError(t, queryRows(ctx, d.s.db, `SELECT DISTINCT doc_key FROM vector_store_stamps WHERE generation_id=$1`, []any{kitID}, func(r *sql.Rows) error {
+				require.NoError(t, corestore.QueryRows(ctx, d.s.DB, `SELECT DISTINCT doc_key FROM vector_store_stamps WHERE generation_id=$1`, []any{kitID}, func(r *sql.Rows) error {
 					var key int64
 					if err := r.Scan(&key); err != nil {
 						return err
@@ -213,11 +215,11 @@ func checkVectorIndexLifecycleConform(t *testing.T, open func(*testing.T) *Store
 					addTo(stamped, key)
 					return nil
 				}))
-				chunkTable := pgx.Identifier{pgschema.VectorSchema(d.s.postgresSchema), fmt.Sprintf("vector_store_chunks_g%d", kitID)}.Sanitize()
+				chunkTable := pgx.Identifier{pgschema.VectorSchema(d.s.PostgresSchema), fmt.Sprintf("vector_store_chunks_g%d", kitID)}.Sanitize()
 				var exists bool
-				require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, chunkTable).Scan(&exists))
+				require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, chunkTable).Scan(&exists))
 				if exists {
-					require.NoError(t, queryRows(ctx, d.s.db, `SELECT DISTINCT doc_key FROM `+chunkTable, nil, func(r *sql.Rows) error {
+					require.NoError(t, corestore.QueryRows(ctx, d.s.DB, `SELECT DISTINCT doc_key FROM `+chunkTable, nil, func(r *sql.Rows) error {
 						var key int64
 						if err := r.Scan(&key); err != nil {
 							return err
@@ -228,12 +230,12 @@ func checkVectorIndexLifecycleConform(t *testing.T, open func(*testing.T) *Store
 				}
 			} else {
 				var ord int64
-				err := d.s.db.QueryRowContext(ctx, `SELECT ordinal FROM vector_store_generations WHERE gen_key=$1`, gid).Scan(&ord)
+				err := d.s.DB.QueryRowContext(ctx, `SELECT ordinal FROM vector_store_generations WHERE gen_key=$1`, gid).Scan(&ord)
 				if errors.Is(err, sql.ErrNoRows) {
 					continue
 				}
 				require.NoError(t, err)
-				require.NoError(t, queryRows(ctx, d.s.db, `SELECT DISTINCT doc_key FROM vector_store_stamps WHERE ordinal=$1`, []any{ord}, func(r *sql.Rows) error {
+				require.NoError(t, corestore.QueryRows(ctx, d.s.DB, `SELECT DISTINCT doc_key FROM vector_store_stamps WHERE ordinal=$1`, []any{ord}, func(r *sql.Rows) error {
 					var key int64
 					if err := r.Scan(&key); err != nil {
 						return err
@@ -241,7 +243,7 @@ func checkVectorIndexLifecycleConform(t *testing.T, open func(*testing.T) *Store
 					addTo(stamped, key)
 					return nil
 				}))
-				require.NoError(t, queryRows(ctx, d.s.db, `SELECT DISTINCT doc_key FROM vector_store_chunks WHERE ordinal=$1`, []any{ord}, func(r *sql.Rows) error {
+				require.NoError(t, corestore.QueryRows(ctx, d.s.DB, `SELECT DISTINCT doc_key FROM vector_store_chunks WHERE ordinal=$1`, []any{ord}, func(r *sql.Rows) error {
 					var key int64
 					if err := r.Scan(&key); err != nil {
 						return err
@@ -251,10 +253,10 @@ func checkVectorIndexLifecycleConform(t *testing.T, open func(*testing.T) *Store
 				}))
 				var vecTable string
 				vecName := fmt.Sprintf("vector_store_v%d", ord)
-				err = d.s.db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE name=$1`, vecName).Scan(&vecTable)
+				err = d.s.DB.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE name=$1`, vecName).Scan(&vecTable)
 				if err == nil {
 					var vecRows int
-					require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+vecName).Scan(&vecRows))
+					require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+vecName).Scan(&vecRows))
 					if vecRows > 0 && len(stamped) == 0 && len(chunked) == 0 {
 						chunked["orphan_vec"] = true
 					}
@@ -290,7 +292,7 @@ func checkVectorIndexLifecycleConform(t *testing.T, open func(*testing.T) *Store
 	view1, err := d.s.OpenVectorIndexView(ctx, lease1.Generation)
 	require.NoError(t, err)
 
-	mustTrash(t, d.s, node2ID, UnconditionalRev)
+	mustTrash(t, d.s, node2ID, corestore.UnconditionalRev)
 	source1, err := d.s.CaptureVectorIndexSource(ctx, d.space)
 	require.NoError(t, err)
 	claim1, acquired, err := d.s.ClaimVectorIndexBuild(ctx, d.space, source1.ManifestChecksum, "builder-1", now.Add(2*time.Second), time.Hour)
@@ -300,7 +302,7 @@ func checkVectorIndexLifecycleConform(t *testing.T, open func(*testing.T) *Store
 	require.NoError(t, err)
 	genNames[update1.GenerationID] = "g2"
 	trace.observe("PrepareRebuild", observe("g1", "none"))
-	require.NoError(t, d.s.SaveVectorIndexSets(ctx, claim1, update1.GenerationID, []IndexedVectorSet{
+	require.NoError(t, d.s.SaveVectorIndexSets(ctx, claim1, update1.GenerationID, []processingstore.IndexedVectorSet{
 		{VectorSetID: s1ID, Set: document.VectorSetV1{VectorSpaceFingerprint: d.space, Vectors: vecs[s1ID]}},
 	}, now.Add(2*time.Second)))
 	trace.observe("SaveSet", observe("g1", "none"))
@@ -328,7 +330,7 @@ func checkVectorIndexLifecycleConform(t *testing.T, open func(*testing.T) *Store
 	view2, err := d.s.OpenVectorIndexView(ctx, lease2.Generation)
 	require.NoError(t, err)
 
-	_, _, err = d.s.Restore(ctx, node2ID, UnconditionalRev)
+	_, _, err = d.s.Restore(ctx, node2ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	source2, err := d.s.CaptureVectorIndexSource(ctx, d.space)
 	require.NoError(t, err)
@@ -338,7 +340,7 @@ func checkVectorIndexLifecycleConform(t *testing.T, open func(*testing.T) *Store
 	update2, err := d.s.PrepareVectorIndexUpdate(ctx, claim2, source2, false, now.Add(6*time.Second))
 	require.NoError(t, err)
 	trace.observe("PrepareInPlace", observe("g2", "none"))
-	require.NoError(t, d.s.SaveVectorIndexSets(ctx, claim2, update2.GenerationID, []IndexedVectorSet{
+	require.NoError(t, d.s.SaveVectorIndexSets(ctx, claim2, update2.GenerationID, []processingstore.IndexedVectorSet{
 		{VectorSetID: s2ID, Set: document.VectorSetV1{VectorSpaceFingerprint: d.space, Vectors: vecs[s2ID]}},
 	}, now.Add(6*time.Second)))
 	trace.observe("SaveSet", observe("g2", "none"))
@@ -347,7 +349,7 @@ func checkVectorIndexLifecycleConform(t *testing.T, open func(*testing.T) *Store
 	trace.observe("Publish", observe("g2", "none"))
 
 	_, err = view2.SearchRows(ctx, vectorIndexQuery(1, 0), []vectorindex.RowIdentity{d.rows[0]})
-	require.ErrorIs(t, err, ErrVectorIndexSourceStale)
+	require.ErrorIs(t, err, processingstore.ErrVectorIndexSourceStale)
 	trace.observe("ReadLeased", observe("g2", "stale"))
 
 	require.NoError(t, d.s.ReleaseVectorIndexGeneration(ctx, lease2.ID, lease2.FencingToken, now.Add(7*time.Second)))

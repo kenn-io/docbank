@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
 	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -43,7 +45,7 @@ func TestAuditedTagAssignmentNoOpDoesNotAdvanceHistory(t *testing.T) {
 	s, tag, report := newAuditedTagStore(t)
 	assigned := mustAssignTag(t, s, tag.ID, report.ID, report.Revision)
 	var before int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT operation_sequence_high_water FROM audit_authority`,
 	).Scan(&before))
 
@@ -51,7 +53,7 @@ func TestAuditedTagAssignmentNoOpDoesNotAdvanceHistory(t *testing.T) {
 	assert.False(t, repeated.Changed)
 	assert.Equal(t, assigned.Node.Revision, repeated.Node.Revision)
 	var after int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT operation_sequence_high_water FROM audit_authority`,
 	).Scan(&after))
 	assert.Equal(t, before, after)
@@ -64,7 +66,7 @@ func TestAuditedTagAssignmentOutsideScopeRollsBack(t *testing.T) {
 	empty := mustNodeAt(t, s, "/Empty")
 
 	changed, err := s.AssignTag(t.Context(), tag.ID, empty.ID, empty.Revision)
-	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 	assert.Zero(t, changed)
 	unchanged := mustNode(t, s, empty.ID)
 	assert.Equal(t, empty.Revision, unchanged.Revision)
@@ -78,7 +80,7 @@ func TestAuditedTagAssignmentOutsideScopeRollsBack(t *testing.T) {
 func TestAuditedTagAssignmentRollsBackWithHistory(t *testing.T) {
 	t.Parallel()
 	s, tag, report := newAuditedTagStore(t)
-	mustExec(t, s.db, `CREATE TRIGGER reject_audit_tag_scope_advance
+	mustExec(t, s.DB, `CREATE TRIGGER reject_audit_tag_scope_advance
 		BEFORE UPDATE ON audit_scopes BEGIN
 		SELECT RAISE(ABORT, 'forced audit tag failure'); END`)
 
@@ -92,7 +94,7 @@ func TestAuditedTagAssignmentRollsBackWithHistory(t *testing.T) {
 	assert.Equal(t, tag.Revision, currentTag.Revision)
 	assert.Zero(t, currentTag.AssignmentCount)
 	var sequence int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT operation_sequence_high_water FROM audit_authority`,
 	).Scan(&sequence))
 	assert.Equal(t, int64(1), sequence)
@@ -112,9 +114,9 @@ func TestAuditedTagAssignmentReplayRejectsRetargetedNode(t *testing.T) {
 	deltas := audithistory.AuditRecordsByDigest(records["attached_metadata_delta"])
 	delta := deltas[digest]
 	empty := mustNodeAt(t, s, "/Empty")
-	retargeted, err := auditTagAssignmentRecord(tag.ID, empty.ID)
+	retargeted, err := auditstore.AuditTagAssignmentRecord(tag.ID, empty.ID)
 	require.NoError(t, err)
-	change, err := makeAttachedMetadataPresenceChange(retargeted, true)
+	change, err := auditstore.MakeAttachedMetadataPresenceChange(retargeted, true)
 	require.NoError(t, err)
 	delta.Record = mustReplaceAuditRecordField(
 		t, delta.Record, "changes", audit.List(audit.Nested(change)),
@@ -139,14 +141,14 @@ func TestAuditedTagAssignmentImportRejectsMissingCurrentAssignment(t *testing.T)
 	err := restored.ImportMetadata(t.Context(), bytes.NewReader(malformed))
 	require.ErrorContains(t, err, "replayed audit attachments do not match current metadata")
 	var assignmentRows, auditRows int64
-	require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, restored.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT COUNT(*) FROM node_tags),
 		(SELECT COUNT(*) FROM audit_records)`).Scan(&assignmentRows, &auditRows))
 	assert.Zero(t, assignmentRows)
 	assert.Zero(t, auditRows)
 }
 
-func newAuditedTagStore(t *testing.T) (*Store, vaultrecord.Tag, Node) {
+func newAuditedTagStore(t *testing.T) (*Store, vaultrecord.Tag, corestore.Node) {
 	t.Helper()
 	s := newTestStore(t)
 	seedMetadataRoundTrip(t, s)
@@ -159,7 +161,7 @@ func newAuditedTagStore(t *testing.T) (*Store, vaultrecord.Tag, Node) {
 
 func auditEventKindForSequence(t *testing.T, s *Store, sequence int64) string {
 	t.Helper()
-	records, err := audithistory.LoadInitialAuditRecords(t.Context(), s.db)
+	records, err := audithistory.LoadInitialAuditRecords(t.Context(), s.DB)
 	require.NoError(t, err)
 	mutations, err := audithistory.AuditRecordsByOptionalSequence(records["canonical_mutation"], sequence)
 	require.NoError(t, err)

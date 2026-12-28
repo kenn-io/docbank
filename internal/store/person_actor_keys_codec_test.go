@@ -6,21 +6,22 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/peoplestore"
 )
 
 func TestPersonActorKeysAreAcceptedByDocumentEvents(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	person := mustPerson(t, s, "Ada", "operator")
-	mustAddIdentity(t, s, person.PersonID, person.Revision, PersonIdentity{
+	mustAddIdentity(t, s, person.PersonID, person.Revision, peoplestore.PersonIdentity{
 		Kind: "handle", ValueDisplay: "chat/user-a", ScopeKind: "workspace", ScopeValue: "synthetic",
 		Origin: "operator", EvidenceKind: "operator_assertion", EvidenceID: "handle-claim", Confidence: "operator_asserted",
 	})
 	person = mustPersonByID(t, s, person.PersonID)
-	mustLinkIdentity(t, s, PersonExternalIdentity{
+	mustLinkIdentity(t, s, peoplestore.PersonExternalIdentity{
 		PersonID: person.PersonID, System: "msgvault", ArchiveID: "synthetic", UID: "person-a", UIDKind: "vcard_uid", UIDState: "current",
 	}, person.Revision)
-	page, err := s.ActorKeysForPerson(t.Context(), PersonActorKeysRequest{PersonID: person.PersonID})
+	page, err := s.ActorKeysForPerson(t.Context(), peoplestore.PersonActorKeysRequest{PersonID: person.PersonID})
 	require.NoError(t, err)
 	require.Len(t, page.Items, 2)
 	for _, key := range page.Items {

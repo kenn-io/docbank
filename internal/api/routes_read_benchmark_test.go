@@ -21,8 +21,9 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/plaintext"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // BenchmarkResolvePath includes loopback HTTP, node metadata, and response decoding.
@@ -254,9 +255,9 @@ func BenchmarkDocumentContentSearchHTTP(b *testing.B) {
 					require.NoError(b, err)
 					fence.ContentVersionIDs = append(fence.ContentVersionIDs, node.CurrentVersionID)
 				}
-				require.NoError(b, s.RecordExtraction(ctx, store.ExtractionResult{
+				require.NoError(b, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 					BlobHash: testHash("synthetic content"), Extractor: "plain-text", ExtractorVersion: 1,
-					Status: store.ExtractionOK, Text: "mercury quarterly notes",
+					Status: processingstore.ExtractionOK, Text: "mercury quarterly notes",
 				}))
 				_, err = s.MigrateLegacyPlainText(ctx)
 				require.NoError(b, err)

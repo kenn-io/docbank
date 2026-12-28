@@ -25,6 +25,8 @@ import (
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/mediatranscript"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -116,7 +118,7 @@ func checkMediaEnqueueAuthorizedReturnsBeforeProvider(t *testing.T, newFixture p
 	_, err := service.EnqueueAuthorized(t.Context(), selector, mediaSourceBinding{}, plan.Fingerprint, authorization, "")
 	require.ErrorIs(t, err, ErrConsentRequired)
 	require.Zero(t, provider.calls)
-	mustConsent(t, fixture.catalog, store.ProcessingConsentGrantRequest{
+	mustConsent(t, fixture.catalog, processingstore.ProcessingConsentGrantRequest{
 		Principal: authorization.Principal, Scope: authorization.Scope,
 		ProfileFingerprint:    authorization.ProfileFingerprint,
 		DisclosureFingerprint: authorization.DisclosureFingerprint,
@@ -175,20 +177,20 @@ func checkMediaEnqueueAuthorizedReturnsBeforeProvider(t *testing.T, newFixture p
 	require.Equal(t, mediaReceipt.JobID, replayed.JobID)
 	require.Equal(t, []string{"succeeded", "transcribed"}, []string{replayed.OperationState, replayed.CoverageState},
 		"replay derives state from the completed job")
-	badReceipt := store.MediaPublicationReceipt{VaultUID: fixture.catalog.VaultID(),
+	badReceipt := processingstore.MediaPublicationReceipt{VaultUID: fixture.catalog.VaultID(),
 		SourceID: mediaReceipt.SourceID, SourceVersionID: mediaReceipt.SourceVersionID,
 		ContentVersionID: mediaReceipt.ContentVersionID, OccurrenceID: mediaReceipt.OccurrenceID,
 		OperationID: "00000000-0000-4000-8000-000000000102", OperationState: "queued",
 		CoverageState: "pending", ProcessingNodeID: version.NodeID, ProcessingProfile: "removed-profile",
 		ProcessingPrincipal: service.principal, ProcessingScope: service.scope,
 		ProcessingProfileFingerprint: processingHash("removed-profile")}
-	_, err = fixture.catalog.QueueMediaRetry(t.Context(), store.MediaOperation{
+	_, err = fixture.catalog.QueueMediaRetry(t.Context(), processingstore.MediaOperation{
 		ID: badReceipt.OperationID, Principal: service.principal, Verb: "retry_media",
 		RequestSHA256: processingHash("bad-continuation"), SourceID: mediaReceipt.SourceID,
 	}, badReceipt)
 	require.NoError(t, err)
 	require.NoError(t, service.ContinueMediaProcessing(t.Context(), badReceipt))
-	failed, err := fixture.catalog.MediaOperationReceipt(t.Context(), store.MediaOperation{
+	failed, err := fixture.catalog.MediaOperationReceipt(t.Context(), processingstore.MediaOperation{
 		ID: badReceipt.OperationID, Principal: service.principal, Verb: "retry_media",
 		RequestSHA256: processingHash("bad-continuation"), SourceID: mediaReceipt.SourceID})
 	require.NoError(t, err)
@@ -431,7 +433,7 @@ type mediaStateFixture struct {
 
 	service  *Service
 	provider *mediaWorkerProvider
-	version  store.ContentVersion
+	version  corestore.ContentVersion
 	selector Selector
 }
 
@@ -496,7 +498,7 @@ func mediaStateFixtureWithoutConsentWithPublication(tb testing.TB, fixture publi
 	return f
 }
 
-func (f mediaStateFixture) addWAV(tb testing.TB, name string, raw []byte) (store.ContentVersion, Selector) {
+func (f mediaStateFixture) addWAV(tb testing.TB, name string, raw []byte) (corestore.ContentVersion, Selector) {
 	tb.Helper()
 	written := mustWriteBlob(tb, f.blobs, bytes.NewReader(raw))
 	node := mustFile(tb, f.catalog, f.catalog.RootID(), name,
@@ -713,12 +715,12 @@ func checkMediaOperationStateFollowsJob(t *testing.T, newFixture publicationFixt
 	_, unreachableSelector := f.addWAV(t, "unreachable.wav", wav(3))
 	unreachableJob := f.enqueue(t, unreachableSelector)
 	coverage := map[string]string{"queued": "pending", "succeeded": "transcribed", "failed": "unavailable"}
-	receipt := func(jobID, state string) store.MediaPublicationReceipt {
-		return store.MediaPublicationReceipt{OperationID: "00000000-0000-4000-8000-000000000901", JobID: jobID,
+	receipt := func(jobID, state string) processingstore.MediaPublicationReceipt {
+		return processingstore.MediaPublicationReceipt{OperationID: "00000000-0000-4000-8000-000000000901", JobID: jobID,
 			ProcessingProfile: "speech", ProcessingProfileFingerprint: f.service.profiles["speech"].record.Fingerprint,
 			OperationState: state, CoverageState: coverage[state]}
 	}
-	derive := func(service *Service, stored store.MediaPublicationReceipt) string {
+	derive := func(service *Service, stored processingstore.MediaPublicationReceipt) string {
 		t.Helper()
 		derived, err := service.mediaOperationState(ctx, stored)
 		require.NoError(t, err)
@@ -736,7 +738,7 @@ func checkMediaOperationStateFollowsJob(t *testing.T, newFixture publicationFixt
 	for _, check := range []struct {
 		name, want string
 		service    *Service
-		stored     store.MediaPublicationReceipt
+		stored     processingstore.MediaPublicationReceipt
 	}{
 		{"rendition queued", "queued/pending", f.service, receipt(job.ID, "queued")},
 		{"older processing incarnation", "failed/unavailable", &Service{catalog: restored}, receipt(job.ID, "queued")},
@@ -823,7 +825,7 @@ func TestMediaProcessingRetryableErrorKeepsReceiptQueued(t *testing.T) {
 	}{
 		{name: "transient storage", err: fmt.Errorf("reading processing status: %w", sql.ErrConnDone)},
 		{name: "embedding credential hold", err: ErrEmbeddingAuthorizationHeld},
-		{name: "unfinished conversion", err: stillConverting(store.ErrRenditionJobUnfinished)},
+		{name: "unfinished conversion", err: stillConverting(processingstore.ErrRenditionJobUnfinished)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -866,7 +868,7 @@ func TestWatchImportAdmission(t *testing.T) {
 			case "expired":
 				mustServiceRevoke(t, f.service)
 				authorization := f.service.renditionConsentRequest(f.service.profiles["speech"])
-				mustConsent(t, f.catalog, store.ProcessingConsentGrantRequest{
+				mustConsent(t, f.catalog, processingstore.ProcessingConsentGrantRequest{
 					Principal: authorization.Principal, Scope: authorization.Scope,
 					ProfileFingerprint: authorization.ProfileFingerprint, DisclosureFingerprint: authorization.DisclosureFingerprint,
 					InputClasses: authorization.InputClasses, RetainedArtifactClasses: authorization.RetainedArtifactClasses,
@@ -945,7 +947,7 @@ func TestMP4InspectionContractSelection(t *testing.T) {
 		t.Run(contract, func(t *testing.T) {
 			f := newMediaStateFixtureWithoutConsent(t, contract)
 			profile := f.service.profiles["speech"]
-			version := store.ContentVersion{Size: int64(len(data)), MimeType: "video/mp4", BlobHash: processingSHA256(data)}
+			version := corestore.ContentVersion{Size: int64(len(data)), MimeType: "video/mp4", BlobHash: processingSHA256(data)}
 			policy := inspectionPolicy("phone.mp4", version, profile)
 			wantVideoAudio := contract == docling.ASRVideoAdapterContract
 			require.Equal(t, wantVideoAudio, policy.VideoAudioTrack)
@@ -979,7 +981,7 @@ func TestSuppliedCaptionsMP4InspectionIdentity(t *testing.T) {
 		Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Principal: "operator:synthetic",
 		Profiles: map[string]ProfileConfig{name: supplied}})
 	data := mediatest.H264AACMP4()
-	version := store.ContentVersion{Size: int64(len(data)), MimeType: "video/mp4", BlobHash: processingSHA256(data)}
+	version := corestore.ContentVersion{Size: int64(len(data)), MimeType: "video/mp4", BlobHash: processingSHA256(data)}
 	policy := inspectionPolicy("phone.mp4", version, service.profiles[name])
 	require.False(t, policy.VideoAudioTrack)
 	encoded, err := json.Marshal(policy)
@@ -1011,11 +1013,11 @@ func TestWatchQuickTimeImportAdmission(t *testing.T) {
 					"v4": {Profile: v4, RenditionProvider: f.provider},
 				},
 			})
-			importFile := func(name, mime string, data []byte) store.Node {
+			importFile := func(name, mime string, data []byte) corestore.Node {
 				node := storeFile(t, f.catalog, f.blobs, name, data, mime)
 				return node
 			}
-			grant := func(node store.Node, profile string) {
+			grant := func(node corestore.Node, profile string) {
 				selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: profile}
 				plan := mustPlan(t, service, selector)
 				require.Empty(t, plan.RenditionIneligibleReason)
@@ -1071,7 +1073,7 @@ func TestV3InspectionPolicyFingerprints(t *testing.T) {
 			AdapterContract: docling.ASRVideoAdapterContract, DisclosureFingerprint: strings.Repeat("3", 64),
 			MaxDocumentBytes: 1 << 20, MaxUnits: 100,
 		}},
-		record:   store.ProcessingProfileRecord{Fingerprint: strings.Repeat("2", 64)},
+		record:   processingstore.ProcessingProfileRecord{Fingerprint: strings.Repeat("2", 64)},
 		provider: &workerProvider{descriptor: document.RenditionDescriptor{Fingerprint: strings.Repeat("1", 64)}},
 	}
 	for _, tc := range []struct{ name, mime, fingerprint string }{
@@ -1081,7 +1083,7 @@ func TestV3InspectionPolicyFingerprints(t *testing.T) {
 		{"phone.mp4", "video/mp4", "910e30e4a37650af43d0bd6c0385fe6f1385ba2979f235e2af73b3c38e01645e"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			version := store.ContentVersion{MimeType: tc.mime, BlobHash: processingSHA256(data), Size: int64(len(data))}
+			version := corestore.ContentVersion{MimeType: tc.mime, BlobHash: processingSHA256(data), Size: int64(len(data))}
 			policy := inspectionPolicy(tc.name, version, profile)
 			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
 			require.NoError(t, err)

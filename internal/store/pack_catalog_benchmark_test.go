@@ -27,7 +27,7 @@ func BenchmarkListPackUsage(b *testing.B) {
 				CreatedAt:   time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 			}
 			adoptions := make([]packstore.Adoption, entries)
-			require.NoError(b, s.withStorageTx(b.Context(), func(tx *sql.Tx) error {
+			require.NoError(b, s.WithStorageTx(b.Context(), func(tx *sql.Tx) error {
 				for i := range entries {
 					hash, err := packstore.ParseHash(fmt.Sprintf("%064x", i+1))
 					if err != nil {

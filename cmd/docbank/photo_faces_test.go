@@ -9,8 +9,9 @@ import (
 	"testing"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -58,8 +59,8 @@ func TestPhotoFaceCreateErrorRetryAdvice(t *testing.T) {
 		name string
 		err  error
 	}{
-		{"validation", store.ErrInvalidPhotoFace},
-		{"conflict", store.ErrExists},
+		{"validation", processingstore.ErrInvalidPhotoFace},
+		{"conflict", corestore.ErrExists},
 		{"ordinary error", errors.New("invalid request")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

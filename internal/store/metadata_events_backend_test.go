@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -29,7 +31,7 @@ func checkSourceMetadataPhotoEffectsPostgres(t *testing.T) {
 	read := func(t *testing.T, s *Store) []string {
 		t.Helper()
 		var result []string
-		require.NoError(t, queryRows(ctx, s.db, `SELECT file_id,sort_key,day,COALESCE(modified_time,''),COALESCE(folder_key,'') FROM photo_timeline ORDER BY file_id`, nil, func(rows *sql.Rows) error {
+		require.NoError(t, corestore.QueryRows(ctx, s.DB, `SELECT file_id,sort_key,day,COALESCE(modified_time,''),COALESCE(folder_key,'') FROM photo_timeline ORDER BY file_id`, nil, func(rows *sql.Rows) error {
 			var file, sortKey, day, modified, folder string
 			if err := rows.Scan(&file, &sortKey, &day, &modified, &folder); err != nil {
 				return err
@@ -37,7 +39,7 @@ func checkSourceMetadataPhotoEffectsPostgres(t *testing.T) {
 			result = append(result, file, sortKey, day, modified, folder)
 			return nil
 		}))
-		require.NoError(t, queryRows(ctx, s.db, `SELECT file_id,token FROM photo_xmp_inputs ORDER BY file_id`, nil, func(rows *sql.Rows) error {
+		require.NoError(t, corestore.QueryRows(ctx, s.DB, `SELECT file_id,token FROM photo_xmp_inputs ORDER BY file_id`, nil, func(rows *sql.Rows) error {
 			var file, token string
 			if err := rows.Scan(&file, &token); err != nil {
 				return err
@@ -45,7 +47,7 @@ func checkSourceMetadataPhotoEffectsPostgres(t *testing.T) {
 			result = append(result, file, token)
 			return nil
 		}))
-		require.NoError(t, queryRows(ctx, s.db, `SELECT asset_id FROM photo_xmp_unsettled ORDER BY asset_id`, nil, func(rows *sql.Rows) error {
+		require.NoError(t, corestore.QueryRows(ctx, s.DB, `SELECT asset_id FROM photo_xmp_unsettled ORDER BY asset_id`, nil, func(rows *sql.Rows) error {
 			var id string
 			if err := rows.Scan(&id); err != nil {
 				return err
@@ -65,18 +67,18 @@ func checkSourceMetadataPhotoEffectsPostgres(t *testing.T) {
 	require.NotEqual(t, before, after)
 	require.Equal(t, after, read(t, target))
 	var day string
-	require.NoError(t, target.db.QueryRowContext(ctx, `SELECT day FROM photo_timeline WHERE file_id=$1`, raw.ID).Scan(&day))
+	require.NoError(t, target.DB.QueryRowContext(ctx, `SELECT day FROM photo_timeline WHERE file_id=$1`, raw.ID).Scan(&day))
 	require.Equal(t, "2024-05-06", day)
 	require.Contains(t, after, asset.ID, "changed extracted evidence requeues the settled asset")
 	for _, recovery := range []string{"republication", "reprojection"} {
 		t.Run(recovery, func(t *testing.T) {
 			// An older projection recipe can omit these facts. Copy that retained
 			// state, including SQLite's resulting timeline and receipt token.
-			mustExec(t, source.db, `DELETE FROM photo_technical_metadata
+			mustExec(t, source.DB, `DELETE FROM photo_technical_metadata
 				WHERE generation_id=(SELECT generation_id FROM source_metadata_heads WHERE source_sha256=$1)`, node.BlobHash)
 			stale := read(t, source)
 			require.NotEqual(t, after, stale)
-			mustExec(t, source.db, `UPDATE photo_technical_metadata_state SET projection_recipe='photo-technical/v0'`)
+			mustExec(t, source.DB, `UPDATE photo_technical_metadata_state SET projection_recipe='photo-technical/v0'`)
 			recovering, _ := copyRetentionStore(t, source)
 			require.Equal(t, stale, read(t, recovering))
 			for _, s := range []*Store{source, recovering} {
@@ -84,7 +86,7 @@ func checkSourceMetadataPhotoEffectsPostgres(t *testing.T) {
 					_, err := s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("a8"), canonical)
 					require.NoError(t, err)
 				} else {
-					require.NoError(t, s.refreshPhotoTechnicalMetadata(ctx))
+					require.NoError(t, s.RefreshTechnicalMetadata(ctx))
 				}
 				require.Equal(t, after, read(t, s), "recovery must refresh timeline and export work")
 			}
@@ -112,7 +114,7 @@ func checkMetadataEventSnapshotsPostgres(t *testing.T) {
 			target := requireDocumentEventTarget(t, s, node.CurrentVersionID)
 			record := documentEventRecord(t, s.VaultID(), node.CurrentVersionID, "d9")
 			record.DocumentKind = "image"
-			_, err = s.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
+			_, err = s.PublishDocumentEvents(ctx, target, querystore.DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
 			require.NoError(t, err)
 			read := func(s *Store) (any, error) {
 				switch operation {
@@ -131,12 +133,12 @@ func checkMetadataEventSnapshotsPostgres(t *testing.T) {
 				case "rebuild coverage":
 					return s.DocumentEventRebuildCoverage(ctx)
 				default:
-					return s.MissingDocumentEventTargetsAfter(ctx, DocumentEventsDeriverFingerprint, "", 10)
+					return s.MissingDocumentEventTargetsAfter(ctx, querystore.DocumentEventsDeriverFingerprint, "", 10)
 				}
 			}
 			before, err := read(s)
 			require.NoError(t, err)
-			conn, err := s.db.Conn(ctx)
+			conn, err := s.DB.Conn(ctx)
 			require.NoError(t, err)
 			var cfg *pgx.ConnConfig
 			err = conn.Raw(func(c any) error {
@@ -153,7 +155,7 @@ func checkMetadataEventSnapshotsPostgres(t *testing.T) {
 			}}
 			db := stdlib.OpenDB(*cfg)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
-			reader := &Store{db: db, rootID: s.rootID, vaultID: s.vaultID, postgresSchema: s.postgresSchema}
+			reader := New(&corestore.Core{DB: db, Root: s.Root, Vault: s.Vault, PostgresSchema: s.PostgresSchema})
 			during, err := read(reader)
 			require.NoError(t, err)
 			require.Equal(t, before, during)
@@ -172,11 +174,11 @@ func checkMetadataPublicationRollbackPostgres(t *testing.T) {
 			s := openPostgresStore(t, owner, login)
 			ctx := t.Context()
 			node := mustFile(t, s, s.RootID(), "rollback.txt", fakeHash("a7"), 1, "text/plain")
-			require.NoError(t, s.EnsureDocumentEventRecipe(ctx, DocumentEventsDeriverFingerprint))
-			before, err := s.DocumentEventStateRow(ctx, DocumentEventsDeriverFingerprint)
+			require.NoError(t, s.EnsureDocumentEventRecipe(ctx, querystore.DocumentEventsDeriverFingerprint))
+			before, err := s.DocumentEventStateRow(ctx, querystore.DocumentEventsDeriverFingerprint)
 			require.NoError(t, err)
 			var role string
-			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
+			require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
 			_, err = setup.ExecContext(ctx, "REVOKE INSERT ON documents."+blockedTable+" FROM "+pgx.Identifier{role}.Sanitize())
 			require.NoError(t, err)
 			publish := func() error {
@@ -186,7 +188,7 @@ func checkMetadataPublicationRollbackPostgres(t *testing.T) {
 					return err
 				case "document_event_actors":
 					target := requireDocumentEventTarget(t, s, node.CurrentVersionID)
-					_, err := s.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, documentEventRecord(t, s.VaultID(), node.CurrentVersionID, "c7")))
+					_, err := s.PublishDocumentEvents(ctx, target, querystore.DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, documentEventRecord(t, s.VaultID(), node.CurrentVersionID, "c7")))
 					return err
 				default:
 					_, err := s.StartDocumentEventRebuild(ctx, "77777777-7777-4777-8777-777777777777", fakeHash("d7"))
@@ -196,10 +198,10 @@ func checkMetadataPublicationRollbackPostgres(t *testing.T) {
 			require.ErrorContains(t, publish(), "permission denied")
 			for _, table := range []string{"source_metadata_generations", "source_metadata_heads", "document_event_generations", "document_event_heads", "document_events", "document_event_actors", "document_event_attempts", "document_event_builds"} {
 				var count int
-				require.NoError(t, s.db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count))
+				require.NoError(t, s.DB.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count))
 				require.Zero(t, count, table)
 			}
-			after, err := s.DocumentEventStateRow(ctx, DocumentEventsDeriverFingerprint)
+			after, err := s.DocumentEventStateRow(ctx, querystore.DocumentEventsDeriverFingerprint)
 			require.NoError(t, err)
 			require.Equal(t, before, after)
 			_, err = setup.ExecContext(ctx, "GRANT INSERT ON documents."+blockedTable+" TO "+pgx.Identifier{role}.Sanitize())

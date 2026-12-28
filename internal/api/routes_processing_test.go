@@ -31,6 +31,7 @@ import (
 	"go.kenn.io/docbank/document/plaintext"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
@@ -396,7 +397,7 @@ func TestProcessingSourceFenceResolveRouteFailsClosedWithStableSanitizedErrors(t
 	}
 }
 
-func runProcessingForCoverage(t *testing.T, ts *httptest.Server, node store.Node) {
+func runProcessingForCoverage(t *testing.T, ts *httptest.Server, node corestore.Node) {
 	t.Helper()
 	selector := map[string]any{"node_id": node.ID,
 		"content_version_id": node.CurrentVersionID, "profile": "private"}
@@ -1332,7 +1333,7 @@ func configureProcessingTestServiceWithReranker(t *testing.T, reranker retrieval
 	}
 }
 
-func grantProcessingTestConsent(t *testing.T, ts *httptest.Server, node store.Node) {
+func grantProcessingTestConsent(t *testing.T, ts *httptest.Server, node corestore.Node) {
 	t.Helper()
 	selector := map[string]any{"node_id": node.ID, "content_version_id": node.CurrentVersionID, "profile": "private"}
 	plan := doJSON[api.ProcessingPlan](t, ts, http.MethodPost, "/api/v1/processing/plans", nil,
@@ -1795,7 +1796,7 @@ func TestDerivativePurgeReturnsCommittedReceiptWhenCleanupFails(t *testing.T) {
 	assert.Equal(t, "partial", receipt.Outcome)
 	assert.Equal(t, 1, receipt.RemovedAttachments)
 	_, err = catalog.ActiveRenditionByAttachment(t.Context(), job.AttachmentID)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	// Cleanup failure must leave the original readable.
 	response, _ := get(t, ts, "/api/v1/versions/"+node.CurrentVersionID+"/content", nil)
 	require.Equal(t, http.StatusOK, response.StatusCode)

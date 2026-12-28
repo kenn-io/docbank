@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -33,10 +35,10 @@ func TestAuditEnrollmentPreviewEnablesExactReviewedAuthority(t *testing.T) {
 	assert.Positive(t, preview.UniqueBlobBytes)
 	assert.Positive(t, preview.VaultTopologyNodes)
 	assert.Positive(t, preview.AuthorityJSONBytes)
-	require.NoError(t, validateUUIDv4(preview.ScopeID))
-	require.NoError(t, validateUUIDv4(preview.OperationID))
+	require.NoError(t, corestore.ValidateUUIDv4(preview.ScopeID))
+	require.NoError(t, corestore.ValidateUUIDv4(preview.OperationID))
 	assert.Len(t, preview.BaselineDigest, 64)
-	counts, err := audithistory.AuditAuthorityCounts(t.Context(), s.db)
+	counts, err := audithistory.AuditAuthorityCounts(t.Context(), s.DB)
 	require.NoError(t, err)
 	assert.Equal(t, [5]int64{}, counts, "preview must not install authority")
 
@@ -62,9 +64,9 @@ func TestAuditEnrollmentPreviewEnablesExactReviewedAuthority(t *testing.T) {
 
 func TestAdditionalAuditScopeCapacityMatchesEvidenceBound(t *testing.T) {
 	t.Parallel()
-	require.NoError(t, requireAdditionalAuditScopeCapacity(audithistory.MaxAuditEvidenceScopes-1))
+	require.NoError(t, auditstore.RequireAdditionalAuditScopeCapacity(audithistory.MaxAuditEvidenceScopes-1))
 	for _, count := range []int64{audithistory.MaxAuditEvidenceScopes, audithistory.MaxAuditEvidenceScopes + 1} {
-		err := requireAdditionalAuditScopeCapacity(count)
+		err := auditstore.RequireAdditionalAuditScopeCapacity(count)
 		require.ErrorIs(t, err, vaultrecord.ErrAuditScopeLimit)
 	}
 }
@@ -79,8 +81,8 @@ func TestAuditEnrollmentPreviewRejectsChangedVaultState(t *testing.T) {
 
 	mustDir(t, s, s.RootID(), "Changed after preview")
 	_, err = s.EnableInitialAudit(t.Context(), plan)
-	require.ErrorIs(t, err, ErrAuditPreviewStale)
-	counts, err := audithistory.AuditAuthorityCounts(t.Context(), s.db)
+	require.ErrorIs(t, err, corestore.ErrAuditPreviewStale)
+	counts, err := audithistory.AuditAuthorityCounts(t.Context(), s.DB)
 	require.NoError(t, err)
 	assert.Equal(t, [5]int64{}, counts)
 }
@@ -105,8 +107,8 @@ func TestAuditEnrollmentPreviewRejectsTrashedOrDeletedTargetAsStale(t *testing.T
 				require.NoError(t, err)
 			}
 			_, err = s.EnableInitialAudit(t.Context(), plan)
-			require.ErrorIs(t, err, ErrAuditPreviewStale)
-			counts, err := audithistory.AuditAuthorityCounts(t.Context(), s.db)
+			require.ErrorIs(t, err, corestore.ErrAuditPreviewStale)
+			counts, err := audithistory.AuditAuthorityCounts(t.Context(), s.DB)
 			require.NoError(t, err)
 			assert.Equal(t, [5]int64{}, counts)
 		})
@@ -123,14 +125,14 @@ func TestAuditEnrollmentPreviewIsVaultBoundAndRejectsOverlap(t *testing.T) {
 
 	second := newTestStore(t)
 	_, err = second.EnableInitialAudit(t.Context(), plan)
-	require.ErrorIs(t, err, ErrAuditPreviewStale)
+	require.ErrorIs(t, err, corestore.ErrAuditPreviewStale)
 
 	_, err = first.EnableInitialAudit(t.Context(), plan)
 	require.NoError(t, err)
 	_, err = first.PreviewInitialAudit(t.Context(), target.ID, "api", nil)
-	require.ErrorIs(t, err, ErrAuditScopeOverlap)
+	require.ErrorIs(t, err, corestore.ErrAuditScopeOverlap)
 	_, err = first.EnableInitialAudit(t.Context(), plan)
-	require.ErrorIs(t, err, ErrAuditAlreadyEnabled)
+	require.ErrorIs(t, err, corestore.ErrAuditAlreadyEnabled)
 }
 
 func TestAuditEnrollmentAddsDisjointScopeAndRoundTrips(t *testing.T) {
@@ -172,7 +174,7 @@ func TestAuditEnrollmentAddsDisjointScopeAndRoundTrips(t *testing.T) {
 	err = restored.ImportMetadata(t.Context(), bytes.NewReader(incomplete))
 	require.Error(t, err)
 	var auditRecords int
-	require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_records`).Scan(&auditRecords))
+	require.NoError(t, restored.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_records`).Scan(&auditRecords))
 	assert.Zero(t, auditRecords, "invalid multi-scope import must roll back")
 }
 
@@ -180,9 +182,9 @@ func removeAuditScopeByID(t *testing.T, input []byte, scopeID string) []byte {
 	t.Helper()
 	lines := bytes.Split(bytes.TrimSpace(input), []byte{'\n'})
 	for index, line := range lines {
-		var scope metadataAuditScope
+		var scope auditstore.MetadataAuditScope
 		require.NoError(t, json.Unmarshal(line, &scope))
-		if scope.Type == metadataAuditScopeType && scope.ScopeID == scopeID {
+		if scope.Type == auditstore.MetadataAuditScopeType && scope.ScopeID == scopeID {
 			lines = append(lines[:index], lines[index+1:]...)
 			return append(bytes.Join(lines, []byte{'\n'}), '\n')
 		}
@@ -218,5 +220,5 @@ func TestAuditStatusExplainsDormantAndProtectedNodes(t *testing.T) {
 
 	missing := int64(99999)
 	_, err = s.AuditStatus(t.Context(), &missing)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }

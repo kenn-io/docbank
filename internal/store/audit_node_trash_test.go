@@ -7,6 +7,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
 	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -30,7 +32,7 @@ func TestAuditedTrashRecordsSubtreeAndRoundTrips(t *testing.T) {
 	require.NoError(t, s.ValidateMetadata(t.Context()))
 
 	var raw []byte
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT record_json FROM audit_records WHERE kind='path_effect_list'`,
 	).Scan(&raw))
 	effectList, err := audit.UnmarshalJSONRecord(raw)
@@ -93,7 +95,7 @@ func TestAuditedTrashRefusesScopeBoundaryWitnessChange(t *testing.T) {
 	projects := mustNodeAt(t, s, "/Projects")
 
 	trashed, _, err := s.Trash(t.Context(), projects.ID, projects.Revision)
-	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 	assert.Zero(t, trashed)
 	unchanged := mustNodeAt(t, s, "/Projects")
 	assert.Equal(t, projects, unchanged)
@@ -103,7 +105,7 @@ func TestAuditedTrashRollsBackTreeAndHistory(t *testing.T) {
 	t.Parallel()
 	s := newAuditedMoveStore(t)
 	work := mustNodeAt(t, s, "/Projects/Work")
-	mustExec(t, s.db, `CREATE TRIGGER reject_audit_trash_scope_advance
+	mustExec(t, s.DB, `CREATE TRIGGER reject_audit_trash_scope_advance
 		BEFORE UPDATE ON audit_scopes BEGIN
 		SELECT RAISE(ABORT, 'forced audit trash failure'); END`)
 
@@ -113,7 +115,7 @@ func TestAuditedTrashRollsBackTreeAndHistory(t *testing.T) {
 	unchanged := mustNodeAt(t, s, "/Projects/Work/child.txt")
 	assert.Equal(t, work.ID, *unchanged.ParentID)
 	var sequence, records int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT operation_sequence_high_water FROM audit_authority),
 		(SELECT COUNT(*) FROM audit_records)`).Scan(&sequence, &records))
 	assert.Equal(t, int64(1), sequence)
@@ -145,7 +147,7 @@ func TestAuditedTrashReplayRejectsOmittedDescendant(t *testing.T) {
 		}
 	}
 	delta.Record = mustReplaceAuditRecordField(
-		t, delta.Record, "changes", audit.List(auditNestedValues(filtered)...),
+		t, delta.Record, "changes", audit.List(auditstore.AuditNestedValues(filtered)...),
 	)
 	topologyRecords[digest] = delta
 	_, _, err = replay.ValidateNodeTrashTopology(

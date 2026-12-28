@@ -8,6 +8,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func checkEmailDocumentsBulkPurgeSkipsRetainedInventory(t *testing.T, open func(*testing.T) *Store) {
@@ -22,15 +26,15 @@ func checkEmailDocumentsBulkPurgeSkipsRetainedInventory(t *testing.T, open func(
 	unrelated := newEmailSourceFixture(t, s, "unrelated.eml", "Subject: Unrelated\r\n\r\nUnrelated body")
 	unrelatedView, err := s.PublishEmailGeneration(t.Context(), unrelated.publication)
 	require.NoError(t, err)
-	_, err = s.PurgeDerivatives(t.Context(), PurgeRequest{ContentVersionIDs: []string{view.Version.ID}})
-	require.ErrorIs(t, err, ErrEmailDocumentConflict)
+	_, err = s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{ContentVersionIDs: []string{view.Version.ID}})
+	require.ErrorIs(t, err, processingstore.ErrEmailDocumentConflict)
 	targetedErr := err
-	report, err := s.PurgeDerivatives(t.Context(), PurgeRequest{All: true})
+	report, err := s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{All: true})
 	require.NoError(t, err)
 	require.ErrorContains(t, targetedErr, receipt.OperationID)
 	require.Equal(t, 1, report.RemovedEmailAttachments)
 	_, err = s.EmailMetadata(t.Context(), unrelatedView.Version.ID)
-	require.ErrorIs(t, err, ErrEmailDerivativeSuppressed)
+	require.ErrorIs(t, err, photostore.ErrEmailDerivativeSuppressed)
 	_, err = s.EmailMetadata(t.Context(), view.Version.ID)
 	require.NoError(t, err)
 	got, err := s.EmailDocumentPublication(t.Context(), receipt.OperationID)
@@ -83,18 +87,18 @@ func TestEmailDocumentsProcessingClassifiesInvalidAndStaleRequests(t *testing.T)
 				bad.RetainedArtifactClasses = nil
 			}
 			_, err := s.RequestEmailDocumentProcessing(t.Context(), bad)
-			require.ErrorIs(t, err, ErrInvalidEmailDocumentRequest)
+			require.ErrorIs(t, err, peoplestore.ErrInvalidEmailDocumentRequest)
 		})
 	}
-	mustExec(t, s.db, `CREATE TRIGGER fail_email_job BEFORE INSERT ON rendition_jobs BEGIN SELECT RAISE(ABORT,'synthetic job write failure'); END`)
+	mustExec(t, s.DB, `CREATE TRIGGER fail_email_job BEFORE INSERT ON rendition_jobs BEGIN SELECT RAISE(ABORT,'synthetic job write failure'); END`)
 	_, err = s.RequestEmailDocumentProcessing(t.Context(), request)
 	require.ErrorContains(t, err, "synthetic job write failure")
-	require.NotErrorIs(t, err, ErrInvalidEmailDocumentRequest)
-	require.NotErrorIs(t, err, ErrEmailDocumentConflict)
-	mustReplace(t, s, child.NodeID, UnconditionalRev, fakeHash("ed"), 3, "text/plain")
+	require.NotErrorIs(t, err, peoplestore.ErrInvalidEmailDocumentRequest)
+	require.NotErrorIs(t, err, processingstore.ErrEmailDocumentConflict)
+	mustReplace(t, s, child.NodeID, corestore.UnconditionalRev, fakeHash("ed"), 3, "text/plain")
 	_, err = s.RequestEmailDocumentProcessing(t.Context(), request)
-	require.ErrorIs(t, err, ErrEmailDocumentConflict)
-	require.ErrorIs(t, err, ErrRenditionJobStaleAuthority)
+	require.ErrorIs(t, err, processingstore.ErrEmailDocumentConflict)
+	require.ErrorIs(t, err, processingstore.ErrRenditionJobStaleAuthority)
 }
 
 func TestEmailDocumentsProcessingReportsNativeExtractionOutcomes(t *testing.T) {
@@ -112,12 +116,12 @@ func TestEmailDocumentsProcessingReportsNativeExtractionOutcomes(t *testing.T) {
 			page, err := s.EmailDocumentRelations(t.Context(), query)
 			require.NoError(t, err)
 			require.Equal(t, "pending", page.Items[0].State)
-			result := ExtractionResult{BlobHash: child.SHA256, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK}
+			result := peoplestore.ExtractionResult{BlobHash: child.SHA256, Extractor: processingstore.LegacyPlainTextExtractor, ExtractorVersion: processingstore.LegacyPlainTextExtractorVersion, Status: processingstore.ExtractionOK}
 			switch state {
 			case "indexed":
 				result.Text = "attachmentuniqueterm"
 			case "failed":
-				result.Status, result.Error = ExtractionFailed, "synthetic extraction failure"
+				result.Status, result.Error = processingstore.ExtractionFailed, "synthetic extraction failure"
 			}
 			require.NoError(t, s.RecordExtraction(t.Context(), result))
 			page, err = s.EmailDocumentRelations(t.Context(), query)
@@ -146,7 +150,7 @@ func checkEmailDocumentsProcessingReportsServingRenditionOutcomes(t *testing.T, 
 			receipt, err := s.PublishEmailDocuments(t.Context(), attachmentRequest(t, s, view, "rendition-status"))
 			require.NoError(t, err)
 			child := mustNode(t, s, receipt.Relations[0].Child.NodeID)
-			require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+			require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 				for _, hash := range []string{catalogEvidenceBlobHash, catalogMarkdownBlobHash} {
 					if err := s.EnsureBlobTx(t.Context(), tx, hash, int64(len(catalogBlobContents[hash]))); err != nil {
 						return err
@@ -218,10 +222,10 @@ func checkEmailDocumentsRepublishReleasedReceiptReportsConflict(t *testing.T, op
 	require.NoError(t, err)
 	require.NoError(t, s.RemoveEmailDocumentPublication(t.Context(), receipt.OperationID, receipt.RequestDigest))
 	_, err = s.PublishEmailDocuments(t.Context(), attachmentRequest(t, s, view, receipt.OperationID))
-	require.ErrorIs(t, err, ErrEmailDocumentConflict)
+	require.ErrorIs(t, err, processingstore.ErrEmailDocumentConflict)
 	require.ErrorContains(t, err, receipt.OperationID)
 	_, err = s.EmailDocumentPublication(t.Context(), receipt.OperationID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	mustVersion(t, s, receipt.Relations[0].Child.VersionID)
 	page, err := s.EmailDocumentRelations(t.Context(), document.EmailDocumentRelationQuery{ParentVersionID: view.Version.ID})
 	require.NoError(t, err)

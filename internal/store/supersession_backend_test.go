@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pgtest"
 	"go.kenn.io/docbank/internal/store/pgschema"
 	"go.kenn.io/docbank/internal/vaultrecord"
@@ -23,8 +24,8 @@ func checkSupersessionMetadataGraphValidationPostgres(t *testing.T) {
 	_, err := s.PutSupersession(ctx, successor.ID, predecessor.ID, predecessor.Revision, nil)
 	require.NoError(t, err)
 
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		high, err := s.auditNodeSequence(ctx, tx)
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		high, err := s.AuditNodeSequence(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -35,10 +36,10 @@ func checkSupersessionMetadataGraphValidationPostgres(t *testing.T) {
 	// receipt validator tests. Retained PostgreSQL authority must reject cycles
 	// independently of write/import guards.
 	_, err = setup.ExecContext(ctx, `INSERT INTO documents.node_supersessions(successor_node_id,predecessor_node_id,note,recorded_at) VALUES($1,$2,$3,$4)`,
-		predecessor.ID, successor.ID, []byte{}, nowRFC3339())
+		predecessor.ID, successor.ID, []byte{}, corestore.NowRFC3339())
 	require.NoError(t, err)
-	require.ErrorIs(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		high, err := s.auditNodeSequence(ctx, tx)
+	require.ErrorIs(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		high, err := s.AuditNodeSequence(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -83,7 +84,7 @@ func checkSupersessionRequeuesPhotoExportPostgres(t *testing.T) {
 			target := openPostgresStore(t, owner, login)
 			tables := append(append([]string{}, postgresEnrollmentCatalogs...), "blob_locations", "blob_packs", "blob_pack_entries", "photo_source_claims", "photo_timeline")
 			copyStoreCatalogFixture(t, source, setup, tables)
-			target.primaryStoreID = source.primaryStoreID
+			target.PrimaryStoreID = source.PrimaryStoreID
 			for _, s := range []*Store{source, target} {
 				verifySupersessionPhotoExportRequeue(t, s, asset.ID, raw.NodeID, successor.ID, operation)
 			}
@@ -107,7 +108,7 @@ func verifySupersessionPhotoExportRequeue(t *testing.T, s *Store, assetID string
 	require.False(t, unchanged.Changed)
 
 	var queued int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM photo_xmp_unsettled WHERE asset_id=$1`, assetID).Scan(&queued))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM photo_xmp_unsettled WHERE asset_id=$1`, assetID).Scan(&queued))
 	require.Zero(t, queued, "unchanged declaration must leave a settled photo unqueued")
 
 	var updated SupersessionChange
@@ -119,6 +120,6 @@ func verifySupersessionPhotoExportRequeue(t *testing.T, s *Store, assetID string
 	require.NoError(t, err)
 	require.True(t, updated.Changed)
 
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM photo_xmp_unsettled WHERE asset_id=$1`, assetID).Scan(&queued))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM photo_xmp_unsettled WHERE asset_id=$1`, assetID).Scan(&queued))
 	require.Equal(t, 1, queued, "changing declaration must requeue a previously settled photo")
 }

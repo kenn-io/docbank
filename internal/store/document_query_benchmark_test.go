@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 // BenchmarkDocumentCatalogPage includes page contents and both continuation
@@ -31,36 +33,36 @@ func BenchmarkDocumentCatalogPage(b *testing.B) {
 					parents = append(parents, dir.ID)
 				}
 			}
-			var middle DocumentCatalogPosition
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			var middle querystore.DocumentCatalogPosition
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				for i := range files {
 					name := fmt.Sprintf("file-%05d.bin", i)
-					node, _, err := s.createFileTx(ctx, tx, parents[i*len(parents)/files], name,
+					node, _, err := s.CreateFileTx(ctx, tx, parents[i*len(parents)/files], name,
 						fmt.Sprintf("%064x", i+1), int64(i+1), "application/octet-stream")
 					if err != nil {
 						return err
 					}
 					if i == files/2-1 {
-						middle = DocumentCatalogPosition{Path: prefix(i) + "/" + name, Value: prefix(i) + "/" + name, NodeID: node.ID}
+						middle = querystore.DocumentCatalogPosition{Path: prefix(i) + "/" + name, Value: prefix(i) + "/" + name, NodeID: node.ID}
 					}
 				}
 				return nil
 			}))
 			for _, tc := range []struct {
 				name      string
-				boundary  *DocumentCatalogPosition
+				boundary  *querystore.DocumentCatalogPosition
 				start     int
-				traversal DocumentCatalogTraversal
+				traversal querystore.DocumentCatalogTraversal
 			}{
-				{"first", nil, 0, DocumentCatalogTraversalNext},
-				{"middle", &middle, files / 2, DocumentCatalogTraversalNext},
-				{"previous", &middle, files/2 - 51, DocumentCatalogTraversalPrevious},
+				{"first", nil, 0, querystore.DocumentCatalogTraversalNext},
+				{"middle", &middle, files / 2, querystore.DocumentCatalogTraversalNext},
+				{"previous", &middle, files/2 - 51, querystore.DocumentCatalogTraversalPrevious},
 			} {
 				if tc.start < 0 {
 					continue
 				}
 				b.Run(tc.name, func(b *testing.B) {
-					query := DocumentCatalogQuery{PageSize: 50}
+					query := querystore.DocumentCatalogQuery{PageSize: 50}
 					firstPath := prefix(tc.start) + fmt.Sprintf("/file-%05d.bin", tc.start)
 					lastPath := prefix(tc.start+49) + fmt.Sprintf("/file-%05d.bin", tc.start+49)
 					b.ReportAllocs()
@@ -91,17 +93,17 @@ func BenchmarkResolveDocumentSummaries(b *testing.B) {
 			prefix := strings.Repeat("/dir", corpus.depth)
 			parent, err := s.MkdirAll(ctx, prefix)
 			require.NoError(b, err)
-			identities := make([]DocumentCatalogIdentity, 0, 50)
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			identities := make([]querystore.DocumentCatalogIdentity, 0, 50)
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				for i := range corpus.files {
 					name := fmt.Sprintf("file-%05d.bin", i)
-					node, _, err := s.createFileTx(ctx, tx, parent.ID, name,
+					node, _, err := s.CreateFileTx(ctx, tx, parent.ID, name,
 						fmt.Sprintf("%064x", i+1), int64(i+1), "application/octet-stream")
 					if err != nil {
 						return err
 					}
 					if i >= corpus.files-50 {
-						identities = append(identities, DocumentCatalogIdentity{
+						identities = append(identities, querystore.DocumentCatalogIdentity{
 							NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Path: prefix + "/" + name,
 						})
 					}
@@ -133,16 +135,16 @@ func BenchmarkDocumentCatalogProcessingHistory(b *testing.B) {
 			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
 			ctx := b.Context()
-			identities := make([]DocumentCatalogIdentity, 0, files)
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			identities := make([]querystore.DocumentCatalogIdentity, 0, files)
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				for i := range files {
 					name := fmt.Sprintf("file-%05d.pdf", i)
-					node, _, err := s.createFileTx(ctx, tx, s.RootID(), name,
+					node, _, err := s.CreateFileTx(ctx, tx, s.RootID(), name,
 						catalogSourceHash, 20, "application/pdf")
 					if err != nil {
 						return err
 					}
-					identities = append(identities, DocumentCatalogIdentity{
+					identities = append(identities, querystore.DocumentCatalogIdentity{
 						NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Path: "/" + name,
 					})
 				}
@@ -162,10 +164,10 @@ func BenchmarkDocumentCatalogProcessingHistory(b *testing.B) {
 				b.Run(operation, func(b *testing.B) {
 					b.ReportAllocs()
 					for b.Loop() {
-						var items []DocumentSummary
+						var items []processingstore.DocumentSummary
 						if operation == "page" {
-							page, err := s.ListDocuments(ctx, DocumentCatalogQuery{PageSize: 50}, nil,
-								DocumentCatalogTraversalNext)
+							page, err := s.ListDocuments(ctx, querystore.DocumentCatalogQuery{PageSize: 50}, nil,
+								querystore.DocumentCatalogTraversalNext)
 							require.NoError(b, err)
 							require.True(b, page.HasNext)
 							items = page.Items

@@ -14,11 +14,11 @@ func TestReceiptCleanupIndexesSQLite(t *testing.T) {
 		name, query, index string
 		argument           any
 	}{
-		{"purge", s.purgedPhotoReceiptsSQL(), "photo_change_receipts_xmp_file", "[2]"},
+		{"purge", s.PurgedPhotoReceiptsSQL(), "photo_change_receipts_xmp_file", "[2]"},
 		{"prune", s.retainedPhotoXMPReceiptsSQL(), "photo_change_receipts_xmp_sidecar", int64(2)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			tx, err := s.writeDB.BeginTx(t.Context(), nil)
+			tx, err := s.WriteDB.BeginTx(t.Context(), nil)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, tx.Rollback()) }()
 

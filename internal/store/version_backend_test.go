@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -38,12 +39,12 @@ func checkContentVersionQueriesPostgres(t *testing.T) {
 func seedContentHistory(t *testing.T, s *Store) (int64, int64) {
 	t.Helper()
 	ctx := t.Context()
-	tx, err := s.writeDB.BeginTx(ctx, nil)
+	tx, err := s.WriteDB.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tx.Rollback() })
-	nodeID, err := s.insertNodeTx(ctx, tx, s.RootID(), "history.txt", vaultrecord.NodeKindFile, new(historyCurrent), historyTime)
+	nodeID, err := s.InsertNodeTx(ctx, tx, s.RootID(), "history.txt", vaultrecord.NodeKindFile, new(historyCurrent), historyTime)
 	require.NoError(t, err)
-	otherID, err := s.insertNodeTx(ctx, tx, s.RootID(), "other.txt", vaultrecord.NodeKindFile, new(historyOther), historyTime)
+	otherID, err := s.InsertNodeTx(ctx, tx, s.RootID(), "other.txt", vaultrecord.NodeKindFile, new(historyOther), historyTime)
 	require.NoError(t, err)
 	mustExec(t, tx, `INSERT INTO blobs(hash,size,created_at) VALUES
 		($1,17,$2), ($3,23,$2)`, historyHash, historyTime,
@@ -70,7 +71,7 @@ func checkContentVersionQueries(t *testing.T, s *Store) {
 	t.Helper()
 	ctx := t.Context()
 	nodeID, otherID := seedContentHistory(t, s)
-	expected := ContentVersion{ID: historyCurrent, NodeID: nodeID, BlobHash: historyHash,
+	expected := corestore.ContentVersion{ID: historyCurrent, NodeID: nodeID, BlobHash: historyHash,
 		MD5: historyMD5, Size: 17, RecordedAt: historyTime, NodeRevision: 3,
 		IntroducedOperationID: "aaaaaaaa-3333-4333-8333-333333333333",
 		TransitionKind:        "content_revert", SourceVersionID: new(historyFirst)}
@@ -81,15 +82,15 @@ func checkContentVersionQueries(t *testing.T, s *Store) {
 	require.Equal(t, nodeID, view.Node.ID)
 	require.Equal(t, historyCurrent, view.Node.CurrentVersionID)
 	require.Equal(t, int64(3), view.Node.Revision)
-	require.Equal(t, ContentVersion{ID: historySecond, NodeID: nodeID,
+	require.Equal(t, corestore.ContentVersion{ID: historySecond, NodeID: nodeID,
 		BlobHash: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
 		Size:     23, MimeType: "text/plain", RecordedAt: historyTime, NodeRevision: 2,
 		IntroducedOperationID: "aaaaaaaa-2222-4222-8222-222222222222", TransitionKind: "content_replace"}, view.Version)
 	_, err = s.ContentVersionViewByID(ctx, otherID, historySecond)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	for _, id := range []string{"not-a-version", "55555555-5555-4555-8555-555555555555"} {
 		_, err = s.ContentVersionByID(ctx, id)
-		require.ErrorIs(t, err, ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 	}
 
 	page, total, err := s.ContentVersions(ctx, nodeID, 2, 0)
@@ -108,11 +109,11 @@ func checkContentVersionQueries(t *testing.T, s *Store) {
 	require.Equal(t, 3, total)
 	require.Empty(t, page)
 	_, _, err = s.ContentVersions(ctx, s.RootID(), 2, 0)
-	require.ErrorIs(t, err, ErrNotFile)
+	require.ErrorIs(t, err, corestore.ErrNotFile)
 	_, _, err = s.ContentVersions(ctx, otherID+1000, 2, 0)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
-	_, err = s.writeDB.ExecContext(ctx, `UPDATE nodes SET trashed_at=$1 WHERE id=$2`, historyTime, nodeID)
+	_, err = s.WriteDB.ExecContext(ctx, `UPDATE nodes SET trashed_at=$1 WHERE id=$2`, historyTime, nodeID)
 	require.NoError(t, err)
 	view, err = s.ContentVersionViewByID(ctx, nodeID, historyFirst)
 	require.NoError(t, err)
@@ -125,7 +126,7 @@ func checkContentVersionSnapshotPostgres(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s := newPostgresQueryStore(t)
-	db := s.db
+	db := s.DB
 	nodeID, _ := seedContentHistory(t, s)
 
 	conn, err := db.Conn(ctx)
@@ -145,14 +146,14 @@ func checkContentVersionSnapshotPostgres(t *testing.T) {
 	}}
 	readDB := stdlib.OpenDB(*config)
 	t.Cleanup(func() { require.NoError(t, readDB.Close()) })
-	reader := &Store{db: readDB}
+	reader := New(&corestore.Core{DB: readDB})
 	view, err := reader.ContentVersionViewByID(ctx, nodeID, historySecond)
 	require.NoError(t, pruneErr)
 	require.NoError(t, err)
 	require.Equal(t, historyCurrent, view.Node.CurrentVersionID)
 	require.Equal(t, historySecond, view.Version.ID)
 	_, err = s.ContentVersionViewByID(ctx, nodeID, historySecond)
-	require.ErrorIs(t, err, ErrNotFound, "a later request observes the committed prune")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "a later request observes the committed prune")
 }
 
 // The trace orders a real concurrent commit between the view's two SELECTs.

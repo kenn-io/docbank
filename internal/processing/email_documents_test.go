@@ -4,11 +4,12 @@ import (
 	"context"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"testing"
 )
 
-func pipelineDocumentRequest(t *testing.T, f emailPipelineFixture, view store.EmailMetadataView, id string) document.EmailDocumentPublicationRequest {
+func pipelineDocumentRequest(t *testing.T, f emailPipelineFixture, view photostore.EmailMetadataView, id string) document.EmailDocumentPublicationRequest {
 	t.Helper()
 	dir := mustNode(t, f.catalog, f.catalog.RootID())
 	return document.EmailDocumentPublicationRequest{OperationID: id, Parent: document.EmailDocumentIdentity{NodeID: view.Version.NodeID, VersionID: view.Version.ID, SHA256: view.Version.BlobHash, Size: view.Version.Size}, GenerationID: view.Generation.ID, AttachmentID: view.Attachment.ID, DestinationID: dir.ID, DestinationRevision: dir.Revision, Reuse: []document.EmailDocumentReuse{}}
@@ -24,7 +25,7 @@ func TestEmailDocumentsVerifiedPublicationAndCanceledAttempt(t *testing.T) {
 	_, err := PublishEmailDocuments(ctx, f.catalog, f.blobs, request)
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = f.catalog.EmailDocumentPublication(t.Context(), request.OperationID)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	receipt := mustPublishEmail(t, f.catalog, f.blobs, request)
 	require.Len(t, receipt.Relations, 2)
 	require.Equal(t, "1.2", receipt.Relations[0].PartPath)

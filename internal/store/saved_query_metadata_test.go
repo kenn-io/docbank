@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -19,11 +20,11 @@ func TestSavedQueryBackupRoundTripPreservesEveryFieldAndKind(t *testing.T) {
 	t.Parallel()
 	source := newTestStore(t)
 	ctx := t.Context()
-	queryRecord, err := source.CreateSavedQuery(ctx, "Zulu query", "full expression", SavedQueryKindQuery, []byte(savedQueryFullExpression))
+	queryRecord, err := source.CreateSavedQuery(ctx, "Zulu query", "full expression", querystore.SavedQueryKindQuery, []byte(savedQueryFullExpression))
 	require.NoError(t, err)
-	highlightRecord, err := source.CreateSavedQuery(ctx, "Alpha highlights", "literal terms", SavedQueryKindHighlightSet, []byte(savedHighlightPayload))
+	highlightRecord, err := source.CreateSavedQuery(ctx, "Alpha highlights", "literal terms", querystore.SavedQueryKindHighlightSet, []byte(savedHighlightPayload))
 	require.NoError(t, err)
-	highlightRecord, err = source.UpdateSavedQuery(ctx, highlightRecord.ID, highlightRecord.Revision, SavedQueryPatch{
+	highlightRecord, err = source.UpdateSavedQuery(ctx, highlightRecord.ID, highlightRecord.Revision, querystore.SavedQueryPatch{
 		Description: new("literal terms\nreviewed"),
 	})
 	require.NoError(t, err)
@@ -61,9 +62,9 @@ func TestSavedQueryBackupRoundTripPreservesEveryFieldAndKind(t *testing.T) {
 func TestSavedQueryMetadataImportRejectsMalformedOrCollidingAuthorityTransactionally(t *testing.T) {
 	t.Parallel()
 	source := newTestStore(t)
-	first, err := source.CreateSavedQuery(t.Context(), "first", "", SavedQueryKindQuery, []byte(`{"text":"one"}`))
+	first, err := source.CreateSavedQuery(t.Context(), "first", "", querystore.SavedQueryKindQuery, []byte(`{"text":"one"}`))
 	require.NoError(t, err)
-	second, err := source.CreateSavedQuery(t.Context(), "second", "", SavedQueryKindHighlightSet, []byte(savedHighlightPayload))
+	second, err := source.CreateSavedQuery(t.Context(), "second", "", querystore.SavedQueryKindHighlightSet, []byte(savedHighlightPayload))
 	require.NoError(t, err)
 	valid := exportMetadata(t, source)
 
@@ -145,7 +146,7 @@ func TestSavedQueryMetadataImportRejectsMalformedOrCollidingAuthorityTransaction
 			assert.Zero(t, total)
 			assert.Empty(t, rows)
 			var roots int
-			require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes WHERE parent_id IS NULL`).Scan(&roots))
+			require.NoError(t, target.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes WHERE parent_id IS NULL`).Scan(&roots))
 			assert.Equal(t, 1, roots, "failed import must restore the pristine target")
 		})
 	}
@@ -162,14 +163,14 @@ func TestSavedQueryMetadataExportRejectsDatabaseInjectedPolicyViolations(t *test
 				{
 					name: "unknown kind",
 					inject: func(s *Store, id string) error {
-						_, err := s.db.ExecContext(t.Context(), `UPDATE saved_queries SET kind='future_kind' WHERE id=?`, id)
+						_, err := s.DB.ExecContext(t.Context(), `UPDATE saved_queries SET kind='future_kind' WHERE id=?`, id)
 						return err
 					},
 				},
 				{
 					name: "oversized payload",
 					inject: func(s *Store, id string) error {
-						_, err := s.db.ExecContext(t.Context(), `UPDATE saved_queries SET payload=? WHERE id=?`,
+						_, err := s.DB.ExecContext(t.Context(), `UPDATE saved_queries SET payload=? WHERE id=?`,
 							oversizedSavedQueryPayload(), id)
 						return err
 					},
@@ -178,7 +179,7 @@ func TestSavedQueryMetadataExportRejectsDatabaseInjectedPolicyViolations(t *test
 				t.Run(test.name, func(t *testing.T) {
 					s := newTestStoreWithDriver(t, driver.driver)
 					created, err := s.CreateSavedQuery(t.Context(), "injected", "",
-						SavedQueryKindQuery, []byte(`{"text":"before"}`))
+						querystore.SavedQueryKindQuery, []byte(`{"text":"before"}`))
 					require.NoError(t, err)
 					require.NoError(t, test.inject(s, created.ID),
 						"schema must not encode evolving saved-query policy")
@@ -198,7 +199,7 @@ func TestSavedQueryFutureTimestampRemainsPortableAfterEdit(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			source := newTestStoreWithDriver(t, test.driver)
 			created, err := source.CreateSavedQuery(t.Context(), "future", "before",
-				SavedQueryKindQuery, []byte(`{"text":"future"}`))
+				querystore.SavedQueryKindQuery, []byte(`{"text":"future"}`))
 			require.NoError(t, err)
 			exported := exportMetadata(t, source)
 			futureMetadata := mutateSavedQueryMetadataRecord(
@@ -215,12 +216,12 @@ func TestSavedQueryFutureTimestampRemainsPortableAfterEdit(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, future, imported.CreatedAt)
 			assert.Equal(t, future, imported.UpdatedAt)
-			noop, err := target.UpdateSavedQuery(t.Context(), imported.ID, imported.Revision, SavedQueryPatch{})
+			noop, err := target.UpdateSavedQuery(t.Context(), imported.ID, imported.Revision, querystore.SavedQueryPatch{})
 			require.NoError(t, err)
 			assert.Equal(t, imported, noop)
 
 			updated, err := target.UpdateSavedQuery(t.Context(), imported.ID, imported.Revision,
-				SavedQueryPatch{Description: new("after")})
+				querystore.SavedQueryPatch{Description: new("after")})
 			require.NoError(t, err)
 			afterEdit := exportMetadata(t, target)
 			assert.Equal(t, future, updated.CreatedAt)
@@ -247,7 +248,7 @@ func mutateSavedQueryMetadataRecord(
 			ID   string `json:"saved_query_id"`
 		}
 		require.NoError(t, json.Unmarshal(line, &identity))
-		if identity.Type == metadataSavedQueryType && identity.ID == id {
+		if identity.Type == querystore.MetadataSavedQueryType && identity.ID == id {
 			lines[index] = mutate(line)
 			return string(append(bytes.Join(lines, []byte{'\n'}), '\n'))
 		}
@@ -275,7 +276,7 @@ func TestSavedQueryImportRequiresPristineSavedAuthority(t *testing.T) {
 	metadata := exportMetadata(t, source)
 
 	target := newTestStore(t)
-	_, err := target.CreateSavedQuery(t.Context(), "existing", "", SavedQueryKindQuery, []byte(`{"text":"existing"}`))
+	_, err := target.CreateSavedQuery(t.Context(), "existing", "", querystore.SavedQueryKindQuery, []byte(`{"text":"existing"}`))
 	require.NoError(t, err)
 	err = target.ImportMetadata(t.Context(), bytes.NewReader(metadata))
 	require.ErrorContains(t, err, "not pristine")
@@ -292,7 +293,7 @@ func TestSavedQueryOldestReleasedSchemaUpgradeCreatesEmptyAuthority(t *testing.T
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, s.Close()) })
 			var schemaVersion int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT schema_version FROM vault_metadata WHERE singleton=1`).Scan(&schemaVersion))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT schema_version FROM vault_metadata WHERE singleton=1`).Scan(&schemaVersion))
 			assert.Equal(t, vaultrecord.CurrentStorageSchemaVersion, schemaVersion)
 			rows, total, err := s.SavedQueries(t.Context(), "", 10, 0)
 			require.NoError(t, err)
@@ -310,7 +311,7 @@ func TestSavedQueryCurrentSchemaRejectsMissingAuthorityTable(t *testing.T) {
 				dbPath := filepath.Join(t.TempDir(), "docbank.db")
 				s, err := Open(t.Context(), dbPath, test.driver)
 				require.NoError(t, err)
-				mustExec(t, s.db, `DROP TABLE `+table)
+				mustExec(t, s.DB, `DROP TABLE `+table)
 				require.NoError(t, s.Close())
 
 				reopened, err := Open(t.Context(), dbPath, test.driver)

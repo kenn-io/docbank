@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // BenchmarkMediaOperationHistory includes complete source reads and committed
@@ -24,16 +25,16 @@ func BenchmarkMediaOperationHistory(b *testing.B) {
 			ctx := b.Context()
 			const principal = "operator:benchmark"
 			sourceID, otherID := fmt.Sprintf("%064x", 1), fmt.Sprintf("%064x", 2)
-			occurrence := MediaOccurrenceInput{ID: "selected", SourceID: sourceID,
+			occurrence := processingstore.MediaOccurrenceInput{ID: "selected", SourceID: sourceID,
 				Principal: principal, Ref: "selected", Revision: "1", MessageJSON: "{}"}
-			retained, err := s.RetainMediaReference(ctx, MediaReferencePublicationRequest{
-				Operation: MediaOperation{ID: "00000000-0000-4000-8000-000000000001", Principal: principal,
+			retained, err := s.RetainMediaReference(ctx, processingstore.MediaReferencePublicationRequest{
+				Operation: processingstore.MediaOperation{ID: "00000000-0000-4000-8000-000000000001", Principal: principal,
 					Verb: "submit_remote_recording", RequestSHA256: sourceID, SourceID: sourceID},
 				Provider: "url", OriginScope: sourceID, IdentitySHA256: sourceID,
 				Outcome: "unsupported", Occurrence: occurrence,
 			})
 			require.NoError(b, err)
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				_, err := tx.ExecContext(ctx, `INSERT INTO media_sources VALUES(?,?,?,?,?,?)`,
 					otherID, "remote_recording", "url", otherID, otherID, "2026-01-01T00:00:00Z")
 				if err != nil {
@@ -50,7 +51,7 @@ func BenchmarkMediaOperationHistory(b *testing.B) {
 				defer func() { _ = stmt.Close() }()
 				for i := range shape.history {
 					id := fmt.Sprintf("11111111-1111-4111-8111-%012x", i+1)
-					raw, err := canonical.Marshal(MediaPublicationReceipt{
+					raw, err := canonical.Marshal(processingstore.MediaPublicationReceipt{
 						VaultUID: s.VaultID(), SourceID: historySource, OperationID: id,
 						OperationState: "succeeded", CoverageState: "unprocessed",
 					})
@@ -85,7 +86,7 @@ func BenchmarkMediaOperationHistory(b *testing.B) {
 				for b.Loop() {
 					sequence++
 					id := fmt.Sprintf("22222222-2222-4222-8222-%012x", sequence)
-					receipt, err := s.RecordMediaOccurrence(ctx, MediaOperation{ID: id, Principal: principal,
+					receipt, err := s.RecordMediaOccurrence(ctx, processingstore.MediaOperation{ID: id, Principal: principal,
 						Verb: "declare_occurrence", RequestSHA256: sourceID, SourceID: sourceID}, occurrence)
 					if err != nil || receipt.OperationID != id || receipt.OccurrenceID != occurrence.ID {
 						b.Fatalf("unexpected declaration receipt: %+v err=%v", receipt, err)

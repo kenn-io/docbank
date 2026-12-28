@@ -13,6 +13,8 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 // driveDocumentEventWorker does what the daemon's document event backfill
@@ -21,11 +23,11 @@ import (
 func driveDocumentEventWorker(t *testing.T, s *Store) {
 	t.Helper()
 	ctx := t.Context()
-	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, DocumentEventsDeriverFingerprint))
-	targets, err := s.MissingDocumentEventTargetsAfter(ctx, DocumentEventsDeriverFingerprint, "", 100)
+	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, querystore.DocumentEventsDeriverFingerprint))
+	targets, err := s.MissingDocumentEventTargetsAfter(ctx, querystore.DocumentEventsDeriverFingerprint, "", 100)
 	require.NoError(t, err)
 	for _, target := range targets {
-		_, err := s.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint,
+		_, err := s.PublishDocumentEvents(ctx, target, querystore.DocumentEventsDeriverFingerprint,
 			requireDocumentEventInputsSHA256(t, s, target),
 			mustMarshalDocumentEvents(t, documentEventRecord(t, s.VaultID(), target.ContentVersionID, "e")))
 		require.NoError(t, err)
@@ -45,7 +47,7 @@ func driveDocumentPeopleWorker(t *testing.T, s *Store) {
 		require.NoError(t, err)
 		raw, err := canonical.Marshal(input)
 		require.NoError(t, err)
-		_, err = s.PublishDocumentPeople(ctx, DocumentPeoplePublication{
+		_, err = s.PublishDocumentPeople(ctx, peoplestore.DocumentPeoplePublication{
 			People: document.DocumentPeopleV1{ContractVersion: document.PersonContractV1,
 				ContentVersionID: input.ContentVersionID, EventGenerationID: input.EventGenerationID,
 				Edges: []document.DocumentPersonEdgeV1{}},
@@ -66,7 +68,7 @@ func rebuildStateRows(t *testing.T, s *Store) string {
 	} {
 		var fingerprint string
 		var epoch, publication int64
-		err := s.db.QueryRowContext(t.Context(), query).Scan(&fingerprint, &epoch, &publication)
+		err := s.DB.QueryRowContext(t.Context(), query).Scan(&fingerprint, &epoch, &publication)
 		if errors.Is(err, sql.ErrNoRows) {
 			out.WriteString("(no row); ")
 			continue
@@ -89,23 +91,23 @@ func TestUpgradeReleasedV0150KeepsRebuildReceipts(t *testing.T) {
 			ingestDocumentEventTarget(t, legacy, "one.txt", "f1")
 			ingestDocumentEventTarget(t, legacy, "two.txt", "f2")
 
-			_, err := legacy.StartDocumentEventRebuild(ctx, eventDone, DocumentEventRebuildRequestSHA256)
+			_, err := legacy.StartDocumentEventRebuild(ctx, eventDone, peoplestore.DocumentEventRebuildRequestSHA256)
 			require.NoError(t, err)
 			driveDocumentEventWorker(t, legacy)
 			_, err = legacy.RebuildDocumentPeople(ctx, peopleDone)
 			require.NoError(t, err)
 			driveDocumentPeopleWorker(t, legacy)
-			_, err = legacy.StartDocumentEventRebuild(ctx, eventRunning, DocumentEventRebuildRequestSHA256)
+			_, err = legacy.StartDocumentEventRebuild(ctx, eventRunning, peoplestore.DocumentEventRebuildRequestSHA256)
 			require.NoError(t, err)
 			_, err = legacy.RebuildDocumentPeople(ctx, peopleRunning)
 			require.NoError(t, err)
 
-			events := map[string]DocumentEventBuild{}
+			events := map[string]peoplestore.DocumentEventBuild{}
 			for _, id := range []string{eventDone, eventRunning} {
 				events[id], err = legacy.DocumentEventBuild(ctx, id)
 				require.NoError(t, err)
 			}
-			people := map[string]DocumentPeopleBuild{}
+			people := map[string]peoplestore.DocumentPeopleBuild{}
 			for _, id := range []string{peopleDone, peopleRunning} {
 				people[id], err = legacy.DocumentPeopleBuild(ctx, id)
 				require.NoError(t, err)
@@ -134,7 +136,7 @@ func TestUpgradeReleasedV0150KeepsRebuildReceipts(t *testing.T) {
 			}
 			assert.Equal(t, sourceState, rebuildStateRows(t, s))
 
-			replayedEvent, err := s.StartDocumentEventRebuild(ctx, eventDone, DocumentEventRebuildRequestSHA256)
+			replayedEvent, err := s.StartDocumentEventRebuild(ctx, eventDone, peoplestore.DocumentEventRebuildRequestSHA256)
 			require.NoError(t, err)
 			assert.Equal(t, events[eventDone], replayedEvent, "replay returns the saved receipt")
 			replayedPeople, err := s.RebuildDocumentPeople(ctx, peopleDone)

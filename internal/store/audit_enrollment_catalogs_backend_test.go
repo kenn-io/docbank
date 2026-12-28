@@ -7,6 +7,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -16,9 +21,9 @@ func retainedMetadataCatalogSeeds() map[string]func(*testing.T) *Store {
 			t.Helper()
 			s := newTestStore(t)
 			_, _, build := seedProcessingMetadataCatalog(t, s)
-			require.NoError(t, s.PutCurrentRenditionRoot(t.Context(), CurrentRenditionRoot{
-				ID: "retained-build", Kind: RenditionRootRetention,
-				TargetKind: RenditionRootBuild, TargetID: build.ID,
+			require.NoError(t, s.PutCurrentRenditionRoot(t.Context(), processingstore.CurrentRenditionRoot{
+				ID: "retained-build", Kind: processingstore.RenditionRootRetention,
+				TargetKind: processingstore.RenditionRootBuild, TargetID: build.ID,
 				FencingToken: 1, RecordedAt: build.CompletedAt,
 			}))
 			return s
@@ -27,7 +32,7 @@ func retainedMetadataCatalogSeeds() map[string]func(*testing.T) *Store {
 			t.Helper()
 			s, version, profile, attachment := newEmbeddingCatalogFixture(t)
 			for _, input := range []struct {
-				kind                EmbeddingInputKind
+				kind                processingstore.EmbeddingInputKind
 				binding, attachment string
 			}{
 				{document.EmbeddingInputOriginalFile, "optional", ""},
@@ -35,8 +40,8 @@ func retainedMetadataCatalogSeeds() map[string]func(*testing.T) *Store {
 			} {
 				record := embeddingSetFixture(t.Context(), s, version, profile.Fingerprint, input.kind, input.binding, input.attachment)
 				require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-				require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
-					FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: version, BindingID: input.binding, InputKind: input.kind},
+				require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
+					FencingToken: 1, Key: processingstore.EmbeddingHeadKey{ContentVersionID: version, BindingID: input.binding, InputKind: input.kind},
 					SetID: record.ID, VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 				}))
 			}
@@ -71,11 +76,11 @@ func retainedMetadataCatalogSeeds() map[string]func(*testing.T) *Store {
 		"mailbox": func(t *testing.T) *Store {
 			t.Helper()
 			s := newTestStore(t)
-			request := MailboxContainerRequest{ID: "synthetic-mailbox", Owner: "operator", SHA256: fakeHash("ac"), Size: 3, Format: "mbox"}
+			request := productionstore.MailboxContainerRequest{ID: "synthetic-mailbox", Owner: "operator", SHA256: fakeHash("ac"), Size: 3, Format: "mbox"}
 			_, err := s.BeginMailboxContainer(t.Context(), request)
 			require.NoError(t, err)
-			require.NoError(t, s.RecordRenditionBlob(t.Context(), request.SHA256, 3, BlobPhysical{Encoding: "raw", StoredBytes: 3, PackEligible: true, Created: true}))
-			require.NoError(t, s.PutMailboxChunk(t.Context(), request.Owner, request.ID, MailboxChunk{Index: 0, SHA256: request.SHA256, Size: 3}))
+			require.NoError(t, s.RecordRenditionBlob(t.Context(), request.SHA256, 3, corestore.BlobPhysical{Encoding: "raw", StoredBytes: 3, PackEligible: true, Created: true}))
+			require.NoError(t, s.PutMailboxChunk(t.Context(), request.Owner, request.ID, productionstore.MailboxChunk{Index: 0, SHA256: request.SHA256, Size: 3}))
 			_, err = s.SealMailboxContainer(t.Context(), request.Owner, request.ID, request.SHA256, 3)
 			require.NoError(t, err)
 			return s
@@ -96,7 +101,7 @@ func retainedMetadataCatalogSeeds() map[string]func(*testing.T) *Store {
 			t.Helper()
 			s := newTestStore(t)
 			asset := albumAsset(t, s, "photo.jpg")
-			_, _, _, err := s.CreatePhotoCheckout(t.Context(), PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "synthetic-checkout", "", 100)
+			_, _, _, err := s.CreatePhotoCheckout(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "synthetic-checkout", "", 100)
 			require.NoError(t, err)
 			return s
 		},
@@ -106,15 +111,15 @@ func retainedMetadataCatalogSeeds() map[string]func(*testing.T) *Store {
 			file := mustFile(t, s, s.RootID(), "report.txt", fakeHash("a1"), 9, "text/plain")
 			person := mustPerson(t, s, "Example Person", "operator")
 			person, identity := addTestPersonIdentity(t, s, person, "email", "person@example.test", "enrollment")
-			operationID, err := newUUIDv4()
+			operationID, err := corestore.NewUUIDv4()
 			require.NoError(t, err)
-			_, err = s.SplitPerson(t.Context(), PersonSplitRequest{
+			_, err = s.SplitPerson(t.Context(), peoplestore.PersonSplitRequest{
 				PersonID: person.PersonID, OperationID: operationID, DisplayName: "Other Person",
 				Revision: person.Revision, IdentityIDs: []string{identity.IdentityID},
 			})
 			require.NoError(t, err)
-			_, err = s.SetCustodian(t.Context(), CustodianRequest{
-				Scope:    CustodianScope{Kind: "document", NodeID: file.ID, ContentVersionID: file.CurrentVersionID},
+			_, err = s.SetCustodian(t.Context(), peoplestore.CustodianRequest{
+				Scope:    peoplestore.CustodianScope{Kind: "document", NodeID: file.ID, ContentVersionID: file.CurrentVersionID},
 				RawLabel: "Example Person", Rank: "primary", Basis: "operator_assigned", IfMatchRevision: 1,
 			})
 			require.NoError(t, err)
@@ -135,8 +140,8 @@ func checkAuditEnrollmentCatalogsPostgres(t *testing.T) {
 			source := seed(t)
 			target := mustDir(t, source, source.RootID(), "Audited")
 			destination := openPostgresStore(t, owner, login)
-			destination.vaultID = source.vaultID
-			_, err := setup.ExecContext(t.Context(), `UPDATE documents.vault_metadata SET vault_uid=$1`, source.vaultID)
+			destination.Vault = source.Vault
+			_, err := setup.ExecContext(t.Context(), `UPDATE documents.vault_metadata SET vault_uid=$1`, source.Vault)
 			require.NoError(t, err)
 			copyStoreCatalogFixture(t, source, setup, postgresEnrollmentCatalogs)
 			plan, err := destination.PreviewInitialAudit(t.Context(), target.ID, "cli", nil)
@@ -146,9 +151,9 @@ func checkAuditEnrollmentCatalogsPostgres(t *testing.T) {
 			got, err := destination.EnableInitialAudit(t.Context(), plan)
 			require.NoError(t, err)
 			require.Equal(t, want, got)
-			wantRecords, err := audithistory.LoadInitialAuditRecords(t.Context(), source.db)
+			wantRecords, err := audithistory.LoadInitialAuditRecords(t.Context(), source.DB)
 			require.NoError(t, err)
-			records, err := audithistory.LoadInitialAuditRecords(t.Context(), destination.db)
+			records, err := audithistory.LoadInitialAuditRecords(t.Context(), destination.DB)
 			require.NoError(t, err)
 			require.Len(t, records, len(wantRecords))
 			for kind, group := range wantRecords {
@@ -169,7 +174,7 @@ func checkAuditEnrollmentFreshPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, status.Scopes, 1)
 	_, err = s.EnableInitialAudit(t.Context(), plan)
-	require.ErrorIs(t, err, ErrAuditAlreadyEnabled)
+	require.ErrorIs(t, err, corestore.ErrAuditAlreadyEnabled)
 }
 
 func checkAuditEnrollmentChangedPreviewPostgres(t *testing.T) {
@@ -178,13 +183,13 @@ func checkAuditEnrollmentChangedPreviewPostgres(t *testing.T) {
 	setup, owner, login := newTemplateDatabase(t)
 	destination := openPostgresStore(t, owner, login)
 	source := newTestStore(t)
-	source.vaultID = destination.vaultID
-	_, err := source.writeDB.ExecContext(t.Context(), `UPDATE vault_metadata SET vault_uid=$1`, source.vaultID)
+	source.Vault = destination.Vault
+	_, err := source.WriteDB.ExecContext(t.Context(), `UPDATE vault_metadata SET vault_uid=$1`, source.Vault)
 	require.NoError(t, err)
 	first := mustDir(t, source, source.RootID(), "First")
 	second := mustDir(t, source, source.RootID(), "Second")
 	copyStoreCatalogFixture(t, source, setup, postgresEnrollmentCatalogs)
-	for _, target := range []Node{first, second} {
+	for _, target := range []corestore.Node{first, second} {
 		plan, err := destination.PreviewInitialAudit(t.Context(), target.ID, "cli", nil)
 		require.NoError(t, err)
 		// A real directory write changes the frozen topology and allocation head.
@@ -193,7 +198,7 @@ func checkAuditEnrollmentChangedPreviewPostgres(t *testing.T) {
 		before, err := destination.AuditStatus(t.Context(), nil)
 		require.NoError(t, err)
 		_, err = destination.EnableInitialAudit(t.Context(), plan)
-		require.ErrorIs(t, err, ErrAuditPreviewStale)
+		require.ErrorIs(t, err, corestore.ErrAuditPreviewStale)
 		status, err := destination.AuditStatus(t.Context(), nil)
 		require.NoError(t, err)
 		require.Equal(t, before, status)
@@ -213,11 +218,11 @@ func checkAuditEnrollmentPhotoReceiptPostgres(t *testing.T) {
 	setup, owner, login := newTemplateDatabase(t)
 	destination := openPostgresStore(t, owner, login)
 	source := newTestStore(t)
-	source.vaultID = destination.vaultID
-	_, err := source.writeDB.ExecContext(t.Context(), `UPDATE vault_metadata SET vault_uid=$1`, source.vaultID)
+	source.Vault = destination.Vault
+	_, err := source.WriteDB.ExecContext(t.Context(), `UPDATE vault_metadata SET vault_uid=$1`, source.Vault)
 	require.NoError(t, err)
 	asset := albumAsset(t, source, "photo.jpg")
-	receipt, err := editPhotoAuthored(t.Context(), source, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(3)}}})
+	receipt, err := editPhotoAuthored(t.Context(), source, []photostore.PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(3)}}})
 	require.NoError(t, err)
 	target := mustDir(t, source, source.RootID(), "Audited")
 	copyStoreCatalogFixture(t, source, setup, postgresEnrollmentCatalogs)
@@ -228,9 +233,9 @@ func checkAuditEnrollmentPhotoReceiptPostgres(t *testing.T) {
 	receipt.After[0].NodeID = target.ID
 	beforeJSON, err := json.Marshal(receipt.Before, json.Deterministic(true))
 	require.NoError(t, err)
-	afterJSON, err := json.Marshal(receipt.afterState(), json.Deterministic(true))
+	afterJSON, err := json.Marshal(receipt.AfterState(), json.Deterministic(true))
 	require.NoError(t, err)
-	lookup, err := photoReceiptQueryJSON("authored", string(afterJSON))
+	lookup, err := photostore.PhotoReceiptQueryJSON("authored", string(afterJSON))
 	require.NoError(t, err)
 	_, err = setup.ExecContext(t.Context(), `UPDATE documents.photo_change_receipts
  SET before_json=$1,after_json=$2,query_json=$3 WHERE receipt_id=$4`, string(beforeJSON), string(afterJSON), lookup, receipt.ReceiptID)
@@ -238,7 +243,7 @@ func checkAuditEnrollmentPhotoReceiptPostgres(t *testing.T) {
 
 	_, err = destination.EnableInitialAudit(t.Context(), plan)
 	require.ErrorContains(t, err, "authored receipts reference missing or different file nodes")
-	counts, err := audithistory.AuditAuthorityCounts(t.Context(), destination.db)
+	counts, err := audithistory.AuditAuthorityCounts(t.Context(), destination.DB)
 	require.NoError(t, err)
 	require.Equal(t, [5]int64{}, counts)
 }

@@ -14,7 +14,10 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -29,7 +32,7 @@ func TestCheckoutSettlementStartsWhenEachFileIsObserved(t *testing.T) {
 					content = strings.Repeat("a", 8<<20)
 				}
 				asset := checkoutPhoto(t, s, "photo.jpg", content)
-				c, entries := completedCheckout(t, s, store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}})
+				c, entries := completedCheckout(t, s, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}})
 				path := filepath.Join(c.Destination, filepath.FromSlash(entries[0].Path))
 				before, err := os.Stat(path)
 				require.NoError(t, err)
@@ -93,16 +96,16 @@ func TestCheckoutRestartAfterFinalizationPreservesCancellationRules(t *testing.T
 		paused bool
 		bound  bool
 	}{
-		{"scan", store.StorageOperationKindPhotoCheckoutScan, false, false},
-		{"commit", store.StorageOperationKindPhotoCheckoutCommit, false, false},
-		{"paused scan", store.StorageOperationKindPhotoCheckoutScan, true, false},
-		{"bound rebind", store.StorageOperationKindPhotoCheckoutRebind, true, true},
+		{"scan", processingstore.StorageOperationKindPhotoCheckoutScan, false, false},
+		{"commit", processingstore.StorageOperationKindPhotoCheckoutCommit, false, false},
+		{"paused scan", processingstore.StorageOperationKindPhotoCheckoutScan, true, false},
+		{"bound rebind", processingstore.StorageOperationKindPhotoCheckoutRebind, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s := checkoutService(t)
 				asset := checkoutPhoto(t, s, "photo.jpg", "original")
-				c, _ := completedCheckout(t, s, store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}})
+				c, _ := completedCheckout(t, s, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}})
 				destination := ""
 				if tc.bound {
 					destination = c.Destination
@@ -143,7 +146,7 @@ func TestCheckoutRestartAfterFinalizationPreservesCancellationRules(t *testing.T
 				require.Equal(t, "@finalizing", interrupted.Cursor)
 				requested := false
 				if tc.paused {
-					_, err = s.Store.SetLaneControl(t.Context(), store.LaneControl{Lane: "photo_checkout", Paused: true, Concurrency: 1}, 1)
+					_, err = s.Store.SetLaneControl(t.Context(), processingstore.LaneControl{Lane: "photo_checkout", Paused: true, Concurrency: 1}, 1)
 					require.NoError(t, err)
 				} else {
 					admissions := 0
@@ -166,11 +169,11 @@ func TestCheckoutRestartAfterFinalizationPreservesCancellationRules(t *testing.T
 					advanceUntil(t, func() bool {
 						current, err := s.Store.StorageOperation(t.Context(), op.ID)
 						require.NoError(t, err)
-						return current.State == store.StorageOperationQueued
+						return current.State == photostore.StorageOperationQueued
 					})
 					cancelErr := s.Store.RequestStorageOperationCancel(t.Context(), op.ID)
 					if tc.bound {
-						require.ErrorIs(t, cancelErr, store.ErrStorageOperationTerminal)
+						require.ErrorIs(t, cancelErr, corestore.ErrStorageOperationTerminal)
 						control, err := s.Store.LaneControl(t.Context(), "photo_checkout")
 						require.NoError(t, err)
 						control.Paused = false
@@ -216,7 +219,7 @@ func TestCheckoutInspectionProgressCancellationAndRestart(t *testing.T) {
 			t.Run(map[bool]string{false: "scan", true: "rebind"}[rebind]+map[bool]string{false: " restart", true: " cancel"}[cancelJob], func(t *testing.T) {
 				s := checkoutService(t)
 				asset := checkoutPhoto(t, s, "photo.jpg", strings.Repeat("a", 8<<20))
-				c, _ := completedCheckout(t, s, store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}})
+				c, _ := completedCheckout(t, s, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}})
 				destination := ""
 				if rebind {
 					destination = c.Destination
@@ -225,7 +228,7 @@ func TestCheckoutInspectionProgressCancellationAndRestart(t *testing.T) {
 					s = checkoutService(t)
 					require.NoError(t, s.Store.ImportMetadata(t.Context(), bytes.NewReader(snapshot.Bytes())))
 				}
-				c, op, err := s.PrepareOperation(t.Context(), c.ID, map[bool]string{true: store.StorageOperationKindPhotoCheckoutScan, false: store.StorageOperationKindPhotoCheckoutRebind}[destination == ""], destination)
+				c, op, err := s.PrepareOperation(t.Context(), c.ID, map[bool]string{true: processingstore.StorageOperationKindPhotoCheckoutScan, false: processingstore.StorageOperationKindPhotoCheckoutRebind}[destination == ""], destination)
 				require.NoError(t, err)
 				admissions := 0
 				s.admit = func(ctx context.Context, metadata *store.Store, id string) (bool, error) {
@@ -238,7 +241,7 @@ func TestCheckoutInspectionProgressCancellationAndRestart(t *testing.T) {
 				require.ErrorIs(t, s.RunInspection(t.Context(), c), jobs.ErrStorageOperationDeferred)
 				deferred, err := s.Store.StorageOperation(t.Context(), op.ID)
 				require.NoError(t, err)
-				require.Equal(t, store.StorageOperationQueued, deferred.State)
+				require.Equal(t, photostore.StorageOperationQueued, deferred.State)
 				s.admit = nil
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
@@ -299,11 +302,11 @@ func TestCheckoutInspectionCancellationFinalizesRetirement(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			s := checkoutService(t)
 			asset := checkoutPhoto(t, s, "photo.jpg", "original")
-			c, _ := completedCheckout(t, s, store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}})
-			c, op, err := s.PrepareOperation(t.Context(), c.ID, store.StorageOperationKindPhotoCheckoutScan, "")
+			c, _ := completedCheckout(t, s, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}})
+			c, op, err := s.PrepareOperation(t.Context(), c.ID, processingstore.StorageOperationKindPhotoCheckoutScan, "")
 			require.NoError(t, err)
 			if state == "paused" {
-				_, err = s.Store.SetLaneControl(t.Context(), store.LaneControl{Lane: "photo_checkout", Paused: true, Concurrency: 1}, 1)
+				_, err = s.Store.SetLaneControl(t.Context(), processingstore.LaneControl{Lane: "photo_checkout", Paused: true, Concurrency: 1}, 1)
 				require.NoError(t, err)
 			}
 			if state == "running" {
@@ -336,14 +339,14 @@ func TestCheckoutInspectionBoundsReceiptsAndSkipsMissingCommits(t *testing.T) {
 	s := checkoutService(t)
 	first := checkoutPhoto(t, s, "first.jpg", "first")
 	second := checkoutPhoto(t, s, "second.jpg", "second")
-	c, entries := completedCheckout(t, s, store.PhotoCheckoutSelection{AssetIDs: []string{first.ID, second.ID}})
+	c, entries := completedCheckout(t, s, photostore.PhotoCheckoutSelection{AssetIDs: []string{first.ID, second.ID}})
 	for _, entry := range entries {
 		require.NoError(t, os.WriteFile(filepath.Join(c.Destination, filepath.FromSlash(entry.Path)), []byte("edited"), 0o600))
 	}
 	for i := range 101 {
 		require.NoError(t, os.WriteFile(filepath.Join(c.Destination, fmt.Sprintf("untracked-%03d.jpg", i)), []byte("untracked"), 0o600))
 	}
-	c, op, err := s.PrepareOperation(t.Context(), c.ID, store.StorageOperationKindPhotoCheckoutScan, "")
+	c, op, err := s.PrepareOperation(t.Context(), c.ID, processingstore.StorageOperationKindPhotoCheckoutScan, "")
 	require.NoError(t, err)
 	require.NoError(t, s.RunInspection(t.Context(), c))
 	final, err := s.Store.StorageOperation(t.Context(), op.ID)
@@ -358,7 +361,7 @@ func TestCheckoutInspectionBoundsReceiptsAndSkipsMissingCommits(t *testing.T) {
 	for i := 101; i < 151; i++ {
 		require.NoError(t, os.WriteFile(filepath.Join(c.Destination, fmt.Sprintf("untracked-%03d.jpg", i)), []byte("untracked"), 0o600))
 	}
-	c, op, err = s.PrepareOperation(t.Context(), c.ID, store.StorageOperationKindPhotoCheckoutScan, "")
+	c, op, err = s.PrepareOperation(t.Context(), c.ID, processingstore.StorageOperationKindPhotoCheckoutScan, "")
 	require.NoError(t, err)
 	require.NoError(t, s.RunInspection(t.Context(), c))
 	grown, err := s.Store.StorageOperation(t.Context(), op.ID)
@@ -379,7 +382,7 @@ func TestCheckoutInspectionBoundsReceiptsAndSkipsMissingCommits(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, missing)
-	c, _, err = s.PrepareOperation(t.Context(), c.ID, store.StorageOperationKindPhotoCheckoutCommit, "")
+	c, _, err = s.PrepareOperation(t.Context(), c.ID, processingstore.StorageOperationKindPhotoCheckoutCommit, "")
 	require.NoError(t, err)
 	require.NoError(t, s.RunCommit(t.Context(), c))
 	nodeID := first.Files[0].NodeID

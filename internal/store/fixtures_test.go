@@ -8,6 +8,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -21,70 +24,70 @@ var (
 // test when its step fails. Call the Store method directly when its error, or
 // a result that the helper leaves out, is what the test checks.
 
-func mustFile(tb testing.TB, s *Store, parentID int64, name, hash string, size int64, mimeType string, physical ...BlobPhysical) Node {
+func mustFile(tb testing.TB, s *Store, parentID int64, name, hash string, size int64, mimeType string, physical ...corestore.BlobPhysical) corestore.Node {
 	tb.Helper()
 	node, err := s.CreateFile(tb.Context(), parentID, name, hash, size, mimeType, physical...)
 	require.NoError(tb, err)
 	return node
 }
 
-func mustDir(tb testing.TB, s *Store, parentID int64, name string) Node {
+func mustDir(tb testing.TB, s *Store, parentID int64, name string) corestore.Node {
 	tb.Helper()
 	node, err := s.Mkdir(tb.Context(), parentID, name)
 	require.NoError(tb, err)
 	return node
 }
 
-func mustNode(tb testing.TB, s *Store, id int64) Node {
+func mustNode(tb testing.TB, s *Store, id int64) corestore.Node {
 	tb.Helper()
 	node, err := s.NodeByID(tb.Context(), id)
 	require.NoError(tb, err)
 	return node
 }
 
-func mustNodeAt(tb testing.TB, s *Store, path string) Node {
+func mustNodeAt(tb testing.TB, s *Store, path string) corestore.Node {
 	tb.Helper()
 	node, err := s.NodeByPath(tb.Context(), path)
 	require.NoError(tb, err)
 	return node
 }
 
-func mustTrash(tb testing.TB, s *Store, id, revision int64) Node {
+func mustTrash(tb testing.TB, s *Store, id, revision int64) corestore.Node {
 	tb.Helper()
 	node, _, err := s.Trash(tb.Context(), id, revision)
 	require.NoError(tb, err)
 	return node
 }
 
-func mustMove(tb testing.TB, s *Store, id, parentID int64, name string, revision int64) Node {
+func mustMove(tb testing.TB, s *Store, id, parentID int64, name string, revision int64) corestore.Node {
 	tb.Helper()
 	node, _, err := s.Move(tb.Context(), id, parentID, name, revision)
 	require.NoError(tb, err)
 	return node
 }
 
-func mustReplace(tb testing.TB, s *Store, nodeID, revision int64, hash string, size int64, mimeType string, physical ...BlobPhysical) (Node, ContentVersion) {
+func mustReplace(tb testing.TB, s *Store, nodeID, revision int64, hash string, size int64, mimeType string, physical ...corestore.BlobPhysical) (corestore.Node, corestore.ContentVersion) {
 	tb.Helper()
 	node, version, err := s.ReplaceContent(tb.Context(), nodeID, revision, hash, size, mimeType, physical...)
 	require.NoError(tb, err)
 	return node, version
 }
 
-func mustVersion(tb testing.TB, s *Store, id string) ContentVersion {
+func mustVersion(tb testing.TB, s *Store, id string) corestore.ContentVersion {
 	tb.Helper()
 	version, err := s.ContentVersionByID(tb.Context(), id)
 	require.NoError(tb, err)
 	return version
 }
 
-func mustIngestRun(tb testing.TB, s *Store, sourceKind, description string) IngestRun {
+func mustIngestRun(tb testing.TB, s *Store, sourceKind, description string) photostore.IngestRun {
 	tb.Helper()
 	run, err := s.BeginIngest(tb.Context(), sourceKind, description)
 	require.NoError(tb, err)
 	return run
 }
 
-func mustPerson(tb testing.TB, s *Store, name, origin string) Person {
+func mustPerson(tb testing.TB, s *Store, name, origin string) photostore.Person {
 	tb.Helper()
 	person, err := s.CreatePerson(tb.Context(), name, origin)
 	require.NoError(tb, err)
@@ -98,7 +101,7 @@ func mustTag(tb testing.TB, s *Store, name string) vaultrecord.Tag {
 	return tag
 }
 
-func mustAssignTag(tb testing.TB, s *Store, tagID string, nodeID, revision int64) TagAssignmentChange {
+func mustAssignTag(tb testing.TB, s *Store, tagID string, nodeID, revision int64) corestore.TagAssignmentChange {
 	tb.Helper()
 	change, err := s.AssignTag(tb.Context(), tagID, nodeID, revision)
 	require.NoError(tb, err)
@@ -106,35 +109,35 @@ func mustAssignTag(tb testing.TB, s *Store, tagID string, nodeID, revision int64
 }
 
 // mustAssetOf returns the photo asset that owns a file.
-func mustAssetOf(tb testing.TB, s *Store, nodeID int64) PhotoAsset {
+func mustAssetOf(tb testing.TB, s *Store, nodeID int64) photostore.PhotoAsset {
 	tb.Helper()
 	asset, err := s.PhotoAssetForNode(tb.Context(), nodeID)
 	require.NoError(tb, err)
 	return asset
 }
 
-func mustAsset(tb testing.TB, s *Store, id string) PhotoAsset {
+func mustAsset(tb testing.TB, s *Store, id string) photostore.PhotoAsset {
 	tb.Helper()
 	asset, err := s.PhotoAssetByID(tb.Context(), id)
 	require.NoError(tb, err)
 	return asset
 }
 
-func mustHideAsset(tb testing.TB, s *Store, id string, revision int64, hidden bool) PhotoAsset {
+func mustHideAsset(tb testing.TB, s *Store, id string, revision int64, hidden bool) photostore.PhotoAsset {
 	tb.Helper()
 	asset, err := s.SetPhotoAssetHidden(tb.Context(), id, revision, hidden)
 	require.NoError(tb, err)
 	return asset
 }
 
-func mustBrowse(tb testing.TB, s *Store, request PhotoBrowseRequest, boundary *PhotoBrowsePosition) PhotoBrowsePage {
+func mustBrowse(tb testing.TB, s *Store, request photostore.PhotoBrowseRequest, boundary *photostore.PhotoBrowsePosition) photostore.PhotoBrowsePage {
 	tb.Helper()
 	page, err := s.ListPhotoAssets(tb.Context(), request, boundary)
 	require.NoError(tb, err)
 	return page
 }
 
-func mustEnqueueRendition(tb testing.TB, s *Store, request RenditionJobRequest) (RenditionJob, RenditionJobWaiter) {
+func mustEnqueueRendition(tb testing.TB, s *Store, request processingstore.RenditionJobRequest) (processingstore.RenditionJob, processingstore.RenditionJobWaiter) {
 	tb.Helper()
 	job, waiter, err := s.EnqueueRenditionJob(tb.Context(), request)
 	require.NoError(tb, err)
@@ -213,7 +216,7 @@ func requireImportRefused(t *testing.T, export []byte, message string) {
 	require.Equal(t, vaultID, target.VaultID())
 	var storedVaultID string
 	var nodes, imported int
-	require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, target.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT vault_uid FROM vault_metadata WHERE singleton=1),
 		(SELECT COUNT(*) FROM nodes),
 		(SELECT COUNT(*) FROM tags)+(SELECT COUNT(*) FROM ingests)+(SELECT COUNT(*) FROM provenance)+
@@ -226,16 +229,16 @@ func requireImportRefused(t *testing.T, export []byte, message string) {
 }
 
 // grantConsentFor records consent for exactly what an authorization asks.
-func grantConsentFor(tb testing.TB, s *Store, authorization ProviderOperationAuthorizationRequest) {
+func grantConsentFor(tb testing.TB, s *Store, authorization processingstore.ProviderOperationAuthorizationRequest) {
 	tb.Helper()
 	_, err := s.GrantConsent(tb.Context(), grantRequestForAuthorization(authorization, nil))
 	require.NoError(tb, err)
 }
 
 // revokeConsentFor revokes the principal's consent in an authorization's scope.
-func revokeConsentFor(tb testing.TB, s *Store, authorization ProviderOperationAuthorizationRequest) {
+func revokeConsentFor(tb testing.TB, s *Store, authorization processingstore.ProviderOperationAuthorizationRequest) {
 	tb.Helper()
-	_, err := s.RevokeConsent(tb.Context(), ProcessingConsentRevocationRequest{
+	_, err := s.RevokeConsent(tb.Context(), processingstore.ProcessingConsentRevocationRequest{
 		Principal: authorization.Principal, Scope: authorization.Scope,
 	})
 	require.NoError(tb, err)

@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
 
@@ -31,21 +33,21 @@ func TestPhotoStackVectorReaderFollowsPublishedHeads(t *testing.T) {
 	index := newCursorIndexFixture(f)
 	index.add(record, vector)
 	published := index.generation(t, "reader-image-generation")
-	reader, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
+	reader, err := f.s.NewPhotoStackVectorReader(t.Context(), f.s.DB)
 	require.NoError(t, err)
-	require.Len(t, reader.indexes, 1)
-	require.Equal(t, published.ID, reader.indexes[0].GenerationID())
+	require.Len(t, reader.Indexes, 1)
+	require.Equal(t, published.ID, reader.Indexes[0].GenerationID())
 	identity := vectorindex.RowIdentity{SetID: record.VectorSet.ID, InputKey: vector.InputKeys[0],
 		InputChecksum: vector.InputChecksums[0]}
-	rows, err := reader.indexes[0].RowVectors(t.Context(), []vectorindex.RowIdentity{identity})
+	rows, err := reader.Indexes[0].RowVectors(t.Context(), []vectorindex.RowIdentity{identity})
 	require.NoError(t, err)
 	require.Equal(t, vector.Vectors[0], rows[identity], "SQLite returns the exact stored row")
 
-	mustExec(t, f.s.db, "DELETE FROM embedding_heads")
+	mustExec(t, f.s.DB, "DELETE FROM embedding_heads")
 	require.NoError(t, f.s.RetireEmptyVectorIndexHead(t.Context(), index.space, time.Now()))
-	retired, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
+	retired, err := f.s.NewPhotoStackVectorReader(t.Context(), f.s.DB)
 	require.NoError(t, err)
-	require.Empty(t, retired.indexes, "a retired head contributes no vectors")
+	require.Empty(t, retired.Indexes, "a retired head contributes no vectors")
 }
 
 func TestPhotoStackDecisionKeepsUnchangedStackAcrossIndexPublication(t *testing.T) {
@@ -66,24 +68,24 @@ func TestPhotoStackDecisionKeepsUnchangedStackAcrossIndexPublication(t *testing.
 				index.publish(t, id, []float64{1, 0, 0, 0, 0, 0, 0, 0})
 			}
 			before := index.generation(t, "unchanged-before")
-			targets := preparedPhotoTargets(t.Context(), t, f.s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets})
-			vectors, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
+			targets := preparedPhotoTargets(t.Context(), t, f.s, photostore.PhotoSetSelection{AssetIDs: ids, Limit: photostore.MaxPhotoStackTargets})
+			vectors, err := f.s.NewPhotoStackVectorReader(t.Context(), f.s.DB)
 			require.NoError(t, err)
 			run := mustIngestRun(t, f.s, "cli", "synthetic unrelated photo")
 			unrelated := stackPhoto(t, f.s, run, "/other/unrelated.jpg", "2024-06-11T12:00:00Z", document.SourceMetadataPrecisionSecond)
 			index.publish(t, unrelated, []float64{1, 0, 0, 0, 0, 0, 0, 0})
-			decision := PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: targets, Decision: "current", CurrentID: ids[0]}
+			decision := photostore.PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: targets, Decision: "current", CurrentID: ids[0]}
 			after := index.publishGeneration(t, "unchanged-after", tc.rebuild)
 			if tc.rebuild {
 				require.NotEqual(t, before.ID, after.ID, "replacement must publish a new generation ID")
 			} else {
 				require.Equal(t, before.ID, after.ID, "in-place update keeps the generation ID")
 			}
-			_, err = f.s.decidePhotoStack(t.Context(), decision, vectors)
+			_, err = f.s.DecidePhotoStackWith(t.Context(), decision, vectors)
 			require.NoError(t, err)
 			flags, err := f.s.LookupPhotoFlags(t.Context(), ids)
 			require.NoError(t, err)
-			require.ElementsMatch(t, []PhotoFlagRow{{AssetID: ids[0], Flag: "pick"}, {AssetID: ids[1], Flag: "reject"}}, flags)
+			require.ElementsMatch(t, []photostore.PhotoFlagRow{{AssetID: ids[0], Flag: "pick"}, {AssetID: ids[1], Flag: "reject"}}, flags)
 		})
 	}
 }
@@ -104,7 +106,7 @@ func TestPhotoStackKeeperSuggestionsForImageSimilarity(t *testing.T) {
 	index.generation(t, "image-linked-keepers")
 	require.Equal(t, [][]int{{0, 1}}, stackIndexes(t, f.s, ids))
 	seedBestShots(t, f.s, ids)
-	stacks := []PhotoStack{{AssetIDs: ids, RepresentativeID: ids[0]}}
+	stacks := []photostore.PhotoStack{{AssetIDs: ids, RepresentativeID: ids[0]}}
 	require.NoError(t, f.s.PhotoStackBestShots(t.Context(), stacks, false))
 	require.Len(t, stacks[0].Proposals, 2)
 	require.Equal(t, ids[0], stacks[0].Proposals[0].AssetID)
@@ -117,7 +119,7 @@ func TestPhotoStackKeeperSuggestionsForImageSimilarity(t *testing.T) {
 	require.NotEmpty(t, receipt.ReceiptID)
 	flags, err := f.s.LookupPhotoFlags(t.Context(), ids)
 	require.NoError(t, err)
-	require.ElementsMatch(t, []PhotoFlagRow{{AssetID: ids[0], Flag: "pick"}, {AssetID: ids[1], Flag: "reject"}}, flags)
+	require.ElementsMatch(t, []photostore.PhotoFlagRow{{AssetID: ids[0], Flag: "pick"}, {AssetID: ids[1], Flag: "reject"}}, flags)
 }
 
 func TestPhotoStackDecisionRejectsGenerationThatSplitsStack(t *testing.T) {
@@ -129,7 +131,7 @@ func TestPhotoStackDecisionRejectsGenerationThatSplitsStack(t *testing.T) {
 		stackPhoto(t, f.s, run, "/shots/two.jpg", "2024-06-10T12:00:10Z", document.SourceMetadataPrecisionSecond),
 	}
 	index := newCursorIndexFixture(f)
-	var record EmbeddingSetRecord
+	var record processingstore.EmbeddingSetRecord
 	for _, id := range ids {
 		asset := mustAsset(t, f.s, id)
 		node := mustNode(t, f.s, asset.Files[0].NodeID)
@@ -139,8 +141,8 @@ func TestPhotoStackDecisionRejectsGenerationThatSplitsStack(t *testing.T) {
 	}
 	index.generation(t, "decision-before")
 	require.Equal(t, [][]int{{0, 1}}, stackIndexes(t, f.s, ids))
-	targets := preparedPhotoTargets(t.Context(), t, f.s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets})
-	vectors, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
+	targets := preparedPhotoTargets(t.Context(), t, f.s, photostore.PhotoSetSelection{AssetIDs: ids, Limit: photostore.MaxPhotoStackTargets})
+	vectors, err := f.s.NewPhotoStackVectorReader(t.Context(), f.s.DB)
 	require.NoError(t, err)
 	before, err := f.s.LookupPhotoFlags(t.Context(), ids)
 	require.NoError(t, err)
@@ -152,19 +154,19 @@ func TestPhotoStackDecisionRejectsGenerationThatSplitsStack(t *testing.T) {
 	record.VectorSet.PayloadChecksum = checksum
 	record.VectorSet.PayloadBlobHash = testSHA256(payload)
 	record.VectorSet.Payload = payload
-	require.NoError(t, f.s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	require.NoError(t, f.s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		return f.s.EnsureBlobTx(t.Context(), tx, record.VectorSet.PayloadBlobHash, int64(len(payload)))
 	}))
 	require.NoError(t, f.s.StageEmbeddingSet(t.Context(), record))
-	require.NoError(t, f.s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
-		Key:   EmbeddingHeadKey{ContentVersionID: record.ContentVersionID, BindingID: record.BindingID, InputKind: record.InputKind},
+	require.NoError(t, f.s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
+		Key:   processingstore.EmbeddingHeadKey{ContentVersionID: record.ContentVersionID, BindingID: record.BindingID, InputKind: record.InputKind},
 		SetID: record.ID, VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: record.ProcessingProfileFingerprint,
 		PublishedAt: embeddingCatalogTime, FencingToken: 2,
 	}))
 	index.checksums[1] = checksum
 	index.generation(t, "decision-after")
-	_, err = f.s.decidePhotoStack(t.Context(), PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: targets, Decision: "current", CurrentID: ids[0]}, vectors)
-	require.ErrorIs(t, err, ErrStalePhotoStack)
+	_, err = f.s.DecidePhotoStackWith(t.Context(), photostore.PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: targets, Decision: "current", CurrentID: ids[0]}, vectors)
+	require.ErrorIs(t, err, photostore.ErrStalePhotoStack)
 	after, err := f.s.LookupPhotoFlags(t.Context(), ids)
 	require.NoError(t, err)
 	require.Equal(t, before, after)

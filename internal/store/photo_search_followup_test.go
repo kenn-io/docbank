@@ -9,16 +9,19 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 type cancelCaptureDayQuery struct {
-	metadataQuerier
+	corestore.MetadataQuerier
 
 	cancel context.CancelFunc
 }
 
 type captureSuggestionQuery struct {
-	metadataQuerier
+	corestore.MetadataQuerier
 
 	args []any
 }
@@ -27,13 +30,13 @@ func (q *captureSuggestionQuery) QueryContext(ctx context.Context, statement str
 	if strings.HasPrefix(statement, "SELECT a.asset_id FROM photo_assets a WHERE") {
 		q.args = append([]any(nil), args...)
 	}
-	return q.metadataQuerier.QueryContext(ctx, statement, args...)
+	return q.MetadataQuerier.QueryContext(ctx, statement, args...)
 }
 
 func (q cancelCaptureDayQuery) QueryContext(ctx context.Context, statement string, args ...any) (*sql.Rows, error) {
 	// Let the rows finish after cancellation, as they can if cancellation
 	// arrives after the driver has reached EOF.
-	rows, err := q.metadataQuerier.QueryContext(context.WithoutCancel(ctx), statement, args...)
+	rows, err := q.MetadataQuerier.QueryContext(context.WithoutCancel(ctx), statement, args...)
 	if strings.HasPrefix(statement, "SELECT COALESCE(pl.day,'')") {
 		q.cancel()
 	}
@@ -55,7 +58,7 @@ func TestPhotoSearchTimelineSeedsYear(t *testing.T) {
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					s := newTestStoreWithDriver(t, dc.driver)
-					s.photoSearchTest = &photoSearchTestHooks{}
+					s.PhotoSearchTest = &corestore.PhotoSearchTestHooks{}
 					ctx := t.Context()
 					for i, date := range []string{"2024-01-01T12:00:00Z", "2023-01-01T12:00:00Z", ""} {
 						node := browsePhotoNode(t, s, fmt.Sprintf("harbor-%d.jpg", i), browseHash(fmt.Sprint("timeline-seed", i)), "image/jpeg")
@@ -65,13 +68,13 @@ func TestPhotoSearchTimelineSeedsYear(t *testing.T) {
 					}
 					value := snapshotTestQuery(t, `{"syntax":"advanced","text":"name:harbor","sort":{"field":"relevance","direction":"desc"}}`)
 					value.Filters.CaptureAfter, value.Filters.CaptureBefore = tc.after, tc.before
-					mustBrowse(t, s, PhotoBrowseRequest{Query: value}, nil)
-					_, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}})
+					mustBrowse(t, s, photostore.PhotoBrowseRequest{Query: value}, nil)
+					_, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}})
 					require.NoError(t, err)
 					followup := value
 					followup.Filters.CaptureAfter, followup.Filters.CaptureBefore = tc.pickAfter, tc.pickBefore
 					followup.Sort.Field = "capture_time"
-					request := PhotoBrowseRequest{Query: followup, Facets: []string{"year"}}
+					request := photostore.PhotoBrowseRequest{Query: followup, Facets: []string{"year"}}
 					groups := 0
 					recordPhotoStatements(t, s, func(statement string) {
 						if strings.Contains(statement, "substr(COALESCE(pl.day,''),1,4)") {
@@ -85,7 +88,7 @@ func TestPhotoSearchTimelineSeedsYear(t *testing.T) {
 						require.NotZero(t, groups)
 					}
 					zero := 0
-					s.photoSearchTest.budget = &zero
+					s.PhotoSearchTest.Budget = &zero
 					want := mustBrowse(t, s, request, nil)
 					require.Equal(t, want, got)
 				})
@@ -115,23 +118,23 @@ func TestPhotoSearchTimelineYearLimitsAndCancellation(t *testing.T) {
 		{"cancelled read", 100, 1 << 20, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s.photoSearchMemo = photoSearchMemo{}
-			revision, idle := s.writeStamp()
-			read := s.photoSearchRead(revision, idle)
-			_, _, searchKey, err := photoSearchMatchStatement(ctx, s.db, value, false, "", CoverageSelection{})
+			s.PhotoSearchMemo = corestore.PhotoSearchMemo{}
+			revision, idle := s.WriteStamp()
+			read := s.PhotoSearchRead(revision, idle)
+			_, _, searchKey, err := querystore.PhotoSearchMatchStatement(ctx, s.DB, value, false, "", photostore.CoverageSelection{})
 			require.NoError(t, err)
-			options := snapshotMaterializeOptions{SearchRead: read, SearchKey: searchKey, SearchFilters: value.Filters, FacetMemberLimit: tc.members, MaxSerializedBytes: tc.bytes}
+			options := querystore.SnapshotMaterializeOptions{SearchRead: read, SearchKey: searchKey, SearchFilters: value.Filters, FacetMemberLimit: tc.members, MaxSerializedBytes: tc.bytes}
 			if tc.cancel {
 				cancelled, cancel := context.WithCancel(ctx)
 				defer cancel()
-				_, err = materializeCaptureDayFacet(cancelled, cancelCaptureDayQuery{metadataQuerier: s.db, cancel: cancel}, compiled, "", CoverageSelection{}, tc.members, tc.bytes, read)
+				_, err = querystore.MaterializeCaptureDayFacet(cancelled, cancelCaptureDayQuery{MetadataQuerier: s.DB, cancel: cancel}, compiled, "", photostore.CoverageSelection{}, tc.members, tc.bytes, read)
 				require.ErrorIs(t, err, context.Canceled)
 			} else {
-				facet, err := materializeCaptureDayFacet(ctx, s.db, compiled, "", CoverageSelection{}, tc.members, tc.bytes, read)
+				facet, err := querystore.MaterializeCaptureDayFacet(ctx, s.DB, compiled, "", photostore.CoverageSelection{}, tc.members, tc.bytes, read)
 				require.NoError(t, err)
 				require.True(t, facet.Available)
 			}
-			_, hit, err := photoFacetMemoLoad(ctx, s.db, compiled, CoverageSelection{}, []string{"year"}, options)
+			_, hit, err := querystore.PhotoFacetMemoLoad(ctx, s.DB, compiled, photostore.CoverageSelection{}, []string{"year"}, options)
 			require.NoError(t, err)
 			require.False(t, hit)
 		})
@@ -141,7 +144,7 @@ func TestPhotoSearchTimelineYearLimitsAndCancellation(t *testing.T) {
 func TestPhotoSearchTimelineOverlapsYearAndKeepsHiddenSeparate(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	s.photoSearchTest = &photoSearchTestHooks{}
+	s.PhotoSearchTest = &corestore.PhotoSearchTestHooks{}
 	ctx := t.Context()
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
 	for i, date := range []string{"2024-01-01T12:00:00Z", "2023-01-01T12:00:00Z", "2023-01-01T12:00:00Z"} {
@@ -155,23 +158,23 @@ func TestPhotoSearchTimelineOverlapsYearAndKeepsHiddenSeparate(t *testing.T) {
 	value := snapshotTestQuery(t, `{"syntax":"advanced","text":"name:harbor","sort":{"field":"capture_time","direction":"desc"}}`)
 	selected := value
 	selected.Filters.CaptureAfter, selected.Filters.CaptureBefore = "2024-01-01", "2025-01-01"
-	page := mustBrowse(t, s, PhotoBrowseRequest{Query: selected, Facets: []string{"year"}}, nil)
-	timeline, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}})
+	page := mustBrowse(t, s, photostore.PhotoBrowseRequest{Query: selected, Facets: []string{"year"}}, nil)
+	timeline, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}})
 	require.NoError(t, err)
 	day := facetByDimension(t, timeline, "capture_day")
 	require.True(t, day.Available)
 	require.Len(t, day.Values, 1)
 	require.Equal(t, "2023-01-01", day.Values[0].Key)
 	zero := 0
-	s.photoSearchTest.budget = &zero
-	want := mustBrowse(t, s, PhotoBrowseRequest{Query: selected, Facets: []string{"year"}}, nil)
+	s.PhotoSearchTest.Budget = &zero
+	want := mustBrowse(t, s, photostore.PhotoBrowseRequest{Query: selected, Facets: []string{"year"}}, nil)
 	require.Equal(t, want, page)
-	s.photoSearchTest.budget = nil
+	s.PhotoSearchTest.Budget = nil
 	hiddenCtx := unlockedContext(ctx, t, s, "synthetic-passcode")
-	hidden, err := s.ListPhotoAssets(hiddenCtx, PhotoBrowseRequest{Query: selected, Hidden: true, Facets: []string{"year"}}, nil)
+	hidden, err := s.ListPhotoAssets(hiddenCtx, photostore.PhotoBrowseRequest{Query: selected, Hidden: true, Facets: []string{"year"}}, nil)
 	require.NoError(t, err)
-	s.photoSearchTest.budget = &zero
-	hiddenWant, err := s.ListPhotoAssets(hiddenCtx, PhotoBrowseRequest{Query: selected, Hidden: true, Facets: []string{"year"}}, nil)
+	s.PhotoSearchTest.Budget = &zero
+	hiddenWant, err := s.ListPhotoAssets(hiddenCtx, photostore.PhotoBrowseRequest{Query: selected, Hidden: true, Facets: []string{"year"}}, nil)
 	require.NoError(t, err)
 	require.Equal(t, hiddenWant, hidden)
 	require.EqualValues(t, 1, hidden.Total)
@@ -187,15 +190,15 @@ func TestPhotoSearchSuggestionBadgeCandidates(t *testing.T) {
 			machine := albumAsset(t, s, "machine.jpg")
 			putPhotoSuggestion(t, s, machine, document.PhotoDescription{Caption: "harbor"})
 			query := snapshotTestQuery(t, `{"syntax":"simple","text":"harbor","sort":{"field":"name","direction":"asc"}}`)
-			request := PhotoBrowseRequest{Query: query}
+			request := photostore.PhotoBrowseRequest{Query: query}
 			page := mustBrowse(t, s, request, nil)
 			require.Len(t, page.Items, 2)
 			for _, item := range page.Items {
 				require.Equal(t, item.AssetID == machine.ID, item.MatchedAISuggestion)
 			}
-			capture := &captureSuggestionQuery{metadataQuerier: s.db}
+			capture := &captureSuggestionQuery{MetadataQuerier: s.DB}
 			compiled := mustPhotoCompiled(t, s, query)
-			require.NoError(t, markSuggestionOnlyMatches(ctx, capture, compiled, "", CoverageSelection{}, false, page.Items, false))
+			require.NoError(t, photostore.MarkSuggestionOnlyMatches(ctx, capture, compiled, "", photostore.CoverageSelection{}, false, page.Items, false))
 			require.Contains(t, fmt.Sprint(capture.args), machine.ID)
 			require.NotContains(t, fmt.Sprint(capture.args), plain.ID)
 			request.PageSize = 1

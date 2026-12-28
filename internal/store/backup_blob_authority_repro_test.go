@@ -9,13 +9,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
-func TestBackupCaptureFollowsBlobRootReferences(t *testing.T) { //nolint:paralleltest // swaps the package-level blobRootReferences
+func TestBackupCaptureFollowsBlobRootReferences(t *testing.T) { //nolint:paralleltest // swaps the package-level BlobRootReferences
 	s := newTestStore(t)
 	ctx := t.Context()
 	probe := fakeHash("267")
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		return s.EnsureBlobTx(t.Context(), tx, probe, 7)
 	}))
 
@@ -28,11 +29,11 @@ func TestBackupCaptureFollowsBlobRootReferences(t *testing.T) { //nolint:paralle
 	_, err = s.PublishSourceMetadata(ctx, probe, fakeHash("f2"), canonical)
 	require.NoError(t, err)
 
-	originalRoots := blobRootReferences
-	blobRootReferences = append([]blobReference{{
-		table: "source_metadata_generations", column: "source_sha256",
+	originalRoots := corestore.BlobRootReferences
+	corestore.BlobRootReferences = append([]corestore.BlobReference{{
+		Table: "source_metadata_generations", Column: "source_sha256",
 	}}, originalRoots...)
-	t.Cleanup(func() { blobRootReferences = originalRoots })
+	t.Cleanup(func() { corestore.BlobRootReferences = originalRoots })
 
 	unreachable, err := s.UnreachableBlobs(ctx)
 	require.NoError(t, err)

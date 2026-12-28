@@ -15,7 +15,7 @@ func TestBackupExcludesTheProjectionButShipsBindings(t *testing.T) {
 	t.Parallel()
 	source := newTestStore(t)
 	version, target := ingestDocumentEventTarget(t, source, "bound.txt", "a1")
-	mustExec(t, source.db, `INSERT INTO document_event_state(
+	mustExec(t, source.DB, `INSERT INTO document_event_state(
 		singleton,contract_version,deriver_fingerprint,input_epoch,publication_epoch,updated_at
 	) VALUES(1,?,?,?,?,?)`, document.DocumentEventsContractV1, fakeHash("f1"), 1, 1,
 		"2020-01-01T00:00:00Z")
@@ -71,7 +71,7 @@ func TestBackupExcludesTheProjectionButShipsBindings(t *testing.T) {
 	require.Len(t, missing, 1)
 	assert.Equal(t, version.ID, missing[0].ContentVersionID)
 	var stateRows int
-	require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM document_event_state`).Scan(&stateRows))
+	require.NoError(t, restored.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM document_event_state`).Scan(&stateRows))
 	assert.Zero(t, stateRows, "read-only coverage must keep event control state lazy")
 }
 
@@ -81,7 +81,7 @@ func TestPristineCheckRefusesAnExistingProjection(t *testing.T) {
 	exported := exportMetadata(t, source)
 
 	target := newTestStore(t)
-	mustExec(t, target.db, `INSERT INTO document_event_state(
+	mustExec(t, target.DB, `INSERT INTO document_event_state(
 		singleton,contract_version,deriver_fingerprint,input_epoch,publication_epoch,updated_at
 	) VALUES(1,'document-events/v1','test',1,1,'2020-01-01T00:00:00Z')`)
 	err := target.ImportMetadata(t.Context(), bytes.NewReader(exported))

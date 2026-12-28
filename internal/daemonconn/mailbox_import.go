@@ -6,15 +6,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/productionstore"
 	"io"
-
-	"go.kenn.io/docbank/internal/store"
 )
 
 // HashMailboxSource returns the SHA-256 of a source that must hold exactly size bytes.
 func HashMailboxSource(ctx context.Context, source io.Reader, size int64) (string, error) {
-	if size < 1 || size > store.MailboxContainerBytes {
-		return "", store.ErrMailboxLimit
+	if size < 1 || size > productionstore.MailboxContainerBytes {
+		return "", productionstore.ErrMailboxLimit
 	}
 	h := sha256.New()
 	reader := contextReader{ctx: ctx, reader: io.LimitReader(source, size+1)}
@@ -23,26 +23,26 @@ func HashMailboxSource(ctx context.Context, source io.Reader, size int64) (strin
 		return "", err
 	}
 	if n != size {
-		return "", store.ErrMailboxConflict
+		return "", corestore.ErrMailboxConflict
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // UploadMailboxChunks uploads the chunks of source that the container does not hold yet.
-func (c *Connection) UploadMailboxChunks(ctx context.Context, source io.ReaderAt, container store.MailboxContainer, progress io.Writer) error {
-	saved := make(map[int]store.MailboxChunk, len(container.Chunks))
+func (c *Connection) UploadMailboxChunks(ctx context.Context, source io.ReaderAt, container productionstore.MailboxContainer, progress io.Writer) error {
+	saved := make(map[int]productionstore.MailboxChunk, len(container.Chunks))
 	for _, chunk := range container.Chunks {
 		saved[chunk.Index] = chunk
 	}
-	for index, offset := 0, int64(0); offset < container.Size && container.State != "sealed"; index, offset = index+1, offset+store.MailboxChunkBytes {
-		size := min(store.MailboxChunkBytes, container.Size-offset)
+	for index, offset := 0, int64(0); offset < container.Size && container.State != "sealed"; index, offset = index+1, offset+productionstore.MailboxChunkBytes {
+		size := min(productionstore.MailboxChunkBytes, container.Size-offset)
 		chunkHash, err := HashMailboxSource(ctx, io.NewSectionReader(source, offset, size), size)
 		if err != nil {
 			return err
 		}
 		if chunk, ok := saved[index]; ok {
 			if chunk.SHA256 != chunkHash || chunk.Size != size {
-				return fmt.Errorf("saved chunk %d differs from source: %w", index, store.ErrMailboxConflict)
+				return fmt.Errorf("saved chunk %d differs from source: %w", index, corestore.ErrMailboxConflict)
 			}
 			_, _ = fmt.Fprintf(progress, "Verified %d of %d saved bytes\n", offset+size, container.Size)
 			continue
@@ -56,10 +56,10 @@ func (c *Connection) UploadMailboxChunks(ctx context.Context, source io.ReaderAt
 }
 
 // StartMailboxImport looks for a repeat again, since one can start during a long upload.
-func (c *Connection) StartMailboxImport(ctx context.Context, newJobID string, r store.MailboxJobRequest) (store.MailboxJob, error) {
+func (c *Connection) StartMailboxImport(ctx context.Context, newJobID string, r productionstore.MailboxJobRequest) (productionstore.MailboxJob, error) {
 	if newJobID == "" {
 		if err := c.CheckMailboxRepeat(ctx, r.ID, r.ContainerSHA256, r.Settings.Dialect, r.Settings.DestinationID); err != nil {
-			return store.MailboxJob{}, err
+			return productionstore.MailboxJob{}, err
 		}
 	}
 	return c.BeginMailboxJob(ctx, r)
@@ -69,7 +69,7 @@ func (c *Connection) StartMailboxImport(ctx context.Context, newJobID string, r 
 func (c *Connection) CheckMailboxRepeat(ctx context.Context, id, hash, dialect string, destinationID int64) error {
 	if id != "" {
 		// Reusing an existing job ID is an idempotent retry.
-		if _, err := c.MailboxJob(ctx, id); !errors.Is(err, store.ErrNotFound) {
+		if _, err := c.MailboxJob(ctx, id); !errors.Is(err, corestore.ErrNotFound) {
 			return err
 		}
 	}
@@ -92,7 +92,7 @@ func (c *Connection) CheckMailboxRepeat(ctx context.Context, id, hash, dialect s
 	}
 }
 
-func mailboxRepeatError(job store.MailboxJob) error {
+func mailboxRepeatError(job productionstore.MailboxJob) error {
 	found := "job " + job.ID + " already added messages from this mailbox to this folder"
 	if job.Live() {
 		found = "job " + job.ID + ", which imports this mailbox into this folder, is still " + job.State

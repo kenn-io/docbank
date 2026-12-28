@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
 	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -30,7 +31,7 @@ func TestProvenanceBindingsPinAnExactVersion(t *testing.T) {
 	require.Equal(t, []vaultrecord.ProvenanceVersionBinding{{
 		ProvenanceIdentity: bindings[0].ProvenanceIdentity,
 		ContentVersionID:   firstVersionID,
-		ObservedAt:         run.record.StartedAt,
+		ObservedAt:         run.Record.StartedAt,
 		BasisRef:           "ingest:exact-version",
 	}}, bindings)
 	require.NotEqual(t, originalMtime, bindings[0].ObservedAt)
@@ -44,7 +45,7 @@ func TestProvenanceBindingsPinAnExactVersion(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, bindings, 1)
 
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(t.Context(), `DELETE FROM nodes WHERE id=?`, node.ID)
 		return err
 	}))
@@ -132,47 +133,47 @@ func TestProvenanceBindingWriterIsImmutableAndIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	binding := bindingForIngest(t, s, node.CurrentVersionID, run.ID())
 	var revision int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT revision FROM document_event_dirty
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT revision FROM document_event_dirty
 		WHERE content_version_id=?`, node.CurrentVersionID).Scan(&revision))
 
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-		return s.bindProvenanceVersionTx(t.Context(), tx, binding)
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+		return s.BindProvenanceVersionTx(t.Context(), tx, binding)
 	}))
 	var replayRevision int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT revision FROM document_event_dirty
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT revision FROM document_event_dirty
 		WHERE content_version_id=?`, node.CurrentVersionID).Scan(&replayRevision))
 	require.Equal(t, revision, replayRevision)
 
 	conflict := binding
 	conflict.ObservedAt = "2026-09-10T00:00:00.000000000Z"
-	err = s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-		return s.bindProvenanceVersionTx(t.Context(), tx, conflict)
+	err = s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+		return s.BindProvenanceVersionTx(t.Context(), tx, conflict)
 	})
 	require.ErrorContains(t, err, "provenance binding conflict")
 	require.Equal(t, binding, bindingForIngest(t, s, node.CurrentVersionID, run.ID()))
 
 	invalid := binding
 	invalid.ObservedAt = "not-a-time"
-	err = s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-		return s.bindProvenanceVersionTx(t.Context(), tx, invalid)
+	err = s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+		return s.BindProvenanceVersionTx(t.Context(), tx, invalid)
 	})
 	require.ErrorContains(t, err, "observation time")
 	invalid = binding
 	invalid.BasisRef = "inferred"
-	err = s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-		return s.bindProvenanceVersionTx(t.Context(), tx, invalid)
+	err = s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+		return s.BindProvenanceVersionTx(t.Context(), tx, invalid)
 	})
 	require.ErrorContains(t, err, "invalid provenance binding basis")
 
 	other := mustFile(t, s, s.RootID(), "other.txt", fakeHash("b2"), 2, "text/plain")
 	invalid = binding
 	invalid.ContentVersionID = other.CurrentVersionID
-	err = s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-		return s.bindProvenanceVersionTx(t.Context(), tx, invalid)
+	err = s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+		return s.BindProvenanceVersionTx(t.Context(), tx, invalid)
 	})
-	require.ErrorIs(t, err, ErrProvenanceMismatch)
+	require.ErrorIs(t, err, corestore.ErrProvenanceMismatch)
 
-	_, err = s.db.ExecContext(t.Context(), `UPDATE provenance_version_bindings SET basis_ref='changed'
+	_, err = s.DB.ExecContext(t.Context(), `UPDATE provenance_version_bindings SET basis_ref='changed'
 		WHERE provenance_identity=? AND content_version_id=?`,
 		binding.ProvenanceIdentity, binding.ContentVersionID)
 	require.ErrorContains(t, err, "immutable")
@@ -198,7 +199,7 @@ func TestProvenanceBindingsInGenesisRespectEnrollmentScope(t *testing.T) {
 	inNode, _ = mustReplace(t, s, inNode.ID, inNode.Revision, fakeHash("33"), 3, "text/plain")
 	seedInitialAuditAuthority(t, s, inScope.ID)
 
-	records, err := audithistory.LoadInitialAuditRecords(t.Context(), s.db)
+	records, err := audithistory.LoadInitialAuditRecords(t.Context(), s.DB)
 	require.NoError(t, err)
 	genesis, err := audithistory.AuditRecordListField(records["attached_metadata_genesis"][0].Record, "records")
 	require.NoError(t, err)
@@ -266,7 +267,7 @@ func TestMetadataImportRejectsProvenanceBindingTamperingAndRollsBack(t *testing.
 			err := target.ImportMetadata(t.Context(), bytes.NewReader(testCase.input))
 			require.ErrorContains(t, err, testCase.want)
 			var bindings, audits int64
-			require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT
+			require.NoError(t, target.DB.QueryRowContext(t.Context(), `SELECT
 				(SELECT COUNT(*) FROM provenance_version_bindings),
 				(SELECT COUNT(*) FROM audit_records)`).Scan(&bindings, &audits))
 			require.Zero(t, bindings)
@@ -280,11 +281,11 @@ func TestCurrentMetadataActiveAuditRequiresProvenanceBindingTable(t *testing.T) 
 	s := newTestStore(t)
 	seedInitialAuditAuthority(t, s, s.RootID())
 
-	mustExec(t, s.db, `DROP TABLE provenance_version_bindings`)
+	mustExec(t, s.DB, `DROP TABLE provenance_version_bindings`)
 
 	var exported bytes.Buffer
 	err := exportMetadataSnapshotWithVaultIdentity(
-		t.Context(), s.db, &exported, vaultrecord.CurrentMetadataLayout(),
+		t.Context(), s.DB, &exported, vaultrecord.CurrentMetadataLayout(),
 	)
 	require.ErrorContains(t, err, "no such table")
 }

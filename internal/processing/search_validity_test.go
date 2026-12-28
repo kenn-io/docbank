@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -108,7 +109,7 @@ func TestProcessingSearchValidityAllLiveScopeExcludesOutOfScopeSuccessor(t *test
 	next := mustFile(t, f.catalog, f.catalog.RootID(), "leasenew", processingHash("scope-new"), 1, "text/plain")
 	_, err = f.catalog.PutSupersession(ctx, next.ID, old.ID, old.Revision, new(""))
 	require.NoError(t, err)
-	report := mustSearch(t, f.service, SearchRequest{Query: "leaseold", Mode: "lexical", Profile: "speech", AsOf: "2025-06-01", AllLive: &store.SearchOptions{UnderNodeID: scope.ID}})
+	report := mustSearch(t, f.service, SearchRequest{Query: "leaseold", Mode: "lexical", Profile: "speech", AsOf: "2025-06-01", AllLive: &querystore.SearchOptions{UnderNodeID: scope.ID}})
 	require.Len(t, report.Results, 1)
 	require.Equal(t, old.ID, report.Results[0].Document.NodeID)
 	require.Nil(t, report.Results[0].Validity)
@@ -175,7 +176,7 @@ func TestApplyValidityDropsCandidatesThatLeftScope(t *testing.T) {
 		{Document: retrieval.DocumentIdentity{NodeID: gone.ID}, Rank: 1},
 		{Document: retrieval.DocumentIdentity{NodeID: kept.ID}, Rank: 2},
 	}}
-	require.NoError(t, f.service.applyValidity(ctx, &report, store.SearchOptions{}, "2025-06-01"))
+	require.NoError(t, f.service.applyValidity(ctx, &report, querystore.SearchOptions{}, "2025-06-01"))
 	require.Len(t, report.Results, 1)
 	require.Equal(t, kept.ID, report.Results[0].Document.NodeID)
 	require.Equal(t, 1, report.Results[0].Rank)
@@ -198,7 +199,7 @@ func TestApplyValidityNotYetEffectiveOmitsSupersededBy(t *testing.T) {
 	report := retrieval.Report{Results: []retrieval.Result{
 		{Document: retrieval.DocumentIdentity{NodeID: future.ID}, Rank: 1},
 	}}
-	require.NoError(t, f.service.applyValidity(ctx, &report, store.SearchOptions{}, "2025-06-01"))
+	require.NoError(t, f.service.applyValidity(ctx, &report, querystore.SearchOptions{}, "2025-06-01"))
 	require.Len(t, report.Results, 1)
 	require.NotNil(t, report.Results[0].Validity)
 	require.Equal(t, document.ValidityNotYetEffective, report.Results[0].Validity.State)

@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -28,7 +30,7 @@ func checkPhotoReviewRepresentatives(t *testing.T, newStore func(*testing.T) *St
 		require.Equal(t, "pick", asset.Files[0].Flag)
 	}
 	mustUndoAuthored(t, s, receipt.ReceiptID)
-	choose := func(id string) PhotoAuthoredReceipt {
+	choose := func(id string) photostore.PhotoAuthoredReceipt {
 		request := bestShotRequest(t, s, ids)
 		request.Decision, request.CurrentID = "representative", id
 		receipt := mustDecideStack(t, s, request)
@@ -43,26 +45,26 @@ func checkPhotoReviewRepresentatives(t *testing.T, newStore func(*testing.T) *St
 	third := choose(ids[1])
 	require.EqualValues(t, 3, *third.Representatives[0].After, "undo never reuses an issued rank")
 	_, err := s.UndoPhotoAuthored(ctx, undo.ReceiptID)
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	for _, id := range ids {
 		asset := mustAsset(t, s, id)
 		require.Empty(t, asset.Files[0].Flag, "representative choices leave file flags alone")
 	}
 	// Asset revisions participate in the export input even when flags did not change.
-	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: ids[:1]}), Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(3)}})
+	mustEditBatch(t, s, photostore.PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, photostore.PhotoSetSelection{AssetIDs: ids[:1]}), Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(3)}})
 	file := bestShotPreparation(t, s, ids[:1]).Targets[0].FileID
 	work, run, err := s.ClassifyPhotoXMP(ctx, file)
 	require.NoError(t, err)
 	require.True(t, run)
-	plan, _ := PlanPhotoXMP(work, work.Steps(), "")
+	plan, _ := photostore.PlanPhotoXMP(work, work.Steps(), "")
 	plan.Packet = vaultrecord.PhotoXMPPacket{Rating: 3, Present: vaultrecord.PhotoConfirmedRating, Keywords: []string{}}
 	plan.Write = true
-	_, err = s.PublishPhotoXMP(ctx, plan, fakeHash("d4"), 8, BlobPhysical{Encoding: "raw", StoredBytes: 8, Created: true})
+	_, err = s.PublishPhotoXMP(ctx, plan, fakeHash("d4"), 8, corestore.BlobPhysical{Encoding: "raw", StoredBytes: 8, Created: true})
 	require.NoError(t, err)
 	_, run, err = s.ClassifyPhotoXMP(ctx, file)
 	require.NoError(t, err)
 	require.False(t, run)
-	target := PhotoSidecarTarget{FileID: file, NodeID: work.Node.ID, AssetID: ids[0]}
+	target := photostore.PhotoSidecarTarget{FileID: file, NodeID: work.Node.ID, AssetID: ids[0]}
 	require.NotContains(t, xmpTargets(t, s), target)
 	choice := choose(ids[0])
 	_, run, err = s.ClassifyPhotoXMP(ctx, file)
@@ -90,25 +92,25 @@ func checkPhotoReviewHidden(t *testing.T, newStore func(*testing.T) *Store) {
 		mustHideAsset(t, s, id, asset.Revision, true)
 	}
 	groups, unavailable, _, _, err := s.PhotoStackGroups(ctx, ids, true, "")
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	require.Empty(t, groups)
 	require.Empty(t, unavailable)
 	token, _, err := s.UnlockPhotoHidden(ctx, "synthetic-passcode")
 	require.NoError(t, err)
-	unlocked := WithPhotoHiddenToken(ctx, token)
+	unlocked := photostore.WithPhotoHiddenToken(ctx, token)
 	groups, unavailable, _, _, err = s.PhotoStackGroups(unlocked, ids, true, "")
 	require.NoError(t, err)
 	require.Equal(t, [][]string{ids}, groups)
 	require.Empty(t, unavailable)
-	request := PhotoStackDecision{BurstGapSeconds: 2, Hidden: true, AssetIDs: ids, CurrentID: ids[0], Decision: "current",
-		Targets: preparedPhotoTargets(unlocked, t, s, PhotoSetSelection{AssetIDs: ids, Hidden: true})}
+	request := photostore.PhotoStackDecision{BurstGapSeconds: 2, Hidden: true, AssetIDs: ids, CurrentID: ids[0], Decision: "current",
+		Targets: preparedPhotoTargets(unlocked, t, s, photostore.PhotoSetSelection{AssetIDs: ids, Hidden: true})}
 	receipt, err := s.DecidePhotoStack(unlocked, request)
 	require.NoError(t, err)
 	require.NoError(t, s.LockPhotoHidden(ctx))
 	_, err = s.UndoPhotoAuthored(unlocked, receipt.ReceiptID)
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	_, err = s.DecidePhotoStack(unlocked, request)
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	unlocked = unlockedContext(ctx, t, s, "synthetic-passcode")
 	_, err = s.UndoPhotoAuthored(unlocked, receipt.ReceiptID)
 	require.NoError(t, err)
@@ -144,13 +146,13 @@ func checkPhotoReviewRollbackPostgres(t *testing.T) {
 				undoID = receipt.ReceiptID
 			}
 			before := bestShotPreparation(t, s, ids)
-			burst, err := audithistory.PhotoBurstSettingsTx(ctx, s.db)
+			burst, err := audithistory.PhotoBurstSettingsTx(ctx, s.DB)
 			require.NoError(t, err)
 			queue := xmpTargets(t, s)
 			var receipts int
-			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_change_receipts`).Scan(&receipts))
+			require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_change_receipts`).Scan(&receipts))
 			var role string
-			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
+			require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
 			_, err = setup.ExecContext(ctx, "REVOKE INSERT ON documents.photo_change_receipts FROM "+pgx.Identifier{role}.Sanitize())
 			require.NoError(t, err)
 			events := watchPhotoChanges(t, s)
@@ -162,12 +164,12 @@ func checkPhotoReviewRollbackPostgres(t *testing.T) {
 			require.ErrorContains(t, err, "permission denied for table photo_change_receipts")
 			require.Empty(t, events)
 			require.Equal(t, before, bestShotPreparation(t, s, ids))
-			afterBurst, err := audithistory.PhotoBurstSettingsTx(ctx, s.db)
+			afterBurst, err := audithistory.PhotoBurstSettingsTx(ctx, s.DB)
 			require.NoError(t, err)
 			require.Equal(t, burst, afterBurst)
 			require.Equal(t, queue, xmpTargets(t, s))
 			var after int
-			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_change_receipts`).Scan(&after))
+			require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_change_receipts`).Scan(&after))
 			require.Equal(t, receipts, after)
 			checkRetentionMetadata(t, s)
 		})
@@ -201,8 +203,8 @@ func checkPhotoReviewRetainedVectorsPostgres(t *testing.T) {
 	setup, owner, login := newTemplateDatabase(t)
 	s := openPostgresStore(t, owner, login)
 	source := newTestStore(t)
-	source.vaultID = s.vaultID
-	_, err := source.writeDB.ExecContext(t.Context(), `UPDATE vault_metadata SET vault_uid=$1`, source.vaultID)
+	source.Vault = s.Vault
+	_, err := source.WriteDB.ExecContext(t.Context(), `UPDATE vault_metadata SET vault_uid=$1`, source.Vault)
 	require.NoError(t, err)
 	f := seedImageEmbeddingCatalog(t, source)
 	ctx := t.Context()
@@ -236,18 +238,18 @@ func checkPhotoReviewRetainedVectorsPostgres(t *testing.T) {
 	// Reopening readers inside decidePhotoStack's PostgreSQL write transaction
 	// after a concurrent image-index head replacement must not self-deadlock on
 	// the advisory writer lock.
-	staleReader, err := s.newPhotoStackVectorReader(ctx, s.db)
+	staleReader, err := s.NewPhotoStackVectorReader(ctx, s.DB)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, staleReader.Close(ctx)) }()
 	replaced := publishVectorIndexForTest(t, s, index.space, time.Now().UTC().Add(500*time.Millisecond), vectorIndexPublish{
 		Owner: "photo-review-replacement", Rebuild: true, Vectors: vectors,
 	})
-	require.NotEqual(t, staleReader.heads[index.space], replaced.ID)
+	require.NotEqual(t, staleReader.Heads[index.space], replaced.ID)
 	replaceReq := bestShotRequest(t, s, ids)
 	replaceReq.Decision = "all"
 	decideCtx, cancelDecide := context.WithTimeout(ctx, 10*time.Second)
 	defer cancelDecide()
-	_, err = s.decidePhotoStack(decideCtx, replaceReq, staleReader)
+	_, err = s.DecidePhotoStackWith(decideCtx, replaceReq, staleReader)
 	require.NoError(t, err, "decidePhotoStack must reopen changed image heads inside its write transaction without deadlocking")
 	// An index that lost its vectors falls back to capture-time grouping,
 	// reports damaged integrity, and recovers vector grouping once rebuilt.

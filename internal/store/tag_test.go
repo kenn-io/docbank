@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -21,7 +22,7 @@ func checkTagLifecycleAndNodeRevisions(t *testing.T, open func(*testing.T) *Stor
 	two := mustDir(t, s, s.RootID(), "two")
 
 	tag := mustTag(t, s, "cafe\u0301")
-	require.NoError(t, validateUUIDv4(tag.ID))
+	require.NoError(t, corestore.ValidateUUIDv4(tag.ID))
 	assert.Equal(t, "café", tag.Name)
 	assert.Equal(t, int64(1), tag.Revision)
 	assert.Zero(t, tag.AssignmentCount)
@@ -30,7 +31,7 @@ func checkTagLifecycleAndNodeRevisions(t *testing.T, open func(*testing.T) *Stor
 	require.NoError(t, err)
 	assert.Equal(t, tag, byName)
 	_, err = s.CreateTag(ctx, "café")
-	require.ErrorIs(t, err, ErrExists)
+	require.ErrorIs(t, err, corestore.ErrExists)
 
 	change := mustAssignTag(t, s, tag.ID, one.ID, one.Revision)
 	one = change.Node
@@ -47,7 +48,7 @@ func checkTagLifecycleAndNodeRevisions(t *testing.T, open func(*testing.T) *Stor
 	assert.Equal(t, 1, change.Tag.AssignmentCount)
 
 	change, err = s.AssignTag(ctx, tag.ID, two.ID, two.Revision+1)
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	assert.False(t, change.Changed)
 	change = mustAssignTag(t, s, tag.ID, two.ID, two.Revision)
 	two = change.Node
@@ -76,12 +77,12 @@ func checkTagLifecycleAndNodeRevisions(t *testing.T, open func(*testing.T) *Stor
 	assert.Equal(t, "archive", deleted.Name)
 	assert.Equal(t, 1, deleted.AssignmentCount)
 	_, err = s.TagByID(ctx, tag.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	twoAfterDelete := mustNode(t, s, two.ID)
 	assert.Equal(t, twoAfterRename.Revision+1, twoAfterDelete.Revision)
 
 	var assignments int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM node_tags`).Scan(&assignments))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM node_tags`).Scan(&assignments))
 	assert.Zero(t, assignments)
 }
 
@@ -94,9 +95,9 @@ func TestTagRenameAndDeleteRejectStaleRevision(t *testing.T) {
 	change := mustAssignTag(t, s, tag.ID, node.ID, node.Revision)
 
 	_, err := s.RenameTag(ctx, tag.ID, tag.Revision, "archive")
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	_, err = s.DeleteTag(ctx, tag.ID, tag.Revision)
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 
 	current, err := s.TagByID(ctx, tag.ID)
 	require.NoError(t, err)
@@ -118,10 +119,10 @@ func checkTagPagesKeepAssignmentCounts(t *testing.T, open func(*testing.T) *Stor
 	alpha := mustTag(t, s, "alpha")
 	empty := mustTag(t, s, "empty")
 	node := mustDir(t, s, s.RootID(), "tagged")
-	mustAssignTag(t, s, beta.ID, s.RootID(), UnconditionalRev)
-	mustAssignTag(t, s, beta.ID, node.ID, UnconditionalRev)
-	mustAssignTag(t, s, alpha.ID, node.ID, UnconditionalRev)
-	mustTrash(t, s, node.ID, UnconditionalRev)
+	mustAssignTag(t, s, beta.ID, s.RootID(), corestore.UnconditionalRev)
+	mustAssignTag(t, s, beta.ID, node.ID, corestore.UnconditionalRev)
+	mustAssignTag(t, s, alpha.ID, node.ID, corestore.UnconditionalRev)
+	mustTrash(t, s, node.ID, corestore.UnconditionalRev)
 
 	tags, total, err = s.Tags(ctx, 1, 0)
 	require.NoError(t, err)
@@ -165,7 +166,7 @@ func checkTagPagesKeepAssignmentCounts(t *testing.T, open func(*testing.T) *Stor
 		require.NoError(t, err)
 		require.Equal(t, want, byName)
 	}
-	unchanged := mustAssignTag(t, s, beta.ID, node.ID, UnconditionalRev)
+	unchanged := mustAssignTag(t, s, beta.ID, node.ID, corestore.UnconditionalRev)
 	require.False(t, unchanged.Changed)
 	require.Equal(t, vaultrecord.Tag{ID: beta.ID, Name: "beta", Revision: 3, AssignmentCount: 2}, unchanged.Tag)
 }
@@ -214,7 +215,7 @@ func TestTagQueriesAreBoundedAndIncludeTrashedNodes(t *testing.T) {
 
 	const liveMD5 = "098f6bcd4621d373cade4e832627b4f6"
 	live := mustFile(t, s, s.RootID(), "live.txt", fakeHash("c4"), 4, "text/plain",
-		BlobPhysical{Encoding: "raw", StoredBytes: 4, PackEligible: true, Created: true, MD5: liveMD5})
+		corestore.BlobPhysical{Encoding: "raw", StoredBytes: 4, PackEligible: true, Created: true, MD5: liveMD5})
 	mustAssignTag(t, s, first.ID, live.ID, live.Revision)
 	liveNodes, liveTotal, omittedTrashed, err := s.LiveTaggedNodes(ctx, first.ID, 10, 0)
 	require.NoError(t, err)
@@ -226,9 +227,9 @@ func TestTagQueriesAreBoundedAndIncludeTrashedNodes(t *testing.T) {
 	assert.Equal(t, "/live.txt", liveNodes[0].Path)
 
 	_, _, err = s.NodeTags(ctx, 99999, 10, 0)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, _, err = s.TaggedNodes(ctx, "00000000-0000-4000-8000-000000000000", 10, 0)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, _, err = s.Tags(ctx, 0, 0)
 	require.ErrorContains(t, err, "between 1 and")
 }
@@ -262,12 +263,12 @@ func checkTaggedNodePagesKeepCurrentMetadataAndTrashCounts(t *testing.T, open fu
 	trashed := mustFile(t, s, dir.ID, "z.txt", fakeHash("a1"), 3, "text/plain")
 	live := mustFile(t, s, dir.ID, "a.txt", fakeHash("b2"), 5, "text/plain")
 	for _, id := range []int64{dir.ID, trashed.ID, live.ID} {
-		mustAssignTag(t, s, tag.ID, id, UnconditionalRev)
+		mustAssignTag(t, s, tag.ID, id, corestore.UnconditionalRev)
 	}
-	trashed = mustTrash(t, s, trashed.ID, UnconditionalRev)
-	live, _ = mustReplace(t, s, live.ID, UnconditionalRev,
+	trashed = mustTrash(t, s, trashed.ID, corestore.UnconditionalRev)
+	live, _ = mustReplace(t, s, live.ID, corestore.UnconditionalRev,
 		fakeHash("d4"), 4, "application/pdf",
-		BlobPhysical{Encoding: "raw", StoredBytes: 4, Created: true,
+		corestore.BlobPhysical{Encoding: "raw", StoredBytes: 4, Created: true,
 			MD5: "098f6bcd4621d373cade4e832627b4f6"})
 
 	// IDs, not names, define page order. Trashed assignments retain metadata
@@ -275,16 +276,16 @@ func checkTaggedNodePagesKeepCurrentMetadataAndTrashCounts(t *testing.T, open fu
 	nodes, total, err := s.TaggedNodes(ctx, tag.ID, 1, 1)
 	require.NoError(t, err)
 	require.Equal(t, 3, total)
-	require.Equal(t, []TaggedNode{{Node: trashed}}, nodes)
+	require.Equal(t, []corestore.TaggedNode{{Node: trashed}}, nodes)
 	nodes, total, err = s.TaggedNodes(ctx, tag.ID, 1, 2)
 	require.NoError(t, err)
 	require.Equal(t, 3, total)
-	require.Equal(t, []TaggedNode{{Node: live, Path: "/docs/a.txt"}}, nodes)
+	require.Equal(t, []corestore.TaggedNode{{Node: live, Path: "/docs/a.txt"}}, nodes)
 	nodes, total, omitted, err := s.LiveTaggedNodes(ctx, tag.ID, 1, 1)
 	require.NoError(t, err)
 	require.Equal(t, 2, total)
 	require.Equal(t, 1, omitted)
-	require.Equal(t, []TaggedNode{{Node: live, Path: "/docs/a.txt"}}, nodes)
+	require.Equal(t, []corestore.TaggedNode{{Node: live, Path: "/docs/a.txt"}}, nodes)
 
 	nodes, total, omitted, err = s.LiveTaggedNodes(ctx, tag.ID, 1, 2)
 	require.NoError(t, err)
@@ -317,7 +318,7 @@ func checkTagAssignmentPathUsesCurrentTopology(t *testing.T, open func(*testing.
 		"moving an ancestor must not be mistaken for a descendant revision change")
 
 	_, err := s.AssignTagPath(ctx, tag.ID, "/left/leaf")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	change, err := s.AssignTagPath(ctx, tag.ID, "/right/moved/leaf")
 	require.NoError(t, err)
 	assert.Equal(t, leaf.ID, change.Node.ID)
@@ -335,7 +336,7 @@ func TestTagByIDDoesNotScanAssignments(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	tag := mustTag(t, s, "records")
-	plan := explainQueryPlan(t, s, tagByIDSQL, tag.ID)
+	plan := explainQueryPlan(t, s, corestore.TagByIDSQL, tag.ID)
 	require.NotContains(t, plan, "node_tags")
 }
 
@@ -347,7 +348,7 @@ func assertTagAssignmentCounts(t *testing.T, s *Store) {
 	require.NoError(t, err)
 	for _, tag := range tags {
 		var count int
-		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_tags WHERE tag_id=$1`, tag.ID).Scan(&count))
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_tags WHERE tag_id=$1`, tag.ID).Scan(&count))
 		require.Equal(t, count, tag.AssignmentCount, tag.Name)
 		byID, err := s.TagByID(ctx, tag.ID)
 		require.NoError(t, err)
@@ -357,7 +358,7 @@ func assertTagAssignmentCounts(t *testing.T, s *Store) {
 		require.Equal(t, tag, byName)
 	}
 	var ids []int64
-	require.NoError(t, queryRows(ctx, s.db, `SELECT id FROM nodes`, nil, func(rows *sql.Rows) error {
+	require.NoError(t, corestore.QueryRows(ctx, s.DB, `SELECT id FROM nodes`, nil, func(rows *sql.Rows) error {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			return err
@@ -385,7 +386,7 @@ func checkTagAssignmentCountsStayExact(t *testing.T, open func(*testing.T) *Stor
 	other := mustTag(t, s, "other")
 	assertTagAssignmentCounts(t, s)
 	for range 2 {
-		change := mustAssignTag(t, s, tag.ID, one.ID, UnconditionalRev)
+		change := mustAssignTag(t, s, tag.ID, one.ID, corestore.UnconditionalRev)
 		require.Equal(t, 1, change.Tag.AssignmentCount)
 		assertTagAssignmentCounts(t, s)
 	}
@@ -396,7 +397,7 @@ func checkTagAssignmentCountsStayExact(t *testing.T, open func(*testing.T) *Stor
 		assertTagAssignmentCounts(t, s)
 	}
 	for range 2 {
-		change, err := s.UnassignTag(ctx, tag.ID, one.ID, UnconditionalRev)
+		change, err := s.UnassignTag(ctx, tag.ID, one.ID, corestore.UnconditionalRev)
 		require.NoError(t, err)
 		require.Equal(t, 1, change.Tag.AssignmentCount)
 		assertTagAssignmentCounts(t, s)
@@ -407,23 +408,23 @@ func checkTagAssignmentCountsStayExact(t *testing.T, open func(*testing.T) *Stor
 		require.Zero(t, change.Tag.AssignmentCount)
 		assertTagAssignmentCounts(t, s)
 	}
-	mustAssignTag(t, s, tag.ID, two.ID, UnconditionalRev)
+	mustAssignTag(t, s, tag.ID, two.ID, corestore.UnconditionalRev)
 	assertTagAssignmentCounts(t, s)
 	for _, assign := range []bool{true, true, false, false, true} {
-		targets := make([]BatchTagTarget, 0, 3)
+		targets := make([]corestore.BatchTagTarget, 0, 3)
 		for _, id := range []int64{parent.ID, one.ID, two.ID} {
 			node := mustNode(t, s, id)
-			targets = append(targets, BatchTagTarget{NodeID: id, Revision: node.Revision})
+			targets = append(targets, corestore.BatchTagTarget{NodeID: id, Revision: node.Revision})
 		}
 		// Keep one target already unassigned for a mixed removal.
 		if !assign {
-			_, err := s.UnassignTag(ctx, tag.ID, parent.ID, UnconditionalRev)
+			_, err := s.UnassignTag(ctx, tag.ID, parent.ID, corestore.UnconditionalRev)
 			require.NoError(t, err)
 			current := mustNode(t, s, parent.ID)
 			targets[0].Revision = current.Revision
 			assertTagAssignmentCounts(t, s)
 		}
-		receipt, err := s.BatchTags(ctx, BatchTagRequest{OperationID: uuid.New().String(), TagID: tag.ID, Assign: assign, Nodes: targets})
+		receipt, err := s.BatchTags(ctx, corestore.BatchTagRequest{OperationID: uuid.New().String(), TagID: tag.ID, Assign: assign, Nodes: targets})
 		require.NoError(t, err)
 		want := 0
 		if assign {
@@ -433,10 +434,10 @@ func checkTagAssignmentCountsStayExact(t *testing.T, open func(*testing.T) *Stor
 		assertTagAssignmentCounts(t, s)
 	}
 	for _, id := range []int64{one.ID, two.ID, s.RootID()} {
-		mustAssignTag(t, s, other.ID, id, UnconditionalRev)
+		mustAssignTag(t, s, other.ID, id, corestore.UnconditionalRev)
 		assertTagAssignmentCounts(t, s)
 	}
-	mustTrash(t, s, parent.ID, UnconditionalRev)
+	mustTrash(t, s, parent.ID, corestore.UnconditionalRev)
 	assertTagAssignmentCounts(t, s)
 	before, err := s.TagByID(ctx, tag.ID)
 	require.NoError(t, err)
@@ -448,7 +449,7 @@ func checkTagAssignmentCountsStayExact(t *testing.T, open func(*testing.T) *Stor
 	require.NoError(t, err)
 	require.Zero(t, after.AssignmentCount)
 	require.Equal(t, before.Revision+1, after.Revision)
-	deleted, err := s.DeleteTag(ctx, other.ID, UnconditionalRev)
+	deleted, err := s.DeleteTag(ctx, other.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	require.Equal(t, 1, deleted.AssignmentCount)
 	assertTagAssignmentCounts(t, s)
@@ -458,9 +459,9 @@ func TestTaggedNodesCountUsesIndexes(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	const id = "00000000-0000-4000-8000-000000000001"
-	assert.Contains(t, explainQueryPlan(t, s, taggedTrashedByTagSQL, id), "node_tags_tag_node")
-	assert.Contains(t, explainQueryPlan(t, s, taggedTrashedByTrashSQL, id), "nodes_trashed")
-	assert.Contains(t, explainQueryPlan(t, s, tagTrashChangedSQL, 1, 2), "INTEGER PRIMARY KEY")
+	assert.Contains(t, explainQueryPlan(t, s, corestore.TaggedTrashedByTagSQL, id), "node_tags_tag_node")
+	assert.Contains(t, explainQueryPlan(t, s, corestore.TaggedTrashedByTrashSQL, id), "nodes_trashed")
+	assert.Contains(t, explainQueryPlan(t, s, corestore.TagTrashChangedSQL, 1, 2), "INTEGER PRIMARY KEY")
 }
 
 func TestLiveTaggedNodesMemoSnapshot(t *testing.T) {
@@ -469,18 +470,18 @@ func TestLiveTaggedNodesMemoSnapshot(t *testing.T) {
 	ctx := t.Context()
 	tag := mustTag(t, s, "records")
 	node := mustDir(t, s, s.RootID(), "record")
-	mustAssignTag(t, s, tag.ID, node.ID, UnconditionalRev)
+	mustAssignTag(t, s, tag.ID, node.ID, corestore.UnconditionalRev)
 
 	var counts atomic.Int64
-	readDB := s.db
+	readDB := s.DB
 	release := make(chan struct{})
 	close(release)
-	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(query string) {
+	s.DB = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(query string) {
 		if strings.Contains(query, "SELECT COUNT(*) FROM nodes n CROSS JOIN node_tags nt") || strings.Contains(query, "SELECT COUNT(*) FROM node_tags nt CROSS JOIN nodes n") {
 			counts.Add(1)
 		}
 	}})
-	t.Cleanup(func() { require.NoError(t, s.db.Close()); require.NoError(t, readDB.Close()) })
+	t.Cleanup(func() { require.NoError(t, s.DB.Close()); require.NoError(t, readDB.Close()) })
 	check := func(wantLive, wantOmitted int) {
 		t.Helper()
 		_, live, omitted, err := s.LiveTaggedNodes(ctx, tag.ID, 10, 0)
@@ -495,31 +496,31 @@ func TestLiveTaggedNodesMemoSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, counts.Load())
 
-	old, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	old, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = old.Rollback() })
-	count, err := s.tagTrashedCount(ctx, old, tag.ID)
+	count, err := s.TagTrashedCount(ctx, old, tag.ID)
 	require.NoError(t, err)
 	require.Zero(t, count)
-	mustTrash(t, s, node.ID, UnconditionalRev)
+	mustTrash(t, s, node.ID, corestore.UnconditionalRev)
 	check(0, 1)
 	require.EqualValues(t, 2, counts.Load())
-	count, err = s.tagTrashedCount(ctx, old, tag.ID)
+	count, err = s.TagTrashedCount(ctx, old, tag.ID)
 	require.NoError(t, err)
 	require.Zero(t, count)
 	require.NoError(t, old.Rollback())
 	check(0, 1)
 	require.EqualValues(t, 3, counts.Load(), "old snapshot must not replace the newer memo")
 
-	_, err = s.UnassignTag(ctx, tag.ID, node.ID, UnconditionalRev)
+	_, err = s.UnassignTag(ctx, tag.ID, node.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	check(0, 0)
-	mustAssignTag(t, s, tag.ID, node.ID, UnconditionalRev)
+	mustAssignTag(t, s, tag.ID, node.ID, corestore.UnconditionalRev)
 	check(0, 1)
-	_, _, err = s.Restore(ctx, node.ID, UnconditionalRev)
+	_, _, err = s.Restore(ctx, node.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	check(1, 0)
-	mustTrash(t, s, node.ID, UnconditionalRev)
+	mustTrash(t, s, node.ID, corestore.UnconditionalRev)
 	check(0, 1)
 	_, err = s.TrashEmpty(ctx, 0, true)
 	require.NoError(t, err)
@@ -539,18 +540,18 @@ func checkLiveTaggedNodesMemoFeed(t *testing.T, newStore func(*testing.T) *Store
 	tag := mustTag(t, s, "records")
 	node := mustDir(t, s, s.RootID(), "record")
 	file := mustFile(t, s, s.RootID(), "processed.txt", fakeHash("c4"), 4, "text/plain")
-	mustAssignTag(t, s, tag.ID, node.ID, UnconditionalRev)
+	mustAssignTag(t, s, tag.ID, node.ID, corestore.UnconditionalRev)
 
 	var counts atomic.Int64
-	readDB := s.db
+	readDB := s.DB
 	release := make(chan struct{})
 	close(release)
-	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(query string) {
+	s.DB = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(query string) {
 		if strings.Contains(query, "SELECT COUNT(*) FROM nodes n CROSS JOIN node_tags nt") || strings.Contains(query, "SELECT COUNT(*) FROM node_tags nt CROSS JOIN nodes n") {
 			counts.Add(1)
 		}
 	}})
-	t.Cleanup(func() { require.NoError(t, s.db.Close()); require.NoError(t, readDB.Close()) })
+	t.Cleanup(func() { require.NoError(t, s.DB.Close()); require.NoError(t, readDB.Close()) })
 	check := func(live, omitted, cold int) {
 		t.Helper()
 		_, gotLive, gotOmitted, err := s.LiveTaggedNodes(ctx, tag.ID, 10, 0)
@@ -562,11 +563,11 @@ func checkLiveTaggedNodesMemoFeed(t *testing.T, newStore func(*testing.T) *Store
 	processed := func() {
 		t.Helper()
 		var before, after int64
-		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0) FROM vault_changes`).Scan(&before))
-		require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-			return recordProcessedTx(ctx, tx, file.CurrentVersionID, "")
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0) FROM vault_changes`).Scan(&before))
+		require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+			return corestore.RecordProcessedTx(ctx, tx, file.CurrentVersionID, "")
 		}))
-		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0) FROM vault_changes`).Scan(&after))
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0) FROM vault_changes`).Scan(&after))
 		require.Greater(t, after, before)
 	}
 	check(1, 0, 1)
@@ -574,35 +575,35 @@ func checkLiveTaggedNodesMemoFeed(t *testing.T, newStore func(*testing.T) *Store
 	check(1, 0, 1)
 	processed()
 	check(1, 0, 1)
-	mustTrash(t, s, node.ID, UnconditionalRev)
+	mustTrash(t, s, node.ID, corestore.UnconditionalRev)
 	check(0, 1, 2)
 	processed()
 	check(0, 1, 2)
-	_, _, err := s.Restore(ctx, node.ID, UnconditionalRev)
+	_, _, err := s.Restore(ctx, node.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	check(1, 0, 3)
 
 	// Removing through the memo position leaves the next interval resumable.
 	processed()
-	mustExec(t, s.db, `DELETE FROM vault_changes WHERE seq < (SELECT MAX(seq) FROM vault_changes)`)
+	mustExec(t, s.DB, `DELETE FROM vault_changes WHERE seq < (SELECT MAX(seq) FROM vault_changes)`)
 	check(1, 0, 3)
 	// Pruning a trash event leaves a gap and forces a recount.
-	mustTrash(t, s, node.ID, UnconditionalRev)
+	mustTrash(t, s, node.ID, corestore.UnconditionalRev)
 	processed()
 	processed()
-	mustExec(t, s.db, `DELETE FROM vault_changes WHERE seq < (SELECT MAX(seq) FROM vault_changes)`)
+	mustExec(t, s.DB, `DELETE FROM vault_changes WHERE seq < (SELECT MAX(seq) FROM vault_changes)`)
 	check(0, 1, 4)
-	_, _, err = s.Restore(ctx, node.ID, UnconditionalRev)
+	_, _, err = s.Restore(ctx, node.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	check(1, 0, 5)
 
 	rolledBack := errors.New("roll back trash")
-	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		current, err := nodeByIDTx(ctx, tx, node.ID)
+	err = s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		current, err := corestore.NodeByIDTx(ctx, tx, node.ID)
 		if err != nil {
 			return err
 		}
-		if err := s.trashNodeTx(ctx, tx, current, nowRFC3339()); err != nil {
+		if err := s.trashNodeTx(ctx, tx, current, corestore.NowRFC3339()); err != nil {
 			return err
 		}
 		return rolledBack
@@ -610,17 +611,17 @@ func checkLiveTaggedNodesMemoFeed(t *testing.T, newStore func(*testing.T) *Store
 	require.ErrorIs(t, err, rolledBack)
 	check(1, 0, 5)
 
-	mustExec(t, s.db, `DELETE FROM vault_changes`)
+	mustExec(t, s.DB, `DELETE FROM vault_changes`)
 	check(1, 0, 6)
-	mustExec(t, s.db, `UPDATE vault_change_head SET epoch=$1 WHERE singleton=1`, uuid.New().String())
+	mustExec(t, s.DB, `UPDATE vault_change_head SET epoch=$1 WHERE singleton=1`, uuid.New().String())
 	check(1, 0, 7)
 	check(1, 0, 7)
-	if s.postgresSchema != "" {
-		tx, err := s.db.BeginTx(ctx, nil)
+	if s.PostgresSchema != "" {
+		tx, err := s.DB.BeginTx(ctx, nil)
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback() }()
 		mustExec(t, tx, `SET LOCAL enable_seqscan=off`)
-		rows, err := tx.QueryContext(ctx, `EXPLAIN (COSTS OFF) `+tagTrashChangedSQL, 1, 2)
+		rows, err := tx.QueryContext(ctx, `EXPLAIN (COSTS OFF) `+corestore.TagTrashChangedSQL, 1, 2)
 		require.NoError(t, err)
 		defer func() { require.NoError(t, rows.Close()) }()
 		var plan strings.Builder
@@ -652,7 +653,7 @@ func checkLiveTaggedNodesMemoSubtree(t *testing.T, newStore func(*testing.T) *St
 	parent := mustDir(t, s, s.RootID(), "parent")
 	child := mustDir(t, s, parent.ID, "child")
 	for _, id := range []int64{parent.ID, child.ID} {
-		mustAssignTag(t, s, tag.ID, id, UnconditionalRev)
+		mustAssignTag(t, s, tag.ID, id, corestore.UnconditionalRev)
 	}
 	check := func(live, omitted int) {
 		t.Helper()
@@ -663,14 +664,14 @@ func checkLiveTaggedNodesMemoSubtree(t *testing.T, newStore func(*testing.T) *St
 		require.Equal(t, omitted, gotOmitted)
 	}
 	check(2, 0)
-	mustTrash(t, s, child.ID, UnconditionalRev)
+	mustTrash(t, s, child.ID, corestore.UnconditionalRev)
 	check(1, 1)
-	mustTrash(t, s, parent.ID, UnconditionalRev)
+	mustTrash(t, s, parent.ID, corestore.UnconditionalRev)
 	check(0, 2)
-	_, _, err := s.Restore(ctx, parent.ID, UnconditionalRev)
+	_, _, err := s.Restore(ctx, parent.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	check(1, 1)
-	_, _, err = s.Restore(ctx, child.ID, UnconditionalRev)
+	_, _, err = s.Restore(ctx, child.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	check(2, 0)
 }
@@ -683,24 +684,24 @@ func checkLiveTaggedNodesMemoConcurrentChanges(t *testing.T, newStore func(*test
 			ctx := t.Context()
 			tag := mustTag(t, s, "records")
 			file := mustFile(t, s, s.RootID(), "record.txt", fakeHash("c4"), 4, "text/plain")
-			mustAssignTag(t, s, tag.ID, file.ID, UnconditionalRev)
+			mustAssignTag(t, s, tag.ID, file.ID, corestore.UnconditionalRev)
 			_, _, _, err := s.LiveTaggedNodes(ctx, tag.ID, 10, 0)
 			require.NoError(t, err)
 
-			readDB := s.db
+			readDB := s.DB
 			beginRelease := make(chan struct{})
 			close(beginRelease)
 			started, release := make(chan struct{}), make(chan struct{})
 			var blocked atomic.Bool
-			s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: beginRelease, query: func(query string) {
+			s.DB = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: beginRelease, query: func(query string) {
 				if strings.Contains(query, "WITH RECURSIVE target AS") && blocked.CompareAndSwap(false, true) {
 					close(started)
 					<-release
 				}
 			}})
-			t.Cleanup(func() { require.NoError(t, s.db.Close()); require.NoError(t, readDB.Close()) })
+			t.Cleanup(func() { require.NoError(t, s.DB.Close()); require.NoError(t, readDB.Close()) })
 			type result struct {
-				nodes         []TaggedNode
+				nodes         []corestore.TaggedNode
 				live, omitted int
 				err           error
 			}
@@ -711,11 +712,11 @@ func checkLiveTaggedNodesMemoConcurrentChanges(t *testing.T, newStore func(*test
 			}()
 			<-started
 			if kind == "processed" {
-				err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
-					return recordProcessedTx(ctx, tx, file.CurrentVersionID, "")
+				err = s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+					return corestore.RecordProcessedTx(ctx, tx, file.CurrentVersionID, "")
 				})
 			} else {
-				_, _, err = s.Trash(ctx, file.ID, UnconditionalRev)
+				_, _, err = s.Trash(ctx, file.ID, corestore.UnconditionalRev)
 			}
 			close(release)
 			require.NoError(t, err)
@@ -755,7 +756,7 @@ func TestNewTagNames(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "tax filing", renamed.Name)
 
-	_, err = s.db.ExecContext(ctx, "INSERT INTO tags (id, name, revision) VALUES (?, ?, 1)", uuid.New().String(), "TAX ")
+	_, err = s.DB.ExecContext(ctx, "INSERT INTO tags (id, name, revision) VALUES (?, ?, 1)", uuid.New().String(), "TAX ")
 	require.NoError(t, err)
 	legacy, err := s.TagByName(ctx, "TAX ")
 	require.NoError(t, err)

@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func checkPhotoFaceMetadataPostgres(t *testing.T) {
@@ -24,9 +25,9 @@ func checkPhotoFaceMetadataPostgres(t *testing.T) {
 	mustPhotoFace(t, fixture.s, fixture.version, manualID, document.FaceBox{X: .7, Y: .7, Width: .2, Height: .2}, "")
 	copyStoreCatalogFixture(t, fixture.s, setup, postgresEnrollmentCatalogs)
 
-	var faces []metadataPhotoFace
-	require.NoError(t, photoFaceMetadata.export(ctx, destination.db, func(value any) error {
-		face, ok := value.(metadataPhotoFace)
+	var faces []photostore.MetadataPhotoFace
+	require.NoError(t, photostore.PhotoFaceMetadata.Export(ctx, destination.DB, func(value any) error {
+		face, ok := value.(photostore.MetadataPhotoFace)
 		require.True(t, ok)
 		faces = append(faces, face)
 		return nil

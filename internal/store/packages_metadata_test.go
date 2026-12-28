@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestPackageSnapshotAndManifestSurviveMetadataRestore(t *testing.T) {
@@ -43,13 +45,13 @@ func TestPackageMetadataRejectsVolumeOwnerSwap(t *testing.T) {
 	first, err := source.CreatePackage(t.Context(), request)
 	require.NoError(t, err)
 	request.PackageID = "00000000-0000-4000-8000-000000000002"
-	request.Volumes = []PackageVolume{{Ordinal: 1, VolumeName: "VOL001", DeclaredRoot: "VOL001",
+	request.Volumes = []productionstore.PackageVolume{{Ordinal: 1, VolumeName: "VOL001", DeclaredRoot: "VOL001",
 		MappedRoot: "other-source", ResolvedRootSHA256: fakeHash("c3")}}
 	second, err := source.CreatePackage(t.Context(), request)
 	require.NoError(t, err)
 	exported := exportMetadata(t, source)
 	control := restoreMetadata(t, exported)
-	for _, expected := range []Package{first, second} {
+	for _, expected := range []productionstore.Package{first, second} {
 		got, err := control.Package(t.Context(), expected.PackageID)
 		require.NoError(t, err)
 		require.Equal(t, expected, got)
@@ -62,10 +64,10 @@ func TestPackageMetadataRejectsVolumeOwnerSwap(t *testing.T) {
 			Type string `json:"type"`
 		}
 		require.NoError(t, json.Unmarshal(line, &kind))
-		if kind.Type != metadataPackageVolumeType {
+		if kind.Type != productionstore.MetadataPackageVolumeType {
 			continue
 		}
-		var record metadataPackageVolume
+		var record productionstore.MetadataPackageVolume
 		require.NoError(t, json.Unmarshal(line, &record))
 		// Keep the original canonical bytes and checksum; only swap ownership.
 		if record.PackageID == first.PackageID {
@@ -82,7 +84,7 @@ func TestPackageMetadataRejectsVolumeOwnerSwap(t *testing.T) {
 	target := newTestStore(t)
 	pristine := exportMetadata(t, target)
 	corrupt := append(bytes.Join(lines, []byte("\n")), '\n')
-	require.ErrorIs(t, target.ImportMetadata(t.Context(), bytes.NewReader(corrupt)), ErrPackageConflict)
+	require.ErrorIs(t, target.ImportMetadata(t.Context(), bytes.NewReader(corrupt)), querystore.ErrPackageConflict)
 	after := exportMetadata(t, target)
 	require.Equal(t, pristine, after, "rejected import must roll back every logical change")
 }
@@ -101,15 +103,15 @@ func TestPackageMetadataRejectsMemberTamperWithRecomputedRowChecksum(t *testing.
 			Type string `json:"type"`
 		}
 		require.NoError(t, json.Unmarshal(line, &kind))
-		if kind.Type != metadataCollectionSnapshotMemberType {
+		if kind.Type != productionstore.MetadataCollectionSnapshotMemberType {
 			continue
 		}
-		var record metadataCollectionSnapshotMember
+		var record productionstore.MetadataCollectionSnapshotMember
 		require.NoError(t, json.Unmarshal(line, &record))
-		member, err := canonical.Decode[CollectionSnapshotMember](record.CanonicalJSON)
+		member, err := canonical.Decode[querystore.CollectionSnapshotMember](record.CanonicalJSON)
 		require.NoError(t, err)
 		member.FrozenFieldsJSON = `{"altered":true}`
-		encoded, checksum, err := snapshotRowBytes(member)
+		encoded, checksum, err := productionstore.SnapshotRowBytes(member)
 		require.NoError(t, err)
 		record.CanonicalJSON, record.Checksum = encoded, checksum
 		lines[index], err = json.Marshal(record)
@@ -121,5 +123,5 @@ func TestPackageMetadataRejectsMemberTamperWithRecomputedRowChecksum(t *testing.
 	corrupt := append(bytes.Join(lines, []byte("\n")), '\n')
 	err = fresh.ImportMetadata(t.Context(), bytes.NewReader(corrupt))
 	require.Error(t, err)
-	require.ErrorIs(t, err, ErrPackageConflict)
+	require.ErrorIs(t, err, querystore.ErrPackageConflict)
 }

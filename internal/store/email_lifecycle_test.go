@@ -7,7 +7,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/emailmime"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func checkEmailPurgeSharedGenerationAndPendingSuppression(t *testing.T, open func(*testing.T) *Store) {
@@ -23,31 +26,31 @@ func checkEmailPurgeSharedGenerationAndPendingSuppression(t *testing.T, open fun
 	b, err := s.PublishEmailGeneration(t.Context(), p)
 	require.NoError(t, err)
 	pending := mustFile(t, s, s.RootID(), "pending.eml", a.Version.BlobHash, a.Version.Size, "message/rfc822")
-	report, err := s.PurgeDerivatives(t.Context(), PurgeRequest{ContentVersionIDs: []string{a.Version.ID, pending.CurrentVersionID}})
+	report, err := s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{ContentVersionIDs: []string{a.Version.ID, pending.CurrentVersionID}})
 	require.NoError(t, err)
 	require.Equal(t, 1, report.RemovedEmailHeads)
 	require.Equal(t, 1, report.RemovedEmailAttachments)
 	require.Zero(t, report.RemovedEmailGenerations)
 	require.Zero(t, report.RemovedEmailPartArtifacts)
 	_, err = s.EmailMetadata(t.Context(), a.Version.ID)
-	require.ErrorIs(t, err, ErrEmailDerivativeSuppressed)
+	require.ErrorIs(t, err, photostore.ErrEmailDerivativeSuppressed)
 	_, err = s.EmailMetadata(t.Context(), pending.CurrentVersionID)
-	require.ErrorIs(t, err, ErrEmailDerivativeSuppressed)
+	require.ErrorIs(t, err, photostore.ErrEmailDerivativeSuppressed)
 	_, err = s.PublishEmailGeneration(t.Context(), f.publication)
-	require.ErrorIs(t, err, ErrEmailDerivativeSuppressed)
+	require.ErrorIs(t, err, photostore.ErrEmailDerivativeSuppressed)
 	_, err = s.EmailMetadata(t.Context(), b.Version.ID)
 	require.NoError(t, err)
 	for hash := range f.bytes {
 		require.NotContains(t, report.PhysicalDerivativeBlobsPendingGC, hash)
 	}
-	if s.postgresSchema == "" { // Metadata restore remains SQLite-only.
+	if s.PostgresSchema == "" { // Metadata restore remains SQLite-only.
 		exported := exportMetadata(t, s)
 		restored := restoreMetadata(t, exported)
 		_, err = restored.EmailMetadata(t.Context(), a.Version.ID)
-		require.ErrorIs(t, err, ErrEmailDerivativeSuppressed)
+		require.ErrorIs(t, err, photostore.ErrEmailDerivativeSuppressed)
 	}
 
-	report, err = s.PurgeDerivatives(t.Context(), PurgeRequest{All: true})
+	report, err = s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{All: true})
 	require.NoError(t, err)
 	require.Equal(t, 1, report.RemovedEmailGenerations)
 	require.Equal(t, len(f.publication.Artifacts), report.RemovedEmailPartArtifacts)
@@ -78,7 +81,7 @@ func checkEmailTargetsKeysetRetriesPendingBodiesAndSuppressionWins(t *testing.T,
 	slices.Sort(ids)
 	recipe, err := document.EmailRecipeFingerprint(emailmime.Recipe())
 	require.NoError(t, err)
-	bodyProfile, err := emailBodyProfileRecord(emailmime.Recipe())
+	bodyProfile, err := photostore.EmailBodyProfileRecord(emailmime.Recipe())
 	require.NoError(t, err)
 	var got []string
 	after := ""
@@ -116,7 +119,7 @@ func checkEmailTargetsKeysetRetriesPendingBodiesAndSuppressionWins(t *testing.T,
 	require.Len(t, changes, 1, "only the first terminal body result changes readable output")
 	require.Equal(t, "processed", changes[0].Kind)
 	require.Equal(t, a.Version.NodeID, changes[0].NodeID)
-	_, err = s.PurgeDerivatives(t.Context(), PurgeRequest{All: true})
+	_, err = s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{All: true})
 	require.NoError(t, err)
 	targets, err = s.MissingEmailTargetsAfter(t.Context(), fakeHash("ff"), bodyProfile.Fingerprint, "", 100)
 	require.NoError(t, err)
@@ -134,13 +137,13 @@ func TestEmailTargetsSkipCompletedCorruptionAndContinueToPending(t *testing.T) {
 	require.NoError(t, s.RecordEmailBodyUnavailable(
 		t.Context(), complete.Attachment.ID, bodyRecipe, new("1.1"), "empty_body",
 	))
-	mustExec(t, s.db, `UPDATE email_generations SET canonical_json=? WHERE generation_id=?`,
+	mustExec(t, s.DB, `UPDATE email_generations SET canonical_json=? WHERE generation_id=?`,
 		[]byte(`{}`), complete.Generation.ID)
 	pending := mustFile(t, s, s.RootID(), "pending.eml",
 		complete.Version.BlobHash, complete.Version.Size, "message/rfc822")
 	recipe, err := document.EmailRecipeFingerprint(emailmime.Recipe())
 	require.NoError(t, err)
-	bodyProfile, err := emailBodyProfileRecord(emailmime.Recipe())
+	bodyProfile, err := photostore.EmailBodyProfileRecord(emailmime.Recipe())
 	require.NoError(t, err)
 
 	targets, err := s.MissingEmailTargetsAfter(t.Context(), recipe, bodyProfile.Fingerprint, "", 100)
@@ -152,8 +155,8 @@ func TestEmailTargetsSkipCompletedCorruptionAndContinueToPending(t *testing.T) {
 func TestEmailTargetQueryUsesMIMEPartialIndex(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	rows, err := s.db.QueryContext(t.Context(),
-		"EXPLAIN QUERY PLAN "+s.missingEmailVersionIDsQuery(), "", fakeHash("recipe"))
+	rows, err := s.DB.QueryContext(t.Context(),
+		"EXPLAIN QUERY PLAN "+s.MissingEmailVersionIDsQuery(), "", fakeHash("recipe"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
 	used := false
@@ -178,27 +181,27 @@ func TestEmailAuditPurgeRollbackReplayAndTamper(t *testing.T) {
 	_, err = s.EnableInitialAudit(t.Context(), plan)
 	require.NoError(t, err)
 	before := exportMetadata(t, s)
-	mustExec(t, s.db, `CREATE TRIGGER fail_email_audit BEFORE INSERT ON audit_records BEGIN SELECT RAISE(ABORT,'synthetic audit failure'); END`)
-	_, err = s.PurgeDerivatives(t.Context(), PurgeRequest{All: true})
+	mustExec(t, s.DB, `CREATE TRIGGER fail_email_audit BEFORE INSERT ON audit_records BEGIN SELECT RAISE(ABORT,'synthetic audit failure'); END`)
+	_, err = s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{All: true})
 	require.ErrorContains(t, err, "synthetic audit failure")
-	mustExec(t, s.db, `DROP TRIGGER fail_email_audit`)
+	mustExec(t, s.DB, `DROP TRIGGER fail_email_audit`)
 	after := exportMetadata(t, s)
 	require.Equal(t, string(before), string(after))
 	_, err = s.EmailMetadata(t.Context(), v.Version.ID)
 	require.NoError(t, err)
-	_, err = s.PurgeDerivatives(t.Context(), PurgeRequest{All: true})
+	_, err = s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{All: true})
 	require.NoError(t, err)
 	require.NoError(t, s.ValidateMetadata(t.Context()))
 	purged := exportMetadata(t, s)
-	_, err = s.PurgeDerivatives(t.Context(), PurgeRequest{All: true})
+	_, err = s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{All: true})
 	require.NoError(t, err)
 	repeated := exportMetadata(t, s)
 	require.Equal(t, string(purged), string(repeated), "same inventory purge must not append another pending suppression")
 	restored := restoreMetadata(t, purged)
 	require.NoError(t, restored.ValidateMetadata(t.Context()))
 	_, err = restored.EmailMetadata(t.Context(), v.Version.ID)
-	require.ErrorIs(t, err, ErrEmailDerivativeSuppressed)
-	mustExec(t, restored.db, `UPDATE derivative_purge_suppressions SET active=0,superseded_at=?,superseding_build_id=? WHERE profile_fingerprint=?`, "2026-09-09T12:00:00.000000000Z", fakeHash("ea"), derivativeAttachmentSuppressionScope(v.Version.ID, emailInventorySuppressionProfile))
+	require.ErrorIs(t, err, photostore.ErrEmailDerivativeSuppressed)
+	mustExec(t, restored.DB, `UPDATE derivative_purge_suppressions SET active=0,superseded_at=?,superseding_build_id=? WHERE profile_fingerprint=?`, "2026-09-09T12:00:00.000000000Z", fakeHash("ea"), processingstore.DerivativeAttachmentSuppressionScope(v.Version.ID, photostore.EmailInventorySuppressionProfile))
 	require.Error(t, restored.ValidateMetadata(t.Context()), "unrecorded suppression rewrite must fail audit replay")
 }
 
@@ -219,14 +222,14 @@ func checkEmailVersionPruneAndLastTrashLeaveOrphansForCollection(t *testing.T, o
 	_, err = s.PruneContentVersions(t.Context(), first.ID, first.Revision, VersionPruneSelector{VersionIDs: []string{a.Version.ID}}, true)
 	require.NoError(t, err)
 	_, err = s.EmailMetadata(t.Context(), a.Version.ID)
-	require.ErrorIs(t, err, ErrNotFound)
-	report, err := s.PurgeDerivatives(t.Context(), PurgeRequest{})
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	report, err := s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{})
 	require.NoError(t, err)
 	require.Zero(t, report.RemovedEmailGenerations)
 	mustTrash(t, s, n.ID, n.Revision)
 	_, err = s.TrashEmpty(t.Context(), 0, true)
 	require.NoError(t, err)
-	report, err = s.PurgeDerivatives(t.Context(), PurgeRequest{})
+	report, err = s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{})
 	require.NoError(t, err)
 	require.Equal(t, 1, report.RemovedEmailGenerations)
 	require.Equal(t, len(f.publication.Artifacts), report.RemovedEmailPartArtifacts)

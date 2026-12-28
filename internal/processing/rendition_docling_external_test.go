@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/docling"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -392,12 +393,12 @@ func TestBuildRetriesFailedDoclingTaskWithNewUpload(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				server := &doclingServer{failed: true, rejectPoll: rejectPoll}
 				_, _, build := processing.TwoFileLocalText(t, doclingClient(t, server, docling.Profile{}))
-				var failure *store.RenditionJobFailedError
+				var failure *processingstore.RenditionJobFailedError
 				require.ErrorAs(t, build(t.Context()), &failure)
 				if rejectPoll {
-					require.Equal(t, store.RenditionFailureProviderAuthentication, failure.Code)
+					require.Equal(t, processingstore.RenditionFailureProviderAuthentication, failure.Code)
 				} else {
-					require.Equal(t, store.RenditionFailureTerminal, failure.Code)
+					require.Equal(t, processingstore.RenditionFailureTerminal, failure.Code)
 				}
 				require.Equal(t, 1, server.uploads)
 				require.Equal(t, 1, server.polls)
@@ -424,7 +425,7 @@ func testForgottenDoclingTask(t *testing.T, resume bool) {
 	synctest.Test(t, func(t *testing.T) {
 		// Queued work keeps the timestamps assigned by the real fixture.
 		time.Sleep(time.Until(now))
-		for attempt := 1; attempt <= store.RenditionProviderAttemptLimit; attempt++ {
+		for attempt := 1; attempt <= processingstore.RenditionProviderAttemptLimit; attempt++ {
 			if resume {
 				stopped, stop := context.WithCancel(t.Context())
 				server.stop = stop
@@ -442,8 +443,8 @@ func testForgottenDoclingTask(t *testing.T, resume bool) {
 		}
 		job, err := catalog.RenditionJobByID(t.Context(), jobID)
 		require.NoError(t, err)
-		assert.Equal(t, store.RenditionJobFailed, job.State)
-		assert.Equal(t, store.RenditionFailureTerminal, job.FailureCode)
+		assert.Equal(t, processingstore.RenditionJobFailed, job.State)
+		assert.Equal(t, processingstore.RenditionFailureTerminal, job.FailureCode)
 		processed, err := worker.RunOne(t.Context())
 		require.NoError(t, err)
 		require.False(t, processed)
@@ -499,7 +500,7 @@ func testSlowDoclingTask(t *testing.T, profile docling.Profile, away time.Durati
 		}
 		job, err := catalog.RenditionJobByID(t.Context(), jobID)
 		require.NoError(t, err)
-		require.Equal(t, store.RenditionJobRetryWait, job.State)
+		require.Equal(t, processingstore.RenditionJobRetryWait, job.State)
 		if !collect {
 			return
 		}
@@ -519,7 +520,7 @@ func testSlowDoclingTask(t *testing.T, profile docling.Profile, away time.Durati
 		require.True(t, processed)
 		job, err = catalog.RenditionJobByID(t.Context(), jobID)
 		require.NoError(t, err)
-		assert.Equal(t, store.RenditionJobCompleted, job.State)
+		assert.Equal(t, processingstore.RenditionJobCompleted, job.State)
 		assert.Equal(t, 1, server.uploads)
 	})
 }

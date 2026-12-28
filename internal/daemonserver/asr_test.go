@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/modelruntimetest"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -598,8 +599,8 @@ func restoreDaemonASRMetadata(
 	for _, testCase := range cases {
 		job, err := catalog.RenditionJobByID(t.Context(), testCase.jobID)
 		require.NoError(t, err)
-		require.Equal(t, store.RenditionJobState(testCase.state), job.State)
-		require.Equal(t, store.RenditionPhaseQueued, job.Phase)
+		require.Equal(t, processingstore.RenditionJobState(testCase.state), job.State)
+		require.Equal(t, processingstore.RenditionPhaseQueued, job.Phase)
 	}
 	var imported bytes.Buffer
 	require.NoError(t, catalog.ExportMetadata(t.Context(), &imported))

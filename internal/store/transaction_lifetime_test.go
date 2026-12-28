@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/docbank/internal/corestore"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -30,13 +31,13 @@ func TestStorageTransactionWaitsForCancelledRollback(t *testing.T) {
 				db := sql.OpenDB(rollbackConnector{connection})
 				db.SetMaxOpenConns(1)
 				defer func() { require.NoError(t, db.Close()) }()
-				catalog := &Store{writeDB: db}
+				catalog := New(&corestore.Core{WriteDB: db})
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				done := make(chan struct{})
 				var mutationErr error
 				go func() {
-					mutationErr = catalog.withStorageTx(ctx, func(*sql.Tx) error {
+					mutationErr = catalog.WithStorageTx(ctx, func(*sql.Tx) error {
 						cancel()
 						<-connection.started
 						return ctx.Err()
@@ -75,13 +76,13 @@ func TestReadTransactionWaitsForCancelledRollback(t *testing.T) {
 				connection := &blockedRollbackConnection{started: make(chan struct{}), release: make(chan struct{}), rollbackErr: test.rollbackErr}
 				db := sql.OpenDB(rollbackConnector{connection})
 				defer func() { require.NoError(t, db.Close()) }()
-				catalog := &Store{db: db}
+				catalog := New(&corestore.Core{DB: db})
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				done := make(chan struct{})
 				var readErr error
 				go func() {
-					readErr = catalog.withReadTx(ctx, func(*sql.Tx) error {
+					readErr = catalog.WithReadTx(ctx, func(*sql.Tx) error {
 						cancel()
 						<-connection.started
 						return ctx.Err()
@@ -113,13 +114,13 @@ func TestStorageTransactionCancelsBegin(t *testing.T) {
 		connection := &blockedBeginConnection{started: make(chan struct{}), release: make(chan struct{})}
 		db := sql.OpenDB(beginConnector{connection})
 		defer func() { require.NoError(t, db.Close()) }()
-		catalog := &Store{writeDB: db}
+		catalog := New(&corestore.Core{WriteDB: db})
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		done := make(chan struct{})
 		var mutationErr error
 		go func() {
-			mutationErr = catalog.withStorageTx(ctx, func(*sql.Tx) error {
+			mutationErr = catalog.WithStorageTx(ctx, func(*sql.Tx) error {
 				return errors.New("unexpected mutation")
 			})
 			close(done)
@@ -169,12 +170,12 @@ func (c *blockedBeginConnection) BeginTx(ctx context.Context, _ driver.TxOptions
 // caller inside synctest.Test so retry backoff uses fake time.
 func holdTestSQLiteWriter(t *testing.T, s *Store) *sql.Tx {
 	t.Helper()
-	require.NoError(t, s.writeDB.Close())
+	require.NoError(t, s.WriteDB.Close())
 	var err error
-	s.writeDB, err = s.driver.Open(s.path, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate, BusyTimeout: docsqlite.NoBusyWait})
+	s.WriteDB, err = s.Driver.Open(s.path, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate, BusyTimeout: docsqlite.NoBusyWait})
 	require.NoError(t, err)
-	s.writeDB.SetMaxOpenConns(1)
-	writer, err := s.driver.Open(s.path, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
+	s.WriteDB.SetMaxOpenConns(1)
+	writer, err := s.Driver.Open(s.path, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, writer.Close()) })
 	lock, err := writer.BeginTx(t.Context(), nil)
@@ -195,7 +196,7 @@ func TestStorageTransactionRetryBegin(t *testing.T) {
 			lock := holdTestSQLiteWriter(t, s)
 			done := make(chan error, 1)
 			go func() {
-				done <- s.withStorageTxRetryBegin(t.Context(), func(*sql.Tx) error {
+				done <- s.WithStorageTxRetryBegin(t.Context(), func(*sql.Tx) error {
 					return nil
 				})
 			}()
@@ -215,14 +216,14 @@ func TestStorageTransactionRetryBegin(t *testing.T) {
 			s := newTestStore(t)
 			lock := holdTestSQLiteWriter(t, s)
 			// A callback can return a busy error from a statement inside its transaction.
-			_, busyErr := s.writeDB.BeginTx(t.Context(), nil)
-			require.True(t, s.driver.IsBusy(busyErr), "expected busy error, got %v", busyErr)
+			_, busyErr := s.WriteDB.BeginTx(t.Context(), nil)
+			require.True(t, s.Driver.IsBusy(busyErr), "expected busy error, got %v", busyErr)
 			require.NoError(t, lock.Rollback())
 			// Fake time ends a retry loop that never stops.
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
 			calls := 0
-			err := s.withStorageTxRetryBegin(ctx, func(*sql.Tx) error {
+			err := s.WithStorageTxRetryBegin(ctx, func(*sql.Tx) error {
 				calls++
 				return busyErr
 			})
@@ -238,7 +239,7 @@ func TestStorageTransactionRetryBegin(t *testing.T) {
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
-				done <- s.withStorageTxRetryBegin(ctx, func(*sql.Tx) error {
+				done <- s.WithStorageTxRetryBegin(ctx, func(*sql.Tx) error {
 					t.Error("callback ran while another writer held the lock")
 					return nil
 				})

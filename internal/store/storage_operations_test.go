@@ -9,6 +9,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -21,7 +24,7 @@ func TestStorageOperationReadRepairsSavedErrorBytes(t *testing.T) {
 		Kind: "place", RequestDigest: fakeHash("a5"), RequestJSON: `{}`, PlanJSON: `{}`,
 	})
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE storage_operations SET error=$1 WHERE operation_id=$2`,
+	_, err = s.DB.ExecContext(t.Context(), `UPDATE storage_operations SET error=$1 WHERE operation_id=$2`,
 		"caf\xe9.jpg: denied", created.ID)
 	require.NoError(t, err)
 	listed, err := s.StorageOperations(t.Context(), 10)
@@ -39,8 +42,8 @@ func checkStorageOperationPersistsProgressAndCancellation(t *testing.T, open fun
 		RequestJSON: `{"version":1}`, PlanJSON: `{"hashes":["a"]}`, TotalObjects: 3,
 	})
 	require.NoError(t, err)
-	require.NoError(t, validateUUIDv4(created.ID))
-	assert.Equal(t, StorageOperationQueued, created.State)
+	require.NoError(t, corestore.ValidateUUIDv4(created.ID))
+	assert.Equal(t, photostore.StorageOperationQueued, created.State)
 	// A file name in an error may not be UTF-8; PostgreSQL would refuse it.
 	require.NoError(t, s.NoteQueuedStorageOperation(t.Context(), created.ID, "caf\xe9.jpg: denied"))
 	noted, err := s.StorageOperation(t.Context(), created.ID)
@@ -53,13 +56,13 @@ func checkStorageOperationPersistsProgressAndCancellation(t *testing.T, open fun
 
 	claimed, err := s.ClaimStorageOperation(t.Context(), created.ID)
 	require.NoError(t, err)
-	assert.Equal(t, StorageOperationRunning, claimed.State)
+	assert.Equal(t, photostore.StorageOperationRunning, claimed.State)
 	resumable, err := s.ResumableStorageOperations(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, []StorageOperation{claimed}, resumable)
 	claimed, err = s.ClaimStorageOperation(t.Context(), created.ID)
 	require.NoError(t, err)
-	assert.Equal(t, StorageOperationRunning, claimed.State)
+	assert.Equal(t, photostore.StorageOperationRunning, claimed.State)
 	require.NoError(t, s.AdvanceStorageOperation(
 		t.Context(), created.ID, "hash-1", 1, 1, 12,
 	))
@@ -82,7 +85,7 @@ func checkStorageOperationPersistsProgressAndCancellation(t *testing.T, open fun
 	require.Len(t, items, 1)
 	assert.Equal(t, StorageOperationCancelled, items[0].State)
 	assert.NotNil(t, items[0].FinishedAt)
-	require.ErrorIs(t, s.RequestStorageOperationCancel(t.Context(), created.ID), ErrStorageOperationTerminal)
+	require.ErrorIs(t, s.RequestStorageOperationCancel(t.Context(), created.ID), corestore.ErrStorageOperationTerminal)
 }
 
 func checkStorageOperationRejectsConcurrentEvacuationsForOneStore(t *testing.T, open func(*testing.T) *Store) {
@@ -96,24 +99,24 @@ func checkStorageOperationRejectsConcurrentEvacuationsForOneStore(t *testing.T, 
 	require.NoError(t, s.RegisterBlobStore(t.Context(), secondary))
 
 	first, err := s.CreateStorageOperation(t.Context(), StorageOperationCreate{
-		Kind: storageOperationKindEvacuate, SourceStoreID: secondary.ID,
+		Kind: processingstore.StorageOperationKindEvacuate, SourceStoreID: secondary.ID,
 		RequestDigest: fakeHash("b7"),
 		RequestJSON:   `{"version":1}`, PlanJSON: `{"hashes":[]}`,
 	})
 	require.NoError(t, err)
 	_, err = s.CreateStorageOperation(t.Context(), StorageOperationCreate{
-		Kind: storageOperationKindEvacuate, SourceStoreID: secondary.ID,
+		Kind: processingstore.StorageOperationKindEvacuate, SourceStoreID: secondary.ID,
 		RequestDigest: fakeHash("b8"),
 		RequestJSON:   `{"version":1}`, PlanJSON: `{"hashes":[]}`,
 	})
-	require.ErrorIs(t, err, ErrBlobStoreState)
+	require.ErrorIs(t, err, corestore.ErrBlobStoreState)
 
 	require.NoError(t, s.FinishStorageOperation(
 		t.Context(), first.ID, StorageOperationCompleted, `{}`, "",
 		time.Now().Add(24*time.Hour),
 	))
 	_, err = s.CreateStorageOperation(t.Context(), StorageOperationCreate{
-		Kind: storageOperationKindEvacuate, SourceStoreID: secondary.ID,
+		Kind: processingstore.StorageOperationKindEvacuate, SourceStoreID: secondary.ID,
 		RequestDigest: fakeHash("b9"),
 		RequestJSON:   `{"version":1}`, PlanJSON: `{"hashes":[]}`,
 	})
@@ -134,19 +137,19 @@ func checkStorageOperationRetryPreservesEvacuationFinalization(t *testing.T, ope
 			require.NoError(t, s.RegisterBlobStore(ctx, secondary))
 			require.NoError(t, s.BeginBlobStoreEvacuation(ctx, secondary.ID))
 			op, err := s.CreateStorageOperation(ctx, StorageOperationCreate{
-				Kind: storageOperationKindEvacuate, SourceStoreID: secondary.ID,
+				Kind: processingstore.StorageOperationKindEvacuate, SourceStoreID: secondary.ID,
 				RequestDigest: fakeHash("ba"), RequestJSON: `{"version":1}`, PlanJSON: `{"hashes":[]}`,
 			})
 			require.NoError(t, err)
 			_, err = s.ClaimStorageOperation(ctx, op.ID)
 			require.NoError(t, err)
 			hash := fakeHash("bb")
-			mustExec(t, s.db, `INSERT INTO blobs(hash,size,created_at) VALUES($1,4,$2)`, hash, nowRFC3339())
+			mustExec(t, s.DB, `INSERT INTO blobs(hash,size,created_at) VALUES($1,4,$2)`, hash, corestore.NowRFC3339())
 			for _, location := range []struct{ storeID, generation string }{
 				{secondary.ID, "40000000-0000-4000-8000-000000000001"},
 				{primary.ID, "40000000-0000-4000-8000-000000000002"},
 			} {
-				mustExec(t, s.db, `INSERT INTO blob_locations(blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible) VALUES($1,$2,$3,'loose','raw',4,1)`, hash, location.storeID, location.generation)
+				mustExec(t, s.DB, `INSERT INTO blob_locations(blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible) VALUES($1,$2,$3,'loose','raw',4,1)`, hash, location.storeID, location.generation)
 			}
 			finalized, err := s.FinalizeBlobStoreEvacuation(ctx, op.ID, secondary.ID, primary.ID)
 			require.NoError(t, err)
@@ -162,13 +165,13 @@ func checkStorageOperationRetryPreservesEvacuationFinalization(t *testing.T, ope
 			draining, err := s.BlobStoreBySelector(ctx, secondary.ID)
 			require.NoError(t, err)
 			require.Equal(t, "draining", draining.Lifecycle)
-			require.ErrorIs(t, s.RequestStorageOperationCancel(ctx, op.ID), ErrStorageOperationTerminal)
+			require.ErrorIs(t, s.RequestStorageOperationCancel(ctx, op.ID), corestore.ErrStorageOperationTerminal)
 
 			// Physical cleanup can fail after source authority has been revoked.
 			require.NoError(t, s.DeferStorageOperation(ctx, op.ID, errors.New("cleanup unavailable")))
 			queued, err := s.StorageOperation(ctx, op.ID)
 			require.NoError(t, err)
-			require.Equal(t, StorageOperationQueued, queued.State)
+			require.Equal(t, photostore.StorageOperationQueued, queued.State)
 			require.Equal(t, "@finalizing", queued.Cursor)
 
 			if phase == "reclaimed" {
@@ -176,7 +179,7 @@ func checkStorageOperationRetryPreservesEvacuationFinalization(t *testing.T, ope
 				require.NoError(t, err)
 				assert.Equal(t, "@finalizing", retried.Cursor)
 			}
-			require.ErrorIs(t, s.RequestStorageOperationCancel(ctx, op.ID), ErrStorageOperationTerminal)
+			require.ErrorIs(t, s.RequestStorageOperationCancel(ctx, op.ID), corestore.ErrStorageOperationTerminal)
 			current, err := s.StorageOperation(ctx, op.ID)
 			require.NoError(t, err)
 			assert.False(t, current.CancelRequested, "retry must preserve the finalizing evacuation's cancellation boundary")
@@ -199,7 +202,7 @@ func checkStorageOperationRejectsCancellationAfterTerminalState(t *testing.T, op
 	))
 
 	err = s.RequestStorageOperationCancel(t.Context(), created.ID)
-	require.ErrorIs(t, err, ErrStorageOperationTerminal)
+	require.ErrorIs(t, err, corestore.ErrStorageOperationTerminal)
 }
 
 func checkStorageOperationCleanupPersistsUntilCompleted(t *testing.T, open func(*testing.T) *Store) {
@@ -215,9 +218,9 @@ func checkStorageOperationCleanupPersistsUntilCompleted(t *testing.T, open func(
 		LooseHash:     packstore.Hash(fakeHash("e9")),
 		LooseEncoding: packstore.LooseEncodingRaw,
 	}
-	err = s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	err = s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		return recordStorageOperationCleanupTx(
-			t.Context(), tx, created.ID, s.primaryStoreID, []packstore.ObjectRef{ref},
+			t.Context(), tx, created.ID, s.PrimaryStoreID, []packstore.ObjectRef{ref},
 		)
 	})
 	require.NoError(t, err)
@@ -225,7 +228,7 @@ func checkStorageOperationCleanupPersistsUntilCompleted(t *testing.T, open func(
 	items, err := s.StorageOperationCleanups(t.Context(), created.ID)
 	require.NoError(t, err)
 	require.Equal(t, []StorageOperationCleanup{{
-		StoreID: s.primaryStoreID, Ref: ref,
+		StoreID: s.PrimaryStoreID, Ref: ref,
 	}}, items)
 	require.NoError(t, s.CompleteStorageOperationCleanup(
 		t.Context(), created.ID, items[0],
@@ -256,24 +259,24 @@ func checkPruneExpiredStorageOperationsPreservesPendingCleanup(t *testing.T, ope
 	atBoundary := createTerminal()
 	future := createTerminal()
 	protected := createTerminal()
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		UPDATE storage_operations
 		SET retention_until=CASE operation_id
 			WHEN $1 THEN $2 WHEN $3 THEN $4 WHEN $5 THEN $6 WHEN $7 THEN $8 END
 		WHERE operation_id IN ($9,$10,$11,$12)`,
-		expired.ID, now.Add(-time.Hour).Format(timestampLayout),
-		atBoundary.ID, now.Format(timestampLayout),
-		future.ID, now.Add(time.Hour).Format(timestampLayout),
-		protected.ID, now.Add(-time.Hour).Format(timestampLayout),
+		expired.ID, now.Add(-time.Hour).Format(corestore.TimestampLayout),
+		atBoundary.ID, now.Format(corestore.TimestampLayout),
+		future.ID, now.Add(time.Hour).Format(corestore.TimestampLayout),
+		protected.ID, now.Add(-time.Hour).Format(corestore.TimestampLayout),
 		expired.ID, atBoundary.ID, future.ID, protected.ID,
 	)
 	ref := packstore.ObjectRef{
 		LooseHash:     packstore.Hash(fakeHash("fb")),
 		LooseEncoding: packstore.LooseEncodingRaw,
 	}
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		return recordStorageOperationCleanupTx(
-			ctx, tx, protected.ID, s.primaryStoreID, []packstore.ObjectRef{ref},
+			ctx, tx, protected.ID, s.PrimaryStoreID, []packstore.ObjectRef{ref},
 		)
 	}))
 
@@ -281,20 +284,20 @@ func checkPruneExpiredStorageOperationsPreservesPendingCleanup(t *testing.T, ope
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), pruned)
 	_, err = s.StorageOperation(ctx, expired.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.StorageOperation(ctx, atBoundary.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.StorageOperation(ctx, future.ID)
 	require.NoError(t, err)
 	_, err = s.StorageOperation(ctx, protected.ID)
 	require.NoError(t, err)
 
 	require.NoError(t, s.CompleteStorageOperationCleanup(
-		ctx, protected.ID, StorageOperationCleanup{StoreID: s.primaryStoreID, Ref: ref},
+		ctx, protected.ID, StorageOperationCleanup{StoreID: s.PrimaryStoreID, Ref: ref},
 	))
 	pruned, err = s.PruneExpiredStorageOperations(ctx, now)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), pruned)
 	_, err = s.StorageOperation(ctx, protected.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }

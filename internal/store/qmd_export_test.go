@@ -7,6 +7,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestQMDExportSourcesListsOnlyLiveCurrentSanitizedMarkdown(t *testing.T) {
@@ -15,9 +18,9 @@ func TestQMDExportSourcesListsOnlyLiveCurrentSanitizedMarkdown(t *testing.T) {
 	profile := catalogProcessingProfile(t, false)
 	build := catalogRenditionBuild(s, profile)
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-	attachment := RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
-		BuildID: build.ID, Profile: profile, AttachedAt: nowRFC3339(),
+		BuildID: build.ID, Profile: profile, AttachedAt: corestore.NowRFC3339(),
 	}
 	require.NoError(t, publishAttachmentForTest(t, s, attachment))
 
@@ -58,7 +61,7 @@ func TestQMDExportSourcesOmitsTrashedCurrentHead(t *testing.T) {
 	profile := catalogProcessingProfile(t, false)
 	build := catalogRenditionBuild(s, profile)
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-	attachment := RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0], BuildID: build.ID, Profile: profile, AttachedAt: nowRFC3339()}
+	attachment := processingstore.RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0], BuildID: build.ID, Profile: profile, AttachedAt: corestore.NowRFC3339()}
 	require.NoError(t, publishAttachmentForTest(t, s, attachment))
 	file, err := s.NodeViewByPath(t.Context(), "/synthetic-source-a.pdf")
 	require.NoError(t, err)
@@ -77,11 +80,11 @@ func TestQMDExportSourcesKeepsSeparateProfilesAndEnforcesMembershipLimit(t *test
 	})
 	build := catalogRenditionBuild(s, first)
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-	for i, profile := range []ProcessingProfileRecord{first, second} {
-		attachment := RenditionAttachmentRecord{
+	for i, profile := range []processingstore.ProcessingProfileRecord{first, second} {
+		attachment := processingstore.RenditionAttachmentRecord{
 			ID:      []string{catalogAttachmentFirst, catalogAttachmentSecond}[i],
 			VaultID: s.VaultID(), ContentVersionID: versions[0], BuildID: build.ID,
-			Profile: profile, AttachedAt: nowRFC3339(),
+			Profile: profile, AttachedAt: corestore.NowRFC3339(),
 		}
 		require.NoError(t, publishAttachmentForTest(t, s, attachment))
 	}
@@ -103,13 +106,13 @@ func TestRevalidateQMDExportCandidatesRequiresExactLiveAttachment(t *testing.T) 
 	profile := catalogProcessingProfile(t, false)
 	build := catalogRenditionBuild(s, profile)
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-	attachment := RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0], BuildID: build.ID, Profile: profile, AttachedAt: nowRFC3339()}
+	attachment := processingstore.RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0], BuildID: build.ID, Profile: profile, AttachedAt: corestore.NowRFC3339()}
 	require.NoError(t, publishAttachmentForTest(t, s, attachment))
 	sources, err := s.QMDExportSources(t.Context(), 10)
 	require.NoError(t, err)
 	require.Len(t, sources, 1)
 
-	allowed, err := s.RevalidateQMDExportCandidates(t.Context(), sources, SearchOptions{})
+	allowed, err := s.RevalidateQMDExportCandidates(t.Context(), sources, querystore.SearchOptions{})
 	require.NoError(t, err)
 	require.Len(t, allowed, 1)
 	assert.Equal(t, sources[0].NodeID, allowed[0].NodeID)
@@ -118,21 +121,21 @@ func TestRevalidateQMDExportCandidatesRequiresExactLiveAttachment(t *testing.T) 
 	assert.Positive(t, allowed[0].NodeRevision)
 	assert.True(t, allowed[0].InScope)
 
-	excluded, err := s.RevalidateQMDExportCandidates(t.Context(), sources, SearchOptions{MIMEType: "text/plain"})
+	excluded, err := s.RevalidateQMDExportCandidates(t.Context(), sources, querystore.SearchOptions{MIMEType: "text/plain"})
 	require.NoError(t, err, "an out-of-scope live document is not stale authority")
 	require.Len(t, excluded, 1)
 	assert.False(t, excluded[0].InScope)
 
 	drifted := sources[0]
 	drifted.AttachmentID = "different-attachment"
-	_, err = s.RevalidateQMDExportCandidates(t.Context(), []QMDExportSource{drifted}, SearchOptions{MIMEType: "text/plain"})
-	require.ErrorIs(t, err, ErrQMDExportAuthorityStale)
+	_, err = s.RevalidateQMDExportCandidates(t.Context(), []processingstore.QMDExportSource{drifted}, querystore.SearchOptions{MIMEType: "text/plain"})
+	require.ErrorIs(t, err, processingstore.ErrQMDExportAuthorityStale)
 
 	file, err := s.NodeViewByPath(t.Context(), "/synthetic-source-a.pdf")
 	require.NoError(t, err)
 	mustTrash(t, s, file.Node.ID, file.Node.Revision)
-	_, err = s.RevalidateQMDExportCandidates(t.Context(), sources, SearchOptions{})
-	require.ErrorIs(t, err, ErrQMDExportAuthorityStale)
+	_, err = s.RevalidateQMDExportCandidates(t.Context(), sources, querystore.SearchOptions{})
+	require.ErrorIs(t, err, processingstore.ErrQMDExportAuthorityStale)
 }
 
 func TestRevalidateQMDExportCandidatesFiltersUnknownMIME(t *testing.T) {
@@ -142,14 +145,14 @@ func TestRevalidateQMDExportCandidatesFiltersUnknownMIME(t *testing.T) {
 	profile := catalogProcessingProfile(t, false)
 	build := catalogRenditionBuild(s, profile)
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-	require.NoError(t, publishAttachmentForTest(t, s, RenditionAttachmentRecord{
+	require.NoError(t, publishAttachmentForTest(t, s, processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: file.CurrentVersionID,
-		BuildID: build.ID, Profile: profile, AttachedAt: nowRFC3339(),
+		BuildID: build.ID, Profile: profile, AttachedAt: corestore.NowRFC3339(),
 	}))
 	sources, err := s.QMDExportSources(t.Context(), 10)
 	require.NoError(t, err)
 	require.Len(t, sources, 1)
-	live, err := s.RevalidateQMDExportCandidates(t.Context(), sources, SearchOptions{MIMEType: "application/pdf"})
+	live, err := s.RevalidateQMDExportCandidates(t.Context(), sources, querystore.SearchOptions{MIMEType: "application/pdf"})
 	require.NoError(t, err)
 	require.Len(t, live, 1)
 	assert.False(t, live[0].InScope)

@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func checkDocumentDateSearchPublishedEvent(t *testing.T, open func(*testing.T) *Store) {
@@ -30,7 +31,7 @@ func checkDocumentDateSearchPublishedEvent(t *testing.T, open func(*testing.T) *
 		require.True(t, ok)
 		record.Primaries = append(record.Primaries, primary)
 	}
-	_, err = s.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
+	_, err = s.PublishDocumentEvents(ctx, target, querystore.DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		text string
@@ -39,7 +40,7 @@ func checkDocumentDateSearchPublishedEvent(t *testing.T, open func(*testing.T) *
 		{"date:2020-03-04", true}, {"date:2020-03-05", false},
 	} {
 		compiled := compileFixtureQuery(t, s, tc.text, query.Filters{})
-		ids := compiledFixtureIDs(t, s.db, compiled, "")
+		ids := compiledFixtureIDs(t, s.DB, compiled, "")
 		if tc.want {
 			require.Equal(t, []int64{node.ID}, ids)
 		} else {
@@ -72,7 +73,7 @@ func checkDocumentDateAllDayEventMatchesSecondDay(t *testing.T, open func(*testi
 		require.True(t, ok)
 		record.Primaries = append(record.Primaries, primary)
 	}
-	_, err := s.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
+	_, err := s.PublishDocumentEvents(ctx, target, querystore.DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
 	require.NoError(t, err)
 	// Both days overlap the event, but their intersection is empty.
 	for _, text := range []string{
@@ -80,19 +81,19 @@ func checkDocumentDateAllDayEventMatchesSecondDay(t *testing.T, open func(*testi
 		"date:2026-03-09..2026-03-10 date:2026-03-11",
 	} {
 		compiled := compileFixtureQuery(t, s, text, query.Filters{})
-		require.Empty(t, compiledFixtureIDs(t, s.db, compiled, ""))
+		require.Empty(t, compiledFixtureIDs(t, s.DB, compiled, ""))
 	}
 	value, err := query.Parse([]byte(`{"syntax":"advanced","text":"date:2026-03-09..2026-03-10","filters":{"document_date":{"from":"2026-03-10","to":"2026-03-11"}}}`))
 	require.NoError(t, err)
-	intersection, err := compileQuery(ctx, value, queryResolver{q: s.db, postgres: s.postgresSchema != ""})
+	intersection, err := querystore.CompileQuery(ctx, value, querystore.QueryResolver{Q: s.DB, Postgres: s.PostgresSchema != ""})
 	require.NoError(t, err)
-	require.Equal(t, []int64{node.ID}, compiledFixtureIDs(t, s.db, intersection, ""))
+	require.Equal(t, []int64{node.ID}, compiledFixtureIDs(t, s.DB, intersection, ""))
 	compiled := compileFixtureQuery(t, s, "date:2026-03-10 date_precision:day", query.Filters{})
-	require.Equal(t, []int64{node.ID}, compiledFixtureIDs(t, s.db, compiled, ""))
+	require.Equal(t, []int64{node.ID}, compiledFixtureIDs(t, s.DB, compiled, ""))
 	compiled = compileFixtureQuery(t, s, "date_kind:ended date:2026-03-10", query.Filters{})
-	require.Empty(t, compiledFixtureIDs(t, s.db, compiled, ""))
+	require.Empty(t, compiledFixtureIDs(t, s.DB, compiled, ""))
 	compiled = compileFixtureQuery(t, s, "date_kind:ended date:2026-03-11", query.Filters{})
-	require.Equal(t, []int64{node.ID}, compiledFixtureIDs(t, s.db, compiled, ""))
+	require.Equal(t, []int64{node.ID}, compiledFixtureIDs(t, s.DB, compiled, ""))
 }
 
 func checkDocumentDateSortKeepsPendingFileLast(t *testing.T, open func(*testing.T) *Store) {
@@ -102,11 +103,11 @@ func checkDocumentDateSortKeepsPendingFileLast(t *testing.T, open func(*testing.
 	indexed := mustFile(t, s, s.RootID(), "indexed.txt", fakeHash("f1"), 1, "text/plain")
 	driveDocumentEventWorker(t, s)
 	pending := mustFile(t, s, s.RootID(), "pending.txt", fakeHash("f2"), 1, "text/plain")
-	service := NewQuerySnapshotService(s)
+	service := querystore.NewQuerySnapshotService(s.Query)
 	t.Cleanup(func() { require.NoError(t, service.Close()) })
 	for _, direction := range []string{"asc", "desc"} {
 		value := snapshotTestQuery(t, `{"sort":{"field":"document_date","direction":"`+direction+`"}}`)
-		page, err := service.Create(ctx, "owner", SnapshotRequest{Query: value})
+		page, err := service.Create(ctx, "owner", querystore.SnapshotRequest{Query: value})
 		require.NoError(t, err)
 		require.Len(t, page.Rows, 2)
 		require.Equal(t, indexed.ID, page.Rows[0].NodeID)
@@ -139,14 +140,14 @@ func TestDocumentDateScopeMatchesOneVisibleClaim(t *testing.T) {
 		require.True(t, ok)
 		record.Primaries = append(record.Primaries, primary)
 	}
-	_, err := s.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
+	_, err := s.PublishDocumentEvents(ctx, target, querystore.DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
 	require.NoError(t, err)
 	compiled := compileFixtureQuery(t, s, "date_kind:authored date:2019-03-04", query.Filters{})
-	require.Empty(t, compiledFixtureIDs(t, s.db, compiled, ""))
+	require.Empty(t, compiledFixtureIDs(t, s.DB, compiled, ""))
 	compiled = compileFixtureQuery(t, s, "date_kind:authored date:2020-03-04 date_precision:day", query.Filters{})
-	require.Equal(t, []int64{node.ID}, compiledFixtureIDs(t, s.db, compiled, ""))
+	require.Equal(t, []int64{node.ID}, compiledFixtureIDs(t, s.DB, compiled, ""))
 	compiled = compileFixtureQuery(t, s, "date_kind:authored date:2020-03-04 date_precision:coarse", query.Filters{})
-	require.Empty(t, compiledFixtureIDs(t, s.db, compiled, ""))
+	require.Empty(t, compiledFixtureIDs(t, s.DB, compiled, ""))
 	// All kinds in the AND scope are alternatives, whether selected in the
 	// structured filter or written in the expression. A range still has to
 	// match one visible claim of a selected kind.
@@ -154,20 +155,20 @@ func TestDocumentDateScopeMatchesOneVisibleClaim(t *testing.T) {
 		From: "2020-03-04", To: "2020-03-04", Kinds: []string{"created"},
 	}}
 	compiled = compileFixtureQuery(t, s, "date:2020-03-04", filter)
-	require.Empty(t, compiledFixtureIDs(t, s.db, compiled, ""))
+	require.Empty(t, compiledFixtureIDs(t, s.DB, compiled, ""))
 	for _, text := range []string{
 		"date_kind:authored date:2020-03-04",
 		"date_kind:created date_kind:authored date:2020-03-04",
 		"date_kind:authored date_kind:authored date:2020-03-04",
 	} {
 		compiled = compileFixtureQuery(t, s, text, filter)
-		require.Equal(t, []int64{node.ID}, compiledFixtureIDs(t, s.db, compiled, ""))
+		require.Equal(t, []int64{node.ID}, compiledFixtureIDs(t, s.DB, compiled, ""))
 	}
 	filter.DocumentDate.Kinds = []string{"created", "authored"}
 	compiled = compileFixtureQuery(t, s, "date:2020-03-04", filter)
-	require.Equal(t, []int64{node.ID}, compiledFixtureIDs(t, s.db, compiled, ""))
+	require.Equal(t, []int64{node.ID}, compiledFixtureIDs(t, s.DB, compiled, ""))
 	compiled = compileFixtureQuery(t, s, "date_kind:modified date:2020-03-04 date:2020-03-05", query.Filters{})
-	require.Empty(t, compiledFixtureIDs(t, s.db, compiled, ""))
+	require.Empty(t, compiledFixtureIDs(t, s.DB, compiled, ""))
 	compiled = compileFixtureQuery(t, s, "date_kind:modified date:2020-03-04..2020-03-07 date:2020-03-05", query.Filters{})
-	require.Equal(t, []int64{node.ID}, compiledFixtureIDs(t, s.db, compiled, ""))
+	require.Equal(t, []int64{node.ID}, compiledFixtureIDs(t, s.DB, compiled, ""))
 }

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 // BenchmarkMailboxJobs measures complete history pages, excluding fixture writes.
@@ -20,28 +21,28 @@ func BenchmarkMailboxJobs(b *testing.B) {
 				ctx := b.Context()
 				hash := fmt.Sprintf("%064x", 1)
 				mustFile(b, s, s.RootID(), "source.mbox", hash, 128, "application/mbox")
-				container, err := s.BeginMailboxContainer(ctx, MailboxContainerRequest{
+				container, err := s.BeginMailboxContainer(ctx, productionstore.MailboxContainerRequest{
 					ID: "source", Owner: "synthetic-owner", SHA256: hash, Size: 128, Format: "mbox",
 				})
 				require.NoError(b, err)
 				require.NoError(b, s.PutMailboxChunk(ctx, container.Owner, container.ID,
-					MailboxChunk{SHA256: hash, Size: 128}))
+					productionstore.MailboxChunk{SHA256: hash, Size: 128}))
 				_, err = s.SealMailboxContainer(ctx, container.Owner, container.ID, hash, 128)
 				require.NoError(b, err)
 				hashes := make([]string, entries)
 				for i := range hashes {
 					hashes[i] = fmt.Sprintf("%064x", i+1)
 				}
-				require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+				require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 					for i := range jobs {
-						job := MailboxJob{
+						job := productionstore.MailboxJob{
 							ID: fmt.Sprintf("job-%06d", i), ContainerID: container.ID, ContainerSHA256: hash,
-							Settings: MailboxSettings{Recipe: mailboxRecipe(), Dialect: "mboxrd", DestinationID: s.RootID()},
+							Settings: productionstore.MailboxSettings{Recipe: productionstore.MailboxRecipe(), Dialect: "mboxrd", DestinationID: s.RootID()},
 							Owner:    container.Owner, State: "complete", ScannedTail: true, EntryHashes: hashes,
 							CollectionID: fmt.Sprintf("%08x-1111-4111-8111-111111111111", i+1),
 							StartedAt:    "2026-01-01T00:00:00.000000000Z",
 						}
-						if err := saveMailboxJob(ctx, tx, job, true, false); err != nil {
+						if err := productionstore.SaveMailboxJob(ctx, tx, job, true, false); err != nil {
 							return err
 						}
 					}

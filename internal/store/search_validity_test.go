@@ -6,7 +6,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pgtest"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store/pgschema"
 )
 
@@ -38,7 +40,7 @@ func checkSearchValiditySnapshotPostgres(t *testing.T) {
 	_, err := setup.ExecContext(ctx, `INSERT INTO documents.node_supersessions(successor_node_id,predecessor_node_id,note,recorded_at) VALUES($1,$2,'','2025-01-01T00:00:00Z')`, next.ID, old.ID)
 	require.NoError(t, err)
 
-	conn, err := s.db.Conn(ctx)
+	conn, err := s.DB.Conn(ctx)
 	require.NoError(t, err)
 	var config *pgx.ConnConfig
 	err = conn.Raw(func(driverConn any) error {
@@ -57,13 +59,13 @@ func checkSearchValiditySnapshotPostgres(t *testing.T) {
 	}}
 	readDB := stdlib.OpenDB(*config)
 	t.Cleanup(func() { require.NoError(t, readDB.Close()) })
-	reader := &Store{db: readDB, rootID: s.rootID, postgresSchema: s.postgresSchema}
-	filter := SearchOptions{UnderNodeID: scope.ID}
+	reader := New(&corestore.Core{DB: readDB, Root: s.Root, PostgresSchema: s.PostgresSchema})
+	filter := querystore.SearchOptions{UnderNodeID: scope.ID}
 	got, err := reader.SearchResultValidity(ctx, filter, []int64{old.ID})
 	require.NoError(t, moveErr)
 	require.Equal(t, "/new.txt", movedPath)
 	require.NoError(t, err)
-	require.Equal(t, []SearchValiditySuccessor{{NodeID: next.ID, Path: "/leases/new.txt"}}, got[old.ID].Successors)
+	require.Equal(t, []querystore.SearchValiditySuccessor{{NodeID: next.ID, Path: "/leases/new.txt"}}, got[old.ID].Successors)
 }
 
 func checkSearchValidity(t *testing.T, s *Store, seed func(int64, int64)) {
@@ -81,13 +83,13 @@ func checkSearchValidity(t *testing.T, s *Store, seed func(int64, int64)) {
 		require.NoError(t, err)
 	}
 	ids := []int64{old.ID, next.ID}
-	got, err := s.SearchResultValidity(ctx, SearchOptions{}, ids)
+	got, err := s.SearchResultValidity(ctx, querystore.SearchOptions{}, ids)
 	require.NoError(t, err)
 	require.True(t, got[old.ID].Declared)
-	require.Equal(t, []SearchValiditySuccessor{{NodeID: next.ID, Path: "/new.txt", EffectiveFrom: "2025-01-01"}}, got[old.ID].Successors)
+	require.Equal(t, []querystore.SearchValiditySuccessor{{NodeID: next.ID, Path: "/new.txt", EffectiveFrom: "2025-01-01"}}, got[old.ID].Successors)
 	require.True(t, got[next.ID].Declared)
 	require.Equal(t, "2025-01-01", got[next.ID].Window.From)
-	for _, filter := range []SearchOptions{{ContentVersionIDs: []string{old.CurrentVersionID}}, {UnderNodeID: scope.ID}} {
+	for _, filter := range []querystore.SearchOptions{{ContentVersionIDs: []string{old.CurrentVersionID}}, {UnderNodeID: scope.ID}} {
 		got, err = s.SearchResultValidity(ctx, filter, ids)
 		require.NoError(t, err)
 		require.Len(t, got, 1)
@@ -96,7 +98,7 @@ func checkSearchValidity(t *testing.T, s *Store, seed func(int64, int64)) {
 	}
 	next = mustNode(t, s, next.ID)
 	mustTrash(t, s, next.ID, next.Revision)
-	got, err = s.SearchResultValidity(ctx, SearchOptions{}, ids)
+	got, err = s.SearchResultValidity(ctx, querystore.SearchOptions{}, ids)
 	require.NoError(t, err)
 	require.Empty(t, got[old.ID].Successors)
 }

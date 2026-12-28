@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/emailmime"
 	"go.kenn.io/docbank/internal/home"
@@ -39,13 +40,14 @@ import (
 	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/pdfstamp"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/telemetry"
 )
 
 var (
 	PrepareReleasedSchemaUpgradeFunc = func(ctx context.Context, path string) error {
-		return store.PrepareReleasedSchemaUpgrade(ctx, path, store.DefaultSQLiteDriver())
+		return store.PrepareReleasedSchemaUpgrade(ctx, path, corestore.DefaultSQLiteDriver())
 	}
 	inspectReleasedSchemaUpgradeFunc = store.InspectReleasedSchemaUpgrade
 )
@@ -660,7 +662,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 				return nil, 0, err
 			}
 			if container.Format != "zip" || container.State != "sealed" {
-				return nil, 0, store.ErrMailboxConflict
+				return nil, 0, corestore.ErrMailboxConflict
 			}
 			reader, err := packageMailbox.ReaderAt(ctx, container)
 			return reader, container.Size, err
@@ -787,11 +789,11 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	); err != nil {
 		return nil, err
 	}
-	mediaContinuations := &processing.Backfill[store.MediaPublicationReceipt]{
+	mediaContinuations := &processing.Backfill[processingstore.MediaPublicationReceipt]{
 		Name: "media-continuations", Page: 50, IdleDelay: time.Second,
 		WriteRevision: s.WriteRevision,
 		List:          processingService.MediaProcessingTargets,
-		Key:           func(receipt store.MediaPublicationReceipt) string { return receipt.OperationID },
+		Key:           func(receipt processingstore.MediaPublicationReceipt) string { return receipt.OperationID },
 		Process:       processingService.ContinueMediaProcessing,
 		Logger:        logger,
 	}
@@ -846,7 +848,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			Mutate:    operationGate.MutateContext,
 			Retryable: vectorIndexRetryPolicy(),
 			Transient: vectorIndexTransientError(s.SQLiteDriver().IsBusy),
-			ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+			ReadVectorSet: func(ctx context.Context, member processingstore.VectorIndexMember) ([]byte, error) {
 				return s.ReadVectorIndexVectorSet(ctx, blobs, member)
 			},
 			Catalog: s, Owner: "daemon-vector-index-worker", BuildLease: 30 * time.Minute,

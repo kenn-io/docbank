@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -26,14 +27,14 @@ func checkProvenancePhotoEffectsPostgres(t *testing.T) {
 	target := openPostgresStore(t, owner, login)
 	tables := append(append([]string{}, postgresEnrollmentCatalogs...), "blob_locations", "blob_packs", "blob_pack_entries", "photo_source_claims", "photo_timeline", "document_event_dirty")
 	copyStoreCatalogFixture(t, source, setup, tables)
-	target.primaryStoreID = source.primaryStoreID
+	target.PrimaryStoreID = source.PrimaryStoreID
 	type projection struct {
 		Path, Mtime, Day, Folder string
 		Dirty, Queued            int
 	}
 	read := func(s *Store) projection {
 		var p projection
-		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COALESCE(c.original_path,''),c.original_mtime,t.day,COALESCE(t.folder_key,''),
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COALESCE(c.original_path,''),c.original_mtime,t.day,COALESCE(t.folder_key,''),
    (SELECT revision FROM document_event_dirty WHERE content_version_id=$1),
    (SELECT count(*) FROM photo_xmp_unsettled)
    FROM photo_files f JOIN photo_source_claims c ON c.file_id=f.file_id JOIN photo_timeline t ON t.file_id=f.file_id
@@ -42,13 +43,13 @@ func checkProvenancePhotoEffectsPostgres(t *testing.T) {
 	}
 	before := read(source)
 	require.Equal(t, before, read(target))
-	var corrected [2]ProvenanceAppendResult
+	var corrected [2]corestore.ProvenanceAppendResult
 	for i, s := range []*Store{source, target} {
-		corrected[i], err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{NodeID: node.ID, IfRevision: node.Revision,
+		corrected[i], err = s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{NodeID: node.ID, IfRevision: node.Revision,
 			SourceKind: "agent", SourceDescription: "Corrected date", OriginalPath: "/corrected/photo.jpg", OriginalMTime: new("2024-02-03T10:00:00Z"), Supersedes: &bindings[0].ProvenanceIdentity})
 		require.NoError(t, err)
-		_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{NodeID: node.ID, IfRevision: corrected[i].Node.Revision, SourceKind: "agent", SourceDescription: "Duplicate correction", OriginalPath: "/wrong/photo.jpg", Supersedes: &bindings[0].ProvenanceIdentity})
-		require.ErrorIs(t, err, ErrProvenanceMismatch)
+		_, err = s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{NodeID: node.ID, IfRevision: corrected[i].Node.Revision, SourceKind: "agent", SourceDescription: "Duplicate correction", OriginalPath: "/wrong/photo.jpg", Supersedes: &bindings[0].ProvenanceIdentity})
+		require.ErrorIs(t, err, corestore.ErrProvenanceMismatch)
 		page, err := s.NodeProvenance(ctx, node.ID, 1, 1)
 		require.NoError(t, err)
 		require.Equal(t, 2, page.Total)
@@ -66,8 +67,8 @@ func checkProvenancePhotoEffectsPostgres(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, changed)
 		require.Equal(t, node.CurrentVersionID, receipt.Node.CurrentVersionID)
-		require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-			high, err := s.auditNodeSequence(ctx, tx)
+		require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+			high, err := s.AuditNodeSequence(ctx, tx)
 			if err != nil {
 				return err
 			}
@@ -96,11 +97,11 @@ func checkProvenanceInvalidationPostgres(t *testing.T) {
 	tables := append(append([]string{}, postgresEnrollmentCatalogs...), "blob_locations", "blob_packs", "blob_pack_entries",
 		"document_event_state", "document_event_generations", "document_event_heads", "document_events", "document_event_actors", "document_event_primaries", "document_event_dirty")
 	copyStoreCatalogFixture(t, source, setup, tables)
-	target.primaryStoreID = source.primaryStoreID
+	target.PrimaryStoreID = source.PrimaryStoreID
 	type projection struct{ EventHeads, Generations, Events, Actors, Primaries, PeopleHeads, People, EventEpoch, PeopleEpoch, Dirty, Facts int }
 	read := func(s *Store) projection {
 		var p projection
-		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT
    (SELECT count(*) FROM document_event_heads),(SELECT count(*) FROM document_event_generations),
    (SELECT count(*) FROM document_events),(SELECT count(*) FROM document_event_actors),(SELECT count(*) FROM document_event_primaries),
    (SELECT count(*) FROM document_people_heads),(SELECT count(*) FROM document_people),
@@ -124,7 +125,7 @@ func checkProvenanceInvalidationPostgres(t *testing.T) {
 	}
 	// Fail after heads and people have been removed, before dirty-state publication.
 	var role string
-	require.NoError(t, target.db.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
+	require.NoError(t, target.DB.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
 	quotedRole := pgx.Identifier{role}.Sanitize()
 	_, err = setup.ExecContext(ctx, "REVOKE INSERT ON documents.document_event_dirty FROM "+quotedRole)
 	require.NoError(t, err)
@@ -167,7 +168,7 @@ func checkImportReadSnapshotsPostgres(t *testing.T) {
 			}
 			before, err := read(s)
 			require.NoError(t, err)
-			conn, err := s.db.Conn(ctx)
+			conn, err := s.DB.Conn(ctx)
 			require.NoError(t, err)
 			var config *pgx.ConnConfig
 			err = conn.Raw(func(driverConn any) error {
@@ -180,14 +181,14 @@ func checkImportReadSnapshotsPostgres(t *testing.T) {
 			require.NoError(t, err)
 			config.Tracer = &afterFirstSelect{run: func() {
 				mustMove(t, s, node.ID, s.RootID(), "renamed.txt", node.Revision)
-				_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{NodeID: node.ID, IfRevision: UnconditionalRev, SourceKind: "agent", SourceDescription: "New fact", OriginalPath: "new-source"})
+				_, err = s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{NodeID: node.ID, IfRevision: corestore.UnconditionalRev, SourceKind: "agent", SourceDescription: "New fact", OriginalPath: "new-source"})
 				require.NoError(t, err)
 				_, err = s.IngestFileExact(ctx, run, s.RootID(), "second.txt", fakeHash("f2"), 8, "text/plain", "/source/second.txt", "")
 				require.NoError(t, err)
 			}}
 			db := stdlib.OpenDB(*config)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
-			snapshot := &Store{db: db, rootID: s.rootID, postgresSchema: s.postgresSchema}
+			snapshot := New(&corestore.Core{DB: db, Root: s.Root, PostgresSchema: s.PostgresSchema})
 			during, err := read(snapshot)
 			require.NoError(t, err)
 			require.Equal(t, before, during)
@@ -210,20 +211,20 @@ func checkProvenanceRequeuesPhotoExportPostgres(t *testing.T) {
 			target := openPostgresStore(t, owner, login)
 			tables := append(append([]string{}, postgresEnrollmentCatalogs...), "blob_locations", "blob_packs", "blob_pack_entries", "photo_source_claims", "photo_timeline")
 			copyStoreCatalogFixture(t, source, setup, tables)
-			target.primaryStoreID = source.primaryStoreID
+			target.PrimaryStoreID = source.PrimaryStoreID
 			ctx := t.Context()
 			for _, s := range []*Store{source, target} {
 				node := mustNode(t, s, raw.NodeID)
 				var err error
 				if operation == "append" {
-					_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent", SourceDescription: "Photo evidence", OriginalPath: "opaque-reference"})
+					_, err = s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent", SourceDescription: "Photo evidence", OriginalPath: "opaque-reference"})
 				} else {
 					run := mustIngestRun(t, s, "cli", "Photo observation")
 					_, _, err = s.ReplaceContentForIngest(ctx, run, node.ID, node.Revision, node.BlobHash, node.Size, node.MimeType, "/source/photo.cr2", "")
 				}
 				require.NoError(t, err)
 				var queued int
-				require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM photo_xmp_unsettled WHERE asset_id=$1`, asset.ID).Scan(&queued))
+				require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM photo_xmp_unsettled WHERE asset_id=$1`, asset.ID).Scan(&queued))
 				require.Equal(t, 1, queued, "changing provenance must requeue a previously settled asset")
 			}
 		})

@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -27,7 +29,7 @@ func BenchmarkQuerySnapshotScale(b *testing.B) {
 	value := snapshotTestQuery(b, `{}`)
 	seeded := 0
 	b.Logf("host go=%s os=%s arch=%s cpus=%d sqlite_driver=%T", runtime.Version(), runtime.GOOS,
-		runtime.GOARCH, runtime.NumCPU(), s.driver)
+		runtime.GOARCH, runtime.NumCPU(), s.Driver)
 	b.Logf("fixture source_count=%d mime_type=text/plain batch_size=1000 source_size_min=100 source_size_max=%d generation=native provenance=canonical",
 		sourceCount, 100+sourceCount-1)
 	for _, target := range []int{25000, 118000} {
@@ -38,24 +40,24 @@ func BenchmarkQuerySnapshotScale(b *testing.B) {
 			defer stopProfile()
 			for seeded < target {
 				batchEnd := min(seeded+1000, target)
-				require.NoError(b, s.withStorageTx(b.Context(), func(tx *sql.Tx) error {
-					if _, err := s.ensureIngestRunTx(b.Context(), tx, run); err != nil {
+				require.NoError(b, s.WithStorageTx(b.Context(), func(tx *sql.Tx) error {
+					if _, err := s.EnsureIngestRunTx(b.Context(), tx, run); err != nil {
 						return err
 					}
 					for index := seeded; index < batchEnd; index++ {
 						name := fmt.Sprintf("synthetic-snapshot-%06d.txt", index)
 						source := index % sourceCount
 						hash := hashes[source]
-						node, _, err := s.createFileTx(b.Context(), tx, s.RootID(), name, hash,
+						node, _, err := s.CreateFileTx(b.Context(), tx, s.RootID(), name, hash,
 							int64(100+source), "text/plain")
 						if err != nil {
 							return err
 						}
-						fact := metadataProvenance{
+						fact := corestore.MetadataProvenance{
 							Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: run.ID(),
 							OriginalPath: "/synthetic/" + name,
 						}
-						identity, err := provenanceIdentity(fact)
+						identity, err := corestore.ProvenanceIdentity(fact)
 						if err != nil {
 							return err
 						}
@@ -78,16 +80,16 @@ func BenchmarkQuerySnapshotScale(b *testing.B) {
 		b.Logf("seed target=%d added=%d elapsed=%s", target, added, time.Since(seedStarted))
 		b.Run(fmt.Sprintf("members=%d/materialize", target), func(b *testing.B) {
 			for b.Loop() {
-				projection, err := s.MaterializeQuerySnapshot(b.Context(), SnapshotRequest{Query: value})
+				projection, err := s.MaterializeQuerySnapshot(b.Context(), querystore.SnapshotRequest{Query: value})
 				require.NoError(b, err)
 				assert.Equal(b, int64(target), projection.Total)
 				assert.Len(b, projection.MemberHash, 64)
 				assert.Positive(b, projection.SerializedBytes)
-				assert.LessOrEqual(b, projection.SerializedBytes, querySnapshotMaxBytes)
+				assert.LessOrEqual(b, projection.SerializedBytes, querystore.QuerySnapshotMaxBytes)
 			}
 		})
 		b.Run(fmt.Sprintf("members=%d/all_facets", target), func(b *testing.B) {
-			req := SnapshotRequest{
+			req := querystore.SnapshotRequest{
 				Query: value,
 				Facets: []string{
 					"collections", "tags", "media_family", "extension", "modified", "size",
@@ -112,8 +114,8 @@ func BenchmarkQuerySnapshotScale(b *testing.B) {
 		})
 		b.Run(fmt.Sprintf("members=%d/cache_create_and_page", target), func(b *testing.B) {
 			for b.Loop() {
-				service := NewQuerySnapshotService(s)
-				first, err := service.Create(b.Context(), "synthetic-scale-owner", SnapshotRequest{
+				service := querystore.NewQuerySnapshotService(s.Query)
+				first, err := service.Create(b.Context(), "synthetic-scale-owner", querystore.SnapshotRequest{
 					Query: value, PageSize: 250,
 				})
 				require.NoError(b, err)

@@ -6,6 +6,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestTrashEmptyRetainsMailboxReceiptsAndDeletesUnrelatedRoots(t *testing.T) {
@@ -21,12 +25,12 @@ func TestTrashEmptyRetainsMailboxReceiptsAndDeletesUnrelatedRoots(t *testing.T) 
 			fixture := newEmailFixture(t, s, "seed.eml")
 			source := mustVersion(t, s, fixture.publication.ContentVersionID)
 			folder := mustDir(t, s, s.RootID(), "mail")
-			require.NoError(t, s.RegisterMailboxArchive(ctx, MailboxArchive{
+			require.NoError(t, s.RegisterMailboxArchive(ctx, productionstore.MailboxArchive{
 				ID: "synthetic-mailbox", Owner: "operator", Description: "Synthetic mailbox",
 			}))
 			ingest := mustIngestRun(t, s, "mailbox", "Synthetic mailbox transfer")
-			publication := MailboxTransferPublication{Owner: "operator", Run: ingest, Email: fixture.publication,
-				Request: MailboxTransferRequest{ArchiveID: "synthetic-mailbox", Reference: "message-1",
+			publication := productionstore.MailboxTransferPublication{Owner: "operator", Run: ingest, Email: fixture.publication,
+				Request: productionstore.MailboxTransferRequest{ArchiveID: "synthetic-mailbox", Reference: "message-1",
 					SHA256: source.BlobHash, Size: source.Size, Settings: "settings-v1",
 					DestinationID: folder.ID, Name: "message.eml"}}
 			receipt, err := s.PublishMailboxTransfer(ctx, publication)
@@ -36,9 +40,9 @@ func TestTrashEmptyRetainsMailboxReceiptsAndDeletesUnrelatedRoots(t *testing.T) 
 			require.Len(t, children.Relations, 1)
 			child := children.Relations[0].Child
 			require.NotNil(t, child)
-			require.ErrorIs(t, s.RemoveEmailDocumentPublication(ctx, children.OperationID, children.RequestDigest), ErrMailboxConflict)
-			_, err = s.PurgeDerivatives(ctx, PurgeRequest{ContentVersionIDs: []string{receipt.Target.VersionID}})
-			require.ErrorIs(t, err, ErrEmailDocumentConflict)
+			require.ErrorIs(t, s.RemoveEmailDocumentPublication(ctx, children.OperationID, children.RequestDigest), corestore.ErrMailboxConflict)
+			_, err = s.PurgeDerivatives(ctx, processingstore.PurgeRequest{ContentVersionIDs: []string{receipt.Target.VersionID}})
+			require.ErrorIs(t, err, processingstore.ErrEmailDocumentConflict)
 			require.ErrorContains(t, err, "mailbox import receipt")
 			assert.NotContains(t, err.Error(), "docbank email-documents release")
 			retained := []int64{receipt.Target.NodeID, child.NodeID}
@@ -46,10 +50,10 @@ func TestTrashEmptyRetainsMailboxReceiptsAndDeletesUnrelatedRoots(t *testing.T) 
 				retained = []int64{folder.ID}
 			}
 			for _, id := range retained {
-				mustTrash(t, s, id, UnconditionalRev)
+				mustTrash(t, s, id, corestore.UnconditionalRev)
 			}
 			unrelated := mustFile(t, s, s.RootID(), "unrelated.txt", fakeHash("aa"), 1, "text/plain")
-			mustTrash(t, s, unrelated.ID, UnconditionalRev)
+			mustTrash(t, s, unrelated.ID, corestore.UnconditionalRev)
 			preview, err := s.TrashEmpty(ctx, 0, false)
 			require.NoError(t, err)
 			assert.Equal(t, int64(1), preview.Candidates)
@@ -60,12 +64,12 @@ func TestTrashEmptyRetainsMailboxReceiptsAndDeletesUnrelatedRoots(t *testing.T) 
 			require.NoError(t, err)
 			require.Equal(t, int64(1), run.Deleted)
 			_, err = s.NodeByID(ctx, unrelated.ID)
-			require.ErrorIs(t, err, ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			for _, id := range []int64{receipt.Target.NodeID, child.NodeID} {
 				node := mustNode(t, s, id)
 				require.NotNil(t, node.TrashedAt)
 			}
-			_, err = s.PurgeDerivatives(ctx, PurgeRequest{All: true})
+			_, err = s.PurgeDerivatives(ctx, processingstore.PurgeRequest{All: true})
 			require.NoError(t, err)
 			unreachable, err := s.UnreachableBlobs(ctx)
 			require.NoError(t, err)
@@ -97,11 +101,11 @@ func TestMailboxRetainedTrashAllowsBoundedProgress(t *testing.T) {
 			ctx := t.Context()
 			f := newEmailFixture(t, s, "seed.eml")
 			dir := mustDir(t, s, s.RootID(), "imported")
-			require.NoError(t, s.RegisterMailboxArchive(ctx, MailboxArchive{ID: "synthetic-trash", Owner: "owner", Description: "Synthetic transfer"}))
+			require.NoError(t, s.RegisterMailboxArchive(ctx, productionstore.MailboxArchive{ID: "synthetic-trash", Owner: "owner", Description: "Synthetic transfer"}))
 			run := mustIngestRun(t, s, "mailbox", "Synthetic transfer")
-			source, err := emailVersion(ctx, s.db, f.publication.ContentVersionID)
+			source, err := photostore.EmailVersion(ctx, s.DB, f.publication.ContentVersionID)
 			require.NoError(t, err)
-			publication := MailboxTransferPublication{Owner: "owner", Run: run, Request: MailboxTransferRequest{ArchiveID: "synthetic-trash", Reference: "message-1", SHA256: source.BlobHash, Size: source.Size, Settings: "settings-v1", DestinationID: dir.ID, Name: "message.eml"}, Email: f.publication}
+			publication := productionstore.MailboxTransferPublication{Owner: "owner", Run: run, Request: productionstore.MailboxTransferRequest{ArchiveID: "synthetic-trash", Reference: "message-1", SHA256: source.BlobHash, Size: source.Size, Settings: "settings-v1", DestinationID: dir.ID, Name: "message.eml"}, Email: f.publication}
 			receipt, err := s.PublishMailboxTransfer(ctx, publication)
 			require.NoError(t, err)
 			attachments, err := s.EmailDocumentPublication(ctx, receipt.DocumentPublicationID)
@@ -115,11 +119,11 @@ func TestMailboxRetainedTrashAllowsBoundedProgress(t *testing.T) {
 			case "directory":
 				retainedID = dir.ID
 			}
-			mustTrash(t, s, retainedID, UnconditionalRev)
+			mustTrash(t, s, retainedID, corestore.UnconditionalRev)
 			var disposable []int64
 			for _, name := range []string{"discard-one", "discard-two"} {
 				node := mustFile(t, s, s.RootID(), name, fakeHash("ab"), 1, "text/plain")
-				mustTrash(t, s, node.ID, UnconditionalRev)
+				mustTrash(t, s, node.ID, corestore.UnconditionalRev)
 				disposable = append(disposable, node.ID)
 			}
 			dry, err := s.TrashEmptyBounded(ctx, 0, 1, false)
@@ -135,7 +139,7 @@ func TestMailboxRetainedTrashAllowsBoundedProgress(t *testing.T) {
 				require.EqualValues(t, 1, result.Retained)
 				require.Equal(t, i == 0, result.More)
 				_, err = s.NodeByID(ctx, id)
-				require.ErrorIs(t, err, ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 			}
 			result, err := s.TrashEmpty(ctx, 0, true)
 			require.NoError(t, err)

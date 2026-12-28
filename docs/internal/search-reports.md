@@ -11,9 +11,9 @@ owns the inspection workflow.
 | Concern | Owner |
 | --- | --- |
 | Request normalization, dates, counts, and packet verification | `report/` |
-| Current-version capture and retained family evidence | `internal/store/term_report_frame.go`, `term_report_families.go` |
+| Current-version capture and retained family evidence | `internal/querystore/term_report_frame.go`, `term_report_families.go` |
 | Captured text, date extraction, report lifetime and revisions | `internal/reporting/` |
-| Durable request/summary receipts and metadata transfer | `internal/store/term_report_history.go` |
+| Durable request/summary receipts and metadata transfer | `internal/querystore/term_report_history.go` |
 | HTTP ownership, admission, and history persistence | `internal/api/routes_term_reports.go` |
 | Summary-bound download verification | `internal/daemonconn/term_report_download.go` |
 | CLI recovery and local publication | `cmd/docbank/report*.go` |

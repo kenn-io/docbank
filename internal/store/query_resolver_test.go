@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 // These tests fail if lookups use display text as identity, discard revisions,
@@ -19,10 +20,10 @@ func TestQueryResolverStableReferences(t *testing.T) {
 	run := createCollectionRun(t, s, "synthetic.txt", "a1")
 	label, err := s.SetCollectionLabel(ctx, run.ID(), 1, new("Café documents"))
 	require.NoError(t, err)
-	saved, err := s.CreateSavedQuery(ctx, "Café query", "", SavedQueryKindQuery,
+	saved, err := s.CreateSavedQuery(ctx, "Café query", "", querystore.SavedQueryKindQuery,
 		[]byte(`{"text":"alpha OR beta","syntax":"advanced","filters":{"size_min":7}}`))
 	require.NoError(t, err)
-	r := queryResolver{q: s.db}
+	r := querystore.QueryResolver{Q: s.DB}
 	for _, test := range []struct {
 		kind     query.ReferenceKind
 		name, id string
@@ -54,7 +55,7 @@ func TestQueryResolverCollectionEligibilityAndSavedKind(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	r := queryResolver{q: s.db}
+	r := querystore.QueryResolver{Q: s.DB}
 	empty := mustIngestRun(t, s, "cli", "Synthetic empty run")
 	_, err := r.Resolve(ctx, query.ReferenceCollection, empty.ID(), true)
 	require.ErrorIs(t, err, query.ErrUnknownReference)
@@ -62,7 +63,7 @@ func TestQueryResolverCollectionEligibilityAndSavedKind(t *testing.T) {
 	got, err := r.Resolve(ctx, query.ReferenceCollection, active.ID(), true)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), got.Dependency.Revision)
-	highlight, err := s.CreateSavedQuery(ctx, "Literal marks", "", SavedQueryKindHighlightSet, []byte(savedHighlightPayload))
+	highlight, err := s.CreateSavedQuery(ctx, "Literal marks", "", querystore.SavedQueryKindHighlightSet, []byte(savedHighlightPayload))
 	require.NoError(t, err)
 	_, err = r.Resolve(ctx, query.ReferenceSaved, highlight.ID, true)
 	require.ErrorIs(t, err, query.ErrUnknownReference)
@@ -72,9 +73,9 @@ func TestQueryResolverUsesSuppliedReadSnapshotAndPreservesBackendErrors(t *testi
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	saved, err := s.CreateSavedQuery(ctx, "Original", "", SavedQueryKindQuery, []byte(`{"text":"alpha"}`))
+	saved, err := s.CreateSavedQuery(ctx, "Original", "", querystore.SavedQueryKindQuery, []byte(`{"text":"alpha"}`))
 	require.NoError(t, err)
-	conn, err := s.db.Conn(ctx)
+	conn, err := s.DB.Conn(ctx)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
@@ -83,15 +84,15 @@ func TestQueryResolverUsesSuppliedReadSnapshotAndPreservesBackendErrors(t *testi
 	// Store mutations default to IMMEDIATE; match the generation reader's
 	// explicit DEFERRED transaction so a writer can advance concurrently.
 	mustExec(t, conn, "BEGIN DEFERRED")
-	r := queryResolver{q: conn}
+	r := querystore.QueryResolver{Q: conn}
 	first, err := r.Resolve(ctx, query.ReferenceSaved, "Original", false)
 	require.NoError(t, err)
-	_, err = s.UpdateSavedQuery(ctx, saved.ID, saved.Revision, SavedQueryPatch{Name: new("Renamed")})
+	_, err = s.UpdateSavedQuery(ctx, saved.ID, saved.Revision, querystore.SavedQueryPatch{Name: new("Renamed")})
 	require.NoError(t, err)
 	second, err := r.Resolve(ctx, query.ReferenceSaved, "Original", false)
 	require.NoError(t, err)
 	require.Equal(t, first, second)
-	_, err = (queryResolver{q: s.db}).Resolve(ctx, query.ReferenceSaved, "Original", false)
+	_, err = (querystore.QueryResolver{Q: s.DB}).Resolve(ctx, query.ReferenceSaved, "Original", false)
 	require.ErrorIs(t, err, query.ErrUnknownReference)
 	mustExec(t, conn, "ROLLBACK")
 	require.NoError(t, conn.Close())
@@ -104,8 +105,8 @@ func TestQueryResolverExpansionFailsClosedAgainstRealStore(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	r := queryResolver{q: s.db}
-	deleted, err := s.CreateSavedQuery(ctx, "deleted", "", SavedQueryKindQuery, []byte(`{"text":"alpha"}`))
+	r := querystore.QueryResolver{Q: s.DB}
+	deleted, err := s.CreateSavedQuery(ctx, "deleted", "", querystore.SavedQueryKindQuery, []byte(`{"text":"alpha"}`))
 	require.NoError(t, err)
 	_, err = s.DeleteSavedQuery(ctx, deleted.ID, deleted.Revision)
 	require.NoError(t, err)
@@ -119,7 +120,7 @@ func TestQueryResolverExpansionFailsClosedAgainstRealStore(t *testing.T) {
 		require.GreaterOrEqual(t, positioned.Offset, 0)
 		require.LessOrEqual(t, positioned.End, len(text))
 	}
-	saved, err := s.CreateSavedQuery(ctx, "Evidence", "", SavedQueryKindQuery,
+	saved, err := s.CreateSavedQuery(ctx, "Evidence", "", querystore.SavedQueryKindQuery,
 		[]byte(`{"syntax":"advanced","text":"alpha OR beta","filters":{"size_min":7}}`))
 	require.NoError(t, err)
 	input, err := query.Parse([]byte(`{"syntax":"advanced","text":"gamma AND saved:Evidence","filters":{"size_max":20}}`))
@@ -135,7 +136,7 @@ func TestQueryResolverExpansionFailsClosedAgainstRealStore(t *testing.T) {
 	require.Zero(t, resolved.Query.Filters.SizeMin)
 
 	// Corrupt persisted authority must not be mistaken for an unknown operand.
-	mustExec(t, s.db, `UPDATE saved_queries SET fingerprint=? WHERE id=?`,
+	mustExec(t, s.DB, `UPDATE saved_queries SET fingerprint=? WHERE id=?`,
 		"sha256:0000000000000000000000000000000000000000000000000000000000000000", saved.ID)
 	_, err = query.ResolveQuery(ctx, input, r)
 	require.Error(t, err)

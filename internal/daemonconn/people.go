@@ -11,7 +11,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func validatePersonETag(etag string, revision int64) error {
@@ -61,7 +61,7 @@ func validatePersonDetailResponse(detail api.PersonDetail, etag, requestedID str
 
 func parsePersonID(value string) (uuid.UUID, error) {
 	if !validUUIDv4(value) {
-		return uuid.UUID{}, fmt.Errorf("%w: person ID must be a canonical UUIDv4", store.ErrInvalidPerson)
+		return uuid.UUID{}, fmt.Errorf("%w: person ID must be a canonical UUIDv4", photostore.ErrInvalidPerson)
 	}
 	parsed, err := uuid.Parse(value)
 	if err != nil {
@@ -72,7 +72,7 @@ func parsePersonID(value string) (uuid.UUID, error) {
 
 func (c *Connection) People(ctx context.Context, query, cursor string, limit int) (api.PersonPage, error) {
 	if limit < 1 || limit > 250 {
-		return api.PersonPage{}, fmt.Errorf("%w: person limit must be between 1 and 250", store.ErrInvalidPerson)
+		return api.PersonPage{}, fmt.Errorf("%w: person limit must be between 1 and 250", photostore.ErrInvalidPerson)
 	}
 	options := &apiclient.ListPeopleRequestOptions{Query: &apiclient.ListPeopleQuery{Query: &query, Limit: &limit, Cursor: &cursor}}
 	page, err := c.API().ListPeople(ctx, options)
@@ -132,7 +132,7 @@ func (c *Connection) CreatePerson(ctx context.Context, name string) (api.Person,
 func (c *Connection) RenamePerson(ctx context.Context, id string, revision int64, name string) (api.Person, error) {
 	pathID, err := parsePersonID(id)
 	if err != nil || revision < 1 {
-		return api.Person{}, fmt.Errorf("%w: invalid person identity or revision", store.ErrInvalidPerson)
+		return api.Person{}, fmt.Errorf("%w: invalid person identity or revision", photostore.ErrInvalidPerson)
 	}
 	var response *http.Response
 	person, err := c.apiWithResponse(&response).RenamePerson(ctx, &apiclient.RenamePersonRequestOptions{
@@ -145,7 +145,7 @@ func (c *Connection) RenamePerson(ctx context.Context, id string, revision int64
 func (c *Connection) RetirePerson(ctx context.Context, id string, revision int64) (api.Person, error) {
 	pathID, err := parsePersonID(id)
 	if err != nil || revision < 1 {
-		return api.Person{}, fmt.Errorf("%w: invalid person identity or revision", store.ErrInvalidPerson)
+		return api.Person{}, fmt.Errorf("%w: invalid person identity or revision", photostore.ErrInvalidPerson)
 	}
 	var response *http.Response
 	person, err := c.apiWithResponse(&response).RetirePerson(ctx, &apiclient.RetirePersonRequestOptions{
@@ -158,7 +158,7 @@ func (c *Connection) MergePerson(ctx context.Context, survivorID string, survivo
 	survivor, err := parsePersonID(survivorID)
 	if err != nil || !validUUIDv4(request.AbsorbedPersonID) || !validUUIDv4(request.OperationID) ||
 		survivorRevision < 1 || request.AbsorbedRevision < 1 {
-		return api.PersonMergeReceipt{}, fmt.Errorf("%w: invalid person merge identity or revision", store.ErrInvalidPerson)
+		return api.PersonMergeReceipt{}, fmt.Errorf("%w: invalid person merge identity or revision", photostore.ErrInvalidPerson)
 	}
 	var response *http.Response
 	receipt, err := c.apiWithResponse(&response).MergePerson(ctx, &apiclient.MergePersonRequestOptions{
@@ -183,7 +183,7 @@ func (c *Connection) MergePerson(ctx context.Context, survivorID string, survivo
 func (c *Connection) SplitPerson(ctx context.Context, id string, revision int64, request api.SplitPersonRequest, cookies ...string) (api.PersonSplitReceipt, error) {
 	pathID, err := parsePersonID(id)
 	if err != nil || revision < 1 || !validUUIDv4(request.OperationID) {
-		return api.PersonSplitReceipt{}, fmt.Errorf("%w: invalid person split identity or revision", store.ErrInvalidPerson)
+		return api.PersonSplitReceipt{}, fmt.Errorf("%w: invalid person split identity or revision", photostore.ErrInvalidPerson)
 	}
 	var response *http.Response
 	receipt, err := c.apiWithResponse(&response).SplitPerson(ctx, &apiclient.SplitPersonRequestOptions{
