@@ -296,6 +296,19 @@ func TestLocalTextStatusProvider(t *testing.T) {
 					active, err := setup.InitializeInherited(t.Context(), false)
 					require.NoError(t, err)
 					require.True(t, active)
+					if tc.moveFirst && profile.Name == "archive" {
+						var approvedModel string
+						setup.Startup = TextStartup(func(ctx context.Context, model string, confirm func(context.Context, int64) (bool, error)) (string, error) {
+							require.NotNil(t, confirm)
+							approved, err := confirm(ctx, 1234)
+							require.NoError(t, err)
+							require.True(t, approved)
+							approvedModel = model
+							return "http://127.0.0.1", nil
+						}, nil)
+						require.NoError(t, setup.StartWhenConsented(t.Context()))
+						require.Equal(t, embedlocal.TextModel, approvedModel)
+					}
 				}
 			}
 			phase := phaseNone
