@@ -200,6 +200,18 @@ func TestContentDateLimitIdentifiesDocument(t *testing.T) {
 	}
 }
 
+// A bank statement can name a date on each line.
+func TestManyDayFirstDatesDoNotStopTheReport(t *testing.T) {
+	budget := NewBudget(1 << 20)
+	defer func() { _ = budget.Close() }()
+	identity := Identity{NodeID: 42, VersionID: "version-42"}
+	text := []byte("Signed on 3 March 2024. Paid 2024-04-05. " + strings.Repeat("Paid 3 March 2024. ", 300))
+	got, err := ExtractContentDates(t.Context(), budget, identity, nativeDateBinding(identity, text), text, "")
+	if err != nil || len(got) != 2 || got[0].Value != "2024-03-03" || got[1].Value != "2024-04-05" {
+		t.Fatalf("candidates=%d err=%v", len(got), err)
+	}
+}
+
 func TestContentDatesReadDayFirstOrdinalAndAbbreviatedMonths(t *testing.T) {
 	identity := Identity{NodeID: 1, VersionID: "v1", SHA256: strings.Repeat("a", 64)}
 	text := []byte("Signed on 3 March 2024. Then 3rd Mar 2024, Jan. 9 2024, 21 Sept. 2024 " +

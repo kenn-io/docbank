@@ -19,6 +19,10 @@ const (
 	maxDocumentDates     = 256
 	maxQuoteBytes        = 512
 	maxPageMapBytes      = 1 << 20
+	// A statement or a log can name a date on each line. Above this many dates,
+	// mentions in the extra written forms are left out, so they cannot push a
+	// document over maxDocumentDates and stop the whole report.
+	maxDatesWithExtraForms = maxDocumentDates / 2
 )
 
 const monthPattern = `(?:January|February|March|April|May|June|July|August|September|October|November|December|` +
@@ -45,7 +49,9 @@ var (
 	labeledMarkdownDatePattern = regexp.MustCompile(
 		dateLabelPattern + `\s*(?:\\?[:,-])?\s*(` + markdownDateTokenPattern + `)`)
 	bareMarkdownDatePattern = regexp.MustCompile(`(?i)\b` + markdownDateTokenPattern + `\b`)
-	ordinalSuffixPattern    = regexp.MustCompile(`(?i)(\d)(?:st|nd|rd|th)\b`)
+	// Forms whose mentions always count: 2024-06-03, 6/3/2024, and June 3, 2024.
+	basicDatePattern     = regexp.MustCompile(`(?i)^(?:\d{4}|\d{1,2}\\?/|[a-z]+\s+\d{1,2}(?:\\?,)?\s)`)
+	ordinalSuffixPattern = regexp.MustCompile(`(?i)(\d)(?:st|nd|rd|th)\b`)
 	// In "Section 12 May 2024" or "4.3 May 2024" the number before the month
 	// numbers a heading; it is not a day.
 	numberedHeadingPattern = regexp.MustCompile(
@@ -185,6 +191,7 @@ func ExtractContentDates(ctx context.Context, budget Budget, identity Identity, 
 		labeled = append(labeled, byteSpan{start, end})
 		cursor = end
 	}
+	var extraForms []byteSpan
 	for cursor := 0; cursor < len(text); {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -209,8 +216,21 @@ func ExtractContentDates(ctx context.Context, budget Budget, identity Identity, 
 			numberedHeadingPattern.Match(text[max(0, start-16):start]) {
 			continue
 		}
-		raw := string(text[start:end])
-		if err := add(start, end, raw, "unclassified", "unclassified"); err != nil {
+		if !basicDatePattern.Match(text[start:end]) {
+			if len(extraForms) <= maxDatesWithExtraForms {
+				extraForms = append(extraForms, byteSpan{start, end})
+			}
+			continue
+		}
+		if err := add(start, end, string(text[start:end]), "unclassified", "unclassified"); err != nil {
+			return nil, err
+		}
+	}
+	if len(result)+len(extraForms) > maxDatesWithExtraForms {
+		return result, nil
+	}
+	for _, span := range extraForms {
+		if err := add(span.start, span.end, string(text[span.start:span.end]), "unclassified", "unclassified"); err != nil {
 			return nil, err
 		}
 	}
