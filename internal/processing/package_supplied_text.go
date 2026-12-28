@@ -207,7 +207,7 @@ func publishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 		&packageSuppliedUpload{ReadCloser: stream, metadata: metadata}, authorization)
 	if err != nil {
 		if enveloped && ctx.Err() == nil {
-			return PublishedRendition{}, fmt.Errorf("%w: %w", ErrInvalidSuppliedText, err)
+			return PublishedRendition{}, fmt.Errorf("%w: stored text and evidence exceed the %d-byte limit after encoding", ErrInvalidSuppliedText, authorization.MaxTotalResultBytes)
 		}
 		return PublishedRendition{}, err
 	}

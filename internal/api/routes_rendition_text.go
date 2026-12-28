@@ -259,9 +259,8 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		return renditionTextReceipt{}, err
 	}
 	var selection collectionProfileSelection
-	var scanned string
+	var scanned, suppliedFingerprint string
 	var supplied bool
-	var suppliedFingerprint string
 	if d.Processing != nil {
 		suppliedFingerprint, err = processing.SuppliedDocumentFingerprint(sourceView.Version.MimeType)
 		if err != nil {
@@ -269,11 +268,8 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		}
 		if !request.ExactRendition && suppliedFingerprint != "" {
 			_, err = d.Store.ActiveRenditionMetadata(ctx, sourceView.Version.ID, suppliedFingerprint)
-			if err == nil {
-				supplied = true
-				request.Observed = nil
-				selection = selection.configured(processing.SuppliedDocumentProfileName, suppliedFingerprint)
-			} else if !errors.Is(err, corestore.ErrNotFound) {
+			supplied = err == nil
+			if err != nil && !errors.Is(err, corestore.ErrNotFound) {
 				return renditionTextReceipt{}, FromStoreError(err)
 			}
 		}
@@ -284,17 +280,21 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 			return renditionTextReceipt{}, NewError(http.StatusUnprocessableEntity, "invalid_rendition_selection", "An exact rendition requires an observed profile fingerprint, attachment, and build.")
 		}
 		selection.Coverage = photostore.CoverageSelection{Configuration: "configured", ProfileFingerprint: request.Observed.ProfileFingerprint}
-	} else if !supplied {
-		selection, err = selectCollectionProfile(d, request.Profile, true)
-		if err != nil {
-			return renditionTextReceipt{}, err
-		}
-		if d.Processing != nil {
-			request, selection, scanned, err = pdfTextSelection(ctx, d, request, sourceView.Version, selection)
+	} else {
+		if !supplied || request.Profile != "" && request.Profile != processing.SuppliedDocumentProfileName {
+			selection, err = selectCollectionProfile(d, request.Profile, true)
 			if err != nil {
 				return renditionTextReceipt{}, err
 			}
-			request, selection, err = recordingTextSelection(ctx, d, request, selection)
+		}
+		if supplied {
+			request.Observed = nil
+			selection = selection.configured(processing.SuppliedDocumentProfileName, suppliedFingerprint)
+		} else if d.Processing != nil {
+			request, selection, scanned, err = pdfTextSelection(ctx, d, request, sourceView.Version, selection)
+			if err == nil {
+				request, selection, err = recordingTextSelection(ctx, d, request, selection)
+			}
 			if err != nil {
 				return renditionTextReceipt{}, err
 			}
@@ -406,7 +406,7 @@ func registerRenditionTextRoutes(api huma.API, d Deps, g *gate) {
 			var err error
 			out.AttachmentID, err = d.Processing.SupplyDocumentText(ctx, in.VersionID, in.Body.Provider, in.Body.Text)
 			if errors.Is(err, processing.ErrInvalidSuppliedText) {
-				return NewError(http.StatusUnprocessableEntity, "invalid_supplied_text", processing.ErrInvalidSuppliedText.Error())
+				return NewError(http.StatusUnprocessableEntity, "invalid_supplied_text", err.Error())
 			}
 			return FromStoreError(err)
 		})

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"mime"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -17,7 +19,7 @@ import (
 const SuppliedDocumentProfileName = "supplied.text"
 const MaxSuppliedDocumentBytes = 1_000_000
 
-var ErrInvalidSuppliedText = errors.New("supply nonblank plain text up to 1,000,000 bytes and a valid provider name for a PDF or image")
+var ErrInvalidSuppliedText = errors.New("invalid supplied text")
 
 // Keep one active attachment per version, independent of the text and its author.
 var documentTextBinding = renditionBytesSHA256([]byte("docbank-supplied-document-text/v1"))
@@ -25,7 +27,7 @@ var documentTextBinding = renditionBytesSHA256([]byte("docbank-supplied-document
 func documentTextProfile(mediaType string, source packageSuppliedSource) (*plaintext.SuppliedTextProvider, document.ProcessingProfileV1, error) {
 	family := suppliedTextNativeFormat(mediaType)
 	if family != "pdf" && family != "image" {
-		return nil, document.ProcessingProfileV1{}, ErrInvalidSuppliedText
+		return nil, document.ProcessingProfileV1{}, fmt.Errorf("%w: import requires a PDF or image", ErrInvalidSuppliedText)
 	}
 	provider, err := plaintext.NewSuppliedTextProvider(plaintext.SuppliedTextProfile{
 		NativeFormat: document.RenditionFormatCapability{MediaFamily: family, MediaType: mediaType, InputKind: document.RenditionInputOriginalFile},
@@ -55,13 +57,29 @@ func SuppliedDocumentFingerprint(mimeType string) (string, error) {
 	return record.Fingerprint, err
 }
 
+var suppliedProviderName = regexp.MustCompile(`^[a-z0-9._-]+$`)
+
+func validateSuppliedDocumentText(provider, text string) error {
+	switch {
+	case len(provider) > 1024 || !suppliedProviderName.MatchString(provider):
+		return fmt.Errorf("%w: provider must contain 1–1,024 characters from a-z, 0-9, '.', '_', or '-'", ErrInvalidSuppliedText)
+	case len(text) > MaxSuppliedDocumentBytes:
+		return fmt.Errorf("%w: text must be at most 1,000,000 bytes", ErrInvalidSuppliedText)
+	case strings.TrimSpace(text) == "":
+		return fmt.Errorf("%w: text must not be blank", ErrInvalidSuppliedText)
+	case strings.ContainsRune(text, 0):
+		return fmt.Errorf("%w: text must not contain NUL bytes", ErrInvalidSuppliedText)
+	}
+	return nil
+}
+
 func (s *Service) SupplyDocumentText(ctx context.Context, versionID, providerName, text string) (string, error) {
 	version, err := s.catalog.ContentVersionByID(ctx, versionID)
 	if err != nil {
 		return "", err
 	}
-	if len(text) > MaxSuppliedDocumentBytes || strings.TrimSpace(text) == "" {
-		return "", ErrInvalidSuppliedText
+	if err := validateSuppliedDocumentText(providerName, text); err != nil {
+		return "", err
 	}
 	mediaType, _, _ := mime.ParseMediaType(version.MimeType)
 	source := packageSuppliedSource{provider: providerName, digest: version.BlobHash, text: literalBlock(text)}
@@ -70,7 +88,7 @@ func (s *Service) SupplyDocumentText(ctx context.Context, versionID, providerNam
 		return "", err
 	}
 	if utf8.RuneCountInString(source.text) > profile.EvidenceLexical.MaxSegmentRunes {
-		return "", ErrInvalidSuppliedText
+		return "", fmt.Errorf("%w: text with its backtick fences must fit in 1,048,576 characters", ErrInvalidSuppliedText)
 	}
 	record, err := pdfProfileRecord(profile)
 	if err != nil {

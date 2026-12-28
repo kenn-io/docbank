@@ -95,6 +95,26 @@ func TestSupplyDocumentText(t *testing.T) {
 	}
 }
 
+func TestSuppliedTextExplicitProfile(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, func(d *api.Deps) {
+		renditionTextConfig(d)
+		configureLoomManualTestService(t, nil)(d)
+	})
+	node := createStoredFile(t, s, s.RootID(), "scan.pdf", "%PDF-1.4 scan", "application/pdf")
+	attachment := supplyText(t, ts, node, "scanner", "Pet deposit")
+	req := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size}
+	for _, name := range []string{"archive", "supplied.text"} {
+		req["profile"] = name
+		result := doJSON[apiclient.RenditionTextReceipt](t, ts, http.MethodPost, "/api/v1/renditions/text", nil, req, http.StatusOK)
+		require.Equal(t, attachment, result.AttachmentID)
+	}
+	req["profile"] = "archivve"
+	resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, req)
+	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
+	require.Contains(t, body, "invalid_profile")
+}
+
 func TestSupplyDocumentTextRefusals(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, configureLoomManualTestService(t, nil))
@@ -103,22 +123,26 @@ func TestSupplyDocumentTextRefusals(t *testing.T) {
 	id := node.CurrentVersionID
 	original := supplyText(t, ts, node, "scanner", "original text")
 	for _, tc := range []struct {
-		name, version, provider, text string
-		status                        int
+		name, version, provider, text, detail string
+		status                                int
 	}{
-		{"wrong type", other.CurrentVersionID, "scanner", "notes", 422},
-		{"invalid name", id, "Adobe Scan", "notes", 422},
-		{"empty", id, "scanner", "", 422},
-		{"blank", id, "scanner", " \n ", 422},
-		{"nul", id, "scanner", "a\x00b", 422},
-		{"too large", id, "scanner", strings.Repeat("a", 1_000_001), 422},
-		{"fences", id, "scanner", strings.Repeat("`", 50_000) + strings.Repeat("x", 900_000), 422},
-		{"encoded result", id, "scanner", strings.Repeat("\x01", 600_000), 422},
-		{"missing", "11111111-1111-4111-8111-111111111111", "scanner", "notes", 404},
+		{"wrong type", other.CurrentVersionID, "scanner", "notes", "requires a PDF or image", 422},
+		{"invalid name", id, "Adobe Scan", "notes", "a-z", 422},
+		{"long name", id, strings.Repeat("a", 1025), "notes", "1,024", 422},
+		{"empty", id, "scanner", "", "text must not be blank", 422},
+		{"blank", id, "scanner", " \n ", "text must not be blank", 422},
+		{"nul", id, "scanner", "a\x00b", "NUL", 422},
+		{"too large", id, "scanner", strings.Repeat("a", 1_000_001), "at most 1,000,000 bytes", 422},
+		{"fences", id, "scanner", strings.Repeat("`", 50_000) + strings.Repeat("x", 900_000), "1,048,576", 422},
+		{"encoded result", id, "scanner", strings.Repeat("\x01", 600_000), "stored text", 422},
+		{"missing", "11111111-1111-4111-8111-111111111111", "scanner", "notes", "", 404},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resp, body := do(t, ts, http.MethodPut, "/api/v1/versions/"+tc.version+"/text", nil, api.SupplyDocumentTextBody{Provider: tc.provider, Text: tc.text})
 			require.Equal(t, tc.status, resp.StatusCode, body)
+			if tc.detail != "" {
+				require.Contains(t, body, tc.detail)
+			}
 			require.Equal(t, original, resolveText(t, ts, node, nil, false).AttachmentID)
 		})
 	}
