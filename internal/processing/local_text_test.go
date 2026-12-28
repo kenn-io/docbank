@@ -356,7 +356,9 @@ func newLocalTextBackfillFixture(tb testing.TB, renderer document.RenditionProvi
 func TestSavedRecipeBackfillRetriesHelperWhileProcessingFiles(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+		renderer := newWorkerProvider(t)
+		fixture, setup := newLocalTextBackfillFixture(t, renderer)
+		storeFile(t, fixture.catalog, fixture.blobs, "backfill.pdf", mediatest.PDF(), "application/pdf")
 		var startups atomic.Int64
 		release := make(chan struct{})
 		setup.Startup = func(ctx context.Context, _ bool, _ string) error {
@@ -381,9 +383,7 @@ func TestSavedRecipeBackfillRetriesHelperWhileProcessingFiles(t *testing.T) {
 		}))
 		synctest.Wait()
 		require.Equal(t, int64(1), startups.Load())
-		items, err := setup.targets(ctx, "", 1)
-		require.NoError(t, err)
-		require.Empty(t, items, "backfill must process the file while helper startup is blocked")
+		require.Equal(t, 1, renderer.calls, "backfill must render the PDF while helper startup is blocked")
 		close(release)
 		synctest.Wait()
 		time.Sleep(time.Minute - time.Second)
