@@ -397,6 +397,26 @@ func TestSavedRecipeBackfillRetriesHelperWhileProcessingFiles(t *testing.T) {
 	})
 }
 
+func TestSavedRecipeClearsStartupFailureAfterConsentWithdrawal(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+		setup.Startup = func(context.Context, bool, string) error {
+			return errors.New("helper needs replacement")
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- setup.StartWhenConsented(ctx) }()
+		defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
+		synctest.Wait()
+		require.True(t, setup.SavedStartupFailed())
+		mustServiceRevoke(t, setup.Service)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		require.False(t, setup.SavedStartupFailed())
+	})
+}
+
 func TestLocalTextBackfillAfterConsentRenewal(t *testing.T) {
 	t.Parallel()
 	for fail, name := range map[bool]string{false: "helper starts", true: "helper fails to start"} {

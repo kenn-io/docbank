@@ -832,7 +832,8 @@ func (setup *LocalTextSetup) startupEligible(ctx context.Context, managed bool) 
 	return eligible, err
 }
 
-// SavedStartupFailed stays true until the saved recipe's helper starts successfully.
+// SavedStartupFailed stays true until the saved recipe's helper starts successfully
+// or its consent is withdrawn.
 func (setup *LocalTextSetup) SavedStartupFailed() bool {
 	return setup.savedStartupFailed.Load()
 }
@@ -851,7 +852,7 @@ func (setup *LocalTextSetup) StartWhenConsented(ctx context.Context) error {
 			}
 			jobs.ReportErrorSummary(ctx, err, (&LocalTextStartupError{Cause: err}).Summary())
 		} else {
-			jobs.ReportError(ctx, err)
+			setup.reportStartupSkipped(ctx, err)
 		}
 		jobs.ReportBusy(ctx, false)
 		jobs.ReportRetryPending(ctx, err != nil)
@@ -859,6 +860,14 @@ func (setup *LocalTextSetup) StartWhenConsented(ctx context.Context) error {
 			return err
 		}
 	}
+}
+
+// A failed consent check keeps the last startup result.
+func (setup *LocalTextSetup) reportStartupSkipped(ctx context.Context, err error) {
+	if err == nil {
+		setup.savedStartupFailed.Store(false)
+	}
+	jobs.ReportError(ctx, err)
 }
 
 // Recheck consent before each retry of a skipped model start.
