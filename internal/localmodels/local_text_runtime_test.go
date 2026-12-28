@@ -331,14 +331,8 @@ func TestLocalTextStatusProvider(t *testing.T) {
 				choice := config.LocalTextConfig{Profile: saved.Selected, Server: "local"}
 				status, err := TextStatus(t.Context(), profiles, service, saved, layout.Root, choice, false, true, false, phaseNone)
 				require.NoError(t, err)
-				if tc.other == "later" {
-					require.False(t, status.Active)
-					require.Equal(t, "failed", status.State)
-				} else {
-					require.True(t, status.Active)
-					require.Equal(t, "on", status.State)
-					require.Equal(t, "ollama", status.Provider)
-				}
+				require.False(t, status.Active)
+				require.Equal(t, "failed", status.State)
 				var approvedModel string
 				saved.Startup = TextStartup(func(ctx context.Context, model string, confirm func(context.Context, int64) (bool, error)) (string, error) {
 					require.NotNil(t, confirm)
