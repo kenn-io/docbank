@@ -1,8 +1,7 @@
-package store
+package store_test
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,15 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 )
-
-// ingestBenchmarkSizes adds a 100k-file folder when DOCBANK_INGEST_SCALE=1.
-func ingestBenchmarkSizes(sizes ...int) []int {
-	if os.Getenv("DOCBANK_INGEST_SCALE") == "1" {
-		sizes = append(sizes, 100000)
-	}
-	return sizes
-}
 
 // BenchmarkResolveIngestName isolates the work performed for every local add
 // and HTTP upload as the destination directory grows, with the incoming
@@ -26,19 +19,19 @@ func ingestBenchmarkSizes(sizes ...int) []int {
 // excluded from timing.
 func BenchmarkResolveIngestName(b *testing.B) {
 	shared := strings.Repeat("f", 64)
-	for _, siblings := range ingestBenchmarkSizes(0, 100, 1000, 10000) {
+	for _, siblings := range storetest.IngestBenchmarkSizes(0, 100, 1000, 10000) {
 		for _, copies := range []int{0, 2000} {
 			b.Run(fmt.Sprintf("siblings=%d/copies=%d", siblings, copies), func(b *testing.B) {
-				s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
+				s, err := store.Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
 				require.NoError(b, err)
 				b.Cleanup(func() { require.NoError(b, s.Close()) })
 				for i := range siblings {
-					mustFile(b, s, s.RootID(), fmt.Sprintf("file-%06d.bin", i),
+					storetest.MustFile(b, s, s.RootID(), fmt.Sprintf("file-%06d.bin", i),
 						fmt.Sprintf("%064x", i+1), 4096, "application/octet-stream")
 				}
-				elsewhere := mustDir(b, s, s.RootID(), "elsewhere")
+				elsewhere := storetest.MustDir(b, s, s.RootID(), "elsewhere")
 				for i := range copies {
-					mustFile(b, s, elsewhere.ID, fmt.Sprintf("copy-%06d.bin", i),
+					storetest.MustFile(b, s, elsewhere.ID, fmt.Sprintf("copy-%06d.bin", i),
 						shared, 4096, "application/octet-stream")
 				}
 				tx, err := s.WriteDB.BeginTx(b.Context(), nil)
@@ -62,15 +55,15 @@ func BenchmarkResolveIngestName(b *testing.B) {
 func BenchmarkResolveIngestNameSharedContent(b *testing.B) {
 	for _, siblings := range []int{100, 1000, 10000} {
 		b.Run(fmt.Sprintf("siblings=%d", siblings), func(b *testing.B) {
-			s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
+			s, err := store.Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
 			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
-			run := mustIngestRun(b, s, "cli", "Synthetic identical files")
+			run := storetest.MustIngestRun(b, s, "cli", "Synthetic identical files")
 			var first, last corestore.Node
 			for i := range siblings {
 				name := fmt.Sprintf("file-%06d.bin", i)
 				node, err := s.IngestFileExact(b.Context(), run, s.RootID(), name,
-					fakeHash("a1"), 1024, "application/octet-stream", "/synthetic/"+name, "")
+					storetest.FakeHash("a1"), 1024, "application/octet-stream", "/synthetic/"+name, "")
 				require.NoError(b, err)
 				if i == 0 {
 					first = node
@@ -91,7 +84,7 @@ func BenchmarkResolveIngestNameSharedContent(b *testing.B) {
 				b.Run(tc.label, func(b *testing.B) {
 					b.ReportAllocs()
 					for b.Loop() {
-						name, id, skipped, err := photostore.ResolveIngestNameTx(b.Context(), tx, s.RootID(), tc.name, fakeHash("a1"), "cli", tc.name)
+						name, id, skipped, err := photostore.ResolveIngestNameTx(b.Context(), tx, s.RootID(), tc.name, storetest.FakeHash("a1"), "cli", tc.name)
 						if err != nil || id != tc.existingID || skipped != (tc.existingID != 0) ||
 							(!skipped && name != tc.name) {
 							b.Fatalf("resolved name=%q id=%d skipped=%v err=%v", name, id, skipped, err)

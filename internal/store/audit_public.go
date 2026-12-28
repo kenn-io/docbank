@@ -37,7 +37,7 @@ func (s *Store) EnableInitialAudit(
 			if err := s.PersistInitialAuditEnrollment(ctx, tx, set); err != nil {
 				return err
 			}
-			if err := s.validateMetadataState(ctx, tx, set.NodeSequence); err != nil {
+			if err := s.ValidateMetadataState(ctx, tx, set.NodeSequence); err != nil {
 				return fmt.Errorf("validating created audit authority: %w", err)
 			}
 		} else {
@@ -55,7 +55,7 @@ func (s *Store) EnableInitialAudit(
 			if err := s.PersistAdditionalAuditEnrollment(ctx, tx, set); err != nil {
 				return err
 			}
-			if err := s.validateMetadataState(ctx, tx, set.NodeSequence); err != nil {
+			if err := s.ValidateMetadataState(ctx, tx, set.NodeSequence); err != nil {
 				return fmt.Errorf("validating additional audit scope: %w", err)
 			}
 		}

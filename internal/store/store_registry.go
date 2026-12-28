@@ -15,9 +15,9 @@ import (
 )
 
 const (
-	blobStoreKindS3            = "s3"
+	BlobStoreKindS3            = "s3"
 	blobStoreRoleSecondary     = "secondary"
-	blobStoreLifecycleDetached = "detached"
+	BlobStoreLifecycleDetached = "detached"
 )
 
 var blobStoreNamePattern = regexp.MustCompile(`^[[:graph:]][[:print:]]{0,199}$`)
@@ -49,7 +49,7 @@ func (s *Store) PrepareSecondaryBlobStore(name, kind, binding string) (corestore
 	if err := ValidateSecondaryBlobStoreName(name); err != nil {
 		return corestore.BlobStore{}, err
 	}
-	if kind != corestore.BlobStoreKindFilesystem && kind != blobStoreKindS3 {
+	if kind != corestore.BlobStoreKindFilesystem && kind != BlobStoreKindS3 {
 		return corestore.BlobStore{}, fmt.Errorf("blob-store kind %q must be filesystem or s3", kind)
 	}
 	if binding == "" {
@@ -404,7 +404,7 @@ func (s *Store) FinalizeBlobStoreEvacuation(
 				source.ID, activeOperations, corestore.ErrBlobStoreState,
 			)
 		}
-		if source.Lifecycle == blobStoreLifecycleDetached {
+		if source.Lifecycle == BlobStoreLifecycleDetached {
 			if err := markStorageOperationFinalizingTx(
 				ctx, tx, operationID,
 			); err != nil {
@@ -441,11 +441,11 @@ func (s *Store) FinalizeBlobStoreEvacuation(
 			return fmt.Errorf("blob store %s has %d uncovered location(s): %w",
 				source.ID, uncovered, corestore.ErrBlobStoreNotEmpty)
 		}
-		refs, err := blobStoreObjectRefsTx(ctx, tx, source.ID)
+		refs, err := BlobStoreObjectRefsTx(ctx, tx, source.ID)
 		if err != nil {
 			return err
 		}
-		if err := recordStorageOperationCleanupTx(
+		if err := RecordStorageOperationCleanupTx(
 			ctx, tx, operationID, source.ID, refs,
 		); err != nil {
 			return err
@@ -491,7 +491,7 @@ func (s *Store) FinalizeBlobStoreEvacuation(
 		if pendingCleanup == 0 {
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE blob_stores SET lifecycle=$1 WHERE store_id=$2`,
-				blobStoreLifecycleDetached, source.ID,
+				BlobStoreLifecycleDetached, source.ID,
 			); err != nil {
 				return fmt.Errorf("detaching evacuated blob store %s: %w", source.ID, err)
 			}
@@ -558,7 +558,7 @@ func markStorageOperationFinalizingTx(
 	)
 }
 
-func blobStoreObjectRefsTx(
+func BlobStoreObjectRefsTx(
 	ctx context.Context, tx *sql.Tx, storeID string,
 ) ([]packstore.ObjectRef, error) {
 	rows, err := tx.QueryContext(ctx, `
@@ -637,7 +637,7 @@ func (s *Store) DetachBlobStore(ctx context.Context, selector string) error {
 		if store.Role == corestore.BlobStoreRolePrimary {
 			return corestore.ErrBlobStorePrimary
 		}
-		if store.Lifecycle == blobStoreLifecycleDetached {
+		if store.Lifecycle == BlobStoreLifecycleDetached {
 			return nil
 		}
 		activeOperations, err := activeStorageOperationsForStoreTx(ctx, tx, store.ID, "")
@@ -671,7 +671,7 @@ func (s *Store) DetachBlobStore(ctx context.Context, selector string) error {
 		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE blob_stores SET lifecycle = $1 WHERE store_id = $2`,
-			blobStoreLifecycleDetached, store.ID); err != nil {
+			BlobStoreLifecycleDetached, store.ID); err != nil {
 			return fmt.Errorf("detaching blob store %s: %w", store.ID, err)
 		}
 		return nil
@@ -688,7 +688,7 @@ func (s *Store) UnregisterBlobStore(ctx context.Context, selector string) error 
 		if store.Role == corestore.BlobStoreRolePrimary {
 			return corestore.ErrBlobStorePrimary
 		}
-		if store.Lifecycle != blobStoreLifecycleDetached {
+		if store.Lifecycle != BlobStoreLifecycleDetached {
 			return fmt.Errorf("blob store %s is %s: %w",
 				store.ID, store.Lifecycle, corestore.ErrBlobStoreState)
 		}
@@ -745,7 +745,7 @@ func validateBlobStore(store corestore.BlobStore) error {
 	if err := ValidateSecondaryBlobStoreName(store.Name); err != nil {
 		return err
 	}
-	if store.Kind != corestore.BlobStoreKindFilesystem && store.Kind != blobStoreKindS3 {
+	if store.Kind != corestore.BlobStoreKindFilesystem && store.Kind != BlobStoreKindS3 {
 		return fmt.Errorf("invalid blob-store kind %q", store.Kind)
 	}
 	if store.Role != blobStoreRoleSecondary ||

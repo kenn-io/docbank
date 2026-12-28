@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"database/sql"
@@ -6,19 +6,21 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // Run through the same canonical catalog fixture on SQLite and PostgreSQL.
-func checkPathQueries(t *testing.T, s *Store, directory, file corestore.Node) {
+func checkPathQueries(t *testing.T, s *store.Store, directory, file corestore.Node) {
 	t.Helper()
 	ctx := t.Context()
 	for _, path := range []string{"/café/report.pdf", "//cafe\u0301//report.pdf/", "café/report.pdf"} {
-		got := mustNodeAt(t, s, path)
+		got := storetest.MustNodeAt(t, s, path)
 		require.Equal(t, file, got)
 	}
 	for _, path := range []string{"", "/", "///"} {
-		got := mustNodeAt(t, s, path)
+		got := storetest.MustNodeAt(t, s, path)
 		require.Equal(t, s.RootID(), got.ID)
 	}
 	for _, tc := range []struct {

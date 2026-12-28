@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"database/sql"
@@ -9,30 +9,32 @@ import (
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/querystore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func checkMixedCaseEmbeddedSourceSQLite(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	checkMixedCaseEmbeddedSource(t, newTestStore(t))
+	checkMixedCaseEmbeddedSource(t, storetest.New(t))
 }
 
 func checkMixedCaseEmbeddedSourcePostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	checkMixedCaseEmbeddedSource(t, newPostgresQueryStore(t))
+	checkMixedCaseEmbeddedSource(t, storetest.NewPostgresQueryStore(t))
 }
 
-func checkMixedCaseEmbeddedSource(t *testing.T, s *Store) {
+func checkMixedCaseEmbeddedSource(t *testing.T, s *store.Store) {
 	t.Helper()
 	ctx := t.Context()
 	// Mixed-case kinds are accepted retained provenance, not operational imports.
-	embedded := mustIngestRun(t, s, "Embedded:agent", "Application evidence")
-	evidence, err := s.IngestFileExact(ctx, embedded, s.RootID(), "evidence.jpg", fakeHash("a1"), 4, "image/jpeg", "/opaque/evidence.jpg", "")
+	embedded := storetest.MustIngestRun(t, s, "Embedded:agent", "Application evidence")
+	evidence, err := s.IngestFileExact(ctx, embedded, s.RootID(), "evidence.jpg", storetest.FakeHash("a1"), 4, "image/jpeg", "/opaque/evidence.jpg", "")
 	require.NoError(t, err)
-	operational := mustIngestRun(t, s, "cli", "Filesystem import")
-	photo, err := s.IngestFileExact(ctx, operational, s.RootID(), "photo.jpg", fakeHash("b2"), 8, "image/jpeg", "/source/photo.jpg", "")
+	operational := storetest.MustIngestRun(t, s, "cli", "Filesystem import")
+	photo, err := s.IngestFileExact(ctx, operational, s.RootID(), "photo.jpg", storetest.FakeHash("b2"), 8, "image/jpeg", "/source/photo.jpg", "")
 	require.NoError(t, err)
 
 	collections, total, err := s.Collections(ctx, 10, 0)

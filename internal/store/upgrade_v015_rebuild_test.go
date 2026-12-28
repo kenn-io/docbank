@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"database/sql"
@@ -14,30 +14,13 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/peoplestore"
-	"go.kenn.io/docbank/internal/querystore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 )
-
-// driveDocumentEventWorker does what the daemon's document event backfill
-// does on each pass: install the recipe, derive every missing target, and
-// refresh running receipts.
-func driveDocumentEventWorker(t *testing.T, s *Store) {
-	t.Helper()
-	ctx := t.Context()
-	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, querystore.DocumentEventsDeriverFingerprint))
-	targets, err := s.MissingDocumentEventTargetsAfter(ctx, querystore.DocumentEventsDeriverFingerprint, "", 100)
-	require.NoError(t, err)
-	for _, target := range targets {
-		_, err := s.PublishDocumentEvents(ctx, target, querystore.DocumentEventsDeriverFingerprint,
-			requireDocumentEventInputsSHA256(t, s, target),
-			mustMarshalDocumentEvents(t, documentEventRecord(t, s.VaultID(), target.ContentVersionID, "e")))
-		require.NoError(t, err)
-	}
-	require.NoError(t, s.RefreshDocumentEventBuilds(ctx))
-}
 
 // driveDocumentPeopleWorker does what the daemon's people backfill does on
 // each pass, publishing an attribution with no edges for every target.
-func driveDocumentPeopleWorker(t *testing.T, s *Store) {
+func driveDocumentPeopleWorker(t *testing.T, s *store.Store) {
 	t.Helper()
 	ctx := t.Context()
 	targets, err := s.MissingDocumentPeopleTargetsAfter(ctx, document.PersonResolverFingerprint(), "", 100)
@@ -51,7 +34,7 @@ func driveDocumentPeopleWorker(t *testing.T, s *Store) {
 			People: document.DocumentPeopleV1{ContractVersion: document.PersonContractV1,
 				ContentVersionID: input.ContentVersionID, EventGenerationID: input.EventGenerationID,
 				Edges: []document.DocumentPersonEdgeV1{}},
-			InputsSHA256: fakeSHA256(raw), ResolverFingerprint: document.PersonResolverFingerprint(),
+			InputsSHA256: storetest.FakeSHA256(raw), ResolverFingerprint: document.PersonResolverFingerprint(),
 			NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
 		})
 		require.NoError(t, err)
@@ -59,7 +42,7 @@ func driveDocumentPeopleWorker(t *testing.T, s *Store) {
 	require.NoError(t, s.RefreshDocumentPeopleBuilds(ctx))
 }
 
-func rebuildStateRows(t *testing.T, s *Store) string {
+func rebuildStateRows(t *testing.T, s *store.Store) string {
 	t.Helper()
 	var out strings.Builder
 	for _, query := range []string{
@@ -83,17 +66,17 @@ func TestUpgradeReleasedV0150KeepsRebuildReceipts(t *testing.T) {
 	t.Parallel()
 	const eventDone, eventRunning = "40000000-0000-4000-8000-0000000000e1", "40000000-0000-4000-8000-0000000000e2"
 	const peopleDone, peopleRunning = "40000000-0000-4000-8000-0000000000a1", "40000000-0000-4000-8000-0000000000a2"
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "docbank.db")
-			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaV0150SQL, 28)
-			ingestDocumentEventTarget(t, legacy, "one.txt", "f1")
-			ingestDocumentEventTarget(t, legacy, "two.txt", "f2")
+			db, legacy := newReleasedFixtureStore(t, path, driver.Driver, schemaV0150SQL, 28)
+			storetest.IngestDocumentEventTarget(t, legacy, "one.txt", "f1")
+			storetest.IngestDocumentEventTarget(t, legacy, "two.txt", "f2")
 
 			_, err := legacy.StartDocumentEventRebuild(ctx, eventDone, peoplestore.DocumentEventRebuildRequestSHA256)
 			require.NoError(t, err)
-			driveDocumentEventWorker(t, legacy)
+			storetest.DriveDocumentEventWorker(t, legacy)
 			_, err = legacy.RebuildDocumentPeople(ctx, peopleDone)
 			require.NoError(t, err)
 			driveDocumentPeopleWorker(t, legacy)
@@ -121,7 +104,7 @@ func TestUpgradeReleasedV0150KeepsRebuildReceipts(t *testing.T) {
 			sourceState := rebuildStateRows(t, legacy)
 			require.NoError(t, db.Close())
 
-			s, err := Open(t.Context(), path, driver.driver)
+			s, err := store.Open(t.Context(), path, driver.Driver)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, s.Close()) }()
 			for id, released := range events {
@@ -145,7 +128,7 @@ func TestUpgradeReleasedV0150KeepsRebuildReceipts(t *testing.T) {
 			assert.Equal(t, sourceState, rebuildStateRows(t, s), "replay starts no new rebuild")
 
 			for range 2 {
-				driveDocumentEventWorker(t, s)
+				storetest.DriveDocumentEventWorker(t, s)
 				driveDocumentPeopleWorker(t, s)
 			}
 			event, err := s.DocumentEventBuild(ctx, eventRunning)

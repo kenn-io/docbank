@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"database/sql"
@@ -8,13 +8,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 )
 
 func TestLooseBacklogUsesIndexedPhysicalState(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	created := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC).Format(corestore.TimestampLayout)
 	err := s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		for _, item := range []struct {
@@ -48,7 +50,7 @@ func TestLooseBacklogUsesIndexedPhysicalState(t *testing.T) {
 		"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
 	)
 	require.NoError(t, err)
-	require.NoError(t, NewPackCatalog(s).RecordPack(t.Context(), packstore.PackRecord{
+	require.NoError(t, store.NewPackCatalog(s).RecordPack(t.Context(), packstore.PackRecord{
 		PackID: "01k00000000000000000000000", EntryCount: 1, StoredBytes: 19,
 		CreatedAt: time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC),
 	}, []packstore.Adoption{{Entry: packstore.IndexEntry{
@@ -66,7 +68,7 @@ func TestLooseBacklogUsesIndexedPhysicalState(t *testing.T) {
 		CompressedObjects:   1,
 	}, backlog)
 
-	candidates, err := NewPackCatalog(s).ListUnpacked(t.Context())
+	candidates, err := store.NewPackCatalog(s).ListUnpacked(t.Context())
 	require.NoError(t, err)
 	require.Len(t, candidates, 2)
 	assert.Equal(t, packstore.Candidate{
@@ -86,7 +88,7 @@ func TestLooseBacklogUsesIndexedPhysicalState(t *testing.T) {
 // HeldPhysical receipts let an import record bytes the catalog already holds.
 func TestHeldPhysicalReceiptsMatchAuthority(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	const (
 		raw      = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		zstd     = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -117,7 +119,7 @@ func TestHeldPhysicalReceiptsMatchAuthority(t *testing.T) {
 	require.NoError(t, err)
 	packedHash, err := packstore.ParseHash(packed)
 	require.NoError(t, err)
-	require.NoError(t, NewPackCatalog(s).RecordPack(t.Context(), packstore.PackRecord{
+	require.NoError(t, store.NewPackCatalog(s).RecordPack(t.Context(), packstore.PackRecord{
 		PackID: "01k00000000000000000000000", EntryCount: 1, StoredBytes: 19,
 		CreatedAt: time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC),
 	}, []packstore.Adoption{{Entry: packstore.IndexEntry{

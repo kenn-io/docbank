@@ -20,16 +20,16 @@ import (
 )
 
 func init() {
-	configureScreenshotIDs()
+	ConfigureScreenshotIDs()
 }
 
-func configureScreenshotIDs() {
+func ConfigureScreenshotIDs() {
 	corestore.ScreenshotID = nil
 	corestore.CatalogTime = corestore.Now
 	querystore.ReportObservationTime = corestore.Now
 	productionstore.ArchivePlan = func(p bundle.Plan) bundle.Plan { return p }
 	if seed := os.Getenv("DOCBANK_SCREENSHOT_SEED"); seed != "" {
-		corestore.ScreenshotID = fixtureIDs(seed, fixtureIDState(seed))
+		corestore.ScreenshotID = FixtureIDs(seed, FixtureIDState(seed))
 		if epoch, err := time.Parse(time.RFC3339, os.Getenv("DOCBANK_FIXED_EPOCH")); err == nil {
 			corestore.CatalogTime = func() time.Time { return epoch }
 			// Recent reports break observation-time ties with random access
@@ -47,11 +47,11 @@ func configureScreenshotIDs() {
 	}
 }
 
-// fixtureIDState names the file that keeps a vault's ID counters for one
+// FixtureIDState names the file that keeps a vault's ID counters for one
 // capture run, so a daemon that restarts continues its sequence instead of
 // reusing identifiers the vault already holds. Each run starts with an empty
 // scratch directory, so the sequence still repeats from run to run.
-func fixtureIDState(seed string) string {
+func FixtureIDState(seed string) string {
 	home := os.Getenv("DOCBANK_HOME")
 	if home == "" {
 		return ""
@@ -60,7 +60,7 @@ func fixtureIDState(seed string) string {
 	return filepath.Join(os.TempDir(), "docbank-screenshot-ids", hex.EncodeToString(key[:16])+".json")
 }
 
-func fixtureIDs(seed, state string) func(string) string {
+func FixtureIDs(seed, state string) func(string) string {
 	var mu sync.Mutex
 	var counts map[string]int
 	return func(kind string) string {

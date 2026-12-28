@@ -160,7 +160,7 @@ jobs:
       # The other suites' packages are already compiled here.
       - name: Compile the Store tests for the Go cache
         if: matrix.version == 18 && matrix.suite == 'other' && github.event_name == 'push' && env.GO_CACHE_HIT != 'true'
-        run: go test -race -tags fts5 -exec true ./internal/store
+        run: go test -race -tags fts5 -exec true ./internal/store ./internal/corestore ./internal/auditstore ./internal/processingstore ./internal/photostore ./internal/querystore ./internal/peoplestore ./internal/productionstore
 
       - name: Save Go caches
         if: matrix.version == 18 && matrix.suite == 'other'
@@ -196,7 +196,7 @@ jobs:
           DOCBANK_TEST_POSTGRES_DSN: postgres://docbank_test:docbank_test@127.0.0.1:5432/docbank_test?sslmode=disable
         run: >-
           go test -tags fts5 -count=1 ./internal/store/pgschema ./docbank -run 'TestSetup|TestRuntimeCannotChangeSchema|TestGrantRuntimePostgres' &&
-          go test -tags fts5 -count=1 ./internal/store -run '^TestBackendContractsPostgres$/^vector-index-publication$/^VectorIndexWithoutPgvector$'
+          go test -tags fts5 -count=1 ./internal/processingstore -run '^TestBackendContractsPostgres$/^vector-index-publication$/^VectorIndexWithoutPgvector$'
 
   docs:
     needs: changes

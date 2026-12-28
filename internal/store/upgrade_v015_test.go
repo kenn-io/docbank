@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"bytes"
@@ -28,6 +28,8 @@ import (
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/querystore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -82,7 +84,7 @@ const releasedFixtureVaultID = "10000000-0000-4000-8000-000000000028"
 // newReleasedFixtureStore creates a vault with an exact released schema and
 // returns a Store bound to it. Seeding through current code is limited to
 // tables whose layout matches the released one.
-func newReleasedFixtureStore(t *testing.T, path string, driver docsqlite.Driver, schema string, version int) (*sql.DB, *Store) {
+func newReleasedFixtureStore(t *testing.T, path string, driver docsqlite.Driver, schema string, version int) (*sql.DB, *store.Store) {
 	t.Helper()
 	db, err := driver.Open(path, docsqlite.OpenOptions{Access: docsqlite.Create, TransactionMode: docsqlite.Immediate})
 	require.NoError(t, err)
@@ -111,16 +113,16 @@ func newReleasedFixtureStore(t *testing.T, path string, driver docsqlite.Driver,
 	require.NoError(t, err)
 	primary, err := corestore.EnsurePrimaryBlobStoreTx(t.Context(), tx)
 	require.NoError(t, err)
-	require.NoError(t, initializeDocumentPeopleState(t.Context(), tx))
+	require.NoError(t, store.InitializeDocumentPeopleState(t.Context(), tx))
 	require.NoError(t, processingstore.EnsureProcessingIncarnationTx(t.Context(), tx, nil))
 	require.NoError(t, tx.Commit())
-	return db, New(&corestore.Core{DB: db, WriteDB: db, Root: 1, Vault: releasedFixtureVaultID, PrimaryStoreID: primary.ID, Driver: driver})
+	return db, store.New(&corestore.Core{DB: db, WriteDB: db, Root: 1, Vault: releasedFixtureVaultID, PrimaryStoreID: primary.ID, Driver: driver})
 }
 
 func dumpReleasedOperationalTables(t *testing.T, q corestore.MetadataQuerier) string {
 	t.Helper()
 	var out strings.Builder
-	for _, table := range slices.Concat(releasedStorageOperationTables, releasedPendingDeletionTables) {
+	for _, table := range slices.Concat(store.ReleasedStorageOperationTables, store.ReleasedPendingDeletionTables) {
 		dumpReleasedTable(t, q, table, &out)
 	}
 	return out.String()
@@ -128,7 +130,7 @@ func dumpReleasedOperationalTables(t *testing.T, q corestore.MetadataQuerier) st
 
 func dumpReleasedTable(t *testing.T, q corestore.MetadataQuerier, table string, out *strings.Builder) {
 	t.Helper()
-	columns, err := queryTableColumns(t.Context(), q, table)
+	columns, err := store.QueryTableColumns(t.Context(), q, table)
 	require.NoError(t, err)
 	// Order by content: WITHOUT ROWID tables have no rowid.
 	rows, err := q.QueryContext(t.Context(), `SELECT `+strings.Join(columns, ",")+` FROM `+table+` ORDER BY `+strings.Join(columns, ","))
@@ -148,12 +150,12 @@ func dumpReleasedTable(t *testing.T, q corestore.MetadataQuerier, table string, 
 
 func TestUpgradeReleasedV0160KeepsPhotoCheckoutState(t *testing.T) {
 	t.Parallel()
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "docbank.db")
-			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaV0160SQL, 41)
-			node := createReleasedFixtureFile(t, legacy, "photo.jpg", fakeHash("a1"), 8, "image/jpeg")
+			db, legacy := newReleasedFixtureStore(t, path, driver.Driver, schemaV0160SQL, 41)
+			node := createReleasedFixtureFile(t, legacy, "photo.jpg", storetest.FakeHash("a1"), 8, "image/jpeg")
 			seedReleasedPhotoAsset(t, db, node.ID)
 			checkout, operation, _, err := legacy.CreatePhotoCheckout(ctx,
 				photostore.PhotoCheckoutSelection{AssetIDs: []string{"40000000-0000-4000-8000-000000000001"}}, "checkout", "directory-identity", 100)
@@ -178,7 +180,7 @@ func TestUpgradeReleasedV0160KeepsPhotoCheckoutState(t *testing.T) {
 			}
 			require.NoError(t, db.Close())
 
-			s, err := Open(t.Context(), path, driver.driver)
+			s, err := store.Open(t.Context(), path, driver.Driver)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, s.Close()) }()
 
@@ -200,31 +202,31 @@ func TestUpgradeReleasedV0170KeepsLocalState(t *testing.T) {
 	tables := []string{"watch_source_absences", "photo_suggestions", "photo_face_scans",
 		"rendition_jobs", "rendition_job_waiters", "photo_description_explicit_waiters",
 		"vault_change_head", "vault_changes"}
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "docbank.db")
-			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaV0170SQL, 48)
+			db, legacy := newReleasedFixtureStore(t, path, driver.Driver, schemaV0170SQL, 48)
 			run, err := legacy.BeginIngestRun(ctx, "watch", "archive", false)
 			require.NoError(t, err)
-			note, err := legacy.IngestFileExact(ctx, run, legacy.RootID(), "note.txt", fakeHash("c1"), 4, "text/plain", "note.txt", "")
+			note, err := legacy.IngestFileExact(ctx, run, legacy.RootID(), "note.txt", storetest.FakeHash("c1"), 4, "text/plain", "note.txt", "")
 			require.NoError(t, err)
 			_, err = db.ExecContext(ctx, `INSERT INTO watch_sources(watch_name,source_ref,node_id,blob_hash,size) VALUES('archive','note.txt',?,?,?)`, note.ID, note.BlobHash, note.Size)
 			require.NoError(t, err)
-			gone := WatchPresenceScan{ListedDirs: []string{""}}
+			gone := store.WatchPresenceScan{ListedDirs: []string{""}}
 			require.NoError(t, legacy.ReconcileWatchSourcePresence(ctx, "archive", gone, time.Date(2026, 10, 30, 9, 0, 0, 0, time.UTC)))
 
-			pending := albumAsset(t, legacy, "pending.jpg")
-			putPhotoSuggestion(t, legacy, pending, document.PhotoDescription{Caption: "A harbor at dusk."})
+			pending := storetest.AlbumAsset(t, legacy, "pending.jpg")
+			storetest.PutPhotoSuggestion(t, legacy, pending, document.PhotoDescription{Caption: "A harbor at dusk."})
 
-			described := albumAsset(t, legacy, "described.jpg")
+			described := storetest.AlbumAsset(t, legacy, "described.jpg")
 			node, err := legacy.NodeByID(ctx, described.Files[0].NodeID)
 			require.NoError(t, err)
-			_, err = db.ExecContext(ctx, `INSERT INTO photo_face_scans(content_version_id,detector_fingerprint) VALUES(?,?)`, node.CurrentVersionID, fakeHash("d4"))
+			_, err = db.ExecContext(ctx, `INSERT INTO photo_face_scans(content_version_id,detector_fingerprint) VALUES(?,?)`, node.CurrentVersionID, storetest.FakeHash("d4"))
 			require.NoError(t, err)
-			request := photoDescriptionJobRequest(t, legacy, node.CurrentVersionID, producerB, true)
-			grantRenditionJobConsent(t, legacy, request)
-			startPhotoDescription(t, legacy, request, time.Now().UTC().Add(time.Minute))
+			request := storetest.PhotoDescriptionJobRequest(t, legacy, node.CurrentVersionID, storetest.ProducerB, true)
+			storetest.GrantRenditionJobConsent(t, legacy, request)
+			storetest.StartPhotoDescription(t, legacy, request, time.Now().UTC().Add(time.Minute))
 
 			var released strings.Builder
 			for _, table := range tables {
@@ -235,7 +237,7 @@ func TestUpgradeReleasedV0170KeepsLocalState(t *testing.T) {
 			}
 			require.NoError(t, db.Close())
 
-			s, err := Open(t.Context(), path, driver.driver)
+			s, err := store.Open(t.Context(), path, driver.Driver)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, s.Close()) }()
 
@@ -256,26 +258,26 @@ func TestUpgradeReleasedV0200KeepsSchema50State(t *testing.T) {
 	t.Parallel()
 	tables := []string{"node_supersessions", "node_effective_windows",
 		"embedding_input_generations", "embedding_explicit_requests"}
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "docbank.db")
-			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaV0200SQL, 50)
-			predecessor := createReleasedFixtureFile(t, legacy, "lease-2024.txt", fakeHash("a1"), 4, "text/plain")
-			successor := createReleasedFixtureFile(t, legacy, "lease-2025.txt", fakeHash("b2"), 4, "text/plain")
+			db, legacy := newReleasedFixtureStore(t, path, driver.Driver, schemaV0200SQL, 50)
+			predecessor := createReleasedFixtureFile(t, legacy, "lease-2024.txt", storetest.FakeHash("a1"), 4, "text/plain")
+			successor := createReleasedFixtureFile(t, legacy, "lease-2025.txt", storetest.FakeHash("b2"), 4, "text/plain")
 			note := "renewed for 2025"
 			_, err := legacy.PutSupersession(ctx, successor.ID, predecessor.ID, predecessor.Revision, &note)
 			require.NoError(t, err)
 			_, err = legacy.PutEffectiveWindow(ctx, successor.ID, successor.Revision, "2025-01-01", "2025-12-31")
 			require.NoError(t, err)
 
-			_, versionID, profile, attachmentID := seedEmbeddingCatalog(t, legacy)
-			record := embeddingSetFixture(ctx, legacy, versionID, profile.Fingerprint,
+			_, versionID, profile, attachmentID := storetest.SeedEmbeddingCatalog(t, legacy)
+			record := storetest.EmbeddingSetFixture(ctx, legacy, versionID, profile.Fingerprint,
 				document.EmbeddingInputRenditionChunk, "chunk", attachmentID)
 			record, err = processingstore.NormalizeEmbeddingSetRecord(record)
 			require.NoError(t, err)
 			record.InputGeneration.AdmissionOrigin = processingstore.EmbeddingAdmissionOriginExplicit
-			binding := workerProfileEmbeddingBinding(t, profile, "chunk")
+			binding := storetest.WorkerProfileEmbeddingBinding(t, profile, "chunk")
 			consent := processingstore.ProviderOperationAuthorizationRequest{
 				Principal: "operator:v50", Scope: "embedding:chunk",
 				ProfileFingerprint: profile.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
@@ -303,7 +305,7 @@ func TestUpgradeReleasedV0200KeepsSchema50State(t *testing.T) {
 			}
 			require.NoError(t, db.Close())
 
-			s, err := Open(t.Context(), path, driver.driver)
+			s, err := store.Open(t.Context(), path, driver.Driver)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, s.Close()) }()
 
@@ -319,59 +321,59 @@ func TestUpgradeReleasedV0200KeepsSchema50State(t *testing.T) {
 
 func TestUpgradeNightlyV51WithVectorIndex(t *testing.T) {
 	t.Parallel()
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "docbank.db")
-			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaNightlyV51SQL, 51)
-			docs := newVectorIndexDocuments(t, func(*testing.T) *Store { return legacy }, 1)
-			vectors := docs.vectors([2]float32{1, 0})
-			published := publishVectorIndexForTest(t, legacy, docs.space, time.Now().UTC(), vectorIndexPublish{Vectors: vectors})
+			db, legacy := newReleasedFixtureStore(t, path, driver.Driver, schemaNightlyV51SQL, 51)
+			docs := storetest.NewVectorIndexDocuments(t, func(*testing.T) *store.Store { return legacy }, 1)
+			vectors := docs.Vectors([2]float32{1, 0})
+			published := storetest.PublishVectorIndexForTest(t, legacy, docs.Space, time.Now().UTC(), storetest.VectorIndexPublish{Vectors: vectors})
 			require.Equal(t, 1, published.RowCount)
 			var indexedRows int
 			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM vector_store_chunks`).Scan(&indexedRows))
 			require.Equal(t, 1, indexedRows)
 			view, err := legacy.OpenVectorIndexView(t.Context(), published)
 			require.NoError(t, err)
-			neighbors, err := view.Search(t.Context(), vectorIndexQuery(1, 0), 1)
+			neighbors, err := view.Search(t.Context(), storetest.VectorIndexQuery(1, 0), 1)
 			require.NoError(t, err)
-			require.Equal(t, docs.rows, neighborRows(neighbors))
+			require.Equal(t, docs.Rows, storetest.NeighborRows(neighbors))
 			require.NoError(t, db.Close())
 
-			s, err := Open(t.Context(), path, driver.driver)
+			s, err := store.Open(t.Context(), path, driver.Driver)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, s.Close()) }()
 			require.FileExists(t, path+".schema-v51.bak")
-			source, err := s.CaptureVectorIndexSource(t.Context(), docs.space)
+			source, err := s.CaptureVectorIndexSource(t.Context(), docs.Space)
 			require.NoError(t, err)
 			require.Len(t, source.Members, 1)
-			published = publishVectorIndexForTest(t, s, docs.space, time.Now().UTC(), vectorIndexPublish{Vectors: vectors})
+			published = storetest.PublishVectorIndexForTest(t, s, docs.Space, time.Now().UTC(), storetest.VectorIndexPublish{Vectors: vectors})
 			view, err = s.OpenVectorIndexView(t.Context(), published)
 			require.NoError(t, err)
-			neighbors, err = view.Search(t.Context(), vectorIndexQuery(1, 0), 1)
+			neighbors, err = view.Search(t.Context(), storetest.VectorIndexQuery(1, 0), 1)
 			require.NoError(t, err)
-			assert.Equal(t, docs.rows, neighborRows(neighbors))
+			assert.Equal(t, docs.Rows, storetest.NeighborRows(neighbors))
 		})
 	}
 }
 
 // seedV0150PendingWork records a photo, consent with a retrying rendition
 // job, a queued photo import, its cleanup record, and every pending deletion.
-func seedV0150PendingWork(t *testing.T, db *sql.DB, legacy *Store) (photoNodeID int64, jobID, operationID string) {
+func seedV0150PendingWork(t *testing.T, db *sql.DB, legacy *store.Store) (photoNodeID int64, jobID, operationID string) {
 	t.Helper()
 	ctx := t.Context()
-	node := createReleasedFixtureFile(t, legacy, "released-photo.raw", fakeHash("a1"), 4, "application/octet-stream")
+	node := createReleasedFixtureFile(t, legacy, "released-photo.raw", storetest.FakeHash("a1"), 4, "application/octet-stream")
 	seedReleasedPhotoAsset(t, db, node.ID)
 	const at = "2026-10-05T12:00:00.000000000Z"
 
-	versions := seedRenditionCatalogVersions(t, legacy)
-	request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
-	grantRenditionJobConsent(t, legacy, request)
+	versions := storetest.SeedRenditionCatalogVersions(t, legacy)
+	request := storetest.RenditionJobTestRequest(versions[0], storetest.CatalogProcessingProfile(t, false))
+	storetest.GrantRenditionJobConsent(t, legacy, request)
 	job, waiter, err := legacy.EnqueueRenditionJob(ctx, request)
 	require.NoError(t, err)
 	now := time.Now().UTC()
 	claim, err := legacy.ClaimRenditionJob(ctx, job.ID, "worker:released", now, time.Minute, nil)
 	require.NoError(t, err)
-	_, err = legacy.BeginRenditionProvider(ctx, claim, waiter.ID, now.Add(time.Second), renditionJobTestSnapshot(request))
+	_, err = legacy.BeginRenditionProvider(ctx, claim, waiter.ID, now.Add(time.Second), storetest.RenditionJobTestSnapshot(request))
 	require.NoError(t, err)
 	require.NoError(t, legacy.CheckpointRenditionProvider(ctx, claim, "released-provider-handle", now.Add(2*time.Second)))
 	require.NoError(t, legacy.MarkRenditionJobRetry(ctx, claim, processingstore.RenditionFailureTransient, now.Add(3*time.Second), now.Add(4*time.Second)))
@@ -383,7 +385,7 @@ func seedV0150PendingWork(t *testing.T, db *sql.DB, legacy *Store) (photoNodeID 
 	require.NoError(t, err)
 	operation, err := legacy.CreateLocalOperation(ctx, processingstore.StorageOperationKindPhotoImport, `{}`)
 	require.NoError(t, err)
-	purged := fakeHash("b2")
+	purged := storetest.FakeHash("b2")
 	require.NoError(t, legacy.WithStorageTx(ctx, func(tx *sql.Tx) error { return legacy.EnsureBlobTx(t.Context(), tx, purged, 9) }))
 	for _, statement := range []struct {
 		query string
@@ -392,9 +394,9 @@ func seedV0150PendingWork(t *testing.T, db *sql.DB, legacy *Store) (photoNodeID 
 		{`INSERT INTO storage_operation_stores(operation_id,store_id,role) VALUES(?,?,'destination')`,
 			[]any{operation.ID, legacy.PrimaryStoreID}},
 		{`INSERT INTO storage_operation_cleanup(operation_id,store_id,loose_hash) VALUES(?,?,?)`,
-			[]any{operation.ID, legacy.PrimaryStoreID, fakeHash("c3")}},
+			[]any{operation.ID, legacy.PrimaryStoreID, storetest.FakeHash("c3")}},
 		{`INSERT INTO gc_loose_retirements(store_id,blob_hash,loose_encoding) VALUES(?,?,0)`,
-			[]any{legacy.PrimaryStoreID, fakeHash("d4")}},
+			[]any{legacy.PrimaryStoreID, storetest.FakeHash("d4")}},
 		{`INSERT INTO derivative_blob_purge_pending(blob_hash) VALUES(?)`, []any{purged}},
 		{`INSERT INTO blob_packs(store_id,pack_id,entry_count,stored_bytes,created_at) VALUES(?,'purged-pack',0,0,?)`,
 			[]any{legacy.PrimaryStoreID, at}},
@@ -409,24 +411,24 @@ func seedV0150PendingWork(t *testing.T, db *sql.DB, legacy *Store) (photoNodeID 
 
 func TestUpgradeReleasedV0150PreservesAuthorityAndPendingWork(t *testing.T) {
 	t.Parallel()
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "docbank.db")
-			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaV0150SQL, 28)
+			db, legacy := newReleasedFixtureStore(t, path, driver.Driver, schemaV0150SQL, 28)
 			photoNodeID, jobID, operationID := seedV0150PendingWork(t, db, legacy)
 			incarnation, err := legacy.CurrentProcessingIncarnation(t.Context())
 			require.NoError(t, err)
 			snapshot, err := db.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
 			require.NoError(t, err)
 			var released bytes.Buffer
-			require.NoError(t, exportReleasedMetadataSnapshot(t.Context(), snapshot, &released, 28))
+			require.NoError(t, store.ExportReleasedMetadataSnapshot(t.Context(), snapshot, &released, 28))
 			pending := dumpReleasedOperationalTables(t, snapshot)
 			require.NoError(t, snapshot.Rollback())
 			require.NoError(t, db.Close())
-			require.Equal(t, len(releasedStorageOperationTables)+len(releasedPendingDeletionTables),
+			require.Equal(t, len(store.ReleasedStorageOperationTables)+len(store.ReleasedPendingDeletionTables),
 				strings.Count(pending, "\n"), "the fixture seeds one row in every copied table")
 
-			s, err := Open(t.Context(), path, driver.driver)
+			s, err := store.Open(t.Context(), path, driver.Driver)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, s.Close()) }()
 
@@ -455,7 +457,7 @@ func TestUpgradeReleasedV0150PreservesAuthorityAndPendingWork(t *testing.T) {
 			asset, err := s.PhotoAssetForNode(t.Context(), photoNodeID)
 			require.NoError(t, err)
 			assert.Equal(t, "40000000-0000-4000-8000-000000000001", asset.ID)
-			require.FileExists(t, path+v28BackupSuffix)
+			require.FileExists(t, path+store.V28BackupSuffix)
 		})
 	}
 }
@@ -466,11 +468,11 @@ func TestUpgradeReleasedV0150PreservesAuthorityAndPendingWork(t *testing.T) {
 func TestEveryReleasedSchemaFixtureUpgrades(t *testing.T) {
 	t.Parallel()
 	for version, schema := range releasedSchemaFixtures {
-		for _, driver := range v090UpgradeDrivers() {
-			t.Run(fmt.Sprintf("v%d/%s", version, driver.name), func(t *testing.T) {
+		for _, driver := range storetest.V090UpgradeDrivers() {
+			t.Run(fmt.Sprintf("v%d/%s", version, driver.Name), func(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "docbank.db")
-				db, legacy := newReleasedFixtureStore(t, path, driver.driver, schema, version)
-				node := createReleasedFixtureFile(t, legacy, "released.jpg", fakeHash("e5"), 8, "image/jpeg")
+				db, legacy := newReleasedFixtureStore(t, path, driver.Driver, schema, version)
+				node := createReleasedFixtureFile(t, legacy, "released.jpg", storetest.FakeHash("e5"), 8, "image/jpeg")
 				seedReleasedPhotoAsset(t, db, node.ID)
 				seedReleasedMtime(t, db, node.ID, "2024-03-05T10:00:00Z")
 				definition, err := legacy.CreateSavedQuery(t.Context(), "Released", "", querystore.SavedQueryKindQuery, []byte(`{}`))
@@ -492,20 +494,20 @@ func TestEveryReleasedSchemaFixtureUpgrades(t *testing.T) {
 					require.NoError(t, err)
 				}
 				require.NoError(t, db.Close())
-				for _, source := range releasedStorageSchemas {
-					if source.version != version || source.inPlaceStatements() == nil {
+				for _, source := range store.ReleasedStorageSchemas {
+					if source.Version != version || source.InPlaceStatements() == nil {
 						continue
 					}
 					// Check the copy before Open can recreate missing indexes or triggers.
-					require.NoError(t, prepareReleasedSchemaUpgrade(t.Context(), path, driver.driver))
-					upgraded, err := driver.driver.Open(path, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
+					require.NoError(t, store.PrepareReleasedSchemaUpgradeWith(t.Context(), path, driver.Driver))
+					upgraded, err := driver.Driver.Open(path, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
 					require.NoError(t, err)
-					fresh := schemaContractDB(t, driver.driver, schemaSQL)
+					fresh := schemaContractDB(t, driver.Driver, store.SchemaSQL)
 					assert.Equal(t, schemaCatalogDigest(t, fresh), schemaCatalogDigest(t, upgraded))
 					assert.Equal(t, schemaIndexDigests(t, fresh), schemaIndexDigests(t, upgraded))
 					require.NoError(t, upgraded.Close())
 				}
-				s, err := Open(t.Context(), path, driver.driver)
+				s, err := store.Open(t.Context(), path, driver.Driver)
 				require.NoError(t, err)
 				defer func() { require.NoError(t, s.Close()) }()
 				if incarnationTables == 1 {
@@ -513,8 +515,8 @@ func TestEveryReleasedSchemaFixtureUpgrades(t *testing.T) {
 					require.NoError(t, err)
 					assert.Equal(t, incarnation, current, "an in-place upgrade keeps the installation identity")
 				}
-				firstRun := persistedSavedQueryRun(t, s, first)
-				secondRun := persistedSavedQueryRun(t, s, second)
+				firstRun := storetest.PersistedSavedQueryRun(t, s, first)
+				secondRun := storetest.PersistedSavedQueryRun(t, s, second)
 				assert.Equal(t, first, secondRun.PreviousRunID)
 				assert.Empty(t, firstRun.PreviousRunID)
 				assert.False(t, firstRun.Photos)
@@ -536,10 +538,10 @@ func TestEveryReleasedSchemaFixtureUpgrades(t *testing.T) {
 				require.NoError(t, err)
 				face, _, err := s.CreatePhotoFace(t.Context(), currentNode.CurrentVersionID, uuid.New().String(), document.FaceBox{Width: 0.2, Height: 0.2}, person.PersonID)
 				require.NoError(t, err)
-				faces, _, _, err := s.PhotoFacePersonNames(t.Context(), currentNode.CurrentVersionID)
+				faces, _, _, err := storetest.PhotoFacePersonNames(t.Context(), s, currentNode.CurrentVersionID)
 				require.NoError(t, err)
 				require.Equal(t, []processingstore.PhotoFace{face}, faces)
-				page, err := s.ListPhotoAssets(t.Context(), photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"sort":{"field":"capture_time","direction":"desc"}}`)}, nil)
+				page, err := s.ListPhotoAssets(t.Context(), photostore.PhotoBrowseRequest{Query: storetest.SnapshotTestQuery(t, `{"sort":{"field":"capture_time","direction":"desc"}}`)}, nil)
 				require.NoError(t, err)
 				require.Len(t, page.Items, 1)
 				require.Equal(t, "2024-03-05T10:00:00Z", *page.Items[0].FileModifiedTime, "an EXIF-less photo is placed by its released mtime")
@@ -552,25 +554,25 @@ func TestEveryReleasedSchemaFixtureUpgrades(t *testing.T) {
 // indexes in place.
 func TestReleasedSchemaFixturesMatchVersions(t *testing.T) {
 	t.Parallel()
-	for _, version := range releasedStorageSchemaVersions {
+	for _, version := range store.ReleasedStorageSchemaVersions {
 		if version < firstFixtureStorageSchemaVersion {
 			continue
 		}
 		fixture, ok := releasedSchemaFixtures[version]
 		require.Truef(t, ok, "released storage schema %d needs an exact fixture in releasedSchemaFixtures", version)
 		if version == vaultrecord.CurrentStorageSchemaVersion {
-			for _, driver := range v090UpgradeDrivers() {
-				t.Run(driver.name, func(t *testing.T) {
+			for _, driver := range storetest.V090UpgradeDrivers() {
+				t.Run(driver.Name, func(t *testing.T) {
 					path := t.TempDir()
-					released, _ := newReleasedFixtureStore(t, filepath.Join(path, "released.db"), driver.driver, fixture, version)
-					current, _ := newReleasedFixtureStore(t, filepath.Join(path, "current.db"), driver.driver, schemaSQL, version)
+					released, _ := newReleasedFixtureStore(t, filepath.Join(path, "released.db"), driver.Driver, fixture, version)
+					current, _ := newReleasedFixtureStore(t, filepath.Join(path, "current.db"), driver.Driver, store.SchemaSQL, version)
 					message := fmt.Sprintf("schema.sql differs from released schema %d; bump vaultrecord.CurrentStorageSchemaVersion and add a cutover adapter", version)
 					changes, after := releasedSchemaChanges(t, released, current)
 					assert.Empty(t, changes)
 					beforeOpen, err := os.Stat(filepath.Join(path, "released.db"))
 					require.NoError(t, err)
 					require.NoError(t, released.Close())
-					opened, err := Open(t.Context(), filepath.Join(path, "released.db"), driver.driver)
+					opened, err := store.Open(t.Context(), filepath.Join(path, "released.db"), driver.Driver)
 					require.NoError(t, err, message)
 					t.Cleanup(func() { require.NoError(t, opened.Close()) })
 					afterOpen, err := os.Stat(filepath.Join(path, "released.db"))
@@ -582,7 +584,7 @@ func TestReleasedSchemaFixturesMatchVersions(t *testing.T) {
 		}
 	}
 	for version := range releasedSchemaFixtures {
-		assert.Contains(t, releasedStorageSchemaVersions, version)
+		assert.Contains(t, store.ReleasedStorageSchemaVersions, version)
 	}
 }
 
@@ -632,10 +634,10 @@ func TestReleasedSchemaChanges(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, driver := range v090UpgradeDrivers() {
-				t.Run(driver.name, func(t *testing.T) {
-					before := schemaContractDB(t, driver.driver, tc.before)
-					after := schemaContractDB(t, driver.driver, tc.after)
+			for _, driver := range storetest.V090UpgradeDrivers() {
+				t.Run(driver.Name, func(t *testing.T) {
+					before := schemaContractDB(t, driver.Driver, tc.before)
+					after := schemaContractDB(t, driver.Driver, tc.after)
 					changes, _ := releasedSchemaChanges(t, before, after)
 					if tc.want == "" {
 						assert.Empty(t, changes)
@@ -672,30 +674,30 @@ func releasedSchemaCatalogRows(t *testing.T, db *sql.DB, indexes bool) [][4]stri
 	return catalog
 }
 
-func TestReleasedStorageSchemasRequireAdapters(t *testing.T) { //nolint:paralleltest // swaps the package-level releasedStorageSchemaVersions
-	require.NoError(t, validateReleasedStorageSchemas())
-	original := releasedStorageSchemaVersions
-	t.Cleanup(func() { releasedStorageSchemaVersions = original })
+func TestReleasedStorageSchemasRequireAdapters(t *testing.T) { //nolint:paralleltest // swaps the package-level ReleasedStorageSchemaVersions
+	require.NoError(t, store.ValidateReleasedStorageSchemas())
+	original := store.ReleasedStorageSchemaVersions
+	t.Cleanup(func() { store.ReleasedStorageSchemaVersions = original })
 
-	releasedStorageSchemaVersions = append(append([]int(nil), original...), 27)
-	require.ErrorContains(t, validateReleasedStorageSchemas(), "released storage schema version 27 adapter is missing")
+	store.ReleasedStorageSchemaVersions = append(append([]int(nil), original...), 27)
+	require.ErrorContains(t, store.ValidateReleasedStorageSchemas(), "released storage schema version 27 adapter is missing")
 
-	releasedStorageSchemaVersions = slices.DeleteFunc(slices.Clone(original), func(version int) bool { return version == 28 })
-	require.ErrorContains(t, validateReleasedStorageSchemas(), "storage schema version 28 has an adapter but no release")
+	store.ReleasedStorageSchemaVersions = slices.DeleteFunc(slices.Clone(original), func(version int) bool { return version == 28 })
+	require.ErrorContains(t, store.ValidateReleasedStorageSchemas(), "storage schema version 28 has an adapter but no release")
 }
 
 func TestOpenRejectsChangedReleasedV0150Layout(t *testing.T) {
 	t.Parallel()
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "docbank.db")
-			db, _ := newReleasedFixtureStore(t, path, driver.driver, schemaV0150SQL, 28)
+			db, _ := newReleasedFixtureStore(t, path, driver.Driver, schemaV0150SQL, 28)
 			_, err := db.ExecContext(t.Context(), `ALTER TABLE storage_operations ADD COLUMN unexpected TEXT`)
 			require.NoError(t, err)
 			require.NoError(t, db.Close())
 			before, err := os.ReadFile(path)
 			require.NoError(t, err)
-			s, err := Open(t.Context(), path, driver.driver)
+			s, err := store.Open(t.Context(), path, driver.Driver)
 			if s != nil {
 				require.NoError(t, s.Close())
 			}
@@ -709,7 +711,7 @@ func TestOpenRejectsChangedReleasedV0150Layout(t *testing.T) {
 
 func TestImportMetadataProcessingIncarnationAcceptsOnlyIdenticalExistingRow(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	current := processingstore.MetadataProcessingIncarnation{Type: processingstore.MetadataProcessingIncarnationType}
 	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT incarnation_id,created_at FROM processing_incarnations`).
 		Scan(&current.ID, &current.CreatedAt))
@@ -733,12 +735,12 @@ func TestImportMetadataProcessingIncarnationAcceptsOnlyIdenticalExistingRow(t *t
 
 func TestUpgradeReleasedV0150KeepsExportState(t *testing.T) {
 	t.Parallel()
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "docbank.db")
-			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaV0150SQL, 28)
-			node, err := legacy.CreateFile(ctx, legacy.RootID(), "exported.txt", fakeHash("f6"), 12, "text/plain")
+			db, legacy := newReleasedFixtureStore(t, path, driver.Driver, schemaV0150SQL, 28)
+			node, err := legacy.CreateFile(ctx, legacy.RootID(), "exported.txt", storetest.FakeHash("f6"), 12, "text/plain")
 			require.NoError(t, err)
 			source, err := legacy.CreateExportSource(ctx, "master", bundle.SourceRequest{
 				OperationID: uuid.New().String(), Kind: "explicit",
@@ -765,18 +767,18 @@ func TestUpgradeReleasedV0150KeepsExportState(t *testing.T) {
 			snapshot, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 			require.NoError(t, err)
 			var released strings.Builder
-			for _, table := range releasedExportTables {
+			for _, table := range store.ReleasedExportTables {
 				dumpReleasedTable(t, snapshot, table, &released)
 			}
 			require.NoError(t, snapshot.Rollback())
 			require.NoError(t, db.Close())
 
-			s, err := Open(t.Context(), path, driver.driver)
+			s, err := store.Open(t.Context(), path, driver.Driver)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, s.Close()) }()
 
 			var upgraded strings.Builder
-			for _, table := range releasedExportTables {
+			for _, table := range store.ReleasedExportTables {
 				dumpReleasedTable(t, s.DB, table, &upgraded)
 			}
 			assert.Equal(t, released.String(), upgraded.String())
@@ -800,15 +802,15 @@ func TestUpgradeReleasedV0150KeepsExportState(t *testing.T) {
 
 func TestUpgradeReleasedV0150KeepsAdmittedMediaQueued(t *testing.T) {
 	t.Parallel()
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "docbank.db")
-			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaV0150SQL, 28)
-			request := suppliedMediaPublicationFixture(t, legacy)
-			consent := testProviderAuthorizationRequest()
+			db, legacy := newReleasedFixtureStore(t, path, driver.Driver, schemaV0150SQL, 28)
+			request := storetest.SuppliedMediaPublicationFixture(t, legacy)
+			consent := storetest.TestProviderAuthorizationRequest()
 			consent.Principal = request.Operation.Principal
-			_, err := legacy.GrantConsent(ctx, grantRequestForAuthorization(consent, nil))
+			_, err := legacy.GrantConsent(ctx, storetest.GrantRequestForAuthorization(consent, nil))
 			require.NoError(t, err)
 			authorization, err := legacy.AuthorizeProviderOperation(ctx, consent)
 			require.NoError(t, err)
@@ -822,7 +824,7 @@ func TestUpgradeReleasedV0150KeepsAdmittedMediaQueued(t *testing.T) {
 			require.Empty(t, admitted.JobID, "admission committed before a rendition job was bound")
 			require.NoError(t, db.Close())
 
-			s, err := Open(t.Context(), path, driver.driver)
+			s, err := store.Open(t.Context(), path, driver.Driver)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, s.Close()) }()
 
@@ -836,17 +838,17 @@ func TestUpgradeReleasedV0150KeepsAdmittedMediaQueued(t *testing.T) {
 
 func TestUpgradeReleasedV0150KeepsFailedEmbeddingJobs(t *testing.T) {
 	t.Parallel()
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "docbank.db")
-			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaV0150SQL, 28)
-			versions := seedRenditionCatalogVersions(t, legacy)
-			profile := embeddingCatalogProfile(t)
+			db, legacy := newReleasedFixtureStore(t, path, driver.Driver, schemaV0150SQL, 28)
+			versions := storetest.SeedRenditionCatalogVersions(t, legacy)
+			profile := storetest.EmbeddingCatalogProfile(t)
 			require.NoError(t, legacy.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				return processingstore.EnsureProcessingProfileTx(ctx, tx, profile, legacy.PostgresSchema != "")
 			}))
-			request := embeddingJobTestRequest(t, legacy, versions[0], profile, "upgrade-failed")
+			request := storetest.EmbeddingJobTestRequest(t, legacy, versions[0], profile, "upgrade-failed")
 			job, err := legacy.EnqueueEmbeddingJob(ctx, request)
 			require.NoError(t, err)
 			at := time.Now().UTC()
@@ -856,8 +858,8 @@ func TestUpgradeReleasedV0150KeepsFailedEmbeddingJobs(t *testing.T) {
 			require.True(t, found)
 			require.NoError(t, legacy.FailEmbeddingWork(ctx, claim, work, processingstore.EmbeddingFailureInputRejected,
 				processingstore.EmbeddingAttemptReceipt{AttemptID: claim.AttemptID}, at.Add(time.Second)))
-			reconcile := func(s *Store) processingstore.EmbeddingReconcileResult {
-				result, err := s.ReconcileEmbeddingJobs(ctx, processingstore.EmbeddingReconcileRequest{Mutate: embeddingTestMutation,
+			reconcile := func(s *store.Store) processingstore.EmbeddingReconcileResult {
+				result, err := s.ReconcileEmbeddingJobs(ctx, processingstore.EmbeddingReconcileRequest{Mutate: storetest.EmbeddingTestMutation,
 					At: time.Now().UTC(), Limit: 100, DescriptorFingerprints: fingerprints})
 				require.NoError(t, err)
 				return result
@@ -875,7 +877,7 @@ func TestUpgradeReleasedV0150KeepsFailedEmbeddingJobs(t *testing.T) {
 			dumpReleasedTable(t, db, "embedding_jobs", &released)
 			require.NoError(t, db.Close())
 
-			s, err := Open(t.Context(), path, driver.driver)
+			s, err := store.Open(t.Context(), path, driver.Driver)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, s.Close()) }()
 
@@ -893,18 +895,18 @@ func TestUpgradeReleasedV0150KeepsFailedEmbeddingJobs(t *testing.T) {
 
 func TestUpgradeReleasedV0150KeepsPackagePreflight(t *testing.T) {
 	t.Parallel()
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "docbank.db")
-			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaV0150SQL, 28)
-			pkg, run, _ := prepareReceivedPackage(t, legacy, "leased")
-			request := packageImportJobRequest(t, legacy, pkg)
+			db, legacy := newReleasedFixtureStore(t, path, driver.Driver, schemaV0150SQL, 28)
+			pkg, run, _ := storetest.PrepareReceivedPackage(t, legacy, "leased")
+			request := storetest.PackageImportJobRequest(t, legacy, pkg)
 			released, err := legacy.PackagePreflight(ctx, request.Owner, request.PreflightID)
 			require.NoError(t, err)
 			require.NoError(t, db.Close())
 
-			s, err := Open(t.Context(), path, driver.driver)
+			s, err := store.Open(t.Context(), path, driver.Driver)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, s.Close()) }()
 
@@ -920,20 +922,20 @@ func TestUpgradeReleasedV0150KeepsPackagePreflight(t *testing.T) {
 
 func TestUpgradeReleasedV0150KeepsMailboxUpload(t *testing.T) {
 	t.Parallel()
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "docbank.db")
-			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaV0150SQL, 28)
-			first, last := productionstore.MailboxChunk{Index: 0, SHA256: fakeHash("ab0"), Size: productionstore.MailboxChunkBytes},
-				productionstore.MailboxChunk{Index: 1, SHA256: fakeHash("ab1"), Size: 1}
+			db, legacy := newReleasedFixtureStore(t, path, driver.Driver, schemaV0150SQL, 28)
+			first, last := productionstore.MailboxChunk{Index: 0, SHA256: storetest.FakeHash("ab0"), Size: productionstore.MailboxChunkBytes},
+				productionstore.MailboxChunk{Index: 1, SHA256: storetest.FakeHash("ab1"), Size: 1}
 			require.NoError(t, legacy.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				if err := legacy.EnsureBlobTx(t.Context(), tx, first.SHA256, first.Size); err != nil {
 					return err
 				}
 				return legacy.EnsureBlobTx(t.Context(), tx, last.SHA256, last.Size)
 			}))
-			upload := productionstore.MailboxContainerRequest{ID: "upload", Owner: "one", SHA256: fakeHash("abc"),
+			upload := productionstore.MailboxContainerRequest{ID: "upload", Owner: "one", SHA256: storetest.FakeHash("abc"),
 				Size: productionstore.MailboxChunkBytes + 1, Format: "mbox"}
 			_, err := legacy.BeginMailboxContainer(ctx, upload)
 			require.NoError(t, err)
@@ -942,7 +944,7 @@ func TestUpgradeReleasedV0150KeepsMailboxUpload(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, db.Close())
 
-			s, err := Open(t.Context(), path, driver.driver)
+			s, err := store.Open(t.Context(), path, driver.Driver)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, s.Close()) }()
 
@@ -955,7 +957,7 @@ func TestUpgradeReleasedV0150KeepsMailboxUpload(t *testing.T) {
 	}
 }
 
-func createReleasedFixtureFile(t *testing.T, legacy *Store, name, hash string, size int64, mime string) corestore.Node {
+func createReleasedFixtureFile(t *testing.T, legacy *store.Store, name, hash string, size int64, mime string) corestore.Node {
 	t.Helper()
 	var node corestore.Node
 	require.NoError(t, legacy.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
@@ -989,14 +991,14 @@ func normalizeReleasedUpgradeSnapshot(t *testing.T, data []byte) []map[string]an
 func TestUpgradeReleasedSchemasQueueSidecarPhotos(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{29, 41} {
-		for _, driver := range v090UpgradeDrivers() {
-			t.Run(fmt.Sprintf("v%d/%s", version, driver.name), func(t *testing.T) {
+		for _, driver := range storetest.V090UpgradeDrivers() {
+			t.Run(fmt.Sprintf("v%d/%s", version, driver.Name), func(t *testing.T) {
 				ctx := t.Context()
 				path := filepath.Join(t.TempDir(), "docbank.db")
-				db, legacy := newReleasedFixtureStore(t, path, driver.driver, releasedSchemaFixtures[version], version)
-				raw := createReleasedFixtureFile(t, legacy, "capture.ARW", fakeHash("a1"), 4, "application/octet-stream")
-				jpeg := createReleasedFixtureFile(t, legacy, "capture.JPG", fakeHash("b2"), 4, "image/jpeg")
-				sidecar := createReleasedFixtureFile(t, legacy, "capture.xmp", fakeHash("c3"), 4, "application/rdf+xml")
+				db, legacy := newReleasedFixtureStore(t, path, driver.Driver, releasedSchemaFixtures[version], version)
+				raw := createReleasedFixtureFile(t, legacy, "capture.ARW", storetest.FakeHash("a1"), 4, "application/octet-stream")
+				jpeg := createReleasedFixtureFile(t, legacy, "capture.JPG", storetest.FakeHash("b2"), 4, "image/jpeg")
+				sidecar := createReleasedFixtureFile(t, legacy, "capture.xmp", storetest.FakeHash("c3"), 4, "application/rdf+xml")
 				seedReleasedPhotoAsset(t, db, jpeg.ID)
 				const assetID = "40000000-0000-4000-8000-000000000001"
 				rawID, sidecarID := uuid.New().String(), uuid.New().String()
@@ -1007,7 +1009,7 @@ func TestUpgradeReleasedSchemasQueueSidecarPhotos(t *testing.T) {
 				require.NoError(t, err)
 				seedReleasedXMPOrientation(t, db, raw)
 				require.NoError(t, db.Close())
-				s, err := Open(t.Context(), path, driver.driver)
+				s, err := store.Open(t.Context(), path, driver.Driver)
 				require.NoError(t, err)
 				t.Cleanup(func() { require.NoError(t, s.Close()) })
 				targets, err := s.PhotoXMPTargetsAfter(ctx, "", 10)
@@ -1022,11 +1024,11 @@ func TestUpgradeReleasedSchemasQueueSidecarPhotos(t *testing.T) {
 // whose columns differ from the released layout.
 func seedReleasedXMPOrientation(t *testing.T, db *sql.DB, raw corestore.Node) {
 	t.Helper()
-	canonical := photoCanonical(t, photoMetadataField("image.exif.orientation", "image.exif", "Orientation", photoInteger(1)))
+	canonical := storetest.PhotoCanonical(t, storetest.PhotoMetadataField("image.exif.orientation", "image.exif", "Orientation", storetest.PhotoInteger(1)))
 	metadata, checksum, err := document.DecodeSourceMetadataV1(canonical)
 	require.NoError(t, err)
-	generationID := peoplestore.SourceMetadataGenerationID(raw.BlobHash, metadata.ContractVersion, fakeHash("ee"), checksum)
-	_, err = db.ExecContext(t.Context(), `INSERT INTO source_metadata_generations(generation_id,source_sha256,contract_version,extractor_fingerprint,canonical_json,checksum,created_at) VALUES(?,?,?,?,?,?,?)`, generationID, raw.BlobHash, metadata.ContractVersion, fakeHash("ee"), canonical, checksum, raw.CreatedAt)
+	generationID := peoplestore.SourceMetadataGenerationID(raw.BlobHash, metadata.ContractVersion, storetest.FakeHash("ee"), checksum)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO source_metadata_generations(generation_id,source_sha256,contract_version,extractor_fingerprint,canonical_json,checksum,created_at) VALUES(?,?,?,?,?,?,?)`, generationID, raw.BlobHash, metadata.ContractVersion, storetest.FakeHash("ee"), canonical, checksum, raw.CreatedAt)
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `INSERT INTO source_metadata_heads(source_sha256,generation_id,published_at) VALUES(?,?,?)`, raw.BlobHash, generationID, raw.CreatedAt)
 	require.NoError(t, err)
@@ -1060,13 +1062,13 @@ func seedReleasedPhotoAsset(t *testing.T, db *sql.DB, nodeID int64) {
 
 func TestJSONLOmittedPhotoMarkSurvivesFaceRetraction(t *testing.T) {
 	t.Parallel()
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
-			source := newTestStoreWithDriver(t, driver.driver)
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
+			source := storetest.NewTestStoreWithDriver(t, driver.Driver)
 			ctx := t.Context()
 			person, err := source.CreatePerson(ctx, "Ada", "operator")
 			require.NoError(t, err)
-			node, face := faceForDecisionTest(t, source, person.PersonID)
+			node, face := storetest.FaceForDecisionTest(t, source, person.PersonID)
 			_, err = source.MarkPersonInPhoto(ctx, node.CurrentVersionID, person.PersonID, "")
 			require.NoError(t, err)
 
@@ -1095,9 +1097,9 @@ func TestJSONLOmittedPhotoMarkSurvivesFaceRetraction(t *testing.T) {
 			}
 			require.Equal(t, 1, omitted)
 
-			restored := newTestStoreWithDriver(t, driver.driver)
+			restored := storetest.NewTestStoreWithDriver(t, driver.Driver)
 			require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(bytes.Join(lines, []byte{'\n'}))))
-			decideFaceForTest(t, restored, node, face.FaceID, "", "retract")
+			storetest.DecideFaceForTest(t, restored, node, face.FaceID, "", "retract")
 			assertions, err := restored.DocumentPersonAssertions(ctx, node.CurrentVersionID)
 			require.NoError(t, err)
 			require.Len(t, assertions, 1)
@@ -1133,13 +1135,13 @@ func seedReleasedMtime(t *testing.T, db *sql.DB, nodeID int64, mtime string) {
 
 func TestUpgradePhotoPreviewDisplay(t *testing.T) {
 	t.Parallel()
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "docbank.db")
-			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaV0220SQL, 52)
-			raw := createReleasedFixtureFile(t, legacy, "capture.CR3", fakeHash("a1"), 4, "image/x-canon-cr3")
-			jpeg := createReleasedFixtureFile(t, legacy, "capture.jpg", fakeHash("b2"), 4, "image/jpeg")
+			db, legacy := newReleasedFixtureStore(t, path, driver.Driver, schemaV0220SQL, 52)
+			raw := createReleasedFixtureFile(t, legacy, "capture.CR3", storetest.FakeHash("a1"), 4, "image/x-canon-cr3")
+			jpeg := createReleasedFixtureFile(t, legacy, "capture.jpg", storetest.FakeHash("b2"), 4, "image/jpeg")
 			seedReleasedPhotoAsset(t, db, jpeg.ID)
 			rawID := uuid.New().String()
 			_, err := db.ExecContext(ctx, `INSERT INTO photo_files(file_id,asset_id,node_id,role,created_at) SELECT ?,asset_id,?,'raw',? FROM photo_files WHERE node_id=?`, rawID, raw.ID, raw.CreatedAt, jpeg.ID)
@@ -1147,31 +1149,31 @@ func TestUpgradePhotoPreviewDisplay(t *testing.T) {
 			_, err = db.ExecContext(ctx, `UPDATE photo_assets SET display_file_id=?`, rawID)
 			require.NoError(t, err)
 			require.NoError(t, db.Close())
-			s, err := Open(ctx, path, driver.driver)
+			s, err := store.Open(ctx, path, driver.Driver)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, s.Close()) })
-			asset := mustAssetOf(t, s, raw.ID)
-			require.Equal(t, jpeg.ID, fileByID(asset.Files, *asset.DisplayFileID).NodeID)
+			asset := storetest.MustAssetOf(t, s, raw.ID)
+			require.Equal(t, jpeg.ID, storetest.FileByID(asset.Files, *asset.DisplayFileID).NodeID)
 		})
 	}
 }
 
 func TestUpgradeNightlyV54KeepsVectorIndex(t *testing.T) {
 	t.Parallel()
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "docbank.db")
-			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaNightlyV54SQL, 54)
-			docs := newVectorIndexDocuments(t, func(*testing.T) *Store { return legacy }, 1)
-			vectors := docs.vectors([2]float32{1, 0})
-			published := publishVectorIndexForTest(t, legacy, docs.space, time.Now().UTC(), vectorIndexPublish{Vectors: vectors})
+			db, legacy := newReleasedFixtureStore(t, path, driver.Driver, schemaNightlyV54SQL, 54)
+			docs := storetest.NewVectorIndexDocuments(t, func(*testing.T) *store.Store { return legacy }, 1)
+			vectors := docs.Vectors([2]float32{1, 0})
+			published := storetest.PublishVectorIndexForTest(t, legacy, docs.Space, time.Now().UTC(), storetest.VectorIndexPublish{Vectors: vectors})
 			require.NoError(t, db.Close())
 
-			upgraded, err := Open(ctx, path, driver.driver)
+			upgraded, err := store.Open(ctx, path, driver.Driver)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, upgraded.Close()) }()
-			backup, err := driver.driver.Open(path+".schema-v54.bak", docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
+			backup, err := driver.Driver.Open(path+".schema-v54.bak", docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
 			require.NoError(t, err)
 			defer func() { require.NoError(t, backup.Close()) }()
 			var version int
@@ -1183,43 +1185,43 @@ func TestUpgradeNightlyV54KeepsVectorIndex(t *testing.T) {
 
 			view, err := upgraded.OpenVectorIndexView(ctx, published)
 			require.NoError(t, err)
-			neighbors, err := view.Search(ctx, vectorIndexQuery(1, 0), 1)
+			neighbors, err := view.Search(ctx, storetest.VectorIndexQuery(1, 0), 1)
 			require.NoError(t, err)
-			assert.Equal(t, docs.rows, neighborRows(neighbors))
+			assert.Equal(t, docs.Rows, storetest.NeighborRows(neighbors))
 		})
 	}
 }
 
 func TestUpgradeDatabaseCopyRetriesFailedStatement(t *testing.T) {
 	t.Parallel()
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
 			ctx := t.Context()
 			dir := t.TempDir()
 			path := filepath.Join(dir, "docbank.db")
-			db, _ := newReleasedFixtureStore(t, path, driver.driver, schemaNightlyV54SQL, 54)
-			kind, err := classifyDatabaseSchema(ctx, driver.driver, db, "")
+			db, _ := newReleasedFixtureStore(t, path, driver.Driver, schemaNightlyV54SQL, 54)
+			kind, err := store.ClassifyDatabaseSchema(ctx, driver.Driver, db, "")
 			require.NoError(t, err)
 			require.NoError(t, db.Close())
-			source := *kind.source
-			source.inPlace = []string{"DROP TRIGGER photo_timeline_refresh", "DROP TABLE missing_table"}
-			require.ErrorContains(t, cutoverReleasedDatabase(ctx, path, driver.driver, source), "missing_table")
-			require.NoFileExists(t, path+source.backupSuffix)
-			require.NoFileExists(t, upgradeStagePath(path, source.version))
+			source := *kind.Source
+			source.InPlace = []string{"DROP TRIGGER photo_timeline_refresh", "DROP TABLE missing_table"}
+			require.ErrorContains(t, store.CutoverReleasedDatabase(ctx, path, driver.Driver, source), "missing_table")
+			require.NoFileExists(t, path+source.BackupSuffix)
+			require.NoFileExists(t, store.UpgradeStagePath(path, source.Version))
 
-			db, err = driver.driver.Open(path, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
+			db, err = driver.Driver.Open(path, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
 			require.NoError(t, err)
 			var trigger string
 			require.NoError(t, db.QueryRowContext(ctx, "SELECT name FROM sqlite_master WHERE name='photo_timeline_refresh'").Scan(&trigger))
 			require.NoError(t, db.Close())
 
-			require.NoError(t, os.WriteFile(upgradeStagePath(path, source.version), []byte("partial copy"), 0o600))
-			upgraded, err := Open(ctx, path, driver.driver)
+			require.NoError(t, os.WriteFile(store.UpgradeStagePath(path, source.Version), []byte("partial copy"), 0o600))
+			upgraded, err := store.Open(ctx, path, driver.Driver)
 			require.NoError(t, err)
 			require.NoError(t, upgraded.Close())
 			files, err := filepath.Glob(filepath.Join(dir, "*docbank.db*"))
 			require.NoError(t, err)
-			require.ElementsMatch(t, []string{path, path + source.backupSuffix}, files)
+			require.ElementsMatch(t, []string{path, path + source.BackupSuffix}, files)
 		})
 	}
 }

@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"testing"
@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/recordtime"
+	"go.kenn.io/docbank/internal/storetest"
 )
 
 // Not parallel: the recorded clock is process-wide, and Go starts parallel
@@ -47,24 +48,24 @@ func TestFixedEpochStampsStoredTimesAndKeepsLifetimes(t *testing.T) {
 		_, err := recordtime.StartFixedEpochFromEnv()
 		require.NoError(t, err)
 		defer recordtime.Start(time.Time{})
-		s := newTestStore(t)
+		s := storetest.New(t)
 		ctx := t.Context()
 
-		dir := mustDir(t, s, s.Root, "reports")
+		dir := storetest.MustDir(t, s, s.Root, "reports")
 		for _, stamp := range []string{dir.CreatedAt, dir.ModifiedAt} {
 			recorded, err := time.Parse(corestore.TimestampLayout, stamp)
 			require.NoError(t, err)
 			assert.Equal(t, epoch, recorded)
 		}
 
-		file := mustFile(t, s, dir.ID, "report", fakeHash("a"), 1, "text/plain")
+		file := storetest.MustFile(t, s, dir.ID, "report", storetest.FakeHash("a"), 1, "text/plain")
 		validity, err := s.NodeValidity(ctx, file.ID, "")
 		require.NoError(t, err)
 		assert.Equal(t, epoch.Format(time.DateOnly), validity.AsOf)
 
 		// The upload's 24-hour lifetime is measured on the same clock that
 		// stamped it, so a fixed start months in the past does not expire it.
-		req := productionstore.MailboxContainerRequest{ID: "container-epoch", Owner: "owner-epoch", SHA256: fakeHash("cc"), Size: 3, Format: "mbox"}
+		req := productionstore.MailboxContainerRequest{ID: "container-epoch", Owner: "owner-epoch", SHA256: storetest.FakeHash("cc"), Size: 3, Format: "mbox"}
 		_, err = s.BeginMailboxContainer(ctx, req)
 		require.NoError(t, err)
 		require.NoError(t, s.CleanupMailboxContainers(ctx))

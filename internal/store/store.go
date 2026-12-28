@@ -27,7 +27,7 @@ import (
 )
 
 //go:embed schema.sql
-var schemaSQL string
+var SchemaSQL string
 
 // Store is the single access path to the docbank database.
 type Store struct {
@@ -39,9 +39,9 @@ type Store struct {
 	*auditstore.Audit
 	*corestore.Core
 
-	postgresConfig         *pgx.ConnConfig // Pinned runtime configuration for independently owned read pools.
-	path                   string
-	maxAuditEvidenceScopes int // Test override; zero uses MaxAuditEvidenceScopes.
+	PostgresConfig         *pgx.ConnConfig // Pinned runtime configuration for independently owned read pools.
+	DBPath                 string
+	MaxAuditEvidenceScopes int // Test override; zero uses MaxAuditEvidenceScopes.
 }
 
 // OpenOptions controls which long-running maintenance steps Open performs
@@ -54,7 +54,7 @@ type OpenOptions struct {
 	// must run EnsureNonUniqueIndexes, MigrateLegacyPlainText, and
 	// RefreshPhotoTechnicalMetadata in background jobs.
 	DeferBackgroundMaintenance bool
-	// SkipReleasedSchemaUpgrade skips prepareReleasedSchemaUpgrade. Callers
+	// SkipReleasedSchemaUpgrade skips PrepareReleasedSchemaUpgradeWith. Callers
 	// use this after checking InspectReleasedSchemaUpgrade and completing any
 	// required cutover themselves.
 	SkipReleasedSchemaUpgrade bool
@@ -86,8 +86,8 @@ func OpenWithOptions(ctx context.Context, path string, opts OpenOptions) (*Store
 		return nil, fmt.Errorf("opening database: %w", err)
 	}
 	if !opts.SkipReleasedSchemaUpgrade {
-		if err := prepareReleasedSchemaUpgrade(ctx, path, driver); err != nil {
-			return nil, withDevelopmentSchemaRecovery(path, err)
+		if err := PrepareReleasedSchemaUpgradeWith(ctx, path, driver); err != nil {
+			return nil, WithDevelopmentSchemaRecovery(path, err)
 		}
 	}
 	s, err := openCurrentStoreWithOptions(ctx, path, driver, nil, opts.DeferBackgroundMaintenance)
@@ -120,12 +120,12 @@ func OpenForRestore(ctx context.Context, path string, driver docsqlite.Driver) (
 	if err := docsqlite.Validate(driver); err != nil {
 		return nil, fmt.Errorf("opening restore database: %w", err)
 	}
-	return openCurrentStore(ctx, path, driver, nil)
+	return OpenCurrentStore(ctx, path, driver, nil)
 }
 
-// openCurrentStore opens or creates a current-schema store. A new store adopts
+// OpenCurrentStore opens or creates a current-schema store. A new store adopts
 // incarnation when it is non-nil and otherwise starts a fresh one.
-func openCurrentStore(
+func OpenCurrentStore(
 	ctx context.Context,
 	path string, driver docsqlite.Driver, incarnation *processingstore.MetadataProcessingIncarnation,
 ) (*Store, error) {
@@ -137,7 +137,7 @@ func openCurrentStoreWithOptions(
 	path string, driver docsqlite.Driver, incarnation *processingstore.MetadataProcessingIncarnation,
 	deferNonUniqueIndexes bool,
 ) (*Store, error) {
-	createFromSchemaTemplate(ctx, path, driver)
+	CreateFromSchemaTemplate(ctx, path, driver)
 	// On Windows, SQLite's winOpen silently downgrades a read-write open to
 	// SQLITE_OPEN_READONLY without retrying when a concurrent file creation or
 	// Scanner causes a brief sharing violation. Because the writer pool then
@@ -186,7 +186,7 @@ func openCurrentStoreOnce(
 	// Read snapshots use the separate deferred pool and do not reserve the writer.
 	writeDB.SetMaxOpenConns(1)
 	s := New(&corestore.Core{DB: db, WriteDB: writeDB, Driver: driver})
-	s.path = path
+	s.DBPath = path
 	s.VaultDir = filepath.Dir(path)
 	if err := s.bootstrap(ctx, incarnation, deferNonUniqueIndexes); err != nil {
 		_ = s.Close()
@@ -202,15 +202,15 @@ func openCurrentStoreOnce(
 	return s, nil
 }
 
-// checkReadOnlyOpenRetryable can be replaced in tests to simulate temporary
+// CheckReadOnlyOpenRetryable can be replaced in tests to simulate temporary
 // sharing restrictions that persist through the write-access check.
-var checkReadOnlyOpenRetryable = defaultCheckReadOnlyOpenRetryable
+var CheckReadOnlyOpenRetryable = defaultCheckReadOnlyOpenRetryable
 
 func isTransientReadOnlyOpen(path string, err error) bool {
 	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "readonly database") {
 		return false
 	}
-	return checkReadOnlyOpenRetryable(path)
+	return CheckReadOnlyOpenRetryable(path)
 }
 
 func defaultCheckReadOnlyOpenRetryable(path string) bool {
@@ -255,9 +255,9 @@ func (s *Store) bootstrap(ctx context.Context, incarnation *processingstore.Meta
 	return nil
 }
 
-// applySchema bounds driver SQL-tail copying while keeping the caller's transaction.
-func applySchema(ctx context.Context, tx *sql.Tx) error {
-	for group := range strings.SplitSeq(schemaSQL, "\n\n") {
+// ApplySchema bounds driver SQL-tail copying while keeping the caller's transaction.
+func ApplySchema(ctx context.Context, tx *sql.Tx) error {
+	for group := range strings.SplitSeq(SchemaSQL, "\n\n") {
 		if _, err := tx.ExecContext(ctx, group); err != nil {
 			return err
 		}
@@ -276,11 +276,11 @@ func (s *Store) bootstrapTx(ctx context.Context, incarnation *processingstore.Me
 			}
 		}
 		if useCriticalOnly {
-			if err := applyCriticalSchema(ctx, tx); err != nil {
+			if err := ApplyCriticalSchema(ctx, tx); err != nil {
 				return fmt.Errorf("applying schema: %w", err)
 			}
 		} else {
-			if err := applySchema(ctx, tx); err != nil {
+			if err := ApplySchema(ctx, tx); err != nil {
 				return fmt.Errorf("applying schema: %w", err)
 			}
 		}
@@ -291,7 +291,7 @@ func (s *Store) bootstrapTx(ctx context.Context, incarnation *processingstore.Me
 		if _, err := tx.ExecContext(ctx, `INSERT INTO vault_change_head(singleton,epoch) VALUES(1,$1) ON CONFLICT(singleton) DO NOTHING`, epoch); err != nil {
 			return err
 		}
-		if err := initializeDocumentPeopleState(ctx, tx); err != nil {
+		if err := InitializeDocumentPeopleState(ctx, tx); err != nil {
 			return fmt.Errorf("initializing document people state: %w", err)
 		}
 		if err := processingstore.ValidateEmbeddingCatalogSchemaTx(ctx, tx); err != nil {
@@ -361,7 +361,7 @@ func (s *Store) bootstrapTx(ctx context.Context, incarnation *processingstore.Me
 	})
 }
 
-func initializeDocumentPeopleState(ctx context.Context, tx *sql.Tx) error {
+func InitializeDocumentPeopleState(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO document_people_state
 		(singleton,binding_epoch,updated_at)
 		VALUES(1,1,?) ON CONFLICT(singleton) DO NOTHING`, corestore.NowRFC3339())

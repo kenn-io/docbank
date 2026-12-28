@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"testing"
@@ -14,6 +14,8 @@ import (
 	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 )
 
 func checkDerivativeCleanupPostgres(t *testing.T) {
@@ -32,15 +34,15 @@ func checkDerivativeCleanupPostgres(t *testing.T) {
 func checkDerivativeSharedLegacyPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	source := newTestStore(t)
+	source := storetest.New(t)
 	ctx := t.Context()
 	const text = "shared retained text"
-	hash := fakeHash("1c")
-	first := mustFile(t, source, source.RootID(), "first.txt", hash, int64(len(text)), "text/plain")
-	second := mustFile(t, source, source.RootID(), "second.txt", hash, int64(len(text)), "text/plain")
+	hash := storetest.FakeHash("1c")
+	first := storetest.MustFile(t, source, source.RootID(), "first.txt", hash, int64(len(text)), "text/plain")
+	second := storetest.MustFile(t, source, source.RootID(), "second.txt", hash, int64(len(text)), "text/plain")
 	require.NoError(t, source.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: hash, Extractor: processingstore.LegacyPlainTextExtractor, ExtractorVersion: processingstore.LegacyPlainTextExtractorVersion, Status: processingstore.ExtractionOK, Text: text}))
-	target, _ := copyRetentionStore(t, source)
-	for _, s := range []*Store{source, target} {
+	target, _ := storetest.CopyRetentionStore(t, source)
+	for _, s := range []*store.Store{source, target} {
 		report, err := s.PurgeDerivatives(ctx, processingstore.PurgeRequest{ContentVersionIDs: []string{first.CurrentVersionID}})
 		require.NoError(t, err)
 		require.Zero(t, report.RemovedLegacyCacheRows)
@@ -53,27 +55,27 @@ func checkDerivativeSharedLegacyPostgres(t *testing.T) {
 		var cache, eligibility, originals int
 		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM extracted_text),(SELECT COUNT(*) FROM text_searchable_versions),(SELECT COUNT(*) FROM content_versions)`).Scan(&cache, &eligibility, &originals))
 		require.Equal(t, []int{0, 0, 2}, []int{cache, eligibility, originals})
-		checkRetentionMetadata(t, s)
+		storetest.CheckRetentionMetadata(t, s)
 	}
 }
 
 func checkDerivativeEmbeddingRootsPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	source, version, profile, attachment := newEmbeddingCatalogFixture(t)
+	source, version, profile, attachment := storetest.NewEmbeddingCatalogFixture(t)
 	ctx := t.Context()
-	chunk := embeddingSetFixture(t.Context(), source, version, profile.Fingerprint, document.EmbeddingInputRenditionChunk, "chunk", attachment)
-	direct := embeddingSetFixture(t.Context(), source, version, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
+	chunk := storetest.EmbeddingSetFixture(t.Context(), source, version, profile.Fingerprint, document.EmbeddingInputRenditionChunk, "chunk", attachment)
+	direct := storetest.EmbeddingSetFixture(t.Context(), source, version, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 	for _, record := range []processingstore.EmbeddingSetRecord{chunk, direct} {
 		require.NoError(t, source.StageEmbeddingSet(ctx, record))
-		require.NoError(t, source.PublishEmbeddingHead(ctx, processingstore.EmbeddingHeadRecord{FencingToken: 1, Key: processingstore.EmbeddingHeadKey{ContentVersionID: version, BindingID: record.BindingID, InputKind: record.InputKind}, SetID: record.ID, VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime}))
+		require.NoError(t, source.PublishEmbeddingHead(ctx, processingstore.EmbeddingHeadRecord{FencingToken: 1, Key: processingstore.EmbeddingHeadKey{ContentVersionID: version, BindingID: record.BindingID, InputKind: record.InputKind}, SetID: record.ID, VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: storetest.EmbeddingCatalogTime}))
 	}
-	root := processingstore.CurrentRenditionRoot{ID: "reader", Kind: processingstore.RenditionRootReaderLease, TargetKind: processingstore.RenditionRootEmbeddingSet, TargetID: chunk.ID, FencingToken: 1, RecordedAt: embeddingCatalogTime, ExpiresAt: "2099-08-25T10:00:00.000000000Z"}
+	root := processingstore.CurrentRenditionRoot{ID: "reader", Kind: processingstore.RenditionRootReaderLease, TargetKind: processingstore.RenditionRootEmbeddingSet, TargetID: chunk.ID, FencingToken: 1, RecordedAt: storetest.EmbeddingCatalogTime, ExpiresAt: "2099-08-25T10:00:00.000000000Z"}
 	require.NoError(t, source.PutCurrentRenditionRoot(ctx, root))
-	target, _ := copyRetentionStore(t, source)
+	target, _ := storetest.CopyRetentionStore(t, source)
 	before, err := source.DerivativePurgeFingerprint(ctx, processingstore.PurgeRequest{All: true})
 	require.NoError(t, err)
-	for _, s := range []*Store{source, target} {
+	for _, s := range []*store.Store{source, target} {
 		fingerprint, err := s.DerivativePurgeFingerprint(ctx, processingstore.PurgeRequest{All: true})
 		require.NoError(t, err)
 		require.Equal(t, before, fingerprint)
@@ -85,7 +87,7 @@ func checkDerivativeEmbeddingRootsPostgres(t *testing.T) {
 		var sets, heads int
 		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM embedding_sets),(SELECT COUNT(*) FROM embedding_heads)`).Scan(&sets, &heads))
 		require.Equal(t, []int{2, 1}, []int{sets, heads})
-		checkRetentionMetadata(t, s)
+		storetest.CheckRetentionMetadata(t, s)
 		released, err := s.ReleaseCurrentRenditionRoot(ctx, root.ID, root.FencingToken)
 		require.NoError(t, err)
 		require.True(t, released)
@@ -104,34 +106,34 @@ func checkDerivativeEmbeddingRootsPostgres(t *testing.T) {
 		require.Equal(t, []int{1, 1}, []int{sets, heads})
 		require.NoError(t, s.AuthorizeEmbeddingRebuild(ctx, processingstore.EmbeddingRebuildAuthorization{
 			Key:                          processingstore.EmbeddingHeadKey{ContentVersionID: version, BindingID: chunk.BindingID, InputKind: chunk.InputKind},
-			ProcessingProfileFingerprint: profile.Fingerprint, SetID: fakeHash("f3"), AuthorizedAt: "2099-08-25T10:00:00.000000000Z",
+			ProcessingProfileFingerprint: profile.Fingerprint, SetID: storetest.FakeHash("f3"), AuthorizedAt: "2099-08-25T10:00:00.000000000Z",
 		}))
 		var authorized int
-		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM derivative_purge_suppressions WHERE active=0 AND superseding_build_id=$1`, fakeHash("f3")).Scan(&authorized))
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM derivative_purge_suppressions WHERE active=0 AND superseding_build_id=$1`, storetest.FakeHash("f3")).Scan(&authorized))
 		require.Equal(t, 1, authorized)
-		checkRetentionMetadata(t, s)
+		storetest.CheckRetentionMetadata(t, s)
 	}
 }
 
 func checkDerivativeLexicalReplacementPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	source, versions := newRenditionCatalogFixture(t)
+	source, versions := storetest.NewRenditionCatalogFixture(t)
 	ctx := t.Context()
-	profile := catalogProcessingProfile(t, false)
-	first := lexicalSearchBuild(source, profile, catalogBuildID, "removed text")
+	profile := storetest.CatalogProcessingProfile(t, false)
+	first := storetest.LexicalSearchBuild(source, profile, storetest.CatalogBuildID, "removed text")
 	require.NoError(t, source.StageRenditionBuild(ctx, first))
-	initial, err := source.StageLexicalGeneration(ctx, fakeHash("bd"))
+	initial, err := source.StageLexicalGeneration(ctx, storetest.FakeHash("bd"))
 	require.NoError(t, err)
-	require.NoError(t, source.PublishRenditionAndLexicalHeads(ctx, processingstore.RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: source.VaultID(), ContentVersionID: versions[0], BuildID: first.ID, Profile: profile, AttachedAt: "2026-08-23T13:20:00.000000000Z"}, corestore.RenditionHeadRecord{ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint, AttachmentID: catalogAttachmentFirst, PublishedAt: "2026-08-23T13:21:00.000000000Z"}, initial.ID))
+	require.NoError(t, source.PublishRenditionAndLexicalHeads(ctx, processingstore.RenditionAttachmentRecord{ID: storetest.CatalogAttachmentFirst, VaultID: source.VaultID(), ContentVersionID: versions[0], BuildID: first.ID, Profile: profile, AttachedAt: "2026-08-23T13:20:00.000000000Z"}, corestore.RenditionHeadRecord{ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint, AttachmentID: storetest.CatalogAttachmentFirst, PublishedAt: "2026-08-23T13:21:00.000000000Z"}, initial.ID))
 	// This staged build has no index rows yet. Replacement must index it as well as preserve its manifest.
-	second, _ := lexicalSearchReplacementBuild(t, source, profile, fakeHash("bc"), "retained text")
+	second, _ := storetest.LexicalSearchReplacementBuild(t, source, profile, storetest.FakeHash("bc"), "retained text")
 	require.NoError(t, source.StageRenditionBuild(ctx, second))
-	target, _ := copyRetentionStore(t, source)
+	target, _ := storetest.CopyRetentionStore(t, source)
 	request := processingstore.PurgeRequest{BuildIDs: []string{first.ID}}
 	before, err := source.DerivativePurgeFingerprint(ctx, request)
 	require.NoError(t, err)
-	for _, s := range []*Store{source, target} {
+	for _, s := range []*store.Store{source, target} {
 		fingerprint, err := s.DerivativePurgeFingerprint(ctx, request)
 		require.NoError(t, err)
 		require.Equal(t, before, fingerprint)
@@ -149,21 +151,21 @@ func checkDerivativeLexicalReplacementPostgres(t *testing.T) {
 		after, err := s.DerivativePurgeFingerprint(ctx, request)
 		require.NoError(t, err)
 		require.NotEqual(t, before, after)
-		checkRetentionMetadata(t, s)
+		storetest.CheckRetentionMetadata(t, s)
 	}
 }
 
 func checkDerivativeAuditRollbackPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	source, versions := newRenditionCatalogFixture(t)
+	source, versions := storetest.NewRenditionCatalogFixture(t)
 	ctx := t.Context()
-	profile := catalogProcessingProfile(t, false)
-	build := catalogRenditionBuild(source, profile)
+	profile := storetest.CatalogProcessingProfile(t, false)
+	build := storetest.CatalogRenditionBuild(source, profile)
 	require.NoError(t, source.StageRenditionBuild(ctx, build))
-	require.NoError(t, publishAttachmentForTest(t, source, processingstore.RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: source.VaultID(), ContentVersionID: versions[0], BuildID: build.ID, Profile: profile, AttachedAt: build.CompletedAt}))
-	seedInitialAuditAuthority(t, source, source.RootID())
-	s, setup := copyRetentionStore(t, source)
+	require.NoError(t, storetest.PublishAttachmentForTest(t, source, processingstore.RenditionAttachmentRecord{ID: storetest.CatalogAttachmentFirst, VaultID: source.VaultID(), ContentVersionID: versions[0], BuildID: build.ID, Profile: profile, AttachedAt: build.CompletedAt}))
+	storetest.SeedInitialAuditAuthority(t, source, source.RootID())
+	s, setup := storetest.CopyRetentionStore(t, source)
 	var role string
 	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
 	quotedRole := pgx.Identifier{role}.Sanitize()
@@ -185,7 +187,7 @@ func checkDerivativeAuditRollbackPostgres(t *testing.T) {
 	report, err = s.PurgeDerivatives(ctx, processingstore.PurgeRequest{All: true})
 	require.NoError(t, err)
 	require.Equal(t, 1, report.RemovedBuilds)
-	checkRetentionMetadata(t, s)
+	storetest.CheckRetentionMetadata(t, s)
 	after, err = s.AuditStatus(ctx, nil)
 	require.NoError(t, err)
 	require.NotEqual(t, before, after)
@@ -194,28 +196,28 @@ func checkDerivativeAuditRollbackPostgres(t *testing.T) {
 	replay, err := s.AuditStatus(ctx, nil)
 	require.NoError(t, err)
 	require.Equal(t, after, replay)
-	authorization := processingstore.DerivativeRebuildAuthorization{SourceSHA256: build.SourceSHA256, PurgedBuildID: build.ID, SupersedingBuildID: fakeHash("8e"), AuthorizedAt: "2026-08-23T16:20:00.000000000Z"}
+	authorization := processingstore.DerivativeRebuildAuthorization{SourceSHA256: build.SourceSHA256, PurgedBuildID: build.ID, SupersedingBuildID: storetest.FakeHash("8e"), AuthorizedAt: "2026-08-23T16:20:00.000000000Z"}
 	require.NoError(t, s.AuthorizeDerivativeRebuild(ctx, authorization))
 	require.NoError(t, s.AuthorizeDerivativeRebuild(ctx, authorization))
-	checkRetentionMetadata(t, s)
+	storetest.CheckRetentionMetadata(t, s)
 }
 
 func checkDerivativeEmailRetentionPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	source := newTestStore(t)
+	source := storetest.New(t)
 	ctx := t.Context()
-	retained := newEmailFixture(t, source, "retained.eml")
-	view, err := source.PublishEmailGeneration(ctx, retained.publication)
+	retained := storetest.NewEmailFixture(t, source, "retained.eml")
+	view, err := source.PublishEmailGeneration(ctx, retained.Publication)
 	require.NoError(t, err)
-	receipt, err := source.PublishEmailDocuments(ctx, attachmentRequest(t, source, view, "retain-inventory"))
+	receipt, err := source.PublishEmailDocuments(ctx, storetest.AttachmentRequest(t, source, view, "retain-inventory"))
 	require.NoError(t, err)
-	other := newEmailSourceFixture(t, source, "other.eml", "Subject: Other\r\n\r\nOther body")
-	otherView, err := source.PublishEmailGeneration(ctx, other.publication)
+	other := storetest.NewEmailSourceFixture(t, source, "other.eml", "Subject: Other\r\n\r\nOther body")
+	otherView, err := source.PublishEmailGeneration(ctx, other.Publication)
 	require.NoError(t, err)
-	pending := mustFile(t, source, source.RootID(), "pending.eml", otherView.Version.BlobHash, otherView.Version.Size, "message/rfc822")
-	target, _ := copyRetentionStore(t, source)
-	for _, s := range []*Store{source, target} {
+	pending := storetest.MustFile(t, source, source.RootID(), "pending.eml", otherView.Version.BlobHash, otherView.Version.Size, "message/rfc822")
+	target, _ := storetest.CopyRetentionStore(t, source)
+	for _, s := range []*store.Store{source, target} {
 		_, err := s.PurgeDerivatives(ctx, processingstore.PurgeRequest{ContentVersionIDs: []string{view.Version.ID}})
 		require.ErrorIs(t, err, processingstore.ErrEmailDocumentConflict)
 		require.ErrorContains(t, err, receipt.OperationID)
@@ -226,7 +228,7 @@ func checkDerivativeEmailRetentionPostgres(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 1, report.RemovedEmailAttachments)
 		require.Equal(t, 1, report.RemovedEmailGenerations)
-		require.Equal(t, len(other.publication.Artifacts), report.RemovedEmailPartArtifacts)
+		require.Equal(t, len(other.Publication.Artifacts), report.RemovedEmailPartArtifacts)
 		var retainedGeneration string
 		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT generation_id FROM email_generations`).Scan(&retainedGeneration))
 		require.Equal(t, view.Generation.ID, retainedGeneration)
@@ -237,26 +239,26 @@ func checkDerivativeEmailRetentionPostgres(t *testing.T) {
 			_, err = s.ContentVersionByID(ctx, version.ID)
 			require.NoError(t, err, "purging derived email data preserves the original")
 		}
-		checkRetentionMetadata(t, s)
+		storetest.CheckRetentionMetadata(t, s)
 	}
 }
 
 func checkDerivativeExportRetentionPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	source, versions := newRenditionCatalogFixture(t)
+	source, versions := storetest.NewRenditionCatalogFixture(t)
 	ctx := t.Context()
-	profile := catalogProcessingProfile(t, false)
-	build := catalogRenditionBuild(source, profile)
+	profile := storetest.CatalogProcessingProfile(t, false)
+	build := storetest.CatalogRenditionBuild(source, profile)
 	require.NoError(t, source.StageRenditionBuild(ctx, build))
-	require.NoError(t, publishRenditionForTest(t, source, processingstore.RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: source.VaultID(), ContentVersionID: versions[0], BuildID: build.ID, Profile: profile, AttachedAt: corestore.NowRFC3339()}, corestore.NowRFC3339(), fakeHash("d4")))
-	node := mustNodeAt(t, source, "/synthetic-source-a.pdf")
+	require.NoError(t, storetest.PublishRenditionForTest(t, source, processingstore.RenditionAttachmentRecord{ID: storetest.CatalogAttachmentFirst, VaultID: source.VaultID(), ContentVersionID: versions[0], BuildID: build.ID, Profile: profile, AttachedAt: corestore.NowRFC3339()}, corestore.NowRFC3339(), storetest.FakeHash("d4")))
+	node := storetest.MustNodeAt(t, source, "/synthetic-source-a.pdf")
 	frozen, err := source.CreateExportSource(ctx, "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "nodes", NodeIDs: []int64{node.ID}}, nil)
 	require.NoError(t, err)
 	_, err = source.CreateExportPlan(ctx, "owner", bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: frozen.ID, MemberHash: frozen.MemberHash, Roles: []bundle.RolePolicy{{Role: "text"}}})
 	require.NoError(t, err)
-	s, _ := copyRetentionStore(t, source)
-	for _, request := range []processingstore.PurgeRequest{{All: true}, {ContentVersionIDs: []string{versions[0]}}, {AttachmentIDs: []string{catalogAttachmentFirst}}, {BuildIDs: []string{build.ID}}} {
+	s, _ := storetest.CopyRetentionStore(t, source)
+	for _, request := range []processingstore.PurgeRequest{{All: true}, {ContentVersionIDs: []string{versions[0]}}, {AttachmentIDs: []string{storetest.CatalogAttachmentFirst}}, {BuildIDs: []string{build.ID}}} {
 		report, err := s.PurgeDerivatives(ctx, request)
 		require.ErrorIs(t, err, bundle.ErrRetained)
 		require.Empty(t, report)
@@ -264,21 +266,21 @@ func checkDerivativeExportRetentionPostgres(t *testing.T) {
 	var heads, builds int
 	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM rendition_heads),(SELECT COUNT(*) FROM rendition_builds)`).Scan(&heads, &builds))
 	require.Equal(t, []int{1, 1}, []int{heads, builds})
-	checkRetentionMetadata(t, s)
+	storetest.CheckRetentionMetadata(t, s)
 }
 
 func checkDerivativePlanSnapshotPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	source, _ := newRenditionCatalogFixture(t)
+	source, _ := storetest.NewRenditionCatalogFixture(t)
 	ctx := t.Context()
-	build := catalogRenditionBuild(source, catalogProcessingProfile(t, false))
+	build := storetest.CatalogRenditionBuild(source, storetest.CatalogProcessingProfile(t, false))
 	require.NoError(t, source.StageRenditionBuild(ctx, build))
-	generation, err := source.StageLexicalGeneration(ctx, fakeHash("e3"))
+	generation, err := source.StageLexicalGeneration(ctx, storetest.FakeHash("e3"))
 	require.NoError(t, err)
-	root := processingstore.CurrentRenditionRoot{ID: "snapshot-reader", Kind: processingstore.RenditionRootReaderLease, TargetKind: processingstore.RenditionRootLexicalGeneration, TargetID: generation.ID, FencingToken: 1, RecordedAt: embeddingCatalogTime, ExpiresAt: "2099-08-25T10:00:00.000000000Z"}
+	root := processingstore.CurrentRenditionRoot{ID: "snapshot-reader", Kind: processingstore.RenditionRootReaderLease, TargetKind: processingstore.RenditionRootLexicalGeneration, TargetID: generation.ID, FencingToken: 1, RecordedAt: storetest.EmbeddingCatalogTime, ExpiresAt: "2099-08-25T10:00:00.000000000Z"}
 	require.NoError(t, source.PutCurrentRenditionRoot(ctx, root))
-	s, _ := copyRetentionStore(t, source)
+	s, _ := storetest.CopyRetentionStore(t, source)
 	conn, err := s.DB.Conn(ctx)
 	require.NoError(t, err)
 	var config *pgx.ConnConfig
@@ -293,12 +295,12 @@ func checkDerivativePlanSnapshotPostgres(t *testing.T) {
 	// Commit a real root release between the plan's build and generation reads.
 	var released bool
 	var releaseErr error
-	config.Tracer = &afterFirstSelect{run: func() {
+	config.Tracer = &storetest.AfterFirstSelect{Run: func() {
 		released, releaseErr = s.ReleaseCurrentRenditionRoot(ctx, root.ID, root.FencingToken)
 	}}
 	readDB := stdlib.OpenDB(*config)
 	t.Cleanup(func() { require.NoError(t, readDB.Close()) })
-	reader := New(&corestore.Core{DB: readDB, PostgresSchema: s.PostgresSchema})
+	reader := store.New(&corestore.Core{DB: readDB, PostgresSchema: s.PostgresSchema})
 	plan, err := reader.DerivativeGCPlan(ctx)
 	require.NoError(t, err)
 	require.NoError(t, releaseErr)

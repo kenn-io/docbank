@@ -34,7 +34,7 @@ func OpenPostgres(ctx context.Context, connection *pgx.ConnConfig, cfg pgschema.
 	}
 	config := connection.Copy()
 	config.RuntimeParams["search_path"] = pgx.Identifier{cfg.Schema}.Sanitize() + ",pg_catalog"
-	db := openPostgresDB(*config)
+	db := OpenPostgresDB(*config)
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, db.Close())
@@ -51,7 +51,7 @@ func OpenPostgres(ctx context.Context, connection *pgx.ConnConfig, cfg pgschema.
 		return nil, fmt.Errorf("validating postgres metadata: %w", err)
 	}
 	s := New(&corestore.Core{DB: db, WriteDB: db, PostgresSchema: cfg.Schema})
-	s.postgresConfig = config.Copy()
+	s.PostgresConfig = config.Copy()
 	s.VaultDir = vaultDir
 	if err := db.QueryRowContext(ctx, `SELECT n.id,v.vault_uid,b.store_id,v.primary_storage_bound
 		FROM nodes n CROSS JOIN vault_metadata v CROSS JOIN blob_stores b
@@ -65,11 +65,11 @@ func OpenPostgres(ctx context.Context, connection *pgx.ConnConfig, cfg pgschema.
 	return s, nil
 }
 
-// openPostgresDB wraps pgx/v5/stdlib so canceled queries and transactions
+// OpenPostgresDB wraps pgx/v5/stdlib so canceled queries and transactions
 // retain ctx.Err() instead of surfacing bare driver.ErrBadConn (which stdlib
 // returns for SafeToRetry context-already-done errors and closed connections)
 // or PostgreSQL 57014 query_canceled errors.
-func openPostgresDB(config pgx.ConnConfig) *sql.DB {
+func OpenPostgresDB(config pgx.ConnConfig) *sql.DB {
 	return sql.OpenDB(corestore.PostgresContextConnector{Base: stdlib.GetConnector(config)})
 }
 

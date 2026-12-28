@@ -6,22 +6,17 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/corestore"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	"go.kenn.io/docbank/internal/vaultrecord"
-)
-
-var (
-	newTestStore, fakeHash                                       = store.NewTestStore, store.FakeHash
-	mustDir, mustFile, mustMove, mustNode, mustNodeAt, mustTrash = store.MustDir, store.MustFile, store.MustMove, store.MustNode, store.MustNodeAt, store.MustTrash
 )
 
 func TestMoveRename(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
 
-	docs := mustDir(t, s, s.RootID(), "docs")
-	f := mustFile(t, s, docs.ID, "a.txt", fakeHash("a1"), 1, "text/plain")
+	docs := storetest.MustDir(t, s, s.RootID(), "docs")
+	f := storetest.MustFile(t, s, docs.ID, "a.txt", storetest.FakeHash("a1"), 1, "text/plain")
 
 	// Pure rename.
 	renamed, renamedPath, err := s.Move(ctx, f.ID, docs.ID, "b.txt", -1)
@@ -38,30 +33,30 @@ func TestMoveRename(t *testing.T) {
 
 func TestMoveBumpsBothParents(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 
-	src := mustDir(t, s, s.RootID(), "src")
-	dst := mustDir(t, s, s.RootID(), "dst")
-	f := mustFile(t, s, src.ID, "a.txt", fakeHash("a1"), 1, "text/plain")
+	src := storetest.MustDir(t, s, s.RootID(), "src")
+	dst := storetest.MustDir(t, s, s.RootID(), "dst")
+	f := storetest.MustFile(t, s, src.ID, "a.txt", storetest.FakeHash("a1"), 1, "text/plain")
 
-	srcBefore := mustNode(t, s, src.ID)
-	dstBefore := mustNode(t, s, dst.ID)
+	srcBefore := storetest.MustNode(t, s, src.ID)
+	dstBefore := storetest.MustNode(t, s, dst.ID)
 
-	mustMove(t, s, f.ID, dst.ID, "a.txt", -1)
+	storetest.MustMove(t, s, f.ID, dst.ID, "a.txt", -1)
 
-	srcAfter := mustNode(t, s, src.ID)
-	dstAfter := mustNode(t, s, dst.ID)
+	srcAfter := storetest.MustNode(t, s, src.ID)
+	dstAfter := storetest.MustNode(t, s, dst.ID)
 	assert.Equal(t, srcBefore.Revision+1, srcAfter.Revision)
 	assert.Equal(t, dstBefore.Revision+1, dstAfter.Revision)
 }
 
 func TestMoveRejectsCycleCollisionRoot(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
 
-	a := mustDir(t, s, s.RootID(), "a")
-	b := mustDir(t, s, a.ID, "b")
+	a := storetest.MustDir(t, s, s.RootID(), "a")
+	b := storetest.MustDir(t, s, a.ID, "b")
 
 	// Cycle: a under its own child b; and a under itself.
 	_, _, err := s.Move(ctx, a.ID, b.ID, "a", -1)
@@ -70,7 +65,7 @@ func TestMoveRejectsCycleCollisionRoot(t *testing.T) {
 	require.ErrorIs(t, err, corestore.ErrCycle)
 
 	// Collision at destination.
-	mustDir(t, s, s.RootID(), "b")
+	storetest.MustDir(t, s, s.RootID(), "b")
 	_, _, err = s.Move(ctx, b.ID, s.RootID(), "b", -1)
 	require.ErrorIs(t, err, corestore.ErrExists)
 
@@ -79,14 +74,14 @@ func TestMoveRejectsCycleCollisionRoot(t *testing.T) {
 	require.ErrorIs(t, err, corestore.ErrIsRoot)
 
 	// Destination must be a live dir.
-	f := mustFile(t, s, s.RootID(), "f.txt", fakeHash("a1"), 1, "text/plain")
+	f := storetest.MustFile(t, s, s.RootID(), "f.txt", storetest.FakeHash("a1"), 1, "text/plain")
 	_, _, err = s.Move(ctx, b.ID, f.ID, "b", -1)
 	assert.ErrorIs(t, err, corestore.ErrNotDir)
 }
 
 func TestMoveRejectsMissingOrTrashedSource(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
 
 	// Nonexistent node id.
@@ -94,20 +89,20 @@ func TestMoveRejectsMissingOrTrashedSource(t *testing.T) {
 	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	// Trashed source node.
-	f := mustFile(t, s, s.RootID(), "a.txt", fakeHash("a1"), 1, "text/plain")
-	mustTrash(t, s, f.ID, -1)
+	f := storetest.MustFile(t, s, s.RootID(), "a.txt", storetest.FakeHash("a1"), 1, "text/plain")
+	storetest.MustTrash(t, s, f.ID, -1)
 	_, _, err = s.Move(ctx, f.ID, s.RootID(), "b.txt", -1)
 	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestMovePath(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
 
-	docs := mustDir(t, s, s.RootID(), "docs")
-	mustDir(t, s, s.RootID(), "filed")
-	f := mustFile(t, s, docs.ID, "a.txt", fakeHash("a1"), 1, "text/plain")
+	docs := storetest.MustDir(t, s, s.RootID(), "docs")
+	storetest.MustDir(t, s, s.RootID(), "filed")
+	f := storetest.MustFile(t, s, docs.ID, "a.txt", storetest.FakeHash("a1"), 1, "text/plain")
 
 	// Non-existing dest path: parent + basename = rename.
 	moved, movedPath, err := s.MovePath(ctx, "/docs/a.txt", "/docs/b.txt")
@@ -122,7 +117,7 @@ func TestMovePath(t *testing.T) {
 	assert.Equal(t, "/filed/b.txt", movedPath)
 
 	// Dest exists and is a file: refused.
-	mustFile(t, s, docs.ID, "c.txt", fakeHash("c1"), 1, "text/plain")
+	storetest.MustFile(t, s, docs.ID, "c.txt", storetest.FakeHash("c1"), 1, "text/plain")
 	_, _, err = s.MovePath(ctx, "/filed/b.txt", "/docs/c.txt")
 	require.ErrorIs(t, err, corestore.ErrExists)
 
@@ -133,19 +128,19 @@ func TestMovePath(t *testing.T) {
 	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, _, err = s.MovePath(ctx, "/", "/docs")
 	require.ErrorIs(t, err, corestore.ErrIsRoot)
-	mustDir(t, s, docs.ID, "sub")
+	storetest.MustDir(t, s, docs.ID, "sub")
 	_, _, err = s.MovePath(ctx, "/docs", "/docs/sub")
 	assert.ErrorIs(t, err, corestore.ErrCycle)
 }
 
 func TestMoveToPathUsesStableIdentityAndRevision(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
 
-	docs := mustDir(t, s, s.RootID(), "docs")
-	filed := mustDir(t, s, s.RootID(), "filed")
-	f := mustFile(t, s, docs.ID, "a.txt", fakeHash("a1"), 1, "text/plain")
+	docs := storetest.MustDir(t, s, s.RootID(), "docs")
+	filed := storetest.MustDir(t, s, s.RootID(), "filed")
+	f := storetest.MustFile(t, s, docs.ID, "a.txt", storetest.FakeHash("a1"), 1, "text/plain")
 
 	moved, movedPath, err := s.MoveToPath(ctx, f.ID, f.Revision, "/filed/b.txt")
 	require.NoError(t, err)
@@ -156,17 +151,17 @@ func TestMoveToPathUsesStableIdentityAndRevision(t *testing.T) {
 
 	_, _, err = s.MoveToPath(ctx, f.ID, f.Revision, "/docs")
 	require.ErrorIs(t, err, corestore.ErrStaleRevision)
-	stillMoved := mustNodeAt(t, s, "/filed/b.txt")
+	stillMoved := storetest.MustNodeAt(t, s, "/filed/b.txt")
 	assert.Equal(t, f.ID, stillMoved.ID)
 }
 
 func TestMovePathRejectsDotSegments(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
 
-	docs := mustDir(t, s, s.RootID(), "docs")
-	mustFile(t, s, docs.ID, "a.txt", fakeHash("a1"), 1, "text/plain")
+	docs := storetest.MustDir(t, s, s.RootID(), "docs")
+	storetest.MustFile(t, s, docs.ID, "a.txt", storetest.FakeHash("a1"), 1, "text/plain")
 
 	// path.Dir semantics would Clean "/missing/../renamed" into a rename at
 	// the root; virtual paths have no dot segments, so this must be
@@ -182,5 +177,5 @@ func TestMovePathRejectsDotSegments(t *testing.T) {
 	require.ErrorIs(t, err, vaultrecord.ErrInvalidName)
 
 	// The file never moved.
-	mustNodeAt(t, s, "/docs/a.txt")
+	storetest.MustNodeAt(t, s, "/docs/a.txt")
 }

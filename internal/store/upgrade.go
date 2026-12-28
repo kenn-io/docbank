@@ -23,199 +23,199 @@ import (
 )
 
 const (
-	v090BackupSuffix = ".v0.9.0.bak"
-	v2BackupSuffix   = ".schema-v2.bak"
-	v3BackupSuffix   = ".schema-v3.bak"
-	v28BackupSuffix  = ".schema-v28.bak"
+	V090BackupSuffix = ".v0.9.0.bak"
+	V2BackupSuffix   = ".schema-v2.bak"
+	V3BackupSuffix   = ".schema-v3.bak"
+	V28BackupSuffix  = ".schema-v28.bak"
 )
 
-// releasedStorageSchemaVersions lists supported public release and nightly
+// ReleasedStorageSchemaVersions lists supported public release and nightly
 // schemas. Each version older than the current schema needs a cutover adapter.
 // Add the current version in the change that bumps past it. A release needs no
 // entry of its own: until the bump, the schema contract freezes the layout.
-var releasedStorageSchemaVersions = []int{1, 2, 3, 28, 29, 41, 48, 50, 51, 52, 53, 54}
+var ReleasedStorageSchemaVersions = []int{1, 2, 3, 28, 29, 41, 48, 50, 51, 52, 53, 54}
 
 // Metadata JSONL does not carry unfinished storage work. Cutovers copy these
 // tables verbatim so queued imports, placements, evacuations, and pending
 // deletions survive an upgrade. Schema v3 has only the operation tables.
 var (
-	releasedStorageOperationTables = []string{
+	ReleasedStorageOperationTables = []string{
 		"storage_operations", "storage_operation_stores", "storage_operation_cleanup",
 	}
-	releasedPendingDeletionTables = []string{
+	ReleasedPendingDeletionTables = []string{
 		"gc_loose_retirements", "derivative_blob_purge_pending", "derivative_pack_purge_pending",
 	}
 )
 
-// releasedExportTables lists the export state in foreign-key order. Metadata
+// ReleasedExportTables lists the export state in foreign-key order. Metadata
 // import keeps only sealed sources and fingerprinted plans, without owners, so
 // a restored vault cannot resume another vault's exports. An upgrade replaces
 // that partial state with the source rows so existing export handles,
 // interrupted exports, and completed archives stay valid.
-var releasedExportTables = []string{
+var ReleasedExportTables = []string{
 	"export_sources", "export_chunks", "export_members", "export_plans",
 	"export_documents", "export_role_roots", "export_jobs",
 }
 
-type databaseSchema struct {
-	version int
+type DatabaseSchema struct {
+	Version int
 	fresh   bool
 	current bool
-	source  *releasedStorageSchema
+	Source  *releasedStorageSchema
 }
 
 type releasedStorageSchema struct {
-	version        int
+	Version        int
 	release        string
-	backupSuffix   string
+	BackupSuffix   string
 	validate       func(context.Context, *sql.DB, []string, []string) error
 	exportMetadata func(context.Context, *sql.Tx, io.Writer) error
 	// restoreSourceState copies source state that metadata JSONL does not
 	// carry, such as the physical blob catalog, after the import.
-	restoreSourceState func(context.Context, corestore.MetadataQuerier, *Store) error
+	RestoreSourceState func(context.Context, corestore.MetadataQuerier, *Store) error
 	// keepsProcessingIncarnation makes the target adopt the source's current
 	// processing incarnation, so existing consent and backup repository
 	// ownership stay valid.
 	keepsProcessingIncarnation bool
 	// inPlace prepares a copy for the next layout. Nil requires a rebuild;
-	// an empty slice needs only the final applySchema.
-	inPlace []string
+	// an empty slice needs only the final ApplySchema.
+	InPlace []string
 }
 
-var releasedStorageSchemas = []releasedStorageSchema{
+var ReleasedStorageSchemas = []releasedStorageSchema{
 	{
-		version: 1, release: "v0.9.0", backupSuffix: v090BackupSuffix,
+		Version: 1, release: "v0.9.0", BackupSuffix: V090BackupSuffix,
 		validate: validateV090Schema,
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
-			return exportReleasedMetadataSnapshot(ctx, source, dst, 1)
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 1)
 		},
-		restoreSourceState: restoreV090PhysicalCatalog,
+		RestoreSourceState: restoreV090PhysicalCatalog,
 	},
 	{
-		version: 2, release: "schema v2 (v0.10.0–v0.11.0)", backupSuffix: v2BackupSuffix,
+		Version: 2, release: "schema v2 (v0.10.0–v0.11.0)", BackupSuffix: V2BackupSuffix,
 		validate: validateV2Schema,
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
-			return exportReleasedMetadataSnapshot(ctx, source, dst, 2)
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 2)
 		},
-		restoreSourceState: restoreV2PhysicalCatalog,
+		RestoreSourceState: restoreV2PhysicalCatalog,
 	},
 	{
-		version: 3, release: "schema v3 (v0.12.0–v0.14.0)", backupSuffix: v3BackupSuffix,
+		Version: 3, release: "schema v3 (v0.12.0–v0.14.0)", BackupSuffix: V3BackupSuffix,
 		validate: validateV3Schema,
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
-			return exportReleasedMetadataSnapshot(ctx, source, dst, 3)
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 3)
 		},
-		restoreSourceState: restoreV3SourceState,
+		RestoreSourceState: restoreV3SourceState,
 	},
 	{
-		version: 28, release: "v0.15.0", backupSuffix: v28BackupSuffix,
+		Version: 28, release: "v0.15.0", BackupSuffix: V28BackupSuffix,
 		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
 			return validateReleasedLayout(ctx, db, "v0.15.0", schemaV28Layout)
 		},
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
-			return exportReleasedMetadataSnapshot(ctx, source, dst, 28)
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 28)
 		},
-		restoreSourceState:         restoreV28SourceState,
+		RestoreSourceState:         restoreV28SourceState,
 		keepsProcessingIncarnation: true,
 	},
 	{
-		version: 29, release: "v0.15.1", backupSuffix: ".schema-v29.bak",
+		Version: 29, release: "v0.15.1", BackupSuffix: ".schema-v29.bak",
 		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
 			return validateReleasedLayout(ctx, db, "v0.15.1", schemaV29Layout)
 		},
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
-			return exportReleasedMetadataSnapshot(ctx, source, dst, 29)
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 29)
 		},
-		restoreSourceState:         restoreV28SourceState,
+		RestoreSourceState:         restoreV28SourceState,
 		keepsProcessingIncarnation: true,
 	},
 	{
-		version: 41, release: "v0.16.0", backupSuffix: ".schema-v41.bak",
+		Version: 41, release: "v0.16.0", BackupSuffix: ".schema-v41.bak",
 		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
 			return validateReleasedLayout(ctx, db, "v0.16.0", schemaV41Layout)
 		},
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
-			return exportReleasedMetadataSnapshot(ctx, source, dst, 41)
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 41)
 		},
-		restoreSourceState:         restoreV41SourceState,
+		RestoreSourceState:         restoreV41SourceState,
 		keepsProcessingIncarnation: true,
 	},
 	{
-		version: 48, release: "schema v48 (v0.17.0–v0.19.0)", backupSuffix: ".schema-v48.bak",
+		Version: 48, release: "schema v48 (v0.17.0–v0.19.0)", BackupSuffix: ".schema-v48.bak",
 		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
 			return validateReleasedLayout(ctx, db, "schema v48 (v0.17.0–v0.19.0)", schemaV48Layout)
 		},
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
-			return exportReleasedMetadataSnapshot(ctx, source, dst, 48)
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 48)
 		},
-		restoreSourceState:         restoreV48SourceState,
+		RestoreSourceState:         restoreV48SourceState,
 		keepsProcessingIncarnation: true,
 	},
 	{
-		version: 50, release: "v0.20.0", backupSuffix: ".schema-v50.bak",
+		Version: 50, release: "v0.20.0", BackupSuffix: ".schema-v50.bak",
 		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
 			return validateReleasedLayout(ctx, db, "v0.20.0", schemaV50Layout)
 		},
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
-			return exportReleasedMetadataSnapshot(ctx, source, dst, 50)
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 50)
 		},
-		restoreSourceState:         restoreV48SourceState,
+		RestoreSourceState:         restoreV48SourceState,
 		keepsProcessingIncarnation: true,
 	},
 	{
-		version: 51, release: "nightly schema v51", backupSuffix: ".schema-v51.bak",
+		Version: 51, release: "nightly schema v51", BackupSuffix: ".schema-v51.bak",
 		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
 			return validateReleasedLayout(ctx, db, "nightly schema v51", schemaV51Layout)
 		},
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
-			return exportReleasedMetadataSnapshot(ctx, source, dst, 51)
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 51)
 		},
-		restoreSourceState:         restoreV48SourceState,
+		RestoreSourceState:         restoreV48SourceState,
 		keepsProcessingIncarnation: true,
 	},
 	{
-		version: 52, release: "v0.22.0", backupSuffix: ".schema-v52.bak",
+		Version: 52, release: "v0.22.0", BackupSuffix: ".schema-v52.bak",
 		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
 			return validateReleasedLayout(ctx, db, "v0.22.0", schemaV52Layout)
 		},
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
-			return exportReleasedMetadataSnapshot(ctx, source, dst, 52)
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 52)
 		},
-		restoreSourceState:         restoreV48SourceState,
+		RestoreSourceState:         restoreV48SourceState,
 		keepsProcessingIncarnation: true,
 	},
 	{
-		version: 53, release: "nightly schema v53", backupSuffix: ".schema-v53.bak",
+		Version: 53, release: "nightly schema v53", BackupSuffix: ".schema-v53.bak",
 		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
 			return validateReleasedLayout(ctx, db, "nightly schema v53", schemaV53Layout)
 		},
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
-			return exportReleasedMetadataSnapshot(ctx, source, dst, 53)
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 53)
 		},
-		restoreSourceState:         restoreV48SourceState,
+		RestoreSourceState:         restoreV48SourceState,
 		keepsProcessingIncarnation: true,
 	},
 	{
-		version: 54, release: "nightly schema v54", backupSuffix: ".schema-v54.bak",
-		inPlace: []string{"DROP TRIGGER IF EXISTS photo_timeline_refresh"},
+		Version: 54, release: "nightly schema v54", BackupSuffix: ".schema-v54.bak",
+		InPlace: []string{"DROP TRIGGER IF EXISTS photo_timeline_refresh"},
 		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
 			return validateReleasedLayout(ctx, db, "nightly schema v54", schemaV54Layout)
 		},
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
-			return exportReleasedMetadataSnapshot(ctx, source, dst, 54)
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 54)
 		},
-		restoreSourceState:         restoreV48SourceState,
+		RestoreSourceState:         restoreV48SourceState,
 		keepsProcessingIncarnation: true,
 	},
 }
 
 var (
-	renameUpgradeFile         = atomicfile.Replace
-	removeInvalidUpgradeStage = removeUpgradeFileSet
+	RenameUpgradeFile         = atomicfile.Replace
+	RemoveInvalidUpgradeStage = removeUpgradeFileSet
 )
 
-// currentSchemaTables selects a subset of schema tables for column validation.
-var currentSchemaTables = [...]string{
+// CurrentSchemaTables selects a subset of schema tables for column validation.
+var CurrentSchemaTables = [...]string{
 	"blobs", "blob_packs", "vault_metadata",
 	"mailbox_containers", "mailbox_chunks",
 	"mailbox_archives", "mailbox_transfer_receipts",
@@ -278,7 +278,7 @@ func InspectReleasedSchemaUpgrade(
 	if err := docsqlite.Validate(driver); err != nil {
 		return ReleasedSchemaUpgradeStatus{}, fmt.Errorf("inspecting database schema: %w", err)
 	}
-	if err := validateReleasedStorageSchemas(); err != nil {
+	if err := ValidateReleasedStorageSchemas(); err != nil {
 		return ReleasedSchemaUpgradeStatus{}, err
 	}
 	info, err := os.Stat(path)
@@ -308,27 +308,27 @@ func InspectReleasedSchemaUpgrade(
 	if err != nil {
 		return ReleasedSchemaUpgradeStatus{}, fmt.Errorf("inspecting database schema with %s: %w", driver.Name(), err)
 	}
-	kind, classifyErr := classifyDatabaseSchema(ctx, driver, db, "")
+	kind, classifyErr := ClassifyDatabaseSchema(ctx, driver, db, "")
 	closeErr := db.Close()
-	classifyErr = withDevelopmentSchemaRecovery(path, classifyErr)
+	classifyErr = WithDevelopmentSchemaRecovery(path, classifyErr)
 	if classifyErr != nil || closeErr != nil {
 		return ReleasedSchemaUpgradeStatus{}, errors.Join(classifyErr, closeErr)
 	}
 	switch {
 	case kind.fresh, kind.current:
 		return ReleasedSchemaUpgradeStatus{}, nil
-	case kind.source != nil:
+	case kind.Source != nil:
 		return ReleasedSchemaUpgradeStatus{
 			Needed:        true,
-			SourceVersion: kind.source.version,
-			SourceRelease: kind.source.release,
+			SourceVersion: kind.Source.Version,
+			SourceRelease: kind.Source.release,
 		}, nil
 	default:
 		return ReleasedSchemaUpgradeStatus{}, errors.New("opening database: unsupported schema")
 	}
 }
 
-func withDevelopmentSchemaRecovery(path string, err error) error {
+func WithDevelopmentSchemaRecovery(path string, err error) error {
 	if errors.Is(err, corestore.ErrUnsupportedDevelopmentSchema) {
 		return fmt.Errorf("%w; move the contents of the vault folder \"%s\" aside and keep the moved files, including config.toml. A new vault will be empty and use default settings. Start Docbank again", err, filepath.Dir(path))
 	}
@@ -339,9 +339,9 @@ func inspectInterruptedUpgrade(path string) (bool, error) {
 	foundStage := false
 	newestBackupVersion := 0
 	newestBackupPath := ""
-	for _, source := range releasedStorageSchemas {
-		backupPath := path + source.backupSuffix
-		stagePath := upgradeStagePath(path, source.version)
+	for _, source := range ReleasedStorageSchemas {
+		backupPath := path + source.BackupSuffix
+		stagePath := UpgradeStagePath(path, source.Version)
 		_, backupErr := os.Stat(backupPath)
 		_, stageErr := os.Stat(stagePath)
 		if backupErr != nil && !errors.Is(backupErr, os.ErrNotExist) {
@@ -350,8 +350,8 @@ func inspectInterruptedUpgrade(path string) (bool, error) {
 		if stageErr != nil && !errors.Is(stageErr, os.ErrNotExist) {
 			return false, stageErr
 		}
-		if backupErr == nil && source.version > newestBackupVersion {
-			newestBackupVersion = source.version
+		if backupErr == nil && source.Version > newestBackupVersion {
+			newestBackupVersion = source.Version
 			newestBackupPath = backupPath
 		}
 		if stageErr == nil {
@@ -391,17 +391,17 @@ func PrepareReleasedSchemaUpgrade(
 	if err := docsqlite.Validate(driver); err != nil {
 		return fmt.Errorf("upgrading database: %w", err)
 	}
-	return prepareReleasedSchemaUpgrade(ctx, path, driver)
+	return PrepareReleasedSchemaUpgradeWith(ctx, path, driver)
 }
 
-// prepareReleasedSchemaUpgrade recognizes supported released and nightly storage
+// PrepareReleasedSchemaUpgradeWith recognizes supported released and nightly storage
 // layouts. Additive updates run SQL on a copy. Other updates rebuild from
 // metadata JSONL. Both preserve the original database as a recovery copy.
 // v0.9.0 is the sole unversioned released layout. Every later layout
 // carries an explicit schema version and adds a source adapter here only when
 // its physical or logical shape differs from the current schema.
-func prepareReleasedSchemaUpgrade(ctx context.Context, path string, driver docsqlite.Driver) error {
-	if err := validateReleasedStorageSchemas(); err != nil {
+func PrepareReleasedSchemaUpgradeWith(ctx context.Context, path string, driver docsqlite.Driver) error {
+	if err := ValidateReleasedStorageSchemas(); err != nil {
 		return err
 	}
 	if err := recoverInterruptedUpgrade(ctx, path, driver); err != nil {
@@ -427,7 +427,7 @@ func prepareReleasedSchemaUpgrade(ctx context.Context, path string, driver docsq
 	if err != nil {
 		return fmt.Errorf("inspecting database schema with %s: %w", driver.Name(), err)
 	}
-	kind, classifyErr := classifyDatabaseSchema(ctx, driver, db, "")
+	kind, classifyErr := ClassifyDatabaseSchema(ctx, driver, db, "")
 	closeErr := db.Close()
 	if classifyErr != nil || closeErr != nil {
 		return errors.Join(classifyErr, closeErr)
@@ -435,34 +435,34 @@ func prepareReleasedSchemaUpgrade(ctx context.Context, path string, driver docsq
 	switch {
 	case kind.fresh, kind.current:
 		return cleanupStaleUpgradeFiles(path)
-	case kind.source != nil:
-		return cutoverReleasedDatabase(ctx, path, driver, *kind.source)
+	case kind.Source != nil:
+		return CutoverReleasedDatabase(ctx, path, driver, *kind.Source)
 	default:
 		return errors.New("opening database: unsupported schema")
 	}
 }
 
-func validateReleasedStorageSchemas() error {
-	versions := make(map[int]bool, len(releasedStorageSchemas))
-	suffixes := make(map[string]bool, len(releasedStorageSchemas))
-	for _, source := range releasedStorageSchemas {
-		if source.version < 1 || source.version >= vaultrecord.CurrentStorageSchemaVersion {
-			return fmt.Errorf("invalid released storage schema version %d", source.version)
+func ValidateReleasedStorageSchemas() error {
+	versions := make(map[int]bool, len(ReleasedStorageSchemas))
+	suffixes := make(map[string]bool, len(ReleasedStorageSchemas))
+	for _, source := range ReleasedStorageSchemas {
+		if source.Version < 1 || source.Version >= vaultrecord.CurrentStorageSchemaVersion {
+			return fmt.Errorf("invalid released storage schema version %d", source.Version)
 		}
-		if versions[source.version] {
-			return fmt.Errorf("duplicate released storage schema version %d", source.version)
+		if versions[source.Version] {
+			return fmt.Errorf("duplicate released storage schema version %d", source.Version)
 		}
-		if source.release == "" || source.backupSuffix == "" ||
-			source.validate == nil || source.exportMetadata == nil || source.restoreSourceState == nil {
-			return fmt.Errorf("released storage schema version %d is incomplete", source.version)
+		if source.release == "" || source.BackupSuffix == "" ||
+			source.validate == nil || source.exportMetadata == nil || source.RestoreSourceState == nil {
+			return fmt.Errorf("released storage schema version %d is incomplete", source.Version)
 		}
-		if suffixes[source.backupSuffix] {
-			return fmt.Errorf("duplicate released storage backup suffix %q", source.backupSuffix)
+		if suffixes[source.BackupSuffix] {
+			return fmt.Errorf("duplicate released storage backup suffix %q", source.BackupSuffix)
 		}
-		versions[source.version] = true
-		suffixes[source.backupSuffix] = true
+		versions[source.Version] = true
+		suffixes[source.BackupSuffix] = true
 	}
-	for _, version := range releasedStorageSchemaVersions {
+	for _, version := range ReleasedStorageSchemaVersions {
 		if version < vaultrecord.CurrentStorageSchemaVersion && !versions[version] {
 			return fmt.Errorf("released storage schema version %d adapter is missing", version)
 		}
@@ -475,21 +475,21 @@ func validateReleasedStorageSchemas() error {
 	return nil
 }
 
-func classifyDatabaseSchema(ctx context.Context, driver docsqlite.Driver, db *sql.DB, scratchDir string) (databaseSchema, error) {
-	blobs, err := queryTableColumns(ctx, db, "blobs")
+func ClassifyDatabaseSchema(ctx context.Context, driver docsqlite.Driver, db *sql.DB, scratchDir string) (DatabaseSchema, error) {
+	blobs, err := QueryTableColumns(ctx, db, "blobs")
 	if err != nil {
-		return databaseSchema{}, err
+		return DatabaseSchema{}, err
 	}
 	if len(blobs) == 0 {
-		return databaseSchema{fresh: true}, nil
+		return DatabaseSchema{fresh: true}, nil
 	}
-	packs, err := queryTableColumns(ctx, db, "blob_packs")
+	packs, err := QueryTableColumns(ctx, db, "blob_packs")
 	if err != nil {
-		return databaseSchema{}, err
+		return DatabaseSchema{}, err
 	}
-	vaultMetadata, err := queryTableColumns(ctx, db, "vault_metadata")
+	vaultMetadata, err := QueryTableColumns(ctx, db, "vault_metadata")
 	if err != nil {
-		return databaseSchema{}, err
+		return DatabaseSchema{}, err
 	}
 	if slices.Contains(vaultMetadata, "schema_version") {
 		return classifyVersionedDatabaseSchema(ctx, driver, db, blobs, packs, vaultMetadata, scratchDir)
@@ -497,23 +497,23 @@ func classifyDatabaseSchema(ctx context.Context, driver docsqlite.Driver, db *sq
 
 	// v0.9.0 predates the explicit version marker. Match its complete released
 	// fingerprint once; future released layouts must never rely on inference.
-	for i := range releasedStorageSchemas {
-		source := &releasedStorageSchemas[i]
-		if source.version != 1 {
+	for i := range ReleasedStorageSchemas {
+		source := &ReleasedStorageSchemas[i]
+		if source.Version != 1 {
 			continue
 		}
 		if err := source.validate(ctx, db, blobs, packs); err == nil {
-			return databaseSchema{version: source.version, source: source}, nil
+			return DatabaseSchema{Version: source.Version, Source: source}, nil
 		}
 	}
-	return databaseSchema{}, fmt.Errorf(
+	return DatabaseSchema{}, fmt.Errorf(
 		"opening database: unsupported schema: unversioned layout (blobs=%s blob_packs=%s)",
 		strings.Join(blobs, ","), strings.Join(packs, ","),
 	)
 }
 
 // classifyVersionedDatabaseSchema accepts only current or supported released layouts.
-func classifyVersionedDatabaseSchema(ctx context.Context, driver docsqlite.Driver, db *sql.DB, blobs, packs, vaultMetadata []string, scratchDir string) (databaseSchema, error) {
+func classifyVersionedDatabaseSchema(ctx context.Context, driver docsqlite.Driver, db *sql.DB, blobs, packs, vaultMetadata []string, scratchDir string) (DatabaseSchema, error) {
 	var version int
 	err := db.QueryRowContext(ctx, `
 		SELECT schema_version FROM vault_metadata WHERE singleton = 1`).Scan(&version)
@@ -522,36 +522,36 @@ func classifyVersionedDatabaseSchema(ctx context.Context, driver docsqlite.Drive
 		// then records its identity and version. Another opener may create
 		// the file and not have bootstrapped it yet.
 		if err := validateCurrentSchemaColumns(ctx, driver, db, blobs, packs, vaultMetadata, scratchDir); err != nil {
-			return databaseSchema{}, err
+			return DatabaseSchema{}, err
 		}
-		return databaseSchema{fresh: true}, nil
+		return DatabaseSchema{fresh: true}, nil
 	}
 	if err != nil {
-		return databaseSchema{}, fmt.Errorf("reading storage schema version: %w", err)
+		return DatabaseSchema{}, fmt.Errorf("reading storage schema version: %w", err)
 	}
 	if version > vaultrecord.CurrentStorageSchemaVersion {
-		return databaseSchema{}, fmt.Errorf(
+		return DatabaseSchema{}, fmt.Errorf(
 			"opening database: schema version %d is newer than binary schema %d; use a newer docbank binary",
 			version, vaultrecord.CurrentStorageSchemaVersion,
 		)
 	}
 	if version == vaultrecord.CurrentStorageSchemaVersion {
 		if err := validateCurrentSchemaColumns(ctx, driver, db, blobs, packs, vaultMetadata, scratchDir); err != nil {
-			return databaseSchema{}, err
+			return DatabaseSchema{}, err
 		}
-		return databaseSchema{version: version, current: true}, nil
+		return DatabaseSchema{Version: version, current: true}, nil
 	}
-	for i := range releasedStorageSchemas {
-		source := &releasedStorageSchemas[i]
-		if source.version != version {
+	for i := range ReleasedStorageSchemas {
+		source := &ReleasedStorageSchemas[i]
+		if source.Version != version {
 			continue
 		}
 		if err := source.validate(ctx, db, blobs, packs); err != nil {
-			return databaseSchema{}, err
+			return DatabaseSchema{}, err
 		}
-		return databaseSchema{version: version, source: source}, nil
+		return DatabaseSchema{Version: version, Source: source}, nil
 	}
-	return databaseSchema{}, fmt.Errorf(
+	return DatabaseSchema{}, fmt.Errorf(
 		"opening database: development schema version %d %w",
 		version, corestore.ErrUnsupportedDevelopmentSchema,
 	)
@@ -562,7 +562,7 @@ func validateCurrentSchemaColumns(
 	driver docsqlite.Driver, db *sql.DB,
 	blobs, packs, vaultMetadata []string, scratchDir string,
 ) error {
-	wantTables, err := canonicalCurrentSchemaColumns(ctx, driver, scratchDir)
+	wantTables, err := CanonicalCurrentSchemaColumns(ctx, driver, scratchDir)
 	if err != nil {
 		return fmt.Errorf("deriving current schema columns: %w", err)
 	}
@@ -574,8 +574,8 @@ func validateCurrentSchemaColumns(
 			strings.Join(blobs, ","), strings.Join(packs, ","), strings.Join(vaultMetadata, ","),
 		)
 	}
-	for _, table := range currentSchemaTables[3:] {
-		got, err := queryTableColumns(ctx, db, table)
+	for _, table := range CurrentSchemaTables[3:] {
+		got, err := QueryTableColumns(ctx, db, table)
 		if err != nil {
 			return err
 		}
@@ -589,7 +589,7 @@ func validateCurrentSchemaColumns(
 	return processingstore.ValidateEmbeddingCatalogSchema(ctx, db)
 }
 
-func canonicalCurrentSchemaColumns(ctx context.Context, driver docsqlite.Driver, scratchDir string) (map[string][]string, error) {
+func CanonicalCurrentSchemaColumns(ctx context.Context, driver docsqlite.Driver, scratchDir string) (map[string][]string, error) {
 	if driver == corestore.DefaultSQLiteDriver() {
 		template, err := defaultSchemaTemplate(ctx, scratchDir)
 		if err != nil {
@@ -645,7 +645,7 @@ func buildCurrentSchema(ctx context.Context, driver docsqlite.Driver, scratchDir
 	if err != nil {
 		return builtSchema{}, fmt.Errorf("beginning temporary schema transaction: %w", err)
 	}
-	if err := applySchema(ctx, tx); err != nil {
+	if err := ApplySchema(ctx, tx); err != nil {
 		return builtSchema{}, errors.Join(
 			fmt.Errorf("applying current schema to temporary database: %w", err), tx.Rollback(),
 		)
@@ -653,9 +653,9 @@ func buildCurrentSchema(ctx context.Context, driver docsqlite.Driver, scratchDir
 	if err := tx.Commit(); err != nil {
 		return builtSchema{}, fmt.Errorf("committing temporary schema transaction: %w", err)
 	}
-	built.columns = make(map[string][]string, len(currentSchemaTables))
-	for _, table := range &currentSchemaTables {
-		built.columns[table], err = queryTableColumns(ctx, db, table)
+	built.columns = make(map[string][]string, len(CurrentSchemaTables))
+	for _, table := range &CurrentSchemaTables {
+		built.columns[table], err = QueryTableColumns(ctx, db, table)
 		if err != nil {
 			return builtSchema{}, err
 		}
@@ -697,7 +697,7 @@ func validateV2Schema(ctx context.Context, db *sql.DB, blobs, packs []string) er
 	if !slices.Equal(blobs, v2BlobColumns) || !slices.Equal(packs, v2PackColumns) {
 		return errors.New("not a released schema-v2 database")
 	}
-	index, err := queryTableColumns(ctx, db, "blob_pack_index")
+	index, err := QueryTableColumns(ctx, db, "blob_pack_index")
 	if err != nil {
 		return err
 	}
@@ -728,7 +728,7 @@ func validateV3Schema(ctx context.Context, db *sql.DB, blobs, packs []string) er
 		"text_extraction_queue", "text_searchable_versions", "vault_metadata", "watch_sources",
 	}
 	for _, table := range required {
-		columns, err := queryTableColumns(ctx, db, table)
+		columns, err := QueryTableColumns(ctx, db, table)
 		if err != nil {
 			return err
 		}
@@ -737,7 +737,7 @@ func validateV3Schema(ctx context.Context, db *sql.DB, blobs, packs []string) er
 		}
 	}
 	for _, table := range []string{"processing_profiles", "rendition_builds", "rendition_attachments"} {
-		columns, err := queryTableColumns(ctx, db, table)
+		columns, err := QueryTableColumns(ctx, db, table)
 		if err != nil {
 			return err
 		}
@@ -777,13 +777,13 @@ func requireV090Tables(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
-func cutoverReleasedDatabase(
+func CutoverReleasedDatabase(
 	ctx context.Context,
 	path string, driver docsqlite.Driver, sourceSchema releasedStorageSchema,
 ) (err error) {
-	backupPath := path + sourceSchema.backupSuffix
-	stagePath := upgradeStagePath(path, sourceSchema.version)
-	jsonlPath := upgradeJSONLPath(path, sourceSchema.version)
+	backupPath := path + sourceSchema.BackupSuffix
+	stagePath := UpgradeStagePath(path, sourceSchema.Version)
+	jsonlPath := UpgradeJSONLPath(path, sourceSchema.Version)
 	if _, statErr := os.Stat(backupPath); statErr == nil {
 		return fmt.Errorf(
 			"upgrading %s database: recovery copy already exists at %s",
@@ -805,11 +805,11 @@ func cutoverReleasedDatabase(
 		}
 	}()
 
-	source, err := openReleasedSource(ctx, path, driver, sourceSchema)
+	source, err := OpenReleasedSource(ctx, path, driver, sourceSchema)
 	if err != nil {
 		return err
 	}
-	if statements := sourceSchema.inPlaceStatements(); statements != nil {
+	if statements := sourceSchema.InPlaceStatements(); statements != nil {
 		// Close SQLite before copying: closing a separate file descriptor
 		// would release SQLite's process-wide locks on POSIX.
 		if err := source.Close(); err != nil {
@@ -840,16 +840,16 @@ func cutoverReleasedDatabase(
 	return nil
 }
 
-func (source releasedStorageSchema) inPlaceStatements() []string {
-	statements := slices.Clone(source.inPlace)
-	for _, next := range releasedStorageSchemas {
-		if next.version <= source.version {
+func (source releasedStorageSchema) InPlaceStatements() []string {
+	statements := slices.Clone(source.InPlace)
+	for _, next := range ReleasedStorageSchemas {
+		if next.Version <= source.Version {
 			continue
 		}
-		if statements == nil || next.inPlace == nil {
+		if statements == nil || next.InPlace == nil {
 			return nil
 		}
-		statements = append(statements, next.inPlace...)
+		statements = append(statements, next.InPlace...)
 	}
 	return statements
 }
@@ -886,7 +886,7 @@ func upgradeDatabaseCopy(ctx context.Context, path, stagePath string, driver doc
 				return fmt.Errorf("applying %q: %w", statement, err)
 			}
 		}
-		if err := applySchema(ctx, tx); err != nil {
+		if err := ApplySchema(ctx, tx); err != nil {
 			return fmt.Errorf("applying current schema: %w", err)
 		}
 		_, err := tx.ExecContext(ctx, "UPDATE vault_metadata SET schema_version = ? WHERE singleton = 1", vaultrecord.CurrentStorageSchemaVersion)
@@ -894,7 +894,7 @@ func upgradeDatabaseCopy(ctx context.Context, path, stagePath string, driver doc
 	}); err != nil {
 		return err
 	}
-	kind, err := classifyDatabaseSchema(ctx, driver, db, "")
+	kind, err := ClassifyDatabaseSchema(ctx, driver, db, "")
 	if err != nil {
 		return err
 	}
@@ -914,7 +914,7 @@ func rebuildReleasedDatabase(ctx context.Context, source *sql.DB, stagePath, jso
 		return errors.Join(snapshot.Rollback(), source.Close())
 	}
 
-	if err := writeUpgradeJSONL(ctx, snapshot, jsonlPath, sourceSchema); err != nil {
+	if err := WriteUpgradeJSONL(ctx, snapshot, jsonlPath, sourceSchema); err != nil {
 		_ = closeSource()
 		return err
 	}
@@ -928,17 +928,17 @@ func rebuildReleasedDatabase(ctx context.Context, source *sql.DB, stagePath, jso
 			return fmt.Errorf("reading %s processing incarnation: %w", sourceSchema.release, err)
 		}
 	}
-	target, err := openCurrentStore(ctx, stagePath, driver, incarnation)
+	target, err := OpenCurrentStore(ctx, stagePath, driver, incarnation)
 	if err != nil {
 		_ = closeSource()
 		return fmt.Errorf("creating current database for %s upgrade: %w", sourceSchema.release, err)
 	}
-	if err := importUpgradeJSONL(ctx, target, jsonlPath, sourceSchema); err != nil {
+	if err := ImportUpgradeJSONL(ctx, target, jsonlPath, sourceSchema); err != nil {
 		_ = target.Close()
 		_ = closeSource()
 		return err
 	}
-	if err := sourceSchema.restoreSourceState(ctx, snapshot, target); err != nil {
+	if err := sourceSchema.RestoreSourceState(ctx, snapshot, target); err != nil {
 		_ = target.Close()
 		_ = closeSource()
 		return err
@@ -968,7 +968,7 @@ func rebuildReleasedDatabase(ctx context.Context, source *sql.DB, stagePath, jso
 	return nil
 }
 
-func openReleasedSource(
+func OpenReleasedSource(
 	ctx context.Context,
 	path string, driver docsqlite.Driver, sourceSchema releasedStorageSchema,
 ) (*sql.DB, error) {
@@ -994,7 +994,7 @@ func openReleasedSource(
 	return db, nil
 }
 
-func writeUpgradeJSONL(
+func WriteUpgradeJSONL(
 	ctx context.Context,
 	snapshot *sql.Tx, path string, sourceSchema releasedStorageSchema,
 ) (err error) {
@@ -1012,7 +1012,7 @@ func writeUpgradeJSONL(
 	return nil
 }
 
-func importUpgradeJSONL(ctx context.Context, target *Store, path string, sourceSchema releasedStorageSchema) error {
+func ImportUpgradeJSONL(ctx context.Context, target *Store, path string, sourceSchema releasedStorageSchema) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("opening %s upgrade metadata: %w", sourceSchema.release, err)
@@ -1098,7 +1098,7 @@ func restoreV3SourceState(ctx context.Context, source corestore.MetadataQuerier,
 		if err := restoreV3PhysicalCatalogTx(ctx, source, tx, target); err != nil {
 			return err
 		}
-		return copyReleasedTables(ctx, source, tx, releasedStorageOperationTables)
+		return copyReleasedTables(ctx, source, tx, ReleasedStorageOperationTables)
 	})
 }
 
@@ -1111,13 +1111,13 @@ func restoreV28SourceState(ctx context.Context, source corestore.MetadataQuerier
 		if err := restoreV3PhysicalCatalogTx(ctx, source, tx, target); err != nil {
 			return err
 		}
-		if err := copyReleasedTables(ctx, source, tx, releasedStorageOperationTables); err != nil {
+		if err := copyReleasedTables(ctx, source, tx, ReleasedStorageOperationTables); err != nil {
 			return err
 		}
-		if err := copyReleasedTables(ctx, source, tx, releasedPendingDeletionTables); err != nil {
+		if err := copyReleasedTables(ctx, source, tx, ReleasedPendingDeletionTables); err != nil {
 			return err
 		}
-		if err := replaceImportedTables(ctx, source, tx, releasedExportTables); err != nil {
+		if err := replaceImportedTables(ctx, source, tx, ReleasedExportTables); err != nil {
 			return err
 		}
 		if err := restoreReleasedSessions(ctx, source, tx); err != nil {
@@ -1302,11 +1302,11 @@ func copyReleasedTable(ctx context.Context, source corestore.MetadataQuerier, tx
 // copyReleasedRows copies the source rows of table that match filter, a SQL
 // WHERE clause or "" for every row, after checking that the columns match.
 func copyReleasedRows(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx, table, filter string) error {
-	sourceColumns, err := queryTableColumns(ctx, source, table)
+	sourceColumns, err := QueryTableColumns(ctx, source, table)
 	if err != nil {
 		return err
 	}
-	targetColumns, err := queryTableColumns(ctx, tx, table)
+	targetColumns, err := QueryTableColumns(ctx, tx, table)
 	if err != nil {
 		return err
 	}
@@ -1352,7 +1352,7 @@ func copyReleasedRows(ctx context.Context, source corestore.MetadataQuerier, tx 
 	return rows.Close()
 }
 
-func queryTableColumns(ctx context.Context, q corestore.MetadataQuerier, table string) ([]string, error) {
+func QueryTableColumns(ctx context.Context, q corestore.MetadataQuerier, table string) ([]string, error) {
 	rows, err := q.QueryContext(ctx, `SELECT name FROM pragma_table_info(?) ORDER BY name`, table)
 	if err != nil {
 		return nil, fmt.Errorf("reading %s schema: %w", table, err)
@@ -1378,7 +1378,7 @@ func validateReleasedLayout(ctx context.Context, db *sql.DB, release, layout str
 		return fmt.Errorf("reading released %s columns: %w", release, err)
 	}
 	for table, want := range columns {
-		got, err := queryTableColumns(ctx, db, table)
+		got, err := QueryTableColumns(ctx, db, table)
 		if err != nil {
 			return err
 		}
@@ -1688,15 +1688,15 @@ func publishReleasedUpgrade(path, stagePath, backupPath string) error {
 	if err := syncRegularFile(path); err != nil {
 		return err
 	}
-	if err := renameUpgradeFile(path, backupPath); err != nil {
+	if err := RenameUpgradeFile(path, backupPath); err != nil {
 		return fmt.Errorf("retaining released source recovery database: %w", err)
 	}
 	if err := syncUpgradeDirectory(path); err != nil {
-		_ = renameUpgradeFile(backupPath, path)
+		_ = RenameUpgradeFile(backupPath, path)
 		return fmt.Errorf("syncing released source recovery database: %w", err)
 	}
-	if err := renameUpgradeFile(stagePath, path); err != nil {
-		rollbackErr := renameUpgradeFile(backupPath, path)
+	if err := RenameUpgradeFile(stagePath, path); err != nil {
+		rollbackErr := RenameUpgradeFile(backupPath, path)
 		return errors.Join(fmt.Errorf("publishing upgraded database: %w", err), rollbackErr)
 	}
 	if err := syncUpgradeDirectory(path); err != nil {
@@ -1720,9 +1720,9 @@ func recoverInterruptedUpgrade(ctx context.Context, path string, driver docsqlit
 	var interrupted *interruptedUpgrade
 	newestBackupVersion := 0
 	newestBackupPath := ""
-	for _, source := range releasedStorageSchemas {
-		backupPath := path + source.backupSuffix
-		stagePath := upgradeStagePath(path, source.version)
+	for _, source := range ReleasedStorageSchemas {
+		backupPath := path + source.BackupSuffix
+		stagePath := UpgradeStagePath(path, source.Version)
 		_, backupErr := os.Stat(backupPath)
 		_, stageErr := os.Stat(stagePath)
 		if backupErr != nil && !errors.Is(backupErr, os.ErrNotExist) {
@@ -1731,8 +1731,8 @@ func recoverInterruptedUpgrade(ctx context.Context, path string, driver docsqlit
 		if stageErr != nil && !errors.Is(stageErr, os.ErrNotExist) {
 			return stageErr
 		}
-		if backupErr == nil && source.version > newestBackupVersion {
-			newestBackupVersion = source.version
+		if backupErr == nil && source.Version > newestBackupVersion {
+			newestBackupVersion = source.Version
 			newestBackupPath = backupPath
 		}
 		if stageErr == nil {
@@ -1748,19 +1748,19 @@ func recoverInterruptedUpgrade(ctx context.Context, path string, driver docsqlit
 	if interrupted != nil {
 		backupPath := interrupted.backup
 		stagePath := interrupted.stage
-		if err := validateUpgradeStage(ctx, stagePath, driver); err != nil {
-			if renameErr := renameUpgradeFile(backupPath, path); renameErr != nil {
+		if err := ValidateUpgradeStage(ctx, stagePath, driver); err != nil {
+			if renameErr := RenameUpgradeFile(backupPath, path); renameErr != nil {
 				return errors.Join(err, renameErr)
 			}
 			if syncErr := syncUpgradeDirectory(path); syncErr != nil {
 				return errors.Join(err, syncErr)
 			}
-			if cleanupErr := removeInvalidUpgradeStage(stagePath); cleanupErr != nil {
+			if cleanupErr := RemoveInvalidUpgradeStage(stagePath); cleanupErr != nil {
 				return errors.Join(err, cleanupErr)
 			}
 			return syncUpgradeDirectory(path)
 		}
-		if err := renameUpgradeFile(stagePath, path); err != nil {
+		if err := RenameUpgradeFile(stagePath, path); err != nil {
 			return err
 		}
 		return syncUpgradeDirectory(path)
@@ -1774,11 +1774,11 @@ func recoverInterruptedUpgrade(ctx context.Context, path string, driver docsqlit
 	return nil
 }
 
-func upgradeStagePath(path string, version int) string {
+func UpgradeStagePath(path string, version int) string {
 	return fmt.Sprintf("%s.upgrade-v%d-staging", path, version)
 }
 
-func upgradeJSONLPath(path string, version int) string {
+func UpgradeJSONLPath(path string, version int) string {
 	return fmt.Sprintf("%s.upgrade-v%d-metadata.jsonl", path, version)
 }
 
@@ -1789,14 +1789,14 @@ func syncUpgradeDirectory(path string) error {
 	return nil
 }
 
-func validateUpgradeStage(ctx context.Context, path string, driver docsqlite.Driver) error {
+func ValidateUpgradeStage(ctx context.Context, path string, driver docsqlite.Driver) error {
 	db, err := driver.Open(path, docsqlite.OpenOptions{
 		Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred,
 	})
 	if err != nil {
 		return fmt.Errorf("opening interrupted upgrade staging database: %w", err)
 	}
-	kind, classifyErr := classifyDatabaseSchema(ctx, driver, db, "")
+	kind, classifyErr := ClassifyDatabaseSchema(ctx, driver, db, "")
 	closeErr := db.Close()
 	if classifyErr != nil || closeErr != nil {
 		return errors.Join(classifyErr, closeErr)
@@ -1804,7 +1804,7 @@ func validateUpgradeStage(ctx context.Context, path string, driver docsqlite.Dri
 	if !kind.current {
 		return errors.New("interrupted upgrade staging database does not use the current schema")
 	}
-	store, err := openCurrentStore(ctx, path, driver, nil)
+	store, err := OpenCurrentStore(ctx, path, driver, nil)
 	if err != nil {
 		return fmt.Errorf("opening interrupted upgrade staging store: %w", err)
 	}
@@ -1824,11 +1824,11 @@ func validateUpgradeStage(ctx context.Context, path string, driver docsqlite.Dri
 
 func cleanupStaleUpgradeFiles(path string) error {
 	var cleanupErr error
-	for _, source := range releasedStorageSchemas {
+	for _, source := range ReleasedStorageSchemas {
 		cleanupErr = errors.Join(
 			cleanupErr,
-			removeUpgradeFileSet(upgradeStagePath(path, source.version)),
-			removeIfExists(upgradeJSONLPath(path, source.version)),
+			removeUpgradeFileSet(UpgradeStagePath(path, source.Version)),
+			removeIfExists(UpgradeJSONLPath(path, source.Version)),
 		)
 	}
 	return cleanupErr

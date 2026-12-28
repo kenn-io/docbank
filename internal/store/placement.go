@@ -152,7 +152,7 @@ func (s *Store) PlanPlacement(
 		case item.Destination != nil:
 			plan.AlreadyPresentBytes += item.Size
 			plan.ReadBackBytes += item.Size
-			if destinationStore.Kind == blobStoreKindS3 {
+			if destinationStore.Kind == BlobStoreKindS3 {
 				destinationReadBytes := item.Size
 				if destination.Pack != nil {
 					destinationReadBytes, err = blobPackStoredBytesTx(
@@ -172,7 +172,7 @@ func (s *Store) PlanPlacement(
 		case !item.UnavailableAtSource:
 			plan.TransferBytes += item.Size
 			plan.ReadBackBytes += item.Size
-			if sourceStore.Kind == blobStoreKindS3 {
+			if sourceStore.Kind == BlobStoreKindS3 {
 				sourceReadBytes := item.Size
 				if source.Pack != nil {
 					sourceReadBytes, err = blobPackStoredBytesTx(
@@ -186,7 +186,7 @@ func (s *Store) PlanPlacement(
 				}
 				plan.RemoteEgressBytes += sourceReadBytes
 			}
-			if destinationStore.Kind == blobStoreKindS3 {
+			if destinationStore.Kind == BlobStoreKindS3 {
 				plan.RemoteEgressBytes += item.Size
 			}
 		}
@@ -239,8 +239,8 @@ func placementStoresTx(
 		role string
 		id   string
 	}{
-		{role: storageOperationRoleSource, id: request.SourceStoreID},
-		{role: storageOperationRoleDestination, id: request.DestinationStoreID},
+		{role: StorageOperationRoleSource, id: request.SourceStoreID},
+		{role: StorageOperationRoleDestination, id: request.DestinationStoreID},
 	} {
 		store, err := blobStoreBySelectorTx(ctx, tx, candidate.id)
 		if err != nil {
@@ -254,13 +254,13 @@ func placementStoresTx(
 			)
 		}
 		validLifecycle := store.Lifecycle == corestore.BlobStoreLifecycleActive ||
-			(candidate.role == storageOperationRoleSource &&
+			(candidate.role == StorageOperationRoleSource &&
 				store.Lifecycle == corestore.BlobStoreLifecycleDraining)
 		if !validLifecycle {
 			return corestore.BlobStore{}, corestore.BlobStore{}, fmt.Errorf("%s blob store is %s: %w",
 				candidate.role, store.Lifecycle, corestore.ErrBlobStoreState)
 		}
-		if candidate.role == storageOperationRoleSource {
+		if candidate.role == StorageOperationRoleSource {
 			source = store
 		} else {
 			destination = store
@@ -713,7 +713,7 @@ func (s *Store) CommitPlacement(
 		ref := packstore.ObjectRef{
 			LooseHash: packstore.Hash(planned.Hash), LooseEncoding: source.Loose.Encoding,
 		}
-		if err := recordStorageOperationCleanupTx(
+		if err := RecordStorageOperationCleanupTx(
 			ctx, tx, operationID, request.SourceStoreID, []packstore.ObjectRef{ref},
 		); err != nil {
 			return err

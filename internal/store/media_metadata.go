@@ -6,6 +6,6 @@ import (
 )
 
 func init() {
-	maps.Copy(metadataRequiredFields, processingstore.MediaMetadataRequiredFields)
-	maps.Copy(metadataNullableFields, processingstore.MediaMetadataNullableFields)
+	maps.Copy(MetadataRequiredFields, processingstore.MediaMetadataRequiredFields)
+	maps.Copy(MetadataNullableFields, processingstore.MediaMetadataNullableFields)
 }

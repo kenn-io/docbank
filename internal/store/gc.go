@@ -171,7 +171,7 @@ func (s *Store) PurgeDerivatives(
 		if err != nil {
 			return err
 		}
-		embeddingPayloads, err := s.purgeEmbeddingCatalogTx(
+		embeddingPayloads, err := s.PurgeEmbeddingCatalogTx(
 			ctx, tx, versionSet, attachmentSet, explicitBuilds, request.All,
 			asOf, &report, rootedEmbeddingAttachments,
 		)
@@ -786,7 +786,7 @@ func validatePurgeRequest(request processingstore.PurgeRequest) error {
 	return nil
 }
 
-func (s *Store) purgeEmbeddingCatalogTx(
+func (s *Store) PurgeEmbeddingCatalogTx(
 	ctx context.Context, tx *sql.Tx, versionSet, attachmentSet, buildSet map[string]struct{},
 	all bool, asOf string, report *peoplestore.PurgeReport, rootedAttachments map[string]struct{},
 ) (_ []string, retErr error) {
@@ -1253,7 +1253,7 @@ func (s *Store) DerivativeGCPlan(ctx context.Context) (_ DerivativeGCPlan, retEr
 	active = false
 	return plan, nil
 }
-func pageLimitWithSentinel(limit int) (int, error) {
+func PageLimitWithSentinel(limit int) (int, error) {
 	if limit <= 0 {
 		return 0, errors.New("page limit must be positive")
 	}
@@ -1400,11 +1400,11 @@ func (s *Store) UnreachableDerivativePurgeBlobs(ctx context.Context) ([]auditsto
 func (s *Store) UnreachableBlobsPageFrom(
 	ctx context.Context, after *string, limit int,
 ) (GCCandidateScanPage, error) {
-	queryLimit, err := pageLimitWithSentinel(limit)
+	queryLimit, err := PageLimitWithSentinel(limit)
 	if err != nil {
 		return GCCandidateScanPage{}, fmt.Errorf("blob page limit: %w", err)
 	}
-	query, args := unreachableBlobScanQuery(after, queryLimit)
+	query, args := UnreachableBlobScanQuery(after, queryLimit)
 	rows, err := s.DB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return GCCandidateScanPage{}, fmt.Errorf("finding unreachable blobs: %w", err)
@@ -1473,7 +1473,7 @@ var unreachableBlobsResumePageSQL = `
 	       ` + corestore.BlobUnreferencedSQL("p.hash", corestore.BlobRootReferences, corestore.BlobGCHolds) + `
 	FROM raw_page p ORDER BY p.hash`
 
-func unreachableBlobScanQuery(after *string, limit int) (string, []any) {
+func UnreachableBlobScanQuery(after *string, limit int) (string, []any) {
 	if after == nil {
 		return unreachableBlobsStartPageSQL, []any{limit}
 	}
@@ -1501,11 +1501,11 @@ func (s *Store) BlobHashesPage(
 func (s *Store) BlobHashesPageFrom(
 	ctx context.Context, after *string, limit int,
 ) ([]string, bool, error) {
-	queryLimit, err := pageLimitWithSentinel(limit)
+	queryLimit, err := PageLimitWithSentinel(limit)
 	if err != nil {
 		return nil, false, fmt.Errorf("blob hash page limit: %w", err)
 	}
-	query, args := blobHashesPageQuery(after, queryLimit)
+	query, args := BlobHashesPageQuery(after, queryLimit)
 	rows, err := s.DB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, false, fmt.Errorf("listing blob hashes: %w", err)
@@ -1532,7 +1532,7 @@ func (s *Store) BlobHashesPageFrom(
 const blobHashesStartPageSQL = `SELECT hash FROM blobs ORDER BY hash LIMIT $1`
 const blobHashesResumePageSQL = `SELECT hash FROM blobs WHERE hash > $1 ORDER BY hash LIMIT $2`
 
-func blobHashesPageQuery(after *string, limit int) (string, []any) {
+func BlobHashesPageQuery(after *string, limit int) (string, []any) {
 	if after == nil {
 		return blobHashesStartPageSQL, []any{limit}
 	}
@@ -1542,7 +1542,7 @@ func blobHashesPageQuery(after *string, limit int) (string, []any) {
 func (s *Store) blobPage(
 	ctx context.Context, query, after string, limit int, operation string,
 ) ([]auditstore.BlobInfo, bool, error) {
-	queryLimit, err := pageLimitWithSentinel(limit)
+	queryLimit, err := PageLimitWithSentinel(limit)
 	if err != nil {
 		return nil, false, fmt.Errorf("blob page limit: %w", err)
 	}
@@ -1585,7 +1585,7 @@ func (s *Store) SparseRepackPage(
 	return result, page.More, nil
 }
 
-func (s *Store) sparseRepackScanPageSQL() string {
+func (s *Store) SparseRepackScanPageSQL() string {
 	table := "blob_packs"
 	if s.PostgresSchema == "" {
 		table += " INDEXED BY blob_packs_live_scan"
@@ -1613,11 +1613,11 @@ func (s *Store) SparseRepackScanPage(
 	minAge time.Duration,
 	minDeadBytes int64,
 ) (RepackScanPage, error) {
-	queryLimit, err := pageLimitWithSentinel(limit)
+	queryLimit, err := PageLimitWithSentinel(limit)
 	if err != nil {
 		return RepackScanPage{}, fmt.Errorf("repack page limit: %w", err)
 	}
-	rows, err := s.DB.QueryContext(ctx, s.sparseRepackScanPageSQL(),
+	rows, err := s.DB.QueryContext(ctx, s.SparseRepackScanPageSQL(),
 		afterHash, afterHash, afterPackID, queryLimit)
 	if err != nil {
 		return RepackScanPage{}, fmt.Errorf("scanning sparse repack candidates: %w", err)
@@ -1660,11 +1660,11 @@ func (s *Store) SparseRepackScanPage(
 func (s *Store) UnreferencedPackMappingsPage(
 	ctx context.Context, after *string, limit int,
 ) (StringScanPage, error) {
-	queryLimit, err := pageLimitWithSentinel(limit)
+	queryLimit, err := PageLimitWithSentinel(limit)
 	if err != nil {
 		return StringScanPage{}, fmt.Errorf("pack mapping page limit: %w", err)
 	}
-	query, args := unreferencedMappingScanQuery(after, queryLimit)
+	query, args := UnreferencedMappingScanQuery(after, queryLimit)
 	rows, err := s.DB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return StringScanPage{}, fmt.Errorf("listing unreferenced pack mappings: %w", err)
@@ -1721,7 +1721,7 @@ const unreferencedMappingsResumePageSQL = `
 	       NOT EXISTS (SELECT 1 FROM blobs b WHERE b.hash = p.blob_hash)
 	FROM raw_page p ORDER BY p.blob_hash`
 
-func unreferencedMappingScanQuery(after *string, limit int) (string, []any) {
+func UnreferencedMappingScanQuery(after *string, limit int) (string, []any) {
 	if after == nil {
 		return unreferencedMappingsStartPageSQL, []any{limit}
 	}
@@ -1753,10 +1753,10 @@ func (s *Store) DeleteUnreferencedPackMappings(ctx context.Context, hashes []str
 	return removed, err
 }
 
-// DeadPackUsagePage returns a bounded set of packs with no live mappings.
+// DeadPackUsagePageSQL: DeadPackUsagePage returns a bounded set of packs with no live mappings.
 // Successful repack retirement deletes each returned candidate, so callers can
 // resume this phase without an identity cursor.
-func (s *Store) deadPackUsagePageSQL() string {
+func (s *Store) DeadPackUsagePageSQL() string {
 	table := "blob_packs"
 	if s.PostgresSchema == "" {
 		table += " INDEXED BY blob_packs_dead_scan"
@@ -1774,11 +1774,11 @@ func (s *Store) deadPackUsagePageSQL() string {
 func (s *Store) DeadPackUsagePage(
 	ctx context.Context, limit int,
 ) ([]packstore.PackUsage, bool, error) {
-	queryLimit, err := pageLimitWithSentinel(limit)
+	queryLimit, err := PageLimitWithSentinel(limit)
 	if err != nil {
 		return nil, false, fmt.Errorf("dead-pack page limit: %w", err)
 	}
-	rows, err := s.DB.QueryContext(ctx, s.deadPackUsagePageSQL(), queryLimit)
+	rows, err := s.DB.QueryContext(ctx, s.DeadPackUsagePageSQL(), queryLimit)
 	if err != nil {
 		return nil, false, fmt.Errorf("listing dead packs: %w", err)
 	}

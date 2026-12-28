@@ -1,12 +1,14 @@
-package store
+package store_test
 
 import (
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	"testing"
 )
 
 func addTestPack(
 	t *testing.T,
-	s *Store,
+	s *store.Store,
 	packID string,
 	entryCount int64,
 	storedBytes int64,
@@ -18,7 +20,7 @@ func addTestPack(
 	if len(scanHash) > 0 {
 		scan = scanHash[0]
 	}
-	mustExec(t, s.DB, `
+	storetest.MustExec(t, s.DB, `
 		INSERT INTO blob_packs(
 			store_id, pack_id, entry_count, stored_bytes, created_at, scan_hash
 		) VALUES(?, ?, ?, ?, ?, ?)`,
@@ -28,7 +30,7 @@ func addTestPack(
 
 func addTestPackEntry(
 	t *testing.T,
-	s *Store,
+	s *store.Store,
 	hash string,
 	packID string,
 	offset int64,
@@ -36,7 +38,7 @@ func addTestPackEntry(
 	rawLen int64,
 ) {
 	t.Helper()
-	mustExec(t, s.DB, `
+	storetest.MustExec(t, s.DB, `
 		INSERT INTO blob_pack_entries(
 			blob_hash, store_id, pack_id, pack_offset, stored_len, raw_len, flags, crc32c
 		) VALUES(?, ?, ?, ?, ?, ?, 0, 0)`,

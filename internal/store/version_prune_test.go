@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"bytes"
@@ -14,11 +14,13 @@ import (
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 )
 
 func TestVersionPruneBlobStatsBatchesCandidateHashes(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	tx, err := s.DB.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
 	// Finish before t.Context cancellation can start an asynchronous rollback.
@@ -27,23 +29,23 @@ func TestVersionPruneBlobStatsBatchesCandidateHashes(t *testing.T) {
 	for index := range hashes {
 		hashes[index] = fmt.Sprintf("%064x", index+1)
 	}
-	stats, err := versionPruneBlobStatsTx(t.Context(), tx, hashes)
+	stats, err := store.VersionPruneBlobStatsTx(t.Context(), tx, hashes)
 	require.NoError(t, err)
 	assert.Empty(t, stats)
 }
 
 func TestPruneContentVersionsPreviewRunAndMetadataRoundTrip(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
-	created := mustFile(t, s, s.RootID(), "history.txt", fakeHash("a1"), 10, "text/plain")
-	replaced, second := mustReplace(t, s, created.ID, created.Revision, fakeHash("b2"), 20, "text/plain")
-	replaced, current := mustReplace(t, s, created.ID, replaced.Revision, fakeHash("c3"), 30, "text/plain")
+	created := storetest.MustFile(t, s, s.RootID(), "history.txt", storetest.FakeHash("a1"), 10, "text/plain")
+	replaced, second := storetest.MustReplace(t, s, created.ID, created.Revision, storetest.FakeHash("b2"), 20, "text/plain")
+	replaced, current := storetest.MustReplace(t, s, created.ID, replaced.Revision, storetest.FakeHash("c3"), 30, "text/plain")
 
 	_, beforePrune, err := s.VaultChanges(ctx, "", 500)
 	require.NoError(t, err)
 	preview, err := s.PruneContentVersions(ctx, created.ID, replaced.Revision,
-		VersionPruneSelector{KeepNewest: 2}, false)
+		store.VersionPruneSelector{KeepNewest: 2}, false)
 	require.NoError(t, err)
 	assert.False(t, preview.Run)
 	assert.False(t, preview.Changed)
@@ -59,11 +61,11 @@ func TestPruneContentVersionsPreviewRunAndMetadataRoundTrip(t *testing.T) {
 	assert.Empty(t, changes, "dry runs must leave the feed unchanged")
 
 	_, err = s.PruneContentVersions(ctx, created.ID, created.Revision,
-		VersionPruneSelector{KeepNewest: 2}, true)
+		store.VersionPruneSelector{KeepNewest: 2}, true)
 	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 
 	receipt, err := s.PruneContentVersions(ctx, created.ID, replaced.Revision,
-		VersionPruneSelector{KeepNewest: 2}, true)
+		store.VersionPruneSelector{KeepNewest: 2}, true)
 	require.NoError(t, err)
 	assert.True(t, receipt.Run)
 	assert.True(t, receipt.Changed)
@@ -79,7 +81,7 @@ func TestPruneContentVersionsPreviewRunAndMetadataRoundTrip(t *testing.T) {
 	assert.Equal(t, int64(4), changes[0].Revision)
 
 	empty, err := s.PruneContentVersions(ctx, created.ID, receipt.Node.Revision,
-		VersionPruneSelector{KeepNewest: 2}, true)
+		store.VersionPruneSelector{KeepNewest: 2}, true)
 	require.NoError(t, err)
 	assert.False(t, empty.Changed)
 	changes, _, err = s.VaultChanges(ctx, afterPrune, 500)
@@ -97,11 +99,11 @@ func TestPruneContentVersionsPreviewRunAndMetadataRoundTrip(t *testing.T) {
 	unreachable, err := s.UnreachableBlobs(ctx)
 	require.NoError(t, err)
 	require.Len(t, unreachable, 1)
-	assert.Equal(t, fakeHash("a1"), unreachable[0].Hash)
+	assert.Equal(t, storetest.FakeHash("a1"), unreachable[0].Hash)
 
-	exported := exportMetadata(t, s)
-	restored := restoreMetadata(t, exported)
-	restoredNode := mustNodeAt(t, restored, "/history.txt")
+	exported := storetest.ExportMetadata(t, s)
+	restored := storetest.RestoreMetadata(t, exported)
+	restoredNode := storetest.MustNodeAt(t, restored, "/history.txt")
 	assert.Equal(t, receipt.Node.Revision, restoredNode.Revision)
 	restoredVersions, restoredTotal, err := restored.ContentVersions(ctx, restoredNode.ID, 10, 0)
 	require.NoError(t, err)
@@ -117,22 +119,22 @@ func TestPruneContentVersionsCancelsOrphanedRenditionJob(t *testing.T) {
 
 func checkPruneContentVersionsCancelsOrphanedRenditionJob(t *testing.T, postgres bool) {
 	t.Helper()
-	s, versions := newRenditionCatalogFixture(t)
+	s, versions := storetest.NewRenditionCatalogFixture(t)
 	ctx := t.Context()
-	profile := catalogProcessingProfile(t, false)
-	request := renditionJobTestRequest(versions[0], profile)
-	job, waiter := queueRendition(t, s, request)
-	claim, now := claimRendition(t, s, job.ID, "worker:version-prune")
-	beginRendition(t, s, claim, waiter.ID, request, now)
-	stageRenditionBuild(t, s, claim, profile, now)
+	profile := storetest.CatalogProcessingProfile(t, false)
+	request := storetest.RenditionJobTestRequest(versions[0], profile)
+	job, waiter := storetest.QueueRendition(t, s, request)
+	claim, now := storetest.ClaimRendition(t, s, job.ID, "worker:version-prune")
+	storetest.BeginRendition(t, s, claim, waiter.ID, request, now)
+	storetest.StageRenditionBuild(t, s, claim, profile, now)
 
-	node := mustNodeAt(t, s, "/synthetic-source-a.pdf")
-	node, _ = mustReplace(t, s, node.ID, node.Revision, testSHA256([]byte("pruned-job-current")), 24, "application/pdf")
+	node := storetest.MustNodeAt(t, s, "/synthetic-source-a.pdf")
+	node, _ = storetest.MustReplace(t, s, node.ID, node.Revision, storetest.TestSHA256([]byte("pruned-job-current")), 24, "application/pdf")
 	if postgres {
-		s, _ = copyRetentionStore(t, s)
+		s, _ = storetest.CopyRetentionStore(t, s)
 	}
 	receipt, err := s.PruneContentVersions(ctx, node.ID, node.Revision,
-		VersionPruneSelector{VersionIDs: []string{versions[0]}}, true)
+		store.VersionPruneSelector{VersionIDs: []string{versions[0]}}, true)
 	require.NoError(t, err)
 	assert.Equal(t, 1, receipt.DeletedVersions)
 
@@ -152,25 +154,25 @@ func checkPruneContentVersionsCancelsOrphanedRenditionJob(t *testing.T, postgres
 
 func TestPruneContentVersionKeepsCheckpointedProviderClaimWhileReselectingWaiter(t *testing.T) {
 	t.Parallel()
-	s, versions := newRenditionCatalogFixture(t)
+	s, versions := storetest.NewRenditionCatalogFixture(t)
 	ctx := t.Context()
-	profile := catalogProcessingProfile(t, false)
-	firstRequest := renditionJobTestRequest(versions[0], profile)
-	secondRequest := renditionJobTestRequest(versions[1], profile)
+	profile := storetest.CatalogProcessingProfile(t, false)
+	firstRequest := storetest.RenditionJobTestRequest(versions[0], profile)
+	secondRequest := storetest.RenditionJobTestRequest(versions[1], profile)
 	secondRequest.Authorization.Principal = "operator:remaining-waiter"
-	grantRenditionJobConsent(t, s, firstRequest)
-	grantRenditionJobConsent(t, s, secondRequest)
-	job, firstWaiter := mustEnqueueRendition(t, s, firstRequest)
-	_, secondWaiter := mustEnqueueRendition(t, s, secondRequest)
-	claim, now := claimRendition(t, s, job.ID, "worker:ambiguous-prune")
-	beginRendition(t, s, claim, firstWaiter.ID, firstRequest, now)
+	storetest.GrantRenditionJobConsent(t, s, firstRequest)
+	storetest.GrantRenditionJobConsent(t, s, secondRequest)
+	job, firstWaiter := storetest.MustEnqueueRendition(t, s, firstRequest)
+	_, secondWaiter := storetest.MustEnqueueRendition(t, s, secondRequest)
+	claim, now := storetest.ClaimRendition(t, s, job.ID, "worker:ambiguous-prune")
+	storetest.BeginRendition(t, s, claim, firstWaiter.ID, firstRequest, now)
 	require.NoError(t, s.CheckpointRenditionProvider(
 		ctx, claim, "active-provider-handle", now.Add(2*time.Second)))
 
-	node := mustNodeAt(t, s, "/synthetic-source-a.pdf")
-	node, _ = mustReplace(t, s, node.ID, node.Revision, fakeHash("ambiguous-prune-current"), 25, "application/pdf")
+	node := storetest.MustNodeAt(t, s, "/synthetic-source-a.pdf")
+	node, _ = storetest.MustReplace(t, s, node.ID, node.Revision, storetest.FakeHash("ambiguous-prune-current"), 25, "application/pdf")
 	_, err := s.PruneContentVersions(ctx, node.ID, node.Revision,
-		VersionPruneSelector{VersionIDs: []string{versions[0]}}, true)
+		store.VersionPruneSelector{VersionIDs: []string{versions[0]}}, true)
 	require.NoError(t, err)
 
 	current, err := s.RenditionJobByID(ctx, job.ID)
@@ -198,24 +200,24 @@ func TestPruneContentVersionClearsDeletedAuthorityFromOperatorRequiredJob(t *tes
 
 func checkPruneContentVersionClearsDeletedAuthorityFromOperatorRequiredJob(t *testing.T, postgres bool) {
 	t.Helper()
-	s, versions := newRenditionCatalogFixture(t)
+	s, versions := storetest.NewRenditionCatalogFixture(t)
 	ctx := t.Context()
-	profile := catalogProcessingProfile(t, false)
-	request := renditionJobTestRequest(versions[0], profile)
-	job, waiter := queueRendition(t, s, request)
-	claim, now := claimRendition(t, s, job.ID, "worker:operator-required-prune")
-	beginRendition(t, s, claim, waiter.ID, request, now)
+	profile := storetest.CatalogProcessingProfile(t, false)
+	request := storetest.RenditionJobTestRequest(versions[0], profile)
+	job, waiter := storetest.QueueRendition(t, s, request)
+	claim, now := storetest.ClaimRendition(t, s, job.ID, "worker:operator-required-prune")
+	storetest.BeginRendition(t, s, claim, waiter.ID, request, now)
 	require.NoError(t, s.MarkRenditionJobOperatorRequired(
 		ctx, claim, now.Add(2*time.Second)))
 
-	node := mustNodeAt(t, s, "/synthetic-source-a.pdf")
-	node, _ = mustReplace(t, s, node.ID, node.Revision, testSHA256([]byte("operator-required-prune-current")),
+	node := storetest.MustNodeAt(t, s, "/synthetic-source-a.pdf")
+	node, _ = storetest.MustReplace(t, s, node.ID, node.Revision, storetest.TestSHA256([]byte("operator-required-prune-current")),
 		27, "application/pdf")
 	if postgres {
-		s, _ = copyRetentionStore(t, s)
+		s, _ = storetest.CopyRetentionStore(t, s)
 	}
 	_, err := s.PruneContentVersions(ctx, node.ID, node.Revision,
-		VersionPruneSelector{VersionIDs: []string{versions[0]}}, true)
+		store.VersionPruneSelector{VersionIDs: []string{versions[0]}}, true)
 	require.NoError(t, err)
 
 	current, err := s.RenditionJobByID(ctx, job.ID)
@@ -233,33 +235,33 @@ func checkPruneContentVersionClearsDeletedAuthorityFromOperatorRequiredJob(t *te
 	assert.False(t, incarnation.Valid)
 	assert.False(t, revocationFence.Valid)
 	if postgres {
-		checkRetentionMetadata(t, s)
+		storetest.CheckRetentionMetadata(t, s)
 	} else {
-		exportMetadata(t, s)
+		storetest.ExportMetadata(t, s)
 	}
 }
 
 func TestPruneContentVersionRequeuesSharedStagedJobAndRetainsRoot(t *testing.T) {
 	t.Parallel()
-	s, versions := newRenditionCatalogFixture(t)
+	s, versions := storetest.NewRenditionCatalogFixture(t)
 	ctx := t.Context()
-	profile := catalogProcessingProfile(t, false)
-	firstRequest := renditionJobTestRequest(versions[0], profile)
-	secondRequest := renditionJobTestRequest(versions[1], profile)
+	profile := storetest.CatalogProcessingProfile(t, false)
+	firstRequest := storetest.RenditionJobTestRequest(versions[0], profile)
+	secondRequest := storetest.RenditionJobTestRequest(versions[1], profile)
 	secondRequest.Authorization.Principal = "operator:remaining-staged-waiter"
-	grantRenditionJobConsent(t, s, firstRequest)
-	grantRenditionJobConsent(t, s, secondRequest)
-	job, firstWaiter := mustEnqueueRendition(t, s, firstRequest)
-	_, secondWaiter := mustEnqueueRendition(t, s, secondRequest)
-	claim, now := claimRendition(t, s, job.ID, "worker:staged-prune")
-	beginRendition(t, s, claim, firstWaiter.ID, firstRequest, now)
-	stageRenditionBuild(t, s, claim, profile, now)
+	storetest.GrantRenditionJobConsent(t, s, firstRequest)
+	storetest.GrantRenditionJobConsent(t, s, secondRequest)
+	job, firstWaiter := storetest.MustEnqueueRendition(t, s, firstRequest)
+	_, secondWaiter := storetest.MustEnqueueRendition(t, s, secondRequest)
+	claim, now := storetest.ClaimRendition(t, s, job.ID, "worker:staged-prune")
+	storetest.BeginRendition(t, s, claim, firstWaiter.ID, firstRequest, now)
+	storetest.StageRenditionBuild(t, s, claim, profile, now)
 
-	node := mustNodeAt(t, s, "/synthetic-source-a.pdf")
-	node, _ = mustReplace(t, s, node.ID, node.Revision, testSHA256([]byte("shared staged prune current")),
+	node := storetest.MustNodeAt(t, s, "/synthetic-source-a.pdf")
+	node, _ = storetest.MustReplace(t, s, node.ID, node.Revision, storetest.TestSHA256([]byte("shared staged prune current")),
 		26, "application/pdf")
 	_, err := s.PruneContentVersions(ctx, node.ID, node.Revision,
-		VersionPruneSelector{VersionIDs: []string{versions[0]}}, true)
+		store.VersionPruneSelector{VersionIDs: []string{versions[0]}}, true)
 	require.NoError(t, err)
 
 	current, err := s.RenditionJobByID(ctx, job.ID)
@@ -301,17 +303,17 @@ func TestPruneContentVersionRequeuesSafeFailedSharedJob(t *testing.T) {
 		{processingstore.RenditionFailurePDFPasswordRequired, processingstore.RenditionPhaseQueued},
 	} {
 		t.Run(string(tc.code), func(t *testing.T) {
-			s, versions := newRenditionCatalogFixture(t)
+			s, versions := storetest.NewRenditionCatalogFixture(t)
 			ctx := t.Context()
-			profile := catalogProcessingProfile(t, false)
-			firstRequest := renditionJobTestRequest(versions[0], profile)
-			secondRequest := renditionJobTestRequest(versions[1], profile)
+			profile := storetest.CatalogProcessingProfile(t, false)
+			firstRequest := storetest.RenditionJobTestRequest(versions[0], profile)
+			secondRequest := storetest.RenditionJobTestRequest(versions[1], profile)
 			secondRequest.Authorization.Principal = "operator:remaining-failed-waiter"
-			grantRenditionJobConsent(t, s, firstRequest)
-			grantRenditionJobConsent(t, s, secondRequest)
-			job, firstWaiter := mustEnqueueRendition(t, s, firstRequest)
-			_, secondWaiter := mustEnqueueRendition(t, s, secondRequest)
-			claim, now := claimRendition(t, s, job.ID, "worker:failed-staged-prune")
+			storetest.GrantRenditionJobConsent(t, s, firstRequest)
+			storetest.GrantRenditionJobConsent(t, s, secondRequest)
+			job, firstWaiter := storetest.MustEnqueueRendition(t, s, firstRequest)
+			_, secondWaiter := storetest.MustEnqueueRendition(t, s, secondRequest)
+			claim, now := storetest.ClaimRendition(t, s, job.ID, "worker:failed-staged-prune")
 			work, err := s.RenditionJobWorkByClaim(ctx, claim, now.Add(time.Second))
 			require.NoError(t, err)
 			selectedRequest := firstRequest
@@ -325,18 +327,18 @@ func TestPruneContentVersionRequeuesSafeFailedSharedJob(t *testing.T) {
 			if tc.phase == processingstore.RenditionPhaseBuildStaged {
 				_, err = s.BeginRenditionProvider(
 					ctx, claim, work.Waiter.ID, now.Add(time.Second),
-					renditionJobTestSnapshot(selectedRequest))
+					storetest.RenditionJobTestSnapshot(selectedRequest))
 				require.NoError(t, err)
-				stageRenditionBuild(t, s, claim, profile, now)
+				storetest.StageRenditionBuild(t, s, claim, profile, now)
 			}
 			require.NoError(t, s.MarkRenditionJobFailed(
 				ctx, claim, tc.code, now.Add(3*time.Second)))
 
-			node := mustNodeAt(t, s, selectedPath)
-			node, _ = mustReplace(t, s, node.ID, node.Revision, testSHA256([]byte("failed staged prune current")),
+			node := storetest.MustNodeAt(t, s, selectedPath)
+			node, _ = storetest.MustReplace(t, s, node.ID, node.Revision, storetest.TestSHA256([]byte("failed staged prune current")),
 				28, "application/pdf")
 			_, err = s.PruneContentVersions(ctx, node.ID, node.Revision,
-				VersionPruneSelector{VersionIDs: []string{selectedRequest.ContentVersionID}}, true)
+				store.VersionPruneSelector{VersionIDs: []string{selectedRequest.ContentVersionID}}, true)
 			require.NoError(t, err)
 
 			current, err := s.RenditionJobByID(ctx, job.ID)
@@ -344,7 +346,7 @@ func TestPruneContentVersionRequeuesSafeFailedSharedJob(t *testing.T) {
 			assert.Equal(t, processingstore.RenditionJobQueued, current.State)
 			assert.Equal(t, tc.phase, current.Phase)
 			assert.Empty(t, current.FailureCode)
-			exportMetadata(t, s)
+			storetest.ExportMetadata(t, s)
 			reclaimed, err := s.ClaimRenditionJob(
 				ctx, job.ID, "worker:remaining-failed-staged", now.Add(4*time.Second), time.Minute, nil)
 			require.NoError(t, err)
@@ -358,17 +360,17 @@ func TestPruneContentVersionRequeuesSafeFailedSharedJob(t *testing.T) {
 
 func TestPruneContentVersionClearsDeletedAuthorityFromTerminalFailedJob(t *testing.T) {
 	t.Parallel()
-	s, versions := newRenditionCatalogFixture(t)
+	s, versions := storetest.NewRenditionCatalogFixture(t)
 	ctx := t.Context()
-	profile := catalogProcessingProfile(t, false)
-	firstRequest := renditionJobTestRequest(versions[0], profile)
-	secondRequest := renditionJobTestRequest(versions[1], profile)
+	profile := storetest.CatalogProcessingProfile(t, false)
+	firstRequest := storetest.RenditionJobTestRequest(versions[0], profile)
+	secondRequest := storetest.RenditionJobTestRequest(versions[1], profile)
 	secondRequest.Authorization.Principal = "operator:remaining-terminal-waiter"
-	grantRenditionJobConsent(t, s, firstRequest)
-	grantRenditionJobConsent(t, s, secondRequest)
-	job, _ := mustEnqueueRendition(t, s, firstRequest)
-	mustEnqueueRendition(t, s, secondRequest)
-	claim, now := claimRendition(t, s, job.ID, "worker:terminal-prune")
+	storetest.GrantRenditionJobConsent(t, s, firstRequest)
+	storetest.GrantRenditionJobConsent(t, s, secondRequest)
+	job, _ := storetest.MustEnqueueRendition(t, s, firstRequest)
+	storetest.MustEnqueueRendition(t, s, secondRequest)
+	claim, now := storetest.ClaimRendition(t, s, job.ID, "worker:terminal-prune")
 	work, err := s.RenditionJobWorkByClaim(ctx, claim, now.Add(time.Second))
 	require.NoError(t, err)
 	selectedRequest := firstRequest
@@ -380,11 +382,11 @@ func TestPruneContentVersionClearsDeletedAuthorityFromTerminalFailedJob(t *testi
 	require.NoError(t, s.MarkRenditionJobFailed(
 		ctx, claim, processingstore.RenditionFailureTerminal, now.Add(2*time.Second)))
 
-	node := mustNodeAt(t, s, selectedPath)
-	node, _ = mustReplace(t, s, node.ID, node.Revision, testSHA256([]byte("terminal failed prune current")),
+	node := storetest.MustNodeAt(t, s, selectedPath)
+	node, _ = storetest.MustReplace(t, s, node.ID, node.Revision, storetest.TestSHA256([]byte("terminal failed prune current")),
 		29, "application/pdf")
 	_, err = s.PruneContentVersions(ctx, node.ID, node.Revision,
-		VersionPruneSelector{VersionIDs: []string{selectedRequest.ContentVersionID}}, true)
+		store.VersionPruneSelector{VersionIDs: []string{selectedRequest.ContentVersionID}}, true)
 	require.NoError(t, err)
 
 	current, err := s.RenditionJobByID(ctx, job.ID)
@@ -402,22 +404,22 @@ func TestPruneContentVersionClearsDeletedAuthorityFromTerminalFailedJob(t *testi
 	assert.False(t, grant.Valid)
 	assert.False(t, incarnation.Valid)
 	assert.False(t, revocationFence.Valid)
-	exportMetadata(t, s)
+	storetest.ExportMetadata(t, s)
 }
 
 func TestPruneSelectedWaiterReleasesRootsWhenOnlyRejectedWaitersRemain(t *testing.T) {
 	t.Parallel()
-	s, versions := newRenditionCatalogFixture(t)
+	s, versions := storetest.NewRenditionCatalogFixture(t)
 	ctx := t.Context()
-	profile := catalogProcessingProfile(t, false)
-	firstRequest := renditionJobTestRequest(versions[0], profile)
+	profile := storetest.CatalogProcessingProfile(t, false)
+	firstRequest := storetest.RenditionJobTestRequest(versions[0], profile)
 	firstRequest.Authorization.Principal = "operator:first-prune-candidate"
-	secondRequest := renditionJobTestRequest(versions[1], profile)
+	secondRequest := storetest.RenditionJobTestRequest(versions[1], profile)
 	secondRequest.Authorization.Principal = "operator:second-prune-candidate"
-	grantRenditionJobConsent(t, s, firstRequest)
-	grantRenditionJobConsent(t, s, secondRequest)
-	job, firstWaiter := mustEnqueueRendition(t, s, firstRequest)
-	_, secondWaiter := mustEnqueueRendition(t, s, secondRequest)
+	storetest.GrantRenditionJobConsent(t, s, firstRequest)
+	storetest.GrantRenditionJobConsent(t, s, secondRequest)
+	job, firstWaiter := storetest.MustEnqueueRendition(t, s, firstRequest)
+	_, secondWaiter := storetest.MustEnqueueRendition(t, s, secondRequest)
 	rejectedRequest, selectedRequest := firstRequest, secondRequest
 	selectedWaiter := secondWaiter
 	selectedPath := "/synthetic-source-b.pdf"
@@ -426,23 +428,23 @@ func TestPruneSelectedWaiterReleasesRootsWhenOnlyRejectedWaitersRemain(t *testin
 		selectedWaiter = firstWaiter
 		selectedPath = "/synthetic-source-a.pdf"
 	}
-	revokeConsentFor(t, s, rejectedRequest.Authorization)
-	claim, now := claimRendition(t, s, job.ID, "worker:rejected-sibling-prune")
+	storetest.RevokeConsentFor(t, s, rejectedRequest.Authorization)
+	claim, now := storetest.ClaimRendition(t, s, job.ID, "worker:rejected-sibling-prune")
 	work, err := s.RenditionJobWorkByClaim(ctx, claim, now.Add(time.Second))
 	require.NoError(t, err)
 	require.Equal(t, selectedWaiter.ID, work.Waiter.ID)
 	_, err = s.BeginRenditionProvider(ctx, claim, selectedWaiter.ID,
-		now.Add(2*time.Second), renditionJobTestSnapshot(selectedRequest))
+		now.Add(2*time.Second), storetest.RenditionJobTestSnapshot(selectedRequest))
 	require.NoError(t, err)
-	build := catalogRenditionBuild(s, profile)
+	build := storetest.CatalogRenditionBuild(s, profile)
 	build.ID = job.ID
 	require.NoError(t, s.StageRenditionJobBuild(ctx, claim, build, now.Add(3*time.Second)))
 
-	node := mustNodeAt(t, s, selectedPath)
-	node, _ = mustReplace(t, s, node.ID, node.Revision, testSHA256([]byte("rejected sibling prune current")),
+	node := storetest.MustNodeAt(t, s, selectedPath)
+	node, _ = storetest.MustReplace(t, s, node.ID, node.Revision, storetest.TestSHA256([]byte("rejected sibling prune current")),
 		27, "application/pdf")
 	_, err = s.PruneContentVersions(ctx, node.ID, node.Revision,
-		VersionPruneSelector{VersionIDs: []string{selectedRequest.ContentVersionID}}, true)
+		store.VersionPruneSelector{VersionIDs: []string{selectedRequest.ContentVersionID}}, true)
 	require.NoError(t, err)
 
 	current, err := s.RenditionJobByID(ctx, job.ID)
@@ -456,24 +458,24 @@ func TestPruneSelectedWaiterReleasesRootsWhenOnlyRejectedWaitersRemain(t *testin
 	assert.Zero(t, activeRoots)
 	_, err = s.PurgeDerivatives(ctx, processingstore.PurgeRequest{})
 	require.NoError(t, err)
-	exportMetadata(t, s)
+	storetest.ExportMetadata(t, s)
 }
 
 func TestPruneSoleWaiterKeepsAmbiguousJobSourceOutOfGC(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
-	created := mustFile(t, s, s.RootID(), "single-waiter-source.pdf", catalogSourceHash, 20, "application/pdf")
-	profile := catalogProcessingProfile(t, false)
-	request := renditionJobTestRequest(created.CurrentVersionID, profile)
-	job, waiter := queueRendition(t, s, request)
-	claim, now := claimRendition(t, s, job.ID, "worker:sole-ambiguous-prune")
-	beginRendition(t, s, claim, waiter.ID, request, now)
+	created := storetest.MustFile(t, s, s.RootID(), "single-waiter-source.pdf", storetest.CatalogSourceHash, 20, "application/pdf")
+	profile := storetest.CatalogProcessingProfile(t, false)
+	request := storetest.RenditionJobTestRequest(created.CurrentVersionID, profile)
+	job, waiter := storetest.QueueRendition(t, s, request)
+	claim, now := storetest.ClaimRendition(t, s, job.ID, "worker:sole-ambiguous-prune")
+	storetest.BeginRendition(t, s, claim, waiter.ID, request, now)
 
-	node, _ := mustReplace(t, s, created.ID, created.Revision, testSHA256([]byte("sole-waiter-replacement")),
+	node, _ := storetest.MustReplace(t, s, created.ID, created.Revision, storetest.TestSHA256([]byte("sole-waiter-replacement")),
 		21, "application/pdf")
 	receipt, err := s.PruneContentVersions(ctx, node.ID, node.Revision,
-		VersionPruneSelector{VersionIDs: []string{created.CurrentVersionID}}, true)
+		store.VersionPruneSelector{VersionIDs: []string{created.CurrentVersionID}}, true)
 	require.NoError(t, err)
 	assert.Equal(t, 1, receipt.SharedBlobs,
 		"the job still pins the pruned version's bytes, so prune must not call them releasable")
@@ -487,32 +489,32 @@ func TestPruneSoleWaiterKeepsAmbiguousJobSourceOutOfGC(t *testing.T) {
 	unreachable, err := s.UnreachableBlobs(ctx)
 	require.NoError(t, err)
 	for _, candidate := range unreachable {
-		assert.NotEqual(t, catalogSourceHash, candidate.Hash,
+		assert.NotEqual(t, storetest.CatalogSourceHash, candidate.Hash,
 			"an ambiguous tombstone retains exact source authority")
 	}
 	page, err := s.UnreachableBlobsPageFrom(ctx, nil, 100)
 	require.NoError(t, err)
 	for _, candidate := range page.Items {
-		assert.NotEqual(t, catalogSourceHash, candidate.Hash,
+		assert.NotEqual(t, storetest.CatalogSourceHash, candidate.Hash,
 			"paged GC eligibility is shared by loose and packed storage")
 	}
-	mustExec(t, s.DB, `INSERT INTO derivative_blob_purge_pending(blob_hash) VALUES(?)`, catalogSourceHash)
+	storetest.MustExec(t, s.DB, `INSERT INTO derivative_blob_purge_pending(blob_hash) VALUES(?)`, storetest.CatalogSourceHash)
 	exactPurge, err := s.UnreachableDerivativePurgeBlobs(ctx)
 	require.NoError(t, err)
 	assert.Empty(t, exactPurge,
 		"exact derivative GC must retain source authority for an ambiguous job")
 
-	exported := exportMetadata(t, s)
-	restored := restoreMetadata(t, exported)
+	exported := storetest.ExportMetadata(t, s)
+	restored := storetest.RestoreMetadata(t, exported)
 	restoredJob, err := restored.RenditionJobByID(ctx, job.ID)
 	require.NoError(t, err)
 	assert.Equal(t, processingstore.RenditionJobOperatorRequired, restoredJob.State)
 	assert.Zero(t, restoredJob.WaiterCount)
 
-	retryFile := mustFile(t, restored, restored.RootID(), "same-source-retry.pdf", catalogSourceHash, 20, "application/pdf")
+	retryFile := storetest.MustFile(t, restored, restored.RootID(), "same-source-retry.pdf", storetest.CatalogSourceHash, 20, "application/pdf")
 	retryRequest := request
 	retryRequest.ContentVersionID = retryFile.CurrentVersionID
-	grantRenditionJobConsent(t, restored, retryRequest)
+	storetest.GrantRenditionJobConsent(t, restored, retryRequest)
 	_, _, err = restored.EnqueueRenditionJob(ctx, retryRequest)
 	require.ErrorIs(t, err, processingstore.ErrRenditionJobOperatorRequired,
 		"metadata restore must not join or restart a zero-waiter ambiguity fence")
@@ -520,24 +522,24 @@ func TestPruneSoleWaiterKeepsAmbiguousJobSourceOutOfGC(t *testing.T) {
 
 func TestPruneSoleWaiterKeepsRetriedProviderResumeFence(t *testing.T) {
 	t.Parallel()
-	s, versions := newRenditionCatalogFixture(t)
+	s, versions := storetest.NewRenditionCatalogFixture(t)
 	ctx := t.Context()
-	profile := catalogProcessingProfile(t, false)
-	request := renditionJobTestRequest(versions[0], profile)
-	job, waiter := queueRendition(t, s, request)
-	claim, now := claimRendition(t, s, job.ID, "worker:retried-provider-prune")
-	beginRendition(t, s, claim, waiter.ID, request, now)
+	profile := storetest.CatalogProcessingProfile(t, false)
+	request := storetest.RenditionJobTestRequest(versions[0], profile)
+	job, waiter := storetest.QueueRendition(t, s, request)
+	claim, now := storetest.ClaimRendition(t, s, job.ID, "worker:retried-provider-prune")
+	storetest.BeginRendition(t, s, claim, waiter.ID, request, now)
 	require.NoError(t, s.CheckpointRenditionProvider(
 		ctx, claim, "retained-provider-handle", now.Add(2*time.Second)))
 	require.NoError(t, s.MarkRenditionJobRetry(
 		ctx, claim, processingstore.RenditionFailureTransient,
 		now.Add(3*time.Second), now.Add(4*time.Second)))
 
-	node := mustNodeAt(t, s, "/synthetic-source-a.pdf")
-	node, _ = mustReplace(t, s, node.ID, node.Revision, testSHA256([]byte("retried-provider-prune-current")),
+	node := storetest.MustNodeAt(t, s, "/synthetic-source-a.pdf")
+	node, _ = storetest.MustReplace(t, s, node.ID, node.Revision, storetest.TestSHA256([]byte("retried-provider-prune-current")),
 		21, "application/pdf")
 	_, err := s.PruneContentVersions(ctx, node.ID, node.Revision,
-		VersionPruneSelector{VersionIDs: []string{versions[0]}}, true)
+		store.VersionPruneSelector{VersionIDs: []string{versions[0]}}, true)
 	require.NoError(t, err)
 
 	current, err := s.RenditionJobByID(ctx, job.ID)
@@ -551,9 +553,9 @@ func TestPruneSoleWaiterKeepsRetriedProviderResumeFence(t *testing.T) {
 	).Scan(&resumeHandle))
 	assert.Equal(t, "retained-provider-handle", resumeHandle)
 
-	retryRequest := renditionJobTestRequest(versions[1], profile)
+	retryRequest := storetest.RenditionJobTestRequest(versions[1], profile)
 	retryRequest.Authorization.Principal = "operator:retry-after-prune"
-	grantRenditionJobConsent(t, s, retryRequest)
+	storetest.GrantRenditionJobConsent(t, s, retryRequest)
 	_, _, err = s.EnqueueRenditionJob(ctx, retryRequest)
 	require.ErrorIs(t, err, processingstore.ErrRenditionJobOperatorRequired,
 		"fresh consent must not resubmit a provider operation with a durable handle")
@@ -566,32 +568,32 @@ func TestPruneContentVersionsRetainsDependenciesAndCheckpointsAllPrior(t *testin
 
 func checkPruneContentVersionsRetainsDependenciesAndCheckpointsAllPrior(t *testing.T, postgres bool) {
 	t.Helper()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
-	created := mustFile(t, s, s.RootID(), "reverted.txt", fakeHash("d4"), 40, "text/plain")
-	replaced, replacement := mustReplace(t, s, created.ID, created.Revision, fakeHash("e5"), 50, "text/markdown")
+	created := storetest.MustFile(t, s, s.RootID(), "reverted.txt", storetest.FakeHash("d4"), 40, "text/plain")
+	replaced, replacement := storetest.MustReplace(t, s, created.ID, created.Revision, storetest.FakeHash("e5"), 50, "text/markdown")
 	reverted, revertVersion, _, err := s.RevertContent(
 		ctx, created.ID, replaced.Revision, created.CurrentVersionID,
 	)
 	require.NoError(t, err)
 
 	if postgres {
-		s, _ = copyRetentionStore(t, s)
+		s, _ = storetest.CopyRetentionStore(t, s)
 	}
 	protected, err := s.PruneContentVersions(ctx, created.ID, reverted.Revision,
-		VersionPruneSelector{VersionIDs: []string{created.CurrentVersionID}}, false)
+		store.VersionPruneSelector{VersionIDs: []string{created.CurrentVersionID}}, false)
 	require.NoError(t, err)
 	assert.Empty(t, protected.Candidates)
 	require.Len(t, protected.DependencyRetained, 1)
 	assert.Equal(t, created.CurrentVersionID, protected.DependencyRetained[0].ID)
 	unchanged, err := s.PruneContentVersions(ctx, created.ID, reverted.Revision,
-		VersionPruneSelector{VersionIDs: []string{created.CurrentVersionID}}, true)
+		store.VersionPruneSelector{VersionIDs: []string{created.CurrentVersionID}}, true)
 	require.NoError(t, err)
 	assert.False(t, unchanged.Changed)
 	assert.Equal(t, reverted.Revision, unchanged.Node.Revision)
 
 	preview, err := s.PruneContentVersions(ctx, created.ID, reverted.Revision,
-		VersionPruneSelector{AllPrior: true}, false)
+		store.VersionPruneSelector{AllPrior: true}, false)
 	require.NoError(t, err)
 	assert.True(t, preview.CheckpointRequired)
 	assert.Len(t, preview.Candidates, 3)
@@ -603,7 +605,7 @@ func checkPruneContentVersionsRetainsDependenciesAndCheckpointsAllPrior(t *testi
 	assert.Equal(t, int64(50), preview.LooseBytesPendingGC)
 
 	receipt, err := s.PruneContentVersions(ctx, created.ID, reverted.Revision,
-		VersionPruneSelector{AllPrior: true}, true)
+		store.VersionPruneSelector{AllPrior: true}, true)
 	require.NoError(t, err)
 	assert.True(t, receipt.Changed)
 	assert.Equal(t, 3, receipt.DeletedVersions)
@@ -631,14 +633,14 @@ func checkPruneContentVersionsRetainsDependenciesAndCheckpointsAllPrior(t *testi
 
 func TestPruneContentVersionsRemovesRenditionAttachment(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
-	versions, profiles, _ := seedProcessingMetadataCatalog(t, s)
-	node := mustNodeAt(t, s, "/synthetic-source-a.pdf")
-	replaced, _ := mustReplace(t, s, node.ID, node.Revision, fakeHash("f7"), 21, "application/pdf")
+	s := storetest.New(t)
+	versions, profiles, _ := storetest.SeedProcessingMetadataCatalog(t, s)
+	node := storetest.MustNodeAt(t, s, "/synthetic-source-a.pdf")
+	replaced, _ := storetest.MustReplace(t, s, node.ID, node.Revision, storetest.FakeHash("f7"), 21, "application/pdf")
 
 	receipt, err := s.PruneContentVersions(
 		t.Context(), node.ID, replaced.Revision,
-		VersionPruneSelector{VersionIDs: []string{versions[0]}}, true,
+		store.VersionPruneSelector{VersionIDs: []string{versions[0]}}, true,
 	)
 	require.NoError(t, err)
 	assert.Equal(t, 1, receipt.DeletedVersions)
@@ -653,31 +655,31 @@ func TestPruneContentVersionsAccountsForVisualPreviewOutputs(t *testing.T) {
 
 func checkPruneContentVersionsAccountsForVisualPreviewOutputs(t *testing.T, postgres bool) {
 	t.Helper()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
-	created := mustFile(t, s, s.RootID(), "photo.jpg", fakeHash("91"), 10, "image/jpeg")
+	created := storetest.MustFile(t, s, s.RootID(), "photo.jpg", storetest.FakeHash("91"), 10, "image/jpeg")
 	_, err := s.PublishVisualPreview(ctx, created.CurrentVersionID,
-		readyVisualPreview(t, created.BlobHash, fakeHash("92"), 8),
+		storetest.ReadyVisualPreview(t, created.BlobHash, storetest.FakeHash("92"), 8),
 		&corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 8})
 	require.NoError(t, err)
 
-	replaced, historical := mustReplace(t, s, created.ID, created.Revision, fakeHash("93"), 20, "image/jpeg")
+	replaced, historical := storetest.MustReplace(t, s, created.ID, created.Revision, storetest.FakeHash("93"), 20, "image/jpeg")
 	_, err = s.PublishVisualPreview(ctx, historical.ID,
-		readyVisualPreview(t, historical.BlobHash, fakeHash("94"), 9),
+		storetest.ReadyVisualPreview(t, historical.BlobHash, storetest.FakeHash("94"), 9),
 		&corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9})
 	require.NoError(t, err)
 
-	current, currentVersion := mustReplace(t, s, created.ID, replaced.Revision, fakeHash("95"), 30, "image/jpeg")
+	current, currentVersion := storetest.MustReplace(t, s, created.ID, replaced.Revision, storetest.FakeHash("95"), 30, "image/jpeg")
 	_, err = s.PublishVisualPreview(ctx, currentVersion.ID,
-		readyVisualPreview(t, currentVersion.BlobHash, fakeHash("94"), 9),
+		storetest.ReadyVisualPreview(t, currentVersion.BlobHash, storetest.FakeHash("94"), 9),
 		&corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9})
 	require.NoError(t, err)
 
 	if postgres {
-		s, _ = copyRetentionStore(t, s)
+		s, _ = storetest.CopyRetentionStore(t, s)
 	}
 	preview, err := s.PruneContentVersions(ctx, created.ID, current.Revision,
-		VersionPruneSelector{KeepNewest: 1}, false)
+		store.VersionPruneSelector{KeepNewest: 1}, false)
 	require.NoError(t, err)
 	assert.Equal(t, 4, preview.UniqueBlobs)
 	assert.Equal(t, 1, preview.SharedBlobs)
@@ -687,7 +689,7 @@ func checkPruneContentVersionsAccountsForVisualPreviewOutputs(t *testing.T, post
 	assert.Equal(t, int64(38), preview.LooseBytesPendingGC)
 
 	receipt, err := s.PruneContentVersions(ctx, created.ID, current.Revision,
-		VersionPruneSelector{KeepNewest: 1}, true)
+		store.VersionPruneSelector{KeepNewest: 1}, true)
 	require.NoError(t, err)
 	assert.Equal(t, preview.UniqueBlobs, receipt.UniqueBlobs)
 	assert.Equal(t, preview.SharedBlobs, receipt.SharedBlobs)
@@ -696,8 +698,8 @@ func checkPruneContentVersionsAccountsForVisualPreviewOutputs(t *testing.T, post
 
 	unreachable, err := s.UnreachableBlobs(ctx)
 	require.NoError(t, err)
-	assert.Contains(t, unreachable, auditstore.BlobInfo{Hash: fakeHash("92"), Size: 8})
-	assert.NotContains(t, unreachable, auditstore.BlobInfo{Hash: fakeHash("94"), Size: 9})
+	assert.Contains(t, unreachable, auditstore.BlobInfo{Hash: storetest.FakeHash("92"), Size: 8})
+	assert.NotContains(t, unreachable, auditstore.BlobInfo{Hash: storetest.FakeHash("94"), Size: 9})
 }
 
 func TestPruneContentVersionsAccountsForPageImages(t *testing.T) {
@@ -707,28 +709,28 @@ func TestPruneContentVersionsAccountsForPageImages(t *testing.T) {
 
 func checkPruneContentVersionsAccountsForPageImages(t *testing.T, postgres bool) {
 	t.Helper()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
-	historical := pageStoreRequest(t, s)
-	current, _ := mustReplace(t, s, historical.NodeID, historical.Revision,
-		fakeHash("d1"), 20, "application/pdf")
+	historical := storetest.PageStoreRequest(t, s)
+	current, _ := storetest.MustReplace(t, s, historical.NodeID, historical.Revision,
+		storetest.FakeHash("d1"), 20, "application/pdf")
 	historical.Revision = current.Revision
 	currentRequest := historical
 	currentRequest.Source.VersionID = current.CurrentVersionID
 	currentRequest.Source.SHA256 = current.BlobHash
 	currentRequest.Source.Size = current.Size
-	recipe := pageStoreRecipe()
+	recipe := storetest.PageStoreRecipe()
 	for index, request := range []processingstore.PageJobRequest{historical, currentRequest} {
 		_, err := s.QueuePageJob(ctx, fmt.Sprintf("00000000-0000-4000-8000-%012d", index+1), request)
 		require.NoError(t, err)
 		claim, err := s.ClaimPageJob(ctx)
 		require.NoError(t, err)
-		frames := pageStoreFrames(t, request)
+		frames := storetest.PageStoreFrames(t, request)
 		require.NoError(t, s.PublishPageFrames(ctx, claim, frames))
 		for _, frame := range frames {
-			image := pageStoreImage(t, frame, recipe)
+			image := storetest.PageStoreImage(t, frame, recipe)
 			if index == 0 && frame.Page == 1 {
-				image.SHA256 = fakeHash("c2")
+				image.SHA256 = storetest.FakeHash("c2")
 			}
 			require.NoError(t, s.PublishPageImage(ctx, claim, image, recipe,
 				&corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: image.Size}))
@@ -736,16 +738,16 @@ func checkPruneContentVersionsAccountsForPageImages(t *testing.T, postgres bool)
 		require.NoError(t, s.FinishPageJob(ctx, claim, processingstore.PageJobCompleted, ""))
 	}
 	addTestPack(t, s, "page-image-pack", 1, 6, corestore.NowRFC3339())
-	addTestPackEntry(t, s, fakeHash("c2"), "page-image-pack", 0, 6, 10)
-	mustExec(t, s.DB, `UPDATE blob_locations SET kind='packed',encoding=NULL,stored_size=6
-		WHERE blob_hash=$1 AND store_id=$2`, fakeHash("c2"), s.PrimaryStoreID)
+	addTestPackEntry(t, s, storetest.FakeHash("c2"), "page-image-pack", 0, 6, 10)
+	storetest.MustExec(t, s.DB, `UPDATE blob_locations SET kind='packed',encoding=NULL,stored_size=6
+		WHERE blob_hash=$1 AND store_id=$2`, storetest.FakeHash("c2"), s.PrimaryStoreID)
 
 	if postgres {
-		s, _ = copyRetentionStore(t, s)
+		s, _ = storetest.CopyRetentionStore(t, s)
 	}
 	for _, run := range []bool{false, true} {
 		result, err := s.PruneContentVersions(ctx, current.ID, current.Revision,
-			VersionPruneSelector{KeepNewest: 1}, run)
+			store.VersionPruneSelector{KeepNewest: 1}, run)
 		require.NoError(t, err)
 		assert.Equal(t, 3, result.UniqueBlobs)
 		assert.Equal(t, 1, result.SharedBlobs)
@@ -758,27 +760,27 @@ func checkPruneContentVersionsAccountsForPageImages(t *testing.T, postgres bool)
 	}
 	unreachable, err := s.UnreachableBlobs(ctx)
 	require.NoError(t, err)
-	assert.Contains(t, unreachable, auditstore.BlobInfo{Hash: fakeHash("c2"), Size: 10})
-	assert.NotContains(t, unreachable, auditstore.BlobInfo{Hash: fakeHash("c1"), Size: 10})
+	assert.Contains(t, unreachable, auditstore.BlobInfo{Hash: storetest.FakeHash("c2"), Size: 10})
+	assert.NotContains(t, unreachable, auditstore.BlobInfo{Hash: storetest.FakeHash("c1"), Size: 10})
 }
 
 func TestPruneContentVersionsReportsPackedAndSharedConsequences(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
-	created := mustFile(t, s, s.RootID(), "packed.txt", fakeHash("f6"), 60, "text/plain")
-	replaced, packedVersion := mustReplace(t, s, created.ID, created.Revision, fakeHash("a7"), 70, "text/plain")
-	replaced, _ = mustReplace(t, s, created.ID, replaced.Revision, fakeHash("b8"), 80, "text/plain")
-	mustFile(t, s, s.RootID(), "shared.txt", created.BlobHash, created.Size, "text/plain")
+	created := storetest.MustFile(t, s, s.RootID(), "packed.txt", storetest.FakeHash("f6"), 60, "text/plain")
+	replaced, packedVersion := storetest.MustReplace(t, s, created.ID, created.Revision, storetest.FakeHash("a7"), 70, "text/plain")
+	replaced, _ = storetest.MustReplace(t, s, created.ID, replaced.Revision, storetest.FakeHash("b8"), 80, "text/plain")
+	storetest.MustFile(t, s, s.RootID(), "shared.txt", created.BlobHash, created.Size, "text/plain")
 	addTestPack(t, s, "pack-test", 1, 17, corestore.NowRFC3339())
 	addTestPackEntry(t, s, packedVersion.BlobHash, "pack-test", 0, 17, packedVersion.Size)
-	mustExec(t, s.DB, `
+	storetest.MustExec(t, s.DB, `
 		UPDATE blob_locations
 		SET kind='packed',encoding=NULL,stored_size=17
 		WHERE blob_hash=? AND store_id=?`, packedVersion.BlobHash, s.PrimaryStoreID)
 
 	preview, err := s.PruneContentVersions(ctx, created.ID, replaced.Revision,
-		VersionPruneSelector{KeepNewest: 1}, false)
+		store.VersionPruneSelector{KeepNewest: 1}, false)
 	require.NoError(t, err)
 	assert.Len(t, preview.Candidates, 2)
 	assert.Equal(t, 2, preview.UniqueBlobs)
@@ -796,35 +798,35 @@ func TestPruneContentVersionsReportsMixedLocationsAcrossStores(t *testing.T) {
 
 func checkPruneContentVersionsReportsMixedLocationsAcrossStores(t *testing.T, postgres bool) {
 	t.Helper()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
-	created := mustFile(t, s, s.RootID(), "mixed.txt", fakeHash("d7"), 60, "text/plain")
-	replaced, historical := mustReplace(t, s, created.ID, created.Revision, fakeHash("e8"), 70, "text/plain")
-	current, _ := mustReplace(t, s, created.ID, replaced.Revision, fakeHash("f9"), 80, "text/plain")
+	created := storetest.MustFile(t, s, s.RootID(), "mixed.txt", storetest.FakeHash("d7"), 60, "text/plain")
+	replaced, historical := storetest.MustReplace(t, s, created.ID, created.Revision, storetest.FakeHash("e8"), 70, "text/plain")
+	current, _ := storetest.MustReplace(t, s, created.ID, replaced.Revision, storetest.FakeHash("f9"), 80, "text/plain")
 
 	addTestPack(t, s, "mixed-pack", 1, 17, corestore.NowRFC3339())
 	addTestPackEntry(t, s, historical.BlobHash, "mixed-pack", 0, 17, historical.Size)
-	mustExec(t, s.DB, `
+	storetest.MustExec(t, s.DB, `
 		UPDATE blob_locations
 		SET kind='packed',encoding=NULL,stored_size=17
 		WHERE blob_hash=$1 AND store_id=$2`, historical.BlobHash, s.PrimaryStoreID)
 	const secondaryID = "40000000-0000-4000-8000-000000000001"
-	mustExec(t, s.DB, `
+	storetest.MustExec(t, s.DB, `
 		INSERT INTO blob_stores(
 			store_id,name,kind,role,lifecycle,binding,ownership_epoch,created_at
 		) VALUES($1, 'archive', 'filesystem', 'secondary', 'active', 'archive', $2, $3)`,
 		secondaryID, "40000000-0000-4000-8000-000000000002", corestore.NowRFC3339())
-	mustExec(t, s.DB, `
+	storetest.MustExec(t, s.DB, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES($1, $2, $3, 'loose', 'zstd', 11, 1)`, historical.BlobHash, secondaryID,
 		"40000000-0000-4000-8000-000000000003")
 
 	if postgres {
-		s, _ = copyRetentionStore(t, s)
+		s, _ = storetest.CopyRetentionStore(t, s)
 	}
 	preview, err := s.PruneContentVersions(ctx, created.ID, current.Revision,
-		VersionPruneSelector{VersionIDs: []string{historical.ID}}, false)
+		store.VersionPruneSelector{VersionIDs: []string{historical.ID}}, false)
 	require.NoError(t, err)
 	assert.Equal(t, 1, preview.ReleasableBlobs)
 	assert.Equal(t, 1, preview.LooseBlobsPendingGC)
@@ -836,17 +838,17 @@ func checkPruneContentVersionsReportsMixedLocationsAcrossStores(t *testing.T, po
 
 func TestPruneContentVersionsValidatesSelectorsAndTargets(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
-	first := mustFile(t, s, s.RootID(), "first.txt", fakeHash("c9"), 90, "text/plain")
-	second := mustFile(t, s, s.RootID(), "second.txt", fakeHash("da"), 100, "text/plain")
+	first := storetest.MustFile(t, s, s.RootID(), "first.txt", storetest.FakeHash("c9"), 90, "text/plain")
+	second := storetest.MustFile(t, s, s.RootID(), "second.txt", storetest.FakeHash("da"), 100, "text/plain")
 
-	for name, selector := range map[string]VersionPruneSelector{
+	for name, selector := range map[string]store.VersionPruneSelector{
 		"none":       {},
 		"several":    {KeepNewest: 1, AllPrior: true},
 		"zero age":   {OlderThan: 0},
 		"negative":   {KeepNewest: -1},
-		"too many":   {VersionIDs: make([]string, MaxVersionPruneIDs+1)},
+		"too many":   {VersionIDs: make([]string, store.MaxVersionPruneIDs+1)},
 		"duplicate":  {VersionIDs: []string{second.CurrentVersionID, second.CurrentVersionID}},
 		"invalid id": {VersionIDs: []string{"not-a-uuid"}},
 	} {
@@ -856,21 +858,21 @@ func TestPruneContentVersionsValidatesSelectorsAndTargets(t *testing.T) {
 		})
 	}
 	_, err := s.PruneContentVersions(ctx, second.ID, second.Revision,
-		VersionPruneSelector{VersionIDs: []string{second.CurrentVersionID}}, false)
+		store.VersionPruneSelector{VersionIDs: []string{second.CurrentVersionID}}, false)
 	require.ErrorIs(t, err, corestore.ErrVersionAlreadyCurrent)
 	_, err = s.PruneContentVersions(ctx, second.ID, second.Revision,
-		VersionPruneSelector{VersionIDs: []string{first.CurrentVersionID}}, false)
+		store.VersionPruneSelector{VersionIDs: []string{first.CurrentVersionID}}, false)
 	require.ErrorIs(t, err, corestore.ErrVersionNodeMismatch)
 	_, err = s.PruneContentVersions(ctx, second.ID, second.Revision,
-		VersionPruneSelector{OlderThan: time.Hour}, false)
+		store.VersionPruneSelector{OlderThan: time.Hour}, false)
 	require.NoError(t, err)
 
-	replaced, _ := mustReplace(t, s, second.ID, second.Revision, fakeHash("eb"), 110, "text/plain")
+	replaced, _ := storetest.MustReplace(t, s, second.ID, second.Revision, storetest.FakeHash("eb"), 110, "text/plain")
 	old := time.Now().UTC().Add(-2 * time.Hour).Format(corestore.TimestampLayout)
-	mustExec(t, s.DB, `UPDATE content_versions SET recorded_at = ? WHERE version_id = ?`,
+	storetest.MustExec(t, s.DB, `UPDATE content_versions SET recorded_at = ? WHERE version_id = ?`,
 		old, second.CurrentVersionID)
 	preview, err := s.PruneContentVersions(ctx, second.ID, replaced.Revision,
-		VersionPruneSelector{OlderThan: time.Hour}, false)
+		store.VersionPruneSelector{OlderThan: time.Hour}, false)
 	require.NoError(t, err)
 	require.Len(t, preview.Candidates, 1)
 	assert.Equal(t, second.CurrentVersionID, preview.Candidates[0].ID)
@@ -879,13 +881,13 @@ func TestPruneContentVersionsValidatesSelectorsAndTargets(t *testing.T) {
 
 func TestRetainMediaAuthorityVersionsBatchesCheckoutHolds(t *testing.T) {
 	t.Parallel()
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
-			s, err := Open(t.Context(), filepath.Join(t.TempDir(), "catalog.db"), driver.driver)
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
+			s, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "catalog.db"), driver.Driver)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, s.Close()) })
-			asset := albumAsset(t, s, "photo.jpg")
-			node := mustNode(t, s, asset.Files[0].NodeID)
+			asset := storetest.AlbumAsset(t, s, "photo.jpg")
+			node := storetest.MustNode(t, s, asset.Files[0].NodeID)
 			_, _, _, err = s.CreatePhotoCheckout(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
 			require.NoError(t, err)
 			const (
@@ -902,7 +904,7 @@ func TestRetainMediaAuthorityVersionsBatchesCheckoutHolds(t *testing.T) {
 			tx, err := s.DB.BeginTx(t.Context(), nil)
 			require.NoError(t, err)
 			defer func() { _ = tx.Rollback() }()
-			require.NoError(t, retainMediaAuthorityVersionsWithBatchSizeTx(t.Context(), tx, candidates, retained, batchSize))
+			require.NoError(t, store.RetainMediaAuthorityVersionsWithBatchSizeTx(t.Context(), tx, candidates, retained, batchSize))
 			require.Equal(t, map[string]bool{node.CurrentVersionID: true}, retained)
 			require.Len(t, candidates, extra)
 			require.NotContains(t, candidates, node.CurrentVersionID)

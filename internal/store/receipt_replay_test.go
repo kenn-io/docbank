@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/storetest"
 )
 
 func TestReplayReceiptDecidesEachLookupOutcome(t *testing.T) {
@@ -54,7 +55,7 @@ func TestReplayReceiptDecidesEachLookupOutcome(t *testing.T) {
 
 func TestPackageImportLookupReportsUnknownOperation(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	operationID := uuid.New().String()
 	_, err := s.PackageImportJob(t.Context(), "owner", operationID)
 	require.ErrorIs(t, err, corestore.ErrNotFound)
@@ -64,22 +65,22 @@ func TestPackageImportLookupReportsUnknownOperation(t *testing.T) {
 
 func TestExportSourceReplayStillExpires(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
-	n := mustFile(t, s, s.RootID(), "synthetic.txt", fakeHash("f1"), 12, "text/plain")
+	s := storetest.New(t)
+	n := storetest.MustFile(t, s, s.RootID(), "synthetic.txt", storetest.FakeHash("f1"), 12, "text/plain")
 	request := bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: []bundle.Member{{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}}}
 	source, err := s.CreateExportSource(t.Context(), "owner", request, nil)
 	require.NoError(t, err)
 	require.Equal(t, "sealed", source.State)
 	past := "2000-01-01T00:00:00.000000000Z"
-	mustExec(t, s.DB, `UPDATE export_sources SET expires_at=?,canonical_json=json_set(canonical_json,'$.expires_at',?) WHERE id=?`, past, past, source.ID)
+	storetest.MustExec(t, s.DB, `UPDATE export_sources SET expires_at=?,canonical_json=json_set(canonical_json,'$.expires_at',?) WHERE id=?`, past, past, source.ID)
 	_, err = s.CreateExportSource(t.Context(), "owner", request, nil)
 	require.ErrorIs(t, err, bundle.ErrExpired)
 }
 
 func TestQueueExportJobReplaysAndRejectsChangedRequest(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
-	n := mustFile(t, s, s.RootID(), "synthetic.txt", fakeHash("f2"), 12, "text/plain")
+	s := storetest.New(t)
+	n := storetest.MustFile(t, s, s.RootID(), "synthetic.txt", storetest.FakeHash("f2"), 12, "text/plain")
 	source, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: []bundle.Member{{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}}}, nil)
 	require.NoError(t, err)
 	plan, err := s.CreateExportPlan(t.Context(), "owner", bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}}})
@@ -92,7 +93,7 @@ func TestQueueExportJobReplaysAndRejectsChangedRequest(t *testing.T) {
 	require.Equal(t, job, replayed)
 
 	changed := request
-	changed.Fingerprint = fakeHash("f3")
+	changed.Fingerprint = storetest.FakeHash("f3")
 	_, err = s.QueueExportJob(t.Context(), "owner", changed)
 	require.ErrorIs(t, err, bundle.ErrConflict)
 	_, err = s.QueueExportJob(t.Context(), "other", changed)
@@ -102,11 +103,11 @@ func TestQueueExportJobReplaysAndRejectsChangedRequest(t *testing.T) {
 
 func TestBatesReservationReplaysAndRejectsChangedRequest(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
-	snapshot, inputs := batesFixture(t, s)
+	s := storetest.New(t)
+	snapshot, inputs := storetest.BatesFixture(t, s)
 	ns, err := s.EnsureBatesNamespace(t.Context(), "OUR", "", 6)
 	require.NoError(t, err)
-	request := batesRequest(t, ns, snapshot, inputs)
+	request := storetest.BatesRequest(t, ns, snapshot, inputs)
 	allocation, err := s.ReserveBatesRange(t.Context(), request)
 	require.NoError(t, err)
 	replayed, err := s.ReserveBatesRange(t.Context(), request)

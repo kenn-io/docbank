@@ -10,7 +10,7 @@ import (
 	"go.kenn.io/kit/packstore"
 )
 
-type metadataProvenanceVersionBinding struct {
+type MetadataProvenanceVersionBinding struct {
 	Type               string `json:"type"`
 	ProvenanceIdentity string `json:"provenance_identity" db:"provenance_identity"`
 	ContentVersionID   string `json:"content_version_id" db:"content_version_id"`
@@ -18,12 +18,12 @@ type metadataProvenanceVersionBinding struct {
 	BasisRef           string `json:"basis_ref" db:"basis_ref"`
 }
 
-var provenanceVersionBindingMetadata = corestore.NewMetadataTable(corestore.MetadataTable[metadataProvenanceVersionBinding]{
-	Record: metadataProvenanceVersionBinding{Type: vaultrecord.MetadataProvenanceVersionBindingType},
+var provenanceVersionBindingMetadata = corestore.NewMetadataTable(corestore.MetadataTable[MetadataProvenanceVersionBinding]{
+	Record: MetadataProvenanceVersionBinding{Type: vaultrecord.MetadataProvenanceVersionBindingType},
 	Table:  "provenance_version_bindings", Suffix: "ORDER BY provenance_identity,content_version_id",
 	Validate: validateProvenanceVersionBindingRecord, CheckExport: true})
 
-func validateProvenanceVersionBindingRecord(record metadataProvenanceVersionBinding) error {
+func validateProvenanceVersionBindingRecord(record MetadataProvenanceVersionBinding) error {
 	if record.Type != vaultrecord.MetadataProvenanceVersionBindingType {
 		return errors.New("invalid provenance version binding record")
 	}

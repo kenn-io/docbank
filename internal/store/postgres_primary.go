@@ -45,7 +45,7 @@ func InitializePostgresPrimary(
 		case existing:
 			return corestore.ErrPostgresPrimaryUnbound
 		}
-		if err := requirePristineMetadataTarget(ctx, tx, true); err != nil {
+		if err := RequirePristineMetadataTarget(ctx, tx, true); err != nil {
 			return err
 		}
 		ownership, err := corestore.BindPostgresPrimaryTx(ctx, tx)

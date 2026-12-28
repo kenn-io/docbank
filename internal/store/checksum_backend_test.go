@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"context"
@@ -6,21 +6,23 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 )
 
 func checkChecksumRecordingSQLite(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	checkChecksumRecording(t, newTestStore(t))
+	checkChecksumRecording(t, storetest.New(t))
 }
 
 func checkChecksumRecordingPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	checkChecksumRecording(t, newPostgresQueryStore(t))
+	checkChecksumRecording(t, storetest.NewPostgresQueryStore(t))
 }
 
-func checkChecksumRecording(t *testing.T, s *Store) {
+func checkChecksumRecording(t *testing.T, s *store.Store) {
 	t.Helper()
 	ctx := t.Context()
 	const hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
