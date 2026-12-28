@@ -159,6 +159,7 @@
   import VaultSwitcher from "./VaultSwitcher.svelte";
   import HostedVaultWorkspace from "./HostedVaultWorkspace.svelte";
   import {
+    serviceName,
     discoverProviderVaults,
     hostedVaultKey,
     hostedVaultRoutePath,
@@ -377,6 +378,7 @@
         discoveredVault?.name ||
         hostedVaultNames[`${hostedRoute.provider}:${hostedRoute.vaultID}`] ||
         hostedRoute.provider,
+      service: activeHostedProvider ? serviceName(activeHostedProvider) : hostedRoute.provider,
       origin: providerMatches ? activeHostedProvider.origin : "",
       browserOrigin: providerMatches ? activeHostedProvider.browser_origin : "",
     };
@@ -398,7 +400,7 @@
       if (disc.result && !disc.result.enabled) {
         return {
           code: "storage_disabled",
-          detail: `Vault storage is off on ${hostedRoute.provider}.`,
+          detail: `Vault storage is off on ${activeHostedTarget?.service ?? hostedRoute.provider}.`,
         };
       }
       if (disc.code === "sign_in_required" || disc.code === "access_denied") {

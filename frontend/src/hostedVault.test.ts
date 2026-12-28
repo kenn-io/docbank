@@ -44,6 +44,7 @@ const hostedTarget: HostedVaultTarget = {
   vaultID: vaultUUID,
   configRevision: configRev,
   name: "Team Vault",
+  service: "work",
   origin: "https://vaults.example.org",
   browserOrigin: "https://app.example.org",
 };
@@ -142,15 +143,15 @@ describe("VaultSwitcher", () => {
     render(VaultSwitcher, {
       providers: [
         workProvider,
-        { ...workProvider, name: "studio", origin: "https://127.0.0.1:8443" },
+        { ...workProvider, name: "studio-2", label: "Studio", origin: "https://127.0.0.1:8443" },
       ],
       discoveries: {
-        studio: {
+        "studio-2": {
           loading: false,
           error: "",
           code: "",
           result: {
-            provider: "studio",
+            provider: "studio-2",
             config_revision: configRev,
             enabled: true,
             can_create: false,
@@ -158,7 +159,7 @@ describe("VaultSwitcher", () => {
           },
         },
       },
-      activeHosted: { provider: "studio", vaultID: vaultUUID },
+      activeHosted: { provider: "studio-2", vaultID: vaultUUID },
       activeVaultName: "Archive",
       open: true,
       onselectlocal: vi.fn(),
@@ -166,12 +167,12 @@ describe("VaultSwitcher", () => {
       ondiscover: vi.fn(),
     });
     expect(screen.getByRole("button", { name: /Switch vault/ }).textContent).toMatch(
-      /Archive\s*studio/,
+      /Archive\s*Studio/,
     );
     const menu = screen.getByRole("region", { name: "Available vaults" });
-    expect(within(menu).getAllByText("studio")).toHaveLength(1);
+    expect(within(menu).getAllByText("Studio")).toHaveLength(1);
     expect(within(menu).getByText("vaults.example.org")).toBeTruthy();
-    expect(menu.textContent).not.toContain("127.0.0.1");
+    expect(menu.textContent).not.toMatch(/127\.0\.0\.1|studio-2/);
   });
 
   it("stays hidden when no providers exist and discovers lazily on open", async () => {

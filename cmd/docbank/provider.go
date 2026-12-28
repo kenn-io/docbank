@@ -50,6 +50,7 @@ type providerConfiguration struct {
 	BrowserOrigin string   `json:"browser_origin"`
 	Helper        []string `json:"helper"`
 	Certificate   string   `json:"certificate"`
+	Label         string   `json:"label"`
 }
 
 var providerConfigureCmd = &cobra.Command{
@@ -85,7 +86,7 @@ Docbank then accepts only that certificate from "origin".`,
 		}
 		entry := config.HostedProvider{
 			Origin: input.Origin, MountPrefix: input.MountPrefix,
-			BrowserOrigin: input.BrowserOrigin, Helper: input.Helper, Certificate: input.Certificate,
+			BrowserOrigin: input.BrowserOrigin, Helper: input.Helper, Certificate: input.Certificate, Label: input.Label,
 		}
 		if err := config.ValidateHostedProvider(input.Name, entry); err != nil {
 			return usageError(err)
@@ -147,11 +148,12 @@ var providerListCmd = &cobra.Command{
 			BrowserOrigin string   `json:"browser_origin"`
 			Helper        []string `json:"helper"`
 			Certificate   string   `json:"certificate,omitempty"`
+			Label         string   `json:"label,omitempty"`
 		}
 		rows := make([]listed, 0, len(file.Providers))
 		for _, name := range slices.Sorted(maps.Keys(file.Providers)) {
 			p := file.Providers[name]
-			rows = append(rows, listed{Name: name, Origin: p.Origin, MountPrefix: p.MountPrefix, BrowserOrigin: p.BrowserOrigin, Helper: p.Helper, Certificate: p.Certificate})
+			rows = append(rows, listed{Name: name, Origin: p.Origin, MountPrefix: p.MountPrefix, BrowserOrigin: p.BrowserOrigin, Helper: p.Helper, Certificate: p.Certificate, Label: p.Label})
 		}
 		if providerListJSON {
 			return writeCLIJSON(cmd.OutOrStdout(), rows)

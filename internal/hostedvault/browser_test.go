@@ -34,6 +34,7 @@ func TestForwarderListProvidersRedactsHelperAndHandlesInvalidConfig(t *testing.T
 						MountPrefix:   "/documents",
 						BrowserOrigin: "https://app.example.test",
 						Helper:        []string{"/secret/local/helper", "--profile", "work"},
+						Label:         "Studio documents",
 					},
 					"alpha": {
 						Origin:        service.server.URL,
@@ -52,6 +53,7 @@ func TestForwarderListProvidersRedactsHelperAndHandlesInvalidConfig(t *testing.T
 	require.Len(t, list, 2)
 	assert.Equal(t, "alpha", list[0].Name)
 	assert.Equal(t, "work", list[1].Name)
+	assert.Equal(t, "Studio documents", list[1].Label)
 	assert.Len(t, list[0].ConfigRevision, 64)
 	assert.NotEqual(t, list[0].ConfigRevision, list[1].ConfigRevision)
 

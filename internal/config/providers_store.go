@@ -37,6 +37,8 @@ type HostedProvider struct {
 	// Certificate is PEM text of the certificates Docbank accepts from Origin,
 	// in place of the ones the operating system trusts. Empty uses the system's.
 	Certificate string `toml:"certificate,omitempty" json:"certificate,omitempty"`
+	// Label is what the web application calls the service. Empty uses its name.
+	Label string `toml:"label,omitempty" json:"label,omitempty"`
 }
 
 // TrustedCertificates returns the only certificates Docbank accepts from the
@@ -171,6 +173,11 @@ func ValidateHostedProvider(name string, p HostedProvider) error {
 	}
 	if _, err := p.TrustedCertificates(); err != nil {
 		return err
+	}
+	if p.Label != "" {
+		if err := provider.ValidateLabel(p.Label); err != nil {
+			return err
+		}
 	}
 	return provider.ValidateHelper(p.Helper)
 }

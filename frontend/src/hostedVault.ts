@@ -2,6 +2,8 @@ import { APIError, sessionEmpty, sessionJSON, type SessionOptions } from "./api-
 
 export interface ProviderSummary {
   name: string;
+  /** What people call the service, when its connection says. */
+  label?: string;
   origin: string;
   browser_origin: string;
   config_revision: string;
@@ -30,6 +32,8 @@ export interface HostedVaultTarget {
   vaultID: string;
   configRevision: string;
   name: string;
+  /** What people call the service that has the vault. */
+  service: string;
   origin: string;
   browserOrigin: string;
 }
@@ -200,12 +204,17 @@ export function isHostedUncertainUploadOutcome(cause: unknown): boolean {
   return cause instanceof APIError && (cause.code === "upload_undecided" || cause.status >= 500);
 }
 
-export function providerLabel(name: string, origin: string): string {
+export function serviceName(provider: Pick<ProviderSummary, "name" | "label">): string {
+  return provider.label || provider.name;
+}
+
+/** Where a service's vaults are, as shown beside them. */
+export function servicePlace(service: string, origin: string): string {
   try {
     const { host, hostname } = new URL(origin);
     // A service that runs on this computer has an address that says nothing
     // about where its vaults are, so its name stands in.
-    return ["localhost", "127.0.0.1", "[::1]"].includes(hostname) ? name : host;
+    return ["localhost", "127.0.0.1", "[::1]"].includes(hostname) ? service : host;
   } catch {
     return origin;
   }

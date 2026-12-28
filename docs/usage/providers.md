@@ -67,9 +67,12 @@ demand. Docbank runs no provider helpers at startup. Each provider section
 includes a refresh button to reload its vault list. Selecting a hosted vault
 navigates to `/vaults/<provider>/<vault ID>`, under `base_path` when
 configured. Choosing **This computer** returns to your local vault. The vault
-switcher and the label beside the folder path show a provider's host, such as
-`vaults.example.org`, or the provider's name when its `origin` is on this
-computer (`127.0.0.1`, `[::1]`, or `localhost`).
+switcher shows each provider's `label` (or `name`) as the heading of its
+vaults, with its host, such as `vaults.example.org`, below it. The host also
+appears beside the folder path and under the open vault's name. When a
+provider's `origin` is on this computer (`127.0.0.1`, `[::1]`, or `localhost`),
+the switcher shows no host, and the `label` (or `name`) appears beside the
+folder path and under the open vault's name instead.
 
 If the provider requires approval for this computer, Docbank shows an approval
 screen with an **Open approval page** link and a **Check approval** button.
@@ -224,6 +227,11 @@ service's setup command normally sends it.
   on this computer or on a private network. Write line breaks in JSON as `\n`.
   The text may hold only certificates; Docbank refuses a document that also
   holds a private key.
+- `label` (optional) is what the web application calls the service, such as
+  `Studio documents`. Without it, the web application uses `name`. Commands
+  always use `name`. The text is at most 1024 bytes, without control characters
+  or leading or trailing spaces. `docbank provider list --json` includes
+  `label` for a connection that has one.
 
 When `certificate` is set, Docbank accepts only that certificate (or one signed
 by it) from the connection's `origin`, instead of the certificates the operating
@@ -235,8 +243,8 @@ field applies only to `origin`; your browser opens the approval page at
 `browser_origin` and decides for itself whether to trust that page's
 certificate. `docbank provider list --json` includes `certificate` for a
 connection that has one. Older Docbank releases refuse a `providers.toml` that
-has a `certificate`, and no provider connection works in them until it is
-removed.
+has a `certificate` or `label`, and no provider connection works in them until
+those fields are removed.
 
 Docbank asks the helper for your vaults before it saves anything. When the
 helper refuses or fails, the saved connections stay as they were. If another

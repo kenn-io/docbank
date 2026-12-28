@@ -25,6 +25,7 @@ const discoverTimeout = 60 * time.Second
 // It omits helper command lines, filesystem paths, and the installation ID.
 type ProviderSummary struct {
 	Name           string `json:"name"`
+	Label          string `json:"label,omitempty"`
 	Origin         string `json:"origin"`
 	BrowserOrigin  string `json:"browser_origin"`
 	ConfigRevision string `json:"config_revision"`
@@ -111,6 +112,7 @@ func (f *Forwarder) ListProviders() ([]ProviderSummary, error) {
 		entry := file.Providers[name]
 		out = append(out, ProviderSummary{
 			Name:           name,
+			Label:          entry.Label,
 			Origin:         entry.Origin,
 			BrowserOrigin:  entry.BrowserOrigin,
 			ConfigRevision: configRevision(file.InstallationID, entry),

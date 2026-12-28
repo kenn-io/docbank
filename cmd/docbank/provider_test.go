@@ -140,6 +140,26 @@ func TestProviderConfigureKeepsTheServiceCertificate(t *testing.T) {
 	require.Equal(t, providerTestCertificate, listed[0]["certificate"])
 }
 
+func TestProviderConfigureKeepsWhatPeopleCallTheService(t *testing.T) {
+	configHome := t.TempDir()
+	t.Setenv(config.ProviderConfigHomeEnv, configHome)
+	record := filepath.Join(t.TempDir(), "request.json")
+	labeled := func(label string) string {
+		return strings.TrimSuffix(providerDocument(t, "work", "ready", record), "}") + `,"label":"` + label + `"}`
+	}
+	for _, refused := range []string{" Studio", `Studio\nTrusted`, `\u202eStudio`} {
+		_, err := configureProvider(t, labeled(refused))
+		require.ErrorContains(t, err, "label")
+		require.Equal(t, 2, commandExitCode(err, true))
+		require.NoFileExists(t, filepath.Join(configHome, "providers.toml"))
+	}
+
+	out, err := configureProvider(t, labeled("Studio documents"))
+	require.NoError(t, err, out)
+	listed := cliJSON[[]map[string]any](t, "provider", "list", "--json")
+	require.Equal(t, "Studio documents", listed[0]["label"])
+}
+
 func TestProviderRemoveKeepsTheOtherConnections(t *testing.T) {
 	t.Setenv(config.ProviderConfigHomeEnv, t.TempDir())
 	record := filepath.Join(t.TempDir(), "request.json")
