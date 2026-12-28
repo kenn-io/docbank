@@ -68,7 +68,7 @@ func photoSearchEntry(item *list.Element) photoSearchMemoEntry {
 // writeStamp lets a reader reject snapshots that overlap a commit. Read the
 // in-flight count first so a commit starting during the stamp moves revision.
 func (s *Store) writeStamp() (uint64, bool) {
-	idle := s.commitsInFlight.Load() == 0
+	idle := s.photoSearchCommits.Load() == 0
 	return s.photoSearchRevision.Load(), idle
 }
 
