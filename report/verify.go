@@ -116,7 +116,10 @@ func verifyFrameEvidence(ctx context.Context, budget Budget, frame Frame) error 
 	}
 	fieldBudget := budget.Child()
 	defer func() { _ = fieldBudget.Close() }()
-	adapted, err := AdaptDateFields(ctx, fieldBudget, frame.RawDateFields)
+	datesCalendars := slices.ContainsFunc(frame.Members, func(member Member) bool {
+		return slices.ContainsFunc(member.Candidates, func(candidate DateCandidate) bool { return candidate.Role == roleStarted })
+	})
+	adapted, err := adaptDateFields(ctx, fieldBudget, frame.RawDateFields, datesCalendars)
 	if err != nil {
 		return fmt.Errorf("%w: raw date fields: %w", ErrInvalidPacket, err)
 	}
