@@ -11,7 +11,7 @@ import (
 
 func FaceEmbeddingPolicyFingerprint() string { return LengthPrefixedSHA256("face/grid/v1") }
 func FaceEmbeddingChecksum(preview string, face PhotoFace) string {
-	box, _ := json.Marshal(face.Box)
+	box, _ := json.Marshal(face.Box) //nolint:errchkjson // validatePhotoFace refuses the coordinates that JSON cannot hold
 	return LengthPrefixedSHA256(preview, face.FaceID, string(box))
 }
 func FaceEmbeddingGenerationID(g EmbeddingInputGenerationRecord, binding string) string {

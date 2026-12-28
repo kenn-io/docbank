@@ -128,7 +128,7 @@ func BuildMissLogFilters(in MissLogFilters) *MissLogFilters {
 			UnderNodeID    int64  `json:"under_node_id,omitempty"`
 			UnderPath      string `json:"under_path,omitempty"`
 		}
-		encoded, _ := json.Marshal(fingerprintInput{
+		encoded, _ := json.Marshal(fingerprintInput{ //nolint:errchkjson // the log only groups searches by this value
 			AsOf:           in.AsOf,
 			MIMEType:       in.MIMEType,
 			ModifiedBefore: in.ModifiedBefore,

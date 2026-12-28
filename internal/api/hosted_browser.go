@@ -704,7 +704,7 @@ func writeHostedRefusal(w http.ResponseWriter, refused *hostedvault.RefusalError
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(refused.Status)
-	_ = json.MarshalWrite(w, hostedProblem{
+	_ = json.MarshalWrite(w, hostedProblem{ //nolint:errchkjson // the status is already sent, so a failed body write has nowhere to go
 		Title:         http.StatusText(refused.Status),
 		Status:        refused.Status,
 		Code:          refused.Code,
@@ -738,5 +738,5 @@ func writeHostedJSON(w http.ResponseWriter, etag string, v any) {
 		w.Header().Set("ETag", etag)
 	}
 	w.WriteHeader(http.StatusOK)
-	_ = json.MarshalWrite(w, v)
+	_ = json.MarshalWrite(w, v) //nolint:errchkjson // the status is already sent, so a failed body write has nowhere to go
 }

@@ -334,8 +334,8 @@ func generationHasExplicitRequestTx(ctx context.Context, tx *sql.Tx, generationI
 func embeddingReconcileConsentTx(ctx context.Context, tx *sql.Tx, vaultID, profile, disclosure string,
 	inputClasses []string, at time.Time, expiry *time.Time, postgres bool,
 ) (ProviderOperationAuthorizationRequest, bool, error) {
-	inputs, _ := json.Marshal(inputClasses)
-	retained, _ := json.Marshal([]string{"embedding_vector_set"})
+	inputs, _ := json.Marshal(inputClasses)                       //nolint:errchkjson // the classes are ASCII names from docbank
+	retained, _ := json.Marshal([]string{"embedding_vector_set"}) //nolint:errchkjson // a constant always encodes
 	rows, err := tx.QueryContext(ctx, `SELECT g.principal,g.scope FROM processing_consent_grants g
 		JOIN current_processing_incarnation c ON c.incarnation_id=g.incarnation_id
 		WHERE g.vault_uid=$1 AND g.profile_fingerprint=$2 AND g.disclosure_fingerprint=$3
