@@ -23,5 +23,5 @@ func TestReleasedReceiptKeepsItsPriorAuthorization(t *testing.T) {
 	request.PriorAuthorization.Expiry = time.Date(2026, time.February, 1, 0, 0, 0, 0, time.UTC)
 	encoded, err := canonical.Marshal(request)
 	require.NoError(t, err)
-	assert.Equal(t, released, string(encoded))
+	assert.Equal(t, []byte(released), encoded)
 }
