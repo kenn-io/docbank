@@ -50,7 +50,7 @@ func TestPDFSearchTextRepairs(t *testing.T) {
 	// Arabic glyphs are drawn left to right, as PDFs store right-to-left lines.
 	arabic := map[byte]string{'A': "0627", 'L': "06440627", 'M': "0645", 'N': "0646", 'Z': "0632",
 		'Y': "06440645", 'W': "0627064406440647", 'P': "FEFB"}
-	hyphen := map[byte]string{'~': "2010"}
+	hyphen := map[byte]string{'~': "2010", '^': "0301"}
 	spaced := func(word string, gap int) string {
 		return "[(" + strings.Join(strings.Split(word, ""), fmt.Sprintf(") -%d (", gap)) + ")] TJ"
 	}
@@ -60,6 +60,7 @@ func TestPDFSearchTextRepairs(t *testing.T) {
 		want          string
 	}{
 		{"line-end U+2010", "(insur~) Tj 0 -16 Td (ance) Tj", hyphen, "insurance"},
+		{"line-end U+2010 after an accent", "(esta^~) Tj 0 -16 Td (bamos) Tj", hyphen, "esta\u0301bamos"},
 		{"U+2010 inside a line", "(co~op) Tj", hyphen, "co\u2010op"},
 		{"U+2010 before a capital", "(Jean~) Tj 0 -16 Td (Paul) Tj", hyphen, "Jean\u2010\r\nPaul"},
 		{"spaced heading", spaced("RECEIPT", 500), nil, "RECEIPT"},
@@ -107,6 +108,11 @@ func TestPDFSearchTextFormValues(t *testing.T) {
 	inside := readSearchText(t, "BT /F1 12 Tf 105 103 Td (99123 rosequartz) Tj ET", nil, "/AcroForm << /Fields [7 0 R 8 0 R] >>", "/Annots [7 0 R 8 0 R]",
 		widget("/FT /Tx /T (number) /V (123)", 100), widget("/FT /Tx /T (word) /V (quartz)", 100))
 	assert.Equal(t, "99123 rosequartz\n123\nquartz\n", inside.Text, "a search for whole words does not find a part of a longer one")
+
+	marks := map[byte]string{'k': "0915", 'r': "0930", 's': "0936", 'i': "093F", 'a': "093E", 'q': "043A", '^': "0301"}
+	marked := readSearchText(t, "BT /F1 12 Tf 105 103 Td (sikar q^) Tj ET", marks, "/AcroForm << /Fields [7 0 R 8 0 R] >>", "/Annots [7 0 R 8 0 R]",
+		widget("/FT /Tx /T (after a mark) /V <FEFF0915093E0930>", 100), widget("/FT /Tx /T (before a mark) /V <FEFF043A>", 100))
+	assert.Equal(t, "शिकार к\u0301\nकार\nк\n", marked.Text, "accents and vowel marks continue a word")
 
 	bare := readSearchText(t, "", nil, catalog, annots, fields...)
 	assert.Equal(t, "Ada Example\nIceland\nPrinted\n", bare.Text)

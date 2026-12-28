@@ -22,7 +22,7 @@ import (
 
 // A line-end U+2010, as written by automatic hyphenation. PDFium itself removes
 // only an ASCII hyphen here.
-var lineEndHyphen = regexp.MustCompile(`(\p{L})\x{2010}\r\n(\p{Ll})`)
+var lineEndHyphen = regexp.MustCompile(`(\p{L}\p{M}*)\x{2010}\r\n(\p{Ll})`)
 
 // Four capitals with a space between each, the cheap sign of a spaced heading.
 var spacedCapitals = regexp.MustCompile(`(?:\p{Lu} ){3}\p{Lu}`)
@@ -342,7 +342,8 @@ func (f searchForm) value(instance pdfium.Pdfium, text references.FPDF_TEXTPAGE,
 // containsWords reports whether text holds words, and not only as a part of a
 // longer word or number, which a search for words does not find.
 func containsWords(text, words string) bool {
-	inWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }
+	// A separate accent or vowel mark belongs to the letter before it.
+	inWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) }
 	first, _ := utf8.DecodeRuneInString(words)
 	last, _ := utf8.DecodeLastRuneInString(words)
 	for start := 0; ; {
