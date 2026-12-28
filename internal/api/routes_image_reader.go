@@ -27,11 +27,11 @@ type ImageReaderPlan struct {
 }
 
 func registerImageReaderRoutes(api huma.API, d Deps) {
-	registerImageReaderSetup(api, d, d.ImageReader, d.ImageReaderSource, "/api/v1/processing/image-reader", "ImageReader", "photo descriptions")
-	registerImageReaderSetup(api, d, d.PDFReader, d.PDFReaderSource, "/api/v1/processing/image-reader/pdf", "PDFReader", "scanned PDF reading")
+	registerImageReaderSetup(api, d.ImageReader, d.ImageReaderSource, "/api/v1/processing/image-reader", "ImageReader", "photo descriptions")
+	registerImageReaderSetup(api, d.PDFReader, d.PDFReaderSource, "/api/v1/processing/image-reader/pdf", "PDFReader", "scanned PDF reading")
 }
 
-func registerImageReaderSetup(api huma.API, d Deps, setup *processing.ImageReaderSetup, reader ImageReaderSource, base, name, subject string) {
+func registerImageReaderSetup(api huma.API, setup *processing.ImageReaderSetup, reader ImageReaderSource, base, name, subject string) {
 	type output struct{ Body ImageReaderPlan }
 	source := func(plan processing.LocalTextPlan) ImageReaderPlan {
 		return ImageReaderPlan{LocalTextPlan: fromLocalTextPlan(plan), Manager: reader.Manager,

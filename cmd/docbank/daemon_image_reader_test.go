@@ -535,7 +535,7 @@ func TestPDFReaderManualConsent(t *testing.T) {
 			scan.DisclosureFingerprint = vision.DisclosureFingerprint(descriptor, reader.URL, scan.DeploymentFingerprint)
 			cfg.RenditionProfiles["vision-pdf-pages"] = scan
 			root := t.TempDir()
-			stop, daemon := daemonservertest.StartImageReaderAt(t, root, cfg, config.ImageReaderConfig{})
+			stop, _ := daemonservertest.StartImageReaderAt(t, root, cfg, config.ImageReaderConfig{})
 			addReaderPDF(t, mediatest.PDFScanPages(1), "chosen.pdf")
 			addReaderPDF(t, mediatest.PDFScanPages(2), "private.pdf")
 			daemonservertest.Settle(t)
@@ -545,7 +545,7 @@ func TestPDFReaderManualConsent(t *testing.T) {
 			daemonservertest.Wake(t)
 			daemonservertest.Settle(t)
 			stop()
-			stop, daemon = daemonservertest.StartImageReaderAt(t, root, cfg, config.ImageReaderConfig{})
+			stop, daemon := daemonservertest.StartImageReaderAt(t, root, cfg, config.ImageReaderConfig{})
 			defer stop()
 			daemonservertest.Settle(t)
 			status, err := daemon.API().PlanPDFReader(t.Context())

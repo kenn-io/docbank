@@ -1103,6 +1103,7 @@ func TestProcessingServiceContinuesAfterHeldBinding(t *testing.T) {
 }
 
 func TestProviderAuthorizationLifetime(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	for id, lifetime := range map[string]time.Duration{document.PDFPagesProviderID: 200 * time.Minute, vision.ProviderID: 10 * time.Minute} {
 		var execution providerExecution

@@ -57,6 +57,7 @@ func TestImageReaderSetupDescribesPDFScope(t *testing.T) {
 }
 
 func TestPDFReaderRevokeBetweenPages(t *testing.T) {
+	t.Parallel()
 	f := newPhotoDescriptionFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
