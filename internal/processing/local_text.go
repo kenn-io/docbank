@@ -186,11 +186,9 @@ type LocalTextSetup struct {
 	coveredByLocalText bool
 	// watches holds, by name, the configured watches that can route to Selected.
 	watches map[string]config.WatchConfig
-	// skippedStartup holds the server mode until backfill starts the helper.
+	// skippedStartup holds InitializeInherited's managed argument while the
+	// helper still waits for consent.
 	skippedStartup *bool
-	// Saved custom recipes can still extract text while the helper is unavailable.
-	savedStartup bool
-	startupRetry time.Time
 }
 
 func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalTextPlan, *Service, error) {
@@ -832,16 +830,32 @@ func (setup *LocalTextSetup) startupEligible(ctx context.Context, managed bool) 
 	return eligible, err
 }
 
-// StartWhenConsented queues model startup for backfill without granting consent.
-func (setup *LocalTextSetup) StartWhenConsented() {
-	setup.skippedStartup = new(true)
-	setup.savedStartup = true
+// StartWhenConsented starts the saved recipe's helper independently of text extraction.
+func (setup *LocalTextSetup) StartWhenConsented(ctx context.Context) error {
+	for {
+		active, err := setup.Service.ProfileConsentActive(ctx, setup.Selected)
+		if err == nil && active {
+			jobs.ReportBusy(ctx, true)
+			err = setup.inheritedStartup(ctx, true)
+			if err == nil {
+				jobs.ReportError(ctx, nil)
+				return nil
+			}
+			jobs.ReportErrorSummary(ctx, err, (&LocalTextStartupError{Cause: err}).Summary())
+		} else {
+			jobs.ReportError(ctx, err)
+		}
+		jobs.ReportBusy(ctx, false)
+		jobs.ReportRetryPending(ctx, err != nil)
+		if err := jobs.Idle(ctx, time.Minute, false); err != nil {
+			return err
+		}
+	}
 }
 
-// Recheck consent before each attempt to start the model.
+// Recheck consent before each retry of a skipped model start.
 func (setup *LocalTextSetup) startedTargets(ctx context.Context, after string, limit int) ([]processingstore.DocumentSummary, error) {
-	for setup.skippedStartup != nil && !time.Now().Before(setup.startupRetry) {
-		setup.startupRetry = time.Time{}
+	for setup.skippedStartup != nil {
 		active, err := setup.Service.ProfileConsentActive(ctx, setup.Selected)
 		if err != nil {
 			return nil, err
@@ -857,10 +871,6 @@ func (setup *LocalTextSetup) startedTargets(ctx context.Context, after string, l
 			break
 		}
 		jobs.ReportErrorSummary(ctx, err, (&LocalTextStartupError{Cause: err}).Summary())
-		if setup.savedStartup {
-			setup.startupRetry = time.Now().Add(time.Minute)
-			break
-		}
 		jobs.ReportRetryPending(ctx, true)
 		if err := jobs.Idle(ctx, time.Minute, false); err != nil {
 			return nil, err
@@ -1317,7 +1327,7 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 	defer release()
 	// Publication can finish without a counted write, so poll while holding activity.
 	lane := Backfill[processingstore.DocumentSummary]{Name: cmp.Or(setup.lane, "local-text"), Page: 50, IdleDelay: time.Second, Logger: logger,
-		WriteRevision: setup.Service.catalog.WriteRevision, Busy: func() bool { return holding || !setup.startupRetry.IsZero() },
+		WriteRevision: setup.Service.catalog.WriteRevision, Busy: func() bool { return holding },
 		List: func(ctx context.Context, after string, limit int) ([]processingstore.DocumentSummary, error) {
 			items, err := setup.startedTargets(ctx, after, limit)
 			pending := len(items) > 0

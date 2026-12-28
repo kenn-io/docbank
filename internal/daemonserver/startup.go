@@ -927,7 +927,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		}
 		if !inherited {
 			// A saved custom recipe must use its own existing consent.
-			localText.StartWhenConsented()
+			if err := jobSupervisor.StartWorker("model:local-text", localText.StartWhenConsented); err != nil {
+				return nil, err
+			}
 		}
 		if inherited && !saved {
 			phase.Store(int32(localmodels.PhaseStarting))

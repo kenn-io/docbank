@@ -358,26 +358,38 @@ func TestSavedRecipeBackfillRetriesHelperWhileProcessingFiles(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
 		var startups atomic.Int64
-		setup.Startup = func(context.Context, bool, string) error {
+		release := make(chan struct{})
+		setup.Startup = func(ctx context.Context, _ bool, _ string) error {
 			if startups.Add(1) == 1 {
-				return errors.New("helper needs replacement")
+				select {
+				case <-release:
+					return errors.New("helper needs replacement")
+				case <-ctx.Done():
+					return ctx.Err()
+				}
 			}
 			return nil
 		}
-		setup.StartWhenConsented()
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() { done <- setup.Backfill(ctx, nil) }()
-		defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
+		ctx := t.Context()
+		supervisor := jobs.New(ctx, slog.New(slog.DiscardHandler))
+		defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(ctx))) }()
+		require.NoError(t, supervisor.StartWorker("model:local-text", setup.StartWhenConsented))
+		synctest.Wait()
+		require.Equal(t, int64(1), startups.Load())
+		require.NoError(t, supervisor.StartWorker("embed:local-text", func(ctx context.Context) error {
+			return setup.Backfill(ctx, nil)
+		}))
 		synctest.Wait()
 		require.Equal(t, int64(1), startups.Load())
 		items, err := setup.targets(ctx, "", 1)
 		require.NoError(t, err)
-		require.Empty(t, items, "backfill must process the file before the helper retry")
+		require.Empty(t, items, "backfill must process the file while helper startup is blocked")
+		close(release)
+		synctest.Wait()
 		time.Sleep(time.Minute - time.Second)
 		synctest.Wait()
 		require.Equal(t, int64(1), startups.Load())
-		time.Sleep(11 * time.Second)
+		time.Sleep(time.Second)
 		synctest.Wait()
 		require.Equal(t, int64(2), startups.Load(), "retry even without a catalog write")
 	})
