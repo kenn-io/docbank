@@ -850,6 +850,9 @@ func fromProcessingError(err error) error {
 	if restart, ok := errors.AsType[*embedlocal.RestartRequiredError](err); ok {
 		return NewError(http.StatusConflict, "embedding_restart_required", restart.Error())
 	}
+	if failure, ok := errors.AsType[*processing.LocalTextStartupError](err); ok {
+		return NewError(http.StatusServiceUnavailable, "embedding_runtime_unavailable", failure.Summary())
+	}
 	if errors.Is(err, processing.ErrWatchEmbeddingsUnavailable) {
 		return NewError(http.StatusUnprocessableEntity, "watch_embeddings_unavailable", processing.ErrWatchEmbeddingsUnavailable.Error())
 	}
@@ -896,6 +899,7 @@ func fromProcessingError(err error) error {
 		{processing.ErrPurgePlanChanged, http.StatusConflict, "derivative_purge_plan_changed", "derivative purge plan changed after preview"},
 		{processing.ErrInvalidPurgeRequest, http.StatusUnprocessableEntity, "invalid_derivative_purge", "derivative purge request is invalid"},
 		{processing.ErrInvalidConsentExpiry, http.StatusUnprocessableEntity, "invalid_processing_consent_expiry", "processing consent expiry is invalid"},
+		{processing.ErrSemanticNotReady, http.StatusUnprocessableEntity, "semantic_unavailable", "search by meaning isn't ready yet"},
 		{processing.ErrSemanticUnavailable, http.StatusUnprocessableEntity, "semantic_unavailable", "semantic retrieval is not configured"},
 		{processing.ErrRerankingUnavailable, http.StatusUnprocessableEntity, "reranking_unavailable", "reranking is not configured"},
 		{retrieval.ErrRerankingFailed, http.StatusBadGateway, "reranking_failed", "document reranking failed"},

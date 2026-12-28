@@ -228,7 +228,7 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `GET /storage` · `POST /storage/pack` · `POST /storage/repack` | inspect usage / pack loose blobs / compact sparse packs | Implemented |
 | `GET /jobs` | inspect daemon-owned background tasks and terminal failures; a `running` job with `busy: false` is waiting for work or its next run (`checking: true` while a watcher waits to open and scan its folder), and clients show it as idle or checking | Implemented |
 | `GET /watches` | inspect effective watched-inbox configuration and runner state | Implemented |
-| `GET\|PUT /settings` · `POST /settings/restart` · `GET\|POST\|PUT\|DELETE /settings/watches` | read or update machine-local settings (backup folder, date-search time zone, photo map provider), restart Docbank after settings changes (an optional `{"open_window": false}` body restarts without opening a browser window; a missing body or field opens one), or manage saved watched folders (backup folder, map provider, watched folders, and restart are loopback-only). `map_provider` is `off`, `geoapify`, `usgs`, or `custom` for a hand-written `[web.map_tiles]`; `PUT` accepts `off`, `geoapify` with `map_key`, or `usgs`. The key and tile address are never returned, and `map_restart_required` reports a saved map that differs from the running one | Implemented |
+| `GET\|PUT /settings` · `POST /settings/restart` · `GET\|POST\|PUT\|DELETE /settings/watches` | read or update machine-local settings (backup folder, date-search time zone, photo map provider), restart Docbank after settings changes (returns `202` with `open_window`, which says whether a browser window will open; `{"open_window": false}` in the request prevents one, and a client on another computer never gets one; with `{"when_idle": true}`, a queued or running export or load-file import returns `409` `work_running` instead), or manage saved watched folders (backup folder, map provider, and watched folders are loopback-only; any authenticated client can restart to apply pending map, folder, or search by meaning changes). `map_provider` is `off`, `geoapify`, `usgs`, or `custom` for a hand-written `[web.map_tiles]`; `PUT` accepts `off`, `geoapify` with `map_key`, or `usgs`. The key and tile address are never returned, and `map_restart_required` reports a saved map that differs from the running one | Implemented |
 | `GET /providers` · `GET /providers/{name}/vaults` · `POST /providers/{name}/vaults/{vault_id}/cancel-upload` | list configured hosted vault providers, discover vaults on demand, or cancel a pending upload-widening approval | Implemented |
 | `GET\|PUT /backup/schedule` | inspect or override the scheduled interval and retention | Implemented |
 | `POST /backup/init` · `POST /backup/claim` · `POST /backup/snapshots` · `POST /backup/snapshots/stream` · `GET /backup/snapshots` | initialize or claim a repository / create with JSON or streamed progress / list snapshots | Implemented |
@@ -327,6 +327,8 @@ the request must come from a loopback peer; other clients get `403`
 check with `401` or `403`, setup returns `422` (`embedding_access_refused`). The
 server may require a different key, or may not allow requests from the daemon
 host. An unavailable server returns `503` (`embedding_runtime_unavailable`).
+Setup returns the same code, with the cause, when the built-in model can't be
+downloaded or started.
 
 `GET /processing/profiles` returns an array of executable profiles with `name`,
 `fingerprint`, `rendition`, and `embedding_bindings`. An empty array means no
@@ -1528,6 +1530,8 @@ The running daemon leaves `POST /api/daemon/shutdown` out of the OpenAPI
 document it serves, though the committed `internal/api/openapi.yaml` includes
 it (operation `shutdownDaemon`). It backs `docbank daemon stop` and is not
 auth-exempt: it requires both the API key and its own shutdown token.
+With `?restart=true`, a daemon that advertises in-place restart in its runtime
+record reopens the vault after shutdown. Without it, the daemon exits.
 `POST /api/daemon/web-session` exchanges that master authority for a random
 daemon-lifetime browser token, an independent upload-proof secret, and the
 fresh loopback origin dedicated to that daemon lifetime.

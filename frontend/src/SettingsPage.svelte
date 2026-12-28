@@ -20,6 +20,7 @@
   import SettingsWatchedFolders from "./SettingsWatchedFolders.svelte";
   import SettingsProtectedFolders from "./SettingsProtectedFolders.svelte";
   import {
+    setupRestarts,
     type SearchByMeaningSetup,
     type SettingsSectionID,
     type TagChoices,
@@ -169,10 +170,12 @@
             state={meaningRow}
             itemNoun="documents"
             labels={meaning?.restart_required
-              ? { name: "", on: "Restart required" }
+              ? { name: "", on: restart.underway ? "Restarting" : "Restart required" }
               : {
                   name: "",
                   keepsIndex: "",
+                  download: `Downloads {size} once, shared by all Kenn apps. ${setupRestarts}`,
+                  downloaded: `Already on this computer. ${setupRestarts}`,
                   turningOn: meaning?.rebuilding ? "Rebuilding" : "Turning on",
                   ...(meaning?.server && { on: `On · ${meaning.server}` }),
                 }}
@@ -195,7 +198,7 @@
         <Button size="sm" onclick={() => onreadsearchbymeaning()}>Try again</Button>
       {/if}
       {#if meaning?.restart_required}
-        <RestartDocbank {restart} />
+        <RestartDocbank {restart} automatic />
       {/if}
     </div>
   </SettingsSection>
@@ -230,10 +233,10 @@
 
   /* The section title names the setting, so the row leads with its state. */
   .row :global(.kit-search-by-meaning) {
-    grid-template-columns: max-content max-content;
-    justify-content: start;
-    align-items: baseline;
-    column-gap: var(--space-6);
+    /* The flexible track keeps the line below from widening the chip's column. */
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+    column-gap: var(--space-4);
   }
 
   .row :global(.kit-search-by-meaning__name) {
@@ -243,6 +246,7 @@
   .row :global(.kit-search-by-meaning__action) {
     grid-column: 2;
     grid-row: 1;
+    justify-self: start;
   }
 
   /* A pending restart is an action still owed, not a healthy state. */

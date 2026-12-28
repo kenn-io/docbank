@@ -20492,6 +20492,9 @@ components:
           type:
             - boolean
             - "null"
+        when_idle:
+          description: Return 409 work_running instead of restarting while an export or load-file import is queued or running
+          type: boolean
       type: object
     RetentionDisclosurePolicyV1:
       additionalProperties: false
@@ -21781,6 +21784,21 @@ components:
           type:
             - string
             - "null"
+      type: object
+    SettingsRestartOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/SettingsRestartOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        open_window:
+          type: boolean
+      required:
+        - open_window
       type: object
     Sort:
       additionalProperties: false
@@ -25153,6 +25171,10 @@ paths:
           required: true
           schema:
             type: string
+        - in: query
+          name: restart
+          schema:
+            type: boolean
       responses:
         "202":
           description: Shutdown accepted
@@ -35718,6 +35740,10 @@ paths:
               $ref: "#/components/schemas/RestartForSettingsRequest"
       responses:
         "202":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SettingsRestartOutputBody"
           description: Accepted
         default:
           content:

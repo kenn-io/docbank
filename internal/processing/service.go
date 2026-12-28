@@ -58,8 +58,9 @@ const (
 var (
 	ErrForeignVault              = errors.New("processing source fence belongs to another vault")
 	ErrProfileNotConfigured      = errors.New("processing profile is not configured")
-	ErrNothingToMove             = errors.New(`nothing to move to the embedding server yet; set up local text search first with "docbank processing local --server local"`)
+	ErrNothingToMove             = errors.New(`nothing to move to the embedding server yet; turn on Search by meaning first`)
 	ErrSemanticUnavailable       = errors.New("semantic retrieval is not configured")
+	ErrSemanticNotReady          = fmt.Errorf("search by meaning isn't ready yet: %w", ErrSemanticUnavailable)
 	ErrPlanChanged               = errors.New("processing plan changed after preview")
 	ErrConsentRequired           = errors.New("processing consent is required")
 	ErrConsentSaved              = errors.New("processing consent was saved")
@@ -2015,6 +2016,9 @@ func (service *Service) Search(ctx context.Context, request SearchRequest) (retr
 	if err != nil {
 		return retrieval.Report{}, err
 	}
+	if prepared.hybridWhileBuilding {
+		report.Degradations = append(report.Degradations, "Search by meaning isn't ready. This search used keywords.")
+	}
 	err = service.applyValidity(ctx, &report, searchScope, asOf)
 	if err != nil {
 		return retrieval.Report{}, err
@@ -2073,6 +2077,7 @@ func (service *Service) beginSearchEgress(ctx context.Context, profile configure
 }
 
 type preparedSearch struct {
+	hybridWhileBuilding bool
 	searcher            *retrieval.Searcher
 	mode                retrieval.Mode
 	requestedMode       retrieval.Mode
@@ -2096,7 +2101,7 @@ func (service *Service) prepareSearch(
 		mode = retrieval.ModeAuto
 	}
 	requestedMode := mode
-	building := request.Profile == "local-text" && service.building.Load()
+	building := request.Profile == config.LocalTextProfile && service.building.Load()
 	if building && (mode == retrieval.ModeHybrid || mode == retrieval.ModeAuto) {
 		mode = retrieval.ModeLexical
 	}
@@ -2129,7 +2134,7 @@ func (service *Service) prepareSearch(
 			binding, bindingErr = selectDocumentSearchBinding(profile.portable, request.BindingID, mode)
 		}
 		if building && mode == retrieval.ModeSemantic && (bindingErr == nil || errors.Is(bindingErr, ErrSemanticUnavailable)) {
-			return preparedSearch{}, ErrSemanticUnavailable
+			return preparedSearch{}, ErrSemanticNotReady
 		}
 		if selectedSemantic && errors.Is(bindingErr, ErrSemanticUnavailable) {
 			mode = retrieval.ModeLexical
@@ -2186,7 +2191,7 @@ func (service *Service) prepareSearch(
 	if err != nil {
 		return preparedSearch{}, err
 	}
-	return preparedSearch{searcher: searcher, mode: mode, requestedMode: requestedMode, limit: limit,
+	return preparedSearch{hybridWhileBuilding: building && requestedMode == retrieval.ModeHybrid, searcher: searcher, mode: mode, requestedMode: requestedMode, limit: limit,
 		bindingID: request.BindingID, authorization: authorization,
 		rerankingAuthorizer: rerankingAuth}, nil
 }

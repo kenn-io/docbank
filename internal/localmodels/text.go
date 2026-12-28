@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
@@ -552,9 +553,9 @@ const (
 	PhaseFailed
 )
 
-func RunText(ctx context.Context, setup *processing.LocalTextSetup, inherited, saved, managed bool, phase *atomic.Int32, restartPending *atomic.Bool, logger *slog.Logger) error {
+func RunText(ctx context.Context, setup *processing.LocalTextSetup, inherited, saved, managed bool, phase *atomic.Int32, logger *slog.Logger) error {
 	if inherited {
-		active, err := initializeLocalText(ctx, setup, managed, restartPending)
+		active, err := initializeLocalText(ctx, setup, managed, phase)
 		if err != nil {
 			phase.Store(int32(PhaseFailed))
 			return err
@@ -568,16 +569,22 @@ func RunText(ctx context.Context, setup *processing.LocalTextSetup, inherited, s
 	return setup.Backfill(ctx, logger)
 }
 
-// initializeLocalText asks for a daemon restart if the helper fails to start,
-// either now or after consent is renewed.
-func initializeLocalText(ctx context.Context, setup *processing.LocalTextSetup, managed bool, restartPending *atomic.Bool) (bool, error) {
-	setup.StartupFailed = func() { restartPending.Store(true) }
-	active, err := setup.InitializeInherited(ctx, managed)
-	if err != nil {
-		// The worker exits here, so only a restart can try again.
-		setup.StartupFailed()
+func initializeLocalText(ctx context.Context, setup *processing.LocalTextSetup, managed bool, phase *atomic.Int32) (bool, error) {
+	for {
+		active, err := setup.InitializeInherited(ctx, managed)
+		if err == nil {
+			jobs.ReportError(ctx, nil)
+			return active, nil
+		}
+		if !managed {
+			return active, err
+		}
+		phase.Store(int32(PhaseFailed))
+		jobs.ReportErrorSummary(ctx, err, (&processing.LocalTextStartupError{Cause: err}).Summary())
+		if err := jobs.Idle(ctx, time.Minute, false); err != nil {
+			return false, err
+		}
 	}
-	return active, err
 }
 
 type meaningFacts struct {
@@ -711,7 +718,7 @@ func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfi
 	if !facts.own && !followed && !facts.unreadable {
 		shared, readErr = sharedLocalText()
 		facts.unreadable = readErr != nil && !facts.fence
-		facts.shared = shared.Profile != "" || shared.Targets != nil
+		facts.shared = shared.Targets != nil
 	}
 	if !facts.consentActive && facts.fence && !facts.unreadable {
 		if savedPresent && !reflect.DeepEqual(saved, startupChoice) {
@@ -725,10 +732,23 @@ func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfi
 	}
 	status.State, status.Reason = meaningState(facts)
 	status.RestartRequired = restartPending || status.State == "awaiting_restart"
-	files, err := embedlocal.Inspect(ctx, embedlocal.Options{SkipOllama: true, Model: embedlocal.Granite30MModel})
-	if err != nil {
-		return status, fmt.Errorf("inspect local embeddings: %w", err)
+	status.DownloadBytes, err = TextDownloadBytes(ctx, embedlocal.Granite30MModel)
+	return status, err
+}
+
+// TextDownloadBytes reports how much the built-in server still has to download to
+// run the text models among models. Models it doesn't serve need no download.
+func TextDownloadBytes(ctx context.Context, models ...string) (int64, error) {
+	var total int64
+	for _, model := range models {
+		if _, ok := embedlocal.TextInfoFor(model); !ok {
+			continue
+		}
+		files, err := embedlocal.Inspect(ctx, embedlocal.Options{SkipOllama: true, Model: model})
+		if err != nil {
+			return 0, fmt.Errorf("inspect local embeddings: %w", err)
+		}
+		total += files.DownloadBytes
 	}
-	status.DownloadBytes = files.DownloadBytes
-	return status, nil
+	return total, nil
 }

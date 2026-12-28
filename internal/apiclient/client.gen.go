@@ -15805,7 +15805,7 @@ func (c *Client) SetSettings(ctx context.Context, options *SetSettingsRequestOpt
 }
 
 // RestartForSettings Restart Docbank after changing search by meaning, watched folders, or the photo map
-func (c *Client) RestartForSettings(ctx context.Context, options *RestartForSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*struct{}, error) {
+func (c *Client) RestartForSettings(ctx context.Context, options *RestartForSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RestartForSettingsResponse, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/settings/restart",
@@ -15819,12 +15819,18 @@ func (c *Client) RestartForSettings(ctx context.Context, options *RestartForSett
 		return nil, fmt.Errorf("error creating request: %w", err)
 	}
 
-	responseParser := func(_ context.Context, resp *runtime.Response) (*struct{}, error) {
+	responseParser := func(_ context.Context, resp *runtime.Response) (*RestartForSettingsResponse, error) {
 		switch resp.StatusCode {
 
 		case 202:
 
-			target := new(struct{})
+			target := new(RestartForSettingsResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "RestartForSettingsResponse", Body: resp.Content, Err: err,
+				}
+			}
 
 			return target, nil
 
@@ -18531,6 +18537,7 @@ func (o *ReplacePhotoImportCheckpointRequestOptions) GetHeader() (map[string]str
 
 // ShutdownDaemonRequestOptions is the options needed to make a request to ShutdownDaemon.
 type ShutdownDaemonRequestOptions struct {
+	Query  *ShutdownDaemonQuery
 	Header *ShutdownDaemonHeaders
 }
 
@@ -18541,7 +18548,13 @@ func (o *ShutdownDaemonRequestOptions) GetPathParams() (map[string]any, error) {
 
 // GetQuery returns the query params as a map.
 func (o *ShutdownDaemonRequestOptions) GetQuery() (map[string]any, error) {
-	return nil, nil
+	encoded, err := json.Marshal(o.Query, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
 }
 
 // GetBody returns the payload in any type that can be marshalled to JSON by the client.
@@ -31522,6 +31535,10 @@ type ChallengeAPIKeyQuery struct {
 	Nonce string `json:"nonce"`
 }
 
+type ShutdownDaemonQuery struct {
+	Restart *bool `json:"restart,omitempty"`
+}
+
 type CancelWebDownloadQuery struct {
 	Ticket string `json:"ticket"`
 }
@@ -33522,6 +33539,8 @@ type SetSettingsResponse = WindowSettings
 
 type SetSettingsErrorResponse = Error
 
+type RestartForSettingsResponse = SettingsRestartOutputBody
+
 type RestartForSettingsErrorResponse = Error
 
 type RemoveSettingsWatchResponse = SavedWatches
@@ -35317,6 +35336,9 @@ type RestartForSettingsRequest struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema     *string `json:"$schema,omitempty"`
 	OpenWindow *bool   `json:"open_window,omitempty"`
+
+	// WhenIdle Return 409 work_running instead of restarting while an export or load-file import is queued or running
+	WhenIdle *bool `json:"when_idle,omitempty"`
 }
 
 type RetentionDisclosurePolicyV1 = document.RetentionDisclosurePolicyV1
@@ -35496,6 +35518,12 @@ type SetSettingsRequest struct {
 
 	// MapProvider Photo map to save: off, geoapify, or usgs
 	MapProvider *string `json:"map_provider,omitempty"`
+}
+
+type SettingsRestartOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema     *string `json:"$schema,omitempty"`
+	OpenWindow bool    `json:"open_window"`
 }
 
 type Sort = query.Sort

@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -387,7 +388,7 @@ func TestLocalTextStatusSavedApproval(t *testing.T) {
 		wantRestart           bool
 	}{
 		{"no choice", false, "", false, "off", "", false},
-		{"shared choice", false, "shared", false, "awaiting_restart", "", true},
+		{"shared choice", false, "shared", false, "off", "", false},
 		{"configured ignores shared", true, "shared", false, "off", "", false},
 		{"saved overrides shared", false, "saved", false, "off", "", false},
 		{"unreadable shared", false, "bad shared", false, "unreadable", "", false},
@@ -547,7 +548,7 @@ func TestTrialLocalTextConsentTargets(t *testing.T) {
 }
 
 func TestRunLocalTextPhase(t *testing.T) {
-	for _, outcome := range []string{"ready", "failed", "declined"} {
+	for _, outcome := range []string{"ready", "failed", "saved failure", "declined", "revoked"} {
 		t.Run(outcome, func(t *testing.T) {
 			layout := home.Layout{Root: t.TempDir()}
 			require.NoError(t, layout.Ensure())
@@ -572,20 +573,29 @@ func TestRunLocalTextPhase(t *testing.T) {
 				defer cancel()
 				release := make(chan struct{})
 				entered := make(chan struct{})
-				setup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile, Startup: func(context.Context, bool, string) error {
-					close(entered)
-					<-release
-					if outcome == "failed" {
+				var starts int
+				setup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile}
+				setup.Startup = func(context.Context, bool, string) error {
+					starts++
+					if starts == 1 {
+						close(entered)
+						<-release
+					}
+					if (outcome == "failed" || outcome == "saved failure" || outcome == "revoked") && starts <= 2 {
 						return errors.New("startup failed")
 					}
 					return nil
-				}}
+				}
 				var phase atomic.Int32
-				phase.Store(int32(PhaseStarting))
+				initial := PhaseStarting
+				saved := outcome == "saved failure"
+				if saved {
+					initial = PhaseReady
+				}
+				phase.Store(int32(initial))
 				done := make(chan error, 1)
-				var restartPending atomic.Bool
 				go func() {
-					done <- RunText(ctx, setup, true, false, true, &phase, &restartPending, slog.New(slog.DiscardHandler))
+					done <- RunText(ctx, setup, true, saved, true, &phase, slog.New(slog.DiscardHandler))
 				}()
 				synctest.Wait()
 				if outcome == "declined" {
@@ -594,14 +604,26 @@ func TestRunLocalTextPhase(t *testing.T) {
 					return
 				}
 				<-entered
-				require.Equal(t, PhaseStarting, InheritedPhase(phase.Load()))
+				require.Equal(t, initial, InheritedPhase(phase.Load()))
 				close(release)
 				synctest.Wait()
-				if outcome == "failed" {
-					require.Error(t, <-done)
-					require.Equal(t, PhaseFailed, InheritedPhase(phase.Load()))
-					require.True(t, restartPending.Load())
+				if outcome == "revoked" {
+					_, err := service.RevokeConsent(ctx)
+					require.NoError(t, err)
+					time.Sleep(time.Minute)
+					require.NoError(t, <-done)
+					require.Equal(t, 1, starts)
 					return
+				}
+				if outcome == "failed" || saved {
+					require.Equal(t, PhaseFailed, InheritedPhase(phase.Load()))
+					time.Sleep(time.Minute)
+					synctest.Wait()
+					require.Equal(t, 2, starts)
+					require.Equal(t, PhaseFailed, InheritedPhase(phase.Load()))
+					time.Sleep(time.Minute)
+					synctest.Wait()
+					require.Equal(t, 3, starts)
 				}
 				require.Equal(t, PhaseReady, InheritedPhase(phase.Load()))
 			})

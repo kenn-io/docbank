@@ -108,7 +108,7 @@ type daemonVaultParams struct {
 	tracker           *api.ActivityTracker
 	startedAt         time.Time
 	shutdownToken     string
-	stop              func()
+	stop              func(bool)
 	webURL            string
 	webLoginEnabled   bool
 	apiAddr           string
@@ -686,6 +686,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		Settings:           liveSettings,
 		RestartForSettings: restartForSettings,
 		FaceDownloadBytes:  localmodels.FaceDownloadBytes,
+		TextDownloadBytes:  localmodels.TextDownloadBytes,
 		EmailPDFStatus:     emailPDF.status,
 		StartedAt:          p.startedAt,
 		ShutdownToken:      p.shutdownToken,
@@ -918,7 +919,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			phase.Store(int32(localmodels.PhaseStarting))
 		}
 		if err := jobSupervisor.StartWorker("embed:local-text", func(ctx context.Context) error {
-			return localmodels.RunText(ctx, localText, inherited, saved, !inheritedServer, &phase, &restartPending, logger)
+			return localmodels.RunText(ctx, localText, inherited, saved, !inheritedServer, &phase, logger)
 		}); err != nil {
 			return nil, err
 		}

@@ -108,7 +108,7 @@ async function choose(group: string, option: string) {
   await fireEvent.click(await screen.findByRole("option", { name: option }));
 }
 
-const offLine = "Downloads 290 MB once, shared by all Kenn apps";
+const offLine = "Downloads 290 MB once, shared by all Kenn apps. Turning it on restarts Docbank";
 
 it.each<
   [
@@ -132,7 +132,7 @@ it.each<
   [
     "off with the server downloaded",
     { status: { ...localOff, download_bytes: 0 } },
-    "Already on this computer",
+    "Already on this computer. Turning it on restarts Docbank",
     true,
   ],
   ["off after a failed setup", { status: localOff, error: "Download failed" }, offLine, true],
@@ -225,59 +225,55 @@ it.each([
       expect(screen.queryByText(/daemon restart/)).toBeNull();
       vi.useFakeTimers();
       await fireEvent.click(restart);
-      await tick();
+      await vi.advanceTimersByTimeAsync(0);
       expect(screen.getByText("Continuing in a new window")).toBeTruthy();
-      expect(restart.hasAttribute("disabled")).toBe(true);
+      expect(screen.getByText("Restarting")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull();
       await vi.advanceTimersByTimeAsync(15_000);
       await tick();
       expect(screen.queryByText("Continuing in a new window")).toBeNull();
-      expect(screen.getByRole("alert").textContent).toBe(
+      expect(screen.getByRole("status").textContent?.trim()).toBe(
         "If a new window didn't open, run docbank web.",
       );
-      expect(restart.hasAttribute("disabled")).toBe(false);
+      expect(screen.getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
     },
-    () => new Response(null, { status: 202 }),
+    () => Response.json({ open_window: true }, { status: 202 }),
   ],
   [
     "no restart needed after a restart starts",
     async (props: ReturnType<typeof open>, restart: HTMLElement) => {
       vi.useFakeTimers();
       await fireEvent.click(restart);
-      await tick();
+      await vi.advanceTimersByTimeAsync(0);
       await props.restart.restart();
       await vi.advanceTimersByTimeAsync(15_000);
       await tick();
       expect(screen.queryByText("Continuing in a new window")).toBeNull();
       expect(screen.queryByRole("alert")).toBeNull();
-      expect(restart.hasAttribute("disabled")).toBe(false);
+      expect(screen.getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
     },
     (() => {
       let calls = 0;
       return () =>
         ++calls === 1
-          ? new Response(null, { status: 202 })
+          ? Response.json({ open_window: true }, { status: 202 })
           : Response.json({ code: "restart_not_required", detail: "No restart." }, { status: 409 });
     })(),
   ],
   [
-    "remote",
+    "no window",
     async (_props: ReturnType<typeof open>, restart: HTMLElement) => {
+      vi.useFakeTimers();
       await fireEvent.click(restart);
-      const code = await screen.findByText("docbank daemon restart", { selector: "code" });
-      expect(code.closest("[role=status]")?.textContent).toBe(
-        "Run docbank daemon restart on the computer running Docbank, then sign in again.",
+      await vi.advanceTimersByTimeAsync(0);
+      expect(screen.getByText("Reload this page and sign in again.")).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(15_000);
+      await tick();
+      expect(screen.getByRole("status").textContent?.trim()).toBe(
+        "If Docbank isn't back yet, wait a moment, then reload this page.",
       );
-      expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull();
-      expect(screen.queryByRole("alert")).toBeNull();
     },
-    () =>
-      Response.json(
-        {
-          code: "loopback_only",
-          detail: "Run docbank daemon restart on the computer running Docbank, then sign in again.",
-        },
-        { status: 403 },
-      ),
+    () => Response.json({ open_window: false }, { status: 202 }),
   ],
   [
     "launch failure",
@@ -308,15 +304,18 @@ it.each([
   const fetch = serve({
     "GET /api/v1/settings/watches": () =>
       Response.json({ items: [], revision: "empty", restart_required: true }),
-    "POST /api/v1/settings/restart": () => new Response(null, { status: 202 }),
+    "POST /api/v1/settings/restart": () => Response.json({ open_window: false }, { status: 202 }),
   });
   open(section, setup);
   const restart = await screen.findByRole("button", { name: "Restart Docbank" });
   vi.useFakeTimers();
   await fireEvent.click(restart);
-  await tick();
+  await vi.advanceTimersByTimeAsync(0);
   expect(screen.getByRole("status").textContent?.trim()).toBe("Docbank is restarting");
-  expect(restart.hasAttribute("disabled")).toBe(true);
+  if (section === "search-by-meaning") {
+    expect(screen.getByText("Restarting")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull();
+  } else expect(restart.hasAttribute("disabled")).toBe(true);
   await vi.advanceTimersByTimeAsync(15_000);
   await tick();
   expect(screen.getByRole("alert").textContent).toBe(

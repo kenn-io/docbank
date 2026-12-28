@@ -7,7 +7,12 @@
   import RestartDocbank from "./RestartDocbank.svelte";
   import { DocbankRestart } from "./docbankRestart.svelte.js";
   import { provideSettingsNavigation } from "./settingsNavigation.js";
-  import { settingsSectionFromHash, type SearchByMeaningSetup } from "./settingsOptions.js";
+  import {
+    outsideServices,
+    settingsSectionFromHash,
+    setupRestarts,
+    type SearchByMeaningSetup,
+  } from "./settingsOptions.js";
   import ExportMenu from "./ExportMenu.svelte";
   import { reportAction, reportFailure, reportSearch } from "./action-events.js";
   import PhotoSearch from "./PhotoSearch.svelte";
@@ -138,6 +143,7 @@
   import Toasts from "./Toasts.svelte";
   import { clearToasts, showToast } from "./toast.svelte.js";
   import { moveToTrash, parentPath, undoTrash } from "./trashActions.js";
+  import PhotoCullConfirmation from "./PhotoCullConfirmation.svelte";
   import PhotoImportDrawer from "./PhotoImportDrawer.svelte";
   import DocumentAddMenu, { type AddChoice } from "./DocumentAddMenu.svelte";
   import EmptyVaultState from "./EmptyVaultState.svelte";
@@ -806,8 +812,9 @@
     nodeVersionHash = location.hash;
     if (!isPhotoPath(webPath())) docsPage = pageAt(webPath());
   }
+  const photoDraftDirty = $derived(photoMode && retainedPhotoEditor()?.dirty);
   function guardUnload(event: BeforeUnloadEvent) {
-    if (!transferRunning() && (!photoMode || !retainedPhotoEditor()?.dirty)) return;
+    if (!transferRunning() && !photoDraftDirty) return;
     event.preventDefault();
     event.returnValue = "";
   }
@@ -1554,6 +1561,8 @@
     error: "",
   });
   let localTextRead: AbortController | undefined;
+  let restartOwed = $state(false);
+  let setupConfirmation = $state<PhotoCullConfirmation>();
   // One restart serves the search hint and Settings, so a restart started in one is disabled in the other.
   const restart = new DocbankRestart(
     (globalThis as { __KENN_EMBEDDED_KENN_LINKS__?: unknown }).__KENN_EMBEDDED_KENN_LINKS__ ===
@@ -1640,12 +1649,16 @@
   const liveSearchContext = $derived(!snapshotActive && activeQuery !== "");
   const tagBrowse = $derived(activeTagID !== "" && activeQuery === "");
   const panelScreen = $derived(activePanel ? panelScreens[activePanel.kind] : null);
+  const importDrawerOpen = $derived(
+    activePanel !== null &&
+      ["photoImport", "upload", "mailbox", "loadFile"].includes(activePanel.kind),
+  );
   // Upload drawers show their own channel notice, so the page banner would repeat it.
   const uploadBannerVisible = $derived(
     (uploadConnectionState === "failed" ||
       uploadConnectionState === "manual" ||
       uploadConnectionState === "fatal") &&
-      !(activePanel && ["photoImport", "upload", "mailbox", "loadFile"].includes(activePanel.kind)),
+      !importDrawerOpen,
   );
   const visibleScreen = $derived<generated.TelemetryEventPropertiesScreen>(
     shortcutHelpOpen
@@ -2643,6 +2656,8 @@
   }
 
   function resetLocalSessionUI(): void {
+    restartOwed = false;
+    setupConfirmation?.dismiss();
     rememberSession(null);
     cancelReader();
     clearToasts();
@@ -2794,21 +2809,37 @@
       });
   }
 
-  // Clicking Turn on is the consent, so the reviewed plan is applied without another prompt.
+  // Clicking Turn on is the consent to the download on screen and to processing on this
+  // computer. A larger download, or a service the profile already sends files to, needs another.
   async function turnOnLocalText(): Promise<void> {
     const session = webSession;
-    const shown = localText.status?.download_bytes;
+    const shown = localText.status?.download_bytes ?? 0;
     localText.pending = true;
     localText.error = "";
     localText.skipped = [];
     let error = "";
     try {
       const plan = await generated.planLocalText({ server: "auto" }, { session });
-      // A plan whose download size differs from the one on screen isn't consented to: show the new size and stop.
-      if (session === webSession && (plan.download_bytes ?? 0) !== shown) {
+      if (session !== webSession) return;
+      const bytes = plan.download_bytes ?? 0;
+      if (bytes > shown) {
         localText.pending = false;
-        if (localText.status) localText.status.download_bytes = plan.download_bytes ?? 0;
+        if (localText.status) localText.status.download_bytes = bytes;
         return;
+      }
+      const services = outsideServices(plan.flow);
+      if (services.length) {
+        const approved = await setupConfirmation?.confirm(
+          "Let Docbank use these services?",
+          "Turn on",
+          `This vault's setup also uses ${services.join(" and ")}. ` +
+            "Docbank can send your files and searches there.",
+        );
+        if (session !== webSession) return;
+        if (!approved) {
+          localText.pending = false;
+          return;
+        }
       }
       const applied = await generated.applyLocalText(
         { server: "auto", plan_fingerprint: plan.fingerprint, consent: true },
@@ -2823,10 +2854,24 @@
     if (session !== webSession) return;
     localText.pending = false;
     localText.error = error;
-    // Saving always leaves a restart pending, so a failed re-read still shows the restart step.
-    if (!error && localText.status) localText.status.restart_required = true;
-    readLocalTextStatus();
+    if (error) return readLocalTextStatus();
+    // Saving always leaves a restart pending. A read still in flight predates the save, and
+    // another would reach Docbank as it shuts down.
+    localTextRead?.abort();
+    localText.reading = false;
+    localText.readError = "";
+    if (localText.status) localText.status.restart_required = true;
+    restartOwed = true;
   }
+
+  // Hosted vaults manage their own upload drawer, so wait until the local vault is back.
+  $effect(() => {
+    if (!restartOwed || importDrawerOpen || photoDraftDirty || hostedRoute !== null) return;
+    restartOwed = false;
+    untrack(() => {
+      if (!restart.underway) void restart.restart(true);
+    });
+  });
 
   // The hint needs the download size, and only Settings reads the status otherwise.
   // Each search reads again; Turn on stays hidden until that read lands.
@@ -6095,8 +6140,10 @@
                       aria-live="polite"
                     >
                       {#if status?.restart_required}
-                        Restart required
-                        <RestartDocbank {restart} size="sm" />
+                        {#if !restart.started || restart.timedOut}
+                          {restart.underway ? "Restarting" : "Restart required"}
+                        {/if}
+                        <RestartDocbank {restart} size="sm" automatic lead="Restarting. " />
                       {:else if localText.pending}
                         Turning on search by meaning…
                       {:else if status?.active}
@@ -6114,7 +6161,7 @@
                             hint: `${searchByMeaningOff}. ${(status.download_bytes
                               ? `Downloads ${formatSize(status.download_bytes)} once`
                               : "Already on this computer"
-                            ).replaceAll(" ", "\u00a0")}`,
+                            ).replaceAll(" ", "\u00a0")}. ${setupRestarts}`,
                           }}
                           onturnon={turnOnLocalText}
                         />
@@ -6968,6 +7015,7 @@
 {/if}
 
 {#if hiddenAccess?.setupPrompt}<HiddenSetupModal access={hiddenAccess} />{/if}
+<PhotoCullConfirmation bind:this={setupConfirmation} />
 
 <style>
   .vault-nav {

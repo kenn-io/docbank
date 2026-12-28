@@ -79,24 +79,6 @@ func fromLocalTextPlan(p processing.LocalTextPlan) LocalTextPlan {
 		Retained: p.Retained, Target: p.Target, Profiles: p.Profiles, RetainedClasses: p.RetainedClasses, Scope: p.Scope, Managed: p.Managed, Flow: fromProcessingPlan(processing.Plan{Flow: p.Flow}).Flow}
 }
 
-// localTextPlanWithSize reports the download size the status read shows, so the
-// plan a user consents to carries the size they saw.
-func localTextPlanWithSize(ctx context.Context, d Deps, target processing.LocalTextTarget) (LocalTextPlan, error) {
-	plan, err := d.LocalText.PlanTarget(ctx, target)
-	if err != nil {
-		return LocalTextPlan{}, err
-	}
-	body := fromLocalTextPlan(plan)
-	if d.LocalTextStatus != nil {
-		status, err := d.LocalTextStatus(ctx)
-		if err != nil {
-			return LocalTextPlan{}, err
-		}
-		body.DownloadBytes = &status.DownloadBytes
-	}
-	return body, nil
-}
-
 func localTextTarget(ctx context.Context, server, endpoint, model string, dimensions int, keyFile string) (processing.LocalTextTarget, error) {
 	if keyFile != "" {
 		if err := requireLoopbackPeer(ctx, "Embedding key files require a loopback connection."); err != nil {
@@ -145,11 +127,20 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 			if err != nil {
 				return nil, err
 			}
-			plan, err := localTextPlanWithSize(ctx, d, target)
+			plan, err := d.LocalText.PlanTarget(ctx, target)
 			if err != nil {
 				return nil, fromProcessingError(err)
 			}
-			return &output{Body: plan}, nil
+			body := fromLocalTextPlan(plan)
+			// A kept index can need another model than the one the status read sizes.
+			if plan.Target == nil && d.TextDownloadBytes != nil {
+				bytes, err := d.TextDownloadBytes(ctx, plan.Models...)
+				if err != nil {
+					return nil, fromProcessingError(err)
+				}
+				body.DownloadBytes = &bytes
+			}
+			return &output{Body: body}, nil
 		})
 	type lanesOutput struct {
 		Body struct {

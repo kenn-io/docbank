@@ -180,7 +180,7 @@ func OpenAPIYAML() ([]byte, error) {
 			UptimeSeconds int64  `json:"uptime_seconds"`
 		}]())}}}}})
 	doc.AddOperation(&huma.Operation{OperationID: "shutdownDaemon", Method: http.MethodPost, Path: "/api/daemon/shutdown",
-		Parameters: []*huma.Param{{Name: "X-Docbank-Daemon-Token", In: "header", Required: true, Schema: &huma.Schema{Type: "string"}}},
+		Parameters: []*huma.Param{{Name: "X-Docbank-Daemon-Token", In: "header", Required: true, Schema: &huma.Schema{Type: "string"}}, {Name: "restart", In: openAPIQueryLocation, Schema: &huma.Schema{Type: "boolean"}}},
 		Responses:  map[string]*huma.Response{"202": {Description: "Shutdown accepted"}}})
 	doc.AddOperation(&huma.Operation{OperationID: "challengeDaemon", Method: http.MethodGet, Path: config.DaemonChallengePath,
 		Parameters: []*huma.Param{{Name: "nonce", In: openAPIQueryLocation, Required: true, Schema: &huma.Schema{Type: "string"}}},

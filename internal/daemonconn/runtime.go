@@ -17,6 +17,8 @@ const (
 	EnvBackgroundDaemon = "DOCBANK_BACKGROUND_DAEMON"
 	// EnvPersistentDaemon carries explicit launch intent to a detached child.
 	EnvPersistentDaemon = "DOCBANK_PERSISTENT_DAEMON"
+	// MetaRestartInPlace marks foreground daemons that reopen the vault without exiting.
+	MetaRestartInPlace = "restart_in_place"
 	// MetaExplicitStart records a request to stay running across replacements.
 	MetaExplicitStart = "explicit_start"
 	// MetaIdleTimeout records the effective idle timeout, or 0s when disabled.

@@ -7,9 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -22,7 +26,27 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/embedlocal/embedassets"
 )
+
+func TestLocalTextStartupErrorSummary(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("connection refused")
+	failure := &LocalTextStartupError{Cause: &url.Error{Op: "Get", URL: "https://models.example/download", Err: fmt.Errorf("dial: %w", cause)}}
+	require.Equal(t, "The model download from models.example failed (connection refused)", failure.Summary())
+	failure.Cause = cause
+	require.Equal(t, "Docbank couldn't download or start the model.", failure.Summary())
+}
+
+func localTextTestProfile(tb testing.TB, renderer document.RenditionProvider, embedder document.EmbeddingProvider) document.ProcessingProfileV1 {
+	tb.Helper()
+	var profile, embeddings document.ProcessingProfileV1
+	require.NoError(tb, json.Unmarshal(workerProcessingProfile(tb, renderer.Descriptor()).CanonicalProfile, &profile))
+	require.NoError(tb, json.Unmarshal(embeddingWorkerProfile(tb, embedder.Descriptor()).CanonicalProfile, &embeddings))
+	profile.Rendition.TrustBoundary = string(renderer.Descriptor().TrustBoundary)
+	profile.Embeddings = embeddings.Embeddings
+	return profile
+}
 
 type localTextReranker struct{}
 
@@ -33,17 +57,11 @@ func (localTextReranker) Rerank(context.Context, retrieval.RerankingRequest) ([]
 func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)
-	plain, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
+	renderer, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
 	require.NoError(t, err)
-	renderer := plain
-	stored := workerProcessingProfile(t, renderer.Descriptor())
-	var portable document.ProcessingProfileV1
-	require.NoError(t, json.Unmarshal(stored.CanonicalProfile, &portable))
-	portable.Rendition.TrustBoundary = string(renderer.Descriptor().TrustBoundary)
 	embedder := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)}
-	var embeddings document.ProcessingProfileV1
-	require.NoError(t, json.Unmarshal(embeddingWorkerProfile(t, embedder.descriptor).CanonicalProfile, &embeddings))
-	portable.Embeddings = embeddings.Embeddings[:1]
+	portable := localTextTestProfile(t, renderer, embedder)
+	portable.Embeddings = portable.Embeddings[:1]
 	config := ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
 		Profiles: map[string]ProfileConfig{"local-text": {Profile: portable, RenditionProvider: renderer,
 			EmbeddingProviders:  map[string]document.EmbeddingProvider{"chunk": embedder},
@@ -78,8 +96,7 @@ func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	setup.Candidate = func(string, string) (*Service, error) {
 		next := config
 		next.Gate = &localTextGrantGate{workerTestGate: newWorkerTestGate(), err: gateFailure}
-		s, err := NewService(t.Context(), next)
-		return s, err
+		return NewService(t.Context(), next)
 	}
 	setup.Startup = func(context.Context, bool, string) error { return nil }
 	saved := "previous-profile"
@@ -94,8 +111,7 @@ func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	require.Equal(t, "previous-profile", saved)
 	nextConfig := config
 	setup.Candidate = func(string, string) (*Service, error) {
-		s, err := NewService(t.Context(), nextConfig)
-		return s, err
+		return NewService(t.Context(), nextConfig)
 	}
 	changed := config.Profiles["local-text"]
 	changed.Profile.Rendition = new(*changed.Profile.Rendition)
@@ -105,15 +121,29 @@ func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	require.ErrorIs(t, err, ErrPlanChanged)
 	require.Equal(t, "previous-profile", saved)
 	nextConfig = config
-	startupFailure := errors.New("synthetic startup failure")
+	startupFailure := fmt.Errorf("resolve model example: exit status 1: write /private/model: %s", strings.ToUpper(syscall.ENOSPC.Error()))
 	setup.Startup = func(context.Context, bool, string) error { return startupFailure }
 	_, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
 	require.ErrorIs(t, err, startupFailure)
+	var failure *LocalTextStartupError
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, fmt.Sprintf("Docbank couldn't download or start the model (%s).", syscall.ENOSPC), failure.Summary())
 	require.Equal(t, "previous-profile", saved)
 	for _, request := range service.profileConsentRequests(service.profiles["local-text"]) {
 		_, err := fixture.catalog.AuthorizeProviderOperation(t.Context(), request)
 		require.Error(t, err, "startup failure must leave consent unsaved")
 	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	setup.Startup = func(ctx context.Context, _ bool, model string) error {
+		err := embedassets.DownloadAsset(ctx, server.Client(), t.TempDir(), embedassets.Asset{Name: "model", URL: server.URL}, nil)
+		return fmt.Errorf("resolve model %s: %w", model, err)
+	}
+	_, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, "Docbank couldn't download or start the model (HTTP 403 Forbidden).", failure.Summary())
 	setup.Startup = func(context.Context, bool, string) error { return nil }
 	setup.Save = func(string, string) error { return saveFailure }
 	_, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
@@ -135,12 +165,8 @@ func TestProfilesReportWhatSkipsPDFs(t *testing.T) {
 	fixture := newPublicationFixture(t)
 	plain, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
 	require.NoError(t, err)
-	var portable, embeddings document.ProcessingProfileV1
-	require.NoError(t, json.Unmarshal(workerProcessingProfile(t, plain.Descriptor()).CanonicalProfile, &portable))
-	portable.Rendition.TrustBoundary = string(plain.Descriptor().TrustBoundary)
 	embedder := &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)}
-	require.NoError(t, json.Unmarshal(embeddingWorkerProfile(t, embedder.descriptor).CanonicalProfile, &embeddings))
-	portable.Embeddings = embeddings.Embeddings // "chunk" reads the reader's text; "direct" is sent the file
+	portable := localTextTestProfile(t, plain, embedder)
 	pdfName, pdfProfile, err := NewPDFTextProfile()
 	require.NoError(t, err)
 	unread := portable // no text reader at all
@@ -310,18 +336,13 @@ func newLocalTextMoveSetup(t *testing.T, source *Service, saved *string) *LocalT
 func newLocalTextBackfillFixture(tb testing.TB, renderer document.RenditionProvider, providers ...document.EmbeddingProvider) (publicationFixture, *LocalTextSetup) {
 	tb.Helper()
 	fixture := newPublicationFixture(tb)
-	stored := workerProcessingProfile(tb, renderer.Descriptor())
-	var portable, embeddings document.ProcessingProfileV1
-	require.NoError(tb, json.Unmarshal(stored.CanonicalProfile, &portable))
 	embedder := document.EmbeddingProvider(localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(tb)})
 	if len(providers) != 0 {
 		embedder = providers[0]
 	}
-	descriptor := embedder.Descriptor()
-	require.NoError(tb, json.Unmarshal(embeddingWorkerProfile(tb, descriptor).CanonicalProfile, &embeddings))
-	portable.Embeddings = embeddings.Embeddings[:1]
+	portable := localTextTestProfile(tb, renderer, embedder)
+	portable.Embeddings = portable.Embeddings[:1]
 	portable.Rendition.DiscloseFilename = true
-	portable.Rendition.TrustBoundary = string(renderer.Descriptor().TrustBoundary)
 	service, err := NewService(tb.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: tb.TempDir(),
 		Profiles: map[string]ProfileConfig{"pdf": {Profile: portable, RenditionProvider: renderer,
 			EmbeddingProviders: map[string]document.EmbeddingProvider{"chunk": embedder},
@@ -335,11 +356,7 @@ func newLocalTextBackfillFixture(tb testing.TB, renderer document.RenditionProvi
 
 func TestLocalTextBackfillAfterConsentRenewal(t *testing.T) {
 	t.Parallel()
-	for _, fail := range []bool{false, true} {
-		name := "helper starts"
-		if fail {
-			name = "helper fails to start"
-		}
+	for fail, name := range map[bool]string{false: "helper starts", true: "helper fails to start"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
@@ -354,15 +371,13 @@ func TestLocalTextBackfillAfterConsentRenewal(t *testing.T) {
 				}
 				_, err := setup.Service.RevokeConsent(t.Context())
 				require.NoError(t, err)
-				var startups, failures atomic.Int64
+				var startups atomic.Int64
 				setup.Startup = func(context.Context, bool, string) error {
-					startups.Add(1)
-					if fail {
+					if startups.Add(1) <= 2 && fail {
 						return errors.New("helper needs replacement")
 					}
 					return nil
 				}
-				setup.StartupFailed = func() { failures.Add(1) }
 				active, err := setup.InitializeInherited(t.Context(), true)
 				require.NoError(t, err)
 				require.False(t, active)
@@ -383,16 +398,20 @@ func TestLocalTextBackfillAfterConsentRenewal(t *testing.T) {
 					}
 					time.Sleep(time.Second)
 				}
-				if fail {
-					time.Sleep(time.Minute)
-					synctest.Wait()
-				}
 				require.Equal(t, int64(1), startups.Load())
 				if fail {
-					require.Equal(t, int64(1), failures.Load())
 					pending, err := setup.Pending(t.Context())
 					require.NoError(t, err)
 					require.True(t, pending, "no document may be processed without the helper")
+					for attempt := int64(1); attempt <= 2; attempt++ {
+						time.Sleep(time.Minute - time.Second)
+						synctest.Wait()
+						require.Equal(t, attempt, startups.Load())
+						time.Sleep(time.Second)
+						synctest.Wait()
+						require.Equal(t, attempt+1, startups.Load())
+					}
+					require.Nil(t, setup.skippedStartup)
 				} else {
 					require.False(t, setup.Service.Building())
 				}
@@ -1385,17 +1404,22 @@ func TestLocalTextBuildingGatesNamedSearch(t *testing.T) {
 		request := SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: mode, BindingID: "unknown", AllLive: &store.SearchOptions{}}
 		require.ErrorIs(t, service.ValidateSearch(t.Context(), request), store.ErrNotFound, mode)
 	}
-	for _, mode := range []string{"auto", "hybrid"} {
-		request := SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: mode, AllLive: &store.SearchOptions{}}
-		prepared, err := service.prepareSearch(request, profile)
-		require.NoError(t, err)
-		require.Equal(t, retrieval.ModeLexical, prepared.mode)
-	}
-	request := SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: "semantic", AllLive: &store.SearchOptions{}}
-	require.ErrorIs(t, service.ValidateSearch(t.Context(), request), ErrSemanticUnavailable)
-	service.SetBuilding(false)
-	request.Mode = "hybrid"
+	request := SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: "auto", AllLive: &store.SearchOptions{}}
 	prepared, err := service.prepareSearch(request, profile)
+	require.NoError(t, err)
+	require.Equal(t, retrieval.ModeLexical, prepared.mode)
+	require.False(t, prepared.hybridWhileBuilding)
+	request.Mode = "semantic"
+	err = service.ValidateSearch(t.Context(), request)
+	require.ErrorIs(t, err, ErrSemanticNotReady)
+	require.ErrorIs(t, err, ErrSemanticUnavailable)
+	request.Mode = "hybrid"
+	report, err := service.Search(t.Context(), request)
+	require.NoError(t, err)
+	require.Equal(t, retrieval.ModeLexical, report.ActualMode)
+	require.Contains(t, report.Degradations, retrieval.Degradation("Search by meaning isn't ready. This search used keywords."))
+	service.SetBuilding(false)
+	prepared, err = service.prepareSearch(request, profile)
 	require.NoError(t, err)
 	require.Equal(t, retrieval.ModeHybrid, prepared.mode)
 }
