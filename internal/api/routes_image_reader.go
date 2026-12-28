@@ -8,8 +8,7 @@ import (
 	"go.kenn.io/docbank/internal/processing"
 )
 
-// ImageReaderSource says where the image reader came from. Manager, Provider
-// and Model are empty when no managing app supplied one.
+// ImageReaderSource identifies the destination and the app, if any, that supplied it.
 type ImageReaderSource struct {
 	Manager, Provider, Model string
 }
@@ -28,15 +27,15 @@ type ImageReaderPlan struct {
 }
 
 func registerImageReaderRoutes(api huma.API, d Deps) {
-	registerImageReaderSetup(api, d, d.ImageReader, "/api/v1/processing/image-reader", "ImageReader", "photo descriptions")
-	registerImageReaderSetup(api, d, d.PDFReader, "/api/v1/processing/image-reader/pdf", "PDFReader", "scanned PDF reading")
+	registerImageReaderSetup(api, d, d.ImageReader, d.ImageReaderSource, "/api/v1/processing/image-reader", "ImageReader", "photo descriptions")
+	registerImageReaderSetup(api, d, d.PDFReader, d.PDFReaderSource, "/api/v1/processing/image-reader/pdf", "PDFReader", "scanned PDF reading")
 }
 
-func registerImageReaderSetup(api huma.API, d Deps, setup *processing.ImageReaderSetup, base, name, subject string) {
+func registerImageReaderSetup(api huma.API, d Deps, setup *processing.ImageReaderSetup, reader ImageReaderSource, base, name, subject string) {
 	type output struct{ Body ImageReaderPlan }
 	source := func(plan processing.LocalTextPlan) ImageReaderPlan {
-		return ImageReaderPlan{LocalTextPlan: fromLocalTextPlan(plan), Manager: d.ImageReaderSource.Manager,
-			Provider: d.ImageReaderSource.Provider, Model: d.ImageReaderSource.Model}
+		return ImageReaderPlan{LocalTextPlan: fromLocalTextPlan(plan), Manager: reader.Manager,
+			Provider: reader.Provider, Model: reader.Model}
 	}
 	huma.Register(api, huma.Operation{OperationID: "plan" + name, Method: http.MethodPost, Path: base + "/plans", Summary: "Preview " + subject + " setup"}, func(ctx context.Context, _ *struct{}) (*output, error) {
 		if setup == nil {

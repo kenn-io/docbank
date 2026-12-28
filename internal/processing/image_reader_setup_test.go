@@ -1,12 +1,19 @@
 package processing
 
 import (
+	"bytes"
+	"context"
 	"fmt"
-	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/document/vision"
+	"runtime"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/document/vision"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestImageReaderSetupGrantsConsentForTheReviewedPlan(t *testing.T) {
@@ -47,4 +54,45 @@ func TestImageReaderSetupDescribesPDFScope(t *testing.T) {
 	require.Contains(t, plan.Scope, fmt.Sprintf("first %d", vision.PDFPageLimit))
 	require.Contains(t, plan.Scope, "including ones already here")
 	require.Equal(t, "Adds text from scanned pages", plan.VectorEffect)
+}
+
+func TestPDFReaderRevokeBetweenPages(t *testing.T) {
+	f := newPhotoDescriptionFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	service := f.newVisionServiceWith(t, map[string]string{"scan": "GLM-OCR"}, document.PDFPagesProviderID)
+	setup := ImageReaderSetup{Service: service, Profile: "scan"}
+	plan, err := setup.Plan(ctx)
+	require.NoError(t, err)
+	_, err = setup.Apply(ctx, plan.Fingerprint)
+	require.NoError(t, err)
+	written := mustWriteBlob(t, f.blobs, bytes.NewReader(mediatest.PDFScanPages(2)))
+	run, err := f.catalog.BeginIngest(ctx, "cli", "Synthetic scan")
+	require.NoError(t, err)
+	node, err := f.catalog.IngestFileExact(ctx, run, f.catalog.RootID(), "scan.pdf", written.Hash, written.Size, "application/pdf", "scan.pdf", "", processingBlobPhysical(t, written))
+	require.NoError(t, err)
+	version, err := f.catalog.ContentVersionByID(ctx, node.CurrentVersionID)
+	require.NoError(t, err)
+	profile := service.profiles["scan"]
+	job, _, err := service.enqueuePreparedRendition(ctx, node, version, profile, service.renditionConsentRequest(profile), "", false, nil)
+	require.NoError(t, err)
+	revoked := make(chan error, 1)
+	f.onDescribe = sync.OnceFunc(func() {
+		go func() { _, err := service.RevokeConsent(ctx); revoked <- err }()
+		// Wait until the writer has queued behind the first page.
+		for ctx.Err() == nil && f.catalog.ProviderEgressMu.TryRLock() {
+			f.catalog.ProviderEgressMu.RUnlock()
+			runtime.Gosched()
+		}
+	})
+	runPDFTextWorker(t, service)
+	select {
+	case err := <-revoked:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	_, sent := f.counts()
+	require.Equal(t, 1, sent)
+	assertRenditionOutcome(t, f.catalog, job.ID, processingstore.RenditionJobFailed, processingstore.RenditionFailureConsent)
 }

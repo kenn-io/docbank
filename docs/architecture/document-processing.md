@@ -273,6 +273,17 @@ connected count toward that limit. A scan that outlasts its authorization also
 ends as `failed`. A build that a person asks for, unlike a restart or the
 background scan, reopens a failed scanned PDF job with its attempt count cleared.
 
+Scanned PDF authorization lasts 200 minutes per attempt, allowing ten minutes
+for each of 20 pages. A [dedicated scan reader](../configuration.md#read-scanned-pdfs-with-glm-ocr)
+adds a worker. Turning it on in Settings grants automatic discovery separately
+from the permission to build one file. Docbank checks the scan's original
+grant before each page request, including retries. Revocation waits for the
+current request to finish and stops later pages.
+
+While a scan has a live lease, other queued scans for the same
+descriptor wait so the other worker can describe photos. GLM-OCR returns plain
+text instead of JSON. Both paths apply the same escaping and 16 KiB page limit.
+
 A scanned page whose reply was filtered, unusable, or cut off on all three tries
 is recorded as a `page_unreadable` omission, and the other pages are kept. The
 job fails only if no scanned page gets a usable reply. Any other error ends the

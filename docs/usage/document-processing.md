@@ -996,6 +996,10 @@ scanned pages among the first 20 pages of PDFs, including existing
 PDFs in the vault. This sends those pages as images to the reader and requires
 consent separate from photo descriptions.
 
+You can [use GLM-OCR locally](../configuration.md#read-scanned-pdfs-with-glm-ocr)
+and keep your photo reader. GLM-OCR returns plain text. A dedicated reader
+processes one scan at a time, with up to 200 minutes per attempt.
+
 Docbank skips a scanned page if the reader filters it, answers outside the
 requested format or with more than 16 KiB, or cuts its answer off on all three
 tries. The other pages become searchable. Running `processing build` again reads

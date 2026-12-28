@@ -217,7 +217,7 @@ func (r *PDFTextRunner) targets(ctx context.Context, after string, limit int) ([
 }
 
 func (r *PDFTextRunner) listTargets(ctx context.Context, after string, limit int, includeWaiting bool) ([]processingstore.DocumentSummary, error) {
-	active, err := r.Service.ProfileConsentActive(ctx, r.profileName())
+	active, err := r.Service.readerConsentActive(ctx, r.profileName())
 	if err != nil || !active {
 		return nil, err
 	}
@@ -339,7 +339,7 @@ func (r *PDFTextRunner) process(ctx context.Context, item processingstore.Docume
 
 // UnqueuedPending reports which eligible sources the runner has yet to queue.
 func (r *PDFTextRunner) UnqueuedPending(ctx context.Context) (func(string, int64) bool, error) {
-	active, err := r.Service.ProfileConsentActive(ctx, r.profileName())
+	active, err := r.Service.readerConsentActive(ctx, r.profileName())
 	if err != nil || !active {
 		return nil, err
 	}

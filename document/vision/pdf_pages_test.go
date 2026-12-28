@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"image/color"
+	"image/jpeg"
 	"io"
 	"net"
 	"net/http"
@@ -34,6 +37,79 @@ func textOnlyPDF(pages []string) []byte {
 	}
 	objects[1] = fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", strings.Join(kids, " "), len(pages))
 	return mediatest.PDFObjects("text only", objects)
+}
+
+func TestPDFPagesGLMOCR(t *testing.T) {
+	scan := func(height int) []byte {
+		photo := mediatest.JPEG(510, height, color.White)
+		points := height * 72 / 60
+		content := fmt.Sprintf("q 612 0 0 %d 0 0 cm /Photo Do Q", points)
+		return mediatest.PDFObjects("60 dpi scan", []string{
+			"<< /Type /Catalog /Pages 2 0 R >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 %d] /Resources << /XObject << /Photo 4 0 R >> >> /Contents 5 0 R >>", points),
+			fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width 510 /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length %d >>\nstream\n%s\nendstream", height, len(photo), photo),
+			fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(content), content),
+		})
+	}
+	for _, tc := range []struct {
+		name, model, reply, want string
+		height                   int
+	}{
+		{"plain", "ggml-org/GLM-OCR-GGUF:Q8_0", "  Invoice 48213\n", "Invoice 48213", 660},
+		{"JSON on the page", "zai-org/GLM-OCR", `{"text":"literal"}`, `{"text":"literal"}`, 840},
+		{"blank", "ggml-org/GLM-OCR-GGUF:Q8_0", "", "", 660},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body request
+				if !assert.NoError(t, json.UnmarshalRead(r.Body, &body)) {
+					return
+				}
+				assert.Equal(t, 4096, body.MaxCompletionTokens)
+				parts := body.Messages[0].Content
+				assert.Equal(t, "Text Recognition:", parts[0].Text)
+				encoded := strings.TrimPrefix(parts[1].ImageURL.URL, "data:image/jpeg;base64,")
+				size, err := jpeg.DecodeConfig(base64.NewDecoder(base64.StdEncoding, strings.NewReader(encoded)))
+				assert.NoError(t, err)
+				assert.GreaterOrEqual(t, size.Width, 1020)
+				assert.GreaterOrEqual(t, size.Height, 2*tc.height)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(mediatest.VisionCompletion(tc.reply))
+			}))
+			defer server.Close()
+			p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: tc.model, TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Minute, MaxResponseBytes: 1 << 20}, nil, server.Client())
+			require.NoError(t, err)
+			upload := mediatest.NewUpload(scan(tc.height), document.AuthorizedUploadMetadata{Filename: "test.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+			result, err := document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+			require.NoError(t, err)
+			if tc.want == "" {
+				require.Empty(t, result.Evidence.Units)
+				require.Len(t, result.Evidence.Omissions, 1)
+				require.Equal(t, "no_readable_text", result.Evidence.Omissions[0].Reason)
+				return
+			}
+			require.Len(t, result.Evidence.Units, 1)
+			require.Equal(t, document.EscapeRenditionText(tc.want), result.Evidence.Units[0].Text)
+		})
+	}
+}
+
+func TestPDFPagesMissingContent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		transport := mediatest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			body := `{"choices":[{"message":{"content":null},"finish_reason":"stop"}]}`
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: "http://synthetic.invalid", Model: "GLM-OCR", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Minute, MaxResponseBytes: 1 << 20}, nil, &http.Client{Transport: transport})
+		require.NoError(t, err)
+		upload := mediatest.NewUpload(mediatest.PDFScanPages(1), document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+		_, err = document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+		require.ErrorIs(t, err, errPageUnreadable)
+		require.Equal(t, 3, calls)
+	})
 }
 
 func TestPDFPagesMixed(t *testing.T) {

@@ -19,6 +19,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document/glmocr"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
@@ -37,6 +38,8 @@ type ReaderServer struct {
 	Token       atomic.Value
 	Down        atomic.Bool
 	OnProbe     func()
+	OnPage      func()
+	OnPhoto     func()
 	OnDown      func()
 	Mu          sync.Mutex
 	Pages       [][]byte
@@ -72,11 +75,15 @@ func NewReaderServer(t *testing.T, token, word string) *ReaderServer {
 			answer = "red,blue"
 		} else {
 			reader.Photos.Add(1)
-			if bytes.Contains(body, []byte("Transcribe the visible text")) && reader.FailPages.Add(-1) >= 0 {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-			if bytes.Contains(body, []byte("Transcribe the visible text")) {
+			plain := bytes.Contains(body, []byte(glmocr.LlamaPrompt))
+			if plain || bytes.Contains(body, []byte("Transcribe the visible text")) {
+				if reader.OnPage != nil {
+					reader.OnPage()
+				}
+				if reader.FailPages.Add(-1) >= 0 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
 				var request struct {
 					Messages []struct {
 						Content []struct {
@@ -110,6 +117,11 @@ func NewReaderServer(t *testing.T, token, word string) *ReaderServer {
 					reader.Mu.Unlock()
 					if known {
 						answer = pageReply
+					} else if plain {
+						answer = word
+						if pageCount == 1 {
+							answer = "first page"
+						}
 					} else if pageCount == 1 {
 						answer = `{"text":"first page"}`
 					} else {
@@ -118,6 +130,9 @@ func NewReaderServer(t *testing.T, token, word string) *ReaderServer {
 				}
 			} else {
 				assertSmallImage(t, body)
+				if reader.OnPhoto != nil {
+					reader.OnPhoto()
+				}
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")

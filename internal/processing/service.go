@@ -37,6 +37,7 @@ import (
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/document/pdftext"
 	"go.kenn.io/docbank/document/upload"
+	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/corestore"
@@ -3000,7 +3001,11 @@ func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *
 func (execution *providerExecution) openAuthorization(clock func() time.Time) {
 	authorizedAt := clock().UTC()
 	execution.Authorization.AuthorizedAt = authorizedAt.Format(timestampForm)
-	execution.Authorization.ExpiresAt = authorizedAt.Add(10 * time.Minute).Format(timestampForm)
+	lifetime := 10 * time.Minute
+	if execution.Authorization.ProviderID == document.PDFPagesProviderID {
+		lifetime = vision.PDFPageLimit * vision.MaxRequestTimeout
+	}
+	execution.Authorization.ExpiresAt = authorizedAt.Add(lifetime).Format(timestampForm)
 }
 
 // newProviderExecution holds what every input kind's execution shares: the

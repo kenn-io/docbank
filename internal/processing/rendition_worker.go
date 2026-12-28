@@ -61,11 +61,12 @@ var ErrRenditionRuntimeStale = errors.New("rendition runtime is no longer config
 // RenditionRuntimeRegistry resolves immutable descriptor fingerprints without
 // adding provider enumerations or provider-specific state to SQLite.
 type RenditionRuntimeRegistry struct {
-	mu       sync.RWMutex
-	runtimes map[string]RenditionRuntime
-	ready    chan struct{}
-	sealed   bool
-	others   processingstore.RenditionServers // descriptors of the service this one runs beside
+	ScanReader string // Descriptor fingerprint set at startup for a dedicated PDF reader.
+	mu         sync.RWMutex
+	runtimes   map[string]RenditionRuntime
+	ready      chan struct{}
+	sealed     bool
+	others     processingstore.RenditionServers // descriptors of the service this one runs beside
 }
 
 // NewRenditionRuntimeRegistry returns an empty process-local registry.
@@ -166,7 +167,12 @@ func (registry *RenditionRuntimeRegistry) servers() processingstore.RenditionSer
 	defer registry.mu.RUnlock()
 	servers := maps.Clone(registry.others)
 	for fingerprint := range registry.runtimes {
-		servers[fingerprint] = true
+		if servers[fingerprint] == 0 {
+			servers[fingerprint] = processingstore.ConfiguredServer
+		}
+	}
+	if registry.ScanReader != "" {
+		servers[registry.ScanReader] = processingstore.ScanReader
 	}
 	return servers
 }
@@ -225,6 +231,7 @@ type RenditionMutationGate interface {
 }
 
 type renditionWorkerCatalog interface {
+	BeginPDFPageEgress(ctx context.Context, prior processingstore.ProviderOperationAuthorization) (*processingstore.ProviderEgressFence, error)
 	ClaimNextRenditionJob(ctx context.Context, owner string, at time.Time, lease time.Duration,
 		servers processingstore.RenditionServers) (
 		processingstore.RenditionJobClaim, bool, error)
@@ -533,6 +540,7 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 	var execution RenditionExecution
 	var snapshot document.RenditionExecutionSnapshotV1
 	var egressFence *processingstore.ProviderEgressFence
+	var snapshots []document.RenditionExecutionSnapshotV1
 	var durableResume atomic.Bool
 	// A photo description has no side effects, so asking again is always safe and
 	// an unclear outcome retries instead of waiting for an operator.
@@ -568,16 +576,6 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 			EvidencePolicy: evidencePolicy, RenditionPolicy: renditionPolicy,
 		}
 		durableResume.Store(true)
-		if err := worker.mutate(ctx, func() error {
-			return worker.retryCatalog(ctx, func() error {
-				_, fence, beginErr := worker.catalog.BeginRenditionProviderEgress(
-					ctx, claim, work.Waiter.ID, worker.clock().UTC())
-				egressFence = fence
-				return beginErr
-			})
-		}); err != nil {
-			return true, worker.classifyAuthorityError(ctx, claim, err)
-		}
 	} else {
 		var err error
 		prepareWork := renditionProviderRuntimeWork(work)
@@ -627,16 +625,11 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 		// The sealed canonical copy is the sole authorization used for both
 		// the first provider call and any later durable resume.
 		execution.Authorization = snapshot.Authorization
-		if err := worker.mutate(ctx, func() error {
-			return worker.retryCatalog(ctx, func() error {
-				_, fence, beginErr := worker.catalog.BeginRenditionProviderEgress(
-					ctx, claim, work.Waiter.ID, worker.clock().UTC(), snapshot)
-				egressFence = fence
-				return beginErr
-			})
-		}); err != nil {
-			return true, worker.classifyAuthorityError(ctx, claim, err)
-		}
+		snapshots = append(snapshots, snapshot)
+	}
+	ctx, egressFence, err = worker.beginEgress(ctx, claim, work, snapshots...)
+	if err != nil {
+		return true, worker.classifyAuthorityError(ctx, claim, err)
 	}
 	defer egressFence.Close()
 	execution.Provider = renditionProviderWithEgressFence(execution.Provider, egressFence)
@@ -667,6 +660,9 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 			ctx, execution.Provider, execution.Upload, execution.Authorization, nil, checkpoint)
 	}
 	if err != nil {
+		if errors.Is(err, processingstore.ErrProcessingConsentRequired) || errors.Is(err, processingstore.ErrProcessingConsentExpired) || errors.Is(err, processingstore.ErrProcessingConsentRevoked) {
+			return true, worker.classifyAuthorityError(ctx, claim, err)
+		}
 		if execution.providerFailed != nil {
 			execution.providerFailed()
 		}
@@ -763,6 +759,30 @@ func (worker *RenditionWorker) keepLease(
 		})
 		return leaseErr
 	}
+}
+
+func (worker *RenditionWorker) beginEgress(ctx context.Context, claim processingstore.RenditionJobClaim, work processingstore.RenditionJobWork, snapshots ...document.RenditionExecutionSnapshotV1) (context.Context, *processingstore.ProviderEgressFence, error) {
+	var grant processingstore.ProviderOperationAuthorization
+	var fence *processingstore.ProviderEgressFence
+	err := worker.mutate(ctx, func() error {
+		return worker.retryCatalog(ctx, func() error {
+			var beginErr error
+			grant, fence, beginErr = worker.catalog.BeginRenditionProviderEgress(ctx, claim, work.Waiter.ID, worker.clock().UTC(), snapshots...)
+			return beginErr
+		})
+	})
+	if err != nil || work.ExecutionIdentity.Authorization.ProviderID != document.PDFPagesProviderID {
+		return ctx, fence, err
+	}
+	fence.Close()
+	ctx = vision.WithPDFPageEgress(ctx, func(ctx context.Context) (func(), error) {
+		page, err := worker.catalog.BeginPDFPageEgress(ctx, grant)
+		if err != nil {
+			return nil, err
+		}
+		return page.Close, nil
+	})
+	return ctx, nil, nil
 }
 
 func (worker *RenditionWorker) mutate(ctx context.Context, operation func() error) error {

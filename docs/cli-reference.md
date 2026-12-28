@@ -1690,7 +1690,8 @@ docbank processing status <job-id> [--json]
 `vision-fingerprints` prints the descriptor and disclosure fingerprints for a
 vision profile. It runs locally without a daemon or provider credential.
 `--task` defaults to `compatible-vision.describe-v1`; use
-`compatible-vision.detect-faces-v1` for automatic face detection or
+`compatible-vision.pdf-pages-v1` for [scanned PDFs](configuration.md#read-scanned-pdfs-with-glm-ocr),
+`compatible-vision.detect-faces-v1` for automatic face detection, or
 `compatible-vision.understand-v1` for searchable image interpretations. See
 [Photo descriptions](configuration.md#photo-descriptions) and
 [Automatic face detection](configuration.md#automatic-face-detection).

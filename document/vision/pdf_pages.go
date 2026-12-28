@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/glmocr"
 	"go.kenn.io/docbank/document/internal/providerutil"
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/pdfproduction"
@@ -106,8 +107,32 @@ func pdfPageError(operation *providerutil.Operation, message string, err error) 
 	return provider.Classified(code, message, err)
 }
 
+type pdfPageEgressKey struct{}
+
+// WithPDFPageEgress lets the worker check the original grant before each
+// request, including retries, without holding up revocation between pages.
+func WithPDFPageEgress(ctx context.Context, begin func(context.Context) (func(), error)) context.Context {
+	return context.WithValue(ctx, pdfPageEgressKey{}, begin)
+}
+
+func (p *Provider) requestPDFPage(ctx context.Context, image []byte, expiresAt string) ([]byte, error) {
+	if begin, ok := ctx.Value(pdfPageEgressKey{}).(func(context.Context) (func(), error)); ok {
+		release, err := begin(ctx)
+		if err != nil {
+			return nil, provider.Classified(document.RenditionErrorPolicyRejected, "PDF page authorization failed", err)
+		}
+		defer release()
+	}
+	return p.describe(ctx, image, "image/jpeg", p.prompt, p.tokens, expiresAt)
+}
+
 func (p *Provider) transcribePDFPage(ctx context.Context, operation *providerutil.Operation, data []byte, index int, expiresAt string, usage *document.RenditionUsage) (string, error) {
-	image, err := pdfproduction.RenderPDFPage(ctx, data, index, 5000, 1600)
+	plainText := p.prompt == glmocr.LlamaPrompt
+	maxEdge := 1600
+	if plainText {
+		maxEdge = 2048
+	}
+	image, err := pdfproduction.RenderPDFPage(ctx, data, index, 5000, maxEdge)
 	if err != nil {
 		return "", pdfPageError(operation, "render PDF page", err)
 	}
@@ -120,7 +145,7 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 			return "", err
 		}
 		usage.Requests++
-		raw, err = p.describe(ctx, image, "image/jpeg", p.prompt, p.tokens, expiresAt)
+		raw, err = p.requestPDFPage(ctx, image, expiresAt)
 		if err == nil {
 			break
 		}
@@ -154,14 +179,18 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 		}
 		return "", err
 	}
-	var reply struct {
-		Text *string `json:"text"`
+	page := string(raw)
+	if !plainText {
+		var reply struct {
+			Text *string `json:"text"`
+		}
+		decoder := firstObjectDecoder(raw)
+		if decoder == nil || json.UnmarshalDecode(decoder, &reply) != nil || reply.Text == nil {
+			return "", provider.Classified(document.RenditionErrorMalformedEvidence, "invalid PDF page response", errPageUnreadable)
+		}
+		page = *reply.Text
 	}
-	decoder := firstObjectDecoder(raw)
-	if decoder == nil || json.UnmarshalDecode(decoder, &reply) != nil || reply.Text == nil {
-		return "", provider.Classified(document.RenditionErrorMalformedEvidence, "invalid PDF page response", errPageUnreadable)
-	}
-	text := document.EscapeRenditionText(document.StripUnsafeControlCharacters(strings.TrimSpace(*reply.Text)))
+	text := document.EscapeRenditionText(document.StripUnsafeControlCharacters(strings.TrimSpace(page)))
 	if len(text) > 16<<10 {
 		return "", provider.Classified(document.RenditionErrorMalformedEvidence, "PDF page response exceeds limit", errPageUnreadable)
 	}

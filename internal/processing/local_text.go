@@ -917,7 +917,11 @@ func (s *Service) ProfileConsentActive(ctx context.Context, name string) (bool, 
 	if !ok {
 		return false, nil
 	}
-	for _, request := range s.profileConsentRequests(profile) {
+	return s.consentRequestsActive(ctx, s.profileConsentRequests(profile))
+}
+
+func (s *Service) consentRequestsActive(ctx context.Context, requests []processingstore.ProviderOperationAuthorizationRequest) (bool, error) {
+	for _, request := range requests {
 		_, err := s.catalog.AuthorizeProviderOperation(ctx, request)
 		state, err := processingConsentState(err)
 		if err != nil {

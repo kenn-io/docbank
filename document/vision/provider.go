@@ -23,6 +23,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/glmocr"
 	"go.kenn.io/docbank/document/internal/providerutil"
 	"go.kenn.io/docbank/internal/recordtime"
 )
@@ -76,6 +77,9 @@ type Provider struct {
 	tokens     int
 	credential providerutil.Credential
 }
+
+// IsGLMOCR reports whether a scanned-page model uses plain text.
+func IsGLMOCR(model string) bool { return strings.Contains(strings.ToLower(model), "glm-ocr") }
 
 // taskPrompt selects a task's prompt and completion budget. Detection output grows with each face.
 func taskPrompt(id string) (string, int, error) {
@@ -153,9 +157,19 @@ func New(profile Profile, secrets providerutil.SecretResolver, client *http.Clie
 	}
 	copyClient := *client
 	copyClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	text, tokens, _ := taskPrompt(profile.DescriptorID)
+	text, tokens := profile.requestPrompt()
 	return &Provider{prompt: text, tokens: tokens, profile: profile, descriptor: descriptor, http: &copyClient, credential: credential}, nil
 }
+
+// Select the model-specific request without invalidating existing profile bindings.
+func (profile Profile) requestPrompt() (string, int) {
+	if profile.DescriptorID == document.PDFPagesProviderID && IsGLMOCR(profile.Model) {
+		return glmocr.LlamaPrompt, glmocr.LlamaMaxTokens
+	}
+	text, tokens, _ := taskPrompt(profile.DescriptorID)
+	return text, tokens
+}
+
 func (p *Provider) Descriptor() document.RenditionDescriptor {
 	return providerutil.CloneDescriptor(p.descriptor)
 }
@@ -180,7 +194,7 @@ type request struct {
 type response struct {
 	Choices []struct {
 		Message struct {
-			Content string `json:"content"`
+			Content *string `json:"content"`
 		} `json:"message"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
@@ -238,7 +252,11 @@ func (p *Provider) describe(ctx context.Context, data []byte, mediaType, text st
 		}
 		return nil, provider.Classified(document.RenditionErrorTransient, "vision response is incomplete", cause)
 	}
-	return []byte(decoded.Choices[0].Message.Content), nil
+	content := decoded.Choices[0].Message.Content
+	if content == nil {
+		return nil, provider.Classified(document.RenditionErrorTransient, "vision response has no content", errPageUnreadable)
+	}
+	return []byte(*content), nil
 }
 
 // Parse cleans a reply field by field. A caption, tag, or visible text that is
