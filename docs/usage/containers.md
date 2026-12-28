@@ -92,7 +92,8 @@ Run these steps from `deploy/compose`:
    ```
 
    The inbox path cannot contain a single quote or end with a backslash. Make
-   sure container UID `1000` can also read `deploy/compose/config.toml`.
+   sure container UID `1000` can also read `deploy/compose/config.toml` and, if
+   you use the HTTPS proxy, `deploy/compose/Caddyfile`.
 
 2. Grant the container's mapped host UID read and directory access to the inbox.
 
