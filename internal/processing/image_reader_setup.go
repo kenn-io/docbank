@@ -8,7 +8,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/vision"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 // ImageReaderSetup reviews and grants consent for the image reader a managing
@@ -25,7 +25,7 @@ func (setup *ImageReaderSetup) Plan(ctx context.Context) (LocalTextPlan, error) 
 	if !ok {
 		return LocalTextPlan{}, ErrProfileNotConfigured
 	}
-	operation, err := setup.Service.planForSource(ctx, Selector{Profile: setup.Profile}, store.Node{}, store.ContentVersion{}, profile)
+	operation, err := setup.Service.planForSource(ctx, Selector{Profile: setup.Profile}, corestore.Node{}, corestore.ContentVersion{}, profile)
 	if err != nil {
 		return LocalTextPlan{}, err
 	}

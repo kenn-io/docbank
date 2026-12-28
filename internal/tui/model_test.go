@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/telemetry"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
@@ -1095,7 +1095,7 @@ func TestHistoryPathsRemainTerminalSafe(t *testing.T) {
 
 func TestModelReportsUnauditedNodePlainly(t *testing.T) {
 	backend := newFakeBackend()
-	backend.historyErr = store.ErrAuditNotEnrolled
+	backend.historyErr = corestore.ErrAuditNotEnrolled
 	model := newTestModel(t, backend)
 	model.width, model.height = 100, 20
 	model = loadRoot(t, model)

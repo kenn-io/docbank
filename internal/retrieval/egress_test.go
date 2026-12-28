@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -27,14 +28,14 @@ func TestProviderStagesHoldConsentThroughExecution(t *testing.T) {
 					t.Cleanup(func() { require.NoError(t, catalog.Close()) })
 					_, err = catalog.CreateFile(t.Context(), catalog.RootID(), "needle.txt", strings.Repeat("a", 64), 1, "text/plain")
 					require.NoError(t, err)
-					request := store.ProviderOperationAuthorizationRequest{
+					request := processingstore.ProviderOperationAuthorizationRequest{
 						Principal: "search-user", Scope: "search", ProfileFingerprint: strings.Repeat("b", 64),
 						DisclosureFingerprint: strings.Repeat("c", 64), InputClasses: []string{"query_text"},
 					}
 					if stage == ProviderStageReranking {
 						request.InputClasses = []string{"query_text_and_excerpt"}
 					}
-					_, err = catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{
+					_, err = catalog.GrantConsent(t.Context(), processingstore.ProcessingConsentGrantRequest{
 						Principal: request.Principal, Scope: request.Scope, ProfileFingerprint: request.ProfileFingerprint,
 						DisclosureFingerprint: request.DisclosureFingerprint, InputClasses: request.InputClasses,
 					})
@@ -69,7 +70,7 @@ func TestProviderStagesHoldConsentThroughExecution(t *testing.T) {
 					<-authorized
 					revoked := make(chan error, 1)
 					go func() {
-						_, err := catalog.RevokeConsent(t.Context(), store.ProcessingConsentRevocationRequest{Principal: request.Principal, Scope: request.Scope})
+						_, err := catalog.RevokeConsent(t.Context(), processingstore.ProcessingConsentRevocationRequest{Principal: request.Principal, Scope: request.Scope})
 						revoked <- err
 					}()
 					synctest.Wait()
@@ -104,7 +105,7 @@ func TestProviderStagesHoldConsentThroughExecution(t *testing.T) {
 
 type consentStageAuthorizer struct {
 	catalog        *store.Store
-	request        store.ProviderOperationAuthorizationRequest
+	request        processingstore.ProviderOperationAuthorizationRequest
 	afterAuthorize func()
 }
 

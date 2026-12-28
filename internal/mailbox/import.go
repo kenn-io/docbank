@@ -10,11 +10,12 @@ import (
 
 	"github.com/cenkalti/backoff/v7"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
-func (s *Service) sourceEntries(ctx context.Context, c store.MailboxContainer) ([]Entry, *ChunkReaderAt, error) {
+func (s *Service) sourceEntries(ctx context.Context, c productionstore.MailboxContainer) ([]Entry, *ChunkReaderAt, error) {
 	r, err := s.ReaderAt(ctx, c)
 	if err != nil {
 		return nil, nil, err
@@ -24,13 +25,13 @@ func (s *Service) sourceEntries(ctx context.Context, c store.MailboxContainer) (
 		return entries, r, err
 	}
 	if c.Format != "mbox" || c.Size > 50<<30 {
-		return nil, nil, store.ErrMailboxLimit
+		return nil, nil, productionstore.ErrMailboxLimit
 	}
 	return []Entry{{Index: 0, Name: "source.mbox", SHA256: c.SHA256, Size: c.Size}}, r, nil
 }
 func openEntry(ctx context.Context, e Entry, r *ChunkReaderAt, offset int64) (io.ReadCloser, error) {
 	if offset < 0 || offset > e.Size {
-		return nil, store.ErrMailboxConflict
+		return nil, corestore.ErrMailboxConflict
 	}
 	if e.File != nil {
 		stream, err := e.File.Open()
@@ -46,12 +47,12 @@ func openEntry(ctx context.Context, e Entry, r *ChunkReaderAt, offset int64) (io
 	}
 	return io.NopCloser(contextReader{ctx, io.NewSectionReader(r, offset, e.Size-offset)}), nil
 }
-func (s *Service) RunJob(ctx context.Context, j store.MailboxJob) error {
-	return s.runJob(ctx, j, store.MailboxSegmentMessages)
+func (s *Service) RunJob(ctx context.Context, j productionstore.MailboxJob) error {
+	return s.runJob(ctx, j, productionstore.MailboxSegmentMessages)
 }
-func (s *Service) runJob(ctx context.Context, j store.MailboxJob, segmentMessages int64) (retErr error) {
-	if segmentMessages < 1 || segmentMessages > store.MailboxSegmentMessages {
-		return store.ErrMailboxLimit
+func (s *Service) runJob(ctx context.Context, j productionstore.MailboxJob, segmentMessages int64) (retErr error) {
+	if segmentMessages < 1 || segmentMessages > productionstore.MailboxSegmentMessages {
+		return productionstore.ErrMailboxLimit
 	}
 	defer func() {
 		if retErr != nil && ctx.Err() == nil {
@@ -63,7 +64,7 @@ func (s *Service) runJob(ctx context.Context, j store.MailboxJob, segmentMessage
 		return err
 	}
 	if c.SHA256 != j.ContainerSHA256 {
-		return store.ErrMailboxConflict
+		return corestore.ErrMailboxConflict
 	}
 	if err = j.Settings.ValidateContinuation(); err != nil {
 		return err
@@ -86,7 +87,7 @@ func (s *Service) runJob(ctx context.Context, j store.MailboxJob, segmentMessage
 			}
 		} else {
 			if len(j.EntryHashes) != len(entries) {
-				return store.ErrMailboxConflict
+				return corestore.ErrMailboxConflict
 			}
 			for i := range entries {
 				entries[i].SHA256 = j.EntryHashes[i]
@@ -99,7 +100,7 @@ func (s *Service) runJob(ctx context.Context, j store.MailboxJob, segmentMessage
 	}
 	archive := "mailbox:" + j.CollectionID
 	if err = s.mutate(ctx, func() error {
-		return s.Store.RegisterMailboxArchive(ctx, store.MailboxArchive{ID: archive, Owner: j.Owner, Description: "Explicit mailbox archive import"})
+		return s.Store.RegisterMailboxArchive(ctx, productionstore.MailboxArchive{ID: archive, Owner: j.Owner, Description: "Explicit mailbox archive import"})
 	}); err != nil {
 		return err
 	}
@@ -140,7 +141,7 @@ func (s *Service) runJob(ctx context.Context, j store.MailboxJob, segmentMessage
 					return false, err
 				}
 				if current.State != "running" || current.Claim != j.Claim {
-					return false, store.ErrMailboxConflict
+					return false, corestore.ErrMailboxConflict
 				}
 				// The unscanned tail remains explicit. Continuation may discover EOF.
 				if current.Checkpoint-j.SegmentStart >= segmentMessages {
@@ -182,15 +183,15 @@ func (s *Service) runJob(ctx context.Context, j store.MailboxJob, segmentMessage
 	return s.finishJob(ctx, j, state, reason, true)
 }
 
-func (s *Service) importOccurrence(ctx context.Context, j store.MailboxJob, entry Entry, m *Message, ordinal int64, settings string) (retErr error) {
+func (s *Service) importOccurrence(ctx context.Context, j productionstore.MailboxJob, entry Entry, m *Message, ordinal int64, settings string) (retErr error) {
 	defer func() { retErr = errors.Join(retErr, m.Close()) }()
-	location := store.MailboxLocation{ContainerID: j.ContainerID, Entry: entry.Name, EntryIndex: entry.Index, EntrySHA256: entry.SHA256, Sequence: m.Sequence, Start: m.Start, End: m.End, Separator: m.Separator, RawSHA256: m.RawSHA256, EMLSHA256: m.EMLSHA256, EMLSize: m.EMLSize, Labels: []string{}}
-	o := store.MailboxOccurrence{JobID: j.ID, Ordinal: ordinal, Location: location, Outcome: "rejected", Reason: m.Rejection}
+	location := productionstore.MailboxLocation{ContainerID: j.ContainerID, Entry: entry.Name, EntryIndex: entry.Index, EntrySHA256: entry.SHA256, Sequence: m.Sequence, Start: m.Start, End: m.End, Separator: m.Separator, RawSHA256: m.RawSHA256, EMLSHA256: m.EMLSHA256, EMLSize: m.EMLSize, Labels: []string{}}
+	o := productionstore.MailboxOccurrence{JobID: j.ID, Ordinal: ordinal, Location: location, Outcome: "rejected", Reason: m.Rejection}
 	if err := s.mutate(ctx, func() error { return s.Store.StartMailboxOccurrence(ctx, j.ID, j.Claim, o) }); err != nil {
 		return err
 	}
 	if m.Rejection == "" {
-		request := store.MailboxTransferRequest{ArchiveID: "mailbox:" + j.CollectionID, Reference: fmt.Sprintf("%d:%d", entry.Index, m.Sequence), SHA256: m.EMLSHA256, Size: m.EMLSize, Settings: settings, DestinationID: j.Settings.DestinationID, Name: "message.eml"}
+		request := productionstore.MailboxTransferRequest{ArchiveID: "mailbox:" + j.CollectionID, Reference: fmt.Sprintf("%d:%d", entry.Index, m.Sequence), SHA256: m.EMLSHA256, Size: m.EMLSize, Settings: settings, DestinationID: j.Settings.DestinationID, Name: "message.eml"}
 		_, err := s.transferSource(ctx, j.Owner, j.IngestRun(), request, m.EML, &location, &occurrenceCommit{job: j, occurrence: o})
 		if !errors.Is(err, ErrRejected) {
 			return err
@@ -200,31 +201,31 @@ func (s *Service) importOccurrence(ctx context.Context, j store.MailboxJob, entr
 	return s.mutate(ctx, func() error { return s.Store.CommitMailboxOccurrence(ctx, j.ID, j.Claim, o, nil) })
 }
 
-func (s *Service) resumeCheckpoint(ctx context.Context, j store.MailboxJob, c store.MailboxContainer, entries []Entry) (store.MailboxLocation, error) {
+func (s *Service) resumeCheckpoint(ctx context.Context, j productionstore.MailboxJob, c productionstore.MailboxContainer, entries []Entry) (productionstore.MailboxLocation, error) {
 	if j.Checkpoint == 0 {
-		return store.MailboxLocation{}, nil
+		return productionstore.MailboxLocation{}, nil
 	}
 	previous, err := s.Store.MailboxOccurrences(ctx, j.Owner, j.ID, j.Checkpoint-1, 1)
 	if err != nil {
-		return store.MailboxLocation{}, err
+		return productionstore.MailboxLocation{}, err
 	}
 	if len(previous) != 1 || previous[0].Ordinal != j.Checkpoint {
-		return store.MailboxLocation{}, store.ErrMailboxConflict
+		return productionstore.MailboxLocation{}, corestore.ErrMailboxConflict
 	}
 	location := previous[0].Location
 	if location.ContainerID != c.ID || location.Sequence < 1 || location.Start < 0 || location.End <= location.Start {
-		return store.MailboxLocation{}, store.ErrMailboxConflict
+		return productionstore.MailboxLocation{}, corestore.ErrMailboxConflict
 	}
 	for _, entry := range entries {
 		if location.EntryIndex != entry.Index {
 			continue
 		}
 		if location.Entry != entry.Name || location.EntrySHA256 != entry.SHA256 || location.End > entry.Size {
-			return store.MailboxLocation{}, store.ErrMailboxConflict
+			return productionstore.MailboxLocation{}, corestore.ErrMailboxConflict
 		}
 		return location, nil
 	}
-	return store.MailboxLocation{}, store.ErrMailboxConflict
+	return productionstore.MailboxLocation{}, corestore.ErrMailboxConflict
 }
 
 // RunWorker belongs to the daemon supervisor. At most two workers claim work;
@@ -240,7 +241,7 @@ func (s *Service) RunWorker(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		var j store.MailboxJob
+		var j productionstore.MailboxJob
 		err := s.mutate(ctx, func() error { var err error; j, err = s.Store.ClaimMailboxJob(ctx); return err })
 		if err == nil {
 			if err = s.runCancelableJob(ctx, j); err != nil && ctx.Err() == nil {
@@ -253,10 +254,10 @@ func (s *Service) RunWorker(ctx context.Context) error {
 			found = true
 			continue
 		}
-		if !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrMailboxLimit) && !s.Store.RenditionJobErrorRetryable(err) {
+		if !errors.Is(err, corestore.ErrNotFound) && !errors.Is(err, productionstore.ErrMailboxLimit) && !s.Store.RenditionJobErrorRetryable(err) {
 			return err
 		}
-		found = found || !errors.Is(err, store.ErrNotFound)
+		found = found || !errors.Is(err, corestore.ErrNotFound)
 		settle, resume := jobs.Park(ctx, found)
 		select {
 		case <-ctx.Done():
@@ -269,7 +270,7 @@ func (s *Service) RunWorker(ctx context.Context) error {
 		found = false
 	}
 }
-func (s *Service) runCancelableJob(ctx context.Context, j store.MailboxJob) error {
+func (s *Service) runCancelableJob(ctx context.Context, j productionstore.MailboxJob) error {
 	jobs.ReportBusy(ctx, true)
 	defer jobs.ReportBusy(ctx, false)
 	parent := ctx
@@ -291,7 +292,7 @@ func (s *Service) runCancelableJob(ctx context.Context, j store.MailboxJob) erro
 				}
 				if err != nil || current.State != "running" || current.Claim != j.Claim {
 					if err == nil {
-						err = store.ErrMailboxConflict
+						err = corestore.ErrMailboxConflict
 					}
 					cancel(err)
 					return
@@ -309,11 +310,11 @@ func (s *Service) runCancelableJob(ctx context.Context, j store.MailboxJob) erro
 	return err
 }
 
-func (s *Service) finishJob(ctx context.Context, j store.MailboxJob, state, reason string, tail bool) error {
+func (s *Service) finishJob(ctx context.Context, j productionstore.MailboxJob, state, reason string, tail bool) error {
 	return s.mutate(ctx, func() error { return s.Store.FinishMailboxJob(ctx, j.ID, j.Claim, state, reason, tail) })
 }
 
-func (s *Service) failJob(ctx context.Context, j store.MailboxJob, cause error) error {
+func (s *Service) failJob(ctx context.Context, j productionstore.MailboxJob, cause error) error {
 	reason := cause.Error()
 	if len(reason) > 4096 {
 		reason = "mailbox import failed"
@@ -327,7 +328,7 @@ func (s *Service) failJob(ctx context.Context, j store.MailboxJob, cause error) 
 			}
 			err = s.finishJob(ctx, j, state, reason, false)
 		}
-		if err == nil || errors.Is(err, store.ErrMailboxConflict) {
+		if err == nil || errors.Is(err, corestore.ErrMailboxConflict) {
 			return struct{}{}, nil
 		}
 		if !s.Store.RenditionJobErrorRetryable(err) {

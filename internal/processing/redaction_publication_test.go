@@ -8,9 +8,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/redaction"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/redactiontest"
-	"go.kenn.io/docbank/internal/store"
 )
 
 //nolint:paralleltest // Qualified renderer accounts for whole-process memory.
@@ -31,7 +31,7 @@ func TestNumberedRedactionPublication(t *testing.T) {
 	// A failed attempt must leave the reservation usable from its retained source.
 	_, err = f.service.PublishNumberedPDF(t.Context(), request, nil)
 	require.ErrorIs(t, err, ErrRedactionPreparationUnavailable)
-	mustTrash(t, f.catalog, f.request.Selection.NodeID, store.UnconditionalRev)
+	mustTrash(t, f.catalog, f.request.Selection.NodeID, corestore.UnconditionalRev)
 	_, err = f.catalog.TrashEmpty(t.Context(), 0, true)
 	require.NoError(t, err)
 	reader, err := f.service.AcquireRedactionPreview(t.Context(), "alice", preview.ID, "text", 0)

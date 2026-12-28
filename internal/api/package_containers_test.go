@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestPackageContainerHTTPUploadAndSeal(t *testing.T) {
@@ -43,7 +43,7 @@ func TestPackageContainerHTTPUploadAndSeal(t *testing.T) {
 	require.Equal(t, "sealed", container.State)
 	stored, err := db.MailboxContainer(t.Context(), "vault:"+db.VaultID(), "pkg-1")
 	require.NoError(t, err)
-	require.Equal(t, store.MailboxChunk{Index: 0, SHA256: digest, Size: int64(len(raw))}, stored.Chunks[0])
+	require.Equal(t, productionstore.MailboxChunk{Index: 0, SHA256: digest, Size: int64(len(raw))}, stored.Chunks[0])
 	got := srv.get(t, "/api/v1/packages/containers/pkg-1")
 	require.Equal(t, http.StatusOK, got.Code)
 	require.JSONEq(t, sealed.Body.String(), got.Body.String())

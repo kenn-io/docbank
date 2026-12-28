@@ -21,7 +21,7 @@ import (
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/transform"
 
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
@@ -37,7 +37,7 @@ const (
 )
 
 // Source is one catalog-authorized active sanitized-Markdown artifact.
-type Source = store.QMDExportSource
+type Source = processingstore.QMDExportSource
 
 // Entry maps one QMD URI back to exact Docbank authority.
 type Entry struct {

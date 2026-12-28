@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/daemonserver"
 	"go.kenn.io/docbank/internal/daemonservertest"
@@ -27,7 +28,6 @@ import (
 	"go.kenn.io/docbank/internal/packagetest"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/recordtime"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/sqlite"
 	"go.kenn.io/kit/safefileio"
 )
@@ -370,7 +370,7 @@ func TestPDFReaderRetriesSucceedAfterBackoff(t *testing.T) {
 	advancePDFRetry(t, 10*time.Second)
 	require.EqualValues(t, 8, provider.Photos.Load())
 	stop()
-	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
+	db, err := corestore.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	var attempts int
@@ -389,7 +389,7 @@ func TestPDFReaderExhaustedRetriesStayTerminal(t *testing.T) {
 	advancePDFRetry(t, time.Minute)
 	require.EqualValues(t, 9, provider.Photos.Load())
 	stop()
-	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
+	db, err := corestore.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
 	require.NoError(t, err)
 	var state string
 	var attempts, heads int

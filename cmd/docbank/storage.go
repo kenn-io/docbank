@@ -12,8 +12,8 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -709,5 +709,5 @@ func selectBlobStore(stores []api.BlobStore, selector string) (api.BlobStore, er
 			return item, nil
 		}
 	}
-	return api.BlobStore{}, fmt.Errorf("blob store %q: %w", selector, store.ErrNotFound)
+	return api.BlobStore{}, fmt.Errorf("blob store %q: %w", selector, corestore.ErrNotFound)
 }

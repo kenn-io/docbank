@@ -7,9 +7,9 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func registerRedactionPreparationRoute(api huma.API, d Deps) {
@@ -72,9 +72,9 @@ func redactionPreparationProblem(ctx context.Context, err error) *Error {
 		return NewError(503, "redaction_preparation_memory", "daemon memory is above the renderer ceiling; retry when the daemon is quieter")
 	case errors.Is(err, context.DeadlineExceeded):
 		return NewError(503, "redaction_preparation_worker_timeout", "native PDF inspection worker timed out")
-	case errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, corestore.ErrNotFound):
 		return NewError(404, "not_found", "selected PDF version is unavailable")
-	case errors.Is(err, store.ErrStaleRevision):
+	case errors.Is(err, corestore.ErrStaleRevision):
 		return NewError(409, "redaction_selection_changed", "selected document changed; inspect and select it again")
 	case errors.Is(err, processing.ErrRedactionPreparationInvalid):
 		return NewError(422, "invalid_redaction_preparation", "native PDF selection is invalid")

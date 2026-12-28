@@ -8,22 +8,22 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
-func (c *Connection) PhotoHiddenState(ctx context.Context) (store.PhotoHiddenState, error) {
+func (c *Connection) PhotoHiddenState(ctx context.Context) (photostore.PhotoHiddenState, error) {
 	state, err := c.API().GetPhotoHiddenState(ctx)
 	if err != nil {
-		return store.PhotoHiddenState{}, err
+		return photostore.PhotoHiddenState{}, err
 	}
 	return *state, nil
 }
 
 // PhotoHidden performs an authenticated operation and returns its unlock cookie.
-func (c *Connection) PhotoHidden(ctx context.Context, action, passcode, next string) (store.PhotoHiddenState, string, error) {
+func (c *Connection) PhotoHidden(ctx context.Context, action, passcode, next string) (photostore.PhotoHiddenState, string, error) {
 	body := &api.PhotoHiddenPasscodeRequest{Passcode: passcode, NewPasscode: next}
 	var response *http.Response
-	var state *store.PhotoHiddenState
+	var state *photostore.PhotoHiddenState
 	var err error
 	client := c.apiWithResponse(&response)
 	switch action {
@@ -40,10 +40,10 @@ func (c *Connection) PhotoHidden(ctx context.Context, action, passcode, next str
 	case "reset":
 		state, err = client.ResetPhotoHidden(ctx, &apiclient.ResetPhotoHiddenRequestOptions{Body: body})
 	default:
-		return store.PhotoHiddenState{}, "", errors.New("unknown hidden photos operation")
+		return photostore.PhotoHiddenState{}, "", errors.New("unknown hidden photos operation")
 	}
 	if err != nil {
-		return store.PhotoHiddenState{}, "", mutationRequestError(response, err)
+		return photostore.PhotoHiddenState{}, "", mutationRequestError(response, err)
 	}
 	var cookie string
 	if action == "unlock" {
@@ -54,7 +54,7 @@ func (c *Connection) PhotoHidden(ctx context.Context, action, passcode, next str
 			}
 		}
 		if cookie == "" {
-			return store.PhotoHiddenState{}, "", &responseDecodeError{err: errors.New("unlock response is missing its cookie")}
+			return photostore.PhotoHiddenState{}, "", &responseDecodeError{err: errors.New("unlock response is missing its cookie")}
 		}
 	}
 	return *state, cookie, nil

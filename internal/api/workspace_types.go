@@ -6,8 +6,9 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 const maxWorkspaceQueryRequestBytes = query.MaxInputBytes + (32 << 10)
@@ -180,7 +181,7 @@ type SavedQueryRunResult struct {
 	Snapshot WorkspaceQueryResponse `json:"snapshot"`
 }
 
-func fromStoreWorkspacePage(page store.SnapshotPage) (WorkspaceQueryResponse, error) {
+func fromStoreWorkspacePage(page querystore.SnapshotPage) (WorkspaceQueryResponse, error) {
 	canonical, err := query.Canonical(page.Query)
 	if err != nil {
 		return WorkspaceQueryResponse{}, err
@@ -225,7 +226,7 @@ func fromStoreWorkspacePage(page store.SnapshotPage) (WorkspaceQueryResponse, er
 	return out, nil
 }
 
-func fromStoreSavedQueryRun(run store.SavedQueryRun) SavedQueryRun {
+func fromStoreSavedQueryRun(run querystore.SavedQueryRun) SavedQueryRun {
 	out := SavedQueryRun{
 		Photos: run.Photos, RunID: run.RunID, SavedQueryID: run.SavedQueryID,
 		SavedQueryRevision: run.SavedQueryRevision, QueryFingerprint: run.QueryFingerprint,
@@ -242,7 +243,7 @@ func fromStoreSavedQueryRun(run store.SavedQueryRun) SavedQueryRun {
 	return out
 }
 
-func fromStoreFacets(facets []store.SnapshotFacet) []WorkspaceFacet {
+func fromStoreFacets(facets []photostore.SnapshotFacet) []WorkspaceFacet {
 	result := make([]WorkspaceFacet, 0, len(facets))
 	for _, facet := range facets {
 		wire := WorkspaceFacet{Dimension: facet.Dimension, Available: facet.Available,

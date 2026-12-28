@@ -12,7 +12,8 @@ import (
 	"strings"
 
 	"go.kenn.io/docbank/internal/canonical"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 const mediaPageTokenDomain = "media-page/v1\x00" //nolint:gosec // HMAC domain separator, not a credential.
@@ -112,12 +113,12 @@ func (service *Service) RemoteRecordingReceipt(ctx context.Context, operationID 
 	if err != nil {
 		return MediaReceipt{}, err
 	}
-	stored, err := canonical.Decode[store.MediaPublicationReceipt]([]byte(raw))
+	stored, err := canonical.Decode[processingstore.MediaPublicationReceipt]([]byte(raw))
 	return mediaReceiptFromStore(stored), err
 }
 
 func (service *Service) mediaSourceReceipt(
-	ctx context.Context, item store.MediaSourceProjection,
+	ctx context.Context, item processingstore.MediaSourceProjection,
 ) (MediaReceipt, error) {
 	processing, coverage, err := service.mediaProcessingAttempts(ctx, item.ProcessingReceipts)
 	if err != nil {
@@ -127,8 +128,8 @@ func (service *Service) mediaSourceReceipt(
 }
 
 func (service *Service) mediaSourceReceiptFromAttempts(
-	ctx context.Context, item store.MediaSourceProjection,
-	processing, coverage *store.MediaPublicationReceipt,
+	ctx context.Context, item processingstore.MediaSourceProjection,
+	processing, coverage *processingstore.MediaPublicationReceipt,
 ) (MediaReceipt, error) {
 	receipt := mediaReceiptFromStore(item.Receipt)
 	if item.Kind == "remote_recording" && item.ContentVersionID != "" {
@@ -158,8 +159,8 @@ func (service *Service) mediaSourceReceiptFromAttempts(
 // the current attempt and the receipt that covers the version: the newest
 // success, or the current attempt when none succeeded.
 func (service *Service) mediaProcessingAttempts(
-	ctx context.Context, receipts []store.MediaPublicationReceipt,
-) (processing, coverage *store.MediaPublicationReceipt, err error) {
+	ctx context.Context, receipts []processingstore.MediaPublicationReceipt,
+) (processing, coverage *processingstore.MediaPublicationReceipt, err error) {
 	for _, stored := range receipts {
 		derived, err := service.mediaOperationState(ctx, stored)
 		if err != nil {
@@ -218,12 +219,12 @@ func (service *Service) DeclareMediaOccurrence(
 		return MediaReceipt{}, err
 	}
 	digest := sha256.Sum256(identity)
-	op := store.MediaOperation{ID: operationID, Principal: service.principal,
+	op := processingstore.MediaOperation{ID: operationID, Principal: service.principal,
 		Verb: "declare_occurrence", RequestSHA256: hex.EncodeToString(digest[:]), SourceID: sourceID}
 	if replay, replayErr := service.catalog.MediaOperationReceipt(ctx, op); replayErr == nil {
-		stored, decodeErr := canonical.Decode[store.MediaPublicationReceipt]([]byte(replay))
+		stored, decodeErr := canonical.Decode[processingstore.MediaPublicationReceipt]([]byte(replay))
 		return mediaReceiptFromStore(stored), decodeErr
-	} else if !errors.Is(replayErr, store.ErrNotFound) {
+	} else if !errors.Is(replayErr, corestore.ErrNotFound) {
 		return MediaReceipt{}, replayErr
 	}
 	current, err := service.catalog.MediaSource(ctx, service.principal, sourceID)
@@ -231,10 +232,10 @@ func (service *Service) DeclareMediaOccurrence(
 		return MediaReceipt{}, err
 	}
 	id := mediaOccurrenceID(service.principal, occurrence.Ref, occurrence.Revision)
-	var stored store.MediaPublicationReceipt
+	var stored processingstore.MediaPublicationReceipt
 	err = service.mediaMutation(ctx, func() error {
 		var recordErr error
-		stored, recordErr = service.catalog.RecordMediaOccurrence(ctx, op, store.MediaOccurrenceInput{ID: id, SourceID: sourceID,
+		stored, recordErr = service.catalog.RecordMediaOccurrence(ctx, op, processingstore.MediaOccurrenceInput{ID: id, SourceID: sourceID,
 			SourceVersionID: current.SourceVersionID, Principal: service.principal, Ref: occurrence.Ref,
 			Revision: occurrence.Revision, Filename: occurrence.Filename, PersonRef: occurrence.PersonRef,
 			SpeakerLabel: occurrence.SpeakerLabel, MessageJSON: string(message)})
@@ -247,15 +248,15 @@ func (service *Service) RevokeMediaOccurrence(
 	ctx context.Context, operationID, occurrenceID, expectedRevision string,
 ) (MediaReceipt, error) {
 	digest := sha256.Sum256([]byte(occurrenceID + "\x00" + expectedRevision))
-	op := store.MediaOperation{ID: operationID, Principal: service.principal, Verb: "revoke_occurrence",
+	op := processingstore.MediaOperation{ID: operationID, Principal: service.principal, Verb: "revoke_occurrence",
 		RequestSHA256: hex.EncodeToString(digest[:])}
 	if replay, replayErr := service.catalog.MediaOperationReceipt(ctx, op); replayErr == nil {
-		stored, decodeErr := canonical.Decode[store.MediaPublicationReceipt]([]byte(replay))
+		stored, decodeErr := canonical.Decode[processingstore.MediaPublicationReceipt]([]byte(replay))
 		return mediaReceiptFromStore(stored), decodeErr
-	} else if !errors.Is(replayErr, store.ErrNotFound) {
+	} else if !errors.Is(replayErr, corestore.ErrNotFound) {
 		return MediaReceipt{}, replayErr
 	}
-	var stored store.MediaPublicationReceipt
+	var stored processingstore.MediaPublicationReceipt
 	err := service.mediaMutation(ctx, func() error {
 		var recordErr error
 		stored, recordErr = service.catalog.RecordMediaOccurrenceRevocation(ctx, op, occurrenceID, expectedRevision)

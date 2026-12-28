@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -179,7 +180,7 @@ func testHash(seed string) string {
 }
 
 // createStoredFile writes content to the blob store and adds it as a file.
-func createStoredFile(tb testing.TB, s *testStore, parentID int64, name, content, mimeType string) store.Node {
+func createStoredFile(tb testing.TB, s *testStore, parentID int64, name, content, mimeType string) corestore.Node {
 	tb.Helper()
 	hash, size, err := s.Blobs.WriteContext(tb.Context(), strings.NewReader(content))
 	require.NoError(tb, err)
@@ -195,7 +196,7 @@ func createStoredFile(tb testing.TB, s *testStore, parentID int64, name, content
 // this one only needs the store and blob store.
 //
 //nolint:unparam // see comment above; ts is part of the shared fixture signature.
-func createFileWithContent(t *testing.T, ts *httptest.Server, s *testStore, path, content string) store.Node {
+func createFileWithContent(t *testing.T, ts *httptest.Server, s *testStore, path, content string) corestore.Node {
 	t.Helper()
 	hash, size, err := s.Blobs.WriteContext(t.Context(), strings.NewReader(content))
 	require.NoError(t, err)

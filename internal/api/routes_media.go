@@ -16,7 +16,7 @@ import (
 
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func registerMediaRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate) {
@@ -225,7 +225,7 @@ func registerMediaRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate) {
 				}
 				expiresAt = &value
 			}
-			var receipt store.MediaConsentReceipt
+			var receipt processingstore.MediaConsentReceipt
 			err := g.mutate(ctx, func() error {
 				var err error
 				receipt, err = d.Processing.GrantMediaAcquisition(ctx, input.Body.OperationID, input.Body.PlanToken, expiresAt)
@@ -246,7 +246,7 @@ func registerMediaRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate) {
 			if d.Processing == nil {
 				return nil, mediaUnavailable()
 			}
-			var receipt store.MediaConsentReceipt
+			var receipt processingstore.MediaConsentReceipt
 			err := g.mutate(ctx, func() error {
 				var err error
 				receipt, err = d.Processing.RevokeMediaAcquisition(ctx, input.Body.OperationID, input.Body.OriginID)
@@ -552,7 +552,7 @@ func fromMediaOccurrencePage(value processing.MediaOccurrencePage) MediaOccurren
 	return result
 }
 
-func fromMediaConsentReceipt(value store.MediaConsentReceipt) MediaConsentReceipt {
+func fromMediaConsentReceipt(value processingstore.MediaConsentReceipt) MediaConsentReceipt {
 	return MediaConsentReceipt{OperationID: value.OperationID, OriginID: value.OriginID,
 		GrantID: value.GrantID, Fence: value.Fence, RevokedAt: value.RevokedAt}
 }
@@ -583,10 +583,10 @@ func fromMediaError(err error) *Error {
 		{processing.ErrMediaCursorInvalid, http.StatusUnprocessableEntity, "invalid_cursor"},
 		{processing.ErrMediaPlanInvalid, http.StatusUnprocessableEntity, "invalid_media_plan"},
 		{processing.ErrMediaPlanExpired, http.StatusConflict, "expired_media_plan"},
-		{store.ErrMediaOperationConflict, http.StatusConflict, "operation_conflict"},
-		{store.ErrMediaOccurrenceConflict, http.StatusConflict, "occurrence_conflict"},
-		{store.ErrMediaSourceConflict, http.StatusConflict, "source_conflict"},
-		{store.ErrMediaRecordingTrashed, http.StatusConflict, "source_conflict"},
+		{processingstore.ErrMediaOperationConflict, http.StatusConflict, "operation_conflict"},
+		{processingstore.ErrMediaOccurrenceConflict, http.StatusConflict, "occurrence_conflict"},
+		{processingstore.ErrMediaSourceConflict, http.StatusConflict, "source_conflict"},
+		{processingstore.ErrMediaRecordingTrashed, http.StatusConflict, "source_conflict"},
 		{processing.ErrMediaFileRefused, http.StatusUnprocessableEntity, "validation"},
 		{processing.ErrMediaTranscriptInvalid, http.StatusUnprocessableEntity, "validation"},
 	} {

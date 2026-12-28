@@ -39,8 +39,11 @@ import (
 	"go.kenn.io/docbank/document/upload"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/maintenance"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
@@ -48,26 +51,27 @@ import (
 )
 
 const (
-	MaxSourceFenceIDs  = store.MaxSearchSourceFenceIDs
+	MaxSourceFenceIDs  = processingstore.MaxSearchSourceFenceIDs
 	MaxRenditionBytes  = int64(64 << 20)
 	DefaultSearchLimit = 20
 	MaxSearchLimit     = 100
 	timestampForm      = "2006-01-02T15:04:05.000000000Z"
+	phaseEmbedding     = "embedding"
 )
 
 var (
 	ErrForeignVault              = errors.New("processing source fence belongs to another vault")
 	ErrProfileNotConfigured      = errors.New("processing profile is not configured")
 	ErrNothingToMove             = errors.New(`nothing to move to the embedding server yet; turn on Search by meaning first`)
-	ErrSemanticUnavailable       = errors.New("semantic retrieval is not configured")
+	ErrSemanticUnavailable       = errors.New("search by meaning is off or not set up for this profile")
 	ErrSemanticNotReady          = fmt.Errorf("search by meaning isn't ready yet: %w", ErrSemanticUnavailable)
 	ErrPlanChanged               = errors.New("processing plan changed after preview")
 	ErrConsentRequired           = errors.New("processing consent is required")
 	ErrConsentSaved              = errors.New("processing consent was saved")
 	ErrRestartPending            = errors.New("restart the daemon to activate the previous embedding server choice")
 	ErrRemoteEmbeddingSelected   = errors.New("embedding server is selected; remove local-text.json and restart the daemon before setting up local text search")
-	ErrRenditionFailed           = store.ErrRenditionJobTerminal
-	ErrRenditionOperatorRequired = store.ErrRenditionJobOperatorRequired
+	ErrRenditionFailed           = processingstore.ErrRenditionJobTerminal
+	ErrRenditionOperatorRequired = processingstore.ErrRenditionJobOperatorRequired
 	ErrPDFPasswordIncorrect      = errors.New("incorrect PDF password")
 	ErrPDFPasswordsUnreadable    = errors.New("PDF passwords file can't be read; check media.pdf_passwords_file")
 	ErrPurgePlanChanged          = errors.New("derivative purge plan changed after preview")
@@ -106,10 +110,11 @@ func (err *PDFSourceIneligibleError) Error() string {
 func (err *PDFSourceIneligibleError) Unwrap() error { return ErrSourceIneligible }
 
 type ServiceConfig struct {
-	Catalog  *store.Store
-	Blobs    *blob.Store
-	Gate     processingOperationGate
-	Profiles map[string]ProfileConfig
+	MeaningOff bool
+	Catalog    *store.Store
+	Blobs      *blob.Store
+	Gate       processingOperationGate
+	Profiles   map[string]ProfileConfig
 	// RenditionRuntimes lets a daemon supervise the same provider registry the
 	// service populates. Embedded callers may leave it nil for a private registry.
 	RenditionRuntimes *RenditionRuntimeRegistry
@@ -135,7 +140,7 @@ type configuredProfile struct {
 	vectorSpaces              map[string]string
 	mediaMaxBytes             int64
 	portable                  document.ProcessingProfileV1
-	record                    store.ProcessingProfileRecord
+	record                    processingstore.ProcessingProfileRecord
 	provider                  document.RenditionProvider
 	rerankingProvider         retrieval.RerankingProvider
 	rerankingProfile          retrieval.RerankingProfile
@@ -158,6 +163,7 @@ func (profile configuredProfile) hasFaces() bool {
 }
 
 type Service struct {
+	meaningOff          bool
 	logger              *slog.Logger
 	building            atomic.Bool
 	navigationSlots     *semaphore.Weighted
@@ -427,7 +433,7 @@ type SourceFence struct {
 
 type SourceFenceResolveRequest struct {
 	ContentVersionIDs []string
-	Filters           *store.SearchOptions
+	Filters           *querystore.SearchOptions
 }
 
 type SourceFenceResolution struct {
@@ -460,7 +466,7 @@ type Coverage struct {
 
 type SearchRequest struct {
 	AsOf                            string
-	AllLive                         *store.SearchOptions
+	AllLive                         *querystore.SearchOptions
 	MediaSources                    []retrieval.MediaSourceSelector
 	Query, Mode, Profile, BindingID string
 	Limit                           int
@@ -480,7 +486,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 		return nil, errors.New("processing service spool directory must be absolute")
 	}
 	if config.Clock == nil {
-		config.Clock = func() time.Time { return store.Now().UTC() }
+		config.Clock = func() time.Time { return corestore.Now().UTC() }
 	}
 	if config.Lifecycle == nil {
 		config.Lifecycle = context.Background()
@@ -499,7 +505,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 	maps.Copy(mediaOrigins, config.MediaOrigins)
 	mediaOriginProbes := make(map[string]MediaOriginProbe, len(config.MediaOriginProbes))
 	maps.Copy(mediaOriginProbes, config.MediaOriginProbes)
-	service := &Service{navigationSlots: semaphore.NewWeighted(2), textParser: newTextSectionParser,
+	service := &Service{meaningOff: config.MeaningOff, navigationSlots: semaphore.NewWeighted(2), textParser: newTextSectionParser,
 		catalog: config.Catalog, blobs: config.Blobs, gate: config.Gate, logger: config.Logger,
 		profiles:         make(map[string]configuredProfile, len(config.Profiles)),
 		startPhotoSetup:  config.StartPhotoSetup,
@@ -556,6 +562,11 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 	registeredRenditions := make(map[string]document.RenditionProvider)
 	registeredEmbeddings := make(map[string]document.EmbeddingProvider)
 	registeredEmbeddingBindings := make(map[embeddingRuntimeBinding]bool)
+	// Validate all profiles together without giving background workers disabled runtimes.
+	meaningRegistry := service.embeddings
+	if service.meaningOff {
+		meaningRegistry = NewEmbeddingRuntimeRegistry()
+	}
 	for name, supplied := range config.Profiles {
 		if err := validateProfileName(name); err != nil {
 			return nil, err
@@ -577,7 +588,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 			embeddingRuntimes: make(map[string]*ProviderEmbeddingRuntime, len(profile.Embeddings)),
 			tokenizers:        make(map[string]document.Tokenizer, len(supplied.Tokenizers)),
 			embedDisclosures:  make(map[string]RuntimeDisclosure, len(supplied.EmbeddingProviders)),
-			record: store.ProcessingProfileRecord{Fingerprint: fingerprints.Profile,
+			record: processingstore.ProcessingProfileRecord{Fingerprint: fingerprints.Profile,
 				CanonicalProfile: jsontext.Value(canonical), RenditionRequestFingerprint: fingerprints.RenditionRequest,
 				EvidenceLexicalFingerprint:     fingerprints.EvidenceLexical,
 				RetentionDisclosureFingerprint: fingerprints.RetentionDisclosure,
@@ -625,6 +636,10 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 				return nil, fmt.Errorf("processing profile %q rendition provider %q conflicts with "+
 					"another profile's provider for the same descriptor", name, descriptor.ID)
 			}
+		}
+		registry := meaningRegistry
+		if configured.hasFaces() {
+			registry = service.embeddings
 		}
 		for _, binding := range profile.Embeddings {
 			if binding.MediaFallbackBinding != "" {
@@ -690,7 +705,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 			}
 			service.embeddings.profiles[configured.record.Fingerprint] = configured.record
 			if existing, exists := registeredEmbeddings[descriptor.Fingerprint]; !exists {
-				if err := service.embeddings.Register(descriptor.Fingerprint, runtime); err != nil {
+				if err := registry.Register(descriptor.Fingerprint, runtime); err != nil {
 					return nil, fmt.Errorf("processing profile %q embedding %q: %w", name, binding.Name, err)
 				}
 				registeredEmbeddings[descriptor.Fingerprint] = provider
@@ -706,7 +721,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 						"another profile's classifier for the same canonical binding", name, binding.Name)
 				}
 			} else {
-				if err := service.embeddings.RegisterBinding(configured.record.Fingerprint, binding.Name,
+				if err := registry.RegisterBinding(configured.record.Fingerprint, binding.Name,
 					descriptor.Fingerprint, runtime); err != nil {
 					return nil, fmt.Errorf("processing profile %q embedding %q: %w", name, binding.Name, err)
 				}
@@ -814,6 +829,10 @@ func (service *Service) Profiles() []ProfileSummary {
 		textSkipsPDFs := profile.portable.Rendition == nil || !profile.provider.Descriptor().Supports(
 			document.RenditionFormatCapability{MediaFamily: "pdf", MediaType: "application/pdf",
 				InputKind: document.RenditionInputOriginalFile})
+		if service.meaningOff {
+			profile.portable.Embeddings = nil
+			profile.mediaFallbackBindings = nil
+		}
 		var pdfSkippingBindings []string
 		bindings := make([]string, 0, len(profile.portable.Embeddings))
 		queryBindings := make([]string, 0, len(profile.portable.Embeddings))
@@ -905,8 +924,8 @@ func (service *Service) Plan(ctx context.Context, selector Selector) (Plan, erro
 	return plan, nil
 }
 
-func (service *Service) planForSource(ctx context.Context, selector Selector, node store.Node,
-	version store.ContentVersion, profile configuredProfile,
+func (service *Service) planForSource(ctx context.Context, selector Selector, node corestore.Node,
+	version corestore.ContentVersion, profile configuredProfile,
 ) (Plan, error) {
 	plan := Plan{VaultUID: service.catalog.VaultID(), Selector: selector,
 		ProfileFingerprint: profile.record.Fingerprint, ConsentRequired: true,
@@ -967,8 +986,8 @@ func (service *Service) planForSource(ctx context.Context, selector Selector, no
 			hasAutomaticVideo = true
 			plan.Flow = append(plan.Flow, FlowHop{Capability: "embedding",
 				ProviderID: binding.Descriptor.ID, TrustBoundary: binding.TrustBoundary,
-				InputClasses: []string{store.AutomaticOriginalFileConsentClass}, RuntimeDisclosure: disclosure})
-			plan.DisclosedClasses = append(plan.DisclosedClasses, store.AutomaticOriginalFileConsentClass)
+				InputClasses: []string{processingstore.AutomaticOriginalFileConsentClass}, RuntimeDisclosure: disclosure})
+			plan.DisclosedClasses = append(plan.DisclosedClasses, processingstore.AutomaticOriginalFileConsentClass)
 		}
 		plan.Estimate.ProviderCalls++
 		plan.RetainedClasses = append(plan.RetainedClasses, "embedding_vector_set")
@@ -1173,11 +1192,11 @@ func processingConsentState(err error) (string, error) {
 	switch {
 	case err == nil:
 		return "active", nil
-	case errors.Is(err, store.ErrProcessingConsentRevoked):
+	case errors.Is(err, processingstore.ErrProcessingConsentRevoked):
 		return "revoked", nil
-	case errors.Is(err, store.ErrProcessingConsentExpired):
+	case errors.Is(err, processingstore.ErrProcessingConsentExpired):
 		return "expired", nil
-	case errors.Is(err, store.ErrProcessingConsentRequired):
+	case errors.Is(err, processingstore.ErrProcessingConsentRequired):
 		return "required", nil
 	default:
 		return "", err
@@ -1185,9 +1204,9 @@ func processingConsentState(err error) (string, error) {
 }
 
 func processingConsentBoundaryError(err error) error {
-	if errors.Is(err, store.ErrProcessingConsentRequired) ||
-		errors.Is(err, store.ErrProcessingConsentExpired) ||
-		errors.Is(err, store.ErrProcessingConsentRevoked) {
+	if errors.Is(err, processingstore.ErrProcessingConsentRequired) ||
+		errors.Is(err, processingstore.ErrProcessingConsentExpired) ||
+		errors.Is(err, processingstore.ErrProcessingConsentRevoked) {
 		return errors.Join(ErrConsentRequired, err)
 	}
 	return err
@@ -1230,7 +1249,7 @@ func (service *Service) GrantConsent(ctx context.Context, request ConsentGrantRe
 func (service *Service) RevokeConsent(ctx context.Context) (ConsentRevocation, error) {
 	var result ConsentRevocation
 	err := service.gate.MutateContext(ctx, func() error {
-		revocation, err := service.catalog.RevokeConsent(ctx, store.ProcessingConsentRevocationRequest{
+		revocation, err := service.catalog.RevokeConsent(ctx, processingstore.ProcessingConsentRevocationRequest{
 			Principal: service.principal, Scope: service.scope})
 		result.RevokedAt = revocation.RevokedAt
 		return err
@@ -1245,7 +1264,7 @@ func (service *Service) PlanDerivativePurge(ctx context.Context,
 	if err != nil {
 		return DerivativePurgePlan{}, err
 	}
-	state, err := service.catalog.DerivativePurgeFingerprint(ctx, store.PurgeRequest{
+	state, err := service.catalog.DerivativePurgeFingerprint(ctx, processingstore.PurgeRequest{
 		ContentVersionIDs: normalized.ContentVersionIDs, AttachmentIDs: normalized.AttachmentIDs,
 		BuildIDs: normalized.BuildIDs, All: normalized.All})
 	if err != nil {
@@ -1279,7 +1298,7 @@ func (service *Service) RunDerivativePurge(ctx context.Context,
 		if request.PlanFingerprint == "" || request.PlanFingerprint != plan.Fingerprint {
 			return ErrPurgePlanChanged
 		}
-		report, purgeErr := maintenance.PurgeDerivatives(ctx, service.catalog, service.blobs, store.PurgeRequest{
+		report, purgeErr := maintenance.PurgeDerivatives(ctx, service.catalog, service.blobs, processingstore.PurgeRequest{
 			ContentVersionIDs: plan.Request.ContentVersionIDs, AttachmentIDs: plan.Request.AttachmentIDs,
 			BuildIDs: plan.Request.BuildIDs, All: plan.Request.All})
 		if !report.CatalogCommitted {
@@ -1304,7 +1323,7 @@ func (service *Service) RunDerivativePurge(ctx context.Context,
 		if err != nil {
 			return err
 		}
-		receipt.ID = store.LengthPrefixedSHA256("docbank/derivative-purge-receipt/v1", string(encoded))
+		receipt.ID = processingstore.LengthPrefixedSHA256("docbank/derivative-purge-receipt/v1", string(encoded))
 		return purgeErr
 	})
 	return receipt, err
@@ -1354,8 +1373,8 @@ func normalizeDerivativePurgeRequest(request DerivativePurgeRequest) (Derivative
 	return request, err
 }
 
-func (service *Service) renditionConsentRequest(profile configuredProfile) store.ProviderOperationAuthorizationRequest {
-	return store.ProviderOperationAuthorizationRequest{
+func (service *Service) renditionConsentRequest(profile configuredProfile) processingstore.ProviderOperationAuthorizationRequest {
+	return processingstore.ProviderOperationAuthorizationRequest{
 		Principal: service.principal, Scope: service.scope, ProfileFingerprint: profile.record.Fingerprint,
 		DisclosureFingerprint:   profile.record.RenditionDisclosureFingerprint,
 		InputClasses:            []string{string(profileRenditionInput(profile))},
@@ -1363,8 +1382,8 @@ func (service *Service) renditionConsentRequest(profile configuredProfile) store
 	}
 }
 
-func (service *Service) profileConsentRequests(profile configuredProfile) []store.ProviderOperationAuthorizationRequest {
-	var requests []store.ProviderOperationAuthorizationRequest
+func (service *Service) profileConsentRequests(profile configuredProfile) []processingstore.ProviderOperationAuthorizationRequest {
+	var requests []processingstore.ProviderOperationAuthorizationRequest
 	if profile.portable.Rendition != nil {
 		requests = append(requests, service.renditionConsentRequest(profile))
 	}
@@ -1373,8 +1392,8 @@ func (service *Service) profileConsentRequests(profile configuredProfile) []stor
 		requests = append(requests, request)
 		if service.embeddings.hasAutomaticVideo(profile.record.Fingerprint, binding.Name) {
 			automaticRequest := request
-			automaticRequest.DisclosureFingerprint = store.AutomaticOriginalFileDisclosureFingerprint(binding)
-			automaticRequest.InputClasses = []string{store.AutomaticOriginalFileConsentClass}
+			automaticRequest.DisclosureFingerprint = processingstore.AutomaticOriginalFileDisclosureFingerprint(binding)
+			automaticRequest.InputClasses = []string{processingstore.AutomaticOriginalFileConsentClass}
 			requests = append(requests, automaticRequest)
 		}
 		if profile.embedders[binding.Name].Descriptor().SupportsTextQuery {
@@ -1384,7 +1403,7 @@ func (service *Service) profileConsentRequests(profile configuredProfile) []stor
 		}
 	}
 	if profile.rerankingProvider != nil {
-		requests = append(requests, store.ProviderOperationAuthorizationRequest{
+		requests = append(requests, processingstore.ProviderOperationAuthorizationRequest{
 			Principal: service.principal, Scope: service.scope,
 			ProfileFingerprint:    profile.record.Fingerprint,
 			DisclosureFingerprint: profile.rerankingDisclosure.Deployment,
@@ -1406,14 +1425,14 @@ func (service *Service) grantProfileConsentUngated(ctx context.Context, profile 
 	return err
 }
 
-func (service *Service) profileConsentGrants(profile configuredProfile, expiresAt *time.Time) []store.ProcessingConsentGrantRequest {
+func (service *Service) profileConsentGrants(profile configuredProfile, expiresAt *time.Time) []processingstore.ProcessingConsentGrantRequest {
 	return processingConsentGrants(service.profileConsentRequests(profile), expiresAt)
 }
 
-func processingConsentGrants(requests []store.ProviderOperationAuthorizationRequest, expiresAt *time.Time) []store.ProcessingConsentGrantRequest {
-	grants := make([]store.ProcessingConsentGrantRequest, len(requests))
+func processingConsentGrants(requests []processingstore.ProviderOperationAuthorizationRequest, expiresAt *time.Time) []processingstore.ProcessingConsentGrantRequest {
+	grants := make([]processingstore.ProcessingConsentGrantRequest, len(requests))
 	for index, request := range requests {
-		grants[index] = store.ProcessingConsentGrantRequest{
+		grants[index] = processingstore.ProcessingConsentGrantRequest{
 			Principal: request.Principal, Scope: request.Scope, ProfileFingerprint: request.ProfileFingerprint,
 			DisclosureFingerprint: request.DisclosureFingerprint, InputClasses: request.InputClasses,
 			RetainedArtifactClasses: request.RetainedArtifactClasses, ExpiresAt: expiresAt}
@@ -1423,7 +1442,7 @@ func processingConsentGrants(requests []store.ProviderOperationAuthorizationRequ
 
 type renditionRun struct{ jobID, waiterID, attachmentID, authorizationGrantID string }
 
-func (service *Service) runRendition(ctx context.Context, node store.Node, version store.ContentVersion,
+func (service *Service) runRendition(ctx context.Context, node corestore.Node, version corestore.ContentVersion,
 	profileName string, profile configuredProfile, principal, scope string, prepared *preparedRendition, onEnqueued func(renditionRun),
 	options processingRunOptions,
 ) (renditionRun, error) {
@@ -1464,7 +1483,7 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 		return renditionRun{}, err
 	}
 	job, waiter, err := service.enqueuePreparedRendition(ctx, node, version, profile,
-		store.ProviderOperationAuthorizationRequest{Principal: principal, Scope: scope,
+		processingstore.ProviderOperationAuthorizationRequest{Principal: principal, Scope: scope,
 			ProfileFingerprint:      profile.record.Fingerprint,
 			DisclosureFingerprint:   profile.record.RenditionDisclosureFingerprint,
 			InputClasses:            []string{string(profileRenditionInput(profile))},
@@ -1487,7 +1506,7 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 	options processingRunOptions,
 ) (renditionRun, error) {
 	if current, statusErr := service.catalog.RenditionJobByID(ctx, jobID); statusErr == nil &&
-		current.State == store.RenditionJobCompleted {
+		current.State == processingstore.RenditionJobCompleted {
 		return service.renditionResult(ctx, waiterID)
 	}
 	// A settled photo publishes its waiter at admission, whatever its job does.
@@ -1507,23 +1526,23 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 			return renditionRun{}, errors.Join(err, statusErr)
 		}
 		switch current.State {
-		case store.RenditionJobQueued, store.RenditionJobRunning, store.RenditionJobRetryWait:
-		case store.RenditionJobCompleted:
+		case processingstore.RenditionJobQueued, processingstore.RenditionJobRunning, processingstore.RenditionJobRetryWait:
+		case processingstore.RenditionJobCompleted:
 			return service.renditionResult(ctx, waiterID)
-		case store.RenditionJobFailed:
-			if current.FailureCode == store.RenditionFailureConsent {
+		case processingstore.RenditionJobFailed:
+			if current.FailureCode == processingstore.RenditionFailureConsent {
 				return renditionRun{}, ErrConsentRequired
 			}
-			return renditionRun{}, &store.RenditionJobFailedError{Code: current.FailureCode, Characters: current.FailureCharacters, CharacterLimit: current.FailureCharacterLimit}
-		case store.RenditionJobOperatorRequired:
+			return renditionRun{}, &processingstore.RenditionJobFailedError{Code: current.FailureCode, Characters: current.FailureCharacters, CharacterLimit: current.FailureCharacterLimit}
+		case processingstore.RenditionJobOperatorRequired:
 			return renditionRun{}, ErrRenditionOperatorRequired
 		}
-		overdue := errors.Is(err, store.ErrRenditionJobTranscriptionOverdue)
+		overdue := errors.Is(err, processingstore.ErrRenditionJobTranscriptionOverdue)
 		if err != nil && !overdue {
 			return renditionRun{}, err
 		}
-		if options.noTaskWait && (overdue || current.State == store.RenditionJobRetryWait &&
-			current.FailureCode == store.RenditionFailureAmbiguous) {
+		if options.noTaskWait && (overdue || current.State == processingstore.RenditionJobRetryWait &&
+			current.FailureCode == processingstore.RenditionFailureAmbiguous) {
 			return renditionRun{}, runtimeUnavailable(errors.New("a file is still converting; run setup again later"))
 		}
 		// Shared work and provider retries must finish before building embeddings.
@@ -1543,10 +1562,10 @@ func (service *Service) renditionResult(ctx context.Context, waiterID string) (r
 		return renditionRun{jobID: waiter.JobID, waiterID: waiter.ID,
 			attachmentID: waiter.AttachmentID, authorizationGrantID: waiter.AuthorizationGrantID}, nil
 	}
-	if waiter.FailureCode == store.RenditionFailureConsent {
+	if waiter.FailureCode == processingstore.RenditionFailureConsent {
 		return renditionRun{}, ErrConsentRequired
 	}
-	if waiter.FailureCode == store.RenditionFailureStaleAuthority {
+	if waiter.FailureCode == processingstore.RenditionFailureStaleAuthority {
 		return renditionRun{}, ErrPlanChanged
 	}
 	return renditionRun{}, fmt.Errorf("%w: rendition request is %s", ErrRenditionFailed, waiter.State)
@@ -1563,10 +1582,10 @@ func (service *Service) Status(ctx context.Context, jobID string) (Status, error
 			return Status{JobID: jobID, State: "failed", Phase: "authorization",
 				FailureCode: failureCode, EmbeddingJobIDs: []string{}}, nil
 		}
-		var rendition store.RenditionJob
+		var rendition processingstore.RenditionJob
 		if waiter.State == "published" {
-			rendition = store.RenditionJob{ID: waiter.JobID,
-				State: store.RenditionJobCompleted, Phase: store.RenditionPhasePublished}
+			rendition = processingstore.RenditionJob{ID: waiter.JobID,
+				State: processingstore.RenditionJobCompleted, Phase: processingstore.RenditionPhasePublished}
 		} else {
 			var err error
 			rendition, err = service.catalog.RenditionJobByID(ctx, waiter.JobID)
@@ -1582,7 +1601,7 @@ func (service *Service) Status(ctx context.Context, jobID string) (Status, error
 		}
 		return service.profileStatus(ctx, jobID, waiter.ProfileFingerprint, &rendition, embeddings)
 	}
-	if !errors.Is(waiterErr, store.ErrNotFound) {
+	if !errors.Is(waiterErr, corestore.ErrNotFound) {
 		return Status{}, waiterErr
 	}
 	embedding, embeddingErr := service.catalog.EmbeddingJobByID(ctx, jobID)
@@ -1595,7 +1614,7 @@ func (service *Service) Status(ctx context.Context, jobID string) (Status, error
 		}
 		return service.profileStatus(ctx, jobID, embedding.ProfileFingerprint, nil, embeddings)
 	}
-	if !errors.Is(embeddingErr, store.ErrNotFound) {
+	if !errors.Is(embeddingErr, corestore.ErrNotFound) {
 		return Status{}, embeddingErr
 	}
 	// RenditionJobID remains separately exposed for callers that intentionally
@@ -1607,8 +1626,8 @@ func (service *Service) Status(ctx context.Context, jobID string) (Status, error
 	return aggregateStatus(jobID, &rendition, nil), nil
 }
 
-func (service *Service) profileStatus(ctx context.Context, jobID, profileFingerprint string, rendition *store.RenditionJob,
-	embeddings []store.EmbeddingJobStatus,
+func (service *Service) profileStatus(ctx context.Context, jobID, profileFingerprint string, rendition *processingstore.RenditionJob,
+	embeddings []processingstore.EmbeddingJobStatus,
 ) (Status, error) {
 	record, err := service.catalog.ProcessingProfile(ctx, profileFingerprint)
 	if err != nil {
@@ -1623,18 +1642,18 @@ func (service *Service) profileStatus(ctx context.Context, jobID, profileFingerp
 	}
 	embeddings = selectBindingJobs(jobID, selectedMediaJobs(profile, jobID, embeddings))
 	status := aggregateStatus(jobID, rendition, embeddings)
-	if status.State == "completed" && missingRequiredEmbedding(profile, embeddings) {
-		status.State, status.Phase = "partial", "embedding"
+	if status.State == "completed" && !service.meaningOff && missingRequiredEmbedding(profile, embeddings) {
+		status.State, status.Phase = "partial", phaseEmbedding
 	}
 	return status, nil
 }
 
-func embeddingJobSatisfied(job store.EmbeddingJobStatus) bool {
+func embeddingJobSatisfied(job processingstore.EmbeddingJobStatus) bool {
 	return job.Satisfied && (job.State == statusQueued || job.State == "retry_wait" || job.State == "running" ||
-		(job.State == statusFailed && job.FailureCode == store.EmbeddingFailureProviderUnavailable))
+		(job.State == statusFailed && job.FailureCode == processingstore.EmbeddingFailureProviderUnavailable))
 }
 
-func selectedMediaJobs(profile document.ProcessingProfileV1, jobID string, jobs []store.EmbeddingJobStatus) []store.EmbeddingJobStatus {
+func selectedMediaJobs(profile document.ProcessingProfileV1, jobID string, jobs []processingstore.EmbeddingJobStatus) []processingstore.EmbeddingJobStatus {
 	for _, job := range jobs {
 		if job.ID != jobID || (job.State != statusCompleted && !embeddingJobSatisfied(job)) {
 			continue
@@ -1651,20 +1670,20 @@ func selectedMediaJobs(profile document.ProcessingProfileV1, jobID string, jobs 
 				alternative = binding.Name
 			}
 			if alternative != "" {
-				return slices.DeleteFunc(slices.Clone(jobs), func(other store.EmbeddingJobStatus) bool { return other.BindingID == alternative })
+				return slices.DeleteFunc(slices.Clone(jobs), func(other processingstore.EmbeddingJobStatus) bool { return other.BindingID == alternative })
 			}
 		}
 	}
 	return jobs
 }
 
-func selectBindingJobs(jobID string, jobs []store.EmbeddingJobStatus) []store.EmbeddingJobStatus {
+func selectBindingJobs(jobID string, jobs []processingstore.EmbeddingJobStatus) []processingstore.EmbeddingJobStatus {
 	if len(jobs) < 2 {
 		return jobs
 	}
-	selected := make([]store.EmbeddingJobStatus, 0, len(jobs))
+	selected := make([]processingstore.EmbeddingJobStatus, 0, len(jobs))
 	indexByBinding := make(map[string]int, len(jobs))
-	rank := func(job store.EmbeddingJobStatus) int {
+	rank := func(job processingstore.EmbeddingJobStatus) int {
 		switch {
 		case job.ID == jobID:
 			return 3
@@ -1689,7 +1708,7 @@ func selectBindingJobs(jobID string, jobs []store.EmbeddingJobStatus) []store.Em
 	return selected
 }
 
-func missingRequiredEmbedding(profile document.ProcessingProfileV1, embeddings []store.EmbeddingJobStatus) bool {
+func missingRequiredEmbedding(profile document.ProcessingProfileV1, embeddings []processingstore.EmbeddingJobStatus) bool {
 	var pairs map[string]string
 	for _, binding := range profile.Embeddings {
 		if binding.MediaFallbackBinding != "" {
@@ -1700,7 +1719,7 @@ func missingRequiredEmbedding(profile document.ProcessingProfileV1, embeddings [
 		}
 	}
 	hasJob := func(name string) bool {
-		return slices.ContainsFunc(embeddings, func(job store.EmbeddingJobStatus) bool { return job.BindingID == name })
+		return slices.ContainsFunc(embeddings, func(job processingstore.EmbeddingJobStatus) bool { return job.BindingID == name })
 	}
 	for _, binding := range profile.Embeddings {
 		if binding.Activation != document.EmbeddingRequired || hasJob(binding.Name) {
@@ -1720,10 +1739,10 @@ func missingRequiredEmbedding(profile document.ProcessingProfileV1, embeddings [
 	return false
 }
 
-func aggregateStatus(jobID string, rendition *store.RenditionJob,
-	embeddings []store.EmbeddingJobStatus,
+func aggregateStatus(jobID string, rendition *processingstore.RenditionJob,
+	embeddings []processingstore.EmbeddingJobStatus,
 ) Status {
-	status := Status{JobID: jobID, State: "completed", Phase: "embedding",
+	status := Status{JobID: jobID, State: "completed", Phase: phaseEmbedding,
 		EmbeddingJobIDs: make([]string, len(embeddings))}
 	if rendition != nil {
 		status.State, status.Phase, status.FailureCode = string(rendition.State),
@@ -1738,7 +1757,7 @@ func aggregateStatus(jobID string, rendition *store.RenditionJob,
 			status.CompletedBindings++
 		}
 	}
-	if rendition != nil && rendition.State != store.RenditionJobCompleted {
+	if rendition != nil && rendition.State != processingstore.RenditionJobCompleted {
 		return status
 	}
 	for _, wanted := range []string{statusFailed, statusAbandoned, "retry_wait", "running", statusQueued, statusPartial} {
@@ -1751,7 +1770,7 @@ func aggregateStatus(jobID string, rendition *store.RenditionJob,
 				state = statusPartial
 			}
 			if state == wanted {
-				status.State, status.Phase = state, "embedding"
+				status.State, status.Phase = state, phaseEmbedding
 				status.FailureCode = string(embedding.FailureCode)
 				return status
 			}
@@ -1759,13 +1778,13 @@ func aggregateStatus(jobID string, rendition *store.RenditionJob,
 	}
 	for _, embedding := range embeddings {
 		if embedding.State != statusCompleted && !embeddingJobSatisfied(embedding) {
-			status.State, status.Phase = embedding.State, "embedding"
+			status.State, status.Phase = embedding.State, phaseEmbedding
 			status.FailureCode = string(embedding.FailureCode)
 			return status
 		}
 	}
 	if len(embeddings) != 0 {
-		status.State, status.Phase, status.FailureCode = "completed", "embedding", ""
+		status.State, status.Phase, status.FailureCode = "completed", phaseEmbedding, ""
 	}
 	return status
 }
@@ -1804,7 +1823,7 @@ func (service *Service) checkRenditionInput(ctx context.Context, contentVersionI
 		return err
 	}
 	if !visible {
-		return store.ErrNotFound
+		return corestore.ErrNotFound
 	}
 	inputBinding, err := service.catalog.RenditionInputBinding(ctx, buildID)
 	if err != nil {
@@ -1814,14 +1833,14 @@ func (service *Service) checkRenditionInput(ctx context.Context, contentVersionI
 		visible, bindingErr := service.catalog.MediaInputBindingVisibleForContentVersion(
 			ctx, service.principal, contentVersionID, inputBinding)
 		if bindingErr != nil || !visible {
-			return store.ErrNotFound
+			return corestore.ErrNotFound
 		}
 	}
 	return nil
 }
 
-func (service *Service) renditionFromView(ctx context.Context, node store.Node, contentVersionID string,
-	view store.RenditionView, limit int64,
+func (service *Service) renditionFromView(ctx context.Context, node corestore.Node, contentVersionID string,
+	view processingstore.RenditionView, limit int64,
 ) (Rendition, error) {
 	if err := service.checkRenditionInput(ctx, contentVersionID, view.Build.ID); err != nil {
 		return Rendition{}, err
@@ -1832,7 +1851,7 @@ func (service *Service) renditionFromView(ctx context.Context, node store.Node, 
 	if limit < 1 || limit > MaxRenditionBytes {
 		return Rendition{}, errors.New("rendition byte limit is invalid")
 	}
-	var artifact store.RenditionArtifactRecord
+	var artifact processingstore.RenditionArtifactRecord
 	for _, candidate := range view.Build.Artifacts {
 		if candidate.Role == sanitizedMarkdownRole {
 			artifact = candidate
@@ -1840,7 +1859,7 @@ func (service *Service) renditionFromView(ctx context.Context, node store.Node, 
 		}
 	}
 	if artifact.ID == "" {
-		return Rendition{}, store.ErrNotFound
+		return Rendition{}, corestore.ErrNotFound
 	}
 	if artifact.Size > limit {
 		return Rendition{}, errors.New("rendition exceeds requested byte limit")
@@ -1869,7 +1888,7 @@ func (service *Service) Coverage(ctx context.Context, profileName string, fence 
 	if err != nil {
 		return Coverage{}, err
 	}
-	toClass := func(item store.ProcessingClassCoverage) CoverageClass {
+	toClass := func(item processingstore.ProcessingClassCoverage) CoverageClass {
 		return CoverageClass{Name: item.Name, Required: item.Required, State: item.State,
 			Complete: item.Complete, Unavailable: item.Unavailable, Stale: item.Stale,
 			Ineligible: item.Ineligible, Rebuilding: item.Rebuilding,
@@ -1922,7 +1941,7 @@ func (service *Service) Coverage(ctx context.Context, profileName string, fence 
 func (service *Service) ResolveSourceFence(
 	ctx context.Context, request SourceFenceResolveRequest,
 ) (SourceFenceResolution, error) {
-	resolved, err := service.catalog.ResolveProcessingSourceFence(ctx, store.ProcessingSourceFenceRequest{
+	resolved, err := service.catalog.ResolveProcessingSourceFence(ctx, querystore.ProcessingSourceFenceRequest{
 		ContentVersionIDs: request.ContentVersionIDs,
 		Filters:           request.Filters,
 	})
@@ -1946,14 +1965,14 @@ func (service *Service) Search(ctx context.Context, request SearchRequest) (retr
 	request.AsOf = asOf
 	explicit := request.Fence.VaultUID != "" || len(request.Fence.ContentVersionIDs) != 0
 	if explicit == (request.AllLive != nil) {
-		return retrieval.Report{}, fmt.Errorf("%w: send exactly one of fence or scope", store.ErrInvalidProcessingSourceFence)
+		return retrieval.Report{}, fmt.Errorf("%w: send exactly one of fence or scope", processingstore.ErrInvalidProcessingSourceFence)
 	}
 	if request.AllLive != nil && request.MediaSources != nil {
 		return retrieval.Report{}, ErrMediaSearchInvalid
 	}
 	var profile configuredProfile
 	var ids []string
-	var searchScope store.SearchOptions
+	var searchScope querystore.SearchOptions
 	if request.AllLive != nil {
 		var ok bool
 		profile, ok = service.profiles[request.Profile]
@@ -1997,7 +2016,7 @@ func (service *Service) Search(ctx context.Context, request SearchRequest) (retr
 			return retrieval.Report{}, err
 		}
 		if !available {
-			return retrieval.Report{}, store.ErrVectorIndexBackendUnavailable
+			return retrieval.Report{}, processingstore.ErrVectorIndexBackendUnavailable
 		}
 	}
 	closeEgress, err := service.beginSearchEgress(ctx, profile, prepared)
@@ -2060,13 +2079,13 @@ func (service *Service) beginSearchEgress(ctx context.Context, profile configure
 		return nil, err
 	}
 	if !available {
-		return nil, store.ErrVectorIndexBackendUnavailable
+		return nil, processingstore.ErrVectorIndexBackendUnavailable
 	}
 	binding, err := selectDocumentSearchBinding(profile.portable, prepared.bindingID, prepared.mode)
 	if err != nil {
 		return nil, err
 	}
-	_, fence, err := service.catalog.BeginProviderEgress(ctx, store.ProviderOperationAuthorizationRequest{
+	_, fence, err := service.catalog.BeginProviderEgress(ctx, processingstore.ProviderOperationAuthorizationRequest{
 		Principal: service.principal, Scope: service.scope, ProfileFingerprint: profile.record.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
 		InputClasses: []string{"query_text"}, RetainedArtifactClasses: []string{},
 	})
@@ -2094,7 +2113,7 @@ func (service *Service) prepareSearch(
 	request SearchRequest, profile configuredProfile,
 ) (preparedSearch, error) {
 	if strings.TrimSpace(request.Query) == "" {
-		return preparedSearch{}, store.ErrSearchQueryRequired
+		return preparedSearch{}, querystore.ErrSearchQueryRequired
 	}
 	mode := retrieval.Mode(request.Mode)
 	if _, err := embedding.NormalizeSearchOptions(embedding.SearchOptions{Mode: embedding.SearchMode(mode)}); err != nil {
@@ -2125,7 +2144,7 @@ func (service *Service) prepareSearch(
 		Owner: "embedded-document-search", LeaseDuration: 5 * time.Minute,
 		MediaEvidence: service.mediaEvidence}
 	var authorization document.EmbeddingAuthorization
-	if len(profile.portable.Embeddings) != 0 {
+	if !service.meaningOff && len(profile.portable.Embeddings) != 0 {
 		selectedSemantic := request.MediaSources != nil && (mode == retrieval.ModeSemantic || mode == retrieval.ModeHybrid)
 		var (
 			binding    document.EmbeddingBindingV1
@@ -2141,7 +2160,7 @@ func (service *Service) prepareSearch(
 		}
 		if selectedSemantic && errors.Is(bindingErr, ErrSemanticUnavailable) {
 			mode = retrieval.ModeLexical
-		} else if errors.Is(bindingErr, store.ErrNotFound) && request.BindingID == "" && mode != retrieval.ModeSemantic {
+		} else if errors.Is(bindingErr, corestore.ErrNotFound) && request.BindingID == "" && mode != retrieval.ModeSemantic {
 			mode = retrieval.ModeLexical
 		} else if bindingErr != nil {
 			return preparedSearch{}, bindingErr
@@ -2176,7 +2195,7 @@ func (service *Service) prepareSearch(
 			return preparedSearch{}, ErrSemanticUnavailable
 		}
 		if request.BindingID != "" {
-			return preparedSearch{}, fmt.Errorf("embedding binding %q: %w", request.BindingID, store.ErrNotFound)
+			return preparedSearch{}, fmt.Errorf("embedding binding %q: %w", request.BindingID, corestore.ErrNotFound)
 		}
 		mode = retrieval.ModeLexical
 	}
@@ -2199,10 +2218,13 @@ func (service *Service) prepareSearch(
 		rerankingAuthorizer: rerankingAuth}, nil
 }
 
-func (service *Service) runEmbeddings(ctx context.Context, version store.ContentVersion,
+func (service *Service) runEmbeddings(ctx context.Context, version corestore.ContentVersion,
 	profile configuredProfile, principal, scope, consentSetGrantID string, onEnqueued func([]string), options processingRunOptions,
 ) ([]string, error) {
-	if len(profile.portable.Embeddings) == 0 {
+	if service.meaningOff && profile.portable.Rendition == nil {
+		return nil, ErrSemanticUnavailable
+	}
+	if service.meaningOff || len(profile.portable.Embeddings) == 0 {
 		return []string{}, nil
 	}
 	_, fingerprints, err := document.CanonicalProfile(profile.portable)
@@ -2237,7 +2259,7 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 		if skipped[binding.Name] || options.watchChunks && !isChunkEmbedding(binding) {
 			continue
 		}
-		var generation store.EmbeddingInputGenerationRecord
+		var generation processingstore.EmbeddingInputGenerationRecord
 		switch binding.InputKind {
 		case document.EmbeddingInputImage:
 			generation, _, err = profile.embeddingRuntimes[binding.Name].ImageGeneration(ctx, profile.record, binding, version.ID)
@@ -2249,7 +2271,7 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 				return jobIDs, err
 			}
 		case document.EmbeddingInputOriginalFile:
-			generation = store.DirectEmbeddingGeneration(version, profile.record.Fingerprint,
+			generation = processingstore.DirectEmbeddingGeneration(version, profile.record.Fingerprint,
 				fingerprints.EmbeddingInput[binding.Name], binding)
 		case document.EmbeddingInputRenditionChunk:
 			generation, err = service.chunkEmbeddingGeneration(ctx, version, profile, binding)
@@ -2263,13 +2285,13 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 			return jobIDs, fmt.Errorf("embedding binding %q has an unsupported input kind", binding.Name)
 		}
 		if binding.InputKind == document.EmbeddingInputRenditionChunk || binding.InputKind == document.EmbeddingInputOriginalFile {
-			generation.AdmissionOrigin = store.EmbeddingAdmissionOriginExplicit
+			generation.AdmissionOrigin = processingstore.EmbeddingAdmissionOriginExplicit
 			if options.watchChunks && binding.InputKind == document.EmbeddingInputRenditionChunk {
-				generation.AdmissionOrigin = store.EmbeddingAdmissionOriginAutomaticWatch
+				generation.AdmissionOrigin = processingstore.EmbeddingAdmissionOriginAutomaticWatch
 			}
 		}
 		authorization := embeddingConsentRequest(profile, binding, principal, scope, options.watchChunks)
-		var admitted store.ProviderOperationAuthorization
+		var admitted processingstore.ProviderOperationAuthorization
 		if consentSetGrantID == "" {
 			admitted, err = service.catalog.AuthorizeProviderOperation(ctx, authorization)
 			if err == nil {
@@ -2283,10 +2305,10 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 			return jobIDs, err
 		}
 		authorization.PriorAuthorization = &admitted
-		var job store.EmbeddingJob
+		var job processingstore.EmbeddingJob
 		enqueueErr := service.gate.MutateContext(ctx, func() error {
 			var err error
-			job, err = service.catalog.EnqueueEmbeddingJob(ctx, store.EmbeddingJobRequest{
+			job, err = service.catalog.EnqueueEmbeddingJob(ctx, processingstore.EmbeddingJobRequest{
 				ContentVersionID: version.ID, Profile: profile.record, BindingID: binding.Name,
 				VectorSpaceID: profile.vectorSpaces[binding.Name], Descriptor: profile.embedders[binding.Name].Descriptor(), InputGeneration: generation,
 				Authorization: authorization, RetryUnavailable: options.retryUnavailable,
@@ -2294,7 +2316,7 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 			return err
 		})
 		if enqueueErr != nil {
-			if errors.Is(enqueueErr, store.ErrEmbeddingJobFenced) {
+			if errors.Is(enqueueErr, processingstore.ErrEmbeddingJobFenced) {
 				return jobIDs, ErrPlanChanged
 			}
 			return jobIDs, enqueueErr
@@ -2341,7 +2363,7 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 			if status.State == "abandoned" {
 				return jobIDs, ErrPlanChanged
 			}
-			if status.State == "failed" && status.FailureCode == store.EmbeddingFailureAuthorization {
+			if status.State == "failed" && status.FailureCode == processingstore.EmbeddingFailureAuthorization {
 				// Provider credentials and consent share a durable failure category.
 				// Preserve provider partial results when this binding still has consent.
 				_, consentErr := service.catalog.AuthorizeProviderOperation(ctx,
@@ -2354,7 +2376,7 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 				}
 			}
 			if status.State == statusCompleted || embeddingJobSatisfied(status) || status.State == statusFailed ||
-				(status.State == "retry_wait" && status.FailureCode == store.EmbeddingFailureProviderUnavailable && status.ClaimCount >= store.EmbeddingJobMaxClaims) {
+				(status.State == "retry_wait" && status.FailureCode == processingstore.EmbeddingFailureProviderUnavailable && status.ClaimCount >= processingstore.EmbeddingJobMaxClaims) {
 				if status.State == statusCompleted || embeddingJobSatisfied(status) {
 					vectorSpaces = append(vectorSpaces, profile.vectorSpaces[binding.Name])
 				}
@@ -2377,7 +2399,7 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 	return jobIDs, heldErr
 }
 
-func (service *Service) kitMediaEligible(ctx context.Context, version store.ContentVersion, profile configuredProfile, binding document.EmbeddingBindingV1) (bool, error) {
+func (service *Service) kitMediaEligible(ctx context.Context, version corestore.ContentVersion, profile configuredProfile, binding document.EmbeddingBindingV1) (bool, error) {
 	if !kitMediaType(version.MimeType) {
 		return false, nil
 	}
@@ -2405,7 +2427,7 @@ func kitMediaType(value string) bool {
 	return err == nil && (mediaType == "application/pdf" || strings.HasPrefix(mediaType, "image/") || strings.HasPrefix(mediaType, "video/"))
 }
 
-func (service *Service) newVectorIndexWorker(readVectorSet func(context.Context, store.VectorIndexMember) ([]byte, error)) (*IndexWorker, error) {
+func (service *Service) newVectorIndexWorker(readVectorSet func(context.Context, processingstore.VectorIndexMember) ([]byte, error)) (*IndexWorker, error) {
 	return NewIndexWorker(IndexWorkerConfig{Catalog: service.catalog,
 		ReadVectorSet: readVectorSet,
 		Mutate:        service.gate.MutateContext, Owner: "embedded-index-worker", BuildLease: 5 * time.Minute,
@@ -2413,7 +2435,7 @@ func (service *Service) newVectorIndexWorker(readVectorSet func(context.Context,
 }
 
 func (service *Service) rebuildVectorSpaces(ctx context.Context, vectorSpaces []string) error {
-	indexer, err := service.newVectorIndexWorker(func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+	indexer, err := service.newVectorIndexWorker(func(ctx context.Context, member processingstore.VectorIndexMember) ([]byte, error) {
 		return service.catalog.ReadVectorIndexVectorSet(ctx, service.blobs, member)
 	})
 	if err != nil {
@@ -2422,8 +2444,8 @@ func (service *Service) rebuildVectorSpaces(ctx context.Context, vectorSpaces []
 	for _, vectorSpace := range sortedUnique(vectorSpaces) {
 		for {
 			_, err := indexer.sync(ctx, vectorSpace)
-			if errors.Is(err, store.ErrVectorIndexBuildInProgress) || errors.Is(err, store.ErrVectorIndexBuildFenced) ||
-				errors.Is(err, store.ErrVectorIndexSourceStale) {
+			if errors.Is(err, processingstore.ErrVectorIndexBuildInProgress) || errors.Is(err, processingstore.ErrVectorIndexBuildFenced) ||
+				errors.Is(err, processingstore.ErrVectorIndexSourceStale) {
 				// Another request can publish embeddings while this index builds.
 				if err := jobs.Wait(ctx, 100*time.Millisecond); err != nil {
 					return err
@@ -2431,7 +2453,7 @@ func (service *Service) rebuildVectorSpaces(ctx context.Context, vectorSpaces []
 				continue
 			}
 			// Without pgvector, semantic search is off for this vault.
-			if err != nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrVectorIndexBackendUnavailable) {
+			if err != nil && !errors.Is(err, corestore.ErrNotFound) && !errors.Is(err, processingstore.ErrVectorIndexBackendUnavailable) {
 				return err
 			}
 			break
@@ -2441,7 +2463,7 @@ func (service *Service) rebuildVectorSpaces(ctx context.Context, vectorSpaces []
 }
 
 // readRenditionArtifact reads and verifies the declared bytes of a retained artifact.
-func (service *Service) readRenditionArtifact(ctx context.Context, artifact store.RenditionArtifactRecord, message string) ([]byte, error) {
+func (service *Service) readRenditionArtifact(ctx context.Context, artifact processingstore.RenditionArtifactRecord, message string) ([]byte, error) {
 	reader, size, err := service.blobs.OpenStreamContext(ctx, artifact.BlobHash)
 	if err != nil {
 		return nil, err
@@ -2458,9 +2480,9 @@ func (service *Service) readRenditionArtifact(ctx context.Context, artifact stor
 // renditionEvidence reads a build's normalized evidence and proves it is the
 // exact canonical bytes its artifact record names. It returns those bytes too.
 func (service *Service) renditionEvidence(
-	ctx context.Context, build store.RenditionBuildRecord,
+	ctx context.Context, build processingstore.RenditionBuildRecord,
 ) (document.NormalizedEvidenceV1, []byte, error) {
-	var artifact store.RenditionArtifactRecord
+	var artifact processingstore.RenditionArtifactRecord
 	for _, candidate := range build.Artifacts {
 		if candidate.Role == "normalized_evidence" {
 			artifact = candidate
@@ -2486,21 +2508,21 @@ func (service *Service) renditionEvidence(
 	return evidence, data, nil
 }
 
-func (service *Service) chunkEmbeddingGeneration(ctx context.Context, version store.ContentVersion,
+func (service *Service) chunkEmbeddingGeneration(ctx context.Context, version corestore.ContentVersion,
 	profile configuredProfile, binding document.EmbeddingBindingV1,
-) (store.EmbeddingInputGenerationRecord, error) {
+) (processingstore.EmbeddingInputGenerationRecord, error) {
 	view, err := service.catalog.ActiveRendition(ctx, version.ID, profile.record.Fingerprint)
 	if err != nil {
-		return store.EmbeddingInputGenerationRecord{}, err
+		return processingstore.EmbeddingInputGenerationRecord{}, err
 	}
 	evidence, data, err := service.renditionEvidence(ctx, view.Build)
 	if err != nil {
-		return store.EmbeddingInputGenerationRecord{}, err
+		return processingstore.EmbeddingInputGenerationRecord{}, err
 	}
 	tokenizer := profile.tokenizers[binding.Name]
 	policy, err := document.NewInputPolicy(binding, tokenizer, profile.record.EvidenceLexicalFingerprint, nil)
 	if err != nil {
-		return store.EmbeddingInputGenerationRecord{}, err
+		return processingstore.EmbeddingInputGenerationRecord{}, err
 	}
 	generated, err := document.BuildEmbeddingInputs(evidence, policy, document.GenerationLimits{
 		MaxInputs:             100_000,
@@ -2509,15 +2531,15 @@ func (service *Service) chunkEmbeddingGeneration(ctx context.Context, version st
 		MaxFittingWorkTokens: 100_000_000, MaxFittingWorkBytes: 16 << 30,
 	})
 	if err != nil {
-		return store.EmbeddingInputGenerationRecord{}, err
+		return processingstore.EmbeddingInputGenerationRecord{}, err
 	}
 	if len(generated.Inputs) == 0 {
-		return store.EmbeddingInputGenerationRecord{}, nil
+		return processingstore.EmbeddingInputGenerationRecord{}, nil
 	}
 
 	encoded, err := document.MarshalEmbeddingInputGeneration(generated)
 	if err != nil {
-		return store.EmbeddingInputGenerationRecord{}, err
+		return processingstore.EmbeddingInputGenerationRecord{}, err
 	}
 	var receipt blob.WriteReceipt
 	err = service.gate.MutateContext(ctx, func() error {
@@ -2531,20 +2553,20 @@ func (service *Service) chunkEmbeddingGeneration(ctx context.Context, version st
 			if encodingErr != nil {
 				return encodingErr
 			}
-			return service.catalog.RecordRenditionBlob(ctx, receipt.Hash, receipt.Size, store.BlobPhysical{
+			return service.catalog.RecordRenditionBlob(ctx, receipt.Hash, receipt.Size, corestore.BlobPhysical{
 				Encoding: encoding, StoredBytes: receipt.StoredSize,
 				PackEligible: receipt.PackEligible, Created: receipt.Created,
 			})
 		})
 	})
 	if err != nil {
-		return store.EmbeddingInputGenerationRecord{}, err
+		return processingstore.EmbeddingInputGenerationRecord{}, err
 	}
-	inputs := make([]store.EmbeddingInputReference, len(generated.Inputs))
+	inputs := make([]processingstore.EmbeddingInputReference, len(generated.Inputs))
 	for index, input := range generated.Inputs {
-		inputs[index] = store.EmbeddingInputReference{ID: input.Key, RenderedChecksum: input.Checksum}
+		inputs[index] = processingstore.EmbeddingInputReference{ID: input.Key, RenderedChecksum: input.Checksum}
 	}
-	return store.EmbeddingInputGenerationRecord{
+	return processingstore.EmbeddingInputGenerationRecord{
 		ID:              sha256Text("embedding-generation-attachment/v1\x00" + generated.Checksum + "\x00" + view.Attachment.ID),
 		SourceVersionID: version.ID, ProcessingProfileFingerprint: profile.record.Fingerprint,
 		GenerationJSON: encoded, EvidenceJSON: data, GenerationBlobHash: receipt.Hash, GenerationEncodedSize: receipt.Size,
@@ -2565,7 +2587,7 @@ func selectEmbeddingBinding(profile document.ProcessingProfileV1,
 ) (document.EmbeddingBindingV1, error) {
 	if name == "" {
 		if len(profile.Embeddings) == 0 {
-			return document.EmbeddingBindingV1{}, store.ErrNotFound
+			return document.EmbeddingBindingV1{}, corestore.ErrNotFound
 		}
 		return profile.Embeddings[0], nil
 	}
@@ -2574,7 +2596,7 @@ func selectEmbeddingBinding(profile document.ProcessingProfileV1,
 			return binding, nil
 		}
 	}
-	return document.EmbeddingBindingV1{}, fmt.Errorf("embedding binding %q: %w", name, store.ErrNotFound)
+	return document.EmbeddingBindingV1{}, fmt.Errorf("embedding binding %q: %w", name, corestore.ErrNotFound)
 }
 
 // selectDocumentSearchBinding returns the text-query binding for a search.
@@ -2597,7 +2619,7 @@ func selectDocumentSearchBinding(profile document.ProcessingProfileV1,
 	if mode == retrieval.ModeSemantic && (name == "" || imageOnly) {
 		return document.EmbeddingBindingV1{}, ErrSemanticUnavailable
 	}
-	return document.EmbeddingBindingV1{}, fmt.Errorf("embedding binding %q: %w", name, store.ErrNotFound)
+	return document.EmbeddingBindingV1{}, fmt.Errorf("embedding binding %q: %w", name, corestore.ErrNotFound)
 }
 
 // selectSelectedMediaSearchBinding returns the rendition_chunk binding for
@@ -2621,7 +2643,7 @@ func selectSelectedMediaSearchBinding(profile document.ProcessingProfileV1,
 	if name == "" || matched {
 		return document.EmbeddingBindingV1{}, ErrSemanticUnavailable
 	}
-	return document.EmbeddingBindingV1{}, fmt.Errorf("embedding binding %q: %w", name, store.ErrNotFound)
+	return document.EmbeddingBindingV1{}, fmt.Errorf("embedding binding %q: %w", name, corestore.ErrNotFound)
 }
 
 func (service *Service) profileFence(name string, fence SourceFence) (configuredProfile, []string, error) {
@@ -2636,24 +2658,24 @@ func (service *Service) profileFence(name string, fence SourceFence) (configured
 	return profile, ids, err
 }
 
-func (service *Service) resolve(ctx context.Context, selector Selector) (store.Node, store.ContentVersion, configuredProfile, error) {
+func (service *Service) resolve(ctx context.Context, selector Selector) (corestore.Node, corestore.ContentVersion, configuredProfile, error) {
 	profile, ok := service.profiles[selector.Profile]
 	if !ok || profile.hasFaces() {
-		return store.Node{}, store.ContentVersion{}, configuredProfile{}, ErrProfileNotConfigured
+		return corestore.Node{}, corestore.ContentVersion{}, configuredProfile{}, ErrProfileNotConfigured
 	}
 	if selector.NodeID <= 0 || selector.ContentVersionID == "" {
-		return store.Node{}, store.ContentVersion{}, configuredProfile{}, errors.New("processing selector is incomplete")
+		return corestore.Node{}, corestore.ContentVersion{}, configuredProfile{}, errors.New("processing selector is incomplete")
 	}
 	node, err := service.catalog.NodeByID(ctx, selector.NodeID)
 	if err != nil {
-		return store.Node{}, store.ContentVersion{}, configuredProfile{}, err
+		return corestore.Node{}, corestore.ContentVersion{}, configuredProfile{}, err
 	}
 	version, err := service.catalog.ContentVersionByID(ctx, selector.ContentVersionID)
 	if err != nil {
-		return store.Node{}, store.ContentVersion{}, configuredProfile{}, err
+		return corestore.Node{}, corestore.ContentVersion{}, configuredProfile{}, err
 	}
 	if version.NodeID != node.ID || node.CurrentVersionID != version.ID || node.TrashedAt != nil {
-		return store.Node{}, store.ContentVersion{}, configuredProfile{}, store.ErrNotFound
+		return corestore.Node{}, corestore.ContentVersion{}, configuredProfile{}, corestore.ErrNotFound
 	}
 	return node, version, profile, nil
 }
@@ -2683,7 +2705,7 @@ func (service *Service) withSharedPDFPassword(ctx context.Context, sourceSHA256 
 	return context.WithValue(ctx, pdfPasswordKey{}, password)
 }
 
-func (service *Service) prepareExecutableRendition(ctx context.Context, node store.Node, version store.ContentVersion,
+func (service *Service) prepareExecutableRendition(ctx context.Context, node corestore.Node, version corestore.ContentVersion,
 	profile configuredProfile, inputBinding string, prior *preparedRendition,
 ) (preparedRendition, error) {
 	ctx = service.withSharedPDFPassword(ctx, version.BlobHash)
@@ -2704,9 +2726,9 @@ func (service *Service) prepareExecutableRendition(ctx context.Context, node sto
 	if _, _, err := document.CanonicalRenditionExecutionIdentityV1(prepared.identity); err != nil {
 		return preparedRendition{}, err
 	}
-	preflightWork := store.RenditionJobWork{VaultID: service.catalog.VaultID(),
-		Job:     store.RenditionJob{SourceSHA256: version.BlobHash},
-		Waiter:  store.RenditionJobWaiter{ContentVersionID: version.ID},
+	preflightWork := processingstore.RenditionJobWork{VaultID: service.catalog.VaultID(),
+		Job:     processingstore.RenditionJob{SourceSHA256: version.BlobHash},
+		Waiter:  processingstore.RenditionJobWaiter{ContentVersionID: version.ID},
 		Profile: profile.record, ExecutionIdentity: prepared.identity}
 	preflightExecution, err := service.renditions.Prepare(ctx, preflightWork, service.clock())
 	if errors.Is(err, ErrPDFPasswordRequired) {
@@ -2740,7 +2762,7 @@ func (service *Service) prepareExecutableRendition(ctx context.Context, node sto
 // preview is read, verified and re-encoded a single time, and that one
 // execution gives both the identity and the preflight check. The worker
 // prepares its own execution later under its own authority checks.
-func (service *Service) prepareExecutablePhotoDescription(ctx context.Context, version store.ContentVersion,
+func (service *Service) prepareExecutablePhotoDescription(ctx context.Context, version corestore.ContentVersion,
 	profile configuredProfile, inputBinding string,
 ) (preparedRendition, error) {
 	if err := service.requireVisionReadiness(ctx, profile); err != nil {
@@ -2760,9 +2782,9 @@ func (service *Service) prepareExecutablePhotoDescription(ctx context.Context, v
 	if err != nil {
 		return preparedRendition{}, err
 	}
-	work := store.RenditionJobWork{VaultID: service.catalog.VaultID(),
-		Job:     store.RenditionJob{SourceSHA256: version.BlobHash},
-		Waiter:  store.RenditionJobWaiter{ContentVersionID: version.ID},
+	work := processingstore.RenditionJobWork{VaultID: service.catalog.VaultID(),
+		Job:     processingstore.RenditionJob{SourceSHA256: version.BlobHash},
+		Waiter:  processingstore.RenditionJobWaiter{ContentVersionID: version.ID},
 		Profile: profile.record, ExecutionIdentity: identity}
 	if err := validateRenditionExecution(work, execution.RenditionExecution); err != nil {
 		return preparedRendition{}, fmt.Errorf("validating rendition execution: %w", err)
@@ -2771,7 +2793,7 @@ func (service *Service) prepareExecutablePhotoDescription(ctx context.Context, v
 	return preparedRendition{identity: identity, capturedPolicy: policy}, err
 }
 
-func (service *Service) prepareRendition(ctx context.Context, node store.Node, version store.ContentVersion,
+func (service *Service) prepareRendition(ctx context.Context, node corestore.Node, version corestore.ContentVersion,
 	profile configuredProfile,
 ) (preparedRendition, error) {
 	execution, err := prepareProviderExecution(ctx, service.catalog, service.blobs, service.spoolDirectory,
@@ -2826,7 +2848,7 @@ func (upload *boundAuthorizedUpload) CapabilityProof() document.UploadCapability
 
 // Prepare stamps the authorization from runtime.clock once preparation ends,
 // rather than at the caller's start time.
-func (runtime *providerRenditionRuntime) Prepare(ctx context.Context, work store.RenditionJobWork,
+func (runtime *providerRenditionRuntime) Prepare(ctx context.Context, work processingstore.RenditionJobWork,
 	_ time.Time,
 ) (RenditionExecution, error) {
 	if runtime.service != nil {
@@ -2846,7 +2868,7 @@ func (runtime *providerRenditionRuntime) Prepare(ctx context.Context, work store
 			return RenditionExecution{}, err
 		}
 	}
-	node := store.Node{ID: version.NodeID, Name: work.ExecutionIdentity.Upload.Filename,
+	node := corestore.Node{ID: version.NodeID, Name: work.ExecutionIdentity.Upload.Filename,
 		CurrentVersionID: version.ID, BlobHash: version.BlobHash, Size: version.Size, MimeType: version.MimeType}
 	profile := configuredProfile{portable: portable, provider: runtime.provider, record: work.Profile,
 		mediaMaxBytes: runtime.mediaMaxBytes}
@@ -2869,7 +2891,7 @@ func (runtime *providerRenditionRuntime) Prepare(ctx context.Context, work store
 	return execution, nil
 }
 
-func (runtime *providerRenditionRuntime) ResumeProvider(_ context.Context, _ store.RenditionJobWork,
+func (runtime *providerRenditionRuntime) ResumeProvider(_ context.Context, _ processingstore.RenditionJobWork,
 	_ document.RenditionExecutionSnapshotV1,
 ) (document.RenditionProvider, error) {
 	if _, ok := runtime.provider.(document.ResumableRenditionProvider); !ok {
@@ -2886,7 +2908,7 @@ type providerExecution struct {
 }
 
 func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *blob.Store, spool string,
-	node store.Node, version store.ContentVersion, profile configuredProfile, clock func() time.Time,
+	node corestore.Node, version corestore.ContentVersion, profile configuredProfile, clock func() time.Time,
 	queued *document.AuthorizedUploadMetadata,
 ) (providerExecution, error) {
 	withUpload := queued != nil
@@ -2988,7 +3010,7 @@ func (execution *providerExecution) openAuthorization(clock func() time.Time) {
 // profile's policies and the authorization identity of the version and its
 // upload. limits carries the artifact bounds and anything else particular to
 // the input; the caller opens the authorization interval once its upload is ready.
-func newProviderExecution(profile configuredProfile, version store.ContentVersion,
+func newProviderExecution(profile configuredProfile, version corestore.ContentVersion,
 	metadata document.AuthorizedUploadMetadata, limits document.RenditionAuthorization,
 ) (providerExecution, error) {
 	evidence, rendition, err := document.RenditionExecutionPoliciesForProfileV1(profile.portable)
@@ -3007,8 +3029,8 @@ func newProviderExecution(profile configuredProfile, version store.ContentVersio
 		EvidencePolicy: evidence, RenditionPolicy: rendition, metadata: metadata}, nil
 }
 
-func runtimeVersion(work store.RenditionJobWork) store.ContentVersion {
-	return store.ContentVersion{ID: work.Waiter.ContentVersionID, NodeID: 1,
+func runtimeVersion(work processingstore.RenditionJobWork) corestore.ContentVersion {
+	return corestore.ContentVersion{ID: work.Waiter.ContentVersionID, NodeID: 1,
 		BlobHash: work.Job.SourceSHA256, Size: work.ExecutionIdentity.Upload.ByteLength,
 		MimeType: work.ExecutionIdentity.Upload.MediaType}
 }
@@ -3017,8 +3039,8 @@ func runtimeVersion(work store.RenditionJobWork) store.ContentVersion {
 // upload, so a plan can report a refusal before consent is requested.
 // InspectCapability treats an empty or oversized source as an invalid policy,
 // so the stored size classifies those sources before inspection.
-func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node store.Node,
-	version store.ContentVersion, profile configuredProfile, allowUnreadablePasswords bool,
+func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node corestore.Node,
+	version corestore.ContentVersion, profile configuredProfile, allowUnreadablePasswords bool,
 ) (media.CapabilityRecord, error) {
 	policy := renditionInspectionPolicy(node, version, profile)
 	if approved, ok := ctx.Value(officeExternalReferencesKey{}).(string); ok && approved == version.ID {
@@ -3100,7 +3122,7 @@ inspected:
 }
 
 // The inspector groups character, line, and other limits under one reason.
-func officeCharacterFailure(capability media.CapabilityRecord, profile configuredProfile) *store.RenditionJobFailedError {
+func officeCharacterFailure(capability media.CapabilityRecord, profile configuredProfile) *processingstore.RenditionJobFailedError {
 	if capability.Reason != media.CapabilityReasonSemanticUnits || capability.MediaFamily != "word" {
 		return nil
 	}
@@ -3108,12 +3130,12 @@ func officeCharacterFailure(capability media.CapabilityRecord, profile configure
 	if capability.Measurements.Characters <= int64(limit) {
 		return nil
 	}
-	return &store.RenditionJobFailedError{Code: store.RenditionFailureDocumentCharsExceeded,
+	return &processingstore.RenditionJobFailedError{Code: processingstore.RenditionFailureDocumentCharsExceeded,
 		Characters: int(capability.Measurements.Characters), CharacterLimit: limit}
 }
 
 func renditionInspectionPolicy(
-	node store.Node, version store.ContentVersion, profile configuredProfile,
+	node corestore.Node, version corestore.ContentVersion, profile configuredProfile,
 ) media.InspectionPolicy {
 	filename := syntheticFilename(node.Name, version.MimeType, profile.portable.Rendition.DiscloseFilename)
 	return inspectionPolicy(filename, version, profile)
@@ -3131,7 +3153,7 @@ func admittedSourceBytes(policy media.InspectionPolicy, profile configuredProfil
 	return policy.MaxSourceBytes
 }
 
-func inspectionPolicy(filename string, version store.ContentVersion, profile configuredProfile) media.InspectionPolicy {
+func inspectionPolicy(filename string, version corestore.ContentVersion, profile configuredProfile) media.InspectionPolicy {
 	// A source within the document bound inspects under it. Only a larger
 	// streaming source selects the 4 GiB ceiling, so admitting larger sources
 	// never changes the inspection record sealed for an admissible one.

@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/pgstoretest"
 	"go.kenn.io/docbank/internal/pgtest"
@@ -71,7 +72,7 @@ func TestPhysicalRestoreIntoPostgres(t *testing.T) {
 			runtime := pgstoretest.RuntimeConfig(t, setup, cfg)
 			target := filepath.Join(t.TempDir(), "restored")
 			release := pgtest.ReserveSchemaInstall(t)
-			restored, err := backupapp.RestorePostgres(ctx, repo, "test-version", store.DefaultSQLiteDriver(), backupapp.PostgresRestoreTarget{Owner: setup, Runtime: runtime, Schema: cfg},
+			restored, err := backupapp.RestorePostgres(ctx, repo, "test-version", corestore.DefaultSQLiteDriver(), backupapp.PostgresRestoreTarget{Owner: setup, Runtime: runtime, Schema: cfg},
 				backup.RestoreOptions{TargetDir: target, SnapshotID: snapshot.SnapshotID, Jobs: 2})
 			release()
 			require.NoError(t, err)
@@ -141,7 +142,7 @@ func TestPhysicalRestorePublicationCollisionPostgres(t *testing.T) {
 	var once sync.Once
 	var collisionErr error
 	release := pgtest.ReserveSchemaInstall(t)
-	result, err := backupapp.RestorePostgres(ctx, repo, "test-version", store.DefaultSQLiteDriver(), backupapp.PostgresRestoreTarget{Owner: setup, Runtime: runtime, Schema: cfg},
+	result, err := backupapp.RestorePostgres(ctx, repo, "test-version", corestore.DefaultSQLiteDriver(), backupapp.PostgresRestoreTarget{Owner: setup, Runtime: runtime, Schema: cfg},
 		backup.RestoreOptions{TargetDir: target, Progress: func(backup.ProgressEvent) {
 			once.Do(func() {
 				if collisionErr = os.Mkdir(target, 0o700); collisionErr == nil {
@@ -159,7 +160,7 @@ func TestPhysicalRestorePublicationCollisionPostgres(t *testing.T) {
 
 	retry := filepath.Join(parent, "retry")
 	release = pgtest.ReserveSchemaInstall(t)
-	_, err = backupapp.RestorePostgres(ctx, repo, "test-version", store.DefaultSQLiteDriver(), backupapp.PostgresRestoreTarget{Owner: setup, Runtime: runtime, Schema: cfg}, backup.RestoreOptions{TargetDir: retry})
+	_, err = backupapp.RestorePostgres(ctx, repo, "test-version", corestore.DefaultSQLiteDriver(), backupapp.PostgresRestoreTarget{Owner: setup, Runtime: runtime, Schema: cfg}, backup.RestoreOptions{TargetDir: retry})
 	release()
 	require.NoError(t, err)
 	restored, err := store.OpenPostgres(ctx, runtime, cfg, retry)
@@ -225,7 +226,7 @@ func checkPhysicalRestoreAbortedCommit(t *testing.T, changeSnapshot bool) {
 	writer := stdlib.OpenDB(*ownerConfig)
 	defer func() { require.NoError(t, writer.Close()) }()
 	release := pgtest.ReserveSchemaInstall(t)
-	result, err := backupapp.RestorePostgres(ctx, repo, "test-version", store.DefaultSQLiteDriver(),
+	result, err := backupapp.RestorePostgres(ctx, repo, "test-version", corestore.DefaultSQLiteDriver(),
 		backupapp.PostgresRestoreTarget{Owner: writer, Runtime: runtime, Schema: cfg}, backup.RestoreOptions{TargetDir: target, SnapshotID: snapshot.SnapshotID})
 	release()
 	require.ErrorContains(t, err, "restore directory was installed")
@@ -239,7 +240,7 @@ func checkPhysicalRestoreAbortedCommit(t *testing.T, changeSnapshot bool) {
 	defer func() { require.NoError(t, restored.Close()) }()
 	require.NotEqual(t, result.VaultID, restored.VaultID())
 	_, err = restored.NodeByPath(ctx, "/alpha.txt")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	physical, err := blob.NewExistingReader(store.NewPackCatalog(restored), filepath.Join(target, "blobs"), nil)
 	require.ErrorIs(t, err, packstore.ErrStoreFenced)
 	require.Nil(t, physical)
@@ -259,7 +260,7 @@ func checkPhysicalRestoreAbortedCommit(t *testing.T, changeSnapshot bool) {
 
 	retry := filepath.Join(filepath.Dir(target), "retry")
 	release = pgtest.ReserveSchemaInstall(t)
-	committed, err := backupapp.RestorePostgres(ctx, repo, "test-version", store.DefaultSQLiteDriver(),
+	committed, err := backupapp.RestorePostgres(ctx, repo, "test-version", corestore.DefaultSQLiteDriver(),
 		backupapp.PostgresRestoreTarget{Owner: setup, Runtime: runtime, Schema: cfg},
 		backup.RestoreOptions{TargetDir: retry, SnapshotID: snapshot.SnapshotID})
 	release()
@@ -300,7 +301,7 @@ func TestPhysicalRestoreRetriesDerivedIndexesPostgres(t *testing.T) {
 	require.NoError(t, err)
 	target := filepath.Join(t.TempDir(), "restored")
 	release := pgtest.ReserveSchemaInstall(t)
-	result, err := backupapp.RestorePostgres(ctx, repo, "test-version", store.DefaultSQLiteDriver(),
+	result, err := backupapp.RestorePostgres(ctx, repo, "test-version", corestore.DefaultSQLiteDriver(),
 		backupapp.PostgresRestoreTarget{Owner: setup, Runtime: runtime, Schema: cfg}, backup.RestoreOptions{TargetDir: target})
 	release()
 	require.ErrorContains(t, err, "PostgreSQL restore committed; rebuilding projections")
@@ -328,7 +329,7 @@ func TestBackupRestoresRenditionBytesAndSearchPostgres(t *testing.T) {
 	checkBackupRestoresRenditionBytesAndSearch(t, func(t *testing.T, repo *backup.Repo, target string) *store.Store {
 		t.Helper()
 		release := pgtest.ReserveSchemaInstall(t)
-		_, err := backupapp.RestorePostgres(t.Context(), repo, "test-version", store.DefaultSQLiteDriver(),
+		_, err := backupapp.RestorePostgres(t.Context(), repo, "test-version", corestore.DefaultSQLiteDriver(),
 			backupapp.PostgresRestoreTarget{Owner: setup, Runtime: runtime, Schema: cfg},
 			backup.RestoreOptions{TargetDir: target})
 		release()

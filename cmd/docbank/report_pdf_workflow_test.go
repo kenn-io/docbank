@@ -20,7 +20,7 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/modelruntimetest"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/report"
 )
 
@@ -242,8 +242,8 @@ func assertOriginalArchive(
 	require.ElementsMatch(t, wantNames, names)
 }
 
-func reportHistory(t *testing.T) store.TermReportHistoryPage {
+func reportHistory(t *testing.T) querystore.TermReportHistoryPage {
 	t.Helper()
-	history := cliJSON[store.TermReportHistoryPage](t, "search-export", "history", "--json")
+	history := cliJSON[querystore.TermReportHistoryPage](t, "search-export", "history", "--json")
 	return history
 }

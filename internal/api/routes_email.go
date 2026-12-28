@@ -16,7 +16,8 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/home"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 const emailEnsureMaxBodyBytes = 1 << 20
@@ -42,7 +43,7 @@ func registerEmailRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate) {
 func handleEmailMetadata(w http.ResponseWriter, r *http.Request, d Deps) {
 	view, err := d.Store.EmailMetadata(r.Context(), r.PathValue("version_id"))
 	w.Header().Set("Cache-Control", "no-store")
-	if errors.Is(err, store.ErrEmailPending) {
+	if errors.Is(err, photostore.ErrEmailPending) {
 		writeJSON(w, http.StatusAccepted, EmailPending{
 			Version: fromStoreContentVersion(view.Version), State: "pending",
 		})
@@ -83,7 +84,7 @@ func handleEnsureEmailMetadata(w http.ResponseWriter, r *http.Request, d Deps, g
 		writeEmailStoreError(w, err)
 		return
 	}
-	var view store.EmailMetadataView
+	var view photostore.EmailMetadataView
 	err = g.mutate(r.Context(), func() error {
 		if d.EnsureEmail == nil {
 			return errors.New("email processing is not configured")
@@ -91,7 +92,7 @@ func handleEnsureEmailMetadata(w http.ResponseWriter, r *http.Request, d Deps, g
 		var ensureErr error
 		view, ensureErr = d.EnsureEmail(
 			r.Context(), d.Store, d.Blobs, (home.Layout{Root: d.VaultRoot}).BlobTmpDir(),
-			store.EmailTarget{Version: version},
+			peoplestore.EmailTarget{Version: version},
 		)
 		return ensureErr
 	})
@@ -120,7 +121,7 @@ func handleEmailPart(w http.ResponseWriter, r *http.Request, d Deps) {
 	versionID, generationID := r.PathValue("version_id"), r.PathValue("generation_id")
 	partPath, role := r.PathValue("part_path"), r.PathValue("role")
 	if err := document.ValidateEmailPartPath(partPath); err != nil || !emailArtifactRole(role) {
-		writeEmailStoreError(w, store.ErrInvalidEmailPart)
+		writeEmailStoreError(w, peoplestore.ErrInvalidEmailPart)
 		return
 	}
 	receipt, err := d.Store.EmailPart(ctx, versionID, generationID, partPath, role)

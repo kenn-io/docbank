@@ -14,6 +14,9 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -71,7 +74,7 @@ type GCReport struct {
 // copies remain outside both mutation boundaries.
 type DerivativePurgeReport struct {
 	CatalogCommitted bool
-	Purge            store.PurgeReport
+	Purge            peoplestore.PurgeReport
 	Physical         GCReport
 	Repack           RepackReport
 }
@@ -349,7 +352,7 @@ func PurgeDerivatives(
 	ctx context.Context,
 	metadata *store.Store,
 	blobs *blob.Store,
-	request store.PurgeRequest,
+	request processingstore.PurgeRequest,
 ) (DerivativePurgeReport, error) {
 	report := DerivativePurgeReport{}
 	err := blobs.WithMaintenance(ctx, func() error {
@@ -427,7 +430,7 @@ func retireDerivativePurgePacks(
 		}
 		stats, err := blobs.RepackWithCatalog(ctx,
 			&scopedCatalog{Catalog: baseCatalog, usages: forced},
-			packstore.RepackOptions{Now: store.Now().UTC(), Selection: packstore.RepackSelection{
+			packstore.RepackOptions{Now: corestore.Now().UTC(), Selection: packstore.RepackSelection{
 				MinAge: time.Nanosecond, MinDeadStored: 1,
 			}})
 		addRepackStats(&report, stats)
@@ -744,7 +747,7 @@ func (v *BlobLocationVerifier) Verify(
 		return nil, 0, err
 	}
 	if !resolution.Member {
-		return nil, 0, store.ErrNotFound
+		return nil, 0, corestore.ErrNotFound
 	}
 	if len(resolution.Candidates) == 0 {
 		return []VerifyProblem{{Hash: hash, Problem: "missing"}}, 0, nil
@@ -870,7 +873,7 @@ func Repack(
 	}
 	now := opts.Now.UTC()
 	if opts.Now.IsZero() {
-		now = store.Now().UTC()
+		now = corestore.Now().UTC()
 	}
 	report := RepackReport{}
 	remaining := budget.MaxObjects

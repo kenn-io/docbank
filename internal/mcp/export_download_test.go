@@ -21,9 +21,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/filepublish"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func TestMCPNativeExportWorkflow(t *testing.T) {
@@ -120,7 +120,7 @@ func TestMCPNativeExportWorkflow(t *testing.T) {
 	release()
 	require.Equal(t, true, exportCall(t, server, "release_export", jobArgs)["released"])
 	_, err = f.catalog.ExportJob(t.Context(), "master", jobID)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	after, err = os.ReadFile(destination)
 	require.NoError(t, err)
 	require.Equal(t, before, after, "release preserves local file")

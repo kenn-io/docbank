@@ -9,8 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"go.kenn.io/docbank/internal/hostedvault"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/telemetry"
 	"log/slog"
 	"net/http"
@@ -462,7 +462,7 @@ func webSessionRequestAllowed(r *http.Request) bool {
 		return true
 	}
 	if lane, ok := strings.CutPrefix(path, "/api/v1/jobs/lanes/"); ok {
-		return r.URL.RawQuery == "" && store.ControllableLane(lane) && method == http.MethodPut
+		return r.URL.RawQuery == "" && processingstore.ControllableLane(lane) && method == http.MethodPut
 	}
 	if after, ok := strings.CutPrefix(path, "/api/v1/jobs/"); ok {
 		parts := strings.Split(after, "/")
@@ -507,7 +507,7 @@ func webSessionRequestAllowed(r *http.Request) bool {
 	}
 	if method == http.MethodPost && r.URL.RawQuery == "" {
 		switch path {
-		case "/api/v1/processing/local/plans", "/api/v1/processing/local/setup",
+		case "/api/v1/processing/local/plans", "/api/v1/processing/local/setup", "/api/v1/processing/local/enabled",
 			"/api/v1/processing/faces/plans", "/api/v1/processing/faces/setup",
 			"/api/v1/processing/image-reader/plans", "/api/v1/processing/image-reader/setup",
 			"/api/v1/processing/image-reader/pdf/plans", "/api/v1/processing/image-reader/pdf/setup",

@@ -2,10 +2,10 @@ package api
 
 import (
 	"errors"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/productionstore"
 	"net/http"
 	"strconv"
-
-	"go.kenn.io/docbank/internal/store"
 )
 
 type packageContainerInput struct {
@@ -14,7 +14,7 @@ type packageContainerInput struct {
 	Size        int64  `json:"size"`
 }
 
-func packageContainerOutput(c store.MailboxContainer) PackageContainer {
+func packageContainerOutput(c productionstore.MailboxContainer) PackageContainer {
 	return PackageContainer{ContainerID: c.ID, Format: c.Format, State: c.State,
 		SHA256: c.SHA256, Size: c.Size, CreatedAt: c.CreatedAt}
 }
@@ -32,14 +32,14 @@ func packageContainerOwner(r *http.Request, d Deps) (string, *Error) {
 	return owner, nil
 }
 
-func packageOwnedContainer(r *http.Request, d Deps) (store.MailboxContainer, error) {
+func packageOwnedContainer(r *http.Request, d Deps) (productionstore.MailboxContainer, error) {
 	owner, problem := packageContainerOwner(r, d)
 	if problem != nil {
-		return store.MailboxContainer{}, problem
+		return productionstore.MailboxContainer{}, problem
 	}
 	c, err := d.Store.MailboxContainer(r.Context(), owner, r.PathValue("id"))
 	if err == nil && c.Format != "zip" {
-		return c, store.ErrNotFound
+		return c, corestore.ErrNotFound
 	}
 	return c, err
 }
@@ -49,7 +49,7 @@ func writePackageContainerError(w http.ResponseWriter, err error) {
 		writeError(w, problem)
 		return
 	}
-	if errors.Is(err, store.ErrMailboxInvalid) || errors.Is(err, store.ErrMailboxLimit) || errors.Is(err, store.ErrMailboxConflict) || errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, productionstore.ErrMailboxInvalid) || errors.Is(err, productionstore.ErrMailboxLimit) || errors.Is(err, corestore.ErrMailboxConflict) || errors.Is(err, corestore.ErrNotFound) {
 		writeMailboxError(w, err)
 		return
 	}
@@ -69,10 +69,10 @@ func registerPackageContainerRoutes(mux *http.ServeMux, d Deps, g *gate) {
 			writeError(w, problem)
 			return
 		}
-		var c store.MailboxContainer
+		var c productionstore.MailboxContainer
 		err := g.mutate(r.Context(), func() error {
 			var err error
-			c, err = d.Store.BeginMailboxContainer(r.Context(), store.MailboxContainerRequest{
+			c, err = d.Store.BeginMailboxContainer(r.Context(), productionstore.MailboxContainerRequest{
 				ID: input.ContainerID, Owner: owner, SHA256: input.SHA256, Size: input.Size, Format: "zip",
 			})
 			return err
@@ -93,20 +93,20 @@ func registerPackageContainerRoutes(mux *http.ServeMux, d Deps, g *gate) {
 	})
 	mux.HandleFunc("PUT /api/v1/packages/containers/{id}/chunks/{index}", func(w http.ResponseWriter, r *http.Request) {
 		index, err := strconv.Atoi(r.PathValue("index"))
-		if err != nil || index < 0 || index >= store.MailboxMaxChunks {
-			writePackageContainerError(w, store.ErrMailboxInvalid)
+		if err != nil || index < 0 || index >= productionstore.MailboxMaxChunks {
+			writePackageContainerError(w, productionstore.ErrMailboxInvalid)
 			return
 		}
 		size, err := strconv.ParseInt(r.Header.Get(BlobSizeHeader), 10, 64)
-		if err != nil || size < 1 || size > store.MailboxChunkBytes {
-			writePackageContainerError(w, store.ErrMailboxInvalid)
+		if err != nil || size < 1 || size > productionstore.MailboxChunkBytes {
+			writePackageContainerError(w, productionstore.ErrMailboxInvalid)
 			return
 		}
 		if limitUploadInactivity(w, r, d.Logger) == nil {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, size+1)
-		var c store.MailboxContainer
+		var c productionstore.MailboxContainer
 		err = g.mutate(r.Context(), func() error {
 			var err error
 			c, err = packageOwnedContainer(r, d)
@@ -119,10 +119,10 @@ func registerPackageContainerRoutes(mux *http.ServeMux, d Deps, g *gate) {
 			writePackageContainerError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, store.MailboxChunk{Index: index, SHA256: r.Header.Get(BlobHashHeader), Size: size})
+		writeJSON(w, http.StatusOK, productionstore.MailboxChunk{Index: index, SHA256: r.Header.Get(BlobHashHeader), Size: size})
 	})
 	mux.HandleFunc("POST /api/v1/packages/containers/{id}/seal", func(w http.ResponseWriter, r *http.Request) {
-		var c store.MailboxContainer
+		var c productionstore.MailboxContainer
 		err := g.mutate(r.Context(), func() error {
 			var err error
 			c, err = packageOwnedContainer(r, d)

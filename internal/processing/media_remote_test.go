@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -241,21 +243,21 @@ func checkRemoteRecordingManualIsolation(t *testing.T, open publicationFixtureFa
 	changed, err := service.ImportRecordingArtifact(t.Context(), remoteRecordingTestArtifact(
 		uuid.New().String(), retained.SourceID, retained.OccurrenceID, "first.wav", "audio/wav",
 		secondHash, int64(len(secondRaw)), secondRaw))
-	require.ErrorIs(t, err, store.ErrMediaSourceConflict)
+	require.ErrorIs(t, err, processingstore.ErrMediaSourceConflict)
 	require.Empty(t, changed.SourceVersionID)
 
 	other := newRemoteRecordingTestService(t, fixture, "operator:other", 0, nil)
 	_, err = other.ImportRecordingArtifact(t.Context(), remoteRecordingTestArtifact(
 		uuid.New().String(), retained.SourceID, retained.OccurrenceID, "first.wav", "audio/wav",
 		firstHash, int64(len(firstRaw)), firstRaw))
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	mismatched := mustSubmitRecording(t, service, remoteRecordingTestRequest(
 		uuid.New().String(), "https://recordings.invalid/mismatched", "", "mismatched"))
 	_, err = service.ImportRecordingArtifact(t.Context(), remoteRecordingTestArtifact(
 		uuid.New().String(), retained.SourceID, mismatched.OccurrenceID, "mismatch.wav", "audio/wav",
 		firstHash, int64(len(firstRaw)), firstRaw))
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	revoked := mustSubmitRecording(t, service, remoteRecordingTestRequest(
 		uuid.New().String(), "https://recordings.invalid/revoked", "", "revoked"))
@@ -264,7 +266,7 @@ func checkRemoteRecordingManualIsolation(t *testing.T, open publicationFixtureFa
 	_, err = service.ImportRecordingArtifact(t.Context(), remoteRecordingTestArtifact(
 		uuid.New().String(), revoked.SourceID, revoked.OccurrenceID, "revoked.wav", "audio/wav",
 		firstHash, int64(len(firstRaw)), firstRaw))
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	racing := mustSubmitRecording(t, service, remoteRecordingTestRequest(
 		uuid.New().String(), "https://recordings.invalid/racing", "", "racing"))
@@ -286,9 +288,9 @@ func checkRemoteRecordingManualIsolation(t *testing.T, open publicationFixtureFa
 	wait.Wait()
 	require.NoError(t, <-revokeErr)
 	importResult := <-importErr
-	require.True(t, importResult == nil || errors.Is(importResult, store.ErrNotFound), importResult)
+	require.True(t, importResult == nil || errors.Is(importResult, corestore.ErrNotFound), importResult)
 	_, err = fixture.catalog.MediaOccurrence(t.Context(), service.principal, racing.OccurrenceID)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestRemoteRecordingManualBounds(t *testing.T) {
@@ -454,7 +456,7 @@ func checkRemoteRecordingEqualBytesKeepTranscriptBindingsBySource(t *testing.T, 
 	require.Equal(t, secondImport.SourceVersionID, secondSourceVersion)
 	_, err = service.resolveMediaInputBinding(t.Context(), SuppliedMediaProfileName, hash,
 		mediaSourceBinding{sourceID: first.SourceID, sourceVersionID: firstImport.SourceVersionID}, "")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	bound, err := service.resolveMediaInputBinding(t.Context(), SuppliedMediaProfileName, hash,
 		mediaSourceBinding{sourceID: second.SourceID, sourceVersionID: secondImport.SourceVersionID}, "")
 	require.NoError(t, err)
@@ -478,11 +480,11 @@ func importRemoteTranscript(
 func queueRemoteAttempt(
 	t *testing.T, catalog *store.Store, service *Service, sourceID string,
 	retained MediaReceipt, inputID, suffix, state string,
-) store.MediaPublicationReceipt {
+) processingstore.MediaPublicationReceipt {
 	t.Helper()
-	operation := store.MediaOperation{ID: uuid.New().String(), Principal: service.principal,
+	operation := processingstore.MediaOperation{ID: uuid.New().String(), Principal: service.principal,
 		Verb: "retry_media", RequestSHA256: processingHash(suffix), SourceID: sourceID}
-	receipt := store.MediaPublicationReceipt{VaultUID: retained.VaultUID, SourceID: sourceID,
+	receipt := processingstore.MediaPublicationReceipt{VaultUID: retained.VaultUID, SourceID: sourceID,
 		SourceVersionID: retained.SourceVersionID, ContentVersionID: retained.ContentVersionID,
 		OccurrenceID: retained.OccurrenceID, OperationID: operation.ID, OperationState: state,
 		CoverageState:     map[string]string{"queued": "pending", "succeeded": "transcribed"}[state],
@@ -500,7 +502,7 @@ func assertNoRemoteOriginal(
 	require.Empty(t, status.SourceVersionID)
 	require.Empty(t, status.ContentVersionID)
 	node, err := fixture.catalog.NodeByPath(t.Context(), "/media/"+sourceID+"/"+digest+".wav")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	require.Empty(t, node.ID)
 	present, err := fixture.catalog.HasBlob(t.Context(), digest)
 	require.NoError(t, err)

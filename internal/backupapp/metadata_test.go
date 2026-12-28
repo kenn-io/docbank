@@ -8,12 +8,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
 func TestDerivativeAuthorityStatsAcceptEveryCatalogArtifactRole(t *testing.T) {
-	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(t.TempDir(), "roles.db"),
+	db, err := corestore.DefaultSQLiteDriver().Open(filepath.Join(t.TempDir(), "roles.db"),
 		docsqlite.OpenOptions{Access: docsqlite.Create, TransactionMode: docsqlite.Immediate})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
@@ -29,7 +30,7 @@ func TestDerivativeAuthorityStatsAcceptEveryCatalogArtifactRole(t *testing.T) {
 			checksum TEXT, state TEXT
 		);`)
 	require.NoError(t, err)
-	roles := store.PersistedRenditionArtifactRoles()
+	roles := processingstore.PersistedRenditionArtifactRoles()
 	for index, role := range roles {
 		_, err = db.ExecContext(t.Context(), `INSERT INTO rendition_artifacts(
 			role,build_id,artifact_id,blob_hash,size,checksum
@@ -55,7 +56,7 @@ func TestDerivativeAuthorityStatsAcceptEveryCatalogArtifactRole(t *testing.T) {
 func TestDerivativeAuthorityStatsRefuseUnregisteredRole(t *testing.T) {
 	for _, role := range []string{"provider_audio", "visual_preview", "lexical_projection"} {
 		t.Run(role, func(t *testing.T) {
-			db, err := store.DefaultSQLiteDriver().Open(filepath.Join(t.TempDir(), "unknown-role.db"),
+			db, err := corestore.DefaultSQLiteDriver().Open(filepath.Join(t.TempDir(), "unknown-role.db"),
 				docsqlite.OpenOptions{Access: docsqlite.Create, TransactionMode: docsqlite.Immediate})
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })

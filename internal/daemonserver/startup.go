@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/emailmime"
 	"go.kenn.io/docbank/internal/home"
@@ -39,13 +40,14 @@ import (
 	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/pdfstamp"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/telemetry"
 )
 
 var (
 	PrepareReleasedSchemaUpgradeFunc = func(ctx context.Context, path string) error {
-		return store.PrepareReleasedSchemaUpgrade(ctx, path, store.DefaultSQLiteDriver())
+		return store.PrepareReleasedSchemaUpgrade(ctx, path, corestore.DefaultSQLiteDriver())
 	}
 	inspectReleasedSchemaUpgradeFunc = store.InspectReleasedSchemaUpgrade
 )
@@ -348,7 +350,6 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 
 	configured := localmodels.HasTextEmbedding(processingProfiles)
 	choice, err := localmodels.ReadTextChoice(layout.Root)
-	startupChoice := choice
 	if err != nil {
 		if choice.Targets != nil {
 			return nil, fmt.Errorf("read embedding server selection: %w", err)
@@ -356,6 +357,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		logger.Warn("read local text selection; indexing remains inactive", "error", err)
 		choice = config.LocalTextConfig{}
 	}
+	startupChoice := choice
 	inherited, inheritedServer := false, false
 	if err == nil && choice.Profile == "" && choice.Targets == nil {
 		choice, err = localmodels.InheritedTextChoice(processingProfiles)
@@ -451,7 +453,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	processingProfiles[config.LocalFacesProfile] = faceProfile
 	var photoModels *localmodels.PhotoSetup
 	var photoEmbeddingWorker atomic.Pointer[processing.EmbeddingWorker]
-	if (inherited || len(selectedProfiles) > 0 || localmodels.HasTextEmbedding(processingProfiles)) && !localmodels.HasImageQueryBinding(processingProfiles) {
+	if !startupChoice.Off && (inherited || len(selectedProfiles) > 0 || localmodels.HasTextEmbedding(processingProfiles)) && !localmodels.HasImageQueryBinding(processingProfiles) {
 		photoProfile, err := localmodels.PhotoProfile()
 		if err != nil {
 			return nil, fmt.Errorf("configure local photos: %w", err)
@@ -478,6 +480,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	watchProfiles := watchProfileNames(cfg.Watches)
 	processingService, err := processing.NewService(sigCtx, processing.ServiceConfig{
 		Catalog: s, Blobs: blobs, Gate: operationGate, Logger: logger, Profiles: processingProfiles,
+		MeaningOff:        startupChoice.Off,
 		Clock:             ProcessingServiceClock,
 		WatchProfiles:     watchProfiles,
 		RenditionRuntimes: runtimeRegistry,
@@ -530,6 +533,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	localText := &processing.LocalTextSetup{Service: processingService, Selected: choice.Profile,
 		ActivityBegin: tracker.Begin, ActivityEnd: tracker.End,
 		Startup: localmodels.TextStartup(modelruntime.LocalEmbeddingOrigin, localmodels.StopOldEmbeddingServer),
+		Switch:  localmodels.TextSwitch(layout.Root, &restartPending, localmodels.SaveTextChoice),
 		Save:    localmodels.TextSaver(layout.Root, &restartPending, localmodels.SaveTextChoice, logger),
 		CheckLocal: func() error {
 			current, err := localmodels.ReadTextChoice(layout.Root)
@@ -658,7 +662,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 				return nil, 0, err
 			}
 			if container.Format != "zip" || container.State != "sealed" {
-				return nil, 0, store.ErrMailboxConflict
+				return nil, 0, corestore.ErrMailboxConflict
 			}
 			reader, err := packageMailbox.ReaderAt(ctx, container)
 			return reader, container.Size, err
@@ -785,11 +789,11 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	); err != nil {
 		return nil, err
 	}
-	mediaContinuations := &processing.Backfill[store.MediaPublicationReceipt]{
+	mediaContinuations := &processing.Backfill[processingstore.MediaPublicationReceipt]{
 		Name: "media-continuations", Page: 50, IdleDelay: time.Second,
 		WriteRevision: s.WriteRevision,
 		List:          processingService.MediaProcessingTargets,
-		Key:           func(receipt store.MediaPublicationReceipt) string { return receipt.OperationID },
+		Key:           func(receipt processingstore.MediaPublicationReceipt) string { return receipt.OperationID },
 		Process:       processingService.ContinueMediaProcessing,
 		Logger:        logger,
 	}
@@ -844,7 +848,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			Mutate:    operationGate.MutateContext,
 			Retryable: vectorIndexRetryPolicy(),
 			Transient: vectorIndexTransientError(s.SQLiteDriver().IsBusy),
-			ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+			ReadVectorSet: func(ctx context.Context, member processingstore.VectorIndexMember) ([]byte, error) {
 				return s.ReadVectorIndexVectorSet(ctx, blobs, member)
 			},
 			Catalog: s, Owner: "daemon-vector-index-worker", BuildLease: 30 * time.Minute,
@@ -903,7 +907,13 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			logger.Warn("telemetry heartbeat not started", "error", err)
 		}
 	}
-	if choice.Profile != "" {
+	if startupChoice.Off && choice.Profile != "" {
+		if err := jobSupervisor.StartWorker("embed:local-text", func(ctx context.Context) error {
+			return localText.Backfill(ctx, logger)
+		}); err != nil {
+			return nil, err
+		}
+	} else if choice.Profile != "" {
 		if choice.Profile == config.LocalTextProfile && choice.Targets == nil && !inheritedServer {
 			for _, profile := range processingService.Profiles() {
 				if profile.Name == config.LocalTextProfile {

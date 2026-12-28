@@ -16,14 +16,15 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestSearchDocumentsModeGuidance(t *testing.T) {
 	f := newNativeExportFixture(t)
 	member := f.addFile(t, "refund.txt", "Refunds take five days.")
-	require.NoError(t, f.catalog.RecordExtraction(t.Context(), store.ExtractionResult{BlobHash: member.SHA256, Extractor: "plain-text", ExtractorVersion: 1, Status: store.ExtractionOK, Text: "Refunds take five days."}))
+	require.NoError(t, f.catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{BlobHash: member.SHA256, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "Refunds take five days."}))
 	daemon, _, _ := newProcessingDocumentServer(t, f)
 	output := exportCall(t, daemon, "search_documents", map[string]any{"query": "refund", "filters": map[string]any{}})
 	require.Empty(t, output["profile"])
@@ -245,9 +246,9 @@ func TestSearchFailureGuidanceForMissingPgvector(t *testing.T) {
 		tool string
 		err  error
 	}{
-		{"embedded search_documents", "search_documents", store.ErrVectorIndexBackendUnavailable},
+		{"embedded search_documents", "search_documents", processingstore.ErrVectorIndexBackendUnavailable},
 		{"daemon search_documents", "search_documents", &api.Error{Code: "vector_backend_unavailable", Detail: "missing pgvector"}},
-		{"embedded answer_question", "answer_question", store.ErrVectorIndexBackendUnavailable},
+		{"embedded answer_question", "answer_question", processingstore.ErrVectorIndexBackendUnavailable},
 		{"daemon answer_question", "answer_question", &api.Error{Code: "vector_backend_unavailable", Detail: "missing pgvector"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

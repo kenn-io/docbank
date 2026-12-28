@@ -8,8 +8,9 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/retrieval"
-	"go.kenn.io/docbank/internal/store"
 )
 
 var ErrMediaSearchInvalid = errors.New("invalid media search request")
@@ -21,8 +22,8 @@ const MaxMediaSearchSuppliedInputIDs = 64
 // whether every selector for each content version has ready evidence.
 type mediaSearchPlan struct {
 	selections   map[retrieval.MediaSource]mediaTranscriptSelection
-	associations map[store.SearchSelectedBuild][]retrieval.MediaSource
-	builds       []store.SearchSelectedBuild
+	associations map[querystore.SearchSelectedBuild][]retrieval.MediaSource
+	builds       []querystore.SearchSelectedBuild
 	ready        []MediaTranscriptRequest
 	complete     map[string]bool
 }
@@ -40,11 +41,11 @@ func (service *Service) searchMediaSources(
 	}
 	plan := newMediaSearchPlan(request.MediaSources, requests, selected)
 	profile := service.profiles[request.Profile]
-	validityScope := store.SearchOptions{}
+	validityScope := querystore.SearchOptions{}
 	for _, source := range request.MediaSources {
 		validityScope.ContentVersionIDs = append(validityScope.ContentVersionIDs, source.ContentVersionID)
 	}
-	searchScope := store.SearchOptions{SelectedBuilds: plan.builds}
+	searchScope := querystore.SearchOptions{SelectedBuilds: plan.builds}
 	if provider := profile.embedders[prepared.bindingID]; provider != nil {
 		descriptor := provider.Descriptor()
 		searchScope.EmbeddingDescriptor, searchScope.VectorSpaceID = &descriptor, profile.vectorSpaces[prepared.bindingID]
@@ -139,7 +140,7 @@ func validateMediaSearch(
 	request SearchRequest, ids []string,
 ) ([]MediaTranscriptRequest, error) {
 	sources := request.MediaSources
-	if len(sources) == 0 || len(sources) > store.MaxSearchSourceFenceIDs {
+	if len(sources) == 0 || len(sources) > processingstore.MaxSearchSourceFenceIDs {
 		return nil, ErrMediaSearchInvalid
 	}
 	fence := make(map[string]bool, len(ids))
@@ -177,7 +178,7 @@ func newMediaSearchPlan(
 ) mediaSearchPlan {
 	plan := mediaSearchPlan{
 		selections:   make(map[retrieval.MediaSource]mediaTranscriptSelection, len(sources)),
-		associations: make(map[store.SearchSelectedBuild][]retrieval.MediaSource),
+		associations: make(map[querystore.SearchSelectedBuild][]retrieval.MediaSource),
 		ready:        make([]MediaTranscriptRequest, 0, len(requests)),
 		complete:     make(map[string]bool),
 	}
@@ -191,7 +192,7 @@ func newMediaSearchPlan(
 			continue
 		}
 		identity := source.Identity()
-		key := store.SearchSelectedBuild{ContentVersionID: source.ContentVersionID,
+		key := querystore.SearchSelectedBuild{ContentVersionID: source.ContentVersionID,
 			BuildID: selection.view.Build.ID}
 		if _, exists := plan.associations[key]; !exists {
 			plan.builds = append(plan.builds, key)
@@ -248,7 +249,7 @@ func (plan *mediaSearchPlan) attributedResults(results []retrieval.Result) []ret
 func (plan *mediaSearchPlan) attributeEvidence(item *retrieval.Result) bool {
 	for i := range item.Evidence {
 		evidence := &item.Evidence[i]
-		key := store.SearchSelectedBuild{ContentVersionID: item.Document.ContentVersionID,
+		key := querystore.SearchSelectedBuild{ContentVersionID: item.Document.ContentVersionID,
 			BuildID: evidence.BuildID}
 		var live []retrieval.MediaSource
 		for _, source := range plan.associations[key] {

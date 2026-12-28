@@ -18,7 +18,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pgstoretest"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -93,7 +95,7 @@ func checkExportPlanIncludesEveryPDFReading(t *testing.T, open func(*testing.T) 
 			}
 			hashes := map[string]string{}
 			profiles := map[string]string{"low": low.Fingerprint, "high": high.Fingerprint}
-			publish := func(kind string, profile store.ProcessingProfileRecord, empty, saveMarkdown bool) {
+			publish := func(kind string, profile processingstore.ProcessingProfileRecord, empty, saveMarkdown bool) {
 				hashes[kind] = publishReading(t, s, node.CurrentVersionID, sourceHash, kind, profile, empty, saveMarkdown)
 			}
 			publish("low", low, tc.lowEmpty, !tc.lowUnsaved)
@@ -157,7 +159,7 @@ func readingHash(value string) string {
 }
 
 // orderedReadingProfiles returns two profiles with low.Fingerprint < high.Fingerprint.
-func orderedReadingProfiles(t *testing.T, large, lowSave, highSave bool) (low, high store.ProcessingProfileRecord) {
+func orderedReadingProfiles(t *testing.T, large, lowSave, highSave bool) (low, high processingstore.ProcessingProfileRecord) {
 	t.Helper()
 	low = readingProfile(t, "first", large, lowSave)
 	for i := range 64 {
@@ -174,7 +176,7 @@ func orderedReadingProfiles(t *testing.T, large, lowSave, highSave bool) (low, h
 }
 
 // readingProfile builds one reader's settings.
-func readingProfile(t *testing.T, seed string, large, saveMarkdown bool) store.ProcessingProfileRecord {
+func readingProfile(t *testing.T, seed string, large, saveMarkdown bool) processingstore.ProcessingProfileRecord {
 	t.Helper()
 	hash := readingHash("profile")
 	profile := document.ProcessingProfileV1{
@@ -215,7 +217,7 @@ func readingProfile(t *testing.T, seed string, large, saveMarkdown bool) store.P
 	}
 	canonical, fingerprints, err := document.CanonicalProfile(profile)
 	require.NoError(t, err)
-	return store.ProcessingProfileRecord{
+	return processingstore.ProcessingProfileRecord{
 		Fingerprint: fingerprints.Profile, CanonicalProfile: jsontext.Value(canonical),
 		RenditionRequestFingerprint:    fingerprints.RenditionRequest,
 		EvidenceLexicalFingerprint:     fingerprints.EvidenceLexical,
@@ -228,17 +230,17 @@ func readingProfile(t *testing.T, seed string, large, saveMarkdown bool) store.P
 // publishReading publishes one reader's text for a version and returns the hash
 // of its saved Markdown. An empty reading has no pages.
 func publishReading(t *testing.T, s *store.Store, versionID, sourceHash, kind string,
-	profile store.ProcessingProfileRecord, empty, saveMarkdown bool,
+	profile processingstore.ProcessingProfileRecord, empty, saveMarkdown bool,
 ) string {
 	t.Helper()
 	policy := jsontext.Value(`{"roles":[{"max_count":1,"min_count":1,"role":"normalized_evidence"},{"max_count":1,"min_count":1,"role":"sanitized_markdown"},{"max_count":1,"min_count":0,"role":"structured_evidence"}],"version":1}`)
-	artifact := func(role, content string) store.RenditionArtifactRecord {
+	artifact := func(role, content string) processingstore.RenditionArtifactRecord {
 		hash, size := readingHash(content), int64(len(content))
-		require.NoError(t, s.RecordBlob(t.Context(), hash, size, store.BlobPhysical{Encoding: "raw", StoredBytes: size}))
-		return store.RenditionArtifactRecord{ID: "artifact_" + readingHash(role+content), Role: role,
-			BlobHash: hash, Size: size, Checksum: hash, State: store.RenditionArtifactVerified}
+		require.NoError(t, s.RecordBlob(t.Context(), hash, size, corestore.BlobPhysical{Encoding: "raw", StoredBytes: size}))
+		return processingstore.RenditionArtifactRecord{ID: "artifact_" + readingHash(role+content), Role: role,
+			BlobHash: hash, Size: size, Checksum: hash, State: processingstore.RenditionArtifactVerified}
 	}
-	artifacts := []store.RenditionArtifactRecord{artifact("normalized_evidence", "synthetic "+kind+" evidence")}
+	artifacts := []processingstore.RenditionArtifactRecord{artifact("normalized_evidence", "synthetic "+kind+" evidence")}
 	markdownChecksum := readingHash("unsaved " + kind + " markdown")
 	if saveMarkdown {
 		markdown := artifact("sanitized_markdown", "synthetic "+kind+" markdown")
@@ -248,7 +250,7 @@ func publishReading(t *testing.T, s *store.Store, versionID, sourceHash, kind st
 		policy = jsontext.Value(`{"roles":[{"max_count":1,"min_count":1,"role":"normalized_evidence"},{"max_count":1,"min_count":0,"role":"structured_evidence"}],"version":1}`)
 	}
 	unit := "rendition_unit_" + readingHash("unit")
-	build := store.RenditionBuildRecord{
+	build := processingstore.RenditionBuildRecord{
 		ID: readingHash("build " + kind), VaultID: s.VaultID(), SourceSHA256: sourceHash,
 		RenditionRequestFingerprint:       profile.RenditionRequestFingerprint,
 		EvidenceLexicalFingerprint:        profile.EvidenceLexicalFingerprint,
@@ -259,12 +261,12 @@ func publishReading(t *testing.T, s *store.Store, versionID, sourceHash, kind st
 		MarkdownChecksum: markdownChecksum, Completeness: document.EvidenceComplete,
 		CompletedAt: "2026-08-22T09:00:00.000000000Z", DeclaredArtifactCount: len(artifacts),
 		Artifacts: artifacts,
-		Units: []store.RenditionUnitRecord{{
+		Units: []processingstore.RenditionUnitRecord{{
 			ID: unit, EvidenceUnitID: "unit_" + readingHash("evidence unit"), Checksum: readingHash("unit"),
 			Locator: document.EvidenceLocatorV1{Kind: document.EvidenceLocatorPage,
 				IndexOrigin: document.EvidenceIndexOriginOne, Start: 1, End: 1},
 		}},
-		LexicalSegments: []store.RenditionLexicalSegmentRecord{{
+		LexicalSegments: []processingstore.RenditionLexicalSegmentRecord{{
 			ID: "lexical_segment_" + readingHash("segment"), UnitID: unit, CharEnd: 9,
 			Checksum: readingHash("segment"), Text: "Synthetic",
 		}},
@@ -275,11 +277,11 @@ func publishReading(t *testing.T, s *store.Store, versionID, sourceHash, kind st
 	}
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
 	const at = "2026-08-22T10:00:00.000000000Z"
-	attachment := store.RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: readingHash("attachment " + kind), VaultID: s.VaultID(), ContentVersionID: versionID,
 		BuildID: build.ID, Profile: profile, AttachedAt: at,
 	}
-	_, err := s.PublishRendition(t.Context(), attachment, store.RenditionHeadRecord{
+	_, err := s.PublishRendition(t.Context(), attachment, corestore.RenditionHeadRecord{
 		ContentVersionID: versionID, ProcessingProfileFingerprint: profile.Fingerprint,
 		AttachmentID: attachment.ID, PublishedAt: at,
 	})

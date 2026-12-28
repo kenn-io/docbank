@@ -188,6 +188,29 @@ again. Existing configured providers keep their settings and win over both
 shared choices.
 `docbank daemon status --json` reports whether search by meaning is on, off, awaiting a restart, starting, failed, or unreadable.
 
+### Turn off search by meaning
+
+In the web app, open **Settings → Search by meaning** and choose **Turn off**.
+Docbank restarts, and search by meaning stays off after later restarts, even if
+another tool has it on. While it's off:
+
+- Documents searches match names and text, and Photos searches use photo
+  details. Explicit semantic searches and **Similar documents** are unavailable.
+- Docbank doesn't index new files by meaning. Text conversion, photo
+  descriptions, and face suggestions continue.
+- The existing index, your processing consent, and `config.toml` stay unchanged.
+
+Choose **Turn on** to restart with your saved provider. If you followed another
+tool's choice, Docbank uses the current shared choice. Turning search back on
+doesn't restore consent you withdrew. Grant consent again after the restart.
+
+Docbank reuses the index for the same provider and resumes pending media
+indexing. It indexes files added in the meantime, except those that use a
+profile from `config.toml` outside a watched folder. Process those with
+`docbank processing build`.
+
+### Process documents with another profile
+
 For other processing, configure a profile along with its referenced rendition,
 embedding, and retrieval profiles, then pick a name listed by
 `processing profiles`.

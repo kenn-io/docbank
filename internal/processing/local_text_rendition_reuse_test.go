@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func TestLocalTextMoveReusesHostedRendition(t *testing.T) {
@@ -27,7 +27,7 @@ func TestLocalTextMoveReusesHostedRendition(t *testing.T) {
 	t.Cleanup(source.Stop)
 	// Exclude the helper's unrelated, unprocessed source from the live vault.
 	version := mustVersion(t, fixture.catalog, fixture.versionID)
-	mustTrash(t, fixture.catalog, version.NodeID, store.UnconditionalRev)
+	mustTrash(t, fixture.catalog, version.NodeID, corestore.UnconditionalRev)
 	node := storeFile(t, fixture.catalog, fixture.blobs, "indexed.pdf", mediatest.PDF(), "application/pdf")
 	selector := Selector{Profile: "pdf", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
 	plan := mustPlan(t, source, selector)

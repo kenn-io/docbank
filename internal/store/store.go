@@ -10,138 +10,39 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
 
-	"go.kenn.io/docbank/internal/recordtime"
-	"go.kenn.io/docbank/internal/store/pgschema"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
 //go:embed schema.sql
-var schemaSQL string
-
-// Keep one pending hint even when a commit races the worker's last poll.
-type workSignal struct {
-	once sync.Once
-	ch   atomic.Pointer[chan struct{}]
-}
-
-func (w *workSignal) channel() chan struct{} {
-	w.once.Do(func() { w.ch.Store(new(make(chan struct{}, 1))) })
-	return *w.ch.Load()
-}
-
-func (w *workSignal) subscriber() chan struct{} {
-	if ch := w.ch.Load(); ch != nil {
-		return *ch
-	}
-	return nil
-}
-
-func (w *workSignal) notify() {
-	select {
-	case w.subscriber() <- struct{}{}:
-	default:
-	}
-}
-
-// PDFAdded wakes the automatic text scan after a PDF version commits.
-func (s *Store) PDFAdded() <-chan struct{} { return s.pdfAdded.channel() }
-
-// ScannedPDFAdded wakes the OCR scan independently of embedded text extraction.
-func (s *Store) ScannedPDFAdded() <-chan struct{} { return s.scannedPDFAdded.channel() }
-
-// TextAdded wakes the text extractor after a text version commits.
-func (s *Store) TextAdded() <-chan struct{} { return s.textAdded.channel() }
-
-func (s *Store) notifyPDFReaders() {
-	s.pdfAdded.notify()
-	s.scannedPDFAdded.notify()
-}
-
-type writeTxFlags struct {
-	pdf  bool
-	text bool
-}
-
-// RenditionQueued wakes one worker to drain ready jobs.
-func (s *Store) RenditionQueued() <-chan struct{} { return s.renditionQueued.channel() }
+var SchemaSQL string
 
 // Store is the single access path to the docbank database.
 type Store struct {
-	pdfAdded                 workSignal
-	scannedPDFAdded          workSignal
-	textAdded                workSignal
-	renditionQueued          workSignal
-	db                       *sql.DB
-	writeDB                  *sql.DB
-	writeRevision            atomic.Uint64
-	photoSearchRevision      atomic.Uint64
-	photoSearchCommits       atomic.Int32 // Commits in flight that can change a photo search.
-	photoSearchMemo          photoSearchMemo
-	photoSearchTest          *photoSearchTestHooks
-	postgresConfig           *pgx.ConnConfig // Pinned runtime configuration for independently owned read pools.
-	postgresSchema           string          // Empty for SQLite; PostgreSQL pools use this schema as their search path.
-	postgresPrimaryBound     bool
-	path                     string
-	vaultDir                 string
-	rootID                   int64
-	vaultID                  string
-	primaryStoreID           string
-	driver                   docsqlite.Driver
-	providerEgressMu         WaitRWMutex // Revocation waits here durably blocked, so synctest can observe it.
-	laneControlsMu           sync.Mutex
-	photoExportSlot          chan struct{}
-	photoPublicationTreeMu   sync.RWMutex
-	photoPublicationMu       sync.Mutex
-	photoPublicationLocks    map[string]*photoPublicationLock
-	photoEvents              photoEventFeed
-	tagTrashMemoMu           sync.Mutex
-	tagTrashMemos            map[string]tagTrashMemo
-	vectorSourceMu           sync.Mutex
-	vectorSourceMemos        map[string]vectorSourceMemo
-	vectorBackend            vectorStoreState
-	activeWriteTxs           sync.Map // *sql.Tx -> *writeTxFlags, whether the active write installed PDF or text content.
-	photoHiddenNow           func() time.Time
-	photoHiddenAuthMu        sync.Mutex // Serialize session creation and revocation across database commits.
-	photoHiddenSessionsMu    sync.Mutex
-	photoHiddenSessions      map[string]time.Time
-	exportChunkSize          int // Test override for upload chunks and seal checks; zero uses bundle.ChunkMembers.
-	maxPeopleInputRows       int // Test override; zero uses document.MaxPersonEdgesPerVersion+1.
-	maxSearchSourceFenceIDs  int // Test override; zero uses MaxSearchSourceFenceIDs.
-	maxOpenPersonCandidates  int // Test override; zero uses maxOpenPersonCandidates.
-	photoEditReceiptMaxBytes int // Test override; zero uses maxBatchTagReceiptJSONBytes.
-	mailboxMaxChunks         int // Test override; zero uses MailboxMaxChunks.
-	photoFaceMaxRejections   int // Test override; zero uses maxPhotoFaceRejections.
-	photoSetReceiptChunkSize int // Test override; zero uses 256.
-	maxAuditEvidenceScopes   int // Test override; zero uses MaxAuditEvidenceScopes.
-	renditionClaimScanLimit  int // Test override; zero uses 64.
-	maxPhotoAuthoredTargets  int // Test override; zero uses maxBatchTagTargets.
-	photoSelectChunkSize     int // Test override; zero uses photoSelectionChunkSize.
-	activeLexicalCollectors  atomic.Int32
-	lexicalCollectSeq        uint64 // Guarded by lexicalGenerationReaders.Mutex.
-	beforeLexicalPinHook     func() // Test hook invoked between reading and pinning a retained lexical generation.
+	*productionstore.Productions
+	*peoplestore.People
+	*querystore.Query
+	*photostore.Photos
+	*processingstore.Processing
+	*auditstore.Audit
+	*corestore.Core
+
+	PostgresConfig         *pgx.ConnConfig // Pinned runtime configuration for independently owned read pools.
+	DBPath                 string
+	MaxAuditEvidenceScopes int // Test override; zero uses MaxAuditEvidenceScopes.
 }
-
-const photoSuggestionsStorageSchemaVersion = 43
-const photoFaceDetectionStorageSchemaVersion = 43
-
-// photoSettingsOverridesStorageSchemaVersion adds the backup schedule and hidden lifetime columns.
-const photoSettingsOverridesStorageSchemaVersion = 43
-
-const photoFacesStorageSchemaVersion = 35
-const photoFaceDecisionsStorageSchemaVersion = 36
-const photoSavedQueryRunsStorageSchemaVersion = 38
-
-// DefaultSQLiteDriver returns the build's standalone-compatible adapter: CGO
-// builds use mattn/go-sqlite3 and no-CGO builds use modernc.org/sqlite.
-func DefaultSQLiteDriver() docsqlite.Driver { return defaultSQLiteDriver() }
 
 // OpenOptions controls which long-running maintenance steps Open performs
 // synchronously versus deferring to caller-managed background jobs.
@@ -153,7 +54,7 @@ type OpenOptions struct {
 	// must run EnsureNonUniqueIndexes, MigrateLegacyPlainText, and
 	// RefreshPhotoTechnicalMetadata in background jobs.
 	DeferBackgroundMaintenance bool
-	// SkipReleasedSchemaUpgrade skips prepareReleasedSchemaUpgrade. Callers
+	// SkipReleasedSchemaUpgrade skips PrepareReleasedSchemaUpgradeWith. Callers
 	// use this after checking InspectReleasedSchemaUpgrade and completing any
 	// required cutover themselves.
 	SkipReleasedSchemaUpgrade bool
@@ -179,14 +80,14 @@ func Open(ctx context.Context, path string, drivers ...docsqlite.Driver) (*Store
 func OpenWithOptions(ctx context.Context, path string, opts OpenOptions) (*Store, error) {
 	driver := opts.Driver
 	if driver == nil {
-		driver = DefaultSQLiteDriver()
+		driver = corestore.DefaultSQLiteDriver()
 	}
 	if err := docsqlite.Validate(driver); err != nil {
 		return nil, fmt.Errorf("opening database: %w", err)
 	}
 	if !opts.SkipReleasedSchemaUpgrade {
-		if err := prepareReleasedSchemaUpgrade(ctx, path, driver); err != nil {
-			return nil, withDevelopmentSchemaRecovery(path, err)
+		if err := PrepareReleasedSchemaUpgradeWith(ctx, path, driver); err != nil {
+			return nil, WithDevelopmentSchemaRecovery(path, err)
 		}
 	}
 	s, err := openCurrentStoreWithOptions(ctx, path, driver, nil, opts.DeferBackgroundMaintenance)
@@ -196,14 +97,14 @@ func OpenWithOptions(ctx context.Context, path string, opts OpenOptions) (*Store
 	if err := s.RefreshCR2Previews(ctx); err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
-	if err := s.repairPhotoDisplays(ctx); err != nil {
+	if err := s.RepairPhotoDisplays(ctx); err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
 	if !opts.DeferBackgroundMaintenance {
 		if _, err := s.MigrateLegacyPlainText(ctx); err != nil {
 			return nil, errors.Join(err, s.Close())
 		}
-		if err := s.refreshPhotoTechnicalMetadata(ctx); err != nil {
+		if err := s.RefreshTechnicalMetadata(ctx); err != nil {
 			return nil, errors.Join(err, s.Close())
 		}
 	}
@@ -219,27 +120,27 @@ func OpenForRestore(ctx context.Context, path string, driver docsqlite.Driver) (
 	if err := docsqlite.Validate(driver); err != nil {
 		return nil, fmt.Errorf("opening restore database: %w", err)
 	}
-	return openCurrentStore(ctx, path, driver, nil)
+	return OpenCurrentStore(ctx, path, driver, nil)
 }
 
-// openCurrentStore opens or creates a current-schema store. A new store adopts
+// OpenCurrentStore opens or creates a current-schema store. A new store adopts
 // incarnation when it is non-nil and otherwise starts a fresh one.
-func openCurrentStore(
+func OpenCurrentStore(
 	ctx context.Context,
-	path string, driver docsqlite.Driver, incarnation *metadataProcessingIncarnation,
+	path string, driver docsqlite.Driver, incarnation *processingstore.MetadataProcessingIncarnation,
 ) (*Store, error) {
 	return openCurrentStoreWithOptions(ctx, path, driver, incarnation, false)
 }
 
 func openCurrentStoreWithOptions(
 	ctx context.Context,
-	path string, driver docsqlite.Driver, incarnation *metadataProcessingIncarnation,
+	path string, driver docsqlite.Driver, incarnation *processingstore.MetadataProcessingIncarnation,
 	deferNonUniqueIndexes bool,
 ) (*Store, error) {
-	createFromSchemaTemplate(ctx, path, driver)
+	CreateFromSchemaTemplate(ctx, path, driver)
 	// On Windows, SQLite's winOpen silently downgrades a read-write open to
 	// SQLITE_OPEN_READONLY without retrying when a concurrent file creation or
-	// scanner causes a brief sharing violation. Because the writer pool then
+	// Scanner causes a brief sharing violation. Because the writer pool then
 	// holds a read-only handle, close and reopen until the file opens writable.
 	deadline := time.Now().Add(5 * time.Second)
 	s, err := backoff.Retry(ctx, func() (*Store, error) {
@@ -264,7 +165,7 @@ func openCurrentStoreWithOptions(
 
 func openCurrentStoreOnce(
 	ctx context.Context,
-	path string, driver docsqlite.Driver, incarnation *metadataProcessingIncarnation,
+	path string, driver docsqlite.Driver, incarnation *processingstore.MetadataProcessingIncarnation,
 	deferNonUniqueIndexes bool,
 ) (*Store, error) {
 	db, err := driver.Open(path, docsqlite.OpenOptions{
@@ -284,7 +185,9 @@ func openCurrentStoreOnce(
 	// Queue writers in database/sql instead of racing SQLite's busy timeout.
 	// Read snapshots use the separate deferred pool and do not reserve the writer.
 	writeDB.SetMaxOpenConns(1)
-	s := &Store{db: db, writeDB: writeDB, path: path, vaultDir: filepath.Dir(path), driver: driver, providerEgressMu: NewWaitRWMutex(), photoHiddenSessions: make(map[string]time.Time), photoExportSlot: make(chan struct{}, 1)}
+	s := New(&corestore.Core{DB: db, WriteDB: writeDB, Driver: driver})
+	s.DBPath = path
+	s.VaultDir = filepath.Dir(path)
 	if err := s.bootstrap(ctx, incarnation, deferNonUniqueIndexes); err != nil {
 		_ = s.Close()
 		return nil, err
@@ -292,22 +195,22 @@ func openCurrentStoreOnce(
 	// Initialize Kit's SQLite vector store outside any caller write transaction
 	// so a cold write path (such as DecidePersonCandidate) cannot deadlock
 	// waiting on s.writeDB's single connection.
-	if _, err := s.vectorStore(ctx); err != nil {
+	if _, err := s.VectorStore(ctx); err != nil {
 		_ = s.Close()
 		return nil, err
 	}
 	return s, nil
 }
 
-// checkReadOnlyOpenRetryable can be replaced in tests to simulate temporary
+// CheckReadOnlyOpenRetryable can be replaced in tests to simulate temporary
 // sharing restrictions that persist through the write-access check.
-var checkReadOnlyOpenRetryable = defaultCheckReadOnlyOpenRetryable
+var CheckReadOnlyOpenRetryable = defaultCheckReadOnlyOpenRetryable
 
 func isTransientReadOnlyOpen(path string, err error) bool {
 	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "readonly database") {
 		return false
 	}
-	return checkReadOnlyOpenRetryable(path)
+	return CheckReadOnlyOpenRetryable(path)
 }
 
 func defaultCheckReadOnlyOpenRetryable(path string) bool {
@@ -316,7 +219,7 @@ func defaultCheckReadOnlyOpenRetryable(path string) bool {
 		_ = file.Close()
 		return true
 	}
-	return isTemporaryWriteSharingError(path, openErr)
+	return corestore.IsTemporaryWriteSharingError(path, openErr)
 }
 
 // bootstrap applies the schema and creates the root node if missing, all in
@@ -329,14 +232,14 @@ func defaultCheckReadOnlyOpenRetryable(path string) bool {
 // idempotent, so retrying the whole transaction is safe. The root
 // insert-then-select stays a single atomic statement as extra insurance
 // against racing a read-then-insert into the one_root unique index.
-func (s *Store) bootstrap(ctx context.Context, incarnation *metadataProcessingIncarnation, deferNonUniqueIndexes bool) error {
+func (s *Store) bootstrap(ctx context.Context, incarnation *processingstore.MetadataProcessingIncarnation, deferNonUniqueIndexes bool) error {
 	deadline := time.Now().Add(5 * time.Second)
 	_, err := backoff.Retry(ctx, func() (struct{}, error) {
 		err := s.bootstrapTx(ctx, incarnation, deferNonUniqueIndexes)
 		if err == nil {
 			return struct{}{}, nil
 		}
-		if !s.driver.IsBusy(err) || time.Now().After(deadline) {
+		if !s.Driver.IsBusy(err) || time.Now().After(deadline) {
 			return struct{}{}, backoff.Permanent(err)
 		}
 		return struct{}{}, err
@@ -352,9 +255,9 @@ func (s *Store) bootstrap(ctx context.Context, incarnation *metadataProcessingIn
 	return nil
 }
 
-// applySchema bounds driver SQL-tail copying while keeping the caller's transaction.
-func applySchema(ctx context.Context, tx *sql.Tx) error {
-	for group := range strings.SplitSeq(schemaSQL, "\n\n") {
+// ApplySchema bounds driver SQL-tail copying while keeping the caller's transaction.
+func ApplySchema(ctx context.Context, tx *sql.Tx) error {
+	for group := range strings.SplitSeq(SchemaSQL, "\n\n") {
 		if _, err := tx.ExecContext(ctx, group); err != nil {
 			return err
 		}
@@ -362,8 +265,8 @@ func applySchema(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-func (s *Store) bootstrapTx(ctx context.Context, incarnation *metadataProcessingIncarnation, deferNonUniqueIndexes bool) error {
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+func (s *Store) bootstrapTx(ctx context.Context, incarnation *processingstore.MetadataProcessingIncarnation, deferNonUniqueIndexes bool) error {
+	return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		useCriticalOnly := false
 		if deferNonUniqueIndexes {
 			if err := tx.QueryRowContext(ctx,
@@ -373,31 +276,31 @@ func (s *Store) bootstrapTx(ctx context.Context, incarnation *metadataProcessing
 			}
 		}
 		if useCriticalOnly {
-			if err := applyCriticalSchema(ctx, tx); err != nil {
+			if err := ApplyCriticalSchema(ctx, tx); err != nil {
 				return fmt.Errorf("applying schema: %w", err)
 			}
 		} else {
-			if err := applySchema(ctx, tx); err != nil {
+			if err := ApplySchema(ctx, tx); err != nil {
 				return fmt.Errorf("applying schema: %w", err)
 			}
 		}
-		epoch, err := newUUIDv4()
+		epoch, err := corestore.NewUUIDv4()
 		if err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO vault_change_head(singleton,epoch) VALUES(1,$1) ON CONFLICT(singleton) DO NOTHING`, epoch); err != nil {
 			return err
 		}
-		if err := initializeDocumentPeopleState(ctx, tx); err != nil {
+		if err := InitializeDocumentPeopleState(ctx, tx); err != nil {
 			return fmt.Errorf("initializing document people state: %w", err)
 		}
-		if err := validateEmbeddingCatalogSchemaTx(ctx, tx); err != nil {
+		if err := processingstore.ValidateEmbeddingCatalogSchemaTx(ctx, tx); err != nil {
 			return err
 		}
 		var schemaVersion int
 		if err := tx.QueryRowContext(ctx, `
 			SELECT vault_uid, schema_version FROM vault_metadata WHERE singleton = 1`).Scan(
-			&s.vaultID, &schemaVersion,
+			&s.Vault, &schemaVersion,
 		); errors.Is(err, sql.ErrNoRows) {
 			// Only a new vault lacks an identity. Bootstrap commits the
 			// identity with the root node, so a vault that has nodes lost its
@@ -411,7 +314,7 @@ func (s *Store) bootstrapTx(ctx context.Context, incarnation *metadataProcessing
 			if hasNodes {
 				return errors.New("opening database: vault has data but no vault_metadata identity row; restore it from a backup")
 			}
-			vaultID, idErr := newDisplayUUID("vault")
+			vaultID, idErr := corestore.NewDisplayUUID("vault")
 			if idErr != nil {
 				return fmt.Errorf("creating vault identity: %w", idErr)
 			}
@@ -421,7 +324,7 @@ func (s *Store) bootstrapTx(ctx context.Context, incarnation *metadataProcessing
 			); idErr != nil {
 				return fmt.Errorf("creating vault identity: %w", idErr)
 			}
-			s.vaultID = vaultID
+			s.Vault = vaultID
 		} else if err != nil {
 			return fmt.Errorf("looking up vault identity: %w", err)
 		}
@@ -431,18 +334,18 @@ func (s *Store) bootstrapTx(ctx context.Context, incarnation *metadataProcessing
 				schemaVersion, vaultrecord.CurrentStorageSchemaVersion,
 			)
 		}
-		if err := validateUUIDv4(s.vaultID); err != nil {
+		if err := corestore.ValidateUUIDv4(s.Vault); err != nil {
 			return fmt.Errorf("validating vault identity: %w", err)
 		}
-		if err := ensureProcessingIncarnationTx(ctx, tx, incarnation); err != nil {
+		if err := processingstore.EnsureProcessingIncarnationTx(ctx, tx, incarnation); err != nil {
 			return err
 		}
-		primary, err := ensurePrimaryBlobStoreTx(ctx, tx)
+		primary, err := corestore.EnsurePrimaryBlobStoreTx(ctx, tx)
 		if err != nil {
 			return err
 		}
-		s.primaryStoreID = primary.ID
-		now := nowRFC3339()
+		s.PrimaryStoreID = primary.ID
+		now := corestore.NowRFC3339()
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO nodes (parent_id, name, kind, created_at, modified_at)
 			 SELECT NULL, '', 'dir', ?, ?
@@ -451,388 +354,26 @@ func (s *Store) bootstrapTx(ctx context.Context, incarnation *metadataProcessing
 			return fmt.Errorf("creating root node: %w", err)
 		}
 		if err := tx.QueryRowContext(ctx,
-			`SELECT id FROM nodes WHERE parent_id IS NULL`).Scan(&s.rootID); err != nil {
+			`SELECT id FROM nodes WHERE parent_id IS NULL`).Scan(&s.Root); err != nil {
 			return fmt.Errorf("looking up root node: %w", err)
 		}
 		return nil
 	})
 }
 
-func initializeDocumentPeopleState(ctx context.Context, tx *sql.Tx) error {
+func InitializeDocumentPeopleState(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO document_people_state
 		(singleton,binding_epoch,updated_at)
-		VALUES(1,1,?) ON CONFLICT(singleton) DO NOTHING`, nowRFC3339())
+		VALUES(1,1,?) ON CONFLICT(singleton) DO NOTHING`, corestore.NowRFC3339())
 	return err
 }
-
-// RootID returns the id of the tree root.
-func (s *Store) RootID() int64 { return s.rootID }
-
-// VaultID returns the stable logical identity preserved by metadata export,
-// backup, and restore. Moving or restoring a vault does not change it.
-func (s *Store) VaultID() string { return s.vaultID }
-
-// PrimaryBlobStoreID returns the stable catalog identity of the built-in
-// filesystem store.
-func (s *Store) PrimaryBlobStoreID() string { return s.primaryStoreID }
-
-// SQLiteDriver returns the exact adapter used by this store. Backup snapshots
-// and embedded lifecycle helpers reuse it for every auxiliary connection.
-func (s *Store) SQLiteDriver() docsqlite.Driver { return s.driver }
 
 // Close closes both database pools.
 func (s *Store) Close() error {
-	s.closePhotoEvents()
-	err := s.db.Close()
-	if s.writeDB != nil {
-		err = errors.Join(err, s.writeDB.Close())
+	s.ClosePhotoEvents()
+	err := s.DB.Close()
+	if s.WriteDB != nil {
+		err = errors.Join(err, s.WriteDB.Close())
 	}
 	return err
-}
-
-// Checkpoint truncates the WAL after all application writes have completed.
-// Portable restore uses it before closing a freshly imported database so the
-// main file is self-contained and no sidecar is required for publication.
-func (s *Store) Checkpoint(ctx context.Context) error {
-	var busy, logFrames, checkpointed int64
-	if err := s.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(
-		&busy, &logFrames, &checkpointed); err != nil {
-		return fmt.Errorf("checkpointing database: %w", err)
-	}
-	if busy != 0 || logFrames != 0 {
-		return fmt.Errorf(
-			"checkpointing database: WAL remains busy=%d log=%d checkpointed=%d",
-			busy, logFrames, checkpointed)
-	}
-	return nil
-}
-
-var (
-	errBeginTx  = errors.New("beginning transaction")
-	errCommitTx = errors.New("committing transaction")
-)
-
-// WriteRevision changes after committed storage writes. All users of this Store
-// and its writer observe the same revision. A reopened Store starts unsettled.
-func (s *Store) WriteRevision() uint64 { return s.writeRevision.Load() }
-
-func preserveCanceledDBError(ctx context.Context, err error) error {
-	return pgschema.PreserveCanceledDBError(ctx, err)
-}
-
-// withReadTx runs a consistent snapshot without reserving the writer.
-func (s *Store) withReadTx(ctx context.Context, fn func(*sql.Tx) error) (retErr error) {
-	defer func() {
-		retErr = preserveCanceledDBError(ctx, retErr)
-	}()
-	conn, err := s.db.Conn(ctx)
-	if err != nil {
-		return fmt.Errorf("beginning read transaction: %w", err)
-	}
-	defer func() {
-		if closeErr := conn.Close(); closeErr != nil && !errors.Is(closeErr, sql.ErrConnDone) {
-			retErr = errors.Join(retErr, closeErr)
-		}
-	}()
-	opts := &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}
-	var tx *sql.Tx
-	if s.postgresSchema != "" {
-		// Let cancellation reach BEGIN's network I/O, then detach it so we own
-		// rollback completion before returning the connection to the pool.
-		beginCtx, cancelBegin := context.WithCancel(context.WithoutCancel(ctx))
-		defer cancelBegin()
-		beginCancelled := make(chan struct{})
-		stopBeginCancel := context.AfterFunc(ctx, func() {
-			cancelBegin()
-			close(beginCancelled)
-		})
-		tx, err = conn.BeginTx(beginCtx, opts)
-		if !stopBeginCancel() {
-			<-beginCancelled
-		}
-	} else {
-		// SQLite BEGIN DEFERRED takes no lock and performs no network I/O.
-		// Detaching BeginTx's context keeps database/sql's Tx.awaitDone from
-		// rolling back and closing a SQLite connection after withReadTx returns.
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("beginning read transaction: %w", err)
-		}
-		tx, err = conn.BeginTx(context.WithoutCancel(ctx), opts)
-	}
-	if err != nil {
-		return fmt.Errorf("beginning read transaction: %w", err)
-	}
-	rollbackDone := make(chan struct{})
-	var rollbackErr error
-	stopRollback := context.AfterFunc(ctx, func() {
-		rollbackErr = tx.Rollback()
-		close(rollbackDone)
-	})
-	defer func() {
-		if !stopRollback() {
-			<-rollbackDone
-			if rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
-				retErr = errors.Join(retErr, rollbackErr)
-			}
-		}
-		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
-			retErr = errors.Join(retErr, err)
-		}
-	}()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := fn(tx); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return fmt.Errorf("committing read transaction: %w", errors.Join(err, ctxErr))
-		}
-		return fmt.Errorf("committing read transaction: %w", err)
-	}
-	return nil
-}
-
-// withStorageTx is the transaction primitive for bootstrap, import, audit
-// recording, and physical storage maintenance. User-visible metadata mutations
-// use withLogicalTx so audited vaults fail closed unless that mutation has an
-// explicit audit implementation in Go.
-func (s *Store) withStorageTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	return s.storageTx(ctx, true, true, fn)
-}
-
-// isStorageWriterTx reports whether q is an active *sql.Tx created by
-// storageTx (which already holds the store's single-writer lock: s.writeDB on
-// SQLite or pg_advisory_xact_lock on PostgreSQL). Helpers inside such a
-// transaction must not open a nested storageTx/withBookkeepingTx.
-func (s *Store) isStorageWriterTx(q metadataQuerier) bool {
-	tx, ok := q.(*sql.Tx)
-	if !ok || tx == nil {
-		return false
-	}
-	_, held := s.activeWriteTxs.Load(tx)
-	return held
-}
-
-// withBookkeepingTx keeps vector-index reader leases and maintenance
-// bookkeeping from waking embedding discovery or photo event subscribers.
-func (s *Store) withBookkeepingTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	return s.storageTx(ctx, false, false, fn)
-}
-
-// withSerializedReadTx runs a read-only check serialized with storage writers
-// without bumping writeRevision or emitting Photos invalidations.
-func (s *Store) withSerializedReadTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	return s.storageTx(ctx, false, false, fn)
-}
-
-func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn func(tx *sql.Tx) error) (retErr error) {
-	defer func() {
-		// Cancellation may roll back or drop a driver connection before the
-		// callback or Commit observes it. Preserve cancellation alongside
-		// transaction and connection errors without masking unrelated failures.
-		retErr = pgschema.PreserveCanceledDBError(ctx, retErr)
-	}()
-	conn, err := s.writeDB.Conn(ctx)
-	if err != nil {
-		return fmt.Errorf("acquiring transaction connection: %w", err)
-	}
-	defer func() { retErr = errors.Join(retErr, conn.Close()) }()
-	// Let cancellation reach BEGIN's network I/O, then detach it so we can
-	// handle cancellation and rollback errors during the mutation.
-	beginCtx, cancelBegin := context.WithCancel(context.WithoutCancel(ctx))
-	defer cancelBegin()
-	beginCancelled := make(chan struct{})
-	stopBeginCancel := context.AfterFunc(ctx, func() {
-		cancelBegin()
-		close(beginCancelled)
-	})
-	var opts *sql.TxOptions
-	if s.postgresSchema != "" {
-		// A waiting writer must read the preceding commit, not a snapshot
-		// taken by the lock statement before that commit.
-		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
-	}
-	// Cancellation racing a successful BEGIN may let database/sql roll back
-	// first. Our Rollback then returns ErrTxDone without the driver's rollback
-	// error; the deferred Conn.Close still waits for that rollback to finish.
-	tx, err := conn.BeginTx(beginCtx, opts)
-	if !stopBeginCancel() {
-		<-beginCancelled
-	}
-	if err != nil {
-		return fmt.Errorf("%w: %w", errBeginTx, err)
-	}
-	// Deferred before rollback so lexical collection finishes only after tx
-	// commits or rolls back.
-	defer s.finishLexicalCollection(tx)
-	rollbackDone := make(chan struct{})
-	var rollbackErr error
-	stopRollback := context.AfterFunc(ctx, func() {
-		rollbackErr = tx.Rollback()
-		close(rollbackDone)
-	})
-	defer func() {
-		if !stopRollback() {
-			<-rollbackDone
-			if rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
-				retErr = errors.Join(retErr, rollbackErr)
-			}
-		}
-		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
-			retErr = errors.Join(retErr, err)
-		}
-	}()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if s.postgresSchema != "" {
-		// Match SQLite's single-writer admission across PostgreSQL connections.
-		// Locks are database-local; unrelated vault schemas have separate keys.
-		if _, err := tx.ExecContext(ctx, `SELECT pg_catalog.pg_advisory_xact_lock(
-			pg_catalog.hashtextextended('docbank:storage:' || $1, 0))`, s.postgresSchema); err != nil {
-			return fmt.Errorf("acquiring storage writer: %w", err)
-		}
-	}
-	// SQLite's temporary triggers narrow search cache and event invalidation to
-	// tables Photos reads. Fall back to broad invalidation if capture fails.
-	capture, dropped := (counts && s.hasPhotoSearchEntries() || notifyPhotos && s.hasPhotoSubscribers()) && s.postgresSchema == "", false
-	if capture {
-		if capture, err = s.photoEvents.beginPhotoCapture(ctx, tx); err != nil {
-			return err
-		}
-	} else if notifyPhotos && s.photoEvents.installed.Load() {
-		dropped = s.photoEvents.dropPhotoCapture(ctx, tx)
-	}
-	var before int64
-	if counts && s.postgresSchema == "" {
-		if err := tx.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&before); err != nil {
-			return err
-		}
-	}
-	flags := &writeTxFlags{}
-	s.activeWriteTxs.Store(tx, flags)
-	defer s.activeWriteTxs.Delete(tx)
-	if err := fn(tx); err != nil {
-		if rbErr := tx.Rollback(); rbErr != nil {
-			return fmt.Errorf("%w (rollback also failed: %w)", err, rbErr)
-		}
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return errors.Join(err, tx.Rollback())
-	}
-	wrote := false
-	if counts {
-		if s.postgresSchema == "" {
-			var after int64
-			if err := tx.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&after); err != nil {
-				return err
-			}
-			wrote = after != before
-		} else if err := tx.QueryRowContext(ctx, `SELECT pg_catalog.pg_current_xact_id_if_assigned() IS NOT NULL`).Scan(&wrote); err != nil {
-			return err
-		}
-	}
-	// Without capture, assume the write changed both.
-	viewChanged, searchChanged := true, true
-	if capture {
-		viewChanged, searchChanged = photoChanged(ctx, tx)
-	}
-	searchChanged = searchChanged && wrote
-	if searchChanged {
-		// Readers bracket their SQLite snapshot with this stamp, so a commit
-		// cannot appear in the snapshot under the previous revision. Other
-		// commits stay out of it: a busy background job would always be in flight.
-		s.photoSearchCommits.Add(1)
-		s.photoSearchRevision.Add(1)
-	}
-	if wrote && s.photoSearchTest != nil && s.photoSearchTest.beforeCommitHook != nil {
-		s.photoSearchTest.beforeCommitHook()
-	}
-	commitErr := tx.Commit()
-	if wrote {
-		s.writeRevision.Add(1)
-	}
-	if searchChanged {
-		s.photoSearchRevision.Add(1)
-		s.photoSearchCommits.Add(-1)
-	}
-	if commitErr != nil {
-		return fmt.Errorf("%w: %w", errCommitTx, commitErr)
-	}
-	if flags.pdf {
-		s.notifyPDFReaders()
-	}
-	if flags.text {
-		s.textAdded.notify()
-	}
-	if dropped {
-		s.photoEvents.installed.Store(false)
-	}
-	if notifyPhotos && viewChanged && (capture || s.hasPhotoSubscribers()) {
-		s.publishPhotoChange()
-	}
-	return nil
-}
-
-func (s *Store) withStorageTxRetryBegin(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	if s.postgresSchema != "" {
-		return s.withStorageTx(ctx, fn)
-	}
-	_, err := backoff.Retry(ctx, func() (struct{}, error) {
-		err := s.withStorageTx(ctx, fn)
-		if err != nil && (!errors.Is(err, errBeginTx) || !s.driver.IsBusy(err)) {
-			return struct{}{}, backoff.Permanent(err)
-		}
-		return struct{}{}, err
-	}, backoff.WithBackOff(backoff.NewConstantBackOff(10*time.Millisecond)), backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0))
-	if err != nil {
-		lastErr := backoff.AsRetryError(err).LastErr
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return errors.Join(ctxErr, lastErr)
-		}
-		return lastErr
-	}
-	return nil
-}
-
-// withLogicalTx runs an ordinary metadata mutation. Once audit authority
-// exists, every logical mutation must use a dedicated audited implementation;
-// unsupported operations are rejected before they can alter state.
-func (s *Store) withLogicalTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		if err := requireLogicalMutationSupported(ctx, tx); err != nil {
-			return err
-		}
-		return fn(tx)
-	})
-}
-
-func requireLogicalMutationSupported(ctx context.Context, q metadataQuerier) error {
-	active, err := auditAuthorityActiveTx(ctx, q)
-	if err != nil {
-		return err
-	}
-	if active {
-		return ErrAuditMutationUnsupported
-	}
-	return nil
-}
-
-const timestampLayout = pgschema.TimestampLayout
-
-// Now returns the clock used by the vault for recorded times and expiries.
-func Now() time.Time { return recordtime.Now() }
-
-// Synthetic documents, their history and the export manifest all belong to
-// the same fixture instant, even when bulk ingestion takes several minutes.
-// Keep leases, retry eligibility and expiry checks on the advancing clock.
-var catalogTime = Now
-
-func catalogTimestamp() string { return catalogTime().UTC().Format(timestampLayout) }
-
-func nowRFC3339() string {
-	return Now().UTC().Format(timestampLayout)
 }

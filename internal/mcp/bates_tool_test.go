@@ -19,7 +19,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/pdfstamp"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 const (
@@ -398,7 +398,7 @@ func syntheticStampedBatesExport(t *testing.T) ([]byte, api.BatesExport) {
 		SnapshotID: testBatesSnapshotID, RecipeSHA256: receipt.RecipeSHA256, RequestSHA256: testProfileID, State: "committed",
 		StartSequence: int64(recipe.StartAt), EndSequence: int64(recipe.StartAt), Labels: []api.BatesPageLabel{{
 			Ordinal: 1, OccurrenceID: receipt.Pages[0].OccurrenceID, SourcePage: 1, OutputPage: 1, Label: receipt.Pages[0].Label}}}
-	receipt.ManifestSHA256, err = store.BatesArtifactManifestSHA(store.BatesArtifact{ArtifactID: receipt.ArtifactID,
+	receipt.ManifestSHA256, err = productionstore.BatesArtifactManifestSHA(productionstore.BatesArtifact{ArtifactID: receipt.ArtifactID,
 		AllocationID: receipt.AllocationID, BlobSHA256: receipt.BlobSHA256, Size: receipt.Size, PageCount: receipt.PageCount,
 		MediaType: receipt.MediaType, RecipeSHA256: receipt.RecipeSHA256, Pages: receipt.Pages})
 	require.NoError(t, err)

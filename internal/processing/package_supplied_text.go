@@ -20,7 +20,10 @@ import (
 	"go.kenn.io/docbank/document/plaintext"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/loadfile"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -39,7 +42,7 @@ var errSuppliedTextUnindexed = errors.New("text not indexed")
 // as both source and text; a native and its supplied text retain separate
 // immutable versions. Publication decodes the text without extracting the source.
 func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs *blob.Store,
-	packageID, occurrenceID string, sourceVersion, textVersion store.ContentVersion, encoding string,
+	packageID, occurrenceID string, sourceVersion, textVersion corestore.ContentVersion, encoding string,
 ) (string, error) {
 	if catalog == nil || blobs == nil {
 		return "", errors.New("supplied-text publication requires catalog and blob stores")
@@ -135,17 +138,17 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 			return "", generationErr
 		}
 		return generation.ID, nil
-	} else if !errors.Is(err, store.ErrNotFound) {
+	} else if !errors.Is(err, corestore.ErrNotFound) {
 		return "", err
 	}
 	for range 3 {
 		generation, publishErr := publishPackageSuppliedText(ctx, catalog, blobs, provider, profileValue, profile,
 			sealedSource, family, mediaType, binding)
-		if !errors.Is(publishErr, store.ErrLexicalGenerationStale) {
+		if !errors.Is(publishErr, photostore.ErrLexicalGenerationStale) {
 			return generation, publishErr
 		}
 	}
-	return "", store.ErrLexicalGenerationStale
+	return "", photostore.ErrLexicalGenerationStale
 }
 
 type packageSuppliedSource struct{ digest, text string }
@@ -167,7 +170,7 @@ func (u *packageSuppliedUpload) Metadata() document.AuthorizedUploadMetadata { r
 
 func publishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs *blob.Store,
 	provider *plaintext.SuppliedTextProvider, profileValue document.ProcessingProfileV1,
-	profile store.ProcessingProfileRecord, source store.ContentVersion,
+	profile processingstore.ProcessingProfileRecord, source corestore.ContentVersion,
 	family, mediaType, binding string,
 ) (string, error) {
 	stream, size, err := blobs.OpenStreamContext(ctx, source.BlobHash)
@@ -184,7 +187,7 @@ func publishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 		ProviderMetadataChecksum: renditionBytesSHA256([]byte("package-supplied-text-metadata/v1\x00" + binding)),
 		InputKind:                document.RenditionInputOriginalFile, InputBinding: binding,
 	}
-	at := store.Now().UTC()
+	at := corestore.Now().UTC()
 	descriptor := provider.Descriptor()
 	authorization := document.RenditionAuthorization{
 		ProviderID: descriptor.ID, DescriptorFingerprint: descriptor.Fingerprint,
@@ -226,8 +229,8 @@ func publishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 	return published.LexicalGeneration.ID, nil
 }
 
-func stagePackageSuppliedText(catalog *store.Store, profile store.ProcessingProfileRecord,
-	source store.ContentVersion, result document.RenditionResult,
+func stagePackageSuppliedText(catalog *store.Store, profile processingstore.ProcessingProfileRecord,
+	source corestore.ContentVersion, result document.RenditionResult,
 	authorization document.RenditionAuthorization, evidencePolicy document.EvidencePolicy,
 	renditionPolicy document.RenditionPolicy, policy jsontext.Value, at time.Time,
 ) (StagedRendition, error) {
@@ -252,7 +255,7 @@ func stagePackageSuppliedText(catalog *store.Store, profile store.ProcessingProf
 		return StagedRendition{}, err
 	}
 	buildID := renditionBytesSHA256([]byte(uuid.NewString()))
-	build := store.RenditionBuildRecord{
+	build := processingstore.RenditionBuildRecord{
 		ID: buildID, VaultID: catalog.VaultID(), SourceSHA256: source.BlobHash,
 		RenditionRequestFingerprint:       profile.RenditionRequestFingerprint,
 		EvidenceLexicalFingerprint:        profile.EvidenceLexicalFingerprint,
@@ -277,21 +280,21 @@ func stagePackageSuppliedText(catalog *store.Store, profile store.ProcessingProf
 	for _, artifact := range artifacts {
 		hash := renditionBytesSHA256(artifact.data)
 		id := renditionArtifactID(buildID, artifact.role, 0, hash)
-		build.Artifacts = append(build.Artifacts, store.RenditionArtifactRecord{
+		build.Artifacts = append(build.Artifacts, processingstore.RenditionArtifactRecord{
 			ID: id, Role: artifact.role, BlobHash: hash, Checksum: hash,
-			Size: int64(len(artifact.data)), State: store.RenditionArtifactVerified,
+			Size: int64(len(artifact.data)), State: processingstore.RenditionArtifactVerified,
 		})
 		payloads = append(payloads, StagedArtifact{ID: id, Payload: bytes.NewReader(artifact.data)})
 	}
 	build.DeclaredArtifactCount = len(build.Artifacts)
 	for _, unit := range rendition.Units {
-		build.Units = append(build.Units, store.RenditionUnitRecord{
+		build.Units = append(build.Units, processingstore.RenditionUnitRecord{
 			ID: unit.ID, EvidenceUnitID: unit.EvidenceUnitID, Order: unit.Order,
 			Checksum: unit.Checksum, HeadingPath: unit.HeadingPath, Locator: unit.Locator,
 		})
 	}
 	for _, segment := range rendition.LexicalSegments {
-		build.LexicalSegments = append(build.LexicalSegments, store.RenditionLexicalSegmentRecord{
+		build.LexicalSegments = append(build.LexicalSegments, processingstore.RenditionLexicalSegmentRecord{
 			ID: segment.ID, UnitID: segment.UnitID, Order: segment.Order,
 			CharStart: segment.CharStart, CharEnd: segment.CharEnd,
 			Checksum: segment.Checksum, Text: segment.Text,
@@ -300,16 +303,16 @@ func stagePackageSuppliedText(catalog *store.Store, profile store.ProcessingProf
 	for _, warning := range rendition.Warnings {
 		build.Warnings = append(build.Warnings, warning.Code)
 	}
-	attachmentID := store.RenditionAttachmentID(buildID, source.ID, profile.Fingerprint)
+	attachmentID := processingstore.RenditionAttachmentID(buildID, source.ID, profile.Fingerprint)
 	attachedAt := at.Format(emailObservationTimeLayout)
-	attachment := store.RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: attachmentID, VaultID: catalog.VaultID(), ContentVersionID: source.ID,
 		BuildID: buildID, Profile: profile, AttachedAt: attachedAt,
 	}
 	return StagedRendition{
 		Rendition: rendition, RenditionPolicy: renditionPolicy, Build: build,
 		Attachment: attachment,
-		Head: store.RenditionHeadRecord{
+		Head: corestore.RenditionHeadRecord{
 			ContentVersionID: source.ID, ProcessingProfileFingerprint: profile.Fingerprint,
 			AttachmentID: attachmentID, PublishedAt: attachedAt,
 		}, Artifacts: payloads,

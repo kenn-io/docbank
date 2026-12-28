@@ -8,11 +8,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/blobtest"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
 )
 
-func secondaryIngester(t *testing.T) (ingesterTestFixture, store.BlobStore) {
+func secondaryIngester(t *testing.T) (ingesterTestFixture, corestore.BlobStore) {
 	t.Helper()
 	home := t.TempDir()
 	s, err := store.Open(t.Context(), filepath.Join(home, "docbank.db"))
@@ -23,7 +24,7 @@ func secondaryIngester(t *testing.T) (ingesterTestFixture, store.BlobStore) {
 	return ingesterFixtureWithStore(t, s, home, blob.Options{Registry: registry}), secondary
 }
 
-func moveToSecondary(t *testing.T, ing *Ingester, secondary store.BlobStore, nodeID int64) {
+func moveToSecondary(t *testing.T, ing *Ingester, secondary corestore.BlobStore, nodeID int64) {
 	t.Helper()
 	plan, err := ing.Store.PlanPlacement(t.Context(), store.PlacementRequest{
 		TargetNodeID: nodeID, SourceStoreID: ing.Store.PrimaryBlobStoreID(), DestinationStoreID: secondary.ID, RetireSource: true,

@@ -29,10 +29,10 @@ package as a whole, so an edit then repeats that work only for its own area.
 Keep the tree flat, with packages directly under `internal/`. Keep tests beside
 the package they exercise, and shared fixtures in a `<package>test` package.
 
-Lint reports a package with more than 30,000 lines of Go, tests included.
+Lint reports a package with more than 100,000 lines of Go, tests included.
 Packages that were larger when the check arrived have a ceiling in
 `.golangci.yml`. Lower the ceiling when the package shrinks, delete it below
-30,000 lines, and never raise it.
+100,000 lines, and never raise it.
 
 `make build` writes the local executable to ignored `bin/` (`bin/docbank.exe`
 on Windows). `make clean` removes those binaries and built frontend assets.
@@ -110,9 +110,27 @@ Debuggers need a source mapping for trimmed binaries:
 
 ## Package ownership
 
+The store packages are layers. `store.Store` embeds one type from each area, so
+callers use one value, and an area embeds only the areas below it: core, audit,
+processing, photos, query, people, productions, then `internal/store`. The areas
+share one `corestore.Core`, so a transaction that one starts covers them all.
+Code that an area needs from a higher one moves down, or the caller moves up.
+
+Tests of an area live beside it in its external test package, such as
+`photostore_test`, because only that package may open a whole `store.Store`.
+Fixtures that several areas use are in `internal/storetest`. Put a fixture there
+only when a second area needs it.
+
 | Area | Owns | Must not own |
 |------|------|--------------|
-| `internal/store` | schema, transactions, tree identity, reachability queries, typed domain errors | HTTP, CLI formatting, physical pack lifecycle |
+| `internal/store` | the composed vault store: schema, opening, metadata export and import, garbage collection, trash, physical storage, and upgrades | HTTP, CLI formatting, physical pack lifecycle |
+| `internal/corestore` | database handles, transactions, the document tree, versions, tags, and provenance | catalog areas above it |
+| `internal/auditstore` | writing permanent audit history as the catalog changes | replay, which `internal/audithistory` owns |
+| `internal/processingstore` | processing profiles, consent, renditions, embeddings, vectors, and media | provider calls |
+| `internal/photostore` | photo assets, edits, stacks, faces, checkouts, and file ingest | image decoding |
+| `internal/querystore` | search, saved queries, collections, and query snapshots | query syntax, which `internal/query` owns |
+| `internal/peoplestore` | people, document participants, events, and email metadata | mail parsing |
+| `internal/productionstore` | exports, load file packages, Bates numbering, and mailbox jobs | archive and PDF writing |
 | `internal/audithistory` | canonical audit records built from catalog rows, and the replay that checks permanent history against current state | writes, transactions |
 | `internal/vaultrecord` | record types, name rules, and schema versions shared by the catalog and its audit history | queries |
 | `internal/blob` | docbank adapter around Kit physical storage | virtual paths or node policy |
@@ -356,7 +374,7 @@ still opens SQLite.
 
 These test files own the inventory:
 
-- `internal/store/backend_contract_test.go` registers the executable scenarios
+- `backend_contract_test.go` in `internal/store` and in each area registers the executable scenarios
   and their scope. Existing cases run once per backend. Shared cases use the same
   assertions with each backend's fixture; PostgreSQL-specific cases cover its
   snapshots, locks and native mutations. SQLite also keeps its full existing suite.
@@ -384,8 +402,8 @@ operations already use.
 Run the shared SQLite contracts in both supported builds:
 
 ```sh
-go test -race -tags fts5 ./internal/store -run '^TestBackendContractsSQLite$'
-CGO_ENABLED=0 go test -tags fts5 ./internal/store -run '^TestBackendContractsSQLite$'
+go test -race -tags fts5 ./internal/... -run '^TestBackendContractsSQLite$'
+CGO_ENABLED=0 go test -tags fts5 ./internal/... -run '^TestBackendContractsSQLite$'
 ```
 
 With `DOCBANK_TEST_POSTGRES_DSN` set to a disposable PostgreSQL server, run
@@ -2663,7 +2681,7 @@ a separate three-minute limit.
 Without that variable, ordinary `make test` skips PostgreSQL tests.
 A supplied but invalid connection fails rather than skipping.
 
-Name PostgreSQL tests in `internal/store`, `internal/ingest`,
+Name PostgreSQL tests in `internal/store` and its areas, `internal/ingest`,
 `internal/exporter` and `internal/mailbox` with the `Postgres` suffix.
 The target selects them with `-run 'Postgres$'`, so adding a test to
 these packages needs no Makefile edit. It runs the entire

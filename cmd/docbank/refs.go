@@ -11,7 +11,7 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 const maxReferencesLimit = 1000
@@ -44,7 +44,7 @@ var referencesCmd = &cobra.Command{
 			return err
 		}
 		page, err := c.ContentReferences(
-			cmd.Context(), args[0], referencesLimit, referencesOffset, store.ContentReferenceOptions{},
+			cmd.Context(), args[0], referencesLimit, referencesOffset, processingstore.ContentReferenceOptions{},
 		)
 		if err != nil {
 			return err

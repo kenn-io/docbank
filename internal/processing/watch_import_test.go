@@ -14,7 +14,8 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/config"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestWatchEmbeddingsEmbedOnlyAdmittedRenditions(t *testing.T) {
@@ -54,7 +55,7 @@ func TestWatchEmbeddingsEmbedOnlyAdmittedRenditions(t *testing.T) {
 	coveredLane := service.WatchEmbeddings("pdf", watches, true)
 	require.NotNil(t, lane)
 
-	createFile := func(name string) store.Node {
+	createFile := func(name string) corestore.Node {
 		t.Helper()
 		return importWatched(t, fixture, "inbox", "/", name, mediatest.PDF())
 	}
@@ -76,13 +77,13 @@ func TestWatchEmbeddingsEmbedOnlyAdmittedRenditions(t *testing.T) {
 	require.True(t, processed)
 	require.Equal(t, 1, renderer.calls)
 	before := mustActiveRendition(t, fixture.catalog, admitted.CurrentVersionID, profile.record.Fingerprint)
-	admitted, _, err := fixture.catalog.Move(ctx, admitted.ID, fixture.catalog.RootID(), "renamed.pdf", store.UnconditionalRev)
+	admitted, _, err := fixture.catalog.Move(ctx, admitted.ID, fixture.catalog.RootID(), "renamed.pdf", corestore.UnconditionalRev)
 	require.NoError(t, err)
 	require.Equal(t, before.Attachment.ContentVersionID, admitted.CurrentVersionID)
 
 	items = mustTargets(t, lane, 10)
 	require.Empty(t, items, "build consent allows rendition admission but never the watch embedding backfill")
-	require.NoError(t, lane.process(ctx, store.DocumentSummary{NodeID: admitted.ID, ContentVersionID: admitted.CurrentVersionID, Name: admitted.Name}))
+	require.NoError(t, lane.process(ctx, processingstore.DocumentSummary{NodeID: admitted.ID, ContentVersionID: admitted.CurrentVersionID, Name: admitted.Name}))
 	jobs := mustEmbeddingJobs(t, fixture.catalog, admitted.CurrentVersionID, profile.record.Fingerprint)
 	require.Empty(t, jobs)
 	selector := Selector{Profile: "pdf-alias", NodeID: admitted.ID, ContentVersionID: admitted.CurrentVersionID}
@@ -98,7 +99,7 @@ func TestWatchEmbeddingsEmbedOnlyAdmittedRenditions(t *testing.T) {
 	items = mustTargets(t, coveredLane, 10)
 	require.Empty(t, items, "an active vault-wide lane already covers these versions")
 	items = mustTargets(t, lane, 10)
-	require.Equal(t, []store.DocumentSummary{{NodeID: admitted.ID, ContentVersionID: admitted.CurrentVersionID, Name: admitted.Name}}, items)
+	require.Equal(t, []processingstore.DocumentSummary{{NodeID: admitted.ID, ContentVersionID: admitted.CurrentVersionID, Name: admitted.Name}}, items)
 	require.NoError(t, lane.process(ctx, items[0]))
 	require.Equal(t, 1, renderer.calls, "renaming after publication keeps the published rendition")
 	after := mustActiveRendition(t, fixture.catalog, admitted.CurrentVersionID, profile.record.Fingerprint)
@@ -117,7 +118,7 @@ func TestWatchEmbeddingsEmbedOnlyAdmittedRenditions(t *testing.T) {
 	require.Empty(t, items, "an absent original-file head does not keep chunk work pending")
 
 	_, err = fixture.catalog.ActiveRendition(ctx, older.CurrentVersionID, profile.record.Fingerprint)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	jobs = mustEmbeddingJobs(t, fixture.catalog, older.CurrentVersionID, profile.record.Fingerprint)
 	require.Empty(t, jobs)
 
@@ -134,7 +135,7 @@ func TestWatchEmbeddingsEmbedOnlyAdmittedRenditions(t *testing.T) {
 	require.Equal(t, "revoked", plan.WatchEmbeddingConsent.State)
 	items = mustTargets(t, lane, 10)
 	require.Empty(t, items)
-	require.NoError(t, lane.process(ctx, store.DocumentSummary{NodeID: pending.ID, ContentVersionID: pending.CurrentVersionID, Name: pending.Name}))
+	require.NoError(t, lane.process(ctx, processingstore.DocumentSummary{NodeID: pending.ID, ContentVersionID: pending.CurrentVersionID, Name: pending.Name}))
 	jobs = mustEmbeddingJobs(t, fixture.catalog, pending.CurrentVersionID, profile.record.Fingerprint)
 	require.Empty(t, jobs, "revocation after listing fences work")
 
@@ -212,7 +213,7 @@ func TestWatchEmbeddingsProcessesReplacementAfterConsent(t *testing.T) {
 	items = mustTargets(t, service.WatchEmbeddings("pdf", watches, false), 100)
 	require.Empty(t, items, "published work is settled in a fresh lane")
 	_, err = fixture.catalog.ActiveRendition(ctx, node.CurrentVersionID, profile.record.Fingerprint)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestWatchEmbeddingsEmbedOnlyFilesTheirWatchesImported(t *testing.T) {
@@ -233,7 +234,7 @@ func TestWatchEmbeddingsEmbedOnlyFilesTheirWatchesImported(t *testing.T) {
 	})
 	// Each file gets a published rendition head for the profile, as a manual
 	// build or watch admission would leave it.
-	render := func(node store.Node) store.Node {
+	render := func(node corestore.Node) corestore.Node {
 		t.Helper()
 		require.NoError(t, service.AdmitImportedRendition(ctx, node, "pdf"))
 		worked := mustRunRendition(t, worker)
@@ -242,7 +243,7 @@ func TestWatchEmbeddingsEmbedOnlyFilesTheirWatchesImported(t *testing.T) {
 		return node
 	}
 	content := func(label string) []byte { return append(bytes.Clone(mediatest.PDF()), "\n%"+label+"\n"...) }
-	manual := func(directory, name string) store.Node {
+	manual := func(directory, name string) corestore.Node {
 		t.Helper()
 		written := mustWriteBlob(t, fixture.blobs, bytes.NewReader(content(name)))
 		parent, err := fixture.catalog.MkdirAll(ctx, directory)
@@ -267,14 +268,14 @@ func TestWatchEmbeddingsEmbedOnlyFilesTheirWatchesImported(t *testing.T) {
 
 	watched := render(importWatched(t, fixture, "inbox", "/inbox", "watched.pdf", content("watched")))
 	items = mustTargets(t, lane, 100)
-	require.Equal(t, []store.DocumentSummary{{NodeID: watched.ID, ContentVersionID: watched.CurrentVersionID, Name: watched.Name}}, items)
+	require.Equal(t, []processingstore.DocumentSummary{{NodeID: watched.ID, ContentVersionID: watched.CurrentVersionID, Name: watched.Name}}, items)
 	require.Zero(t, calls.Load())
 	require.NoError(t, lane.process(ctx, items[0]))
 	require.Positive(t, calls.Load(), "the watched file is embedded")
 	fingerprint := service.profiles["pdf"].record.Fingerprint
 	jobs := mustEmbeddingJobs(t, fixture.catalog, watched.CurrentVersionID, fingerprint)
 	require.Len(t, jobs, 1)
-	for name, node := range map[string]store.Node{"outside every watch": outside, "uploaded into the destination": uploaded, "imported by a nested watch": nested} {
+	for name, node := range map[string]corestore.Node{"outside every watch": outside, "uploaded into the destination": uploaded, "imported by a nested watch": nested} {
 		jobs := mustEmbeddingJobs(t, fixture.catalog, node.CurrentVersionID, fingerprint)
 		require.Empty(t, jobs, name)
 	}
@@ -314,24 +315,24 @@ func TestDuplicateQueuedEmbeddingCompletesWhenSiblingPublishesFirst(t *testing.T
 	require.NoError(t, err)
 	descriptor := profile.embedders[binding.Name].Descriptor()
 	watchGeneration := generation
-	watchGeneration.AdmissionOrigin = store.EmbeddingAdmissionOriginAutomaticWatch
+	watchGeneration.AdmissionOrigin = processingstore.EmbeddingAdmissionOriginAutomaticWatch
 	watchReq := embeddingConsentRequest(profile, binding, service.principal, service.scope, true)
 	watchAuth, err := fixture.catalog.AuthorizeProviderOperation(ctx, watchReq)
 	require.NoError(t, err)
 	watchReq.PriorAuthorization = &watchAuth
-	watchJob := mustEnqueueEmbedding(t, fixture.catalog, store.EmbeddingJobRequest{
+	watchJob := mustEnqueueEmbedding(t, fixture.catalog, processingstore.EmbeddingJobRequest{
 		ContentVersionID: version.ID, Profile: profile.record, BindingID: binding.Name,
 		VectorSpaceID: profile.vectorSpaces[binding.Name], Descriptor: descriptor,
 		InputGeneration: watchGeneration, Authorization: watchReq,
 	})
 
 	explicitGeneration := generation
-	explicitGeneration.AdmissionOrigin = store.EmbeddingAdmissionOriginExplicit
+	explicitGeneration.AdmissionOrigin = processingstore.EmbeddingAdmissionOriginExplicit
 	explicitReq := embeddingConsentRequest(profile, binding, service.principal, service.scope, false)
 	explicitAuth, err := fixture.catalog.AuthorizeProviderOperation(ctx, explicitReq)
 	require.NoError(t, err)
 	explicitReq.PriorAuthorization = &explicitAuth
-	explicitJob := mustEnqueueEmbedding(t, fixture.catalog, store.EmbeddingJobRequest{
+	explicitJob := mustEnqueueEmbedding(t, fixture.catalog, processingstore.EmbeddingJobRequest{
 		ContentVersionID: version.ID, Profile: profile.record, BindingID: binding.Name,
 		VectorSpaceID: profile.vectorSpaces[binding.Name], Descriptor: descriptor,
 		InputGeneration: explicitGeneration, Authorization: explicitReq,
@@ -386,8 +387,8 @@ func TestDuplicateQueuedEmbeddingCompletesWhenSiblingPublishesFirst(t *testing.T
 	require.NoError(t, err)
 	expReq2.PriorAuthorization = &expAuth2
 	expGen2 := gen2
-	expGen2.AdmissionOrigin = store.EmbeddingAdmissionOriginExplicit
-	failedJob := mustEnqueueEmbedding(t, fixture.catalog, store.EmbeddingJobRequest{
+	expGen2.AdmissionOrigin = processingstore.EmbeddingAdmissionOriginExplicit
+	failedJob := mustEnqueueEmbedding(t, fixture.catalog, processingstore.EmbeddingJobRequest{
 		ContentVersionID: version2.ID, Profile: profile.record, BindingID: binding.Name,
 		VectorSpaceID: profile.vectorSpaces[binding.Name], Descriptor: descriptor,
 		InputGeneration: expGen2, Authorization: expReq2,
@@ -395,12 +396,12 @@ func TestDuplicateQueuedEmbeddingCompletesWhenSiblingPublishesFirst(t *testing.T
 	at := time.Now().UTC().Add(time.Second)
 	claim, work, found := mustClaimEmbedding(t, fixture.catalog, failedJob.ID, "outage-worker", at, []string{descriptor.Fingerprint})
 	require.True(t, found)
-	require.NoError(t, fixture.catalog.FailEmbeddingWork(ctx, claim, work, store.EmbeddingFailureProviderUnavailable,
-		store.EmbeddingAttemptReceipt{AttemptID: claim.AttemptID}, at))
+	require.NoError(t, fixture.catalog.FailEmbeddingWork(ctx, claim, work, processingstore.EmbeddingFailureProviderUnavailable,
+		processingstore.EmbeddingAttemptReceipt{AttemptID: claim.AttemptID}, at))
 
 	watchGen2 := gen2
-	watchGen2.AdmissionOrigin = store.EmbeddingAdmissionOriginAutomaticWatch
-	watchJob2 := mustEnqueueEmbedding(t, fixture.catalog, store.EmbeddingJobRequest{
+	watchGen2.AdmissionOrigin = processingstore.EmbeddingAdmissionOriginAutomaticWatch
+	watchJob2 := mustEnqueueEmbedding(t, fixture.catalog, processingstore.EmbeddingJobRequest{
 		ContentVersionID: version2.ID, Profile: profile.record, BindingID: binding.Name,
 		VectorSpaceID: profile.vectorSpaces[binding.Name], Descriptor: descriptor,
 		InputGeneration: watchGen2, Authorization: watchReq,
@@ -410,7 +411,7 @@ func TestDuplicateQueuedEmbeddingCompletesWhenSiblingPublishesFirst(t *testing.T
 	require.True(t, ran)
 	rawOutage := mustEmbeddingJob(t, fixture.catalog, failedJob.ID)
 	require.Equal(t, "retry_wait", rawOutage.State)
-	require.Equal(t, store.EmbeddingFailureProviderUnavailable, rawOutage.FailureCode)
+	require.Equal(t, processingstore.EmbeddingFailureProviderUnavailable, rawOutage.FailureCode)
 	require.True(t, rawOutage.Satisfied)
 	outageStatus := mustStatus(t, service, failedJob.ID)
 	require.Equal(t, "completed", outageStatus.State)
@@ -438,7 +439,7 @@ func TestRemovedOrReroutedWatchJobsStayExcludedFromGlobalClaims(t *testing.T) {
 		Catalog: fixture.catalog, Blobs: fixture.blobs, Runtime: service.renditions, Gate: service.gate,
 		Owner: "watch-reroute-rendition", LeaseDuration: time.Minute, IdleDelay: time.Millisecond,
 	})
-	renderWatched := func(watchName, dir, name string, payload []byte) store.Node {
+	renderWatched := func(watchName, dir, name string, payload []byte) corestore.Node {
 		t.Helper()
 		node := importWatched(t, fixture, watchName, dir, name, payload)
 		require.NoError(t, service.AdmitImportedRendition(ctx, node, "pdf"))
@@ -451,18 +452,18 @@ func TestRemovedOrReroutedWatchJobsStayExcludedFromGlobalClaims(t *testing.T) {
 	retryingNode := renderWatched("inbox", "/inbox", "retrying.pdf", append(bytes.Clone(mediatest.PDF()), "\n%retrying\n"...))
 	explicitNode := renderWatched("other", "/other", "explicit.pdf", append(bytes.Clone(mediatest.PDF()), "\n%explicit\n"...))
 
-	enqueueWatch := func(node store.Node) store.EmbeddingJob {
+	enqueueWatch := func(node corestore.Node) processingstore.EmbeddingJob {
 		t.Helper()
 		version, verErr := fixture.catalog.ContentVersionByID(ctx, node.CurrentVersionID)
 		require.NoError(t, verErr)
 		gen, genErr := service.chunkEmbeddingGeneration(ctx, version, profile, binding)
 		require.NoError(t, genErr)
-		gen.AdmissionOrigin = store.EmbeddingAdmissionOriginAutomaticWatch
+		gen.AdmissionOrigin = processingstore.EmbeddingAdmissionOriginAutomaticWatch
 		req := embeddingConsentRequest(profile, binding, service.principal, service.scope, true)
 		admitted, authErr := fixture.catalog.AuthorizeProviderOperation(ctx, req)
 		require.NoError(t, authErr)
 		req.PriorAuthorization = &admitted
-		job, enqErr := fixture.catalog.EnqueueEmbeddingJob(ctx, store.EmbeddingJobRequest{
+		job, enqErr := fixture.catalog.EnqueueEmbeddingJob(ctx, processingstore.EmbeddingJobRequest{
 			ContentVersionID: version.ID, Profile: profile.record, BindingID: binding.Name,
 			VectorSpaceID: profile.vectorSpaces[binding.Name], Descriptor: descriptor,
 			InputGeneration: gen, Authorization: req,
@@ -478,8 +479,8 @@ func TestRemovedOrReroutedWatchJobsStayExcludedFromGlobalClaims(t *testing.T) {
 	at := time.Now().UTC().Add(time.Second)
 	claim, work, found := mustClaimEmbedding(t, fixture.catalog, retryingWatchJob.ID, "watch-reroute-fail", at, []string{descriptor.Fingerprint})
 	require.True(t, found)
-	require.NoError(t, fixture.catalog.FailEmbeddingWork(ctx, claim, work, store.EmbeddingFailureProviderUnavailable,
-		store.EmbeddingAttemptReceipt{AttemptID: claim.AttemptID}, at))
+	require.NoError(t, fixture.catalog.FailEmbeddingWork(ctx, claim, work, processingstore.EmbeddingFailureProviderUnavailable,
+		processingstore.EmbeddingAttemptReceipt{AttemptID: claim.AttemptID}, at))
 
 	// Simulate restart after removing or rerouting watch "inbox" while profile
 	// "pdf" and its watch consent remain active: global claims and retry checks
@@ -508,12 +509,12 @@ func TestRemovedOrReroutedWatchJobsStayExcludedFromGlobalClaims(t *testing.T) {
 	explicitVersion := mustVersion(t, fixture.catalog, explicitNode.CurrentVersionID)
 	explicitGen, err := service.chunkEmbeddingGeneration(ctx, explicitVersion, profile, binding)
 	require.NoError(t, err)
-	explicitGen.AdmissionOrigin = store.EmbeddingAdmissionOriginExplicit
+	explicitGen.AdmissionOrigin = processingstore.EmbeddingAdmissionOriginExplicit
 	expReq := embeddingConsentRequest(profile, binding, service.principal, service.scope, false)
 	expAdmitted, err := fixture.catalog.AuthorizeProviderOperation(ctx, expReq)
 	require.NoError(t, err)
 	expReq.PriorAuthorization = &expAdmitted
-	explicitJob := mustEnqueueEmbedding(t, fixture.catalog, store.EmbeddingJobRequest{
+	explicitJob := mustEnqueueEmbedding(t, fixture.catalog, processingstore.EmbeddingJobRequest{
 		ContentVersionID: explicitVersion.ID, Profile: profile.record, BindingID: binding.Name,
 		VectorSpaceID: profile.vectorSpaces[binding.Name], Descriptor: descriptor,
 		InputGeneration: explicitGen, Authorization: expReq,
@@ -533,7 +534,7 @@ func TestRemovedOrReroutedWatchJobsStayExcludedFromGlobalClaims(t *testing.T) {
 	require.NotNil(t, lane)
 	targets := mustTargets(t, lane, 100)
 	require.Len(t, targets, 2)
-	require.NoError(t, lane.process(ctx, store.DocumentSummary{
+	require.NoError(t, lane.process(ctx, processingstore.DocumentSummary{
 		NodeID: queuedNode.ID, ContentVersionID: queuedNode.CurrentVersionID, Name: queuedNode.Name,
 	}))
 	queuedStatus = mustEmbeddingJob(t, fixture.catalog, queuedWatchJob.ID)
@@ -541,7 +542,7 @@ func TestRemovedOrReroutedWatchJobsStayExcludedFromGlobalClaims(t *testing.T) {
 }
 
 // importWatched records a new source the way the named watch imports it.
-func importWatched(t *testing.T, fixture publicationFixture, watch, destination, sourceRef string, content []byte, mediaType ...string) store.Node {
+func importWatched(t *testing.T, fixture publicationFixture, watch, destination, sourceRef string, content []byte, mediaType ...string) corestore.Node {
 	t.Helper()
 	ctx := t.Context()
 	written := mustWriteBlob(t, fixture.blobs, bytes.NewReader(content))

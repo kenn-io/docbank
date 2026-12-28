@@ -6,8 +6,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 )
 
 var catCmd = &cobra.Command{
@@ -37,7 +37,7 @@ Office files use "docbank rendition window"; for an older version use
 			return err
 		}
 		if n.Kind == "dir" {
-			err := fmt.Errorf("%q: %w", args[0], store.ErrNotFile)
+			err := fmt.Errorf("%q: %w", args[0], corestore.ErrNotFile)
 			reportFailure(cmd, c, "open", err, false)
 			return err
 		}

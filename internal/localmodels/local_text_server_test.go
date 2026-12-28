@@ -27,7 +27,7 @@ import (
 	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/secretref"
@@ -365,7 +365,7 @@ func TestLocalTextServerModelInput(t *testing.T) {
 			if !strings.Contains(tc.model, "nomic") {
 				require.False(t, ids[profile.CompatibilityID])
 				ids[profile.CompatibilityID] = true
-				require.Equal(t, "server/"+store.LengthPrefixedSHA256(tc.model)+"/search/v1", profile.CompatibilityID)
+				require.Equal(t, "server/"+processingstore.LengthPrefixedSHA256(tc.model)+"/search/v1", profile.CompatibilityID)
 			} else {
 				require.Equal(t, "nomic/search/v1", profile.CompatibilityID)
 			}

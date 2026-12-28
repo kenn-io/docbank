@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -26,8 +27,8 @@ func TestBatchTagReceiptSurvivesPhysicalBackupRestore(t *testing.T) { //nolint:p
 			require.NoError(t, err)
 			node, err = live.NodeByID(t.Context(), node.ID)
 			require.NoError(t, err)
-			request := store.BatchTagRequest{OperationID: "11111111-1111-4111-8111-111111111111", TagID: tag.ID, Assign: true,
-				Nodes: []store.BatchTagTarget{{NodeID: node.ID, Revision: node.Revision}}}
+			request := corestore.BatchTagRequest{OperationID: "11111111-1111-4111-8111-111111111111", TagID: tag.ID, Assign: true,
+				Nodes: []corestore.BatchTagTarget{{NodeID: node.ID, Revision: node.Revision}}}
 			original, err := live.BatchTags(t.Context(), request)
 			require.NoError(t, err)
 			resp, body := do(t, ts, http.MethodPost, "/api/v1/backup/init", nil, map[string]any{})

@@ -7,6 +7,10 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/plaintext"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 	"io"
 	"testing"
@@ -29,7 +33,7 @@ type emailRealRuntime struct {
 	blobs    *blob.Store
 }
 
-func (r emailRealRuntime) Prepare(ctx context.Context, work store.RenditionJobWork, now time.Time) (RenditionExecution, error) {
+func (r emailRealRuntime) Prepare(ctx context.Context, work processingstore.RenditionJobWork, now time.Time) (RenditionExecution, error) {
 	source, _, err := r.blobs.OpenStreamContext(ctx, work.Job.SourceSHA256)
 	if err != nil {
 		return RenditionExecution{}, err
@@ -123,15 +127,15 @@ func TestEmailDocumentsRemoteConsentBindingAndRevocation(t *testing.T) {
 		_, err := f.catalog.GrantProcessingConsent(t.Context(), grant)
 		require.NoError(t, err)
 		_, err = f.catalog.RequestEmailDocumentProcessing(t.Context(), request)
-		require.ErrorIs(t, err, store.ErrProcessingConsentRequired)
+		require.ErrorIs(t, err, processingstore.ErrProcessingConsentRequired)
 	}
 	grantEmailProcessingConsent(t, f.catalog, request)
 	job, err := f.catalog.RequestEmailDocumentProcessing(t.Context(), request)
 	require.NoError(t, err)
-	now := store.Now()
+	now := corestore.Now()
 	claim, err := f.catalog.ClaimRenditionJob(t.Context(), job.JobID, "email-worker", now, time.Minute, nil)
 	require.NoError(t, err)
-	require.NoError(t, f.catalog.MarkRenditionJobFailed(t.Context(), claim, store.RenditionFailureTerminal, now))
+	require.NoError(t, f.catalog.MarkRenditionJobFailed(t.Context(), claim, processingstore.RenditionFailureTerminal, now))
 	retried, err := f.catalog.RequestEmailDocumentProcessing(t.Context(), request)
 	require.NoError(t, err)
 	require.Equal(t, job.JobID, retried.JobID)
@@ -139,14 +143,14 @@ func TestEmailDocumentsRemoteConsentBindingAndRevocation(t *testing.T) {
 	_, err = f.catalog.RevokeProcessingConsent(t.Context(), document.ProcessingConsentRevocationRequest{Principal: request.Principal, Scope: request.Scope})
 	require.NoError(t, err)
 	_, err = f.catalog.RequestEmailDocumentProcessing(t.Context(), request)
-	require.ErrorIs(t, err, store.ErrProcessingConsentRevoked)
+	require.ErrorIs(t, err, processingstore.ErrProcessingConsentRevoked)
 	worker := mustRenditionWorker(t, RenditionWorkerConfig{Catalog: f.catalog, Blobs: f.blobs, Runtime: emailRealRuntime{provider, f.blobs}, Gate: newWorkerTestGate(), Owner: "email-consent-worker", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
 	worked := mustRunRendition(t, worker)
 	require.True(t, worked)
 	require.Zero(t, provider.calls, "revoked work must not enter the remote provider")
 	current := mustRenditionJob(t, f.catalog, job.JobID)
-	require.Equal(t, store.RenditionJobFailed, current.State)
-	require.Equal(t, store.RenditionFailureConsent, current.FailureCode)
+	require.Equal(t, processingstore.RenditionJobFailed, current.State)
+	require.Equal(t, processingstore.RenditionFailureConsent, current.FailureCode)
 	page, err := f.catalog.EmailDocumentRelations(t.Context(), document.EmailDocumentRelationQuery{ChildVersionID: job.Child.VersionID})
 	require.NoError(t, err)
 	require.Equal(t, "failed", page.Items[0].State)
@@ -180,7 +184,7 @@ func TestEmailDocumentsRealCSVProviderSearchAndConsent(t *testing.T) {
 	require.NoError(t, err)
 	request.ExecutionIdentity, request.CapturedArtifactPolicy = prepared.identity, prepared.capturedPolicy
 	_, err = service.EnqueueEmailDocumentProcessing(t.Context(), request)
-	require.ErrorIs(t, err, store.ErrProcessingConsentRequired)
+	require.ErrorIs(t, err, processingstore.ErrProcessingConsentRequired)
 	hits := mustSearchPage(t, f.catalog, "attachmentquasar")
 	require.Empty(t, hits)
 	grantEmailProcessingConsent(t, f.catalog, request)
@@ -199,7 +203,7 @@ func TestEmailDocumentsRealCSVProviderSearchAndConsent(t *testing.T) {
 				forged.ExecutionIdentity.Authorization.CapabilityRecordChecksum = processingHash("forged-capability")
 			}
 			_, err := service.EnqueueEmailDocumentProcessing(t.Context(), forged)
-			require.ErrorIs(t, err, store.ErrInvalidEmailDocumentRequest)
+			require.ErrorIs(t, err, peoplestore.ErrInvalidEmailDocumentRequest)
 		})
 	}
 	_, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "email-probe", time.Now(), time.Minute, nil)
@@ -214,14 +218,14 @@ func TestEmailDocumentsRealCSVProviderSearchAndConsent(t *testing.T) {
 	worked := mustRunRendition(t, worker)
 	require.True(t, worked)
 	current := mustRenditionJob(t, f.catalog, job.JobID)
-	require.Equal(t, store.RenditionJobCompleted, current.State, "phase=%s failure=%s attempts=%d", current.Phase, current.FailureCode, current.ProviderAttempts)
+	require.Equal(t, processingstore.RenditionJobCompleted, current.State, "phase=%s failure=%s attempts=%d", current.Phase, current.FailureCode, current.ProviderAttempts)
 	_, fp := mustCanonicalProfile(t, request.Profile)
 	active := mustActiveRendition(t, f.catalog, job.Child.VersionID, fp.Profile)
 	require.Equal(t, job.JobID, active.Build.ID)
 	hits = mustSearchPage(t, f.catalog, "attachmentquasar")
 	require.Len(t, hits, 1)
 	require.Equal(t, job.Child.VersionID, hits[0].Node.CurrentVersionID)
-	explained, _, err := f.catalog.SearchExplainedLexicalCandidates(t.Context(), "attachmentquasar", 10, store.SearchOptions{}, false)
+	explained, _, err := f.catalog.SearchExplainedLexicalCandidates(t.Context(), "attachmentquasar", 10, querystore.SearchOptions{}, false)
 	require.NoError(t, err)
 	require.Len(t, explained, 1)
 	require.Equal(t, job.JobID, explained[0].BuildID)

@@ -14,7 +14,7 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestOpenAPIDocumentOffline(t *testing.T) {
@@ -798,7 +798,7 @@ func TestOpenAPIPhotoBrowseContract(t *testing.T) {
 	schemas := doc.Components.Schemas.Map()
 	require.True(t, schemas["PhotoBrowseRow"].Properties["capture_time"].Nullable)
 	pageSize := schemas["PhotoBrowseRequest"].Properties["page_size"]
-	require.InDelta(t, float64(store.MaxPhotoMapPageSize), *pageSize.Maximum, 0)
+	require.InDelta(t, float64(querystore.MaxPhotoMapPageSize), *pageSize.Maximum, 0)
 	require.ElementsMatch(t, []any{"missing", "ready", "unsupported", "failed"}, schemas["PhotoPreviewSlot"].Properties["state"].Enum)
 	for _, field := range []string{"kinds", "cameras", "lenses", "locations", "iso_min", "iso_max", "capture_after", "capture_before", "gps_bounds", "asset_ids", "set_ids"} {
 		require.Contains(t, schemas["SavedQueryFiltersSchema"].Properties, field)

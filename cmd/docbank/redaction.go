@@ -9,9 +9,10 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func init() { rootCmd.AddCommand(newRedactionCommand()) }
@@ -64,28 +65,28 @@ func newRedactionCommand() *cobra.Command {
 
 func selectPreparationSource(ctx context.Context, connection *daemonconn.Connection,
 	selector nodeSelector, versionID string,
-) (store.PageBinding, error) {
+) (processingstore.PageBinding, error) {
 	node, err := selector.resolve(ctx, connection)
 	if err != nil {
-		return store.PageBinding{}, err
+		return processingstore.PageBinding{}, err
 	}
 	if node.Kind == "dir" {
-		return store.PageBinding{}, fmt.Errorf("%q is a directory: %w", selector.raw, store.ErrNotFound)
+		return processingstore.PageBinding{}, fmt.Errorf("%q is a directory: %w", selector.raw, corestore.ErrNotFound)
 	}
 	source := document.PageSource{VersionID: node.CurrentVersionID, SHA256: node.BlobHash, Size: node.Size}
 	if versionID != "" {
 		version, err := connection.API().GetContentVersion(ctx, &apiclient.GetContentVersionRequestOptions{
 			PathParams: &apiclient.GetContentVersionPath{VersionID: versionID}})
 		if err != nil {
-			return store.PageBinding{}, err
+			return processingstore.PageBinding{}, err
 		}
 		if version.NodeID != node.ID {
-			return store.PageBinding{}, fmt.Errorf("version %q does not belong to %q: %w",
-				versionID, selector.raw, store.ErrNotFound)
+			return processingstore.PageBinding{}, fmt.Errorf("version %q does not belong to %q: %w",
+				versionID, selector.raw, corestore.ErrNotFound)
 		}
 		source = document.PageSource{VersionID: version.ID, SHA256: version.BlobHash, Size: version.Size}
 	}
-	return store.PageBinding{NodeID: node.ID, Revision: node.Revision, Source: source}, nil
+	return processingstore.PageBinding{NodeID: node.ID, Revision: node.Revision, Source: source}, nil
 }
 
 func redactionPreparationCLIError(err error) error {

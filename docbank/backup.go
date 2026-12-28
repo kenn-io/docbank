@@ -8,8 +8,8 @@ import (
 	"go.kenn.io/kit/backup"
 
 	"go.kenn.io/docbank/internal/backupapp"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/home"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/version"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -352,7 +352,7 @@ func (v *Vault) RestoreBackup(
 func (r *BackupRepository) Restore(ctx context.Context, opts BackupRestoreOptions) (BackupRestoreReport, error) {
 	driver := opts.SQLite
 	if driver == nil {
-		driver = store.DefaultSQLiteDriver()
+		driver = corestore.DefaultSQLiteDriver()
 	}
 	return r.restore(ctx, opts, driver)
 }

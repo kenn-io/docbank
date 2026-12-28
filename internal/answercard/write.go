@@ -13,8 +13,8 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 	"gopkg.in/yaml.v3"
 )
 
@@ -142,7 +142,7 @@ func rewriteCard(data []byte, state State, hash, at string, stale *StaleInfo, ci
 func writeCard(ctx context.Context, c *daemonconn.Connection, node api.Node, data []byte) error {
 	sum := sha256.Sum256(data)
 	_, err := c.ReplaceContent(ctx, node.ID, node.Revision, node.MimeType, hex.EncodeToString(sum[:]), int64(len(data)), bytes.NewReader(data))
-	if errors.Is(err, store.ErrStaleRevision) {
+	if errors.Is(err, corestore.ErrStaleRevision) {
 		return fmt.Errorf("stale_revision: %w", err)
 	}
 	return err

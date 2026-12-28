@@ -17,6 +17,8 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -27,7 +29,7 @@ type pdftotextBrowserRuntime struct {
 }
 
 func (runtime pdftotextBrowserRuntime) Prepare(
-	ctx context.Context, work store.RenditionJobWork, now time.Time,
+	ctx context.Context, work processingstore.RenditionJobWork, now time.Time,
 ) (RenditionExecution, error) {
 	execution, err := (workerRuntime{provider: runtime.base}).Prepare(ctx, work, now)
 	if err != nil {
@@ -89,7 +91,7 @@ type DB17BrowserTestFixture struct {
 	Catalog   *store.Store
 	Blobs     *blob.Store
 	VaultRoot string
-	Profile   store.ProcessingProfileRecord
+	Profile   processingstore.ProcessingProfileRecord
 }
 
 func NewDB17BrowserTestFixture(t *testing.T) DB17BrowserTestFixture {
@@ -118,7 +120,7 @@ func NewDB17BrowserTestFixture(t *testing.T) DB17BrowserTestFixture {
 	t.Cleanup(func() { _ = blobs.Close() })
 	receipt := mustWriteBlob(t, blobs, bytes.NewReader(source))
 	physical := processingBlobPhysical(t, receipt)
-	nodes := make([]store.Node, 0, 51)
+	nodes := make([]corestore.Node, 0, 51)
 	for index := 1; index <= 51; index++ {
 		node, createErr := catalog.CreateFile(t.Context(), catalog.RootID(),
 			fmt.Sprintf("%02d-evidence.pdf", index), receipt.Hash, receipt.Size,

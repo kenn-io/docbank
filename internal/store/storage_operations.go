@@ -9,43 +9,36 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 	"unicode/utf8"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/kit/packstore"
 )
-
-type StorageOperationState string
 
 var ErrStorageOperationCancelled = errors.New("storage operation cancellation was requested")
 
 const storageOperationFinalizingCursor = "@finalizing"
 
 func (s *Store) boundPhotoCheckoutRebindSQL() string {
-	d := metadataJSONDialect{postgres: s.postgresSchema != ""}
-	return `kind='` + StorageOperationKindPhotoCheckoutRebind + `' AND EXISTS (
+	d := corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}
+	return `kind='` + processingstore.StorageOperationKindPhotoCheckoutRebind + `' AND EXISTS (
  SELECT 1 FROM photo_checkouts c WHERE c.last_operation_id=storage_operations.operation_id
- AND c.destination=` + d.text("storage_operations.request_json", "destination") + `
- AND c.destination_identity=` + d.text("storage_operations.request_json", "identity") + ` AND c.destination_reserved=1)`
+ AND c.destination=` + d.Text("storage_operations.request_json", "destination") + `
+ AND c.destination_identity=` + d.Text("storage_operations.request_json", "identity") + ` AND c.destination_reserved=1)`
 }
 
 const (
-	storageOperationKindPlace       = "place"
-	storageOperationKindEvacuate    = "evacuate"
-	StorageOperationKindPhotoImport = "photo_import"
-	storageOperationRoleSource      = "source"
-	storageOperationRoleDestination = "destination"
+	StorageOperationRoleSource      = "source"
+	StorageOperationRoleDestination = "destination"
 
-	StorageOperationQueued    StorageOperationState = "queued"
-	StorageOperationRunning   StorageOperationState = "running"
-	StorageOperationCompleted StorageOperationState = "completed"
-	StorageOperationFailed    StorageOperationState = "failed"
-	StorageOperationCancelled StorageOperationState = "cancelled"
+	StorageOperationCompleted photostore.StorageOperationState = "completed"
+	StorageOperationFailed    photostore.StorageOperationState = "failed"
+	StorageOperationCancelled photostore.StorageOperationState = "cancelled"
 )
-
-var storageOperationKinds = []string{
-	storageOperationKindPlace, storageOperationKindEvacuate, "repair", "salvage", StorageOperationKindPhotoImport, StorageOperationKindPhotoCheckout, StorageOperationKindPhotoCheckoutCommit, StorageOperationKindPhotoCheckoutScan, StorageOperationKindPhotoCheckoutRebind,
-}
 
 type StorageOperationCreate struct {
 	Kind            string
@@ -70,7 +63,7 @@ type StorageOperation struct {
 	RequestDigest    string
 	RequestJSON      string
 	PlanJSON         string
-	State            StorageOperationState
+	State            photostore.StorageOperationState
 	Cursor           string
 	TotalObjects     int64
 	CompletedObjects int64
@@ -94,7 +87,7 @@ func (s *Store) CreateStorageOperation(
 	ctx context.Context, input StorageOperationCreate,
 ) (StorageOperation, error) {
 	var out StorageOperation
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		out, err = createStorageOperationTx(ctx, tx, input)
 		return err
@@ -107,11 +100,11 @@ func createStorageOperationTx(ctx context.Context, tx *sql.Tx, input StorageOper
 	if err != nil {
 		return StorageOperation{}, err
 	}
-	id, err := newUUIDv4()
+	id, err := corestore.NewUUIDv4()
 	if err != nil {
 		return StorageOperation{}, fmt.Errorf("creating storage operation identity: %w", err)
 	}
-	now := nowRFC3339()
+	now := corestore.NowRFC3339()
 	sourceStoreID := sql.NullString{
 		String: input.SourceStoreID,
 		Valid:  input.SourceStoreID != "",
@@ -119,24 +112,24 @@ func createStorageOperationTx(ctx context.Context, tx *sql.Tx, input StorageOper
 	var created StorageOperation
 	err = func() error {
 		if _, pruneErr := pruneExpiredStorageOperationsTx(
-			ctx, tx, Now().UTC(),
+			ctx, tx, corestore.Now().UTC(),
 		); pruneErr != nil {
 			return pruneErr
 		}
-		if input.Kind == storageOperationKindEvacuate {
+		if input.Kind == processingstore.StorageOperationKindEvacuate {
 			var active int
 			if err := tx.QueryRowContext(ctx, `
 				SELECT COUNT(*) FROM storage_operations
 				WHERE source_store_id=$1 AND kind='evacuate'
 				  AND state IN ($2,$3)`,
-				input.SourceStoreID, StorageOperationQueued, StorageOperationRunning,
+				input.SourceStoreID, photostore.StorageOperationQueued, photostore.StorageOperationRunning,
 			).Scan(&active); err != nil {
 				return fmt.Errorf("checking active evacuation: %w", err)
 			}
 			if active != 0 {
 				return fmt.Errorf(
 					"blob store %s already has an active evacuation: %w",
-					input.SourceStoreID, ErrBlobStoreState,
+					input.SourceStoreID, corestore.ErrBlobStoreState,
 				)
 			}
 		}
@@ -148,14 +141,14 @@ func createStorageOperationTx(ctx context.Context, tx *sql.Tx, input StorageOper
 					reference.Role, reference.StoreID, err,
 				)
 			}
-			allowed := store.Lifecycle == blobStoreLifecycleActive ||
-				(reference.Role == storageOperationRoleSource &&
-					store.Lifecycle == blobStoreLifecycleDraining)
+			allowed := store.Lifecycle == corestore.BlobStoreLifecycleActive ||
+				(reference.Role == StorageOperationRoleSource &&
+					store.Lifecycle == corestore.BlobStoreLifecycleDraining)
 			if !allowed {
 				return fmt.Errorf(
 					"storage operation %s store %s is %s: %w",
 					reference.Role, reference.StoreID, store.Lifecycle,
-					ErrBlobStoreState,
+					corestore.ErrBlobStoreState,
 				)
 			}
 		}
@@ -165,7 +158,7 @@ func createStorageOperationTx(ctx context.Context, tx *sql.Tx, input StorageOper
 				request_json,plan_json,state,total_objects,created_at,updated_at
 			) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
 			id, input.Kind, sourceStoreID, 1, input.RequestDigest,
-			input.RequestJSON, input.PlanJSON, StorageOperationQueued,
+			input.RequestJSON, input.PlanJSON, photostore.StorageOperationQueued,
 			input.TotalObjects, now, now,
 		)
 		if err != nil {
@@ -211,11 +204,11 @@ func localOperationCreate(kind, requestJSON string) StorageOperationCreate {
 // accepted and then ignored.
 func (s *Store) FinalizeLocalOperation(ctx context.Context, id string) (bool, error) {
 	var cancelled bool
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		err := tx.QueryRowContext(ctx, `SELECT cancel_requested FROM storage_operations
-			WHERE operation_id=$1 AND state=$2`, id, StorageOperationRunning).Scan(&cancelled)
+			WHERE operation_id=$1 AND state=$2`, id, photostore.StorageOperationRunning).Scan(&cancelled)
 		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("finalizing storage operation %s: %w", id, ErrNotFound)
+			return fmt.Errorf("finalizing storage operation %s: %w", id, corestore.ErrNotFound)
 		}
 		if err != nil {
 			return fmt.Errorf("reading storage operation %s before finalizing: %w", id, err)
@@ -234,13 +227,13 @@ func (s *Store) SetStorageOperationTotal(ctx context.Context, id string, total i
 	if total < 0 {
 		return errors.New("storage operation total must not be negative")
 	}
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `
 		UPDATE storage_operations SET total_objects=$1,updated_at=$2
 		WHERE operation_id=$3 AND state=$4`,
-			total, nowRFC3339(), id, StorageOperationRunning,
+			total, corestore.NowRFC3339(), id, photostore.StorageOperationRunning,
 		)
-		return requireOneStorageOperationRow(result, err, id, "sizing")
+		return photostore.RequireOneStorageOperationRow(result, err, id, "sizing")
 	})
 }
 
@@ -254,7 +247,7 @@ func (s *Store) PruneExpiredStorageOperations(
 		return 0, errors.New("storage operation prune time is required")
 	}
 	var pruned int64
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		pruned, err = pruneExpiredStorageOperationsTx(ctx, tx, now.UTC())
 		return err
@@ -280,7 +273,7 @@ func pruneExpiredStorageOperationsTx(
 			WHERE cleanup.operation_id=storage_operations.operation_id
 		  )`,
 		StorageOperationCompleted, StorageOperationFailed,
-		StorageOperationCancelled, now.Format(timestampLayout),
+		StorageOperationCancelled, now.Format(corestore.TimestampLayout),
 	)
 	if err != nil {
 		return 0, fmt.Errorf("pruning expired storage operations: %w", err)
@@ -303,7 +296,7 @@ func activeStorageOperationsForStoreTx(
 		  ON operation.operation_id=reference.operation_id
 		WHERE reference.store_id=$1 AND operation.state IN ($2,$3)
 		  AND operation.operation_id<>$4`,
-		storeID, StorageOperationQueued, StorageOperationRunning,
+		storeID, photostore.StorageOperationQueued, photostore.StorageOperationRunning,
 		excludedOperationID,
 	).Scan(&active)
 	if err != nil {
@@ -315,11 +308,11 @@ func activeStorageOperationsForStoreTx(
 func validateStorageOperationCreate(
 	input StorageOperationCreate,
 ) ([]StorageOperationStoreReference, error) {
-	if !slices.Contains(storageOperationKinds, input.Kind) {
+	if !slices.Contains(processingstore.StorageOperationKinds, input.Kind) {
 		return nil, fmt.Errorf("unsupported storage operation kind %q", input.Kind)
 	}
-	if input.Kind == storageOperationKindEvacuate {
-		if err := validateUUIDv4(input.SourceStoreID); err != nil {
+	if input.Kind == processingstore.StorageOperationKindEvacuate {
+		if err := corestore.ValidateUUIDv4(input.SourceStoreID); err != nil {
 			return nil, fmt.Errorf("evacuation source store ID is invalid: %w", err)
 		}
 	} else if input.SourceStoreID != "" {
@@ -338,17 +331,17 @@ func validateStorageOperationCreate(
 	references := append([]StorageOperationStoreReference(nil), input.StoreReferences...)
 	if input.SourceStoreID != "" {
 		references = append(references, StorageOperationStoreReference{
-			StoreID: input.SourceStoreID, Role: storageOperationRoleSource,
+			StoreID: input.SourceStoreID, Role: StorageOperationRoleSource,
 		})
 	}
 	byStore := make(map[string]string, len(references))
 	unique := references[:0]
 	for _, reference := range references {
-		if err := validateUUIDv4(reference.StoreID); err != nil {
+		if err := corestore.ValidateUUIDv4(reference.StoreID); err != nil {
 			return nil, fmt.Errorf("storage operation store ID is invalid: %w", err)
 		}
-		if reference.Role != storageOperationRoleSource &&
-			reference.Role != storageOperationRoleDestination {
+		if reference.Role != StorageOperationRoleSource &&
+			reference.Role != StorageOperationRoleDestination {
 			return nil, fmt.Errorf("storage operation store role %q is invalid", reference.Role)
 		}
 		if prior, exists := byStore[reference.StoreID]; exists {
@@ -372,17 +365,17 @@ func validateStorageOperationCreate(
 func (s *Store) ClaimStorageOperation(
 	ctx context.Context, id string,
 ) (StorageOperation, error) {
-	if err := validateUUIDv4(id); err != nil {
+	if err := corestore.ValidateUUIDv4(id); err != nil {
 		return StorageOperation{}, fmt.Errorf("invalid storage operation ID: %w", err)
 	}
 	var claimed StorageOperation
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		now := nowRFC3339()
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		now := corestore.NowRFC3339()
 		result, err := tx.ExecContext(ctx, `
 		UPDATE storage_operations SET state=$1,cursor=CASE WHEN cursor=$2 AND kind IN ($3,$4,$5) AND NOT (`+s.boundPhotoCheckoutRebindSQL()+`) THEN '' ELSE cursor END,error='',updated_at=$6
 		WHERE operation_id=$7 AND state IN ($8,$9)`,
-			StorageOperationRunning, storageOperationFinalizingCursor, StorageOperationKindPhotoCheckoutScan, StorageOperationKindPhotoCheckoutCommit, StorageOperationKindPhotoCheckoutRebind, now, id,
-			StorageOperationQueued, StorageOperationRunning,
+			photostore.StorageOperationRunning, storageOperationFinalizingCursor, processingstore.StorageOperationKindPhotoCheckoutScan, processingstore.StorageOperationKindPhotoCheckoutCommit, processingstore.StorageOperationKindPhotoCheckoutRebind, now, id,
+			photostore.StorageOperationQueued, photostore.StorageOperationRunning,
 		)
 		if err != nil {
 			return fmt.Errorf("claiming storage operation %s: %w", id, err)
@@ -392,7 +385,7 @@ func (s *Store) ClaimStorageOperation(
 			return fmt.Errorf("reading storage operation claim: %w", err)
 		}
 		if affected != 1 {
-			return fmt.Errorf("storage operation %s is not resumable: %w", id, ErrStaleRevision)
+			return fmt.Errorf("storage operation %s is not resumable: %w", id, corestore.ErrStaleRevision)
 		}
 		claimed, err = scanStorageOperation(tx.QueryRowContext(ctx, storageOperationSelect+` WHERE operation_id=$1`, id))
 		return err
@@ -408,24 +401,24 @@ func (s *Store) DeferStorageOperation(ctx context.Context, id string, failure er
 		message = failure.Error()
 	}
 	message = boundedStorageOperationError(message)
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `
 		UPDATE storage_operations SET state=$1,error=$2,updated_at=$3
 		WHERE operation_id=$4 AND state=$5`,
-			StorageOperationQueued, message, nowRFC3339(), id, StorageOperationRunning,
+			photostore.StorageOperationQueued, message, corestore.NowRFC3339(), id, photostore.StorageOperationRunning,
 		)
-		return requireOneStorageOperationRow(result, err, id, "deferring")
+		return photostore.RequireOneStorageOperationRow(result, err, id, "deferring")
 	})
 }
 
 // NoteQueuedStorageOperation records why a queued operation is waiting. A
 // later claim clears it. An operation that left the queue is unchanged.
 func (s *Store) NoteQueuedStorageOperation(ctx context.Context, id, message string) error {
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `
 		UPDATE storage_operations SET error=$1,updated_at=$2
 		WHERE operation_id=$3 AND state=$4`,
-			boundedStorageOperationError(message), nowRFC3339(), id, StorageOperationQueued,
+			boundedStorageOperationError(message), corestore.NowRFC3339(), id, photostore.StorageOperationQueued,
 		); err != nil {
 			return fmt.Errorf("noting queued storage operation %s: %w", id, err)
 		}
@@ -449,26 +442,26 @@ func (s *Store) AdvanceStorageOperation(
 	if len(progressJSON) == 1 {
 		receipt = progressJSON[0]
 	}
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `
 		UPDATE storage_operations
 		SET cursor=$1,completed_objects=$2,copied_objects=$3,copied_bytes=$4,
 		    receipt_json=CASE WHEN $5='' THEN receipt_json ELSE $6 END,updated_at=$7
 		WHERE operation_id=$8 AND state=$9`,
-			cursor, completedObjects, copiedObjects, copiedBytes, receipt, receipt, nowRFC3339(),
-			id, StorageOperationRunning,
+			cursor, completedObjects, copiedObjects, copiedBytes, receipt, receipt, corestore.NowRFC3339(),
+			id, photostore.StorageOperationRunning,
 		)
-		return requireOneStorageOperationRow(result, err, id, "advancing")
+		return photostore.RequireOneStorageOperationRow(result, err, id, "advancing")
 	})
 }
 
 func (s *Store) RequestStorageOperationCancel(ctx context.Context, id string) error {
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `
 		UPDATE storage_operations SET cancel_requested=1,updated_at=$1
 		WHERE operation_id=$2 AND ((state=$3 AND (cursor<>$4 OR (kind IN ($5,$6,$7) AND NOT (`+s.boundPhotoCheckoutRebindSQL()+`)))) OR (state=$8 AND cursor<>$9))`,
-			nowRFC3339(), id, StorageOperationQueued, storageOperationFinalizingCursor,
-			StorageOperationKindPhotoCheckoutScan, StorageOperationKindPhotoCheckoutCommit, StorageOperationKindPhotoCheckoutRebind, StorageOperationRunning, storageOperationFinalizingCursor,
+			corestore.NowRFC3339(), id, photostore.StorageOperationQueued, storageOperationFinalizingCursor,
+			processingstore.StorageOperationKindPhotoCheckoutScan, processingstore.StorageOperationKindPhotoCheckoutCommit, processingstore.StorageOperationKindPhotoCheckoutRebind, photostore.StorageOperationRunning, storageOperationFinalizingCursor,
 		)
 		if err != nil {
 			return fmt.Errorf("requesting cancellation for storage operation %s: %w", id, err)
@@ -485,55 +478,58 @@ func (s *Store) RequestStorageOperationCancel(ctx context.Context, id string) er
 			`SELECT state,cursor FROM storage_operations WHERE operation_id=$1`, id,
 		).Scan(&state, &cursor)
 		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("storage operation %s: %w", id, ErrNotFound)
+			return fmt.Errorf("storage operation %s: %w", id, corestore.ErrNotFound)
 		}
 		if err != nil {
 			return fmt.Errorf("reading storage operation %s after cancellation: %w", id, err)
 		}
-		if StorageOperationState(state) == StorageOperationRunning &&
+		if photostore.StorageOperationState(state) == photostore.StorageOperationRunning &&
 			cursor == storageOperationFinalizingCursor {
 			return fmt.Errorf(
 				"storage operation %s is finalizing and no longer cancellable: %w",
-				id, ErrStorageOperationTerminal,
+				id, corestore.ErrStorageOperationTerminal,
 			)
 		}
 		return fmt.Errorf("storage operation %s is %s: %w",
-			id, state, ErrStorageOperationTerminal)
+			id, state, corestore.ErrStorageOperationTerminal)
 	})
 }
 
 func (s *Store) FinishStorageOperation(
-	ctx context.Context, id string, state StorageOperationState,
+	ctx context.Context, id string, state photostore.StorageOperationState,
 	receiptJSON, failure string, retentionUntil time.Time,
 ) error {
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		return finishStorageOperationTx(ctx, tx, id, state, receiptJSON, failure, retentionUntil)
 	})
 }
 
-func finishStorageOperationTx(ctx context.Context, tx *sql.Tx, id string, state StorageOperationState, receiptJSON, failure string, retentionUntil time.Time) error {
+func finishStorageOperationTx(ctx context.Context, tx *sql.Tx, id string, state photostore.StorageOperationState, receiptJSON, failure string, retentionUntil time.Time) error {
 	switch state {
 	case StorageOperationCompleted, StorageOperationFailed, StorageOperationCancelled:
 	default:
 		return fmt.Errorf("storage operation terminal state %q is invalid", state)
 	}
 	failure = boundedStorageOperationError(failure)
-	now := nowRFC3339()
+	now := corestore.NowRFC3339()
 	var retention any
 	if !retentionUntil.IsZero() {
-		retention = retentionUntil.UTC().Format(timestampLayout)
+		retention = retentionUntil.UTC().Format(corestore.TimestampLayout)
 	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE storage_operations
 		SET state=$1,receipt_json=$2,error=$3,updated_at=$4,finished_at=$5,retention_until=$6
 		WHERE operation_id=$7 AND state IN ($8,$9)`,
 		state, receiptJSON, failure, now, now, retention, id,
-		StorageOperationQueued, StorageOperationRunning,
+		photostore.StorageOperationQueued, photostore.StorageOperationRunning,
 	)
-	return requireOneStorageOperationRow(result, err, id, "finishing")
+	return photostore.RequireOneStorageOperationRow(result, err, id, "finishing")
 }
 
+// boundedStorageOperationError makes an error safe to save. It can name a file
+// whose bytes aren't UTF-8, which PostgreSQL and JSON answers reject.
 func boundedStorageOperationError(message string) string {
+	message = strings.ToValidUTF8(message, "\uFFFD")
 	if len(message) > 4096 {
 		message = message[:4096]
 		for !utf8.ValidString(message) {
@@ -543,24 +539,8 @@ func boundedStorageOperationError(message string) string {
 	return message
 }
 
-func requireOneStorageOperationRow(
-	result sql.Result, err error, id, action string,
-) error {
-	if err != nil {
-		return fmt.Errorf("%s storage operation %s: %w", action, id, err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("reading %s storage operation %s result: %w", action, id, err)
-	}
-	if affected != 1 {
-		return fmt.Errorf("%s storage operation %s: %w", action, id, ErrNotFound)
-	}
-	return nil
-}
-
 func (s *Store) StorageOperation(ctx context.Context, id string) (StorageOperation, error) {
-	return scanStorageOperation(s.db.QueryRowContext(ctx, storageOperationSelect+
+	return scanStorageOperation(s.DB.QueryRowContext(ctx, storageOperationSelect+
 		` WHERE operation_id=$1`, id))
 }
 
@@ -570,7 +550,7 @@ func (s *Store) StorageOperations(
 	if limit < 1 || limit > 1000 {
 		return nil, errors.New("storage operation limit must be between 1 and 1000")
 	}
-	rows, err := s.db.QueryContext(ctx, storageOperationSelect+
+	rows, err := s.DB.QueryContext(ctx, storageOperationSelect+
 		` ORDER BY created_at DESC,operation_id DESC LIMIT $1`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("listing storage operations: %w", err)
@@ -579,16 +559,16 @@ func (s *Store) StorageOperations(
 }
 
 func (s *Store) ResumableStorageOperations(ctx context.Context) ([]StorageOperation, error) {
-	rows, err := s.db.QueryContext(ctx, storageOperationSelect+
+	rows, err := s.DB.QueryContext(ctx, storageOperationSelect+
 		` WHERE state IN ($1,$2) ORDER BY created_at,operation_id`,
-		StorageOperationQueued, StorageOperationRunning)
+		photostore.StorageOperationQueued, photostore.StorageOperationRunning)
 	if err != nil {
 		return nil, fmt.Errorf("listing resumable storage operations: %w", err)
 	}
 	return scanStorageOperations(rows)
 }
 
-func recordStorageOperationCleanupTx(
+func RecordStorageOperationCleanupTx(
 	ctx context.Context,
 	tx *sql.Tx,
 	operationID, storeID string,
@@ -618,7 +598,7 @@ func recordStorageOperationCleanupTx(
 func (s *Store) StorageOperationCleanups(
 	ctx context.Context, operationID string,
 ) ([]StorageOperationCleanup, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.DB.QueryContext(ctx, `
 		SELECT store_id,loose_hash,loose_encoding,pack_id
 		FROM storage_operation_cleanup
 		WHERE operation_id=$1
@@ -662,7 +642,7 @@ func (s *Store) StorageOperationCleanups(
 func (s *Store) CompleteStorageOperationCleanup(
 	ctx context.Context, operationID string, item StorageOperationCleanup,
 ) error {
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `
 		DELETE FROM storage_operation_cleanup
 		WHERE operation_id=$1 AND store_id=$2 AND loose_hash=$3 AND loose_encoding=$4 AND pack_id=$5`,
@@ -677,7 +657,7 @@ func (s *Store) CompleteStorageOperationCleanup(
 			return fmt.Errorf("reading storage cleanup completion: %w", err)
 		}
 		if affected != 1 {
-			return fmt.Errorf("storage cleanup no longer exists: %w", ErrNotFound)
+			return fmt.Errorf("storage cleanup no longer exists: %w", corestore.ErrNotFound)
 		}
 		return nil
 	})
@@ -690,7 +670,7 @@ func (s *Store) PrepareStorageOperationCleanup(
 	ctx context.Context, operationID string, item StorageOperationCleanup,
 ) (bool, error) {
 	var retire bool
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		var exists bool
 		if err := tx.QueryRowContext(ctx, `
 			SELECT EXISTS(
@@ -704,12 +684,12 @@ func (s *Store) PrepareStorageOperationCleanup(
 			return fmt.Errorf("checking storage operation cleanup: %w", err)
 		}
 		if !exists {
-			return fmt.Errorf("storage cleanup no longer exists: %w", ErrNotFound)
+			return fmt.Errorf("storage cleanup no longer exists: %w", corestore.ErrNotFound)
 		}
 
 		var authorized bool
 		if item.Ref.LooseHash != "" {
-			encoding, err := looseEncodingName(item.Ref.LooseEncoding)
+			encoding, err := corestore.LooseEncodingName(item.Ref.LooseEncoding)
 			if err != nil {
 				return err
 			}
@@ -719,7 +699,7 @@ func (s *Store) PrepareStorageOperationCleanup(
 					WHERE blob_hash=$1 AND store_id=$2 AND kind=$3 AND encoding=$4
 				)`,
 				item.Ref.LooseHash.String(), item.StoreID,
-				blobLocationKindLoose, encoding,
+				corestore.BlobLocationKindLoose, encoding,
 			).Scan(&authorized); err != nil {
 				return fmt.Errorf("checking loose cleanup authority: %w", err)
 			}
@@ -748,7 +728,7 @@ func (s *Store) PrepareStorageOperationCleanup(
 				return fmt.Errorf("reading reauthorized cleanup discard: %w", err)
 			}
 			if affected != 1 {
-				return fmt.Errorf("storage cleanup changed during preparation: %w", ErrStaleRevision)
+				return fmt.Errorf("storage cleanup changed during preparation: %w", corestore.ErrStaleRevision)
 			}
 			return nil
 		}
@@ -781,7 +761,7 @@ func scanStorageOperations(rows *sql.Rows) ([]StorageOperation, error) {
 	return result, nil
 }
 
-func scanStorageOperation(row scanner) (StorageOperation, error) {
+func scanStorageOperation(row corestore.Scanner) (StorageOperation, error) {
 	var operation StorageOperation
 	var state string
 	var createdAt, updatedAt string
@@ -795,20 +775,22 @@ func scanStorageOperation(row scanner) (StorageOperation, error) {
 		&createdAt, &updatedAt, &finishedAt, &retentionUntil,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return StorageOperation{}, ErrNotFound
+		return StorageOperation{}, corestore.ErrNotFound
 	}
 	if err != nil {
 		return StorageOperation{}, fmt.Errorf("reading storage operation: %w", err)
 	}
-	operation.State = StorageOperationState(state)
-	operation.CreatedAt = parseStoredTime(createdAt)
-	operation.UpdatedAt = parseStoredTime(updatedAt)
+	operation.State = photostore.StorageOperationState(state)
+	// Rows saved before errors were sanitized on write can hold any bytes.
+	operation.Error = strings.ToValidUTF8(operation.Error, "\uFFFD")
+	operation.CreatedAt = corestore.ParseStoredTime(createdAt)
+	operation.UpdatedAt = corestore.ParseStoredTime(updatedAt)
 	if finishedAt.Valid {
-		value := parseStoredTime(finishedAt.String)
+		value := corestore.ParseStoredTime(finishedAt.String)
 		operation.FinishedAt = &value
 	}
 	if retentionUntil.Valid {
-		value := parseStoredTime(retentionUntil.String)
+		value := corestore.ParseStoredTime(retentionUntil.String)
 		operation.RetentionUntil = &value
 	}
 	return operation, nil

@@ -14,6 +14,9 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -68,13 +71,13 @@ func checkMediaSearchSelectsCoveringBuildBeforeLimits(t *testing.T, open publica
 			generatedSource = retrieval.MediaSourceSelector{SourceID: retained.SourceID,
 				SourceVersionID: retained.SourceVersionID, ContentVersionID: version.ID}
 			occurrence := "second-source-occurrence"
-			_, err := f.catalog.RecordMediaOccurrence(t.Context(), store.MediaOperation{ID: uuid.New().String(),
+			_, err := f.catalog.RecordMediaOccurrence(t.Context(), processingstore.MediaOperation{ID: uuid.New().String(),
 				Principal: service.principal, Verb: "declare_occurrence", RequestSHA256: processingSHA256([]byte(occurrence)),
-				SourceID: retained.SourceID}, store.MediaOccurrenceInput{ID: occurrence, SourceID: retained.SourceID,
+				SourceID: retained.SourceID}, processingstore.MediaOccurrenceInput{ID: occurrence, SourceID: retained.SourceID,
 				Principal: service.principal, Ref: occurrence, Revision: "1", Filename: "source.wav", MessageJSON: "{}"})
 			require.NoError(t, err)
 			retained.SourceVersionID, retained.OccurrenceID = "second-source-version", occurrence
-			require.NoError(t, f.catalog.PublishMediaSourceVersion(t.Context(), store.MediaSourceVersionInput{
+			require.NoError(t, f.catalog.PublishMediaSourceVersion(t.Context(), processingstore.MediaSourceVersionInput{
 				ID: retained.SourceVersionID, SourceID: retained.SourceID, Revision: 2, ExpectedHeadRevision: 1,
 				ContentVersionID: version.ID, CaptureJSON: "{}", BindOccurrenceIDs: []string{occurrence}}))
 			retained = mustSubmitSuppliedMedia(t, service, SuppliedMediaRequest{
@@ -108,7 +111,7 @@ func checkMediaSearchSelectsCoveringBuildBeforeLimits(t *testing.T, open publica
 		}
 	}
 	hits, _, err := f.catalog.SearchExplainedLexicalCandidates(t.Context(), "Synthetic worker output", lane,
-		store.SearchOptions{ContentVersionIDs: ids}, true)
+		querystore.SearchOptions{ContentVersionIDs: ids}, true)
 	require.NoError(t, err)
 	require.Len(t, hits, lane)
 	for _, hit := range hits {
@@ -135,7 +138,7 @@ func checkMediaSearchSelectsCoveringBuildBeforeLimits(t *testing.T, open publica
 	sources = append(sources, retrieval.MediaSourceSelector{SourceID: pending.SourceID, SourceVersionID: pending.SourceVersionID,
 		ContentVersionID: pendingVersion.ID})
 	lastHits, _, err := f.catalog.SearchExplainedLexicalCandidates(t.Context(), "Synthetic worker output", 1,
-		store.SearchOptions{ContentVersionIDs: ids[last:]}, true)
+		querystore.SearchOptions{ContentVersionIDs: ids[last:]}, true)
 	require.NoError(t, err)
 	require.Len(t, lastHits, 1)
 	require.NotEqual(t, selectedBuild, lastHits[0].BuildID, "the older short head wins node deduplication")
@@ -235,7 +238,7 @@ func checkMediaSearchSelectsCoveringBuildBeforeLimits(t *testing.T, open publica
 	bad.MediaSources = []retrieval.MediaSourceSelector{}
 	_, err = service.Search(t.Context(), bad)
 	require.ErrorIs(t, err, ErrMediaSearchInvalid)
-	bad.MediaSources = make([]retrieval.MediaSourceSelector, store.MaxSearchSourceFenceIDs+1)
+	bad.MediaSources = make([]retrieval.MediaSourceSelector, processingstore.MaxSearchSourceFenceIDs+1)
 	for i := range bad.MediaSources {
 		bad.MediaSources[i] = retrieval.MediaSourceSelector{SourceID: processingHash(fmt.Sprintf("oversized-source-%d", i)), SourceVersionID: sources[0].SourceVersionID, ContentVersionID: ids[0]}
 	}
@@ -255,7 +258,7 @@ type mediaSearchChangingBackend struct {
 }
 
 func (backend mediaSearchChangingBackend) SearchExplainedLexicalCandidates(ctx context.Context, query string, limit int,
-	options store.SearchOptions, contentFirst bool) ([]store.ExplainedLexicalCandidate, bool, error) {
+	options querystore.SearchOptions, contentFirst bool) ([]querystore.ExplainedLexicalCandidate, bool, error) {
 	hits, truncated, err := backend.Store.SearchExplainedLexicalCandidates(ctx, query, limit, options, contentFirst)
 	for i, hit := range hits {
 		if hit.Node.CurrentVersionID == backend.firstVersionID {
@@ -287,14 +290,14 @@ func checkMediaSearchKeepsHealthyMatchesDuringSourceChanges(t *testing.T, open p
 				version := f.version
 				var changing MediaReceipt
 				if change == "shared_build_revoke" {
-					sourceID, err := store.MediaSourceKey("remote_recording", f.catalog.VaultID(), "synthetic", "shared", "second")
+					sourceID, err := processingstore.MediaSourceKey("remote_recording", f.catalog.VaultID(), "synthetic", "shared", "second")
 					require.NoError(t, err)
 					identity := processingHash("shared-source")
-					_, err = f.catalog.RetainMediaReference(t.Context(), store.MediaReferencePublicationRequest{Operation: store.MediaOperation{ID: uuid.New().String(), Principal: f.service.principal, Verb: "submit_remote_recording", RequestSHA256: identity, SourceID: sourceID}, Provider: "synthetic", OriginScope: "shared", IdentitySHA256: identity, Occurrence: store.MediaOccurrenceInput{ID: "second-occurrence", SourceID: sourceID, Principal: f.service.principal, Ref: "second", Revision: "1", Filename: "second.wav", MessageJSON: "{}"}})
+					_, err = f.catalog.RetainMediaReference(t.Context(), processingstore.MediaReferencePublicationRequest{Operation: processingstore.MediaOperation{ID: uuid.New().String(), Principal: f.service.principal, Verb: "submit_remote_recording", RequestSHA256: identity, SourceID: sourceID}, Provider: "synthetic", OriginScope: "shared", IdentitySHA256: identity, Occurrence: processingstore.MediaOccurrenceInput{ID: "second-occurrence", SourceID: sourceID, Principal: f.service.principal, Ref: "second", Revision: "1", Filename: "second.wav", MessageJSON: "{}"}})
 					require.NoError(t, err)
-					require.NoError(t, f.catalog.PublishMediaSourceVersion(t.Context(), store.MediaSourceVersionInput{ID: "second-version", SourceID: sourceID, ContentVersionID: healthy.ContentVersionID, CaptureJSON: "{}", Revision: 1, BindOccurrenceIDs: []string{"second-occurrence"}}))
-					op := store.MediaOperation{ID: uuid.New().String(), Principal: f.service.principal, Verb: "retry_media", RequestSHA256: identity, SourceID: sourceID}
-					_, err = f.catalog.QueueMediaRetry(t.Context(), op, store.MediaPublicationReceipt{VaultUID: f.catalog.VaultID(), SourceID: sourceID, SourceVersionID: "second-version", ContentVersionID: healthy.ContentVersionID, OccurrenceID: "second-occurrence", OperationID: op.ID, JobID: healthy.JobID, OperationState: "queued", CoverageState: "pending", ProcessingNodeID: f.version.NodeID, ProcessingProfile: "speech", ProcessingProfileFingerprint: f.service.profiles["speech"].record.Fingerprint})
+					require.NoError(t, f.catalog.PublishMediaSourceVersion(t.Context(), processingstore.MediaSourceVersionInput{ID: "second-version", SourceID: sourceID, ContentVersionID: healthy.ContentVersionID, CaptureJSON: "{}", Revision: 1, BindOccurrenceIDs: []string{"second-occurrence"}}))
+					op := processingstore.MediaOperation{ID: uuid.New().String(), Principal: f.service.principal, Verb: "retry_media", RequestSHA256: identity, SourceID: sourceID}
+					_, err = f.catalog.QueueMediaRetry(t.Context(), op, processingstore.MediaPublicationReceipt{VaultUID: f.catalog.VaultID(), SourceID: sourceID, SourceVersionID: "second-version", ContentVersionID: healthy.ContentVersionID, OccurrenceID: "second-occurrence", OperationID: op.ID, JobID: healthy.JobID, OperationState: "queued", CoverageState: "pending", ProcessingNodeID: f.version.NodeID, ProcessingProfile: "speech", ProcessingProfileFingerprint: f.service.profiles["speech"].record.Fingerprint})
 					require.NoError(t, err)
 					changing = MediaReceipt{SourceID: sourceID, SourceVersionID: "second-version", ContentVersionID: healthy.ContentVersionID}
 				} else {
@@ -329,7 +332,7 @@ func checkMediaSearchKeepsHealthyMatchesDuringSourceChanges(t *testing.T, open p
 						_, err := f.service.RevokeMediaOccurrence(t.Context(), uuid.New().String(), changing.OccurrenceID, "1")
 						require.NoError(t, err)
 					case "deleted":
-						mustTrash(t, f.catalog, version.NodeID, store.UnconditionalRev)
+						mustTrash(t, f.catalog, version.NodeID, corestore.UnconditionalRev)
 						_, err = f.catalog.TrashEmpty(t.Context(), 0, true)
 						require.NoError(t, err)
 					case "pending_to_ready":
@@ -427,7 +430,7 @@ func TestSelectedMediaPrepareSearchPrefersRenditionChunkBinding(t *testing.T) {
 	_, err = setup.Service.prepareSearch(SearchRequest{
 		Query: "telescope", Mode: "semantic", BindingID: "missing", MediaSources: selected,
 	}, profile)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	// Also verify when rendition_chunk comes first and mediaFallbackBindings would otherwise swap it to kit.
 	profile.portable.Embeddings = []document.EmbeddingBindingV1{chunkBinding, kitBinding}

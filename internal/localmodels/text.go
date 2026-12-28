@@ -28,7 +28,7 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedlocal"
@@ -54,6 +54,9 @@ func ReadTextChoice(root string) (config.LocalTextConfig, error) {
 		if err == nil && choice.Version != 1 {
 			err = fmt.Errorf("unsupported local-text format version %d", choice.Version)
 		}
+		if err == nil && choice.Off && choice.Profile == "" && choice.Server == "" && choice.Targets == nil {
+			return choice, nil
+		}
 		if err == nil && choice.Targets == nil && (choice.Profile == "" || (choice.Server != "auto" && choice.Server != "local")) {
 			err = errors.New("local-text selection requires a profile and auto or local server")
 		}
@@ -78,6 +81,28 @@ func SaveTextChoice(root string, choice config.LocalTextConfig) error {
 		return err
 	}
 	return atomicfile.WriteFile(filepath.Join(root, "local-text.json"), data)
+}
+
+func TextSwitch(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error) func(bool) error {
+	return func(enabled bool) error {
+		choice, err := ReadTextChoice(root)
+		if err != nil {
+			return err
+		}
+		choice.Off = !enabled
+		if enabled && choice.Profile == "" && choice.Targets == nil {
+			err = os.Remove(filepath.Join(root, "local-text.json"))
+			if errors.Is(err, os.ErrNotExist) {
+				err = nil
+			}
+		} else {
+			err = save(root, choice)
+		}
+		if err == nil || errors.Is(err, atomicfile.ErrPublished) {
+			restartPending.Store(true)
+		}
+		return err
+	}
 }
 
 func TextSaver(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error, logger *slog.Logger) func(string, string) error {
@@ -200,14 +225,30 @@ func InheritedTextChoice(profiles map[string]processing.ProfileConfig) (config.L
 }
 
 func HasTextEmbedding(profiles map[string]processing.ProfileConfig) bool {
+	return textProvider(profiles) != ""
+}
+
+func textProvider(profiles map[string]processing.ProfileConfig) string {
+	kind := ""
 	for _, profile := range profiles {
 		for _, binding := range profile.Profile.Embeddings {
 			if provider := profile.EmbeddingProviders[binding.Name]; provider != nil && binding.InputKind != document.EmbeddingInputImage && provider.Descriptor().SupportsTextQuery {
-				return true
+				kind, _ = textEndpoint(profile.EmbeddingDisclosures[binding.Name].Endpoint)
+				if kind == "local" {
+					return kind
+				}
 			}
 		}
 	}
-	return false
+	return kind
+}
+
+func textEndpoint(raw string) (string, *url.URL) {
+	endpoint, err := url.Parse(raw)
+	if err == nil && endpoint.Scheme == "managed" {
+		return "local", endpoint
+	}
+	return "configured", endpoint
 }
 
 func sharedLocalText() (config.LocalTextConfig, error) {
@@ -380,7 +421,7 @@ func mediaKitBinding(cfg config.Config, recipe *config.ProcessingProfileConfig, 
 	for attempt := 0; attempt <= len(cfg.EmbeddingProfiles)+len(recipe.Embeddings); attempt++ {
 		name := binding + "-kit"
 		if attempt > 0 {
-			name = "kit-" + store.LengthPrefixedSHA256(binding, strconv.Itoa(attempt-1))[:32]
+			name = "kit-" + processingstore.LengthPrefixedSHA256(binding, strconv.Itoa(attempt-1))[:32]
 		}
 		if len(name) > 63 {
 			continue
@@ -399,8 +440,8 @@ func savedLocalTextTarget(server config.LocalTextServer) processing.LocalTextTar
 }
 
 func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTextTarget, direct bool, fallback string) (config.EmbeddingProfileConfig, error) {
-	identity := store.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
-	compatibility := "server/" + store.LengthPrefixedSHA256(target.EmbeddingModel) + "/search/v1"
+	identity := processingstore.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
+	compatibility := "server/" + processingstore.LengthPrefixedSHA256(target.EmbeddingModel) + "/search/v1"
 	input := config.EmbeddingModelInputConfig{Profile: string(document.ModelInputProfileCustom), CompatibilityID: compatibility,
 		Document: config.EmbeddingModelInputEncoderConfig{Mode: "text", Template: "{{content}}"}, Query: config.EmbeddingModelInputEncoderConfig{Mode: "text", Template: "{{content}}"}}
 	if serverModelFamily(target.EmbeddingModel) != "" {
@@ -450,7 +491,7 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	p.Runtime = &config.EmbeddingRuntimeConfig{AdapterContract: modelruntime.OpenAIEmbeddingAdapter, Anonymous: true, MaxRequestBytes: 28 << 20,
 		AllowedCIDRs: []string{"0.0.0.0/0", "::/0"}, ProxyMode: "disabled", ConnectTimeout: config.Duration(10 * time.Second), KeepAlive: config.Duration(30 * time.Second), TLSHandshakeTimeout: config.Duration(10 * time.Second)}
 	if target.EmbeddingAPIKeyFile != "" {
-		p.CredentialBinding = "credential:embedding-server-" + store.LengthPrefixedSHA256(target.EmbeddingAPIKeyFile)[:32]
+		p.CredentialBinding = "credential:embedding-server-" + processingstore.LengthPrefixedSHA256(target.EmbeddingAPIKeyFile)[:32]
 		p.Embedder.APIKey = secretref.Ref{File: target.EmbeddingAPIKeyFile}
 		p.Runtime.Anonymous = false
 	}
@@ -662,6 +703,18 @@ func firstConsentedQueryBinding(ctx context.Context, service *processing.Service
 
 func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfig, service *processing.Service, setup *processing.LocalTextSetup, root string, startupChoice config.LocalTextConfig, restartPending, configured, followed bool, phase InheritedPhase) (api.LocalTextStatus, error) {
 	status := api.LocalTextStatus{RestartRequired: restartPending}
+	if startupChoice.Off && !restartPending {
+		status.Provider = textProvider(profiles)
+		if status.Provider != "" {
+			status.State, status.Reason = "off", "turned_off"
+			if status.Provider == "configured" {
+				return status, nil
+			}
+			bytes, err := TextDownloadBytes(ctx, embedlocal.Granite30MModel)
+			status.DownloadBytes = bytes
+			return status, err
+		}
+	}
 	facts := meaningFacts{followed: followed, phase: phase, pending: restartPending}
 	for _, profile := range service.Profiles() {
 		if len(profile.QueryEmbeddingBindings) == 0 {
@@ -690,14 +743,13 @@ func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfi
 			continue
 		}
 		binding := profiles[profile.Name].EmbeddingDisclosures[name]
-		status.Active, status.Provider, status.State, status.Rebuilding = true, "configured", "on", rebuilding && !restartPending
+		kind, endpoint := textEndpoint(binding.Endpoint)
+		status.Active, status.Provider, status.State, status.Rebuilding = true, kind, "on", rebuilding && !restartPending
 		if startingRebuild {
 			status.State = "starting"
 		}
-		if endpoint, err := url.Parse(binding.Endpoint); err == nil {
-			if endpoint.Scheme == "managed" {
-				status.Provider = "local"
-			} else if profiles[profile.Name].EmbeddingServers[name] {
+		if endpoint != nil && kind != "local" {
+			if profiles[profile.Name].EmbeddingServers[name] {
 				status.Server = endpoint.Host + strings.TrimRight(endpoint.EscapedPath(), "/")
 			} else if endpoint.Port() == "11434" {
 				status.Provider = "ollama"

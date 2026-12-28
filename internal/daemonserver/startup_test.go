@@ -23,12 +23,14 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/daemonserver"
 	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/packagetest"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/redactiontest"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
@@ -266,7 +268,7 @@ sha256 = %q
 	// Immediately issue a redaction prepare request while the probe is still in
 	// flight; the route must wait for qualification rather than returning 503.
 	prepareReqBody, err := json.Marshal(processing.RedactionPreparationRequest{
-		Selection: store.PageBinding{
+		Selection: processingstore.PageBinding{
 			NodeID:   pdfNode.ID,
 			Revision: pdfNode.Revision,
 			Source: document.PageSource{
@@ -347,7 +349,7 @@ func TestDaemonDeferredStoreMaintenanceRunsInBackground(t *testing.T) {
 	_, err = s.CreateFile(t.Context(), s.RootID(), "legacy.txt", legacyHash, 11, "text/plain")
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
-	db, err := store.DefaultSQLiteDriver().Open(layout.DBPath(), docsqlite.OpenOptions{
+	db, err := corestore.DefaultSQLiteDriver().Open(layout.DBPath(), docsqlite.OpenOptions{
 		Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
 	})
 	require.NoError(t, err)
@@ -376,7 +378,7 @@ func TestDaemonDeferredStoreMaintenanceRunsInBackground(t *testing.T) {
 		recs, listErr := daemonconn.RuntimeStore(dir).List()
 		runtimePublishedBeforeMaintenance <- (listErr == nil && len(recs) > 0)
 		if err := mutate(ctx, func() error {
-			lockDB, openErr := store.DefaultSQLiteDriver().Open(layout.DBPath(), docsqlite.OpenOptions{
+			lockDB, openErr := corestore.DefaultSQLiteDriver().Open(layout.DBPath(), docsqlite.OpenOptions{
 				Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
 			})
 			if openErr != nil {

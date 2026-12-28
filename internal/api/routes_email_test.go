@@ -17,7 +17,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func TestEmailPendingAndIneligible(t *testing.T) {
@@ -282,7 +282,7 @@ func TestEmailBrowserSessionReadsRetainedMetadataWithoutDecoding(t *testing.T) {
 	}
 }
 
-func createEmailVersion(t *testing.T, s *testStore, name, raw string) store.ContentVersion {
+func createEmailVersion(t *testing.T, s *testStore, name, raw string) corestore.ContentVersion {
 	t.Helper()
 	hash, size, err := s.Blobs.WriteContext(t.Context(), strings.NewReader(raw))
 	require.NoError(t, err)

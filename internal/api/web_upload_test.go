@@ -22,8 +22,10 @@ import (
 
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func TestMailboxChunkUsesPinnedBrowserStream(t *testing.T) {
@@ -33,12 +35,12 @@ func TestMailboxChunkUsesPinnedBrowserStream(t *testing.T) {
 	raw := []byte("synthetic source")
 	h := sha256.Sum256(raw)
 	hash := hex.EncodeToString(h[:])
-	_, err := s.BeginMailboxContainer(ctx, store.MailboxContainerRequest{ID: "browser-container", Owner: "vault:" + s.VaultID(), SHA256: hash, Size: int64(len(raw)), Format: "mbox"})
+	_, err := s.BeginMailboxContainer(ctx, productionstore.MailboxContainerRequest{ID: "browser-container", Owner: "vault:" + s.VaultID(), SHA256: hash, Size: int64(len(raw)), Format: "mbox"})
 	require.NoError(t, err)
 	conn := browserUploadSocket(t, ts)
 	var message struct {
-		Type  string              `json:"type"`
-		Chunk *store.MailboxChunk `json:"chunk_receipt"`
+		Type  string                        `json:"type"`
+		Chunk *productionstore.MailboxChunk `json:"chunk_receipt"`
 	}
 	require.NoError(t, wsjson.Write(ctx, conn, map[string]any{"type": "begin_mailbox_chunk", "request_id": "chunk", "container_id": "browser-container", "chunk_index": 0, "expected_hash": hash, "expected_size": len(raw)}))
 	require.NoError(t, wsjson.Read(ctx, conn, &message))
@@ -484,7 +486,7 @@ func TestBrowserPhotoGroupIngestMemberLimit(t *testing.T) {
 	t.Parallel()
 	ts, catalog := newTestServer(t, nil)
 	conn := browserUploadSocket(t, ts)
-	names := make([]string, store.PhotoMaxFiles+1)
+	names := make([]string, photostore.PhotoMaxFiles+1)
 	files := make([]map[string]any, len(names))
 	names[0], names[1] = "capture.ARW", "capture.DNG"
 	for i := range names {
@@ -522,14 +524,14 @@ func TestBrowserPhotoGroupIngestMemberLimit(t *testing.T) {
 	reply := readPhotoResponse(t, conn)
 	require.Equal(t, "photo_group_receipt", reply.Type)
 	require.Equal(t, "ambiguous", reply.Receipt.Status)
-	assert.Equal(t, store.PhotoImportMultipleRAW, reply.Receipt.Reason)
+	assert.Equal(t, photostore.PhotoImportMultipleRAW, reply.Receipt.Reason)
 	assets := make(map[string]bool)
 	for _, name := range names {
 		node, err := catalog.NodeByPath(t.Context(), "/photos/"+name)
 		require.NoError(t, err)
 		asset, err := catalog.PhotoAssetForNode(t.Context(), node.ID)
 		if strings.EqualFold(name[len(name)-4:], ".xmp") {
-			require.ErrorIs(t, err, store.ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			continue
 		}
 		require.NoError(t, err)
@@ -783,7 +785,7 @@ func TestBrowserPhotoImportTakeoutDate(t *testing.T) {
 
 	expression, err := query.Parse([]byte(`{"filters":{}}`))
 	require.NoError(t, err)
-	page, err := catalog.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
+	page, err := catalog.ListPhotoAssets(t.Context(), photostore.PhotoBrowseRequest{Query: expression}, nil)
 	require.NoError(t, err)
 	require.Len(t, page.Items, 3)
 	for _, row := range page.Items {
@@ -795,7 +797,7 @@ func TestBrowserPhotoImportTakeoutDate(t *testing.T) {
 		}
 	}
 	_, err = catalog.NodeByPath(t.Context(), "/photos/chat.jpg.supplemental-metadata.json")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	assert.Equal(t, []int{0, 1}, plan(true).Present)
 }
 
@@ -815,7 +817,7 @@ func TestBrowserPhotoAmbiguityReceipt(t *testing.T) {
 	reply := readPhotoResponse(t, conn)
 	require.Equal(t, "photo_group_receipt", reply.Type)
 	assert.Equal(t, "ambiguous", reply.Receipt.Status)
-	assert.Equal(t, store.PhotoImportMultipleRAW, reply.Receipt.Reason)
+	assert.Equal(t, photostore.PhotoImportMultipleRAW, reply.Receipt.Reason)
 }
 
 func photoGroupHashes(t *testing.T, members []map[string]any) []string {
@@ -893,7 +895,7 @@ func TestBrowserPhotoDestinationIdentity(t *testing.T) {
 			importID := planBrowserPhotos(t, conn, members)
 			if change != "rename after plan" {
 				_, err := catalog.NodeByPath(t.Context(), "/photos")
-				require.ErrorIs(t, err, store.ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 				uploadBrowserPhoto(t, conn, importID, 0, members[0], []byte("first.ARW"))
 			}
 			dest, err := catalog.NodeByPath(t.Context(), "/photos")
@@ -923,7 +925,7 @@ func TestBrowserPhotoDestinationIdentity(t *testing.T) {
 				assert.Contains(t, reply.Detail, "trashed or removed")
 			}
 			_, err = catalog.NodeByPath(t.Context(), "/photos")
-			require.ErrorIs(t, err, store.ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 		})
 	}
 }

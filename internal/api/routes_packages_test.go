@@ -25,9 +25,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/processing"
-	storepkg "go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/sqlite"
 	"golang.org/x/text/encoding/unicode"
 )
@@ -37,8 +39,8 @@ func TestPackageExportIssuesOneUseVerifiedArchive(t *testing.T) {
 	srv, catalog := newPackageTestServer(t)
 	node := createFileWithChecksum(t, catalog, "synthetic.txt", "synthetic package export")
 	occurrence := strings.Repeat("d", 32)
-	snapshot, err := catalog.SealCollectionSnapshot(t.Context(), storepkg.SnapshotSealRequest{
-		SnapshotID: uuid.NewString(), Members: []storepkg.CollectionSnapshotMember{{
+	snapshot, err := catalog.SealCollectionSnapshot(t.Context(), productionstore.SnapshotSealRequest{
+		SnapshotID: uuid.NewString(), Members: []querystore.CollectionSnapshotMember{{
 			Ordinal: 1, OccurrenceID: occurrence, NodeID: node.ID, ContentVersionID: node.CurrentVersionID,
 			BlobSHA256: node.BlobHash, Size: node.Size, FamilyID: occurrence, FamilyOrder: 1,
 			DisplayName: node.Name, FrozenFieldsJSON: "{}", DocumentKind: "other",
@@ -68,8 +70,8 @@ func TestPackageExportMissingRequiredRepresentation(t *testing.T) {
 	srv, catalog := newPackageTestServer(t)
 	node := createFileWithChecksum(t, catalog, "synthetic.txt", "synthetic content")
 	occurrence := strings.Repeat("d", 32)
-	snapshot, err := catalog.SealCollectionSnapshot(t.Context(), storepkg.SnapshotSealRequest{
-		SnapshotID: uuid.NewString(), Members: []storepkg.CollectionSnapshotMember{{
+	snapshot, err := catalog.SealCollectionSnapshot(t.Context(), productionstore.SnapshotSealRequest{
+		SnapshotID: uuid.NewString(), Members: []querystore.CollectionSnapshotMember{{
 			Ordinal: 1, OccurrenceID: occurrence, NodeID: node.ID, ContentVersionID: node.CurrentVersionID,
 			BlobSHA256: node.BlobHash, Size: node.Size, FamilyID: occurrence, FamilyOrder: 1,
 			DisplayName: node.Name, FrozenFieldsJSON: "{}", DocumentKind: "other",
@@ -161,7 +163,7 @@ func TestPackageImportCancellationAroundSnapshotPublication(t *testing.T) {
 	for _, afterPublication := range []bool{false, true} {
 		t.Run(fmt.Sprintf("after_publication_%t", afterPublication), func(t *testing.T) {
 			gate, srv, catalog, request, admitted := startPackageCancellation(t, "cancellation-snapshot")
-			db, err := storepkg.DefaultSQLiteDriver().Open(catalog.DBPath,
+			db, err := corestore.DefaultSQLiteDriver().Open(catalog.DBPath,
 				sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
@@ -219,7 +221,7 @@ func TestPackageImportCancellationAroundSnapshotPublication(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, retained, 2)
 			} else {
-				require.ErrorIs(t, workerErr, storepkg.ErrPackageConflict)
+				require.ErrorIs(t, workerErr, querystore.ErrPackageConflict)
 				require.Equal(t, "cancelled", pkg.State)
 				require.Empty(t, pkg.SnapshotID)
 				require.Zero(t, snapshots)
@@ -352,9 +354,9 @@ func TestPackageImportStatusReportsInventoryLimitDrift(t *testing.T) {
 func TestPackageImportCancellationWithStagedRowReceipts(t *testing.T) {
 	t.Parallel()
 	gate, srv, catalog, request, admitted := startPackageCancellation(t, "partial-cancellation")
-	secondKey, err := storepkg.PackageRecordKey("ab-package.dat", 3, "DOC-B")
+	secondKey, err := productionstore.PackageRecordKey("ab-package.dat", 3, "DOC-B")
 	require.NoError(t, err)
-	pendingPath := "/" + admitted.PackageID + "/" + storepkg.PackageOccurrenceID(admitted.PackageID, secondKey) + "-00-native.pdf"
+	pendingPath := "/" + admitted.PackageID + "/" + productionstore.PackageOccurrenceID(admitted.PackageID, secondKey) + "-00-native.pdf"
 	cancelled := false
 	worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
 		Catalog: catalog.Store, Blobs: catalog.Blobs, Owner: "synthetic-worker",
@@ -363,7 +365,7 @@ func TestPackageImportCancellationWithStagedRowReceipts(t *testing.T) {
 				return err
 			}
 			_, err := catalog.NodeByPath(ctx, pendingPath)
-			if errors.Is(err, storepkg.ErrNotFound) {
+			if errors.Is(err, corestore.ErrNotFound) {
 				return nil
 			}
 			if err != nil {
@@ -392,7 +394,7 @@ func TestPackageImportCancellationWithStagedRowReceipts(t *testing.T) {
 	require.Equal(t, "cancelled", pkg.State)
 	require.Empty(t, pkg.SnapshotID)
 	_, err = catalog.NodeByPath(t.Context(), pendingPath)
-	require.ErrorIs(t, err, storepkg.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	checkPackageReceipts(t, srv, catalog, admitted.PackageID, 0, secondKey, true, "DOC-A")
 }
 
@@ -452,7 +454,7 @@ func checkPackageReceipts(t *testing.T, srv *testServer, catalog *testStore, pac
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 		var end api.PackageReceiptPage
 		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &end))
-		require.Equal(t, []storepkg.PackageCommittedReceipt{}, end.Items)
+		require.Equal(t, []productionstore.PackageCommittedReceipt{}, end.Items)
 		require.Equal(t, page.NextAfterRowID, end.AfterRowID)
 		require.Empty(t, end.NextAfterRowID)
 		return page
@@ -642,7 +644,7 @@ func TestPreflightPersistsOneExpiringRowAndMutatesNothingElse(t *testing.T) {
 	assert.NotEmpty(t, out.ExpiresAt)
 	read := srv.get(t, "/api/v1/packages/preflights/"+out.PreflightID)
 	require.Equal(t, 200, read.Code, read.Body.String())
-	driver := storepkg.DefaultSQLiteDriver()
+	driver := corestore.DefaultSQLiteDriver()
 	db, err := driver.Open(store.DBPath, sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()

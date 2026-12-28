@@ -20,7 +20,7 @@ import (
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/pdfstamp"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 type BatesDownloadResult struct {
@@ -53,8 +53,8 @@ func (c *Connection) BatesExport(ctx context.Context, allocationID string) (api.
 	return *result, nil
 }
 
-func batesArtifact(receipt api.BatesExport) store.BatesArtifact {
-	return store.BatesArtifact{ArtifactID: receipt.ArtifactID, AllocationID: receipt.AllocationID,
+func batesArtifact(receipt api.BatesExport) productionstore.BatesArtifact {
+	return productionstore.BatesArtifact{ArtifactID: receipt.ArtifactID, AllocationID: receipt.AllocationID,
 		BlobSHA256: receipt.BlobSHA256, Size: receipt.Size, PageCount: receipt.PageCount, RecipeSHA256: receipt.RecipeSHA256,
 		RecipeJSON: receipt.Recipe, MediaType: receipt.MediaType, ManifestSHA256: receipt.ManifestSHA256,
 		State: receipt.State, Pages: receipt.Pages}
@@ -65,13 +65,13 @@ func checkedBatesRecipe(receipt api.BatesExport, review *processing.RedactionRev
 		return nil, integrityErrorf("Bates export authority is missing")
 	}
 	a, n := receipt.Allocation, receipt.Namespace
-	allocation := store.BatesAllocation{AllocationID: a.AllocationID, NamespaceID: a.NamespaceID, SnapshotID: a.SnapshotID,
+	allocation := productionstore.BatesAllocation{AllocationID: a.AllocationID, NamespaceID: a.NamespaceID, SnapshotID: a.SnapshotID,
 		RequestSHA256: a.RequestSHA256, RecipeSHA256: a.RecipeSHA256, State: a.State, StartSequence: a.StartSequence, EndSequence: a.EndSequence}
 	for _, p := range a.Labels {
-		allocation.Labels = append(allocation.Labels, store.BatesPageLabel{
+		allocation.Labels = append(allocation.Labels, productionstore.BatesPageLabel{
 			Ordinal: p.Ordinal, OccurrenceID: p.OccurrenceID, SourcePage: p.SourcePage, OutputPage: p.OutputPage, Label: p.Label})
 	}
-	numbered, err := processing.CheckBatesArtifact(batesArtifact(receipt), allocation, store.BatesNamespace{
+	numbered, err := processing.CheckBatesArtifact(batesArtifact(receipt), allocation, productionstore.BatesNamespace{
 		NamespaceID: n.NamespaceID, Prefix: n.Prefix, Suffix: n.Suffix, Padding: n.Padding})
 	if err != nil {
 		return nil, fmt.Errorf("%w: Bates recipe or allocation binding: %w", ErrIntegrity, err)

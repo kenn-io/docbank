@@ -6,17 +6,17 @@ import (
 	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
-func mustLock(t *testing.T, lock store.WaitRWMutex) {
+func mustLock(t *testing.T, lock corestore.WaitRWMutex) {
 	t.Helper()
 	if err := lock.Lock(t.Context()); err != nil {
 		t.Errorf("Lock: %v", err)
 	}
 }
 
-func mustRLock(t *testing.T, lock store.WaitRWMutex) {
+func mustRLock(t *testing.T, lock corestore.WaitRWMutex) {
 	t.Helper()
 	if err := lock.RLock(t.Context()); err != nil {
 		t.Errorf("RLock: %v", err)
@@ -35,7 +35,7 @@ func requireBlocked(t *testing.T, done <-chan struct{}, msg string) {
 func TestWriterExcludesReadersAndWriters(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		lock := store.NewWaitRWMutex()
+		lock := corestore.NewWaitRWMutex()
 		mustLock(t, lock)
 		reader, writer := make(chan struct{}), make(chan struct{})
 		go func() { mustRLock(t, lock); close(reader); lock.RUnlock() }()
@@ -53,7 +53,7 @@ func TestWriterExcludesReadersAndWriters(t *testing.T) {
 func TestReadersShare(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		lock := store.NewWaitRWMutex()
+		lock := corestore.NewWaitRWMutex()
 		mustRLock(t, lock)
 		acquired, release := make(chan struct{}), make(chan struct{})
 		go func() {
@@ -76,7 +76,7 @@ func TestReadersShare(t *testing.T) {
 func TestQueuedWriterBlocksLaterReaders(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		lock := store.NewWaitRWMutex()
+		lock := corestore.NewWaitRWMutex()
 		mustRLock(t, lock)
 		writerAcquired, writerRelease := make(chan struct{}), make(chan struct{})
 		go func() {
@@ -104,9 +104,9 @@ func TestQueuedWriterBlocksLaterReaders(t *testing.T) {
 
 func TestRejectsOverRelease(t *testing.T) {
 	t.Parallel()
-	require.Panics(t, func() { store.NewWaitRWMutex().RUnlock() })
-	require.Panics(t, func() { store.NewWaitRWMutex().Unlock() })
-	lock := store.NewWaitRWMutex()
+	require.Panics(t, func() { corestore.NewWaitRWMutex().RUnlock() })
+	require.Panics(t, func() { corestore.NewWaitRWMutex().Unlock() })
+	lock := corestore.NewWaitRWMutex()
 	mustRLock(t, lock)
 	require.Panics(t, lock.Unlock, "releasing the writer share while only a reader holds the lock")
 }
@@ -114,7 +114,7 @@ func TestRejectsOverRelease(t *testing.T) {
 func TestCanceledWaitHoldsNothing(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		lock := store.NewWaitRWMutex()
+		lock := corestore.NewWaitRWMutex()
 		mustLock(t, lock)
 		ctx, cancel := context.WithCancel(t.Context())
 		waited := make(chan error, 2)

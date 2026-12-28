@@ -17,12 +17,14 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/daemonservertest"
 	vaulthome "go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/packagetest"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/redactiontest"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/safefileio"
@@ -169,7 +171,7 @@ func TestDaemonPDFTextSharesEngineWithRedaction(t *testing.T) {
 
 	redactionNode, err := daemon.API().ResolvePath(ctx, &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/concurrent/redact.pdf"}})
 	require.NoError(t, err)
-	prepared, err := daemon.PrepareNativePDF(ctx, processing.RedactionPreparationRequest{Selection: store.PageBinding{NodeID: redactionNode.ID, Revision: redactionNode.Revision, Source: document.PageSource{VersionID: redactionNode.CurrentVersionID, SHA256: redactionNode.BlobHash, Size: redactionNode.Size}}})
+	prepared, err := daemon.PrepareNativePDF(ctx, processing.RedactionPreparationRequest{Selection: processingstore.PageBinding{NodeID: redactionNode.ID, Revision: redactionNode.Revision, Source: document.PageSource{VersionID: redactionNode.CurrentVersionID, SHA256: redactionNode.BlobHash, Size: redactionNode.Size}}})
 	require.NoError(t, err)
 	require.Equal(t, "SECRET KEEP SECRET", prepared.Map.Text)
 
@@ -218,7 +220,7 @@ func TestDaemonAutomaticPDFText(t *testing.T) {
 				require.NoError(t, err)
 				directory, err := catalog.Mkdir(t.Context(), catalog.RootID(), "pdfs")
 				require.NoError(t, err)
-				_, err = catalog.CreateFile(t.Context(), directory.ID, "source.pdf", written.Hash, written.Size, "application/pdf", store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
+				_, err = catalog.CreateFile(t.Context(), directory.ID, "source.pdf", written.Hash, written.Size, "application/pdf", corestore.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
 				require.NoError(t, err)
 				require.NoError(t, blobs.Close())
 				require.NoError(t, catalog.Close())
@@ -258,7 +260,7 @@ func TestDaemonWindowRetainedPDFProfiles(t *testing.T) {
 	require.NoError(t, err)
 	encoding, err := written.EncodingName()
 	require.NoError(t, err)
-	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "text.pdf", written.Hash, written.Size, "application/pdf", store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
+	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "text.pdf", written.Hash, written.Size, "application/pdf", corestore.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
 	require.NoError(t, err)
 	fixture.publish(t, catalog, blobs, node, document.SourceEvidenceV1{ContractVersion: document.SourceEvidenceContractV1, Completeness: document.EvidenceComplete, Family: "pdf", UnitKind: document.EvidenceUnitPage, Units: []document.SourceEvidenceUnitV1{{Order: 0, Text: "retained distinctive text", Locator: document.SourceEvidenceLocatorV1{Kind: document.EvidenceLocatorPage, IndexOrigin: document.EvidenceIndexOriginOne, Start: 1, End: 1}}}})
 	require.NoError(t, blobs.Close())

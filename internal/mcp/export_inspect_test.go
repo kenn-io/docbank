@@ -15,7 +15,7 @@ import (
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestExportInspectionWorkflow(t *testing.T) {
@@ -139,7 +139,7 @@ func TestExportInspectionQueryPlans(t *testing.T) {
 	q, err := query.Parse([]byte(`{}`))
 	require.NoError(t, err)
 	saved, err := f.catalog.CreateSavedQuery(t.Context(), "All synthetic", "",
-		store.SavedQueryKindQuery, []byte(`{}`))
+		querystore.SavedQueryKindQuery, []byte(`{}`))
 	require.NoError(t, err)
 	var snapshotRequest apiclient.CreateWorkspaceQueryBody
 	require.NoError(t, json.Unmarshal([]byte(`{"query":{},"page_size":50}`), &snapshotRequest))

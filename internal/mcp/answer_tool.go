@@ -17,7 +17,7 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // answerContentExcerpt admits only an excerpt from the lexical content lane.
@@ -525,7 +525,7 @@ func searchFailureCode(err error) string {
 	if facts.Code != "" {
 		return facts.Code
 	}
-	if errors.Is(err, store.ErrVectorIndexBackendUnavailable) {
+	if errors.Is(err, processingstore.ErrVectorIndexBackendUnavailable) {
 		return "vector_backend_unavailable"
 	}
 	return ""

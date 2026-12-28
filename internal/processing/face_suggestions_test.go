@@ -12,13 +12,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func suggestionVector(i int, values ...float32) faceVector {
 	id := fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
-	return faceVector{Face: store.FaceSuggestionFace{
-		PhotoFace:       store.PhotoFace{FaceID: id, ContentVersionID: fmt.Sprintf("00000000-0000-4000-8001-%012d", i)},
+	return faceVector{Face: photostore.FaceSuggestionFace{
+		PhotoFace:       processingstore.PhotoFace{FaceID: id, ContentVersionID: fmt.Sprintf("00000000-0000-4000-8001-%012d", i)},
 		MatchingAssetID: fmt.Sprintf("00000000-0000-4000-8002-%012d", i),
 	}, Space: "model", Values: values}
 }
@@ -86,7 +87,7 @@ func TestFaceSuggestionLargestLeaderAndHiddenScope(t *testing.T) {
 func TestFaceSuggestionEvidenceSplitRequiresThreePhotosPerCard(t *testing.T) {
 	t.Parallel()
 	var vectors []faceVector
-	var faces []store.FaceSuggestionFace
+	var faces []photostore.FaceSuggestionFace
 	for i := range 51 {
 		v := suggestionVector(i+1, 1, 0)
 		v.Face.Box = document.FaceBox{Width: float64(i+1) / 100, Height: .2}
@@ -95,23 +96,23 @@ func TestFaceSuggestionEvidenceSplitRequiresThreePhotosPerCard(t *testing.T) {
 	}
 	for _, size := range []int{49, 50, 51} {
 		mid := size / 2
-		first, err := store.NewFaceCandidate(faces[:mid], "", "")
+		first, err := photostore.NewFaceCandidate(faces[:mid], "", "")
 		require.NoError(t, err)
-		last, err := store.NewFaceCandidate(faces[mid:size], "", "")
+		last, err := photostore.NewFaceCandidate(faces[mid:size], "", "")
 		require.NoError(t, err)
 		suggestions, err := buildFaceSuggestions(t.Context(), slices.Clone(vectors[:size]))
 		require.NoError(t, err)
-		require.Equal(t, []store.PersonMatchCandidate{first, last}, suggestions)
+		require.Equal(t, []photostore.PersonMatchCandidate{first, last}, suggestions)
 	}
 
 	for i := 25; i < len(vectors); i++ {
 		vectors[i].Face.MatchingAssetID = faces[i%2].MatchingAssetID
 	}
-	first, err := store.NewFaceCandidate(faces[:25], "", "")
+	first, err := photostore.NewFaceCandidate(faces[:25], "", "")
 	require.NoError(t, err)
 	suggestions, err := buildFaceSuggestions(t.Context(), vectors)
 	require.NoError(t, err)
-	require.Equal(t, []store.PersonMatchCandidate{first}, suggestions)
+	require.Equal(t, []photostore.PersonMatchCandidate{first}, suggestions)
 }
 
 func TestFaceSuggestionBalancedUnnamedBlocks(t *testing.T) {
@@ -150,9 +151,9 @@ func TestFaceSuggestionNamedEvidenceOrder(t *testing.T) {
 	c.Face.Box = document.FaceBox{Width: .5, Height: .5}
 	suggestions, err := buildFaceSuggestions(t.Context(), []faceVector{c, b, a})
 	require.NoError(t, err)
-	expected, err := store.NewFaceCandidate([]store.FaceSuggestionFace{b.Face, c.Face}, a.Face.PersonID, a.Face.PersonName)
+	expected, err := photostore.NewFaceCandidate([]photostore.FaceSuggestionFace{b.Face, c.Face}, a.Face.PersonID, a.Face.PersonName)
 	require.NoError(t, err)
-	require.Equal(t, []store.PersonMatchCandidate{expected}, suggestions)
+	require.Equal(t, []photostore.PersonMatchCandidate{expected}, suggestions)
 }
 
 func TestFaceSuggestionCentroidsKeepFaceIDOrder(t *testing.T) {
@@ -177,10 +178,10 @@ func TestFaceSuggestionUsesUnitCentroid(t *testing.T) {
 	id := "00000000-0000-4000-8000-000000000030"
 	versionID := "00000000-0000-4000-8000-000000000010"
 	vectors := []faceVector{
-		{Face: store.FaceSuggestionFace{PhotoFace: store.PhotoFace{FaceID: "00000000-0000-4000-8000-000000000001", ContentVersionID: versionID, AssertionID: "named"}, PersonID: id, PersonName: "Ada"}, Space: "model", Values: []float32{.2, .9797959}},
-		{Face: store.FaceSuggestionFace{PhotoFace: store.PhotoFace{FaceID: "00000000-0000-4000-8000-000000000002", ContentVersionID: versionID, AssertionID: "named"}, PersonID: id, PersonName: "Ada"}, Space: "model", Values: []float32{.2, -.9797959}},
-		{Face: store.FaceSuggestionFace{PhotoFace: store.PhotoFace{FaceID: "00000000-0000-4000-8000-000000000003", ContentVersionID: versionID}}, Space: "model", Values: []float32{1, 0}},
-		{Face: store.FaceSuggestionFace{PhotoFace: store.PhotoFace{FaceID: "00000000-0000-4000-8000-000000000004", ContentVersionID: versionID, AssertionID: "named"}, PersonID: "00000000-0000-4000-8000-000000000020", PersonName: "Bea"}, Space: "model", Values: []float32{.8, .6}},
+		{Face: photostore.FaceSuggestionFace{PhotoFace: processingstore.PhotoFace{FaceID: "00000000-0000-4000-8000-000000000001", ContentVersionID: versionID, AssertionID: "named"}, PersonID: id, PersonName: "Ada"}, Space: "model", Values: []float32{.2, .9797959}},
+		{Face: photostore.FaceSuggestionFace{PhotoFace: processingstore.PhotoFace{FaceID: "00000000-0000-4000-8000-000000000002", ContentVersionID: versionID, AssertionID: "named"}, PersonID: id, PersonName: "Ada"}, Space: "model", Values: []float32{.2, -.9797959}},
+		{Face: photostore.FaceSuggestionFace{PhotoFace: processingstore.PhotoFace{FaceID: "00000000-0000-4000-8000-000000000003", ContentVersionID: versionID}}, Space: "model", Values: []float32{1, 0}},
+		{Face: photostore.FaceSuggestionFace{PhotoFace: processingstore.PhotoFace{FaceID: "00000000-0000-4000-8000-000000000004", ContentVersionID: versionID, AssertionID: "named"}, PersonID: "00000000-0000-4000-8000-000000000020", PersonName: "Bea"}, Space: "model", Values: []float32{.8, .6}},
 	}
 	suggestions, err := buildFaceSuggestions(t.Context(), vectors)
 	require.NoError(t, err)
@@ -205,7 +206,7 @@ func BenchmarkFaceSuggestionsDistinct(b *testing.B) {
 				for j := range values {
 					values[j] /= float32(math.Sqrt(norm))
 				}
-				vectors[i] = faceVector{Face: store.FaceSuggestionFace{PhotoFace: store.PhotoFace{FaceID: fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1), ContentVersionID: "00000000-0000-4000-8000-000000000100"}}, Space: "model", Values: values}
+				vectors[i] = faceVector{Face: photostore.FaceSuggestionFace{PhotoFace: processingstore.PhotoFace{FaceID: fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1), ContentVersionID: "00000000-0000-4000-8000-000000000100"}}, Space: "model", Values: values}
 			}
 			b.ResetTimer()
 			for b.Loop() {
@@ -235,11 +236,11 @@ func TestFaceSuggestionsHonorCancellation(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := buildFaceSuggestions(ctx, []faceVector{{Face: store.FaceSuggestionFace{PhotoFace: store.PhotoFace{FaceID: "00000000-0000-4000-8000-000000000001"}}, Space: "model", Values: []float32{1, 0}}})
+	_, err := buildFaceSuggestions(ctx, []faceVector{{Face: photostore.FaceSuggestionFace{PhotoFace: processingstore.PhotoFace{FaceID: "00000000-0000-4000-8000-000000000001"}}, Space: "model", Values: []float32{1, 0}}})
 	require.ErrorIs(t, err, context.Canceled)
 }
 
-func buildFaceSuggestions(ctx context.Context, vectors []faceVector) ([]store.PersonMatchCandidate, error) {
+func buildFaceSuggestions(ctx context.Context, vectors []faceVector) ([]photostore.PersonMatchCandidate, error) {
 	pass := newFaceSuggestionPass(vectors)
 	for {
 		done, err := pass.advance(ctx, 1)

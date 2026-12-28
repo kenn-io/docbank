@@ -23,8 +23,8 @@ import (
 	"go.kenn.io/docbank/document/redaction"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/redactiontest"
-	"go.kenn.io/docbank/internal/store"
 )
 
 //nolint:paralleltest // Qualified PDFium accounts for process-wide RSS.
@@ -76,7 +76,7 @@ func TestRedactionPreviewBrowserHTTP(t *testing.T) {
 		require.NoError(t, resp.Body.Close())
 		return resp, data
 	}
-	resp, body := call(alice, "POST", "/api/v1/redaction/prepare", processing.RedactionPreparationRequest{Selection: store.PageBinding{NodeID: node.ID, Revision: node.Revision, Source: document.PageSource{VersionID: node.CurrentVersionID, SHA256: hash, Size: size}}})
+	resp, body := call(alice, "POST", "/api/v1/redaction/prepare", processing.RedactionPreparationRequest{Selection: processingstore.PageBinding{NodeID: node.ID, Revision: node.Revision, Source: document.PageSource{VersionID: node.CurrentVersionID, SHA256: hash, Size: size}}})
 	require.Equal(t, 200, resp.StatusCode, string(body))
 	var prep processing.RedactionPreparation
 	require.NoError(t, json.Unmarshal(body, &prep))

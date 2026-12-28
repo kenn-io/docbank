@@ -3,8 +3,8 @@ package api
 import (
 	"net/http"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/loadfile"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func handlePackageContainerPreflight(w http.ResponseWriter, r *http.Request, d Deps, g *gate) {
@@ -29,7 +29,7 @@ func handlePackageContainerPreflight(w http.ResponseWriter, r *http.Request, d D
 		return
 	}
 	if container.Format != "zip" || container.State != "sealed" {
-		writePackageContainerError(w, store.ErrMailboxConflict)
+		writePackageContainerError(w, corestore.ErrMailboxConflict)
 		return
 	}
 	reader, err := mailboxService(d).ReaderAt(r.Context(), container)

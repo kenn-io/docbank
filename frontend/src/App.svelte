@@ -2809,23 +2809,53 @@
       });
   }
 
-  // Clicking Turn on is the consent to the download on screen and to processing on this
-  // computer. A larger download, or a service the profile already sends files to, needs another.
-  async function turnOnLocalText(): Promise<void> {
+  // Turn on and Turn off each save a choice that the next start applies.
+  async function saveLocalText(
+    save: (session: string) => Promise<boolean>,
+    onfailure?: () => void,
+  ): Promise<void> {
     const session = webSession;
-    const shown = localText.status?.download_bytes ?? 0;
-    localText.pending = true;
     localText.error = "";
     localText.skipped = [];
     let error = "";
     try {
-      const plan = await generated.planLocalText({ server: "auto" }, { session });
+      if (!(await save(session))) return;
+    } catch (cause) {
       if (session !== webSession) return;
+      if (cause instanceof APIError && cause.status === 401) return handleFailure(cause);
+      error = cause instanceof Error ? cause.message : String(cause);
+    }
+    if (session !== webSession) return;
+    localText.pending = false;
+    localText.turningOff = false;
+    localText.error = error;
+    if (error) return onfailure?.();
+    // Saving always leaves a restart pending. A read still in flight predates the save, and
+    // another would reach Docbank as it shuts down.
+    localTextRead?.abort();
+    localText.reading = false;
+    localText.readError = "";
+    if (localText.status) localText.status.restart_required = true;
+    restartOwed = true;
+  }
+
+  // Clicking Turn on is the consent to the download on screen and to processing on this
+  // computer. A larger download, or a service the profile already sends files to, needs another.
+  async function turnOnLocalText(): Promise<void> {
+    const shown = localText.status?.download_bytes ?? 0;
+    localText.pending = true;
+    await saveLocalText(async (session) => {
+      if (localText.status?.reason === "turned_off") {
+        await generated.setLocalTextEnabled({ enabled: true }, { session });
+        return true;
+      }
+      const plan = await generated.planLocalText({ server: "auto" }, { session });
+      if (session !== webSession) return false;
       const bytes = plan.download_bytes ?? 0;
       if (bytes > shown) {
         localText.pending = false;
         if (localText.status) localText.status.download_bytes = bytes;
-        return;
+        return false;
       }
       const services = outsideServices(plan.flow);
       if (services.length) {
@@ -2835,10 +2865,10 @@
           `This vault's setup also uses ${services.join(" and ")}. ` +
             "Docbank can send your files and searches there.",
         );
-        if (session !== webSession) return;
+        if (session !== webSession) return false;
         if (!approved) {
           localText.pending = false;
-          return;
+          return false;
         }
       }
       const applied = await generated.applyLocalText(
@@ -2846,22 +2876,17 @@
         { session },
       );
       if (session === webSession) localText.skipped = applied.skipped ?? [];
-    } catch (cause) {
-      if (session !== webSession) return;
-      if (cause instanceof APIError && cause.status === 401) return handleFailure(cause);
-      error = cause instanceof Error ? cause.message : String(cause);
-    }
-    if (session !== webSession) return;
-    localText.pending = false;
-    localText.error = error;
-    if (error) return readLocalTextStatus();
-    // Saving always leaves a restart pending. A read still in flight predates the save, and
-    // another would reach Docbank as it shuts down.
-    localTextRead?.abort();
-    localText.reading = false;
-    localText.readError = "";
-    if (localText.status) localText.status.restart_required = true;
-    restartOwed = true;
+      return true;
+    }, readLocalTextStatus);
+  }
+
+  async function turnOffLocalText(): Promise<void> {
+    localText.turningOff = true;
+    // Search is still on after a failure, so reading the status again would clear the error.
+    await saveLocalText(async (session) => {
+      await generated.setLocalTextEnabled({ enabled: false }, { session });
+      return true;
+    });
   }
 
   // Hosted vaults manage their own upload drawer, so wait until the local vault is back.
@@ -5760,6 +5785,7 @@
                 onauthfailure={handleFailure}
                 onreadsearchbymeaning={readLocalTextStatus}
                 onturnonsearchbymeaning={turnOnLocalText}
+                onturnoffsearchbymeaning={turnOffLocalText}
               />
             {/if}
           </ToolPage>
@@ -6160,7 +6186,9 @@
                           labels={{
                             hint: `${searchByMeaningOff}. ${(status.download_bytes
                               ? `Downloads ${formatSize(status.download_bytes)} once`
-                              : "Already on this computer"
+                              : status.provider === "configured"
+                                ? "No download needed"
+                                : "Already on this computer"
                             ).replaceAll(" ", "\u00a0")}. ${setupRestarts}`,
                           }}
                           onturnon={turnOnLocalText}
@@ -7107,6 +7135,11 @@
   /* Buttons overhang the row's padding, so swapping Turn on for the taller Restart button leaves the results below in place. */
   .search-meaning-hint :global(button) {
     margin-block: -6px;
+  }
+
+  /* A narrow screen breaks the hint between sentences, not between its "·" and Turn on. */
+  .search-meaning-hint :global(.kit-search-by-meaning-hint) {
+    text-wrap: balance;
   }
 
   .search-controls {

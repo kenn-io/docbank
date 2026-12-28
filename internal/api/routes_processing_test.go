@@ -32,9 +32,11 @@ import (
 	"go.kenn.io/docbank/document/plaintext"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
@@ -397,7 +399,7 @@ func TestProcessingSourceFenceResolveRouteFailsClosedWithStableSanitizedErrors(t
 	}
 }
 
-func runProcessingForCoverage(t *testing.T, ts *httptest.Server, node store.Node) {
+func runProcessingForCoverage(t *testing.T, ts *httptest.Server, node corestore.Node) {
 	t.Helper()
 	selector := map[string]any{"node_id": node.ID,
 		"content_version_id": node.CurrentVersionID, "profile": "private"}
@@ -1333,7 +1335,7 @@ func configureProcessingTestServiceWithReranker(t *testing.T, reranker retrieval
 	}
 }
 
-func grantProcessingTestConsent(t *testing.T, ts *httptest.Server, node store.Node) {
+func grantProcessingTestConsent(t *testing.T, ts *httptest.Server, node corestore.Node) {
 	t.Helper()
 	selector := map[string]any{"node_id": node.ID, "content_version_id": node.CurrentVersionID, "profile": "private"}
 	plan := doJSON[api.ProcessingPlan](t, ts, http.MethodPost, "/api/v1/processing/plans", nil,
@@ -1796,7 +1798,7 @@ func TestDerivativePurgeReturnsCommittedReceiptWhenCleanupFails(t *testing.T) {
 	assert.Equal(t, "partial", receipt.Outcome)
 	assert.Equal(t, 1, receipt.RemovedAttachments)
 	_, err = catalog.ActiveRenditionByAttachment(t.Context(), job.AttachmentID)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	// Cleanup failure must leave the original readable.
 	response, _ := get(t, ts, "/api/v1/versions/"+node.CurrentVersionID+"/content", nil)
 	require.Equal(t, http.StatusOK, response.StatusCode)
@@ -2196,13 +2198,13 @@ func TestDeletedRenditionCannotFailRecreatedJob(t *testing.T) {
 		_, err = catalog.TrashEmpty(ctx, 0, true)
 		require.NoError(t, err)
 		_, err = catalog.RenditionJobByID(ctx, id)
-		require.ErrorIs(t, err, store.ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 		newID, finishNew := start()
 		require.Equal(t, id, newID)
-		require.ErrorIs(t, finishOld(), store.ErrRenditionJobFenced)
+		require.ErrorIs(t, finishOld(), processingstore.ErrRenditionJobFenced)
 		job, err := catalog.RenditionJobByID(ctx, id)
 		require.NoError(t, err)
-		assert.Equal(t, store.RenditionJobRunning, job.State)
+		assert.Equal(t, processingstore.RenditionJobRunning, job.State)
 		require.NoError(t, finishNew())
 	})
 }

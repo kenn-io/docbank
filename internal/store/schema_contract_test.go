@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"crypto/sha256"
@@ -20,6 +20,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -235,10 +237,10 @@ func TestStorageSchemaVersionContract(t *testing.T) {
 	t.Parallel()
 	records, err := loadSchemaContracts("testdata/schema-contracts")
 	require.NoError(t, err)
-	require.NoError(t, checkNightlySchemaCoverage(records, vaultrecord.CurrentStorageSchemaVersion, releasedStorageSchemaVersions))
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
-			db := schemaContractDB(t, driver.driver, schemaSQL)
+	require.NoError(t, checkNightlySchemaCoverage(records, vaultrecord.CurrentStorageSchemaVersion, store.ReleasedStorageSchemaVersions))
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
+			db := schemaContractDB(t, driver.Driver, store.SchemaSQL)
 			digest := schemaCatalogDigest(t, db)
 			require.NoError(t, checkSchemaLayout(records, vaultrecord.CurrentStorageSchemaVersion, digest, schemaIndexDigests(t, db)))
 		})
@@ -308,15 +310,15 @@ func TestReleasedSchemaFixturesMatchContracts(t *testing.T) {
 		releaseCopies[string(data)] = true
 	}
 	for version, fixture := range releasedSchemaFixtures {
-		for _, driver := range v090UpgradeDrivers() {
-			db := schemaContractDB(t, driver.driver, fixture)
+		for _, driver := range storetest.V090UpgradeDrivers() {
+			db := schemaContractDB(t, driver.Driver, fixture)
 			digest := schemaCatalogDigest(t, db)
 			for _, record := range records {
 				if record.Version == version {
-					assert.Equal(t, record.Digest, digest, "%s: the fixture for schema %d must have the layout main recorded; copy schema.sql from main before the bump", driver.name, version)
+					assert.Equal(t, record.Digest, digest, "%s: the fixture for schema %d must have the layout main recorded; copy schema.sql from main before the bump", driver.Name, version)
 				}
 			}
-			assert.NoError(t, checkSavedSchemaIndexes(records, version, vaultrecord.CurrentStorageSchemaVersion, releaseCopies[fixture], schemaIndexDigests(t, db)), driver.name)
+			assert.NoError(t, checkSavedSchemaIndexes(records, version, vaultrecord.CurrentStorageSchemaVersion, releaseCopies[fixture], schemaIndexDigests(t, db)), driver.Name)
 		}
 	}
 }
@@ -411,9 +413,9 @@ func TestStorageSchemaTokenDigest(t *testing.T) {
 
 func TestStorageSchemaCatalogChanges(t *testing.T) {
 	t.Parallel()
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
-			db := schemaContractDB(t, driver.driver, schemaSQL)
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
+			db := schemaContractDB(t, driver.Driver, store.SchemaSQL)
 			probe := func(sql string) string {
 				_, err := db.ExecContext(t.Context(), "SAVEPOINT probe")
 				require.NoError(t, err)
@@ -444,9 +446,9 @@ func TestStorageSchemaCatalogChanges(t *testing.T) {
 
 func TestStorageSchemaContractChanges(t *testing.T) {
 	t.Parallel()
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
-			db := schemaContractDB(t, driver.driver, schemaSQL)
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
+			db := schemaContractDB(t, driver.Driver, store.SchemaSQL)
 			dir := t.TempDir()
 			writeRecord := func(version int, digest string, indexes map[string]string) {
 				var lines []string
@@ -488,9 +490,9 @@ func TestStorageSchemaContractChanges(t *testing.T) {
 
 func TestStorageSchemaNonUniqueIndexChanges(t *testing.T) {
 	t.Parallel()
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
-			db := schemaContractDB(t, driver.driver, schemaSQL)
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
+			db := schemaContractDB(t, driver.Driver, store.SchemaSQL)
 			_, err := db.ExecContext(t.Context(), `CREATE INDEX contract_index ON nodes(name)`)
 			require.NoError(t, err)
 			digest := schemaCatalogDigest(t, db)

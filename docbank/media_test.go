@@ -13,8 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestMediaFailedPublicationLeavesNoCoreContent(t *testing.T) {
@@ -51,9 +52,9 @@ func TestMediaFailedPublicationLeavesNoCoreContent(t *testing.T) {
 				ByteLength: identity.Size, Occurrence: occurrence,
 			})
 			if test.conflict {
-				require.ErrorIs(t, err, store.ErrMediaOccurrenceConflict)
+				require.ErrorIs(t, err, processingstore.ErrMediaOccurrenceConflict)
 			} else {
-				require.ErrorIs(t, err, store.ErrMediaSourceConflict)
+				require.ErrorIs(t, err, processingstore.ErrMediaSourceConflict)
 			}
 			_, err = vault.Stat(t.Context(), "/media/"+identity.SHA256[:2]+"/"+identity.SHA256+".wav")
 			require.ErrorIs(t, err, ErrNotFound, "a rejected upload must not leave a live core node")
@@ -334,7 +335,7 @@ func TestRemoteRecordingEqualBytesKeepOrdinaryProcessingSource(t *testing.T) {
 		ByteLength: identity.Size, Processing: &MediaProcessingRequest{Profile: "supplied-transcript"},
 		Occurrence: MediaOccurrenceInput{Ref: "equal-supplied", Revision: "1", Filename: "supplied.wav"},
 	})
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	node, err := vault.Stat(t.Context(), "/media/"+first.SourceID+"/"+identity.SHA256+".wav")
 	require.NoError(t, err)
@@ -345,7 +346,7 @@ func TestRemoteRecordingEqualBytesKeepOrdinaryProcessingSource(t *testing.T) {
 	_, err = vault.StartProcessing(t.Context(), StartProcessingRequest{
 		PlanRequest: ProcessingPlanRequest{Selector: selector}, PlanFingerprint: plan.Fingerprint, Consent: true,
 	})
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 // TestMediaExistingVersionBindingKeepsOriginalPath catches media retention
