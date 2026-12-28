@@ -747,7 +747,7 @@ func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfi
 		if profile.Name == setup.Selected && setup.SavedStartupFailed() {
 			failedModel = binding.Model
 			facts.followed, facts.phase = true, PhaseFailed
-			continue
+			break
 		}
 		kind, endpoint := textEndpoint(binding.Endpoint)
 		status.Active, status.Provider, status.State, status.Rebuilding = true, kind, "on", rebuilding && !restartPending
