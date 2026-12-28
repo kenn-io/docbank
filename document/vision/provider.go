@@ -203,7 +203,7 @@ type request struct {
 type response struct {
 	Choices []struct {
 		Message struct {
-			Content *string `json:"content"`
+			Content string `json:"content"`
 		} `json:"message"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
@@ -261,11 +261,7 @@ func (p *Provider) describe(ctx context.Context, data []byte, mediaType, text st
 		}
 		return nil, provider.Classified(document.RenditionErrorTransient, "vision response is incomplete", cause)
 	}
-	content := decoded.Choices[0].Message.Content
-	if content == nil {
-		return nil, provider.Classified(document.RenditionErrorTransient, "vision response has no content", errPageUnreadable)
-	}
-	return []byte(*content), nil
+	return []byte(decoded.Choices[0].Message.Content), nil
 }
 
 // Parse cleans a reply field by field. A caption, tag, or visible text that is

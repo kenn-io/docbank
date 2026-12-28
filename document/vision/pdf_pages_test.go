@@ -95,23 +95,6 @@ func TestPDFPagesGLMOCR(t *testing.T) {
 	}
 }
 
-func TestPDFPagesMissingContent(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		calls := 0
-		transport := mediatest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
-			calls++
-			body := `{"choices":[{"message":{"content":null},"finish_reason":"stop"}]}`
-			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
-		})
-		p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: "http://synthetic.invalid", Model: "GLM-OCR", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Minute, MaxResponseBytes: 1 << 20}, nil, &http.Client{Transport: transport})
-		require.NoError(t, err)
-		upload := mediatest.NewUpload(mediatest.PDFScanPages(1), document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
-		_, err = document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
-		require.ErrorIs(t, err, errPageUnreadable)
-		require.Equal(t, 3, calls)
-	})
-}
-
 func TestPDFPagesMixed(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
@@ -364,7 +347,7 @@ func finishedReply(reply, finish string) http.HandlerFunc {
 	}
 }
 
-func refusedReply(code int, body string) http.HandlerFunc {
+func statusReply(code int, body string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(code)
 		_, _ = io.WriteString(w, body)
@@ -381,10 +364,11 @@ func TestPDFPagesBadReplies(t *testing.T) {
 	}{
 		{"oversized", finishedReply(`{"text":"`+strings.Repeat("x", (16<<10)+1)+`"}`, "stop"), document.RenditionErrorMalformedEvidence, true},
 		{"plain words", finishedReply(`not JSON`, "stop"), document.RenditionErrorMalformedEvidence, true},
+		{"null content", statusReply(http.StatusOK, `{"choices":[{"message":{"content":null},"finish_reason":"stop"}]}`), document.RenditionErrorMalformedEvidence, true},
 		{"missing text", finishedReply(`{"other":"value"}`, "stop"), document.RenditionErrorMalformedEvidence, false},
 		{"filtered", finishedReply(`{"text":"words"}`, "content_filter"), document.RenditionErrorPolicyRejected, true},
-		{"refused by filter", refusedReply(http.StatusBadRequest, `{"error":{"code":"content_filter"}}`), document.RenditionErrorPolicyRejected, true},
-		{"refused request", refusedReply(http.StatusBadRequest, ``), document.RenditionErrorPolicyRejected, false},
+		{"refused by filter", statusReply(http.StatusBadRequest, `{"error":{"code":"content_filter"}}`), document.RenditionErrorPolicyRejected, true},
+		{"refused request", statusReply(http.StatusBadRequest, ``), document.RenditionErrorPolicyRejected, false},
 		{"cut off", finishedReply(`{"text":"wor`, "length"), document.RenditionErrorMalformedEvidence, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -400,6 +384,9 @@ func TestPDFPagesBadReplies(t *testing.T) {
 				p, upload, auth = badPageProvider(t, 3, 2, tc.bad)
 				result, err := document.RenderRendition(t.Context(), p, upload, auth)
 				require.NoError(t, err)
+				if tc.name == "null content" {
+					require.Equal(t, int64(3), result.Receipt.Usage.Requests)
+				}
 				require.Equal(t, document.EvidencePartial, result.Evidence.Completeness)
 				require.Len(t, result.Evidence.Units, 2)
 				require.Equal(t, int64(1), result.Evidence.Units[0].Locator.Start)
