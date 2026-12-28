@@ -60,7 +60,6 @@ type CompiledQuery struct {
 	Dependencies      []query.Dependency
 
 	postgres          bool
-	perText           bool
 	photoHidden       bool
 	withoutSuggestion bool
 	predicate         compiledQueryFragment
@@ -82,9 +81,9 @@ func compileQuery(
 
 // Photos use display metadata for every member; document queries use each file's metadata.
 type queryCompiler struct {
-	// perText makes every content operand match the same text of a file,
-	// the report_text row that matchedPopulation joins.
-	perText              bool
+	// supplied limits content operands to one group of a file's texts: the
+	// sender's supplied text, or its own. Nil searches them all together.
+	supplied             *bool
 	dateZone             string
 	fullDisclosure       bool
 	safeDates            bool
@@ -159,6 +158,9 @@ func (c queryCompiler) compile(
 	if err != nil {
 		return CompiledQuery{}, err
 	}
+	if c.supplied != nil {
+		predicate = joinCompiledFragments([]compiledQueryFragment{predicate, groupFiles(*c.supplied, c.postgres)}, ` AND `)
+	}
 	if c.postgres && c.photoDisplayMetadata && (resolved.Query.Sort.Field == "relevance" || len(predicate.lexical) != 0) {
 		return CompiledQuery{}, fmt.Errorf("%w: lexical photo queries require SQLite", ErrInvalidPhotoQuery)
 	}
@@ -166,7 +168,6 @@ func (c queryCompiler) compile(
 		Timezone: zone, TimezoneDefaulted: defaulted,
 		Query: resolved.Query, Dependencies: resolved.Dependencies,
 		postgres:          c.postgres,
-		perText:           c.perText,
 		photoHidden:       c.photoHidden,
 		predicate:         predicate,
 		positiveTextTerms: query.PositiveTextTerms(resolved),
@@ -501,14 +502,24 @@ func (c queryCompiler) compileSavedPredicate(expression *query.ResolvedExpressio
 			nested, {sql: photoBrowseEligibleMemberPredicate(c.photoHidden)},
 		}, ` AND `)
 	}
-	if !c.perText {
-		return collapsedSavedMembershipForBackend(nested, c.postgres), nil
+	if c.supplied != nil {
+		// Duplicate copies compare as whole files: a file is in the saved query
+		// when either group matches. The tested group must match as well.
+		other := c
+		other.supplied = new(!*c.supplied)
+		rest, err := other.compileResolvedQuery(*expression.Saved)
+		if err != nil {
+			return compiledQueryFragment{}, err
+		}
+		either := joinCompiledFragments([]compiledQueryFragment{
+			joinCompiledFragments([]compiledQueryFragment{nested, groupFiles(*c.supplied, c.postgres)}, ` AND `),
+			joinCompiledFragments([]compiledQueryFragment{rest, groupFiles(*other.supplied, c.postgres)}, ` AND `),
+		}, ` OR `)
+		return joinCompiledFragments([]compiledQueryFragment{
+			nested, collapsedSavedMembershipForBackend(either, c.postgres),
+		}, ` AND `), nil
 	}
-	// Duplicate copies compare as whole files: a file is in the saved query when
-	// any one of its texts matches. The text being tested must match as well.
-	return joinCompiledFragments([]compiledQueryFragment{
-		nested, collapsedSavedMembershipForBackend(anyTextPredicate(nested, c.postgres), c.postgres),
-	}, ` AND `), nil
+	return collapsedSavedMembershipForBackend(nested, c.postgres), nil
 }
 
 // collapsedSavedMembership keeps SQL three-valued logic across the duplicate
@@ -858,31 +869,21 @@ func (c queryCompiler) compileLexicalPredicate(fts string, includeContent bool) 
 	return joinCompiledFragments(parts, ` OR `)
 }
 
-// renditionMatchColumns pairs the columns a content operand tests with the
-// columns its rendition matches return.
-func (c queryCompiler) renditionMatchColumns() (string, string) {
-	if c.perText {
-		return `(cv.version_id,COALESCE(report_text.profile_fingerprint,''))`, `a.content_version_id,a.profile_fingerprint`
-	}
-	return `cv.version_id`, `a.content_version_id`
-}
-
 func (c queryCompiler) compileDocumentContentPredicate(fts string) compiledQueryFragment {
 	marker := compiledGenerationArgument{}
-	tested, matched := c.renditionMatchColumns()
 	return compiledQueryFragment{
 		sql: `(
 			(?='' AND cv.blob_hash IN (
 				SELECT content_fts.blob_hash FROM content_fts WHERE content_fts MATCH ?
 			) AND EXISTS (SELECT 1 FROM text_searchable_versions tsv WHERE tsv.version_id=cv.version_id))
-			OR (?<>'' AND ` + tested + ` IN (
-				SELECT ` + matched + ` FROM rendition_lexical_fts
+			OR (?<>'' AND cv.version_id IN (
+				SELECT a.content_version_id FROM rendition_lexical_fts
 				JOIN rendition_attachments a ON a.build_id=rendition_lexical_fts.build_id
 				JOIN rendition_heads rh
 				  ON rh.content_version_id=a.content_version_id
 				 AND rh.profile_fingerprint=a.profile_fingerprint
 				 AND rh.attachment_id=a.attachment_id
-				WHERE (? IS NULL OR a.profile_fingerprint=?)
+				WHERE (? IS NULL OR a.profile_fingerprint=?)` + c.groupMatch() + `
 				  AND rendition_lexical_fts MATCH ?
 				  AND EXISTS (
 					SELECT 1 FROM rendition_lexical_generation_builds gb

@@ -316,20 +316,48 @@ func checkTermReportMatchesSelectedProcessingProfile(t *testing.T, open func(*te
 	}
 	request := termFrameRequest()
 	request.Terms = append(request.Terms, report.Term{Number: 3, Expression: "alpha AND NOT beta",
-		Syntax: "advanced", Dates: request.Terms[0].Dates})
+		Syntax: "advanced", Dates: request.Terms[0].Dates},
+		report.Term{Number: 4, Expression: "alpha AND beta", Syntax: "advanced", Dates: request.Terms[0].Dates})
 	budget := report.NewBudget(8 << 20)
 	defer func() { _ = budget.Close() }()
 	selection := report.CoverageSelection{Configuration: "configured", ProfileFingerprint: selected.Fingerprint}
 	frame, err := s.MaterializeTermReportFrame(t.Context(), request, selection, budget, budget)
 	require.NoError(t, err)
-	// With no named profile each text is tested alone: one has alpha without beta.
-	require.Equal(t, []bool{true, true, true}, frame.Members[0].RawMatches)
+	// A file's own texts count together: each can hold only part of it.
+	require.Equal(t, []bool{true, true, false, true}, frame.Members[0].RawMatches)
 
 	request.Profile = "selected"
 	frame, err = s.MaterializeTermReportFrame(t.Context(), request, selection, budget, budget)
 	require.NoError(t, err)
-	require.Equal(t, []bool{true, false, true}, frame.Members[0].RawMatches)
+	require.Equal(t, []bool{true, false, true, false}, frame.Members[0].RawMatches)
 	require.Equal(t, selected.Fingerprint, frame.Texts[0].ProfileFingerprint)
+
+	// The second file has the same bytes and also a sender's text. A saved
+	// search that hides duplicates still counts only the first file.
+	sent := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
+		profile.Rendition.Name = "sent"
+	})
+	build := lexicalSearchBuild(s, sent, testSHA256([]byte("sent")), "alpha")
+	build.ProviderOperationID = "supplied-text-" + build.RenditionRequestFingerprint
+	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
+	for i, attachment := range []RenditionAttachmentRecord{
+		{BuildID: testSHA256([]byte("alpha")), Profile: selected}, {BuildID: build.ID, Profile: sent},
+	} {
+		attachment.ID, attachment.VaultID = testSHA256([]byte{byte(i)}), s.VaultID()
+		attachment.ContentVersionID, attachment.AttachedAt = versions[1], "2026-08-22T11:00:00.000000000Z"
+		require.NoError(t, publishAttachmentForTest(t, s, attachment))
+	}
+	_, err = s.CreateSavedQuery(t.Context(), "first", "", "query",
+		[]byte(`{"v":1,"text":"alpha","syntax":"advanced","mode":"lexical","filters":{"collapse_duplicates":true}}`))
+	require.NoError(t, err)
+	request.Profile, request.Terms = "", request.Terms[:1]
+	request.Terms[0].Expression, request.Terms[0].Syntax = "saved:first", "advanced"
+	frame, err = s.MaterializeTermReportFrame(t.Context(), request,
+		report.CoverageSelection{Configuration: "unconfigured"}, budget, budget)
+	require.NoError(t, err)
+	require.Len(t, frame.Members, 2)
+	require.Equal(t, []bool{true}, frame.Members[0].RawMatches)
+	require.Equal(t, []bool{false}, frame.Members[1].RawMatches)
 }
 
 func TestTermReportSharedChildJoinsExactVersionFamily(t *testing.T) {

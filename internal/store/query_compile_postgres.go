@@ -28,20 +28,19 @@ func (c queryCompiler) postgresDocumentContentPredicate(query compiledQueryFragm
 	args = append(args, generation, profile, profile)
 	args = append(args, query.args...)
 	args = append(args, generation)
-	tested, matched := c.renditionMatchColumns()
 	return compiledQueryFragment{
 		sql: `(
 			(CAST(? AS text)='' AND cv.blob_hash IN (
 				SELECT t.blob_hash FROM extracted_text t WHERE t.status='ok' AND t.search_vector @@ (` + query.sql + `)
 			) AND EXISTS (SELECT 1 FROM text_searchable_versions tsv WHERE tsv.version_id=cv.version_id))
-			OR (CAST(? AS text)<>'' AND ` + tested + ` IN (
-				SELECT ` + matched + ` FROM rendition_lexical_index li
+			OR (CAST(? AS text)<>'' AND cv.version_id IN (
+				SELECT a.content_version_id FROM rendition_lexical_index li
 				JOIN rendition_attachments a ON a.build_id=li.build_id
 				JOIN rendition_heads rh
 				  ON rh.content_version_id=a.content_version_id
 				 AND rh.profile_fingerprint=a.profile_fingerprint
 				 AND rh.attachment_id=a.attachment_id
-				WHERE (CAST(? AS text) IS NULL OR a.profile_fingerprint=?)
+				WHERE (CAST(? AS text) IS NULL OR a.profile_fingerprint=?)` + c.groupMatch() + `
 				  AND li.search_vector @@ (` + query.sql + `)
 				  AND EXISTS (
 					SELECT 1 FROM rendition_lexical_generation_builds gb

@@ -2,7 +2,6 @@ package store
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 )
 
@@ -11,22 +10,12 @@ import (
 // returned fragment and must be bound in the caller's read snapshot.
 // A nil profile searches all headed profiles; a nonnil profile binds content
 // predicates to that exact profile, including inside negation and saved queries.
-// A per-text query matches a version when one of its texts satisfies the whole
-// predicate by itself.
 func matchedPopulation(
 	compiled CompiledQuery, generationID string, profileFingerprint *string,
 ) (compiledQueryFragment, error) {
 	predicate, err := compiled.bind(generationID, profileFingerprint)
 	if err != nil {
 		return compiledQueryFragment{}, err
-	}
-	if compiled.perText {
-		texts := searchableTextJoin(generationID, compiled.postgres)
-		return compiledQueryFragment{
-			sql: `SELECT DISTINCT n.id AS node_id,cv.version_id AS content_version_id
-				FROM nodes n JOIN content_versions cv ON cv.node_id=n.id ` + texts.sql + ` WHERE ` + predicate.sql,
-			args: append(texts.args, predicate.args...), relations: predicate.relations,
-		}, nil
 	}
 	return selectCompiledPopulation(predicate, compiled.Query.Filters.CollapseDuplicates), nil
 }
@@ -53,29 +42,6 @@ func selectCompiledPopulation(predicate compiledQueryFragment, collapseDuplicate
 		) ranked_members WHERE duplicate_rank=1`,
 		args: predicate.args, relations: predicate.relations,
 	}
-}
-
-// searchableTextJoin adds one report_text row for each searchable text of cv
-// in the generation, or one empty row when it has none.
-func searchableTextJoin(generation any, postgres bool) compiledQueryFragment {
-	return compiledQueryFragment{
-		sql: `LEFT JOIN rendition_heads report_text ON report_text.content_version_id=cv.version_id
-			AND EXISTS (SELECT 1 FROM rendition_attachments ra
-				JOIN rendition_lexical_generation_builds gb ON gb.build_id=ra.build_id
-				WHERE ra.attachment_id=report_text.attachment_id AND gb.generation_id=?
-				AND ` + renditionHasSearchableTextSQL("ra.build_id", postgres) + `)`,
-		args: []any{generation},
-	}
-}
-
-// anyTextPredicate makes a per-text predicate true when any text of cv satisfies
-// it, keeping SQL's unknown when none does but one is unknown.
-func anyTextPredicate(nested compiledQueryFragment, postgres bool) compiledQueryFragment {
-	texts := searchableTextJoin(compiledGenerationArgument{}, postgres)
-	nested.sql = `(SELECT CASE MAX(CASE (` + nested.sql + `) WHEN TRUE THEN 2 WHEN FALSE THEN 0 ELSE 1 END)
-		WHEN 2 THEN TRUE WHEN 0 THEN FALSE END FROM (SELECT 1 AS one) one_file ` + texts.sql + `)`
-	nested.args = append(slices.Clone(nested.args), texts.args...)
-	return nested
 }
 
 // noEarlierDuplicateCopy tests, for the node n holding content cv, that no
