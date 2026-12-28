@@ -62,6 +62,8 @@ type documentSearchCLIOptions struct {
 	Agent             bool
 }
 
+var searchVault vaultFlags
+
 var searchCmd = &cobra.Command{
 	Example: `  docbank search invoice 2026 --agent
   docbank search merger plan --under /cases/acme --json
@@ -77,6 +79,16 @@ var searchCmd = &cobra.Command{
 		}
 		if searchAgent && searchJSON {
 			return usageError(errors.New("--agent and --json are mutually exclusive"))
+		}
+		if err := searchVault.validate(); err != nil {
+			return err
+		}
+		if searchVault.provider != "" {
+			for _, flag := range hostedSearchFlags {
+				if cmd.Flags().Changed(flag) {
+					return usageError(fmt.Errorf("--%s searches only the vault on this computer; remove it or --provider", flag))
+				}
+			}
 		}
 		if searchAsOf != "" {
 			if err := document.ValidateDate(searchAsOf); err != nil {
@@ -176,6 +188,13 @@ var searchCmd = &cobra.Command{
 			if err != nil {
 				return err
 			}
+		}
+		if searchVault.provider != "" {
+			return runHostedSearch(cmd, strings.Join(args, " "), daemonconn.SearchOptions{
+				PDFFilter: searchPDFFilter, SourcePresent: searchSourcePresent, Fuzzy: searchFuzzy,
+				MIMEType: mimeType, ModifiedSince: modifiedSince, ModifiedBefore: modifiedBefore,
+				UnderNodeID: underSelector.id, UnderPath: underSelector.path,
+			})
 		}
 		c, err := ensureReadyVault(cmd.Context(), cmd)
 		if err != nil {
@@ -312,6 +331,30 @@ var searchCmd = &cobra.Command{
 		}
 		return writeSearchReport(cmd, rep, tagName, underPath)
 	},
+}
+
+func runHostedSearch(cmd *cobra.Command, query string, opts daemonconn.SearchOptions) error {
+	c, err := searchVault.connect(cmd.Context())
+	if err != nil {
+		return err
+	}
+	return searchHostedVault(cmd, c, query, searchLimit, opts)
+}
+
+// searchHostedVault searches a hosted vault's names and text. The query stays out
+// of this computer's record of searches that found nothing.
+func searchHostedVault(cmd *cobra.Command, c *daemonconn.Connection, query string, limit int, opts daemonconn.SearchOptions) error {
+	rep, err := c.SearchWithOptions(cmd.Context(), query, limit, opts)
+	if err != nil {
+		return err
+	}
+	if searchJSON {
+		return writeCLIJSON(cmd.OutOrStdout(), lexicalSearchJSON{SearchReport: rep})
+	}
+	if searchAgent {
+		return writeLexicalSearchAgent(cmd, query, rep, automaticSearchOutcome{})
+	}
+	return writeSearchReport(cmd, rep, "", opts.UnderPath)
 }
 
 func writeSearchReport(cmd *cobra.Command, rep api.SearchReport, tagName, underPath string) error {
@@ -717,11 +760,12 @@ func writeFolderSearchHits(cmd *cobra.Command, folders []api.SearchHit, separate
 }
 
 func init() {
+	searchVault.register(searchCmd)
 	searchCmd.Flags().StringVar(&searchPDFFilter, "pdf-filter", "", "e.g. pdf_has_javascript:true")
 	searchCmd.Flags().BoolVar(&searchSourcePresent, "source-present", false, "exclude files whose watched source is missing")
 	searchCmd.Flags().StringVar(&searchAsOf, "as-of", "", "evaluate validity on YYYY-MM-DD")
-	searchCmd.Flags().StringVar(&searchSimilarTo, "similar-to", "", "find files similar to stored embedding of id:N or /path")
-	searchCmd.Flags().StringVar(&searchVersion, "version", "", "exact current source version for --similar-to")
+	searchCmd.Flags().StringVar(&searchSimilarTo, "similar-to", "", "find files similar to id:N or /path")
+	searchCmd.Flags().StringVar(&searchVersion, "version", "", "source version for --similar-to")
 	searchCmd.Flags().IntVar(&searchLimit, "limit", defaultSearchLimit,
 		"maximum results (1-1000)")
 	searchCmd.Flags().StringVar(&searchTag, "tag", "",
@@ -737,17 +781,17 @@ func init() {
 	searchCmd.Flags().StringVar(&searchMode, "mode", "",
 		"lexical, semantic, hybrid, or auto")
 	searchCmd.Flags().StringVar(&searchProfile, "profile", "",
-		"executable processing profile for --mode search")
+		"processing profile for --mode search")
 	searchCmd.Flags().StringVar(&searchBinding, "binding", "",
 		"embedding binding for semantic or hybrid search")
 	searchCmd.Flags().StringSliceVar(&searchSourceVersions, "source-version", nil,
-		"search only these document version UUIDs (repeatable)")
+		"search only these version UUIDs (repeatable)")
 	searchCmd.Flags().BoolVar(&searchExplain, "explain", false,
-		"show bounded retrieval stages (no raw vectors)")
+		"show bounded retrieval stages")
 	searchCmd.Flags().BoolVar(&searchRerank, "rerank", false,
-		"rerank source-fenced processing search results")
-	searchCmd.Flags().BoolVar(&searchAgent, "agent", false, "print concise agent-readable text")
-	searchCmd.Flags().BoolVar(&searchFuzzy, "fuzzy", false, "append bounded ASCII name/path typo matches (max 1 typo)")
+		"rerank processing search results")
+	searchCmd.Flags().BoolVar(&searchAgent, "agent", false, "print agent-readable text")
+	searchCmd.Flags().BoolVar(&searchFuzzy, "fuzzy", false, "append ASCII name/path typo matches (max 1 typo)")
 	searchCmd.Flags().BoolVar(&searchJSON, "json", false, "print JSON to stdout")
 	rootCmd.AddCommand(searchCmd)
 }

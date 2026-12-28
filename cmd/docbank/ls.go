@@ -7,7 +7,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/daemonconn"
 )
 
 var lsJSON bool
@@ -16,6 +15,8 @@ type directoryListing struct {
 	Directory api.Node   `json:"directory"`
 	Items     []api.Node `json:"items"`
 }
+
+var lsVault vaultFlags
 
 var lsCmd = &cobra.Command{
 	Example: `  docbank document list
@@ -33,7 +34,7 @@ var lsCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
+		c, err := lsVault.connect(cmd.Context())
 		if err != nil {
 			return err
 		}
@@ -67,5 +68,6 @@ var lsCmd = &cobra.Command{
 
 func init() {
 	lsCmd.Flags().BoolVar(&lsJSON, "json", false, "print JSON to stdout")
+	lsVault.register(lsCmd)
 	registerGroupedCommand(documentCmd, lsCmd, "list")
 }

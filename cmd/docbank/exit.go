@@ -155,6 +155,9 @@ func commandErrorHint(cmd *cobra.Command, err error, code int, started bool) str
 	if !started && strings.Contains(err.Error(), "\nDid you mean") {
 		return ""
 	}
+	if facts, ok := daemonconn.ExtractProblemFacts(err); ok && facts.ApprovalURL != "" {
+		return "hint: approve this computer at " + facts.ApprovalURL + ", then run the command again"
+	}
 	path := canonicalCommandPath(cmd)
 	help := fmt.Sprintf("run %q for flags and examples", path+" --help")
 	switch problem, _ := daemonconn.ProblemCode(err); problem {
