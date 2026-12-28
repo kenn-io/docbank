@@ -241,10 +241,6 @@ func (d *decoder) parseEntity(path string, parent *string, sibling, depth int, m
 		d.stop(document.EmailDiagnosticPartCountLimit, document.EmailOperationStructure, path, int64(d.limits.Parts), int64(len(d.parts)+1))
 		return nil
 	}
-	if depth > d.limits.Depth {
-		d.stop(document.EmailDiagnosticDepthLimit, document.EmailOperationStructure, path, int64(d.limits.Depth), int64(depth))
-		return nil
-	}
 	var block parsedHeaderBlock
 	var err error
 	if provided != nil {
@@ -424,6 +420,10 @@ func (d *decoder) parseEntity(path string, parent *string, sibling, depth int, m
 		return nil
 	}
 	if mediaType == "message/rfc822" {
+		if depth >= d.limits.Depth {
+			d.stop(document.EmailDiagnosticDepthLimit, document.EmailOperationStructure, path, int64(d.limits.Depth), int64(depth+1))
+			return nil
+		}
 		nestedPath := path + ".1"
 		parentPath := path
 		file, openErr := d.spool.openRegular(payloadName)
@@ -515,24 +515,26 @@ func (d *decoder) parseMultipart(parentPath string, depth int, messagePath, payl
 	for next := 1; ; next++ {
 		currentPath := parentPath + "." + strconv.Itoa(next)
 		part, nextErr := reader.NextRawPart()
-		// The standard parser also returns EOF from an unfinished header.
-		// A new opening delimiter distinguishes that refusal from the final boundary.
-		if nextErr == io.EOF && input.headerStart <= lastBodyStart {
+		// EOF after an opening delimiter means an unfinished header.
+		switch {
+		case nextErr == io.EOF && input.headerStart <= lastBodyStart:
 			return nil
-		}
-		if nextErr != nil {
-			if hasOperationalFailure(nextErr) {
-				return fmt.Errorf("read email MIME part: %w", nextErr)
-			}
+		case hasOperationalFailure(nextErr):
+			return fmt.Errorf("read email MIME part: %w", nextErr)
+		case depth >= d.limits.Depth && (nextErr == nil || input.headerStart > lastBodyStart):
+			d.stop(document.EmailDiagnosticDepthLimit, document.EmailOperationStructure, parentPath, int64(d.limits.Depth), int64(depth+1))
+			return nil
+		case nextErr != nil:
 			code := document.EmailDiagnosticBoundaryInvalid
 			if errors.Is(nextErr, io.EOF) || errors.Is(nextErr, io.ErrUnexpectedEOF) {
 				code = document.EmailDiagnosticBoundaryUnclosed
 			}
+			if depth >= d.limits.Depth {
+				currentPath = parentPath
+			}
 			d.stop(code, document.EmailOperationStructure, currentPath, 0, 0)
 			return nil
 		}
-		// NextRawPart has consumed exactly the header block: multipartInput
-		// ends every read at a line boundary so it cannot read ahead into the body.
 		lastBodyStart = input.offset
 		headers := bufio.NewReader(io.NewSectionReader(file, input.headerStart, input.offset-input.headerStart))
 		block, headerErr := readHeaderBlock(d.ctx, headers, d.limits.HeaderBytes, d.limits.HeaderFields, &d.headerBytes, d.limits.AggregateHeaderBytes, &d.headerFields, d.limits.AggregateHeaderFields)
@@ -542,11 +544,8 @@ func (d *decoder) parseMultipart(parentPath string, depth int, messagePath, payl
 		if headerErr != nil {
 			return headerErr
 		}
-		if err = d.parseEntity(currentPath, &parentPath, next, depth+1, messagePath, multipartPayload{part}, &block); err != nil {
+		if err = d.parseEntity(currentPath, &parentPath, next, depth+1, messagePath, multipartPayload{part}, &block); err != nil || d.termination != nil {
 			return err
-		}
-		if d.termination != nil {
-			return nil
 		}
 	}
 }

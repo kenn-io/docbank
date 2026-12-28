@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/docbank/cmd/docbank/internal/exportlist"
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/canonical"
@@ -304,7 +305,7 @@ func init() {
 	exportDownloadCmd.Flags().BoolVar(
 		&exportOverwrite, "overwrite", false, "replace an existing destination after verification",
 	)
-	exportCmd.AddCommand(exportPreviewCmd, exportStartCmd, exportStatusCmd,
+	exportCmd.AddCommand(exportPreviewCmd, exportStartCmd, exportlist.NewCommand(&exportJSON), exportStatusCmd,
 		exportCancelCmd, exportDownloadCmd, exportReleaseCmd,
 		newExportShowPlanCommand(), newExportProblemsCommand())
 	rootCmd.AddCommand(exportCmd)

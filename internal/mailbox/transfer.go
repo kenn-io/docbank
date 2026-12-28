@@ -69,10 +69,15 @@ func (s *Service) transferSource(ctx context.Context, owner string, run store.In
 	if err != nil {
 		return store.MailboxTransferReceipt{}, err
 	}
-	// A message cut off before its closing boundary keeps the parts that
-	// arrived, so it is imported with a partial inventory.
-	if inventory := decoded.Evidence.Inventory; inventory == nil || inventory.State != document.EmailInventoryComplete &&
-		(inventory.Termination.Code != document.EmailDiagnosticBoundaryUnclosed || len(inventory.Parts) < 2) {
+	// Mailbox jobs can retain a deep forward with the parts decoded before
+	// the depth limit. Direct transfers still reject over-limit messages.
+	inventory := decoded.Evidence.Inventory
+	usable := inventory != nil && inventory.State == document.EmailInventoryComplete
+	if inventory != nil && inventory.Termination != nil && len(inventory.Parts) >= 2 {
+		code := inventory.Termination.Code
+		usable = code == document.EmailDiagnosticBoundaryUnclosed || commit != nil && code == document.EmailDiagnosticDepthLimit
+	}
+	if !usable {
 		return store.MailboxTransferReceipt{}, fmt.Errorf("%w: malformed or over-limit MIME inventory", ErrRejected)
 	}
 	if location != nil {
@@ -83,7 +88,7 @@ func (s *Service) transferSource(ctx context.Context, owner string, run store.In
 		location.Labels = labels
 		if commit != nil {
 			commit.occurrence.Location = *location
-			commit.occurrence.Reason = note
+			commit.occurrence.Reason = occurrenceReason(inventory.Termination, note)
 		}
 	}
 	canonical, _, err := document.MarshalEmailV1(decoded.Evidence)
@@ -176,6 +181,17 @@ func (s *Service) recordBlob(ctx context.Context, wr blob.WriteReceipt, hash str
 		return store.ErrMailboxConflict
 	}
 	return nil
+}
+
+func occurrenceReason(termination *document.EmailTerminationV1, labelNote string) string {
+	if termination == nil || termination.Code != document.EmailDiagnosticDepthLimit {
+		return labelNote
+	}
+	const warning = "message nested too deep to open fully, so parts from that point on, including ordinary attachments, may not be saved separately (the original message is kept whole)"
+	if labelNote != "" {
+		return warning + "; " + labelNote
+	}
+	return warning
 }
 
 // messageLabels returns the Gmail labels to keep, and a note for the receipt

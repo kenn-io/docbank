@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -16,6 +15,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/kit/tui/termtext"
 )
 
@@ -79,7 +79,7 @@ Exit 1 if any file failed (each failure is listed).`,
 				return usageError(fmt.Errorf(
 					"ingest source path %s is not valid UTF-8", strconv.QuoteToASCII(a)))
 			}
-			p, err := filepath.Abs(a)
+			p, err := home.AbsolutePath(a)
 			if err != nil {
 				return fmt.Errorf("resolving %q: %w", a, err)
 			}
