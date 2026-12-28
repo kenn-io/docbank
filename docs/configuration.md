@@ -790,22 +790,45 @@ another model for photos, including one supplied by an app that manages Docbank.
 Settings uses the first GLM-OCR PDF processing profile by name with a runtime
 and no embeddings or reranking. Otherwise, Docbank uses the photo reader.
 
+Choose one server below. Set `DOCBANK_SCAN_KEY` in the Docbank daemon's
+environment and use the same secret for the server. Save both settings where
+each service can read its key after a restart, including when another app
+starts Docbank.
+
+#### Run Kennembed
+
+Download [Kennembed](https://github.com/kenn-io/kennembed/releases) and set
+`KENNEMBED_API_KEY` in its environment. Without a GPU, give Kennembed four
+CPU cores: create `~/.kenn/embeddings` if needed, write `4` to
+`~/.kenn/embeddings/cpu-cores`, and restart Kennembed if it's running.
+Kennembed reads this shared file even with a separate `--data-dir`.
+
+Give the server its own data directory and a fixed loopback port. Download
+the model first because the 1.4 GB download can outlast the ten-minute
+timeout for one page.
+
+```sh
+kennembed --data-dir "$HOME/.local/share/scan-reader" --resolve-model ggml-org/GLM-OCR-GGUF:Q8_0
+kennembed --data-dir "$HOME/.local/share/scan-reader" --listen 127.0.0.1:18999
+```
+
+At typical page speeds, a 20-page scan takes about 38 minutes on four CPU
+cores, four minutes on an Apple M4, or one minute on an RTX 5050. Dense pages
+can take longer.
+
+#### Alternatively, run llama.cpp
+
 Install [llama.cpp](https://github.com/ggml-org/llama.cpp#quick-start)
-build b13435 or later. [Download and verify the model and projector](document-understanding.md#run-glm-ocr-with-llamacpp),
-then run the command below from the directory containing both files.
-
-Set `LLAMA_API_KEY` for `llama-server` and `DOCBANK_SCAN_KEY` for the Docbank
-daemon to the same secret. Save both variables where each service can read its
-key after a restart, including when another app starts Docbank.
-
-Without a GPU, give the reader four CPU cores with `--threads 4`. For GPU
-acceleration, replace `-ngl 0` with `-ngl 99`. A 20-page scan can take about
-38 minutes on four CPU cores, four minutes on an Apple M4, or one minute on
-an RTX 5050. Dense pages can take longer.
+build b13435 or later and set `LLAMA_API_KEY` in its environment.
+[Download and verify the model and projector](document-understanding.md#run-glm-ocr-with-llamacpp),
+then run this command from the directory containing both files. For GPU
+acceleration, replace `-ngl 0` with `-ngl 99`.
 
 ```sh
 llama-server -m GLM-OCR-Q8_0.gguf --mmproj mmproj-GLM-OCR-Q8_0.gguf --alias ggml-org/GLM-OCR-GGUF:Q8_0 --host 127.0.0.1 --port 18999 -np 1 -c 8192 -ngl 0 --threads 4
 ```
+
+#### Configure Docbank
 
 Wait for the server to load the model and leave it running.
 In another terminal, compute the two fingerprints for the profile below.
