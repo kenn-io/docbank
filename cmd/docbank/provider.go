@@ -67,7 +67,7 @@ var providerConfigureCmd = &cobra.Command{
 Docbank saves the connection only when the helper answers with your vaults,
 and keeps other providers and this installation's ID. For a service whose
 certificate this computer does not trust, add "certificate" with its PEM text.
-Docbank then accepts only that certificate from "origin".`,
+Docbank then accepts only that certificate, or one it signed, from "origin".`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		var input providerConfiguration
