@@ -26,6 +26,7 @@ function prepared(letters: ReturnType<typeof place>) {
       },
     ],
     map: {
+      gaps: [] as unknown[],
       text: letters.map((l) => l.char).join(""),
       atoms: letters.map((l, i) => ({
         span: { start: i, end: i + 1 },
@@ -51,6 +52,20 @@ it("accepts only letters that a rectangle on the screen would also cover on the 
   expect(lettersLineUp(server, 0, page, place(text, 5)), "a narrower font").toBe(false);
   expect(lettersLineUp(server, 0, page, place(text, 6, 6)), "one letter further").toBe(false);
   expect(lettersLineUp(server, 0, page, []), "no text on the screen").toBe(false);
-  const unpaired = place(text, 6).map((l) => ({ ...l, char: undefined }));
+  const unpaired = place(text, 6)
+    .filter((l) => l.char !== " ")
+    .map((l) => ({ ...l, char: undefined }));
   expect(lettersLineUp(server, 0, page, unpaired)).toBe(true);
+
+  // Repeated letters must not vouch for each other.
+  const same = prepared(place("AAAAAAAAA", 6));
+  expect(lettersLineUp(same, 0, page, place("AAAAAAAAA", 6))).toBe(true);
+  expect(lettersLineUp(same, 0, page, place("AAAAAAAAA", 7)), "a wider font").toBe(false);
+  expect(lettersLineUp(same, 0, page, place("AAAAAAAAAA", 6)), "a letter too many").toBe(false);
+  const cropped = [...place("AAAAAAAAA", 6), ...place("A", 6, 70), ...place("A", 6, -5)];
+  expect(lettersLineUp(same, 0, page, cropped), "letters outside the page").toBe(true);
+  same.map.gaps = [
+    { anchor: 9, box: { ...same.map.atoms[8]!.boxes[0]!, x0: 54 * unit, x1: 60 * unit } },
+  ];
+  expect(lettersLineUp(same, 0, page, place("AAAAAAAAAA", 6)), "a coverage gap").toBe(true);
 });

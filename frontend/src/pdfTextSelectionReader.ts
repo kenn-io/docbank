@@ -25,13 +25,12 @@ export async function readPageLetters(
     .toPromise();
   const chars = Array.from(text);
   return runs.flatMap((run) =>
-    run.glyphs.map(({ x, y, width, height }, i) => ({
-      char: chars.length === count ? chars[run.charStart + i] : undefined,
-      x,
-      y,
-      width,
-      height,
-    })),
+    run.glyphs.flatMap(({ x, y, width, height, flags }, i) => {
+      // The flags mark spaces and characters without a shape.
+      if (flags) return [];
+      const char = chars.length === count ? chars[run.charStart + i] : undefined;
+      return [{ char, x, y, width, height }];
+    }),
   );
 }
 
