@@ -1860,9 +1860,9 @@ SHA-256, and `--max-bytes` accepts 1 to 67,108,864 with a default of
 exit nonzero. The output includes the
 [Markdown envelope and body-relative navigation](architecture/document-derivatives.md#sanitized-markdown-contract).
 
-`window` reads bounded Markdown from the current version. It selects the one
-active rendition with readable text, or asks you to choose when several have
-text, and you can pin the selection with `--version`, `--profile`, and
+`window` reads bounded Markdown from the current version. It prefers supplied scan or photo text.
+Otherwise, it asks you to choose when several renditions have text.
+You can pin the selection with `--version`, `--profile`, and
 `--attachment`. A rendition whose profile is no longer configured is identified
 by fingerprint. `window` prints a pinned continuation command and does not
 verify the complete artifact. See

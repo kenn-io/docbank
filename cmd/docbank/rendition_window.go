@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/querystore"
 )
 
@@ -29,7 +30,7 @@ func newRenditionWindowCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Example: `  docbank rendition window id:12
   docbank rendition window id:12 --version <version-uuid> --profile <profile>`,
-		Long: `Reads the current version and selects its readable profile by default.
+		Long: `Reads the current version, preferring supplied scan or photo text.
 Prints a continuation command when more text remains.`,
 		Use:   "window <path-or-id>",
 		Short: "Read a bounded slice of a document's derived text",
@@ -37,7 +38,7 @@ Prints a continuation command when more text remains.`,
 	var options renditionWindowOptions
 	var version string
 	cmd.Flags().StringVar(&version, "version", "", "current content-version UUID (default: current version)")
-	cmd.Flags().StringVar(&options.profile, "profile", "", "processing profile (default: unique readable rendition)")
+	cmd.Flags().StringVar(&options.profile, "profile", "", "processing profile (default: supplied text, then the only readable rendition)")
 	cmd.Flags().StringVar(&options.attachment, "attachment", "", "pin an active rendition attachment")
 	cmd.Flags().IntVar(&options.offset, "offset", 0, "unicode character offset (0–2147483647)")
 	cmd.Flags().IntVar(&options.maxChars, "max-chars", 8000, "maximum characters to read (1–16000)")
@@ -111,6 +112,13 @@ func runRenditionWindow(
 	}
 	if profiles == nil {
 		return errors.New("daemon returned an invalid processing profile list")
+	}
+	supplied, err := processing.SuppliedDocumentFingerprint(node.MimeType)
+	if err != nil {
+		return err
+	}
+	if supplied != "" {
+		*profiles = append(*profiles, api.ProcessingProfileSummary{Name: processing.SuppliedDocumentProfileName, Fingerprint: supplied, Rendition: true})
 	}
 	var profile string
 	attachment, build := options.attachment, ""
@@ -202,6 +210,8 @@ func selectWindowProfile(ctx context.Context, c *daemonconn.Connection, node api
 			return selected, errors.New("daemon returned an invalid rendition text receipt")
 		} else if receipt.State != apiclient.Ready {
 			continue
+		} else if receipt.SuppliedBy != nil {
+			return rendition, nil
 		}
 		name := windowProfileName(profiles, fingerprint)
 		if name == fingerprint {

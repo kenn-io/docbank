@@ -426,3 +426,16 @@ it("unfences supplied scan text without interpreting its markup", async () => {
     readArtifact(renditionArtifact("```\n" + text + "\n```"), "supplied-text.in-process-v1"),
   ).resolves.toBe(text);
 });
+
+it("keeps the saved attachment for a configured reader named supplied-text", async () => {
+  const name = "supplied-text";
+  const reply = receipt({
+    profile: { name, configuration: "configured", fingerprint: observation.profileFingerprint },
+  });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(reply));
+  const resolve = () =>
+    resolveRenditionText("session", source, 9, name, observation, new AbortController().signal);
+  await expect(resolve()).resolves.toMatchObject({ state: "ready" });
+  reply.attachment_id = "1".repeat(64);
+  await expect(resolve()).rejects.toThrow("rendition identities do not match");
+});

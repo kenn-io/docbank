@@ -88,6 +88,9 @@ func TestSupplyDocumentText(t *testing.T) {
 			r = resolveText(t, ts, node, &r, false)
 			require.Equal(t, second, r.AttachmentID)
 			require.Equal(t, new("adobe-scan"), r.SuppliedBy)
+			exact := resolveText(t, ts, node, &r, true)
+			require.Equal(t, second, exact.AttachmentID)
+			require.Equal(t, r.SuppliedBy, exact.SuppliedBy)
 		})
 	}
 }

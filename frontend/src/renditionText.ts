@@ -125,15 +125,16 @@ function string(value: unknown, field: string): string {
   return value;
 }
 
-const suppliedProfiles = new Set(["supplied-transcript", "supplied-captions", "supplied-text"]);
+const suppliedProfiles = new Set(["supplied-transcript", "supplied-captions"]);
 
 // A saved result that recorded no rendition may get supplied recording text or unnamed PDF text.
 function pinnedObservation(
   observed: RenditionObservation | undefined,
   profileName: string,
   substituted: boolean,
+  supplied: boolean,
 ): RenditionObservation | undefined {
-  if (profileName === "supplied-text") return undefined;
+  if (supplied) return undefined;
   const recorded = observed?.attachmentID || observed?.buildID;
   return !recorded && (substituted || suppliedProfiles.has(profileName)) ? undefined : observed;
 }
@@ -230,10 +231,15 @@ export async function resolveRenditionText(
     parseMediaType(source.mimeType) === "application/pdf" &&
     configuration === "configured" &&
     fingerprint !== observed?.profileFingerprint;
-  const pinned = pinnedObservation(observed, name, substituted);
+  const suppliedBy =
+    raw.supplied_by === undefined ? undefined : string(raw.supplied_by, "supplied_by");
+  const pinned = pinnedObservation(observed, name, substituted, suppliedBy !== undefined);
   if (
     !configurations.has(configuration) ||
-    (profileName && name !== profileName && !suppliedProfiles.has(name)) ||
+    (profileName &&
+      name !== profileName &&
+      suppliedBy === undefined &&
+      !suppliedProfiles.has(name)) ||
     (fingerprint !== "" && !sha.test(fingerprint)) ||
     changedProfile(pinned, configuration, fingerprint)
   ) {
@@ -282,7 +288,6 @@ export async function resolveRenditionText(
     };
   }
   const details = { generationID, attachmentID, buildID, pagesWithoutText, pageCoverage };
-  const suppliedBy = name === "supplied-text" ? string(raw.supplied_by, "supplied_by") : undefined;
   return {
     state,
     profile: { name, configuration, fingerprint },

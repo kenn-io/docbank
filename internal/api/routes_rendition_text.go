@@ -261,17 +261,18 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 	var selection collectionProfileSelection
 	var scanned string
 	var supplied bool
-	if !request.ExactRendition && d.Processing != nil {
-		fingerprint, err := processing.SuppliedDocumentFingerprint(sourceView.Version.MimeType)
+	var suppliedFingerprint string
+	if d.Processing != nil {
+		suppliedFingerprint, err = processing.SuppliedDocumentFingerprint(sourceView.Version.MimeType)
 		if err != nil {
 			return renditionTextReceipt{}, FromStoreError(err)
 		}
-		if fingerprint != "" {
-			_, err = d.Store.ActiveRenditionMetadata(ctx, sourceView.Version.ID, fingerprint)
+		if !request.ExactRendition && suppliedFingerprint != "" {
+			_, err = d.Store.ActiveRenditionMetadata(ctx, sourceView.Version.ID, suppliedFingerprint)
 			if err == nil {
 				supplied = true
 				request.Observed = nil
-				selection = selection.configured(processing.SuppliedDocumentProfileName, fingerprint)
+				selection = selection.configured(processing.SuppliedDocumentProfileName, suppliedFingerprint)
 			} else if !errors.Is(err, corestore.ErrNotFound) {
 				return renditionTextReceipt{}, FromStoreError(err)
 			}
@@ -359,7 +360,7 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		return renditionTextReceipt{}, NewError(http.StatusRequestEntityTooLarge, "rendition_text_too_large",
 			"The verified text rendition exceeds the browser text limit.")
 	}
-	if supplied {
+	if suppliedFingerprint != "" && profile.Fingerprint == suppliedFingerprint {
 		receipt.SuppliedBy, err = d.Processing.SuppliedDocumentProvider(ctx, view.Rendition.Build)
 		if err != nil {
 			return renditionTextReceipt{}, NewError(http.StatusInternalServerError, "rendition_text_corrupt", "Cannot verify the source of the supplied text.")

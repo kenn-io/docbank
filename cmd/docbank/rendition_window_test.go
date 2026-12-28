@@ -212,13 +212,15 @@ func TestRenditionWindowOutput(t *testing.T) {
 
 func TestRenditionWindowProfileSelection(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		states  map[string]string
-		unnamed string
-		want    string
-		code    int
-		wantErr []string
+		name     string
+		states   map[string]string
+		unnamed  string
+		supplied string
+		want     string
+		code     int
+		wantErr  []string
 	}{
+		{name: "prefer imported text", states: map[string]string{"alpha": "ready", "zeta": "ready"}, supplied: "alpha", want: "alpha"},
 		{name: "empty skipped", states: map[string]string{"alpha": "verified_empty", "zeta": "ready"}, want: "zeta"},
 		{name: "none", states: map[string]string{"alpha": "verified_empty"}, code: exitNotFound, wantErr: []string{"no readable rendition is currently available"}},
 		{name: "too large", states: map[string]string{"zeta": "rendition_text_too_large"}, want: "zeta"},
@@ -275,6 +277,9 @@ func TestRenditionWindowProfileSelection(t *testing.T) {
 							Source:       apiclient.RenditionTextSource{NodeID: 42, Revision: 1, VersionID: processingTestVersionID, BlobHash: modelruntimetest.SHA256Hex("source"), Size: 100, MediaType: "application/pdf"},
 							Profile:      apiclient.RenditionTextProfile{Name: name, Configuration: apiclient.RenditionTextProfileConfigurationConfigured, Fingerprint: request.Observed.ProfileFingerprint},
 							AttachmentID: request.Observed.AttachmentID, BuildID: request.Observed.BuildID,
+						}
+						if name == tc.supplied {
+							receipt.SuppliedBy = new("scanner")
 						}
 						if state == "ready" {
 							receipt.Artifact = &apiclient.RenditionTextArtifact{ID: "artifact_" + modelruntimetest.SHA256Hex("artifact"), Sha256: modelruntimetest.SHA256Hex("artifact"), Size: 9, MediaType: "text/markdown; charset=utf-8"}

@@ -78,6 +78,12 @@ func TestMediaImportText(t *testing.T) {
 	require.NoError(t, err, out)
 	require.Contains(t, out, "attachment_id")
 	require.Contains(t, out, "version_id")
+	for _, flags := range [][]string{nil, {"--profile", "supplied-text"}} {
+		window, err := runCLI(t, append([]string{"rendition", "window", "/scan.pdf"}, flags...)...)
+		require.NoError(t, err, window)
+		require.Contains(t, window, `profile: "supplied-text"`)
+		require.Contains(t, window, "Pet deposit")
+	}
 	for _, flags := range [][]string{{"--provider", "claude"}, {"--file", text}} {
 		_, err = runCLI(t, append([]string{"media", "import-text", "/scan.pdf"}, flags...)...)
 		require.ErrorContains(t, err, "requires --file and --provider")
