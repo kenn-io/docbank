@@ -246,6 +246,8 @@ that connection and keeps the others.
 
 ## Remove a connection
 
+Not in the latest release yet
+
 ```sh
 docbank provider remove work
 ```

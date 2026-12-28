@@ -2037,9 +2037,14 @@ the [MCP setup guide](usage/mcp.md#start-the-server).
 ```
 docbank provider configure [--json]
 docbank provider list [--json]
-docbank provider remove <name>
 docbank provider vaults <name> [--json]
 docbank provider access <name> <vault> [--actions read|upload|read,upload] [--wait <duration>] [--json]
+```
+
+Not in the latest release yet
+
+```
+docbank provider remove <name>
 ```
 
 Connect Docbank to a service that hosts vaults for you and check which vaults
