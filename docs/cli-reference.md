@@ -2418,6 +2418,8 @@ configured watched inboxes add `watch:<name>` tasks. See
 
 Supply searchable text for the current version of a PDF or image:
 
+Not in the latest release yet
+
 ```sh
 docbank media import-text /Leases/scan.pdf --file lease.txt --provider claude
 ```

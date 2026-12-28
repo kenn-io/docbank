@@ -294,6 +294,8 @@ reading it again can bill you again.
 If another tool has already read a PDF or image in the vault, save its text
 as UTF-8 and name the tool when you import it. You don't need to set up a reader.
 
+Not in the latest release yet
+
 ```sh
 docbank media import-text /Leases/scan.pdf --file lease.txt --provider claude
 ```
