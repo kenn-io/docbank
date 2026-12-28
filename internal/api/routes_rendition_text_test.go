@@ -722,28 +722,26 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	assert.Equal(t, []string{pagesName, "ready"}, []string{name, state})
 	photo := createStoredFile(t, s, s.RootID(), "photo.jpg", string(mediatest.JPEG(128, 128, color.White)), "image/jpeg")
 	process(photo, "understanding")
-	for _, node := range []corestore.Node{scanned, photo} {
-		var reader apiclient.RenditionTextReceipt
-		if node.ID == photo.ID {
-			reader = doJSON[apiclient.RenditionTextReceipt](t, ts, http.MethodPost, "/api/v1/renditions/text", nil, map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size, "profile": "understanding"}, http.StatusOK)
-		} else {
-			reader = resolveText(t, ts, node, nil, false)
-		}
+	for _, tc := range []struct {
+		node    corestore.Node
+		profile string
+	}{{scanned, ""}, {photo, "understanding"}} {
+		node := tc.node
+		reader := resolveText(t, ts, node, tc.profile, nil, false)
 		require.Nil(t, reader.SuppliedBy)
 		require.Contains(t, readText(t, ts, node, reader), "LEASE AGREEMENT")
 		supplied := supplyText(t, ts, node, "scanner", "Pet deposit")
 		for _, pin := range []*apiclient.RenditionTextReceipt{nil, &reader} {
-			selected := resolveText(t, ts, node, pin, false)
+			selected := resolveText(t, ts, node, tc.profile, pin, false)
 			require.Equal(t, supplied, selected.AttachmentID)
 			require.Equal(t, new("scanner"), selected.SuppliedBy)
 		}
-		exact := resolveText(t, ts, node, &reader, true)
+		exact := resolveText(t, ts, node, "", &reader, true)
 		require.Equal(t, reader.AttachmentID, exact.AttachmentID)
 		require.Contains(t, readText(t, ts, node, exact), "LEASE AGREEMENT")
 		require.Contains(t, searchTextIDs(t, ts, "lease agreement"), node.ID)
 		require.Contains(t, searchTextIDs(t, ts, "pet deposit"), node.ID)
 	}
-
 }
 
 func TestRenditionTextHTTPReadsPDFTextWithASecondReader(t *testing.T) {

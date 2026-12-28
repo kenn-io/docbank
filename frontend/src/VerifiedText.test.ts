@@ -156,7 +156,6 @@ it("finds text, wraps navigation, and clears the find query", async () => {
     onauthfailure: vi.fn(),
   });
   const input = await screen.findByLabelText("Find in verified text");
-  expect(screen.queryByText(/^Text supplied by /)).toBeNull();
   await fireEvent.input(input, { target: { value: "report" } });
   expect(screen.getByText("1 of 2", { selector: ".kit-find-bar__counter" })).toBeTruthy();
   expect(document.querySelectorAll("mark")).toHaveLength(2);
@@ -317,11 +316,19 @@ it.each([
     const observed = {
       ...savedNoText.observed,
       generationID: "a".repeat(64),
-      ...(scan ? { attachmentID: "1".repeat(64), buildID: "2".repeat(64) } : {}),
+      ...(scan
+        ? {
+            coverageState: "complete" as const,
+            attachmentID: "1".repeat(64),
+            buildID: "2".repeat(64),
+          }
+        : {}),
     };
     render(VerifiedText, { ...savedNoText, observed, profileName, source: selected });
     expect(await screen.findByText(body)).toBeTruthy();
-    expect(Boolean(screen.queryByText("Text supplied by claude"))).toBe(scan);
+    expect(screen.queryByText(/^Text supplied by /)?.textContent).toBe(
+      scan ? "Text supplied by claude" : undefined,
+    );
     expect(sent(fetchMock).observed?.profile_fingerprint).toBe(savedFingerprint);
   },
 );

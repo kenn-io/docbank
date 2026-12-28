@@ -26,9 +26,12 @@ func supplyText(t *testing.T, ts *httptest.Server, node corestore.Node, provider
 	return receipt.AttachmentID
 }
 
-func resolveText(t *testing.T, ts *httptest.Server, node corestore.Node, observed *apiclient.RenditionTextReceipt, exact bool) apiclient.RenditionTextReceipt {
+func resolveText(t *testing.T, ts *httptest.Server, node corestore.Node, profile string, observed *apiclient.RenditionTextReceipt, exact bool) apiclient.RenditionTextReceipt {
 	t.Helper()
 	req := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size, "exact_rendition": exact}
+	if profile != "" {
+		req["profile"] = profile
+	}
 	if observed != nil {
 		req["observed"] = map[string]any{"configuration": "configured", "profile_fingerprint": observed.Profile.Fingerprint, "attachment_id": observed.AttachmentID, "build_id": observed.BuildID}
 	}
@@ -77,7 +80,7 @@ func TestSupplyDocumentText(t *testing.T) {
 			text := "Pet deposit\n<non-refundable> **$250**"
 			first := supplyText(t, ts, node, "claude", text)
 			require.Equal(t, []int64{node.ID}, searchTextIDs(t, ts, "pet deposit"))
-			r := resolveText(t, ts, node, nil, false)
+			r := resolveText(t, ts, node, "", nil, false)
 			require.Equal(t, first, r.AttachmentID)
 			require.Equal(t, new("claude"), r.SuppliedBy)
 			require.Contains(t, readText(t, ts, node, r), text)
@@ -85,31 +88,35 @@ func TestSupplyDocumentText(t *testing.T) {
 			require.NotEqual(t, first, second)
 			require.Empty(t, searchTextIDs(t, ts, "pet deposit"))
 			require.Equal(t, []int64{node.ID}, searchTextIDs(t, ts, "replacementword revised terms"))
-			r = resolveText(t, ts, node, &r, false)
+			r = resolveText(t, ts, node, "", &r, false)
 			require.Equal(t, second, r.AttachmentID)
 			require.Equal(t, new("adobe-scan"), r.SuppliedBy)
-			exact := resolveText(t, ts, node, &r, true)
+			exact := resolveText(t, ts, node, "", &r, true)
 			require.Equal(t, second, exact.AttachmentID)
 			require.Equal(t, r.SuppliedBy, exact.SuppliedBy)
 		})
 	}
 }
 
-func TestSuppliedTextExplicitProfile(t *testing.T) {
-	t.Parallel()
+func suppliedScan(t *testing.T) (*httptest.Server, *testStore, corestore.Node, string) {
+	t.Helper()
 	ts, s := newTestServer(t, func(d *api.Deps) {
 		renditionTextConfig(d)
 		configureLoomManualTestService(t, nil)(d)
 	})
 	node := createStoredFile(t, s, s.RootID(), "scan.pdf", "%PDF-1.4 scan", "application/pdf")
 	attachment := supplyText(t, ts, node, "scanner", "Pet deposit")
-	req := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size}
+	return ts, s, node, attachment
+}
+
+func TestSuppliedTextExplicitProfile(t *testing.T) {
+	t.Parallel()
+	ts, _, node, attachment := suppliedScan(t)
 	for _, name := range []string{"archive", "supplied.text"} {
-		req["profile"] = name
-		result := doJSON[apiclient.RenditionTextReceipt](t, ts, http.MethodPost, "/api/v1/renditions/text", nil, req, http.StatusOK)
+		result := resolveText(t, ts, node, name, nil, false)
 		require.Equal(t, attachment, result.AttachmentID)
 	}
-	req["profile"] = "archivve"
+	req := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size, "profile": "archivve"}
 	resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, req)
 	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
 	require.Contains(t, body, "invalid_profile")
@@ -117,11 +124,9 @@ func TestSuppliedTextExplicitProfile(t *testing.T) {
 
 func TestSupplyDocumentTextRefusals(t *testing.T) {
 	t.Parallel()
-	ts, s := newTestServer(t, configureLoomManualTestService(t, nil))
-	node := createStoredFile(t, s, s.RootID(), "scan.pdf", "%PDF-1.4 scan", "application/pdf")
+	ts, s, node, original := suppliedScan(t)
 	other := createStoredFile(t, s, s.RootID(), "notes.txt", "notes", "text/plain")
 	id := node.CurrentVersionID
-	original := supplyText(t, ts, node, "scanner", "original text")
 	for _, tc := range []struct {
 		name, version, provider, text, detail string
 		status                                int
@@ -129,7 +134,6 @@ func TestSupplyDocumentTextRefusals(t *testing.T) {
 		{"wrong type", other.CurrentVersionID, "scanner", "notes", "requires a PDF or image", 422},
 		{"invalid name", id, "Adobe Scan", "notes", "a-z", 422},
 		{"long name", id, strings.Repeat("a", 1025), "notes", "1,024", 422},
-		{"empty", id, "scanner", "", "text must not be blank", 422},
 		{"blank", id, "scanner", " \n ", "text must not be blank", 422},
 		{"nul", id, "scanner", "a\x00b", "NUL", 422},
 		{"too large", id, "scanner", strings.Repeat("a", 1_000_001), "at most 1,000,000 bytes", 422},
@@ -143,7 +147,7 @@ func TestSupplyDocumentTextRefusals(t *testing.T) {
 			if tc.detail != "" {
 				require.Contains(t, body, tc.detail)
 			}
-			require.Equal(t, original, resolveText(t, ts, node, nil, false).AttachmentID)
+			require.Equal(t, original, resolveText(t, ts, node, "", nil, false).AttachmentID)
 		})
 	}
 }

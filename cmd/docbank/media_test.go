@@ -9,7 +9,6 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/modelruntimetest"
-	"go.kenn.io/docbank/internal/processing"
 )
 
 func TestMediaCLIKeepsPrivateReferencesOutOfArguments(t *testing.T) {
@@ -67,31 +66,14 @@ func TestMediaTranscriptCLIRequiresStableVersionFlags(t *testing.T) {
 	}
 }
 
-func TestMediaImportText(t *testing.T) {
-	setupVaultHome(t)
-	dir := t.TempDir()
-	scan := filepath.Join(dir, "scan.pdf")
-	text := filepath.Join(dir, "lease.txt")
-	require.NoError(t, os.WriteFile(scan, []byte("%PDF-1.4 synthetic scan"), 0600))
-	require.NoError(t, os.WriteFile(text, []byte("Pet deposit"), 0600))
-	_, err := runCLI(t, "add", scan, "--dest", "/")
-	require.NoError(t, err)
-	out, err := runCLI(t, "media", "import-text", "/scan.pdf", "--file", text, "--provider", "claude")
-	require.NoError(t, err, out)
-	require.Contains(t, out, "attachment_id")
-	require.Contains(t, out, "version_id")
-	for _, flags := range [][]string{nil, {"--profile", "supplied.text"}} {
-		window, err := runCLI(t, append([]string{"rendition", "window", "/scan.pdf"}, flags...)...)
-		require.NoError(t, err, window)
-		require.Contains(t, window, `profile: "supplied.text"`)
-		require.Contains(t, window, "Pet deposit")
-	}
+func TestMediaImportTextPreflight(t *testing.T) {
+	t.Setenv("DOCBANK_HOME", t.TempDir())
+	text := writeSourceFile(t, "lease.txt", "\xff")
 	for _, flags := range [][]string{{"--provider", "claude"}, {"--file", text}} {
-		_, err = runCLI(t, append([]string{"media", "import-text", "/scan.pdf"}, flags...)...)
+		_, err := runCLI(t, append([]string{"media", "import-text", "/scan.pdf"}, flags...)...)
 		require.ErrorContains(t, err, "requires --file and --provider")
 	}
-	require.NoError(t, os.WriteFile(text, []byte{0xff}, 0600))
-	_, err = runCLI(t, "media", "import-text", "/scan.pdf", "--file", text, "--provider", "claude")
+	_, err := runCLI(t, "media", "import-text", "/scan.pdf", "--file", text, "--provider", "claude")
 	require.ErrorContains(t, err, "UTF-8")
 }
 
@@ -103,16 +85,19 @@ func TestImportedTextWindowWithConfiguredSuppliedTextReader(t *testing.T) {
 	delete(cfg.ProcessingProfiles, "archive")
 	require.NoError(t, modelruntimetest.WriteDaemonASRConfig(root, cfg))
 	startTestDaemon(t, root)
-	scan := writeSourceFile(t, "lease.pdf", "%PDF-1.4 synthetic scan")
+	scan := writeSourceFile(t, "scan.pdf", "%PDF-1.4 synthetic scan")
 	text := writeSourceFile(t, "lease.txt", "Pet deposit")
 	_, err := runCLI(t, "add", scan, "--dest", "/")
 	require.NoError(t, err)
-	_, err = runCLI(t, "media", "import-text", "/lease.pdf", "--file", text, "--provider", "scanner")
+	out, err := runCLI(t, "media", "import-text", "/scan.pdf", "--file", text, "--provider", "claude")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "attachment_id")
+	require.Contains(t, out, "version_id")
+	window, err := runCLI(t, "rendition", "window", "/scan.pdf")
 	require.NoError(t, err)
-	window, err := runCLI(t, "rendition", "window", "/lease.pdf")
-	require.NoError(t, err)
-	require.Contains(t, window, `profile: "`+processing.SuppliedDocumentProfileName+`"`)
-	pinned, err := runCLI(t, "rendition", "window", "/lease.pdf", "--profile", processing.SuppliedDocumentProfileName)
+	require.Contains(t, window, `profile: "supplied.text"`)
+	require.Contains(t, window, "Pet deposit")
+	pinned, err := runCLI(t, "rendition", "window", "/scan.pdf", "--profile", "supplied.text")
 	require.NoError(t, err)
 	require.Equal(t, window, pinned)
 }
