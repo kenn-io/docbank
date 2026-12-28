@@ -167,12 +167,7 @@ func (registry *RenditionRuntimeRegistry) servers() processingstore.RenditionSer
 	defer registry.mu.RUnlock()
 	servers := maps.Clone(registry.others)
 	for fingerprint := range registry.runtimes {
-		if servers[fingerprint] == 0 {
-			servers[fingerprint] = processingstore.ConfiguredServer
-		}
-	}
-	if registry.ScanReader != "" {
-		servers[registry.ScanReader] = processingstore.ScanReader
+		servers[fingerprint] = true
 	}
 	return servers
 }
@@ -233,7 +228,7 @@ type RenditionMutationGate interface {
 type renditionWorkerCatalog interface {
 	BeginPDFPageEgress(ctx context.Context, prior processingstore.ProviderOperationAuthorization) (*processingstore.ProviderEgressFence, error)
 	ClaimNextRenditionJob(ctx context.Context, owner string, at time.Time, lease time.Duration,
-		servers processingstore.RenditionServers) (
+		servers processingstore.RenditionServers, skipDescriptor string) (
 		processingstore.RenditionJobClaim, bool, error)
 	RenditionJobWorkByClaim(ctx context.Context, claim processingstore.RenditionJobClaim, at time.Time) (
 		processingstore.RenditionJobWork, error)
@@ -272,15 +267,16 @@ type targetedRenditionWorkerCatalog interface {
 
 // RenditionWorkerConfig binds the provider-neutral state machine to one vault.
 type RenditionWorkerConfig struct {
-	Catalog       renditionWorkerCatalog
-	Blobs         renditionBlobWriter
-	Runtime       RenditionRuntime
-	Gate          RenditionMutationGate
-	Owner         string
-	LeaseDuration time.Duration
-	IdleDelay     time.Duration
-	Wake          <-chan struct{}
-	Clock         func() time.Time
+	Catalog        renditionWorkerCatalog
+	Blobs          renditionBlobWriter
+	Runtime        RenditionRuntime
+	Gate           RenditionMutationGate
+	Owner          string
+	SkipDescriptor string
+	LeaseDuration  time.Duration
+	IdleDelay      time.Duration
+	Wake           <-chan struct{}
+	Clock          func() time.Time
 	// Logger receives one warning for each conversion that fails for good.
 	Logger *slog.Logger
 }
@@ -288,16 +284,17 @@ type RenditionWorkerConfig struct {
 // RenditionWorker claims, resumes, validates, stages, and publishes shared
 // rendition builds without exposing provider data through status or logs.
 type RenditionWorker struct {
-	catalog       renditionWorkerCatalog
-	blobs         renditionBlobWriter
-	runtime       RenditionRuntime
-	gate          RenditionMutationGate
-	owner         string
-	leaseDuration time.Duration
-	idleDelay     time.Duration
-	wake          <-chan struct{}
-	clock         func() time.Time
-	logger        *slog.Logger
+	catalog        renditionWorkerCatalog
+	blobs          renditionBlobWriter
+	runtime        RenditionRuntime
+	gate           RenditionMutationGate
+	owner          string
+	skipDescriptor string
+	leaseDuration  time.Duration
+	idleDelay      time.Duration
+	wake           <-chan struct{}
+	clock          func() time.Time
+	logger         *slog.Logger
 }
 
 type renditionWorkerFatalError struct{ cause error }
@@ -353,7 +350,7 @@ func NewRenditionWorker(config RenditionWorkerConfig) (*RenditionWorker, error) 
 	return &RenditionWorker{
 		catalog: config.Catalog, blobs: config.Blobs, runtime: config.Runtime,
 		gate:  config.Gate,
-		owner: config.Owner, leaseDuration: config.LeaseDuration,
+		owner: config.Owner, skipDescriptor: config.SkipDescriptor, leaseDuration: config.LeaseDuration,
 		wake: config.Wake, idleDelay: config.IdleDelay, clock: config.Clock, logger: config.Logger,
 	}, nil
 }
@@ -488,7 +485,7 @@ func (worker *RenditionWorker) runOne(ctx context.Context) (
 		return worker.catalogOnce(ctx, func() error {
 			var claimErr error
 			claim, found, claimErr = worker.catalog.ClaimNextRenditionJob(
-				ctx, worker.owner, now, worker.leaseDuration, worker.servers())
+				ctx, worker.owner, now, worker.leaseDuration, worker.servers(), worker.skipDescriptor)
 			return claimErr
 		})
 	})

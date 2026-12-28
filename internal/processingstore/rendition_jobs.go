@@ -127,35 +127,9 @@ func (s *Processing) DoclingRecordingSQL() string {
 }
 
 // RenditionServers holds the rendition descriptors configured profiles use.
-// Recordings take turns at Docling, and scans take turns at a dedicated
-// reader. A job without a configured descriptor holds nothing.
-type RenditionServers map[string]RenditionServer
-
-// RenditionServer identifies how a configured descriptor shares workers.
-type RenditionServer int
-
-const (
-	ConfiguredServer RenditionServer = iota + 1
-	ScanReader
-)
-
-func (servers RenditionServers) scanReader() string {
-	for fingerprint, server := range servers {
-		if server == ScanReader {
-			return fingerprint
-		}
-	}
-	return ""
-}
-
-// scanBusySQL matches a queued scan only while its reader has a live lease.
-// Use the same predicate when listing candidates and under the writer lock.
-func (s *Processing) scanBusySQL(reader, now string) string {
-	descriptor := s.descriptorFingerprintSQL()
-	return `phase='queued' AND ` + descriptor + `=` + reader + ` AND EXISTS (
-		SELECT 1 FROM rendition_jobs WHERE state='running' AND lease_expires_at>` + now + `
-		AND ` + descriptor + `=` + reader + `)`
-}
+// Their recordings take turns at Docling. A task saved under any other
+// descriptor may never be collected, so it holds nothing.
+type RenditionServers map[string]bool
 
 func (s *Processing) descriptorFingerprintSQL() string {
 	return corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}.Text("execution_identity_json", "authorization.descriptor_fingerprint")
@@ -205,7 +179,7 @@ func (s *Processing) requireDoclingFreeTx(ctx context.Context, tx *sql.Tx, jobID
 	var held error
 	for _, other := range busy {
 		switch {
-		case servers[other.descriptor] == 0:
+		case !servers[other.descriptor]:
 		case other.overdue:
 			return ErrRenditionJobTranscriptionOverdue
 		default:
@@ -476,16 +450,6 @@ func (s *Processing) ClaimRenditionJob(
 		}
 		// Only an upload waits; a saved task is always collected.
 		if phase == RenditionPhaseQueued {
-			if reader := servers.scanReader(); reader != "" {
-				var busy bool
-				err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM rendition_jobs WHERE job_id=$1 AND `+s.scanBusySQL("$2", "$3")+`)`, jobID, reader, at.Format(corestore.TimestampLayout)).Scan(&busy)
-				if err != nil {
-					return fmt.Errorf("checking scan reader lease: %w", err)
-				}
-				if busy {
-					return ErrRenditionJobLeaseHeld
-				}
-			}
 			if err := s.requireDoclingFreeTx(ctx, tx, jobID, at.Format(corestore.TimestampLayout), servers); err != nil {
 				return err
 			}
@@ -527,32 +491,24 @@ func (s *Processing) ClaimRenditionJob(
 // ClaimRenditionJob; an ambiguous expired candidate is quarantined and the
 // scan continues without preventing unrelated work from progressing.
 func (s *Processing) ClaimNextRenditionJob(
-	ctx context.Context, owner string, at time.Time, lease time.Duration, servers RenditionServers,
+	ctx context.Context, owner string, at time.Time, lease time.Duration, servers RenditionServers, skipDescriptor string,
 ) (RenditionJobClaim, bool, error) {
 	now := at.UTC().Format(corestore.TimestampLayout)
 	busy, err := s.doclingBusy(ctx, s.DB, now)
 	if err != nil {
 		return RenditionJobClaim{}, false, err
 	}
-	// Exclude waiting recordings and scans before the limit so a backlog
-	// cannot hide other jobs.
+	// Filter before the limit so a backlog of scans or recordings cannot hide other jobs.
 	waiting := ""
-	if slices.ContainsFunc(busy, func(other doclingTranscription) bool { return servers[other.descriptor] != 0 }) {
+	if slices.ContainsFunc(busy, func(other doclingTranscription) bool { return servers[other.descriptor] }) {
 		waiting = ` AND NOT (phase='queued' AND ` + s.DoclingRecordingSQL() + `)`
 	}
-	args := []any{now, now}
-	limit := "$3"
-	if reader := servers.scanReader(); reader != "" {
-		waiting += " AND NOT (" + s.scanBusySQL("$3", "$2") + ")"
-		args = append(args, reader)
-		limit = "$4"
-	}
-	args = append(args, cmp.Or(s.RenditionClaimScanLimit, 64))
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT job_id FROM rendition_jobs
 		WHERE ((state IN ('queued','retry_wait') AND available_at<=$1)
 		   OR (state='running' AND lease_expires_at<=$2))`+waiting+`
-		ORDER BY available_at,job_id LIMIT `+limit, args...)
+		   AND ($3='' OR `+s.descriptorFingerprintSQL()+`<>$3)
+		ORDER BY available_at,job_id LIMIT $4`, now, now, skipDescriptor, cmp.Or(s.RenditionClaimScanLimit, 64))
 	if err != nil {
 		return RenditionJobClaim{}, false, fmt.Errorf("listing claimable rendition jobs: %w", err)
 	}

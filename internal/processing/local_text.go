@@ -880,7 +880,7 @@ func (setup *LocalTextSetup) InitializeInherited(ctx context.Context, managed bo
 				if err != nil || !consented {
 					return err
 				}
-				err = setup.Service.grantProfileConsentUngated(ctx, setup.Service.profiles[setup.Selected], expiresAt)
+				_, err = setup.Service.catalog.GrantConsentSet(ctx, setup.Service.profileConsentGrants(setup.Service.profiles[setup.Selected], expiresAt))
 				active = err == nil
 			} else if setup.Previous != nil {
 				old := setup.Previous

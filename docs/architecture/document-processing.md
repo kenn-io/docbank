@@ -280,8 +280,8 @@ from the permission to build one file. Docbank checks the scan's original
 grant before each page request, including retries. Revocation waits for the
 current request to finish and stops later pages.
 
-While a scan has a live lease, other queued scans for the same
-descriptor wait so the other worker can describe photos. GLM-OCR returns plain
+The extra worker skips jobs for the dedicated scan reader so it can describe
+photos even when scans fill the queue. GLM-OCR returns plain
 text instead of JSON. Both paths apply the same escaping and 16 KiB page limit.
 
 A scanned page whose reply was filtered, unusable, or cut off on all three tries

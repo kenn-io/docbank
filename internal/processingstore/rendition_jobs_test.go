@@ -1108,85 +1108,40 @@ func checkRenditionJobNoHandleRetryKeepsAdmissionAuthority(t *testing.T, open fu
 	require.Empty(t, work.Waiter.ID)
 }
 
-func checkRenditionJobsHoldScans(t *testing.T, open func(*testing.T) *store.Store) {
+func checkRenditionWorkerSkipsScans(t *testing.T, open func(*testing.T) *store.Store) {
 	t.Helper()
 	t.Parallel()
+	s := open(t)
+	version := storetest.SeedRenditionCatalogVersions(t, s)[0]
 	profile := storetest.CatalogProcessingProfile(t, false)
-	servers := processingstore.RenditionServers{storetest.FakeHash("a3"): processingstore.ScanReader}
-	for _, scenario := range []string{"finished", "expired", "shared reader"} {
-		t.Run(scenario, func(t *testing.T) {
-			t.Parallel()
-			s := open(t)
-			version := storetest.SeedRenditionCatalogVersions(t, s)[0]
-			scan := func(seed string) processingstore.RenditionJobRequest {
-				req := storetest.RenditionJobTestRequest(version, profile)
-				req.ExecutionIdentity.Authorization.PolicyFingerprint = storetest.TestSHA256([]byte(seed))
-				return req
-			}
-			first, waiter := storetest.QueueRendition(t, s, scan("first"))
-			second, _ := storetest.MustEnqueueRendition(t, s, scan("second"))
-			now := time.Now().UTC().Add(time.Second)
-			claim, err := s.ClaimRenditionJob(t.Context(), first.ID, "worker:one", now, time.Minute, servers)
-			require.NoError(t, err)
-			storetest.BeginRendition(t, s, claim, waiter.ID, scan("first"), now)
-			next := func(at time.Time, readers processingstore.RenditionServers) error {
-				_, err := s.ClaimRenditionJob(t.Context(), second.ID, "worker:two", at, time.Minute, readers)
-				return err
-			}
-			if scenario == "shared reader" {
-				shared := processingstore.RenditionServers{storetest.FakeHash("a3"): processingstore.ConfiguredServer}
-				require.NoError(t, next(now.Add(2*time.Second), shared))
-				return
-			}
-			require.ErrorIs(t, next(now.Add(2*time.Second), servers), processingstore.ErrRenditionJobLeaseHeld)
-			if scenario == "expired" {
-				require.NoError(t, next(now.Add(time.Minute), servers))
-				return
-			}
-			s.RenditionClaimScanLimit = 2
-			storetest.MustEnqueueRendition(t, s, scan("third"))
-			photoProfile := storetest.CatalogProcessingProfileWith(t, false, func(p *document.ProcessingProfileV1) {
-				p.Rendition.Descriptor.Fingerprint = storetest.FakeHash("a6")
-			})
-			photo := storetest.RenditionJobTestRequest(version, photoProfile)
-			photo.ExecutionIdentity.Authorization.DescriptorFingerprint = storetest.FakeHash("a6")
-			photo.ExecutionIdentity.Authorization.MediaFamily, photo.ExecutionIdentity.Authorization.MediaType = "image", "image/jpeg"
-			photo.ExecutionIdentity.Upload.MediaFamily, photo.ExecutionIdentity.Upload.MediaType = "image", "image/jpeg"
-			job, _ := storetest.QueueRendition(t, s, photo)
-			got, found, err := s.ClaimNextRenditionJob(t.Context(), "worker:photo", now.Add(3*time.Second), time.Minute, servers)
-			require.NoError(t, err)
-			require.True(t, found)
-			require.Equal(t, job.ID, got.JobID)
-			require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, processingstore.RenditionFailureTerminal, now.Add(4*time.Second)))
-			require.NoError(t, next(now.Add(5*time.Second), servers))
-		})
+	scan := storetest.RenditionJobTestRequest(version, profile)
+	reader := scan.ExecutionIdentity.Authorization.DescriptorFingerprint
+	storetest.GrantRenditionJobConsent(t, s, scan)
+	s.RenditionClaimScanLimit = 2
+	for i := range s.RenditionClaimScanLimit {
+		scan.ExecutionIdentity.Authorization.PolicyFingerprint = storetest.TestSHA256([]byte(strconv.Itoa(i)))
+		storetest.MustEnqueueRendition(t, s, scan)
 	}
-	t.Run("concurrent claims", func(t *testing.T) {
-		t.Parallel()
-		s := open(t)
-		version := storetest.SeedRenditionCatalogVersions(t, s)[0]
-		req := storetest.RenditionJobTestRequest(version, profile)
-		first, _ := storetest.QueueRendition(t, s, req)
-		req.ExecutionIdentity.Authorization.PolicyFingerprint = storetest.TestSHA256([]byte("second"))
-		second, _ := storetest.MustEnqueueRendition(t, s, req)
-		now := time.Now().UTC().Add(time.Second)
-		results := make(chan error, 2)
-		start := make(chan struct{})
-		for i, id := range []string{first.ID, second.ID} {
-			go func() {
-				<-start
-				_, err := s.ClaimRenditionJob(t.Context(), id, "worker:"+strconv.Itoa(i), now, time.Minute, servers)
-				results <- err
-			}()
-		}
-		close(start)
-		a, b := <-results, <-results
-		if a != nil {
-			a, b = b, a
-		}
-		require.NoError(t, a)
-		require.ErrorIs(t, b, processingstore.ErrRenditionJobLeaseHeld)
+	photoProfile := storetest.CatalogProcessingProfileWith(t, false, func(p *document.ProcessingProfileV1) {
+		p.Rendition.Descriptor.Fingerprint = storetest.FakeHash("a6")
 	})
+	photo := storetest.RenditionJobTestRequest(version, photoProfile)
+	photo.ExecutionIdentity.Authorization.DescriptorFingerprint = storetest.FakeHash("a6")
+	photo.ExecutionIdentity.Authorization.MediaFamily, photo.ExecutionIdentity.Authorization.MediaType = "image", "image/jpeg"
+	photo.ExecutionIdentity.Upload.MediaFamily, photo.ExecutionIdentity.Upload.MediaType = "image", "image/jpeg"
+	job, _ := storetest.QueueRendition(t, s, photo)
+	servers := processingstore.RenditionServers{reader: true, photo.ExecutionIdentity.Authorization.DescriptorFingerprint: true}
+	now := time.Now().UTC().Add(time.Second)
+	claim := func() (processingstore.RenditionJobClaim, bool) {
+		got, found, err := s.ClaimNextRenditionJob(t.Context(), "worker:photo", now, time.Minute, servers, reader)
+		require.NoError(t, err)
+		return got, found
+	}
+	got, found := claim()
+	require.True(t, found)
+	require.Equal(t, job.ID, got.JobID)
+	_, found = claim()
+	require.False(t, found)
 }
 
 // checkRenditionJobsHoldDoclingRecordings covers sending Docling one recording
@@ -1207,7 +1162,7 @@ func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T)
 		profile.Rendition.Descriptor.ID = document.DoclingProviderID
 	})
 	// Each seed is its own build of the same synthetic source.
-	servers := processingstore.RenditionServers{storetest.FakeHash("a3"): processingstore.ConfiguredServer}
+	servers := processingstore.RenditionServers{storetest.FakeHash("a3"): true}
 	doclingRequest := func(versionID, family, mediaType, seed string) processingstore.RenditionJobRequest {
 		request := storetest.RenditionJobTestRequest(versionID, doclingProfile)
 		identity := &request.ExecutionIdentity
@@ -1305,7 +1260,7 @@ func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T)
 
 		var claimed []string
 		for range 4 {
-			next, found, err := s.ClaimNextRenditionJob(t.Context(), "worker:next", now.Add(2*time.Minute), time.Minute, servers)
+			next, found, err := s.ClaimNextRenditionJob(t.Context(), "worker:next", now.Add(2*time.Minute), time.Minute, servers, "")
 			require.NoError(t, err)
 			if found {
 				claimed = append(claimed, next.JobID)

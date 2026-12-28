@@ -56,7 +56,8 @@ func (setup *ImageReaderSetup) Apply(ctx context.Context, fingerprint string) (L
 	if fingerprint == "" || fingerprint != plan.Fingerprint {
 		return plan, ErrPlanChanged
 	}
-	return plan, setup.Service.grantReaderConsent(ctx, setup.Profile)
+	requests := setup.Service.readerConsentRequests(setup.Service.profiles[setup.Profile])
+	return plan, setup.Service.grantConsentRequests(ctx, requests, nil)
 }
 
 // IsEnabled reports whether the profile has current consent.
@@ -74,13 +75,6 @@ func (s *Service) readerConsentRequests(profile configuredProfile) []processings
 		requests = append(requests, discovery)
 	}
 	return requests
-}
-
-func (s *Service) grantReaderConsent(ctx context.Context, name string) error {
-	return s.gate.MutateContext(ctx, func() error {
-		_, err := s.catalog.GrantConsentSet(ctx, processingConsentGrants(s.readerConsentRequests(s.profiles[name]), nil))
-		return err
-	})
 }
 
 func (s *Service) readerConsentActive(ctx context.Context, name string) (bool, error) {

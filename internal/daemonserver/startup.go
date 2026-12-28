@@ -807,7 +807,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 	if runtimeRegistry.ScanReader != "" {
 		// Leave a worker for photos while a long scan runs. Email PDF owns index 1.
-		if err := startRenditionWorker(jobSupervisor, s, blobs, runtimeRegistry, 2, operationGate, logger); err != nil {
+		if err := startRenditionWorker(jobSupervisor, s, blobs, runtimeRegistry, nonScanWorker, operationGate, logger); err != nil {
 			return nil, err
 		}
 	}
@@ -975,6 +975,8 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	return vault, nil
 }
 
+const nonScanWorker = 2
+
 func startRenditionWorker(
 	supervisor *jobs.Supervisor, s *store.Store, blobs *blob.Store,
 	runtimes *processing.RenditionRuntimeRegistry, index int, gate *api.OperationGate, logger *slog.Logger,
@@ -983,8 +985,13 @@ func startRenditionWorker(
 	if index > 0 {
 		name += ":" + strconv.Itoa(index)
 	}
+	var skipDescriptor string
+	if index == nonScanWorker {
+		skipDescriptor = runtimes.ScanReader
+	}
 	worker, err := processing.NewRenditionWorker(processing.RenditionWorkerConfig{
-		Catalog: s, Blobs: blobs, Runtime: runtimes, Gate: gate,
+		SkipDescriptor: skipDescriptor,
+		Catalog:        s, Blobs: blobs, Runtime: runtimes, Gate: gate,
 		Owner: fmt.Sprintf("daemon-rendition-worker-%d", index), LeaseDuration: 5 * time.Minute,
 		Wake: s.RenditionQueued(), IdleDelay: time.Second, Logger: logger, Clock: RenditionWorkerClock,
 	})

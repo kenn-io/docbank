@@ -1412,15 +1412,14 @@ func (service *Service) profileConsentRequests(profile configuredProfile) []proc
 }
 
 func (service *Service) grantProfileConsent(ctx context.Context, profile configuredProfile, expiresAt *time.Time) error {
-	return service.gate.MutateContext(ctx, func() error {
-		return service.grantProfileConsentUngated(ctx, profile, expiresAt)
-	})
+	return service.grantConsentRequests(ctx, service.profileConsentRequests(profile), expiresAt)
 }
 
-func (service *Service) grantProfileConsentUngated(ctx context.Context, profile configuredProfile, expiresAt *time.Time) error {
-	grants := service.profileConsentGrants(profile, expiresAt)
-	_, err := service.catalog.GrantConsentSet(ctx, grants)
-	return err
+func (service *Service) grantConsentRequests(ctx context.Context, requests []processingstore.ProviderOperationAuthorizationRequest, expiresAt *time.Time) error {
+	return service.gate.MutateContext(ctx, func() error {
+		_, err := service.catalog.GrantConsentSet(ctx, processingConsentGrants(requests, expiresAt))
+		return err
+	})
 }
 
 func (service *Service) profileConsentGrants(profile configuredProfile, expiresAt *time.Time) []processingstore.ProcessingConsentGrantRequest {

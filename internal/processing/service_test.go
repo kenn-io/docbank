@@ -147,7 +147,7 @@ func TestProcessingServiceRefusesUnsupportedFormatBeforeEnqueue(t *testing.T) {
 	job, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 	require.ErrorIs(t, err, ErrSourceIneligible)
 	require.Empty(t, job.ID)
-	_, queued, err := fixture.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute, nil)
+	_, queued, err := fixture.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute, nil, "")
 	require.NoError(t, err)
 	require.False(t, queued)
 }
