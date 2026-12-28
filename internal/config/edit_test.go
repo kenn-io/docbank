@@ -13,6 +13,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestResolveWindowBackupFolderQuotedPath(t *testing.T) {
+	t.Parallel()
+	folder := filepath.Join(t.TempDir(), "My Backups")
+	got, err := ResolveWindowBackupFolder(t.TempDir(), ` "`+folder+`" `)
+	if runtime.GOOS != "windows" {
+		require.Error(t, err, "quotes are part of a file name outside Windows")
+		return
+	}
+	require.NoError(t, err)
+	require.Equal(t, folder, got)
+}
+
+func TestResolveWindowBackupFolderTwoQuotedPaths(t *testing.T) {
+	t.Parallel()
+	folder := filepath.Join(t.TempDir(), "My Backups")
+	_, err := ResolveWindowBackupFolder(t.TempDir(), `"`+folder+`" "`+folder+`"`)
+	require.EqualError(t, err, "backup folder must be an absolute path")
+}
+
 func TestPrepareWindowSettingsEditAndPublish(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -26,7 +45,7 @@ func TestPrepareWindowSettingsEditAndPublish(t *testing.T) {
 	require.Contains(t, string(candidate), "[web]")
 	require.Contains(t, string(candidate), "# keep")
 	require.Contains(t, string(candidate), "enabled = true")
-	require.Contains(t, string(candidate), `timeline_timezone = "Asia/Tokyo"`)
+	require.Contains(t, string(candidate), "timeline_timezone = 'Asia/Tokyo'")
 	parsed, err := parseBytes(root, candidate)
 	require.NoError(t, err)
 	require.Equal(t, folder, parsed.Backup.Repo)
@@ -56,21 +75,49 @@ func TestPrepareWindowSettingsEditAndPublish(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, folder, parsed.Backup.Repo)
 	require.Equal(t, zone, parsed.Web.TimelineTimezone)
+}
 
-	// Each [[watch]] comment stays on its own heading, after values that hold
-	// brackets, comments, and several lines.
-	root = t.TempDir()
-	watch := func(heading, name string) string {
-		return heading + "\nname = \"" + name + "\"\nsource = " + strconv.Quote(filepath.Join(root, name)) +
-			"\ndestination = \"/" + name + "\"\nexclude = [\n  \"\"\"\ncache\"\"\", # [[not a heading]]\n]\n"
+func TestSettingsKeepOtherLines(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	path := filepath.Join(root, "config.toml")
+	source := func(name string) string { return filepath.Join(root, name) }
+	watch := func(name, destination string) string {
+		return "[[Watch]] # " + name + "\nName        = \"" + name + "\"\nSource      = " + strconv.Quote(source(name)) +
+			"\nDestination = \"" + destination + "\" # where\n"
 	}
-	commented := watch("[[watch]] # scanner", "one") + watch("[[watch]]", "two") + watch("[[watch]] # office", "three")
-	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(commented), 0o600))
-	data, err = PrepareWindowSettings(root, nil, &zone, nil)
+	web := "\n\n[Web]\nEnabled           = true\nTimeline_Timezone = "
+	original := watch("one", "/One") + "\n" + watch("two", "/Two") + web + "\"UTC\"\n"
+	publish := func(data []byte, want string) {
+		t.Helper()
+		require.Equal(t, want, string(data))
+		require.NoError(t, PublishWindowSettings(root, data))
+	}
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+
+	zone := "Asia/Tokyo"
+	data, err := PrepareWindowSettings(root, nil, &zone, nil)
 	require.NoError(t, err)
-	require.Contains(t, string(data), "[[watch]]  # scanner\nname = \"one\"")
-	require.Contains(t, string(data), "[[watch]]\nname = \"two\"")
-	require.Contains(t, string(data), "[[watch]]  # office\nname = \"three\"")
+	saved := web + "'Asia/Tokyo'\n"
+	publish(data, watch("one", "/One")+"\n"+watch("two", "/Two")+saved)
+
+	edit := WatchSettings{Source: source("two"), Destination: "/New", Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}, DefaultExcludes: true}
+	data, _, err = PrepareWatchSettings(root, "update", "two", edit)
+	require.NoError(t, err)
+	changed := watch("one", "/One") + "\n" + strings.Replace(watch("two", "/Two"), `"/Two"`, `'/New'`, 1)
+	publish(data, changed+saved)
+
+	edit.Source = source("three")
+	data, cfg, err := PrepareWatchSettings(root, "add", "three", edit)
+	require.NoError(t, err)
+	require.Len(t, cfg.Watches, 3)
+	added := "[[Watch]]\ndefault_excludes = true\ndestination = '/New'\nexclude = []\nexclude_patterns = []\n" +
+		"name = 'three'\nsource = '" + source("three") + "'\ntags = []\n"
+	publish(data, changed+"\n"+added+saved)
+
+	data, _, err = PrepareWatchSettings(root, "remove", "three", edit)
+	require.NoError(t, err)
+	publish(data, changed+"\n"+saved)
 }
 
 func TestPrepareWindowSettingsMapTiles(t *testing.T) {
@@ -185,7 +232,7 @@ enabled = true
 		edit := WatchSettings{Name: "inbox", Source: source, Destination: "/New", Tags: []string{}, Exclude: []string{"cache"}, ExcludePatterns: []string{}, DefaultExcludes: true}
 		candidate, cfg, err := PrepareWatchSettings(root, "update", "inbox", edit)
 		require.NoError(t, err)
-		require.Contains(t, string(candidate), "[[watch]]  # scanner")
+		require.Contains(t, string(candidate), "[[watch]] # scanner")
 		require.Contains(t, string(candidate), "# keep this rule")
 		require.Contains(t, string(candidate), "# profile route")
 		require.Equal(t, "/New", cfg.Watches[0].Destination)
@@ -218,6 +265,18 @@ enabled = true
 		require.NoError(t, err)
 		require.Len(t, cfg.Watches, 1)
 		require.Equal(t, "one", cfg.Watches[0].Name)
+	})
+	t.Run("two spellings of a field", func(t *testing.T) {
+		root := t.TempDir()
+		source := filepath.Join(root, "one")
+		original := "[[watch]]\nname = \"one\"\nsource = " + strconv.Quote(source) + "\nDestination = \"/Old\"\ndestination = \"/Active\"\n"
+		require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(original), 0o600))
+		edit := WatchSettings{Source: source, Destination: "/Changed", DefaultExcludes: true}
+		candidate, cfg, err := PrepareWatchSettings(root, "update", "one", edit)
+		require.NoError(t, err)
+		require.Equal(t, "/Changed", cfg.Watches[0].Destination)
+		require.NotContains(t, string(candidate), "/Old")
+		require.NotContains(t, string(candidate), "/Active")
 	})
 	t.Run("separated subtable", func(t *testing.T) {
 		root := t.TempDir()
@@ -281,7 +340,8 @@ func TestWatchSettingsInlineArray(t *testing.T) {
 	candidate, cfg, err = PrepareWatchSettings(root, "add", "three", edit)
 	require.NoError(t, err)
 	require.Equal(t, "three", cfg.Watches[0].Name)
-	require.Contains(t, string(candidate), "Watch = [")
+	require.Contains(t, string(candidate), "[[watch]]")
+	require.Contains(t, string(candidate), "# keep sibling")
 }
 
 func TestWatchSettingsPreservePortableSource(t *testing.T) {

@@ -2,16 +2,17 @@
   import { Button } from "@kenn-io/kit-ui";
   import type { DocbankRestart } from "./docbankRestart.svelte.js";
 
-  let { restart, size }: { restart: DocbankRestart; size?: "sm" } = $props();
+  // automatic: Docbank restarts without being asked, so the button only offers another try.
+  // lead: opens the progress line where nothing else says Docbank is restarting.
+  let {
+    restart,
+    size,
+    automatic = false,
+    lead = "",
+  }: { restart: DocbankRestart; size?: "sm"; automatic?: boolean; lead?: string } = $props();
 </script>
 
-{#if restart.hint}
-  <p role="status">
-    {#each restart.hint.split("docbank daemon restart") as part, i}{#if i}<code
-          >docbank daemon restart</code
-        >{/if}{part}{/each}
-  </p>
-{:else}
+{#if !(automatic && restart.underway)}
   <Button
     {size}
     tone="info"
@@ -23,10 +24,20 @@
 {/if}
 {#if restart.timedOut && restart.embedded}
   <p class="error" role="alert">Docbank is taking longer than usual to restart.</p>
+{:else if restart.timedOut && restart.openedWindow}
+  <p role="status">If a new window didn't open, run <code>docbank web</code>.</p>
 {:else if restart.timedOut}
-  <p class="error" role="alert">If a new window didn't open, run <code>docbank web</code>.</p>
+  <p role="status">If Docbank isn't back yet, wait a moment, then reload this page.</p>
 {:else if restart.started}
-  <p role="status">{restart.embedded ? "Docbank is restarting" : "Continuing in a new window"}</p>
+  <p role="status">
+    {#if restart.embedded}
+      Docbank is restarting
+    {:else if restart.openedWindow}
+      {lead}Continuing in a new window{lead && "."}
+    {:else}
+      {lead}Reload this page and sign in again.
+    {/if}
+  </p>
 {/if}
 {#if restart.error}<p class="error" role="alert">{restart.error}</p>{/if}
 
@@ -38,12 +49,5 @@
   }
   .error {
     color: var(--accent-red);
-  }
-  code {
-    padding: 0.1em 0.4em;
-    border-radius: var(--radius-sm);
-    background: var(--bg-surface-hover);
-    font-size: 0.85em;
-    white-space: nowrap;
   }
 </style>

@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func watchPhotoChanges(t *testing.T, s *Store) <-chan struct{} {
@@ -149,7 +150,7 @@ func TestPhotoEventsSignalWhatPhotosRead(t *testing.T) {
 			})
 		}},
 		{"caption edit", func() error {
-			_, err := editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: asset.Files[0].Revision, Patch: PhotoAuthoredPatch{Caption: new("River")}}})
+			_, err := editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: asset.Files[0].Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("River")}}})
 			return err
 		}},
 		{"node rename", func() error {
@@ -225,7 +226,7 @@ func TestPhotoEventsSignalRenditionHeartbeat(t *testing.T) {
 	grantRenditionJobConsent(t, s, request)
 	job, _ := mustEnqueueRendition(t, s, request)
 	at := time.Now().UTC().Add(time.Second)
-	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "photo-worker", at, time.Minute)
+	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "photo-worker", at, time.Minute, nil)
 	require.NoError(t, err)
 	events := watchPhotoChanges(t, s)
 	_, err = s.RenewRenditionJobClaim(t.Context(), claim, at.Add(time.Second), time.Minute)

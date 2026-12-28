@@ -14,6 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"io"
 	"math"
 	"mime"
@@ -418,6 +420,9 @@ var codeToTypedErr = map[string]error{
 	"rendition_failed":                store.ErrRenditionJobTerminal,
 	"pdf_password_required":           fmt.Errorf("%w; no configured PDF password opens this PDF; add its password to media.pdf_passwords_file and build again", store.ErrRenditionJobTerminal),
 	"provider_task_failed":            fmt.Errorf("%w; the conversion worker kept the file; correct the worker's backend key or restore Docling. If you change the key, restart the worker with the same job storage directory. Then build again", store.ErrRenditionJobTerminal),
+	"provider_authentication":         fmt.Errorf("%w; the conversion provider rejected the API key; correct the key, restart Docbank, then build again", store.ErrRenditionJobTerminal),
+	"unsupported_input":               fmt.Errorf("%w; the conversion provider does not accept this file type; convert the file, then build again", store.ErrRenditionJobTerminal),
+	"provider_rejected":               fmt.Errorf("%w; the conversion provider refused this file; check the provider's size and page limits, then build again", store.ErrRenditionJobTerminal),
 	"rendition_operator_required":     store.ErrRenditionJobOperatorRequired,
 	"search_query_required":           store.ErrSearchQueryRequired,
 	"not_found":                       store.ErrNotFound,
@@ -435,8 +440,8 @@ var codeToTypedErr = map[string]error{
 	"not_file":                        store.ErrNotFile,
 	"provenance_mismatch":             store.ErrProvenanceMismatch,
 	"invalid_provenance_time":         store.ErrInvalidProvenanceTime,
-	"invalid_name":                    store.ErrInvalidName,
-	"invalid_tag":                     store.ErrInvalidTag,
+	"invalid_name":                    vaultrecord.ErrInvalidName,
+	"invalid_tag":                     vaultrecord.ErrInvalidTag,
 	"invalid_saved_query":             store.ErrInvalidSavedQuery,
 	"invalid_batch_move":              store.ErrInvalidBatchMove,
 	"not_trashed":                     store.ErrNotTrashed,
@@ -447,7 +452,7 @@ var codeToTypedErr = map[string]error{
 	"invalid_supersession":            store.ErrInvalidSupersession,
 	"invalid_photo_face":              store.ErrInvalidPhotoFace,
 	"photo_face_limit":                store.ErrPhotoFaceLimit,
-	"invalid_photo_asset":             store.ErrInvalidPhotoAsset,
+	"invalid_photo_asset":             vaultrecord.ErrInvalidPhotoAsset,
 	"invalid_photo_album":             store.ErrInvalidPhotoAlbum,
 	"photo_node_not_eligible":         store.ErrPhotoNodeNotEligible,
 	"photo_node_owned":                store.ErrPhotoNodeOwned,
@@ -458,7 +463,7 @@ var codeToTypedErr = map[string]error{
 	"invalid_hidden_passcode":         store.ErrInvalidHiddenPasscode,
 	"audit_already_enabled":           store.ErrAuditAlreadyEnabled,
 	"audit_scope_overlap":             store.ErrAuditScopeOverlap,
-	"audit_scope_limit":               store.ErrAuditScopeLimit,
+	"audit_scope_limit":               vaultrecord.ErrAuditScopeLimit,
 	"audit_preview_stale":             store.ErrAuditPreviewStale,
 	"audit_not_enrolled":              store.ErrAuditNotEnrolled,
 	"audit_mutation_unsupported":      store.ErrAuditMutationUnsupported,
@@ -1687,7 +1692,7 @@ func validateAuditAttachmentState(
 	case "photo_authored":
 		if state.Photo != nil && state.Photo.FileID == identity.FileID &&
 			state.Photo.NodeID == identity.NodeID && state.Photo.Revision > 0 &&
-			store.ValidatePhotoAuthored(state.Photo.Values) == nil && state.TagID == "" && state.TagName == "" &&
+			vaultrecord.ValidatePhotoAuthored(state.Photo.Values) == nil && state.TagID == "" && state.TagName == "" &&
 			state.NodeID == identity.NodeID && state.ProvenanceID == "" && state.IngestID == "" &&
 			state.OriginalPath == nil && state.OriginalMTime == nil && state.Supersedes == nil {
 			return nil
@@ -1923,7 +1928,7 @@ func ValidateAuditEvidence(evidence api.AuditEvidence) error {
 		evidence.OperationSequenceHighWater < 1 ||
 		evidence.AllocationEntryCount != evidence.OperationSequenceHighWater ||
 		!validSHA256Hex(evidence.AllocationHead) || len(evidence.Scopes) == 0 ||
-		len(evidence.Scopes) > store.MaxAuditEvidenceScopes {
+		len(evidence.Scopes) > audithistory.MaxAuditEvidenceScopes {
 		return errors.New("audit evidence lacks complete allocation authority")
 	}
 	previousScopeID := ""
@@ -2216,7 +2221,7 @@ func (c *Connection) Tag(ctx context.Context, id string) (api.Tag, error) {
 // TagByName resolves one exact normalized tag name.
 func (c *Connection) TagByName(ctx context.Context, name string) (api.Tag, error) {
 	var tag api.Tag
-	normalized, err := store.NormalizeTagName(name)
+	normalized, err := vaultrecord.NormalizeTagName(name)
 	if err != nil {
 		return tag, err
 	}
@@ -2494,7 +2499,7 @@ func validateTag(tag api.Tag) error {
 	if !validUUIDv4(tag.ID) || tag.Revision < 1 || tag.AssignmentCount < 0 {
 		return errors.New("tag response has invalid identity, revision, or assignment count")
 	}
-	normalized, err := store.NormalizeTagName(tag.Name)
+	normalized, err := vaultrecord.NormalizeTagName(tag.Name)
 	if err != nil || normalized != tag.Name {
 		return errors.New("tag response has invalid or non-canonical name")
 	}
@@ -2665,7 +2670,7 @@ func canonicalDirectoryPath(path string) (string, error) {
 		if segment == "" {
 			continue
 		}
-		normalized, err := store.NormalizeName(segment)
+		normalized, err := vaultrecord.NormalizeName(segment)
 		if err != nil {
 			return "", fmt.Errorf("directory path %q: %w", path, err)
 		}
@@ -2828,7 +2833,7 @@ func validateUploadReceipt(receipt api.UploadReceipt, expectedHash string, expec
 func validateUploadRequest(
 	name, mimeType, expectedHash string, expectedSize int64, content io.Reader,
 ) (string, error) {
-	if _, err := store.NormalizeName(name); err != nil {
+	if _, err := vaultrecord.NormalizeName(name); err != nil {
 		return "", fmt.Errorf("upload name: %w", err)
 	}
 	if !validSHA256Hex(expectedHash) {
@@ -3611,9 +3616,13 @@ func backupRestoreRequest(opts BackupRestoreOptions) apiclient.BackupRestoreRequ
 	return apiclient.BackupRestoreRequest{Repo: new(opts.Repo), Target: opts.Target, SnapshotID: new(opts.SnapshotID), Overwrite: new(opts.Overwrite), Jobs: new(int64(opts.Jobs)), ForceUnlock: new(opts.ForceUnlock), StoreMap: new(opts.StoreMap)}
 }
 
-func (c *Connection) Shutdown(ctx context.Context, token string) error {
+func (c *Connection) Shutdown(ctx context.Context, token string, restart bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	_, err := c.API().ShutdownDaemon(ctx, &apiclient.ShutdownDaemonRequestOptions{Header: &apiclient.ShutdownDaemonHeaders{XDocbankDaemonToken: token}})
+	opts := &apiclient.ShutdownDaemonRequestOptions{Header: &apiclient.ShutdownDaemonHeaders{XDocbankDaemonToken: token}}
+	if restart {
+		opts.Query = &apiclient.ShutdownDaemonQuery{Restart: &restart}
+	}
+	_, err := c.API().ShutdownDaemon(ctx, opts)
 	return err
 }

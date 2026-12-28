@@ -8,7 +8,7 @@
   <a href="https://go.dev"><img src="https://img.shields.io/badge/Go-1.27.5+-00ADD8?logo=go" alt="Go 1.27.5+"></a>
   <a href="https://github.com/kenn-io/docbank/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache 2.0"></a>
   <a href="https://docbank.ai"><img src="https://img.shields.io/badge/Docs-docbank.ai-blue" alt="Docs"></a>
-  <a href="https://discord.gg/fDnmxB8Wkq"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&amp;logoColor=white" alt="Discord"></a>
+  <a href="https://discord.gg/nEB7VaAnU9"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&amp;logoColor=white" alt="Discord"></a>
 </p>
 
 <p align="center">
@@ -91,7 +91,7 @@ curl -fsSL https://docbank.ai/install.sh | sh
 Windows PowerShell:
 
 ```powershell
-irm https://docbank.ai/install.ps1 | iex
+irm https://www.docbank.ai/install.ps1 | iex
 ```
 
 Python ([PyPI](https://pypi.org/project/docbank/)), on Linux, macOS, or Windows:
@@ -194,12 +194,19 @@ communications. Msgvault preserves an immutable record of messages. Docbank
 manages working documents that people and agents still organize, retrieve,
 version, and use.
 
-## Contributing
+## Development
 
 Start with the [development guide](docs/internal/development.md) for the
 repository layout, package ownership, generated clients, and checks. Follow
 [AGENTS.md](AGENTS.md) and the [documentation guide](docs/README.md) when
 updating code or documentation.
+
+## Contributing
+
+We welcome bug reports and feature requests from everyone. To protect our users'
+security, we accept pull requests only from trusted collaborators, so please do
+not send unsolicited ones. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to
+report a problem, request a feature, or become a collaborator.
 
 ## License
 

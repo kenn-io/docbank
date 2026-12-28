@@ -8,6 +8,7 @@ import type { SelectedSource } from "./selectedSource.js";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -125,12 +126,13 @@ function mount(overrides: Partial<{ source: SelectedSource; onauthfailure: () =>
 }
 
 it("lists a page with sizes and marks entries that cannot be opened", async () => {
+  vi.stubEnv("TZ", "America/Denver");
   const server = serve({
     pages: {
       0: {
         total: 4,
         items: [
-          entry("notes/a.txt", 11),
+          entry("notes/a.txt", 11, { modified_is_local: true }),
           entry("docs/", 0, { directory: true }),
           entry("locked.bin", 2048, { encrypted: true }),
           entry("same.txt", 3, { ambiguous: true }),
@@ -146,6 +148,12 @@ it("lists a page with sizes and marks entries that cannot be opened", async () =
   expect(server.requests[0]).toContain("offset=0");
   const rows = within(list).getAllByRole("listitem");
   expect(rows).toHaveLength(4);
+  const modified = new Date("2026-09-10T12:00:00Z");
+  const options = { dateStyle: "medium", timeStyle: "short" } as const;
+  expect(rows[0].textContent).toContain(
+    modified.toLocaleString(undefined, { ...options, timeZone: "UTC" }),
+  );
+  expect(rows[1].textContent).toContain(modified.toLocaleString(undefined, options));
   expect(within(rows[0]).getByRole("button").textContent).toContain("notes/a.txt");
   expect(within(rows[0]).getByRole("button").textContent).toContain("11 B");
   for (const [index, reason] of [

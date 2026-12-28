@@ -131,6 +131,19 @@ func CallDocumentReadTool(ctx context.Context, reader *api.DocumentReader, req *
 
 func readToolFailure(logger *slog.Logger, name string, err error) (*sdkmcp.CallToolResult, error) {
 	logOperationError(logger, name, err)
+	if name == "list_document_provenance" {
+		facts, ok := toolProblemFacts(err)
+		if ok && facts.Code == "not_file" {
+			if result, ok := toolErrorResult(toolErrorOutput{Code: "not_file", Message: "That node is a folder; choose a document node."}); ok {
+				return result, nil
+			}
+		}
+	}
+	if (name == "list_collections" || name == "list_collection_members" || name == "list_document_provenance") && errors.Is(err, errToolResultTooLarge) {
+		if result, ok := toolErrorResult(toolErrorOutput{Code: "result_too_large", Message: "The response exceeds the limit; reduce limit or use the HTTP route for an oversized item."}); ok {
+			return result, nil
+		}
+	}
 	if name == originalDownloadTool.name && errors.Is(err, errProcessingOutcomeUnknown) {
 		if result, ok := toolErrorResult(toolErrorOutput{Code: "download_url_unavailable", Message: "The download URL could not be returned; request a fresh URL."}); ok {
 			return result, nil

@@ -69,11 +69,6 @@ type packageImageFile struct {
 	File  loadfile.FileRef
 }
 
-type packageFrozenField struct {
-	Field     loadfile.Field `json:"field"`
-	Sensitive bool           `json:"sensitive"`
-}
-
 func NewPackageImportWorker(cfg PackageImportConfig) (*PackageImportWorker, error) {
 	if cfg.Catalog == nil || cfg.Blobs == nil || cfg.Owner == "" || len(cfg.Owner) > 256 {
 		return nil, errors.New("package import worker requires a catalog, blobs, and owner")
@@ -386,7 +381,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 		}
 	}
 	// Only a partial import may drop a record. A strict import refuses missing
-	// files before commit, so its committed gaps are text kept but not indexed.
+	// files before commit but keeps locked PDFs and text it cannot index.
 	if committed == 0 || rejected > 0 && !work.AcceptPartial {
 		return store.ErrPackageConflict
 	}
@@ -867,6 +862,11 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 	if len(gaps) > 0 && !acceptPartial {
 		return store.PackageImportReceipt{}, fmt.Errorf("package record %s has missing declared files: %w", record.DocID, errPackageSourceChanged)
 	}
+	for i, input := range files {
+		if input.ref.PasswordLocked && member.Representations[i].Status == packageStateAvailable {
+			gaps = append(gaps, input.ref.PasswordLockedDetail())
+		}
+	}
 	state := "committed"
 	var contentVersionID string
 	var frozen *store.CollectionSnapshotMember
@@ -1197,22 +1197,22 @@ func packageImportDocumentKind(ref loadfile.FileRef) string {
 	}
 }
 
-func frozenPackageFields(record loadfile.Record, mapping loadfile.Mapping) []packageFrozenField {
+func frozenPackageFields(record loadfile.Record, mapping loadfile.Mapping) []store.PackageFrozenField {
 	explicit := make(map[int]bool, len(mapping.Columns))
 	for _, column := range mapping.Columns {
 		if column.SourceOrdinal != nil && column.Sensitive {
 			explicit[*column.SourceOrdinal] = true
 		}
 	}
-	result := make([]packageFrozenField, len(record.Fields))
+	result := make([]store.PackageFrozenField, len(record.Fields))
 	for index, field := range record.Fields {
-		result[index] = packageFrozenField{Field: field,
+		result[index] = store.PackageFrozenField{Field: field,
 			Sensitive: loadfile.PackageFieldSensitive(field.Canonical, explicit[field.Ordinal])}
 	}
 	return result
 }
 
-func packageRowSensitive(fields []packageFrozenField) bool {
+func packageRowSensitive(fields []store.PackageFrozenField) bool {
 	for _, field := range fields {
 		if field.Sensitive {
 			return true

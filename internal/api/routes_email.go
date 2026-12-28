@@ -130,7 +130,7 @@ func handleEmailPart(w http.ResponseWriter, r *http.Request, d Deps) {
 	}
 	reader, physicalSize, err := d.Blobs.OpenStreamContext(ctx, receipt.BlobSHA256)
 	if err != nil {
-		writeError(w, NewError(http.StatusInternalServerError, "content_corrupt",
+		writeError(w, blobOpenError(err, "content_corrupt",
 			fmt.Sprintf("opening email part %s/%s: %v (run docbank verify)", partPath, role, err)))
 		return
 	}

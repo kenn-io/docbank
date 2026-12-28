@@ -23,7 +23,13 @@ var transferVerifyCmd = &cobra.Command{
 	Use:     "verify <package>",
 	Short:   "Verify a local transfer package without starting the daemon",
 	Args:    cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
+	RunE: func(cmd *cobra.Command, args []string) (retErr error) {
+		// This command uses no vault or daemon, so point at the package instead.
+		defer func() {
+			if retErr != nil && commandExitCode(retErr, true) != exitUsage {
+				retErr = withHint(retErr, `check the package path and contents; see "docbank transfer verify --help"`)
+			}
+		}()
 		reader, err := openLocalTransfer(cmd.Context(), args[0], transferVerifyArchiveID)
 		if err != nil {
 			return err

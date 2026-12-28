@@ -1,7 +1,14 @@
 <script lang="ts">
   import IconAction from "./IconAction.svelte";
   import { onDestroy, tick, untrack } from "svelte";
-  import { Button, Spinner, trapFocus, Notice, overlayScrollbars } from "@kenn-io/kit-ui";
+  import {
+    Button,
+    Spinner,
+    trapFocus,
+    Notice,
+    isComposingKey,
+    overlayScrollbars,
+  } from "@kenn-io/kit-ui";
   import X from "@lucide/svelte/icons/x";
   import ChevronLeft from "@lucide/svelte/icons/chevron-left";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
@@ -201,7 +208,7 @@
   }
   let imageReady = $state(false);
   function key(event: KeyboardEvent) {
-    if (event.key === "Escape" && addingFace) {
+    if (event.key === "Escape" && addingFace && !isComposingKey(event)) {
       event.preventDefault();
       event.stopPropagation();
       addingFace = false;

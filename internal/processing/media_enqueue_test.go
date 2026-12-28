@@ -9,7 +9,6 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -99,25 +98,11 @@ func TestMediaEnqueueAuthorizedReturnsBeforeProvider(t *testing.T) {
 func checkMediaEnqueueAuthorizedReturnsBeforeProvider(t *testing.T, newFixture publicationFixtureFactory) {
 	t.Helper()
 	fixture := newFixture(t)
-	descriptor := mustRenditionDescriptor(t, document.RenditionDescriptor{
-		ID: "synthetic.media-worker-v1", ContractVersion: document.RenditionProviderContractVersion,
-		PolicyFingerprint: processingHash("media-worker-policy"),
-		TrustBoundary:     document.RenditionTrustLocalProcess,
-		SupportedFormats: []document.RenditionFormatCapability{{
-			MediaFamily: "audio", MediaType: "audio/wav", InputKind: document.RenditionInputOriginalFile,
-		}},
-		ReturnsStructured: true,
-		ArtifactRoles:     []document.EvidenceArtifactRole{document.EvidenceArtifactStructured},
-	})
-	provider := &mediaWorkerProvider{workerProvider: &workerProvider{descriptor: descriptor}}
+	provider, portable := wavProcessingProfile(t)
 	provider.renderStarted = make(chan struct{})
 	provider.renderRelease = make(chan struct{})
 	raw := mediatest.WAV()
 	node := storeFile(t, fixture.catalog, fixture.blobs, "source.wav", raw, "audio/wav")
-	record := workerProcessingProfile(t, provider.Descriptor())
-	var portable document.ProcessingProfileV1
-	require.NoError(t, json.Unmarshal(record.CanonicalProfile, &portable))
-	portable.Rendition.TrustBoundary = string(provider.Descriptor().TrustBoundary)
 	service := mustService(t, ServiceConfig{
 		Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(),
 		SpoolDirectory: t.TempDir(), Principal: "operator:synthetic", Scope: "document-processing",
@@ -234,45 +219,25 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 			}
 		})
 
-		descriptor := mustRenditionDescriptor(t, document.RenditionDescriptor{
-			ID: "synthetic.media-cancel-v1", ContractVersion: document.RenditionProviderContractVersion,
-			PolicyFingerprint: processingHash("media-cancel-policy"),
-			TrustBoundary:     document.RenditionTrustLocalProcess,
-			SupportedFormats: []document.RenditionFormatCapability{{
-				MediaFamily: "audio", MediaType: "audio/wav", InputKind: document.RenditionInputOriginalFile,
-			}},
-			ReturnsStructured: true,
-			ArtifactRoles:     []document.EvidenceArtifactRole{document.EvidenceArtifactStructured},
-		})
-		renderer := &mediaWorkerProvider{workerProvider: &workerProvider{descriptor: descriptor}, text: "synthetic transcript"}
+		renderer, portable := wavProcessingProfile(t)
+		renderer.text = "synthetic transcript"
 		embeddingFixture := newEmbeddingWorkerFixture(t)
 		var embeddingProfile document.ProcessingProfileV1
 		require.NoError(t, json.Unmarshal(embeddingFixture.profile.CanonicalProfile, &embeddingProfile))
-		var direct, chunk document.EmbeddingBindingV1
-		for _, binding := range embeddingProfile.Embeddings {
-			switch binding.InputKind {
-			case document.EmbeddingInputOriginalFile:
-				direct = binding
-			case document.EmbeddingInputRenditionChunk:
-				chunk = binding
-			default:
-			}
-		}
-		require.NotEmpty(t, direct.Name)
-		record := workerProcessingProfile(t, renderer.Descriptor())
-		var portable document.ProcessingProfileV1
-		require.NoError(t, json.Unmarshal(record.CanonicalProfile, &portable))
-		portable.Rendition.TrustBoundary = string(renderer.Descriptor().TrustBoundary)
+		direct, err := selectEmbeddingBinding(embeddingProfile, "direct")
+		require.NoError(t, err)
+		chunk, err := selectEmbeddingBinding(embeddingProfile, "chunk")
+		require.NoError(t, err)
 		portable.Embeddings = []document.EmbeddingBindingV1{direct, chunk}
 		// Required, so an abandoned job is not reported as an optional partial result.
 		portable.Embeddings[0].Activation = document.EmbeddingRequired
 		embedder := &embeddingWorkerProvider{runtime: embeddingFixture.runtime,
 			binding: direct.Name, descriptor: embeddingFixture.descriptor}
-		spool := filepath.Join(root, "spool")
-		require.NoError(t, os.MkdirAll(spool, 0o700))
-		newService := func() *Service {
-			service, serviceErr := NewService(t.Context(), ServiceConfig{
-				Catalog: catalog, Blobs: blobs, Gate: newWorkerTestGate(), SpoolDirectory: spool,
+		spool := t.TempDir()
+		newService := func(off bool) *Service {
+			return mustService(t, ServiceConfig{
+				MeaningOff: off,
+				Catalog:    catalog, Blobs: blobs, Gate: newWorkerTestGate(), SpoolDirectory: spool,
 				Principal: "operator:cancel-restart", Scope: "document-processing",
 				Profiles: map[string]ProfileConfig{"speech": {
 					Profile: portable, RenditionProvider: renderer,
@@ -284,10 +249,8 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 					},
 				}},
 			})
-			require.NoError(t, serviceErr)
-			return service
 		}
-		service := newService()
+		service := newService(false)
 		raw := mediatest.WAV()
 		node := storeFile(t, catalog, blobs, "cancel.wav", raw, "audio/wav")
 		version := mustVersion(t, catalog, node.CurrentVersionID)
@@ -314,7 +277,7 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 		target := targets[0]
 		derived, err := service.mediaOperationState(t.Context(), target)
 		require.NoError(t, err)
-		require.Equal(t, "queued", derived.OperationState, "a published rendition still awaits its embeddings")
+		require.Equal(t, "running", derived.OperationState, "a published rendition still awaits its embeddings")
 		cancelled, cancel := context.WithCancel(t.Context())
 		cancel()
 		require.ErrorIs(t, service.ContinueMediaProcessing(cancelled, target), context.Canceled)
@@ -328,7 +291,16 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 		catalog = nil
 		catalog = mustOpenStore(t, filepath.Join(root, "docbank.db"))
 		blobs = mustBlobs(t, store.NewPackCatalog(catalog), filepath.Join(root, "blobs"))
-		service = newService()
+		service = newService(true)
+		off := mustMediaStatus(t, service, receipt.SourceID)
+		require.Equal(t, []string{"succeeded", "transcribed"}, []string{off.OperationState, off.CoverageState})
+		require.Empty(t, mustMediaTargets(t, service), "transcribed recordings must not keep the worker busy while search is off")
+		require.Zero(t, embeddingFixture.runtime.calls())
+		service.Stop()
+		service = newService(false)
+		pending = mustMediaTargets(t, service)
+		require.Len(t, pending, 1, "turning search off must preserve pending embeddings")
+		target = pending[0]
 		embeddingFixture.runtime.failures[direct.Name] = []error{
 			embeddingTransientError{}, embeddingTransientError{}, embeddingTransientError{},
 		}
@@ -350,8 +322,7 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 		<-exhausted
 		// The continuation now polls the embedding job through its retry backoff.
 		synctest.Wait()
-		retrying, statusErr := service.Status(t.Context(), receipt.JobID)
-		require.NoError(t, statusErr)
+		retrying := mustStatus(t, service, receipt.JobID)
 		require.Equal(t, "retry_wait", retrying.State)
 		revision := catalog.WriteRevision()
 		probe, cancelProbe := context.WithTimeout(t.Context(), time.Second)
@@ -361,8 +332,7 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 		revision = catalog.WriteRevision()
 		require.ErrorIs(t, service.ContinueMediaProcessing(probe, target), errEmbeddingProviderWaiting)
 		require.Equal(t, revision, catalog.WriteRevision(), "waiting must not rewrite saved jobs")
-		pending, readErr := service.MediaProcessingTargets(t.Context(), "", 10)
-		require.NoError(t, readErr)
+		pending = mustMediaTargets(t, service)
 		require.Len(t, pending, 1, "retrying embeddings must not finish the media intent")
 		stopRun()
 		<-finished
@@ -385,7 +355,11 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 		require.True(t, claimed)
 		require.NoError(t, catalog.AbandonEmbeddingWork(t.Context(), claim, at))
 		abandoned := mustMediaStatus(t, service, receipt.SourceID)
-		require.Equal(t, "queued", abandoned.OperationState, "an abandoned embedding job can still finish")
+		require.Equal(t, "running", abandoned.OperationState, "an abandoned embedding job can still finish")
+		paused := newService(true)
+		off = mustMediaStatus(t, paused, receipt.SourceID)
+		paused.Stop()
+		require.Equal(t, []string{"succeeded", "transcribed"}, []string{off.OperationState, off.CoverageState})
 		resumeContext, stopResume := context.WithTimeout(t.Context(), 10*time.Second)
 		defer stopResume()
 		require.NoError(t, service.ContinueMediaProcessing(resumeContext, target))
@@ -393,11 +367,30 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 		status := mustStatus(t, service, receipt.JobID)
 		require.Equal(t, "completed", status.State)
 		require.Equal(t, 2, status.CompletedBindings)
-		pending = mustMediaTargets(t, service)
-		require.Empty(t, pending)
+		require.Empty(t, mustMediaTargets(t, service))
 		recorded := mustMediaStatus(t, service, receipt.SourceID)
 		require.Equal(t, []string{"succeeded", "transcribed"}, []string{recorded.OperationState, recorded.CoverageState})
 	})
+}
+
+func wavProcessingProfile(t *testing.T) (*mediaWorkerProvider, document.ProcessingProfileV1) {
+	t.Helper()
+	descriptor := mustRenditionDescriptor(t, document.RenditionDescriptor{
+		ID: "synthetic.media-worker-v1", ContractVersion: document.RenditionProviderContractVersion,
+		PolicyFingerprint: processingHash("media-worker-policy"),
+		TrustBoundary:     document.RenditionTrustLocalProcess,
+		SupportedFormats: []document.RenditionFormatCapability{{
+			MediaFamily: "audio", MediaType: "audio/wav", InputKind: document.RenditionInputOriginalFile,
+		}},
+		ReturnsStructured: true,
+		ArtifactRoles:     []document.EvidenceArtifactRole{document.EvidenceArtifactStructured},
+	})
+	provider := &mediaWorkerProvider{workerProvider: &workerProvider{descriptor: descriptor}}
+	record := workerProcessingProfile(t, provider.Descriptor())
+	var portable document.ProcessingProfileV1
+	require.NoError(t, json.Unmarshal(record.CanonicalProfile, &portable))
+	portable.Rendition.TrustBoundary = string(provider.Descriptor().TrustBoundary)
+	return provider, portable
 }
 
 type mediaWorkerProvider struct {
@@ -604,6 +597,40 @@ func checkMediaBackfillPreservesCompletedRevokedInput(t *testing.T, newFixture p
 	}
 }
 
+// A background pass finishes a retry interrupted after its receipt was saved.
+func TestMediaRetryReopensFailedRecording(t *testing.T) {
+	t.Parallel()
+	f := newMediaStateFixture(t)
+	service := f.service
+	f.provider.renderErr = workerProviderError(t, document.RenditionErrorAuthentication)
+	request := f.suppliedRequest("00000000-0000-4000-8000-000000000731", &MediaProcessingRequest{Profile: "speech"})
+	failed := mustSubmitSuppliedMedia(t, service, request)
+	require.NoError(t, f.run(t, failed.JobID))
+	require.Equal(t, "failed", mustStatus(t, service, failed.JobID).State)
+	require.Equal(t, 1, f.provider.calls)
+	f.provider.renderErr = nil
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	gate := service.gate
+	service.gate = &cancelMediaAfterCommitGate{processingOperationGate: gate, cancel: cancel}
+	_, err := service.RetryMedia(ctx, "00000000-0000-4000-8000-000000000732", failed.SourceID,
+		MediaProcessingRequest{Profile: "speech"})
+	service.gate = gate
+	require.ErrorIs(t, err, context.Canceled)
+	interrupted := 0
+	for _, target := range mustMediaTargets(t, service) {
+		if target.JobID == "" {
+			interrupted++
+			require.NoError(t, service.ContinueMediaProcessing(t.Context(), target))
+		}
+	}
+	require.Equal(t, 1, interrupted)
+	require.Equal(t, "queued", mustStatus(t, service, failed.JobID).State)
+	require.NoError(t, f.run(t, failed.JobID))
+	require.Equal(t, 2, f.provider.calls)
+}
+
 // TestMediaAdmissionInterruptedBeforeJobResumesThroughBackfill catches a
 // receipt committed without its job staying unbound after an interruption.
 func TestMediaAdmissionInterruptedBeforeJobResumesThroughBackfill(t *testing.T) {
@@ -633,7 +660,7 @@ func TestMediaAdmissionInterruptedBeforeJobResumesThroughBackfill(t *testing.T) 
 			service.gate = gate
 			require.ErrorIs(t, err, context.Canceled)
 			// A restarted process keeps only the catalog; the job-less receipt is its sole record.
-			service = mustService(t, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(),
+			service = mustService(t, ServiceConfig{MeaningOff: true, Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(),
 				SpoolDirectory: t.TempDir(), Principal: "operator:synthetic", Scope: "document-processing",
 				Profiles: map[string]ProfileConfig{"speech": {Profile: service.profiles["speech"].portable,
 					RenditionProvider: f.provider}}})
@@ -676,6 +703,15 @@ func checkMediaOperationStateFollowsJob(t *testing.T, newFixture publicationFixt
 	failingRaw[len(failingRaw)-1]++
 	_, failingSelector := f.addWAV(t, "failing.wav", failingRaw)
 	failingJob := f.enqueue(t, failingSelector)
+	wav := func(delta byte) []byte {
+		raw := mediatest.WAV()
+		raw[len(raw)-1] += delta
+		return raw
+	}
+	_, savedTaskSelector := f.addWAV(t, "saved-task.wav", wav(2))
+	savedTaskJob := f.enqueue(t, savedTaskSelector)
+	_, unreachableSelector := f.addWAV(t, "unreachable.wav", wav(3))
+	unreachableJob := f.enqueue(t, unreachableSelector)
 	coverage := map[string]string{"queued": "pending", "succeeded": "transcribed", "failed": "unavailable"}
 	receipt := func(jobID, state string) store.MediaPublicationReceipt {
 		return store.MediaPublicationReceipt{OperationID: "00000000-0000-4000-8000-000000000901", JobID: jobID,
@@ -721,6 +757,47 @@ func checkMediaOperationStateFollowsJob(t *testing.T, newFixture publicationFixt
 	f.provider.renderErr = workerProviderError(t, document.RenditionErrorUnsupportedInput)
 	_ = f.run(t, failingJob.ID)
 	require.Equal(t, "failed/unavailable", derive(f.service, receipt(failingJob.ID, "queued")), "rendition failed")
+
+	f.provider.renderErr = workerProviderError(t, document.RenditionErrorAmbiguousSubmission)
+	waiter, err := f.catalog.RenditionJobWaiterByID(ctx, savedTaskJob.ID)
+	require.NoError(t, err)
+	resumable := f.worker(t)
+	resumable.runtime = resumableWorkerRuntime{provider: &resumableWorkerProvider{workerProvider: f.provider.workerProvider}}
+	started, release := make(chan struct{}), make(chan struct{})
+	f.provider.renderStarted, f.provider.renderRelease = started, release
+	done := make(chan error, 1)
+	go func() {
+		_, runErr := resumable.RunJob(ctx, waiter.JobID)
+		done <- runErr
+	}()
+	select {
+	case <-started:
+	case runErr := <-done:
+		t.Fatalf("worker did not reach provider: %v", runErr)
+	}
+	require.Equal(t, "running/pending", derive(f.service, receipt(savedTaskJob.ID, "queued")), "provider is working")
+	close(release)
+	require.NoError(t, <-done)
+	f.provider.renderStarted, f.provider.renderRelease = nil, nil
+	require.Equal(t, "running/pending", derive(f.service, receipt(savedTaskJob.ID, "queued")), "waiting to check the provider again")
+
+	f.provider.renderErr = workerProviderError(t, document.RenditionErrorTransient)
+	_ = f.run(t, unreachableJob.ID)
+	require.Equal(t, "queued/pending", derive(f.service, receipt(unreachableJob.ID, "queued")), "provider never took the recording")
+
+	f.version, _ = f.addWAV(t, "given-up.wav", wav(4))
+	request := f.suppliedRequest("00000000-0000-4000-8000-000000000902", &MediaProcessingRequest{Profile: "speech"})
+	request.Filename = "given-up.wav"
+	submitted := mustSubmitSuppliedMedia(t, f.service, request)
+	f.provider.renderErr = workerProviderError(t, document.RenditionErrorAmbiguousSubmission)
+	_ = f.run(t, submitted.JobID)
+	status := mustMediaStatus(t, f.service, submitted.SourceID)
+	require.Equal(t, "failed/unavailable", status.OperationState+"/"+status.CoverageState, "given up")
+	targets := mustMediaTargets(t, f.service)
+	require.Len(t, targets, 1)
+	require.NoError(t, f.service.ContinueMediaProcessing(ctx, targets[0]))
+	require.Empty(t, mustMediaTargets(t, f.service), "a given-up job ends its receipt")
+	require.Equal(t, "failed", mustSubmitSuppliedMedia(t, f.service, request).OperationState)
 }
 
 // Cancel after the actual store commit, before request-owned planning/enqueue.
@@ -746,6 +823,7 @@ func TestMediaProcessingRetryableErrorKeepsReceiptQueued(t *testing.T) {
 	}{
 		{name: "transient storage", err: fmt.Errorf("reading processing status: %w", sql.ErrConnDone)},
 		{name: "embedding credential hold", err: ErrEmbeddingAuthorizationHeld},
+		{name: "unfinished conversion", err: stillConverting(store.ErrRenditionJobUnfinished)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -799,7 +877,7 @@ func TestWatchImportAdmission(t *testing.T) {
 				require.Equal(t, "expired", got)
 			}
 			require.NoError(t, f.service.AdmitImportedRendition(t.Context(), node, "speech"))
-			claim, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute)
+			claim, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute, nil)
 			require.NoError(t, err)
 			require.Equal(t, state == "active", queued)
 			if queued {
@@ -839,7 +917,7 @@ func TestWatchImportMediaAdmission(t *testing.T) {
 				mustServiceRevoke(t, f.service)
 			}
 			require.NoError(t, f.service.AdmitImportedRendition(t.Context(), node, "speech"))
-			claim, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "media-state-worker", time.Now(), time.Minute)
+			claim, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "media-state-worker", time.Now(), time.Minute, nil)
 			require.NoError(t, err)
 			require.Equal(t, tc.consent == "active", queued)
 			if !queued {
@@ -949,7 +1027,7 @@ func TestWatchQuickTimeImportAdmission(t *testing.T) {
 			mov := importFile("phone.mov", "video/quicktime", mediatest.H264AACMOV())
 			require.NoError(t, service.AdmitImportedRendition(t.Context(), mov, "v3"))
 			require.NoError(t, service.AdmitImportedRendition(t.Context(), mov, "v4"))
-			_, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute)
+			_, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute, nil)
 			require.NoError(t, err)
 			require.False(t, queued, "the v3 grant cannot authorize MOV under either contract")
 
@@ -965,7 +1043,7 @@ func TestWatchQuickTimeImportAdmission(t *testing.T) {
 				require.Empty(t, plan.RenditionIneligibleReason)
 			}
 			require.NoError(t, service.AdmitImportedRendition(t.Context(), wrong, "v4"))
-			claim, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute)
+			claim, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute, nil)
 			require.NoError(t, err)
 			require.Equal(t, !disclose, queued, "the v4 grant covers the profile, so only the suffix check refuses")
 			if queued {
@@ -975,7 +1053,7 @@ func TestWatchQuickTimeImportAdmission(t *testing.T) {
 			}
 
 			require.NoError(t, service.AdmitImportedRendition(t.Context(), mov, "v4"))
-			claim, queued, err = f.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute)
+			claim, queued, err = f.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute, nil)
 			require.NoError(t, err)
 			require.True(t, queued)
 			work, err := f.catalog.RenditionJobWorkByClaim(t.Context(), claim, time.Now())

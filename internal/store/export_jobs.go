@@ -1,10 +1,13 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
+	"slices"
 	"time"
 
 	"go.kenn.io/docbank/document/bundle"
@@ -14,6 +17,9 @@ import (
 
 // ErrExportJobCapacity means no retained export job slot is available.
 var ErrExportJobCapacity = errors.New("no retained export job slot is available")
+
+// ErrExportJobsFull distinguishes vault capacity from the per-owner limit.
+var ErrExportJobsFull = fmt.Errorf("%w", ErrExportJobCapacity)
 
 type ExportClaim struct {
 	Job   bundle.Job
@@ -74,6 +80,35 @@ func (s *Store) ExportJob(ctx context.Context, owner, id string) (bundle.Job, er
 	return j, err
 }
 
+// ExportJobs lists the jobs that take up the owner's slots, oldest first. An
+// expired job stays listed until cleanup removes it.
+func (s *Store) ExportJobs(ctx context.Context, owner string) ([]bundle.Job, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT canonical_json FROM export_jobs WHERE owner=$1`, owner)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	jobs := []bundle.Job{}
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if len(raw) > bundle.MaxMemberBytes {
+			return nil, bundle.ErrLimit
+		}
+		var job bundle.Job
+		if err := json.Unmarshal(raw, &job, json.RejectUnknownMembers(true)); err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, job)
+	}
+	slices.SortFunc(jobs, func(a, b bundle.Job) int {
+		return cmp.Or(cmp.Compare(a.CreatedAt, b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+	return jobs, rows.Err()
+}
+
 func (s *Store) QueueExportJob(ctx context.Context, owner string, r bundle.JobRequest) (bundle.Job, error) {
 	if owner == "" || validateUUIDv4(r.OperationID) != nil || validateUUIDv4(r.PlanID) != nil || !canonical.IsSHA256Hex(r.Fingerprint) {
 		return bundle.Job{}, bundle.ErrConflict
@@ -121,8 +156,11 @@ func (s *Store) QueueExportJob(ctx context.Context, owner string, r bundle.JobRe
 		if e = tx.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(CASE WHEN owner=$1 THEN 1 ELSE 0 END),0) FROM export_jobs`, owner).Scan(&total, &owned); e != nil {
 			return e
 		}
-		if total >= 8 || owned >= 2 {
+		if owned >= 2 {
 			return ErrExportJobCapacity
+		}
+		if total >= 8 {
+			return ErrExportJobsFull
 		}
 		job = bundle.Job{ID: r.OperationID, PlanID: r.PlanID, Fingerprint: r.Fingerprint, State: "queued", Sequence: 1, CreatedAt: catalogTimestamp(), Deadline: exportDeadline(2 * time.Hour)}
 		job.ExpiresAt = job.Deadline
@@ -409,4 +447,38 @@ func (s *Store) CleanupExportAuthority(ctx context.Context) error {
 		_, err := tx.ExecContext(ctx, `DELETE FROM export_sources WHERE id IN (SELECT s.id FROM export_sources s WHERE s.expires_at<=$1 AND NOT EXISTS(SELECT 1 FROM export_plans p WHERE p.source_id=s.id) ORDER BY s.id LIMIT 100)`, nowRFC3339())
 		return err
 	})
+}
+
+type BrowserExportJob struct {
+	Owner, ID string
+}
+
+// FinishedBrowserExportJobs lists release candidates across all sessions when owner is empty.
+func (s *Store) FinishedBrowserExportJobs(ctx context.Context, owner string) ([]BrowserExportJob, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT owner,id FROM export_jobs
+		WHERE owner<>'master' AND ($1='' OR owner=$1) AND state IN ('completed','canceled','failed')
+		ORDER BY expires_at,id`, owner)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var jobs []BrowserExportJob
+	for rows.Next() {
+		var job BrowserExportJob
+		if err := rows.Scan(&job.Owner, &job.ID); err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, job)
+	}
+	return jobs, rows.Err()
+}
+
+// UnfinishedPackageWork reports whether an export or a load-file import is
+// queued or running. Restarting Docbank cancels one that a browser started.
+func (s *Store) UnfinishedPackageWork(ctx context.Context) (bool, error) {
+	var found bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM export_jobs WHERE state IN ('queued','running')
+		UNION ALL SELECT 1 FROM package_import_jobs WHERE state IN ('queued','running'))`).Scan(&found)
+	return found, err
 }

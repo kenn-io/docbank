@@ -16,6 +16,10 @@ export function hasDocumentReader(source: Pick<SelectedSource, "mimeType" | "nam
   return parseMediaType(source.mimeType) === "application/pdf" || isMarkdown(source);
 }
 
+export function rowHasReader(row: { mime_type?: string; name: string }): boolean {
+  return hasDocumentReader({ mimeType: row.mime_type ?? "", name: row.name });
+}
+
 // Both entry points require loaded live details before offering a mutation.
 export function pdfRedactionAction(
   source: SelectedSource | undefined,

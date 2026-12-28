@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"archive/zip"
 	"bufio"
 	"bytes"
 	"context"
@@ -1209,6 +1210,90 @@ func derivativePurgeReceiptFromStream(t *testing.T, body string) api.DerivativeP
 	return *event.Receipt
 }
 
+func newCharacterLimitServer(t *testing.T, provider document.RenditionProvider) (*httptest.Server, *testStore) {
+	t.Helper()
+	return newTestServer(t, func(deps *api.Deps) {
+		gate := api.NewOperationGate()
+		deps.Gate = gate
+		profile := processingTestProfile(provider.Descriptor())
+		profile.EvidenceLexical.MaxDocumentChars = 10
+		service, err := processing.NewService(t.Context(), processing.ServiceConfig{
+			Catalog: deps.Store, Blobs: deps.Blobs, Gate: gate,
+			SpoolDirectory: filepath.Join(deps.VaultRoot, "blobs", "tmp"),
+			Profiles: map[string]processing.ProfileConfig{"private": {
+				Profile: profile, RenditionProvider: provider,
+			}},
+		})
+		require.NoError(t, err)
+		deps.Processing = service
+	})
+}
+
+func TestProcessingRefusesOversizedWordSourceBeforeConversion(t *testing.T) {
+	t.Parallel()
+	const mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	descriptor, err := document.NewRenditionDescriptor(document.RenditionDescriptor{
+		ID: "synthetic.word", ContractVersion: document.RenditionProviderContractVersion,
+		PolicyFingerprint: testHash("policy"), TrustBoundary: document.RenditionTrustLocalProcess,
+		SupportedFormats:  []document.RenditionFormatCapability{{MediaFamily: "word", MediaType: mime, InputKind: document.RenditionInputOriginalFile}},
+		ReturnsStructured: true, ArtifactRoles: []document.EvidenceArtifactRole{document.EvidenceArtifactStructured},
+	})
+	require.NoError(t, err)
+	ts, catalog := newCharacterLimitServer(t, mediaQualificationTranscriber{descriptor})
+	var source bytes.Buffer
+	writer := zip.NewWriter(&source)
+	for _, part := range [][2]string{
+		{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="` + mime + `.main+xml"/></Types>`},
+		{"word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>abcdefghijk</w:t></w:r></w:p></w:body></w:document>`},
+	} {
+		file, err := writer.Create(part[0])
+		require.NoError(t, err)
+		_, err = file.Write([]byte(part[1]))
+		require.NoError(t, err)
+	}
+	require.NoError(t, writer.Close())
+	hash, size, err := catalog.Blobs.WriteContext(t.Context(), &source)
+	require.NoError(t, err)
+	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "report.docx", hash, size, mime)
+	require.NoError(t, err)
+	selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "private"}
+	plan := doJSON[api.ProcessingPlan](t, ts, http.MethodPost, "/api/v1/processing/plans", nil,
+		api.ProcessingPlanRequest{Selector: selector}, http.StatusOK)
+	require.Equal(t, "document_chars_exceeded", plan.RenditionIneligibleReason)
+	problem := doJSON[api.Error](t, ts, http.MethodPost, "/api/v1/processing/jobs", nil,
+		api.StartProcessingRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true}, http.StatusUnprocessableEntity)
+	require.Equal(t, "rendition_source_ineligible", problem.Code)
+	require.Equal(t, 11, problem.FailureCharacters)
+	require.Equal(t, 10, problem.FailureCharacterLimit)
+}
+
+// A job that already failed is refused before a status stream starts, so the
+// refusal itself carries the sizes for clients to show.
+func TestProcessingRefusesAFailedOverLimitJobWithItsSizes(t *testing.T) {
+	t.Parallel()
+	provider, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
+	require.NoError(t, err)
+	ts, catalog := newCharacterLimitServer(t, provider)
+	node := createFileWithContent(t, ts, catalog, "/long.txt", "synthetic text over the limit\n")
+	selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "private"}
+	plan := doJSON[api.ProcessingPlan](t, ts, http.MethodPost, "/api/v1/processing/plans", nil,
+		api.ProcessingPlanRequest{Selector: selector}, http.StatusOK)
+	start := api.StartProcessingRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true}
+	response, body := do(t, ts, http.MethodPost, "/api/v1/processing/jobs", nil, start)
+	require.Equal(t, http.StatusOK, response.StatusCode, body)
+	require.Contains(t, body, `"failure_character_limit":10`)
+
+	plan = doJSON[api.ProcessingPlan](t, ts, http.MethodPost, "/api/v1/processing/plans", nil,
+		api.ProcessingPlanRequest{Selector: selector}, http.StatusOK)
+	start.PlanFingerprint = plan.Fingerprint
+	problem := doJSON[api.Error](t, ts, http.MethodPost, "/api/v1/processing/jobs", nil, start, http.StatusUnprocessableEntity)
+	require.Equal(t, "rendition_failed", problem.Code)
+	require.Equal(t, 30, problem.FailureCharacters)
+	require.Equal(t, 10, problem.FailureCharacterLimit)
+	assert.Equal(t, "the text is 30 characters and this profile's character limit is 10; "+
+		"raise max_document_chars (audio and video must also fit max_transcript_chars), then run docbank daemon restart; if it prints fingerprints, copy them into the rendition profile it names and repeat until it starts; then try again: in the web app, reopen it first (run docbank web, or sign in again if you use an API key); elsewhere, make a new plan first", problem.Detail)
+}
+
 func configureProcessingTestService(t *testing.T) func(*api.Deps) {
 	t.Helper()
 	provider, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
@@ -1439,11 +1524,15 @@ func configureProcessingTestServiceWithProviders(t *testing.T, rendition documen
 		}); ok {
 			classifiers["semantic"] = classifier.Classify
 		}
+		var disclosure processing.RuntimeDisclosure
+		if rendition.Descriptor().TrustBoundary == document.RenditionTrustOperatorNetwork {
+			disclosure.Endpoint = "http://127.0.0.1:5001"
+		}
 		service, err := processing.NewService(t.Context(), processing.ServiceConfig{
 			Catalog: deps.Store, Blobs: deps.Blobs, Gate: gate,
 			SpoolDirectory: filepath.Join(deps.VaultRoot, "blobs", "tmp"),
 			Profiles: map[string]processing.ProfileConfig{name: {
-				Profile: profile, RenditionProvider: renditionProvider,
+				Profile: profile, RenditionProvider: renditionProvider, RenditionDisclosure: disclosure,
 				EmbeddingProviders: map[string]document.EmbeddingProvider{"semantic": embedding}, EmbeddingClassifiers: classifiers,
 				Tokenizers: tokenizers,
 			}},

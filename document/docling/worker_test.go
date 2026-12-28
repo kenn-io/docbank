@@ -560,7 +560,7 @@ func TestWorkerResumeEnvelopeRoundTrips(t *testing.T) {
 		original := workerResume{id: hash[:32], authorization: hash, filenameSHA256: hash, started: time.Unix(0, started).UTC(), accepted: time.Unix(0, accepted).UTC(), durationMS: duration}
 		encoded := encodeWorkerResume(original)
 		require.LessOrEqual(ht, len(encoded), 512)
-		decoded, err := parseWorkerResume(encoded)
+		decoded, err := parseTaskResume(encoded, true)
 		require.NoError(ht, err)
 		require.Equal(ht, original, decoded)
 	})
@@ -568,7 +568,7 @@ func TestWorkerResumeEnvelopeRoundTrips(t *testing.T) {
 func TestWorkerResumeEnvelopeRejectsNoncanonicalParts(t *testing.T) {
 	valid := encodeWorkerResume(workerResume{id: strings.Repeat("a", 32), authorization: strings.Repeat("b", 64), filenameSHA256: strings.Repeat("c", 64), started: time.Unix(0, 1).UTC(), accepted: time.Unix(0, 2).UTC()})
 	for _, bad := range []string{"", strings.Repeat("x", 513), valid + ".extra", strings.Replace(valid, "cw1", "cw2", 1), strings.Replace(valid, ".1.2.", ".01.2.", 1), strings.Replace(valid, ".1.2.", ".2.1.", 1), strings.ToUpper(valid)} {
-		_, err := parseWorkerResume(bad)
+		_, err := parseTaskResume(bad, true)
 		require.Error(t, err, "%q", bad)
 	}
 }

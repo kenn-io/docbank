@@ -212,7 +212,16 @@ func (p *Provider) describe(ctx context.Context, data []byte, mediaType, text st
 		return nil, err
 	}
 	if !res.Success() {
-		return nil, provider.StatusError(providerutil.StageResult, res.Status, res.RetryAfter, nil)
+		var refusal struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		var cause error
+		if res.Status == http.StatusBadRequest && json.Unmarshal(res.Body, &refusal) == nil && refusal.Error.Code == "content_filter" {
+			cause = errPageUnreadable
+		}
+		return nil, provider.StatusError(providerutil.StageResult, res.Status, res.RetryAfter, cause)
 	}
 	raw := res.Body
 	var decoded response
@@ -220,10 +229,14 @@ func (p *Provider) describe(ctx context.Context, data []byte, mediaType, text st
 		return nil, provider.Classified(document.RenditionErrorTransient, "invalid vision response", err)
 	}
 	if len(decoded.Choices) == 1 && decoded.Choices[0].FinishReason == "content_filter" {
-		return nil, provider.Classified(document.RenditionErrorPolicyRejected, "vision response was filtered", nil)
+		return nil, provider.Classified(document.RenditionErrorPolicyRejected, "vision response was filtered", errPageUnreadable)
 	}
 	if len(decoded.Choices) != 1 || decoded.Choices[0].FinishReason == "length" {
-		return nil, provider.Classified(document.RenditionErrorTransient, "vision response is incomplete", nil)
+		var cause error
+		if len(decoded.Choices) == 1 {
+			cause = errPageCutOff
+		}
+		return nil, provider.Classified(document.RenditionErrorTransient, "vision response is incomplete", cause)
 	}
 	return []byte(decoded.Choices[0].Message.Content), nil
 }

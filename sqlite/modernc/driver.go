@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/search/textmatch"
 	modernsqlite "modernc.org/sqlite"
 	// The vector index keeps sqlite-vec vec0 tables in the vault database.
 	// The package registers sqlite-vec as an auto extension, so it also loads
@@ -66,6 +67,14 @@ func init() {
 				return key, nil
 			}
 			return nil, nil //nolint:nilnil // SQL NULL marks a photo with no folder.
+		}))
+	mustRegister(inner.RegisterDeterministicScalarFunction("docbank_match_text_v1", 1,
+		func(_ *modernsqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			// SQL NULL stays NULL: a suggestion without tags has none to fold.
+			if text, ok := args[0].(string); ok {
+				return textmatch.Fold(text), nil
+			}
+			return nil, nil //nolint:nilnil // SQL NULL
 		}))
 	mustRegister(inner.RegisterDeterministicScalarFunction("docbank_source_metadata_json_v1", 3,
 		func(_ *modernsqlite.FunctionContext, args []driver.Value) (driver.Value, error) {

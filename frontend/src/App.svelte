@@ -2,11 +2,17 @@
   import { webURL, webPath } from "./web-path.js";
   import VaultDrawer from "./VaultDrawer.svelte";
   import ToolPage from "./ToolPage.svelte";
+  import SkippedFiles from "./SkippedFiles.svelte";
   import SettingsPage from "./SettingsPage.svelte";
   import RestartDocbank from "./RestartDocbank.svelte";
   import { DocbankRestart } from "./docbankRestart.svelte.js";
   import { provideSettingsNavigation } from "./settingsNavigation.js";
-  import { settingsSectionFromHash, type SearchByMeaningSetup } from "./settingsOptions.js";
+  import {
+    outsideServices,
+    settingsSectionFromHash,
+    setupRestarts,
+    type SearchByMeaningSetup,
+  } from "./settingsOptions.js";
   import ExportMenu from "./ExportMenu.svelte";
   import { reportAction, reportFailure, reportSearch } from "./action-events.js";
   import PhotoSearch from "./PhotoSearch.svelte";
@@ -86,6 +92,7 @@
   import ProvenanceDrawer from "./ProvenanceDrawer.svelte";
   import SelectionDock from "./SelectionDock.svelte";
   import { photoNavigationGuard } from "./photoNavigation.js";
+  import { askToStopTransfer, transferRunning } from "./runningTransfer.js";
   import { PhotoUndoState } from "./photoAuthored.svelte.js";
   import { mapTiles } from "./photoMap.js";
   import PhotosWorkspace, { searchablePhotoView } from "./PhotosWorkspace.svelte";
@@ -136,6 +143,7 @@
   import Toasts from "./Toasts.svelte";
   import { clearToasts, showToast } from "./toast.svelte.js";
   import { moveToTrash, parentPath, undoTrash } from "./trashActions.js";
+  import PhotoCullConfirmation from "./PhotoCullConfirmation.svelte";
   import PhotoImportDrawer from "./PhotoImportDrawer.svelte";
   import DocumentAddMenu, { type AddChoice } from "./DocumentAddMenu.svelte";
   import EmptyVaultState from "./EmptyVaultState.svelte";
@@ -144,7 +152,7 @@
   import VerifiedPreview from "./VerifiedPreview.svelte";
   import DocumentInspector from "./DocumentInspector.svelte";
   import DocumentReader from "./DocumentReader.svelte";
-  import { hasDocumentReader } from "./documentReader.js";
+  import { hasDocumentReader, rowHasReader } from "./documentReader.js";
   import MailboxImportDrawer from "./MailboxImportDrawer.svelte";
   import LoadFileImportDrawer from "./LoadFileImportDrawer.svelte";
   import VersionHistoryDrawer from "./VersionHistoryDrawer.svelte";
@@ -325,7 +333,10 @@
   };
   const systemPanelKinds: Panel["kind"][] = ["jobs", "backups", "storage"];
 
-  let { folderPageSize = 1000 }: { folderPageSize?: number } = $props();
+  let {
+    folderPageSize = 1000,
+    tagPageSize = 1000,
+  }: { folderPageSize?: number; tagPageSize?: number } = $props();
   let webSession = $state("");
   let hostedRoute = $state<HostedVaultRoute | null>(parseHostedVaultRoute(webPath()));
   let hostedProviders = $state<ProviderSummary[]>([]);
@@ -531,7 +542,7 @@
   function enterHostedRoute(next: HostedVaultRoute): void {
     navOpen = false;
     activePanel = null;
-    reader = undefined;
+    cancelReader();
     shortcutHelpOpen = false;
     manageTagsTarget = null;
     batchTagsTargets = null;
@@ -775,7 +786,18 @@
     const photos = activePhotos();
     if (changePhoto("", "close", discarded) && photos) photos.viewerReturn = undefined;
   }
+  // Another vault or a linked version replaces the drawer a running upload or import belongs to.
+  function leavesTransfer(url: URL): boolean {
+    const next = parseHostedVaultRoute(webPath(url.pathname));
+    if (next?.provider !== hostedRoute?.provider || next?.vaultID !== hostedRoute?.vaultID)
+      return true;
+    return !hostedRoute && url.hash !== nodeVersionHash && parseNodeVersionLink(url.hash) !== null;
+  }
   const photoNavigation = photoNavigationGuard((url) => {
+    if (transferRunning() && leavesTransfer(url)) {
+      askToStopTransfer();
+      return true;
+    }
     const id = new URLSearchParams(url.hash.slice(1)).get("photo") ?? "";
     return (
       (webPath(url.pathname) !== photoPath || id !== photoID) &&
@@ -790,8 +812,9 @@
     nodeVersionHash = location.hash;
     if (!isPhotoPath(webPath())) docsPage = pageAt(webPath());
   }
-  function guardPhotoUnload(event: BeforeUnloadEvent) {
-    if (!photoMode || !retainedPhotoEditor()?.dirty) return;
+  const photoDraftDirty = $derived(photoMode && retainedPhotoEditor()?.dirty);
+  function guardUnload(event: BeforeUnloadEvent) {
+    if (!transferRunning() && !photoDraftDirty) return;
     event.preventDefault();
     event.returnValue = "";
   }
@@ -1512,7 +1535,12 @@
   let inspectorGeneration = $state(0);
   let reader = $state<{ source: SelectedSource; revision: number }>();
   let readerRequest = 0;
+  let readerStep = $state<AbortController>();
+  // The page error that predates the reader's latest step, which that step's result replaces.
+  let readerStaleError = $state<unknown>();
   let loading = $state(false);
+  // The load in progress rereads the list on screen.
+  let reloading = $state(false);
   let searchPending = $state(false);
   // The search to run again: the pending one, else the one shown. The box may hold an unsent draft.
   const submittedQuery = $derived(searchPending ? submittedSearchQuery : activeQuery);
@@ -1533,6 +1561,8 @@
     error: "",
   });
   let localTextRead: AbortController | undefined;
+  let restartOwed = $state(false);
+  let setupConfirmation = $state<PhotoCullConfirmation>();
   // One restart serves the search hint and Settings, so a restart started in one is disabled in the other.
   const restart = new DocbankRestart(
     (globalThis as { __KENN_EMBEDDED_KENN_LINKS__?: unknown }).__KENN_EMBEDDED_KENN_LINKS__ ===
@@ -1619,12 +1649,16 @@
   const liveSearchContext = $derived(!snapshotActive && activeQuery !== "");
   const tagBrowse = $derived(activeTagID !== "" && activeQuery === "");
   const panelScreen = $derived(activePanel ? panelScreens[activePanel.kind] : null);
+  const importDrawerOpen = $derived(
+    activePanel !== null &&
+      ["photoImport", "upload", "mailbox", "loadFile"].includes(activePanel.kind),
+  );
   // Upload drawers show their own channel notice, so the page banner would repeat it.
   const uploadBannerVisible = $derived(
     (uploadConnectionState === "failed" ||
       uploadConnectionState === "manual" ||
       uploadConnectionState === "fatal") &&
-      !(activePanel && ["photoImport", "upload", "mailbox", "loadFile"].includes(activePanel.kind)),
+      !importDrawerOpen,
   );
   const visibleScreen = $derived<generated.TelemetryEventPropertiesScreen>(
     shortcutHelpOpen
@@ -1957,17 +1991,30 @@
   }
 
   // Unchanged rows keep their objects, so the preview and details do not reload.
-  function updateRows(nextRows: Row[], replacementID: number | undefined): void {
+  // Rows with search evidence or validity are always replaced, so neither goes stale.
+  function reuseRows(nextRows: Row[]): Row[] {
     const listed = new Map(rows.map((row) => [row.node.id, row]));
+    return nextRows.map((row) => {
+      const old = listed.get(row.node.id);
+      return old &&
+        old.node.revision === row.node.revision &&
+        old.path === row.path &&
+        old.match === row.match &&
+        old.excerpt === row.excerpt &&
+        old.naturalMode === row.naturalMode &&
+        !old.evidence &&
+        !row.evidence &&
+        !old.validity &&
+        !row.validity
+        ? old
+        : row;
+    });
+  }
+
+  function updateRows(nextRows: Row[], replacementID: number | undefined): void {
     const previous = selected;
     const wasEmpty = rows.length === 0;
-    replaceRows(
-      nextRows.map((row) => {
-        const old = listed.get(row.node.id);
-        return old && old.node.revision === row.node.revision && old.path === row.path ? old : row;
-      }),
-      true,
-    );
+    replaceRows(reuseRows(nextRows), true);
     const current = selected;
     if (previous && !current) selectNode(replacementID);
     else if (wasEmpty && rows.length > 0) selectNode(rows[0]!.node.id);
@@ -1993,10 +2040,39 @@
         : { modified: browserWidth >= 700, match: false, type: browserWidth >= 540 },
   );
   // Previous and Next walk the files of a live results list.
-  const resultFiles = $derived(
-    showingResults ? sortedRows.filter((row) => row.node.kind === "file") : [],
-  );
-  const selectedResultIndex = $derived(resultFiles.findIndex((row) => row.node.id === selectedID));
+  const loadedFiles = $derived(sortedRows.filter((row) => row.node.kind === "file"));
+  const resultFiles = $derived(showingResults ? loadedFiles : []);
+  const readerLiveIndex = $derived(loadedFiles.findIndex((row) => row.node.id === selectedID));
+  const readerNavigation = $derived.by(() => {
+    const source = reader?.source;
+    if (!source || source.nodeID !== selectedSource?.nodeID) return;
+    if (source.kind === "snapshot" && snapshotPage && selectedSnapshotPosition !== undefined) {
+      return {
+        position: selectedSnapshotPosition,
+        total: snapshotPage.total,
+        canPrevious: snapshot.canNavigate("previous", rowHasReader),
+        canNext: snapshot.canNavigate("next", rowHasReader),
+        expired: snapshot.state.status === "expired",
+        stepping: !!readerStep,
+        error:
+          error ||
+          (snapshot.state.error === readerStaleError ? "" : snapshot.state.error?.message) ||
+          "",
+      };
+    }
+    if (source.kind === "live" && !snapshotActive && readerLiveIndex >= 0) {
+      return {
+        position: readerLiveIndex,
+        total: loadedFiles.length,
+        canPrevious: !!liveReaderTarget("previous"),
+        canNext: !!liveReaderTarget("next"),
+        expired: false,
+        stepping: !!readerStep,
+        error,
+      };
+    }
+  });
+  const selectedResultIndex = $derived(showingResults ? readerLiveIndex : -1);
   const selectedCount = $derived(bulkSelection.selectedIDs.size);
   const bulkTargets = $derived(selectedTargets(sortedRows, bulkSelection.selectedIDs));
   const allVisibleDocumentsSelected = $derived(
@@ -2580,9 +2656,10 @@
   }
 
   function resetLocalSessionUI(): void {
+    restartOwed = false;
+    setupConfirmation?.dismiss();
     rememberSession(null);
-    readerRequest++;
-    reader = undefined;
+    cancelReader();
     clearToasts();
     leaveSnapshotMode();
     activePanel = null;
@@ -2732,25 +2809,17 @@
       });
   }
 
-  // Clicking Turn on is the consent, so the reviewed plan is applied without another prompt.
-  async function turnOnLocalText(): Promise<void> {
+  // Turn on and Turn off each save a choice that the next start applies.
+  async function saveLocalText(
+    save: (session: string) => Promise<boolean>,
+    onfailure?: () => void,
+  ): Promise<void> {
     const session = webSession;
-    const shown = localText.status?.download_bytes;
-    localText.pending = true;
     localText.error = "";
+    localText.skipped = [];
     let error = "";
     try {
-      const plan = await generated.planLocalText({ server: "auto" }, { session });
-      // A plan whose download size differs from the one on screen isn't consented to: show the new size and stop.
-      if (session === webSession && (plan.download_bytes ?? 0) !== shown) {
-        localText.pending = false;
-        if (localText.status) localText.status.download_bytes = plan.download_bytes ?? 0;
-        return;
-      }
-      await generated.applyLocalText(
-        { server: "auto", plan_fingerprint: plan.fingerprint, consent: true },
-        { session },
-      );
+      if (!(await save(session))) return;
     } catch (cause) {
       if (session !== webSession) return;
       if (cause instanceof APIError && cause.status === 401) return handleFailure(cause);
@@ -2758,11 +2827,76 @@
     }
     if (session !== webSession) return;
     localText.pending = false;
+    localText.turningOff = false;
     localText.error = error;
-    // Saving always leaves a restart pending, so a failed re-read still shows the restart step.
-    if (!error && localText.status) localText.status.restart_required = true;
-    readLocalTextStatus();
+    if (error) return onfailure?.();
+    // Saving always leaves a restart pending. A read still in flight predates the save, and
+    // another would reach Docbank as it shuts down.
+    localTextRead?.abort();
+    localText.reading = false;
+    localText.readError = "";
+    if (localText.status) localText.status.restart_required = true;
+    restartOwed = true;
   }
+
+  // Clicking Turn on is the consent to the download on screen and to processing on this
+  // computer. A larger download, or a service the profile already sends files to, needs another.
+  async function turnOnLocalText(): Promise<void> {
+    const shown = localText.status?.download_bytes ?? 0;
+    localText.pending = true;
+    await saveLocalText(async (session) => {
+      if (localText.status?.reason === "turned_off") {
+        await generated.setLocalTextEnabled({ enabled: true }, { session });
+        return true;
+      }
+      const plan = await generated.planLocalText({ server: "auto" }, { session });
+      if (session !== webSession) return false;
+      const bytes = plan.download_bytes ?? 0;
+      if (bytes > shown) {
+        localText.pending = false;
+        if (localText.status) localText.status.download_bytes = bytes;
+        return false;
+      }
+      const services = outsideServices(plan.flow);
+      if (services.length) {
+        const approved = await setupConfirmation?.confirm(
+          "Let Docbank use these services?",
+          "Turn on",
+          `This vault's setup also uses ${services.join(" and ")}. ` +
+            "Docbank can send your files and searches there.",
+        );
+        if (session !== webSession) return false;
+        if (!approved) {
+          localText.pending = false;
+          return false;
+        }
+      }
+      const applied = await generated.applyLocalText(
+        { server: "auto", plan_fingerprint: plan.fingerprint, consent: true },
+        { session },
+      );
+      if (session === webSession) localText.skipped = applied.skipped ?? [];
+      return true;
+    }, readLocalTextStatus);
+  }
+
+  async function turnOffLocalText(): Promise<void> {
+    localText.turningOff = true;
+    // Search is still on after a failure, so reading the status again would clear the error.
+    await saveLocalText(async (session) => {
+      await generated.setLocalTextEnabled({ enabled: false }, { session });
+      return true;
+    });
+  }
+
+  // Hosted vaults manage their own upload drawer, so wait until the local vault is back.
+  $effect(() => {
+    if (!restartOwed || importDrawerOpen || photoDraftDirty || hostedRoute !== null) return;
+    restartOwed = false;
+    untrack(() => {
+      if (!restart.underway) void restart.restart(true);
+    });
+  });
 
   // The hint needs the download size, and only Settings reads the status otherwise.
   // Each search reads again; Turn on stays hidden until that read lands.
@@ -2809,6 +2943,13 @@
     return items.map((item) => ({ node: item.node, path: item.path! }));
   }
 
+  // A row the user picked while a reload was pending, if the reload still lists it.
+  function newerSelection(selectedAtStart: number | undefined, nextRows: Row[]) {
+    return selectedID !== selectedAtStart && nextRows.some((row) => row.node.id === selectedID)
+      ? selectedID
+      : undefined;
+  }
+
   async function loadDirectory(
     nodeID: number,
     remember: boolean,
@@ -2817,6 +2958,7 @@
   ): Promise<void> {
     invalidateTagHotkeyMutation();
     leaveSnapshotMode();
+    const selectedAtStart = selectedID;
     naturalProfileDefaultPending = null;
     submittedSearchQuery = "";
     const refreshing = !remember && directory?.id === nodeID && !activeQuery && !activeTagID;
@@ -2825,6 +2967,7 @@
     searchPending = false;
     naturalSearchNote = "";
     naturalRerankPending = false;
+    reloading = refreshing;
     loading = true;
     error = "";
     loadFailure = null;
@@ -2883,14 +3026,15 @@
       ) {
         nextRows.push(preferredRow);
       }
-      replaceRows(nextRows, refreshing);
+      replaceRows(refreshing ? reuseRows(nextRows) : nextRows, refreshing);
       applyKeptSort(false);
       selectNode(
-        rows.some((row) => row.node.id === preferredSelectedID)
-          ? preferredSelectedID
-          : preferredSelectedID === undefined
-            ? sortedRows[0]?.node.id
-            : undefined,
+        (refreshing ? newerSelection(selectedAtStart, rows) : undefined) ??
+          (rows.some((row) => row.node.id === preferredSelectedID)
+            ? preferredSelectedID
+            : preferredSelectedID === undefined
+              ? sortedRows[0]?.node.id
+              : undefined),
       );
       activeQuery = "";
       activeSearchProfileName = "";
@@ -2931,9 +3075,11 @@
     preferredSelectedID = selectedID,
     submitted = false,
     requestedSort?: Query["sort"],
+    showSpinner = submitted,
   ): Promise<{ type: string; empty: boolean; receipt: generated.MissLogRequest } | undefined> {
     invalidateTagHotkeyMutation();
     leaveSnapshotMode();
+    const selectedAtStart = selectedID;
     const query = queryText.trim();
     if (!query) {
       submittedSearchQuery = "";
@@ -2958,6 +3104,7 @@
     const profile = naturalProfile;
     let accepted = false;
     searchPending = true;
+    reloading = refreshing && !showSpinner;
     loading = true;
     error = "";
     loadFailure = null;
@@ -2965,7 +3112,8 @@
     const retry = () => {
       naturalSearchMode = mode;
       naturalRerank = rerank;
-      void runSearch(query, preferredSelectedID, submitted, requestedSort).then((outcome) => {
+      const again = runSearch(query, preferredSelectedID, submitted, requestedSort, showSpinner);
+      void again.then((outcome) => {
         if (submitted) reportSubmittedSearch(outcome);
       });
     };
@@ -2978,6 +3126,7 @@
           requestedTagID,
           request,
           preferredSelectedID,
+          selectedAtStart,
           refreshing,
           session,
           controller.signal,
@@ -3047,6 +3196,7 @@
         requestedTagID,
         baseReport.truncated || nameReport.truncated,
         preferredSelectedID,
+        selectedAtStart,
         refreshing,
         false,
         profile.name,
@@ -3127,6 +3277,7 @@
           requestedTagID,
           reranked.truncated || nameReport.truncated,
           preferredSelectedID,
+          selectedAtStart,
           true,
           true,
           profile.name,
@@ -3183,6 +3334,7 @@
             requestedTagID,
             request,
             preferredSelectedID,
+            selectedAtStart,
             refreshing,
             session,
             controller.signal,
@@ -3232,6 +3384,7 @@
     requestedTagID: string,
     request: number,
     preferredSelectedID: number | undefined,
+    selectedAtStart: number | undefined,
     refreshing: boolean,
     session: string,
     signal: AbortSignal,
@@ -3256,6 +3409,7 @@
       requestedTagID,
       report.truncated,
       preferredSelectedID,
+      selectedAtStart,
       refreshing,
     );
     naturalSearchNote = note;
@@ -3278,12 +3432,16 @@
     requestedTagID: string,
     isTruncated: boolean,
     preferredSelectedID: number | undefined,
+    selectedAtStart: number | undefined,
     refreshing: boolean,
     preserveCurrentSelection = false,
     profileName = "",
   ): void {
-    const selectedBefore = preserveCurrentSelection ? selectedID : preferredSelectedID;
-    replaceRows(nextRows, refreshing);
+    const selectedBefore = preserveCurrentSelection
+      ? selectedID
+      : ((refreshing ? newerSelection(selectedAtStart, nextRows) : undefined) ??
+        preferredSelectedID);
+    replaceRows(refreshing ? reuseRows(nextRows) : nextRows, refreshing);
     const view = reconcileSearchView(
       nextRows,
       query,
@@ -3376,6 +3534,7 @@
   async function loadTaggedNodes(tagID: string, preferredSelectedID?: number): Promise<void> {
     invalidateTagHotkeyMutation();
     leaveSnapshotMode();
+    const selectedAtStart = selectedID;
     naturalProfileDefaultPending = null;
     submittedSearchQuery = "";
     if (!directory) return;
@@ -3386,6 +3545,7 @@
     searchPending = false;
     naturalSearchNote = "";
     naturalRerankPending = false;
+    reloading = refreshing;
     loading = true;
     error = "";
     loadFailure = null;
@@ -3397,7 +3557,7 @@
       );
       if (request !== generation) return;
       const liveRows = tagRows(page.items);
-      replaceRows(liveRows, refreshing);
+      replaceRows(refreshing ? reuseRows(liveRows) : liveRows, refreshing);
       activeQuery = "";
       activeSearchProfileName = "";
       activeTagID = tagID;
@@ -3407,9 +3567,10 @@
       truncated = page.total > liveRows.length;
       applyKeptSort(true);
       selectNode(
-        liveRows.some((row) => row.node.id === selectedToPreserve)
-          ? selectedToPreserve
-          : sortedRows[0]?.node.id,
+        (refreshing ? newerSelection(selectedAtStart, liveRows) : undefined) ??
+          (liveRows.some((row) => row.node.id === selectedToPreserve)
+            ? selectedToPreserve
+            : sortedRows[0]?.node.id),
       );
     } catch (cause) {
       if (request === generation) {
@@ -3584,7 +3745,7 @@
     naturalRerank = checked;
     if (!submittedQuery) return;
     leavePage();
-    void runSearch(submittedQuery);
+    void runSearch(submittedQuery, selectedID, false, undefined, true);
   }
 
   function changeTagFilter(tagID: string): void {
@@ -3606,6 +3767,7 @@
   ): Promise<void> {
     if (!source || !hasDocumentReader(source)) return;
     const request = ++readerRequest;
+    readerStaleError = undefined;
     const session = webSession;
     try {
       const authorizedRevision =
@@ -3617,9 +3779,63 @@
     }
   }
 
-  function closeReader(): void {
+  function cancelReader(): void {
     readerRequest++;
+    readerStep?.abort();
+    readerStep = undefined;
+    readerStaleError = undefined;
     reader = undefined;
+  }
+
+  function liveReaderTarget(direction: "previous" | "next"): Row | undefined {
+    if (readerLiveIndex < 0) return;
+    const readable = (row: Row) => rowHasReader(row.node);
+    return direction === "next"
+      ? loadedFiles.slice(readerLiveIndex + 1).find(readable)
+      : loadedFiles.slice(0, readerLiveIndex).findLast(readable);
+  }
+
+  async function stepReader(direction: "previous" | "next"): Promise<void> {
+    const from = reader;
+    if (!from || !readerNavigation || readerStep) return;
+    const operation = new AbortController();
+    readerStep = operation;
+    readerStaleError = snapshot.state.error;
+    error = "";
+    const request = ++readerRequest;
+    const session = webSession;
+    const current = () => request === readerRequest && session === webSession && reader === from;
+    try {
+      if (from.source.kind === "live") {
+        const target = liveReaderTarget(direction);
+        if (!target) return;
+        const source = selectedSourceFromNode(target.node, target.path);
+        const { revision } = await generated.getNode(source.nodeID, {
+          session,
+          signal: operation.signal,
+        });
+        if (!current()) return;
+        openDocument(target.node.id);
+        reader = { source, revision };
+      } else if (from.source.kind === "snapshot") {
+        const step = await snapshot.stepDocument(direction, rowHasReader, operation.signal);
+        if (!step || !current()) return;
+        const source = selectedSourceFromSnapshot(step.row, step.observedAt);
+        const { revision } = await generated.getNode(source.nodeID, {
+          session,
+          signal: operation.signal,
+        });
+        if (current() && step.apply()) reader = { source, revision };
+      }
+    } catch (cause) {
+      if (current()) handleFailure(cause);
+    } finally {
+      if (readerStep === operation) readerStep = undefined;
+    }
+  }
+
+  function closeReader(): void {
+    cancelReader();
     tick().then(() =>
       document
         .querySelector<HTMLElement>(
@@ -3697,8 +3913,8 @@
   // A background refresh rereads every page the user has loaded, so none of their options vanish.
   async function listLoadedTagPages(session: string, listed: number) {
     const pages: Awaited<ReturnType<typeof generated.listTags>>[] = [];
-    for (let offset = 0; offset === 0 || offset < listed; offset += 1000)
-      pages.push(await generated.listTags({ limit: 1000, offset }, { session }));
+    for (let offset = 0; offset === 0 || offset < listed; offset += tagPageSize)
+      pages.push(await generated.listTags({ limit: tagPageSize, offset }, { session }));
     return { items: pages.flatMap((page) => page.items), total: pages.at(-1)!.total };
   }
   async function loadTagCatalog(append = false, quiet = false): Promise<void> {
@@ -3714,7 +3930,7 @@
         quiet && !append
           ? await listLoadedTagPages(session, tagCatalogListed)
           : await generated.listTags(
-              { limit: 1000, offset: append ? tagCatalogListed : 0 },
+              { limit: tagPageSize, offset: append ? tagCatalogListed : 0 },
               { session },
             );
       if (request !== tagCatalogGeneration || session !== webSession) return;
@@ -3753,7 +3969,9 @@
       tagCatalogListed = (append ? tagCatalogListed : 0) + page.items.length;
       if (selectedMissing && tagFilterID === selectedTagID) {
         const leaveTagBrowse = activeQuery === "" && activeTagID === selectedTagID;
-        clearBulkSelection();
+        // The next load must not count as a reload and keep the deleted tag's rows.
+        if (activeTagID === selectedTagID) replaceRows([], false);
+        else clearBulkSelection();
         tagFilterID = "";
         activeTagID = "";
         taggedInspected = 0;
@@ -4281,7 +4499,11 @@
       ) {
         handleTrashed({ ...target.node, path: target.path });
       } else {
-        selectNode(undefined);
+        const at = sortedRows.findIndex((row) => row.node.id === target.node.id);
+        updateRows(
+          rows.filter((row) => row.node.id !== target.node.id),
+          (sortedRows[at + 1] ?? sortedRows[at - 1])?.node.id,
+        );
         reloadAfterChange();
       }
       showToast(message, { action: { label: "Undo", run: () => undoMove(session, receipt) } });
@@ -4506,7 +4728,7 @@
 
     const preferredSelectedID = selectedID;
     if (change.kind === "deleted" && activeTagID === changedTag.id) {
-      clearBulkSelection();
+      replaceRows([], false);
       tagFilterID = "";
       activeTagID = "";
       taggedInspected = 0;
@@ -4837,7 +5059,7 @@
 <svelte:window
   onpopstate={syncPhotoLocation}
   onhashchange={syncPhotoLocation}
-  onbeforeunload={guardPhotoUnload}
+  onbeforeunload={guardUnload}
   onfocus={noteReturn}
 />
 <svelte:document
@@ -5563,6 +5785,7 @@
                 onauthfailure={handleFailure}
                 onreadsearchbymeaning={readLocalTextStatus}
                 onturnonsearchbymeaning={turnOnLocalText}
+                onturnoffsearchbymeaning={turnOffLocalText}
               />
             {/if}
           </ToolPage>
@@ -5943,8 +6166,10 @@
                       aria-live="polite"
                     >
                       {#if status?.restart_required}
-                        Restart required
-                        <RestartDocbank {restart} size="sm" />
+                        {#if !restart.started || restart.timedOut}
+                          {restart.underway ? "Restarting" : "Restart required"}
+                        {/if}
+                        <RestartDocbank {restart} size="sm" automatic lead="Restarting. " />
                       {:else if localText.pending}
                         Turning on search by meaning…
                       {:else if status?.active}
@@ -5961,8 +6186,10 @@
                           labels={{
                             hint: `${searchByMeaningOff}. ${(status.download_bytes
                               ? `Downloads ${formatSize(status.download_bytes)} once`
-                              : "Already on this computer"
-                            ).replaceAll(" ", "\u00a0")}`,
+                              : status.provider === "configured"
+                                ? "No download needed"
+                                : "Already on this computer"
+                            ).replaceAll(" ", "\u00a0")}. ${setupRestarts}`,
                           }}
                           onturnon={turnOnLocalText}
                         />
@@ -5971,6 +6198,7 @@
                           ><span>Couldn't turn on search by meaning:</span>
                           <span>{localText.error}</span></span
                         >{/if}
+                      {#if localText.skipped?.length}<SkippedFiles files={localText.skipped} />{/if}
                     </div>
                   {/if}
                 {:else if naturalSearchNote || pdfCoverageShown}
@@ -6014,7 +6242,7 @@
                     {shortcutNotice}
                   </div>
                 {/if}
-                {#if loading}
+                {#if loading && !(reloading && rows.length > 0)}
                   <div class="browser-loading"><Spinner label="Loading vault" /></div>
                 {:else if rows.length === 0 && loadFailure}
                   <LoadError
@@ -6483,6 +6711,8 @@
           session={webSession}
           source={reader.source}
           authorizationRevision={reader.revision}
+          navigation={readerNavigation}
+          onstep={stepReader}
           node={selectedTagsLoading ? undefined : (currentInspectorNode ?? undefined)}
           actionsDisabled={liveSelectionNeedsRefresh}
           {redactionAvailable}
@@ -6813,6 +7043,7 @@
 {/if}
 
 {#if hiddenAccess?.setupPrompt}<HiddenSetupModal access={hiddenAccess} />{/if}
+<PhotoCullConfirmation bind:this={setupConfirmation} />
 
 <style>
   .vault-nav {
@@ -6904,6 +7135,11 @@
   /* Buttons overhang the row's padding, so swapping Turn on for the taller Restart button leaves the results below in place. */
   .search-meaning-hint :global(button) {
     margin-block: -6px;
+  }
+
+  /* A narrow screen breaks the hint between sentences, not between its "·" and Turn on. */
+  .search-meaning-hint :global(.kit-search-by-meaning-hint) {
+    text-wrap: balance;
   }
 
   .search-controls {

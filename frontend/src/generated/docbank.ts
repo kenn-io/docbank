@@ -14,6 +14,7 @@ export interface ArchiveEntry {
   directory: boolean;
   encrypted: boolean;
   modified: string;
+  modified_is_local?: boolean;
   path: string;
   size: number;
   unsupported: boolean;
@@ -525,6 +526,7 @@ export interface AuthorizedUploadMetadata {
   media_family: string;
   media_type: string;
   provider_metadata_checksum: string;
+  rereads?: string;
   sha256: string;
 }
 
@@ -630,6 +632,10 @@ export interface Error {
      * @maxItems 20
      */
   face_version_ids?: string[];
+  /** @minimum 0 */
+  failure_character_limit?: number;
+  /** @minimum 0 */
+  failure_characters?: number;
   hidden_face_conflict?: boolean;
   inaccessible_face_conflict?: boolean;
   more?: boolean;
@@ -3389,6 +3395,12 @@ export interface ExportJob {
   state: string;
 }
 
+export interface ExportJobList {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  items: ExportJob[];
+}
+
 export interface PersonFacePreview {
   asset_id: string;
   box?: FaceBox;
@@ -3665,6 +3677,8 @@ export interface GCReport {
   removed: number;
   removed_blobs: number;
   run: boolean;
+  /** Extracted texts whose document is gone; a run removes them, and with them their hold on the document's bytes */
+  unattached_texts: number;
   untracked_files: number;
 }
 
@@ -4101,6 +4115,18 @@ export interface LocalTextApplyRequest {
   server: LocalTextApplyRequestServer;
 }
 
+export interface LocalTextEnabledRequest {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  enabled: boolean;
+}
+
+export interface LocalTextEnabledResult {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  restart_required: boolean;
+}
+
 export interface LocalTextPlan {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -4141,6 +4167,37 @@ export interface LocalTextPlanRequest {
   server: LocalTextPlanRequestServer;
 }
 
+export interface LocalTextSkipped {
+  code: string;
+  /** @minimum 0 */
+  failure_character_limit?: number;
+  /** @minimum 0 */
+  failure_characters?: number;
+  path: string;
+}
+
+export interface LocalTextResult {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  download_bytes?: number;
+  enabled?: boolean;
+  fingerprint: string;
+  flow: ProcessingFlowHop[];
+  managed: boolean;
+  models: string[];
+  profile: string;
+  profile_fingerprint: string;
+  profiles?: LocalTextProfilePlan[];
+  retained?: string[];
+  retained_classes: string[];
+  scope: string;
+  server: string;
+  skipped?: LocalTextSkipped[];
+  target?: LocalTextTarget;
+  vault_uid: string;
+  vector_effect: string;
+}
+
 export type LocalTextStatusPhotoSetup = typeof LocalTextStatusPhotoSetup[keyof typeof LocalTextStatusPhotoSetup];
 
 
@@ -4167,6 +4224,7 @@ export type LocalTextStatusReason = typeof LocalTextStatusReason[keyof typeof Lo
 export const LocalTextStatusReason = {
   '': '',
   consent_withdrawn: 'consent_withdrawn',
+  turned_off: 'turned_off',
 } as const;
 
 export type LocalTextStatusState = typeof LocalTextStatusState[keyof typeof LocalTextStatusState];
@@ -7367,6 +7425,7 @@ export interface PhotoFaceDecisionResult {
 }
 
 export interface PhotoFacePerson {
+  created_at?: string;
   display_name: string;
   person_id: string;
   state: string;
@@ -7377,6 +7436,8 @@ export interface PhotoFacePage {
   readonly $schema?: string;
   /** @maxItems 1000 */
   assertions: PhotoPersonAssertion[];
+  /** @maxItems 1000 */
+  earlier_people?: PhotoFacePerson[];
   /** @maxItems 1000 */
   faces: PhotoFace[];
   /** @maxItems 1000 */
@@ -8004,6 +8065,10 @@ export interface ProcessingStatus {
   /** @minimum 0 */
   completed_bindings: number;
   embedding_job_ids: string[];
+  /** @minimum 0 */
+  failure_character_limit?: number;
+  /** @minimum 0 */
+  failure_characters?: number;
   failure_code?: string;
   /** @pattern ^[0-9a-f]{64}$ */
   job_id: string;
@@ -8068,6 +8133,10 @@ export interface ProcessingPlan {
   consent_state: ProcessingPlanConsentState;
   disclosed_classes: string[];
   estimate: ProcessingEstimate;
+  /** @minimum 0 */
+  failure_character_limit?: number;
+  /** @minimum 0 */
+  failure_characters?: number;
   /** @pattern ^[0-9a-f]{64}$ */
   fingerprint: string;
   flow: ProcessingFlowHop[];
@@ -8524,6 +8593,7 @@ export interface RenditionSelectorRequest {
 export interface RenditionTextArtifact {
   id: string;
   media_type: string;
+  pages?: number[];
   sha256: string;
   size: number;
 }
@@ -8597,6 +8667,13 @@ export const RenditionTextReceiptState = {
   historical_unavailable: 'historical_unavailable',
 } as const;
 
+export interface RenditionTextScanned {
+  artifact: RenditionTextArtifact;
+  attachment_id: string;
+  build_id: string;
+  profile_fingerprint: string;
+}
+
 export interface RenditionTextSource {
   blob_hash: string;
   media_type: string;
@@ -8616,6 +8693,7 @@ export interface RenditionTextReceipt {
   page_coverage?: RenditionTextReceiptPageCoverage;
   pages_without_text?: number[];
   profile: RenditionTextProfile;
+  scanned?: RenditionTextScanned;
   source: RenditionTextSource;
   state: RenditionTextReceiptState;
 }
@@ -8804,6 +8882,8 @@ export interface RestartForSettingsRequest {
   readonly $schema?: string;
   /** @nullable */
   open_window?: boolean | null;
+  /** Return 409 work_running instead of restarting while an export or load-file import is queued or running */
+  when_idle?: boolean;
 }
 
 export interface RevertNodeContentRequest {
@@ -9174,6 +9254,16 @@ export interface SearchTextCoverage {
   pdfs_without_text: number;
   /** @minimum 0 */
   pending: number;
+  /**
+     * Text files whose text is over the 16 MiB index limit
+     * @minimum 0
+     */
+  text_too_large: number;
+  /**
+     * Text files whose content could not be read as text
+     * @minimum 0
+     */
+  text_unreadable: number;
 }
 
 export interface SetBackupScheduleRequest {
@@ -9285,6 +9375,12 @@ export interface SetSettingsRequest {
   map_provider?: string | null;
 }
 
+export interface SettingsRestartOutputBody {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  open_window: boolean;
+}
+
 export interface SourceRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -9320,6 +9416,8 @@ export interface SplitPersonRequest {
 export interface StartProcessingRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
+  /** Process this version with external Office relationships that the converter may follow. Requires separate provider consent. */
+  allow_office_external_references?: boolean;
   consent: boolean;
   /** @maxLength 1024 */
   pdf_password?: string;
@@ -10210,6 +10308,10 @@ export type GetPhotoImportCheckpointHeader200 = {
   ready: boolean;
 };
 
+export type ShutdownDaemonParams = {
+restart?: boolean;
+};
+
 export type ShutdownDaemonHeaders = {
 'X-Docbank-Daemon-Token': string;
 };
@@ -10564,6 +10666,10 @@ export type GetExportJobEventsDefault = {
      * @maxItems 20
      */
   face_version_ids?: string[];
+  /** @minimum 0 */
+  failure_character_limit?: number;
+  /** @minimum 0 */
+  failure_characters?: number;
   hidden_face_conflict?: boolean;
   inaccessible_face_conflict?: boolean;
   more?: boolean;
@@ -11723,15 +11829,23 @@ export const getPhotoImportCheckpointHeader = async ( options?: Parameters<typeo
 
 
 
-export const getShutdownDaemonUrl = () => {
+export const getShutdownDaemonUrl = (params?: ShutdownDaemonParams,) => {
+  const normalizedParams = new URLSearchParams();
 
+  Object.entries(params || {}).forEach(([key, value]) => {
 
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
 
+  const stringifiedParams = normalizedParams.toString();
 
-  return `/api/daemon/shutdown`
+  return stringifiedParams.length > 0 ? `/api/daemon/shutdown?${stringifiedParams}` : `/api/daemon/shutdown`
 }
 
-export const shutdownDaemon = async (headers: ShutdownDaemonHeaders, options?: Parameters<typeof sessionEmpty>[1]): Promise<void> => {
+export const shutdownDaemon = async (headers: ShutdownDaemonHeaders,
+    params?: ShutdownDaemonParams, options?: Parameters<typeof sessionEmpty>[1]): Promise<void> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -11747,7 +11861,7 @@ export const shutdownDaemon = async (headers: ShutdownDaemonHeaders, options?: P
     }
     return headers;
   };
-return sessionEmpty<void>(getShutdownDaemonUrl(),
+return sessionEmpty<void>(getShutdownDaemonUrl(params),
   {
     ...options,
     method: 'POST',
@@ -14094,6 +14208,30 @@ return sessionJSON<EvidenceWindow>(getReadEvidenceWindowUrl(),
 
 
 
+export const getListExportJobsUrl = () => {
+
+
+
+
+  return `/api/v1/exports/jobs`
+}
+
+/**
+ * @summary List the caller's retained export jobs
+ */
+export const listExportJobs = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<ExportJobList> => {
+
+  return sessionJSON<ExportJobList>(getListExportJobsUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
 export const getCreateExportJobUrl = () => {
 
 
@@ -15052,6 +15190,30 @@ return sessionJSON<MailboxArchive>(getRegisterMailboxArchiveUrl(),
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
     body: JSON.stringify(mailboxArchiveInput)
+  }
+);}
+
+
+
+export const getListUnfinishedMailboxContainersUrl = () => {
+
+
+
+
+  return `/api/v1/mailbox/containers`
+}
+
+/**
+ * @summary List owned uploads that can still be finished
+ */
+export const listUnfinishedMailboxContainers = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<MailboxContainer[]> => {
+
+  return sessionJSON<MailboxContainer[]>(getListUnfinishedMailboxContainersUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
   }
 );}
 
@@ -21061,6 +21223,44 @@ export const getDocumentProcessingJob = async (id: string, options?: Parameters<
 
 
 
+export const getSetLocalTextEnabledUrl = () => {
+
+
+
+
+  return `/api/v1/processing/local/enabled`
+}
+
+/**
+ * @summary Turn search by meaning on or off at the next restart, keeping its provider and index
+ */
+export const setLocalTextEnabled = async (localTextEnabledRequest: LocalTextEnabledRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<LocalTextEnabledResult> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<LocalTextEnabledResult>(getSetLocalTextEnabledUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(localTextEnabledRequest)
+  }
+);}
+
+
+
 export const getReportLocalTextLanesUrl = () => {
 
 
@@ -21148,7 +21348,7 @@ export const getApplyLocalTextUrl = () => {
 /**
  * @summary Approve vault-wide and ongoing text indexing
  */
-export const applyLocalText = async (localTextApplyRequest: LocalTextApplyRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<LocalTextPlan> => {
+export const applyLocalText = async (localTextApplyRequest: LocalTextApplyRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<LocalTextResult> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21164,7 +21364,7 @@ export const applyLocalText = async (localTextApplyRequest: LocalTextApplyReques
     }
     return headers;
   };
-return sessionJSON<LocalTextPlan>(getApplyLocalTextUrl(),
+return sessionJSON<LocalTextResult>(getApplyLocalTextUrl(),
   {
     ...options,
     method: 'POST',
@@ -22988,7 +23188,7 @@ export const getRestartForSettingsUrl = () => {
 /**
  * @summary Restart Docbank after changing search by meaning, watched folders, or the photo map
  */
-export const restartForSettings = async (restartForSettingsRequest?: RestartForSettingsRequest, options?: Parameters<typeof sessionEmpty>[1]): Promise<void> => {
+export const restartForSettings = async (restartForSettingsRequest?: RestartForSettingsRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<SettingsRestartOutputBody> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -23004,7 +23204,7 @@ export const restartForSettings = async (restartForSettingsRequest?: RestartForS
     }
     return headers;
   };
-return sessionEmpty<void>(getRestartForSettingsUrl(),
+return sessionJSON<SettingsRestartOutputBody>(getRestartForSettingsUrl(),
   {
     ...options,
     method: 'POST',

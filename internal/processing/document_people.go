@@ -174,6 +174,7 @@ func resolveDocumentPeoplePublication(input store.DocumentPeopleInputs) (store.D
 		People: people, Resolution: report, InputsSHA256: digest,
 		ResolverFingerprint: DocumentPeopleResolverFingerprint, NodeID: input.NodeID,
 		BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
+		AssertionRevisions: input.AssertionRevisions,
 	}, nil
 }
 

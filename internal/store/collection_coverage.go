@@ -125,9 +125,18 @@ coverage_serving AS MATERIALIZED (
 ),
 coverage_native AS (
  SELECT v.version_id FROM coverage_versions v CROSS JOIN coverage_selection p
- WHERE p.profile<>'' AND p.generation=''
+ WHERE p.profile<>'' AND CASE WHEN p.generation<>'' THEN EXISTS(
+  SELECT 1 FROM rendition_heads h
+  ` + orderedSQLiteJoin(d.postgres) + ` rendition_attachments a ON a.attachment_id=h.attachment_id
+   AND a.content_version_id=h.content_version_id AND a.profile_fingerprint=h.profile_fingerprint
+  ` + orderedSQLiteJoin(d.postgres) + ` rendition_builds b ON b.build_id=a.build_id
+   AND b.vault_uid=a.vault_uid AND b.source_sha256=v.blob_hash
+  ` + orderedSQLiteJoin(d.postgres) + ` rendition_lexical_generation_builds gb ON gb.build_id=b.build_id
+  WHERE h.content_version_id=v.version_id AND gb.generation_id=p.generation
+   AND b.provider_operation_id='` + legacyPlainTextProvider + `'
+   AND ` + renditionHasSearchableTextSQL("b.build_id", d.postgres) + `)
+ ELSE EXISTS(SELECT 1 FROM extracted_text e WHERE e.blob_hash=v.blob_hash AND e.status='ok' AND ` + nonemptyLegacyTextSQL("e.text", d.postgres) + `) END
  AND EXISTS(SELECT 1 FROM text_searchable_versions sv WHERE sv.version_id=v.version_id)
- AND EXISTS(SELECT 1 FROM extracted_text e WHERE e.blob_hash=v.blob_hash AND e.status='ok' AND ` + nonemptyLegacyTextSQL("e.text", d.postgres) + `)
 ),
 processing_coverage AS (
  SELECT v.node_id, v.version_id, v.blob_hash,
@@ -143,8 +152,8 @@ processing_coverage AS (
    WHEN serving.nonempty>0 THEN
     CASE WHEN b.truncated<>0 OR b.partial_success<>0 OR b.completeness='partial' THEN 'partial' ELSE 'complete' END
    WHEN serving.nonempty=0 THEN 'none'
-   WHEN native.version_id IS NOT NULL THEN 'complete'
    WHEN attempt.waiter_state='rejected' OR attempt.job_state IN ('failed','operator_required') THEN 'failed'
+   WHEN native.version_id IS NOT NULL THEN 'complete'
    ELSE 'unprocessed'
   END state
  FROM coverage_versions v CROSS JOIN coverage_selection p

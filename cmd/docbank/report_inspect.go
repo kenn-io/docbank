@@ -80,8 +80,8 @@ func newReportHistoryCommand() *cobra.Command {
 func writeReportSummary(output io.Writer, summary report.Summary, commandPath string) error {
 	var text strings.Builder
 	fmt.Fprintf(&text, "report %s · %s\nobserved: %s\nexpires: %s\n",
-		summary.ID, summary.State, summary.ObservedAt.Format(time.RFC3339),
-		summary.ExpiresAt.Format(time.RFC3339))
+		summary.ID, summary.State, summary.ObservedAt.UTC().Format(time.RFC3339),
+		summary.ExpiresAt.UTC().Format(time.RFC3339))
 	if summary.ParentID != "" {
 		fmt.Fprintf(&text, "parent: %s\n", summary.ParentID)
 	}
@@ -114,13 +114,17 @@ func writeReportHistory(output io.Writer, page store.TermReportHistoryPage, offs
 	text.WriteString("History records past runs; it does not retain downloadable artifacts.\n")
 	for _, item := range page.Items {
 		summary := item.Summary
-		fmt.Fprintf(&text, "report %s · recorded state: %s · %d terms\n",
-			summary.ID, summary.State, len(summary.Terms))
+		noun := "terms"
+		if len(summary.Terms) == 1 {
+			noun = "term"
+		}
+		fmt.Fprintf(&text, "report %s · recorded state: %s · %d %s\n",
+			summary.ID, summary.State, len(summary.Terms), noun)
 		if summary.ParentID != "" {
 			fmt.Fprintf(&text, "  parent: %s\n", summary.ParentID)
 		}
 		fmt.Fprintf(&text, "  observed: %s · expires: %s\n",
-			summary.ObservedAt.Format(time.RFC3339), summary.ExpiresAt.Format(time.RFC3339))
+			summary.ObservedAt.UTC().Format(time.RFC3339), summary.ExpiresAt.UTC().Format(time.RFC3339))
 	}
 	fmt.Fprintf(&text, "%d returned · %d recorded runs total\n", len(page.Items), page.Total)
 	if next := offset + len(page.Items); len(page.Items) > 0 && next < page.Total {

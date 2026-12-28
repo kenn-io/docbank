@@ -204,7 +204,7 @@ func (s *Store) ReconcileEmbeddingJobs(ctx context.Context, request EmbeddingRec
 				if err != nil && !errors.Is(err, ErrNotFound) {
 					return err
 				}
-				if err == nil && suppression.active {
+				if err == nil && suppression.Active {
 					continue
 				}
 				if (binding.InputKind == document.EmbeddingInputRenditionChunk || binding.InputKind == document.EmbeddingInputOriginalFile) &&
@@ -619,7 +619,7 @@ func (s *Store) discoverAutomaticVideoJobTx(ctx context.Context, tx *sql.Tx, gen
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return EmbeddingJobRequest{}, false, err
 	}
-	if err == nil && suppression.active {
+	if err == nil && suppression.Active {
 		return EmbeddingJobRequest{}, false, nil
 	}
 	var live bool
@@ -692,7 +692,7 @@ func imageEmbeddingMissingTx(ctx context.Context, tx *sql.Tx, version, profile s
 	if errors.Is(err, ErrNotFound) {
 		return true, nil
 	}
-	return err == nil && !suppression.active, err
+	return err == nil && !suppression.Active, err
 }
 
 func validateImageEmbeddingGeneration(generation EmbeddingInputGenerationRecord, bindingID string) error {

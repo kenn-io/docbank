@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestCollectionQualityBucketsMatchSuggestedQueries(t *testing.T) {
@@ -303,7 +304,7 @@ func BenchmarkCollectionQualityScale(b *testing.B) {
 					if err != nil {
 						return err
 					}
-					fact := metadataProvenance{Type: metadataProvenanceType, NodeID: node.ID, IngestID: run.ID(), OriginalPath: name}
+					fact := metadataProvenance{Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: run.ID(), OriginalPath: name}
 					identity, err := provenanceIdentity(fact)
 					if err != nil {
 						return err

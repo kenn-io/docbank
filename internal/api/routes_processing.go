@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -131,6 +132,7 @@ func registerProcessingRoutes(api huma.API, d Deps) {
 			Selector: processing.Selector{NodeID: input.Body.Selector.NodeID,
 				ContentVersionID: input.Body.Selector.ContentVersionID, Profile: input.Body.Selector.Profile},
 			PlanFingerprint: input.Body.PlanFingerprint, Consent: input.Body.Consent, PDFPassword: input.Body.PDFPassword,
+			AllowOfficeExternalReferences: input.Body.AllowOfficeExternalReferences,
 		}
 		started, done := make(chan processing.Job, 1), make(chan processingStartResult, 1)
 		if err := startProcessingRun(ctx, d, request, started, done); err != nil {
@@ -499,7 +501,7 @@ func processingTerminalEvent(job processing.Job, runErr error, status processing
 		if status.State != "operator_required" {
 			status.State = "failed"
 		}
-		if problem, ok := errors.AsType[*Error](fromProcessingError(runErr)); ok && (problem.Code != "rendition_failed" || (status.FailureCode != "pdf_password_required" && status.FailureCode != "provider_task_failed")) {
+		if problem, ok := errors.AsType[*Error](fromProcessingError(runErr)); ok && (problem.Code != "rendition_failed" || slices.Contains([]string{"", "terminal", "stale_authority"}, status.FailureCode)) {
 			status.FailureCode = problem.Code
 		}
 	}
@@ -663,6 +665,7 @@ func fromProcessingCoverage(report processing.Coverage) CoverageReport {
 func fromProcessingStatus(status processing.Status) ProcessingStatus {
 	return ProcessingStatus{JobID: status.JobID, State: status.State, Phase: status.Phase,
 		FailureCode: status.FailureCode, EmbeddingJobIDs: status.EmbeddingJobIDs,
+		FailureCharacters: status.FailureCharacters, FailureCharacterLimit: status.FailureCharacterLimit,
 		CompletedBindings: status.CompletedBindings, ReusedRows: status.ReusedRows, ProviderCalls: status.ProviderCalls}
 }
 
@@ -797,6 +800,7 @@ func fromProcessingPlan(plan processing.Plan) ProcessingPlan {
 		ConsentState:              plan.ConsentState,
 		BackupConsequence:         plan.BackupConsequence,
 		RenditionIneligibleReason: plan.RenditionIneligibleReason,
+		FailureCharacters:         plan.FailureCharacters, FailureCharacterLimit: plan.FailureCharacterLimit,
 		Estimate: ProcessingEstimate{SourceBytes: plan.Estimate.SourceBytes,
 			ProviderCalls: plan.Estimate.ProviderCalls, VectorSpaces: plan.Estimate.VectorSpaces,
 			Scope: plan.Estimate.Scope},
@@ -822,9 +826,32 @@ func fromProcessingPlan(plan processing.Plan) ProcessingPlan {
 	return result
 }
 
+// processingDetail adds what err knows about its cause to a fixed detail.
+func processingDetail(err error, detail string) string {
+	if failure, ok := errors.AsType[*processing.RuntimeUnavailableError](err); ok {
+		return detail + ": " + failure.Cause.Error()
+	}
+	if failed, ok := errors.AsType[*store.RenditionJobFailedError](err); ok && failed.CharacterLimit > 0 {
+		return processing.CharacterLimitMessage(failed.Characters, failed.CharacterLimit) +
+			"; then try again: in the web app, reopen it first (run docbank web, or sign in again if you use an API key); elsewhere, make a new plan first"
+	}
+	return detail
+}
+
+// withFailureSizes adds a stored failure's sizes, since a refused start has no job status to carry them.
+func withFailureSizes(err error, problem *Error) *Error {
+	if failed, ok := errors.AsType[*store.RenditionJobFailedError](err); ok {
+		problem.FailureCharacters, problem.FailureCharacterLimit = failed.Characters, failed.CharacterLimit
+	}
+	return problem
+}
+
 func fromProcessingError(err error) error {
 	if restart, ok := errors.AsType[*embedlocal.RestartRequiredError](err); ok {
 		return NewError(http.StatusConflict, "embedding_restart_required", restart.Error())
+	}
+	if failure, ok := errors.AsType[*processing.LocalTextStartupError](err); ok {
+		return NewError(http.StatusServiceUnavailable, "embedding_runtime_unavailable", failure.Summary())
 	}
 	if errors.Is(err, processing.ErrWatchEmbeddingsUnavailable) {
 		return NewError(http.StatusUnprocessableEntity, "watch_embeddings_unavailable", processing.ErrWatchEmbeddingsUnavailable.Error())
@@ -856,13 +883,15 @@ func fromProcessingError(err error) error {
 		{processing.ErrEmbeddingAccessRefused, http.StatusUnprocessableEntity, "embedding_access_refused", processing.ErrEmbeddingAccessRefused.Error()},
 		{processing.ErrEmbeddingRuntimeUnavailable, http.StatusServiceUnavailable, "embedding_runtime_unavailable", "the embedding server is unavailable"},
 		{processing.ErrEmbeddingAuthorizationHeld, http.StatusServiceUnavailable, "embedding_authorization_held", processing.ErrEmbeddingAuthorizationHeld.Error()},
-		{processing.ErrRenditionFailed, http.StatusUnprocessableEntity, "rendition_failed", "document rendition failed"},
+		{processing.ErrConversionKeyRejected, http.StatusUnprocessableEntity, "rendition_failed", processing.ErrConversionKeyRejected.Error()},
 		{processing.ErrSourceIneligible, http.StatusUnprocessableEntity, "rendition_source_ineligible",
 			"source is not eligible for the rendition profile; see the plan's rendition_ineligible_reason"},
+		{processing.ErrRenditionFailed, http.StatusUnprocessableEntity, "rendition_failed", "document rendition failed"},
 		{processing.ErrPDFPasswordIncorrect, http.StatusUnprocessableEntity, "pdf_password_incorrect", "That password doesn't open this PDF."},
 		{processing.ErrPDFPasswordsUnreadable, http.StatusConflict, "rendition_operator_required", processing.ErrPDFPasswordsUnreadable.Error()},
 		{processing.ErrRenditionOperatorRequired, http.StatusConflict, "rendition_operator_required", "document rendition requires operator intervention"},
 		{processing.ErrForeignVault, http.StatusUnprocessableEntity, "foreign_vault", "source fence belongs to another vault"},
+		{processing.ErrNothingToMove, http.StatusUnprocessableEntity, "processing_profile_unavailable", processing.ErrNothingToMove.Error()},
 		{processing.ErrProfileNotConfigured, http.StatusUnprocessableEntity, "processing_profile_unavailable", "processing profile is not configured"},
 		{processing.ErrPlanChanged, http.StatusConflict, "processing_plan_changed", "processing plan changed after preview"},
 		{processing.ErrRemoteEmbeddingSelected, http.StatusConflict, "embedding_server_selected", processing.ErrRemoteEmbeddingSelected.Error()},
@@ -870,7 +899,8 @@ func fromProcessingError(err error) error {
 		{processing.ErrPurgePlanChanged, http.StatusConflict, "derivative_purge_plan_changed", "derivative purge plan changed after preview"},
 		{processing.ErrInvalidPurgeRequest, http.StatusUnprocessableEntity, "invalid_derivative_purge", "derivative purge request is invalid"},
 		{processing.ErrInvalidConsentExpiry, http.StatusUnprocessableEntity, "invalid_processing_consent_expiry", "processing consent expiry is invalid"},
-		{processing.ErrSemanticUnavailable, http.StatusUnprocessableEntity, "semantic_unavailable", "semantic retrieval is not configured"},
+		{processing.ErrSemanticNotReady, http.StatusUnprocessableEntity, "semantic_unavailable", "search by meaning isn't ready yet"},
+		{processing.ErrSemanticUnavailable, http.StatusUnprocessableEntity, "semantic_unavailable", "search by meaning is off or not set up for this profile"},
 		{processing.ErrRerankingUnavailable, http.StatusUnprocessableEntity, "reranking_unavailable", "reranking is not configured"},
 		{retrieval.ErrRerankingFailed, http.StatusBadGateway, "reranking_failed", "document reranking failed"},
 		{store.ErrVectorIndexSourceStale, http.StatusConflict, "stale_index", "vector index source changed"},
@@ -888,11 +918,7 @@ func fromProcessingError(err error) error {
 		{vectorindex.ErrSimilarSearchScoringBudgetExceeded, http.StatusUnprocessableEntity, "similar_search_too_large", "similar search scope exceeds the scoring budget; narrow the source scope"},
 	} {
 		if errors.Is(err, item.target) {
-			detail := item.detail
-			if failure, ok := errors.AsType[*processing.RuntimeUnavailableError](err); ok {
-				detail += ": " + failure.Cause.Error()
-			}
-			return NewError(item.status, item.code, detailPrefix+detail)
+			return withFailureSizes(err, NewError(item.status, item.code, detailPrefix+processingDetail(err, item.detail)))
 		}
 	}
 	if scopeError, ok := errors.AsType[*store.ProcessingSourceFenceScopeError](err); ok {

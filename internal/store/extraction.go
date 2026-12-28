@@ -54,10 +54,7 @@ func SupportsTextExtractionMIME(value string) bool {
 		mediaType == "application/x-subrip"
 }
 
-func markTextSearchableVersionTx(ctx context.Context, tx *sql.Tx, versionID, mimeType string) error {
-	if !SupportsTextExtractionMIME(mimeType) {
-		return nil
-	}
+func markTextSearchableVersionTx(ctx context.Context, tx *sql.Tx, versionID string) error {
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO text_searchable_versions(version_id) VALUES($1)
 		ON CONFLICT(version_id) DO NOTHING`, versionID); err != nil {
@@ -77,17 +74,11 @@ func enqueueTextBlobTx(ctx context.Context, tx *sql.Tx, blobHash string) error {
 }
 
 func (s *Store) queueVersionTextTx(ctx context.Context, tx *sql.Tx, versionID, blobHash, mimeType string, size int64) error {
-	// Match the base media type used by PDFTextTargetsAfter.
-	base, _, _ := strings.Cut(mimeType, ";")
-	if size > 0 && strings.EqualFold(strings.Trim(base, " "), "application/pdf") {
-		s.activeWriteTxs.Store(tx, true)
+	v, _ := s.activeWriteTxs.Load(tx)
+	flags, _ := v.(*writeTxFlags)
+	if flags != nil && size > 0 && isPDFType(mimeType) {
+		flags.pdf = true
 	}
-	return queueTextExtractionTx(ctx, tx, versionID, blobHash, mimeType)
-}
-
-func queueTextExtractionTx(
-	ctx context.Context, tx *sql.Tx, versionID, blobHash, mimeType string,
-) error {
 	if !SupportsTextExtractionMIME(mimeType) {
 		return nil
 	}
@@ -98,10 +89,16 @@ func queueTextExtractionTx(
 	if suppressed {
 		return nil
 	}
-	if err := markTextSearchableVersionTx(ctx, tx, versionID, mimeType); err != nil {
+	if err := markTextSearchableVersionTx(ctx, tx, versionID); err != nil {
 		return err
 	}
-	return enqueueTextBlobTx(ctx, tx, blobHash)
+	if err := enqueueTextBlobTx(ctx, tx, blobHash); err != nil {
+		return err
+	}
+	if flags != nil {
+		flags.text = true
+	}
+	return nil
 }
 
 func legacyTextExtractionSuppressedTx(
@@ -228,7 +225,7 @@ func rebuildImportedTextExtractionStateTx(ctx context.Context, tx *sql.Tx) error
 		if suppressed {
 			continue
 		}
-		if err := markTextSearchableVersionTx(ctx, tx, item.versionID, item.mimeType); err != nil {
+		if err := markTextSearchableVersionTx(ctx, tx, item.versionID); err != nil {
 			return err
 		}
 		if item.hasExtraction {
@@ -254,6 +251,10 @@ func (s *Store) SeedTextExtractionQueue(
 ) error {
 	return s.SeedTextExtractionQueueBatched(ctx, extractor, version, 256, nil)
 }
+
+// TextLimitFailure is the recorded error for text over MaxExtractTextBytes,
+// whether the original or only its UTF-8 conversion is too large.
+var TextLimitFailure = fmt.Sprintf("text exceeds the %d-byte extraction limit", MaxExtractTextBytes)
 
 const legacyUTF8Failure = "content is not UTF-8 plain text"
 
@@ -375,7 +376,7 @@ func (s *Store) SeedTextExtractionQueueBatched(
 						if !current {
 							continue
 						}
-						if err := markTextSearchableVersionTx(ctx, tx, item.versionID, item.mimeType); err != nil {
+						if err := markTextSearchableVersionTx(ctx, tx, item.versionID); err != nil {
 							return err
 						}
 						if !item.needsExtraction {
@@ -416,6 +417,21 @@ func (s *Store) SeedTextExtractionQueueBatched(
 	}
 }
 
+const pendingTextExtractionsQuery = `
+	SELECT q.blob_hash, b.size
+	FROM text_extraction_queue q
+	JOIN blobs b ON b.hash=q.blob_hash
+	WHERE EXISTS(
+	  SELECT 1
+	  FROM content_versions v
+	  JOIN nodes n ON n.id=v.node_id AND n.current_version_id=v.version_id
+	  JOIN text_searchable_versions sv ON sv.version_id=v.version_id
+	  WHERE v.blob_hash=q.blob_hash
+	)
+	  AND q.next_attempt_at <= $1
+	ORDER BY q.next_attempt_at, q.blob_hash
+	LIMIT $2`
+
 // PendingTextExtractions returns a bounded hash-ordered batch from the derived
 // work queue. Logical writes and one startup seed of selected versions fill the
 // queue, so steady-state polling never scans the version catalog.
@@ -425,20 +441,7 @@ func (s *Store) PendingTextExtractions(
 	if limit < 1 || limit > 1000 {
 		return nil, errors.New("extraction batch limit must be between 1 and 1000")
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT q.blob_hash, b.size
-		FROM text_extraction_queue q
-		JOIN blobs b ON b.hash=q.blob_hash
-		WHERE EXISTS(
-		  SELECT 1
-		  FROM content_versions v
-		  JOIN nodes n ON n.current_version_id=v.version_id
-		  JOIN text_searchable_versions sv ON sv.version_id=v.version_id
-		  WHERE v.blob_hash=q.blob_hash
-		)
-		  AND q.next_attempt_at <= $1
-		ORDER BY q.next_attempt_at, q.blob_hash
-		LIMIT $2`, nowRFC3339(), limit)
+	rows, err := s.db.QueryContext(ctx, pendingTextExtractionsQuery, nowRFC3339(), limit)
 	if err != nil {
 		return nil, fmt.Errorf("listing pending text extractions: %w", err)
 	}
@@ -550,7 +553,7 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 			}
 			if suppressed {
 				if s.postgresSchema == "" {
-					if _, err := tx.ExecContext(ctx, `DELETE FROM content_fts WHERE rowid IN (
+					if _, err := tx.ExecContext(ctx, `DELETE FROM content_index WHERE row_id IN (
 					SELECT rowid FROM extracted_text WHERE blob_hash=$1 AND extractor=$2
 				)`, result.BlobHash, result.Extractor); err != nil {
 						return fmt.Errorf("removing suppressed extraction search row: %w", err)
@@ -751,7 +754,7 @@ func replaceContentFTSTx(
 		return fmt.Errorf("resolving extracted-text row: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM content_fts WHERE rowid = $1`, rowID,
+		`DELETE FROM content_index WHERE row_id = $1`, rowID,
 	); err != nil {
 		return fmt.Errorf("removing prior content search row: %w", err)
 	}
@@ -759,7 +762,7 @@ func replaceContentFTSTx(
 		return nil
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO content_fts(rowid,blob_hash,extractor,text) VALUES($1,$2,$3,$4)`,
+		`INSERT INTO content_index(row_id,blob_hash,extractor,text) VALUES($1,$2,$3,$4)`,
 		rowID, blobHash, extractor, text,
 	); err != nil {
 		return fmt.Errorf("indexing extracted text: %w", err)

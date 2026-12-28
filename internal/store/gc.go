@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.kenn.io/docbank/internal/audithistory"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -116,6 +117,11 @@ type PurgeRequest struct {
 	AttachmentIDs     []string
 	BuildIDs          []string
 	All               bool
+	// Operator marks the collection that "vault gc --run" asks for. It leaves
+	// bytes that a running job has written but not yet published, leaves packs
+	// for a repack, and drops index data that a cached search still holds for a
+	// deleted document. Only an otherwise empty request uses it.
+	Operator bool
 }
 
 // IsGC distinguishes ordinary unreachable collection from an explicit purge.
@@ -563,6 +569,10 @@ func (s *Store) PurgeDerivatives(
 		}
 
 		pinned := s.beginLexicalCollection(tx, collectGarbage)
+		read := pinned
+		if request.Operator {
+			read = s.beginLexicalCollection(tx, false)
+		}
 		for _, generation := range generations {
 			if !collectGarbage && !generation.targetsExcluded {
 				continue
@@ -577,7 +587,11 @@ func (s *Store) PurgeDerivatives(
 			if generation.id == replacementGenerationID || generation.headed {
 				continue
 			}
-			if _, live := pinned[generation.id]; generation.typedRooted || live {
+			holds := pinned
+			if generation.targetsExcluded {
+				holds = read
+			}
+			if _, live := holds[generation.id]; generation.typedRooted || live {
 				report.RetainedLexicalGenerations = append(
 					report.RetainedLexicalGenerations, generation.id)
 				for _, buildID := range generationBuilds[generation.id] {
@@ -608,7 +622,7 @@ func (s *Store) PurgeDerivatives(
 		for _, hash := range embeddingPayloads {
 			artifactBlobs[hash] = struct{}{}
 		}
-		if collectGarbage {
+		if collectGarbage && !request.Operator {
 			if err := func() (retErr error) {
 				stagedRows, err := tx.QueryContext(ctx,
 					`SELECT blob_hash FROM rendition_blob_staging ORDER BY blob_hash`)
@@ -692,7 +706,7 @@ func (s *Store) PurgeDerivatives(
 				continue
 			}
 			if s.postgresSchema == "" {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM content_fts WHERE rowid IN (
+				if _, err := tx.ExecContext(ctx, `DELETE FROM content_index WHERE row_id IN (
 					SELECT rowid FROM extracted_text WHERE blob_hash=$1
 				)`, sourceHash); err != nil {
 					return fmt.Errorf("removing legacy lexical cache for %s: %w", sourceHash, err)
@@ -789,7 +803,7 @@ func (s *Store) PurgeDerivatives(
 
 func legacyVersionPurgeScopesTx(
 	ctx context.Context, tx *sql.Tx, versionSet map[string]struct{}, all bool, purgedAt string,
-) (_ []derivativePurgeSuppression, sources map[string]struct{}, retErr error) {
+) (_ []audithistory.DerivativePurgeSuppression, sources map[string]struct{}, retErr error) {
 	if !all && len(versionSet) == 0 {
 		return nil, map[string]struct{}{}, nil
 	}
@@ -808,7 +822,7 @@ func legacyVersionPurgeScopesTx(
 	defer func() { retErr = errors.Join(retErr, rows.Close()) }()
 	sources = make(map[string]struct{})
 	seen := make(map[string]struct{})
-	var scopes []derivativePurgeSuppression
+	var scopes []audithistory.DerivativePurgeSuppression
 	var selectedVersions []string
 	for rows.Next() {
 		var versionID, blobHash string
@@ -828,13 +842,13 @@ func legacyVersionPurgeScopesTx(
 			buildID = legacyPlainTextBuildFingerprint(
 				blobHash, extractor.String, extractorVersion.Int64, status.String, []byte(text.String))
 		}
-		scope := derivativePurgeSuppression{
-			sourceSHA256: blobHash,
-			profileFingerprint: derivativeAttachmentSuppressionScope(
+		scope := audithistory.DerivativePurgeSuppression{
+			SourceSHA256: blobHash,
+			ProfileFingerprint: derivativeAttachmentSuppressionScope(
 				versionID, profile.Fingerprint),
-			buildID: buildID, purgedAt: purgedAt, active: true,
+			BuildID: buildID, PurgedAt: purgedAt, Active: true,
 		}
-		key := scope.sourceSHA256 + scope.profileFingerprint + scope.buildID
+		key := scope.SourceSHA256 + scope.ProfileFingerprint + scope.BuildID
 		if _, exists := seen[key]; !exists {
 			seen[key] = struct{}{}
 			scopes = append(scopes, scope)
@@ -1322,6 +1336,22 @@ func requireCurrentRenditionTargetTx(
 		return fmt.Errorf("current rendition root target %s: %w", root.TargetID, ErrNotFound)
 	}
 	return nil
+}
+
+// UnattachedRenditionBuilds counts extracted texts that no document uses and no
+// running work holds. Unlike DerivativeGCPlan it includes texts that are still
+// in the current search index, which a collection rebuilds without them.
+func (s *Store) UnattachedRenditionBuilds(ctx context.Context) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rendition_builds b
+		WHERE NOT EXISTS (SELECT 1 FROM rendition_attachments a WHERE a.build_id=b.build_id)
+		  AND NOT EXISTS (SELECT 1 FROM current_rendition_roots r
+			WHERE r.target_kind='rendition_build' AND r.target_id=b.build_id AND r.active=1
+			  AND (r.expires_at IS NULL OR r.expires_at>$1))`, nowRFC3339()).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("counting unattached rendition builds: %w", err)
+	}
+	return count, nil
 }
 
 // DerivativeGCPlan returns the complete currently-unrooted derivative set.
@@ -2132,7 +2162,7 @@ func (s *Store) deleteBlobRows(
 				return fmt.Errorf("deleting extraction queue row of %s: %w", h, err)
 			}
 			if s.postgresSchema == "" {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM content_fts WHERE rowid IN (
+				if _, err := tx.ExecContext(ctx, `DELETE FROM content_index WHERE row_id IN (
 				SELECT rowid FROM extracted_text WHERE blob_hash = $1
 			)`, h); err != nil {
 					return fmt.Errorf("deleting content search rows of %s: %w", h, err)

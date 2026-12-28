@@ -3681,6 +3681,12 @@ it("finishes a date jump during Hidden setup and keeps it after cancellation", a
   const hide = photos.setHidden("photo-1");
   await waitFor(() => expect(access.setupPrompt).toBeDefined());
   const modal = render(HiddenSetupModal, { access });
+  // Safari's Enter that accepts an input method's word does not save the passcode.
+  await fireEvent.keyDown(screen.getByLabelText("Passcode", { exact: true }), {
+    key: "Enter",
+    keyCode: 229,
+  });
+  expect(screen.queryByText("Enter a passcode.")).toBeNull();
   finish(await held());
   await waitFor(() => expect(photos.loading).toBe(false));
   expect(photos.items).toHaveLength(60);

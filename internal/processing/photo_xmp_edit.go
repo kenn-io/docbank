@@ -2,10 +2,9 @@ package processing
 
 import (
 	"encoding/xml"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"slices"
 	"strings"
-
-	"go.kenn.io/docbank/internal/store"
 )
 
 const photoXMPAlt = "Alt"
@@ -16,7 +15,7 @@ func photoXMPLightroomRetained(name xml.Name, value string, keywords []string) b
 	if name.Local == "hierarchicalSubject" {
 		value = value[strings.LastIndex(value, "|")+1:]
 	}
-	leaf, err := store.NormalizeTagName(value)
+	leaf, err := vaultrecord.NormalizeTagName(value)
 	if err != nil {
 		return false
 	}

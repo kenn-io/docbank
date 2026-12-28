@@ -494,8 +494,10 @@ an edit from one path becomes a separate file.
 
 While a live photo stream is open, the writer connection carries temp triggers
 on every real table in the main schema except the ones `photoUnwatchedTables`
-lists. A trigger only records that something changed, in a one-row temp table, and
-a commit that left a row there signals every stream once. Photo imports pay for
+lists. A trigger only records that something changed, in a small temp table, and
+a commit that left a row there signals every stream once. The same record drops
+kept photo search matches, except for the tables `photoSearchUnreadTables` lists:
+they refresh open views but cannot change which photos match. Photo imports pay for
 the triggers, and so do writes that touch no photo. The last subscriber removes
 them. Run `BenchmarkPhotoImportMetadata` (its `subscriber=true` cases) and
 `BenchmarkNonPhotoIngest` with `-benchtime=3x`, with and without CGo, for current
@@ -572,7 +574,7 @@ Hidden photos store nullable `photo_assets.hidden_at`. Revisioned hide/unhide wr
 
 Vault-wide hidden credentials use fixed Argon2id parameters. Failure timestamps and five-minute lockout persist through restart and restore. JSONL versions 1 and 2 back up hidden flags, credentials, failed attempts, lockout expiry and decision receipts. Sessions store SHA-256 token digests, default to five minutes, follow `hidden_unlock_lifetime_seconds` when set, clear on restart, and stay outside backup. Schema 49 uses the existing deterministic JSONL rebuild for supported released schemas, including schema 41 from v0.16.0 and schema 48 from v0.17.0, and retains the source database. Schemas 30 through 33, 35 through 40, and 42 through 47 remain unsupported, unreleased sources. Recreate development vaults from those schemas with this binary; opening them fails the schema check. Released JSONL v1 backups through v0.16.0 restore through the logical metadata contract. Copy media through the supported backup and restore flow.
 
-The `confirmed_fields` bit mask records supplied rating (1), flag (2), label (4), caption (8), creator (16), copyright (32) and rotation (64), including empty clears. On a first encounter, XMP sync confirms only non-default sidecar values. Once a retained packet exists, removing a previously present property imports a confirmed clear. Undo, audit and backup retain the mask. A revision-1 file has no decisions, so restore refuses one with authored values or confirmation bits.
+The `confirmed_fields` bit mask records supplied rating (1), flag (2), label (4), caption (8), creator (16), copyright (32) and rotation (64), including empty clears. On a first encounter, XMP sync confirms only non-default sidecar values, apart from clearing copied values as described below. Once a retained packet exists, removing a previously present property imports a confirmed clear. Undo, audit and backup retain the mask. A revision-1 file has no decisions, so restore refuses one with authored values or confirmation bits. A RAW or image that joins a photo takes the shown file's decisions for its unconfirmed fields. The copy advances revisions and is audited, but has no authored receipt or Undo. The XMP sync receipt keeps the copied fields and the resulting file revision as `inherited`. While the file is still at that revision and no outside XMP source has been compared, a source replaces a copied value instead of raising a conflict, including with a default such as rating 0, except for an orientation without `ts:Rotation`. A receipt drops the copy once it can no longer apply or would not fit.
 
 Schema version 42 exports assets, files, settings, albums, album members, saved-query runs, receipts, and faces in stable
 JSONL order. Restore requires a pristine target and validates node ownership,
@@ -652,7 +654,7 @@ the embedded Natural Earth map has no matching country or simplified boundary.
 
 ### Photo timeline
 
-Schema 37 adds `photo_timeline`, a derived row per non-sidecar photo file with a placement: the displayed version EXIF capture key and day, else the earliest observed unsuperseded modified time bound to any version with the same bytes. `modified_time` is set only when the mtime placed the photo. Browsing, facets, and date filters read this one indexed key.
+Schema 37 adds `photo_timeline`, a derived row per non-sidecar photo file with a placement: the displayed version EXIF capture key and day, else the `photo_sidecar_dates` row for the displayed bytes (added in schema 55: the date from a Google Takeout `.json`, saved in the importing machine's time zone; keyed by bytes, so it follows them through replacement and revert, and later imports of the same bytes don't replace it), else the earliest observed unsuperseded modified time bound to any version with the same bytes. `modified_time` is set only when the mtime placed the photo. Browsing, facets, and date filters read this one indexed key.
 Schema 41 also stores a nullable `folder_key` for burst grouping.
 `docbank_photo_folder_v1(source_kind, source_desc, original_path)` derives a
 SHA-256 folder key, normalizing Windows drive and UNC separators while
@@ -780,8 +782,15 @@ The `persons` row owns a canonical display name, origin, lifecycle state, and
 revision. `person_aliases` resolves merged IDs to the surviving row. Identity,
 external UID, custodian assignment, document assertion, and match-candidate
 records refer to that canonical ID and are exported as JSONL. The store checks
-the expected revision inside each committing transaction and advances the
-document-people binding epoch after every successful person edit.
+the expected revision inside each committing transaction.
+
+An edit marks stale only the documents whose people it can change. Creating or
+renaming a person marks none. A document assertion or photo mark marks its own
+version. A face decision marks the photos it covers and any document that found
+the review queue full. Identity, external UID, custodian, retirement,
+merge, and split edits can reach any document, so they advance the
+document-people binding epoch and the backfill visits the whole vault. So does
+deleting a version that carries an assertion.
 
 The person merge and split receipts bind their operation UUID and request
 members. Replaying the same request returns the stored receipt. A different
@@ -793,13 +802,13 @@ until audit-aware mutation records exist.
 
 ### People search
 
-Person name search evaluates `docbank_person_name_starts_with_word_v1` at read time against folded display names, preserving literal punctuation and Unicode word starts. It stores no derived search rows. Browser search conceals automatically provisioned exact-identifier people during pending or failed processing until visible assertions or non-sensitive published document links support them.
+Person name search ignores case and accents. At read time, it applies `docbank_match_text_v1` to each display name, then `docbank_person_name_starts_with_word_v1` checks whether a word in the name starts with the typed text. Punctuation must match exactly. Text that starts with a Chinese, Japanese, or Korean letter matches anywhere in the name. It stores no derived search rows. Browser search conceals automatically provisioned exact-identifier people during pending or failed processing until visible assertions or non-sensitive published document links support them.
 
 ### Photo face authority
 
-`photo_faces` stores a content-version ID, normalized box, revision, optional assertion ID, nullable detector measurements, and detector request fingerprint. Boxes are fractions of the EXIF-oriented preview before authored rotation; changing a photo's rotation leaves stored geometry unchanged. Naming writes the shared `person_document_assertions` row with role `depicted`; a whole-photo mark uses that row without inventing a face. Adding a face or whole-photo mark to an existing active assertion preserves its `recorded_at`. Multiple faces of one person on one version share that row. Face reads return asserted people and suppressed records referenced by faces in the same Hidden-gated transaction.
+`photo_faces` stores a content-version ID, normalized box, revision, optional assertion ID, nullable detector measurements, and detector request fingerprint. Boxes are fractions of the EXIF-oriented preview before authored rotation; changing a photo's rotation leaves stored geometry unchanged. Naming writes the shared `person_document_assertions` row with role `depicted`; a whole-photo mark uses that row without inventing a face. Adding a face or whole-photo mark to an existing active assertion preserves its `recorded_at`. Multiple faces of one person on one version share that row. Face reads return asserted people and suppressed records referenced by faces in the same Hidden-gated transaction. A new version of a file starts with no marks. The same read lists people asserted on another version of any image or RAW file in that photo, including a paired file's current version, with no `depicted` row of any action on the requested version or a later version of the file that held the assertion. Removing a mark on one file of a RAW+JPEG pair does not suppress the other file's mark, so that person can be listed again once the version holding the removal is replaced. A superseded version lists nobody, since it cannot take a mark. They are offered, never copied, because the new bytes may show a different picture.
 
-Each photo version is limited to 1,000 faces and 1,000 depicted assertions, including suppressed rows. A write past either limit fails with `ErrPhotoFaceLimit`. A newly created assertion advances the binding epoch only when its version has a document-event head.
+Each photo version is limited to 1,000 faces and 1,000 depicted assertions, including suppressed rows. A write past either limit fails with `ErrPhotoFaceLimit`. A mark, a face decision, or an undo marks only its own version's derived people stale.
 
 Manual boxed creates use the caller's face UUID for replay. A replay with the same ID, version and box returns the saved face and, for a named face, its saved assertion, even after that person retires; a supplied person must be the saved person or a person merged into it. Replay follows `person_merges` receipts because retirement turns aliases into deletion tombstones. Existing-face edits use revision-fenced decisions. Face candidates carry `depicted` occurrences with `face` evidence; grouped candidates keep their original evidence and digest when superseded, with a separate normalized remainder.
 

@@ -633,10 +633,6 @@ func checkPhotoCheckoutConflictsAndEntryPaths(t *testing.T, newStore func(*testi
 						mustTrash(t, s, node.ID, node.Revision)
 					}
 				}
-				if tc.trashRole == PhotoRoleRAW {
-					jpeg := fileByRole(result.Asset.Files, PhotoRoleImage).ID
-					mustSetDisplay(t, s, result.Asset.ID, result.Asset.Revision, &jpeg)
-				}
 			}
 			if tc.captureDate != "" {
 				node := mustNode(t, s, fileByRole(result.Asset.Files, PhotoRoleRAW).NodeID)
@@ -693,9 +689,13 @@ func checkPhotoCheckoutConflictsAndEntryPaths(t *testing.T, newStore func(*testi
 		rawNode := mustNode(t, s, raw.NodeID)
 		originalRAWVersion := rawNode.CurrentVersionID
 		rawNode, _ = mustReplace(t, s, rawNode.ID, rawNode.Revision, browseHash("replacement raw"), 20, "image/x-sony-arw")
-		mustPrune(t, s, rawNode.ID, rawNode.Revision, VersionPruneSelector{AllPrior: true})
-		_, err := s.ContentVersionByID(ctx, originalRAWVersion)
-		require.ErrorIs(t, err, ErrNotFound)
+		pruned := mustPrune(t, s, rawNode.ID, rawNode.Revision, VersionPruneSelector{AllPrior: true})
+		require.Zero(t, pruned.DeletedVersions)
+		require.Len(t, pruned.DependencyRetained, 1)
+		require.Equal(t, originalRAWVersion, pruned.DependencyRetained[0].ID)
+		retained, err := s.ContentVersionByID(ctx, originalRAWVersion)
+		require.NoError(t, err)
+		require.Equal(t, originalRAWVersion, retained.ID)
 		for i, node := range result.Nodes {
 			node = mustNode(t, s, node.ID)
 			mustMove(t, s, node.ID, s.RootID(), fmt.Sprintf("virtual-%d.%s", i, strings.TrimPrefix(filepath.Ext(node.Name), ".")), node.Revision)

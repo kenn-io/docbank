@@ -324,7 +324,7 @@ func ValidateSourceMetadataTimestamp(value SourceMetadataTimestampV1) error {
 	default:
 		return errors.New("timestamp timezone is invalid")
 	}
-	if value.Precision == SourceMetadataPrecisionDate || value.Precision == SourceMetadataPrecisionHour {
+	if value.Precision == SourceMetadataPrecisionYear || value.Precision == SourceMetadataPrecisionDate || value.Precision == SourceMetadataPrecisionHour {
 		return errors.New("timestamp timezone requires minute or finer precision")
 	}
 	return validateTimestampPrecision(value.Normalized, value.Precision, true)
@@ -336,6 +336,7 @@ func hasRFC3339Offset(value string) bool {
 }
 
 var sourceMetadataPrecisionLayouts = map[SourceMetadataTimestampPrecision]string{
+	SourceMetadataPrecisionYear:     "2006",
 	SourceMetadataPrecisionDate:     "2006-01-02",
 	SourceMetadataPrecisionHour:     "2006-01-02T15",
 	SourceMetadataPrecisionMinute:   "2006-01-02T15:04",

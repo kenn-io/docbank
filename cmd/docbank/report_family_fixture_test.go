@@ -15,6 +15,8 @@ import (
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/daemonservertest"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/report"
@@ -176,7 +178,7 @@ func (w familyFixtureWriter) retain(
 	for _, term := range []string{"alpha", "beta"} {
 		require.NotContains(t, strings.ToLower(node.Name), term)
 	}
-	require.Equal(t, sha256HexBytes(content), node.BlobHash)
+	require.Equal(t, modelruntimetest.SHA256HexBytes(content), node.BlobHash)
 	stream, size, err := w.blobs.OpenStreamContext(t.Context(), node.BlobHash)
 	require.NoError(t, err)
 	actual, err := io.ReadAll(stream)
@@ -238,7 +240,7 @@ func (f *familyReportFixture) start(t *testing.T, root string) func() {
 	require.NoError(t, err)
 	require.Equal(t, f.profile, fingerprints.Profile)
 	t.Setenv("DOCBANK_HOME", root)
-	stop := startServe(t)
-	waitForDaemon(t, root)
+	stop := daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, root)
 	return stop
 }

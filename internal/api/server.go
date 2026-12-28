@@ -24,7 +24,9 @@ import (
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/hostedvault"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/reporting"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/telemetry"
 	"go.kenn.io/docbank/internal/version"
@@ -36,14 +38,14 @@ const kitPingPath = kitdaemon.DefaultPingPath
 // VerifyPageFunc performs one bounded content-verification page. The optional
 // dependency lets embedders test legacy route error reporting at this boundary.
 type VerifyPageFunc func(
-	context.Context, *store.Store, *blob.Store, processing.VerifyOptions,
-) (processing.VerifyReport, error)
+	context.Context, *store.Store, *blob.Store, maintenance.VerifyOptions,
+) (maintenance.VerifyReport, error)
 
 // RepackPageFunc performs one bounded packed-maintenance page. The optional
 // dependency lets embedders exercise legacy route continuation behavior.
 type RepackPageFunc func(
-	context.Context, *store.Store, *blob.Store, processing.RepackOptions,
-) (processing.RepackReport, error)
+	context.Context, *store.Store, *blob.Store, maintenance.RepackOptions,
+) (maintenance.RepackReport, error)
 
 // EnsureEmailFunc builds and publishes one version's verified email metadata.
 // Keeping the processor behind this dependency preserves the API package as a
@@ -65,6 +67,7 @@ type Deps struct {
 	PDFReader             *processing.ImageReaderSetup
 	ImageReaderSource     ImageReaderSource
 	FaceDownloadBytes     func(context.Context) (int64, error)
+	TextDownloadBytes     func(ctx context.Context, models ...string) (int64, error)
 	MissLog               *MissLogService
 	Store                 *store.Store
 	Blobs                 *blob.Store
@@ -72,8 +75,8 @@ type Deps struct {
 	Cfg                   config.Config
 	Logger                *slog.Logger // nil → slog.Default()
 	StartedAt             time.Time
-	ShutdownToken         string           // "" disables the shutdown route
-	Shutdown              func()           // called (async) by the shutdown route
+	ShutdownToken         string // "" disables the shutdown route
+	Shutdown              func(restart bool)
 	Tracker               *ActivityTracker // nil → no idle tracking
 	BackupScheduleWake    chan struct{}    // shared one-slot signal for committed schedule changes
 	Jobs                  *jobs.Supervisor // nil → no registered background jobs
@@ -157,7 +160,7 @@ type Server struct {
 	webDownloads  *webDownloadRegistry
 	hostedStaging *hostedDownloadStaging
 	snapshots     *store.QuerySnapshotService
-	termReports   *store.ReportCache
+	termReports   *reporting.ReportCache
 	reportBudget  report.Budget
 	requestLog    *requestLogger
 	masterOwner   string
@@ -248,7 +251,7 @@ func NewServer(d Deps) *Server {
 	}
 	if d.Store != nil {
 		s.reportBudget = report.NewBudget(report.DefaultBudgetBytes)
-		s.termReports = store.NewReportCache(store.Now, s.reportBudget)
+		s.termReports = reporting.NewReportCache(store.Now, s.reportBudget)
 	}
 	g := d.Gate
 	if g == nil {
@@ -277,6 +280,11 @@ func NewServer(d Deps) *Server {
 			ctx := context.Background()
 			if err := g.MutateContext(ctx, func() error { return d.Store.RevokeExportOwner(ctx, owner) }); err != nil {
 				d.Logger.Error("cancel revoked browser exports", "error", err)
+			}
+			if d.Exports != nil {
+				if _, err := d.Exports.ReleaseBrowserExports(ctx, owner, 0); err != nil {
+					d.Logger.Error("release revoked browser exports", "error", err)
+				}
 			}
 			if err := g.MutateContext(ctx, func() error { return d.Store.RevokePackageImportOwner(ctx, owner) }); err != nil {
 				d.Logger.Error("cancel revoked browser package imports", "error", err)
@@ -627,7 +635,7 @@ func (s *Server) registerShutdown(mux *http.ServeMux) {
 		}
 		w.WriteHeader(http.StatusAccepted)
 		if s.deps.Shutdown != nil {
-			go s.deps.Shutdown()
+			go s.deps.Shutdown(r.URL.Query().Get("restart") == "true")
 		}
 	})
 }

@@ -192,7 +192,7 @@ func validateEmailV1(value EmailV1) error {
 		if value.Source.Size > value.Recipe.Limits.SourceBytes {
 			return errors.New("decoded email source exceeds its recipe limit")
 		}
-		return validateEmailInventory(value.Inventory, value.Recipe.Limits)
+		return validateEmailInventory(value.Inventory, value.Recipe.Limits, value.Recipe.ImplementationRevision)
 	case EmailOutcomeUnavailable:
 		if value.Inventory != nil || value.Failure == nil {
 			return errors.New("unavailable email requires failure and no inventory")
@@ -219,7 +219,12 @@ func validateEmailV1(value EmailV1) error {
 	}
 }
 
-func validateEmailInventory(inventory *EmailInventoryV1, limits EmailLimitsV1) error {
+// emailRecoveryRevision is the first decoder revision that keeps extensions on
+// long file names and reads a message's own named text part as its body.
+// Stored evidence from earlier revisions is checked against their rules.
+const emailRecoveryRevision = 7
+
+func validateEmailInventory(inventory *EmailInventoryV1, limits EmailLimitsV1, revision int) error {
 	if inventory.Parts == nil || inventory.Messages == nil || inventory.Diagnostics == nil {
 		return errors.New("email inventory lists must not be null")
 	}
@@ -260,7 +265,7 @@ func validateEmailInventory(inventory *EmailInventoryV1, limits EmailLimitsV1) e
 		if index > 0 && compareEmailPartPaths(inventory.Parts[index-1].Path, part.Path) >= 0 {
 			return errors.New("email parts are not in depth-first numeric order")
 		}
-		if err := validateEmailPart(part, inventory, parts, nextSibling, limits); err != nil {
+		if err := validateEmailPart(part, inventory, parts, nextSibling, limits, revision); err != nil {
 			return fmt.Errorf("email part %d: %w", index, err)
 		}
 		nextSibling[parentKey(part.ParentPath)] = part.SiblingOrder + 1
@@ -292,7 +297,7 @@ func validateEmailInventory(inventory *EmailInventoryV1, limits EmailLimitsV1) e
 		return errors.New("email aggregate UTF-8 body limit exceeded")
 	}
 	for _, part := range inventory.Parts {
-		if part.BodyUTF8 != nil && !emailBodyEligible(part, parts) {
+		if part.BodyUTF8 != nil && !emailBodyEligible(part, parts, revision) {
 			return errors.New("ineligible email body owns a UTF-8 derivative")
 		}
 	}
@@ -320,7 +325,7 @@ func validateEmailInventory(inventory *EmailInventoryV1, limits EmailLimitsV1) e
 			return fmt.Errorf("email message %d duplicates path", index)
 		}
 		messages[message.Path] = true
-		if err := validateEmailMessage(message, parts, inventory.Parts, limits, diagnosticsComplete); err != nil {
+		if err := validateEmailMessage(message, parts, inventory.Parts, limits, diagnosticsComplete, revision); err != nil {
 			return fmt.Errorf("email message %d: %w", index, err)
 		}
 		headerDisplayBytes += emailMessageDisplayBytes(message)
@@ -355,7 +360,7 @@ func parentKey(path *string) string {
 	return *path
 }
 
-func validateEmailPart(part EmailPartV1, inventory *EmailInventoryV1, prior map[string]EmailPartV1, nextSibling map[string]int, limits EmailLimitsV1) error {
+func validateEmailPart(part EmailPartV1, inventory *EmailInventoryV1, prior map[string]EmailPartV1, nextSibling map[string]int, limits EmailLimitsV1, revision int) error {
 	if err := ValidateEmailPartPath(part.Path); err != nil {
 		return err
 	}
@@ -454,7 +459,7 @@ func validateEmailPart(part EmailPartV1, inventory *EmailInventoryV1, prior map[
 	if part.TransferEncoding != nil && (*part.TransferEncoding == "" || *part.TransferEncoding != strings.ToLower(*part.TransferEncoding)) {
 		return errors.New("email transfer encoding is invalid")
 	}
-	if err := validateFilename(part.Filename, len(part.Headers), part.Path); err != nil {
+	if err := validateFilename(part.Filename, len(part.Headers), part.Path, revision); err != nil {
 		return err
 	}
 	for _, index := range part.Filename.Fields {
@@ -530,7 +535,7 @@ func validateArtifact(ref EmailArtifactRefV1, role EmailArtifactRole, limit int6
 	return nil
 }
 
-func validateFilename(value EmailFilenameV1, headers int, partPath string) error {
+func validateFilename(value EmailFilenameV1, headers int, partPath string, revision int) error {
 	if !validHeaderIndexes(value.Fields, headers) {
 		return errors.New("email filename header references are invalid")
 	}
@@ -543,7 +548,7 @@ func validateFilename(value EmailFilenameV1, headers int, partPath string) error
 		if value.Decoded == nil || value.SafeName == "" || !utf8.ValidString(*value.Decoded) {
 			return errors.New("decoded email filename is invalid")
 		}
-		safe, err := SafeEmailFilename(*value.Decoded, partPath)
+		safe, err := safeEmailFilename(*value.Decoded, partPath, revision >= emailRecoveryRevision)
 		if err != nil || safe != value.SafeName {
 			return errors.New("email safe filename does not match its decoded value")
 		}
@@ -591,7 +596,7 @@ func validHeaderIndexes(indexes []int, count int) bool {
 	return true
 }
 
-func validateEmailMessage(message EmailMessageV1, parts map[string]EmailPartV1, orderedParts []EmailPartV1, limits EmailLimitsV1, diagnosticsComplete bool) error {
+func validateEmailMessage(message EmailMessageV1, parts map[string]EmailPartV1, orderedParts []EmailPartV1, limits EmailLimitsV1, diagnosticsComplete bool, revision int) error {
 	part, ok := parts[message.Path]
 	if !ok || part.MessagePath != message.Path {
 		return errors.New("email message path is not a message root")
@@ -647,7 +652,7 @@ func validateEmailMessage(message EmailMessageV1, parts map[string]EmailPartV1, 
 	seenAlternatives := make(map[string]bool, len(message.Alternatives))
 	expectedAlternatives := make([]EmailPartV1, 0)
 	for _, candidate := range orderedParts {
-		if candidate.MessagePath == message.Path && emailBodyEligible(candidate, parts) {
+		if candidate.MessagePath == message.Path && emailBodyEligible(candidate, parts, revision) {
 			expectedAlternatives = append(expectedAlternatives, candidate)
 		}
 	}
@@ -725,17 +730,22 @@ func validateEmailMessage(message EmailMessageV1, parts map[string]EmailPartV1, 
 	return nil
 }
 
-// SelectEmailBody prefers HTML, unless its charset was guessed and the plain
-// text was not: a wrong guess garbles the text and hides it from search.
+// TextDoubtful reports whether the text of a body part may be garbled or cut:
+// its charset was guessed, its encoding was damaged, or the message ends in it.
+func (part EmailPartV1) TextDoubtful() bool {
+	return slices.ContainsFunc(part.Diagnostics, func(diagnostic EmailDiagnosticV1) bool {
+		return slices.Contains([]EmailDiagnosticCode{EmailDiagnosticCharsetInvalid, EmailDiagnosticCharsetUnsupported,
+			EmailDiagnosticTransferInvalid, EmailDiagnosticTransferUnsupported, EmailDiagnosticBoundaryUnclosed}, diagnostic.Code)
+	})
+}
+
+// SelectEmailBody prefers HTML, unless its text is doubtful and the plain text
+// is not: garbled or cut text hides the words from search.
 func SelectEmailBody(parts []EmailPartV1, html, plain *string) *string {
-	guessed := func(path string) bool {
-		return slices.ContainsFunc(parts, func(part EmailPartV1) bool {
-			return part.Path == path && slices.ContainsFunc(part.Diagnostics, func(diagnostic EmailDiagnosticV1) bool {
-				return diagnostic.Code == EmailDiagnosticCharsetInvalid || diagnostic.Code == EmailDiagnosticCharsetUnsupported
-			})
-		})
+	doubtful := func(path string) bool {
+		return slices.ContainsFunc(parts, func(part EmailPartV1) bool { return part.Path == path && part.TextDoubtful() })
 	}
-	if html == nil || plain != nil && guessed(*html) && !guessed(*plain) {
+	if html == nil || plain != nil && doubtful(*html) && !doubtful(*plain) {
 		return plain
 	}
 	return html
@@ -751,7 +761,11 @@ func emailHeaderIndexesByName(headers []EmailHeaderV1, name string) []int {
 	return indexes
 }
 
-func emailBodyEligible(part EmailPartV1, parts map[string]EmailPartV1) bool {
+func emailBodyEligible(part EmailPartV1, parts map[string]EmailPartV1, revision int) bool {
+	excluded := EmailPartV1.IsAttachmentLike
+	if revision >= emailRecoveryRevision {
+		excluded = EmailPartV1.ExcludedFromBody
+	}
 	messagePath := part.MessagePath
 	media := "text/plain"
 	if part.Media.Declared != nil {
@@ -763,7 +777,7 @@ func emailBodyEligible(part EmailPartV1, parts map[string]EmailPartV1) bool {
 			}
 		}
 	}
-	if media != "text/plain" && media != "text/html" || part.IsAttachmentLike() {
+	if media != "text/plain" && media != "text/html" || excluded(part) {
 		return false
 	}
 	current := part
@@ -775,7 +789,7 @@ func emailBodyEligible(part EmailPartV1, parts map[string]EmailPartV1) bool {
 		if parent.MessagePath != messagePath {
 			break
 		}
-		if parent.Protection == EmailProtectionEncrypted || parent.IsAttachmentLike() {
+		if parent.Protection == EmailProtectionEncrypted || excluded(parent) {
 			return false
 		}
 		current = parent

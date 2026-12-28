@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func seededPackageImportJob(t *testing.T, s *Store) (IngestRun, PackageRequest, PackageImportJobRequest) {
@@ -553,8 +554,14 @@ func checkRevokePackageImportOwnerCancelsQueuedWork(t *testing.T, newStore func(
 	kept, err := s.PackageImportJob(t.Context(), request.Owner, request.OperationID)
 	require.NoError(t, err)
 	require.Equal(t, packageJobQueued, kept.State)
+	unfinished, err := s.UnfinishedPackageWork(t.Context())
+	require.NoError(t, err)
+	require.True(t, unfinished)
 
 	require.NoError(t, s.RevokePackageImportOwner(t.Context(), request.Owner))
+	unfinished, err = s.UnfinishedPackageWork(t.Context())
+	require.NoError(t, err)
+	require.False(t, unfinished)
 	revoked, err := s.PackageImportJob(t.Context(), request.Owner, request.OperationID)
 	require.NoError(t, err)
 	require.Equal(t, "cancelled", revoked.State)
@@ -617,7 +624,7 @@ func checkPackageImportDiscardRepairsOrRetainsPhotoAssets(t *testing.T, newStore
 			require.Empty(t, repaired.Files)
 			require.Equal(t, asset.Revision+1, repaired.Revision)
 			require.Equal(t, 1, purges)
-			require.NoError(t, validatePhotoMetadataState(t.Context(), s.db, currentStorageSchemaVersion, s.postgresSchema != ""))
+			require.NoError(t, validatePhotoMetadataState(t.Context(), s.db, vaultrecord.CurrentStorageSchemaVersion, s.postgresSchema != ""))
 		})
 	}
 }

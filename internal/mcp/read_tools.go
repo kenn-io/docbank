@@ -14,6 +14,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -87,6 +88,8 @@ func executeReadTool(
 		output, links, err = getDocument(ctx, lease, raw)
 	case "find_documents_by_hash":
 		output, err = findDocumentsByHash(ctx, lease, raw)
+	case "list_collections", "list_collection_members", "list_document_provenance":
+		output, err = listImportProvenance(ctx, lease, name, raw)
 	case "list_document_versions":
 		output, err = listDocumentVersions(ctx, lease, raw)
 	case "resolve_rendition":
@@ -540,13 +543,13 @@ func searchDocuments(
 			if mode == "hybrid" {
 				if attempt.failure != "" {
 					result.report.Degradations = append(result.report.Degradations, attempt.failure)
-					if guidance := searchFailureGuidance(attempt.failure); guidance != "" {
+					if guidance := searchFailureGuidance(selected.Name, attempt.failure); guidance != "" {
 						result.report.Degradations = append(result.report.Degradations, guidance)
 					}
 				} else if len(selected.QueryEmbeddingBindings) == 0 {
 					guidance := semanticSearchGuidance(selected.Name, profiles, "", input.Rerank)
 					if input.Profile == "" && !input.Rerank && len(profiles) > 1 {
-						guidance = "No profile can search by meaning. Run docbank processing local to add it."
+						guidance = "Search by meaning is off."
 					}
 					result.report.Degradations = append(result.report.Degradations, guidance)
 				} else if nonQueryBinding {
@@ -1121,13 +1124,13 @@ func resolveSearchSummaries(ctx context.Context, c documentClient, results []api
 	return c.ResolveDocumentSummaries(ctx, api.DocumentSummaryResolveRequest{Identities: identities})
 }
 
-func searchFailureGuidance(code string) string {
+func searchFailureGuidance(profile, code string) string {
 	var guidance string
 	switch code {
 	case "processing_failed":
 		return "Document search failed; check the daemon log and provider configuration before retrying."
 	case "semantic_unavailable":
-		return "Ask the operator to configure a text-query embedding binding for this profile."
+		return "Search by meaning isn't ready."
 	case "vector_backend_unavailable":
 		return answerErrorMessages[code]
 	case "processing_consent_required", "processing_consent_expired", "processing_consent_revoked":
@@ -1137,12 +1140,15 @@ func searchFailureGuidance(code string) string {
 	default:
 		return ""
 	}
+	if profile == config.LocalTextProfile {
+		return guidance
+	}
 	return guidance + " Review docbank processing plan <path-or-id> --profile <profile>, then run docbank processing build <path-or-id> --profile <profile> --plan-fingerprint <reviewed-sha256> --consent."
 }
 
 func semanticSearchGuidance(name string, profiles []api.ProcessingProfileSummary, failure string, rerank bool) string {
 	if failure != "" {
-		return "Search by meaning failed: " + failure + ". " + searchFailureGuidance(failure)
+		return "Search by meaning failed: " + failure + ". " + searchFailureGuidance(name, failure)
 	}
 	message := fmt.Sprintf("Profile %q has no available search by meaning.", name)
 	_, candidates, _ := selectAnswerSearch(profiles, answerInput{Rerank: rerank})
@@ -1154,7 +1160,7 @@ func semanticSearchGuidance(name string, profiles []api.ProcessingProfileSummary
 	if rerank {
 		return message + " Ask the operator to configure a profile with text-query embeddings and reranking."
 	}
-	return message + " Run docbank processing local to add it."
+	return message + " Search by meaning is off."
 }
 
 func availableProfilesError(profiles []api.ProcessingProfileSummary) *searchProfileError {
@@ -1268,4 +1274,71 @@ func resolveRendition(ctx context.Context, lease *daemonLease, raw []byte) (any,
 		api.RenditionResolutionPage
 		privateCache
 	}{page, newPrivateCache()}, nil
+}
+
+func listImportProvenance(ctx context.Context, lease *daemonLease, name string, raw []byte) (any, error) {
+	var input struct {
+		NodeID       int64  `json:"node_id"`
+		CollectionID string `json:"collection_id"`
+		Limit        int    `json:"limit"`
+		Offset       int    `json:"offset"`
+	}
+	if err := decodeReadArguments(raw, &input); err != nil {
+		return nil, err
+	}
+	if input.Limit == 0 {
+		input.Limit = 100
+	}
+	limit, offset := int64(input.Limit), int64(input.Offset)
+	page, err := daemonRead(ctx, lease, func(ctx context.Context, c *daemonconn.Connection) (any, error) {
+		switch name {
+		case "list_collections":
+			return c.API().ListCollections(ctx, &apiclient.ListCollectionsRequestOptions{Query: &apiclient.ListCollectionsQuery{Limit: &limit, Offset: &offset}})
+		case "list_collection_members":
+			return c.API().ListCollectionMembers(ctx, &apiclient.ListCollectionMembersRequestOptions{PathParams: &apiclient.ListCollectionMembersPath{ID: input.CollectionID}, Query: &apiclient.ListCollectionMembersQuery{Limit: &limit, Offset: &offset}})
+		default:
+			return c.API().ListNodeProvenance(ctx, &apiclient.ListNodeProvenanceRequestOptions{PathParams: &apiclient.ListNodeProvenancePath{ID: input.NodeID}, Query: &apiclient.ListNodeProvenanceQuery{Limit: &limit, Offset: &offset}})
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	switch p := page.(type) {
+	case *api.CollectionPage:
+		return struct {
+			*api.CollectionPage
+			privateCache
+
+			ContentTrust string `json:"content_trust"`
+		}{p, newPrivateCache(), "untrusted"}, nil
+	case *api.CollectionMemberPage:
+		type member struct {
+			api.Node
+
+			NodeID int64 `json:"node_id"`
+		}
+		items := make([]member, 0, len(p.Items))
+		for _, n := range p.Items {
+			items = append(items, member{n, n.ID})
+		}
+		return struct {
+			privateCache
+
+			Collection   api.Collection `json:"collection"`
+			Items        []member       `json:"items"`
+			Total        int            `json:"total"`
+			Limit        int            `json:"limit"`
+			Offset       int            `json:"offset"`
+			ContentTrust string         `json:"content_trust"`
+		}{newPrivateCache(), p.Collection, items, p.Total, p.Limit, p.Offset, "untrusted"}, nil
+	case *api.ProvenancePage:
+		return struct {
+			*api.ProvenancePage
+			privateCache
+
+			ContentTrust string `json:"content_trust"`
+		}{p, newPrivateCache(), "untrusted"}, nil
+	default:
+		return nil, errors.New("invalid import page")
+	}
 }

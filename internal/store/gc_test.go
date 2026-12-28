@@ -2128,7 +2128,7 @@ func TestDeleteBlobRows(t *testing.T) {
 	mustExec(t, s.db, `INSERT INTO extracted_text (blob_hash, extractor, extractor_version, status, attempts, text, extracted_at)
 		 VALUES (?, 'plain-text', 1, 'ok', 1, 'searchable', ?)`,
 		fakeHash("a1"), "2026-01-01T00:00:00Z")
-	mustExec(t, s.db, `INSERT INTO content_fts(rowid,blob_hash,extractor,text)
+	mustExec(t, s.db, `INSERT INTO content_index(row_id,blob_hash,extractor,text)
 		SELECT rowid,blob_hash,extractor,text FROM extracted_text WHERE blob_hash=?`, fakeHash("a1"))
 
 	require.NoError(t, s.DeleteBlobRows(ctx, []string{fakeHash("a1")}))

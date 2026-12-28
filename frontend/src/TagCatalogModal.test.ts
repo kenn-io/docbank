@@ -71,6 +71,10 @@ it("creates, renames, and deliberately deletes stable tag definitions", async ()
 
   await fireEvent.click(screen.getByRole("button", { name: "Rename tag tax" }));
   const renameInput = screen.getByRole("textbox", { name: "Rename tax" });
+  // An input method's own Enter and Escape, as Safari sends them after composing.
+  await fireEvent.keyDown(renameInput, { key: "Enter", keyCode: 229 });
+  await fireEvent.keyDown(renameInput, { key: "Escape", keyCode: 229 });
+  expect(screen.getByRole("textbox", { name: "Rename tax" })).toBeTruthy();
   await fireEvent.input(renameInput, { target: { value: "tax filing" } });
   await fireEvent.click(screen.getByRole("button", { name: "Save renamed tag tax" }));
   expect(await screen.findByText("Renamed tag to tax filing.")).toBeTruthy();

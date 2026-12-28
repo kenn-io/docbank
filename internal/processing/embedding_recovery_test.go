@@ -212,7 +212,7 @@ func embeddingRecoveryWithFixture(t *testing.T, makeFixture publicationFixtureFa
 		result.grant(t, service, false)
 		job, waiter, err := service.enqueueRendition(t.Context(), node, store.ContentVersion{ID: node.CurrentVersionID, NodeID: node.ID, BlobHash: receipt.Hash, Size: receipt.Size, MimeType: "application/pdf"}, service.profiles["current"], service.renditionConsentRequest(service.profiles["current"]), "")
 		require.NoError(t, err)
-		_, err = service.runRenditionJob(t.Context(), job.ID, waiter.ID)
+		_, err = service.runRenditionJob(t.Context(), job.ID, waiter.ID, processingRunOptions{})
 		require.NoError(t, err)
 		version := mustVersion(t, fixture.catalog, node.CurrentVersionID)
 		request.InputGeneration, err = service.chunkEmbeddingGeneration(t.Context(), version, service.profiles["current"], portable.Embeddings[0])
@@ -448,7 +448,7 @@ func TestEmbeddingSelectedSpaceRecoversAbandonedJob(t *testing.T) {
 			node := mustNode(t, f.catalog, version.NodeID)
 			rendition, waiter, err := service.enqueueRendition(t.Context(), node, version, target, service.renditionConsentRequest(target), "")
 			require.NoError(t, err)
-			_, err = service.runRenditionJob(t.Context(), rendition.ID, waiter.ID)
+			_, err = service.runRenditionJob(t.Context(), rendition.ID, waiter.ID, processingRunOptions{})
 			require.NoError(t, err)
 			binding := target.portable.Embeddings[0]
 			generation, err := service.chunkEmbeddingGeneration(t.Context(), version, target, binding)
@@ -575,7 +575,7 @@ func TestEmbeddingReuseRejectsInvalidRetainedEvidence(t *testing.T) {
 	node := mustNode(t, f.catalog, version.NodeID)
 	rendition, waiter, err := service.enqueueRendition(t.Context(), node, version, target, service.renditionConsentRequest(target), "")
 	require.NoError(t, err)
-	_, err = service.runRenditionJob(t.Context(), rendition.ID, waiter.ID)
+	_, err = service.runRenditionJob(t.Context(), rendition.ID, waiter.ID, processingRunOptions{})
 	require.NoError(t, err)
 	binding := target.portable.Embeddings[0]
 	generation, err := service.chunkEmbeddingGeneration(t.Context(), version, target, binding)
@@ -653,7 +653,7 @@ func TestSearchAllLiveEmptyScope(t *testing.T) {
 					Gate: newTestOperationGate(), SpoolDirectory: t.TempDir(), Lifecycle: t.Context(),
 					Profiles: map[string]ProfileConfig{"current": {Profile: f.profile, RenditionProvider: newWorkerProvider(t)}}})
 				report, err := service.Search(t.Context(), SearchRequest{Profile: "current", Query: "synthetic", Mode: "semantic", AllLive: &store.SearchOptions{}})
-				require.ErrorContains(t, err, "semantic retrieval is not configured")
+				require.ErrorContains(t, err, "search by meaning is off or not set up for this profile")
 				assert.Equal(t, retrieval.Report{}, report)
 				for _, mode := range []retrieval.Mode{retrieval.ModeLexical, retrieval.ModeAuto} {
 					t.Run(string(mode), func(t *testing.T) {

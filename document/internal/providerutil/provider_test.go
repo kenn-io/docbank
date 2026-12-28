@@ -59,7 +59,12 @@ func TestStatusErrorUsesOneTableForEveryStage(t *testing.T) {
 		want      document.RenditionErrorCode
 		wantCause document.RenditionErrorCode
 		retry     time.Duration
+		refused   bool
 	}{
+		{name: "submission 400", stage: StageSubmission, status: http.StatusBadRequest, want: document.RenditionErrorPolicyRejected, refused: true},
+		{name: "submission 413", stage: StageSubmission, status: http.StatusRequestEntityTooLarge, want: document.RenditionErrorPolicyRejected, refused: true},
+		{name: "result 422", stage: StageResult, status: http.StatusUnprocessableEntity, want: document.RenditionErrorPolicyRejected, refused: true},
+		{name: "job 422", stage: StageJob, status: http.StatusUnprocessableEntity, want: document.RenditionErrorMalformedEvidence},
 		{name: "submission 503", stage: StageSubmission, status: http.StatusServiceUnavailable,
 			want: document.RenditionErrorAmbiguousSubmission, wantCause: document.RenditionErrorCapacity, retry: 3 * time.Second},
 		{name: "job 503", stage: StageJob, status: http.StatusServiceUnavailable, want: document.RenditionErrorCapacity, retry: 3 * time.Second},
@@ -77,6 +82,7 @@ func TestStatusErrorUsesOneTableForEveryStage(t *testing.T) {
 			providerErr, ok := errors.AsType[*document.RenditionProviderError](err)
 			require.True(t, ok)
 			assert.Equal(t, testCase.want, providerErr.Code())
+			assert.Equal(t, testCase.refused, errors.Is(err, document.ErrRenditionRequestRefused))
 			if testCase.wantCause != "" {
 				cause, ok := errors.AsType[*document.RenditionProviderError](errors.Unwrap(providerErr))
 				require.True(t, ok)

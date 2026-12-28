@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // PhotoCheckoutObservation records machine-local working-copy settlement.
@@ -232,7 +233,7 @@ func (s *Store) CommitPhotoCheckoutEntry(ctx context.Context, c PhotoCheckout, e
 		if err := tx.QueryRowContext(ctx, `SELECT created_at FROM storage_operations WHERE operation_id=$1`, c.LastOperationID).Scan(&startedAt); err != nil {
 			return err
 		}
-		run := IngestRun{record: metadataIngest{Type: metadataIngestType, ID: c.LastOperationID, StartedAt: startedAt, SourceKind: "photo-checkout", SourceDesc: c.ID}}
+		run := IngestRun{record: vaultrecord.MetadataIngest{Type: vaultrecord.MetadataIngestType, ID: c.LastOperationID, StartedAt: startedAt, SourceKind: "photo-checkout", SourceDesc: c.ID}}
 		if _, err := s.observePhotoImportSourceTx(ctx, tx, run, replaced, PhotoImportMember{OriginalPath: e.Path, OriginalMtime: originalMtime}, version.ID); err != nil {
 			return err
 		}

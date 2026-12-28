@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func checkBrowserPhotoRecovery(t *testing.T, open func(*testing.T) *Store) {
@@ -103,8 +104,11 @@ func checkPhotoImportEmbeddedObservation(t *testing.T, open func(*testing.T) *St
 	facts, err := s.NodeProvenance(ctx, node.ID, 10, 0)
 	require.NoError(t, err)
 	require.Len(t, facts.Items, 2)
+	captureID := publishTestPhotoCaptureMetadata(t, s, node.BlobHash, photoImportTestHash("extractor"), "2025-01-10T09:00:00", "Canon", "Canon EOS R5", "")
 	member.BlobHash = fakeHash("62")
-	changed, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(member))
+	changedGroup := photoImportTestGroup(member)
+	changedGroup.CaptureIdentities = map[string]PhotoCaptureIdentity{member.BlobHash: captureID}
+	changed, err := s.IngestPhotoGroup(ctx, run, changedGroup)
 	require.NoError(t, err)
 	require.Equal(t, node.ID, changed.Nodes[0].ID, "supplied evidence must not act as an independent imported source")
 	require.Equal(t, member.BlobHash, changed.Nodes[0].BlobHash)
@@ -179,7 +183,7 @@ func checkPhotoImportAcceptedSidecarPostgres(t *testing.T) {
 	work, active, err := source.ClassifyPhotoXMP(ctx, image.ID)
 	require.NoError(t, err)
 	require.True(t, active)
-	plan, conflicts := planXMP(work, PhotoXMPPacket{Keywords: []string{}, Present: PhotoXMPKeywordsBit}, "")
+	plan, conflicts := planXMP(work, vaultrecord.PhotoXMPPacket{Keywords: []string{}, Present: PhotoXMPKeywordsBit}, "")
 	require.Zero(t, conflicts)
 	plan.Write = true
 	_, err = source.PublishPhotoXMP(ctx, plan, fakeHash("83"), 8, BlobPhysical{Encoding: "raw", StoredBytes: 8})
@@ -208,7 +212,7 @@ func checkPhotoImportAcceptedSidecarPostgres(t *testing.T) {
 				}
 				prefix = "EXPLAIN (COSTS OFF) "
 			}
-			rows, err := tx.QueryContext(ctx, prefix+s.photoImportSidecarCandidatesSQL(), fakeHash("82"), "/synthetic/capture.jpg.xmp", storedString(s.postgresSchema != "", "/synthetic/capture.jpg.xmp"))
+			rows, err := tx.QueryContext(ctx, prefix+s.photoImportSidecarCandidatesSQL(true), fakeHash("82"), "/synthetic/capture.jpg.xmp", storedString(s.postgresSchema != "", "/synthetic/capture.jpg.xmp"))
 			if err != nil {
 				return err
 			}

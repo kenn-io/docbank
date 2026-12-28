@@ -48,10 +48,10 @@ no longer applies to standalone operation.
      `/api/ping`, `/api/daemon/challenge`, `/health`, `/api/daemon/shutdown`,
      and `/api/v1/jobs` (returning HTTP 503 with `Retry-After` on vault data
      routes, and an "Upgrading your vault" page at web application addresses;
-     the page opens the app when Docbank is ready, or says how to try again if
-     it can't reach Docbank), starts `maintenance:schema-upgrade`, and publishes the runtime
-     record immediately so readiness and job checks answer while the cutover
-     runs. Once the cutover and store initialization succeed, the daemon swaps
+     the page opens the app when Docbank is ready. Once a check gets
+     no upgrade answer, it says what to do, and keeps saying so across restarts), starts
+     `maintenance:schema-upgrade`, and publishes the runtime record immediately
+     so readiness and job checks answer while the cutover runs. Once the cutover and store initialization succeed, the daemon swaps
      in the full API handler atomically and starts deferred maintenance.
 5. Serves requests until `SIGINT`, `SIGTERM`, or a shutdown request arrives.
 
@@ -64,7 +64,10 @@ The other lifecycle commands control that process:
   caller cancels.
 - `docbank daemon stop` asks the running daemon to shut down.
 - `docbank daemon restart` stops the daemon, tolerating it not already running,
-  and starts it again.
+  and starts it again. When a foreground `daemon run` matches the CLI version,
+  the CLI requests a restart through the shutdown endpoint. The daemon closes
+  and reopens the vault in the same process. The CLI waits for a new shutdown token.
+  A stop request or termination signal ends the process even between runs.
 - `docbank daemon status` reports whether the daemon is running; its JSON output also reports search by meaning as `on`, `off`, `awaiting_restart`, `starting`, `failed`, or `unreadable`.
 
 During graceful shutdown, the daemon:
@@ -144,7 +147,8 @@ safe against stale state:
   and the running daemon is newer, they leave it running and exit with an
   error naming both versions. Otherwise they stop the daemon and start a
   matching one under the launch lock. `daemon restart` replaces the running
-  daemon whatever its version. The exclusive vault lock guarantees at most one
+  daemon whatever its version, except that a daemon restarting in place runs its
+  own installed binary again. The exclusive vault lock guarantees at most one
   daemon per vault, and a successful start runs the invoking binary's version.
 
 A launch lock serializes racing starters. It lives outside `$DOCBANK_HOME`,

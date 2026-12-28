@@ -17,6 +17,8 @@ const (
 	EnvBackgroundDaemon = "DOCBANK_BACKGROUND_DAEMON"
 	// EnvPersistentDaemon carries explicit launch intent to a detached child.
 	EnvPersistentDaemon = "DOCBANK_PERSISTENT_DAEMON"
+	// MetaRestartInPlace marks foreground daemons that reopen the vault without exiting.
+	MetaRestartInPlace = "restart_in_place"
 	// MetaExplicitStart records a request to stay running across replacements.
 	MetaExplicitStart = "explicit_start"
 	// MetaIdleTimeout records the effective idle timeout, or 0s when disabled.
@@ -28,7 +30,7 @@ const (
 	metaWebAddress      = "web_address"
 	// Bump whenever a newer CLI cannot safely use an older daemon's HTTP or
 	// runtime-record contract, even when both binaries report the same version.
-	daemonProtocolVersion = "147"
+	daemonProtocolVersion = "150"
 )
 
 // EnsureResult reports what EnsureDaemon found or did.

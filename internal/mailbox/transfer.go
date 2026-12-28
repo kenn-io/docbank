@@ -3,12 +3,19 @@ package mailbox
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/csv"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"slices"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/net/html/charset"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/blob"
@@ -62,17 +69,26 @@ func (s *Service) transferSource(ctx context.Context, owner string, run store.In
 	if err != nil {
 		return store.MailboxTransferReceipt{}, err
 	}
-	if decoded.Evidence.Inventory == nil || decoded.Evidence.Inventory.State != document.EmailInventoryComplete {
+	// Mailbox jobs can retain a deep forward with the parts decoded before
+	// the depth limit. Direct transfers still reject over-limit messages.
+	inventory := decoded.Evidence.Inventory
+	usable := inventory != nil && inventory.State == document.EmailInventoryComplete
+	if inventory != nil && inventory.Termination != nil && len(inventory.Parts) >= 2 {
+		code := inventory.Termination.Code
+		usable = code == document.EmailDiagnosticBoundaryUnclosed || commit != nil && code == document.EmailDiagnosticDepthLimit
+	}
+	if !usable {
 		return store.MailboxTransferReceipt{}, fmt.Errorf("%w: malformed or over-limit MIME inventory", ErrRejected)
 	}
 	if location != nil {
-		labels, err := messageLabels(ctx, decoded)
+		labels, note, err := messageLabels(ctx, decoded)
 		if err != nil {
 			return store.MailboxTransferReceipt{}, err
 		}
 		location.Labels = labels
 		if commit != nil {
 			commit.occurrence.Location = *location
+			commit.occurrence.Reason = occurrenceReason(inventory.Termination, note)
 		}
 	}
 	canonical, _, err := document.MarshalEmailV1(decoded.Evidence)
@@ -167,38 +183,69 @@ func (s *Service) recordBlob(ctx context.Context, wr blob.WriteReceipt, hash str
 	return nil
 }
 
-func messageLabels(ctx context.Context, decoded *emailmime.Result) ([]string, error) {
+func occurrenceReason(termination *document.EmailTerminationV1, labelNote string) string {
+	if termination == nil || termination.Code != document.EmailDiagnosticDepthLimit {
+		return labelNote
+	}
+	const warning = "message nested too deep to open fully, so parts from that point on, including ordinary attachments, may not be saved separately (the original message is kept whole)"
+	if labelNote != "" {
+		return warning + "; " + labelNote
+	}
+	return warning
+}
+
+// messageLabels returns the Gmail labels to keep, and a note for the receipt
+// when some could not be kept. Labels never stop a message from being imported.
+func messageLabels(ctx context.Context, decoded *emailmime.Result) ([]string, string, error) {
 	labels := []string{}
 	part := decoded.Evidence.Inventory.Parts[0]
 	if part.HeaderBlock == nil {
-		return labels, nil
+		return labels, "", nil
 	}
 	reader, err := decoded.OpenArtifact(ctx, part.Path, string(document.EmailArtifactRawHeaders))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	raw, err := io.ReadAll(io.LimitReader(reader, (1<<20)+1))
 	if err = errors.Join(err, reader.Close()); err != nil {
-		return nil, err
+		return nil, "", err
 	}
+	words := mime.WordDecoder{CharsetReader: charset.NewReaderLabel}
+	dropped := 0
 	for _, header := range part.Headers {
 		if header.Name == nil || *header.Name != "x-gmail-labels" {
 			continue
 		}
 		value, err := emailmime.HeaderValue(raw, header)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		for label := range strings.SplitSeq(value, ",") {
+		// A header that cannot be decoded is kept as written.
+		if text, err := words.DecodeHeader(value); err == nil && utf8.ValidString(text) {
+			value = text
+		}
+		list := csv.NewReader(strings.NewReader(value))
+		list.FieldsPerRecord, list.LazyQuotes, list.TrimLeadingSpace = -1, true, true
+		records, err := list.ReadAll()
+		if err != nil {
+			return nil, "", fmt.Errorf("split mailbox labels: %w", err)
+		}
+		for _, label := range slices.Concat(records...) {
 			label = strings.TrimSpace(label)
 			if label == "" {
 				continue
 			}
-			if len(label) > 256 || len(labels) >= 100 {
-				return nil, fmt.Errorf("%w: source label limit", ErrRejected)
+			// Control characters and invalid UTF-8 cannot be stored compactly or at all.
+			if len(labels) >= 100 || len(label) > 256 || !utf8.ValidString(label) || strings.ContainsFunc(label, unicode.IsControl) {
+				dropped++
+				continue
 			}
 			labels = append(labels, label)
 		}
 	}
-	return labels, nil
+	note := ""
+	if dropped > 0 {
+		note = fmt.Sprintf("source labels not kept: %d (at most 100 labels of 256 bytes of readable text)", dropped)
+	}
+	return labels, note, nil
 }

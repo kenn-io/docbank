@@ -36,6 +36,27 @@ export interface SnapshotState {
 }
 
 type PublishSnapshotState = (state: Readonly<SnapshotState>) => void;
+type Direction = "previous" | "next";
+export interface PageProbe {
+  from: Readonly<SnapshotState>;
+  page: SnapshotPage;
+  offset: number;
+}
+
+function pageOffset(
+  direction: Direction,
+  offset: number,
+  prior: SnapshotPage,
+  page: SnapshotPage,
+): number {
+  const next =
+    direction === "next" ? offset + prior.rows.length : Math.max(0, offset - page.rows.length);
+  const expected = Math.min(page.page_size, page.total - next);
+  if (next < 0 || next >= Math.max(page.total, 1) || page.rows.length !== expected) {
+    throw new Error("Malformed snapshot receipt: page rows are inconsistent with its offset.");
+  }
+  return next;
+}
 
 function deepFreeze<T>(value: T): T {
   if (typeof value !== "object" || value === null || Object.isFrozen(value)) return value;
@@ -111,60 +132,67 @@ export class SnapshotSession {
     }
   }
 
-  async page(direction: "previous" | "next"): Promise<boolean> {
-    const accepted = this.state;
-    const acceptedPage = accepted.page;
-    const firstPage = accepted.firstPage;
-    const query = accepted.query;
-    const options = accepted.options;
-    if (
-      this.disposed ||
-      accepted.status !== "ready" ||
-      acceptedPage === undefined ||
-      firstPage === undefined ||
-      query === undefined ||
-      options === undefined
-    )
-      return false;
-    const cursor = direction === "next" ? acceptedPage.next_cursor : acceptedPage.previous_cursor;
-    if (cursor === undefined) return false;
+  async page(direction: Direction): Promise<boolean> {
+    const result = await this.readPages(direction);
+    return result !== undefined && result !== "none";
+  }
+
+  async probe(
+    direction: Direction,
+    accept: (page: SnapshotPage) => boolean,
+    signal: AbortSignal,
+  ): Promise<PageProbe | "none" | undefined> {
+    return this.readPages(direction, { accept, signal });
+  }
+
+  private async readPages(
+    direction: Direction,
+    probe?: { accept: (page: SnapshotPage) => boolean; signal: AbortSignal },
+  ): Promise<PageProbe | "none" | undefined> {
+    const from = this.state;
+    let page = from.page;
+    let offset = from.offset;
+    if (this.disposed || from.status !== "ready" || !page || probe?.signal.aborted) return;
+    let cursor = direction === "next" ? page.next_cursor : page.previous_cursor;
+    if (cursor === undefined) return "none";
     this.request?.abort();
     const request = new AbortController();
     this.request = request;
     const epoch = ++this.epoch;
-    this.emit({ ...accepted, status: "loading", error: undefined });
+    const signal = probe ? AbortSignal.any([request.signal, probe.signal]) : request.signal;
+    if (!probe) this.emit({ ...from, status: "loading", error: undefined });
     try {
-      const page = await readSnapshotPage(this.session, acceptedPage, cursor, request.signal);
-      if (!this.current(epoch)) return false;
-      const offset =
-        direction === "next"
-          ? accepted.offset + acceptedPage.rows.length
-          : Math.max(0, accepted.offset - page.rows.length);
-      const expected = Math.min(page.page_size, page.total - offset);
-      if (offset < 0 || offset >= Math.max(page.total, 1) || page.rows.length !== expected) {
-        throw new Error("Malformed snapshot receipt: page rows are inconsistent with its offset.");
+      while (cursor !== undefined) {
+        const next = await readSnapshotPage(this.session, page, cursor, signal);
+        if (!this.current(epoch) || signal.aborted) return;
+        offset = pageOffset(direction, offset, page, next);
+        page = next;
+        if (!probe) {
+          this.emit({
+            status: "ready",
+            firstPage: from.firstPage,
+            page,
+            query: from.query,
+            options: from.options,
+            offset,
+          });
+          return { from, page, offset };
+        }
+        if (probe.accept(page)) return { from, page, offset };
+        cursor = direction === "next" ? page.next_cursor : page.previous_cursor;
       }
-      this.emit({
-        status: "ready",
-        firstPage,
-        page,
-        query,
-        options,
-        offset,
-      });
-      return true;
+      return "none";
     } catch (error) {
+      if (signal.aborted) return;
       const status = error instanceof APIError && error.status === 410 ? "expired" : "ready";
-      this.fail(epoch, error, {
-        status,
-        firstPage,
-        page: acceptedPage,
-        query,
-        options,
-        offset: accepted.offset,
-      });
-      return false;
+      this.fail(epoch, error, { ...from, status });
     }
+  }
+
+  commit(probe: PageProbe): boolean {
+    if (this.disposed || this.state !== probe.from) return false;
+    this.emit({ ...probe.from, page: probe.page, offset: probe.offset, error: undefined });
+    return true;
   }
 
   dispose(): void {

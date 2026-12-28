@@ -507,7 +507,7 @@ func webSessionRequestAllowed(r *http.Request) bool {
 	}
 	if method == http.MethodPost && r.URL.RawQuery == "" {
 		switch path {
-		case "/api/v1/processing/local/plans", "/api/v1/processing/local/setup",
+		case "/api/v1/processing/local/plans", "/api/v1/processing/local/setup", "/api/v1/processing/local/enabled",
 			"/api/v1/processing/faces/plans", "/api/v1/processing/faces/setup",
 			"/api/v1/processing/image-reader/plans", "/api/v1/processing/image-reader/setup",
 			"/api/v1/processing/image-reader/pdf/plans", "/api/v1/processing/image-reader/pdf/setup",

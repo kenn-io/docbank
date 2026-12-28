@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func photoXMPResolveFixture(t *testing.T, caption string) (*httptest.Server, string, string, string) {
@@ -45,7 +46,7 @@ func photoXMPResolveFixture(t *testing.T, caption string) (*httptest.Server, str
 	require.NoError(t, err)
 	prepared, err := s.PreparePhotoAuthored(ctx, store.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.NoError(t, err)
-	_, err = s.EditPhotoAuthoredBatch(ctx, store.PhotoAuthoredBatch{Targets: apiEditTargets(prepared.Targets), Patch: store.PhotoAuthoredPatch{Rating: new(5)}})
+	_, err = s.EditPhotoAuthoredBatch(ctx, store.PhotoAuthoredBatch{Targets: apiEditTargets(prepared.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(5)}})
 	require.NoError(t, err)
 
 	require.NoError(t, processing.SyncPhotoXMPBackground(ctx, &ingest.Ingester{Store: s.Store, Blobs: s.Blobs}, file.ID))
@@ -91,7 +92,7 @@ func TestPhotoAuthoredRoutes(t *testing.T) {
 	asset, err := s.PhotoAssetForNode(ctx, node.ID)
 	require.NoError(t, err)
 	preparation := doJSON[api.PhotoAuthoredPreparation](t, ts, http.MethodPost, "/api/v1/photos/authored/prepare", nil, api.PhotoAuthoredPrepareRequest{AssetIDs: []string{asset.ID}}, http.StatusOK)
-	invalidResponse, invalidBody := do(t, ts, http.MethodPost, "/api/v1/photos/authored/edit", nil, api.PhotoAuthoredEditRequest{Targets: apiEditTargets(preparation.Targets), Patch: store.PhotoAuthoredPatch{Rating: new(6)}})
+	invalidResponse, invalidBody := do(t, ts, http.MethodPost, "/api/v1/photos/authored/edit", nil, api.PhotoAuthoredEditRequest{Targets: apiEditTargets(preparation.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(6)}})
 	require.Equal(t, http.StatusUnprocessableEntity, invalidResponse.StatusCode, invalidBody)
 	require.Contains(t, invalidBody, "body.patch.rating")
 	editResponse, editBody := do(t, ts, http.MethodPost, "/api/v1/photos/authored/edit", nil, api.PhotoAuthoredEditRequest{Targets: apiEditTargets(preparation.Targets), RotationDelta: new(90)})
@@ -182,7 +183,7 @@ func TestPhotoAuthoredRouteRefusesStaleContentVersion(t *testing.T) {
 	targets := apiEditTargets(prepared.Targets)
 	require.Len(t, targets, 1)
 	targets[0].ContentVersionID = node.CurrentVersionID
-	request := api.PhotoAuthoredEditRequest{Targets: targets, Patch: store.PhotoAuthoredPatch{Flag: new("pick")}}
+	request := api.PhotoAuthoredEditRequest{Targets: targets, Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("pick")}}
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/photos/authored/edit", nil, request)
 	require.Equal(t, http.StatusPreconditionFailed, resp.StatusCode, body)
 	require.Equal(t, "stale_revision", decodeProblem(t, body).Code)
@@ -237,7 +238,7 @@ func TestPhotoAuthoredReceiptsRetainFlagOwner(t *testing.T) {
 	require.Contains(t, body, `"flag_owner":"return"`)
 	prepared, err = s.PreparePhotoAuthored(ctx, store.PhotoSetSelection{AssetIDs: ids})
 	require.NoError(t, err)
-	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/authored/edit", nil, api.PhotoAuthoredEditRequest{Targets: apiEditTargets(prepared.Targets), Patch: store.PhotoAuthoredPatch{Rating: new(4)}})
+	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/authored/edit", nil, api.PhotoAuthoredEditRequest{Targets: apiEditTargets(prepared.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(4)}})
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	require.Contains(t, body, `"flag_owner":"return"`)
 	require.Contains(t, body, `"rating":4`)

@@ -26,6 +26,7 @@ import (
 	processing "go.kenn.io/docbank/internal/processing"
 	query "go.kenn.io/docbank/internal/query"
 	store "go.kenn.io/docbank/internal/store"
+	vaultrecord "go.kenn.io/docbank/internal/vaultrecord"
 	report "go.kenn.io/docbank/report"
 )
 
@@ -3608,6 +3609,51 @@ func (c *Client) ReadEvidenceWindow(ctx context.Context, options *ReadEvidenceWi
 	return responseParser(ctx, resp)
 }
 
+// ListExportJobs List the caller's retained export jobs
+func (c *Client) ListExportJobs(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*ListExportJobsResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/exports/jobs",
+		Method:     "GET",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*ListExportJobsResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(ListExportJobsResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "ListExportJobsResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[ListExportJobsErrorResponse](resp, "ListExportJobsErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/exports/jobs")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // CreateExportJob Admit a durable verified export job
 func (c *Client) CreateExportJob(ctx context.Context, options *CreateExportJobRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CreateExportJobResponse, error) {
 	var err error
@@ -4938,6 +4984,51 @@ func (c *Client) RegisterMailboxArchive(ctx context.Context, options *RegisterMa
 	}
 	if resp.Streaming {
 		return nil, c.acceptStream(resp, 201)
+	}
+	return responseParser(ctx, resp)
+}
+
+// ListUnfinishedMailboxContainers List owned uploads that can still be finished
+func (c *Client) ListUnfinishedMailboxContainers(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*ListUnfinishedMailboxContainersResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/mailbox/containers",
+		Method:     "GET",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*ListUnfinishedMailboxContainersResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(ListUnfinishedMailboxContainersResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "ListUnfinishedMailboxContainersResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[ListUnfinishedMailboxContainersErrorResponse](resp, "ListUnfinishedMailboxContainersErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/mailbox/containers")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
 	}
 	return responseParser(ctx, resp)
 }
@@ -13086,6 +13177,53 @@ func (c *Client) GetDocumentProcessingJob(ctx context.Context, options *GetDocum
 	return responseParser(ctx, resp)
 }
 
+// SetLocalTextEnabled Turn search by meaning on or off at the next restart, keeping its provider and index
+func (c *Client) SetLocalTextEnabled(ctx context.Context, options *SetLocalTextEnabledRequestOptions, reqEditors ...runtime.RequestEditorFn) (*SetLocalTextEnabledResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/processing/local/enabled",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*SetLocalTextEnabledResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(SetLocalTextEnabledResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "SetLocalTextEnabledResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[SetLocalTextEnabledErrorResponse](resp, "SetLocalTextEnabledErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/processing/local/enabled")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // ReportLocalTextLanes Report embedding lane moves
 func (c *Client) ReportLocalTextLanes(ctx context.Context, options *ReportLocalTextLanesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ReportLocalTextLanesResponse, error) {
 	var err error
@@ -15714,7 +15852,7 @@ func (c *Client) SetSettings(ctx context.Context, options *SetSettingsRequestOpt
 }
 
 // RestartForSettings Restart Docbank after changing search by meaning, watched folders, or the photo map
-func (c *Client) RestartForSettings(ctx context.Context, options *RestartForSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*struct{}, error) {
+func (c *Client) RestartForSettings(ctx context.Context, options *RestartForSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RestartForSettingsResponse, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/settings/restart",
@@ -15728,12 +15866,18 @@ func (c *Client) RestartForSettings(ctx context.Context, options *RestartForSett
 		return nil, fmt.Errorf("error creating request: %w", err)
 	}
 
-	responseParser := func(_ context.Context, resp *runtime.Response) (*struct{}, error) {
+	responseParser := func(_ context.Context, resp *runtime.Response) (*RestartForSettingsResponse, error) {
 		switch resp.StatusCode {
 
 		case 202:
 
-			target := new(struct{})
+			target := new(RestartForSettingsResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "RestartForSettingsResponse", Body: resp.Content, Err: err,
+				}
+			}
 
 			return target, nil
 
@@ -18440,6 +18584,7 @@ func (o *ReplacePhotoImportCheckpointRequestOptions) GetHeader() (map[string]str
 
 // ShutdownDaemonRequestOptions is the options needed to make a request to ShutdownDaemon.
 type ShutdownDaemonRequestOptions struct {
+	Query  *ShutdownDaemonQuery
 	Header *ShutdownDaemonHeaders
 }
 
@@ -18450,7 +18595,13 @@ func (o *ShutdownDaemonRequestOptions) GetPathParams() (map[string]any, error) {
 
 // GetQuery returns the query params as a map.
 func (o *ShutdownDaemonRequestOptions) GetQuery() (map[string]any, error) {
-	return nil, nil
+	encoded, err := json.Marshal(o.Query, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
 }
 
 // GetBody returns the payload in any type that can be marshalled to JSON by the client.
@@ -26662,6 +26813,34 @@ func (o *GetDocumentProcessingJobRequestOptions) GetHeader() (map[string]string,
 	return nil, nil
 }
 
+// SetLocalTextEnabledRequestOptions is the options needed to make a request to SetLocalTextEnabled.
+type SetLocalTextEnabledRequestOptions struct {
+	Body *SetLocalTextEnabledBody
+}
+
+// GetPathParams returns the path params as a map.
+func (o *SetLocalTextEnabledRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *SetLocalTextEnabledRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *SetLocalTextEnabledRequestOptions) GetBody() any {
+	if o.Body == nil {
+		return nil
+	}
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *SetLocalTextEnabledRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // ReportLocalTextLanesRequestOptions is the options needed to make a request to ReportLocalTextLanes.
 type ReportLocalTextLanesRequestOptions struct {
 	Body *ReportLocalTextLanesBody
@@ -31299,6 +31478,8 @@ type ApplyImageReaderBody = ImageReaderApplyRequest
 
 type StartDocumentProcessingBody = StartProcessingRequest
 
+type SetLocalTextEnabledBody = LocalTextEnabledRequest
+
 type ReportLocalTextLanesBody = LocalTextPlanRequest
 
 type PlanLocalTextBody = LocalTextPlanRequest
@@ -31429,6 +31610,10 @@ type ChallengeDaemonQuery struct {
 
 type ChallengeAPIKeyQuery struct {
 	Nonce string `json:"nonce"`
+}
+
+type ShutdownDaemonQuery struct {
+	Restart *bool `json:"restart,omitempty"`
 }
 
 type CancelWebDownloadQuery struct {
@@ -32180,6 +32365,10 @@ type ReadEvidenceWindowErrorResponseApplicationProblemPlusJSON500 api.Error
 
 type ReadEvidenceWindowErrorResponseApplicationProblemPlusJSON503 api.Error
 
+type ListExportJobsResponse = api.ExportJobList
+
+type ListExportJobsErrorResponse = Error
+
 type CreateExportJobResponse = bundle.ExportJob
 
 type CreateExportJobErrorResponse = Error
@@ -32210,6 +32399,8 @@ type GetExportJobEventsErrorResponse struct {
 
 	// FaceVersionIds The content version of each face in face_ids, in the same order.
 	FaceVersionIds            []string             `json:"face_version_ids,omitempty"`
+	FailureCharacterLimit     *int64               `json:"failure_character_limit,omitempty"`
+	FailureCharacters         *int64               `json:"failure_characters,omitempty"`
 	HiddenFaceConflict        *bool                `json:"hidden_face_conflict,omitempty"`
 	InaccessibleFaceConflict  *bool                `json:"inaccessible_face_conflict,omitempty"`
 	More                      *bool                `json:"more,omitempty"`
@@ -32350,6 +32541,10 @@ type GetKataContextErrorResponseApplicationProblemPlusJSON504 api.Error
 type RegisterMailboxArchiveResponse = store.MailboxArchive
 
 type RegisterMailboxArchiveErrorResponse = Error
+
+type ListUnfinishedMailboxContainersResponse []MailboxContainer
+
+type ListUnfinishedMailboxContainersErrorResponse = Error
 
 type BeginMailboxContainerResponse = store.MailboxContainer
 
@@ -33109,6 +33304,10 @@ type GetDocumentProcessingJobResponse = api.ProcessingStatus
 
 type GetDocumentProcessingJobErrorResponse = Error
 
+type SetLocalTextEnabledResponse = api.LocalTextEnabledResult
+
+type SetLocalTextEnabledErrorResponse = Error
+
 type ReportLocalTextLanesResponse = LanesOutputBody
 
 type ReportLocalTextLanesErrorResponse = Error
@@ -33117,7 +33316,7 @@ type PlanLocalTextResponse = api.LocalTextPlan
 
 type PlanLocalTextErrorResponse = Error
 
-type ApplyLocalTextResponse = api.LocalTextPlan
+type ApplyLocalTextResponse = api.LocalTextResult
 
 type ApplyLocalTextErrorResponse = Error
 
@@ -33420,6 +33619,8 @@ type GetSettingsErrorResponse = Error
 type SetSettingsResponse = WindowSettings
 
 type SetSettingsErrorResponse = Error
+
+type RestartForSettingsResponse = SettingsRestartOutputBody
 
 type RestartForSettingsErrorResponse = Error
 
@@ -34213,6 +34414,8 @@ type EvidenceWindowRequest = api.EvidenceWindowRequest
 
 type ExportJob = bundle.ExportJob
 
+type ExportJobList = api.ExportJobList
+
 type FaceBox = document.FaceBox
 
 type FaceCandidate = store.FaceCandidate
@@ -34346,6 +34549,10 @@ type LanesOutputBody struct {
 
 type LocalTextApplyRequest = api.LocalTextApplyRequest
 
+type LocalTextEnabledRequest = api.LocalTextEnabledRequest
+
+type LocalTextEnabledResult = api.LocalTextEnabledResult
+
 type LocalTextLane = processing.LocalTextLane
 
 type LocalTextPlan = api.LocalTextPlan
@@ -34353,6 +34560,10 @@ type LocalTextPlan = api.LocalTextPlan
 type LocalTextPlanRequest = api.LocalTextPlanRequest
 
 type LocalTextProfilePlan = processing.LocalTextProfilePlan
+
+type LocalTextResult = api.LocalTextResult
+
+type LocalTextSkipped = processing.LocalTextSkipped
 
 type LocalTextStatus = api.LocalTextStatus
 
@@ -34693,13 +34904,13 @@ type PhotoAlbumSummary = api.PhotoAlbumSummary
 
 type PhotoAsset = api.PhotoAsset
 
-type PhotoAuthored = store.PhotoAuthored
+type PhotoAuthored = vaultrecord.PhotoAuthored
 
 type PhotoAuthoredEditRequest = api.PhotoAuthoredEditRequest
 
 type PhotoAuthoredEditTarget = store.PhotoAuthoredEditTarget
 
-type PhotoAuthoredPatch = store.PhotoAuthoredPatch
+type PhotoAuthoredPatch = vaultrecord.PhotoAuthoredPatch
 
 type PhotoAuthoredPreparation = api.PhotoAuthoredPreparation
 
@@ -34707,7 +34918,7 @@ type PhotoAuthoredPrepareRequest = api.PhotoAuthoredPrepareRequest
 
 type PhotoAuthoredReceipt = store.PhotoAuthoredReceipt
 
-type PhotoAuthoredSnapshot = store.PhotoAuthoredSnapshot
+type PhotoAuthoredSnapshot = vaultrecord.PhotoAuthoredSnapshot
 
 type PhotoBestShotProposal = document.PhotoBestShotProposal
 
@@ -34831,7 +35042,7 @@ type PhotoRepresentativeChange = store.PhotoRepresentativeChange
 
 type PhotoSettings = api.PhotoSettings
 
-type PhotoSidecarProvenance = store.PhotoSidecarProvenance
+type PhotoSidecarProvenance = vaultrecord.PhotoSidecarProvenance
 
 type PhotoStack = api.PhotoStack
 
@@ -35122,10 +35333,11 @@ type RenditionResolutionPage = processing.RenditionResolutionPage
 type RenditionSelectorRequest = api.RenditionSelectorRequest
 
 type RenditionTextArtifact struct {
-	ID        string `json:"id"`
-	MediaType string `json:"media_type"`
-	Sha256    string `json:"sha256"`
-	Size      int64  `json:"size"`
+	ID        string  `json:"id"`
+	MediaType string  `json:"media_type"`
+	Pages     []int64 `json:"pages,omitempty"`
+	Sha256    string  `json:"sha256"`
+	Size      int64   `json:"size"`
 }
 
 type RenditionTextObserved struct {
@@ -35153,6 +35365,7 @@ type RenditionTextReceipt struct {
 	PageCoverage     *RenditionTextReceiptPageCoverage `json:"page_coverage,omitempty"`
 	PagesWithoutText []int64                           `json:"pages_without_text,omitempty"`
 	Profile          RenditionTextProfile              `json:"profile"`
+	Scanned          *RenditionTextScanned             `json:"scanned,omitempty"`
 	Source           RenditionTextSource               `json:"source"`
 	State            RenditionTextReceiptState         `json:"state"`
 }
@@ -35170,6 +35383,13 @@ type RenditionTextRequest struct {
 	Revision       int64                  `json:"revision"`
 	Size           int64                  `json:"size"`
 	VersionID      uuid.UUID              `json:"version_id"`
+}
+
+type RenditionTextScanned struct {
+	Artifact           RenditionTextArtifact `json:"artifact"`
+	AttachmentID       string                `json:"attachment_id"`
+	BuildID            string                `json:"build_id"`
+	ProfileFingerprint string                `json:"profile_fingerprint"`
 }
 
 type RenditionTextSource struct {
@@ -35201,6 +35421,9 @@ type RestartForSettingsRequest struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema     *string `json:"$schema,omitempty"`
 	OpenWindow *bool   `json:"open_window,omitempty"`
+
+	// WhenIdle Return 409 work_running instead of restarting while an export or load-file import is queued or running
+	WhenIdle *bool `json:"when_idle,omitempty"`
 }
 
 type RetentionDisclosurePolicyV1 = document.RetentionDisclosurePolicyV1
@@ -35380,6 +35603,12 @@ type SetSettingsRequest struct {
 
 	// MapProvider Photo map to save: off, geoapify, or usgs
 	MapProvider *string `json:"map_provider,omitempty"`
+}
+
+type SettingsRestartOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema     *string `json:"$schema,omitempty"`
+	OpenWindow bool    `json:"open_window"`
 }
 
 type Sort = query.Sort

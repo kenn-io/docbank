@@ -103,11 +103,14 @@ docbank update --check
 docbank update
 ```
 
-Installing an update stops a running daemon, replaces the binary, and starts
-the new daemon with the same lifetime. If the install fails, Docbank tries to
-restart the old daemon. `daemon start`, `daemon restart`, and command
-auto-start also replace a daemon whose binary or API protocol is incompatible
-with the CLI you invoked.
+Installing an update stops a running daemon, checks that the new binary starts
+on this computer, replaces the installed binary, and starts the new daemon with
+the same lifetime. If the new binary does not run, Docbank keeps the installed
+version. If the install fails for any reason, Docbank tries to restart the old
+daemon.
+
+`daemon start`, `daemon restart`, and command auto-start also replace a daemon
+whose binary or API protocol is incompatible with the CLI you invoked.
 
 If you installed Docbank with Homebrew, run `brew upgrade docbank` instead.
 `docbank update` refuses to replace a binary owned by a package manager.

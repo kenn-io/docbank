@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 
+	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/store"
 
 	"go.kenn.io/kit/atomicfile"
@@ -260,7 +261,7 @@ func writeOwner(repo *backup.Repo, owner repositoryOwner, replace bool) error {
 		err = atomicfile.WriteNew(path, encoded)
 	}
 	if err != nil {
-		return fmt.Errorf("writing backup repository owner: %w", err)
+		return fmt.Errorf("writing backup repository owner: %w", blob.ExplainDriveFormat(err))
 	}
 	return nil
 }

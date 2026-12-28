@@ -110,12 +110,20 @@ var daemonStatusCmd = &cobra.Command{
 			if ok || live {
 				out["search_by_meaning"] = meaning
 			}
+			if !ok && !live {
+				if path := daemonconn.NewestServiceLog(layout); path != "" {
+					out["log"] = path
+				}
+			}
 		}
 		switch {
 		case err != nil:
 			return err
 		case !daemonStatusJSON && !ok:
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "daemon not running")
+			if path := daemonconn.NewestServiceLog(layout); path != "" {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "log: "+path)
+			}
 			return errors.New("daemon not running")
 		case !daemonStatusJSON:
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "running: pid %d at %s (%s), up %s\n", rec.PID, rec.Address, info.Version, time.Since(rec.StartedAt).Round(time.Second))

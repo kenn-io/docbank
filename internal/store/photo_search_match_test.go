@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"uuid"
 )
 
@@ -85,6 +86,61 @@ func TestPhotoSearchCacheSurvivesExportProgress(t *testing.T) {
 	}
 }
 
+func TestPhotoSearchCacheSurvivesPeopleUpdates(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	albumAsset(t, s, "harbor.jpg")
+	linked := seedDocumentPeopleEvent(t, s, "letter.txt", "d5", nil)
+	unlinked := seedDocumentPeopleEvent(t, s, "note.txt", "d6", nil)
+	// The first publication gives the letter's author a person record.
+	mustPublishPeople(t, s, documentPeoplePublicationForInput(t, mustPeopleInputs(t, s, linked.ID)))
+	withoutPeople := documentPeoplePublicationForInput(t, mustPeopleInputs(t, s, unlinked.ID))
+	withoutPeople.People.Edges = []document.DocumentPersonEdgeV1{}
+	mustPublishPeople(t, s, withoutPeople)
+	execStorageTx(t, s, `UPDATE document_people_state SET binding_epoch=binding_epoch+1`)
+
+	// Adding a person clears saved results, so Grace must exist before the first
+	// search for the tag at the end to be what clears them.
+	grace := mustPerson(t, s, "Grace", "operator")
+	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"syntax":"simple","text":"harbor"}`)}
+	want := mustBrowse(t, s, request, nil)
+	require.Len(t, want.Items, 1)
+	searches := 0
+	recordPhotoFTSSearches(t, s, &searches)
+	events := watchPhotoChanges(t, s)
+
+	withoutPeople = documentPeoplePublicationForInput(t, mustPeopleInputs(t, s, unlinked.ID))
+	withoutPeople.People.Edges = []document.DocumentPersonEdgeV1{}
+	mustPublishPeople(t, s, withoutPeople)
+	require.Empty(t, events, "a document that links to nobody changes no open view")
+	mustPublishPeople(t, s, documentPeoplePublicationForInput(t, mustPeopleInputs(t, s, linked.ID)))
+	requirePhotoSignal(t, events, "the People view lists people by their document links")
+	require.Equal(t, want, mustBrowse(t, s, request, nil))
+	require.Zero(t, searches, "people updates must not repeat the search")
+
+	saving, release := make(chan struct{}), make(chan struct{})
+	s.photoSearchTest = &photoSearchTestHooks{beforeCommitHook: func() { close(saving); <-release }}
+	saved := make(chan error, 1)
+	go func() {
+		saved <- s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(t.Context(), `UPDATE document_people_state SET binding_epoch=binding_epoch+1`)
+			return err
+		})
+	}()
+	<-saving
+	page, err := s.ListPhotoAssets(t.Context(), request, nil)
+	close(release)
+	require.NoError(t, <-saved)
+	s.photoSearchTest = nil
+	require.NoError(t, err)
+	require.Equal(t, want, page)
+	require.Zero(t, searches, "a people update being saved must not repeat the search")
+
+	mustMarkPerson(t, s, want.Items[0].ContentVersionID, grace.PersonID, "")
+	mustBrowse(t, s, request, nil)
+	require.NotZero(t, searches, "a person tag can change which photos match")
+}
+
 func recordPhotoFTSSearches(t *testing.T, s *Store, count *int) {
 	t.Helper()
 	recordPhotoStatements(t, s, func(statement string) {
@@ -112,8 +168,8 @@ func TestPhotoSearchRelevanceWithSuggestionsAndClosedFilters(t *testing.T) {
 			s.photoSearchTest = &photoSearchTestHooks{}
 			authored := albumAsset(t, s, "authored.jpg")
 			machine := albumAsset(t, s, "machine.jpg")
-			mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: []string{authored.ID}}), Patch: PhotoAuthoredPatch{Caption: new("harbor")}})
-			mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: []string{authored.ID, machine.ID}}), Patch: PhotoAuthoredPatch{Rating: new(3)}})
+			mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: []string{authored.ID}}), Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("harbor")}})
+			mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: []string{authored.ID, machine.ID}}), Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(3)}})
 			putPhotoSuggestion(t, s, machine, document.PhotoDescription{Caption: "harbor"})
 			value := snapshotTestQuery(t, `{"syntax":"simple","text":"harbor","sort":{"field":"relevance","direction":"desc"}}`)
 			request := PhotoBrowseRequest{Query: value}
@@ -561,7 +617,7 @@ func TestPhotoSearchMatchSelectedFilters(t *testing.T) {
 		browsePhotoMetadata(t, s, node, camera, photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString(camera)), exifCapture(year))
 		asset := mustAssetOf(t, s, node.ID)
 		assets = append(assets, asset.ID)
-		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: PhotoAuthoredPatch{Rating: new(i + 3)}}})
+		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(i + 3)}}})
 	}
 	set := mustCreatePhotoSet(t, s, "Selection")
 	mustChangeMembers(t, s, set.ID, set.Revision, true, PhotoSetSelection{AssetIDs: assets[:1]})

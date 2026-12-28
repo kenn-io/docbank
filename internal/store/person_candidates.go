@@ -483,13 +483,33 @@ func (s *Store) DecidePersonCandidate(ctx context.Context, reader RenditionBlobR
 				return err
 			}
 		}
-		if err := advancePersonBindingEpochTx(ctx, tx); err != nil {
+		if candidate.Reason == personCandidateReasonFaceMatch {
+			versions := make([]string, 0, len(occurrences))
+			for _, occurrence := range occurrences {
+				versions = append(versions, occurrence.ContentVersionID)
+			}
+			err = invalidateFaceDecisionPeopleTx(ctx, tx, versions...)
+		} else {
+			err = advancePersonBindingEpochTx(ctx, tx)
+		}
+		if err != nil {
 			return err
 		}
 		decided, err = personCandidateByIDTx(ctx, tx, candidate.CandidateID)
 		return err
 	})
 	return decided, err
+}
+
+// invalidateFaceDecisionPeopleTx marks stale the photo versions a face decision covers, and the
+// documents that found the review queue full, since closing a suggestion frees a place in it.
+func invalidateFaceDecisionPeopleTx(ctx context.Context, tx *sql.Tx, versionIDs ...string) error {
+	waiting, err := stringColumnTx(ctx, tx, "documents waiting for review queue space",
+		`SELECT content_version_id FROM document_people_heads WHERE candidate_overflow>0`)
+	if err != nil {
+		return err
+	}
+	return invalidateDocumentPeopleForVersionsTx(ctx, tx, append(waiting, versionIDs...))
 }
 
 func (s *Store) AssertDocumentPerson(ctx context.Context, assertion PersonDocumentAssertion) (PersonDocumentAssertion, error) {
@@ -575,7 +595,7 @@ func (s *Store) AssertDocumentPerson(ctx context.Context, assertion PersonDocume
 				}
 			}
 		}
-		if err := advancePersonBindingEpochTx(ctx, tx); err != nil {
+		if err := invalidateDocumentPeopleForVersionsTx(ctx, tx, []string{assertion.ContentVersionID}); err != nil {
 			return err
 		}
 		saved, err = personAssertionByIDTx(ctx, tx, assertion.AssertionID)

@@ -19,6 +19,7 @@ import (
 
 	"go.kenn.io/docbank/internal/recordtime"
 	"go.kenn.io/docbank/internal/store/pgschema"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -56,9 +57,17 @@ func (s *Store) PDFAdded() <-chan struct{} { return s.pdfAdded.channel() }
 // ScannedPDFAdded wakes the OCR scan independently of embedded text extraction.
 func (s *Store) ScannedPDFAdded() <-chan struct{} { return s.scannedPDFAdded.channel() }
 
+// TextAdded wakes the text extractor after a text version commits.
+func (s *Store) TextAdded() <-chan struct{} { return s.textAdded.channel() }
+
 func (s *Store) notifyPDFReaders() {
 	s.pdfAdded.notify()
 	s.scannedPDFAdded.notify()
+}
+
+type writeTxFlags struct {
+	pdf  bool
+	text bool
 }
 
 // RenditionQueued wakes one worker to drain ready jobs.
@@ -68,12 +77,13 @@ func (s *Store) RenditionQueued() <-chan struct{} { return s.renditionQueued.cha
 type Store struct {
 	pdfAdded                 workSignal
 	scannedPDFAdded          workSignal
+	textAdded                workSignal
 	renditionQueued          workSignal
 	db                       *sql.DB
 	writeDB                  *sql.DB
 	writeRevision            atomic.Uint64
 	photoSearchRevision      atomic.Uint64
-	commitsInFlight          atomic.Int32
+	photoSearchCommits       atomic.Int32 // Commits in flight that can change a photo search.
 	photoSearchMemo          photoSearchMemo
 	photoSearchTest          *photoSearchTestHooks
 	postgresConfig           *pgx.ConnConfig // Pinned runtime configuration for independently owned read pools.
@@ -97,7 +107,7 @@ type Store struct {
 	vectorSourceMu           sync.Mutex
 	vectorSourceMemos        map[string]vectorSourceMemo
 	vectorBackend            vectorStoreState
-	activeWriteTxs           sync.Map // *sql.Tx -> bool, whether the active write installed PDF content.
+	activeWriteTxs           sync.Map // *sql.Tx -> *writeTxFlags, whether the active write installed PDF or text content.
 	photoHiddenNow           func() time.Time
 	photoHiddenAuthMu        sync.Mutex // Serialize session creation and revocation across database commits.
 	photoHiddenSessionsMu    sync.Mutex
@@ -111,6 +121,7 @@ type Store struct {
 	photoFaceMaxRejections   int // Test override; zero uses maxPhotoFaceRejections.
 	photoSetReceiptChunkSize int // Test override; zero uses 256.
 	maxAuditEvidenceScopes   int // Test override; zero uses MaxAuditEvidenceScopes.
+	renditionClaimScanLimit  int // Test override; zero uses 64.
 	maxPhotoAuthoredTargets  int // Test override; zero uses maxBatchTagTargets.
 	photoSelectChunkSize     int // Test override; zero uses photoSelectionChunkSize.
 	activeLexicalCollectors  atomic.Int32
@@ -118,27 +129,15 @@ type Store struct {
 	beforeLexicalPinHook     func() // Test hook invoked between reading and pinning a retained lexical generation.
 }
 
-// currentStorageSchemaVersion identifies the canonical SQLite layout created
-// by this binary. It is intentionally independent of metadata JSONL's logical
-// format version: physical schema changes can rebuild through the same logical
-// format without changing that portable contract.
-const currentStorageSchemaVersion = 53
-const auditEventSequenceStorageSchemaVersion = 46
-const supersessionStorageSchemaVersion = 49
 const photoSuggestionsStorageSchemaVersion = 43
 const photoFaceDetectionStorageSchemaVersion = 43
-
-const photoBurstStorageSchemaVersion = 41
 
 // photoSettingsOverridesStorageSchemaVersion adds the backup schedule and hidden lifetime columns.
 const photoSettingsOverridesStorageSchemaVersion = 43
 
-const peopleStorageSchemaVersion = 15
 const photoFacesStorageSchemaVersion = 35
 const photoFaceDecisionsStorageSchemaVersion = 36
 const photoSavedQueryRunsStorageSchemaVersion = 38
-
-const pushSourcesStorageSchemaVersion = 35
 
 // DefaultSQLiteDriver returns the build's standalone-compatible adapter: CGO
 // builds use mattn/go-sqlite3 and no-CGO builds use modernc.org/sqlite.
@@ -195,6 +194,9 @@ func OpenWithOptions(ctx context.Context, path string, opts OpenOptions) (*Store
 		return nil, err
 	}
 	if err := s.RefreshCR2Previews(ctx); err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
+	if err := s.repairPhotoDisplays(ctx); err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
 	if !opts.DeferBackgroundMaintenance {
@@ -415,7 +417,7 @@ func (s *Store) bootstrapTx(ctx context.Context, incarnation *metadataProcessing
 			}
 			if _, idErr = tx.ExecContext(ctx,
 				`INSERT INTO vault_metadata(singleton, vault_uid, schema_version)
-				 VALUES(1, ?, ?)`, vaultID, currentStorageSchemaVersion,
+				 VALUES(1, ?, ?)`, vaultID, vaultrecord.CurrentStorageSchemaVersion,
 			); idErr != nil {
 				return fmt.Errorf("creating vault identity: %w", idErr)
 			}
@@ -423,10 +425,10 @@ func (s *Store) bootstrapTx(ctx context.Context, incarnation *metadataProcessing
 		} else if err != nil {
 			return fmt.Errorf("looking up vault identity: %w", err)
 		}
-		if schemaVersion != 0 && schemaVersion != currentStorageSchemaVersion {
+		if schemaVersion != 0 && schemaVersion != vaultrecord.CurrentStorageSchemaVersion {
 			return fmt.Errorf(
 				"opening database: schema version %d does not match binary schema %d",
-				schemaVersion, currentStorageSchemaVersion,
+				schemaVersion, vaultrecord.CurrentStorageSchemaVersion,
 			)
 		}
 		if err := validateUUIDv4(s.vaultID); err != nil {
@@ -709,7 +711,8 @@ func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn fun
 			return err
 		}
 	}
-	s.activeWriteTxs.Store(tx, false)
+	flags := &writeTxFlags{}
+	s.activeWriteTxs.Store(tx, flags)
 	defer s.activeWriteTxs.Delete(tx)
 	if err := fn(tx); err != nil {
 		if rbErr := tx.Rollback(); rbErr != nil {
@@ -732,36 +735,43 @@ func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn fun
 			return err
 		}
 	}
-	changed := capture && photoChanged(ctx, tx)
-	if wrote {
+	// Without capture, assume the write changed both.
+	viewChanged, searchChanged := true, true
+	if capture {
+		viewChanged, searchChanged = photoChanged(ctx, tx)
+	}
+	searchChanged = searchChanged && wrote
+	if searchChanged {
 		// Readers bracket their SQLite snapshot with this stamp, so a commit
-		// cannot appear in the snapshot under the previous revision.
-		s.commitsInFlight.Add(1)
-		if !capture || changed {
-			s.photoSearchRevision.Add(1)
-		}
-		if s.photoSearchTest != nil && s.photoSearchTest.beforeCommitHook != nil {
-			s.photoSearchTest.beforeCommitHook()
-		}
+		// cannot appear in the snapshot under the previous revision. Other
+		// commits stay out of it: a busy background job would always be in flight.
+		s.photoSearchCommits.Add(1)
+		s.photoSearchRevision.Add(1)
+	}
+	if wrote && s.photoSearchTest != nil && s.photoSearchTest.beforeCommitHook != nil {
+		s.photoSearchTest.beforeCommitHook()
 	}
 	commitErr := tx.Commit()
 	if wrote {
 		s.writeRevision.Add(1)
-		if !capture || changed {
-			s.photoSearchRevision.Add(1)
-		}
-		s.commitsInFlight.Add(-1)
+	}
+	if searchChanged {
+		s.photoSearchRevision.Add(1)
+		s.photoSearchCommits.Add(-1)
 	}
 	if commitErr != nil {
 		return fmt.Errorf("%w: %w", errCommitTx, commitErr)
 	}
-	if pdf, _ := s.activeWriteTxs.Load(tx); pdf == true {
+	if flags.pdf {
 		s.notifyPDFReaders()
+	}
+	if flags.text {
+		s.textAdded.notify()
 	}
 	if dropped {
 		s.photoEvents.installed.Store(false)
 	}
-	if notifyPhotos && (changed || !capture && s.hasPhotoSubscribers()) {
+	if notifyPhotos && viewChanged && (capture || s.hasPhotoSubscribers()) {
 		s.publishPhotoChange()
 	}
 	return nil

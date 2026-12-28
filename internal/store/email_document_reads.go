@@ -115,7 +115,11 @@ func (s *Store) emailDocumentProcessingState(ctx context.Context, q metadataQuer
 	if err == nil {
 		switch state {
 		case string(RenditionJobFailed), "operator_required":
-			return string(RenditionJobFailed), failure, nil
+			code, _, _, valid := decodeRenditionFailure(RenditionFailureCode(failure))
+			if failure != "" && !valid {
+				return "", "", errors.New("rendition job has invalid durable status")
+			}
+			return string(RenditionJobFailed), string(code), nil
 		case "queued", "running", "retry_wait":
 			return "pending", failure, nil
 		case "completed":

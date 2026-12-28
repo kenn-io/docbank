@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestPhotoSnapshotOrderAndFlagsMatchBrowse(t *testing.T) {
@@ -33,7 +34,7 @@ func TestPhotoSnapshotOrderAndFlagsMatchBrowse(t *testing.T) {
 		asset := mustAssetOf(t, s, node.ID)
 		assetIDs = append(assetIDs, asset.ID)
 		display := asset.Files[0]
-		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: display.ID, Revision: display.Revision, Patch: PhotoAuthoredPatch{Flag: new("pick")}}})
+		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: display.ID, Revision: display.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("pick")}}})
 		mustExec(t, s.db, `UPDATE nodes SET modified_at=? WHERE id=?`, fmt.Sprintf("2024-01-%02dT00:00:00.000000000Z", file.modifiedDay), node.ID)
 	}
 	service := NewQuerySnapshotService(s)
@@ -87,7 +88,7 @@ func checkPhotoSnapshotPageChecksRequestedMembershipAndPreservesFrozenRows(t *te
 					}
 				}
 				require.NotEmpty(t, frozenFile.ID)
-				mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: frozenFile.ID, Revision: frozenFile.Revision, Patch: PhotoAuthoredPatch{Caption: new("Updated caption"), Flag: new("reject")}}})
+				mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: frozenFile.ID, Revision: frozenFile.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("Updated caption"), Flag: new("reject")}}})
 				tag := mustTag(t, s, "Later tag")
 				display := mustNode(t, s, frozenFile.NodeID)
 				mustAssignTag(t, s, tag.ID, display.ID, display.Revision)
@@ -424,7 +425,7 @@ func checkStructuredPhotoWorkspace(t *testing.T, open func(*testing.T) *Store) {
 
 	asset := mustAssetOf(t, s, first.ID)
 	display := asset.Files[0]
-	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: display.ID, Revision: display.Revision, Patch: PhotoAuthoredPatch{Flag: new("pick")}}})
+	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: display.ID, Revision: display.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("pick")}}})
 	page, err := service.CurrentPhotoPage(ctx, frozen, PhotoBrowseRequest{})
 	require.NoError(t, err)
 	require.Equal(t, []string{firstAsset.ID, secondAsset.ID}, rowIDs(page.Items))
