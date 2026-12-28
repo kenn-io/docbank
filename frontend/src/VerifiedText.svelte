@@ -341,6 +341,11 @@
           </span>
         {/if}
         <div class="toolbar-actions">
+          <span class="verified"
+            ><AppTooltip text="Matches the stored SHA-256" focusable align="end"
+              ><ShieldCheckIcon size={14} aria-label="Verified" /></AppTooltip
+            ></span
+          >
           <IconButton
             size="sm"
             class="find-toggle"
@@ -350,11 +355,6 @@
           >
             <SearchIcon size={14} aria-hidden="true" />
           </IconButton>
-          <span class="verified"
-            ><AppTooltip text="Matches the stored SHA-256" focusable align="end"
-              ><ShieldCheckIcon size={14} aria-label="Verified" /></AppTooltip
-            ></span
-          >
           {#if alternative && showAlternative}{@render alternative()}{/if}
         </div>
       </div>
@@ -445,7 +445,7 @@
     <p class="notice" role="alert">{error}</p>
   {:else if text}
     {#if resolution?.state === "ready" && resolution.suppliedBy}
-      <p class={searchContext ? "search-note" : "setup"}>
+      <p class={searchContext ? "search-note" : "setup supplied"}>
         Text supplied by {resolution.suppliedBy}
       </p>
     {/if}
@@ -594,10 +594,16 @@
   .text-controls {
     display: flex;
     align-items: center;
-    gap: var(--space-1);
+    gap: var(--space-3);
     flex-wrap: wrap;
     color: var(--text-muted);
     font-size: var(--font-size-xs);
+  }
+  /* The Find bar takes the row's spare width, so the shield stays beside it. */
+  .text-controls :global(.kit-find-bar) {
+    flex: 1;
+    width: auto;
+    min-width: 0;
   }
   .verified {
     display: flex;
@@ -608,6 +614,10 @@
     margin: 0;
     color: var(--text-muted);
     font-size: var(--font-size-xs);
+  }
+  /* The source line sits closer to the text it describes than to the notes above. */
+  .supplied + .verified-text-frame {
+    margin-top: calc(var(--space-2) - var(--space-5));
   }
   .setup a {
     margin-left: var(--space-1);
