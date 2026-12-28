@@ -31933,7 +31933,7 @@ type ListPushSourcesQuery struct {
 }
 
 type UploadPushFileQuery struct {
-	// Name Virtual filename; must equal the multipart filename
+	// Name Virtual filename; must equal the multipart filename, where CR and LF are written %0D and %0A
 	Name string `json:"name"`
 
 	// ParentPath Absolute virtual directory for a new source; missing directories are created with its node
@@ -32059,7 +32059,7 @@ type UploadFileQuery struct {
 	// ParentID Stable destination directory node ID
 	ParentID *int64 `json:"parent_id,omitempty"`
 
-	// Name Virtual filename; must equal the multipart filename
+	// Name Virtual filename; must equal the multipart filename, where CR and LF are written %0D and %0A
 	Name string `json:"name"`
 }
 

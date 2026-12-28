@@ -11281,7 +11281,7 @@ limit?: number;
 
 export type UploadPushFileParams = {
 /**
- * Virtual filename; must equal the multipart filename
+ * Virtual filename; must equal the multipart filename, where CR and LF are written %0D and %0A
  * @minLength 1
  */
 name: string;
@@ -11605,7 +11605,7 @@ parent_path?: string;
  */
 parent_id?: number;
 /**
- * Virtual filename; must equal the multipart filename
+ * Virtual filename; must equal the multipart filename, where CR and LF are written %0D and %0A
  * @minLength 1
  */
 name: string;

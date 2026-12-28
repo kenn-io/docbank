@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -695,6 +696,32 @@ func TestPhotoImportRunnerReportsBothFailures(t *testing.T) {
 	assert.Contains(t, finished.Error, blocked+": ")
 	assert.Equal(t, 1, strings.Count(finished.Error, blocked), finished.Error)
 	assert.Contains(t, finished.Error, photo+": ")
+}
+
+func TestPhotoImportSkipsNamesThatAreNotUTF8(t *testing.T) {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		t.Skip("the file system does not allow names that are not UTF-8")
+	}
+	root := writeTree(t, map[string]string{
+		"DCIM/a.jpg": "first", "DCIM/caf\xe9.jpg": "second", "old\xff/b.jpg": "third",
+	})
+	ing := newTestIngester(t)
+	operation, err := ing.Store.CreateLocalOperation(t.Context(), store.StorageOperationKindPhotoImport,
+		fmt.Sprintf(`{"source_root":%q,"destination":"/photos"}`, root))
+	require.NoError(t, err)
+	runner := PhotoImportRunner{Ingester: ing}
+	require.NoError(t, runner.Run(t.Context(), operation.ID))
+
+	nodeByName(t, ing, "/photos/a.jpg")
+	finished, err := ing.Store.StorageOperation(t.Context(), operation.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.StorageOperationFailed, finished.State)
+	var receipt store.PhotoImportReceipt
+	require.NoError(t, json.Unmarshal([]byte(finished.ReceiptJSON), &receipt))
+	assert.Equal(t, int64(1), receipt.Added)
+	assert.Equal(t, int64(2), receipt.Failed)
+	assert.Contains(t, finished.Error, `caf\xe9.jpg": name is not valid UTF-8`)
+	assert.Contains(t, finished.Error, `old\xff": name is not valid UTF-8`)
 }
 
 func TestPhotoImportDiscovery(t *testing.T) {

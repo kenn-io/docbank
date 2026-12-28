@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/jobs"
@@ -162,8 +163,10 @@ func splitByCaptureTime(members []PhotoImportCandidate) []PhotoImportGroup {
 
 func (report *PhotoImportReport) addFailure(path string, err error) {
 	report.Receipt.Failed++
-	report.Errors = append(report.Errors, FileError{Path: path, Err: err})
+	report.Errors = append(report.Errors, FileError{Path: reportPath(path), Err: err})
 }
+
+var errUnimportableName = errors.New("name is not valid UTF-8; rename it and import again")
 
 // discoverPhotoCandidatesChecked returns the supported camera files under
 // root, with their Takeout date files, and how many other regular files it
@@ -207,6 +210,10 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 				unsupported++
 				return filepath.SkipDir
 			}
+			if path != absRoot && !utf8.ValidString(path) {
+				report.addFailure(path, errUnimportableName)
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if entry.Type()&fs.ModeSymlink != 0 || !entry.Type().IsRegular() {
@@ -216,6 +223,10 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 		if hidden || source.Kind == store.PhotoSourceUnsupported {
 			unsupported++
 			others = append(others, path)
+			return nil
+		}
+		if !utf8.ValidString(path) {
+			report.addFailure(path, errUnimportableName)
 			return nil
 		}
 		if source.Kind != store.PhotoSourceSidecar {

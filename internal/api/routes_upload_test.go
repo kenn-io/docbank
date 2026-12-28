@@ -293,6 +293,30 @@ func TestPushUploadIdentityVersionsAndIdempotence(t *testing.T) {
 	assert.NotEqual(t, first.Node.CurrentVersionID, changed.Node.CurrentVersionID)
 }
 
+// A multipart header writes CR and LF as %0D and %0A, and a name may also
+// really contain that text.
+func TestUploadKeepsNamesWithLineBreaks(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, nil)
+	content := []byte("icon")
+	for i, name := range []string{"Icon\r", "two\nlines.txt", "literal%0D"} {
+		in := uploadRequest{name: name, content: content,
+			expectedHash: uploadIdentity(content), expectedSize: int64(len(content))}
+		if i == 0 {
+			in.pushName, in.sourceRef = "laptop", name
+		}
+		resp, body := sendUpload(t, ts.URL, ts.Client(), s.RootID(), in)
+		require.Equal(t, http.StatusCreated, resp.StatusCode, body)
+		_, err := s.NodeByPath(t.Context(), "/"+name)
+		require.NoError(t, err)
+	}
+	resp, body := sendUpload(t, ts.URL, ts.Client(), s.RootID(), uploadRequest{
+		name: "other\r", filename: "other\n", content: content,
+		expectedHash: uploadIdentity(content), expectedSize: int64(len(content)),
+	})
+	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
+}
+
 func TestPushUploadGivesIdenticalSourcesSeparateNodesInOneRun(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
