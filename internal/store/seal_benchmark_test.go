@@ -11,7 +11,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pgstoretest"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 // BenchmarkSeal seals half of the files in a vault. The PostgreSQL runs need
@@ -19,7 +22,7 @@ import (
 func BenchmarkSeal(b *testing.B) {
 	b.Run("sqlite", func(b *testing.B) {
 		s := newTestStore(b)
-		benchmarkSeal(b, s, s.db)
+		benchmarkSeal(b, s, s.DB)
 	})
 	b.Run("postgres", func(b *testing.B) {
 		setup, cfg, login := pgstoretest.NewDatabase(b)
@@ -40,7 +43,7 @@ func benchmarkSeal(b *testing.B, s *Store, owner *sql.DB) {
 		b.ReportAllocs()
 		for b.Loop() {
 			for batch := range slices.Chunk(members, 1000) {
-				require.NoError(b, validateSnapshotMembersTx(b.Context(), s.db, SnapshotSealRequest{Members: batch}, s.postgresSchema != ""))
+				require.NoError(b, productionstore.ValidateSnapshotMembersTx(b.Context(), s.DB, productionstore.SnapshotSealRequest{Members: batch}, s.PostgresSchema != ""))
 			}
 		}
 	})
@@ -51,11 +54,11 @@ func benchmarkSeal(b *testing.B, s *Store, owner *sql.DB) {
 		for b.Loop() {
 			_, err := stream.Seek(0, io.SeekStart)
 			require.NoError(b, err)
-			sealed, err := s.SealCollectionSnapshotStream(b.Context(), SnapshotSealHeader{SnapshotID: uuid.New().String()}, stream)
+			sealed, err := s.SealCollectionSnapshotStream(b.Context(), productionstore.SnapshotSealHeader{SnapshotID: uuid.New().String()}, stream)
 			require.NoError(b, err)
 
 			b.StopTimer()
-			mustExec(b, s.db, `DELETE FROM collection_snapshots WHERE snapshot_id=$1`, sealed.SnapshotID)
+			mustExec(b, s.DB, `DELETE FROM collection_snapshots WHERE snapshot_id=$1`, sealed.SnapshotID)
 			b.StartTimer()
 		}
 	})
@@ -65,7 +68,7 @@ func benchmarkSeal(b *testing.B, s *Store, owner *sql.DB) {
 		for i, member := range members {
 			exported[i] = bundle.Member{NodeID: member.NodeID, VersionID: member.ContentVersionID, SHA256: member.BlobSHA256, Size: member.Size}
 		}
-		request := bundle.SourceRequest{Kind: "upload", Total: len(exported), MemberHash: ExportMemberHash(exported)}
+		request := bundle.SourceRequest{Kind: "upload", Total: len(exported), MemberHash: productionstore.ExportMemberHash(exported)}
 		b.ReportAllocs()
 		for b.Loop() {
 			b.StopTimer()
@@ -83,7 +86,7 @@ func benchmarkSeal(b *testing.B, s *Store, owner *sql.DB) {
 			require.NoError(b, err)
 
 			b.StopTimer()
-			mustExec(b, s.db, `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, source.ID)
+			mustExec(b, s.DB, `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, source.ID)
 			require.NoError(b, s.CleanupExportAuthority(b.Context()))
 			b.StartTimer()
 		}
@@ -92,33 +95,33 @@ func benchmarkSeal(b *testing.B, s *Store, owner *sql.DB) {
 
 // seedSealMembers creates files that each have a native, a page image and a
 // text representation.
-func seedSealMembers(b *testing.B, s *Store, files int) []CollectionSnapshotMember {
+func seedSealMembers(b *testing.B, s *Store, files int) []querystore.CollectionSnapshotMember {
 	b.Helper()
 	ctx := b.Context()
-	members := make([]CollectionSnapshotMember, files)
-	require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	members := make([]querystore.CollectionSnapshotMember, files)
+	require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		for i := range members {
-			node, _, err := s.createFileTx(ctx, tx, s.RootID(), fmt.Sprintf("file-%05d.pdf", i),
+			node, _, err := s.CreateFileTx(ctx, tx, s.RootID(), fmt.Sprintf("file-%05d.pdf", i),
 				fmt.Sprintf("%064x", i+1), 100, "application/pdf")
 			if err != nil {
 				return err
 			}
 			occurrence := fmt.Sprintf("%032x", i+1)
-			native := CollectionSnapshotRepresentation{OccurrenceID: occurrence, Role: "native",
-				Status: roleAvailable, TextAuthority: "none", ContentVersionID: node.CurrentVersionID,
+			native := querystore.CollectionSnapshotRepresentation{OccurrenceID: occurrence, Role: "native",
+				Status: productionstore.RoleAvailable, TextAuthority: "none", ContentVersionID: node.CurrentVersionID,
 				BlobSHA256: node.BlobHash, Size: node.Size, MediaType: "application/pdf", VerifiedPageCount: 1}
-			representations := []CollectionSnapshotRepresentation{native}
+			representations := []querystore.CollectionSnapshotRepresentation{native}
 			for prefix, role := range []string{"page_image", "text"} {
 				hash := fmt.Sprintf("%d%063x", prefix+1, i+1)
 				if _, err := tx.ExecContext(ctx, `INSERT INTO blobs(hash,size,created_at) VALUES($1,$2,$3)`,
-					hash, 50, nowRFC3339()); err != nil {
+					hash, 50, corestore.NowRFC3339()); err != nil {
 					return err
 				}
-				representations = append(representations, CollectionSnapshotRepresentation{OccurrenceID: occurrence,
-					Role: role, Status: roleAvailable, TextAuthority: "none",
+				representations = append(representations, querystore.CollectionSnapshotRepresentation{OccurrenceID: occurrence,
+					Role: role, Status: productionstore.RoleAvailable, TextAuthority: "none",
 					ContentVersionID: node.CurrentVersionID, BlobSHA256: hash, Size: 50, MediaType: "text/plain"})
 			}
-			members[i] = CollectionSnapshotMember{Ordinal: i + 1, OccurrenceID: occurrence,
+			members[i] = querystore.CollectionSnapshotMember{Ordinal: i + 1, OccurrenceID: occurrence,
 				NodeID: node.ID, ContentVersionID: node.CurrentVersionID, BlobSHA256: node.BlobHash, Size: node.Size,
 				FamilyID: occurrence, FamilyOrder: 1, DisplayName: node.Name, FrozenFieldsJSON: "{}",
 				DocumentKind: "pdf", SourcePageCount: 1, SelectedPDFSHA256: node.BlobHash,

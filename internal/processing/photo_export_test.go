@@ -26,13 +26,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/document/media/mediatest"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
-func photoRenderInput(data []byte, mediaType string) store.PhotoExportInput {
+func photoRenderInput(data []byte, mediaType string) productionstore.PhotoExportInput {
 	h := sha256.Sum256(data)
-	return store.PhotoExportInput{Member: bundle.Member{NodeID: 1, VersionID: "11111111-1111-4111-8111-111111111111", SHA256: hex.EncodeToString(h[:]), Size: int64(len(data))}, MediaType: mediaType, Keywords: []string{}}
+	return productionstore.PhotoExportInput{Member: bundle.Member{NodeID: 1, VersionID: "11111111-1111-4111-8111-111111111111", SHA256: hex.EncodeToString(h[:]), Size: int64(len(data))}, MediaType: mediaType, Keywords: []string{}}
 }
 
 // The image boundary lets cancellation happen after decoding, during real
@@ -435,7 +435,7 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 	external := gpsOffset + 18
 	writeSyntheticTIFFIFD(exif, gpsOffset, []syntheticTIFFEntry{tiffASCII(0x001b, "GPS-PAYLOAD")}, &external)
 	packet := []byte("\xef\xbb\xbf" + photoSidecarHeader + ` xmp:Rating="5" dc:description="Old caption" xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSLatitude="12,34N" xmlns:keep="https://example.org/photo/" keep:Lens="Synthetic lens" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" xmlns:container="http://ns.google.com/photos/1.0/container/" xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" crs:HasCrop="stale-crop" crs:Exposure="1.25" hdrgm:Version="stale-gain-map"><xmp:Thumbnails><rdf:Alt><rdf:li>stale-thumbnail</rdf:li></rdf:Alt></xmp:Thumbnails><crs:CropAngle>stale-crop</crs:CropAngle><container:Directory>stale-container</container:Directory><exif:Orientation>6</exif:Orientation>` + photoSidecarFooter)
-	input := store.PhotoExportInput{Authored: vaultrecord.PhotoAuthored{Confirmed: vaultrecord.PhotoConfirmedAll, Flag: "reject"}, Keywords: []string{"landscape", "reviewed"}}
+	input := productionstore.PhotoExportInput{Authored: vaultrecord.PhotoAuthored{Confirmed: vaultrecord.PhotoConfirmedAll, Flag: "reject"}, Keywords: []string{"landscape", "reviewed"}}
 	receipt := bundle.PhotoRenderReceipt{Profile: bundle.PhotoRenderProfile{RemoveGPS: true}, Width: 2, Height: 3}
 	merged, err := mergePhotoXMP(t.Context(), packet, input, receipt, 6, nil)
 	require.NoError(t, err)
@@ -535,7 +535,7 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 	keywordEXIF := syntheticTIFF(42, []syntheticTIFFEntry{tiffASCII(0x9c9e, "Embedded EXIF keyword")}, nil)
 
 	for _, keywords := range [][]string{nil, {"catalog tag"}, {"alpha\uffffbeta"}} {
-		merged, err := mergePhotoXMP(t.Context(), keywordPacket, store.PhotoExportInput{Keywords: keywords}, receipt, 1, nil)
+		merged, err := mergePhotoXMP(t.Context(), keywordPacket, productionstore.PhotoExportInput{Keywords: keywords}, receipt, 1, nil)
 		if len(keywords) > 0 && strings.Contains(keywords[0], "\uffff") {
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "U+FFFF")
@@ -563,7 +563,7 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 			if confirmed != 0 {
 				authored.Rotation = 90
 			}
-			merged, err := mergePhotoXMP(t.Context(), rotationPacket, store.PhotoExportInput{Authored: authored}, receipt, 1, nil)
+			merged, err := mergePhotoXMP(t.Context(), rotationPacket, productionstore.PhotoExportInput{Authored: authored}, receipt, 1, nil)
 			require.NoError(t, err)
 			actual, err := readPhotoSidecarValues(t.Context(), merged)
 			require.NoError(t, err)
@@ -596,7 +596,7 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 					if confirmed&vaultrecord.PhotoConfirmedRating != 0 {
 						authored.Rating = 3
 					}
-					merged, err := mergePhotoXMP(t.Context(), packet, store.PhotoExportInput{Authored: authored}, receipt, 1, nil)
+					merged, err := mergePhotoXMP(t.Context(), packet, productionstore.PhotoExportInput{Authored: authored}, receipt, 1, nil)
 					require.NoError(t, err)
 					actual, err := readPhotoSidecarValues(t.Context(), merged)
 					require.NoError(t, err)
@@ -620,7 +620,7 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 	}
 	for _, property := range []string{` ts:Pick="pick"><xmp:Rating>-01</xmp:Rating>`, `><ts:Pick>pick</ts:Pick><xmp:Rating>-01</xmp:Rating>`, `><xmp:Rating>-01</xmp:Rating><ts:Pick>pick</ts:Pick>`, ` ts:Pick="pick"><xmp:Rating>4</xmp:Rating>`} {
 		packet := []byte(photoSidecarHeader + property + photoSidecarFooter)
-		merged, err := mergePhotoXMP(t.Context(), packet, store.PhotoExportInput{Authored: vaultrecord.PhotoAuthored{Confirmed: vaultrecord.PhotoConfirmedRating, Rating: 3}}, receipt, 1, nil)
+		merged, err := mergePhotoXMP(t.Context(), packet, productionstore.PhotoExportInput{Authored: vaultrecord.PhotoAuthored{Confirmed: vaultrecord.PhotoConfirmedRating, Rating: 3}}, receipt, 1, nil)
 		require.NoError(t, err)
 		actual, err := readPhotoSidecarValues(t.Context(), merged)
 		require.NoError(t, err)
@@ -678,7 +678,7 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 					default:
 						require.Zero(t, confirmed)
 					}
-					merged, err := mergePhotoXMP(t.Context(), packet, store.PhotoExportInput{Authored: values}, receipt, 1, nil)
+					merged, err := mergePhotoXMP(t.Context(), packet, productionstore.PhotoExportInput{Authored: values}, receipt, 1, nil)
 					require.NoError(t, err)
 					assert.Equal(t, confirmed == 0, strings.Contains(string(merged), "Old attribute"))
 					assert.Equal(t, confirmed == 0, strings.Contains(string(merged), "Old element"))

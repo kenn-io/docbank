@@ -9,6 +9,8 @@ import (
 
 	"go.kenn.io/docbank/internal/audit"
 	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func checkAuditAdvancementPostgres(t *testing.T) {
@@ -19,7 +21,7 @@ func checkAuditAdvancementPostgres(t *testing.T) {
 	ctx := t.Context()
 	before, err := destination.AuditStatus(ctx, &child.ID)
 	require.NoError(t, err)
-	original, err := audithistory.LoadInitialAuditRecords(ctx, destination.db)
+	original, err := audithistory.LoadInitialAuditRecords(ctx, destination.DB)
 	require.NoError(t, err)
 	known := make(map[string]bool)
 	for _, group := range original {
@@ -31,7 +33,7 @@ func checkAuditAdvancementPostgres(t *testing.T) {
 	require.NoError(t, source.ValidateMetadata(ctx))
 	want, err := source.AuditStatus(ctx, &child.ID)
 	require.NoError(t, err)
-	records, err := audithistory.LoadInitialAuditRecords(ctx, source.db)
+	records, err := audithistory.LoadInitialAuditRecords(ctx, source.DB)
 	require.NoError(t, err)
 	var mutation, allocation audithistory.StoredAuditRecord
 	var pending []audit.Record
@@ -62,30 +64,30 @@ func checkAuditAdvancementPostgres(t *testing.T) {
 	// move operations still need the remaining catalogs and their maintenance.
 	discard := errors.New("discard audit advancement")
 	for _, commit := range []bool{false, true} {
-		err := destination.withStorageTx(ctx, func(tx *sql.Tx) error {
-			authority, scopes, _, err := destination.loadAuditedNodeAuthority(ctx, tx, child.ID)
+		err := destination.WithStorageTx(ctx, func(tx *sql.Tx) error {
+			authority, scopes, _, err := destination.LoadAuditedNodeAuthority(ctx, tx, child.ID)
 			if err != nil {
 				return err
 			}
-			for _, node := range []Node{moved, parent} {
+			for _, node := range []corestore.Node{moved, parent} {
 				if _, err := tx.ExecContext(ctx, `UPDATE nodes SET name=$1,revision=$2,modified_at=$3 WHERE id=$4`,
 					node.Name, node.Revision, node.ModifiedAt, node.ID); err != nil {
 					return err
 				}
 			}
 			for _, record := range pending {
-				if err := insertAuditRecord(ctx, tx, record); err != nil {
+				if err := auditstore.InsertAuditRecord(ctx, tx, record); err != nil {
 					return err
 				}
 			}
-			values, err := makeAuditedMutationValues(source.vaultID, authority.lineageID, *mutation.Index.OperationID, moved.ModifiedAt)
+			values, err := auditstore.MakeAuditedMutationValues(source.Vault, authority.LineageID, *mutation.Index.OperationID, moved.ModifiedAt)
 			if err != nil {
 				return err
 			}
-			if err := advanceAuditedMutationScopes(ctx, tx, values, scopes, mutationHash); err != nil {
+			if err := auditstore.AdvanceAuditedMutationScopes(ctx, tx, values, scopes, mutationHash); err != nil {
 				return err
 			}
-			if err := advanceAuditAuthority(ctx, tx, authority, *mutation.Index.OperationSequence, allocation.Record); err != nil {
+			if err := auditstore.AdvanceAuditAuthority(ctx, tx, authority, *mutation.Index.OperationSequence, allocation.Record); err != nil {
 				return err
 			}
 			if !commit {
@@ -103,7 +105,7 @@ func checkAuditAdvancementPostgres(t *testing.T) {
 		got, err := destination.AuditStatus(ctx, &child.ID)
 		require.NoError(t, err)
 		require.Equal(t, expected, got)
-		gotRecords, err := audithistory.LoadInitialAuditRecords(ctx, destination.db)
+		gotRecords, err := audithistory.LoadInitialAuditRecords(ctx, destination.DB)
 		require.NoError(t, err)
 		require.Len(t, gotRecords, len(expectedRecords))
 		for kind, group := range expectedRecords {

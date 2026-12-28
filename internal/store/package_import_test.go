@@ -10,24 +10,28 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/loadfile"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestPackageRecordKeysSeparateStructuredInputs(t *testing.T) {
 	t.Parallel()
-	first, err := PackageRecordKey("a", 1, "x/2/y")
+	first, err := productionstore.PackageRecordKey("a", 1, "x/2/y")
 	require.NoError(t, err)
-	second, err := PackageRecordKey("a/1/x", 2, "y")
+	second, err := productionstore.PackageRecordKey("a/1/x", 2, "y")
 	require.NoError(t, err)
 	require.NotEqual(t, first, second)
 	require.True(t, canonical.IsSHA256Hex(first))
-	require.Len(t, PackageOccurrenceID("package-a", first), 32)
-	require.NotEqual(t, PackageOccurrenceID("package-a", first), PackageOccurrenceID("package-b", first))
-	_, err = PackageRecordKey("a", 0, "x")
-	require.ErrorIs(t, err, ErrPackageConflict)
+	require.Len(t, productionstore.PackageOccurrenceID("package-a", first), 32)
+	require.NotEqual(t, productionstore.PackageOccurrenceID("package-a", first), productionstore.PackageOccurrenceID("package-b", first))
+	_, err = productionstore.PackageRecordKey("a", 0, "x")
+	require.ErrorIs(t, err, querystore.ErrPackageConflict)
 }
 
-func prepareReceivedPackage(t *testing.T, s *Store, name string) (PackageRequest, IngestRun, Node) {
+func prepareReceivedPackage(t *testing.T, s *Store, name string) (productionstore.PackageRequest, photostore.IngestRun, corestore.Node) {
 	t.Helper()
 	request := validPackageRequest(t, s)
 	run := mustIngestRun(t, s, "package:loadfile", name)
@@ -37,7 +41,7 @@ func prepareReceivedPackage(t *testing.T, s *Store, name string) (PackageRequest
 		hex.EncodeToString(digest[:]), int64(len(content)), "text/plain", name+".txt", "")
 	require.NoError(t, err)
 	request.SnapshotID = ""
-	request.Direction = packageDirectionReceived
+	request.Direction = productionstore.PackageDirectionReceived
 	request.State = "importing"
 	request.IngestID = run.ID()
 	request.ManifestSHA256 = request.ManifestBlobSHA256
@@ -49,11 +53,11 @@ func prepareReceivedPackage(t *testing.T, s *Store, name string) (PackageRequest
 	return request, run, node
 }
 
-func packageImportJobRequest(t *testing.T, s *Store, pkg PackageRequest) PackageImportJobRequest {
+func packageImportJobRequest(t *testing.T, s *Store, pkg productionstore.PackageRequest) productionstore.PackageImportJobRequest {
 	t.Helper()
 	preflightID := uuid.New().String()
 	owner := "synthetic-operator"
-	_, err := s.PutPackagePreflight(t.Context(), PackagePreflightRecord{
+	_, err := s.PutPackagePreflight(t.Context(), productionstore.PackagePreflightRecord{
 		PreflightID: preflightID, Owner: owner, SourceKind: "root", SourceRef: "synthetic-root-digest",
 		SourceLocator: "synthetic-root", ProfileJSON: pkg.ProfileJSON, MappingJSON: pkg.MappingJSON,
 		ProfileSHA256: pkg.ProfileSHA256, MappingSHA256: pkg.MappingSHA256,
@@ -61,12 +65,12 @@ func packageImportJobRequest(t *testing.T, s *Store, pkg PackageRequest) Package
 		CanonicalJSON: []byte(`{}`), DiagnosticsJSON: []byte(`[]`),
 	})
 	require.NoError(t, err)
-	return PackageImportJobRequest{ID: uuid.New().String(), Owner: owner, OperationID: uuid.New().String(),
+	return productionstore.PackageImportJobRequest{ID: uuid.New().String(), Owner: owner, OperationID: uuid.New().String(),
 		RequestSHA256: fakeHash("ab"), PreflightID: preflightID, PackageID: pkg.PackageID,
 		JobJSON: []byte(`{"accept_partial":false,"index_supplied_text":true,"source_kind":"root","source_locator":"synthetic-root"}`)}
 }
 
-func seedReceivedPackage(t *testing.T, s *Store, name string) (Package, Node) {
+func seedReceivedPackage(t *testing.T, s *Store, name string) (productionstore.Package, corestore.Node) {
 	t.Helper()
 	request, run, node := prepareReceivedPackage(t, s, name)
 	_, err := s.AdmitPackageImport(t.Context(), run, request, packageImportJobRequest(t, s, request))
@@ -76,20 +80,20 @@ func seedReceivedPackage(t *testing.T, s *Store, name string) (Package, Node) {
 	return pkg, node
 }
 
-func receivedRecordPublication(t *testing.T, s *Store) (PackageImportJob, PackageRecordRow, []PackageLabelRow, PackageImportReceipt) {
+func receivedRecordPublication(t *testing.T, s *Store) (productionstore.PackageImportJob, productionstore.PackageRecordRow, []productionstore.PackageLabelRow, productionstore.PackageImportReceipt) {
 	t.Helper()
 	pkg, node := seedReceivedPackage(t, s, "alpha")
 	job, err := s.ClaimPackageImportJob(t.Context(), "record-worker", time.Minute)
 	require.NoError(t, err)
-	key, err := PackageRecordKey("VOL001.dat", 1, "DOC-A")
+	key, err := productionstore.PackageRecordKey("VOL001.dat", 1, "DOC-A")
 	require.NoError(t, err)
-	occurrence := PackageOccurrenceID(pkg.PackageID, key)
+	occurrence := productionstore.PackageOccurrenceID(pkg.PackageID, key)
 	raw := []byte(`{"BEGBATES":"EXT000001"}`)
 	hash := sha256.Sum256(raw)
-	record := PackageRecordRow{PackageID: pkg.PackageID, RowID: key, LoadFile: "VOL001.dat",
+	record := productionstore.PackageRecordRow{PackageID: pkg.PackageID, RowID: key, LoadFile: "VOL001.dat",
 		RowOrdinal: 1, OccurrenceID: occurrence, RawJSON: raw,
 		RawSHA256: hex.EncodeToString(hash[:]), Sensitive: true}
-	labels := []PackageLabelRow{{PackageID: pkg.PackageID, Provenance: packageDirectionReceived, LabelSet: "EXT",
+	labels := []productionstore.PackageLabelRow{{PackageID: pkg.PackageID, Provenance: productionstore.PackageDirectionReceived, LabelSet: "EXT",
 		Label: "EXT000001", OccurrenceID: occurrence,
 		ContentVersionID: node.CurrentVersionID, PageState: "unknown", Endpoint: "begin"}}
 	for _, number := range []int{2, 1} {
@@ -97,9 +101,9 @@ func receivedRecordPublication(t *testing.T, s *Store) (PackageImportJob, Packag
 		page.Endpoint, page.PageNumber = "page", number
 		labels = append(labels, page)
 	}
-	receiptID, err := newUUIDv4()
+	receiptID, err := corestore.NewUUIDv4()
 	require.NoError(t, err)
-	receipt := PackageImportReceipt{ReceiptID: receiptID, PackageID: pkg.PackageID,
+	receipt := productionstore.PackageImportReceipt{ReceiptID: receiptID, PackageID: pkg.PackageID,
 		RecordKey: key, OccurrenceID: occurrence, ContentVersionID: node.CurrentVersionID,
 		State: "committed", ReceiptJSON: []byte(`{}`)}
 	return job, record, labels, receipt
@@ -117,11 +121,11 @@ func checkCommitPackageRecordWithLeaseReplaysExactPayload(t *testing.T, newStore
 	require.Equal(t, first, second)
 	assigned := labels[0]
 	assigned.Provenance, assigned.LabelSet, assigned.Label = "assigned", "LOCAL", "OUR000041"
-	require.NoError(t, s.AssignPackageLabels(t.Context(), record.PackageID, record.OccurrenceID, receipt.ContentVersionID, []PackageLabelRow{assigned}))
-	require.NoError(t, s.AssignPackageLabels(t.Context(), record.PackageID, record.OccurrenceID, receipt.ContentVersionID, []PackageLabelRow{assigned}))
+	require.NoError(t, s.AssignPackageLabels(t.Context(), record.PackageID, record.OccurrenceID, receipt.ContentVersionID, []productionstore.PackageLabelRow{assigned}))
+	require.NoError(t, s.AssignPackageLabels(t.Context(), record.PackageID, record.OccurrenceID, receipt.ContentVersionID, []productionstore.PackageLabelRow{assigned}))
 	changedAssignment := assigned
 	changedAssignment.Label = "OUR000042"
-	require.ErrorIs(t, s.AssignPackageLabels(t.Context(), record.PackageID, record.OccurrenceID, receipt.ContentVersionID, []PackageLabelRow{changedAssignment}), ErrPackageConflict)
+	require.ErrorIs(t, s.AssignPackageLabels(t.Context(), record.PackageID, record.OccurrenceID, receipt.ContentVersionID, []productionstore.PackageLabelRow{changedAssignment}), querystore.ErrPackageConflict)
 
 	third, err := s.CommitPackageRecordWithLease(t.Context(), job.ID, job.Epoch, job.Token, record, labels, receipt)
 	require.NoError(t, err, "an assigned label cannot change a received-record replay")
@@ -134,41 +138,41 @@ func checkCommitPackageRecordWithLeaseReplaysExactPayload(t *testing.T, newStore
 	changedHash := sha256.Sum256(changed.RawJSON)
 	changed.RawSHA256 = hex.EncodeToString(changedHash[:])
 	_, err = s.CommitPackageRecordWithLease(t.Context(), job.ID, job.Epoch, job.Token, changed, labels, receipt)
-	require.ErrorIs(t, err, ErrPackageConflict)
-	changedLabels := append([]PackageLabelRow{}, labels...)
+	require.ErrorIs(t, err, querystore.ErrPackageConflict)
+	changedLabels := append([]productionstore.PackageLabelRow{}, labels...)
 	changedLabels[0].Label = "EXT000009"
 	_, err = s.CommitPackageRecordWithLease(t.Context(), job.ID, job.Epoch, job.Token, record, changedLabels, receipt)
-	require.ErrorIs(t, err, ErrPackageConflict)
+	require.ErrorIs(t, err, querystore.ErrPackageConflict)
 }
 
 func TestAssignPackageLabelsIsIdempotentAndSeparateFromReceivedAuthority(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	pkg, node := seedReceivedPackage(t, s, "assigned-labels")
-	key, err := PackageRecordKey("VOL001.dat", 1, "DOC-A")
+	key, err := productionstore.PackageRecordKey("VOL001.dat", 1, "DOC-A")
 	require.NoError(t, err)
-	occurrence := PackageOccurrenceID(pkg.PackageID, key)
+	occurrence := productionstore.PackageOccurrenceID(pkg.PackageID, key)
 	commitReceivedLabel(t, s, pkg, node.CurrentVersionID, "EXT000001")
-	received := PackageLabelRow{PackageID: pkg.PackageID, Provenance: packageDirectionReceived,
+	received := productionstore.PackageLabelRow{PackageID: pkg.PackageID, Provenance: productionstore.PackageDirectionReceived,
 		LabelSet: "sender", Label: "EXT000001", OccurrenceID: occurrence,
 		ContentVersionID: node.CurrentVersionID, PageState: "unknown", Endpoint: "begin"}
-	assigned := PackageLabelRow{PackageID: pkg.PackageID, Provenance: "assigned", LabelSet: "CASE",
+	assigned := productionstore.PackageLabelRow{PackageID: pkg.PackageID, Provenance: "assigned", LabelSet: "CASE",
 		Label: "CASE000001", OccurrenceID: occurrence,
 		ContentVersionID: node.CurrentVersionID, PageState: "verified", Endpoint: "begin"}
 	pageOne, pageTwo := assigned, assigned
 	pageOne.Endpoint, pageOne.PageNumber = "page", 1
 	pageTwo.Endpoint, pageTwo.PageNumber = "page", 2
 	require.NoError(t, s.AssignPackageLabels(t.Context(), pkg.PackageID, occurrence,
-		node.CurrentVersionID, []PackageLabelRow{pageTwo, assigned, pageOne}))
+		node.CurrentVersionID, []productionstore.PackageLabelRow{pageTwo, assigned, pageOne}))
 	require.NoError(t, s.AssignPackageLabels(t.Context(), pkg.PackageID, occurrence,
-		node.CurrentVersionID, []PackageLabelRow{pageOne, pageTwo, assigned}))
+		node.CurrentVersionID, []productionstore.PackageLabelRow{pageOne, pageTwo, assigned}))
 	labels, err := s.PackageLabels(t.Context(), pkg.PackageID, occurrence)
 	require.NoError(t, err)
-	require.Equal(t, []PackageLabelRow{assigned, pageOne, pageTwo, received}, labels)
+	require.Equal(t, []productionstore.PackageLabelRow{assigned, pageOne, pageTwo, received}, labels)
 	original := exportMetadata(t, s)
 	restored := restoreMetadata(t, original)
 	require.NoError(t, restored.AssignPackageLabels(t.Context(), pkg.PackageID, occurrence,
-		node.CurrentVersionID, []PackageLabelRow{pageTwo, pageOne, assigned}))
+		node.CurrentVersionID, []productionstore.PackageLabelRow{pageTwo, pageOne, assigned}))
 	restoredLabels, err := restored.PackageLabels(t.Context(), pkg.PackageID, occurrence)
 	require.NoError(t, err)
 	require.Equal(t, labels, restoredLabels)
@@ -177,7 +181,7 @@ func TestAssignPackageLabelsIsIdempotentAndSeparateFromReceivedAuthority(t *test
 	changed := assigned
 	changed.Label = "CASE000002"
 	require.ErrorIs(t, s.AssignPackageLabels(t.Context(), pkg.PackageID, occurrence,
-		node.CurrentVersionID, []PackageLabelRow{changed}), ErrPackageConflict)
+		node.CurrentVersionID, []productionstore.PackageLabelRow{changed}), querystore.ErrPackageConflict)
 }
 
 func TestPackageImportReceiptIsUniquePerRecordKey(t *testing.T) {
@@ -185,11 +189,11 @@ func TestPackageImportReceiptIsUniquePerRecordKey(t *testing.T) {
 	s := newTestStore(t)
 	pkg, node := seedReceivedPackage(t, s, "unique-receipt")
 	commitReceivedLabel(t, s, pkg, node.CurrentVersionID, "EXT000001")
-	key, err := PackageRecordKey("VOL001.dat", 1, "DOC-A")
+	key, err := productionstore.PackageRecordKey("VOL001.dat", 1, "DOC-A")
 	require.NoError(t, err)
 	original, err := s.PackageImportHead(t.Context(), pkg.PackageID, key)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO package_import_receipts
+	_, err = s.DB.ExecContext(t.Context(), `INSERT INTO package_import_receipts
 		SELECT ?,package_id,record_key,occurrence_id,content_version_id,state,receipt_json,recorded_at
 		FROM package_import_receipts WHERE receipt_id=?`, uuid.New().String(), original.ReceiptID)
 	require.ErrorContains(t, err, "UNIQUE constraint failed: package_import_receipts.package_id, package_import_receipts.record_key")
@@ -198,33 +202,33 @@ func TestPackageImportReceiptIsUniquePerRecordKey(t *testing.T) {
 	require.Equal(t, original, selected)
 }
 
-func commitReceivedLabel(t *testing.T, s *Store, pkg Package, versionID, label string) {
+func commitReceivedLabel(t *testing.T, s *Store, pkg productionstore.Package, versionID, label string) {
 	t.Helper()
 	job, err := s.ClaimPackageImportJob(t.Context(), "record-worker", time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, pkg.PackageID, job.PackageID)
-	key, err := PackageRecordKey("VOL001.dat", 1, "DOC-A")
+	key, err := productionstore.PackageRecordKey("VOL001.dat", 1, "DOC-A")
 	require.NoError(t, err)
-	occurrence := PackageOccurrenceID(pkg.PackageID, key)
+	occurrence := productionstore.PackageOccurrenceID(pkg.PackageID, key)
 	raw := []byte(`{"BEGBATES":"` + label + `"}`)
 	hash := sha256.Sum256(raw)
-	record := PackageRecordRow{PackageID: pkg.PackageID, RowID: key, LoadFile: "VOL001.dat",
+	record := productionstore.PackageRecordRow{PackageID: pkg.PackageID, RowID: key, LoadFile: "VOL001.dat",
 		RowOrdinal: 1, OccurrenceID: occurrence, RawJSON: raw,
 		RawSHA256: hex.EncodeToString(hash[:])}
-	labelRow := PackageLabelRow{PackageID: pkg.PackageID, Provenance: packageDirectionReceived,
+	labelRow := productionstore.PackageLabelRow{PackageID: pkg.PackageID, Provenance: productionstore.PackageDirectionReceived,
 		LabelSet: "sender", Label: label,
 		OccurrenceID: occurrence, ContentVersionID: versionID,
 		PageState: "unknown", Endpoint: "begin"}
-	receiptID, err := newUUIDv4()
+	receiptID, err := corestore.NewUUIDv4()
 	require.NoError(t, err)
-	_, err = s.CommitPackageRecordWithLease(t.Context(), job.ID, job.Epoch, job.Token, record, []PackageLabelRow{labelRow}, PackageImportReceipt{
+	_, err = s.CommitPackageRecordWithLease(t.Context(), job.ID, job.Epoch, job.Token, record, []productionstore.PackageLabelRow{labelRow}, productionstore.PackageImportReceipt{
 		ReceiptID: receiptID, PackageID: pkg.PackageID, RecordKey: key,
 		OccurrenceID: occurrence, ContentVersionID: versionID, State: "committed",
 		ReceiptJSON: []byte(`{}`),
 	})
 	require.NoError(t, err)
 	version := mustVersion(t, s, versionID)
-	members := streamSnapshotMembers(t, CollectionSnapshotMember{Ordinal: 1, OccurrenceID: occurrence, NodeID: version.NodeID,
+	members := streamSnapshotMembers(t, querystore.CollectionSnapshotMember{Ordinal: 1, OccurrenceID: occurrence, NodeID: version.NodeID,
 		ContentVersionID: versionID, BlobSHA256: version.BlobHash, Size: version.Size,
 		FamilyID: occurrence, FamilyOrder: 1, DocumentKind: "other", FrozenFieldsJSON: "{}"})
 	_, err = s.FinishPackageImportJob(t.Context(), job.ID, job.Epoch, job.Token, "complete", "", uuid.New().String(), members)
@@ -244,7 +248,7 @@ func checkReceivedLabelLookupRequiresScopeWhenSenderReusesIt(t *testing.T, newSt
 		hex.EncodeToString(digest[:]), int64(len(content)), "text/plain", "beta.txt", "")
 	require.NoError(t, err)
 	secondRequest := first.PackageRequest
-	secondRequest.PackageID, err = newUUIDv4()
+	secondRequest.PackageID, err = corestore.NewUUIDv4()
 	require.NoError(t, err)
 	secondRequest.IngestID = run.ID()
 	_, err = s.AdmitPackageImport(t.Context(), run, secondRequest, packageImportJobRequest(t, s, secondRequest))
@@ -252,11 +256,11 @@ func checkReceivedLabelLookupRequiresScopeWhenSenderReusesIt(t *testing.T, newSt
 	second, err := s.Package(t.Context(), secondRequest.PackageID)
 	require.NoError(t, err)
 	commitReceivedLabel(t, s, second, secondNode.CurrentVersionID, "EXT000001")
-	_, err = s.LookupPackageLabel(t.Context(), "EXT000001", "", "", packageDirectionReceived)
-	require.ErrorIs(t, err, ErrAmbiguousLabel)
+	_, err = s.LookupPackageLabel(t.Context(), "EXT000001", "", "", productionstore.PackageDirectionReceived)
+	require.ErrorIs(t, err, productionstore.ErrAmbiguousLabel)
 	require.ErrorContains(t, err, first.PackageID)
 	require.ErrorContains(t, err, second.PackageID)
-	rows, err := s.LookupPackageLabel(t.Context(), "EXT000001", first.PackageID, "", packageDirectionReceived)
+	rows, err := s.LookupPackageLabel(t.Context(), "EXT000001", first.PackageID, "", productionstore.PackageDirectionReceived)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, first.PackageID, rows[0].PackageID)
@@ -270,28 +274,28 @@ func checkReceivedLabelLookupTreatsDocumentAndPageEndpointsAsOneOccurrence(t *te
 	pkg, node := seedReceivedPackage(t, s, "same-occurrence")
 	job, err := s.ClaimPackageImportJob(t.Context(), "record-worker", time.Minute)
 	require.NoError(t, err)
-	key, err := PackageRecordKey("VOL001.dat", 1, "DOC-A")
+	key, err := productionstore.PackageRecordKey("VOL001.dat", 1, "DOC-A")
 	require.NoError(t, err)
-	occurrence := PackageOccurrenceID(pkg.PackageID, key)
+	occurrence := productionstore.PackageOccurrenceID(pkg.PackageID, key)
 	raw := []byte(`{"BEGBATES":"EXT000001"}`)
 	digest := sha256.Sum256(raw)
-	base := PackageLabelRow{PackageID: pkg.PackageID, Provenance: packageDirectionReceived,
+	base := productionstore.PackageLabelRow{PackageID: pkg.PackageID, Provenance: productionstore.PackageDirectionReceived,
 		LabelSet: "sender", Label: "EXT000001",
 		OccurrenceID: occurrence, ContentVersionID: node.CurrentVersionID}
 	begin := base
 	begin.Endpoint, begin.PageState = "begin", "unknown"
 	page := base
 	page.Endpoint, page.PageState, page.PageNumber = "page", "verified", 1
-	receiptID, err := newUUIDv4()
+	receiptID, err := corestore.NewUUIDv4()
 	require.NoError(t, err)
-	_, err = s.CommitPackageRecordWithLease(t.Context(), job.ID, job.Epoch, job.Token, PackageRecordRow{PackageID: pkg.PackageID,
+	_, err = s.CommitPackageRecordWithLease(t.Context(), job.ID, job.Epoch, job.Token, productionstore.PackageRecordRow{PackageID: pkg.PackageID,
 		RowID: key, LoadFile: "VOL001.dat", RowOrdinal: 1, OccurrenceID: occurrence,
-		RawJSON: raw, RawSHA256: hex.EncodeToString(digest[:])}, []PackageLabelRow{begin, page},
-		PackageImportReceipt{ReceiptID: receiptID, PackageID: pkg.PackageID, RecordKey: key,
+		RawJSON: raw, RawSHA256: hex.EncodeToString(digest[:])}, []productionstore.PackageLabelRow{begin, page},
+		productionstore.PackageImportReceipt{ReceiptID: receiptID, PackageID: pkg.PackageID, RecordKey: key,
 			OccurrenceID: occurrence, ContentVersionID: node.CurrentVersionID,
 			State: "committed", ReceiptJSON: []byte(`{}`)})
 	require.NoError(t, err)
-	labels, err := s.LookupPackageLabel(t.Context(), "EXT000001", pkg.PackageID, "sender", packageDirectionReceived)
+	labels, err := s.LookupPackageLabel(t.Context(), "EXT000001", pkg.PackageID, "sender", productionstore.PackageDirectionReceived)
 	require.NoError(t, err)
 	require.Len(t, labels, 2)
 }
@@ -303,15 +307,15 @@ func TestPackageImportReceiptsAndLabelsSurviveMetadataRestore(t *testing.T) {
 	commitReceivedLabel(t, s, pkg, node.CurrentVersionID, "EXT000001")
 	original := exportMetadata(t, s)
 	restored := restoreMetadata(t, original)
-	rows, err := restored.LookupPackageLabel(t.Context(), "EXT000001", pkg.PackageID, "", packageDirectionReceived)
+	rows, err := restored.LookupPackageLabel(t.Context(), "EXT000001", pkg.PackageID, "", productionstore.PackageDirectionReceived)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, node.CurrentVersionID, rows[0].ContentVersionID)
-	key, err := PackageRecordKey("VOL001.dat", 1, "DOC-A")
+	key, err := productionstore.PackageRecordKey("VOL001.dat", 1, "DOC-A")
 	require.NoError(t, err)
 	head, err := restored.PackageImportHead(t.Context(), pkg.PackageID, key)
 	require.NoError(t, err)
-	require.Equal(t, PackageOccurrenceID(pkg.PackageID, key), head.OccurrenceID)
+	require.Equal(t, productionstore.PackageOccurrenceID(pkg.PackageID, key), head.OccurrenceID)
 	replay := exportMetadata(t, restored)
 	require.Equal(t, original, replay)
 }
@@ -324,19 +328,19 @@ func checkPackageRecordRejectsVersionOutsideItsIngest(t *testing.T, newStore fun
 	job, err := s.ClaimPackageImportJob(t.Context(), "record-worker", time.Minute)
 	require.NoError(t, err)
 	foreign := mustFile(t, s, s.RootID(), "foreign.txt", fakeHash("fe"), 10, "text/plain")
-	key, err := PackageRecordKey("VOL001.dat", 2, "DOC-B")
+	key, err := productionstore.PackageRecordKey("VOL001.dat", 2, "DOC-B")
 	require.NoError(t, err)
-	occurrence := PackageOccurrenceID(pkg.PackageID, key)
+	occurrence := productionstore.PackageOccurrenceID(pkg.PackageID, key)
 	raw := []byte(`{}`)
 	digest := sha256.Sum256(raw)
-	record := PackageRecordRow{PackageID: pkg.PackageID, RowID: key, LoadFile: "VOL001.dat",
+	record := productionstore.PackageRecordRow{PackageID: pkg.PackageID, RowID: key, LoadFile: "VOL001.dat",
 		RowOrdinal: 2, OccurrenceID: occurrence, RawJSON: raw, RawSHA256: hex.EncodeToString(digest[:])}
-	receiptID, err := newUUIDv4()
+	receiptID, err := corestore.NewUUIDv4()
 	require.NoError(t, err)
-	_, err = s.CommitPackageRecordWithLease(t.Context(), job.ID, job.Epoch, job.Token, record, nil, PackageImportReceipt{
+	_, err = s.CommitPackageRecordWithLease(t.Context(), job.ID, job.Epoch, job.Token, record, nil, productionstore.PackageImportReceipt{
 		ReceiptID: receiptID, PackageID: pkg.PackageID, RecordKey: key,
 		OccurrenceID: occurrence, ContentVersionID: foreign.CurrentVersionID,
 		State: "committed", ReceiptJSON: []byte(`{}`),
 	})
-	require.ErrorIs(t, err, ErrPackageConflict)
+	require.ErrorIs(t, err, querystore.ErrPackageConflict)
 }

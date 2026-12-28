@@ -15,7 +15,9 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/openaicompat"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 // docbank#2497: one rejected key stops setup before it sends another file.
@@ -62,7 +64,7 @@ func TestLocalTextMoveWithPendingProviderFailure(t *testing.T) {
 		selector := Selector{Profile: "pdf", NodeID: indexed.ID, ContentVersionID: indexed.CurrentVersionID}
 		plan := mustPlan(t, source, selector)
 		mustStart(t, source, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
-		request := SearchRequest{Profile: "pdf", Query: "synthetic", Mode: "semantic", Limit: 10, AllLive: &store.SearchOptions{}}
+		request := SearchRequest{Profile: "pdf", Query: "synthetic", Mode: "semantic", Limit: 10, AllLive: &querystore.SearchOptions{}}
 		before := mustSearch(t, source, request)
 		require.Len(t, before.Results, 1)
 		saved := "previous-profile"
@@ -75,7 +77,7 @@ func TestLocalTextMoveWithPendingProviderFailure(t *testing.T) {
 		failing.Store(true)
 		_, err = setup.Apply(t.Context(), "local", move.Fingerprint)
 		require.ErrorIs(t, err, ErrConsentSaved)
-		require.ErrorContains(t, err, string(store.EmbeddingFailureProviderUnavailable))
+		require.ErrorContains(t, err, string(processingstore.EmbeddingFailureProviderUnavailable))
 		require.Equal(t, "previous-profile", saved)
 		require.Positive(t, attempts.Load())
 		failing.Store(false)
@@ -108,13 +110,13 @@ func TestLocalTextServerProbesMovedBinding(t *testing.T) {
 	mustTrash(t, fixture.catalog, node.ID, node.Revision)
 	target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
 	saved := false
-	var consent []store.ProviderOperationAuthorizationRequest
+	var consent []processingstore.ProviderOperationAuthorizationRequest
 	setup := &LocalTextSetup{Service: original.Service, Selected: "pdf"}
 	setup.CandidateTarget = func(_ LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
 		profile := original.Service.profiles[name]
 		portable := profile.portable
 		portable.Embeddings = append(portable.Embeddings[:0:0], portable.Embeddings...)
-		portable.Embeddings[0].AuthorizationFingerprint = store.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
+		portable.Embeddings[0].AuthorizationFingerprint = processingstore.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
 		media := portable.Embeddings[0]
 		media.Name, media.InputKind = "aaa-media", document.EmbeddingInputOriginalFile
 		media.Descriptor.Fingerprint = retainedDescriptor.Fingerprint
@@ -138,7 +140,7 @@ func TestLocalTextServerProbesMovedBinding(t *testing.T) {
 	require.False(t, saved)
 	for _, request := range consent {
 		_, err = fixture.catalog.AuthorizeProviderOperation(t.Context(), request)
-		require.ErrorIs(t, err, store.ErrProcessingConsentRequired)
+		require.ErrorIs(t, err, processingstore.ErrProcessingConsentRequired)
 	}
 }
 
@@ -152,8 +154,8 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 		expected  string
 	}{
 		{"rendition", nil, true, false, ""},
-		{"malformed", document.ErrEmbeddingInvalidResult, false, false, string(store.EmbeddingFailureInvalidResponse)},
-		{"rejected", errors.New("synthetic document rejection"), false, false, string(store.EmbeddingFailureInputRejected)},
+		{"malformed", document.ErrEmbeddingInvalidResult, false, false, string(processingstore.EmbeddingFailureInvalidResponse)},
+		{"rejected", errors.New("synthetic document rejection"), false, false, string(processingstore.EmbeddingFailureInputRejected)},
 		{"probe", errors.New("synthetic probe failure"), false, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -180,12 +182,12 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 				source := original.Service
 				saved := false
 				setup := &LocalTextSetup{Service: source, Selected: "pdf"}
-				var consent []store.ProviderOperationAuthorizationRequest
+				var consent []processingstore.ProviderOperationAuthorizationRequest
 				setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
 					profile := source.profiles["pdf"]
 					portable := profile.portable
 					portable.Embeddings = append(portable.Embeddings[:0:0], portable.Embeddings...)
-					portable.Embeddings[0].AuthorizationFingerprint = store.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
+					portable.Embeddings[0].AuthorizationFingerprint = processingstore.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
 					service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: {Profile: portable, RenditionProvider: profile.provider, EmbeddingProviders: profile.embedders, Tokenizers: profile.tokenizers, EmbeddingClassifiers: map[string]func(error) (EmbeddingProviderFailure, time.Duration){"chunk": func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderPermanent, 0 }}}}})
 					if err == nil {
 						consent = service.profileConsentRequests(service.profiles[name])
@@ -199,7 +201,7 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 				if tc.probe {
 					for _, request := range consent {
 						_, err = fixture.catalog.AuthorizeProviderOperation(t.Context(), request)
-						require.ErrorIs(t, err, store.ErrProcessingConsentRequired)
+						require.ErrorIs(t, err, processingstore.ErrProcessingConsentRequired)
 					}
 				}
 				_, err = setup.ApplyTarget(t.Context(), target, plan.Fingerprint)
@@ -208,7 +210,7 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 					require.NotErrorIs(t, err, ErrConsentSaved)
 					for _, request := range consent {
 						_, consentErr := fixture.catalog.AuthorizeProviderOperation(t.Context(), request)
-						require.ErrorIs(t, consentErr, store.ErrProcessingConsentRequired)
+						require.ErrorIs(t, consentErr, processingstore.ErrProcessingConsentRequired)
 					}
 				} else if tc.rendition {
 					require.ErrorIs(t, err, ErrRenditionFailed)
@@ -228,7 +230,7 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 
 type LocalTextLimitFixture struct {
 	Setup     *LocalTextSetup
-	StoreFile func(string, []byte, string) store.Node
+	StoreFile func(string, []byte, string) corestore.Node
 	Limit     int
 	Calls     *int
 }
@@ -243,7 +245,7 @@ func NewLocalTextLimitFixture(t *testing.T, saved *string, output string, format
 	fixture, original := newLocalTextBackfillFixture(t, renderer)
 	return LocalTextLimitFixture{
 		Setup: newLocalTextMoveSetup(t, original.Service, saved),
-		StoreFile: func(name string, data []byte, mime string) store.Node {
+		StoreFile: func(name string, data []byte, mime string) corestore.Node {
 			return storeFile(t, fixture.catalog, fixture.blobs, name, data, mime)
 		},
 		Limit: original.Service.profiles["pdf"].portable.EvidenceLexical.MaxDocumentChars,
@@ -281,7 +283,7 @@ func TestLocalTextSetupListsRefusedFile(t *testing.T) {
 						profile := source.profiles[name]
 						portable := profile.portable
 						portable.Embeddings = append(portable.Embeddings[:0:0], portable.Embeddings...)
-						portable.Embeddings[0].AuthorizationFingerprint = store.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
+						portable.Embeddings[0].AuthorizationFingerprint = processingstore.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
 						service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: {Profile: portable, RenditionProvider: profile.provider, EmbeddingProviders: profile.embedders, Tokenizers: profile.tokenizers}}})
 						return service, nil, err
 					}
@@ -370,7 +372,7 @@ func TestFailedConversionRunsAgainOnRequest(t *testing.T) {
 		request := StartRequest{Selector: selector, PlanFingerprint: mustPlan(t, source, selector).Fingerprint, Consent: true}
 		_, err := source.Start(t.Context(), request)
 		require.ErrorIs(t, err, ErrRenditionFailed)
-		require.ErrorContains(t, err, string(store.RenditionFailureProviderAuthentication))
+		require.ErrorContains(t, err, string(processingstore.RenditionFailureProviderAuthentication))
 		require.Equal(t, 1, renderer.calls)
 		require.Contains(t, logged.String(), "document conversion failed")
 		renderer.renderErr = nil

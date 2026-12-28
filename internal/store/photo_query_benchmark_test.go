@@ -12,7 +12,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func BenchmarkPhotoBrowse10K(b *testing.B) { benchmarkPhotoBrowse(b, 10000, 0) }
@@ -67,13 +71,13 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery int) {
 		mustPublishMetadata(b, s, node.BlobHash, browseHash("benchmark-metadata"), canonical)
 	}
 	var assets, heads, projected, captured int
-	require.NoError(b, s.db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM photo_assets), (SELECT count(*) FROM source_metadata_heads), (SELECT count(*) FROM photo_technical_metadata), (SELECT count(*) FROM photo_technical_metadata WHERE capture_time IS NOT NULL)`).Scan(&assets, &heads, &projected, &captured))
+	require.NoError(b, s.DB.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM photo_assets), (SELECT count(*) FROM source_metadata_heads), (SELECT count(*) FROM photo_technical_metadata), (SELECT count(*) FROM photo_technical_metadata WHERE capture_time IS NOT NULL)`).Scan(&assets, &heads, &projected, &captured))
 	require.Equal(b, assetCount, assets)
 	distinct := assetCount - copies
 	require.Equal(b, distinct, heads)
 	require.Equal(b, distinct, projected)
 	require.Equal(b, distinctCaptured, captured)
-	b.Logf("go=%s driver=%s assets=%d active_heads=%d projected=%d captured=%d missing=%d page_size=50 capture_mix=omitted_UTC_offset_fraction repeated_keys=pairs later_boundary=after_first_50", runtime.Version(), DefaultSQLiteDriver().Name(), assets, heads, projected, captured, assetCount-captured)
+	b.Logf("go=%s driver=%s assets=%d active_heads=%d projected=%d captured=%d missing=%d page_size=50 capture_mix=omitted_UTC_offset_fraction repeated_keys=pairs later_boundary=after_first_50", runtime.Version(), corestore.DefaultSQLiteDriver().Name(), assets, heads, projected, captured, assetCount-captured)
 	recipes := map[string]string{}
 	for size, edge := range map[string]int{"grid": 512, "fit": 2560, "large": 4096} {
 		recipe := visualPreviewRecipe()
@@ -109,7 +113,7 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery int) {
 		}
 		value, err := query.Parse([]byte(tc.raw))
 		require.NoError(b, err)
-		request := PhotoBrowseRequest{Query: value, PageSize: 50, Recipes: recipes}
+		request := photostore.PhotoBrowseRequest{Query: value, PageSize: 50, Recipes: recipes}
 		if tc.name == "ranked" {
 			counts := request
 			counts.Query.Sort = query.Sort{Field: "capture_time", Direction: "desc"}
@@ -188,7 +192,7 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery int) {
 		}
 		for _, page := range []struct {
 			name     string
-			boundary *PhotoBrowsePosition
+			boundary *photostore.PhotoBrowsePosition
 		}{{"first", nil}, {"later", first.Next}} {
 			check := mustBrowse(b, s, request, page.boundary)
 			require.Len(b, check.Items, 50)
@@ -217,15 +221,15 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery int) {
 				errs := make([]error, 3)
 				calls := []func() error{
 					func() error {
-						_, err := s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: visit, PageSize: 50, Recipes: recipes}, nil)
+						_, err := s.ListPhotoAssets(ctx, photostore.PhotoBrowseRequest{Query: visit, PageSize: 50, Recipes: recipes}, nil)
 						return err
 					},
 					func() error {
-						_, err := s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: visit, PageSize: 1, Facets: []string{"camera", "lens", "year", "location", "set"}}, nil)
+						_, err := s.ListPhotoAssets(ctx, photostore.PhotoBrowseRequest{Query: visit, PageSize: 1, Facets: []string{"camera", "lens", "year", "location", "set"}}, nil)
 						return err
 					},
 					func() error {
-						_, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{FacetsOnly: true, Query: visit, Facets: []string{"capture_day"}})
+						_, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{FacetsOnly: true, Query: visit, Facets: []string{"capture_day"}})
 						return err
 					},
 				}
@@ -238,7 +242,7 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery int) {
 		})
 	}
 	b.Run("timeline", func(b *testing.B) {
-		request := SnapshotRequest{FacetsOnly: true, Query: value, Facets: []string{"capture_day"}}
+		request := querystore.SnapshotRequest{FacetsOnly: true, Query: value, Facets: []string{"capture_day"}}
 		b.ReportAllocs()
 		b.ResetTimer()
 		for range b.N {
@@ -258,7 +262,7 @@ func benchmarkPhotoMixedFixture(b *testing.B, cameras, spreadYears bool) (*Store
 	ctx := b.Context()
 	run := mustIngestRun(b, s, "cli", "synthetic mixed freshness")
 	current, stale := browseHash("current-extractor"), browseHash("stale-extractor")
-	require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		for i := range 100_000 {
 			name := fmt.Sprintf("frame-%06d.jpg", i)
 			hash := browseHash(fmt.Sprintf("mixed-source-%d", i/2))
@@ -271,7 +275,7 @@ func benchmarkPhotoMixedFixture(b *testing.B, cameras, spreadYears bool) (*Store
 			if i%4 >= 2 {
 				folder, fingerprint = "stale", stale
 			}
-			_, _, _, err := s.ingestFileTx(ctx, tx, run, s.RootID(), name, hash, 128, "image/jpeg", fmt.Sprintf("/%s/%06d/%s", folder, i/4, name), stamp, ingestFileOptions{exact: true})
+			_, _, _, err := s.IngestFileTx(ctx, tx, run, s.RootID(), name, hash, 128, "image/jpeg", fmt.Sprintf("/%s/%06d/%s", folder, i/4, name), stamp, photostore.IngestFileOptions{Exact: true})
 			if err != nil {
 				return err
 			}
@@ -286,15 +290,15 @@ func benchmarkPhotoMixedFixture(b *testing.B, cameras, spreadYears bool) (*Store
 			if err != nil {
 				return err
 			}
-			generation := sourceMetadataGenerationID(hash, metadata.ContractVersion, fingerprint, checksum)
+			generation := peoplestore.SourceMetadataGenerationID(hash, metadata.ContractVersion, fingerprint, checksum)
 			if _, err := tx.ExecContext(ctx, `INSERT INTO source_metadata_generations(generation_id,source_sha256,contract_version,extractor_fingerprint,canonical_json,checksum,created_at) VALUES(?,?,?,?,?,?,?)`, generation, hash, metadata.ContractVersion, fingerprint, canonical, checksum, stamp); err != nil {
 				return err
 			}
-			fields, err := photoTechnicalFieldsForMetadata(metadata)
+			fields, err := photostore.PhotoTechnicalFieldsForMetadata(metadata)
 			if err != nil {
 				return err
 			}
-			if _, err := s.insertPhotoTechnicalMetadataTx(ctx, tx, generation, fields); err != nil {
+			if _, err := s.InsertPhotoTechnicalMetadataTx(ctx, tx, generation, fields); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO source_metadata_heads(source_sha256,generation_id,published_at) VALUES(?,?,?)`, hash, generation, stamp); err != nil {
@@ -313,16 +317,16 @@ func BenchmarkPhotoStackMixed100K(b *testing.B) {
 	ctx := b.Context()
 	value, err := query.Parse([]byte(`{"sort":{"field":"capture_time","direction":"asc"}}`))
 	require.NoError(b, err)
-	request := PhotoBrowseRequest{Stacks: true, SourceMetadataFingerprint: current, Query: value, PageSize: 250}
+	request := photostore.PhotoBrowseRequest{Stacks: true, SourceMetadataFingerprint: current, Query: value, PageSize: 250}
 	first := mustBrowse(b, s, request, nil)
 	require.EqualValues(b, 100_000, first.Total)
 	require.NotNil(b, first.Next)
 	require.True(b, first.GroupingIncomplete)
 	require.NotEmpty(b, first.Stacks)
-	b.Logf("go=%s driver=%s assets=100000 healthy=50000 stale=50000 folders=50000 page_size=250 two_frame_bursts interleaved_capture_keys", runtime.Version(), DefaultSQLiteDriver().Name())
+	b.Logf("go=%s driver=%s assets=100000 healthy=50000 stale=50000 folders=50000 page_size=250 two_frame_bursts interleaved_capture_keys", runtime.Version(), corestore.DefaultSQLiteDriver().Name())
 	for _, page := range []struct {
 		name     string
-		boundary *PhotoBrowsePosition
+		boundary *photostore.PhotoBrowsePosition
 	}{{"first", nil}, {"continuation", first.Next}} {
 		b.Run(page.name, func(b *testing.B) {
 			b.ReportAllocs()
@@ -350,16 +354,16 @@ func BenchmarkPhotoSearchFollowUp(b *testing.B) {
 	require.NoError(b, err)
 	yearCounts := year
 	yearCounts.Sort.Field = "capture_time"
-	s.photoSearchTest = &photoSearchTestHooks{}
+	s.PhotoSearchTest = &corestore.PhotoSearchTestHooks{}
 	first := value
 	first.Filters.Cameras = nil
 	b.Run("first_page", func(b *testing.B) {
 		b.ReportAllocs()
 		for range b.N {
 			b.StopTimer()
-			s.photoSearchMemo = photoSearchMemo{}
+			s.PhotoSearchMemo = corestore.PhotoSearchMemo{}
 			b.StartTimer()
-			mustBrowse(b, s, PhotoBrowseRequest{Query: first, PageSize: 250}, nil)
+			mustBrowse(b, s, photostore.PhotoBrowseRequest{Query: first, PageSize: 250}, nil)
 		}
 	})
 	zero := 0
@@ -368,9 +372,9 @@ func BenchmarkPhotoSearchFollowUp(b *testing.B) {
 			label := "uncached"
 			if enabled {
 				label = "cached"
-				s.photoSearchTest.budget = nil
+				s.PhotoSearchTest.Budget = nil
 			} else {
-				s.photoSearchTest.budget = &zero
+				s.PhotoSearchTest.Budget = &zero
 			}
 			b.Run(part+"/"+label, func(b *testing.B) {
 				run := func() error {
@@ -380,17 +384,17 @@ func BenchmarkPhotoSearchFollowUp(b *testing.B) {
 						if part == "page_year" {
 							selected = year
 						}
-						_, err := s.ListPhotoAssets(b.Context(), PhotoBrowseRequest{Query: selected, PageSize: 250}, nil)
+						_, err := s.ListPhotoAssets(b.Context(), photostore.PhotoBrowseRequest{Query: selected, PageSize: 250}, nil)
 						return err
 					case "counts_camera", "counts_year":
 						selected := counts
 						if part == "counts_year" {
 							selected = yearCounts
 						}
-						_, err := s.ListPhotoAssets(b.Context(), PhotoBrowseRequest{Query: selected, PageSize: 1, Facets: []string{"camera", "lens", "year", "location", "set", "rating", "flag", "label"}}, nil)
+						_, err := s.ListPhotoAssets(b.Context(), photostore.PhotoBrowseRequest{Query: selected, PageSize: 1, Facets: []string{"camera", "lens", "year", "location", "set", "rating", "flag", "label"}}, nil)
 						return err
 					default:
-						_, err := s.MaterializeQuerySnapshot(b.Context(), SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}})
+						_, err := s.MaterializeQuerySnapshot(b.Context(), querystore.SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}})
 						return err
 					}
 				}
@@ -414,39 +418,39 @@ func BenchmarkPhotoSearchFirstVisit(b *testing.B) {
 	require.NoError(b, err)
 	yearCounts := year
 	yearCounts.Sort.Field = "capture_time"
-	s.photoSearchTest = &photoSearchTestHooks{}
+	s.PhotoSearchTest = &corestore.PhotoSearchTestHooks{}
 	b.Run("camera_switch", func(b *testing.B) {
 		second := value
 		second.Filters.Cameras = []string{"Synthetic Camera 02"}
 		b.ReportAllocs()
 		for range b.N {
 			b.StopTimer()
-			s.photoSearchMemo = photoSearchMemo{}
+			s.PhotoSearchMemo = corestore.PhotoSearchMemo{}
 			b.StartTimer()
-			mustBrowse(b, s, PhotoBrowseRequest{Query: value, PageSize: 250}, nil)
-			mustBrowse(b, s, PhotoBrowseRequest{Query: second, PageSize: 250}, nil)
+			mustBrowse(b, s, photostore.PhotoBrowseRequest{Query: value, PageSize: 250}, nil)
+			mustBrowse(b, s, photostore.PhotoBrowseRequest{Query: second, PageSize: 250}, nil)
 		}
 	})
 	b.Run("empty_memo_first_visit", func(b *testing.B) {
-		pageRequest := PhotoBrowseRequest{Query: year, PageSize: 250}
-		countsRequest := PhotoBrowseRequest{Query: yearCounts, PageSize: 1, Facets: []string{"camera", "lens", "year", "location", "set", "rating", "flag", "label"}}
-		timelineRequest := SnapshotRequest{Query: year, FacetsOnly: true, Facets: []string{"capture_day"}}
+		pageRequest := photostore.PhotoBrowseRequest{Query: year, PageSize: 250}
+		countsRequest := photostore.PhotoBrowseRequest{Query: yearCounts, PageSize: 1, Facets: []string{"camera", "lens", "year", "location", "set", "rating", "flag", "label"}}
+		timelineRequest := querystore.SnapshotRequest{Query: year, FacetsOnly: true, Facets: []string{"capture_day"}}
 		zero := 0
-		s.photoSearchTest.budget = &zero
+		s.PhotoSearchTest.Budget = &zero
 		wantPage := mustBrowse(b, s, pageRequest, nil)
 		wantCounts := mustBrowse(b, s, countsRequest, nil)
 		wantTimeline, err := s.MaterializeQuerySnapshot(b.Context(), timelineRequest)
 		require.NoError(b, err)
-		s.photoSearchTest.budget = nil
+		s.PhotoSearchTest.Budget = nil
 		b.ReportAllocs()
 		b.ResetTimer()
 		for range b.N {
 			b.StopTimer()
-			s.photoSearchMemo = photoSearchMemo{}
+			s.PhotoSearchMemo = corestore.PhotoSearchMemo{}
 			b.StartTimer()
-			var page PhotoBrowsePage
-			var counts PhotoBrowsePage
-			var timeline SnapshotProjection
+			var page photostore.PhotoBrowsePage
+			var counts photostore.PhotoBrowsePage
+			var timeline querystore.SnapshotProjection
 			var errs [3]error
 			var wg sync.WaitGroup
 			wg.Add(3)

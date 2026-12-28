@@ -10,7 +10,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestPackageImportCancellationRemovesOnlyUnreceiptedDocuments(t *testing.T) {
@@ -24,17 +25,17 @@ func checkPackageImportCancellationRemovesOnlyUnreceiptedDocuments(t *testing.T,
 		t.Run(fmt.Sprintf("after_text_publication_%t", afterText), func(t *testing.T) {
 			env := buildPackageImportFixture(t, openCatalog, 2, false, false, true, "", nil)
 			ctx := t.Context()
-			key, err := store.PackageRecordKey("VOL001/DATA.DAT", 2, "DOC-B")
+			key, err := productionstore.PackageRecordKey("VOL001/DATA.DAT", 2, "DOC-B")
 			require.NoError(t, err)
-			occurrence := store.PackageOccurrenceID(env.PackageID, key)
+			occurrence := productionstore.PackageOccurrenceID(env.PackageID, key)
 			pendingPath := "/" + env.PackageID + "/" + occurrence + "-00-native.txt"
 			textPath := "/" + env.PackageID + "/" + occurrence + "-01-supplied_text.txt"
-			firstKey, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
+			firstKey, err := productionstore.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
 			require.NoError(t, err)
 			var cancelled bool
 			var firstGeneration string
-			var pending store.Node
-			var shared store.Node
+			var pending corestore.Node
+			var shared corestore.Node
 			cfg := env.config()
 			cfg.Mutate = func(ctx context.Context, fn func() error) error {
 				err := fn()
@@ -42,12 +43,12 @@ func checkPackageImportCancellationRemovesOnlyUnreceiptedDocuments(t *testing.T,
 					return err
 				}
 				_, err = env.Catalog.PackageImportHead(ctx, env.PackageID, firstKey)
-				if errors.Is(err, store.ErrNotFound) {
+				if errors.Is(err, corestore.ErrNotFound) {
 					return nil
 				}
 				require.NoError(t, err)
 				pending, err = env.Catalog.NodeByPath(ctx, pendingPath)
-				if errors.Is(err, store.ErrNotFound) {
+				if errors.Is(err, corestore.ErrNotFound) {
 					return nil
 				}
 				require.NoError(t, err)
@@ -87,13 +88,13 @@ func checkPackageImportCancellationRemovesOnlyUnreceiptedDocuments(t *testing.T,
 			require.Equal(t, "cancelled", pkg.State)
 			require.Empty(t, pkg.SnapshotID)
 			_, err = env.Catalog.PackageImportHead(ctx, env.PackageID, key)
-			require.ErrorIs(t, err, store.ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			for _, name := range []string{pendingPath, textPath} {
 				_, err = env.Catalog.NodeByPath(ctx, name)
-				require.ErrorIs(t, err, store.ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 			}
 			_, err = env.Catalog.ContentVersionByID(ctx, pending.CurrentVersionID)
-			require.ErrorIs(t, err, store.ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			gotShared, err := env.Catalog.NodeByPath(ctx, "/shared.txt")
 			require.NoError(t, err)
 			require.Equal(t, shared, gotShared)
@@ -126,24 +127,24 @@ func TestPackageImportDiscardKeepsReplacedDocuments(t *testing.T) {
 			t.Parallel()
 			env := newPackageImportTestEnv(t, 2, false)
 			ctx := t.Context()
-			firstKey, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
+			firstKey, err := productionstore.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
 			require.NoError(t, err)
-			key, err := store.PackageRecordKey("VOL001/DATA.DAT", 2, "DOC-B")
+			key, err := productionstore.PackageRecordKey("VOL001/DATA.DAT", 2, "DOC-B")
 			require.NoError(t, err)
-			pendingPath := "/" + env.PackageID + "/" + store.PackageOccurrenceID(env.PackageID, key) + "-00-native.txt"
-			var replaced store.ContentVersion
+			pendingPath := "/" + env.PackageID + "/" + productionstore.PackageOccurrenceID(env.PackageID, key) + "-00-native.txt"
+			var replaced corestore.ContentVersion
 			cfg := env.config()
 			cfg.Mutate = func(ctx context.Context, fn func() error) error {
 				err := fn()
 				if err != nil || replaced.ID != "" {
 					return err
 				}
-				if _, err = env.Catalog.PackageImportHead(ctx, env.PackageID, firstKey); errors.Is(err, store.ErrNotFound) {
+				if _, err = env.Catalog.PackageImportHead(ctx, env.PackageID, firstKey); errors.Is(err, corestore.ErrNotFound) {
 					return nil
 				}
 				require.NoError(t, err)
 				pending, err := env.Catalog.NodeByPath(ctx, pendingPath)
-				if errors.Is(err, store.ErrNotFound) {
+				if errors.Is(err, corestore.ErrNotFound) {
 					return nil
 				}
 				require.NoError(t, err)

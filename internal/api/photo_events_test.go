@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func readPhotoChangeData(t *testing.T, reader *bufio.Scanner, body io.Closer) string {
@@ -51,7 +51,7 @@ func TestPhotoEventsReachLockedStream(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = response.Body.Close() }()
 	scanner := bufio.NewScanner(response.Body)
-	_, err = s.SetPhotoAssetExcluded(store.WithPhotoHiddenToken(ctx, token), asset.ID, asset.Revision, true)
+	_, err = s.SetPhotoAssetExcluded(photostore.WithPhotoHiddenToken(ctx, token), asset.ID, asset.Revision, true)
 	require.NoError(t, err)
 	require.JSONEq(t, `{}`, readPhotoChangeData(t, scanner, response.Body))
 }

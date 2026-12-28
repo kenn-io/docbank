@@ -26,7 +26,10 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/ingest"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
@@ -84,44 +87,44 @@ type webPhotoReceipt struct {
 }
 
 type webUploadMessage struct {
-	SourceID       *uuid.UUID          `json:"source_id,omitzero"`
-	ImportID       string              `json:"import_id,omitzero"`
-	Files          []webPhotoFile      `json:"files,omitzero"`
-	Groups         [][]int             `json:"groups,omitzero"`
-	Present        []int               `json:"present,omitzero"`
-	Unsupported    []int               `json:"unsupported,omitzero"`
-	SkipReasons    map[int]string      `json:"skip_reasons,omitzero"`
-	Destination    string              `json:"destination,omitzero"`
-	Group          int                 `json:"group,omitzero"`
-	Hashes         []string            `json:"hashes,omitzero"`
-	Indexes        []int               `json:"indexes,omitzero"`
-	PhotoReceipt   *webPhotoReceipt    `json:"photo_group_receipt,omitempty"`
-	ContainerID    string              `json:"container_id,omitzero"`
-	ChunkIndex     int                 `json:"chunk_index,omitzero"`
-	ChunkReceipt   *store.MailboxChunk `json:"chunk_receipt,omitempty"`
-	Type           string              `json:"type"`
-	Token          string              `json:"token,omitzero"`
-	Nonce          string              `json:"nonce,omitzero"`
-	Proof          string              `json:"proof,omitzero"`
-	RequestID      string              `json:"request_id,omitzero"`
-	Provider       string              `json:"provider,omitzero"`
-	VaultID        string              `json:"vault_id,omitzero"`
-	ConfigRevision string              `json:"config_revision,omitzero"`
-	ParentID       int64               `json:"parent_id,omitzero"`
-	ParentPath     string              `json:"parent_path,omitzero"`
-	Name           string              `json:"name,omitzero"`
-	MIMEType       string              `json:"mime_type,omitzero"`
-	ExpectedHash   string              `json:"expected_hash,omitzero"`
-	ExpectedSize   int64               `json:"expected_size,omitzero"`
-	CheckExisting  bool                `json:"check_existing,omitzero"`
-	Recovering     bool                `json:"recovering,omitzero"`
-	Checkpointed   bool                `json:"checkpointed,omitzero"`
-	VerifiedSize   int64               `json:"verified_size,omitzero"`
-	Receipt        *UploadReceipt      `json:"receipt,omitempty"`
-	Status         int                 `json:"status,omitzero"`
-	Code           string              `json:"code,omitzero"`
-	Detail         string              `json:"detail,omitzero"`
-	ApprovalURL    string              `json:"approval_url,omitzero"`
+	SourceID       *uuid.UUID                    `json:"source_id,omitzero"`
+	ImportID       string                        `json:"import_id,omitzero"`
+	Files          []webPhotoFile                `json:"files,omitzero"`
+	Groups         [][]int                       `json:"groups,omitzero"`
+	Present        []int                         `json:"present,omitzero"`
+	Unsupported    []int                         `json:"unsupported,omitzero"`
+	SkipReasons    map[int]string                `json:"skip_reasons,omitzero"`
+	Destination    string                        `json:"destination,omitzero"`
+	Group          int                           `json:"group,omitzero"`
+	Hashes         []string                      `json:"hashes,omitzero"`
+	Indexes        []int                         `json:"indexes,omitzero"`
+	PhotoReceipt   *webPhotoReceipt              `json:"photo_group_receipt,omitempty"`
+	ContainerID    string                        `json:"container_id,omitzero"`
+	ChunkIndex     int                           `json:"chunk_index,omitzero"`
+	ChunkReceipt   *productionstore.MailboxChunk `json:"chunk_receipt,omitempty"`
+	Type           string                        `json:"type"`
+	Token          string                        `json:"token,omitzero"`
+	Nonce          string                        `json:"nonce,omitzero"`
+	Proof          string                        `json:"proof,omitzero"`
+	RequestID      string                        `json:"request_id,omitzero"`
+	Provider       string                        `json:"provider,omitzero"`
+	VaultID        string                        `json:"vault_id,omitzero"`
+	ConfigRevision string                        `json:"config_revision,omitzero"`
+	ParentID       int64                         `json:"parent_id,omitzero"`
+	ParentPath     string                        `json:"parent_path,omitzero"`
+	Name           string                        `json:"name,omitzero"`
+	MIMEType       string                        `json:"mime_type,omitzero"`
+	ExpectedHash   string                        `json:"expected_hash,omitzero"`
+	ExpectedSize   int64                         `json:"expected_size,omitzero"`
+	CheckExisting  bool                          `json:"check_existing,omitzero"`
+	Recovering     bool                          `json:"recovering,omitzero"`
+	Checkpointed   bool                          `json:"checkpointed,omitzero"`
+	VerifiedSize   int64                         `json:"verified_size,omitzero"`
+	Receipt        *UploadReceipt                `json:"receipt,omitempty"`
+	Status         int                           `json:"status,omitzero"`
+	Code           string                        `json:"code,omitzero"`
+	Detail         string                        `json:"detail,omitzero"`
+	ApprovalURL    string                        `json:"approval_url,omitzero"`
 }
 
 type webUploadRequest struct {
@@ -327,7 +330,7 @@ func handleWebUploadConnection(
 		}
 		var result ingest.UploadResult
 		ready := false
-		var matched store.Node
+		var matched corestore.Node
 		var found bool
 		var uploadErr error
 		if request.checkExisting {
@@ -503,7 +506,7 @@ func validateWebUploadBegin(begin webUploadMessage) (webUploadRequest, *Error) {
 			"expected_hash must be canonical lowercase SHA-256")
 	}
 	if begin.ContainerID != "" {
-		if len(begin.ContainerID) > 128 || begin.ExpectedSize < 1 || begin.ExpectedSize > store.MailboxContainerBytes || begin.ParentID != 0 || begin.Name != "" || begin.MIMEType != "" || begin.CheckExisting {
+		if len(begin.ContainerID) > 128 || begin.ExpectedSize < 1 || begin.ExpectedSize > productionstore.MailboxContainerBytes || begin.ParentID != 0 || begin.Name != "" || begin.MIMEType != "" || begin.CheckExisting {
 			return webUploadRequest{}, NewError(http.StatusUnprocessableEntity, "validation", "invalid package container upload declaration")
 		}
 		return webUploadRequest{requestID: begin.RequestID, containerID: begin.ContainerID,
@@ -537,7 +540,7 @@ func handleWebPackageContainer(ctx context.Context, conn *websocket.Conn, d Deps
 			return err
 		}
 		if c.Format != "zip" || c.State != "uploading" || c.SHA256 != request.expectedHash || c.Size != request.expectedSize {
-			return store.ErrMailboxConflict
+			return corestore.ErrMailboxConflict
 		}
 		defer func() {
 			if err == nil {
@@ -548,7 +551,7 @@ func handleWebPackageContainer(ctx context.Context, conn *websocket.Conn, d Deps
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 			abortErr := d.Store.AbortMailboxContainer(cleanup, owner, request.containerID)
-			if abortErr != nil && !errors.Is(abortErr, store.ErrNotFound) && !errors.Is(abortErr, store.ErrMailboxConflict) {
+			if abortErr != nil && !errors.Is(abortErr, corestore.ErrNotFound) && !errors.Is(abortErr, corestore.ErrMailboxConflict) {
 				d.Logger.Error("abort incomplete browser package upload", "error", abortErr)
 			}
 		}()
@@ -582,10 +585,10 @@ func executeWebPackageContainer(ctx context.Context, d Deps, owner string, reque
 	fullHash := sha256.New()
 	remaining := request.expectedSize
 	for index := 0; remaining > 0; index++ {
-		size := min(remaining, store.MailboxChunkBytes)
+		size := min(remaining, productionstore.MailboxChunkBytes)
 		chunk := make([]byte, int(size))
 		if _, err := io.ReadFull(reader, chunk); err != nil {
-			return errors.Join(store.ErrMailboxConflict, err)
+			return errors.Join(corestore.ErrMailboxConflict, err)
 		}
 		_, _ = fullHash.Write(chunk)
 		chunkHash := sha256.Sum256(chunk)
@@ -600,7 +603,7 @@ func executeWebPackageContainer(ctx context.Context, d Deps, owner string, reque
 		if err != nil && !errors.Is(err, io.EOF) {
 			return err
 		}
-		return store.ErrMailboxConflict
+		return corestore.ErrMailboxConflict
 	}
 	return nil
 }
@@ -608,7 +611,7 @@ func executeWebPackageContainer(ctx context.Context, d Deps, owner string, reque
 func validateWebUploadDestination(ctx context.Context, d Deps, parentID int64) *Error {
 	parent, err := d.Store.NodeByID(ctx, parentID)
 	switch {
-	case errors.Is(err, store.ErrNotFound) || (err == nil && parent.TrashedAt != nil):
+	case errors.Is(err, corestore.ErrNotFound) || (err == nil && parent.TrashedAt != nil):
 		return NewError(http.StatusNotFound, "not_found",
 			"upload destination does not exist")
 	case err != nil:
@@ -798,8 +801,8 @@ func planWebPhotos(
 			skipReasons[index] = "Hidden file"
 			continue
 		}
-		source := store.ClassifyPhotoSource(name)
-		if source.Kind == store.PhotoSourceUnsupported {
+		source := photostore.ClassifyPhotoSource(name)
+		if source.Kind == photostore.PhotoSourceUnsupported {
 			unsupported = append(unsupported, index)
 			skipReasons[index] = "Unsupported type"
 			if strings.EqualFold(path.Ext(name), ".json") && file.Size <= ingest.TakeoutDateLimit {
@@ -812,7 +815,7 @@ func planWebPhotos(
 			return invalid()
 		}
 		indexes[name] = index
-		if source.Kind != store.PhotoSourceSidecar {
+		if source.Kind != photostore.PhotoSourceSidecar {
 			photos = append(photos, name)
 		}
 		candidates = append(candidates, ingest.PhotoImportCandidate{Path: name, Kind: source.Kind})
@@ -850,8 +853,8 @@ type webPhotoImport struct {
 	files       []webPhotoFile
 	paths       []string
 	groups      [][]int
-	run         store.IngestRun
-	destination store.IngestDirectoryPlan
+	run         photostore.IngestRun
+	destination photostore.IngestDirectoryPlan
 }
 
 func (p *webPhotoImport) sourceDescription() string {
@@ -982,7 +985,7 @@ func handleWebPhotoPlan(
 	if begin.SourceID != nil && *begin.SourceID == uuid.Nil() {
 		problem = NewError(http.StatusUnprocessableEntity, "validation", "source_id must be nonzero")
 	}
-	var destination store.IngestDirectoryPlan
+	var destination photostore.IngestDirectoryPlan
 	if problem == nil {
 		var err error
 		destination, err = d.Store.PreparePhotoImportDestination(ctx, begin.Destination)
@@ -1026,11 +1029,11 @@ func handleWebPhotoPlan(
 		paths[i] = "browser:" + sourceID.String() + "/" + file.RelativePath
 	}
 	if !begin.Recovering {
-		var members []store.PhotoImportMember
+		var members []photostore.PhotoImportMember
 		var indexes []int
 		for _, group := range groups {
 			for _, index := range group {
-				members = append(members, store.PhotoImportMember{BlobHash: begin.Files[index].ExpectedHash, OriginalPath: paths[index]})
+				members = append(members, photostore.PhotoImportMember{BlobHash: begin.Files[index].ExpectedHash, OriginalPath: paths[index]})
 				indexes = append(indexes, index)
 			}
 		}
@@ -1110,7 +1113,7 @@ func handleWebPhotoGroup(
 		return writeWebUploadProblem(ctx, conn, begin.RequestID, problem) == nil
 	}
 	var reader *webUploadReader
-	var result store.PhotoImportResult
+	var result photostore.PhotoImportResult
 	err := g.mutate(ctx, func() error {
 		return d.Blobs.WithMutation(ctx, func() (retErr error) {
 			ing := &ingest.Ingester{Store: d.Store, Blobs: d.Blobs}
@@ -1141,7 +1144,7 @@ func handleWebPhotoGroup(
 					}
 					continue
 				}
-				mediaType := store.ClassifyPhotoSource(member.RelativePath).MediaType
+				mediaType := photostore.ClassifyPhotoSource(member.RelativePath).MediaType
 				body := &io.LimitedReader{R: reader, N: member.Size + 1}
 				upload, err := ing.PrepareUpload(ctx, d.Store.RootID(),
 					path.Base(member.RelativePath), mediaType, body, begin.Hashes[i], member.Size)

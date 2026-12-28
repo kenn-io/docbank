@@ -15,7 +15,8 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/docling"
 	"go.kenn.io/docbank/document/media/mediatest"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestMediaMaxBytesAllowsSuppliedMedia(t *testing.T) {
@@ -58,7 +59,7 @@ func TestAudioAdmissionUsesSmallerCeilingAndProfile(t *testing.T) {
 	_, profile := mustSuppliedMediaProfile(t, f.catalog, f.blobs, "synthetic:operator")
 	configured := configuredProfile{portable: profile.Profile, provider: profile.RenditionProvider, mediaMaxBytes: 3 << 30}
 	admitted := func(filename, mediaType string, size int64) int64 {
-		version := store.ContentVersion{MimeType: mediaType, Size: size}
+		version := corestore.ContentVersion{MimeType: mediaType, Size: size}
 		return admittedSourceBytes(inspectionPolicy(filename, version, configured), configured)
 	}
 	require.Equal(t, int64(3<<30), admitted("call.wav", "audio/wav", 2<<30))
@@ -78,12 +79,12 @@ func TestSmallAudioKeepsDocumentInspectionBound(t *testing.T) {
 	configured := configuredProfile{portable: profile.Profile, provider: profile.RenditionProvider, mediaMaxBytes: 4 << 30}
 	configured.portable.Rendition.MaxDocumentBytes = 2 << 30
 	for _, size := range []int64{64, 1 << 30} {
-		policy := inspectionPolicy("call.wav", store.ContentVersion{MimeType: "audio/wav", Size: size}, configured)
+		policy := inspectionPolicy("call.wav", corestore.ContentVersion{MimeType: "audio/wav", Size: size}, configured)
 		require.Equal(t, int64(1<<30), policy.MaxSourceBytes, "size %d", size)
 		require.Equal(t, int64(1<<30), policy.MaxExpandedBytes, "size %d", size)
 		require.Equal(t, int64(1<<30), policy.MaxEntryBytes, "size %d", size)
 	}
-	large := inspectionPolicy("call.wav", store.ContentVersion{MimeType: "audio/wav", Size: (1 << 30) + 1}, configured)
+	large := inspectionPolicy("call.wav", corestore.ContentVersion{MimeType: "audio/wav", Size: (1 << 30) + 1}, configured)
 	require.Equal(t, int64(2<<30), large.MaxSourceBytes)
 }
 
@@ -96,7 +97,7 @@ func TestConfiguredCeilingAppliesToRetainedAudioPlanAndRuntime(t *testing.T) {
 	service := mustService(t, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), MediaMaxBytes: 64, Profiles: map[string]ProfileConfig{name: profile}})
 	plan := mustPlan(t, service, Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name})
 	require.Equal(t, "source_bytes_exceeded", plan.RenditionIneligibleReason)
-	work := store.RenditionJobWork{Profile: service.profiles[name].record, Job: store.RenditionJob{SourceSHA256: node.BlobHash}, Waiter: store.RenditionJobWaiter{ContentVersionID: node.CurrentVersionID}, ExecutionIdentity: document.RenditionExecutionIdentityV1{Upload: document.AuthorizedUploadMetadata{Filename: "call.wav", MediaType: "audio/wav", ByteLength: node.Size}}}
+	work := processingstore.RenditionJobWork{Profile: service.profiles[name].record, Job: processingstore.RenditionJob{SourceSHA256: node.BlobHash}, Waiter: processingstore.RenditionJobWaiter{ContentVersionID: node.CurrentVersionID}, ExecutionIdentity: document.RenditionExecutionIdentityV1{Upload: document.AuthorizedUploadMetadata{Filename: "call.wav", MediaType: "audio/wav", ByteLength: node.Size}}}
 	_, err := service.renditions.Prepare(t.Context(), work, service.clock())
 	require.ErrorIs(t, err, ErrSourceIneligible)
 }
@@ -123,7 +124,7 @@ func TestPlanStreamsLargeSourceOnlyForAdmittedAudio(t *testing.T) {
 	} {
 		hash := fmt.Sprintf("%064x", i+1)
 		node := mustFile(t, f.catalog, f.catalog.RootID(), fmt.Sprintf("%d-%s", i, test.filename), hash, test.size,
-			test.mediaType, store.BlobPhysical{Encoding: "raw", StoredBytes: test.size})
+			test.mediaType, corestore.BlobPhysical{Encoding: "raw", StoredBytes: test.size})
 		selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name}
 		require.Equal(t, test.long, service.PlanStreamsLargeSource(t.Context(), selector), test.filename)
 		if test.refusal != "" {
@@ -155,7 +156,7 @@ func TestProviderRuntimeAuthorizesAfterPreparation(t *testing.T) {
 	service := mustService(t, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(), SpoolDirectory: spool,
 		Clock: clock, Profiles: map[string]ProfileConfig{name: profile}})
 	require.Equal(t, started, clock(), "the spool directory must start empty")
-	work := store.RenditionJobWork{Profile: service.profiles[name].record, Job: store.RenditionJob{SourceSHA256: node.BlobHash}, Waiter: store.RenditionJobWaiter{ContentVersionID: node.CurrentVersionID}, ExecutionIdentity: document.RenditionExecutionIdentityV1{Upload: document.AuthorizedUploadMetadata{Filename: "call.wav", MediaType: "audio/wav", ByteLength: node.Size}}}
+	work := processingstore.RenditionJobWork{Profile: service.profiles[name].record, Job: processingstore.RenditionJob{SourceSHA256: node.BlobHash}, Waiter: processingstore.RenditionJobWaiter{ContentVersionID: node.CurrentVersionID}, ExecutionIdentity: document.RenditionExecutionIdentityV1{Upload: document.AuthorizedUploadMetadata{Filename: "call.wav", MediaType: "audio/wav", ByteLength: node.Size}}}
 	execution, err := service.renditions.Prepare(t.Context(), work, started)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, execution.Upload.Close()) })
@@ -185,9 +186,9 @@ func TestConfiguredCeilingChangeKeepsQueuedExecutionIdentity(t *testing.T) {
 	// must not change what the worker seals for it.
 	for _, maximum := range []int64{1 << 20, 4 << 30} {
 		service := newCeilingService(maximum)
-		work := store.RenditionJobWork{Profile: service.profiles[name].record,
-			Job:               store.RenditionJob{SourceSHA256: node.BlobHash, ExecutionIdentityFingerprint: fingerprint},
-			Waiter:            store.RenditionJobWaiter{ContentVersionID: node.CurrentVersionID},
+		work := processingstore.RenditionJobWork{Profile: service.profiles[name].record,
+			Job:               processingstore.RenditionJob{SourceSHA256: node.BlobHash, ExecutionIdentityFingerprint: fingerprint},
+			Waiter:            processingstore.RenditionJobWaiter{ContentVersionID: node.CurrentVersionID},
 			ExecutionIdentity: queued.identity}
 		execution, err := service.renditions.Prepare(t.Context(), renditionProviderRuntimeWork(work), service.clock())
 		require.NoError(t, err, "ceiling %d", maximum)

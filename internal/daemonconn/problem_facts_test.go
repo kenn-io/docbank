@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func TestExtractProblemFactsCopiesOnlyStableMetadata(t *testing.T) {
@@ -24,7 +24,7 @@ func TestExtractProblemFactsCopiesOnlyStableMetadata(t *testing.T) {
 		mapped       error
 		wantObserved int
 	}{
-		{name: "mapped domain error", code: "not_found", mapped: store.ErrNotFound},
+		{name: "mapped domain error", code: "not_found", mapped: corestore.ErrNotFound},
 		{name: "unknown problem code", code: "synthetic_unknown"},
 		{name: "scope overflow", code: "scope_too_large", observed: 4097, wantObserved: 4097},
 		{name: "one-byte code", code: "a"},
@@ -51,7 +51,7 @@ func TestExtractProblemFactsCopiesOnlyStableMetadata(t *testing.T) {
 		})
 	}
 
-	_, ok := daemonconn.ExtractProblemFacts(store.ErrNotFound)
+	_, ok := daemonconn.ExtractProblemFacts(corestore.ErrNotFound)
 	assert.False(t, ok, "raw sentinel errors are not decoded daemon problem responses")
 }
 

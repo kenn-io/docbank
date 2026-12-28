@@ -15,6 +15,9 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -35,25 +38,25 @@ type documentQueryService struct {
 // Byte slices keep control characters in legal paths from inflating JSON sixfold.
 // The path sort's primary value is the path itself and need not be stored twice.
 type documentCursorPayload struct {
-	Version   int                            `json:"v"`
-	IssuedAt  int64                          `json:"iat"`
-	QueryHash [sha256.Size]byte              `json:"q"`
-	Path      []byte                         `json:"p"`
-	Value     []byte                         `json:"x,omitempty"`
-	Size      int64                          `json:"s,omitempty"`
-	NodeID    int64                          `json:"n"`
-	Traversal store.DocumentCatalogTraversal `json:"t"`
+	Version   int                                 `json:"v"`
+	IssuedAt  int64                               `json:"iat"`
+	QueryHash [sha256.Size]byte                   `json:"q"`
+	Path      []byte                              `json:"p"`
+	Value     []byte                              `json:"x,omitempty"`
+	Size      int64                               `json:"s,omitempty"`
+	NodeID    int64                               `json:"n"`
+	Traversal querystore.DocumentCatalogTraversal `json:"t"`
 }
 
 type documentCursorRequest struct {
-	position  store.DocumentCatalogPosition
-	traversal store.DocumentCatalogTraversal
+	position  querystore.DocumentCatalogPosition
+	traversal querystore.DocumentCatalogTraversal
 }
 
 func newDocumentQueryService(deps Deps) *documentQueryService {
 	service := &documentQueryService{store: deps.Store, now: deps.DocumentCursorNow}
 	if service.now == nil {
-		service.now = store.Now
+		service.now = corestore.Now
 	}
 	if len(deps.DocumentCursorKey) != 0 {
 		if len(deps.DocumentCursorKey) != documentCursorKeyBytes {
@@ -106,7 +109,7 @@ func registerDocumentQueryRoute(api huma.API, service *documentQueryService) {
 }
 
 func (service *documentQueryService) toDocumentPage(
-	page store.DocumentCatalogPage,
+	page querystore.DocumentCatalogPage,
 ) (DocumentPage, error) {
 	wire := DocumentPage{SourcePresent: page.Query.SourcePresent,
 		PathPrefix: page.Query.PathPrefix, Sort: string(page.Query.Sort),
@@ -115,11 +118,11 @@ func (service *documentQueryService) toDocumentPage(
 	requests := make([]documentCursorRequest, 0, 2)
 	if page.HasNext {
 		requests = append(requests, documentCursorRequest{
-			position: page.LastPosition, traversal: store.DocumentCatalogTraversalNext})
+			position: page.LastPosition, traversal: querystore.DocumentCatalogTraversalNext})
 	}
 	if page.HasPrevious {
 		requests = append(requests, documentCursorRequest{
-			position: page.FirstPosition, traversal: store.DocumentCatalogTraversalPrevious})
+			position: page.FirstPosition, traversal: querystore.DocumentCatalogTraversalPrevious})
 	}
 	cursors, err := service.encodeCursors(page.Query, requests)
 	if err != nil {
@@ -136,7 +139,7 @@ func (service *documentQueryService) toDocumentPage(
 	return wire, nil
 }
 
-func documentSummariesFromStore(items []store.DocumentSummary) []DocumentSummary {
+func documentSummariesFromStore(items []processingstore.DocumentSummary) []DocumentSummary {
 	wire := make([]DocumentSummary, len(items))
 	for index, item := range items {
 		wireItem := DocumentSummary{NodeID: item.NodeID, ContentVersionID: item.ContentVersionID,
@@ -154,18 +157,18 @@ func documentSummariesFromStore(items []store.DocumentSummary) []DocumentSummary
 	return wire
 }
 
-func documentCursorQueryHash(query store.DocumentCatalogQuery) [sha256.Size]byte {
+func documentCursorQueryHash(query querystore.DocumentCatalogQuery) [sha256.Size]byte {
 	return sha256.Sum256([]byte(fmt.Sprintf("%q %s %s %d %t",
 		query.PathPrefix, query.Sort, query.Direction, query.PageSize, query.SourcePresent)))
 }
 
 func (service *documentQueryService) encodeCursors(
-	query store.DocumentCatalogQuery, requests []documentCursorRequest,
+	query querystore.DocumentCatalogQuery, requests []documentCursorRequest,
 ) ([]string, error) {
 	cursors := make([]string, 0, len(requests))
 	for _, request := range requests {
 		value := request.position.Value
-		if query.Sort == store.DocumentCatalogSortPath {
+		if query.Sort == querystore.DocumentCatalogSortPath {
 			value = ""
 		}
 		payload, err := json.Marshal(documentCursorPayload{
@@ -179,7 +182,7 @@ func (service *documentQueryService) encodeCursors(
 		}
 		cursor := service.signCursorEnvelope(payload)
 		if len(cursor) > MaxDocumentCursorBytes {
-			return nil, fmt.Errorf("%w: cursor exceeds encoded size bound", store.ErrInvalidDocumentQuery)
+			return nil, fmt.Errorf("%w: cursor exceeds encoded size bound", corestore.ErrInvalidDocumentQuery)
 		}
 		cursors = append(cursors, cursor)
 	}
@@ -187,10 +190,10 @@ func (service *documentQueryService) encodeCursors(
 }
 
 func (service *documentQueryService) decodeCursor(
-	raw string, query store.DocumentCatalogQuery,
-) (store.DocumentCatalogPosition, store.DocumentCatalogTraversal, error) {
-	invalid := func(detail string) (store.DocumentCatalogPosition, store.DocumentCatalogTraversal, error) {
-		return store.DocumentCatalogPosition{}, "", fmt.Errorf("%w: %s", store.ErrInvalidDocumentCursor, detail)
+	raw string, query querystore.DocumentCatalogQuery,
+) (querystore.DocumentCatalogPosition, querystore.DocumentCatalogTraversal, error) {
+	invalid := func(detail string) (querystore.DocumentCatalogPosition, querystore.DocumentCatalogTraversal, error) {
+		return querystore.DocumentCatalogPosition{}, "", fmt.Errorf("%w: %s", corestore.ErrInvalidDocumentCursor, detail)
 	}
 	payload, err := service.verifyCursorEnvelope(raw)
 	if err != nil {
@@ -209,18 +212,18 @@ func (service *documentQueryService) decodeCursor(
 		return invalid("issued in the future")
 	}
 	if !now.Before(issued.Add(documentCursorTTL)) {
-		return store.DocumentCatalogPosition{}, "", store.ErrDocumentCursorExpired
+		return querystore.DocumentCatalogPosition{}, "", corestore.ErrDocumentCursorExpired
 	}
 	if cursor.QueryHash != documentCursorQueryHash(query) {
 		return invalid("query binding mismatch")
 	}
-	if cursor.Traversal != store.DocumentCatalogTraversalNext &&
-		cursor.Traversal != store.DocumentCatalogTraversalPrevious {
+	if cursor.Traversal != querystore.DocumentCatalogTraversalNext &&
+		cursor.Traversal != querystore.DocumentCatalogTraversalPrevious {
 		return invalid("invalid traversal")
 	}
-	position := store.DocumentCatalogPosition{Path: string(cursor.Path), Value: string(cursor.Value),
+	position := querystore.DocumentCatalogPosition{Path: string(cursor.Path), Value: string(cursor.Value),
 		NodeID: cursor.NodeID, Size: cursor.Size}
-	if query.Sort == store.DocumentCatalogSortPath {
+	if query.Sort == querystore.DocumentCatalogSortPath {
 		position.Value = position.Path
 	}
 	if !validDocumentCursorPosition(query.Sort, position) {
@@ -230,20 +233,20 @@ func (service *documentQueryService) decodeCursor(
 }
 
 func validDocumentCursorPosition(
-	sortBy store.DocumentCatalogSort, position store.DocumentCatalogPosition,
+	sortBy querystore.DocumentCatalogSort, position querystore.DocumentCatalogPosition,
 ) bool {
 	if position.NodeID <= 0 || !strings.HasPrefix(position.Path, "/") ||
-		len(position.Path) > store.MaxWalkPathBytes {
+		len(position.Path) > corestore.MaxWalkPathBytes {
 		return false
 	}
 	switch sortBy {
-	case store.DocumentCatalogSortPath:
+	case querystore.DocumentCatalogSortPath:
 		return position.Value == position.Path
-	case store.DocumentCatalogSortName, store.DocumentCatalogSortModifiedAt:
+	case querystore.DocumentCatalogSortName, querystore.DocumentCatalogSortModifiedAt:
 		return position.Value != ""
-	case store.DocumentCatalogSortSize:
+	case querystore.DocumentCatalogSortSize:
 		return position.Size >= 0
-	case store.DocumentCatalogSortMediaType:
+	case querystore.DocumentCatalogSortMediaType:
 		return true
 	default:
 		return false
@@ -283,16 +286,16 @@ func (service *documentQueryService) verifyCursorEnvelope(raw string) ([]byte, e
 }
 
 func (service *documentQueryService) ListDocuments(ctx context.Context, input DocumentQuery) (DocumentPage, error) {
-	query, err := store.NormalizeDocumentCatalogQuery(store.DocumentCatalogQuery{
+	query, err := querystore.NormalizeDocumentCatalogQuery(querystore.DocumentCatalogQuery{
 		SourcePresent: input.SourcePresent,
-		PathPrefix:    input.PathPrefix, Sort: store.DocumentCatalogSort(input.Sort),
-		Direction: store.DocumentCatalogDirection(input.Direction), PageSize: input.PageSize,
+		PathPrefix:    input.PathPrefix, Sort: querystore.DocumentCatalogSort(input.Sort),
+		Direction: querystore.DocumentCatalogDirection(input.Direction), PageSize: input.PageSize,
 	})
 	if err != nil {
 		return DocumentPage{}, FromStoreError(err)
 	}
-	var boundary *store.DocumentCatalogPosition
-	traversal := store.DocumentCatalogTraversalNext
+	var boundary *querystore.DocumentCatalogPosition
+	traversal := querystore.DocumentCatalogTraversalNext
 	if input.Cursor != "" {
 		position, cursorTraversal, decodeErr := service.decodeCursor(input.Cursor, query)
 		if decodeErr != nil {
@@ -312,9 +315,9 @@ func (service *documentQueryService) ListDocuments(ctx context.Context, input Do
 }
 
 func (service *documentQueryService) ResolveDocumentSummaries(ctx context.Context, input DocumentSummaryResolveRequest) ([]DocumentSummary, error) {
-	identities := make([]store.DocumentCatalogIdentity, len(input.Identities))
+	identities := make([]querystore.DocumentCatalogIdentity, len(input.Identities))
 	for index, identity := range input.Identities {
-		identities[index] = store.DocumentCatalogIdentity{NodeID: identity.NodeID,
+		identities[index] = querystore.DocumentCatalogIdentity{NodeID: identity.NodeID,
 			ContentVersionID: identity.ContentVersionID, Path: identity.Path}
 	}
 	items, err := service.store.ResolveDocumentSummaries(ctx, identities)

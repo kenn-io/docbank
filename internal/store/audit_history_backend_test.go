@@ -12,6 +12,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func checkAuditHistoryPostgres(t *testing.T) {
@@ -21,7 +27,7 @@ func checkAuditHistoryPostgres(t *testing.T) {
 	publish()
 	ctx := t.Context()
 
-	tx, err := reader.db.BeginTx(ctx, nil)
+	tx, err := reader.DB.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
 	mustExec(t, tx, `SET LOCAL enable_seqscan=off; SET LOCAL enable_bitmapscan=off`)
@@ -29,10 +35,10 @@ func checkAuditHistoryPostgres(t *testing.T) {
 		query, index string
 		args         []any
 	}{
-		{auditScopeHistoryPageSQL, "audit_record_event_scope", []any{scopeID, 3}},
-		{auditScopeHistoryCursorPageSQL, "audit_record_event_scope", []any{scopeID, 2, 0, fakeHash("a720"), 3}},
-		{auditNodeHistoryPageSQL, "audit_record_event_node", []any{child.ID, 3}},
-		{auditNodeHistoryCursorPageSQL, "audit_record_event_node", []any{child.ID, 2, 0, fakeHash("a720"), 3}},
+		{auditstore.AuditScopeHistoryPageSQL, "audit_record_event_scope", []any{scopeID, 3}},
+		{auditstore.AuditScopeHistoryCursorPageSQL, "audit_record_event_scope", []any{scopeID, 2, 0, fakeHash("a720"), 3}},
+		{auditstore.AuditNodeHistoryPageSQL, "audit_record_event_node", []any{child.ID, 3}},
+		{auditstore.AuditNodeHistoryCursorPageSQL, "audit_record_event_node", []any{child.ID, 2, 0, fakeHash("a720"), 3}},
 	} {
 		rows, err := tx.QueryContext(ctx, "EXPLAIN "+tc.query, tc.args...)
 		require.NoError(t, err)
@@ -70,7 +76,7 @@ func checkAuditHistoryPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, first, byPath)
 	_, err = reader.AuditHistory(ctx, outside.ID, 2, "")
-	require.ErrorIs(t, err, ErrAuditNotEnrolled)
+	require.ErrorIs(t, err, corestore.ErrAuditNotEnrolled)
 
 	// Pages cross both operation and event-ordinal boundaries. Compare with
 	// history generated and read by the native SQLite store, including the
@@ -93,7 +99,7 @@ func checkAuditHistoryPostgres(t *testing.T) {
 	}
 	require.Empty(t, cursor)
 	_, err = reader.AuditScopeHistory(ctx, "11111111-1111-4111-8111-111111111111", 2, "")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func checkAuditHistorySnapshotPostgres(t *testing.T) {
@@ -117,7 +123,7 @@ func checkAuditHistorySnapshotPostgres(t *testing.T) {
 			before, err := read(reader)
 			require.NoError(t, err)
 
-			conn, err := reader.db.Conn(t.Context())
+			conn, err := reader.DB.Conn(t.Context())
 			require.NoError(t, err)
 			var config *pgx.ConnConfig
 			err = conn.Raw(func(driverConn any) error {
@@ -137,7 +143,7 @@ func checkAuditHistorySnapshotPostgres(t *testing.T) {
 			}}
 			db := stdlib.OpenDB(*config)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
-			snapshot := &Store{db: db, rootID: reader.RootID(), postgresSchema: reader.postgresSchema}
+			snapshot := New(&corestore.Core{DB: db, Root: reader.RootID(), PostgresSchema: reader.PostgresSchema})
 			during, err := read(snapshot)
 			require.NoError(t, err)
 			require.Equal(t, before, during)
@@ -154,13 +160,13 @@ func checkAuditHistorySnapshotPostgres(t *testing.T) {
 // Build a reachable directory-only history through normal operations, then
 // copy its catalogs to canonical PostgreSQL DDL. This is a read fixture, not
 // a production import path or a replacement for full metadata validation.
-func newAuditHistoryPostgresFixture(t *testing.T) (*Store, *Store, func(), string, Node, Node) {
+func newAuditHistoryPostgresFixture(t *testing.T) (*Store, *Store, func(), string, corestore.Node, corestore.Node) {
 	t.Helper()
 	setup, owner, login := newTemplateDatabase(t)
 	reader := openPostgresStore(t, owner, login)
 	source := newTestStore(t)
-	require.NoError(t, reader.db.QueryRowContext(t.Context(), `SELECT vault_uid FROM vault_metadata`).Scan(&source.vaultID))
-	_, err := source.writeDB.ExecContext(t.Context(), `UPDATE vault_metadata SET vault_uid=$1`, source.vaultID)
+	require.NoError(t, reader.DB.QueryRowContext(t.Context(), `SELECT vault_uid FROM vault_metadata`).Scan(&source.Vault))
+	_, err := source.WriteDB.ExecContext(t.Context(), `UPDATE vault_metadata SET vault_uid=$1`, source.Vault)
 	require.NoError(t, err)
 	directory := mustDir(t, source, source.RootID(), "Documents")
 	outside := mustDir(t, source, source.RootID(), "Outside")
@@ -182,7 +188,7 @@ func copyStoreCatalogFixture(t *testing.T, source *Store, setup *sql.DB, tables 
 	t.Helper()
 	ctx := t.Context()
 	require.NoError(t, source.ValidateMetadata(ctx))
-	from, err := source.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	from, err := source.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	require.NoError(t, err)
 	defer func() { _ = from.Rollback() }()
 	to, err := setup.BeginTx(ctx, nil)
@@ -263,7 +269,7 @@ func copyStoreCatalogFixture(t *testing.T, source *Store, setup *sql.DB, tables 
 		if contentVersion {
 			columns = append(columns, "query_mime_family")
 		}
-		insert := "INSERT INTO " + table + "(" + strings.Join(columns, ",") + ")" + override + " VALUES(" + numberedPlaceholders(len(columns), 0) + ")"
+		insert := "INSERT INTO " + table + "(" + strings.Join(columns, ",") + ")" + override + " VALUES(" + corestore.NumberedPlaceholders(len(columns), 0) + ")"
 		for rows.Next() {
 			require.NoError(t, rows.Scan(destinations...))
 			for _, column := range backendByteStringColumns[table] {
@@ -283,14 +289,14 @@ func copyStoreCatalogFixture(t *testing.T, source *Store, setup *sql.DB, tables 
 					require.True(t, ok)
 					mediaType = new(string(mimeBytes))
 				}
-				args = append(slices.Clone(values), postgresMIMEFamily(mediaType))
+				args = append(slices.Clone(values), corestore.PostgresMIMEFamily(mediaType))
 			}
 			if sourceMetadata {
 				raw, ok := values[slices.Index(columns, "canonical_json")].([]byte)
 				require.True(t, ok)
 				metadata, _, err := document.DecodeSourceMetadataV1(raw)
 				require.NoError(t, err)
-				facts, err := encodePDFQueryFacts(metadata)
+				facts, err := querystore.EncodePDFQueryFacts(metadata)
 				require.NoError(t, err)
 				args = append(slices.Clone(values), facts)
 			}
@@ -301,12 +307,12 @@ func copyStoreCatalogFixture(t *testing.T, source *Store, setup *sql.DB, tables 
 					require.True(t, ok)
 					text = string(bytes)
 				}
-				args = append(slices.Clone(values), lexicalSearchText(text))
+				args = append(slices.Clone(values), querystore.LexicalSearchText(text))
 			}
 			if snapshotMember {
 				raw, ok := values[slices.Index(columns, "canonical_json")].([]byte)
 				require.True(t, ok)
-				var member CollectionSnapshotMember
+				var member querystore.CollectionSnapshotMember
 				require.NoError(t, json.Unmarshal(raw, &member))
 				encoded, err := json.Marshal(member.SourceCollectionIDs)
 				require.NoError(t, err)
@@ -315,7 +321,7 @@ func copyStoreCatalogFixture(t *testing.T, source *Store, setup *sql.DB, tables 
 			if packageReceipt {
 				raw, ok := values[slices.Index(columns, "receipt_json")].([]byte)
 				require.True(t, ok)
-				lookup, err := packageImportQueryJSON(raw)
+				lookup, err := productionstore.PackageImportQueryJSON(raw)
 				require.NoError(t, err)
 				args = append(slices.Clone(values), lookup)
 			}
@@ -324,23 +330,23 @@ func copyStoreCatalogFixture(t *testing.T, source *Store, setup *sql.DB, tables 
 				require.True(t, ok)
 				payload, ok := values[slices.Index(columns, "payload")].([]byte)
 				require.True(t, ok)
-				scope, err := savedQueryPhotoScope(kind, payload)
+				scope, err := querystore.SavedQueryPhotoScope(kind, payload)
 				require.NoError(t, err)
 				args = append(slices.Clone(values), scope)
 			}
 			if processingProfile {
 				raw, ok := values[slices.Index(columns, "canonical_profile")].(string)
 				require.True(t, ok)
-				bindings, err := processingProfileBindingsJSON([]byte(raw))
+				bindings, err := processingstore.ProcessingProfileBindingsJSON([]byte(raw))
 				require.NoError(t, err)
 				args = append(slices.Clone(values), bindings)
 			}
 			if mailboxJob {
 				raw, ok := values[slices.Index(columns, "job_json")].([]byte)
 				require.True(t, ok)
-				var job MailboxJob
+				var job productionstore.MailboxJob
 				require.NoError(t, json.Unmarshal(raw, &job))
-				query, err := mailboxJobQueryJSON(job)
+				query, err := productionstore.MailboxJobQueryJSON(job)
 				require.NoError(t, err)
 				args = append(slices.Clone(values), query)
 			}
@@ -349,18 +355,18 @@ func copyStoreCatalogFixture(t *testing.T, source *Store, setup *sql.DB, tables 
 				require.True(t, ok)
 				before, ok := values[slices.Index(columns, "before_json")].(string)
 				require.True(t, ok)
-				version, err := photoReceiptFaceVersion(operation, before)
+				version, err := photostore.PhotoReceiptFaceVersion(operation, before)
 				require.NoError(t, err)
 				after, ok := values[slices.Index(columns, "after_json")].(string)
 				require.True(t, ok)
-				query, err := photoReceiptQueryJSON(operation, after)
+				query, err := photostore.PhotoReceiptQueryJSON(operation, after)
 				require.NoError(t, err)
-				args = append(slices.Clone(values), nullableString(version), query)
+				args = append(slices.Clone(values), photostore.NullableString(version), query)
 			}
 			if mediaReceipt {
 				raw, ok := values[slices.Index(columns, "receipt_json")].(string)
 				require.True(t, ok)
-				version, state, err := mediaReceiptQueryKeys(raw)
+				version, state, err := processingstore.MediaReceiptQueryKeys(raw)
 				require.NoError(t, err)
 				args = append(slices.Clone(values), []byte(version), []byte(state))
 			}

@@ -11,6 +11,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func checkVisualPreviewGenerationByRecipe(t *testing.T, open func(*testing.T) *Store) {
@@ -22,7 +25,7 @@ func checkVisualPreviewGenerationByRecipe(t *testing.T, open func(*testing.T) *S
 		recipe := visualPreviewRecipe()
 		recipe.MaxEdgePixels = edge
 		canonical := readyVisualPreviewWithRecipe(t, node.BlobHash, fakeHash("42"), 9, recipe)
-		generation, err := s.PublishVisualPreviewGeneration(t.Context(), node.CurrentVersionID, canonical, &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+		generation, err := s.PublishVisualPreviewGeneration(t.Context(), node.CurrentVersionID, canonical, &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9})
 		require.NoError(t, err)
 		view, err := s.ContentVersionVisualPreviewByRecipe(t.Context(), node.CurrentVersionID, generation.RecipeFingerprint)
 		require.NoError(t, err)
@@ -31,7 +34,7 @@ func checkVisualPreviewGenerationByRecipe(t *testing.T, open func(*testing.T) *S
 		require.Equal(t, generation.CreatedAt, view.PublishedAt)
 	}
 	_, err := s.ContentVersionVisualPreview(t.Context(), node.CurrentVersionID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func checkVisualPreviewNonActiveRecipesKeepLargeHead(t *testing.T, open func(*testing.T) *Store) {
@@ -40,11 +43,11 @@ func checkVisualPreviewNonActiveRecipesKeepLargeHead(t *testing.T, open func(*te
 	s := open(t)
 	node := mustFile(t, s, s.RootID(), "photo.jpg", fakeHash("51"), 12, "image/jpeg")
 	recipe := visualPreviewRecipe()
-	large, err := s.PublishVisualPreview(t.Context(), node.CurrentVersionID, readyVisualPreviewWithRecipe(t, node.BlobHash, fakeHash("52"), 9, recipe), &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+	large, err := s.PublishVisualPreview(t.Context(), node.CurrentVersionID, readyVisualPreviewWithRecipe(t, node.BlobHash, fakeHash("52"), 9, recipe), &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9})
 	require.NoError(t, err)
 	for _, edge := range []int{512, 2560} {
 		recipe.MaxEdgePixels = edge
-		_, err = s.PublishVisualPreviewGeneration(t.Context(), node.CurrentVersionID, readyVisualPreviewWithRecipe(t, node.BlobHash, fakeHash("52"), 9, recipe), &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+		_, err = s.PublishVisualPreviewGeneration(t.Context(), node.CurrentVersionID, readyVisualPreviewWithRecipe(t, node.BlobHash, fakeHash("52"), 9, recipe), &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9})
 		require.NoError(t, err)
 		active, err := s.ContentVersionVisualPreview(t.Context(), node.CurrentVersionID)
 		require.NoError(t, err)
@@ -65,20 +68,20 @@ func TestVisualPreviewRecipeStates(t *testing.T) {
 			if state != document.VisualPreviewReady {
 				canonical = terminalVisualPreviewWithRecipe(t, node.BlobHash, recipe, state, "decode_failed")
 			}
-			var physical *BlobPhysical
+			var physical *corestore.BlobPhysical
 			if state == document.VisualPreviewReady {
 				canonical = readyVisualPreviewWithRecipe(t, node.BlobHash, fakeHash("62"), 9, recipe)
-				physical = &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9}
+				physical = &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9}
 			}
 			generation, err := s.PublishVisualPreviewGeneration(t.Context(), node.CurrentVersionID, canonical, physical)
 			require.NoError(t, err)
 			var storedState string
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT state FROM visual_preview_generations WHERE generation_id=?`, generation.GenerationID).Scan(&storedState))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT state FROM visual_preview_generations WHERE generation_id=?`, generation.GenerationID).Scan(&storedState))
 			require.Equal(t, string(state), storedState)
 			view, err := s.ContentVersionVisualPreviewByRecipe(t.Context(), node.CurrentVersionID, generation.RecipeFingerprint)
 			require.NoError(t, err)
 			require.Equal(t, state, view.Generation.Preview.State)
-			_, err = s.db.ExecContext(t.Context(), `UPDATE visual_preview_generations SET state='invalid' WHERE generation_id=?`, generation.GenerationID)
+			_, err = s.DB.ExecContext(t.Context(), `UPDATE visual_preview_generations SET state='invalid' WHERE generation_id=?`, generation.GenerationID)
 			require.ErrorContains(t, err, "immutable")
 		})
 	}
@@ -93,7 +96,7 @@ func checkMissingPhotoVisualPreviewTargetsAfter(t *testing.T, open func(*testing
 	_, fingerprint, err := document.MarshalVisualPreviewRecipeV1(recipe)
 	require.NoError(t, err)
 	var versions []string
-	var readyNode Node
+	var readyNode corestore.Node
 	for index, state := range []string{"missing", "ready", "unsupported", "failed", "excluded", "trashed", "video"} {
 		name, mediaType := state+".jpg", "image/jpeg"
 		if state == "video" {
@@ -101,13 +104,13 @@ func checkMissingPhotoVisualPreviewTargetsAfter(t *testing.T, open func(*testing
 		}
 		node := mustFile(t, s, s.RootID(), name, fakeHash(fmt.Sprintf("%02d", 90+index)), 12, mediaType)
 		var assetID, kind string
-		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT a.asset_id,a.kind FROM photo_assets a JOIN photo_files f ON f.asset_id=a.asset_id WHERE f.node_id=$1`, node.ID).Scan(&assetID, &kind))
+		require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT a.asset_id,a.kind FROM photo_assets a JOIN photo_files f ON f.asset_id=a.asset_id WHERE f.node_id=$1`, node.ID).Scan(&assetID, &kind))
 		if state == "video" {
-			require.Equal(t, string(PhotoKindVideo), kind)
+			require.Equal(t, string(photostore.PhotoKindVideo), kind)
 			continue
 		}
 		if state == "excluded" {
-			mustExec(t, s.db, `UPDATE photo_assets SET excluded_at='2026-01-01T00:00:00Z' WHERE asset_id=$1`, assetID)
+			mustExec(t, s.DB, `UPDATE photo_assets SET excluded_at='2026-01-01T00:00:00Z' WHERE asset_id=$1`, assetID)
 			continue
 		}
 		if state == "trashed" {
@@ -122,10 +125,10 @@ func checkMissingPhotoVisualPreviewTargetsAfter(t *testing.T, open func(*testing
 		if state != "ready" {
 			canonical = terminalVisualPreviewWithRecipe(t, node.BlobHash, recipe, document.VisualPreviewState(state), "decode_failed")
 		}
-		var physical *BlobPhysical
+		var physical *corestore.BlobPhysical
 		if state == "ready" {
 			canonical = readyVisualPreviewWithRecipe(t, node.BlobHash, fakeHash("76"), 9, recipe)
-			physical = &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9}
+			physical = &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9}
 		}
 		if state == "ready" {
 			readyNode = node
@@ -203,7 +206,7 @@ func TestPhotoVisualPreviewTargetWithoutMediaType(t *testing.T) {
 	tagged := mustFile(t, s, s.RootID(), "tagged.jpg", fakeHash("8b"), 12, "image/jpeg")
 	mustAssetOf(t, s, tagged.ID)
 	var stored sql.NullString
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT mime_type FROM content_versions WHERE version_id=?`, untagged.CurrentVersionID).Scan(&stored))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT mime_type FROM content_versions WHERE version_id=?`, untagged.CurrentVersionID).Scan(&stored))
 	require.False(t, stored.Valid)
 	recipe := visualPreviewRecipe()
 	recipe.MaxEdgePixels = 512
@@ -212,7 +215,7 @@ func TestPhotoVisualPreviewTargetWithoutMediaType(t *testing.T) {
 	targets, err := s.MissingPhotoVisualPreviewTargetsAfter(t.Context(), fingerprint, "", 10)
 	require.NoError(t, err)
 	require.Len(t, targets, 2)
-	byVersion := map[string]PhotoVisualPreviewTarget{}
+	byVersion := map[string]photostore.PhotoVisualPreviewTarget{}
 	for _, target := range targets {
 		byVersion[target.VersionID] = target
 	}
@@ -232,13 +235,13 @@ func TestPhotoVisualPreviewTargetsFollowDisplaySelection(t *testing.T) {
 	raw := mustFile(t, s, s.RootID(), "photo.cr2", fakeHash("8d"), 12, "application/octet-stream")
 	jpeg := mustFile(t, s, s.RootID(), "photo.jpg", fakeHash("8e"), 12, "image/jpeg")
 	jpegAsset := mustAssetOf(t, s, jpeg.ID)
-	_, err := s.DetachPhotoFile(ctx, jpegAsset.ID, jpegAsset.Revision, jpegAsset.Files[0].ID, PhotoDetachOptions{})
+	_, err := s.DetachPhotoFile(ctx, jpegAsset.ID, jpegAsset.Revision, jpegAsset.Files[0].ID, photostore.PhotoDetachOptions{})
 	require.NoError(t, err)
-	asset, err := s.PromotePhotoNode(ctx, raw.ID, nil, PhotoRoleRAW, "")
+	asset, err := s.PromotePhotoNode(ctx, raw.ID, nil, photostore.PhotoRoleRAW, "")
 	require.NoError(t, err)
-	asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, jpeg.ID, PhotoRoleImage, nil)
+	asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, jpeg.ID, photostore.PhotoRoleImage, nil)
 	require.NoError(t, err)
-	jpegFile := fileByRole(asset.Files, PhotoRoleImage)
+	jpegFile := fileByRole(asset.Files, photostore.PhotoRoleImage)
 	asset, err = s.SetPhotoDisplay(ctx, asset.ID, asset.Revision, &jpegFile.ID)
 	require.NoError(t, err)
 	_, fingerprint, err := document.MarshalVisualPreviewRecipeV1(visualPreviewRecipe())
@@ -248,7 +251,7 @@ func TestPhotoVisualPreviewTargetsFollowDisplaySelection(t *testing.T) {
 	require.Len(t, targets, 1)
 	require.Equal(t, jpeg.CurrentVersionID, targets[0].VersionID)
 
-	rawFile := fileByRole(asset.Files, PhotoRoleRAW)
+	rawFile := fileByRole(asset.Files, photostore.PhotoRoleRAW)
 	_, err = s.SetPhotoDisplay(ctx, asset.ID, asset.Revision, &rawFile.ID)
 	require.NoError(t, err)
 	eligible, err := s.PhotoVisualPreviewTargetEligible(ctx, targets[0], fingerprint)
@@ -273,7 +276,7 @@ func TestRestoreRetainsVisualPreviewRecipes(t *testing.T) {
 		recipe.MaxEdgePixels = edge
 		output := fakeHash(fmt.Sprintf("%02d", 82+index))
 		outputs = append(outputs, output)
-		_, err := source.PublishVisualPreviewGeneration(t.Context(), node.CurrentVersionID, readyVisualPreviewWithRecipe(t, node.BlobHash, output, 9, recipe), &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+		_, err := source.PublishVisualPreviewGeneration(t.Context(), node.CurrentVersionID, readyVisualPreviewWithRecipe(t, node.BlobHash, output, 9, recipe), &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9})
 		require.NoError(t, err)
 	}
 	var exported bytes.Buffer
@@ -297,18 +300,18 @@ func TestRestoreRetainsVisualPreviewRecipes(t *testing.T) {
 	}
 }
 
-func faceMemberPreviewFixture(t *testing.T, s *Store) (Node, Node, PhotoAsset, string) {
+func faceMemberPreviewFixture(t *testing.T, s *Store) (corestore.Node, corestore.Node, photostore.PhotoAsset, string) {
 	t.Helper()
 	ctx := t.Context()
 	raw := mustFile(t, s, s.RootID(), "pair.dng", fakeHash("d1"), 12, "image/x-adobe-dng")
 	image := mustFile(t, s, s.RootID(), "pair.jpg", fakeHash("d2"), 12, "image/jpeg")
 	asset := mustAssetOf(t, s, image.ID)
 	singleton := mustAssetOf(t, s, raw.ID)
-	_, err := s.DetachPhotoFile(ctx, singleton.ID, singleton.Revision, singleton.Files[0].ID, PhotoDetachOptions{})
+	_, err := s.DetachPhotoFile(ctx, singleton.ID, singleton.Revision, singleton.Files[0].ID, photostore.PhotoDetachOptions{})
 	require.NoError(t, err)
-	asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, raw.ID, PhotoRoleRAW, nil)
+	asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, raw.ID, photostore.PhotoRoleRAW, nil)
 	require.NoError(t, err)
-	imageFile := fileByRole(asset.Files, PhotoRoleImage)
+	imageFile := fileByRole(asset.Files, photostore.PhotoRoleImage)
 	asset, err = s.SetPhotoDisplay(ctx, asset.ID, asset.Revision, &imageFile.ID)
 	require.NoError(t, err)
 	faceID := "00000000-0000-4000-8000-000000000001"
@@ -328,7 +331,7 @@ func checkFaceMemberGridPreviews(t *testing.T, open func(*testing.T) *Store) {
 	targets, err := s.MissingPhotoVisualPreviewTargetsAfter(ctx, grid.GridRecipe, "", 100)
 	require.NoError(t, err)
 	require.Len(t, targets, 2)
-	var source PhotoVisualPreviewTarget
+	var source photostore.PhotoVisualPreviewTarget
 	for _, target := range targets {
 		if target.VersionID == raw.CurrentVersionID {
 			source = target
@@ -347,10 +350,10 @@ func checkFaceMemberGridPreviews(t *testing.T, open func(*testing.T) *Store) {
 	eligible, err = s.PhotoVisualPreviewTargetEligible(ctx, source, fit)
 	require.NoError(t, err)
 	require.False(t, eligible)
-	require.ErrorIs(t, s.FacePhotoPreviewSource(ctx, asset.ID, image.CurrentVersionID, faceID), ErrNotFound)
+	require.ErrorIs(t, s.FacePhotoPreviewSource(ctx, asset.ID, image.CurrentVersionID, faceID), corestore.ErrNotFound)
 	recipe, err := document.BuiltInVisualPreviewRecipe("grid")
 	require.NoError(t, err)
-	generation, err := s.PublishVisualPreviewGeneration(ctx, raw.CurrentVersionID, readyVisualPreviewWithRecipe(t, raw.BlobHash, fakeHash("d3"), 9, recipe), &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+	generation, err := s.PublishVisualPreviewGeneration(ctx, raw.CurrentVersionID, readyVisualPreviewWithRecipe(t, raw.BlobHash, fakeHash("d3"), 9, recipe), &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9})
 	require.NoError(t, err)
 	require.NoError(t, s.FacePhotoPreviewSource(ctx, asset.ID, raw.CurrentVersionID, faceID))
 	view, err := s.PhotoVisualPreviewByGeneration(ctx, asset.ID, generation.GenerationID, "", faceID)
@@ -361,17 +364,17 @@ func checkFaceMemberGridPreviews(t *testing.T, open func(*testing.T) *Store) {
 		if change == "excluded" {
 			_, err = s.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, true)
 		} else {
-			_, _, err = s.Trash(ctx, raw.ID, UnconditionalRev)
+			_, _, err = s.Trash(ctx, raw.ID, corestore.UnconditionalRev)
 		}
 		require.NoError(t, err)
-		require.ErrorIs(t, s.FacePhotoPreviewSource(ctx, asset.ID, raw.CurrentVersionID, faceID), ErrNotFound, change)
+		require.ErrorIs(t, s.FacePhotoPreviewSource(ctx, asset.ID, raw.CurrentVersionID, faceID), corestore.ErrNotFound, change)
 		_, err = s.PhotoVisualPreviewByGeneration(ctx, asset.ID, generation.GenerationID, "", faceID)
-		require.ErrorIs(t, err, ErrNotFound, change)
+		require.ErrorIs(t, err, corestore.ErrNotFound, change)
 		if change == "excluded" {
 			asset = mustAsset(t, s, asset.ID)
 			_, err = s.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, false)
 		} else {
-			_, _, err = s.Restore(ctx, raw.ID, UnconditionalRev)
+			_, _, err = s.Restore(ctx, raw.ID, corestore.UnconditionalRev)
 		}
 		require.NoError(t, err)
 		require.NoError(t, s.FacePhotoPreviewSource(ctx, asset.ID, raw.CurrentVersionID, faceID))
@@ -380,12 +383,12 @@ func checkFaceMemberGridPreviews(t *testing.T, open func(*testing.T) *Store) {
 	}
 	raw = mustNode(t, s, raw.ID)
 	mustReplace(t, s, raw.ID, raw.Revision, fakeHash("d4"), 12, "image/x-adobe-dng")
-	require.ErrorIs(t, s.FacePhotoPreviewSource(ctx, asset.ID, raw.CurrentVersionID, faceID), ErrNotFound)
+	require.ErrorIs(t, s.FacePhotoPreviewSource(ctx, asset.ID, raw.CurrentVersionID, faceID), corestore.ErrNotFound)
 	_, err = s.PhotoVisualPreviewByGeneration(ctx, asset.ID, generation.GenerationID, "", faceID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
-func seedPreviewSize(t *testing.T, s *Store, node Node, size string, width, height int) VisualPreviewGeneration {
+func seedPreviewSize(t *testing.T, s *Store, node corestore.Node, size string, width, height int) processingstore.VisualPreviewGeneration {
 	t.Helper()
 	recipe, err := document.BuiltInVisualPreviewRecipe(size)
 	require.NoError(t, err)
@@ -396,7 +399,7 @@ func seedPreviewSize(t *testing.T, s *Store, node Node, size string, width, heig
 			MediaType: "image/jpeg", Width: width, Height: height},
 	})
 	require.NoError(t, err)
-	generation, err := s.PublishVisualPreview(t.Context(), node.CurrentVersionID, canonical, &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+	generation, err := s.PublishVisualPreview(t.Context(), node.CurrentVersionID, canonical, &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9})
 	require.NoError(t, err)
 	return generation
 }
@@ -406,18 +409,18 @@ func checkRefreshCR2Previews(t *testing.T, open func(*testing.T) *Store) {
 	t.Parallel()
 	s := open(t)
 	ctx := t.Context()
-	if s.postgresSchema == "" {
-		require.NoError(t, os.Remove(filepath.Join(s.vaultDir, cr2RefreshFile)))
+	if s.PostgresSchema == "" {
+		require.NoError(t, os.Remove(filepath.Join(s.VaultDir, photostore.Cr2RefreshFile)))
 	}
 	old := browsePhotoNode(t, s, "old.cr2", browseHash("old"), "image/x-canon-cr2")
 	jpeg := browsePhotoNode(t, s, "small.jpg", browseHash("small"), "image/jpeg")
 	grid := seedPreviewSize(t, s, old, "grid", 160, 120)
 	large := seedPreviewSize(t, s, old, "large", 320, 240)
 	keep := seedPreviewSize(t, s, jpeg, "grid", 160, 120)
-	for _, node := range []Node{old, jpeg} {
+	for _, node := range []corestore.Node{old, jpeg} {
 		require.NoError(t, s.PublishPhotoQualitySignals(ctx, qualityTarget(node), document.PhotoQualitySignals{Focus: .7, FaceReports: []document.PhotoFaceReport{}}, ""))
 	}
-	_, err := s.writeDB.ExecContext(ctx, `INSERT INTO photo_face_scans(content_version_id,detector_fingerprint) VALUES($1,'detector'),($2,'detector')`, old.CurrentVersionID, jpeg.CurrentVersionID)
+	_, err := s.WriteDB.ExecContext(ctx, `INSERT INTO photo_face_scans(content_version_id,detector_fingerprint) VALUES($1,'detector'),($2,'detector')`, old.CurrentVersionID, jpeg.CurrentVersionID)
 	require.NoError(t, err)
 	recipe, err := document.BuiltInVisualPreviewRecipe("grid")
 	require.NoError(t, err)
@@ -427,19 +430,19 @@ func checkRefreshCR2Previews(t *testing.T, open func(*testing.T) *Store) {
 	require.NoError(t, err)
 	require.NoError(t, s.RefreshCR2Previews(ctx))
 	var scanned string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT MIN(content_version_id) FROM photo_face_scans HAVING COUNT(*)=1`).Scan(&scanned))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT MIN(content_version_id) FROM photo_face_scans HAVING COUNT(*)=1`).Scan(&scanned))
 	require.Equal(t, jpeg.CurrentVersionID, scanned)
-	for _, g := range []VisualPreviewGeneration{grid, large} {
+	for _, g := range []processingstore.VisualPreviewGeneration{grid, large} {
 		_, err := s.VisualPreviewGenerationByRecipe(ctx, g.ContentVersionID, g.RecipeFingerprint)
-		require.ErrorIs(t, err, ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 	}
 	got, err := s.VisualPreviewGenerationByRecipe(ctx, keep.ContentVersionID, keep.RecipeFingerprint)
 	require.NoError(t, err)
 	require.Equal(t, keep.GenerationID, got.GenerationID)
-	scores, err := s.photoQualityForVersions(ctx, s.db, []string{old.CurrentVersionID, jpeg.CurrentVersionID})
+	scores, err := s.PhotoQualityForVersions(ctx, s.DB, []string{old.CurrentVersionID, jpeg.CurrentVersionID})
 	require.NoError(t, err)
-	require.NotContains(t, scores.signals, old.CurrentVersionID)
-	require.Contains(t, scores.signals, jpeg.CurrentVersionID)
+	require.NotContains(t, scores.Signals, old.CurrentVersionID)
+	require.Contains(t, scores.Signals, jpeg.CurrentVersionID)
 	targets, err := s.MissingPhotoVisualPreviewTargetsAfter(ctx, grid.RecipeFingerprint, "", 100)
 	require.NoError(t, err)
 	require.Len(t, targets, 2)
@@ -449,7 +452,7 @@ func TestRefreshCR2PreviewsOnDeferredOpen(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "docbank.db")
-	s, err := OpenForRestore(ctx, path, DefaultSQLiteDriver())
+	s, err := OpenForRestore(ctx, path, corestore.DefaultSQLiteDriver())
 	require.NoError(t, err)
 	node := browsePhotoNode(t, s, "portrait.cr2", browseHash("portrait"), "image/x-canon-cr2")
 	grid := seedPreviewSize(t, s, node, "grid", 120, 160)
@@ -457,7 +460,7 @@ func TestRefreshCR2PreviewsOnDeferredOpen(t *testing.T) {
 	reopened, err := OpenWithOptions(ctx, path, OpenOptions{DeferBackgroundMaintenance: true})
 	require.NoError(t, err)
 	_, err = reopened.VisualPreviewGenerationByRecipe(ctx, node.CurrentVersionID, grid.RecipeFingerprint)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	rebuilt := seedPreviewSize(t, reopened, node, "grid", 120, 160)
 	require.NoError(t, reopened.Close())
 	again, err := Open(ctx, path)

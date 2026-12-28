@@ -11,8 +11,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 )
 
 var (
@@ -28,9 +28,9 @@ var provenanceCmd = &cobra.Command{
 	Short:   "Show where a document came from",
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if provenanceLimit < 1 || provenanceLimit > store.MaxProvenancePageSize {
+		if provenanceLimit < 1 || provenanceLimit > corestore.MaxProvenancePageSize {
 			return usageError(fmt.Errorf(
-				"--limit must be between 1 and %d", store.MaxProvenancePageSize,
+				"--limit must be between 1 and %d", corestore.MaxProvenancePageSize,
 			))
 		}
 		if provenanceOffset < 0 {

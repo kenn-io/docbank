@@ -10,6 +10,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/reporting"
 	"go.kenn.io/docbank/report"
 	"go.kenn.io/kit/packstore"
@@ -30,7 +34,7 @@ func TestTermReportRenditionTextLimit(t *testing.T) {
 	build := catalogRenditionBuild(s, profile)
 	content := strings.Repeat("x", (16<<20)+1)
 	digest := testSHA256([]byte(content))
-	require.NoError(t, s.RecordRenditionBlob(t.Context(), digest, int64(len(content)), BlobPhysical{
+	require.NoError(t, s.RecordRenditionBlob(t.Context(), digest, int64(len(content)), corestore.BlobPhysical{
 		Encoding: "raw", StoredBytes: int64(len(content)), Created: true, PackEligible: true,
 	}))
 	build.MarkdownChecksum = digest
@@ -38,7 +42,7 @@ func TestTermReportRenditionTextLimit(t *testing.T) {
 	build.Artifacts[1].Checksum = digest
 	build.Artifacts[1].Size = int64(len(content))
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-	attachment := RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
 		BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z",
 	}
@@ -61,7 +65,7 @@ func TestTermReportRenditionTextLimit(t *testing.T) {
 	other := catalogProcessingProfile(t, true)
 	small := lexicalSearchBuild(s, other, fakeHash("95"), "Synthetic report")
 	require.NoError(t, s.StageRenditionBuild(t.Context(), small))
-	require.NoError(t, publishAttachmentForTest(t, s, RenditionAttachmentRecord{
+	require.NoError(t, publishAttachmentForTest(t, s, processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentSecond, VaultID: s.VaultID(), ContentVersionID: versions[0],
 		BuildID: small.ID, Profile: other, AttachedAt: "2026-08-22T10:02:00.000000000Z",
 	}))
@@ -131,7 +135,7 @@ func checkTermReportScopeAndEarliestAddition(t *testing.T, open func(*testing.T)
 	require.NoError(t, err)
 	request.CollectionIDs = []string{embedded.ID()}
 	_, err = s.MaterializeTermReportFrame(ctx, request, report.CoverageSelection{Configuration: "unconfigured"}, budget, budget)
-	require.ErrorIs(t, err, ErrUnknownReportCollection)
+	require.ErrorIs(t, err, querystore.ErrUnknownReportCollection)
 }
 
 func checkTermReportNativeTextProducesFrozenContentDate(t *testing.T, open func(*testing.T) *Store) {
@@ -142,9 +146,9 @@ func checkTermReportNativeTextProducesFrozenContentDate(t *testing.T, open func(
 	hash := hex.EncodeToString(digest[:])
 	_, err := s.CreateFile(ctx, s.RootID(), "alpha.txt", hash, 24, "text/plain")
 	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: hash, Extractor: "synthetic-native", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "Document dated 2024-05-06",
+		Status: processingstore.ExtractionOK, Text: "Document dated 2024-05-06",
 	}))
 	budget := report.NewBudget(8 << 20)
 	defer func() { _ = budget.Close() }()
@@ -204,7 +208,7 @@ func checkTermReportAllReadings(t *testing.T, open func(*testing.T) *Store) {
 	scanText := []byte("   ")
 	scanHash := testSHA256(scanText)
 	scanSize := int64(len(scanText))
-	require.NoError(t, s.RecordRenditionBlob(ctx, scanHash, scanSize, BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: scanSize}))
+	require.NoError(t, s.RecordRenditionBlob(ctx, scanHash, scanSize, corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: scanSize}))
 	for i, version := range []string{pdf.CurrentVersionID, scan.CurrentVersionID, note.CurrentVersionID} {
 		profile := catalogProcessingProfileWith(t, false, func(p *document.ProcessingProfileV1) { p.Rendition.Name = []string{"pdf", "empty", "second"}[i] })
 		text := []string{"synthetic markdown", string(scanText), "synthetic markdown"}[i]
@@ -219,9 +223,9 @@ func checkTermReportAllReadings(t *testing.T, open func(*testing.T) *Store) {
 			build.SourceSHA256 = note.BlobHash
 		}
 		require.NoError(t, s.StageRenditionBuild(ctx, build))
-		require.NoError(t, publishAttachmentForTest(t, s, RenditionAttachmentRecord{
-			ID: RenditionAttachmentID(build.ID, version, profile.Fingerprint), VaultID: s.VaultID(),
-			ContentVersionID: version, BuildID: build.ID, Profile: profile, AttachedAt: nowRFC3339(),
+		require.NoError(t, publishAttachmentForTest(t, s, processingstore.RenditionAttachmentRecord{
+			ID: processingstore.RenditionAttachmentID(build.ID, version, profile.Fingerprint), VaultID: s.VaultID(),
+			ContentVersionID: version, BuildID: build.ID, Profile: profile, AttachedAt: corestore.NowRFC3339(),
 		}))
 	}
 	email := newEmailFixture(t, s, "report.eml")
@@ -282,9 +286,9 @@ func TestTermReportPrepareReleasesNativeTextBudget(t *testing.T) {
 	hash := testSHA256([]byte(text))
 	_, err := s.CreateFile(t.Context(), s.RootID(), "alpha.txt", hash, int64(len(text)), "text/plain")
 	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
+	require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 		BlobHash: hash, Extractor: "synthetic-native", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: text,
+		Status: processingstore.ExtractionOK, Text: text,
 	}))
 	budget := report.NewBudget(8 << 20)
 	defer func() { _ = budget.Close() }()
@@ -304,11 +308,11 @@ func checkTermReportMatchesSelectedProcessingProfile(t *testing.T, open func(*te
 	other := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
 		profile.Rendition.Name = "other"
 	})
-	for i, profile := range []ProcessingProfileRecord{selected, other} {
+	for i, profile := range []processingstore.ProcessingProfileRecord{selected, other} {
 		text := []string{"alpha", "beta"}[i]
 		build := lexicalSearchBuild(s, profile, testSHA256([]byte(text)), text)
 		require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-		require.NoError(t, publishAttachmentForTest(t, s, RenditionAttachmentRecord{
+		require.NoError(t, publishAttachmentForTest(t, s, processingstore.RenditionAttachmentRecord{
 			ID: testSHA256([]byte("attachment-" + text)), VaultID: s.VaultID(),
 			ContentVersionID: versions[0], BuildID: build.ID, Profile: profile,
 			AttachedAt: "2026-08-22T10:00:00.000000000Z",
@@ -541,9 +545,9 @@ func TestTermReportLabelsLegacyMissingAdditionAsRecordedFallback(t *testing.T) {
 	node, err := s.CreateFile(ctx, s.RootID(), "legacy.txt", fakeHash("legacy-date"), 1, "text/plain")
 	require.NoError(t, err)
 	var earliest string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT recorded_at FROM content_versions WHERE version_id=?`,
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT recorded_at FROM content_versions WHERE version_id=?`,
 		node.CurrentVersionID).Scan(&earliest))
-	_, err = s.db.ExecContext(ctx, `UPDATE nodes SET created_at='' WHERE id=?`, node.ID)
+	_, err = s.DB.ExecContext(ctx, `UPDATE nodes SET created_at='' WHERE id=?`, node.ID)
 	require.NoError(t, err)
 	_, _, err = s.ReplaceContent(ctx, node.ID, node.Revision, fakeHash("legacy-date-new"), 2, "text/plain")
 	require.NoError(t, err)
@@ -564,7 +568,7 @@ func TestTermReportCapturesExactRenditionBinding(t *testing.T) {
 	profile := catalogProcessingProfile(t, false)
 	build := catalogRenditionBuild(s, profile)
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-	attachment := RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(),
+	attachment := processingstore.RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(),
 		ContentVersionID: versions[0], BuildID: build.ID, Profile: profile,
 		AttachedAt: "2026-08-22T10:00:00.000000000Z"}
 	generationID := testSHA256([]byte("term-report-rendition-generation"))
@@ -629,8 +633,8 @@ func checkTermReportSelectedAdmission(t *testing.T, open func(*testing.T) *Store
 		identity report.Identity
 		want     error
 	}{
-		{"missing", report.Identity{NodeID: 99999, VersionID: first.VersionID, SHA256: first.SHA256}, ErrReportSelectionChanged},
-		{"noncurrent", report.Identity{NodeID: first.NodeID, VersionID: second.VersionID, SHA256: first.SHA256}, ErrReportSelectionChanged},
+		{"missing", report.Identity{NodeID: 99999, VersionID: first.VersionID, SHA256: first.SHA256}, querystore.ErrReportSelectionChanged},
+		{"noncurrent", report.Identity{NodeID: first.NodeID, VersionID: second.VersionID, SHA256: first.SHA256}, querystore.ErrReportSelectionChanged},
 		{"wrong hash", report.Identity{NodeID: first.NodeID, VersionID: first.VersionID, SHA256: second.SHA256}, report.ErrInvalidSelection},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -643,13 +647,13 @@ func checkTermReportSelectedAdmission(t *testing.T, open func(*testing.T) *Store
 	_, _, err = s.ReplaceContent(ctx, alpha.ID, alpha.Revision, alpha.BlobHash, alpha.Size, "text/plain")
 	require.NoError(t, err)
 	_, err = capture(request)
-	require.ErrorIs(t, err, ErrReportSelectionChanged)
+	require.ErrorIs(t, err, querystore.ErrReportSelectionChanged)
 	require.Equal(t, []bool{true, false}, frame.Members[0].RawMatches)
 	request.SelectedDocuments = &report.SelectedDocuments{Documents: []report.Identity{second}}
 	_, _, err = s.Trash(ctx, beta.ID, beta.Revision)
 	require.NoError(t, err)
 	_, err = capture(request)
-	require.ErrorIs(t, err, ErrReportSelectionChanged)
+	require.ErrorIs(t, err, querystore.ErrReportSelectionChanged)
 }
 
 func checkRefreshTermReportSelection(t *testing.T, open func(*testing.T) *Store) {
@@ -662,7 +666,7 @@ func checkRefreshTermReportSelection(t *testing.T, open func(*testing.T) *Store)
 	require.NoError(t, err)
 	c, err := s.CreateFile(ctx, s.RootID(), "current.txt", testSHA256([]byte("current")), 7, "text/plain")
 	require.NoError(t, err)
-	identity := func(n Node) report.Identity {
+	identity := func(n corestore.Node) report.Identity {
 		return report.Identity{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash}
 	}
 	old, trash, current := identity(a), identity(b), identity(c)

@@ -10,6 +10,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func checkPersonRevisionFence(t *testing.T, newStore func(*testing.T) *Store) {
@@ -22,7 +25,7 @@ func checkPersonRevisionFence(t *testing.T, newStore func(*testing.T) *Store) {
 	require.NoError(t, err)
 	require.Equal(t, person.Revision+1, changed.Revision)
 	_, err = s.UpdatePerson(ctx, person.PersonID, person.Revision, "Stale overwrite")
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	read := mustPersonByID(t, s, person.PersonID)
 	require.Equal(t, "Ada", read.DisplayName)
 }
@@ -33,13 +36,13 @@ func checkPersonIdentityAuthorityAndSharedContactPoints(t *testing.T, newStore f
 	s := newStore(t)
 	ctx := t.Context()
 	ada := mustPerson(t, s, "Ada Lovelace", "operator")
-	identity := PersonIdentity{Kind: "email", ValueDisplay: "Ada@EXAMPLE.TEST", Origin: "operator",
+	identity := peoplestore.PersonIdentity{Kind: "email", ValueDisplay: "Ada@EXAMPLE.TEST", Origin: "operator",
 		EvidenceKind: "operator_assertion", EvidenceID: "claim\x00\\evidence", Confidence: "operator_asserted"}
 	added := mustAddIdentity(t, s, ada.PersonID, ada.Revision, identity)
 	require.Equal(t, "ada@example.test", added.ValueNormalized)
 	ada = mustPersonByID(t, s, ada.PersonID)
 	_, err := s.AddPersonIdentity(ctx, ada.PersonID, ada.Revision, identity)
-	require.ErrorIs(t, err, ErrPersonIdentityConflict)
+	require.ErrorIs(t, err, photostore.ErrPersonIdentityConflict)
 
 	grace := mustPerson(t, s, "Grace Hopper", "derived")
 	mustAddIdentity(t, s, grace.PersonID, grace.Revision, identity)
@@ -48,7 +51,7 @@ func checkPersonIdentityAuthorityAndSharedContactPoints(t *testing.T, newStore f
 	require.Len(t, identities, 1)
 	require.Equal(t, added.IdentityID, identities[0].IdentityID)
 	require.Equal(t, "claim\x00\\evidence", identities[0].EvidenceID)
-	require.ErrorIs(t, s.RemovePersonIdentity(ctx, ada.PersonID, added.IdentityID, ada.Revision-1), ErrStaleRevision)
+	require.ErrorIs(t, s.RemovePersonIdentity(ctx, ada.PersonID, added.IdentityID, ada.Revision-1), corestore.ErrStaleRevision)
 	require.NoError(t, s.RemovePersonIdentity(ctx, ada.PersonID, added.IdentityID, ada.Revision))
 	identities, err = s.PersonIdentities(ctx, ada.PersonID)
 	require.NoError(t, err)
@@ -61,13 +64,13 @@ func checkRetiringAPersonAdvancesBindingEpoch(t *testing.T, newStore func(*testi
 	s := newStore(t)
 	person := mustPerson(t, s, "Ada", "operator")
 	var before, after int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&before))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&before))
 	retired := mustRetirePerson(t, s, person.PersonID, person.Revision)
 	require.Equal(t, "retired", retired.State)
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&after))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&after))
 	require.Equal(t, before+1, after)
 	_, err := s.UpdatePerson(t.Context(), person.PersonID, retired.Revision, "No")
-	require.ErrorIs(t, err, ErrPersonRetired)
+	require.ErrorIs(t, err, photostore.ErrPersonRetired)
 }
 
 func TestPersonMutationReturnsCommittedRevision(t *testing.T) {
@@ -78,17 +81,17 @@ func TestPersonMutationReturnsCommittedRevision(t *testing.T) {
 	// Keep the read pool's only connection occupied so a post-commit read cannot
 	// race the caller's next edit. The write pool remains available to observe
 	// and edit the committed row while the mutation is returning.
-	s.db.SetMaxOpenConns(1)
-	readConn, err := s.db.Conn(ctx)
+	s.DB.SetMaxOpenConns(1)
+	readConn, err := s.DB.Conn(ctx)
 	require.NoError(t, err)
 	defer func() { _ = readConn.Close() }()
 
 	type personResult struct {
-		person Person
+		person photostore.Person
 		err    error
 	}
 	createdCh := make(chan personResult, 1)
-	waits := s.db.Stats().WaitCount
+	waits := s.DB.Stats().WaitCount
 	go func() {
 		person, err := s.CreatePerson(ctx, "Synthetic", "operator")
 		createdCh <- personResult{person, err}
@@ -96,13 +99,13 @@ func TestPersonMutationReturnsCommittedRevision(t *testing.T) {
 	// The mutation either returns or queues a post-commit read on the
 	// occupied read pool. Either way its row has committed.
 	waitCtx, cancelWait := context.WithTimeout(ctx, poolWaitBudget)
-	createdResult, returned, err := waitForPoolWaiter(waitCtx, s.db, waits, createdCh)
+	createdResult, returned, err := waitForPoolWaiter(waitCtx, s.DB, waits, createdCh)
 	cancelWait()
 	require.NoError(t, err)
 	var createdRowID string
-	require.NoError(t, s.writeDB.QueryRowContext(ctx,
+	require.NoError(t, s.WriteDB.QueryRowContext(ctx,
 		`SELECT person_id FROM persons WHERE display_name=$1`, "Synthetic").Scan(&createdRowID))
-	_, err = s.writeDB.ExecContext(ctx,
+	_, err = s.WriteDB.ExecContext(ctx,
 		`UPDATE persons SET display_name=$1,display_name_folded=$2,revision=revision+1 WHERE person_id=$3`,
 		"Later edit", "later edit", createdRowID)
 	require.NoError(t, err)
@@ -115,23 +118,23 @@ func TestPersonMutationReturnsCommittedRevision(t *testing.T) {
 	require.Equal(t, int64(1), createdResult.person.Revision)
 
 	initial := mustPerson(t, s, "Initial", "operator")
-	readConn, err = s.db.Conn(ctx)
+	readConn, err = s.DB.Conn(ctx)
 	require.NoError(t, err)
 	updatedCh := make(chan personResult, 1)
-	waits = s.db.Stats().WaitCount
+	waits = s.DB.Stats().WaitCount
 	go func() {
 		person, err := s.UpdatePerson(ctx, initial.PersonID, initial.Revision, "Committed rename")
 		updatedCh <- personResult{person, err}
 	}()
 	waitCtx, cancelWait = context.WithTimeout(ctx, poolWaitBudget)
-	updatedResult, returned, err := waitForPoolWaiter(waitCtx, s.db, waits, updatedCh)
+	updatedResult, returned, err := waitForPoolWaiter(waitCtx, s.DB, waits, updatedCh)
 	cancelWait()
 	require.NoError(t, err)
 	var committedRevision int64
-	require.NoError(t, s.writeDB.QueryRowContext(ctx,
+	require.NoError(t, s.WriteDB.QueryRowContext(ctx,
 		`SELECT revision FROM persons WHERE person_id=$1`, initial.PersonID).Scan(&committedRevision))
 	require.Equal(t, int64(2), committedRevision)
-	_, err = s.writeDB.ExecContext(ctx,
+	_, err = s.WriteDB.ExecContext(ctx,
 		`UPDATE persons SET display_name=$1,display_name_folded=$2,revision=revision+1 WHERE person_id=$3`,
 		"Later edit", "later edit", initial.PersonID)
 	require.NoError(t, err)
@@ -154,7 +157,7 @@ func checkPersonDetailResolvesAlias(t *testing.T, newStore func(*testing.T) *Sto
 	absorbed, identity := addTestPersonIdentity(t, s, absorbed, "name_alias", "Ada old", "synthetic-alias")
 	operationID := uuid.NewString()
 	mustMergePersons(t, s, survivor.PersonID, absorbed.PersonID, operationID, survivor.Revision, absorbed.Revision)
-	detail := mustPersonDetail(t, s, absorbed.PersonID, PersonAssertionPage{})
+	detail := mustPersonDetail(t, s, absorbed.PersonID, photostore.PersonAssertionPage{})
 	require.Equal(t, survivor.PersonID, detail.PersonID)
 	require.Equal(t, absorbed.PersonID, detail.ReachedThrough)
 	require.Len(t, detail.Identities, 1)
@@ -165,15 +168,15 @@ func TestPersonAuthorityRejectsInvalidInputs(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	_, err := s.CreatePerson(t.Context(), "", "operator")
-	require.ErrorIs(t, err, ErrInvalidPerson)
+	require.ErrorIs(t, err, photostore.ErrInvalidPerson)
 	_, err = s.CreatePerson(t.Context(), "Ada", "filesystem")
-	require.ErrorIs(t, err, ErrInvalidPerson)
+	require.ErrorIs(t, err, photostore.ErrInvalidPerson)
 	person := mustPerson(t, s, "Ada", "operator")
-	_, err = s.AddPersonIdentity(t.Context(), person.PersonID, person.Revision, PersonIdentity{
+	_, err = s.AddPersonIdentity(t.Context(), person.PersonID, person.Revision, peoplestore.PersonIdentity{
 		Kind: "email", ValueDisplay: "ada@example.test", Origin: "operator",
 		EvidenceKind: "invented", EvidenceID: "claim", Confidence: "operator_asserted",
 	})
-	require.ErrorIs(t, err, ErrInvalidPerson)
+	require.ErrorIs(t, err, photostore.ErrInvalidPerson)
 }
 
 func checkRetirePersonTombstonesResolution(t *testing.T, newStore func(*testing.T) *Store) {
@@ -182,19 +185,19 @@ func checkRetirePersonTombstonesResolution(t *testing.T, newStore func(*testing.
 	s := newStore(t)
 	ctx := t.Context()
 	person := mustPerson(t, s, "Retiring person", "transfer")
-	mustLinkIdentity(t, s, PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault",
+	mustLinkIdentity(t, s, peoplestore.PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault",
 		ArchiveID: "synthetic", UID: "retiring", UIDKind: "vcard_uid", UIDState: "current"}, person.Revision)
 	person = mustPersonByID(t, s, person.PersonID)
 
 	retired := mustRetirePerson(t, s, person.PersonID, person.Revision)
 	require.Equal(t, "retired", retired.State)
 	_, _, err := s.PersonByID(ctx, person.PersonID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.ResolveExternalPersonUID(ctx, "msgvault", "synthetic", "retiring")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	var survivor, reason string
 	var survivorValid bool
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COALESCE(surviving_person_id,''),surviving_person_id IS NOT NULL,reason FROM person_aliases WHERE retired_person_id=$1`, person.PersonID).Scan(&survivor, &survivorValid, &reason))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COALESCE(surviving_person_id,''),surviving_person_id IS NOT NULL,reason FROM person_aliases WHERE retired_person_id=$1`, person.PersonID).Scan(&survivor, &survivorValid, &reason))
 	require.Empty(t, survivor)
 	require.False(t, survivorValid)
 	require.Equal(t, "deleted", reason)
@@ -213,12 +216,12 @@ func checkRetirePersonCutsOffInboundMergeAliases(t *testing.T, newStore func(*te
 	mustRetirePerson(t, s, second.PersonID, second.Revision)
 
 	_, _, err := s.PersonByID(t.Context(), first.PersonID)
-	require.ErrorIs(t, err, ErrNotFound)
-	_, err = s.ActorKeysForPerson(t.Context(), PersonActorKeysRequest{PersonID: first.PersonID})
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	_, err = s.ActorKeysForPerson(t.Context(), peoplestore.PersonActorKeysRequest{PersonID: first.PersonID})
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	var survivorValid bool
 	var reason string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT surviving_person_id IS NOT NULL,reason FROM person_aliases WHERE retired_person_id=$1`, first.PersonID).Scan(&survivorValid, &reason))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT surviving_person_id IS NOT NULL,reason FROM person_aliases WHERE retired_person_id=$1`, first.PersonID).Scan(&survivorValid, &reason))
 	require.False(t, survivorValid)
 	require.Equal(t, "deleted", reason)
 }
@@ -228,22 +231,22 @@ func checkPeopleRecentFirstFollowsVisibleEvidence(t *testing.T, newStore func(*t
 	t.Parallel()
 	s := newStore(t)
 	ctx := t.Context()
-	people := map[string]Person{}
+	people := map[string]photostore.Person{}
 	for _, name := range []string{"Ada", "Bob", "Cy", "Zoe", "zoe"} {
 		person, err := s.CreatePerson(ctx, name, "operator")
 		require.NoError(t, err)
 		people[name] = person
 	}
-	nodes := map[string]Node{}
+	nodes := map[string]corestore.Node{}
 	for name, recorded := range map[string]string{"Ada": "2026-01-01T00:00:00.000000000Z", "Bob": "2026-01-01T00:00:00.000000001Z", "Cy": "2026-01-15T00:00:00.000000000Z", "Zoe": "2026-03-01T00:00:00.000000000Z"} {
 		node := browsePhotoNode(t, s, name+".jpg", fakeHash("recent-"+name), "image/jpeg")
 		nodes[name] = node
 		seedPeopleEvidenceAt(t, s, node.CurrentVersionID, people[name].PersonID, recorded)
 	}
 	// A suppressed assertion is not depicted evidence.
-	_, err := s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: nodes["Cy"].CurrentVersionID, PersonID: people["Cy"].PersonID, Role: "depicted", Action: "suppress", Revision: 1})
+	_, err := s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: nodes["Cy"].CurrentVersionID, PersonID: people["Cy"].PersonID, Role: "depicted", Action: "suppress", Revision: 1})
 	require.NoError(t, err)
-	page := func(ctx context.Context, query string, options PeopleSearchOptions, limit int) []string {
+	page := func(ctx context.Context, query string, options peoplestore.PeopleSearchOptions, limit int) []string {
 		var ids []string
 		afterName, afterID := "", ""
 		for {
@@ -262,7 +265,7 @@ func checkPeopleRecentFirstFollowsVisibleEvidence(t *testing.T, newStore func(*t
 	zoes := []string{people["Zoe"].PersonID, people["zoe"].PersonID}
 	slices.Sort(zoes)
 	// Namesakes share their group's newest evidence and stay adjacent across pages.
-	recent := PeopleSearchOptions{RecentFirst: true}
+	recent := peoplestore.PeopleSearchOptions{RecentFirst: true}
 	require.Equal(t, append(slices.Clone(zoes), people["Bob"].PersonID, people["Ada"].PersonID, people["Cy"].PersonID), page(ctx, "", recent, 1))
 
 	// Locked Hidden evidence neither ranks nor reveals its person.
@@ -315,7 +318,7 @@ func checkPeopleRecentIgnoresUnavailablePhotoEvidence(t *testing.T, newStore fun
 			ada := mustPerson(t, s, "Ada", "operator")
 			bob := mustPerson(t, s, "Bob", "operator")
 			lapsed := mustPerson(t, s, "Lapsed", "operator")
-			for index, person := range []Person{ada, bob, lapsed} {
+			for index, person := range []photostore.Person{ada, bob, lapsed} {
 				node := browsePhotoNode(t, s, person.DisplayName+".jpg", fakeHash(person.DisplayName), "image/jpeg")
 				seedPeopleEvidenceAt(t, s, node.CurrentVersionID, person.PersonID, fmt.Sprintf("2026-0%d-01T00:00:00.000000000Z", index+1))
 				if index > 0 {
@@ -333,26 +336,26 @@ func checkPeopleRecentIgnoresUnavailablePhotoEvidence(t *testing.T, newStore fun
 					require.NoError(t, err)
 				}
 			}
-			rows, _, err := s.PeopleByDisplayName(ctx, "", "", "", 10, true, PeopleSearchOptions{RecentFirst: true})
+			rows, _, err := s.PeopleByDisplayName(ctx, "", "", "", 10, true, peoplestore.PeopleSearchOptions{RecentFirst: true})
 			require.NoError(t, err)
 			require.Equal(t, ada.PersonID, rows[0].PersonID)
 			// Older readable evidence ranks Bob when his newest photo is unavailable.
 			older := browsePhotoNode(t, s, "Bob-older.jpg", fakeHash("Bob-older"), "image/jpeg")
 			seedPeopleEvidenceAt(t, s, older.CurrentVersionID, bob.PersonID, "2025-12-01T00:00:00.000000000Z")
-			rows, _, err = s.PeopleByDisplayName(ctx, "", "", "", 10, true, PeopleSearchOptions{RecentFirst: true})
+			rows, _, err = s.PeopleByDisplayName(ctx, "", "", "", 10, true, peoplestore.PeopleSearchOptions{RecentFirst: true})
 			require.NoError(t, err)
 			require.Equal(t, bob.PersonID, rows[1].PersonID)
 			require.Equal(t, "2025-12-01T00:00:00.000000000Z", rows[1].RecentRank)
-			rows, _, err = s.PeopleByDisplayName(ctx, "Bo", "", "", 10, true, PeopleSearchOptions{RecentFirst: true})
+			rows, _, err = s.PeopleByDisplayName(ctx, "Bo", "", "", 10, true, peoplestore.PeopleSearchOptions{RecentFirst: true})
 			require.NoError(t, err)
 			require.Equal(t, bob.PersonID, rows[0].PersonID)
 			require.Equal(t, "2025-12-01T00:00:00.000000000Z", rows[0].RecentRank)
 			// Only Bob's older photo remains eligible for his card.
-			rows, _, err = s.PeopleByDisplayName(ctx, "Bo", "", "", 10, true, PeopleSearchOptions{PhotoSummary: true})
+			rows, _, err = s.PeopleByDisplayName(ctx, "Bo", "", "", 10, true, peoplestore.PeopleSearchOptions{PhotoSummary: true})
 			require.NoError(t, err)
 			require.Len(t, rows, 1)
 			require.Equal(t, int64(1), rows[0].PhotoSummary.LibraryCount)
-			rows, _, err = s.PeopleByDisplayName(ctx, "Lapsed", "", "", 10, true, PeopleSearchOptions{PhotoSummary: true})
+			rows, _, err = s.PeopleByDisplayName(ctx, "Lapsed", "", "", 10, true, peoplestore.PeopleSearchOptions{PhotoSummary: true})
 			require.NoError(t, err)
 			require.Empty(t, rows)
 		})
@@ -369,11 +372,11 @@ func checkPeopleRecentFirstAfterNaming(t *testing.T, newStore func(*testing.T) *
 			ctx := t.Context()
 			ada := mustPerson(t, s, "Ada", "operator")
 			grace := mustPerson(t, s, "Grace", "operator")
-			for i, person := range []Person{ada, grace} {
+			for i, person := range []photostore.Person{ada, grace} {
 				node := browsePhotoNode(t, s, person.DisplayName+".jpg", fakeHash(person.DisplayName), "image/jpeg")
 				seedPeopleEvidenceAt(t, s, node.CurrentVersionID, person.PersonID, fmt.Sprintf("200%d-01-01T00:00:00.000000000Z", i+1))
 			}
-			recent := PeopleSearchOptions{RecentFirst: true}
+			recent := peoplestore.PeopleSearchOptions{RecentFirst: true}
 			rows, _, err := s.PeopleByDisplayName(ctx, "", "", "", 10, true, recent)
 			require.NoError(t, err)
 			require.Equal(t, grace.PersonID, rows[0].PersonID)
@@ -389,12 +392,12 @@ func checkPeopleRecentFirstAfterNaming(t *testing.T, newStore func(*testing.T) *
 				face, _, createErr := s.CreatePhotoFace(ctx, node.CurrentVersionID, uuid.NewString(), document.FaceBox{Width: .2, Height: .2}, "")
 				require.NoError(t, createErr)
 				if action == "candidate" {
-					candidate := candidateForTest(t, "face:"+face.FaceID, "Ada", ada.PersonID, []PersonCandidateOccurrence{{ContentVersionID: node.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: face.FaceID}})
+					candidate := candidateForTest(t, "face:"+face.FaceID, "Ada", ada.PersonID, []photostore.PersonCandidateOccurrence{{ContentVersionID: node.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: face.FaceID}})
 					candidate.Reason = "face_match"
 					opened := openCandidateForTest(t, s, candidate)
-					_, err = s.DecidePersonCandidate(ctx, nil, CandidateDecision{CandidateID: opened.CandidateID, ExpectedRevision: opened.Revision, Action: "link", PersonID: ada.PersonID})
+					_, err = s.DecidePersonCandidate(ctx, nil, peoplestore.CandidateDecision{CandidateID: opened.CandidateID, ExpectedRevision: opened.Revision, Action: "link", PersonID: ada.PersonID})
 				} else {
-					_, err = s.DecidePhotoFace(ctx, node.CurrentVersionID, PhotoFaceDecisionRequest{Action: "name", FaceID: face.FaceID, Revision: face.Revision, PersonID: ada.PersonID})
+					_, err = s.DecidePhotoFace(ctx, node.CurrentVersionID, photostore.PhotoFaceDecisionRequest{Action: "name", FaceID: face.FaceID, Revision: face.Revision, PersonID: ada.PersonID})
 				}
 			}
 			require.NoError(t, err)
@@ -413,7 +416,7 @@ func checkPeopleRecentPagingSkipsGroupsThatRiseAheadOfCursor(t *testing.T, newSt
 	t.Parallel()
 	s := newStore(t)
 	ctx := t.Context()
-	var people []Person
+	var people []photostore.Person
 	for i, name := range []string{"Ada", "Bob", "bob", "Cy"} {
 		person := mustPerson(t, s, name, "operator")
 		people = append(people, person)
@@ -423,7 +426,7 @@ func checkPeopleRecentPagingSkipsGroupsThatRiseAheadOfCursor(t *testing.T, newSt
 		node := browsePhotoNode(t, s, name+".jpg", fakeHash("paging-"+name), "image/jpeg")
 		seedPeopleEvidenceAt(t, s, node.CurrentVersionID, person.PersonID, fmt.Sprintf("2026-01-%02dT00:00:00.000000000Z", 10-i))
 	}
-	options := PeopleSearchOptions{RecentFirst: true}
+	options := peoplestore.PeopleSearchOptions{RecentFirst: true}
 	first, _, err := s.PeopleByDisplayName(ctx, "", "", "", 1, true, options)
 	require.NoError(t, err)
 	require.Len(t, first, 1)
@@ -451,7 +454,7 @@ func checkPeopleRecentPagingSkipsGroupsThatRiseAheadOfCursor(t *testing.T, newSt
 func seedPeopleEvidenceAt(t *testing.T, s *Store, version, person, recorded string) {
 	t.Helper()
 	id := uuid.NewString()
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(t.Context(), `INSERT INTO person_document_assertions(assertion_id,content_version_id,person_id,role,action,note,recorded_at,revision,photo_mark) VALUES($1,$2,$3,'depicted','assert','',$4,1,1)`, id, version, person, recorded)
 		return err
 	}))

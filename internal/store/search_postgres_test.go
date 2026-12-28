@@ -10,8 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/pgstoretest"
 	"go.kenn.io/docbank/internal/pgtest"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store/pgschema"
 )
 
@@ -29,13 +33,13 @@ func checkLexicalSearchIndexesPostgres(t *testing.T) {
 			name, text = "mércury-invoice.pdf", "mercury invoice"
 		}
 		node := mustFile(t, s, s.RootID(), name, testSHA256([]byte(name)), 1, "text/plain")
-		require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: node.BlobHash, Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: text}))
+		require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: node.BlobHash, Extractor: "synthetic", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: text}))
 	}
 	_, err := setup.ExecContext(ctx, `ANALYZE documents.nodes; ANALYZE documents.extracted_text`)
 	require.NoError(t, err)
-	query, err := postgresNameSearch("mercury", SearchOptions{}, 10, false)
+	query, err := querystore.PostgresNameSearch("mercury", querystore.SearchOptions{}, 10, false)
 	require.NoError(t, err)
-	rows, err := s.db.QueryContext(ctx, "EXPLAIN "+query.SQL, query.Args...)
+	rows, err := s.DB.QueryContext(ctx, "EXPLAIN "+query.SQL, query.Args...)
 	require.NoError(t, err)
 	defer func() { _ = rows.Close() }()
 	var plan []string
@@ -54,9 +58,9 @@ func checkLexicalSearchIndexesPostgres(t *testing.T) {
 	require.Equal(t, "/mércury-invoice.pdf", hits[0].Path)
 	// Raw extraction also uses the installed expression index; no source text is
 	// reconstructed from a token vector or changed by normalization.
-	query, err = postgresContentSearch(`"mercury"`, "", SearchOptions{})
+	query, err = querystore.PostgresContentSearch(`"mercury"`, "", querystore.SearchOptions{})
 	require.NoError(t, err)
-	rows, err = s.db.QueryContext(ctx, "EXPLAIN "+query.SQL, query.Args...)
+	rows, err = s.DB.QueryContext(ctx, "EXPLAIN "+query.SQL, query.Args...)
 	require.NoError(t, err)
 	defer func() { _ = rows.Close() }()
 	plan = nil
@@ -81,12 +85,12 @@ func BenchmarkPostgresContentSearch(b *testing.B) {
 	for i := range 1000 {
 		name := fmt.Sprintf("document-%04d.txt", i)
 		node := mustFile(b, s, s.RootID(), name, testSHA256([]byte(name)), int64(len(text)), "text/plain")
-		require.NoError(b, s.RecordExtraction(b.Context(), ExtractionResult{BlobHash: node.BlobHash, Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: text}))
+		require.NoError(b, s.RecordExtraction(b.Context(), peoplestore.ExtractionResult{BlobHash: node.BlobHash, Extractor: "synthetic", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: text}))
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		hits, truncated, err := s.SearchExplainedLexicalCandidates(b.Context(), "needle", 10, SearchOptions{}, true)
+		hits, truncated, err := s.SearchExplainedLexicalCandidates(b.Context(), "needle", 10, querystore.SearchOptions{}, true)
 		require.NoError(b, err)
 		require.Len(b, hits, 10)
 		require.True(b, truncated)
@@ -98,18 +102,18 @@ func checkLexicalExcerptsSnapshotPostgres(t *testing.T) {
 	t.Parallel()
 	s := newPostgresQueryStore(t)
 	ctx := t.Context()
-	var alpha Node
+	var alpha corestore.Node
 	for _, name := range []string{"beta.txt", "alpha.txt"} {
 		node := mustFile(t, s, s.RootID(), name, testSHA256([]byte(name)), 3, "text/plain")
 		text := "needle beta evidence"
 		if name == "alpha.txt" {
 			alpha = node
-			require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: node.BlobHash, Extractor: "alternate", ExtractorVersion: 1, Status: ExtractionOK, Text: "unrelated prose"}))
+			require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: node.BlobHash, Extractor: "alternate", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "unrelated prose"}))
 			text = "needle old evidence"
 		}
-		require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: node.BlobHash, Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: text}))
+		require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: node.BlobHash, Extractor: "synthetic", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: text}))
 	}
-	conn, err := s.db.Conn(ctx)
+	conn, err := s.DB.Conn(ctx)
 	require.NoError(t, err)
 	var cfg *pgx.ConnConfig
 	err = conn.Raw(func(raw any) error {
@@ -126,15 +130,15 @@ func checkLexicalExcerptsSnapshotPostgres(t *testing.T) {
 	cfg.Tracer = renditionQueryStart(func(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) {
 		if strings.Contains(data.SQL, "ts_headline(") {
 			once.Do(func() {
-				writeErr = s.RecordExtraction(ctx, ExtractionResult{BlobHash: alpha.BlobHash, Extractor: "synthetic", ExtractorVersion: 2, Status: ExtractionOK, Text: "needle replacement evidence"})
+				writeErr = s.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: alpha.BlobHash, Extractor: "synthetic", ExtractorVersion: 2, Status: processingstore.ExtractionOK, Text: "needle replacement evidence"})
 				changed = true
 			})
 		}
 	})
 	db := stdlib.OpenDB(*cfg)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	reader := &Store{db: db, rootID: s.rootID, vaultID: s.vaultID, postgresSchema: s.postgresSchema}
-	during, truncated, err := reader.SearchExplainedLexicalCandidates(ctx, "needle", 2, SearchOptions{}, true)
+	reader := New(&corestore.Core{DB: db, Root: s.Root, Vault: s.Vault, PostgresSchema: s.PostgresSchema})
+	during, truncated, err := reader.SearchExplainedLexicalCandidates(ctx, "needle", 2, querystore.SearchOptions{}, true)
 	require.NoError(t, err)
 	require.NoError(t, writeErr)
 	require.True(t, changed)
@@ -144,7 +148,7 @@ func checkLexicalExcerptsSnapshotPostgres(t *testing.T) {
 	require.Contains(t, during[0].Excerpt, "old evidence")
 	require.Equal(t, "beta.txt", during[1].Node.Name)
 	require.Contains(t, during[1].Excerpt, "beta evidence")
-	after, _, err := s.SearchExplainedLexicalCandidates(ctx, "needle", 2, SearchOptions{}, true)
+	after, _, err := s.SearchExplainedLexicalCandidates(ctx, "needle", 2, querystore.SearchOptions{}, true)
 	require.NoError(t, err)
 	require.Len(t, after, 2)
 	require.Contains(t, after[0].Excerpt, "replacement evidence")
@@ -180,11 +184,11 @@ func checkLexicalExcerptsMarkStoredWordsPostgres(t *testing.T) {
 	} {
 		name := fmt.Sprintf("excerpt-%d.txt", i)
 		node := mustFile(t, s, s.RootID(), name, testSHA256([]byte(name)), 1, "text/plain")
-		require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: node.BlobHash,
-			Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: test.text}))
+		require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: node.BlobHash,
+			Extractor: "synthetic", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: test.text}))
 		var rowID int64
-		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT id FROM extracted_text WHERE blob_hash=$1`, node.BlobHash).Scan(&rowID))
-		excerpts, err := postgresContentExcerpts(ctx, s.db, test.query, "", []int64{rowID})
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT id FROM extracted_text WHERE blob_hash=$1`, node.BlobHash).Scan(&rowID))
+		excerpts, err := querystore.PostgresContentExcerpts(ctx, s.DB, test.query, "", []int64{rowID})
 		require.NoError(t, err, test.name)
 		require.Len(t, excerpts, 1, test.name)
 		for _, marked := range test.marked {

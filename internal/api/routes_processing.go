@@ -20,8 +20,11 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/kit/embedlocal"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/vectorindex"
@@ -831,7 +834,7 @@ func processingDetail(err error, detail string) string {
 	if failure, ok := errors.AsType[*processing.RuntimeUnavailableError](err); ok {
 		return detail + ": " + failure.Cause.Error()
 	}
-	if failed, ok := errors.AsType[*store.RenditionJobFailedError](err); ok && failed.CharacterLimit > 0 {
+	if failed, ok := errors.AsType[*processingstore.RenditionJobFailedError](err); ok && failed.CharacterLimit > 0 {
 		return processing.CharacterLimitMessage(failed.Characters, failed.CharacterLimit) +
 			"; then try again: in the web app, reopen it first (run docbank web, or sign in again if you use an API key); elsewhere, make a new plan first"
 	}
@@ -840,7 +843,7 @@ func processingDetail(err error, detail string) string {
 
 // withFailureSizes adds a stored failure's sizes, since a refused start has no job status to carry them.
 func withFailureSizes(err error, problem *Error) *Error {
-	if failed, ok := errors.AsType[*store.RenditionJobFailedError](err); ok {
+	if failed, ok := errors.AsType[*processingstore.RenditionJobFailedError](err); ok {
 		problem.FailureCharacters, problem.FailureCharacterLimit = failed.Characters, failed.CharacterLimit
 	}
 	return problem
@@ -903,15 +906,15 @@ func fromProcessingError(err error) error {
 		{processing.ErrSemanticUnavailable, http.StatusUnprocessableEntity, "semantic_unavailable", "search by meaning is off or not set up for this profile"},
 		{processing.ErrRerankingUnavailable, http.StatusUnprocessableEntity, "reranking_unavailable", "reranking is not configured"},
 		{retrieval.ErrRerankingFailed, http.StatusBadGateway, "reranking_failed", "document reranking failed"},
-		{store.ErrVectorIndexSourceStale, http.StatusConflict, "stale_index", "vector index source changed"},
-		{store.ErrVectorIndexBackendUnavailable, http.StatusConflict, "vector_backend_unavailable", "Semantic search requires pgvector 0.8.0 or later in PostgreSQL. Install pgvector, grant the application login USAGE on the pgvector extension schema if it is in a custom schema, and rerun owner setup and runtime grants."},
-		{store.ErrVectorIndexUnavailable, http.StatusConflict, "index_unavailable", "The search index needs building."},
+		{processingstore.ErrVectorIndexSourceStale, http.StatusConflict, "stale_index", "vector index source changed"},
+		{processingstore.ErrVectorIndexBackendUnavailable, http.StatusConflict, "vector_backend_unavailable", "Semantic search requires pgvector 0.8.0 or later in PostgreSQL. Install pgvector, grant the application login USAGE on the pgvector extension schema if it is in a custom schema, and rerun owner setup and runtime grants."},
+		{processingstore.ErrVectorIndexUnavailable, http.StatusConflict, "index_unavailable", "The search index needs building."},
 		{store.ErrInvalidSupersession, http.StatusUnprocessableEntity, "invalid_supersession", "document validity input or authority is invalid"},
-		{store.ErrInvalidProcessingSourceFence, http.StatusUnprocessableEntity, "validation", "source fence request is invalid"},
-		{store.ErrProcessingSourceFenceStaleVersion, http.StatusConflict, "stale_version", "content version is not current and live"},
-		{store.ErrProcessingConsentRequired, http.StatusPreconditionRequired, "processing_consent_required", "processing consent is required"},
-		{store.ErrProcessingConsentExpired, http.StatusPreconditionFailed, "processing_consent_expired", "processing consent has expired"},
-		{store.ErrProcessingConsentRevoked, http.StatusPreconditionFailed, "processing_consent_revoked", "processing consent has been revoked"},
+		{processingstore.ErrInvalidProcessingSourceFence, http.StatusUnprocessableEntity, "validation", "source fence request is invalid"},
+		{processingstore.ErrProcessingSourceFenceStaleVersion, http.StatusConflict, "stale_version", "content version is not current and live"},
+		{processingstore.ErrProcessingConsentRequired, http.StatusPreconditionRequired, "processing_consent_required", "processing consent is required"},
+		{processingstore.ErrProcessingConsentExpired, http.StatusPreconditionFailed, "processing_consent_expired", "processing consent has expired"},
+		{processingstore.ErrProcessingConsentRevoked, http.StatusPreconditionFailed, "processing_consent_revoked", "processing consent has been revoked"},
 		{processing.ErrConsentRequired, http.StatusPreconditionRequired, "processing_consent_required", "processing consent is required"},
 		{processing.ErrInvalidRenditionWindow, http.StatusRequestedRangeNotSatisfiable, "invalid_rendition_window", "rendition text window is invalid"},
 		{processing.ErrInvalidRenditionEncoding, http.StatusUnprocessableEntity, "invalid_rendition_encoding", "rendition text is not valid UTF-8"},
@@ -921,13 +924,13 @@ func fromProcessingError(err error) error {
 			return withFailureSizes(err, NewError(item.status, item.code, detailPrefix+processingDetail(err, item.detail)))
 		}
 	}
-	if scopeError, ok := errors.AsType[*store.ProcessingSourceFenceScopeError](err); ok {
+	if scopeError, ok := errors.AsType[*processingstore.ProcessingSourceFenceScopeError](err); ok {
 		result := NewError(http.StatusUnprocessableEntity, "scope_too_large",
 			detailPrefix+"source scope exceeds 4096 current live content versions; narrow the source scope")
 		result.ObservedScopeCount = scopeError.ObservedScopeCount
 		return result
 	}
-	if errors.Is(err, store.ErrNotDir) || errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrVersionNodeMismatch) || errors.Is(err, store.ErrSearchQueryRequired) {
+	if errors.Is(err, corestore.ErrNotDir) || errors.Is(err, corestore.ErrNotFound) || errors.Is(err, corestore.ErrVersionNodeMismatch) || errors.Is(err, querystore.ErrSearchQueryRequired) {
 		return FromStoreError(err)
 	}
 	return NewError(http.StatusInternalServerError, "processing_failed", detailPrefix+"document processing failed")
@@ -937,7 +940,7 @@ func resolveDocumentSourceFence(ctx context.Context, service *processing.Service
 	if service == nil {
 		return DocumentSourceFenceResolution{}, processingUnavailable()
 	}
-	var filters *store.SearchOptions
+	var filters *querystore.SearchOptions
 	if input.Filters != nil {
 		options := searchFilterOptions(input.Filters)
 		filters = &options
@@ -973,7 +976,7 @@ func searchDocuments(ctx context.Context, service *processing.Service, input Doc
 	if service == nil {
 		return DocumentSearchReport{}, processingUnavailable()
 	}
-	var allLive *store.SearchOptions
+	var allLive *querystore.SearchOptions
 	if input.Scope != nil {
 		options := searchFilterOptions(input.Scope.Filters)
 		allLive = &options
@@ -992,11 +995,11 @@ func searchDocuments(ctx context.Context, service *processing.Service, input Doc
 	return fromDocumentSearchReport(report, input.Explain), nil
 }
 
-func searchFilterOptions(filters *DocumentSourceFenceFilters) store.SearchOptions {
+func searchFilterOptions(filters *DocumentSourceFenceFilters) querystore.SearchOptions {
 	if filters == nil {
-		return store.SearchOptions{}
+		return querystore.SearchOptions{}
 	}
-	return store.SearchOptions{SourcePresent: filters.SourcePresent, TagID: filters.TagID,
+	return querystore.SearchOptions{SourcePresent: filters.SourcePresent, TagID: filters.TagID,
 		MIMEType: filters.MIMEType, UnderNodeID: filters.UnderNodeID, UnderPath: filters.UnderPath,
 		ModifiedSince: filters.ModifiedSince, ModifiedBefore: filters.ModifiedBefore}
 }

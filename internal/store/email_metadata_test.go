@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestEmailMetadataRoundTripAndTamper(t *testing.T) {
@@ -49,7 +50,7 @@ func TestEmailMetadataRoundTripAndTamper(t *testing.T) {
 			require.Equal(t, []int{0, 0, 0, 0, 0, 0}, emailTableCounts(t, target))
 		})
 	}
-	mustExec(t, s.db, `UPDATE email_generations SET checksum=?`, fakeHash("e2"))
+	mustExec(t, s.DB, `UPDATE email_generations SET checksum=?`, fakeHash("e2"))
 	require.Error(t, s.ValidateMetadata(t.Context()))
 	require.Error(t, s.ExportMetadata(t.Context(), &bytes.Buffer{}))
 }
@@ -61,9 +62,9 @@ func TestEmailMetadataValidatesUnattachedGeneration(t *testing.T) {
 	_, err := s.PublishEmailGeneration(t.Context(), f.publication)
 	require.NoError(t, err)
 	for _, table := range []string{"email_heads", "email_body_results", "email_attachments"} {
-		mustExec(t, s.db, "DELETE FROM "+table)
+		mustExec(t, s.DB, "DELETE FROM "+table)
 	}
 	require.NoError(t, s.ValidateMetadata(t.Context()))
-	mustExec(t, s.db, `UPDATE email_generations SET checksum=?`, fakeHash("e2"))
-	require.ErrorIs(t, s.ValidateMetadata(t.Context()), ErrEmailCorrupt)
+	mustExec(t, s.DB, `UPDATE email_generations SET checksum=?`, fakeHash("e2"))
+	require.ErrorIs(t, s.ValidateMetadata(t.Context()), processingstore.ErrEmailCorrupt)
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -17,11 +18,11 @@ func TestDirectoryChildrenPageUsesLiveChildIndex(t *testing.T) {
 	for _, driver := range walkTestDrivers() {
 		t.Run(driver.name, func(t *testing.T) {
 			s := newTestStoreWithDriver(t, driver.driver)
-			plan := explainQueryPlan(t, s, directoryChildrenPageIDsSQL, s.RootID(), 1000, 0)
+			plan := explainQueryPlan(t, s, corestore.DirectoryChildrenPageIDsSQL, s.RootID(), 1000, 0)
 			assert.Contains(t, plan, "USING COVERING INDEX nodes_live_children")
 			assert.NotContains(t, plan, "TEMP B-TREE")
 
-			plan = explainQueryPlan(t, s, directoryChildrenCountSQL, s.RootID())
+			plan = explainQueryPlan(t, s, corestore.DirectoryChildrenCountSQL, s.RootID())
 			// SQLite 3.55 can count live children from the partial sibling-name
 			// index instead of nodes_live_children. Both are covering lookups.
 			assert.True(t,
@@ -41,10 +42,10 @@ func TestNodeViewPinsNodeAndPathAcrossConcurrentTrash(t *testing.T) {
 
 	trashStarted := make(chan struct{})
 	trashed := make(chan error, 1)
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
-	snapshot, err := nodeByIDTx(t.Context(), tx, node.ID)
+	snapshot, err := corestore.NodeByIDTx(t.Context(), tx, node.ID)
 	require.NoError(t, err)
 
 	go func() {
@@ -53,7 +54,7 @@ func TestNodeViewPinsNodeAndPathAcrossConcurrentTrash(t *testing.T) {
 		trashed <- trashErr
 	}()
 	<-trashStarted
-	view, err := nodeViewForNode(ctx, tx, snapshot)
+	view, err := corestore.NodeViewForNode(ctx, tx, snapshot)
 	require.NoError(t, err)
 	assert.Nil(t, view.Node.TrashedAt)
 	assert.Equal(t, "/archive/records", view.Path)
@@ -86,7 +87,7 @@ func TestMkdirAndLookup(t *testing.T) {
 	assert.Equal(t, s.RootID(), root.ID)
 
 	_, err := s.NodeByPath(ctx, "/nope")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	p, err := s.Path(ctx, docs.ID)
 	require.NoError(t, err)
@@ -106,7 +107,7 @@ func TestChildByNameNormalizesAndExcludesTrash(t *testing.T) {
 	trashed := mustFile(t, s, s.RootID(), "old.txt", fakeHash("child-trash"), 1, "text/plain")
 	mustTrash(t, s, trashed.ID, trashed.Revision)
 	_, err = s.ChildByName(ctx, s.RootID(), "old.txt")
-	assert.ErrorIs(t, err, ErrNotFound)
+	assert.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestPathOnMissingNodeReturnsNotFound(t *testing.T) {
@@ -115,7 +116,7 @@ func TestPathOnMissingNodeReturnsNotFound(t *testing.T) {
 	ctx := t.Context()
 
 	_, err := s.Path(ctx, 99999)
-	assert.ErrorIs(t, err, ErrNotFound)
+	assert.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestMkdirRejectsCollisionAndBadNames(t *testing.T) {
@@ -125,7 +126,7 @@ func TestMkdirRejectsCollisionAndBadNames(t *testing.T) {
 
 	mustDir(t, s, s.RootID(), "docs")
 	_, err := s.Mkdir(ctx, s.RootID(), "docs")
-	require.ErrorIs(t, err, ErrExists)
+	require.ErrorIs(t, err, corestore.ErrExists)
 	_, err = s.Mkdir(ctx, s.RootID(), "a/b")
 	require.ErrorIs(t, err, vaultrecord.ErrInvalidName)
 }
@@ -146,11 +147,11 @@ func TestMkdirPathCreatesOneExactDirectory(t *testing.T) {
 	assert.Equal(t, created.ID, resolved.ID)
 
 	_, _, err = s.MkdirPath(ctx, "/Projects/Reports")
-	require.ErrorIs(t, err, ErrExists)
+	require.ErrorIs(t, err, corestore.ErrExists)
 	_, _, err = s.MkdirPath(ctx, "/Missing/Reports")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, _, err = s.MkdirPath(ctx, "/")
-	require.ErrorIs(t, err, ErrExists)
+	require.ErrorIs(t, err, corestore.ErrExists)
 	_, _, err = s.MkdirPath(ctx, "Projects/Relative")
 	require.ErrorIs(t, err, vaultrecord.ErrInvalidName)
 	_, _, err = s.MkdirPath(ctx, "/Projects/../Reports")
@@ -163,7 +164,7 @@ func TestMkdirPathRejectsFileParent(t *testing.T) {
 	mustFile(t, s, s.RootID(), "document.txt", fakeHash("mkdir-parent"), 1, "text/plain")
 
 	_, _, err := s.MkdirPath(t.Context(), "/document.txt/child")
-	require.ErrorIs(t, err, ErrNotDir)
+	require.ErrorIs(t, err, corestore.ErrNotDir)
 }
 
 func TestMkdirBumpsParentRevision(t *testing.T) {
@@ -257,7 +258,7 @@ func TestChildrenPageBoundsResultsAndPreservesTotal(t *testing.T) {
 	}
 	mustDir(t, s, s.RootID(), "outside")
 	deleted := mustDir(t, s, dir.ID, "deleted")
-	mustTrash(t, s, deleted.ID, UnconditionalRev)
+	mustTrash(t, s, deleted.ID, corestore.UnconditionalRev)
 
 	first, total, err := s.ChildrenPage(ctx, dir.ID, 3, 0)
 	require.NoError(t, err)
@@ -282,9 +283,9 @@ func TestChildrenPageBoundsResultsAndPreservesTotal(t *testing.T) {
 	assert.Empty(t, empty)
 
 	_, _, err = s.ChildrenPage(ctx, first[2].ID, 3, 0)
-	require.ErrorIs(t, err, ErrNotDir)
+	require.ErrorIs(t, err, corestore.ErrNotDir)
 	_, _, err = s.ChildrenPage(ctx, 1<<62, 3, 0)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, _, err = s.ChildrenPage(ctx, s.RootID(), 0, 0)
 	require.Error(t, err)
 	_, _, err = s.ChildrenPage(ctx, s.RootID(), 3, -1)

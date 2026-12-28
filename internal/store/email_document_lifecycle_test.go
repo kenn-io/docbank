@@ -9,6 +9,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestEmailDocumentsMetadataRoundTripAndTamper(t *testing.T) {
@@ -38,7 +41,7 @@ func TestEmailDocumentsMetadataRoundTripAndTamper(t *testing.T) {
 				if !bytes.Contains(line, []byte(`"type":"email_document_publication"`)) {
 					continue
 				}
-				var record metadataEmailDocumentPublication
+				var record peoplestore.MetadataEmailDocumentPublication
 				require.NoError(t, json.Unmarshal(line, &record))
 				switch mutation {
 				case "child":
@@ -61,7 +64,7 @@ func TestEmailDocumentsMetadataRoundTripAndTamper(t *testing.T) {
 			target := newTestStore(t)
 			require.Error(t, target.ImportMetadata(t.Context(), bytes.NewReader(bytes.Join(lines, []byte("\n")))))
 			var count int
-			require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT count(*) FROM email_document_publications`).Scan(&count))
+			require.NoError(t, target.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM email_document_publications`).Scan(&count))
 			require.Zero(t, count)
 		})
 	}
@@ -114,7 +117,7 @@ func checkEmailDocumentsRetainReferencesAcrossTrashReprocessPruneAndPurge(t *tes
 	receipt, err := s.PublishEmailDocuments(t.Context(), attachmentRequest(t, s, view, "retained"))
 	require.NoError(t, err)
 	child := receipt.Relations[0].Child
-	trashed := mustTrash(t, s, view.Version.NodeID, UnconditionalRev)
+	trashed := mustTrash(t, s, view.Version.NodeID, corestore.UnconditionalRev)
 	node := mustNode(t, s, child.NodeID)
 	require.Nil(t, node.TrashedAt)
 	empty, err := s.TrashEmpty(t.Context(), 0, true)
@@ -131,23 +134,23 @@ func checkEmailDocumentsRetainReferencesAcrossTrashReprocessPruneAndPurge(t *tes
 	newer, err := s.PublishEmailGeneration(t.Context(), pub)
 	require.NoError(t, err)
 	require.NotEqual(t, view.Generation.ID, newer.Generation.ID)
-	head, _ := mustReplace(t, s, view.Version.NodeID, UnconditionalRev, fakeHash("dd"), 3, "message/rfc822")
+	head, _ := mustReplace(t, s, view.Version.NodeID, corestore.UnconditionalRev, fakeHash("dd"), 3, "message/rfc822")
 	_, err = s.PruneContentVersions(t.Context(), head.ID, head.Revision, VersionPruneSelector{VersionIDs: []string{view.Version.ID}}, true)
-	require.ErrorIs(t, err, ErrEmailDocumentConflict)
+	require.ErrorIs(t, err, processingstore.ErrEmailDocumentConflict)
 	require.ErrorContains(t, err, receipt.OperationID)
-	_, err = s.PurgeDerivatives(t.Context(), PurgeRequest{ContentVersionIDs: []string{view.Version.ID}})
-	require.ErrorIs(t, err, ErrEmailDocumentConflict)
+	_, err = s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{ContentVersionIDs: []string{view.Version.ID}})
+	require.ErrorIs(t, err, processingstore.ErrEmailDocumentConflict)
 	page, err := s.EmailDocumentRelations(t.Context(), document.EmailDocumentRelationQuery{ChildVersionID: child.VersionID})
 	require.NoError(t, err)
 	require.Equal(t, view.Generation.ID, page.Items[0].Relation.GenerationID)
 	require.Equal(t, view.Version.ID, page.Items[0].Relation.Parent.VersionID)
-	childHead, _ := mustReplace(t, s, child.NodeID, UnconditionalRev, fakeHash("de"), 4, "text/plain")
+	childHead, _ := mustReplace(t, s, child.NodeID, corestore.UnconditionalRev, fakeHash("de"), 4, "text/plain")
 	_, err = s.PruneContentVersions(t.Context(), childHead.ID, childHead.Revision, VersionPruneSelector{VersionIDs: []string{child.VersionID}}, true)
-	require.ErrorIs(t, err, ErrEmailDocumentConflict)
+	require.ErrorIs(t, err, processingstore.ErrEmailDocumentConflict)
 	require.ErrorContains(t, err, receipt.OperationID)
-	require.ErrorIs(t, s.RemoveEmailDocumentPublication(t.Context(), receipt.OperationID, fakeHash("ab")), ErrEmailDocumentConflict)
+	require.ErrorIs(t, s.RemoveEmailDocumentPublication(t.Context(), receipt.OperationID, fakeHash("ab")), processingstore.ErrEmailDocumentConflict)
 	require.NoError(t, s.RemoveEmailDocumentPublication(t.Context(), receipt.OperationID, receipt.RequestDigest))
-	_, err = s.PurgeDerivatives(t.Context(), PurgeRequest{ContentVersionIDs: []string{view.Version.ID}})
+	_, err = s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{ContentVersionIDs: []string{view.Version.ID}})
 	require.NoError(t, err)
 	mustVersion(t, s, child.VersionID)
 	mustTrash(t, s, head.ID, head.Revision)
@@ -155,7 +158,7 @@ func checkEmailDocumentsRetainReferencesAcrossTrashReprocessPruneAndPurge(t *tes
 	require.NoError(t, err)
 	require.EqualValues(t, 1, empty.Deleted)
 	_, err = s.NodeByID(t.Context(), head.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	node = mustNode(t, s, child.NodeID)
 	require.Nil(t, node.TrashedAt)
 
@@ -199,19 +202,19 @@ func checkEmailDocumentsConcurrentReplayBoundedPagesAndRollback(t *testing.T, op
 	require.NotEqual(t, first.Items[0].Relation.OperationID, last.Items[0].Relation.OperationID)
 	query.Limit = 251
 	_, err = s.EmailDocumentRelations(t.Context(), query)
-	require.ErrorIs(t, err, ErrInvalidEmailDocumentRequest)
-	if s.postgresSchema != "" {
+	require.ErrorIs(t, err, peoplestore.ErrInvalidEmailDocumentRequest)
+	if s.PostgresSchema != "" {
 		return
 	} // PostgreSQL late-write failure has its own grant fixture.
 	// Fail only after the ordinary child was inserted: all audit, node, version,
 	// queue and relation writes must roll back with the failed receipt.
-	mustExec(t, s.db, `CREATE TRIGGER fail_email_documents BEFORE INSERT ON email_document_publications BEGIN SELECT RAISE(ABORT,'synthetic receipt failure'); END`)
+	mustExec(t, s.DB, `CREATE TRIGGER fail_email_documents BEFORE INSERT ON email_document_publications BEGIN SELECT RAISE(ABORT,'synthetic receipt failure'); END`)
 	var before, after int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM nodes`).Scan(&before))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM nodes`).Scan(&before))
 	next = attachmentRequest(t, s, view, "rollback")
 	_, err = s.PublishEmailDocuments(t.Context(), next)
 	require.ErrorContains(t, err, "synthetic receipt failure")
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM nodes`).Scan(&after))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM nodes`).Scan(&after))
 	require.Equal(t, before, after)
 	checkRetentionMetadata(t, s)
 }

@@ -10,9 +10,13 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
-func discoveryFile(t *testing.T, s *Store, parent int64, name string) Node {
+func discoveryFile(t *testing.T, s *Store, parent int64, name string) corestore.Node {
 	t.Helper()
 	n := mustFile(t, s, parent, name, fakeHash("ad"), 4, "application/pdf")
 	return n
@@ -25,10 +29,10 @@ func TestSearchDiscoveryPrecedence(t *testing.T) {
 	name := discoveryFile(t, s, s.RootID(), "invocie.pdf")
 	content := mustFile(t, s, s.RootID(), "memo.txt", fakeHash("bc"), 4, "text/plain")
 	typo := discoveryFile(t, s, s.RootID(), "invoice.pdf")
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: content.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "invocie"}))
-	ordinary, oldTruncated, err := s.SearchPageWithOptions(ctx, "invocie", 20, SearchOptions{})
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: content.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "invocie"}))
+	ordinary, oldTruncated, err := s.SearchPageWithOptions(ctx, "invocie", 20, querystore.SearchOptions{})
 	require.NoError(t, err)
-	hits, truncated, receipt, err := discoverUnbudgeted(t, s, "invocie", 20, SearchOptions{})
+	hits, truncated, receipt, err := discoverUnbudgeted(t, s, "invocie", 20, querystore.SearchOptions{})
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, len(hits), len(ordinary))
 	require.Equal(t, ordinary, hits[:len(ordinary)])
@@ -45,13 +49,13 @@ func TestSearchDiscoveryPrecedence(t *testing.T) {
 	}
 	require.True(t, seen[typo.ID])
 	for _, limit := range []int{1, 2} {
-		ordinary, tr, err := s.SearchPageWithOptions(ctx, "invocie", limit, SearchOptions{})
+		ordinary, tr, err := s.SearchPageWithOptions(ctx, "invocie", limit, querystore.SearchOptions{})
 		require.NoError(t, err)
-		hits, gotTr, r, err := discoverUnbudgeted(t, s, "invocie", limit, SearchOptions{})
+		hits, gotTr, r, err := discoverUnbudgeted(t, s, "invocie", limit, querystore.SearchOptions{})
 		require.NoError(t, err)
 		require.Equal(t, ordinary, hits)
 		require.Equal(t, tr, gotTr)
-		require.Equal(t, FuzzyReceipt{"not_run", []string{"result_limit"}}, r)
+		require.Equal(t, querystore.FuzzyReceipt{Status: "not_run", Reasons: []string{"result_limit"}}, r)
 	}
 }
 
@@ -63,17 +67,17 @@ func TestSearchDiscoverySupplementalAndPaths(t *testing.T) {
 	cases := mustDir(t, s, nested.ID, "cases")
 	acme := mustDir(t, s, cases.ID, "acme")
 	target := discoveryFile(t, s, acme.ID, "invoice.pdf")
-	hits, _, receipt, err := discoverUnbudgeted(t, s, `"invocie"`, 20, SearchOptions{})
+	hits, _, receipt, err := discoverUnbudgeted(t, s, `"invocie"`, 20, querystore.SearchOptions{})
 	require.NoError(t, err)
 	require.Empty(t, hits)
 	require.Equal(t, "not_run", receipt.Status)
-	hits, _, receipt, err = discoverUnbudgeted(t, s, `"invocie`, 20, SearchOptions{})
+	hits, _, receipt, err = discoverUnbudgeted(t, s, `"invocie`, 20, querystore.SearchOptions{})
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
 	require.Equal(t, target.ID, hits[0].Node.ID)
 	require.Equal(t, "complete", receipt.Status)
 	for _, query := range []string{"invocie", "cases/acme/invocie", "caess/acme/invoice"} {
-		hits, tr, r, err := discoverUnbudgeted(t, s, query, 20, SearchOptions{})
+		hits, tr, r, err := discoverUnbudgeted(t, s, query, 20, querystore.SearchOptions{})
 		require.NoError(t, err)
 		require.False(t, tr)
 		require.Equal(t, "complete", r.Status)
@@ -87,41 +91,41 @@ func TestSearchDiscoverySupplementalAndPaths(t *testing.T) {
 		require.Equal(t, source, hits[0].Match)
 	}
 	for _, query := range []string{"/cases/acme/invoice", "caess/acme/invocie"} {
-		h, _, _, err := discoverUnbudgeted(t, s, query, 20, SearchOptions{})
+		h, _, _, err := discoverUnbudgeted(t, s, query, 20, querystore.SearchOptions{})
 		require.NoError(t, err)
 		require.Empty(t, h)
 	}
 	// Ineligible supplemental queries must still preserve ordinary hits.
 	for _, query := range []string{"inv", "資料"} {
-		ordinary, ordinaryTruncated, err := s.SearchPageWithOptions(ctx, query, 20, SearchOptions{})
+		ordinary, ordinaryTruncated, err := s.SearchPageWithOptions(ctx, query, 20, querystore.SearchOptions{})
 		require.NoError(t, err)
 		require.NotEmpty(t, ordinary)
-		hits, truncated, receipt, err := discoverUnbudgeted(t, s, query, 20, SearchOptions{})
+		hits, truncated, receipt, err := discoverUnbudgeted(t, s, query, 20, querystore.SearchOptions{})
 		require.NoError(t, err)
 		require.Equal(t, ordinary, hits)
 		require.Equal(t, ordinaryTruncated, truncated)
-		require.Equal(t, FuzzyReceipt{"not_run", []string{"query_ineligible"}}, receipt)
+		require.Equal(t, querystore.FuzzyReceipt{Status: "not_run", Reasons: []string{"query_ineligible"}}, receipt)
 	}
-	_, _, r, err := discoverUnbudgeted(t, s, "ab", 20, SearchOptions{})
+	_, _, r, err := discoverUnbudgeted(t, s, "ab", 20, querystore.SearchOptions{})
 	require.NoError(t, err)
-	require.Equal(t, FuzzyReceipt{"not_run", []string{"query_ineligible"}}, r)
-	blank, _, _, err := discoverUnbudgeted(t, s, " ", 20, SearchOptions{})
-	require.ErrorIs(t, err, ErrFuzzyQuery)
+	require.Equal(t, querystore.FuzzyReceipt{Status: "not_run", Reasons: []string{"query_ineligible"}}, r)
+	blank, _, _, err := discoverUnbudgeted(t, s, " ", 20, querystore.SearchOptions{})
+	require.ErrorIs(t, err, querystore.ErrFuzzyQuery)
 	require.Nil(t, blank)
 	// Text outside the supplemental syntax keeps ordinary search working.
 	for _, query := range []string{"acme/", "acme//", "../acme"} {
-		ordinary, _, err := s.SearchPageWithOptions(ctx, query, 20, SearchOptions{})
+		ordinary, _, err := s.SearchPageWithOptions(ctx, query, 20, querystore.SearchOptions{})
 		require.NoError(t, err)
 		require.NotEmpty(t, ordinary, query)
-		hits, _, receipt, err := discoverUnbudgeted(t, s, query, 20, SearchOptions{})
+		hits, _, receipt, err := discoverUnbudgeted(t, s, query, 20, querystore.SearchOptions{})
 		require.NoError(t, err)
 		require.Equal(t, ordinary, hits)
-		require.Equal(t, FuzzyReceipt{"not_run", []string{"query_ineligible"}}, receipt)
+		require.Equal(t, querystore.FuzzyReceipt{Status: "not_run", Reasons: []string{"query_ineligible"}}, receipt)
 	}
 }
 
 // The FTS anchor is only a safe candidate superset when SQLite splits every
-// matcher-comparable name into the same words as fuzzyWords.
+// matcher-comparable name into the same words as FuzzyWords.
 func TestFuzzyComparableNamesMatchFTSTokens(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
@@ -135,10 +139,10 @@ func TestFuzzyComparableNamesMatchFTSTokens(t *testing.T) {
 	for _, name := range names {
 		ids[discoveryFile(t, s, s.RootID(), name).ID] = name
 	}
-	_, err := s.writeDB.ExecContext(ctx,
+	_, err := s.WriteDB.ExecContext(ctx,
 		`CREATE VIRTUAL TABLE temp.nodes_fts_terms USING fts5vocab(main, nodes_fts, instance)`)
 	require.NoError(t, err)
-	rows, err := s.writeDB.QueryContext(ctx,
+	rows, err := s.WriteDB.QueryContext(ctx,
 		`SELECT doc, term FROM temp.nodes_fts_terms ORDER BY doc, offset`)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
@@ -152,9 +156,9 @@ func TestFuzzyComparableNamesMatchFTSTokens(t *testing.T) {
 	require.NoError(t, rows.Err())
 	compared := 0
 	for id, name := range ids {
-		if fuzzyComparable(name) {
+		if querystore.FuzzyComparable(name) {
 			compared++
-			require.Equal(t, fuzzyWords(name), terms[id], name)
+			require.Equal(t, querystore.FuzzyWords(name), terms[id], name)
 		}
 	}
 	require.Equal(t, 5, compared)
@@ -164,7 +168,7 @@ func TestSearchDiscoveryNonASCIISeparators(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	screenshot := discoveryFile(t, s, s.RootID(), "Screenshot 2026-01-01 at 10.00.00\u202fAM.png")
-	hits, _, receipt, err := discoverUnbudgeted(t, s, "screnshot", 20, SearchOptions{})
+	hits, _, receipt, err := discoverUnbudgeted(t, s, "screnshot", 20, querystore.SearchOptions{})
 	require.NoError(t, err)
 	require.Equal(t, "complete", receipt.Status)
 	require.Len(t, hits, 1)
@@ -180,7 +184,7 @@ func TestSearchDiscoveryScopeAndSnapshot(t *testing.T) {
 	discoveryFile(t, s, s.RootID(), "invoice-other.pdf")
 	tag := mustTag(t, s, "reviewed")
 	mustAssignTag(t, s, tag.ID, target.ID, target.Revision)
-	opts := SearchOptions{UnderNodeID: scope.ID, TagID: tag.ID, MIMEType: "APPLICATION/PDF", ModifiedSince: target.ModifiedAt, ModifiedBefore: time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano), ContentVersionIDs: []string{target.CurrentVersionID}}
+	opts := querystore.SearchOptions{UnderNodeID: scope.ID, TagID: tag.ID, MIMEType: "APPLICATION/PDF", ModifiedSince: target.ModifiedAt, ModifiedBefore: time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano), ContentVersionIDs: []string{target.CurrentVersionID}}
 	h, _, _, err := discoverUnbudgeted(t, s, "invocie", 20, opts)
 	require.NoError(t, err)
 	require.Len(t, h, 1)
@@ -190,16 +194,16 @@ func TestSearchDiscoveryScopeAndSnapshot(t *testing.T) {
 	h, _, _, err = discoverUnbudgeted(t, s, "invocie", 20, opts)
 	require.NoError(t, err)
 	require.Empty(t, h)
-	h, _, _, err = discoverUnbudgeted(t, s, "invocie", 20, SearchOptions{UnderNodeID: target.ID})
+	h, _, _, err = discoverUnbudgeted(t, s, "invocie", 20, querystore.SearchOptions{UnderNodeID: target.ID})
 	require.Nil(t, h)
-	require.ErrorIs(t, err, ErrNotDir)
+	require.ErrorIs(t, err, corestore.ErrNotDir)
 	// Establish the supplemental transaction, mutate via the real writer, then
 	// let candidate selection and paths finish inside the existing snapshot.
-	deps := s.discoveryDependencies()
+	deps := s.DiscoveryDependencies()
 	// The injected writer proves snapshot isolation, not deadline performance.
-	deps.budget = context.WithCancel
-	deps.normalize = func(child context.Context, q rowQuerier, o SearchOptions) (SearchOptions, error) {
-		normalized, e := s.normalizeSearchOptionsWithQuerier(child, q, o)
+	deps.Budget = context.WithCancel
+	deps.Normalize = func(child context.Context, q corestore.RowQuerier, o querystore.SearchOptions) (querystore.SearchOptions, error) {
+		normalized, e := s.NormalizeSearchOptionsWithQuerier(child, q, o)
 		if e != nil {
 			return normalized, e
 		}
@@ -211,16 +215,16 @@ func TestSearchDiscoveryScopeAndSnapshot(t *testing.T) {
 		require.NoError(t, e)
 		return normalized, nil
 	}
-	h, _, _, err = s.searchDiscoveryPage(ctx, "invocie", 20, SearchOptions{UnderNodeID: scope.ID}, deps)
+	h, _, _, err = s.DiscoverySearchPage(ctx, "invocie", 20, querystore.SearchOptions{UnderNodeID: scope.ID}, deps)
 	require.NoError(t, err)
 	require.Len(t, h, 1)
 	require.Equal(t, "/cases/invoice.pdf", h[0].Path)
-	h, _, _, err = discoverUnbudgeted(t, s, "invocie", 20, SearchOptions{UnderNodeID: scope.ID})
+	h, _, _, err = discoverUnbudgeted(t, s, "invocie", 20, querystore.SearchOptions{UnderNodeID: scope.ID})
 	require.NoError(t, err)
 	require.Equal(t, "/renamed/invoice.pdf", h[0].Path)
 	current := mustNode(t, s, target.ID)
 	mustTrash(t, s, target.ID, current.Revision)
-	h, _, _, err = discoverUnbudgeted(t, s, "invocie", 20, SearchOptions{UnderNodeID: scope.ID})
+	h, _, _, err = discoverUnbudgeted(t, s, "invocie", 20, querystore.SearchOptions{UnderNodeID: scope.ID})
 	require.NoError(t, err)
 	require.Empty(t, h)
 }
@@ -237,11 +241,11 @@ func TestSearchDiscoveryCancellation(t *testing.T) {
 			defer cancelParent()
 			discoveryFile(t, s, s.RootID(), "invoice.pdf")
 			discoveryFile(t, s, s.RootID(), "invocie.txt")
-			ordinary, ordinaryTruncated, err := s.SearchPageWithOptions(parent, "invocie", 20, SearchOptions{})
+			ordinary, ordinaryTruncated, err := s.SearchPageWithOptions(parent, "invocie", 20, querystore.SearchOptions{})
 			require.NoError(t, err)
 			require.NotEmpty(t, ordinary, "timeout preservation needs an ordinary hit")
-			deps := s.discoveryDependencies()
-			deps.budget = func(ctx context.Context) (context.Context, context.CancelFunc) {
+			deps := s.DiscoveryDependencies()
+			deps.Budget = func(ctx context.Context) (context.Context, context.CancelFunc) {
 				if phase == "expired" {
 					child, cancel := context.WithDeadline(ctx, time.Time{})
 					require.ErrorIs(t, child.Err(), context.DeadlineExceeded)
@@ -256,34 +260,34 @@ func TestSearchDiscoveryCancellation(t *testing.T) {
 				require.True(t, ok)
 			}
 			if phase != "expired" {
-				deps.beginRead = func(child context.Context) (*sql.Tx, error) {
+				deps.BeginRead = func(child context.Context) (*sql.Tx, error) {
 					check(child)
-					return s.db.BeginTx(child, &sql.TxOptions{ReadOnly: true})
+					return s.DB.BeginTx(child, &sql.TxOptions{ReadOnly: true})
 				}
-				deps.normalize = func(child context.Context, q rowQuerier, o SearchOptions) (SearchOptions, error) {
+				deps.Normalize = func(child context.Context, q corestore.RowQuerier, o querystore.SearchOptions) (querystore.SearchOptions, error) {
 					check(child)
 					if phase == "validation" {
-						return SearchOptions{}, ErrNotDir
+						return querystore.SearchOptions{}, corestore.ErrNotDir
 					}
 					cancelParent()
 					var value int
 					if e := q.QueryRowContext(child, "SELECT 1").Scan(&value); e != nil {
-						return SearchOptions{}, e
+						return querystore.SearchOptions{}, e
 					}
-					return s.normalizeSearchOptionsWithQuerier(child, q, o)
+					return s.NormalizeSearchOptionsWithQuerier(child, q, o)
 				}
 			}
-			h, truncated, r, err := s.searchDiscoveryPage(parent, "invocie", 20, SearchOptions{}, deps)
+			h, truncated, r, err := s.DiscoverySearchPage(parent, "invocie", 20, querystore.SearchOptions{}, deps)
 			switch phase {
 			case "parent":
 				require.ErrorIs(t, err, context.Canceled)
 			case "validation":
-				require.ErrorIs(t, err, ErrNotDir)
+				require.ErrorIs(t, err, corestore.ErrNotDir)
 			default:
 				require.NoError(t, err)
 				require.Equal(t, ordinary, h)
 				require.Equal(t, ordinaryTruncated, truncated)
-				require.Equal(t, FuzzyReceipt{"limited", []string{"time_budget"}}, r)
+				require.Equal(t, querystore.FuzzyReceipt{Status: "limited", Reasons: []string{"time_budget"}}, r)
 			}
 		})
 	}
@@ -299,11 +303,11 @@ func TestSearchDiscoveryRollbackOutcomes(t *testing.T) {
 				defer cancelParent()
 				discoveryFile(t, s, s.RootID(), "invoice.pdf")
 				discoveryFile(t, s, s.RootID(), "invocie.txt")
-				ordinary, ordinaryTruncated, err := s.SearchPageWithOptions(parent, "invocie", 20, SearchOptions{})
+				ordinary, ordinaryTruncated, err := s.SearchPageWithOptions(parent, "invocie", 20, querystore.SearchOptions{})
 				require.NoError(t, err)
 				require.NotEmpty(t, ordinary)
-				deps := s.discoveryDependencies()
-				deps.normalize = func(child context.Context, q rowQuerier, _ SearchOptions) (SearchOptions, error) {
+				deps := s.DiscoveryDependencies()
+				deps.Normalize = func(child context.Context, q corestore.RowQuerier, _ querystore.SearchOptions) (querystore.SearchOptions, error) {
 					switch outcome {
 					case "parent_cancellation":
 						cancelParent()
@@ -320,21 +324,21 @@ func TestSearchDiscoveryRollbackOutcomes(t *testing.T) {
 					txErr := q.QueryRowContext(context.WithoutCancel(parent), "SELECT 1").Scan(&value)
 					require.ErrorIs(t, txErr, sql.ErrTxDone)
 					if outcome == "unrelated_storage" {
-						return SearchOptions{}, ErrNotDir
+						return querystore.SearchOptions{}, corestore.ErrNotDir
 					}
-					return SearchOptions{}, fmt.Errorf("normalizing scope: %w", txErr)
+					return querystore.SearchOptions{}, fmt.Errorf("normalizing scope: %w", txErr)
 				}
-				hits, truncated, receipt, err := s.searchDiscoveryPage(parent, "invocie", 20, SearchOptions{}, deps)
+				hits, truncated, receipt, err := s.DiscoverySearchPage(parent, "invocie", 20, querystore.SearchOptions{}, deps)
 				switch outcome {
 				case "parent_cancellation":
 					require.ErrorIs(t, err, context.Canceled)
 				case "unrelated_storage":
-					require.ErrorIs(t, err, ErrNotDir)
+					require.ErrorIs(t, err, corestore.ErrNotDir)
 				default:
 					require.NoError(t, err)
 					require.Equal(t, ordinary, hits)
 					require.Equal(t, ordinaryTruncated, truncated)
-					require.Equal(t, FuzzyReceipt{Status: "limited", Reasons: []string{"time_budget"}}, receipt)
+					require.Equal(t, querystore.FuzzyReceipt{Status: "limited", Reasons: []string{"time_budget"}}, receipt)
 				}
 			})
 		})
@@ -344,7 +348,7 @@ func TestSearchDiscoveryRollbackOutcomes(t *testing.T) {
 // Direct bounded inserts keep synthetic cap fixtures fast and free of blobs.
 func discoveryNames(t *testing.T, s *Store, parent int64, count int) {
 	t.Helper()
-	tx, err := s.writeDB.BeginTx(t.Context(), nil)
+	tx, err := s.WriteDB.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
 	stmt, err := tx.PrepareContext(t.Context(), `INSERT INTO nodes(parent_id,name,kind,revision,created_at,modified_at) VALUES(?,?,'dir',1,?,?)`)
@@ -361,12 +365,12 @@ func discoveryNames(t *testing.T, s *Store, parent int64, count int) {
 // time_budget receipts. TestSearchDiscoveryCancellation and
 // TestSearchDiscoveryRollbackOutcomes cover the deadline itself.
 func discoverUnbudgeted(
-	t *testing.T, s *Store, query string, limit int, opts SearchOptions,
-) ([]SearchHit, bool, FuzzyReceipt, error) {
+	t *testing.T, s *Store, query string, limit int, opts querystore.SearchOptions,
+) ([]querystore.SearchHit, bool, querystore.FuzzyReceipt, error) {
 	t.Helper()
-	deps := s.discoveryDependencies()
-	deps.budget = context.WithCancel
-	return s.searchDiscoveryPage(t.Context(), query, limit, opts, deps)
+	deps := s.DiscoveryDependencies()
+	deps.Budget = context.WithCancel
+	return s.DiscoverySearchPage(t.Context(), query, limit, opts, deps)
 }
 
 func TestSearchDiscoveryLimits(t *testing.T) {
@@ -374,19 +378,19 @@ func TestSearchDiscoveryLimits(t *testing.T) {
 	t.Run("candidate", func(t *testing.T) {
 		s := newTestStore(t)
 		discoveryNames(t, s, s.RootID(), 2048)
-		h, tr, r, err := discoverUnbudgeted(t, s, "invocie", 1, SearchOptions{})
+		h, tr, r, err := discoverUnbudgeted(t, s, "invocie", 1, querystore.SearchOptions{})
 		require.NoError(t, err)
 		require.Len(t, h, 1)
 		require.True(t, tr)
 		require.Equal(t, "complete", r.Status)
 		discoveryFile(t, s, s.RootID(), "invoice-tail.pdf")
-		_, tr, r, err = discoverUnbudgeted(t, s, "invocie", 1, SearchOptions{})
+		_, tr, r, err = discoverUnbudgeted(t, s, "invocie", 1, querystore.SearchOptions{})
 		require.NoError(t, err)
 		require.True(t, tr)
-		require.Equal(t, FuzzyReceipt{"limited", []string{"candidate_limit"}}, r)
+		require.Equal(t, querystore.FuzzyReceipt{Status: "limited", Reasons: []string{"candidate_limit"}}, r)
 		scoped := mustDir(t, s, s.RootID(), "scoped")
 		target := discoveryFile(t, s, scoped.ID, "invoice.pdf")
-		h, _, r, err = discoverUnbudgeted(t, s, "invocie", 20, SearchOptions{UnderNodeID: scoped.ID})
+		h, _, r, err = discoverUnbudgeted(t, s, "invocie", 20, querystore.SearchOptions{UnderNodeID: scoped.ID})
 		require.NoError(t, err)
 		require.Len(t, h, 1)
 		require.Equal(t, target.ID, h[0].Node.ID)
@@ -396,10 +400,10 @@ func TestSearchDiscoveryLimits(t *testing.T) {
 		s := newTestStore(t)
 		discoveryFile(t, s, s.RootID(), "invoice-"+strings.Repeat("a", 504))
 		discoveryFile(t, s, s.RootID(), "invoice-"+strings.Repeat("a", 505))
-		h, _, r, err := discoverUnbudgeted(t, s, "invocie", 20, SearchOptions{})
+		h, _, r, err := discoverUnbudgeted(t, s, "invocie", 20, querystore.SearchOptions{})
 		require.NoError(t, err)
 		require.Len(t, h, 1)
-		require.Equal(t, FuzzyReceipt{"limited", []string{"name_limit"}}, r)
+		require.Equal(t, querystore.FuzzyReceipt{Status: "limited", Reasons: []string{"name_limit"}}, r)
 	})
 	t.Run("ancestors", func(t *testing.T) {
 		s := newTestStore(t)
@@ -412,10 +416,10 @@ func TestSearchDiscoveryLimits(t *testing.T) {
 			}
 		}
 		discoveryFile(t, s, parent, "invoice-deep.pdf")
-		h, _, r, err := discoverUnbudgeted(t, s, "invocie", 20, SearchOptions{})
+		h, _, r, err := discoverUnbudgeted(t, s, "invocie", 20, querystore.SearchOptions{})
 		require.NoError(t, err)
 		require.Len(t, h, 1)
-		require.Equal(t, FuzzyReceipt{"limited", []string{"path_limit"}}, r)
+		require.Equal(t, querystore.FuzzyReceipt{Status: "limited", Reasons: []string{"path_limit"}}, r)
 		// A path query compares a suffix the bounded walk already resolved, so
 		// a deep candidate is either possibly matching or provably excluded.
 		for _, tc := range []struct {
@@ -425,7 +429,7 @@ func TestSearchDiscoveryLimits(t *testing.T) {
 			{"a63/invocie", "limited"}, {"other/invocie", "complete"},
 			{"/a0/invocie", "complete"}, {"/a63/invocie", "complete"},
 		} {
-			h, _, r, err := discoverUnbudgeted(t, s, tc.query, 20, SearchOptions{})
+			h, _, r, err := discoverUnbudgeted(t, s, tc.query, 20, querystore.SearchOptions{})
 			require.NoError(t, err)
 			require.Empty(t, h, tc.query)
 			require.Equal(t, tc.status, r.Status, tc.query)
@@ -441,7 +445,7 @@ func TestSearchDiscoveryLimits(t *testing.T) {
 			}
 			n := mustDir(t, s, parent, strings.Repeat("b", 492+extra))
 			discoveryFile(t, s, n.ID, "invoice.pdf")
-			h, _, r, err := discoverUnbudgeted(t, s, "invocie", 20, SearchOptions{})
+			h, _, r, err := discoverUnbudgeted(t, s, "invocie", 20, querystore.SearchOptions{})
 			require.NoError(t, err)
 			if extra == 0 {
 				require.Len(t, h, 1)
@@ -449,7 +453,7 @@ func TestSearchDiscoveryLimits(t *testing.T) {
 				require.Equal(t, "complete", r.Status)
 			} else {
 				require.Empty(t, h)
-				require.Equal(t, FuzzyReceipt{"limited", []string{"path_limit"}}, r)
+				require.Equal(t, querystore.FuzzyReceipt{Status: "limited", Reasons: []string{"path_limit"}}, r)
 			}
 		}
 	})
@@ -467,7 +471,7 @@ func TestSearchDiscoveryLimits(t *testing.T) {
 			{"acme/invocie", "complete"}, {"foo/acme/invocie", "complete"},
 			{"/wrong/invocie", "complete"},
 		} {
-			h, _, r, err := discoverUnbudgeted(t, s, tc.query, 20, SearchOptions{})
+			h, _, r, err := discoverUnbudgeted(t, s, tc.query, 20, querystore.SearchOptions{})
 			require.NoError(t, err)
 			require.Empty(t, h, tc.query)
 			require.Equal(t, tc.status, r.Status, tc.query)
@@ -477,9 +481,9 @@ func TestSearchDiscoveryLimits(t *testing.T) {
 		s := newTestStore(t)
 		n := mustDir(t, s, s.RootID(), strings.Repeat("x", 100000))
 		discoveryFile(t, s, n.ID, "invoice.pdf")
-		h, _, r, err := discoverUnbudgeted(t, s, "invocie", 20, SearchOptions{})
+		h, _, r, err := discoverUnbudgeted(t, s, "invocie", 20, querystore.SearchOptions{})
 		require.NoError(t, err)
 		require.Empty(t, h)
-		require.Equal(t, FuzzyReceipt{"limited", []string{"path_limit"}}, r)
+		require.Equal(t, querystore.FuzzyReceipt{Status: "limited", Reasons: []string{"path_limit"}}, r)
 	})
 }

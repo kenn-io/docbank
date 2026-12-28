@@ -8,14 +8,15 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func checkWalkSnapshotPostgres(t *testing.T) {
 	t.Helper()
 	s := newPostgresQueryStore(t)
-	s.db.SetMaxOpenConns(1)
+	s.DB.SetMaxOpenConns(1)
 	ctx := t.Context()
-	var renamed Node
+	var renamed corestore.Node
 	for _, name := range []string{"B", "Z", "_x", "a", "b", "café", "李"} {
 		n := mustDir(t, s, s.RootID(), name)
 		if name == "Z" {
@@ -63,8 +64,8 @@ func checkWalkSeeksPostgres(t *testing.T) {
 		mustDir(t, s, s.RootID(), fmt.Sprintf("node-%04d", i))
 	}
 	for _, trash := range []bool{false, true} {
-		statement, args := walkSeekQuery(s.RootID(), trash, "node-0900", 0, false, true)
-		rows, err := s.db.QueryContext(ctx, "EXPLAIN "+statement, args...)
+		statement, args := corestore.WalkSeekQuery(s.RootID(), trash, "node-0900", 0, false, true)
+		rows, err := s.DB.QueryContext(ctx, "EXPLAIN "+statement, args...)
 		require.NoError(t, err)
 		defer func() { require.NoError(t, rows.Close()) }()
 		var plan []string
@@ -104,7 +105,7 @@ func checkWalkLongPathsAndByteOrderPostgres(t *testing.T) {
 		want = append(want, path)
 	}
 	require.Greater(t, len(path), 14<<10)
-	require.Less(t, len(path)+2, MaxWalkPathBytes)
+	require.Less(t, len(path)+2, corestore.MaxWalkPathBytes)
 	for _, name := range []string{"b", "a"} {
 		mustDir(t, s, parent.ID, name)
 	}
@@ -131,17 +132,17 @@ func checkWalkActiveQueryCancellationPostgres(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, walk.Close()) })
 	var pid int
-	require.NoError(t, walk.tx.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&pid))
-	holder, err := s.db.BeginTx(ctx, nil)
+	require.NoError(t, walk.Tx.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&pid))
+	holder, err := s.DB.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer func() { _ = holder.Rollback() }()
 	const key = int64(912081)
 	_, err = holder.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, key)
 	require.NoError(t, err)
 	// Block a real SQL command after the page has already changed its frontier.
-	walk.pageContextErr = func(ctx context.Context, examined int64) error {
+	walk.PageContextErr = func(ctx context.Context, examined int64) error {
 		if examined == 1 {
-			_, err := walk.tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, key)
+			_, err := walk.Tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, key)
 			return err
 		}
 		return ctx.Err()
@@ -158,7 +159,7 @@ func checkWalkActiveQueryCancellationPostgres(t *testing.T) {
 			t.Fatalf("page returned before cancellation: %v", err)
 		default:
 		}
-		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT EXISTS (
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT EXISTS (
    SELECT 1 FROM pg_catalog.pg_locks WHERE pid=$1 AND locktype='advisory' AND NOT granted
   )`, pid).Scan(&waiting))
 	}
@@ -166,7 +167,7 @@ func checkWalkActiveQueryCancellationPostgres(t *testing.T) {
 	require.ErrorIs(t, <-done, context.Canceled)
 	require.Equal(t, before, walk.Stats())
 	require.NoError(t, holder.Rollback())
-	walk.pageContextErr = func(ctx context.Context, _ int64) error { return ctx.Err() }
+	walk.PageContextErr = func(ctx context.Context, _ int64) error { return ctx.Err() }
 	_, err = s.Mkdir(ctx, s.RootID(), "after-cancel")
 	require.NoError(t, err)
 	var got []string

@@ -12,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/docbank/internal/ingest"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
@@ -87,7 +88,7 @@ func registerPushRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate) {
 // checkPushName refuses a push name while a daemon watch of that name is
 // configured: both producers would version the same source identities.
 func checkPushName(d Deps, name string) *Error {
-	if err := store.ValidatePushName(name); err != nil {
+	if err := photostore.ValidatePushName(name); err != nil {
 		return NewError(http.StatusUnprocessableEntity, "validation", err.Error())
 	}
 	for _, watch := range d.Cfg.Watches {
@@ -100,8 +101,8 @@ func checkPushName(d Deps, name string) *Error {
 	return nil
 }
 
-func checkPushSource(d Deps, source store.PushSource) *Error {
-	if err := store.ValidatePushSource(source); err != nil {
+func checkPushSource(d Deps, source photostore.PushSource) *Error {
+	if err := photostore.ValidatePushSource(source); err != nil {
 		return NewError(http.StatusUnprocessableEntity, "validation", err.Error())
 	}
 	return checkPushName(d, source.Name)
@@ -124,7 +125,7 @@ func handlePushUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate) {
 		rejectUpload(w, identityErr)
 		return
 	}
-	source := store.PushSource{
+	source := photostore.PushSource{
 		Name: query.Get("push_name"), Ref: query.Get("source_ref"), ModifiedAt: query.Get("modified_at"),
 	}
 	if apiErr := checkPushSource(d, source); apiErr != nil {

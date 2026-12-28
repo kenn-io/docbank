@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -57,7 +59,7 @@ func TestPlacementPauseAtObjectBoundaryThenCancel(t *testing.T) {
 		id := createPlacementOperation(t, metadata, plan)
 		_, err = metadata.ClaimStorageOperation(t.Context(), id)
 		require.NoError(t, err)
-		control, err := metadata.SetLaneControl(t.Context(), store.LaneControl{Lane: "place", Paused: true, Concurrency: 1}, 1)
+		control, err := metadata.SetLaneControl(t.Context(), processingstore.LaneControl{Lane: "place", Paused: true, Concurrency: 1}, 1)
 		require.NoError(t, err)
 		paused := false
 		runner.Commit = func(_ context.Context, fn func() error) error {
@@ -85,7 +87,7 @@ func TestPlacementPauseAtObjectBoundaryThenCancel(t *testing.T) {
 		synctest.Wait()
 		require.GreaterOrEqual(t, supervisor.WorkIdleFor(), time.Second)
 		current := mustStorageOperation(t, metadata, id)
-		require.Equal(t, store.StorageOperationQueued, current.State)
+		require.Equal(t, photostore.StorageOperationQueued, current.State)
 		require.Zero(t, current.CompletedObjects)
 		control.Paused = false
 		_, err = metadata.SetLaneControl(t.Context(), control, control.Revision)
@@ -93,7 +95,7 @@ func TestPlacementPauseAtObjectBoundaryThenCancel(t *testing.T) {
 		time.Sleep(jobs.LanePollInterval)
 		synctest.Wait()
 		current = mustStorageOperation(t, metadata, id)
-		require.Equal(t, store.StorageOperationQueued, current.State)
+		require.Equal(t, photostore.StorageOperationQueued, current.State)
 		require.Equal(t, int64(1), current.CompletedObjects)
 		require.Zero(t, supervisor.WorkIdleFor(), "completed work starts a new idle window")
 		require.NotEmpty(t, current.ReceiptJSON)

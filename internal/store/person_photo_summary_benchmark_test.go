@@ -10,6 +10,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 // BenchmarkPeopleRecentAtVaultScale compares a name page with recency ranking
@@ -48,14 +51,14 @@ func benchmarkPeopleRecent(b *testing.B, people, contacts, photos int, hidden bo
 	if photos > 0 {
 		photoCount = photos
 	}
-	var nodes []Node
-	require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	var nodes []corestore.Node
+	require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		for index := range photoCount {
-			node, _, err := s.createFileTx(ctx, tx, s.RootID(), fmt.Sprintf("photo-%05d.jpg", index), fmt.Sprintf("%064x", index+1), 128, "image/jpeg")
+			node, _, err := s.CreateFileTx(ctx, tx, s.RootID(), fmt.Sprintf("photo-%05d.jpg", index), fmt.Sprintf("%064x", index+1), 128, "image/jpeg")
 			if err != nil {
 				return err
 			}
-			if _, err := s.insertPhotoAssetTx(ctx, tx, node.ID, PhotoRoleImage, PhotoKindPhoto); err != nil {
+			if _, err := s.InsertPhotoAssetTx(ctx, tx, node.ID, photostore.PhotoRoleImage, photostore.PhotoKindPhoto); err != nil {
 				return err
 			}
 			nodes = append(nodes, node)
@@ -63,16 +66,16 @@ func benchmarkPeopleRecent(b *testing.B, people, contacts, photos int, hidden bo
 		return nil
 	}))
 	// Email contacts are senders of message versions, not photos.
-	require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		for index := range 200 {
-			if _, _, err := s.createFileTx(ctx, tx, s.RootID(), fmt.Sprintf("message-%03d.eml", index), fmt.Sprintf("%064x", photoCount+index+1), 128, "message/rfc822"); err != nil {
+			if _, _, err := s.CreateFileTx(ctx, tx, s.RootID(), fmt.Sprintf("message-%03d.eml", index), fmt.Sprintf("%064x", photoCount+index+1), 128, "message/rfc822"); err != nil {
 				return err
 			}
 		}
 		return nil
 	}))
 	ids := make([]string, people)
-	require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		insert, err := tx.PrepareContext(ctx, `INSERT INTO persons(person_id,display_name,display_name_folded,origin,state,created_at,updated_at) VALUES(?,?,?,'operator','curated',?,?)`)
 		if err != nil {
 			return err
@@ -81,7 +84,7 @@ func benchmarkPeopleRecent(b *testing.B, people, contacts, photos int, hidden bo
 		for index := range people {
 			ids[index] = uuid.NewString()
 			name := fmt.Sprintf("Person %05d", index)
-			if _, err := insert.ExecContext(ctx, ids[index], name, strings.ToLower(name), nowRFC3339(), nowRFC3339()); err != nil {
+			if _, err := insert.ExecContext(ctx, ids[index], name, strings.ToLower(name), corestore.NowRFC3339(), corestore.NowRFC3339()); err != nil {
 				return err
 			}
 		}
@@ -95,7 +98,7 @@ func benchmarkPeopleRecent(b *testing.B, people, contacts, photos int, hidden bo
 	}))
 	// Tens of thousands of depicted assertions make the recent-first walk's
 	// linear cost visible. Insert them in bulk with strictly increasing times.
-	require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		face, err := tx.PrepareContext(ctx, `INSERT INTO photo_faces(face_id,content_version_id,x,y,width,height,revision,assertion_id,created_at) VALUES(?,?,.1,.1,.2,.2,1,?,?)`)
 		if err != nil {
 			return err
@@ -110,7 +113,7 @@ func benchmarkPeopleRecent(b *testing.B, people, contacts, photos int, hidden bo
 		if photos > 0 {
 			for index, node := range nodes {
 				for k := range 3 {
-					at := start.Add(time.Duration(index*3+k) * time.Microsecond).Format(timestampLayout)
+					at := start.Add(time.Duration(index*3+k) * time.Microsecond).Format(corestore.TimestampLayout)
 					if _, err := assertion.ExecContext(ctx, uuid.NewString(), node.CurrentVersionID, ids[(index*7+k*1009)%people], at); err != nil {
 						return err
 					}
@@ -124,7 +127,7 @@ func benchmarkPeopleRecent(b *testing.B, people, contacts, photos int, hidden bo
 				evidence = nodes
 			}
 			for _, node := range evidence {
-				at, assertionID := start.Add(time.Duration(count)*time.Microsecond).Format(timestampLayout), uuid.NewString()
+				at, assertionID := start.Add(time.Duration(count)*time.Microsecond).Format(corestore.TimestampLayout), uuid.NewString()
 				count++
 				if _, err := assertion.ExecContext(ctx, assertionID, node.CurrentVersionID, ids[index], at); err != nil {
 					return err
@@ -140,7 +143,7 @@ func benchmarkPeopleRecent(b *testing.B, people, contacts, photos int, hidden bo
 		require.NoError(b, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
 	}
 	// The tail case continues from a real page of every ranked group.
-	ranked, _, err := s.PeopleByDisplayName(ctx, "", "", "", evidencePeople, true, PeopleSearchOptions{RecentFirst: true})
+	ranked, _, err := s.PeopleByDisplayName(ctx, "", "", "", evidencePeople, true, peoplestore.PeopleSearchOptions{RecentFirst: true})
 	require.NoError(b, err)
 	require.Len(b, ranked, evidencePeople)
 	for _, row := range ranked {
@@ -177,7 +180,7 @@ func benchmarkPeopleRecent(b *testing.B, people, contacts, photos int, hidden bo
 		if test.rows == 0 && !test.none {
 			test.rows = test.limit
 		}
-		options := PeopleSearchOptions{RecentFirst: test.recentFirst, PhotoSummary: test.photoSummary, GridRecipe: "grid"}
+		options := peoplestore.PeopleSearchOptions{RecentFirst: test.recentFirst, PhotoSummary: test.photoSummary, GridRecipe: "grid"}
 		var afterName, afterID string
 		if test.name == "page-24-recent-cursor" {
 			row := ranked[23]

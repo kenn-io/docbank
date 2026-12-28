@@ -110,9 +110,22 @@ Debuggers need a source mapping for trimmed binaries:
 
 ## Package ownership
 
+The store packages are layers. `store.Store` embeds one type from each area, so
+callers use one value, and an area embeds only the areas below it: core, audit,
+processing, photos, query, people, productions, then `internal/store`. The areas
+share one `corestore.Core`, so a transaction that one starts covers them all.
+Code that an area needs from a higher one moves down, or the caller moves up.
+
 | Area | Owns | Must not own |
 |------|------|--------------|
-| `internal/store` | schema, transactions, tree identity, reachability queries, typed domain errors | HTTP, CLI formatting, physical pack lifecycle |
+| `internal/store` | the composed vault store: schema, opening, metadata export and import, garbage collection, trash, physical storage, and upgrades | HTTP, CLI formatting, physical pack lifecycle |
+| `internal/corestore` | database handles, transactions, the document tree, versions, tags, and provenance | catalog areas above it |
+| `internal/auditstore` | writing permanent audit history as the catalog changes | replay, which `internal/audithistory` owns |
+| `internal/processingstore` | processing profiles, consent, renditions, embeddings, vectors, and media | provider calls |
+| `internal/photostore` | photo assets, edits, stacks, faces, checkouts, and file ingest | image decoding |
+| `internal/querystore` | search, saved queries, collections, and query snapshots | query syntax, which `internal/query` owns |
+| `internal/peoplestore` | people, document participants, events, and email metadata | mail parsing |
+| `internal/productionstore` | exports, load file packages, Bates numbering, and mailbox jobs | archive and PDF writing |
 | `internal/audithistory` | canonical audit records built from catalog rows, and the replay that checks permanent history against current state | writes, transactions |
 | `internal/vaultrecord` | record types, name rules, and schema versions shared by the catalog and its audit history | queries |
 | `internal/blob` | docbank adapter around Kit physical storage | virtual paths or node policy |

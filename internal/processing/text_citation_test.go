@@ -19,6 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
@@ -241,7 +243,7 @@ func NewTextCitationTestFixture(t *testing.T) TextCitationTestFixture {
 func (f TextCitationTestFixture) ReplaceSource(t *testing.T) {
 	t.Helper()
 	receipt := mustWriteBlob(t, f.Blobs, strings.NewReader("new original bytes"))
-	mustReplace(t, f.Catalog, f.Citation.NodeID, store.UnconditionalRev,
+	mustReplace(t, f.Catalog, f.Citation.NodeID, corestore.UnconditionalRev,
 		receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
 }
 
@@ -263,12 +265,12 @@ func TestResolveTextCitationLifecycle(t *testing.T) {
 			require.Equal(t, old, got)
 			switch removal {
 			case "trash":
-				_, _, err = f.Catalog.Trash(t.Context(), f.Citation.NodeID, store.UnconditionalRev)
+				_, _, err = f.Catalog.Trash(t.Context(), f.Citation.NodeID, corestore.UnconditionalRev)
 			case "prune":
-				_, err = f.Catalog.PruneContentVersions(t.Context(), f.Citation.NodeID, store.UnconditionalRev,
+				_, err = f.Catalog.PruneContentVersions(t.Context(), f.Citation.NodeID, corestore.UnconditionalRev,
 					store.VersionPruneSelector{VersionIDs: []string{f.Citation.ContentVersionID.String()}}, true)
 			case "purge":
-				_, err = f.Catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{
+				_, err = f.Catalog.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{
 					AttachmentIDs: []string{f.Citation.RenditionAttachmentID}})
 			}
 			require.NoError(t, err)
@@ -277,7 +279,7 @@ func TestResolveTextCitationLifecycle(t *testing.T) {
 			_, err = f.Service.GetTextOutline(t.Context(), document.TextOutlineRequest{Citation: f.Citation})
 			require.ErrorIs(t, err, document.ErrCitationUnavailable)
 			if removal == "trash" {
-				_, _, err = f.Catalog.Restore(t.Context(), f.Citation.NodeID, store.UnconditionalRev)
+				_, _, err = f.Catalog.Restore(t.Context(), f.Citation.NodeID, corestore.UnconditionalRev)
 				require.NoError(t, err)
 				got, err = f.Service.ResolveTextCitation(t.Context(), f.Citation)
 				require.NoError(t, err)
@@ -314,7 +316,7 @@ func TestResolveTextCitationMutationAfterSnapshot(t *testing.T) {
 		t.Fatalf("citation read stopped before blob I/O: %v", err)
 	}
 	err := f.Service.gate.MutateContext(ctx, func() error {
-		_, _, err := f.Catalog.Trash(ctx, f.Citation.NodeID, store.UnconditionalRev)
+		_, _, err := f.Catalog.Trash(ctx, f.Citation.NodeID, corestore.UnconditionalRev)
 		return err
 	})
 	require.NoError(t, err, "trash must complete while the citation read is paused")

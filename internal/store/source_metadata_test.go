@@ -9,6 +9,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"go.kenn.io/docbank/sqlite/modernc"
 )
@@ -50,7 +53,7 @@ func TestSourceMetadataGenerationsAreImmutableAndAttachmentFactsStayJoined(t *te
 	other := mustFile(t, s, s.RootID(), "other.pdf", fakeHash("b2"), 4, "application/pdf")
 	otherGeneration, err := s.PublishSourceMetadata(ctx, other.BlobHash, fakeHash("f1"), canonical)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE source_metadata_heads SET generation_id=? WHERE source_sha256=?`,
+	_, err = s.DB.ExecContext(t.Context(), `UPDATE source_metadata_heads SET generation_id=? WHERE source_sha256=?`,
 		otherGeneration.GenerationID, version.BlobHash)
 	require.Error(t, err, "a head must not select another original's evidence")
 }
@@ -109,7 +112,7 @@ func checkSourceMetadataRepublicationSelectsRecordedGeneration(t *testing.T, ope
 	assert.Equal(t, generationA.GenerationID, active.GenerationID)
 	assert.Equal(t, "A", *activeMetadata.Fields[0].Value.String)
 	var generationCount int
-	require.NoError(t, s.db.QueryRowContext(ctx,
+	require.NoError(t, s.DB.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM source_metadata_generations WHERE source_sha256=$1`, sourceSHA256).Scan(&generationCount))
 	assert.Equal(t, 3, generationCount)
 	changes, _, err := s.VaultChanges(ctx, before, 500)
@@ -134,7 +137,7 @@ func TestSourceMetadataHeadAppearsWhenMissingForRecordedEvidence(t *testing.T) {
 	require.NoError(t, err)
 	generation, err := s.PublishSourceMetadata(ctx, sourceSHA256, fakeHash("f1"), canonical)
 	require.NoError(t, err)
-	mustExec(t, s.db, `DELETE FROM source_metadata_heads WHERE source_sha256=?`, sourceSHA256)
+	mustExec(t, s.DB, `DELETE FROM source_metadata_heads WHERE source_sha256=?`, sourceSHA256)
 
 	republished, err := s.PublishSourceMetadata(ctx, sourceSHA256, fakeHash("f1"), canonical)
 	require.NoError(t, err)
@@ -241,8 +244,8 @@ func TestNodeSourceMetadataViewPinsPathAndEvidenceAcrossWrites(t *testing.T) {
 
 	// Commit both changes after resolving the node, before the detail read
 	// loads its path and metadata. All three must retain the original snapshot.
-	view, err := s.nodeSourceMetadataView(ctx, func(tx *sql.Tx) (Node, error) {
-		resolved, err := nodeByIDTx(t.Context(), tx, node.ID)
+	view, err := s.NodeSourceMetadataView(ctx, func(tx *sql.Tx) (corestore.Node, error) {
+		resolved, err := corestore.NodeByIDTx(t.Context(), tx, node.ID)
 		require.NoError(t, err)
 		mustMove(t, s, node.ID, s.RootID(), "after.pdf", node.Revision)
 		_, err = s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("f2"), canonical)
@@ -272,7 +275,7 @@ func TestNodeSourceMetadataViewReadsCommittedStateDuringWrite(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.PublishSourceMetadata(t.Context(), node.BlobHash, fakeHash("f1"), canonical)
 	require.NoError(t, err)
-	writer, err := s.db.BeginTx(t.Context(), nil)
+	writer, err := s.DB.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
 	defer func() { _ = writer.Rollback() }()
 	_, err = writer.ExecContext(t.Context(), `UPDATE nodes SET name='pending.pdf' WHERE id=?`, node.ID)
@@ -282,7 +285,7 @@ func TestNodeSourceMetadataViewReadsCommittedStateDuringWrite(t *testing.T) {
 	require.NoError(t, err)
 	byPath, err := s.NodeSourceMetadataViewByPath(t.Context(), "/committed.pdf")
 	require.NoError(t, err)
-	for _, view := range []NodeSourceMetadataView{byID, byPath} {
+	for _, view := range []peoplestore.NodeSourceMetadataView{byID, byPath} {
 		require.Equal(t, "committed.pdf", view.Node.Name)
 		require.Equal(t, "/committed.pdf", view.Path)
 		require.NotNil(t, view.SourceMetadata)
@@ -309,8 +312,8 @@ func TestNodeSourceMetadataViewOmitsCorruptEvidence(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("f1"), canonical)
 	require.NoError(t, err)
-	mustExec(t, s.db, `DROP TRIGGER source_metadata_generations_immutable_update`)
-	mustExec(t, s.db, `UPDATE source_metadata_generations SET checksum=?`, fakeHash("bad"))
+	mustExec(t, s.DB, `DROP TRIGGER source_metadata_generations_immutable_update`)
+	mustExec(t, s.DB, `UPDATE source_metadata_generations SET checksum=?`, fakeHash("bad"))
 
 	view, err := s.NodeSourceMetadataViewByID(ctx, node.ID)
 	require.NoError(t, err, "stat survives corrupt derived evidence")
@@ -318,7 +321,7 @@ func TestNodeSourceMetadataViewOmitsCorruptEvidence(t *testing.T) {
 	assert.Equal(t, "/evidence.pdf", view.Path)
 
 	_, err = s.ContentVersionSourceMetadata(ctx, node.CurrentVersionID)
-	require.ErrorIs(t, err, ErrSourceMetadataCorrupt)
+	require.ErrorIs(t, err, photostore.ErrSourceMetadataCorrupt)
 	require.ErrorContains(t, s.ValidateMetadata(ctx), "source metadata")
 }
 
@@ -327,7 +330,7 @@ func TestSourceMetadataJSONLRoundTripsAcrossSQLiteDrivers(t *testing.T) {
 	for _, testCase := range []struct {
 		name   string
 		driver docsqlite.Driver
-	}{{"default", DefaultSQLiteDriver()}, {"pure Go", modernc.Driver{}}} {
+	}{{"default", corestore.DefaultSQLiteDriver()}, {"pure Go", modernc.Driver{}}} {
 		t.Run(testCase.name, func(t *testing.T) {
 			source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"), testCase.driver)
 			require.NoError(t, err)
@@ -387,10 +390,10 @@ func TestMissingSourceMetadataTargetsCanAdvancePastAFailingHash(t *testing.T) {
 
 	first, err := s.MissingSourceMetadataTargetsAfter(ctx, fakeHash("f1"), "", 1)
 	require.NoError(t, err)
-	require.Equal(t, []SourceMetadataTarget{{SourceSHA256: fakeHash("a1"), Size: 4}}, first)
+	require.Equal(t, []photostore.SourceMetadataTarget{{SourceSHA256: fakeHash("a1"), Size: 4}}, first)
 	second, err := s.MissingSourceMetadataTargetsAfter(ctx, fakeHash("f1"), first[0].SourceSHA256, 1)
 	require.NoError(t, err)
-	assert.Equal(t, []SourceMetadataTarget{{SourceSHA256: fakeHash("b2"), Size: 4}}, second)
+	assert.Equal(t, []photostore.SourceMetadataTarget{{SourceSHA256: fakeHash("b2"), Size: 4}}, second)
 }
 
 func checkMissingSourceMetadataTargetsIncludeDistinctRetainedContent(t *testing.T, open func(*testing.T) *Store) {
@@ -403,17 +406,17 @@ func checkMissingSourceMetadataTargetsIncludeDistinctRetainedContent(t *testing.
 	trashed := mustFile(t, s, s.RootID(), "trash.pdf", fakeHash("c3"), 7, "application/pdf")
 	mustTrash(t, s, trashed.ID, trashed.Revision)
 	// Stored bytes without a retained content version are not backfill work.
-	mustExec(t, s.db, `INSERT INTO blobs(hash,size,created_at) VALUES($1,$2,$3)`,
-		fakeHash("01"), 11, nowRFC3339())
+	mustExec(t, s.DB, `INSERT INTO blobs(hash,size,created_at) VALUES($1,$2,$3)`,
+		fakeHash("01"), 11, corestore.NowRFC3339())
 
 	targets, err := s.MissingSourceMetadataTargetsAfter(ctx, fakeHash("f1"), "", 3)
 	require.NoError(t, err)
-	require.Equal(t, []SourceMetadataTarget{
+	require.Equal(t, []photostore.SourceMetadataTarget{
 		{SourceSHA256: fakeHash("a1"), Size: 3},
 		{SourceSHA256: fakeHash("b2"), Size: 5},
 		{SourceSHA256: fakeHash("c3"), Size: 7},
 	}, targets)
 	targets, err = s.MissingSourceMetadataTargetsAfter(ctx, fakeHash("f1"), fakeHash("b2"), 2)
 	require.NoError(t, err)
-	require.Equal(t, []SourceMetadataTarget{{SourceSHA256: fakeHash("c3"), Size: 7}}, targets)
+	require.Equal(t, []photostore.SourceMetadataTarget{{SourceSHA256: fakeHash("c3"), Size: 7}}, targets)
 }

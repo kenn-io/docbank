@@ -3,17 +3,12 @@ package store
 import (
 	"context"
 	"database/sql"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"path"
 	"slices"
 	"time"
 )
-
-// Push-owned documents remain applicable even if an old watch cursor is marked.
-const sourcePresentSQL = `NOT EXISTS (
- SELECT 1 FROM watch_sources ws JOIN watch_source_absences a
- ON a.watch_name=ws.watch_name AND a.source_ref=ws.source_ref
- WHERE ws.node_id=n.id
- AND NOT EXISTS (SELECT 1 FROM push_sources ps WHERE ps.node_id=n.id))`
 
 // WatchPresenceScan contains evidence from one complete daemon-watch inventory.
 // ListedDirs uses the empty string for the watch root. A source is gone when
@@ -39,8 +34,8 @@ type watchPresenceEvidence struct {
 
 func newWatchPresenceEvidence(scan WatchPresenceScan) watchPresenceEvidence {
 	return watchPresenceEvidence{
-		present: stringSet(scan.RegularFiles), listed: stringSet(scan.ListedDirs),
-		entries: stringSet(scan.ListedEntries), unsettled: stringSet(scan.Unsettled),
+		present: photostore.StringSet(scan.RegularFiles), listed: photostore.StringSet(scan.ListedDirs),
+		entries: photostore.StringSet(scan.ListedEntries), unsettled: photostore.StringSet(scan.Unsettled),
 		excluded: scan.Excluded,
 	}
 }
@@ -74,11 +69,11 @@ func (e watchPresenceEvidence) state(ref string) (present, gone bool) {
 }
 
 // watchPresenceChanges returns marks the scan clears and records.
-func watchPresenceChanges(ctx context.Context, q rowsQuerier, watchName string, scan WatchPresenceScan, postgres bool) (cleared, recorded []string, err error) {
+func watchPresenceChanges(ctx context.Context, q corestore.RowsQuerier, watchName string, scan WatchPresenceScan, postgres bool) (cleared, recorded []string, err error) {
 	rows, err := q.QueryContext(ctx, `SELECT ws.source_ref, a.source_ref IS NOT NULL
  FROM watch_sources ws LEFT JOIN watch_source_absences a
  ON a.watch_name=ws.watch_name AND a.source_ref=ws.source_ref
- WHERE ws.watch_name=$1`, storedString(postgres, watchName))
+ WHERE ws.watch_name=$1`, corestore.StoredString(postgres, watchName))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -103,25 +98,25 @@ func watchPresenceChanges(ctx context.Context, q rowsQuerier, watchName string, 
 // WatchSourcePresenceChanged reports, without writing, whether
 // ReconcileWatchSourcePresence would change any mark for this scan.
 func (s *Store) WatchSourcePresenceChanged(ctx context.Context, watchName string, scan WatchPresenceScan) (bool, error) {
-	cleared, recorded, err := watchPresenceChanges(ctx, s.db, watchName, scan, s.postgresSchema != "")
+	cleared, recorded, err := watchPresenceChanges(ctx, s.DB, watchName, scan, s.PostgresSchema != "")
 	return len(cleared)+len(recorded) != 0, err
 }
 
 // ReconcileWatchSourcePresence records first-observed absence without changing
 // archived documents or metadata. Callers must supply a complete inventory.
 func (s *Store) ReconcileWatchSourcePresence(ctx context.Context, watchName string, scan WatchPresenceScan, now time.Time) error {
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		cleared, recorded, err := watchPresenceChanges(ctx, tx, watchName, scan, s.postgresSchema != "")
+	return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		cleared, recorded, err := watchPresenceChanges(ctx, tx, watchName, scan, s.PostgresSchema != "")
 		if err != nil {
 			return err
 		}
 		for _, ref := range cleared {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM watch_source_absences WHERE watch_name=$1 AND source_ref=$2`, storedString(s.postgresSchema != "", watchName), storedString(s.postgresSchema != "", ref)); err != nil {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM watch_source_absences WHERE watch_name=$1 AND source_ref=$2`, corestore.StoredString(s.PostgresSchema != "", watchName), corestore.StoredString(s.PostgresSchema != "", ref)); err != nil {
 				return err
 			}
 		}
 		for _, ref := range recorded {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO watch_source_absences(watch_name,source_ref,absent_since) VALUES($1,$2,$3)`, storedString(s.postgresSchema != "", watchName), storedString(s.postgresSchema != "", ref), now.UTC().Format(time.RFC3339)); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO watch_source_absences(watch_name,source_ref,absent_since) VALUES($1,$2,$3)`, corestore.StoredString(s.PostgresSchema != "", watchName), corestore.StoredString(s.PostgresSchema != "", ref), now.UTC().Format(time.RFC3339)); err != nil {
 				return err
 			}
 		}
@@ -145,7 +140,7 @@ func watchPresenceStrings(rows *sql.Rows) ([]string, error) {
 // DeleteWatchSourceAbsencesExcept clears observations belonging to watches
 // no longer configured, before the daemon starts any watch jobs.
 func (s *Store) DeleteWatchSourceAbsencesExcept(ctx context.Context, configured []string) error {
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT watch_name FROM watch_source_absences`)
 		if err != nil {
 			return err
@@ -156,7 +151,7 @@ func (s *Store) DeleteWatchSourceAbsencesExcept(ctx context.Context, configured 
 		}
 		for _, name := range names {
 			if !slices.Contains(configured, name) {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM watch_source_absences WHERE watch_name=$1`, storedString(s.postgresSchema != "", name)); err != nil {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM watch_source_absences WHERE watch_name=$1`, corestore.StoredString(s.PostgresSchema != "", name)); err != nil {
 					return err
 				}
 			}

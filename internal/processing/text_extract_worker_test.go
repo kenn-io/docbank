@@ -16,7 +16,10 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/recordtime"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
@@ -40,7 +43,7 @@ func (r *transientBlobReader) OpenStreamContext(
 
 type workerCatalogStub struct {
 	seed    func(context.Context, string, int64) error
-	pending func(context.Context, int) ([]store.ExtractionCandidate, error)
+	pending func(context.Context, int) ([]peoplestore.ExtractionCandidate, error)
 }
 
 func (c *workerCatalogStub) SeedTextExtractionQueue(
@@ -54,7 +57,7 @@ func (c *workerCatalogStub) SeedTextExtractionQueue(
 
 func (c *workerCatalogStub) PendingTextExtractions(
 	ctx context.Context, limit int,
-) ([]store.ExtractionCandidate, error) {
+) ([]peoplestore.ExtractionCandidate, error) {
 	if c.pending != nil {
 		return c.pending(ctx, limit)
 	}
@@ -67,7 +70,7 @@ func (c *workerCatalogStub) DeferTextExtraction(
 	return nil
 }
 
-func (c *workerCatalogStub) RecordExtraction(context.Context, store.ExtractionResult) error {
+func (c *workerCatalogStub) RecordExtraction(context.Context, peoplestore.ExtractionResult) error {
 	return nil
 }
 
@@ -100,7 +103,7 @@ func (c *failingTextCatalog) SeedTextExtractionQueueBatched(ctx context.Context,
 	return c.Store.SeedTextExtractionQueueBatched(ctx, name, version, batchSize, mutate)
 }
 
-func (c *failingTextCatalog) PendingTextExtractions(ctx context.Context, limit int) ([]store.ExtractionCandidate, error) {
+func (c *failingTextCatalog) PendingTextExtractions(ctx context.Context, limit int) ([]peoplestore.ExtractionCandidate, error) {
 	if c.failScan.Swap(false) {
 		return nil, errors.New("disk full")
 	}
@@ -160,7 +163,7 @@ func TestWorkerRunsStartupSeedThroughMutationGate(t *testing.T) {
 			cancel()
 			return nil
 		},
-		pending: func(ctx context.Context, _ int) ([]store.ExtractionCandidate, error) {
+		pending: func(ctx context.Context, _ int) ([]peoplestore.ExtractionCandidate, error) {
 			return nil, ctx.Err()
 		},
 	}
@@ -184,8 +187,8 @@ func TestWorkerStopsBeforeMutationBodyWhenAdmissionIsCanceled(t *testing.T) {
 	admissionEntered := make(chan struct{})
 	var gateCalls atomic.Int32
 	catalog := &workerCatalogStub{
-		pending: func(context.Context, int) ([]store.ExtractionCandidate, error) {
-			return []store.ExtractionCandidate{{BlobHash: strings.Repeat("a", 64)}}, nil
+		pending: func(context.Context, int) ([]peoplestore.ExtractionCandidate, error) {
+			return []peoplestore.ExtractionCandidate{{BlobHash: strings.Repeat("a", 64)}}, nil
 		},
 	}
 	reader := &workerBlobReaderStub{}
@@ -245,7 +248,7 @@ func TestWorkerIndexesVerifiedUTF8AndUsesMutationGate(t *testing.T) {
 	require.Len(t, hits, 1)
 	assert.False(t, truncated)
 	assert.Equal(t, node.ID, hits[0].Node.ID)
-	assert.Equal(t, store.SearchMatchContent, hits[0].Match)
+	assert.Equal(t, querystore.SearchMatchContent, hits[0].Match)
 
 	processed, err = w.ScanOnce(t.Context())
 	require.NoError(t, err)
@@ -359,7 +362,7 @@ func TestWorkerUsesBatchedStartupSeedingOutsideMutationGate(t *testing.T) {
 		}
 
 		// Clear the extraction queue so Run must rediscover all three files during startup seeding.
-		rawDB, err := store.DefaultSQLiteDriver().Open(dbPath, docsqlite.OpenOptions{
+		rawDB, err := corestore.DefaultSQLiteDriver().Open(dbPath, docsqlite.OpenOptions{
 			Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
 		})
 		require.NoError(t, err)

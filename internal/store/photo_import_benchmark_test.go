@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 // subscribeWarm subscribes and runs one empty write outside the timer, so the
@@ -15,7 +17,7 @@ import (
 func subscribeWarm(b *testing.B, s *Store) func() {
 	b.Helper()
 	_, stop := s.SubscribePhotoEvents()
-	require.NoError(b, s.withStorageTx(b.Context(), func(*sql.Tx) error { return nil }))
+	require.NoError(b, s.WithStorageTx(b.Context(), func(*sql.Tx) error { return nil }))
 	return stop
 }
 
@@ -36,13 +38,13 @@ func BenchmarkPhotoImportMetadata(b *testing.B) {
 					require.NoError(b, err)
 					run, err := s.BeginIngest(b.Context(), "cli", "Synthetic photo corpus")
 					require.NoError(b, err)
-					var prior []Node
-					require.NoError(b, s.withStorageTx(b.Context(), func(tx *sql.Tx) error {
+					var prior []corestore.Node
+					require.NoError(b, s.WithStorageTx(b.Context(), func(tx *sql.Tx) error {
 						for i := range existing {
 							name := fmt.Sprintf("photo-%05d.jpg", i)
-							receipt, _, _, err := s.ingestFileTx(b.Context(), tx, run, s.RootID(), name,
+							receipt, _, _, err := s.IngestFileTx(b.Context(), tx, run, s.RootID(), name,
 								fmt.Sprintf("%064x", i+1), 128, "image/jpeg", "/synthetic/"+name, "",
-								ingestFileOptions{observeMembership: true})
+								photostore.IngestFileOptions{ObserveMembership: true})
 							if err != nil {
 								return err
 							}
@@ -55,23 +57,23 @@ func BenchmarkPhotoImportMetadata(b *testing.B) {
 					// A later import records fresh provenance even when the source path is unchanged.
 					run, err = s.BeginIngest(b.Context(), "photo-import", "/synthetic")
 					require.NoError(b, err)
-					groups := make([]PhotoImportGroup, batch)
+					groups := make([]photostore.PhotoImportGroup, batch)
 					for i := range batch {
 						name := fmt.Sprintf("photo-%05d.jpg", existing+i)
 						if edit {
 							name = prior[i].Name
 						}
-						groups[i] = PhotoImportGroup{Members: []PhotoImportMember{{
-							Name: name, Role: PhotoRoleImage, BlobHash: fmt.Sprintf("%064x", existing+i+1),
+						groups[i] = photostore.PhotoImportGroup{Members: []photostore.PhotoImportMember{{
+							Name: name, Role: photostore.PhotoRoleImage, BlobHash: fmt.Sprintf("%064x", existing+i+1),
 							Size: 128, MediaType: "image/jpeg", OriginalPath: "/synthetic/" + name,
 						}}}
 						if edit {
-							id := PhotoCaptureIdentity{
+							id := photostore.PhotoCaptureIdentity{
 								CaptureSortKey: "2025-01-10T09:00:00.000000000",
 								CameraMake:     "synthetic",
 								CameraModel:    "benchmark",
 							}
-							groups[i].CaptureIdentities = map[string]PhotoCaptureIdentity{
+							groups[i].CaptureIdentities = map[string]photostore.PhotoCaptureIdentity{
 								prior[i].BlobHash:             id,
 								groups[i].Members[0].BlobHash: id,
 							}

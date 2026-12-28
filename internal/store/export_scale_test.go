@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func seedExportMembers(tb testing.TB, s *Store, start, end int) []bundle.Member {
@@ -18,9 +20,9 @@ func seedExportMembers(tb testing.TB, s *Store, start, end int) []bundle.Member 
 	members := make([]bundle.Member, 0, end-start)
 	for lower := start; lower < end; lower += 1000 {
 		upper := min(lower+1000, end)
-		require.NoError(tb, s.withStorageTx(tb.Context(), func(tx *sql.Tx) error {
+		require.NoError(tb, s.WithStorageTx(tb.Context(), func(tx *sql.Tx) error {
 			for index := lower; index < upper; index++ {
-				n, _, err := s.createFileTx(tb.Context(), tx, s.RootID(), fmt.Sprintf("synthetic-export-%06d.txt", index), fakeHash("e1"), 12, "text/plain")
+				n, _, err := s.CreateFileTx(tb.Context(), tx, s.RootID(), fmt.Sprintf("synthetic-export-%06d.txt", index), fakeHash("e1"), 12, "text/plain")
 				if err != nil {
 					return err
 				}
@@ -37,9 +39,9 @@ func checkExportUploadMultiChunkRequiresEveryChunkAndExactDigest(t *testing.T, o
 	t.Parallel()
 	const chunkSize = 4
 	s := open(t)
-	s.exportChunkSize = chunkSize
+	s.ExportChunkSize = chunkSize
 	members := seedExportMembers(t, s, 0, chunkSize+1)
-	source, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "upload", Total: len(members), MemberHash: ExportMemberHash(members)}, nil)
+	source, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "upload", Total: len(members), MemberHash: productionstore.ExportMemberHash(members)}, nil)
 	require.NoError(t, err)
 	require.ErrorIs(t, s.PutExportChunk(t.Context(), "owner", source.ID, 0, members), bundle.ErrLimit)
 	require.ErrorIs(t, s.PutExportChunk(t.Context(), "owner", source.ID, 2, members[chunkSize:]), bundle.ErrConflict)
@@ -52,10 +54,10 @@ func checkExportUploadMultiChunkRequiresEveryChunkAndExactDigest(t *testing.T, o
 	require.NoError(t, err)
 	require.Equal(t, chunkSize+1, sealed.Total)
 	require.Equal(t, source.MemberHash, sealed.MemberHash)
-	mustExec(t, s.db, `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, source.ID)
+	mustExec(t, s.DB, `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, source.ID)
 	require.NoError(t, s.CleanupExportAuthority(t.Context()))
 	var retained int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM export_members WHERE source_id=$1`, source.ID).Scan(&retained))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM export_members WHERE source_id=$1`, source.ID).Scan(&retained))
 	require.Zero(t, retained)
 }
 
@@ -65,7 +67,7 @@ func BenchmarkExportScale(b *testing.B) {
 	b.Run("admit_25k", func(b *testing.B) {
 		s := newTestStore(b)
 		seedExportMembers(b, s, 0, 25000)
-		service := NewQuerySnapshotService(s)
+		service := querystore.NewQuerySnapshotService(s.Query)
 		b.Cleanup(func() { require.NoError(b, service.Close()) })
 
 		var sourceElapsed, planElapsed time.Duration
@@ -76,7 +78,7 @@ func BenchmarkExportScale(b *testing.B) {
 			start := time.Now()
 			request := bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "query", Query: &query}
 			source, err := s.CreateExportSource(b.Context(), "owner", request, func(ctx context.Context) ([]bundle.Member, error) {
-				page, err := service.Create(ctx, "owner", SnapshotRequest{Query: query})
+				page, err := service.Create(ctx, "owner", querystore.SnapshotRequest{Query: query})
 				if err != nil {
 					return nil, err
 				}
@@ -103,8 +105,8 @@ func BenchmarkExportScale(b *testing.B) {
 			iterations++
 
 			b.StopTimer()
-			mustExec(b, s.db, `UPDATE export_plans SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, plan.ID)
-			mustExec(b, s.db, `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, source.ID)
+			mustExec(b, s.DB, `UPDATE export_plans SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, plan.ID)
+			mustExec(b, s.DB, `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, source.ID)
 			require.NoError(b, s.CleanupExportAuthority(b.Context()))
 			b.StartTimer()
 		}
@@ -119,16 +121,16 @@ func BenchmarkExportScale(b *testing.B) {
 	b.Run("oversize_118k", func(b *testing.B) {
 		s := newTestStore(b)
 		seedExportMembers(b, s, 0, 118000)
-		service := NewQuerySnapshotService(s)
+		service := querystore.NewQuerySnapshotService(s.Query)
 		b.Cleanup(func() { require.NoError(b, service.Close()) })
 
 		b.ReportAllocs()
 		for b.Loop() {
-			page, err := service.Create(b.Context(), "oversize", SnapshotRequest{Query: query})
+			page, err := service.Create(b.Context(), "oversize", querystore.SnapshotRequest{Query: query})
 			require.NoError(b, err)
 			require.Equal(b, int64(118000), page.Total)
 			members, err := service.CopyMembersBounded(b.Context(), "oversize", page.SnapshotID, page.MemberHash, bundle.MaxMembers)
-			require.ErrorIs(b, err, ErrQuerySnapshotTooLarge)
+			require.ErrorIs(b, err, querystore.ErrQuerySnapshotTooLarge)
 			require.Nil(b, members)
 		}
 	})

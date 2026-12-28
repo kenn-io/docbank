@@ -21,7 +21,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 const processingStreamVersionID = "11111111-1111-4111-8111-111111111111"
@@ -232,8 +232,8 @@ func TestProcessingClientPreservesRenditionOutcomes(t *testing.T) {
 		code string
 		want error
 	}{
-		{"rendition_failed", store.ErrRenditionJobTerminal},
-		{"rendition_operator_required", store.ErrRenditionJobOperatorRequired},
+		{"rendition_failed", processingstore.ErrRenditionJobTerminal},
+		{"rendition_operator_required", processingstore.ErrRenditionJobOperatorRequired},
 	} {
 		t.Run(test.code, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -260,19 +260,19 @@ func TestProcessingClientRejectsFailedStatesAndPreservesOptionalResults(t *testi
 		{"failed", "input_rejected", nil, ""},
 		{"failed", "stale_authority", nil, ""},
 		{"abandoned", "stale_authority", nil, ""},
-		{"failed", "rendition_failed", store.ErrRenditionJobTerminal, ""},
-		{"failed", "pdf_password_required", store.ErrRenditionJobTerminal, "no configured PDF password opens this PDF; add its password to media.pdf_passwords_file and build again"},
+		{"failed", "rendition_failed", processingstore.ErrRenditionJobTerminal, ""},
+		{"failed", "pdf_password_required", processingstore.ErrRenditionJobTerminal, "no configured PDF password opens this PDF; add its password to media.pdf_passwords_file and build again"},
 		{
-			"failed", "provider_task_failed", store.ErrRenditionJobTerminal,
+			"failed", "provider_task_failed", processingstore.ErrRenditionJobTerminal,
 			"the conversion worker kept the file; correct the worker's backend key or restore Docling. " +
 				"If you change the key, restart the worker with the same job storage directory. Then build again",
 		},
-		{"failed", "provider_authentication", store.ErrRenditionJobTerminal, "correct the key, restart Docbank, then build again"},
-		{"failed", "unsupported_input", store.ErrRenditionJobTerminal, "convert the file, then build again"},
-		{"failed", "provider_rejected", store.ErrRenditionJobTerminal, "size and page limits, then build again"},
-		{"failed", "document_chars_exceeded", store.ErrRenditionJobTerminal,
+		{"failed", "provider_authentication", processingstore.ErrRenditionJobTerminal, "correct the key, restart Docbank, then build again"},
+		{"failed", "unsupported_input", processingstore.ErrRenditionJobTerminal, "convert the file, then build again"},
+		{"failed", "provider_rejected", processingstore.ErrRenditionJobTerminal, "size and page limits, then build again"},
+		{"failed", "document_chars_exceeded", processingstore.ErrRenditionJobTerminal,
 			"the text is 131900 characters and this profile's character limit is 100000; raise max_document_chars (audio and video must also fit max_transcript_chars), then run docbank daemon restart; if it prints fingerprints, copy them into the rendition profile it names and repeat until it starts; then plan and build again"},
-		{"operator_required", "rendition_operator_required", store.ErrRenditionJobOperatorRequired, ""},
+		{"operator_required", "rendition_operator_required", processingstore.ErrRenditionJobOperatorRequired, ""},
 		{"failed", "processing_consent_expired", daemonconn.ErrProcessingConsent, ""},
 		{"partial", "authorization", nil, ""},
 	} {

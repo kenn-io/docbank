@@ -15,7 +15,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func TestBrowserUploadRevocationReleasesQueuedMaintenance(t *testing.T) {
@@ -124,7 +124,7 @@ func TestBrowserUploadRevocationReleasesQueuedMaintenance(t *testing.T) {
 				require.NoError(t, maintenanceErr)
 				owner := sha256.Sum256([]byte(token))
 				_, err = catalog.MailboxContainer(t.Context(), hex.EncodeToString(owner[:]), "stalled-zip")
-				require.ErrorIs(t, err, store.ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 			})
 		})
 	}

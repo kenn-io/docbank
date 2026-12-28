@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"time"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -36,7 +38,7 @@ func (s *Store) PlanStorageRecovery(
 	if err != nil {
 		return StorageRecoveryPlan{}, fmt.Errorf("parsing recovery blob hash: %w", err)
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return StorageRecoveryPlan{}, fmt.Errorf("pinning storage recovery: %w", err)
 	}
@@ -48,14 +50,14 @@ func (s *Store) PlanStorageRecovery(
 	destination := selectedStore
 	var requiredSource string
 	if kind == "salvage" {
-		if selectedStore.Role == blobStoreRolePrimary ||
+		if selectedStore.Role == corestore.BlobStoreRolePrimary ||
 			selectedStore.Lifecycle == blobStoreLifecycleDetached {
 			return StorageRecoveryPlan{}, fmt.Errorf(
 				"salvage source must be an attached secondary: %w",
-				ErrBlobStoreState,
+				corestore.ErrBlobStoreState,
 			)
 		}
-		destination, err = primaryBlobStoreTx(ctx, tx)
+		destination, err = corestore.PrimaryBlobStoreTx(ctx, tx)
 		if err != nil {
 			return StorageRecoveryPlan{}, fmt.Errorf(
 				"reading primary salvage destination: %w", err,
@@ -63,15 +65,15 @@ func (s *Store) PlanStorageRecovery(
 		}
 		requiredSource = selectedStore.ID
 	}
-	if destination.Lifecycle != blobStoreLifecycleActive {
+	if destination.Lifecycle != corestore.BlobStoreLifecycleActive {
 		return StorageRecoveryPlan{}, fmt.Errorf("destination blob store %s is %s: %w",
-			destination.ID, destination.Lifecycle, ErrBlobStoreState)
+			destination.ID, destination.Lifecycle, corestore.ErrBlobStoreState)
 	}
 	var size int64
 	if err := tx.QueryRowContext(ctx,
 		`SELECT size FROM blobs WHERE hash=$1`, hash,
 	).Scan(&size); errors.Is(err, sql.ErrNoRows) {
-		return StorageRecoveryPlan{}, ErrNotFound
+		return StorageRecoveryPlan{}, corestore.ErrNotFound
 	} else if err != nil {
 		return StorageRecoveryPlan{}, fmt.Errorf("reading recovery blob %s: %w", hash, err)
 	}
@@ -83,7 +85,7 @@ func (s *Store) PlanStorageRecovery(
 		  ON e.blob_hash=l.blob_hash AND e.store_id=l.store_id
 		WHERE b.hash=$1
 		ORDER BY CASE l.store_id WHEN $2 THEN 0 ELSE 1 END,l.store_id`,
-		hash, s.primaryStoreID,
+		hash, s.PrimaryStoreID,
 	)
 	if err != nil {
 		return StorageRecoveryPlan{}, fmt.Errorf("reading recovery locations: %w", err)
@@ -92,7 +94,7 @@ func (s *Store) PlanStorageRecovery(
 	var sources []packstore.ReadLocation
 	var prior *packstore.ReadLocation
 	for rows.Next() {
-		location, present, err := scanBlobReadLocation(rows, parsed)
+		location, present, err := corestore.ScanBlobReadLocation(rows, parsed)
 		if err != nil {
 			return StorageRecoveryPlan{}, err
 		}
@@ -191,7 +193,7 @@ func (s *Store) BeginStorageRecoveryPublication(
 	if err := ValidateStorageRecoveryPlan(plan); err != nil {
 		return err
 	}
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		var kind, digest, state, cursor string
 		var cancelRequested bool
 		if err := tx.QueryRowContext(ctx, `
@@ -204,13 +206,13 @@ func (s *Store) BeginStorageRecoveryPublication(
 		if kind != plan.Kind || digest != plan.Digest {
 			return fmt.Errorf(
 				"storage recovery operation does not bind this plan: %w",
-				ErrStaleRevision,
+				corestore.ErrStaleRevision,
 			)
 		}
-		if StorageOperationState(state) != StorageOperationRunning {
+		if photostore.StorageOperationState(state) != photostore.StorageOperationRunning {
 			return fmt.Errorf(
 				"storage operation %s is not publishable: %w",
-				operationID, ErrStorageOperationTerminal,
+				operationID, corestore.ErrStorageOperationTerminal,
 			)
 		}
 		if err := validateStorageRecoveryPriorTx(ctx, tx, plan); err != nil {
@@ -232,7 +234,7 @@ func (s *Store) CommitStorageRecovery(
 	plan StorageRecoveryPlan, receipt packstore.ReadLocation,
 	operationReceiptJSON string, retentionUntil time.Time,
 ) error {
-	if err := validateUUIDv4(operationID); err != nil {
+	if err := corestore.ValidateUUIDv4(operationID); err != nil {
 		return fmt.Errorf("invalid storage operation ID: %w", err)
 	}
 	if err := ValidateStorageRecoveryPlan(plan); err != nil {
@@ -248,7 +250,7 @@ func (s *Store) CommitStorageRecovery(
 	if operationReceiptJSON == "" {
 		return errors.New("storage recovery operation receipt is empty")
 	}
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		var kind, digest, state, cursor string
 		var cancelRequested bool
 		if err := tx.QueryRowContext(ctx, `
@@ -257,24 +259,24 @@ func (s *Store) CommitStorageRecovery(
 			operationID,
 		).Scan(&kind, &digest, &state, &cursor, &cancelRequested); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
-				return fmt.Errorf("storage operation %s: %w", operationID, ErrNotFound)
+				return fmt.Errorf("storage operation %s: %w", operationID, corestore.ErrNotFound)
 			}
 			return fmt.Errorf("reading storage operation before recovery commit: %w", err)
 		}
 		if kind != plan.Kind || digest != plan.Digest {
 			return fmt.Errorf(
 				"storage recovery operation does not bind this plan: %w",
-				ErrStaleRevision,
+				corestore.ErrStaleRevision,
 			)
 		}
 		if cancelRequested && cursor != storageOperationFinalizingCursor {
 			return ErrStorageOperationCancelled
 		}
-		if StorageOperationState(state) != StorageOperationRunning ||
+		if photostore.StorageOperationState(state) != photostore.StorageOperationRunning ||
 			cursor != storageOperationFinalizingCursor {
 			return fmt.Errorf(
 				"storage operation %s is %s: %w",
-				operationID, state, ErrStorageOperationTerminal,
+				operationID, state, corestore.ErrStorageOperationTerminal,
 			)
 		}
 		var size int64
@@ -289,7 +291,7 @@ func (s *Store) CommitStorageRecovery(
 		if err := validateStorageRecoveryPriorTx(ctx, tx, plan); err != nil {
 			return err
 		}
-		encoding, err := looseEncodingName(receipt.Loose.Encoding)
+		encoding, err := corestore.LooseEncodingName(receipt.Loose.Encoding)
 		if err != nil {
 			return err
 		}
@@ -302,8 +304,8 @@ func (s *Store) CommitStorageRecovery(
 				encoding=excluded.encoding,stored_size=excluded.stored_size,
 				pack_eligible=excluded.pack_eligible`,
 			plan.Hash, plan.Destination, receipt.Generation,
-			blobLocationKindLoose, encoding, receipt.Loose.StoredSize,
-			boolInt(plan.Size <= maxPackEligibleBytes),
+			corestore.BlobLocationKindLoose, encoding, receipt.Loose.StoredSize,
+			corestore.BoolInt(plan.Size <= corestore.MaxPackEligibleBytes),
 		)
 		if err != nil {
 			return fmt.Errorf("authorizing recovered location %s: %w", plan.Hash, err)
@@ -316,11 +318,11 @@ func (s *Store) CommitStorageRecovery(
 			return fmt.Errorf("retiring damaged packed mapping %s: %w", plan.Hash, err)
 		}
 		if plan.Prior != nil && plan.Prior.Pack != nil {
-			if err := s.refreshPackSummariesTx(ctx, tx, [][2]string{{plan.Destination, plan.Prior.Pack.PackID}}); err != nil {
+			if err := s.RefreshPackSummariesTx(ctx, tx, [][2]string{{plan.Destination, plan.Prior.Pack.PackID}}); err != nil {
 				return err
 			}
 		}
-		now := nowRFC3339()
+		now := corestore.NowRFC3339()
 		result, err := tx.ExecContext(ctx, `
 			UPDATE storage_operations
 			SET state=$1,cursor=$2,completed_objects=1,copied_objects=1,copied_bytes=$3,
@@ -328,10 +330,10 @@ func (s *Store) CommitStorageRecovery(
 			WHERE operation_id=$8 AND state=$9 AND cursor=$10`,
 			StorageOperationCompleted, plan.Hash, plan.Size,
 			operationReceiptJSON, now, now,
-			retentionUntil.UTC().Format(timestampLayout),
-			operationID, StorageOperationRunning, storageOperationFinalizingCursor,
+			retentionUntil.UTC().Format(corestore.TimestampLayout),
+			operationID, photostore.StorageOperationRunning, storageOperationFinalizingCursor,
 		)
-		return requireOneStorageOperationRow(
+		return photostore.RequireOneStorageOperationRow(
 			result, err, operationID, "completing recovery",
 		)
 	})
@@ -348,12 +350,12 @@ func validateStorageRecoveryPriorTx(ctx context.Context, tx *sql.Tx, plan Storag
 	}
 	if plan.Prior == nil {
 		if present {
-			return fmt.Errorf("storage recovery destination changed: %w", ErrStaleRevision)
+			return fmt.Errorf("storage recovery destination changed: %w", corestore.ErrStaleRevision)
 		}
 		return nil
 	}
 	if !present || !sameReadLocation(current, *plan.Prior) {
-		return fmt.Errorf("storage recovery destination changed: %w", ErrStaleRevision)
+		return fmt.Errorf("storage recovery destination changed: %w", corestore.ErrStaleRevision)
 	}
 	return nil
 }
@@ -362,7 +364,7 @@ func blobReadLocationTx(
 	ctx context.Context,
 	tx *sql.Tx, hash packstore.Hash, storeID string,
 ) (packstore.ReadLocation, bool, error) {
-	location, present, err := scanBlobReadLocation(tx.QueryRowContext(ctx, `
+	location, present, err := corestore.ScanBlobReadLocation(tx.QueryRowContext(ctx, `
 		SELECT b.size,l.store_id,l.generation,l.kind,l.encoding,
 		       l.stored_size,l.pack_eligible,
 		       e.pack_id,e.pack_offset,e.stored_len,e.raw_len,e.flags,e.crc32c

@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -35,28 +37,28 @@ type metadataCodecScratch struct {
 func TestMetadataTableCodec(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	db, err := defaultSQLiteDriver().Open(filepath.Join(t.TempDir(), "codec.db"),
+	db, err := corestore.DefaultSQLiteDriver().Open(filepath.Join(t.TempDir(), "codec.db"),
 		docsqlite.OpenOptions{Access: docsqlite.Create, TransactionMode: docsqlite.Immediate})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	mustExec(t, db, `CREATE TABLE scratch(name TEXT NOT NULL, note TEXT, count INTEGER,
 		kind TEXT NOT NULL, enabled INTEGER NOT NULL, tags_json TEXT NOT NULL, raw_json TEXT NOT NULL,
 		blob BLOB NOT NULL, singleton INTEGER NOT NULL, optional TEXT)`)
-	table := newMetadataTable(metadataTable[metadataCodecScratch]{
-		record: metadataCodecScratch{Type: "scratch_record", State: "template", Singleton: 1},
-		table:  "scratch", suffix: "ORDER BY name", checkExport: true,
-		validate: func(v metadataCodecScratch) error {
+	table := corestore.NewMetadataTable(corestore.MetadataTable[metadataCodecScratch]{
+		Record: metadataCodecScratch{Type: "scratch_record", State: "template", Singleton: 1},
+		Table:  "scratch", Suffix: "ORDER BY name", CheckExport: true,
+		Validate: func(v metadataCodecScratch) error {
 			if v.Name == "rejected" {
 				return errors.New("rejected scratch")
 			}
 			return nil
 		}})
 
-	required, nullable := table.fields()
+	required, nullable := table.Fields()
 	assert.Equal(t, strings.Fields("type name note count kind enabled tags raw blob state"), required)
 	assert.Equal(t, map[string]bool{"note": true, "count": true, "optional": true}, nullable)
-	assert.Equal(t, "scratch_record", table.kind())
-	assert.Equal(t, "name,note,count,kind,enabled,tags_json,raw_json,blob,singleton,optional", table.plan.list)
+	assert.Equal(t, "scratch_record", table.Kind())
+	assert.Equal(t, "name,note,count,kind,enabled,tags_json,raw_json,blob,singleton,optional", table.Plan.List)
 
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
@@ -64,9 +66,9 @@ func TestMetadataTableCodec(t *testing.T) {
 		`{"type":"scratch_record","name":"b","note":null,"count":null,"kind":"k","enabled":false,"tags":[ "z", "a" ],"raw":{"b":1, "a":2},"blob":"x","state":"template"}`,
 		`{"type":"scratch_record","name":"a","note":"n","count":7,"kind":"k","enabled":true,"tags":[],"raw":[1],"blob":{"k":1},"state":"template"}`,
 	} {
-		require.NoError(t, table.importRecord(ctx, tx, jsontext.Value(line), false))
+		require.NoError(t, table.ImportRecord(ctx, tx, jsontext.Value(line), false))
 	}
-	require.EqualError(t, table.importRecord(ctx, tx, jsontext.Value(
+	require.EqualError(t, table.ImportRecord(ctx, tx, jsontext.Value(
 		`{"type":"scratch_record","name":"rejected","note":null,"count":null,"kind":"k","enabled":false,"tags":[],"raw":1,"blob":1,"state":"template"}`), false),
 		"rejected scratch")
 	require.NoError(t, tx.Commit())
@@ -90,7 +92,7 @@ func TestMetadataTableCodec(t *testing.T) {
 		exported = append(exported, record)
 		return nil
 	}
-	require.NoError(t, table.export(ctx, db, write))
+	require.NoError(t, table.Export(ctx, db, write))
 	require.Len(t, exported, 2)
 	assert.Equal(t, metadataCodecScratch{Type: "scratch_record", Name: "a", Note: new("n"), Count: new(int64(7)),
 		Kind: "k", Enabled: true, Tags: []string{}, Raw: jsontext.Value(`[1]`), Blob: jsontext.Value(`{"k":1}`),
@@ -98,14 +100,14 @@ func TestMetadataTableCodec(t *testing.T) {
 	assert.Nil(t, exported[1].Note)
 	assert.Nil(t, exported[1].Count)
 	assert.Equal(t, jsontext.Value(`{"b":1, "a":2}`), exported[1].Raw)
-	require.NoError(t, table.validateRows(ctx, db))
+	require.NoError(t, table.ValidateRows(ctx, db))
 
 	mustExec(t, db, `INSERT INTO scratch VALUES('rejected',NULL,NULL,'k',0,'[]','1',X'31',1,NULL)`)
 	exported = nil
-	require.EqualError(t, table.export(ctx, db, write),
+	require.EqualError(t, table.Export(ctx, db, write),
 		"validating scratch record metadata for export: rejected scratch")
 	assert.Len(t, exported, 2)
-	require.EqualError(t, table.validateRows(ctx, db),
+	require.EqualError(t, table.ValidateRows(ctx, db),
 		"validating scratch record metadata for export: rejected scratch")
 
 	type duplicate struct {
@@ -117,25 +119,29 @@ func TestMetadataTableCodec(t *testing.T) {
 		Type string `json:"type"`
 		A    string `json:"a" db:"x,text"`
 	}
-	assert.Panics(t, func() { newMetadataTable(metadataTable[metadataCodecScratch]{table: "scratch"}) })
-	assert.Panics(t, func() { newMetadataTable(metadataTable[duplicate]{record: duplicate{Type: "d"}, table: "d"}) })
-	assert.Panics(t, func() { newMetadataTable(metadataTable[badOption]{record: badOption{Type: "b"}, table: "b"}) })
+	assert.Panics(t, func() { corestore.NewMetadataTable(corestore.MetadataTable[metadataCodecScratch]{Table: "scratch"}) })
 	assert.Panics(t, func() {
-		newMetadataTable(metadataTable[metadataCodecScratch]{record: metadataCodecScratch{Type: "scratch_record"}})
+		corestore.NewMetadataTable(corestore.MetadataTable[duplicate]{Record: duplicate{Type: "d"}, Table: "d"})
+	})
+	assert.Panics(t, func() {
+		corestore.NewMetadataTable(corestore.MetadataTable[badOption]{Record: badOption{Type: "b"}, Table: "b"})
+	})
+	assert.Panics(t, func() {
+		corestore.NewMetadataTable(corestore.MetadataTable[metadataCodecScratch]{Record: metadataCodecScratch{Type: "scratch_record"}})
 	})
 }
 
 func TestMetadataCodecEmbeddingSchemaParity(t *testing.T) {
 	t.Parallel()
-	for _, codec := range embeddingMetadataTables {
-		list := reflect.ValueOf(codec).Elem().FieldByName("plan").Elem().FieldByName("list").String()
+	for _, codec := range processingstore.EmbeddingMetadataTables {
+		list := reflect.ValueOf(codec).Elem().FieldByName("Plan").Elem().FieldByName("List").String()
 		if list == "" {
 			continue
 		}
-		index := slices.IndexFunc(embeddingCatalogSchema, func(schema embeddingCatalogTableSchema) bool {
-			return schema.name == codec.sqlTable()
+		index := slices.IndexFunc(processingstore.EmbeddingCatalogSchema, func(schema processingstore.EmbeddingCatalogTableSchema) bool {
+			return schema.Name == codec.SQLTable()
 		})
-		require.GreaterOrEqual(t, index, 0, codec.kind())
-		assert.ElementsMatch(t, embeddingCatalogSchema[index].columns, strings.Split(list, ","), codec.kind())
+		require.GreaterOrEqual(t, index, 0, codec.Kind())
+		assert.ElementsMatch(t, processingstore.EmbeddingCatalogSchema[index].Columns, strings.Split(list, ","), codec.Kind())
 	}
 }

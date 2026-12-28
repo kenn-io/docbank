@@ -17,7 +17,7 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/mcp"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/kit/tui/termtext"
 )
 
@@ -155,20 +155,20 @@ var searchCmd = &cobra.Command{
 		if searchLimit < 1 || searchLimit > maxSearchLimit {
 			return usageError(fmt.Errorf("--limit must be between 1 and %d", maxSearchLimit))
 		}
-		mimeType, err := store.NormalizeSearchMIMEType(searchMIME)
+		mimeType, err := querystore.NormalizeSearchMIMEType(searchMIME)
 		if err != nil {
 			return usageError(err)
 		}
-		modifiedSince, modifiedBefore, err := store.NormalizeSearchTimeBounds(
+		modifiedSince, modifiedBefore, err := querystore.NormalizeSearchTimeBounds(
 			searchSince, searchBefore,
 		)
 		if err != nil {
 			return usageError(err)
 		}
-		if searchTag == "" && store.SearchNeedsQuery(strings.Join(args, " "), store.SearchOptions{
+		if searchTag == "" && querystore.SearchNeedsQuery(strings.Join(args, " "), querystore.SearchOptions{
 			PDFFilter: searchPDFFilter, MIMEType: mimeType, ModifiedSince: modifiedSince, ModifiedBefore: modifiedBefore,
 		}) {
-			return withHint(usageError(store.ErrSearchQueryRequired), searchQueryHint)
+			return withHint(usageError(querystore.ErrSearchQueryRequired), searchQueryHint)
 		}
 		var underSelector nodeSelector
 		if searchUnder != "" {
@@ -260,7 +260,7 @@ var searchCmd = &cobra.Command{
 					}
 					if rep.Fuzzy != nil {
 						receipt.RequestedMode = "fuzzy"
-						if rep.Fuzzy.Status != store.FuzzyStatusNotRun {
+						if rep.Fuzzy.Status != querystore.FuzzyStatusNotRun {
 							receipt.ActualMode = "fuzzy"
 						}
 					}
@@ -290,7 +290,7 @@ var searchCmd = &cobra.Command{
 			}
 			scoped := opts.SourcePresent || opts.PDFFilter != "" || opts.TagID != "" ||
 				opts.MIMEType != "" || opts.UnderNodeID != 0 || opts.UnderPath != "" || opts.ModifiedSince != "" || opts.ModifiedBefore != ""
-			fuzzyRan := opts.Fuzzy && (rep.Fuzzy == nil || rep.Fuzzy.Status != store.FuzzyStatusNotRun)
+			fuzzyRan := opts.Fuzzy && (rep.Fuzzy == nil || rep.Fuzzy.Status != querystore.FuzzyStatusNotRun)
 			hints = emptySearchHints(query, coverage, automatic.report == nil, scoped, fuzzyRan)
 		}
 		defer func() {
@@ -315,7 +315,7 @@ var searchCmd = &cobra.Command{
 }
 
 func writeSearchReport(cmd *cobra.Command, rep api.SearchReport, tagName, underPath string) error {
-	if rep.Fuzzy != nil && rep.Fuzzy.Status != store.FuzzyStatusComplete {
+	if rep.Fuzzy != nil && rep.Fuzzy.Status != querystore.FuzzyStatusComplete {
 		advice := "use a more specific ASCII query or --under"
 		if rep.Limit < maxSearchLimit {
 			advice += "; increase --limit if ordinary hits filled the page"

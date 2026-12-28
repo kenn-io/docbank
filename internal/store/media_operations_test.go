@@ -10,6 +10,8 @@ import (
 	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestMediaRetryAdmissionOrderWithEqualClockTimes(t *testing.T) {
@@ -23,10 +25,10 @@ func TestMediaRetryAdmissionOrderWithEqualClockTimes(t *testing.T) {
 		older := "00000000-0000-4000-8000-000000000002"
 		newer := "00000000-0000-4000-8000-000000000001"
 		for _, id := range []string{older, newer} {
-			receipt := MediaPublicationReceipt{VaultUID: s.VaultID(), SourceID: sourceID,
+			receipt := processingstore.MediaPublicationReceipt{VaultUID: s.VaultID(), SourceID: sourceID,
 				SourceVersionID: sourceVersionID,
 				OperationID:     id, OperationState: "queued", CoverageState: "pending", ProcessingProfile: "speech"}
-			_, err := s.QueueMediaRetry(ctx, MediaOperation{ID: id, Principal: "operator", Verb: "retry_media",
+			_, err := s.QueueMediaRetry(ctx, processingstore.MediaOperation{ID: id, Principal: "operator", Verb: "retry_media",
 				SourceID: sourceID, RequestSHA256: strings.Repeat("b", 64)}, receipt)
 			require.NoError(t, err)
 		}
@@ -51,7 +53,7 @@ func checkMediaOperationReplaysWithoutRepeatingMutation(t *testing.T, open func(
 	t.Parallel()
 	s := open(t)
 	calls := 0
-	op := MediaOperation{
+	op := processingstore.MediaOperation{
 		ID: "00000000-0000-4000-8000-000000000001", Principal: "operator",
 		Verb: "declare_occurrence", RequestSHA256: strings.Repeat("a", 64),
 	}
@@ -59,46 +61,46 @@ func checkMediaOperationReplaysWithoutRepeatingMutation(t *testing.T, open func(
 		calls++
 		return `{"occurrence_id":"one"}`, nil
 	}
-	a, err := s.withMediaOperation(t.Context(), op, mutate)
+	a, err := s.WithMediaOperation(t.Context(), op, mutate)
 	require.NoError(t, err)
-	b, err := s.withMediaOperation(t.Context(), op, mutate)
+	b, err := s.WithMediaOperation(t.Context(), op, mutate)
 	require.NoError(t, err)
 	require.Equal(t, a, b)
 	require.Equal(t, 1, calls)
 	wrongOwner := op
 	wrongOwner.Principal = "other"
 	_, err = s.MediaOperationReceipt(t.Context(), wrongOwner)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	op.RequestSHA256 = strings.Repeat("b", 64)
-	_, err = s.withMediaOperation(t.Context(), op, mutate)
-	require.ErrorIs(t, err, ErrMediaOperationConflict)
+	_, err = s.WithMediaOperation(t.Context(), op, mutate)
+	require.ErrorIs(t, err, processingstore.ErrMediaOperationConflict)
 }
 
 func TestMediaOperationRollsBackMutationBeforeInvalidReceipt(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	op := MediaOperation{
+	op := processingstore.MediaOperation{
 		ID: "00000000-0000-4000-8000-000000000002", Principal: "operator",
 		Verb: "submit_supplied_media", RequestSHA256: strings.Repeat("b", 64),
 	}
-	_, err := s.withMediaOperation(t.Context(), op, func(tx *sql.Tx) (string, error) {
+	_, err := s.WithMediaOperation(t.Context(), op, func(tx *sql.Tx) (string, error) {
 		mustExec(t, tx, `INSERT INTO media_sources VALUES('source','supplied_media','','',$1,$2)`,
-			strings.Repeat("c", 64), nowRFC3339())
+			strings.Repeat("c", 64), corestore.NowRFC3339())
 		return `{`, nil
 	})
 	require.Error(t, err)
 	var count int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM media_sources WHERE source_id='source'`).Scan(&count))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM media_sources WHERE source_id='source'`).Scan(&count))
 	require.Zero(t, count)
 
-	receipt, err := s.withMediaOperation(t.Context(), op, func(tx *sql.Tx) (string, error) {
+	receipt, err := s.WithMediaOperation(t.Context(), op, func(tx *sql.Tx) (string, error) {
 		_, err := tx.ExecContext(t.Context(), `INSERT INTO media_sources VALUES('source','supplied_media','','',$1,$2)`,
-			strings.Repeat("c", 64), nowRFC3339())
+			strings.Repeat("c", 64), corestore.NowRFC3339())
 		return `{"source_id":"source"}`, err
 	})
 	require.NoError(t, err)
 	require.JSONEq(t, `{"source_id":"source"}`, receipt)
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM media_sources WHERE source_id='source'`).Scan(&count))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM media_sources WHERE source_id='source'`).Scan(&count))
 	require.Equal(t, 1, count)
 }
 
@@ -106,7 +108,7 @@ func checkMediaOperationConcurrentReplayRunsMutationOnce(t *testing.T, open func
 	t.Helper()
 	t.Parallel()
 	s := open(t)
-	op := MediaOperation{
+	op := processingstore.MediaOperation{
 		ID: "00000000-0000-4000-8000-000000000003", Principal: "operator",
 		Verb: "retry_media", RequestSHA256: strings.Repeat("d", 64),
 	}
@@ -117,7 +119,7 @@ func checkMediaOperationConcurrentReplayRunsMutationOnce(t *testing.T, open func
 	for range 2 {
 		wg.Go(func() {
 			<-start
-			_, err := s.withMediaOperation(t.Context(), op, func(*sql.Tx) (string, error) {
+			_, err := s.WithMediaOperation(t.Context(), op, func(*sql.Tx) (string, error) {
 				calls.Add(1)
 				return `{}`, nil
 			})
@@ -137,12 +139,12 @@ func TestMediaOperationRespectsAuditedVaultGuard(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	seedInitialAuditAuthority(t, s, s.RootID())
-	op := MediaOperation{
+	op := processingstore.MediaOperation{
 		ID: "00000000-0000-4000-8000-000000000004", Principal: "operator",
 		Verb: "declare_occurrence", RequestSHA256: strings.Repeat("e", 64),
 	}
-	_, err := s.withMediaOperation(t.Context(), op, func(*sql.Tx) (string, error) { return `{}`, nil })
-	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	_, err := s.WithMediaOperation(t.Context(), op, func(*sql.Tx) (string, error) { return `{}`, nil })
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 }
 
 func checkRemoteRecordingReceiptScopesPrincipalAndVerb(t *testing.T, open func(*testing.T) *Store) {
@@ -160,15 +162,15 @@ func checkRemoteRecordingReceiptScopesPrincipalAndVerb(t *testing.T, open func(*
 	require.Equal(t, stored, got)
 
 	_, err = s.RemoteRecordingReceipt(ctx, "operator:other", operation.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.RemoteRecordingReceipt(ctx, operation.Principal, "00000000-0000-4000-8000-000000000902")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	supplied, err := s.RetainSuppliedMedia(ctx, suppliedMediaPublicationFixture(t, s))
 	require.NoError(t, err)
 	_, err = s.RemoteRecordingReceipt(ctx, "operator", supplied.OperationID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	_, err = s.RemoteRecordingReceipt(ctx, operation.Principal, "not-a-uuid")
 	require.ErrorContains(t, err, "invalid")
-	require.NotErrorIs(t, err, ErrNotFound)
+	require.NotErrorIs(t, err, corestore.ErrNotFound)
 }

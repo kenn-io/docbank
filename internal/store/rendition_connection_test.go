@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func checkRenditionConnectionFailurePostgres(t *testing.T) {
@@ -27,12 +28,12 @@ func checkRenditionConnectionFailurePostgres(t *testing.T) {
 			job, waiter, err := s.EnqueueRenditionJob(ctx, request)
 			require.NoError(t, err)
 			at := time.Now().UTC().Add(time.Second)
-			var claim RenditionJobClaim
+			var claim processingstore.RenditionJobClaim
 			if failure == "waiter selection" {
 				claim, err = s.ClaimRenditionJob(ctx, job.ID, "first-worker", at, time.Minute, nil)
 				require.NoError(t, err)
 			}
-			conn, err := s.db.Conn(ctx)
+			conn, err := s.DB.Conn(ctx)
 			require.NoError(t, err)
 			var config *pgx.ConnConfig
 			err = conn.Raw(func(raw any) error {
@@ -70,7 +71,7 @@ func checkRenditionConnectionFailurePostgres(t *testing.T) {
 			}
 			writer := openPostgresDB(*config)
 			t.Cleanup(func() { require.NoError(t, writer.Close()) })
-			s.writeDB = writer
+			s.WriteDB = writer
 			if failure == "waiter selection" {
 				_, err = s.RenditionJobWorkByClaim(ctx, claim, at)
 			} else {
@@ -84,7 +85,7 @@ func checkRenditionConnectionFailurePostgres(t *testing.T) {
 				require.True(t, s.RenditionJobErrorRetryable(err), "a disconnected, uncommitted claim must not stop the worker: %v", err)
 				stored, err := s.RenditionJobByID(ctx, job.ID)
 				require.NoError(t, err)
-				require.Equal(t, RenditionJobQueued, stored.State)
+				require.Equal(t, processingstore.RenditionJobQueued, stored.State)
 				claim, found, err := s.ClaimNextRenditionJob(ctx, "first-worker", at, time.Minute, nil)
 				require.NoError(t, err)
 				require.True(t, found)
@@ -100,7 +101,7 @@ func checkRenditionConnectionFailurePostgres(t *testing.T) {
 				require.False(t, s.RenditionJobErrorRetryable(err), "the worker cannot retry an unknown commit outcome: %v", err)
 				stored, err := s.RenditionJobByID(ctx, job.ID)
 				require.NoError(t, err)
-				require.Equal(t, RenditionJobRunning, stored.State, "the claim committed despite the lost response")
+				require.Equal(t, processingstore.RenditionJobRunning, stored.State, "the claim committed despite the lost response")
 				require.EqualValues(t, 1, stored.ClaimEpoch)
 			}
 		})

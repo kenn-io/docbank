@@ -25,8 +25,10 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // RenditionRuntime prepares the local sealed upload and exact provider
@@ -34,7 +36,7 @@ import (
 // provider egress; the worker's consent fence is deliberately later.
 type RenditionRuntime interface {
 	Prepare(
-		ctx context.Context, work store.RenditionJobWork, now time.Time,
+		ctx context.Context, work processingstore.RenditionJobWork, now time.Time,
 	) (RenditionExecution, error)
 }
 
@@ -42,7 +44,7 @@ type RenditionRuntime interface {
 // sealed durable operation. It must not reopen or read source bytes.
 type RenditionResumeRuntime interface {
 	ResumeProvider(
-		ctx context.Context, work store.RenditionJobWork,
+		ctx context.Context, work processingstore.RenditionJobWork,
 		snapshot document.RenditionExecutionSnapshotV1,
 	) (document.RenditionProvider, error)
 }
@@ -63,13 +65,13 @@ type RenditionRuntimeRegistry struct {
 	runtimes map[string]RenditionRuntime
 	ready    chan struct{}
 	sealed   bool
-	others   store.RenditionServers // descriptors of the service this one runs beside
+	others   processingstore.RenditionServers // descriptors of the service this one runs beside
 }
 
 // NewRenditionRuntimeRegistry returns an empty process-local registry.
 func NewRenditionRuntimeRegistry() *RenditionRuntimeRegistry {
 	return &RenditionRuntimeRegistry{
-		runtimes: make(map[string]RenditionRuntime), ready: make(chan struct{}), others: store.RenditionServers{},
+		runtimes: make(map[string]RenditionRuntime), ready: make(chan struct{}), others: processingstore.RenditionServers{},
 	}
 }
 
@@ -159,7 +161,7 @@ func renditionRegistryBeside(live *Service) *RenditionRuntimeRegistry {
 }
 
 // servers lists the descriptors configured profiles use.
-func (registry *RenditionRuntimeRegistry) servers() store.RenditionServers {
+func (registry *RenditionRuntimeRegistry) servers() processingstore.RenditionServers {
 	registry.mu.RLock()
 	defer registry.mu.RUnlock()
 	servers := maps.Clone(registry.others)
@@ -171,7 +173,7 @@ func (registry *RenditionRuntimeRegistry) servers() store.RenditionServers {
 
 // Prepare dispatches to the exact registered descriptor runtime.
 func (registry *RenditionRuntimeRegistry) Prepare(
-	ctx context.Context, work store.RenditionJobWork, now time.Time,
+	ctx context.Context, work processingstore.RenditionJobWork, now time.Time,
 ) (RenditionExecution, error) {
 	if registry == nil {
 		return RenditionExecution{}, ErrRenditionRuntimeUnavailable
@@ -191,7 +193,7 @@ func (registry *RenditionRuntimeRegistry) Prepare(
 
 // ResumeProvider dispatches without calling Prepare or reopening the source.
 func (registry *RenditionRuntimeRegistry) ResumeProvider(
-	ctx context.Context, work store.RenditionJobWork,
+	ctx context.Context, work processingstore.RenditionJobWork,
 	snapshot document.RenditionExecutionSnapshotV1,
 ) (document.RenditionProvider, error) {
 	runtime, err := registry.lookup(snapshot.Identity.Authorization.DescriptorFingerprint)
@@ -224,41 +226,41 @@ type RenditionMutationGate interface {
 
 type renditionWorkerCatalog interface {
 	ClaimNextRenditionJob(ctx context.Context, owner string, at time.Time, lease time.Duration,
-		servers store.RenditionServers) (
-		store.RenditionJobClaim, bool, error)
-	RenditionJobWorkByClaim(ctx context.Context, claim store.RenditionJobClaim, at time.Time) (
-		store.RenditionJobWork, error)
-	RenewRenditionJobClaim(ctx context.Context, claim store.RenditionJobClaim,
+		servers processingstore.RenditionServers) (
+		processingstore.RenditionJobClaim, bool, error)
+	RenditionJobWorkByClaim(ctx context.Context, claim processingstore.RenditionJobClaim, at time.Time) (
+		processingstore.RenditionJobWork, error)
+	RenewRenditionJobClaim(ctx context.Context, claim processingstore.RenditionJobClaim,
 		at time.Time, lease time.Duration) (
-		store.RenditionJobClaim, error)
-	BeginRenditionProviderEgress(ctx context.Context, claim store.RenditionJobClaim, waiterID string,
+		processingstore.RenditionJobClaim, error)
+	BeginRenditionProviderEgress(ctx context.Context, claim processingstore.RenditionJobClaim, waiterID string,
 		at time.Time, snapshots ...document.RenditionExecutionSnapshotV1) (
-		store.ProviderOperationAuthorization, *store.ProviderEgressFence, error)
-	CheckpointRenditionProvider(ctx context.Context, claim store.RenditionJobClaim,
+		processingstore.ProviderOperationAuthorization, *processingstore.ProviderEgressFence, error)
+	CheckpointRenditionProvider(ctx context.Context, claim processingstore.RenditionJobClaim,
 		handle string, at time.Time) error
-	RequeueRenditionJob(ctx context.Context, claim store.RenditionJobClaim, at time.Time) error
-	MarkRenditionJobRetry(ctx context.Context, claim store.RenditionJobClaim,
-		failure store.RenditionFailureCode, at, availableAt time.Time) error
-	MarkRenditionJobOperatorRequired(ctx context.Context, claim store.RenditionJobClaim,
+	RequeueRenditionJob(ctx context.Context, claim processingstore.RenditionJobClaim, at time.Time) error
+	MarkRenditionJobRetry(ctx context.Context, claim processingstore.RenditionJobClaim,
+		failure processingstore.RenditionFailureCode, at, availableAt time.Time) error
+	MarkRenditionJobOperatorRequired(ctx context.Context, claim processingstore.RenditionJobClaim,
 		at time.Time) error
-	MarkRenditionJobFailed(ctx context.Context, claim store.RenditionJobClaim,
-		failure store.RenditionFailureCode, at time.Time) error
-	MarkRenditionJobTooLong(ctx context.Context, claim store.RenditionJobClaim,
+	MarkRenditionJobFailed(ctx context.Context, claim processingstore.RenditionJobClaim,
+		failure processingstore.RenditionFailureCode, at time.Time) error
+	MarkRenditionJobTooLong(ctx context.Context, claim processingstore.RenditionJobClaim,
 		characters, limit int, at time.Time) error
 	RecordRenditionBlob(ctx context.Context, hash string, size int64,
-		physical store.BlobPhysical) error
-	StageRenditionJobBuild(ctx context.Context, claim store.RenditionJobClaim,
-		build store.RenditionBuildRecord, at time.Time) error
-	PublishRenditionJob(ctx context.Context, claim store.RenditionJobClaim, at time.Time) (
-		store.RenditionJobPublication, error)
-	PublishPhotoDescription(ctx context.Context, claim store.RenditionJobClaim,
-		result *document.RenditionResult, at time.Time) (store.RenditionJobPublication, error)
+		physical corestore.BlobPhysical) error
+	StageRenditionJobBuild(ctx context.Context, claim processingstore.RenditionJobClaim,
+		build processingstore.RenditionBuildRecord, at time.Time) error
+	PublishRenditionJob(ctx context.Context, claim processingstore.RenditionJobClaim, at time.Time) (
+		processingstore.RenditionJobPublication, error)
+	PublishPhotoDescription(ctx context.Context, claim processingstore.RenditionJobClaim,
+		result *document.RenditionResult, at time.Time) (processingstore.RenditionJobPublication, error)
 	RenditionJobErrorRetryable(err error) bool
 }
 
 type targetedRenditionWorkerCatalog interface {
 	ClaimRenditionJob(ctx context.Context, jobID, owner string, at time.Time,
-		lease time.Duration, servers store.RenditionServers) (store.RenditionJobClaim, error)
+		lease time.Duration, servers processingstore.RenditionServers) (processingstore.RenditionJobClaim, error)
 }
 
 // RenditionWorkerConfig binds the provider-neutral state machine to one vault.
@@ -339,7 +341,7 @@ func NewRenditionWorker(config RenditionWorkerConfig) (*RenditionWorker, error) 
 		return nil, errors.New("rendition worker idle delay must be positive and at most one minute")
 	}
 	if config.Clock == nil {
-		config.Clock = func() time.Time { return store.Now().UTC() }
+		config.Clock = func() time.Time { return corestore.Now().UTC() }
 	}
 	return &RenditionWorker{
 		catalog: config.Catalog, blobs: config.Blobs, runtime: config.Runtime,
@@ -374,7 +376,7 @@ func (worker *RenditionWorker) Run(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if errors.Is(err, store.ErrRenditionJobFenced) {
+			if errors.Is(err, processingstore.ErrRenditionJobFenced) {
 				continue
 			}
 			if isRenditionWorkerFatal(err) {
@@ -410,7 +412,7 @@ func (worker *RenditionWorker) RunOne(ctx context.Context) (
 		return false, errors.New("rendition worker is nil")
 	}
 	processed, err := worker.runOne(ctx)
-	if err != nil && ctx.Err() == nil && !errors.Is(err, store.ErrRenditionJobFenced) &&
+	if err != nil && ctx.Err() == nil && !errors.Is(err, processingstore.ErrRenditionJobFenced) &&
 		!isRenditionWorkerFatal(err) && !isRenditionWorkerRetryable(err) {
 		err = renditionWorkerFatal(err)
 	}
@@ -432,14 +434,14 @@ func (worker *RenditionWorker) RunJob(ctx context.Context, jobID string) (
 	if !ok {
 		return false, errors.New("rendition catalog does not support targeted claims")
 	}
-	var claim store.RenditionJobClaim
+	var claim processingstore.RenditionJobClaim
 	err := worker.mutate(ctx, func() error {
 		return worker.catalogOnce(ctx, func() error {
 			var claimErr error
 			claim, claimErr = target.ClaimRenditionJob(ctx, jobID, worker.owner,
 				worker.clock().UTC(), worker.leaseDuration, worker.servers())
-			if errors.Is(claimErr, store.ErrRenditionJobLeaseHeld) &&
-				!errors.Is(claimErr, store.ErrRenditionJobTranscriptionOverdue) {
+			if errors.Is(claimErr, processingstore.ErrRenditionJobLeaseHeld) &&
+				!errors.Is(claimErr, processingstore.ErrRenditionJobTranscriptionOverdue) {
 				return nil
 			}
 			return claimErr
@@ -450,7 +452,7 @@ func (worker *RenditionWorker) RunJob(ctx context.Context, jobID string) (
 		processed, err = worker.runClaim(ctx, claim)
 		reportProcessingRunBusy(ctx, false)
 	}
-	if err != nil && ctx.Err() == nil && !errors.Is(err, store.ErrRenditionJobFenced) &&
+	if err != nil && ctx.Err() == nil && !errors.Is(err, processingstore.ErrRenditionJobFenced) &&
 		!isRenditionWorkerFatal(err) && !isRenditionWorkerRetryable(err) {
 		err = renditionWorkerFatal(err)
 	}
@@ -459,7 +461,7 @@ func (worker *RenditionWorker) RunJob(ctx context.Context, jobID string) (
 
 // servers is empty for a runtime other than the registry, and then no
 // recording waits for another.
-func (worker *RenditionWorker) servers() store.RenditionServers {
+func (worker *RenditionWorker) servers() processingstore.RenditionServers {
 	if registry, ok := worker.runtime.(*RenditionRuntimeRegistry); ok {
 		return registry.servers()
 	}
@@ -473,7 +475,7 @@ func (worker *RenditionWorker) runOne(ctx context.Context) (
 	processed bool, retErr error,
 ) {
 	now := worker.clock().UTC()
-	var claim store.RenditionJobClaim
+	var claim processingstore.RenditionJobClaim
 	var found bool
 	err := worker.mutate(ctx, func() error {
 		return worker.catalogOnce(ctx, func() error {
@@ -492,18 +494,18 @@ func (worker *RenditionWorker) runOne(ctx context.Context) (
 }
 
 func (worker *RenditionWorker) runClaim(ctx context.Context,
-	claim store.RenditionJobClaim,
+	claim processingstore.RenditionJobClaim,
 ) (processed bool, retErr error) {
 	leaseCtx, stopLease := worker.keepLease(ctx, claim)
 	defer func() {
 		leaseErr := stopLease()
-		if retErr == nil && errors.Is(leaseErr, store.ErrRenditionJobFenced) {
+		if retErr == nil && errors.Is(leaseErr, processingstore.ErrRenditionJobFenced) {
 			return
 		}
 		retErr = errors.Join(retErr, leaseErr)
 	}()
 	ctx = leaseCtx
-	var work store.RenditionJobWork
+	var work processingstore.RenditionJobWork
 	err := worker.mutate(ctx, func() error {
 		return worker.retryCatalog(ctx, func() error {
 			var workErr error
@@ -518,11 +520,11 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 	claim.Phase = work.Job.Phase
 
 	switch work.Job.Phase {
-	case store.RenditionPhaseBuildStaged:
+	case processingstore.RenditionPhaseBuildStaged:
 		return true, worker.stageGenerationAndPublish(ctx, claim)
-	case store.RenditionPhaseGenerationStaged:
+	case processingstore.RenditionPhaseGenerationStaged:
 		return true, worker.stageGenerationAndPublish(ctx, claim)
-	case store.RenditionPhaseQueued, store.RenditionPhaseProvider:
+	case processingstore.RenditionPhaseQueued, processingstore.RenditionPhaseProvider:
 	default:
 		return true, renditionWorkerFatal(fmt.Errorf(
 			"rendition worker claimed unsupported phase %q", work.Job.Phase))
@@ -530,7 +532,7 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 
 	var execution RenditionExecution
 	var snapshot document.RenditionExecutionSnapshotV1
-	var egressFence *store.ProviderEgressFence
+	var egressFence *processingstore.ProviderEgressFence
 	var durableResume atomic.Bool
 	// A photo description has no side effects, so asking again is always safe and
 	// an unclear outcome retries instead of waiting for an operator.
@@ -559,7 +561,7 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 		evidencePolicy, renditionPolicy, err := snapshot.Policies()
 		if err != nil {
 			return true, worker.markFailed(
-				ctx, claim, store.RenditionFailureTerminal, worker.clock().UTC())
+				ctx, claim, processingstore.RenditionFailureTerminal, worker.clock().UTC())
 		}
 		execution = RenditionExecution{
 			Provider: provider, Authorization: snapshot.Authorization,
@@ -597,7 +599,7 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 		}()
 		if err := validateRenditionExecution(work, execution); err != nil {
 			return true, worker.markFailed(
-				ctx, claim, store.RenditionFailureTerminal, worker.clock().UTC())
+				ctx, claim, processingstore.RenditionFailureTerminal, worker.clock().UTC())
 		}
 		sealedSnapshot, sealErr := document.SealRenditionExecutionAt(
 			worker.clock().UTC(), execution.Provider, execution.Upload, execution.Authorization,
@@ -609,18 +611,18 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 			if errors.Is(sealErr, document.ErrRenditionAuthorizationInvalid) ||
 				errors.Is(sealErr, document.ErrRenditionUploadInvalid) {
 				return true, worker.markFailed(
-					ctx, claim, store.RenditionFailureTerminal, worker.clock().UTC())
+					ctx, claim, processingstore.RenditionFailureTerminal, worker.clock().UTC())
 			}
 			return true, worker.markSafeTransient(ctx, claim)
 		}
 		snapshot, err = renditionExecutionSnapshotForWork(work, sealedSnapshot)
 		if err != nil {
 			return true, worker.markFailed(
-				ctx, claim, store.RenditionFailureTerminal, worker.clock().UTC())
+				ctx, claim, processingstore.RenditionFailureTerminal, worker.clock().UTC())
 		}
 		if validateRenditionExecutionSnapshot(work, snapshot) != nil {
 			return true, worker.markFailed(
-				ctx, claim, store.RenditionFailureTerminal, worker.clock().UTC())
+				ctx, claim, processingstore.RenditionFailureTerminal, worker.clock().UTC())
 		}
 		// The sealed canonical copy is the sole authorization used for both
 		// the first provider call and any later durable resume.
@@ -685,14 +687,14 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 		staged, err := buildRenditionJobCandidate(work, execution, result, worker.clock().UTC())
 		if err != nil {
 			code := renditionFailureCode(err)
-			worker.logFailure(claim, work, string(store.RenditionJobFailed), string(code), err)
+			worker.logFailure(claim, work, string(processingstore.RenditionJobFailed), string(code), err)
 			return true, worker.markConversionFailed(ctx, claim, err)
 		}
 		err = worker.stageArtifactsAndBuild(ctx, claim, staged)
 		if err == nil {
 			break
 		}
-		if errors.Is(err, store.ErrRenditionJobFenced) {
+		if errors.Is(err, processingstore.ErrRenditionJobFenced) {
 			return true, err
 		}
 		if _, ok := errors.AsType[*renditionArtifactCatalogError](err); ok {
@@ -705,7 +707,7 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 			return true, err
 		}
 		if !durableResume.Load() {
-			worker.logFailure(claim, work, string(store.RenditionJobOperatorRequired), string(store.RenditionFailureAmbiguous), err)
+			worker.logFailure(claim, work, string(processingstore.RenditionJobOperatorRequired), string(processingstore.RenditionFailureAmbiguous), err)
 			return true, worker.markOperatorRequired(ctx, claim, worker.clock().UTC())
 		}
 		return true, worker.markSafeTransient(ctx, claim)
@@ -714,7 +716,7 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 }
 
 func (worker *RenditionWorker) keepLease(
-	ctx context.Context, claim store.RenditionJobClaim,
+	ctx context.Context, claim processingstore.RenditionJobClaim,
 ) (context.Context, func() error) {
 	leaseCtx, cancel := context.WithCancelCause(ctx)
 	stop := make(chan struct{})
@@ -804,7 +806,7 @@ func (worker *RenditionWorker) catalogOnce(ctx context.Context, operation func()
 }
 
 func (worker *RenditionWorker) stageArtifactsAndBuild(
-	ctx context.Context, claim store.RenditionJobClaim, staged StagedRendition,
+	ctx context.Context, claim processingstore.RenditionJobClaim, staged StagedRendition,
 ) error {
 	if err := validateStagedRendition(staged); err != nil {
 		return err
@@ -824,7 +826,7 @@ func (worker *RenditionWorker) stageArtifactsAndBuild(
 					if encodingErr != nil {
 						return errors.Join(writeErr, encodingErr)
 					}
-					physical := store.BlobPhysical{
+					physical := corestore.BlobPhysical{
 						Encoding: encoding, StoredBytes: receipt.StoredSize,
 						PackEligible: receipt.PackEligible, Created: receipt.Created,
 					}
@@ -846,7 +848,7 @@ func (worker *RenditionWorker) stageArtifactsAndBuild(
 					return errors.New("verified rendition artifact receipt does not match its catalog identity")
 				}
 			}
-			if err := store.ValidateRenditionBuildRecord(staged.Build); err != nil {
+			if err := processingstore.ValidateRenditionBuildRecord(staged.Build); err != nil {
 				return err
 			}
 			err := worker.catalogOnce(ctx, func() error {
@@ -862,7 +864,7 @@ func (worker *RenditionWorker) stageArtifactsAndBuild(
 }
 
 func (worker *RenditionWorker) stageGenerationAndPublish(
-	ctx context.Context, claim store.RenditionJobClaim,
+	ctx context.Context, claim processingstore.RenditionJobClaim,
 ) error {
 	err := worker.mutate(ctx, func() error {
 		return worker.retryCatalog(ctx, func() error {
@@ -877,8 +879,8 @@ func (worker *RenditionWorker) stageGenerationAndPublish(
 // from the provider-specific client-construction hook. The worker retains the
 // original snapshot for durable identity validation and the actual resume.
 func renditionResumeRuntimeInputs(
-	work store.RenditionJobWork, snapshot document.RenditionExecutionSnapshotV1,
-) (store.RenditionJobWork, document.RenditionExecutionSnapshotV1) {
+	work processingstore.RenditionJobWork, snapshot document.RenditionExecutionSnapshotV1,
+) (processingstore.RenditionJobWork, document.RenditionExecutionSnapshotV1) {
 	work = renditionProviderRuntimeWork(work)
 	if !snapshot.Authorization.DiscloseFilename {
 		snapshot.Identity.Upload.Filename = ""
@@ -887,7 +889,7 @@ func renditionResumeRuntimeInputs(
 	return work, snapshot
 }
 
-func renditionProviderRuntimeWork(work store.RenditionJobWork) store.RenditionJobWork {
+func renditionProviderRuntimeWork(work processingstore.RenditionJobWork) processingstore.RenditionJobWork {
 	if !work.ExecutionIdentity.Authorization.DiscloseFilename {
 		work.ExecutionIdentity.Upload.Filename = ""
 	}
@@ -895,7 +897,7 @@ func renditionProviderRuntimeWork(work store.RenditionJobWork) store.RenditionJo
 }
 
 func renditionExecutionSnapshotForWork(
-	work store.RenditionJobWork, sealed document.RenditionExecutionSnapshotV1,
+	work processingstore.RenditionJobWork, sealed document.RenditionExecutionSnapshotV1,
 ) (document.RenditionExecutionSnapshotV1, error) {
 	expected := renditionProviderRuntimeWork(work).ExecutionIdentity
 	expectedJSON, _, err := document.CanonicalRenditionExecutionIdentityV1(expected)
@@ -915,7 +917,7 @@ func renditionExecutionSnapshotForWork(
 }
 
 func (worker *RenditionWorker) classifyProviderError(
-	ctx context.Context, claim store.RenditionJobClaim, work store.RenditionJobWork, err error,
+	ctx context.Context, claim processingstore.RenditionJobClaim, work processingstore.RenditionJobWork, err error,
 	durableResume bool, providerAttempt int,
 ) error {
 	if ctx.Err() != nil {
@@ -925,7 +927,7 @@ func (worker *RenditionWorker) classifyProviderError(
 		return err
 	}
 	if work.ExecutionIdentity.Authorization.ProviderID == document.WorkerProviderID && errors.Is(err, document.ErrWorkerRetainedTaskFailed) {
-		return worker.markFailed(ctx, claim, store.RenditionFailureProviderTaskFailed, worker.clock().UTC())
+		return worker.markFailed(ctx, claim, processingstore.RenditionFailureProviderTaskFailed, worker.clock().UTC())
 	}
 	// Expiry can precede the first issued-handle checkpoint. Only this exact
 	// durable protocol may reprepare current authority and reconcile its key.
@@ -948,12 +950,12 @@ func (worker *RenditionWorker) classifyProviderError(
 		}
 		if durableResume && errors.Is(err, document.ErrRenditionAuthorizationExpired) {
 			now := worker.clock().UTC()
-			return worker.markRetry(ctx, claim, store.RenditionFailureAmbiguous, now, now.Add(30*time.Second))
+			return worker.markRetry(ctx, claim, processingstore.RenditionFailureAmbiguous, now, now.Add(30*time.Second))
 		}
 		return worker.endProvider(ctx, claim, work, err, true)
 	}
 	if work.ExecutionIdentity.Authorization.ProviderID == document.DoclingProviderID &&
-		providerError.Code() == document.RenditionErrorUnknownJob && providerAttempt < store.RenditionProviderAttemptLimit {
+		providerError.Code() == document.RenditionErrorUnknownJob && providerAttempt < processingstore.RenditionProviderAttemptLimit {
 		return worker.mutate(ctx, func() error {
 			return worker.retryCatalog(ctx, func() error {
 				return worker.catalog.RequeueRenditionJob(ctx, claim, worker.clock().UTC())
@@ -972,9 +974,9 @@ func (worker *RenditionWorker) classifyProviderError(
 			}
 			// Ambiguous marks an unfinished saved Docling task, which local
 			// text setup does not wait for.
-			code := store.RenditionFailureTransient
+			code := processingstore.RenditionFailureTransient
 			if work.ExecutionIdentity.Authorization.ProviderID == document.DoclingProviderID {
-				code = store.RenditionFailureAmbiguous
+				code = processingstore.RenditionFailureAmbiguous
 			}
 			return worker.markRetry(ctx, claim, code, now, now.Add(delay))
 		}
@@ -983,7 +985,7 @@ func (worker *RenditionWorker) classifyProviderError(
 	if document.IsRenditionProviderErrorRetryable(err) {
 		if (work.ExecutionIdentity.Authorization.ProviderID == document.PDFPagesProviderID || work.ExecutionIdentity.Authorization.ProviderID == vision.UnderstandingProviderID ||
 			work.ExecutionIdentity.Authorization.ProviderID == vision.ProviderID || work.ExecutionIdentity.Authorization.ProviderID == document.FaceDetectionProviderID) &&
-			providerError.Code() == document.RenditionErrorTransient && providerAttempt >= store.RenditionProviderAttemptLimit {
+			providerError.Code() == document.RenditionErrorTransient && providerAttempt >= processingstore.RenditionProviderAttemptLimit {
 			return worker.endProvider(ctx, claim, work, err, false)
 		}
 		now := worker.clock().UTC()
@@ -992,7 +994,7 @@ func (worker *RenditionWorker) classifyProviderError(
 			delay = renditionProviderRetryDelay(providerAttempt)
 		}
 		return worker.markRetry(
-			ctx, claim, store.RenditionFailureTransient, now, now.Add(delay))
+			ctx, claim, processingstore.RenditionFailureTransient, now, now.Add(delay))
 	}
 	return worker.endProvider(ctx, claim, work, err, false)
 }
@@ -1000,15 +1002,15 @@ func (worker *RenditionWorker) classifyProviderError(
 // endProvider ends a job whose provider call cannot be retried. The job keeps
 // only a code, so the cause is logged.
 func (worker *RenditionWorker) endProvider(
-	ctx context.Context, claim store.RenditionJobClaim, work store.RenditionJobWork,
+	ctx context.Context, claim processingstore.RenditionJobClaim, work processingstore.RenditionJobWork,
 	cause error, operatorRequired bool,
 ) error {
-	class := string(store.RenditionJobFailed)
+	class := string(processingstore.RenditionJobFailed)
 	if operatorRequired {
-		class = string(store.RenditionJobOperatorRequired)
+		class = string(processingstore.RenditionJobOperatorRequired)
 	}
 	if operatorRequired {
-		worker.logFailure(claim, work, class, string(store.RenditionFailureAmbiguous), cause)
+		worker.logFailure(claim, work, class, string(processingstore.RenditionFailureAmbiguous), cause)
 		return worker.markOperatorRequired(ctx, claim, worker.clock().UTC())
 	}
 	code := renditionFailureCode(cause)
@@ -1019,7 +1021,7 @@ func (worker *RenditionWorker) endProvider(
 // markConversionFailed stores the cause's code, and both sizes when the text
 // was too long.
 func (worker *RenditionWorker) markConversionFailed(
-	ctx context.Context, claim store.RenditionJobClaim, cause error,
+	ctx context.Context, claim processingstore.RenditionJobClaim, cause error,
 ) error {
 	at := worker.clock().UTC()
 	tooLong, ok := errors.AsType[*document.EvidenceTooLongError](cause)
@@ -1034,27 +1036,27 @@ func (worker *RenditionWorker) markConversionFailed(
 }
 
 // providerFailureCodes names the provider refusals a user can act on.
-var providerFailureCodes = map[document.RenditionErrorCode]store.RenditionFailureCode{
-	document.RenditionErrorAuthentication:   store.RenditionFailureProviderAuthentication,
-	document.RenditionErrorUnsupportedInput: store.RenditionFailureUnsupportedInput,
+var providerFailureCodes = map[document.RenditionErrorCode]processingstore.RenditionFailureCode{
+	document.RenditionErrorAuthentication:   processingstore.RenditionFailureProviderAuthentication,
+	document.RenditionErrorUnsupportedInput: processingstore.RenditionFailureUnsupportedInput,
 }
 
 // renditionFailureCode names the causes a user can fix; all others are terminal.
-func renditionFailureCode(cause error) store.RenditionFailureCode {
+func renditionFailureCode(cause error) processingstore.RenditionFailureCode {
 	if errors.Is(cause, document.ErrEvidenceDocumentTooLong) {
-		return store.RenditionFailureDocumentCharsExceeded
+		return processingstore.RenditionFailureDocumentCharsExceeded
 	}
 	if errors.Is(cause, document.ErrRenditionRequestRefused) {
-		return store.RenditionFailureProviderRejected
+		return processingstore.RenditionFailureProviderRejected
 	}
 	if providerError, ok := errors.AsType[*document.RenditionProviderError](cause); ok {
-		return cmp.Or(providerFailureCodes[providerError.Code()], store.RenditionFailureTerminal)
+		return cmp.Or(providerFailureCodes[providerError.Code()], processingstore.RenditionFailureTerminal)
 	}
-	return store.RenditionFailureTerminal
+	return processingstore.RenditionFailureTerminal
 }
 
 func (worker *RenditionWorker) logFailure(
-	claim store.RenditionJobClaim, work store.RenditionJobWork, class, code string, cause error,
+	claim processingstore.RenditionJobClaim, work processingstore.RenditionJobWork, class, code string, cause error,
 ) {
 	logger := cmp.Or(worker.logger, slog.Default())
 	message := "document conversion failed"
@@ -1079,81 +1081,81 @@ func renditionProviderRetryDelay(attempt int) time.Duration {
 }
 
 func (worker *RenditionWorker) classifyPublicationError(
-	ctx context.Context, claim store.RenditionJobClaim, err error,
+	ctx context.Context, claim processingstore.RenditionJobClaim, err error,
 ) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, store.ErrLexicalGenerationStale) {
+	if errors.Is(err, photostore.ErrLexicalGenerationStale) {
 		return worker.markSafeTransient(ctx, claim)
 	}
-	if errors.Is(err, store.ErrInvalidPhotoDescriptionResult) || errors.Is(err, store.ErrPhotoFaceLimit) || errors.Is(err, store.ErrAuditMutationUnsupported) {
-		return worker.markFailed(ctx, claim, store.RenditionFailureTerminal, worker.clock().UTC())
+	if errors.Is(err, photostore.ErrInvalidPhotoDescriptionResult) || errors.Is(err, photostore.ErrPhotoFaceLimit) || errors.Is(err, corestore.ErrAuditMutationUnsupported) {
+		return worker.markFailed(ctx, claim, processingstore.RenditionFailureTerminal, worker.clock().UTC())
 	}
-	if errors.Is(err, store.ErrProcessingConsentRequired) ||
-		errors.Is(err, store.ErrProcessingConsentExpired) ||
-		errors.Is(err, store.ErrProcessingConsentRevoked) {
+	if errors.Is(err, processingstore.ErrProcessingConsentRequired) ||
+		errors.Is(err, processingstore.ErrProcessingConsentExpired) ||
+		errors.Is(err, processingstore.ErrProcessingConsentRevoked) {
 		return worker.markFailed(
-			ctx, claim, store.RenditionFailureConsent, worker.clock().UTC())
+			ctx, claim, processingstore.RenditionFailureConsent, worker.clock().UTC())
 	}
-	if errors.Is(err, store.ErrRenditionJobStaleAuthority) {
+	if errors.Is(err, processingstore.ErrRenditionJobStaleAuthority) {
 		return worker.markFailed(
-			ctx, claim, store.RenditionFailureStaleAuthority, worker.clock().UTC())
+			ctx, claim, processingstore.RenditionFailureStaleAuthority, worker.clock().UTC())
 	}
 	return err
 }
 
 func (worker *RenditionWorker) classifyAuthorityError(
-	ctx context.Context, claim store.RenditionJobClaim, err error,
+	ctx context.Context, claim processingstore.RenditionJobClaim, err error,
 ) error {
-	if errors.Is(err, store.ErrAuditMutationUnsupported) {
-		return worker.markFailed(ctx, claim, store.RenditionFailureTerminal, worker.clock().UTC())
+	if errors.Is(err, corestore.ErrAuditMutationUnsupported) {
+		return worker.markFailed(ctx, claim, processingstore.RenditionFailureTerminal, worker.clock().UTC())
 	}
-	if errors.Is(err, store.ErrRenditionJobWaiterReselected) {
+	if errors.Is(err, processingstore.ErrRenditionJobWaiterReselected) {
 		return nil
 	}
-	if errors.Is(err, store.ErrRenditionJobStaleAuthority) || errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, processingstore.ErrRenditionJobStaleAuthority) || errors.Is(err, corestore.ErrNotFound) {
 		return worker.markFailed(
-			ctx, claim, store.RenditionFailureStaleAuthority, worker.clock().UTC())
+			ctx, claim, processingstore.RenditionFailureStaleAuthority, worker.clock().UTC())
 	}
-	if errors.Is(err, store.ErrProcessingConsentRequired) ||
-		errors.Is(err, store.ErrProcessingConsentExpired) ||
-		errors.Is(err, store.ErrProcessingConsentRevoked) {
+	if errors.Is(err, processingstore.ErrProcessingConsentRequired) ||
+		errors.Is(err, processingstore.ErrProcessingConsentExpired) ||
+		errors.Is(err, processingstore.ErrProcessingConsentRevoked) {
 		return worker.markFailed(
-			ctx, claim, store.RenditionFailureConsent, worker.clock().UTC())
+			ctx, claim, processingstore.RenditionFailureConsent, worker.clock().UTC())
 	}
 	return err
 }
 
-func (worker *RenditionWorker) classifyRuntimeError(ctx context.Context, claim store.RenditionJobClaim, err error) error {
+func (worker *RenditionWorker) classifyRuntimeError(ctx context.Context, claim processingstore.RenditionJobClaim, err error) error {
 	// Stale authority and a missing PDF password stop retries, yet a new plan
 	// re-admits the same job once the limits or password file allow the source again.
-	if errors.Is(err, store.ErrAuditMutationUnsupported) {
+	if errors.Is(err, corestore.ErrAuditMutationUnsupported) {
 		return worker.classifyAuthorityError(ctx, claim, err)
 	}
 	if errors.Is(err, ErrPDFPasswordRequired) {
-		return worker.markFailed(ctx, claim, store.RenditionFailurePDFPasswordRequired, worker.clock().UTC())
+		return worker.markFailed(ctx, claim, processingstore.RenditionFailurePDFPasswordRequired, worker.clock().UTC())
 	}
 	if errors.Is(err, ErrRenditionRuntimeStale) || errors.Is(err, ErrSourceIneligible) {
-		return worker.markFailed(ctx, claim, store.RenditionFailureStaleAuthority, worker.clock().UTC())
+		return worker.markFailed(ctx, claim, processingstore.RenditionFailureStaleAuthority, worker.clock().UTC())
 	}
-	if errors.Is(err, store.ErrProcessingConsentRequired) || errors.Is(err, store.ErrProcessingConsentExpired) ||
-		errors.Is(err, store.ErrProcessingConsentRevoked) {
+	if errors.Is(err, processingstore.ErrProcessingConsentRequired) || errors.Is(err, processingstore.ErrProcessingConsentExpired) ||
+		errors.Is(err, processingstore.ErrProcessingConsentRevoked) {
 		return worker.classifyAuthorityError(ctx, claim, err)
 	}
 	return worker.markSafeTransient(ctx, claim)
 }
 
 func (worker *RenditionWorker) markSafeTransient(
-	ctx context.Context, claim store.RenditionJobClaim,
+	ctx context.Context, claim processingstore.RenditionJobClaim,
 ) error {
 	now := worker.clock().UTC()
 	return worker.markRetry(
-		ctx, claim, store.RenditionFailureTransient, now, now.Add(30*time.Second))
+		ctx, claim, processingstore.RenditionFailureTransient, now, now.Add(30*time.Second))
 }
 
 func (worker *RenditionWorker) markRetry(
-	ctx context.Context, claim store.RenditionJobClaim, code store.RenditionFailureCode,
+	ctx context.Context, claim processingstore.RenditionJobClaim, code processingstore.RenditionFailureCode,
 	at, availableAt time.Time,
 ) error {
 	return worker.mutate(ctx, func() error {
@@ -1164,7 +1166,7 @@ func (worker *RenditionWorker) markRetry(
 }
 
 func (worker *RenditionWorker) markOperatorRequired(
-	ctx context.Context, claim store.RenditionJobClaim, at time.Time,
+	ctx context.Context, claim processingstore.RenditionJobClaim, at time.Time,
 ) error {
 	return worker.mutate(ctx, func() error {
 		return worker.retryCatalog(ctx, func() error {
@@ -1174,8 +1176,8 @@ func (worker *RenditionWorker) markOperatorRequired(
 }
 
 func (worker *RenditionWorker) markFailed(
-	ctx context.Context, claim store.RenditionJobClaim,
-	code store.RenditionFailureCode, at time.Time,
+	ctx context.Context, claim processingstore.RenditionJobClaim,
+	code processingstore.RenditionFailureCode, at time.Time,
 ) error {
 	return worker.mutate(ctx, func() error {
 		return worker.retryCatalog(ctx, func() error {
@@ -1185,7 +1187,7 @@ func (worker *RenditionWorker) markFailed(
 }
 
 func validateRenditionExecution(
-	work store.RenditionJobWork, execution RenditionExecution,
+	work processingstore.RenditionJobWork, execution RenditionExecution,
 ) error {
 	var profile document.ProcessingProfileV1
 	if err := json.Unmarshal(
@@ -1217,7 +1219,7 @@ func validateRenditionExecution(
 }
 
 func validateRenditionExecutionSnapshot(
-	work store.RenditionJobWork, snapshot document.RenditionExecutionSnapshotV1,
+	work processingstore.RenditionJobWork, snapshot document.RenditionExecutionSnapshotV1,
 ) error {
 	var profile document.ProcessingProfileV1
 	if err := json.Unmarshal(
@@ -1244,7 +1246,7 @@ func validateRenditionExecutionSnapshot(
 }
 
 func buildRenditionJobCandidate(
-	work store.RenditionJobWork, execution RenditionExecution,
+	work processingstore.RenditionJobWork, execution RenditionExecution,
 	result document.RenditionResult, at time.Time,
 ) (StagedRendition, error) {
 	normalized, err := document.NormalizeEvidenceV1(result.Evidence, execution.EvidencePolicy)
@@ -1296,7 +1298,7 @@ func buildRenditionJobCandidate(
 				retained{role: string(artifact.Role), payload: artifact.Payload})
 		}
 	}
-	records := make([]store.RenditionArtifactRecord, len(retainedArtifacts))
+	records := make([]processingstore.RenditionArtifactRecord, len(retainedArtifacts))
 	payloads := make([]StagedArtifact, len(retainedArtifacts))
 	roleCounts := make(map[string]int)
 	for index, artifact := range retainedArtifacts {
@@ -1305,23 +1307,23 @@ func buildRenditionJobCandidate(
 		ordinal := roleCounts[artifact.role]
 		roleCounts[artifact.role]++
 		id := renditionArtifactID(work.Job.ID, artifact.role, ordinal, hash)
-		records[index] = store.RenditionArtifactRecord{
+		records[index] = processingstore.RenditionArtifactRecord{
 			ID: id, Role: artifact.role, BlobHash: hash, Size: int64(len(artifact.payload)),
-			Checksum: hash, State: store.RenditionArtifactVerified,
+			Checksum: hash, State: processingstore.RenditionArtifactVerified,
 		}
 		payloads[index] = StagedArtifact{ID: id, Payload: bytes.NewReader(artifact.payload)}
 	}
-	units := make([]store.RenditionUnitRecord, len(rendition.Units))
+	units := make([]processingstore.RenditionUnitRecord, len(rendition.Units))
 	for index, unit := range rendition.Units {
-		units[index] = store.RenditionUnitRecord{
+		units[index] = processingstore.RenditionUnitRecord{
 			ID: unit.ID, EvidenceUnitID: unit.EvidenceUnitID, Order: unit.Order,
 			Checksum: unit.Checksum, HeadingPath: append([]string(nil), unit.HeadingPath...),
 			Locator: unit.Locator,
 		}
 	}
-	segments := make([]store.RenditionLexicalSegmentRecord, len(rendition.LexicalSegments))
+	segments := make([]processingstore.RenditionLexicalSegmentRecord, len(rendition.LexicalSegments))
 	for index, segment := range rendition.LexicalSegments {
-		segments[index] = store.RenditionLexicalSegmentRecord{
+		segments[index] = processingstore.RenditionLexicalSegmentRecord{
 			ID: segment.ID, UnitID: segment.UnitID, Order: segment.Order,
 			CharStart: segment.CharStart, CharEnd: segment.CharEnd,
 			Checksum: segment.Checksum, Text: segment.Text,
@@ -1339,7 +1341,7 @@ func buildRenditionJobCandidate(
 	if err != nil {
 		return StagedRendition{}, fmt.Errorf("encoding rendition provider receipt: %w", err)
 	}
-	build := store.RenditionBuildRecord{
+	build := processingstore.RenditionBuildRecord{
 		ID: work.Job.ID, VaultID: work.VaultID, SourceSHA256: work.Job.SourceSHA256,
 		RenditionRequestFingerprint:       work.Job.RenditionRequestFingerprint,
 		EvidenceLexicalFingerprint:        work.Job.EvidenceLexicalFingerprint,
@@ -1355,7 +1357,7 @@ func buildRenditionJobCandidate(
 		DeclaredArtifactCount: len(records), Artifacts: records,
 		Units: units, LexicalSegments: segments,
 	}
-	attachment := store.RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: work.Waiter.AttachmentID, VaultID: build.VaultID,
 		ContentVersionID: work.Waiter.ContentVersionID, BuildID: build.ID,
 		Profile: work.Profile, AttachedAt: at.Format("2006-01-02T15:04:05.000000000Z"),
@@ -1363,7 +1365,7 @@ func buildRenditionJobCandidate(
 	return StagedRendition{
 		Rendition: rendition, RenditionPolicy: execution.RenditionPolicy,
 		Build: build, Attachment: attachment,
-		Head: store.RenditionHeadRecord{
+		Head: corestore.RenditionHeadRecord{
 			ContentVersionID:             attachment.ContentVersionID,
 			ProcessingProfileFingerprint: work.Profile.Fingerprint,
 			AttachmentID:                 attachment.ID, PublishedAt: attachment.AttachedAt,
@@ -1385,11 +1387,11 @@ func renditionBytesSHA256(value []byte) string {
 
 type renditionEgressFencedProvider struct {
 	provider document.RenditionProvider
-	fence    *store.ProviderEgressFence
+	fence    *processingstore.ProviderEgressFence
 }
 
 func renditionProviderWithEgressFence(
-	provider document.RenditionProvider, fence *store.ProviderEgressFence,
+	provider document.RenditionProvider, fence *processingstore.ProviderEgressFence,
 ) document.RenditionProvider {
 	if resumable, ok := provider.(document.ResumableRenditionProvider); ok {
 		return &renditionEgressFencedResumableProvider{

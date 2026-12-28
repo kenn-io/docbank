@@ -11,7 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/report"
 )
 
@@ -109,7 +109,7 @@ func writeReportSummary(output io.Writer, summary report.Summary, commandPath st
 	return writeReportCoverage(output, summary)
 }
 
-func writeReportHistory(output io.Writer, page store.TermReportHistoryPage, offset int, commandPath string) error {
+func writeReportHistory(output io.Writer, page querystore.TermReportHistoryPage, offset int, commandPath string) error {
 	var text strings.Builder
 	text.WriteString("History records past runs; it does not retain downloadable artifacts.\n")
 	for _, item := range page.Items {

@@ -6,20 +6,20 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/pdfstamp"
 	internalprocessing "go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 // Bates errors let embedded callers distinguish ledger outcomes with errors.Is.
 var (
-	ErrBatesReservationConflict = store.ErrBatesReservationConflict
-	ErrBatesOverflow            = store.ErrBatesOverflow
-	ErrBatesPageCountMismatch   = store.ErrBatesPageCountMismatch
-	ErrBatesPageLimit           = store.ErrBatesPageLimit
-	ErrBatesSourceTooLarge      = store.ErrBatesSourceTooLarge
-	ErrBatesSourceUnstampable   = store.ErrBatesSourceUnstampable
-	ErrBatesLabelCollision      = store.ErrBatesLabelCollision
-	ErrInvalidBatesRequest      = store.ErrInvalidBatesRequest
-	ErrInvalidBatesCursor       = store.ErrInvalidBatesCursor
+	ErrBatesReservationConflict = productionstore.ErrBatesReservationConflict
+	ErrBatesOverflow            = productionstore.ErrBatesOverflow
+	ErrBatesPageCountMismatch   = productionstore.ErrBatesPageCountMismatch
+	ErrBatesPageLimit           = productionstore.ErrBatesPageLimit
+	ErrBatesSourceTooLarge      = productionstore.ErrBatesSourceTooLarge
+	ErrBatesSourceUnstampable   = productionstore.ErrBatesSourceUnstampable
+	ErrBatesLabelCollision      = productionstore.ErrBatesLabelCollision
+	ErrInvalidBatesRequest      = productionstore.ErrInvalidBatesRequest
+	ErrInvalidBatesCursor       = productionstore.ErrInvalidBatesCursor
 )
 
 type BatesNamespaceRequest = api.BatesNamespaceRequest
@@ -56,7 +56,7 @@ func (v *Vault) EnsureBatesNamespace(ctx context.Context, request BatesNamespace
 	if v.closed {
 		return BatesNamespace{}, ErrClosed
 	}
-	var namespace store.BatesNamespace
+	var namespace productionstore.BatesNamespace
 	err := embeddedMutationGate{vault: v}.MutateContext(ctx, func() error {
 		var err error
 		namespace, err = v.metadata.EnsureBatesNamespace(ctx, request.Prefix, request.Suffix, request.Padding)
@@ -130,7 +130,7 @@ func (v *Vault) ReserveBatesRange(ctx context.Context, request BatesReserveReque
 	if err := internalprocessing.CheckBatesSources(ctx, v.blobs, v.metadata, bound); err != nil {
 		return BatesAllocation{}, err
 	}
-	var allocation store.BatesAllocation
+	var allocation productionstore.BatesAllocation
 	err = embeddedMutationGate{vault: v}.MutateContext(ctx, func() error {
 		var err error
 		allocation, err = v.metadata.ReserveBatesRange(ctx, bound)
@@ -163,7 +163,7 @@ func (v *Vault) PublishBatesExport(ctx context.Context, allocationID string, rec
 	if v.closed {
 		return BatesExport{}, ErrClosed
 	}
-	var artifact store.BatesArtifact
+	var artifact productionstore.BatesArtifact
 	err := embeddedMutationGate{vault: v}.MutateContext(ctx, func() error {
 		var err error
 		artifact, err = internalprocessing.PublishBatesExport(ctx, v.metadata, v.blobs, allocationID, recipe)
@@ -239,12 +239,12 @@ func (v *Vault) ReadBatesExport(ctx context.Context, allocationID string) ([]byt
 	return data, batesExportFromStore(artifact), nil
 }
 
-func batesNamespaceFromStore(value store.BatesNamespace) BatesNamespace {
+func batesNamespaceFromStore(value productionstore.BatesNamespace) BatesNamespace {
 	return BatesNamespace{NamespaceID: value.NamespaceID, Prefix: value.Prefix, Suffix: value.Suffix,
 		Padding: value.Padding, CreatedAt: value.CreatedAt}
 }
 
-func batesLabelsFromStore(values []store.BatesPageLabel) []BatesPageLabel {
+func batesLabelsFromStore(values []productionstore.BatesPageLabel) []BatesPageLabel {
 	result := make([]BatesPageLabel, len(values))
 	for index, value := range values {
 		result[index] = BatesPageLabel{Ordinal: value.Ordinal, OccurrenceID: value.OccurrenceID,
@@ -253,14 +253,14 @@ func batesLabelsFromStore(values []store.BatesPageLabel) []BatesPageLabel {
 	return result
 }
 
-func batesAllocationFromStore(value store.BatesAllocation) BatesAllocation {
+func batesAllocationFromStore(value productionstore.BatesAllocation) BatesAllocation {
 	return BatesAllocation{AllocationID: value.AllocationID, NamespaceID: value.NamespaceID,
 		SnapshotID: value.SnapshotID, RecipeSHA256: value.RecipeSHA256, State: value.State,
 		StartSequence: value.StartSequence, EndSequence: value.EndSequence,
 		Labels: batesLabelsFromStore(value.Labels), CreatedAt: value.CreatedAt, CommittedAt: value.CommittedAt}
 }
 
-func batesExportFromStore(value store.BatesArtifact) BatesExport {
+func batesExportFromStore(value productionstore.BatesArtifact) BatesExport {
 	pages := make([]BatesArtifactPage, len(value.Pages))
 	copy(pages, value.Pages)
 	return BatesExport{ArtifactID: value.ArtifactID, AllocationID: value.AllocationID,

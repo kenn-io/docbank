@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store/pgschema"
 	"go.kenn.io/kit/packstore"
 )
@@ -21,9 +22,9 @@ func RestorePostgresMetadata(
 	if _, err := pgschema.Install(ctx, db, cfg); err != nil {
 		return err
 	}
-	s := &Store{db: db, writeDB: db, postgresSchema: cfg.Schema}
+	s := New(&corestore.Core{DB: db, WriteDB: db, PostgresSchema: cfg.Schema})
 	return s.importMetadata(ctx, input, func(tx *sql.Tx, _ string) error {
-		ownership, err := bindPostgresPrimaryTx(ctx, tx)
+		ownership, err := corestore.BindPostgresPrimaryTx(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -55,17 +56,17 @@ func (s *Store) restorePostgresStorage(ctx context.Context, tx *sql.Tx, verified
 	for _, record := range records {
 		keys = append(keys, [2]string{storeID, record.PackID})
 	}
-	if err := s.refreshPackSummariesTx(ctx, tx, keys); err != nil {
+	if err := s.RefreshPackSummariesTx(ctx, tx, keys); err != nil {
 		return err
 	}
-	if err := queryRows(ctx, verified.db, `SELECT blob_hash, encoding, stored_size, pack_eligible
-		FROM blob_locations WHERE store_id=$1 AND kind='loose'`, []any{verified.primaryStoreID}, func(rows *sql.Rows) error {
+	if err := corestore.QueryRows(ctx, verified.DB, `SELECT blob_hash, encoding, stored_size, pack_eligible
+		FROM blob_locations WHERE store_id=$1 AND kind='loose'`, []any{verified.PrimaryStoreID}, func(rows *sql.Rows) error {
 		var hash string
-		var physical BlobPhysical
+		var physical corestore.BlobPhysical
 		if err := rows.Scan(&hash, &physical.Encoding, &physical.StoredBytes, &physical.PackEligible); err != nil {
 			return err
 		}
-		return writeLooseLocationTx(ctx, tx, storeID, hash, physical)
+		return corestore.WriteLooseLocationTx(ctx, tx, storeID, hash, physical)
 	}); err != nil {
 		return fmt.Errorf("restoring loose blob authority: %w", err)
 	}

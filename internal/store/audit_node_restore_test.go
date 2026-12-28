@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
 	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -94,7 +96,7 @@ func TestAuditedRestoreRejectsConflictThatRetargetsTrashOrigin(t *testing.T) {
 	mustDir(t, s, projects.ID, "Work")
 
 	restored, _, err := s.Restore(t.Context(), trashedWork.ID, trashedWork.Revision)
-	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 	require.ErrorContains(t, err, "retained trash-origin paths")
 	assert.Zero(t, restored)
 	stillTrashed := mustNode(t, s, work.ID)
@@ -130,7 +132,7 @@ func TestAuditedRestoreRefusesFallbackFromTrashedOrigin(t *testing.T) {
 	mustTrash(t, s, empty.ID, empty.Revision)
 
 	restored, _, err := s.Restore(t.Context(), trashedFile.ID, trashedFile.Revision)
-	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 	assert.Zero(t, restored)
 	stillTrashed := mustNode(t, s, file.ID)
 	assert.NotNil(t, stillTrashed.TrashedAt)
@@ -141,7 +143,7 @@ func TestAuditedRestoreRollsBackTreeAndHistory(t *testing.T) {
 	s := newAuditedMoveStore(t)
 	work := mustNodeAt(t, s, "/Projects/Work")
 	trashed := mustTrash(t, s, work.ID, work.Revision)
-	mustExec(t, s.db, `CREATE TRIGGER reject_audit_restore_scope_advance
+	mustExec(t, s.DB, `CREATE TRIGGER reject_audit_restore_scope_advance
 		BEFORE UPDATE ON audit_scopes BEGIN
 		SELECT RAISE(ABORT, 'forced audit restore failure'); END`)
 
@@ -151,9 +153,9 @@ func TestAuditedRestoreRollsBackTreeAndHistory(t *testing.T) {
 	stillTrashed := mustNode(t, s, work.ID)
 	assert.NotNil(t, stillTrashed.TrashedAt)
 	_, err = s.NodeByPath(t.Context(), "/Projects/Work")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	var sequence int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT operation_sequence_high_water FROM audit_authority`,
 	).Scan(&sequence))
 	assert.Equal(t, int64(2), sequence)
@@ -202,7 +204,7 @@ func TestAuditedRestoreReplayRejectsOmittedDescendant(t *testing.T) {
 		}
 	}
 	delta.Record = mustReplaceAuditRecordField(
-		t, delta.Record, "changes", audit.List(auditNestedValues(filtered)...),
+		t, delta.Record, "changes", audit.List(auditstore.AuditNestedValues(filtered)...),
 	)
 	topologyRecords[digest] = delta
 	_, _, err = replay.ValidateNodeRestoreTopology(
@@ -218,7 +220,7 @@ func TestAuditedRestoreReplayRejectsTrashSubtreeCycle(t *testing.T) {
 	work := mustNodeAt(t, s, "/Projects/Work")
 	child := mustNodeAt(t, s, "/Projects/Work/child.txt")
 	mustTrash(t, s, work.ID, work.Revision)
-	topology, err := audithistory.CurrentAuditTopology(t.Context(), s.db)
+	topology, err := audithistory.CurrentAuditTopology(t.Context(), s.DB)
 	require.NoError(t, err)
 	index := make(map[uint64]int, len(topology))
 	for i, node := range topology {
@@ -239,7 +241,7 @@ func auditPathEffectsForSequence(
 	t *testing.T, s *Store, sequence int64,
 ) []audit.Record {
 	t.Helper()
-	records, err := audithistory.LoadInitialAuditRecords(t.Context(), s.db)
+	records, err := audithistory.LoadInitialAuditRecords(t.Context(), s.DB)
 	require.NoError(t, err)
 	mutations, err := audithistory.AuditRecordsBySequence(records["canonical_mutation"], sequence)
 	require.NoError(t, err)

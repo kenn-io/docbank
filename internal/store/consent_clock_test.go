@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestProcessingConsentRenewalOrdersClockCollisions(t *testing.T) {
@@ -15,7 +17,7 @@ func TestProcessingConsentRenewalOrdersClockCollisions(t *testing.T) {
 			t.Parallel()
 			s := newTestStore(t)
 			request := testProviderAuthorizationRequest()
-			authority, err := normalizeConsentAuthority(request)
+			authority, err := processingstore.NormalizeConsentAuthority(request)
 			require.NoError(t, err)
 			issuedAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 			ids := []string{"ffffffff-ffff-4fff-8fff-ffffffffffff", "00000000-0000-4000-8000-000000000001"}
@@ -24,13 +26,13 @@ func TestProcessingConsentRenewalOrdersClockCollisions(t *testing.T) {
 				if index > 0 {
 					at = at.Add(offset)
 				}
-				grant := ProcessingConsentGrant{ID: id, ConsentSetID: id, VaultID: s.VaultID(),
+				grant := processingstore.ProcessingConsentGrant{ID: id, ConsentSetID: id, VaultID: s.VaultID(),
 					Principal: request.Principal, Scope: request.Scope,
 					ProfileFingerprint: request.ProfileFingerprint, DisclosureFingerprint: request.DisclosureFingerprint,
 					InputClasses: request.InputClasses, RetainedArtifactClasses: request.RetainedArtifactClasses,
 					IssuedAt: at}
-				err := s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-					return s.grantConsentTx(t.Context(), tx, authority, at.Format(timestampLayout), nil, &grant)
+				err := s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+					return s.GrantConsentTx(t.Context(), tx, authority, at.Format(corestore.TimestampLayout), nil, &grant)
 				})
 				require.NoError(t, err)
 				authorization, err := s.AuthorizeProviderOperation(t.Context(), request)
@@ -42,9 +44,9 @@ func TestProcessingConsentRenewalOrdersClockCollisions(t *testing.T) {
 				}
 				require.Equal(t, expected, grant.IssuedAt)
 				var stored string
-				require.NoError(t, s.db.QueryRowContext(t.Context(),
+				require.NoError(t, s.DB.QueryRowContext(t.Context(),
 					`SELECT issued_at FROM processing_consent_grants WHERE grant_id=?`, id).Scan(&stored))
-				require.Equal(t, expected.Format(timestampLayout), stored)
+				require.Equal(t, expected.Format(corestore.TimestampLayout), stored)
 			}
 		})
 	}

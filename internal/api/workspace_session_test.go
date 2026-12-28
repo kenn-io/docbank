@@ -12,7 +12,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -71,9 +73,9 @@ func TestServerShutdownInvalidatesSnapshotsWithCanceledContext(t *testing.T) {
 			require.NoError(t, err)
 			value, err := query.Parse([]byte(`{}`))
 			require.NoError(t, err)
-			snapshots := store.NewQuerySnapshotService(catalog)
+			snapshots := querystore.NewQuerySnapshotService(catalog.Query)
 			t.Cleanup(func() { require.NoError(t, snapshots.Close()) })
-			page, err := snapshots.Create(t.Context(), "owner", store.SnapshotRequest{Query: value})
+			page, err := snapshots.Create(t.Context(), "owner", querystore.SnapshotRequest{Query: value})
 			require.NoError(t, err)
 			sessions := newWebSessionRegistry()
 			sessions.uploadGroup.Add(1)
@@ -90,9 +92,9 @@ func TestServerShutdownInvalidatesSnapshotsWithCanceledContext(t *testing.T) {
 			err = server.Shutdown(ctx)
 			require.ErrorIs(t, err, wantErr)
 			_, err = snapshots.CopyMembers(t.Context(), "owner", page.SnapshotID, page.MemberHash)
-			require.ErrorIs(t, err, store.ErrSnapshotGone)
-			_, err = snapshots.Create(t.Context(), "owner", store.SnapshotRequest{Query: value})
-			require.ErrorIs(t, err, store.ErrSnapshotGone)
+			require.ErrorIs(t, err, querystore.ErrSnapshotGone)
+			_, err = snapshots.Create(t.Context(), "owner", querystore.SnapshotRequest{Query: value})
+			require.ErrorIs(t, err, querystore.ErrSnapshotGone)
 		})
 	}
 }
@@ -108,14 +110,14 @@ func TestWorkspaceFacetResponseRetainsSelectedValueBeyondTopFifty(t *testing.T) 
 	t.Parallel()
 	value, err := query.Parse([]byte(`{}`))
 	require.NoError(t, err)
-	values := make([]store.SnapshotFacetValue, 51)
+	values := make([]photostore.SnapshotFacetValue, 51)
 	for i := range values {
-		values[i] = store.SnapshotFacetValue{Key: string(rune('A' + i)), Count: 1}
+		values[i] = photostore.SnapshotFacetValue{Key: string(rune('A' + i)), Count: 1}
 	}
 	values[50].Selected = true
 	zero := int64(0)
-	wire, err := fromStoreWorkspacePage(store.SnapshotPage{
-		Query: value, Facets: []store.SnapshotFacet{{
+	wire, err := fromStoreWorkspacePage(querystore.SnapshotPage{
+		Query: value, Facets: []photostore.SnapshotFacet{{
 			Dimension: "tags", Available: true, Total: &zero,
 			Missing: &zero, Other: &zero, Values: values,
 		}},
@@ -133,8 +135,8 @@ func TestWorkspacePagePreservesPhotoRankingStatus(t *testing.T) {
 	t.Parallel()
 	value, err := query.Parse([]byte(`{"mode":"semantic","text":"sunset","sort":{"field":"relevance","direction":"desc"}}`))
 	require.NoError(t, err)
-	wire, err := fromStoreWorkspacePage(store.SnapshotPage{
-		Query: value, PhotoRanking: &store.PhotoRanking{RequestedMode: "semantic", ActualMode: "semantic", Truncated: true, CoverageIncomplete: true},
+	wire, err := fromStoreWorkspacePage(querystore.SnapshotPage{
+		Query: value, PhotoRanking: &photostore.PhotoRanking{RequestedMode: "semantic", ActualMode: "semantic", Truncated: true, CoverageIncomplete: true},
 	})
 	require.NoError(t, err)
 	encoded, err := json.Marshal(wire)

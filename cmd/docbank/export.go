@@ -14,7 +14,7 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 var (
@@ -100,7 +100,7 @@ var exportPreviewCmd = &cobra.Command{
 			MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: role}}, PhotoRender: request.PhotoRender,
 		}}
 		plan, err := connection.API().CreateExportPlan(cmd.Context(), planRequest, withCookie)
-		if request.PhotoRender != nil && cookie == "" && errors.Is(err, store.ErrHiddenLocked) {
+		if request.PhotoRender != nil && cookie == "" && errors.Is(err, photostore.ErrHiddenLocked) {
 			if err := unlock(); err != nil {
 				return err
 			}

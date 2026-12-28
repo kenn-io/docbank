@@ -9,6 +9,8 @@ import (
 	"uuid"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -22,10 +24,10 @@ func BenchmarkNodeTags(b *testing.B) {
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
 			ctx := b.Context()
 			var selected int64
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				nodes := make([]int64, 100)
 				for i := range nodes {
-					node, _, err := s.createFileTx(ctx, tx, s.RootID(),
+					node, _, err := s.CreateFileTx(ctx, tx, s.RootID(),
 						fmt.Sprintf("file-%04d.bin", i), fmt.Sprintf("%064x", i+1),
 						128, "application/octet-stream")
 					if err != nil {
@@ -83,10 +85,10 @@ func BenchmarkTags(b *testing.B) {
 			for i := range tags {
 				tags[i] = mustTag(b, s, fmt.Sprintf("tag-%04d", i))
 			}
-			require.NoError(b, s.withStorageTx(b.Context(), func(tx *sql.Tx) error {
+			require.NoError(b, s.WithStorageTx(b.Context(), func(tx *sql.Tx) error {
 				nodes := make([]int64, 100)
 				for i := range nodes {
-					node, _, err := s.createFileTx(b.Context(), tx, s.RootID(),
+					node, _, err := s.CreateFileTx(b.Context(), tx, s.RootID(),
 						fmt.Sprintf("file-%04d.bin", i), fmt.Sprintf("%064x", i+1),
 						128, "application/octet-stream")
 					if err != nil {
@@ -133,10 +135,10 @@ func BenchmarkTaggedNodes(b *testing.B) {
 			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
 			tag := mustTag(b, s, "records")
-			var selected Node
-			require.NoError(b, s.withStorageTx(b.Context(), func(tx *sql.Tx) error {
+			var selected corestore.Node
+			require.NoError(b, s.WithStorageTx(b.Context(), func(tx *sql.Tx) error {
 				for i := range files {
-					node, _, err := s.createFileTx(b.Context(), tx, s.RootID(),
+					node, _, err := s.CreateFileTx(b.Context(), tx, s.RootID(),
 						fmt.Sprintf("file-%06d.bin", i), fmt.Sprintf("%064x", i+1),
 						128, "application/octet-stream")
 					if err != nil {
@@ -169,17 +171,17 @@ func BenchmarkTaggedNodes(b *testing.B) {
 						case "lookup_name":
 							got, err = s.TagByName(b.Context(), tag.Name)
 						case "assign_noop":
-							var change TagAssignmentChange
+							var change corestore.TagAssignmentChange
 							change, err = s.AssignTag(b.Context(), tag.ID, selected.ID, selected.Revision)
 							if change.Changed {
 								b.Fatal("changed existing assignment")
 							}
 							got = change.Tag
 						case "batch_noop":
-							var receipt BatchTagReceiptV1
-							receipt, err = s.BatchTags(b.Context(), BatchTagRequest{
+							var receipt corestore.BatchTagReceiptV1
+							receipt, err = s.BatchTags(b.Context(), corestore.BatchTagRequest{
 								OperationID: uuid.New().String(), TagID: tag.ID, Assign: true,
-								Nodes: []BatchTagTarget{{NodeID: selected.ID, Revision: selected.Revision}},
+								Nodes: []corestore.BatchTagTarget{{NodeID: selected.ID, Revision: selected.Revision}},
 							})
 							if err == nil && receipt.Nodes[0].Changed {
 								b.Fatal("changed existing assignment")
@@ -192,7 +194,7 @@ func BenchmarkTaggedNodes(b *testing.B) {
 					}
 				})
 			}
-			opts := SearchOptions{TagID: tag.ID}
+			opts := querystore.SearchOptions{TagID: tag.ID}
 			b.Run("search_validate", func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
@@ -204,8 +206,8 @@ func BenchmarkTaggedNodes(b *testing.B) {
 			})
 			sparseTag := mustTag(b, s, "one-record")
 			if files != 0 {
-				mustExec(b, s.db, `INSERT INTO node_tags(node_id,tag_id) VALUES(?,?)`, selected.ID, sparseTag.ID)
-				mustExec(b, s.db, `UPDATE tags SET assignment_count=1 WHERE id=?`, sparseTag.ID)
+				mustExec(b, s.DB, `INSERT INTO node_tags(node_id,tag_id) VALUES(?,?)`, selected.ID, sparseTag.ID)
+				mustExec(b, s.DB, `UPDATE tags SET assignment_count=1 WHERE id=?`, sparseTag.ID)
 			}
 			for _, scope := range []struct {
 				name, tagID string
@@ -223,7 +225,7 @@ func BenchmarkTaggedNodes(b *testing.B) {
 						b.ReportAllocs()
 						for b.Loop() {
 							hits, truncated, err := s.SearchPageWithOptions(b.Context(), query, 50,
-								SearchOptions{TagID: scope.tagID})
+								querystore.SearchOptions{TagID: scope.tagID})
 							if err != nil || truncated != (want > 50) || len(hits) != min(want, 50) {
 								b.Fatalf("hits=%d truncated=%t err=%v", len(hits), truncated, err)
 							}
@@ -243,7 +245,7 @@ func BenchmarkTaggedNodes(b *testing.B) {
 					b.Run(fmt.Sprintf("live=%t/offset=%d", liveOnly, offset), func(b *testing.B) {
 						b.ReportAllocs()
 						for b.Loop() {
-							nodes, total, omitted, err := s.taggedNodes(b.Context(), tag.ID, 50, offset, liveOnly)
+							nodes, total, omitted, err := s.TaggedNodesPage(b.Context(), tag.ID, 50, offset, liveOnly)
 							require.NoError(b, err)
 							require.Equal(b, files, total)
 							require.Zero(b, omitted)
@@ -271,7 +273,7 @@ func BenchmarkTaggedNodesDenseMemo(b *testing.B) {
 			if largeTrash {
 				live, omitted = 200000, 300000
 			}
-			err = s.withStorageTx(b.Context(), func(tx *sql.Tx) error {
+			err = s.WithStorageTx(b.Context(), func(tx *sql.Tx) error {
 				hash := fmt.Sprintf("%064x", 1)
 				if _, err := tx.ExecContext(b.Context(), `INSERT INTO blobs(hash,size,created_at) VALUES($1,128,'2026-01-01T00:00:00Z')`, hash); err != nil {
 					return err
@@ -308,17 +310,17 @@ func BenchmarkTaggedNodesDenseMemo(b *testing.B) {
 						var writerDone chan error
 						switch mode {
 						case "cold":
-							s.tagTrashMemoMu.Lock()
-							clear(s.tagTrashMemos)
-							s.tagTrashMemoMu.Unlock()
+							s.TagTrashMemoMu.Lock()
+							clear(s.TagTrashMemos)
+							s.TagTrashMemoMu.Unlock()
 						case "warm":
 							_, _, _, err = s.LiveTaggedNodes(b.Context(), tag.ID, 50, 0)
 							require.NoError(b, err)
 						case "after_processing", "after_processing_middle", "after_processing_last":
 							_, _, _, err = s.LiveTaggedNodes(b.Context(), tag.ID, 50, 0)
 							require.NoError(b, err)
-							err = s.withStorageTx(b.Context(), func(tx *sql.Tx) error {
-								return recordProcessedTx(b.Context(), tx, fmt.Sprintf("%08x-0000-4000-8000-%012x", 400000, 400000), "")
+							err = s.WithStorageTx(b.Context(), func(tx *sql.Tx) error {
+								return corestore.RecordProcessedTx(b.Context(), tx, fmt.Sprintf("%08x-0000-4000-8000-%012x", 400000, 400000), "")
 							})
 							require.NoError(b, err)
 						case "after_write":

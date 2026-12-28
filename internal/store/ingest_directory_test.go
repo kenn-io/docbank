@@ -5,6 +5,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func TestPlannedIngestRejectsConcurrentLabelWithoutDirectoryAuthority(t *testing.T) {
@@ -27,19 +29,19 @@ func TestPlannedIngestRejectsConcurrentLabelWithoutDirectoryAuthority(t *testing
 
 	loser, err := s.BeginIngestWithLabel(ctx, "cli", "loser", &label)
 	require.NoError(t, err)
-	var resolution IngestDirectoryResolution
+	var resolution photostore.IngestDirectoryResolution
 	_, _, resolution, err = s.IngestFileWithMembershipPlanned(
 		ctx, loser, plan, "note.txt", fakeHash("b2"), 1,
 		"text/plain", "/synthetic/sub/note.txt", "",
 	)
-	require.ErrorIs(t, err, ErrExists)
+	require.ErrorIs(t, err, corestore.ErrExists)
 	assert.Zero(t, resolution)
 	assert.True(t, IsInitialIngestAdmissionError(err))
 	assert.Equal(t, before, exportStoreMetadata(t, s))
 	afterRoot := mustNode(t, s, s.RootID())
 	assert.Equal(t, beforeRoot, afterRoot)
 	_, err = s.NodeByPath(ctx, "/new")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestPlannedIngestRejectsAuditActivatedAfterPreparation(t *testing.T) {
@@ -58,19 +60,19 @@ func TestPlannedIngestRejectsAuditActivatedAfterPreparation(t *testing.T) {
 
 	run, err := s.BeginIngestWithLabel(ctx, "cli", "audited", &label)
 	require.NoError(t, err)
-	var resolution IngestDirectoryResolution
+	var resolution photostore.IngestDirectoryResolution
 	_, _, resolution, err = s.IngestFileWithMembershipPlanned(
 		ctx, run, plan, "note.txt", fakeHash("a1"), 1,
 		"text/plain", "/synthetic/sub/note.txt", "",
 	)
-	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 	assert.Zero(t, resolution)
 	assert.True(t, IsInitialIngestAdmissionError(err))
 	assert.Equal(t, before, exportStoreMetadata(t, s))
 	afterRoot := mustNode(t, s, s.RootID())
 	assert.Equal(t, beforeRoot, afterRoot)
 	_, err = s.NodeByPath(ctx, "/new")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestPlannedIngestKeepsResolvedDirectoryIdentity(t *testing.T) {
@@ -97,7 +99,7 @@ func TestPlannedIngestKeepsResolvedDirectoryIdentity(t *testing.T) {
 		require.NotNil(t, node.ParentID)
 		assert.Equal(t, moved.ID, *node.ParentID)
 		_, err = s.NodeByPath(ctx, "/inbox/observed-child")
-		require.ErrorIs(t, err, ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 		_, err = s.NodeByPath(ctx, "/renamed/note.txt")
 		require.NoError(t, err)
 	})
@@ -119,10 +121,10 @@ func TestPlannedIngestKeepsResolvedDirectoryIdentity(t *testing.T) {
 			ctx, run, plan, "note.txt", fakeHash("a1"), 1,
 			"text/plain", "/synthetic/note.txt", "",
 		)
-		require.ErrorIs(t, err, ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 		assert.Equal(t, before, exportStoreMetadata(t, s))
 		_, err = s.NodeByPath(ctx, "/inbox")
-		require.ErrorIs(t, err, ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 	})
 }
 
@@ -136,13 +138,13 @@ func TestFinalizePlannedIngestDirectoriesLeavesNoZeroDocumentReceipt(t *testing.
 	plan, err := s.PrepareIngestDirectory(ctx, "/new/inbox/empty")
 	require.NoError(t, err)
 
-	err = s.FinalizeIngestDirectories(ctx, run, []IngestDirectoryPlan{plan})
+	err = s.FinalizeIngestDirectories(ctx, run, []photostore.IngestDirectoryPlan{plan})
 	require.NoError(t, err)
 	mustNodeAt(t, s, "/new/inbox/empty")
 	_, err = s.CollectionByID(ctx, run.ID())
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	var ingests, labels, provenance int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT COUNT(*) FROM ingests),
 		(SELECT COUNT(*) FROM collection_labels),
 		(SELECT COUNT(*) FROM provenance)`).Scan(&ingests, &labels, &provenance))
@@ -170,7 +172,7 @@ func TestFinalizePlannedIngestDirectoriesRejectsEmptyOnlyAdmission(t *testing.T)
 				)
 				require.NoError(t, err)
 			},
-			want: ErrExists,
+			want: corestore.ErrExists,
 		},
 		{
 			name: "active audit",
@@ -181,7 +183,7 @@ func TestFinalizePlannedIngestDirectoriesRejectsEmptyOnlyAdmission(t *testing.T)
 				_, err = s.EnableInitialAudit(t.Context(), plan)
 				require.NoError(t, err)
 			},
-			want: ErrAuditMutationUnsupported,
+			want: corestore.ErrAuditMutationUnsupported,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -195,13 +197,13 @@ func TestFinalizePlannedIngestDirectoriesRejectsEmptyOnlyAdmission(t *testing.T)
 			require.NoError(t, err)
 
 			err = s.FinalizeIngestDirectories(
-				t.Context(), run, []IngestDirectoryPlan{plan},
+				t.Context(), run, []photostore.IngestDirectoryPlan{plan},
 			)
 			require.ErrorIs(t, err, test.want)
 			assert.True(t, IsInitialIngestAdmissionError(err))
 			assert.Equal(t, before, exportStoreMetadata(t, s))
 			_, err = s.NodeByPath(t.Context(), "/new")
-			require.ErrorIs(t, err, ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 		})
 	}
 }
@@ -223,12 +225,12 @@ func TestPlannedExactConflictIsNotLabelAdmissionRejection(t *testing.T) {
 		ctx, run, plan, "note.txt", fakeHash("b2"), 1,
 		"text/plain", "/synthetic/note.txt", "",
 	)
-	require.ErrorIs(t, err, ErrExists)
+	require.ErrorIs(t, err, corestore.ErrExists)
 	assert.False(t, IsInitialIngestAdmissionError(err))
 	_, err = s.NodeByPath(ctx, "/new/inbox/note (2).txt")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.CollectionByID(ctx, run.ID())
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestIngestDirectoryResolutionKeepsSharedParentIdentity(t *testing.T) {
@@ -266,18 +268,18 @@ func TestIngestDirectoryResolutionKeepsSharedParentIdentity(t *testing.T) {
 			beforeFinalize := exportStoreMetadata(t, s)
 
 			err = s.FinalizeIngestDirectories(
-				ctx, run, []IngestDirectoryPlan{emptyPlan, siblingPlan},
+				ctx, run, []photostore.IngestDirectoryPlan{emptyPlan, siblingPlan},
 			)
 			if mutation == "move" {
 				require.NoError(t, err)
 				mustNodeAt(t, s, "/moved-source/a-empty")
 				mustNodeAt(t, s, "/moved-source/sibling")
 			} else {
-				require.ErrorIs(t, err, ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 				assert.Equal(t, beforeFinalize, exportStoreMetadata(t, s))
 			}
 			_, err = s.NodeByPath(ctx, "/new/inbox/source")
-			require.ErrorIs(t, err, ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 		})
 	}
 }

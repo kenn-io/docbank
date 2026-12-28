@@ -14,6 +14,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -24,16 +28,16 @@ func TestEmbeddingCatalogPurgeUsesSingleRootExpiryBoundary(t *testing.T) {
 		document.EmbeddingInputOriginalFile, "optional", "")
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
 	const asOf = "2026-08-25T10:00:00.000000000Z"
-	root := CurrentRenditionRoot{
-		ID: "embedding-purge-boundary", Kind: RenditionRootReaderLease,
-		TargetKind: RenditionRootEmbeddingSet, TargetID: record.ID, FencingToken: 1,
+	root := processingstore.CurrentRenditionRoot{
+		ID: "embedding-purge-boundary", Kind: processingstore.RenditionRootReaderLease,
+		TargetKind: processingstore.RenditionRootEmbeddingSet, TargetID: record.ID, FencingToken: 1,
 		RecordedAt: embeddingCatalogTime, ExpiresAt: "2026-08-25T10:00:00.000000001Z",
 	}
 	require.NoError(t, s.PutCurrentRenditionRoot(t.Context(), root))
 
-	report := PurgeReport{}
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-		_, err := s.purgeEmbeddingCatalogTx(t.Context(), tx, stringSet([]string{versionID}), nil, nil,
+	report := peoplestore.PurgeReport{}
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+		_, err := s.purgeEmbeddingCatalogTx(t.Context(), tx, photostore.StringSet([]string{versionID}), nil, nil,
 			false, asOf, &report, make(map[string]struct{}))
 		return err
 	}))
@@ -42,7 +46,7 @@ func TestEmbeddingCatalogPurgeUsesSingleRootExpiryBoundary(t *testing.T) {
 	assert.Zero(t, report.RemovedEmbeddingInputGenerations)
 	assert.Zero(t, report.RemovedEmbeddingVectorSets)
 	var authorities int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT COUNT(*) FROM embedding_sets WHERE embedding_set_id=?) +
 		(SELECT COUNT(*) FROM embedding_input_generations WHERE generation_id=?) +
 		(SELECT COUNT(*) FROM embedding_vector_sets WHERE vector_set_id=?) +
@@ -58,20 +62,20 @@ func TestEmbeddingCatalogRejectsJobRootsBeforePersistence(t *testing.T) {
 	record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint,
 		document.EmbeddingInputOriginalFile, "optional", "")
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-	for kind, target := range map[CurrentRenditionTargetKind]string{
-		RenditionRootEmbeddingSet:        record.ID,
-		RenditionRootEmbeddingGeneration: record.InputGeneration.ID,
-		RenditionRootEmbeddingVectorSet:  record.VectorSet.ID,
-		RenditionRootEmbeddingPayload:    record.VectorSet.PayloadBlobHash,
+	for kind, target := range map[processingstore.CurrentRenditionTargetKind]string{
+		processingstore.RenditionRootEmbeddingSet:        record.ID,
+		processingstore.RenditionRootEmbeddingGeneration: record.InputGeneration.ID,
+		processingstore.RenditionRootEmbeddingVectorSet:  record.VectorSet.ID,
+		processingstore.RenditionRootEmbeddingPayload:    record.VectorSet.PayloadBlobHash,
 	} {
 		t.Run(string(kind), func(t *testing.T) {
-			root := CurrentRenditionRoot{
-				ID: "unsupported-job-" + string(kind), Kind: RenditionRootJob,
+			root := processingstore.CurrentRenditionRoot{
+				ID: "unsupported-job-" + string(kind), Kind: processingstore.RenditionRootJob,
 				TargetKind: kind, TargetID: target, FencingToken: 1, RecordedAt: embeddingCatalogTime,
 			}
 			require.ErrorContains(t, s.PutCurrentRenditionRoot(t.Context(), root), "job root target")
 			var count int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM current_rendition_roots WHERE root_id=?`, root.ID).Scan(&count))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM current_rendition_roots WHERE root_id=?`, root.ID).Scan(&count))
 			assert.Zero(t, count)
 			require.NoError(t, s.ValidateMetadata(t.Context()))
 			exportMetadata(t, s)
@@ -83,14 +87,14 @@ func TestEmbeddingCatalogExplicitPurgePreservesEveryActiveRoot(t *testing.T) {
 	t.Parallel()
 	testCases := []struct {
 		name       string
-		kind       CurrentRenditionRootKind
-		targetKind CurrentRenditionTargetKind
-		target     func(EmbeddingSetRecord) string
+		kind       processingstore.CurrentRenditionRootKind
+		targetKind processingstore.CurrentRenditionTargetKind
+		target     func(processingstore.EmbeddingSetRecord) string
 		lease      bool
 	}{
-		{"reader lease set", RenditionRootReaderLease, RenditionRootEmbeddingSet, func(value EmbeddingSetRecord) string { return value.ID }, true},
-		{"worker lease generation", RenditionRootWorkerLease, RenditionRootEmbeddingGeneration, func(value EmbeddingSetRecord) string { return value.InputGeneration.ID }, true},
-		{"backup set", RenditionRootBackupPin, RenditionRootEmbeddingSet, func(value EmbeddingSetRecord) string { return value.ID }, false},
+		{"reader lease set", processingstore.RenditionRootReaderLease, processingstore.RenditionRootEmbeddingSet, func(value processingstore.EmbeddingSetRecord) string { return value.ID }, true},
+		{"worker lease generation", processingstore.RenditionRootWorkerLease, processingstore.RenditionRootEmbeddingGeneration, func(value processingstore.EmbeddingSetRecord) string { return value.InputGeneration.ID }, true},
+		{"backup set", processingstore.RenditionRootBackupPin, processingstore.RenditionRootEmbeddingSet, func(value processingstore.EmbeddingSetRecord) string { return value.ID }, false},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -98,8 +102,8 @@ func TestEmbeddingCatalogExplicitPurgePreservesEveryActiveRoot(t *testing.T) {
 			record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 			require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
 			var nodeID, revision int64
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT id,revision FROM nodes WHERE current_version_id=?`, versionID).Scan(&nodeID, &revision))
-			root := CurrentRenditionRoot{
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT id,revision FROM nodes WHERE current_version_id=?`, versionID).Scan(&nodeID, &revision))
+			root := processingstore.CurrentRenditionRoot{
 				ID: "explicit-purge-" + strings.ReplaceAll(testCase.name, " ", "-"), Kind: testCase.kind,
 				TargetKind: testCase.targetKind, TargetID: testCase.target(record), FencingToken: 1,
 				RecordedAt: embeddingCatalogTime,
@@ -109,14 +113,14 @@ func TestEmbeddingCatalogExplicitPurgePreservesEveryActiveRoot(t *testing.T) {
 			}
 			require.NoError(t, s.PutCurrentRenditionRoot(t.Context(), root))
 
-			report, err := s.PurgeDerivatives(t.Context(), PurgeRequest{ContentVersionIDs: []string{versionID}})
+			report, err := s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{ContentVersionIDs: []string{versionID}})
 			require.NoError(t, err)
 			assert.Zero(t, report.RemovedEmbeddingSets)
 			assert.Zero(t, report.RemovedEmbeddingInputGenerations)
 			assert.Zero(t, report.RemovedEmbeddingVectorSets)
 			assert.True(t, report.ImmutableBackupCopiesUntouched)
 			var authorities, activeRoots int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 				(SELECT COUNT(*) FROM embedding_sets WHERE embedding_set_id=?) +
 				(SELECT COUNT(*) FROM embedding_input_generations WHERE generation_id=?) +
 				(SELECT COUNT(*) FROM embedding_vector_sets WHERE vector_set_id=?) +
@@ -143,7 +147,7 @@ func TestEmbeddingCatalogExplicitPurgePreservesEveryActiveRoot(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, plan.EmbeddingSets, 1)
 			assert.Equal(t, record.ID, plan.EmbeddingSets[0].SetID)
-			report, err = s.PurgeDerivatives(t.Context(), PurgeRequest{})
+			report, err = s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{})
 			require.NoError(t, err)
 			assert.Equal(t, 1, report.RemovedEmbeddingSets)
 			require.NoError(t, s.ValidateMetadata(t.Context()))
@@ -155,40 +159,40 @@ func TestEmbeddingCatalogExplicitChunkPurgeRetainsRootAttachmentChain(t *testing
 	t.Parallel()
 	testCases := []struct {
 		name          string
-		kind          CurrentRenditionRootKind
-		targetKind    CurrentRenditionTargetKind
-		target        func(EmbeddingSetRecord) string
-		request       func(string, string, string) PurgeRequest
+		kind          processingstore.CurrentRenditionRootKind
+		targetKind    processingstore.CurrentRenditionTargetKind
+		target        func(processingstore.EmbeddingSetRecord) string
+		request       func(string, string, string) processingstore.PurgeRequest
 		expires       bool
 		removesDirect bool
 	}{
 		{
-			name: "content version", kind: RenditionRootReaderLease,
-			targetKind: RenditionRootEmbeddingSet, target: func(value EmbeddingSetRecord) string { return value.ID },
-			request: func(versionID, _, _ string) PurgeRequest {
-				return PurgeRequest{ContentVersionIDs: []string{versionID}}
+			name: "content version", kind: processingstore.RenditionRootReaderLease,
+			targetKind: processingstore.RenditionRootEmbeddingSet, target: func(value processingstore.EmbeddingSetRecord) string { return value.ID },
+			request: func(versionID, _, _ string) processingstore.PurgeRequest {
+				return processingstore.PurgeRequest{ContentVersionIDs: []string{versionID}}
 			},
 			expires: true, removesDirect: true,
 		},
 		{
-			name: "attachment", kind: RenditionRootWorkerLease,
-			targetKind: RenditionRootEmbeddingGeneration, target: func(value EmbeddingSetRecord) string { return value.InputGeneration.ID },
-			request: func(_, attachmentID, _ string) PurgeRequest {
-				return PurgeRequest{AttachmentIDs: []string{attachmentID}}
+			name: "attachment", kind: processingstore.RenditionRootWorkerLease,
+			targetKind: processingstore.RenditionRootEmbeddingGeneration, target: func(value processingstore.EmbeddingSetRecord) string { return value.InputGeneration.ID },
+			request: func(_, attachmentID, _ string) processingstore.PurgeRequest {
+				return processingstore.PurgeRequest{AttachmentIDs: []string{attachmentID}}
 			},
 			expires: true,
 		},
 		{
-			name: "build", kind: RenditionRootRetention,
-			targetKind: RenditionRootEmbeddingVectorSet, target: func(value EmbeddingSetRecord) string { return value.VectorSet.ID },
-			request: func(_, _, buildID string) PurgeRequest {
-				return PurgeRequest{BuildIDs: []string{buildID}}
+			name: "build", kind: processingstore.RenditionRootRetention,
+			targetKind: processingstore.RenditionRootEmbeddingVectorSet, target: func(value processingstore.EmbeddingSetRecord) string { return value.VectorSet.ID },
+			request: func(_, _, buildID string) processingstore.PurgeRequest {
+				return processingstore.PurgeRequest{BuildIDs: []string{buildID}}
 			},
 		},
 		{
-			name: "all", kind: RenditionRootBackupPin,
-			targetKind: RenditionRootEmbeddingPayload, target: func(value EmbeddingSetRecord) string { return value.VectorSet.PayloadBlobHash },
-			request:       func(_, _, _ string) PurgeRequest { return PurgeRequest{All: true} },
+			name: "all", kind: processingstore.RenditionRootBackupPin,
+			targetKind: processingstore.RenditionRootEmbeddingPayload, target: func(value processingstore.EmbeddingSetRecord) string { return value.VectorSet.PayloadBlobHash },
+			request:       func(_, _, _ string) processingstore.PurgeRequest { return processingstore.PurgeRequest{All: true} },
 			removesDirect: true,
 		},
 	}
@@ -196,22 +200,22 @@ func TestEmbeddingCatalogExplicitChunkPurgeRetainsRootAttachmentChain(t *testing
 		t.Run(testCase.name, func(t *testing.T) {
 			s, versionID, profile, attachmentID := newEmbeddingCatalogFixture(t)
 			var buildID string
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT build_id FROM rendition_attachments WHERE attachment_id=?`, attachmentID).Scan(&buildID))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT build_id FROM rendition_attachments WHERE attachment_id=?`, attachmentID).Scan(&buildID))
 
 			chunk := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, document.EmbeddingInputRenditionChunk, "chunk", attachmentID)
 			direct := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
-			for _, record := range []EmbeddingSetRecord{chunk, direct} {
+			for _, record := range []processingstore.EmbeddingSetRecord{chunk, direct} {
 				require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-				require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
+				require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
 					FencingToken: 1,
-					Key: EmbeddingHeadKey{
+					Key: processingstore.EmbeddingHeadKey{
 						ContentVersionID: versionID, BindingID: record.BindingID, InputKind: record.InputKind,
 					},
 					SetID: record.ID, VectorSpaceID: record.VectorSpace.ID,
 					ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 				}))
 			}
-			root := CurrentRenditionRoot{
+			root := processingstore.CurrentRenditionRoot{
 				ID: "rooted-chunk-" + strings.ReplaceAll(testCase.name, " ", "-"), Kind: testCase.kind,
 				TargetKind: testCase.targetKind, TargetID: testCase.target(chunk), FencingToken: 1,
 				RecordedAt: embeddingCatalogTime,
@@ -241,14 +245,14 @@ func TestEmbeddingCatalogExplicitChunkPurgeRetainsRootAttachmentChain(t *testing
 			assert.True(t, report.ImmutableBackupCopiesUntouched)
 
 			_, err = s.ActiveRendition(t.Context(), versionID, profile.Fingerprint)
-			require.ErrorIs(t, err, ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			var chunkHeads int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_heads
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_heads
 				WHERE content_version_id=? AND profile_fingerprint=? AND binding_id=? AND input_kind=?`,
 				versionID, profile.Fingerprint, chunk.BindingID, chunk.InputKind).Scan(&chunkHeads))
 			assert.Zero(t, chunkHeads)
 			var retained, directSets, directHeads int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 				(SELECT COUNT(*) FROM rendition_attachments WHERE attachment_id=?) +
 				(SELECT COUNT(*) FROM rendition_builds WHERE build_id=?) +
 				(SELECT COUNT(*) FROM embedding_sets WHERE embedding_set_id=?) +
@@ -300,7 +304,7 @@ func TestEmbeddingCatalogExplicitChunkPurgeRetainsRootAttachmentChain(t *testing
 				assert.Equal(t, 1, report.ExpiredRootsRemoved)
 			}
 			var remaining int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 				(SELECT COUNT(*) FROM rendition_attachments WHERE attachment_id=?) +
 				(SELECT COUNT(*) FROM rendition_builds WHERE build_id=?) +
 				(SELECT COUNT(*) FROM embedding_sets WHERE embedding_set_id=?) +
@@ -379,7 +383,7 @@ func TestEmbeddingCatalogRestoreRejectsNoncanonicalDescriptorBytes(t *testing.T)
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			mutated := mutateFirstProcessingMetadataRecord(
-				t, metadata, metadataEmbeddingVectorSpaceType,
+				t, metadata, processingstore.MetadataEmbeddingVectorSpaceType,
 				func(fields map[string]jsontext.Value) {
 					var descriptor []byte
 					require.NoError(t, json.Unmarshal(fields["descriptor_json"], &descriptor))
@@ -395,7 +399,7 @@ func TestEmbeddingCatalogRestoreRejectsNoncanonicalDescriptorBytes(t *testing.T)
 			require.ErrorContains(t, err, "descriptor")
 			assert.NotContains(t, err.Error(), privateMaterial)
 			var spaces int
-			require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_vector_spaces`).Scan(&spaces))
+			require.NoError(t, target.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_vector_spaces`).Scan(&spaces))
 			assert.Zero(t, spaces)
 		})
 	}
@@ -427,9 +431,9 @@ func TestEmbeddingCatalogLiveWritesRequireCanonicalTimestamps(t *testing.T) {
 		s, versionID, profile, _ := newEmbeddingCatalogFixture(t)
 		record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 		require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-		head := EmbeddingHeadRecord{
+		head := processingstore.EmbeddingHeadRecord{
 			FencingToken: 1,
-			Key:          EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID, InputKind: record.InputKind},
+			Key:          processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID, InputKind: record.InputKind},
 			SetID:        record.ID, VectorSpaceID: record.VectorSpace.ID,
 			ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: "2026-08-25T10:00:00.000000000+00:00",
 		}
@@ -440,11 +444,11 @@ func TestEmbeddingCatalogLiveWritesRequireCanonicalTimestamps(t *testing.T) {
 
 	t.Run("failure", func(t *testing.T) {
 		s, versionID, profile, _ := newEmbeddingCatalogFixture(t)
-		failure := EmbeddingFailureRecord{
+		failure := processingstore.EmbeddingFailureRecord{
 			FencingToken:     1,
 			ContentVersionID: versionID, ProcessingProfileFingerprint: profile.Fingerprint,
 			BindingID: "required", InputKind: document.EmbeddingInputOriginalFile,
-			FailureCode: EmbeddingFailureProviderUnavailable, FailedAt: "not-a-time",
+			FailureCode: processingstore.EmbeddingFailureProviderUnavailable, FailedAt: "not-a-time",
 		}
 		require.ErrorContains(t, s.RecordEmbeddingFailure(t.Context(), failure), "embedding failure failed_at")
 		failure.FailedAt = embeddingCatalogTime
@@ -457,27 +461,27 @@ func TestEmbeddingCatalogMetadataImportRequiresCanonicalTimestamps(t *testing.T)
 	source, versionID, profile, _ := newEmbeddingCatalogFixture(t)
 	record := embeddingSetFixture(t.Context(), source, versionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 	require.NoError(t, source.StageEmbeddingSet(t.Context(), record))
-	require.NoError(t, source.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
+	require.NoError(t, source.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
 		FencingToken: 1,
-		Key:          EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID, InputKind: record.InputKind},
+		Key:          processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID, InputKind: record.InputKind},
 		SetID:        record.ID, VectorSpaceID: record.VectorSpace.ID,
 		ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 	}))
-	require.NoError(t, source.RecordEmbeddingFailure(t.Context(), EmbeddingFailureRecord{
+	require.NoError(t, source.RecordEmbeddingFailure(t.Context(), processingstore.EmbeddingFailureRecord{
 		FencingToken:     1,
 		ContentVersionID: versionID, ProcessingProfileFingerprint: profile.Fingerprint,
 		BindingID: "required", InputKind: document.EmbeddingInputOriginalFile,
-		FailureCode: EmbeddingFailureProviderUnavailable, FailedAt: embeddingCatalogTime,
+		FailureCode: processingstore.EmbeddingFailureProviderUnavailable, FailedAt: embeddingCatalogTime,
 	}))
 	metadata := exportMetadata(t, source)
 
 	for _, testCase := range []struct {
 		name, kind, field, value, want string
 	}{
-		{"generation", metadataEmbeddingGenerationType, "created_at", "token=synthetic-private-value", "input-generation created_at"},
-		{"set", metadataEmbeddingSetType, "created_at", "not-a-time", "embedding set created_at"},
-		{"head", metadataEmbeddingHeadType, "published_at", "2026-08-25T10:00:00Z", "embedding head published_at"},
-		{"failure", metadataEmbeddingFailureType, "failed_at", "2026-08-25T10:00:00.000000000+00:00", "embedding failure failed_at"},
+		{"generation", processingstore.MetadataEmbeddingGenerationType, "created_at", "token=synthetic-private-value", "input-generation created_at"},
+		{"set", processingstore.MetadataEmbeddingSetType, "created_at", "not-a-time", "embedding set created_at"},
+		{"head", processingstore.MetadataEmbeddingHeadType, "published_at", "2026-08-25T10:00:00Z", "embedding head published_at"},
+		{"failure", processingstore.MetadataEmbeddingFailureType, "failed_at", "2026-08-25T10:00:00.000000000+00:00", "embedding failure failed_at"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			mutated := mutateFirstProcessingMetadataRecord(
@@ -490,7 +494,7 @@ func TestEmbeddingCatalogMetadataImportRequiresCanonicalTimestamps(t *testing.T)
 			err := target.ImportMetadata(t.Context(), bytes.NewReader(mutated))
 			require.ErrorContains(t, err, testCase.want)
 			var rows int
-			require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT
+			require.NoError(t, target.DB.QueryRowContext(t.Context(), `SELECT
 				(SELECT COUNT(*) FROM embedding_sets) +
 				(SELECT COUNT(*) FROM embedding_heads) +
 				(SELECT COUNT(*) FROM embedding_failures)`).Scan(&rows))

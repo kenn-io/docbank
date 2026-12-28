@@ -18,11 +18,11 @@ func addTestPack(
 	if len(scanHash) > 0 {
 		scan = scanHash[0]
 	}
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		INSERT INTO blob_packs(
 			store_id, pack_id, entry_count, stored_bytes, created_at, scan_hash
 		) VALUES(?, ?, ?, ?, ?, ?)`,
-		s.primaryStoreID, packID, entryCount, storedBytes, createdAt, scan,
+		s.PrimaryStoreID, packID, entryCount, storedBytes, createdAt, scan,
 	)
 }
 
@@ -36,10 +36,10 @@ func addTestPackEntry(
 	rawLen int64,
 ) {
 	t.Helper()
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		INSERT INTO blob_pack_entries(
 			blob_hash, store_id, pack_id, pack_offset, stored_len, raw_len, flags, crc32c
 		) VALUES(?, ?, ?, ?, ?, ?, 0, 0)`,
-		hash, s.primaryStoreID, packID, offset, storedLen, rawLen,
+		hash, s.PrimaryStoreID, packID, offset, storedLen, rawLen,
 	)
 }

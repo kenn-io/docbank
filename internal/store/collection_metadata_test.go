@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestCollectionLabelMetadataRoundTripsNullAndNonNull(t *testing.T) {
@@ -61,7 +63,7 @@ func TestCollectionLabelMetadataRoundTripsAfterFinalMemberPurge(t *testing.T) {
 		require.NoError(t, pageErr)
 		require.Len(t, page.Items, 1)
 		_, _, trashErr := source.Trash(
-			t.Context(), page.Items[0].Node.ID, UnconditionalRev,
+			t.Context(), page.Items[0].Node.ID, corestore.UnconditionalRev,
 		)
 		require.NoError(t, trashErr)
 	}
@@ -69,7 +71,7 @@ func TestCollectionLabelMetadataRoundTripsAfterFinalMemberPurge(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(2), emptied.Deleted)
 	var provenance int
-	require.NoError(t, source.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM provenance
+	require.NoError(t, source.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM provenance
 		WHERE ingest_id IN (?,?)`, named.ID(), cleared.ID()).Scan(&provenance))
 	require.Zero(t, provenance)
 	require.Equal(t, namedLabel, mustCollectionLabel(t, source, named.ID()))
@@ -134,7 +136,7 @@ func TestCollectionLabelMetadataRejectsMalformedAndCollidingRecordsAtomically(t 
 			err := target.ImportMetadata(t.Context(), strings.NewReader(test.mutate(string(exported))))
 			require.Error(t, err)
 			var ingests, labels int
-			require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT
+			require.NoError(t, target.DB.QueryRowContext(t.Context(), `SELECT
 				(SELECT COUNT(*) FROM ingests), (SELECT COUNT(*) FROM collection_labels)`).Scan(&ingests, &labels))
 			assert.Zero(t, ingests)
 			assert.Zero(t, labels)
@@ -157,7 +159,7 @@ func TestCollectionLabelMetadataRejectsMaterializedVirtualState(t *testing.T) {
 	err = target.ImportMetadata(t.Context(), strings.NewReader(malformed))
 	require.Error(t, err)
 	var labels int
-	require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM collection_labels`).Scan(&labels))
+	require.NoError(t, target.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM collection_labels`).Scan(&labels))
 	assert.Zero(t, labels)
 }
 
@@ -177,11 +179,11 @@ func TestReleasedMetadataWithoutCollectionLabelsImports(t *testing.T) {
 	target := newTestStore(t)
 	require.NoError(t, target.ImportMetadata(t.Context(), bytes.NewReader(legacy)))
 	var labels int
-	require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM collection_labels`).Scan(&labels))
+	require.NoError(t, target.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM collection_labels`).Scan(&labels))
 	assert.Zero(t, labels)
 }
 
-func mustCollectionLabel(t *testing.T, s *Store, ingestID string) CollectionLabel {
+func mustCollectionLabel(t *testing.T, s *Store, ingestID string) querystore.CollectionLabel {
 	t.Helper()
 	label, err := s.CollectionLabel(t.Context(), ingestID)
 	require.NoError(t, err)

@@ -28,8 +28,8 @@ func TestNodeByPathUsesLiveNameIndex(t *testing.T) {
 			s := newTestStoreWithDriver(t, driver.driver)
 			directory, err := s.MkdirAll(t.Context(), "/corpus/wide")
 			require.NoError(t, err)
-			q := &pathPlanQuerier{DB: s.db}
-			got, err := s.nodeByPath(t.Context(), q, "/corpus/wide")
+			q := &pathPlanQuerier{DB: s.DB}
+			got, err := s.NodeByPathIn(t.Context(), q, "/corpus/wide")
 			require.NoError(t, err)
 			require.Equal(t, directory.ID, got.ID)
 			plan := explainQueryPlan(t, s, q.query, q.args...)

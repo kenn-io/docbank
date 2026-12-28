@@ -10,12 +10,16 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestVersionPruneBlobStatsBatchesCandidateHashes(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	tx, err := s.db.BeginTx(t.Context(), nil)
+	tx, err := s.DB.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
 	// Finish before t.Context cancellation can start an asynchronous rollback.
 	defer func() { require.NoError(t, tx.Rollback()) }()
@@ -56,7 +60,7 @@ func TestPruneContentVersionsPreviewRunAndMetadataRoundTrip(t *testing.T) {
 
 	_, err = s.PruneContentVersions(ctx, created.ID, created.Revision,
 		VersionPruneSelector{KeepNewest: 2}, true)
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 
 	receipt, err := s.PruneContentVersions(ctx, created.ID, replaced.Revision,
 		VersionPruneSelector{KeepNewest: 2}, true)
@@ -82,7 +86,7 @@ func TestPruneContentVersionsPreviewRunAndMetadataRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, changes, "empty candidate sets must leave the feed unchanged")
 	_, err = s.ContentVersionByID(ctx, created.CurrentVersionID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	versions, total, err := s.ContentVersions(ctx, created.ID, 10, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 2, total)
@@ -133,16 +137,16 @@ func checkPruneContentVersionsCancelsOrphanedRenditionJob(t *testing.T, postgres
 	assert.Equal(t, 1, receipt.DeletedVersions)
 
 	_, err = s.RenditionJobByID(ctx, job.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	var waiters int
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT COUNT(*) FROM rendition_job_waiters WHERE job_id=$1`, job.ID,
 	).Scan(&waiters))
 	assert.Zero(t, waiters)
 	var roots int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM current_rendition_roots
-		WHERE root_id IN ($1,$2)`, renditionJobRootID("build", job.ID),
-		renditionJobRootID("generation", job.ID)).Scan(&roots))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM current_rendition_roots
+		WHERE root_id IN ($1,$2)`, processingstore.RenditionJobRootID("build", job.ID),
+		processingstore.RenditionJobRootID("generation", job.ID)).Scan(&roots))
 	assert.Zero(t, roots)
 }
 
@@ -171,18 +175,18 @@ func TestPruneContentVersionKeepsCheckpointedProviderClaimWhileReselectingWaiter
 
 	current, err := s.RenditionJobByID(ctx, job.ID)
 	require.NoError(t, err)
-	assert.Equal(t, RenditionJobRunning, current.State)
+	assert.Equal(t, processingstore.RenditionJobRunning, current.State)
 	assert.Equal(t, claim.Epoch, current.ClaimEpoch)
 	assert.Empty(t, current.FailureCode)
 	assert.Equal(t, 1, current.WaiterCount)
 	var selectedWaiter string
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT selected_waiter_id FROM rendition_jobs WHERE job_id=?`, job.ID,
 	).Scan(&selectedWaiter))
 	assert.Equal(t, secondWaiter.ID, selectedWaiter)
 	_, err = s.ClaimRenditionJob(
 		ctx, job.ID, "worker:concurrent-resume", now.Add(3*time.Second), time.Minute, nil)
-	require.ErrorIs(t, err, ErrRenditionJobLeaseHeld)
+	require.ErrorIs(t, err, processingstore.ErrRenditionJobLeaseHeld)
 	require.NoError(t,
 		s.CheckpointRenditionProvider(ctx, claim, "late-provider-handle", now.Add(4*time.Second)))
 }
@@ -216,11 +220,11 @@ func checkPruneContentVersionClearsDeletedAuthorityFromOperatorRequiredJob(t *te
 
 	current, err := s.RenditionJobByID(ctx, job.ID)
 	require.NoError(t, err)
-	assert.Equal(t, RenditionJobOperatorRequired, current.State)
-	assert.Equal(t, RenditionFailureAmbiguous, current.FailureCode)
+	assert.Equal(t, processingstore.RenditionJobOperatorRequired, current.State)
+	assert.Equal(t, processingstore.RenditionFailureAmbiguous, current.FailureCode)
 	var selected, grant, incarnation sql.NullString
 	var revocationFence sql.NullInt64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT selected_waiter_id,authorization_grant_id,
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT selected_waiter_id,authorization_grant_id,
 		authorization_incarnation_id,authorization_revocation_fence
 		FROM rendition_jobs WHERE job_id=$1`, job.ID).Scan(
 		&selected, &grant, &incarnation, &revocationFence))
@@ -260,23 +264,23 @@ func TestPruneContentVersionRequeuesSharedStagedJobAndRetainsRoot(t *testing.T) 
 
 	current, err := s.RenditionJobByID(ctx, job.ID)
 	require.NoError(t, err)
-	assert.Equal(t, RenditionJobQueued, current.State)
-	assert.Equal(t, RenditionPhaseBuildStaged, current.Phase)
+	assert.Equal(t, processingstore.RenditionJobQueued, current.State)
+	assert.Equal(t, processingstore.RenditionPhaseBuildStaged, current.Phase)
 	assert.Equal(t, 1, current.WaiterCount)
 	var active bool
 	var rootEpoch int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT active FROM current_rendition_roots
-		WHERE root_id=?`, renditionJobRootID("build", job.ID)).Scan(&active))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT active FROM current_rendition_roots
+		WHERE root_id=?`, processingstore.RenditionJobRootID("build", job.ID)).Scan(&active))
 	assert.True(t, active)
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT fencing_token FROM current_rendition_roots
-		WHERE root_id=?`, renditionJobRootID("build", job.ID)).Scan(&rootEpoch))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT fencing_token FROM current_rendition_roots
+		WHERE root_id=?`, processingstore.RenditionJobRootID("build", job.ID)).Scan(&rootEpoch))
 	assert.Equal(t, current.ClaimEpoch, rootEpoch)
 	var exported bytes.Buffer
 	require.NoError(t, s.ExportMetadata(ctx, &exported),
 		"requeue must preserve backup and audit root invariants")
 	require.ErrorIs(t,
-		s.MarkRenditionJobFailed(ctx, claim, RenditionFailureTerminal, now.Add(3*time.Second)),
-		ErrRenditionJobFenced)
+		s.MarkRenditionJobFailed(ctx, claim, processingstore.RenditionFailureTerminal, now.Add(3*time.Second)),
+		processingstore.ErrRenditionJobFenced)
 
 	reclaimed, err := s.ClaimRenditionJob(
 		ctx, job.ID, "worker:remaining-staged-prune", now.Add(4*time.Second), time.Minute, nil)
@@ -289,12 +293,12 @@ func TestPruneContentVersionRequeuesSharedStagedJobAndRetainsRoot(t *testing.T) 
 func TestPruneContentVersionRequeuesSafeFailedSharedJob(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		code  RenditionFailureCode
-		phase RenditionJobPhase
+		code  processingstore.RenditionFailureCode
+		phase processingstore.RenditionJobPhase
 	}{
-		{RenditionFailureConsent, RenditionPhaseBuildStaged},
-		{RenditionFailureStaleAuthority, RenditionPhaseBuildStaged},
-		{RenditionFailurePDFPasswordRequired, RenditionPhaseQueued},
+		{processingstore.RenditionFailureConsent, processingstore.RenditionPhaseBuildStaged},
+		{processingstore.RenditionFailureStaleAuthority, processingstore.RenditionPhaseBuildStaged},
+		{processingstore.RenditionFailurePDFPasswordRequired, processingstore.RenditionPhaseQueued},
 	} {
 		t.Run(string(tc.code), func(t *testing.T) {
 			s, versions := newRenditionCatalogFixture(t)
@@ -318,7 +322,7 @@ func TestPruneContentVersionRequeuesSafeFailedSharedJob(t *testing.T) {
 				selectedPath = "/synthetic-source-b.pdf"
 				remainingWaiter = firstWaiter
 			}
-			if tc.phase == RenditionPhaseBuildStaged {
+			if tc.phase == processingstore.RenditionPhaseBuildStaged {
 				_, err = s.BeginRenditionProvider(
 					ctx, claim, work.Waiter.ID, now.Add(time.Second),
 					renditionJobTestSnapshot(selectedRequest))
@@ -337,7 +341,7 @@ func TestPruneContentVersionRequeuesSafeFailedSharedJob(t *testing.T) {
 
 			current, err := s.RenditionJobByID(ctx, job.ID)
 			require.NoError(t, err)
-			assert.Equal(t, RenditionJobQueued, current.State)
+			assert.Equal(t, processingstore.RenditionJobQueued, current.State)
 			assert.Equal(t, tc.phase, current.Phase)
 			assert.Empty(t, current.FailureCode)
 			exportMetadata(t, s)
@@ -374,7 +378,7 @@ func TestPruneContentVersionClearsDeletedAuthorityFromTerminalFailedJob(t *testi
 		selectedPath = "/synthetic-source-b.pdf"
 	}
 	require.NoError(t, s.MarkRenditionJobFailed(
-		ctx, claim, RenditionFailureTerminal, now.Add(2*time.Second)))
+		ctx, claim, processingstore.RenditionFailureTerminal, now.Add(2*time.Second)))
 
 	node := mustNodeAt(t, s, selectedPath)
 	node, _ = mustReplace(t, s, node.ID, node.Revision, testSHA256([]byte("terminal failed prune current")),
@@ -385,12 +389,12 @@ func TestPruneContentVersionClearsDeletedAuthorityFromTerminalFailedJob(t *testi
 
 	current, err := s.RenditionJobByID(ctx, job.ID)
 	require.NoError(t, err)
-	assert.Equal(t, RenditionJobFailed, current.State)
-	assert.Equal(t, RenditionPhaseQueued, current.Phase)
-	assert.Equal(t, RenditionFailureTerminal, current.FailureCode)
+	assert.Equal(t, processingstore.RenditionJobFailed, current.State)
+	assert.Equal(t, processingstore.RenditionPhaseQueued, current.Phase)
+	assert.Equal(t, processingstore.RenditionFailureTerminal, current.FailureCode)
 	var selected, grant, incarnation sql.NullString
 	var revocationFence sql.NullInt64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT selected_waiter_id,authorization_grant_id,
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT selected_waiter_id,authorization_grant_id,
 		authorization_incarnation_id,authorization_revocation_fence
 		FROM rendition_jobs WHERE job_id=?`, job.ID).Scan(
 		&selected, &grant, &incarnation, &revocationFence))
@@ -443,14 +447,14 @@ func TestPruneSelectedWaiterReleasesRootsWhenOnlyRejectedWaitersRemain(t *testin
 
 	current, err := s.RenditionJobByID(ctx, job.ID)
 	require.NoError(t, err)
-	assert.Equal(t, RenditionJobFailed, current.State)
-	assert.Equal(t, RenditionPhaseQueued, current.Phase)
+	assert.Equal(t, processingstore.RenditionJobFailed, current.State)
+	assert.Equal(t, processingstore.RenditionPhaseQueued, current.Phase)
 	var activeRoots int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM current_rendition_roots
-		WHERE root_id IN (?,?) AND active=1`, renditionJobRootID("build", job.ID),
-		renditionJobRootID("generation", job.ID)).Scan(&activeRoots))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM current_rendition_roots
+		WHERE root_id IN (?,?) AND active=1`, processingstore.RenditionJobRootID("build", job.ID),
+		processingstore.RenditionJobRootID("generation", job.ID)).Scan(&activeRoots))
 	assert.Zero(t, activeRoots)
-	_, err = s.PurgeDerivatives(ctx, PurgeRequest{})
+	_, err = s.PurgeDerivatives(ctx, processingstore.PurgeRequest{})
 	require.NoError(t, err)
 	exportMetadata(t, s)
 }
@@ -477,7 +481,7 @@ func TestPruneSoleWaiterKeepsAmbiguousJobSourceOutOfGC(t *testing.T) {
 	assert.Zero(t, receipt.ReleasableBytes)
 	current, err := s.RenditionJobByID(ctx, job.ID)
 	require.NoError(t, err)
-	assert.Equal(t, RenditionJobOperatorRequired, current.State)
+	assert.Equal(t, processingstore.RenditionJobOperatorRequired, current.State)
 	assert.Zero(t, current.WaiterCount)
 
 	unreachable, err := s.UnreachableBlobs(ctx)
@@ -492,7 +496,7 @@ func TestPruneSoleWaiterKeepsAmbiguousJobSourceOutOfGC(t *testing.T) {
 		assert.NotEqual(t, catalogSourceHash, candidate.Hash,
 			"paged GC eligibility is shared by loose and packed storage")
 	}
-	mustExec(t, s.db, `INSERT INTO derivative_blob_purge_pending(blob_hash) VALUES(?)`, catalogSourceHash)
+	mustExec(t, s.DB, `INSERT INTO derivative_blob_purge_pending(blob_hash) VALUES(?)`, catalogSourceHash)
 	exactPurge, err := s.UnreachableDerivativePurgeBlobs(ctx)
 	require.NoError(t, err)
 	assert.Empty(t, exactPurge,
@@ -502,7 +506,7 @@ func TestPruneSoleWaiterKeepsAmbiguousJobSourceOutOfGC(t *testing.T) {
 	restored := restoreMetadata(t, exported)
 	restoredJob, err := restored.RenditionJobByID(ctx, job.ID)
 	require.NoError(t, err)
-	assert.Equal(t, RenditionJobOperatorRequired, restoredJob.State)
+	assert.Equal(t, processingstore.RenditionJobOperatorRequired, restoredJob.State)
 	assert.Zero(t, restoredJob.WaiterCount)
 
 	retryFile := mustFile(t, restored, restored.RootID(), "same-source-retry.pdf", catalogSourceHash, 20, "application/pdf")
@@ -510,7 +514,7 @@ func TestPruneSoleWaiterKeepsAmbiguousJobSourceOutOfGC(t *testing.T) {
 	retryRequest.ContentVersionID = retryFile.CurrentVersionID
 	grantRenditionJobConsent(t, restored, retryRequest)
 	_, _, err = restored.EnqueueRenditionJob(ctx, retryRequest)
-	require.ErrorIs(t, err, ErrRenditionJobOperatorRequired,
+	require.ErrorIs(t, err, processingstore.ErrRenditionJobOperatorRequired,
 		"metadata restore must not join or restart a zero-waiter ambiguity fence")
 }
 
@@ -526,7 +530,7 @@ func TestPruneSoleWaiterKeepsRetriedProviderResumeFence(t *testing.T) {
 	require.NoError(t, s.CheckpointRenditionProvider(
 		ctx, claim, "retained-provider-handle", now.Add(2*time.Second)))
 	require.NoError(t, s.MarkRenditionJobRetry(
-		ctx, claim, RenditionFailureTransient,
+		ctx, claim, processingstore.RenditionFailureTransient,
 		now.Add(3*time.Second), now.Add(4*time.Second)))
 
 	node := mustNodeAt(t, s, "/synthetic-source-a.pdf")
@@ -538,11 +542,11 @@ func TestPruneSoleWaiterKeepsRetriedProviderResumeFence(t *testing.T) {
 
 	current, err := s.RenditionJobByID(ctx, job.ID)
 	require.NoError(t, err)
-	assert.Equal(t, RenditionJobOperatorRequired, current.State)
-	assert.Equal(t, RenditionPhaseProvider, current.Phase)
-	assert.Equal(t, RenditionFailureAmbiguous, current.FailureCode)
+	assert.Equal(t, processingstore.RenditionJobOperatorRequired, current.State)
+	assert.Equal(t, processingstore.RenditionPhaseProvider, current.Phase)
+	assert.Equal(t, processingstore.RenditionFailureAmbiguous, current.FailureCode)
 	var resumeHandle string
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT provider_resume_handle FROM rendition_jobs WHERE job_id=?`, job.ID,
 	).Scan(&resumeHandle))
 	assert.Equal(t, "retained-provider-handle", resumeHandle)
@@ -551,7 +555,7 @@ func TestPruneSoleWaiterKeepsRetriedProviderResumeFence(t *testing.T) {
 	retryRequest.Authorization.Principal = "operator:retry-after-prune"
 	grantRenditionJobConsent(t, s, retryRequest)
 	_, _, err = s.EnqueueRenditionJob(ctx, retryRequest)
-	require.ErrorIs(t, err, ErrRenditionJobOperatorRequired,
+	require.ErrorIs(t, err, processingstore.ErrRenditionJobOperatorRequired,
 		"fresh consent must not resubmit a provider operation with a durable handle")
 }
 
@@ -617,7 +621,7 @@ func checkPruneContentVersionsRetainsDependenciesAndCheckpointsAllPrior(t *testi
 	assert.Equal(t, receipt.Checkpoint.ID, versions[0].ID)
 	for _, id := range []string{created.CurrentVersionID, replacement.ID, revertVersion.ID} {
 		_, err = s.ContentVersionByID(ctx, id)
-		require.ErrorIs(t, err, ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 	}
 	unreachable, err := s.UnreachableBlobs(ctx)
 	require.NoError(t, err)
@@ -639,7 +643,7 @@ func TestPruneContentVersionsRemovesRenditionAttachment(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, receipt.DeletedVersions)
 	_, err = s.ActiveRendition(t.Context(), versions[0], profiles[0].Fingerprint)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestPruneContentVersionsAccountsForVisualPreviewOutputs(t *testing.T) {
@@ -654,19 +658,19 @@ func checkPruneContentVersionsAccountsForVisualPreviewOutputs(t *testing.T, post
 	created := mustFile(t, s, s.RootID(), "photo.jpg", fakeHash("91"), 10, "image/jpeg")
 	_, err := s.PublishVisualPreview(ctx, created.CurrentVersionID,
 		readyVisualPreview(t, created.BlobHash, fakeHash("92"), 8),
-		&BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 8})
+		&corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 8})
 	require.NoError(t, err)
 
 	replaced, historical := mustReplace(t, s, created.ID, created.Revision, fakeHash("93"), 20, "image/jpeg")
 	_, err = s.PublishVisualPreview(ctx, historical.ID,
 		readyVisualPreview(t, historical.BlobHash, fakeHash("94"), 9),
-		&BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+		&corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9})
 	require.NoError(t, err)
 
 	current, currentVersion := mustReplace(t, s, created.ID, replaced.Revision, fakeHash("95"), 30, "image/jpeg")
 	_, err = s.PublishVisualPreview(ctx, currentVersion.ID,
 		readyVisualPreview(t, currentVersion.BlobHash, fakeHash("94"), 9),
-		&BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+		&corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9})
 	require.NoError(t, err)
 
 	if postgres {
@@ -692,8 +696,8 @@ func checkPruneContentVersionsAccountsForVisualPreviewOutputs(t *testing.T, post
 
 	unreachable, err := s.UnreachableBlobs(ctx)
 	require.NoError(t, err)
-	assert.Contains(t, unreachable, BlobInfo{Hash: fakeHash("92"), Size: 8})
-	assert.NotContains(t, unreachable, BlobInfo{Hash: fakeHash("94"), Size: 9})
+	assert.Contains(t, unreachable, auditstore.BlobInfo{Hash: fakeHash("92"), Size: 8})
+	assert.NotContains(t, unreachable, auditstore.BlobInfo{Hash: fakeHash("94"), Size: 9})
 }
 
 func TestPruneContentVersionsAccountsForPageImages(t *testing.T) {
@@ -714,7 +718,7 @@ func checkPruneContentVersionsAccountsForPageImages(t *testing.T, postgres bool)
 	currentRequest.Source.SHA256 = current.BlobHash
 	currentRequest.Source.Size = current.Size
 	recipe := pageStoreRecipe()
-	for index, request := range []PageJobRequest{historical, currentRequest} {
+	for index, request := range []processingstore.PageJobRequest{historical, currentRequest} {
 		_, err := s.QueuePageJob(ctx, fmt.Sprintf("00000000-0000-4000-8000-%012d", index+1), request)
 		require.NoError(t, err)
 		claim, err := s.ClaimPageJob(ctx)
@@ -727,14 +731,14 @@ func checkPruneContentVersionsAccountsForPageImages(t *testing.T, postgres bool)
 				image.SHA256 = fakeHash("c2")
 			}
 			require.NoError(t, s.PublishPageImage(ctx, claim, image, recipe,
-				&BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: image.Size}))
+				&corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: image.Size}))
 		}
-		require.NoError(t, s.FinishPageJob(ctx, claim, PageJobCompleted, ""))
+		require.NoError(t, s.FinishPageJob(ctx, claim, processingstore.PageJobCompleted, ""))
 	}
-	addTestPack(t, s, "page-image-pack", 1, 6, nowRFC3339())
+	addTestPack(t, s, "page-image-pack", 1, 6, corestore.NowRFC3339())
 	addTestPackEntry(t, s, fakeHash("c2"), "page-image-pack", 0, 6, 10)
-	mustExec(t, s.db, `UPDATE blob_locations SET kind='packed',encoding=NULL,stored_size=6
-		WHERE blob_hash=$1 AND store_id=$2`, fakeHash("c2"), s.primaryStoreID)
+	mustExec(t, s.DB, `UPDATE blob_locations SET kind='packed',encoding=NULL,stored_size=6
+		WHERE blob_hash=$1 AND store_id=$2`, fakeHash("c2"), s.PrimaryStoreID)
 
 	if postgres {
 		s, _ = copyRetentionStore(t, s)
@@ -754,8 +758,8 @@ func checkPruneContentVersionsAccountsForPageImages(t *testing.T, postgres bool)
 	}
 	unreachable, err := s.UnreachableBlobs(ctx)
 	require.NoError(t, err)
-	assert.Contains(t, unreachable, BlobInfo{Hash: fakeHash("c2"), Size: 10})
-	assert.NotContains(t, unreachable, BlobInfo{Hash: fakeHash("c1"), Size: 10})
+	assert.Contains(t, unreachable, auditstore.BlobInfo{Hash: fakeHash("c2"), Size: 10})
+	assert.NotContains(t, unreachable, auditstore.BlobInfo{Hash: fakeHash("c1"), Size: 10})
 }
 
 func TestPruneContentVersionsReportsPackedAndSharedConsequences(t *testing.T) {
@@ -766,12 +770,12 @@ func TestPruneContentVersionsReportsPackedAndSharedConsequences(t *testing.T) {
 	replaced, packedVersion := mustReplace(t, s, created.ID, created.Revision, fakeHash("a7"), 70, "text/plain")
 	replaced, _ = mustReplace(t, s, created.ID, replaced.Revision, fakeHash("b8"), 80, "text/plain")
 	mustFile(t, s, s.RootID(), "shared.txt", created.BlobHash, created.Size, "text/plain")
-	addTestPack(t, s, "pack-test", 1, 17, nowRFC3339())
+	addTestPack(t, s, "pack-test", 1, 17, corestore.NowRFC3339())
 	addTestPackEntry(t, s, packedVersion.BlobHash, "pack-test", 0, 17, packedVersion.Size)
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		UPDATE blob_locations
 		SET kind='packed',encoding=NULL,stored_size=17
-		WHERE blob_hash=? AND store_id=?`, packedVersion.BlobHash, s.primaryStoreID)
+		WHERE blob_hash=? AND store_id=?`, packedVersion.BlobHash, s.PrimaryStoreID)
 
 	preview, err := s.PruneContentVersions(ctx, created.ID, replaced.Revision,
 		VersionPruneSelector{KeepNewest: 1}, false)
@@ -798,19 +802,19 @@ func checkPruneContentVersionsReportsMixedLocationsAcrossStores(t *testing.T, po
 	replaced, historical := mustReplace(t, s, created.ID, created.Revision, fakeHash("e8"), 70, "text/plain")
 	current, _ := mustReplace(t, s, created.ID, replaced.Revision, fakeHash("f9"), 80, "text/plain")
 
-	addTestPack(t, s, "mixed-pack", 1, 17, nowRFC3339())
+	addTestPack(t, s, "mixed-pack", 1, 17, corestore.NowRFC3339())
 	addTestPackEntry(t, s, historical.BlobHash, "mixed-pack", 0, 17, historical.Size)
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		UPDATE blob_locations
 		SET kind='packed',encoding=NULL,stored_size=17
-		WHERE blob_hash=$1 AND store_id=$2`, historical.BlobHash, s.primaryStoreID)
+		WHERE blob_hash=$1 AND store_id=$2`, historical.BlobHash, s.PrimaryStoreID)
 	const secondaryID = "40000000-0000-4000-8000-000000000001"
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		INSERT INTO blob_stores(
 			store_id,name,kind,role,lifecycle,binding,ownership_epoch,created_at
 		) VALUES($1, 'archive', 'filesystem', 'secondary', 'active', 'archive', $2, $3)`,
-		secondaryID, "40000000-0000-4000-8000-000000000002", nowRFC3339())
-	mustExec(t, s.db, `
+		secondaryID, "40000000-0000-4000-8000-000000000002", corestore.NowRFC3339())
+	mustExec(t, s.DB, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES($1, $2, $3, 'loose', 'zstd', 11, 1)`, historical.BlobHash, secondaryID,
@@ -853,17 +857,17 @@ func TestPruneContentVersionsValidatesSelectorsAndTargets(t *testing.T) {
 	}
 	_, err := s.PruneContentVersions(ctx, second.ID, second.Revision,
 		VersionPruneSelector{VersionIDs: []string{second.CurrentVersionID}}, false)
-	require.ErrorIs(t, err, ErrVersionAlreadyCurrent)
+	require.ErrorIs(t, err, corestore.ErrVersionAlreadyCurrent)
 	_, err = s.PruneContentVersions(ctx, second.ID, second.Revision,
 		VersionPruneSelector{VersionIDs: []string{first.CurrentVersionID}}, false)
-	require.ErrorIs(t, err, ErrVersionNodeMismatch)
+	require.ErrorIs(t, err, corestore.ErrVersionNodeMismatch)
 	_, err = s.PruneContentVersions(ctx, second.ID, second.Revision,
 		VersionPruneSelector{OlderThan: time.Hour}, false)
 	require.NoError(t, err)
 
 	replaced, _ := mustReplace(t, s, second.ID, second.Revision, fakeHash("eb"), 110, "text/plain")
-	old := time.Now().UTC().Add(-2 * time.Hour).Format(timestampLayout)
-	mustExec(t, s.db, `UPDATE content_versions SET recorded_at = ? WHERE version_id = ?`,
+	old := time.Now().UTC().Add(-2 * time.Hour).Format(corestore.TimestampLayout)
+	mustExec(t, s.DB, `UPDATE content_versions SET recorded_at = ? WHERE version_id = ?`,
 		old, second.CurrentVersionID)
 	preview, err := s.PruneContentVersions(ctx, second.ID, replaced.Revision,
 		VersionPruneSelector{OlderThan: time.Hour}, false)
@@ -882,7 +886,7 @@ func TestRetainMediaAuthorityVersionsBatchesCheckoutHolds(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, s.Close()) })
 			asset := albumAsset(t, s, "photo.jpg")
 			node := mustNode(t, s, asset.Files[0].NodeID)
-			_, _, _, err = s.CreatePhotoCheckout(t.Context(), PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
+			_, _, _, err = s.CreatePhotoCheckout(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
 			require.NoError(t, err)
 			const (
 				batchSize = 4
@@ -895,7 +899,7 @@ func TestRetainMediaAuthorityVersionsBatchesCheckoutHolds(t *testing.T) {
 				candidates[fmt.Sprintf("-candidate-%05d", i)] = true
 			}
 			retained := map[string]bool{}
-			tx, err := s.db.BeginTx(t.Context(), nil)
+			tx, err := s.DB.BeginTx(t.Context(), nil)
 			require.NoError(t, err)
 			defer func() { _ = tx.Rollback() }()
 			require.NoError(t, retainMediaAuthorityVersionsWithBatchSizeTx(t.Context(), tx, candidates, retained, batchSize))

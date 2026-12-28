@@ -46,7 +46,7 @@
     duplicates: "Duplicates",
     person_role: "People",
   };
-  // media_family, size, text_coverage, and duplicates have zero missing and other counts by construction because their fixed value lists cover every row in internal/store/query_snapshot_facets.go.
+  // media_family, size, text_coverage, and duplicates have zero missing and other counts by construction because their fixed value lists cover every row in internal/querystore/query_snapshot_facets.go.
   const summary: Partial<
     Record<Facet["dimension"], { missing: string; other?: (count: number) => string }>
   > = {

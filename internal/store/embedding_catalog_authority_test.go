@@ -19,6 +19,8 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // Mutation caught: accepting a store-local input-kind vocabulary lets a caller
@@ -39,7 +41,7 @@ func TestEmbeddingCatalogDoesNotPersistGenerationTextInSQLiteOrMetadata(t *testi
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
 
 	var columns string
-	rows, err := s.db.QueryContext(t.Context(), `SELECT name FROM pragma_table_info('embedding_input_generations') ORDER BY cid`)
+	rows, err := s.DB.QueryContext(t.Context(), `SELECT name FROM pragma_table_info('embedding_input_generations') ORDER BY cid`)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
 	var columnsSb34 strings.Builder
@@ -84,7 +86,7 @@ func TestEmbeddingCatalogRejectsOriginalFileAttachmentBypassAndVectorHeaderMisma
 	require.NoError(t, err)
 	chunk.VectorSet.Payload = payload
 	chunk.VectorSet.ID, chunk.VectorSet.PayloadChecksum, chunk.VectorSet.PayloadBlobHash = checksum, checksum, testSHA256(payload)
-	require.NoError(t, s.withStorageTx(context.Background(), func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(context.Background(), func(tx *sql.Tx) error {
 		return s.EnsureBlobTx(t.Context(), tx, chunk.VectorSet.PayloadBlobHash, int64(len(payload)))
 	}))
 	require.ErrorContains(t, s.StageEmbeddingSet(t.Context(), chunk), "metric or normalization")
@@ -133,7 +135,7 @@ func TestEmbeddingCatalogRejectsGenerationFromDifferentChunkPolicy(t *testing.T)
 	record.InputGeneration.GenerationEncodedSize = int64(len(encoded))
 	record.InputGeneration.GenerationChecksum = generation.Checksum
 	record.InputGeneration.ID = testSHA256([]byte("embedding-generation-attachment/v1\x00" + generation.Checksum + "\x00" + attachmentID))
-	require.NoError(t, s.withStorageTx(context.Background(), func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(context.Background(), func(tx *sql.Tx) error {
 		return s.EnsureBlobTx(t.Context(), tx, record.InputGeneration.GenerationBlobHash, int64(len(encoded)))
 	}))
 	require.ErrorContains(t, s.StageEmbeddingSet(t.Context(), record), "exact processing profile")
@@ -209,7 +211,7 @@ func TestEmbeddingCatalogRejectsGenerationOutsideInputAuthority(t *testing.T) {
 			record.VectorSet.ID = vectorChecksum
 			record.VectorSet.PayloadChecksum = vectorChecksum
 			record.VectorSet.PayloadBlobHash = testSHA256(encodedVectors)
-			require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+			require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 				if err := s.EnsureBlobTx(t.Context(), tx, record.InputGeneration.GenerationBlobHash, int64(len(encodedGeneration))); err != nil {
 					return err
 				}
@@ -224,10 +226,10 @@ func TestEmbeddingCatalogRejectsGenerationOutsideInputAuthority(t *testing.T) {
 			if mutation == "content" {
 				// Simulate imported orphan authority: no set remains to validate the
 				// generation on its behalf. Restore must still reject the forged text.
-				normalized, err := normalizeEmbeddingSetRecord(record)
+				normalized, err := processingstore.NormalizeEmbeddingSetRecord(record)
 				require.NoError(t, err)
-				require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-					return insertInputGenerationTx(t.Context(), tx, normalized.InputGeneration, s.postgresSchema != "")
+				require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+					return processingstore.InsertInputGenerationTx(t.Context(), tx, normalized.InputGeneration, s.PostgresSchema != "")
 				}))
 				var metadata bytes.Buffer
 				require.NoError(t, s.ExportMetadata(t.Context(), &metadata))
@@ -258,17 +260,17 @@ func TestEmbeddingCatalogRevalidatesExactArtifactsProviderFree(t *testing.T) {
 	generationBytes := append([]byte(nil), record.InputGeneration.GenerationJSON...)
 	vectorBytes := append([]byte(nil), record.VectorSet.Payload...)
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-		stored, err := loadEmbeddingSetTx(t.Context(), tx, record.ID)
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+		stored, err := processingstore.LoadEmbeddingSetTx(t.Context(), tx, record.ID)
 		require.NoError(t, err)
-		require.NoError(t, validateExactEmbeddingGenerationArtifact(stored.InputGeneration, generationBytes))
-		require.NoError(t, validateExactEmbeddingVectorArtifact(stored.VectorSet, stored.VectorSpace, vectorBytes))
+		require.NoError(t, processingstore.ValidateExactEmbeddingGenerationArtifact(stored.InputGeneration, generationBytes))
+		require.NoError(t, processingstore.ValidateExactEmbeddingVectorArtifact(stored.VectorSet, stored.VectorSpace, vectorBytes))
 		corruptGeneration := append([]byte(nil), generationBytes...)
 		corruptGeneration[len(corruptGeneration)/2] ^= 1
-		require.Error(t, validateExactEmbeddingGenerationArtifact(stored.InputGeneration, corruptGeneration))
+		require.Error(t, processingstore.ValidateExactEmbeddingGenerationArtifact(stored.InputGeneration, corruptGeneration))
 		corruptVector := append([]byte(nil), vectorBytes...)
 		corruptVector[len(corruptVector)-1] ^= 1
-		require.Error(t, validateExactEmbeddingVectorArtifact(stored.VectorSet, stored.VectorSpace, corruptVector))
+		require.Error(t, processingstore.ValidateExactEmbeddingVectorArtifact(stored.VectorSet, stored.VectorSpace, corruptVector))
 		return nil
 	}))
 }
@@ -315,7 +317,7 @@ func TestEmbeddingCatalogBackupRestoreVerifiesLooseAndPackedArtifacts(t *testing
 			// every fixture blob. The embedding evidence has no rendition-artifact
 			// reference to bring it into the backup on the generation's behalf.
 			require.NotEqual(t, catalogEvidenceBlobHash, testSHA256(record.InputGeneration.EvidenceJSON))
-			rows, err := snapshot.QueryContext(t.Context(), BackupBlobAuthorityCTE()+
+			rows, err := snapshot.QueryContext(t.Context(), corestore.BackupBlobAuthorityCTE()+
 				`SELECT hash FROM backup_authorized_blobs`)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, rows.Close()) }()
@@ -359,10 +361,10 @@ func TestEmbeddingCatalogRestoreVerifiesArtifactsRetainedAfterVersionPrune(t *te
 	require.NoError(t, source.StageEmbeddingSet(t.Context(), chunk))
 
 	var nodeID, revision int64
-	require.NoError(t, source.db.QueryRowContext(t.Context(), `SELECT id,revision FROM nodes WHERE current_version_id=?`,
+	require.NoError(t, source.DB.QueryRowContext(t.Context(), `SELECT id,revision FROM nodes WHERE current_version_id=?`,
 		versionID).Scan(&nodeID, &revision))
 	replacementHash := testSHA256([]byte("orphan-vector-restore-replacement"))
-	require.NoError(t, source.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	require.NoError(t, source.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		return source.EnsureBlobTx(t.Context(), tx, replacementHash, 24)
 	}))
 	updated, _ := mustReplace(t, source, nodeID, revision, replacementHash, 24, "application/pdf")
@@ -428,7 +430,7 @@ func (r *embeddingRestoreReader) OpenStreamContext(
 			return stream, size, nil
 		}
 	}
-	return nil, 0, ErrPhysicalAuthorityMissing
+	return nil, 0, corestore.ErrPhysicalAuthorityMissing
 }
 
 func materializeEmbeddingRestoreArtifacts(t *testing.T, s *Store, artifacts map[string][]byte) *packstore.Layout {
@@ -533,7 +535,7 @@ func TestEmbeddingCatalogRejectsRotatedE1AndReorderedVectorAuthority(t *testing.
 	reordered.VectorSet.PayloadBlobHash = testSHA256(payload)
 	reordered.VectorSet.PayloadChecksum = checksum
 	reordered.VectorSet.ID = checksum
-	require.NoError(t, s.withStorageTx(context.Background(), func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(context.Background(), func(tx *sql.Tx) error {
 		return s.EnsureBlobTx(t.Context(), tx, reordered.VectorSet.PayloadBlobHash, int64(len(payload)))
 	}))
 	require.ErrorContains(t, s.StageEmbeddingSet(t.Context(), reordered), "ordered generation inputs")
@@ -542,8 +544,8 @@ func TestEmbeddingCatalogRejectsRotatedE1AndReorderedVectorAuthority(t *testing.
 func TestEmbeddingCatalogFailureCodesAreClosedProviderNeutralTokens(t *testing.T) {
 	t.Parallel()
 	s, versionID, profile, _ := newEmbeddingCatalogFixture(t)
-	for _, code := range []EmbeddingFailureCode{"provider said secret=token", "provider\nmessage", "", "timeout: https://provider.invalid/request/1"} {
-		err := s.RecordEmbeddingFailure(t.Context(), EmbeddingFailureRecord{
+	for _, code := range []processingstore.EmbeddingFailureCode{"provider said secret=token", "provider\nmessage", "", "timeout: https://provider.invalid/request/1"} {
+		err := s.RecordEmbeddingFailure(t.Context(), processingstore.EmbeddingFailureRecord{
 			FencingToken:     1,
 			ContentVersionID: versionID, ProcessingProfileFingerprint: profile.Fingerprint,
 			BindingID: "required", InputKind: document.EmbeddingInputOriginalFile,
@@ -557,15 +559,15 @@ func TestEmbeddingCatalogRestoreVerificationAllowsOnlyMissingVectorPayloads(t *t
 	t.Parallel()
 	for _, testCase := range []struct {
 		name            string
-		omit            func(EmbeddingSetRecord) string
+		omit            func(processingstore.EmbeddingSetRecord) string
 		corruptVector   bool
 		vectorReadError error
 		wantError       bool
 	}{
-		{name: "missing vector payload", omit: func(record EmbeddingSetRecord) string {
+		{name: "missing vector payload", omit: func(record processingstore.EmbeddingSetRecord) string {
 			return record.VectorSet.PayloadBlobHash
 		}},
-		{name: "missing E2 generation", omit: func(record EmbeddingSetRecord) string {
+		{name: "missing E2 generation", omit: func(record processingstore.EmbeddingSetRecord) string {
 			return record.InputGeneration.GenerationBlobHash
 		}, wantError: true},
 		{name: "corrupt vector payload", corruptVector: true, wantError: true},

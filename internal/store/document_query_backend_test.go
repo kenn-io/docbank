@@ -6,6 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func checkDocumentCatalogSnapshotPostgres(t *testing.T) {
@@ -22,7 +24,7 @@ func checkDocumentCatalogSnapshotPostgres(t *testing.T) {
 	config := s.postgresConfig.Copy()
 	var writeErr error
 	config.Tracer = &afterFirstSelect{run: func() {
-		if _, _, err := s.Move(ctx, folder.ID, s.RootID(), "after", UnconditionalRev); err != nil {
+		if _, _, err := s.Move(ctx, folder.ID, s.RootID(), "after", corestore.UnconditionalRev); err != nil {
 			writeErr = err
 			return
 		}
@@ -30,13 +32,13 @@ func checkDocumentCatalogSnapshotPostgres(t *testing.T) {
 	}}
 	db := stdlib.OpenDB(*config)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	reader := &Store{db: db, rootID: s.RootID(), postgresSchema: s.postgresSchema}
-	page, err := reader.ListDocuments(ctx, DocumentCatalogQuery{PathPrefix: "/before"}, nil, DocumentCatalogTraversalNext)
+	reader := New(&corestore.Core{DB: db, Root: s.RootID(), PostgresSchema: s.PostgresSchema})
+	page, err := reader.ListDocuments(ctx, querystore.DocumentCatalogQuery{PathPrefix: "/before"}, nil, querystore.DocumentCatalogTraversalNext)
 	require.NoError(t, writeErr)
 	require.NoError(t, err)
 	require.Equal(t, []string{"/before/B.txt", "/before/a.txt", "/before/é.txt"}, documentCatalogPaths(page.Items))
 
-	page, err = s.ListDocuments(ctx, DocumentCatalogQuery{PathPrefix: "/after"}, nil, DocumentCatalogTraversalNext)
+	page, err = s.ListDocuments(ctx, querystore.DocumentCatalogQuery{PathPrefix: "/after"}, nil, querystore.DocumentCatalogTraversalNext)
 	require.NoError(t, err)
 	require.Equal(t, []string{"/after/B.txt", "/after/a.txt", "/after/new.txt", "/after/é.txt"}, documentCatalogPaths(page.Items))
 }
@@ -50,10 +52,10 @@ func checkDocumentCatalogSourcePresentPostgres(t *testing.T) {
 	}
 	require.NoError(t, s.ReconcileWatchSourcePresence(ctx, "notes",
 		WatchPresenceScan{ListedDirs: []string{""}, RegularFiles: []string{"present.txt"}}, time.Now()))
-	page, err := s.ListDocuments(ctx, DocumentCatalogQuery{}, nil, DocumentCatalogTraversalNext)
+	page, err := s.ListDocuments(ctx, querystore.DocumentCatalogQuery{}, nil, querystore.DocumentCatalogTraversalNext)
 	require.NoError(t, err)
 	require.Equal(t, []string{"/absent.txt", "/present.txt"}, documentCatalogPaths(page.Items))
-	page, err = s.ListDocuments(ctx, DocumentCatalogQuery{SourcePresent: true}, nil, DocumentCatalogTraversalNext)
+	page, err = s.ListDocuments(ctx, querystore.DocumentCatalogQuery{SourcePresent: true}, nil, querystore.DocumentCatalogTraversalNext)
 	require.NoError(t, err)
 	require.Equal(t, []string{"/present.txt"}, documentCatalogPaths(page.Items))
 }

@@ -16,7 +16,8 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/canonical"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 const mediaPlanTokenDomain = "media-acquisition-plan/v1\x00" //nolint:gosec // HMAC domain separator, not a credential.
@@ -141,7 +142,7 @@ func (service *Service) PlanMediaAcquisition(
 	now := service.clock().UTC()
 	referenceDigest := sha256.Sum256([]byte(request.ReferenceURL))
 	referenceSHA256 := hex.EncodeToString(referenceDigest[:])
-	consentProfileFingerprint := store.LengthPrefixedSHA256(
+	consentProfileFingerprint := processingstore.LengthPrefixedSHA256(
 		"docbank/media-acquisition-consent/v1", configuration, referenceSHA256)
 	claim := mediaAcquisitionClaim{Version: "v1", Principal: service.principal,
 		IncarnationID: incarnation.ID, OriginID: policy.OriginID, Provider: policy.Provider,
@@ -162,9 +163,9 @@ func (service *Service) PlanMediaAcquisition(
 	_, authErr := service.catalog.AuthorizeProviderOperation(ctx, mediaAcquisitionAuthorization(service, claim, nil))
 	if authErr == nil {
 		grantState = "granted"
-	} else if !errors.Is(authErr, store.ErrProcessingConsentRequired) &&
-		!errors.Is(authErr, store.ErrProcessingConsentExpired) &&
-		!errors.Is(authErr, store.ErrProcessingConsentRevoked) {
+	} else if !errors.Is(authErr, processingstore.ErrProcessingConsentRequired) &&
+		!errors.Is(authErr, processingstore.ErrProcessingConsentExpired) &&
+		!errors.Is(authErr, processingstore.ErrProcessingConsentRevoked) {
 		return MediaAcquisitionPlan{}, authErr
 	}
 	return MediaAcquisitionPlan{PlanToken: token, PlanFingerprint: hex.EncodeToString(planDigest[:]),
@@ -174,9 +175,9 @@ func (service *Service) PlanMediaAcquisition(
 
 func (service *Service) GrantMediaAcquisition(
 	ctx context.Context, operationID, token string, expiresAt *time.Time,
-) (store.MediaConsentReceipt, error) {
+) (processingstore.MediaConsentReceipt, error) {
 	if service == nil {
-		return store.MediaConsentReceipt{}, ErrMediaCapabilityUnavailable
+		return processingstore.MediaConsentReceipt{}, ErrMediaCapabilityUnavailable
 	}
 	expiresRaw := ""
 	if expiresAt != nil {
@@ -186,24 +187,24 @@ func (service *Service) GrantMediaAcquisition(
 		PlanToken, ExpiresAt string
 	}{token, expiresRaw})
 	if err != nil {
-		return store.MediaConsentReceipt{}, err
+		return processingstore.MediaConsentReceipt{}, err
 	}
 	requestDigest := sha256.Sum256(requestIdentity)
-	op := store.MediaOperation{ID: operationID, Principal: service.principal,
+	op := processingstore.MediaOperation{ID: operationID, Principal: service.principal,
 		Verb: "grant_media_acquisition", RequestSHA256: hex.EncodeToString(requestDigest[:])}
 	if replay, replayErr := service.catalog.MediaOperationReceipt(ctx, op); replayErr == nil {
-		return canonical.Decode[store.MediaConsentReceipt]([]byte(replay))
-	} else if !errors.Is(replayErr, store.ErrNotFound) {
-		return store.MediaConsentReceipt{}, replayErr
+		return canonical.Decode[processingstore.MediaConsentReceipt]([]byte(replay))
+	} else if !errors.Is(replayErr, corestore.ErrNotFound) {
+		return processingstore.MediaConsentReceipt{}, replayErr
 	}
 	if expiresAt != nil && !service.clock().UTC().Before(expiresAt.UTC()) {
-		return store.MediaConsentReceipt{}, ErrInvalidConsentExpiry
+		return processingstore.MediaConsentReceipt{}, ErrInvalidConsentExpiry
 	}
 	claim, policy, err := service.verifyCurrentMediaPlan(ctx, token)
 	if err != nil {
-		return store.MediaConsentReceipt{}, err
+		return processingstore.MediaConsentReceipt{}, err
 	}
-	return service.catalog.GrantMediaAcquisitionConsent(ctx, op, policy.OriginID, store.ProcessingConsentGrantRequest{
+	return service.catalog.GrantMediaAcquisitionConsent(ctx, op, policy.OriginID, processingstore.ProcessingConsentGrantRequest{
 		Principal: service.principal, Scope: mediaAcquisitionScope(policy.OriginID),
 		ProfileFingerprint: claim.ProfileFingerprint, DisclosureFingerprint: claim.DisclosureFingerprint,
 		InputClasses: claim.InputClasses, RetainedArtifactClasses: claim.RetainedClasses, ExpiresAt: expiresAt,
@@ -212,26 +213,26 @@ func (service *Service) GrantMediaAcquisition(
 
 func (service *Service) RevokeMediaAcquisition(
 	ctx context.Context, operationID, originID string,
-) (store.MediaConsentReceipt, error) {
+) (processingstore.MediaConsentReceipt, error) {
 	if service == nil {
-		return store.MediaConsentReceipt{}, ErrMediaCapabilityUnavailable
+		return processingstore.MediaConsentReceipt{}, ErrMediaCapabilityUnavailable
 	}
 	digest := sha256.Sum256([]byte(originID))
-	op := store.MediaOperation{ID: operationID, Principal: service.principal,
+	op := processingstore.MediaOperation{ID: operationID, Principal: service.principal,
 		Verb: "revoke_media_acquisition", RequestSHA256: hex.EncodeToString(digest[:])}
 	if replay, replayErr := service.catalog.MediaOperationReceipt(ctx, op); replayErr == nil {
-		return canonical.Decode[store.MediaConsentReceipt]([]byte(replay))
-	} else if !errors.Is(replayErr, store.ErrNotFound) {
-		return store.MediaConsentReceipt{}, replayErr
+		return canonical.Decode[processingstore.MediaConsentReceipt]([]byte(replay))
+	} else if !errors.Is(replayErr, corestore.ErrNotFound) {
+		return processingstore.MediaConsentReceipt{}, replayErr
 	}
 	if len(service.mediaOrigins) == 0 {
-		return store.MediaConsentReceipt{}, ErrMediaCapabilityUnavailable
+		return processingstore.MediaConsentReceipt{}, ErrMediaCapabilityUnavailable
 	}
 	policy, ok := service.mediaOrigins[originID]
 	if !ok || policy.OriginID != originID {
-		return store.MediaConsentReceipt{}, ErrMediaCapabilityUnavailable
+		return processingstore.MediaConsentReceipt{}, ErrMediaCapabilityUnavailable
 	}
-	return service.catalog.RevokeMediaAcquisitionConsent(ctx, op, originID, store.ProcessingConsentRevocationRequest{
+	return service.catalog.RevokeMediaAcquisitionConsent(ctx, op, originID, processingstore.ProcessingConsentRevocationRequest{
 		Principal: service.principal, Scope: mediaAcquisitionScope(originID),
 	})
 }
@@ -265,7 +266,7 @@ func (service *Service) verifyCurrentMediaPlan(
 	}
 	policy, ok := service.mediaOrigins[claim.OriginID]
 	configuration, fingerprintErr := mediaOriginFingerprint(policy)
-	wantConsentProfile := store.LengthPrefixedSHA256(
+	wantConsentProfile := processingstore.LengthPrefixedSHA256(
 		"docbank/media-acquisition-consent/v1", configuration, claim.ReferenceSHA256)
 	if fingerprintErr != nil || !ok || claim.Principal != service.principal || claim.IncarnationID != incarnation.ID ||
 		claim.Provider != policy.Provider || claim.ConfigurationFingerprint != configuration ||
@@ -314,9 +315,9 @@ func mediaOriginFingerprint(policy MediaOriginPolicy) (string, error) {
 	return hex.EncodeToString(digest[:]), nil
 }
 
-func mediaAcquisitionAuthorization(service *Service, claim mediaAcquisitionClaim, expiresAt *time.Time) store.ProviderOperationAuthorizationRequest {
+func mediaAcquisitionAuthorization(service *Service, claim mediaAcquisitionClaim, expiresAt *time.Time) processingstore.ProviderOperationAuthorizationRequest {
 	_ = expiresAt
-	return store.ProviderOperationAuthorizationRequest{Principal: service.principal,
+	return processingstore.ProviderOperationAuthorizationRequest{Principal: service.principal,
 		Scope: mediaAcquisitionScope(claim.OriginID), ProfileFingerprint: claim.ProfileFingerprint,
 		DisclosureFingerprint: claim.DisclosureFingerprint, InputClasses: slices.Clone(claim.InputClasses),
 		RetainedArtifactClasses: slices.Clone(claim.RetainedClasses)}

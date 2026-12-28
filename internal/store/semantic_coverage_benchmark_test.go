@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
 
@@ -23,9 +25,9 @@ func BenchmarkSemanticSearchCoverage(b *testing.B) {
 			versionID := record.ContentVersionID
 			versions := make([]string, 0, files/10-1)
 			// The fixture includes one embedded file and one unembedded file.
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				for i := 2; i < files; i++ {
-					_, version, err := s.createFileTx(ctx, tx, s.RootID(),
+					_, version, err := s.CreateFileTx(ctx, tx, s.RootID(),
 						fmt.Sprintf("coverage-%06d.pdf", i), catalogSourceHash, 20, "application/pdf")
 					if err != nil {
 						return err
@@ -36,12 +38,12 @@ func BenchmarkSemanticSearchCoverage(b *testing.B) {
 				}
 				return nil
 			}))
-			records := []EmbeddingSetRecord{record}
+			records := []processingstore.EmbeddingSetRecord{record}
 			for _, id := range versions {
 				next := embeddingSetFixture(ctx, s, id, profileFingerprint, record.InputKind, record.BindingID, "")
 				require.NoError(b, s.StageEmbeddingSet(ctx, next))
-				require.NoError(b, s.PublishEmbeddingHead(ctx, EmbeddingHeadRecord{
-					FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: id,
+				require.NoError(b, s.PublishEmbeddingHead(ctx, processingstore.EmbeddingHeadRecord{
+					FencingToken: 1, Key: processingstore.EmbeddingHeadKey{ContentVersionID: id,
 						BindingID: next.BindingID, InputKind: next.InputKind},
 					SetID: next.ID, VectorSpaceID: next.VectorSpace.ID,
 					ProcessingProfileFingerprint: profileFingerprint, PublishedAt: embeddingCatalogTime,
@@ -65,8 +67,8 @@ func BenchmarkSemanticSearchCoverage(b *testing.B) {
 				InputKey:      record.InputGeneration.Inputs[0].ID,
 				InputChecksum: record.InputGeneration.Inputs[0].RenderedChecksum, Score: 0.9}}
 			version := mustVersion(b, s, versionID)
-			requested := []SearchCandidateIdentity{{NodeID: version.NodeID, ContentVersionID: versionID,
-				Evidence: []SearchEvidenceIdentity{{NodeID: version.NodeID, ContentVersionID: versionID,
+			requested := []querystore.SearchCandidateIdentity{{NodeID: version.NodeID, ContentVersionID: versionID,
+				Evidence: []querystore.SearchEvidenceIdentity{{NodeID: version.NodeID, ContentVersionID: versionID,
 					Kind: "embedding", VectorSpaceID: record.VectorSpace.ID, EmbeddingSetID: record.ID,
 					InputGenerationID: record.InputGeneration.ID, InputID: record.InputGeneration.Inputs[0].ID,
 					InputKind: record.InputKind, SourceManifestChecksum: source.ManifestChecksum}}}}
@@ -74,18 +76,18 @@ func BenchmarkSemanticSearchCoverage(b *testing.B) {
 			for b.Loop() {
 				now := time.Now().UTC()
 				authority, err := s.AcquireSemanticSearchAuthority(ctx, profileFingerprint, record.BindingID,
-					"coverage-benchmark", now, time.Minute, SearchOptions{})
+					"coverage-benchmark", now, time.Minute, querystore.SearchOptions{})
 				require.NoError(b, err)
 				resolution, resolveErr := s.ResolveSemanticCandidates(ctx, profileFingerprint, record.BindingID,
-					record.InputKind, record.VectorSpace.ID, source.ManifestChecksum, neighbors, 20, SearchOptions{}, nil)
-				revalidation, revalidateErr := s.RevalidateSearchCandidates(ctx, requested, SearchOptions{}, profileFingerprint, record.BindingID)
+					record.InputKind, record.VectorSpace.ID, source.ManifestChecksum, neighbors, 20, querystore.SearchOptions{}, nil)
+				revalidation, revalidateErr := s.RevalidateSearchCandidates(ctx, requested, querystore.SearchOptions{}, profileFingerprint, record.BindingID)
 				releaseErr := s.ReleaseVectorIndexGeneration(ctx, authority.Lease.ID, authority.Lease.FencingToken, now)
 				require.NoError(b, resolveErr)
 				require.NoError(b, revalidateErr)
 				require.NoError(b, releaseErr)
 				require.Len(b, resolution.Candidates, 1)
 				require.Len(b, revalidation.Candidates, 1)
-				require.Equal(b, &SearchCoverageSnapshot{ScopedDocuments: files, CompleteDocuments: files / 10}, revalidation.Coverage)
+				require.Equal(b, &querystore.SearchCoverageSnapshot{ScopedDocuments: files, CompleteDocuments: files / 10}, revalidation.Coverage)
 			}
 		})
 	}

@@ -9,14 +9,19 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestCollectionQualityBucketsMatchSuggestedQueries(t *testing.T) {
 	t.Parallel()
 	s, run, _, _ := collectionCoverageFixture(t, 0)
-	nodes := make([]Node, 0, 9)
+	nodes := make([]corestore.Node, 0, 9)
 	for _, file := range []struct{ name, mime string }{
 		{"report.txt~", "text/plain; charset=utf-8"},
 		{"main.c++", "text/*"},
@@ -32,10 +37,10 @@ func TestCollectionQualityBucketsMatchSuggestedQueries(t *testing.T) {
 		require.NoError(t, err)
 		nodes = append(nodes, node)
 	}
-	got, err := s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{}, []string{"extension", "media_type"})
+	got, err := s.CollectionQuality(t.Context(), run.ID(), photostore.CoverageSelection{}, []string{"extension", "media_type"})
 	require.NoError(t, err)
-	require.Equal(t, QualityDimension{Field: "extension", Values: []QualityBucket{{"bin", 1}, {"ics", 1}, {"pdf", 1}, {"txt", 1}}, Missing: 5}, qualityDimension(t, got, "extension"))
-	require.Equal(t, QualityDimension{Field: "media_type", Values: []QualityBucket{{"text/plain", 3}, {"application/pdf", 1}, {"text/calendar", 1}}, Missing: 4}, qualityDimension(t, got, "media_type"))
+	require.Equal(t, querystore.QualityDimension{Field: "extension", Values: []querystore.QualityBucket{{Value: "bin", Count: 1}, {Value: "ics", Count: 1}, {Value: "pdf", Count: 1}, {Value: "txt", Count: 1}}, Missing: 5}, qualityDimension(t, got, "extension"))
+	require.Equal(t, querystore.QualityDimension{Field: "media_type", Values: []querystore.QualityBucket{{Value: "text/plain", Count: 3}, {Value: "application/pdf", Count: 1}, {Value: "text/calendar", Count: 1}}, Missing: 4}, qualityDimension(t, got, "media_type"))
 	want := map[string][]int64{
 		`extension:"bin"`: {nodes[8].ID}, `extension:"ics"`: {nodes[5].ID},
 		`extension:"pdf"`: {nodes[7].ID}, `extension:"txt"`: {nodes[4].ID},
@@ -53,7 +58,7 @@ func TestCollectionQualityBucketsMatchSuggestedQueries(t *testing.T) {
 			value.Filters = query.Filters{CollectionIDs: []string{run.ID()}}
 			compiled, err := s.CompileQuery(t.Context(), value)
 			require.NoError(t, err, text)
-			ids := compiledFixtureIDs(t, s.db, compiled, "")
+			ids := compiledFixtureIDs(t, s.DB, compiled, "")
 			require.Equal(t, want[text], ids, text)
 			require.Equal(t, bucket.Count, int64(len(ids)), text)
 		}
@@ -71,16 +76,16 @@ func TestCollectionQualityCensusAndFreshFingerprint(t *testing.T) {
 	require.NoError(t, err)
 	mustFile(t, s, s.RootID(), "outside.pdf", nodes[0].BlobHash, nodes[0].Size, nodes[0].MimeType)
 	addCollectionMembership(t, s, run, nodes[0].ID, "repeated fact", nil)
-	selection := CoverageSelection{"configured", profile.Fingerprint}
+	selection := photostore.CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint}
 	got, err := s.CollectionQuality(t.Context(), run.ID(), selection, []string{"extension", "duplicates", "size", "text_coverage"})
 	require.NoError(t, err)
 	require.Equal(t, int64(3), got.Collection.FileCount)
 	require.Equal(t, int64(1), got.ZeroBytes)
 	require.Equal(t, int64(1), got.Mismatches)
 	require.Equal(t, int64(1), got.DuplicateDocuments)
-	require.Equal(t, QualityDimension{Field: "extension", Values: []QualityBucket{{"pdf", 2}}, Missing: 1}, qualityDimension(t, got, "extension"))
-	require.Equal(t, []QualityBucket{{"unique", 2}, {"duplicate", 1}}, qualityDimension(t, got, "duplicates").Values)
-	require.Equal(t, []QualityBucket{{"unprocessed", 3}}, qualityDimension(t, got, "text_coverage").Values)
+	require.Equal(t, querystore.QualityDimension{Field: "extension", Values: []querystore.QualityBucket{{Value: "pdf", Count: 2}}, Missing: 1}, qualityDimension(t, got, "extension"))
+	require.Equal(t, []querystore.QualityBucket{{Value: "unique", Count: 2}, {Value: "duplicate", Count: 1}}, qualityDimension(t, got, "duplicates").Values)
+	require.Equal(t, []querystore.QualityBucket{{Value: "unprocessed", Count: 3}}, qualityDimension(t, got, "text_coverage").Values)
 	require.Len(t, got.SourceFingerprint, 64)
 	again, err := s.CollectionQuality(t.Context(), run.ID(), selection, []string{"size", "extension", "text_coverage", "duplicates"})
 	require.NoError(t, err)
@@ -106,17 +111,17 @@ func TestCollectionQualityCountsDuplicatesOutsideCollection(t *testing.T) {
 	mustTrash(t, s, trashed.ID, trashed.Revision)
 	mustFile(t, s, s.RootID(), "unrelated-duplicate.pdf", fakeHash("d1"), 8, "application/pdf")
 
-	before, err := s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{}, []string{"duplicates"})
+	before, err := s.CollectionQuality(t.Context(), run.ID(), photostore.CoverageSelection{}, []string{"duplicates"})
 	require.NoError(t, err)
 	require.Equal(t, int64(3), before.Collection.FileCount)
 	require.Equal(t, int64(1), before.DuplicateDocuments)
-	require.Equal(t, []QualityBucket{{"unique", 2}, {"duplicate", 1}}, qualityDimension(t, before, "duplicates").Values)
+	require.Equal(t, []querystore.QualityBucket{{Value: "unique", Count: 2}, {Value: "duplicate", Count: 1}}, qualityDimension(t, before, "duplicates").Values)
 
 	mustTrash(t, s, live.ID, live.Revision)
-	after, err := s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{}, []string{"duplicates"})
+	after, err := s.CollectionQuality(t.Context(), run.ID(), photostore.CoverageSelection{}, []string{"duplicates"})
 	require.NoError(t, err)
 	require.Equal(t, int64(0), after.DuplicateDocuments)
-	require.Equal(t, []QualityBucket{{"unique", 3}}, qualityDimension(t, after, "duplicates").Values)
+	require.Equal(t, []querystore.QualityBucket{{Value: "unique", Count: 3}}, qualityDimension(t, after, "duplicates").Values)
 	require.NotEqual(t, before.SourceFingerprint, after.SourceFingerprint)
 }
 
@@ -129,28 +134,28 @@ func TestCollectionQualityTopFiftyAndConcentrations(t *testing.T) {
 		_, err := s.IngestFileExact(t.Context(), run, s.RootID(), name, testSHA256([]byte(name)), 10, mediaType, name, "")
 		require.NoError(t, err)
 	}
-	got, err := s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{}, []string{"extension", "media_type"})
+	got, err := s.CollectionQuality(t.Context(), run.ID(), photostore.CoverageSelection{}, []string{"extension", "media_type"})
 	require.NoError(t, err)
 	ext := qualityDimension(t, got, "extension")
 	require.Len(t, ext.Values, 50)
-	require.Equal(t, QualityBucket{"e00", 1}, ext.Values[0])
-	require.Equal(t, QualityBucket{"e49", 1}, ext.Values[49])
+	require.Equal(t, querystore.QualityBucket{Value: "e00", Count: 1}, ext.Values[0])
+	require.Equal(t, querystore.QualityBucket{Value: "e49", Count: 1}, ext.Values[49])
 	require.Equal(t, int64(2), ext.Other)
-	require.Equal(t, []QualityBucket{{mediaType, 52}}, qualityDimension(t, got, "media_type").Values)
-	require.Equal(t, []QualitySpike{{Field: "media_type", Value: mediaType, Count: 52}}, got.Spikes)
+	require.Equal(t, []querystore.QualityBucket{{Value: mediaType, Count: 52}}, qualityDimension(t, got, "media_type").Values)
+	require.Equal(t, []querystore.QualitySpike{{Field: "media_type", Value: mediaType, Count: 52}}, got.Spikes)
 }
 
 func TestCollectionQualityRejectsInvalidDimensionsAndCancellation(t *testing.T) {
 	t.Parallel()
 	s, run, _, _ := collectionCoverageFixture(t, 1)
 	for _, fields := range [][]string{{"unknown"}, {"extension", "extension"}} {
-		_, err := s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{}, fields)
-		require.ErrorIs(t, err, ErrInvalidQualityFields)
+		_, err := s.CollectionQuality(t.Context(), run.ID(), photostore.CoverageSelection{}, fields)
+		require.ErrorIs(t, err, querystore.ErrInvalidQualityFields)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := s.CollectionQuality(ctx, run.ID(), CoverageSelection{}, nil)
-	require.ErrorIs(t, err, ErrQualityUnavailable)
+	_, err := s.CollectionQuality(ctx, run.ID(), photostore.CoverageSelection{}, nil)
+	require.ErrorIs(t, err, querystore.ErrQualityUnavailable)
 	require.ErrorIs(t, err, context.Canceled)
 }
 
@@ -162,16 +167,16 @@ func TestCollectionQualitySizeBoundariesAndUTCMonth(t *testing.T) {
 		name := fmt.Sprintf("size-%d.pdf", i)
 		node, err := s.IngestFileExact(t.Context(), run, s.RootID(), name, testSHA256([]byte(name)), size, "application/octet-stream", name, "")
 		require.NoError(t, err)
-		mustExec(t, s.db, `UPDATE nodes SET modified_at=? WHERE id=?`, "2026-03-01T00:30:00+02:00", node.ID)
+		mustExec(t, s.DB, `UPDATE nodes SET modified_at=? WHERE id=?`, "2026-03-01T00:30:00+02:00", node.ID)
 	}
-	got, err := s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{}, []string{"size", "modified_month", "media_family", "text_coverage"})
+	got, err := s.CollectionQuality(t.Context(), run.ID(), photostore.CoverageSelection{}, []string{"size", "modified_month", "media_family", "text_coverage"})
 	require.NoError(t, err)
-	require.Equal(t, []QualityBucket{{"2026-02", 12}}, qualityDimension(t, got, "modified_month").Values)
-	require.Equal(t, []QualityBucket{{"(0,1KiB)", 2}, {"[100MiB,1GiB)", 2}, {"[10MiB,100MiB)", 2}, {"[1KiB,1MiB)", 2}, {"[1MiB,10MiB)", 2}, {">=1GiB", 1}, {"zero", 1}}, qualityDimension(t, got, "size").Values)
-	require.Equal(t, []QualityBucket{{"document", 12}}, qualityDimension(t, got, "media_family").Values)
+	require.Equal(t, []querystore.QualityBucket{{Value: "2026-02", Count: 12}}, qualityDimension(t, got, "modified_month").Values)
+	require.Equal(t, []querystore.QualityBucket{{Value: "(0,1KiB)", Count: 2}, {Value: "[100MiB,1GiB)", Count: 2}, {Value: "[10MiB,100MiB)", Count: 2}, {Value: "[1KiB,1MiB)", Count: 2}, {Value: "[1MiB,10MiB)", Count: 2}, {Value: ">=1GiB", Count: 1}, {Value: "zero", Count: 1}}, qualityDimension(t, got, "size").Values)
+	require.Equal(t, []querystore.QualityBucket{{Value: "document", Count: 12}}, qualityDimension(t, got, "media_family").Values)
 	require.Zero(t, got.Mismatches, "generic MIME is not a mismatch")
 	require.Equal(t, int64(12), qualityDimension(t, got, "text_coverage").Missing)
-	require.Equal(t, []QualitySpike{{"media_family", "document", 12}, {"modified_month", "2026-02", 12}}, got.Spikes)
+	require.Equal(t, []querystore.QualitySpike{{Field: "media_family", Value: "document", Count: 12}, {Field: "modified_month", Value: "2026-02", Count: 12}}, got.Spikes)
 }
 
 func TestCollectionQualityConcentrationNeedsTenAndEightyPercent(t *testing.T) {
@@ -194,10 +199,10 @@ func TestCollectionQualityConcentrationNeedsTenAndEightyPercent(t *testing.T) {
 				_, err := s.IngestFileExact(t.Context(), run, s.RootID(), name, testSHA256([]byte(name)), 1, mediaType, name, "")
 				require.NoError(t, err)
 			}
-			got, err := s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{}, []string{"media_type"})
+			got, err := s.CollectionQuality(t.Context(), run.ID(), photostore.CoverageSelection{}, []string{"media_type"})
 			require.NoError(t, err)
 			if tc.spike {
-				require.Equal(t, []QualitySpike{{"media_type", "text/plain", 12}}, got.Spikes)
+				require.Equal(t, []querystore.QualitySpike{{Field: "media_type", Value: "text/plain", Count: 12}}, got.Spikes)
 			} else {
 				require.Empty(t, got.Spikes)
 			}
@@ -213,9 +218,9 @@ func TestCollectionQualityBoundsRejectWholeCensus(t *testing.T) {
 	}{
 		{250000, 64 << 20, false}, {250001, 0, true}, {1, 64<<20 + 1, true},
 	} {
-		err := validateCollectionQualityBounds(tc.members, tc.bytes)
+		err := querystore.ValidateCollectionQualityBounds(tc.members, tc.bytes)
 		if tc.tooLarge {
-			require.ErrorIs(t, err, ErrQualityTooLarge)
+			require.ErrorIs(t, err, querystore.ErrQualityTooLarge)
 		} else {
 			require.NoError(t, err)
 		}
@@ -226,8 +231,8 @@ func TestCollectionQualityBoundsRejectWholeCensus(t *testing.T) {
 	_, err := s.IngestFileExact(t.Context(), run, s.RootID(), "oversized.pdf", fakeHash("cc"), 1,
 		strings.Repeat("a", 64<<20), "oversized.pdf", "")
 	require.NoError(t, err)
-	got, err := s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{}, []string{"extension"})
-	require.ErrorIs(t, err, ErrQualityTooLarge)
+	got, err := s.CollectionQuality(t.Context(), run.ID(), photostore.CoverageSelection{}, []string{"extension"})
+	require.ErrorIs(t, err, querystore.ErrQualityTooLarge)
 	require.Empty(t, got.SourceFingerprint)
 	require.Empty(t, got.Dimensions)
 }
@@ -235,13 +240,13 @@ func TestCollectionQualityBoundsRejectWholeCensus(t *testing.T) {
 func TestCollectionQualityCensusKeepsMetadataCoverageAndGenerationInOneSnapshot(t *testing.T) {
 	t.Parallel()
 	s, run, nodes, profile := collectionCoverageFixture(t, 1)
-	selection := CoverageSelection{"configured", profile.Fingerprint}
+	selection := photostore.CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint}
 	collectionCoveragePublish(t, s, nodes[0], profile, "complete")
 	before, err := s.CollectionQuality(t.Context(), run.ID(), selection, []string{"extension", "text_coverage"})
 	require.NoError(t, err)
-	var snapshot CollectionQuality
-	err = s.withLexicalGenerationRead(t.Context(), func(q metadataQuerier, _ LexicalGeneration) error {
-		_, err := collectionSummaryByID(t.Context(), q, run.ID(), false)
+	var snapshot querystore.CollectionQuality
+	err = s.WithLexicalGenerationRead(t.Context(), func(q corestore.MetadataQuerier, _ processingstore.LexicalGeneration) error {
+		_, err := querystore.CollectionSummaryByID(t.Context(), q, run.ID(), false)
 		if err != nil {
 			return err
 		}
@@ -249,23 +254,23 @@ func TestCollectionQualityCensusKeepsMetadataCoverageAndGenerationInOneSnapshot(
 		if err != nil {
 			return err
 		}
-		census, err := collectionQualityCensusTx(t.Context(), q, run.ID(), selection)
+		census, err := querystore.CollectionQualityCensusTx(t.Context(), q, run.ID(), selection)
 		if err != nil {
 			return err
 		}
-		snapshot, err = aggregateCollectionQuality(t.Context(), census, []string{"extension", "text_coverage"})
+		snapshot, err = querystore.AggregateCollectionQuality(t.Context(), census, []string{"extension", "text_coverage"})
 		return err
 	})
 	require.NoError(t, err)
 	require.Equal(t, before, snapshot)
 	after, err := s.CollectionQuality(t.Context(), run.ID(), selection, []string{"extension", "text_coverage"})
 	require.NoError(t, err)
-	require.Equal(t, CoverageCounts{Unprocessed: 1}, *after.Collection.Coverage.Counts)
+	require.Equal(t, querystore.CoverageCounts{Unprocessed: 1}, *after.Collection.Coverage.Counts)
 	require.Equal(t, int64(4), after.Collection.TotalBytes)
 	require.NotEqual(t, before.SourceFingerprint, after.SourceFingerprint)
 }
 
-func qualityDimension(t *testing.T, quality CollectionQuality, field string) QualityDimension {
+func qualityDimension(t *testing.T, quality querystore.CollectionQuality, field string) querystore.QualityDimension {
 	t.Helper()
 	for _, dimension := range quality.Dimensions {
 		if dimension.Field == field {
@@ -273,14 +278,14 @@ func qualityDimension(t *testing.T, quality CollectionQuality, field string) Qua
 		}
 	}
 	t.Fatalf("missing dimension %s", field)
-	return QualityDimension{}
+	return querystore.QualityDimension{}
 }
 
 // BenchmarkCollectionQualityScale measures synthetic collection quality censuses
 // up to 250001 real current versions. All files and text are synthetic.
 func BenchmarkCollectionQualityScale(b *testing.B) {
 	s, run, _, profile := collectionCoverageFixture(b, 0)
-	selection := CoverageSelection{"configured", profile.Fingerprint}
+	selection := photostore.CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint}
 	const sourceCount = 1024
 	texts := make([]string, sourceCount)
 	hashes := make([]string, sourceCount)
@@ -293,19 +298,19 @@ func BenchmarkCollectionQualityScale(b *testing.B) {
 		seedStarted := time.Now()
 		for seeded < target {
 			batchEnd := min(seeded+1000, target)
-			require.NoError(b, s.withStorageTx(b.Context(), func(tx *sql.Tx) error {
-				if _, err := s.ensureIngestRunTx(b.Context(), tx, run); err != nil {
+			require.NoError(b, s.WithStorageTx(b.Context(), func(tx *sql.Tx) error {
+				if _, err := s.EnsureIngestRunTx(b.Context(), tx, run); err != nil {
 					return err
 				}
 				for index := seeded; index < batchEnd; index++ {
 					name := fmt.Sprintf("synthetic-census-%06d.txt", index)
 					source := index % sourceCount
-					node, _, err := s.createFileTx(b.Context(), tx, s.RootID(), name, hashes[source], int64(len(texts[source])), "text/plain")
+					node, _, err := s.CreateFileTx(b.Context(), tx, s.RootID(), name, hashes[source], int64(len(texts[source])), "text/plain")
 					if err != nil {
 						return err
 					}
-					fact := metadataProvenance{Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: run.ID(), OriginalPath: name}
-					identity, err := provenanceIdentity(fact)
+					fact := corestore.MetadataProvenance{Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: run.ID(), OriginalPath: name}
+					identity, err := corestore.ProvenanceIdentity(fact)
 					if err != nil {
 						return err
 					}
@@ -323,14 +328,14 @@ func BenchmarkCollectionQualityScale(b *testing.B) {
 		b.Logf("seed current_members=%d elapsed=%s", target, time.Since(seedStarted))
 		if target == 25000 {
 			for i, hash := range hashes {
-				require.NoError(b, s.RecordExtraction(b.Context(), ExtractionResult{BlobHash: hash, Extractor: "synthetic-scale-native", ExtractorVersion: 1, Status: ExtractionOK, Text: texts[i]}))
+				require.NoError(b, s.RecordExtraction(b.Context(), peoplestore.ExtractionResult{BlobHash: hash, Extractor: "synthetic-scale-native", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: texts[i]}))
 			}
 		}
 		b.Run(fmt.Sprintf("members=%d", target), func(b *testing.B) {
 			for b.Loop() {
 				got, err := s.CollectionQuality(b.Context(), run.ID(), selection, nil)
 				if target > 250000 {
-					require.ErrorIs(b, err, ErrQualityTooLarge)
+					require.ErrorIs(b, err, querystore.ErrQualityTooLarge)
 					require.Empty(b, got.SourceFingerprint)
 					continue
 				}
@@ -338,7 +343,7 @@ func BenchmarkCollectionQualityScale(b *testing.B) {
 				// refusal would report the timeout, not the census cost.
 				require.NoError(b, err)
 				require.Equal(b, int64(target), got.Collection.FileCount)
-				require.Equal(b, CoverageCounts{Complete: int64(target)}, *got.Collection.Coverage.Counts)
+				require.Equal(b, querystore.CoverageCounts{Complete: int64(target)}, *got.Collection.Coverage.Counts)
 				require.Equal(b, int64(target), got.DuplicateDocuments)
 			}
 		})

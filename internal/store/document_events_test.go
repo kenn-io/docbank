@@ -6,6 +6,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
 )
 
 func TestPublishDocumentEventsIsIdempotentAndDetectsCorruption(t *testing.T) {
@@ -17,7 +19,7 @@ func TestPublishDocumentEventsIsIdempotentAndDetectsCorruption(t *testing.T) {
 	canonical, checksum, err := document.MarshalDocumentEventsV1(record)
 	require.NoError(t, err)
 
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO document_event_state(
+	_, err = s.DB.ExecContext(t.Context(), `INSERT INTO document_event_state(
 		singleton,contract_version,deriver_fingerprint,input_epoch,publication_epoch,updated_at
 	) VALUES(1,$1,$2,$3,$4,$5)`, document.DocumentEventsContractV1, fakeHash("f1"), 1, 1,
 		"2020-01-01T00:00:00Z")
@@ -41,10 +43,10 @@ func TestPublishDocumentEventsIsIdempotentAndDetectsCorruption(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, firstView.PublishedAt, secondView.PublishedAt)
 	var publicationEpoch int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT publication_epoch FROM document_event_state WHERE singleton=1`).Scan(&publicationEpoch))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT publication_epoch FROM document_event_state WHERE singleton=1`).Scan(&publicationEpoch))
 	assert.Equal(t, int64(2), publicationEpoch, "unchanged replay must not advance the publication epoch")
 
-	_, err = s.db.ExecContext(t.Context(), `UPDATE document_event_generations SET checksum=$1 WHERE generation_id=$2`,
+	_, err = s.DB.ExecContext(t.Context(), `UPDATE document_event_generations SET checksum=$1 WHERE generation_id=$2`,
 		fakeHash("ff"), first.GenerationID)
 	require.Error(t, err, "generation parent rows must be immutable")
 
@@ -55,7 +57,7 @@ func TestPublishDocumentEventsIsIdempotentAndDetectsCorruption(t *testing.T) {
 	otherInputsSHA256 := requireDocumentEventInputsSHA256(t, s, otherTarget)
 	otherID := document.DocumentEventGenerationID(s.VaultID(), otherVersion.ID,
 		document.DocumentEventsContractV1, fakeHash("f1"), otherInputsSHA256)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO document_event_generations(
+	_, err = s.DB.ExecContext(t.Context(), `INSERT INTO document_event_generations(
 		generation_id,content_version_id,contract_version,deriver_fingerprint,inputs_sha256,
 		document_kind,canonical_json,checksum,event_count,created_at
 	) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, otherID, otherVersion.ID, document.DocumentEventsContractV1,
@@ -63,29 +65,29 @@ func TestPublishDocumentEventsIsIdempotentAndDetectsCorruption(t *testing.T) {
 		append(otherCanonical, '\n'), otherChecksum, len(otherRecord.Events), "2020-01-01T00:00:00Z")
 	require.NoError(t, err)
 	_, err = s.PublishDocumentEvents(ctx, otherTarget, fakeHash("f1"), otherInputsSHA256, otherCanonical)
-	require.ErrorIs(t, err, ErrDocumentEventsCorrupt)
-	_, err = s.db.ExecContext(t.Context(), `DELETE FROM nodes WHERE id=$1`, otherVersion.NodeID)
+	require.ErrorIs(t, err, peoplestore.ErrDocumentEventsCorrupt)
+	_, err = s.DB.ExecContext(t.Context(), `DELETE FROM nodes WHERE id=$1`, otherVersion.NodeID)
 	require.NoError(t, err)
 
-	_, err = s.db.ExecContext(t.Context(), `DROP TRIGGER document_event_generations_immutable_update`)
+	_, err = s.DB.ExecContext(t.Context(), `DROP TRIGGER document_event_generations_immutable_update`)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE document_event_generations SET checksum='doctored' WHERE generation_id=$1`, first.GenerationID)
+	_, err = s.DB.ExecContext(t.Context(), `UPDATE document_event_generations SET checksum='doctored' WHERE generation_id=$1`, first.GenerationID)
 	require.NoError(t, err)
 	_, err = s.DocumentEventsForVersion(ctx, version.ID)
-	require.ErrorIs(t, err, ErrDocumentEventsCorrupt)
+	require.ErrorIs(t, err, peoplestore.ErrDocumentEventsCorrupt)
 	_, err = s.PublishDocumentEvents(ctx, target, fakeHash("f1"), inputsSHA256, canonical)
-	require.ErrorIs(t, err, ErrDocumentEventsCorrupt)
+	require.ErrorIs(t, err, peoplestore.ErrDocumentEventsCorrupt)
 
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO document_event_dirty(content_version_id,revision,reason)
+	_, err = s.DB.ExecContext(t.Context(), `INSERT INTO document_event_dirty(content_version_id,revision,reason)
 		VALUES($1,1,'test') ON CONFLICT(content_version_id) DO UPDATE SET
 		revision=revision+1,reason=excluded.reason`, version.ID)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE document_event_attempts SET
+	_, err = s.DB.ExecContext(t.Context(), `UPDATE document_event_attempts SET
 		input_epoch=$1,input_revision=$2,inputs_sha256=$3,state=$4,diagnostic_json=$5,attempted_at=$6
 		WHERE content_version_id=$7`, target.InputEpoch, target.InputRevision, inputsSHA256,
 		"failed", []byte(`[]`), "2020-01-01T00:00:00Z", version.ID)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `DELETE FROM nodes WHERE id=$1`, version.NodeID)
+	_, err = s.DB.ExecContext(t.Context(), `DELETE FROM nodes WHERE id=$1`, version.NodeID)
 	require.NoError(t, err)
 	for _, check := range []struct {
 		query string
@@ -96,7 +98,7 @@ func TestPublishDocumentEventsIsIdempotentAndDetectsCorruption(t *testing.T) {
 		{`SELECT count(*) FROM document_event_dirty WHERE content_version_id=$1`, version.ID},
 		{`SELECT count(*) FROM document_event_attempts WHERE content_version_id=$1`, version.ID},
 	} {
-		require.NoError(t, s.db.QueryRowContext(t.Context(), check.query, check.key).Scan(&publicationEpoch), check.query)
+		require.NoError(t, s.DB.QueryRowContext(t.Context(), check.query, check.key).Scan(&publicationEpoch), check.query)
 		assert.Zero(t, publicationEpoch, check.query)
 	}
 }
@@ -111,19 +113,19 @@ func TestPublishDocumentEventsRejectsMismatchedTargetIdentity(t *testing.T) {
 
 	tests := []struct {
 		name      string
-		target    DocumentEventTarget
+		target    peoplestore.DocumentEventTarget
 		canonical []byte
 	}{
-		{name: "blob", target: func() DocumentEventTarget { v := target; v.BlobHash = fakeHash("wrong"); return v }(), canonical: canonical},
-		{name: "node", target: func() DocumentEventTarget { v := target; v.NodeID++; return v }(), canonical: canonical},
-		{name: "size", target: func() DocumentEventTarget { v := target; v.Size++; return v }(), canonical: canonical},
-		{name: "media type", target: func() DocumentEventTarget { v := target; v.MIMEType = "application/octet-stream"; return v }(), canonical: canonical},
-		{name: "recorded at", target: func() DocumentEventTarget { v := target; v.RecordedAt = "2000-01-01T00:00:00Z"; return v }(), canonical: canonical},
+		{name: "blob", target: func() peoplestore.DocumentEventTarget { v := target; v.BlobHash = fakeHash("wrong"); return v }(), canonical: canonical},
+		{name: "node", target: func() peoplestore.DocumentEventTarget { v := target; v.NodeID++; return v }(), canonical: canonical},
+		{name: "size", target: func() peoplestore.DocumentEventTarget { v := target; v.Size++; return v }(), canonical: canonical},
+		{name: "media type", target: func() peoplestore.DocumentEventTarget { v := target; v.MIMEType = "application/octet-stream"; return v }(), canonical: canonical},
+		{name: "recorded at", target: func() peoplestore.DocumentEventTarget { v := target; v.RecordedAt = "2000-01-01T00:00:00Z"; return v }(), canonical: canonical},
 	}
 	wrongVault := documentEventRecord(t, "another-vault", version.ID, "c")
 	tests = append(tests, struct {
 		name      string
-		target    DocumentEventTarget
+		target    peoplestore.DocumentEventTarget
 		canonical []byte
 	}{name: "vault", target: target, canonical: mustMarshalDocumentEvents(t, wrongVault)})
 	inputsSHA256 := requireDocumentEventInputsSHA256(t, s, target)
@@ -135,7 +137,7 @@ func TestPublishDocumentEventsRejectsMismatchedTargetIdentity(t *testing.T) {
 		})
 	}
 	var count int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM document_event_generations`).Scan(&count))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM document_event_generations`).Scan(&count))
 	assert.Zero(t, count)
 }
 
@@ -189,7 +191,7 @@ func checkPublishDocumentEventsFeedDetectsOutputChanges(t *testing.T, open func(
 
 			target.InputEpoch = 2
 			record = documentEventRecord(t, s.VaultID(), version.ID, tc.digestSeed)
-			_, err = s.db.ExecContext(t.Context(), `UPDATE document_event_state SET input_epoch=$1,deriver_fingerprint=$2`, target.InputEpoch, tc.fingerprint)
+			_, err = s.DB.ExecContext(t.Context(), `UPDATE document_event_state SET input_epoch=$1,deriver_fingerprint=$2`, target.InputEpoch, tc.fingerprint)
 			require.NoError(t, err)
 			_, err = s.PublishDocumentEvents(t.Context(), target, tc.fingerprint,
 				requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
@@ -222,7 +224,7 @@ func checkPublishDocumentEventsRetainsActorEvidenceInProjections(t *testing.T, o
 	require.NoError(t, err)
 
 	var eventEvidence, actorEvidence, actorEvidenceID, primaryEventID string
-	err = s.db.QueryRowContext(t.Context(), `SELECT e.evidence_kind,a.evidence_kind,a.evidence_id,p.event_id
+	err = s.DB.QueryRowContext(t.Context(), `SELECT e.evidence_kind,a.evidence_kind,a.evidence_id,p.event_id
 		FROM document_event_heads h
 		JOIN document_events e ON e.generation_id=h.generation_id
 		JOIN document_event_actors a ON a.generation_id=e.generation_id AND a.event_id=e.event_id
@@ -252,7 +254,7 @@ func TestDocumentEventsForVersionRejectsHeadFromAnotherVersion(t *testing.T) {
 		fakeHash("f1"), requireDocumentEventInputsSHA256(t, s, secondTarget), secondCanonical)
 	require.NoError(t, err)
 
-	conn, err := s.db.Conn(t.Context())
+	conn, err := s.DB.Conn(t.Context())
 	require.NoError(t, err)
 	_, err = conn.ExecContext(t.Context(), `PRAGMA foreign_keys=OFF`)
 	require.NoError(t, err)
@@ -267,10 +269,10 @@ func TestDocumentEventsForVersionRejectsHeadFromAnotherVersion(t *testing.T) {
 	require.NoError(t, conn.Close())
 
 	_, err = s.DocumentEventsForVersion(t.Context(), firstVersion.ID)
-	require.ErrorIs(t, err, ErrDocumentEventsCorrupt)
+	require.ErrorIs(t, err, peoplestore.ErrDocumentEventsCorrupt)
 }
 
-func ingestDocumentEventTarget(t *testing.T, s *Store, name, hashSeed string) (ContentVersion, DocumentEventTarget) {
+func ingestDocumentEventTarget(t *testing.T, s *Store, name, hashSeed string) (corestore.ContentVersion, peoplestore.DocumentEventTarget) {
 	t.Helper()
 	run, err := s.BeginIngest(t.Context(), "test", "/synthetic")
 	require.NoError(t, err)
@@ -280,9 +282,9 @@ func ingestDocumentEventTarget(t *testing.T, s *Store, name, hashSeed string) (C
 	version, err := s.ContentVersionByID(t.Context(), node.CurrentVersionID)
 	require.NoError(t, err)
 	var inputRevision int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COALESCE((SELECT revision
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COALESCE((SELECT revision
 		FROM document_event_dirty WHERE content_version_id=$1),0)`, version.ID).Scan(&inputRevision))
-	return version, DocumentEventTarget{
+	return version, peoplestore.DocumentEventTarget{
 		ContentVersionID: version.ID, BlobHash: version.BlobHash, MIMEType: version.MimeType,
 		RecordedAt: version.RecordedAt, NodeID: version.NodeID, Size: version.Size,
 		InputEpoch: 1, InputRevision: inputRevision,
@@ -330,7 +332,7 @@ func mustMarshalDocumentEvents(t *testing.T, value document.DocumentEventsV1) []
 	return canonical
 }
 
-func requireDocumentEventInputsSHA256(t *testing.T, s *Store, target DocumentEventTarget) string {
+func requireDocumentEventInputsSHA256(t *testing.T, s *Store, target peoplestore.DocumentEventTarget) string {
 	t.Helper()
 	snapshot, err := s.LoadDocumentEventEvidence(t.Context(), target)
 	require.NoError(t, err)
@@ -344,11 +346,11 @@ func TestPublishDocumentEventPageRollsBackStaleTarget(t *testing.T) {
 	ctx := t.Context()
 	fingerprint := fakeHash("f1")
 	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, fingerprint))
-	var page []DocumentEventPublication
+	var page []peoplestore.DocumentEventPublication
 	for _, seed := range []string{"a1", "b2"} {
 		version, target := ingestDocumentEventTarget(t, s, seed+".txt", seed)
 		canonical := mustMarshalDocumentEvents(t, documentEventRecord(t, s.VaultID(), version.ID, seed))
-		page = append(page, DocumentEventPublication{
+		page = append(page, peoplestore.DocumentEventPublication{
 			Target: target, InputsSHA256: requireDocumentEventInputsSHA256(t, s, target), Canonical: canonical,
 		})
 	}
@@ -356,7 +358,7 @@ func TestPublishDocumentEventPageRollsBackStaleTarget(t *testing.T) {
 	page[1].Target.InputRevision++
 	require.Error(t, s.PublishDocumentEventPage(ctx, fingerprint, page))
 	var heads int
-	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT count(*) FROM document_event_heads").Scan(&heads))
+	require.NoError(t, s.DB.QueryRowContext(ctx, "SELECT count(*) FROM document_event_heads").Scan(&heads))
 	require.Zero(t, heads)
 
 	page[1].Target.InputRevision--
@@ -372,9 +374,9 @@ func TestPublishDocumentEventsValidatesBeforeOpeningWriter(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	require.NoError(t, s.Close())
-	target := DocumentEventTarget{InputEpoch: 1}
+	target := peoplestore.DocumentEventTarget{InputEpoch: 1}
 	_, err := s.PublishDocumentEvents(t.Context(), target, fakeHash("f1"), fakeHash("a1"), nil)
 	require.ErrorContains(t, err, "validating document events")
-	err = s.PublishDocumentEventPage(t.Context(), fakeHash("f1"), []DocumentEventPublication{{Target: target, InputsSHA256: fakeHash("a1")}})
+	err = s.PublishDocumentEventPage(t.Context(), fakeHash("f1"), []peoplestore.DocumentEventPublication{{Target: target, InputsSHA256: fakeHash("a1")}})
 	assert.ErrorContains(t, err, "validating document events")
 }

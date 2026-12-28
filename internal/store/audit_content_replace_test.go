@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -22,7 +23,7 @@ func TestAuditedContentReplacementAdvancesPortableAuthority(t *testing.T) {
 	assert.Equal(t, "content_replace", version.TransitionKind)
 
 	var sequence, allocationCount, scopeCount, recordCount int64
-	require.NoError(t, source.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, source.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT operation_sequence_high_water FROM audit_authority),
 		(SELECT allocation_entry_count FROM audit_authority),
 		(SELECT entry_count FROM audit_scopes),
@@ -97,7 +98,7 @@ func TestAuditedContentRevertRejectsMissingPhysicalAuthority(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	seedMetadataRoundTrip(t, s)
-	mustExec(t, s.db, `DELETE FROM blob_locations WHERE blob_hash=?`, metadataHashVersion)
+	mustExec(t, s.DB, `DELETE FROM blob_locations WHERE blob_hash=?`, metadataHashVersion)
 	scope := mustNodeAt(t, s, "/Projects")
 	seedInitialAuditAuthority(t, s, scope.ID)
 	file := mustNodeAt(t, s, "/Projects/report.txt")
@@ -105,7 +106,7 @@ func TestAuditedContentRevertRejectsMissingPhysicalAuthority(t *testing.T) {
 	revertedNode, revertedVersion, revertedSource, err := s.RevertContent(
 		t.Context(), file.ID, file.Revision, metadataVersionOld,
 	)
-	require.ErrorIs(t, err, ErrPhysicalAuthorityMissing)
+	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 	assert.Empty(t, revertedNode.Kind)
 	assert.Empty(t, revertedVersion.ID)
 	assert.Empty(t, revertedSource.ID)
@@ -128,7 +129,7 @@ func TestAuditedVaultRejectsRevertOutsideScope(t *testing.T) {
 	revertedNode, revertedVersion, revertedSource, err := s.RevertContent(
 		t.Context(), outside.ID, outside.Revision, priorVersionID,
 	)
-	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 	assert.Zero(t, revertedNode)
 	assert.Zero(t, revertedVersion)
 	assert.Zero(t, revertedSource)
@@ -141,7 +142,7 @@ func TestAuditedContentRevertRollsBackWholeOperation(t *testing.T) {
 	s := newTestStore(t)
 	auditProjects(t, s)
 	file := mustNodeAt(t, s, "/Projects/report.txt")
-	mustExec(t, s.db, `CREATE TRIGGER reject_audit_revert_scope_advance
+	mustExec(t, s.DB, `CREATE TRIGGER reject_audit_revert_scope_advance
 		BEFORE UPDATE ON audit_scopes BEGIN
 		SELECT RAISE(ABORT, 'forced audit revert failure'); END`)
 
@@ -155,7 +156,7 @@ func TestAuditedContentRevertRollsBackWholeOperation(t *testing.T) {
 	unchanged := mustNode(t, s, file.ID)
 	assert.Equal(t, file, unchanged)
 	var versions, records int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT COUNT(*) FROM content_versions WHERE node_id=?),
 		(SELECT COUNT(*) FROM audit_records)`, file.ID).Scan(&versions, &records))
 	assert.Equal(t, int64(2), versions)
@@ -177,7 +178,7 @@ func TestAuditedContentTransitionsChainMultipleOperations(t *testing.T) {
 		{fakeHash("d4"), 14, "text/markdown"},
 		{fakeHash("e5"), 23, "application/pdf"},
 	} {
-		var version ContentVersion
+		var version corestore.ContentVersion
 		var err error
 		file, version, err = s.ReplaceContent(
 			t.Context(), file.ID, file.Revision,
@@ -198,7 +199,7 @@ func TestAuditedContentTransitionsChainMultipleOperations(t *testing.T) {
 	assert.Equal(t, reverted.ID, file.CurrentVersionID)
 
 	var sequence, records int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT operation_sequence_high_water FROM audit_authority),
 		(SELECT COUNT(*) FROM audit_records)`).Scan(&sequence, &records))
 	assert.Equal(t, int64(4), sequence)
@@ -216,7 +217,7 @@ func TestAuditedVaultRejectsReplacementOutsideScope(t *testing.T) {
 	seedInitialAuditAuthority(t, s, scope.ID)
 	require.ErrorIs(t,
 		s.CheckContentReplacementTarget(t.Context(), outside.ID, outside.Revision),
-		ErrAuditMutationUnsupported,
+		corestore.ErrAuditMutationUnsupported,
 	)
 
 	_, _, err := s.ReplaceContent(
@@ -226,7 +227,7 @@ func TestAuditedVaultRejectsReplacementOutsideScope(t *testing.T) {
 	unchanged := mustNode(t, s, outside.ID)
 	assert.Equal(t, outside, unchanged)
 	var candidateBlobs int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT COUNT(*) FROM blobs WHERE hash=?`, fakeHash("e5"),
 	).Scan(&candidateBlobs))
 	assert.Zero(t, candidateBlobs)
@@ -247,7 +248,7 @@ func TestAuditedContentReplacementImportRejectsFinalStateDivergence(t *testing.T
 	err := restored.ImportMetadata(t.Context(), bytes.NewReader(divergent))
 	require.ErrorContains(t, err, "replayed audit topology does not match")
 	var auditRows int64
-	require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_records`).Scan(&auditRows))
+	require.NoError(t, restored.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_records`).Scan(&auditRows))
 	assert.Zero(t, auditRows)
 }
 
@@ -256,7 +257,7 @@ func TestAuditedContentReplacementRollsBackWholeOperation(t *testing.T) {
 	s := newTestStore(t)
 	auditProjects(t, s)
 	file := mustNodeAt(t, s, "/Projects/report.txt")
-	mustExec(t, s.db, `CREATE TRIGGER reject_audit_scope_advance
+	mustExec(t, s.DB, `CREATE TRIGGER reject_audit_scope_advance
 		BEFORE UPDATE ON audit_scopes BEGIN
 		SELECT RAISE(ABORT, 'forced audit replacement failure'); END`)
 
@@ -268,7 +269,7 @@ func TestAuditedContentReplacementRollsBackWholeOperation(t *testing.T) {
 	unchanged := mustNode(t, s, file.ID)
 	assert.Equal(t, file, unchanged)
 	var versions, records, candidateBlobs int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT COUNT(*) FROM content_versions WHERE node_id=?),
 		(SELECT COUNT(*) FROM audit_records),
 		(SELECT COUNT(*) FROM blobs WHERE hash=?)`, file.ID, fakeHash("d4")).Scan(

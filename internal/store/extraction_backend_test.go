@@ -7,6 +7,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func checkTextPublicationPostgres(t *testing.T) {
@@ -19,20 +22,20 @@ func checkTextPublicationPostgres(t *testing.T) {
 			ctx := t.Context()
 			node, err := s.CreateFile(ctx, s.RootID(), "notes.txt", testSHA256([]byte(text)), int64(len(text)), "text/plain")
 			require.NoError(t, err)
-			require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: node.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionFailed, Error: "synthetic first attempt"}))
+			require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: node.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionFailed, Error: "synthetic first attempt"}))
 			initial, err := s.MigrateLegacyPlainText(ctx)
 			require.NoError(t, err)
 			pending, err := s.PendingTextExtractions(ctx, 10)
 			require.NoError(t, err)
-			require.Equal(t, []ExtractionCandidate{{BlobHash: node.BlobHash, Size: node.Size}}, pending)
-			result := ExtractionResult{BlobHash: node.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: text}
+			require.Equal(t, []peoplestore.ExtractionCandidate{{BlobHash: node.BlobHash, Size: node.Size}}, pending)
+			result := peoplestore.ExtractionResult{BlobHash: node.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: text}
 			require.NoError(t, s.RecordExtraction(ctx, result))
 			first, err := s.ActiveRendition(ctx, node.CurrentVersionID, initial.ProfileFingerprint)
 			require.NoError(t, err)
 			require.Len(t, first.Build.LexicalSegments, 1)
 			require.Equal(t, text, first.Build.LexicalSegments[0].Text)
 			var indexed string
-			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT text FROM rendition_lexical_index WHERE build_id=$1`, first.Build.ID).Scan(&indexed))
+			require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT text FROM rendition_lexical_index WHERE build_id=$1`, first.Build.ID).Scan(&indexed))
 			require.Equal(t, text, indexed)
 			second, err := s.CreateFile(ctx, s.RootID(), "copy.txt", node.BlobHash, node.Size, "text/plain")
 			require.NoError(t, err)
@@ -75,25 +78,25 @@ func checkTextPublicationRollbackPostgres(t *testing.T) {
 	_, cursor, err := s.VaultChanges(ctx, "", 100)
 	require.NoError(t, err)
 	var role string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
 	_, err = setup.ExecContext(ctx, "REVOKE INSERT ON documents.rendition_heads FROM "+pgx.Identifier{role}.Sanitize())
 	require.NoError(t, err)
-	result := ExtractionResult{BlobHash: node.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "ready text"}
+	result := peoplestore.ExtractionResult{BlobHash: node.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "ready text"}
 	err = s.RecordExtraction(ctx, result)
 	require.ErrorContains(t, err, "publishing legacy extraction authority transition")
 	require.ErrorContains(t, err, "permission denied for table rendition_heads")
 	var cached int
 	var generation string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM extracted_text WHERE blob_hash=$1`, node.BlobHash).Scan(&cached))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM extracted_text WHERE blob_hash=$1`, node.BlobHash).Scan(&cached))
 	require.Zero(t, cached, "failed publication must roll back the extracted-text cache too")
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT generation_id FROM rendition_lexical_heads WHERE singleton=1`).Scan(&generation))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT generation_id FROM rendition_lexical_heads WHERE singleton=1`).Scan(&generation))
 	require.Equal(t, initial.LexicalGenerationID, generation)
 	var builds int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM rendition_builds WHERE source_sha256<>$1`, oldHash).Scan(&builds))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM rendition_builds WHERE source_sha256<>$1`, oldHash).Scan(&builds))
 	require.Zero(t, builds, "failed publication must not retain its new immutable build")
 	pending, err := s.PendingTextExtractions(ctx, 10)
 	require.NoError(t, err)
-	require.Equal(t, []ExtractionCandidate{{BlobHash: node.BlobHash, Size: node.Size}}, pending)
+	require.Equal(t, []peoplestore.ExtractionCandidate{{BlobHash: node.BlobHash, Size: node.Size}}, pending)
 	changes, _, err := s.VaultChanges(ctx, cursor, 100)
 	require.NoError(t, err)
 	require.Empty(t, changes)
@@ -119,19 +122,19 @@ func checkTextPurgeScopesPostgres(t *testing.T) {
 	require.NoError(t, err)
 	second, err := s.CreateFile(ctx, s.RootID(), "second.txt", first.BlobHash, first.Size, "text/plain")
 	require.NoError(t, err)
-	_, err = s.PurgeDerivatives(ctx, PurgeRequest{ContentVersionIDs: []string{first.CurrentVersionID}})
+	_, err = s.PurgeDerivatives(ctx, processingstore.PurgeRequest{ContentVersionIDs: []string{first.CurrentVersionID}})
 	require.NoError(t, err)
 	initial, err := s.MigrateLegacyPlainText(ctx)
 	require.NoError(t, err)
-	result := ExtractionResult{BlobHash: first.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "shared text"}
+	result := peoplestore.ExtractionResult{BlobHash: first.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "shared text"}
 	require.NoError(t, s.RecordExtraction(ctx, result))
 	_, err = s.ActiveRendition(ctx, first.CurrentVersionID, initial.ProfileFingerprint)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	view, err := s.ActiveRendition(ctx, second.CurrentVersionID, initial.ProfileFingerprint)
 	require.NoError(t, err)
 	require.Len(t, view.Build.LexicalSegments, 1)
 	require.Equal(t, result.Text, view.Build.LexicalSegments[0].Text)
-	_, err = s.PurgeDerivatives(ctx, PurgeRequest{ContentVersionIDs: []string{second.CurrentVersionID}})
+	_, err = s.PurgeDerivatives(ctx, processingstore.PurgeRequest{ContentVersionIDs: []string{second.CurrentVersionID}})
 	require.NoError(t, err)
 	// A late worker result and a later startup seed must both respect purge.
 	require.NoError(t, s.RecordExtraction(ctx, result))
@@ -142,7 +145,7 @@ func checkTextPurgeScopesPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, pending)
 	var cached, heads int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM extracted_text), (SELECT count(*) FROM rendition_heads)`).Scan(&cached, &heads))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM extracted_text), (SELECT count(*) FROM rendition_heads)`).Scan(&cached, &heads))
 	require.Zero(t, cached)
 	require.Zero(t, heads)
 	checkRetentionMetadata(t, s)
@@ -155,7 +158,7 @@ func checkTextChangedResultPostgres(t *testing.T) {
 	ctx := t.Context()
 	node, err := s.CreateFile(ctx, s.RootID(), "notes.txt", fakeHash("84"), 11, "text/plain")
 	require.NoError(t, err)
-	result := ExtractionResult{BlobHash: node.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "first text"}
+	result := peoplestore.ExtractionResult{BlobHash: node.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "first text"}
 	require.NoError(t, s.RecordExtraction(ctx, result))
 	initial, err := s.MigrateLegacyPlainText(ctx)
 	require.NoError(t, err)
@@ -197,7 +200,7 @@ func TestSupportsTextExtractionMIME(t *testing.T) {
 		"application/x-subrip",
 		"text/x-srt",
 	} {
-		require.True(t, SupportsTextExtractionMIME(mediaType), "expected %q to support text extraction", mediaType)
+		require.True(t, processingstore.SupportsTextExtractionMIME(mediaType), "expected %q to support text extraction", mediaType)
 	}
 	for _, mediaType := range []string{
 		"application/xhtml+xml",
@@ -206,7 +209,7 @@ func TestSupportsTextExtractionMIME(t *testing.T) {
 		"application/octet-stream",
 		"image/svg+xml",
 	} {
-		require.False(t, SupportsTextExtractionMIME(mediaType), "expected %q not to support text extraction", mediaType)
+		require.False(t, processingstore.SupportsTextExtractionMIME(mediaType), "expected %q not to support text extraction", mediaType)
 	}
 }
 
@@ -217,10 +220,10 @@ func TestHTMLExpansionLimit(t *testing.T) {
 	page := strings.Repeat("&nGt;", (16<<20)/6+1)
 	node, err := s.CreateFile(ctx, s.RootID(), "page.html", testSHA256([]byte(page)), int64(len(page)), "text/html")
 	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: node.BlobHash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: page}))
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: node.BlobHash, Extractor: processingstore.LegacyPlainTextExtractor, ExtractorVersion: processingstore.LegacyPlainTextExtractorVersion, Status: processingstore.ExtractionOK, Text: page}))
 	var status string
-	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT status FROM extracted_text WHERE blob_hash=$1", node.BlobHash).Scan(&status))
-	require.Equal(t, ExtractionFailed, status)
+	require.NoError(t, s.DB.QueryRowContext(ctx, "SELECT status FROM extracted_text WHERE blob_hash=$1", node.BlobHash).Scan(&status))
+	require.Equal(t, processingstore.ExtractionFailed, status)
 }
 
 func TestHTMLSearch(t *testing.T) {
@@ -262,7 +265,7 @@ func TestHTMLSearch(t *testing.T) {
 				pending, err := s.PendingTextExtractions(ctx, 10)
 				require.NoError(t, err)
 				require.Len(t, pending, 1)
-				require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: pending[0].BlobHash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: tc.content}))
+				require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: pending[0].BlobHash, Extractor: processingstore.LegacyPlainTextExtractor, ExtractorVersion: processingstore.LegacyPlainTextExtractorVersion, Status: processingstore.ExtractionOK, Text: tc.content}))
 			}
 			pending, err := s.PendingTextExtractions(ctx, 10)
 			require.NoError(t, err)
@@ -299,8 +302,8 @@ func checkHTMLDiscovery(t *testing.T, s *Store) {
 	require.Len(t, pending, 1)
 	_, err = s.CreateFile(ctx, s.RootID(), "page.HTM", node.BlobHash, node.Size, "Text/HTML\t; charset=utf-8")
 	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: pending[0].BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: page}))
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: pending[0].BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: page}))
 	var text string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT text FROM extracted_text WHERE blob_hash=$1`, node.BlobHash).Scan(&text))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT text FROM extracted_text WHERE blob_hash=$1`, node.BlobHash).Scan(&text))
 	require.Equal(t, "banana", text)
 }

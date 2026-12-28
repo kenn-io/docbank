@@ -17,8 +17,9 @@ import (
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 const (
@@ -516,7 +517,7 @@ type Model struct {
 	packageMembersNextAfter  int
 	packageLabelSearching    bool
 	packageLabel             string
-	packageLabelMatches      []store.PackageLabelRow
+	packageLabelMatches      []productionstore.PackageLabelRow
 	packageLabelErr          error
 	packageLabelNextCursor   string
 	packageLabelCursor       int
@@ -2663,7 +2664,7 @@ func (m Model) applyHistory(msg historyLoadedMsg) (tea.Model, tea.Cmd) {
 	}
 	m.loading = false
 	if msg.err != nil {
-		if errors.Is(msg.err, store.ErrAuditNotEnrolled) {
+		if errors.Is(msg.err, corestore.ErrAuditNotEnrolled) {
 			m.err = errors.New("this node is not protected by permanent audit history")
 		} else {
 			m.err = msg.err

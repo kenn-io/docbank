@@ -12,6 +12,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 const (
@@ -44,12 +48,12 @@ func TestRenditionCatalogSharesOneBuildAcrossVersionProfilesWithinVault(t *testi
 		"an unrelated embedding binding must change the full profile only")
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
 
-	first := RenditionAttachmentRecord{
+	first := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(),
 		ContentVersionID: versions[0], BuildID: build.ID, Profile: baseProfile,
 		AttachedAt: "2026-08-22T10:00:00.000000000Z",
 	}
-	second := RenditionAttachmentRecord{
+	second := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentSecond, VaultID: s.VaultID(),
 		ContentVersionID: versions[1], BuildID: build.ID, Profile: embeddingProfile,
 		AttachedAt: "2026-08-22T10:01:00.000000000Z",
@@ -73,8 +77,8 @@ func TestRenditionCatalogSharesOneBuildAcrossVersionProfilesWithinVault(t *testi
 	assert.Equal(t, catalogBuildID, secondView.Build.ID)
 
 	var buildCount, attachmentCount int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&buildCount))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_attachments`).Scan(&attachmentCount))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&buildCount))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_attachments`).Scan(&attachmentCount))
 	assert.Equal(t, 1, buildCount)
 	assert.Equal(t, 2, attachmentCount)
 }
@@ -82,21 +86,21 @@ func TestRenditionCatalogSharesOneBuildAcrossVersionProfilesWithinVault(t *testi
 func TestPersistedRenditionArtifactRoles(t *testing.T) {
 	t.Parallel()
 	want := []string{
-		catalogArtifactNormalizedEvidence, catalogArtifactSanitizedMarkdown,
+		processingstore.CatalogArtifactNormalizedEvidence, processingstore.CatalogArtifactSanitizedMarkdown,
 		string(document.EvidenceArtifactImage), string(document.EvidenceArtifactMarkdown),
 		string(document.EvidenceArtifactStructured), string(document.EvidenceArtifactTranscript),
 		string(document.EvidenceArtifactPDF),
 	}
-	assert.Equal(t, want, PersistedRenditionArtifactRoles())
+	assert.Equal(t, want, processingstore.PersistedRenditionArtifactRoles())
 	for _, role := range want {
-		assert.True(t, validCapturedArtifactRole(role))
+		assert.True(t, processingstore.ValidCapturedArtifactRole(role))
 	}
 	for _, role := range []string{"", "NORMALIZED_EVIDENCE", "provider_audio"} {
-		assert.False(t, validCapturedArtifactRole(role))
+		assert.False(t, processingstore.ValidCapturedArtifactRole(role))
 	}
-	roles := PersistedRenditionArtifactRoles()
+	roles := processingstore.PersistedRenditionArtifactRoles()
 	roles[0] = "mutated"
-	assert.Equal(t, want, PersistedRenditionArtifactRoles())
+	assert.Equal(t, want, processingstore.PersistedRenditionArtifactRoles())
 }
 
 func TestRenditionCatalogRejectsCrossVaultAttachment(t *testing.T) {
@@ -107,7 +111,7 @@ func TestRenditionCatalogRejectsCrossVaultAttachment(t *testing.T) {
 	build := catalogRenditionBuild(s, profile)
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
 
-	err := publishRenditionForTest(t, s, RenditionAttachmentRecord{
+	err := publishRenditionForTest(t, s, processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: other.VaultID(),
 		ContentVersionID: versions[0], BuildID: build.ID, Profile: profile,
 		AttachedAt: "2026-08-22T10:00:00.000000000Z",
@@ -115,7 +119,7 @@ func TestRenditionCatalogRejectsCrossVaultAttachment(t *testing.T) {
 	require.ErrorContains(t, err, "vault")
 
 	var count int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_attachments`).Scan(&count))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_attachments`).Scan(&count))
 	assert.Zero(t, count)
 }
 
@@ -164,23 +168,23 @@ func TestRenditionCatalogRejectsArtifactsForbiddenByAttachmentProfile(t *testing
 			if tt.role != "" {
 				build.CapturedArtifactPolicy = tt.policy
 				build.CapturedArtifactPolicyFingerprint = testSHA256(tt.policy)
-				build.Artifacts = append(build.Artifacts, RenditionArtifactRecord{
+				build.Artifacts = append(build.Artifacts, processingstore.RenditionArtifactRecord{
 					ID: "artifact_" + fakeHash("2f"), Role: tt.role,
 					BlobHash: catalogEvidenceBlobHash, Size: int64(len(catalogBlobContents[catalogEvidenceBlobHash])),
-					Checksum: catalogEvidenceBlobHash, State: RenditionArtifactVerified,
+					Checksum: catalogEvidenceBlobHash, State: processingstore.RenditionArtifactVerified,
 				})
 				build.DeclaredArtifactCount = len(build.Artifacts)
 			}
 			require.NoError(t, s.StageRenditionBuild(t.Context(), build))
 
-			err := publishRenditionForTest(t, s, RenditionAttachmentRecord{
+			err := publishRenditionForTest(t, s, processingstore.RenditionAttachmentRecord{
 				ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
 				BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-25T15:00:00.000000000Z",
 			}, "2026-08-25T15:01:00.000000000Z", fakeHash("c3"))
 			require.ErrorContains(t, err, "artifact role")
 
 			var count int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_attachments`).Scan(&count))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_attachments`).Scan(&count))
 			assert.Zero(t, count)
 		})
 	}
@@ -197,17 +201,17 @@ func TestProcessingMetadataRejectsRestoredAttachmentWithForbiddenArtifact(t *tes
 		`{"roles":[{"max_count":1,"min_count":1,"role":"normalized_evidence"},{"max_count":1,"min_count":1,"role":"sanitized_markdown"},{"max_count":1,"min_count":1,"role":"structured_evidence"}],"version":1}`,
 	)
 	build.CapturedArtifactPolicyFingerprint = testSHA256(build.CapturedArtifactPolicy)
-	build.Artifacts = append(build.Artifacts, RenditionArtifactRecord{
+	build.Artifacts = append(build.Artifacts, processingstore.RenditionArtifactRecord{
 		ID: "artifact_" + fakeHash("30"), Role: string(document.EvidenceArtifactStructured),
 		BlobHash: catalogEvidenceBlobHash, Size: int64(len(catalogBlobContents[catalogEvidenceBlobHash])),
-		Checksum: catalogEvidenceBlobHash, State: RenditionArtifactVerified,
+		Checksum: catalogEvidenceBlobHash, State: processingstore.RenditionArtifactVerified,
 	})
 	build.DeclaredArtifactCount = len(build.Artifacts)
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-		return ensureProcessingProfileTx(t.Context(), tx, profile, s.postgresSchema != "")
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+		return processingstore.EnsureProcessingProfileTx(t.Context(), tx, profile, s.PostgresSchema != "")
 	}))
-	mustExec(t, s.db, `INSERT INTO rendition_attachments(
+	mustExec(t, s.DB, `INSERT INTO rendition_attachments(
 		attachment_id,vault_uid,content_version_id,build_id,profile_fingerprint,
 		retention_disclosure_fingerprint,attachment_policy_fingerprint,
 		consent_fingerprint,rendition_disclosure_fingerprint,trust_boundary,attached_at
@@ -231,26 +235,26 @@ func TestRenditionCatalogRejectsIncompleteArtifactsWithoutPartialStage(t *testin
 	require.ErrorContains(t, err, "artifact")
 
 	var buildCount, artifactCount int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&buildCount))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_artifacts`).Scan(&artifactCount))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&buildCount))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_artifacts`).Scan(&artifactCount))
 	assert.Zero(t, buildCount, "a rejected aggregate must not leave its parent row")
 	assert.Zero(t, artifactCount, "a rejected aggregate must not leave child rows")
 
-	err = publishRenditionForTest(t, s, RenditionAttachmentRecord{
+	err = publishRenditionForTest(t, s, processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(),
 		ContentVersionID: versions[0], BuildID: build.ID, Profile: profile,
 		AttachedAt: "2026-08-22T10:00:00.000000000Z",
 	}, "2026-08-22T10:01:00.000000000Z", fakeHash("c4"))
 	require.Error(t, err)
 	_, err = s.ActiveRendition(t.Context(), versions[0], profile.Fingerprint)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestRenditionCatalogReservesLegacyProviderOperationForLegacyProfile(t *testing.T) {
 	t.Parallel()
 	s, _ := newRenditionCatalogFixture(t)
 	build := catalogRenditionBuild(s, catalogProcessingProfile(t, false))
-	build.ProviderOperationID = legacyPlainTextProvider
+	build.ProviderOperationID = processingstore.LegacyPlainTextProvider
 
 	err := s.StageRenditionBuild(t.Context(), build)
 	require.ErrorContains(t, err, "reserved for the legacy plain-text profile")
@@ -258,10 +262,12 @@ func TestRenditionCatalogReservesLegacyProviderOperationForLegacyProfile(t *test
 
 func TestRenditionCatalogValidatesEveryArtifactMembership(t *testing.T) {
 	t.Parallel()
-	for name, mutate := range map[string]func(*RenditionArtifactRecord){
-		"checksum disagreement": func(record *RenditionArtifactRecord) { record.Checksum = fakeHash("2f") },
-		"size disagreement":     func(record *RenditionArtifactRecord) { record.Size++ },
-		"unverified state":      func(record *RenditionArtifactRecord) { record.State = RenditionArtifactPending },
+	for name, mutate := range map[string]func(*processingstore.RenditionArtifactRecord){
+		"checksum disagreement": func(record *processingstore.RenditionArtifactRecord) { record.Checksum = fakeHash("2f") },
+		"size disagreement":     func(record *processingstore.RenditionArtifactRecord) { record.Size++ },
+		"unverified state": func(record *processingstore.RenditionArtifactRecord) {
+			record.State = processingstore.RenditionArtifactPending
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, _ := newRenditionCatalogFixture(t)
@@ -273,7 +279,7 @@ func TestRenditionCatalogValidatesEveryArtifactMembership(t *testing.T) {
 			require.Error(t, err)
 
 			var count int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&count))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&count))
 			assert.Zero(t, count)
 		})
 	}
@@ -281,35 +287,35 @@ func TestRenditionCatalogValidatesEveryArtifactMembership(t *testing.T) {
 
 func TestRenditionCatalogRequiresCapturedPolicyMembership(t *testing.T) {
 	t.Parallel()
-	for name, mutate := range map[string]func(*RenditionBuildRecord){
-		"missing required role": func(build *RenditionBuildRecord) {
+	for name, mutate := range map[string]func(*processingstore.RenditionBuildRecord){
+		"missing required role": func(build *processingstore.RenditionBuildRecord) {
 			build.Artifacts = build.Artifacts[:1]
 			build.DeclaredArtifactCount = 1
 		},
-		"extra role": func(build *RenditionBuildRecord) {
-			build.Artifacts = append(build.Artifacts, RenditionArtifactRecord{
+		"extra role": func(build *processingstore.RenditionBuildRecord) {
+			build.Artifacts = append(build.Artifacts, processingstore.RenditionArtifactRecord{
 				ID: "artifact_" + fakeHash("23"), Role: "provider_image",
 				BlobHash: catalogEvidenceBlobHash, Size: int64(len(catalogBlobContents[catalogEvidenceBlobHash])),
-				Checksum: catalogEvidenceBlobHash, State: RenditionArtifactVerified,
+				Checksum: catalogEvidenceBlobHash, State: processingstore.RenditionArtifactVerified,
 			})
 			build.DeclaredArtifactCount = len(build.Artifacts)
 		},
-		"per-role overflow": func(build *RenditionBuildRecord) {
+		"per-role overflow": func(build *processingstore.RenditionBuildRecord) {
 			build.CapturedArtifactPolicy = jsontext.Value(
 				`{"roles":[{"max_count":1,"min_count":0,"role":"provider_image"}],"version":1}`,
 			)
 			build.CapturedArtifactPolicyFingerprint = testSHA256(build.CapturedArtifactPolicy)
-			build.Artifacts = []RenditionArtifactRecord{
+			build.Artifacts = []processingstore.RenditionArtifactRecord{
 				{ID: "artifact_" + fakeHash("23"), Role: "provider_image", BlobHash: catalogEvidenceBlobHash,
 					Size:     int64(len(catalogBlobContents[catalogEvidenceBlobHash])),
-					Checksum: catalogEvidenceBlobHash, State: RenditionArtifactVerified},
+					Checksum: catalogEvidenceBlobHash, State: processingstore.RenditionArtifactVerified},
 				{ID: "artifact_" + fakeHash("24"), Role: "provider_image", BlobHash: catalogEvidenceBlobHash,
 					Size:     int64(len(catalogBlobContents[catalogEvidenceBlobHash])),
-					Checksum: catalogEvidenceBlobHash, State: RenditionArtifactVerified},
+					Checksum: catalogEvidenceBlobHash, State: processingstore.RenditionArtifactVerified},
 			}
 			build.DeclaredArtifactCount = len(build.Artifacts)
 		},
-		"unknown policy role": func(build *RenditionBuildRecord) {
+		"unknown policy role": func(build *processingstore.RenditionBuildRecord) {
 			build.CapturedArtifactPolicy = jsontext.Value(
 				`{"roles":[{"max_count":1,"min_count":1,"role":"unknown"}],"version":1}`,
 			)
@@ -328,7 +334,7 @@ func TestRenditionCatalogRequiresCapturedPolicyMembership(t *testing.T) {
 			require.Error(t, err)
 
 			var count int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&count))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&count))
 			assert.Zero(t, count)
 		})
 	}
@@ -336,44 +342,44 @@ func TestRenditionCatalogRequiresCapturedPolicyMembership(t *testing.T) {
 
 func TestRenditionCatalogSupportsCapturedArtifactCardinality(t *testing.T) {
 	t.Parallel()
-	for name, arrange := range map[string]func(*RenditionBuildRecord){
-		"zero retention": func(build *RenditionBuildRecord) {
+	for name, arrange := range map[string]func(*processingstore.RenditionBuildRecord){
+		"zero retention": func(build *processingstore.RenditionBuildRecord) {
 			build.CapturedArtifactPolicy = jsontext.Value(`{"roles":[],"version":1}`)
 			build.Artifacts = nil
 			build.DeclaredArtifactCount = 0
 		},
-		"optional absent": func(build *RenditionBuildRecord) {
+		"optional absent": func(build *processingstore.RenditionBuildRecord) {
 			build.CapturedArtifactPolicy = jsontext.Value(
 				`{"roles":[{"max_count":1,"min_count":0,"role":"normalized_evidence"}],"version":1}`,
 			)
 			build.Artifacts = nil
 			build.DeclaredArtifactCount = 0
 		},
-		"portable maximum absent": func(build *RenditionBuildRecord) {
+		"portable maximum absent": func(build *processingstore.RenditionBuildRecord) {
 			build.CapturedArtifactPolicy = jsontext.Value(
 				`{"roles":[{"max_count":1024,"min_count":0,"role":"provider_image"}],"version":1}`,
 			)
 			build.Artifacts = nil
 			build.DeclaredArtifactCount = 0
 		},
-		"optional present": func(build *RenditionBuildRecord) {
+		"optional present": func(build *processingstore.RenditionBuildRecord) {
 			build.CapturedArtifactPolicy = jsontext.Value(
 				`{"roles":[{"max_count":1,"min_count":0,"role":"normalized_evidence"}],"version":1}`,
 			)
 			build.Artifacts = build.Artifacts[:1]
 			build.DeclaredArtifactCount = 1
 		},
-		"multiple provider images": func(build *RenditionBuildRecord) {
+		"multiple provider images": func(build *processingstore.RenditionBuildRecord) {
 			build.CapturedArtifactPolicy = jsontext.Value(
 				`{"roles":[{"max_count":2,"min_count":0,"role":"provider_image"}],"version":1}`,
 			)
-			build.Artifacts = []RenditionArtifactRecord{
+			build.Artifacts = []processingstore.RenditionArtifactRecord{
 				{ID: "artifact_" + fakeHash("23"), Role: "provider_image", BlobHash: catalogEvidenceBlobHash,
 					Size:     int64(len(catalogBlobContents[catalogEvidenceBlobHash])),
-					Checksum: catalogEvidenceBlobHash, State: RenditionArtifactVerified},
+					Checksum: catalogEvidenceBlobHash, State: processingstore.RenditionArtifactVerified},
 				{ID: "artifact_" + fakeHash("24"), Role: "provider_image", BlobHash: catalogEvidenceBlobHash,
 					Size:     int64(len(catalogBlobContents[catalogEvidenceBlobHash])),
-					Checksum: catalogEvidenceBlobHash, State: RenditionArtifactVerified},
+					Checksum: catalogEvidenceBlobHash, State: processingstore.RenditionArtifactVerified},
 			}
 			build.DeclaredArtifactCount = 2
 		},
@@ -387,7 +393,7 @@ func TestRenditionCatalogSupportsCapturedArtifactCardinality(t *testing.T) {
 			require.NoError(t, s.StageRenditionBuild(t.Context(), build))
 
 			var artifacts int
-			require.NoError(t, s.db.QueryRowContext(t.Context(),
+			require.NoError(t, s.DB.QueryRowContext(t.Context(),
 				`SELECT COUNT(*) FROM rendition_artifacts WHERE build_id=?`, build.ID,
 			).Scan(&artifacts))
 			assert.Equal(t, build.DeclaredArtifactCount, artifacts)
@@ -441,7 +447,7 @@ func TestRenditionCatalogRejectsInvalidCapturedArtifactCardinality(t *testing.T)
 			require.Error(t, s.StageRenditionBuild(t.Context(), build))
 
 			var builds int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&builds))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&builds))
 			assert.Zero(t, builds)
 		})
 	}
@@ -459,7 +465,7 @@ func TestRenditionCatalogCanonicalizesCapturedArtifactRuleOrder(t *testing.T) {
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
 
 	var stored string
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT captured_artifact_policy_json FROM rendition_builds WHERE build_id=?`, build.ID,
 	).Scan(&stored))
 	assert.JSONEq(t, catalogCapturedPolicy, stored)
@@ -507,8 +513,8 @@ func TestRenditionCatalogPortableLimitsRejectMaxPlusOne(t *testing.T) {
 	t.Parallel()
 	s, _ := newRenditionCatalogFixture(t)
 	base := catalogRenditionBuild(s, catalogProcessingProfile(t, false))
-	value := metadataRenditionBuild{
-		Type: metadataRenditionBuildType, ID: base.ID, VaultID: base.VaultID,
+	value := processingstore.MetadataRenditionBuild{
+		Type: processingstore.MetadataRenditionBuildType, ID: base.ID, VaultID: base.VaultID,
 		SourceSHA256:                      base.SourceSHA256,
 		RenditionRequestFingerprint:       base.RenditionRequestFingerprint,
 		EvidenceLexicalFingerprint:        base.EvidenceLexicalFingerprint,
@@ -528,7 +534,7 @@ func TestRenditionCatalogPortableLimitsRejectMaxPlusOne(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			atMax := value
 			atMax.DeclaredArtifactCount, atMax.UnitCount, atMax.LexicalSegmentCount = counts[0], counts[1], counts[2]
-			require.NoError(t, validateMetadataRenditionBuild(atMax))
+			require.NoError(t, processingstore.ValidateMetadataRenditionBuild(atMax))
 
 			over := atMax
 			switch name {
@@ -539,19 +545,19 @@ func TestRenditionCatalogPortableLimitsRejectMaxPlusOne(t *testing.T) {
 			case "segment count":
 				over.LexicalSegmentCount++
 			}
-			require.Error(t, validateMetadataRenditionBuild(over))
+			require.Error(t, processingstore.ValidateMetadataRenditionBuild(over))
 		})
 	}
 
 	atStringMax := value
 	atStringMax.ProviderOperationID = strings.Repeat("o", 4096)
-	require.NoError(t, validateMetadataRenditionBuild(atStringMax))
+	require.NoError(t, processingstore.ValidateMetadataRenditionBuild(atStringMax))
 	overStringMax := atStringMax
 	overStringMax.ProviderOperationID += "o"
-	require.Error(t, validateMetadataRenditionBuild(overStringMax))
+	require.Error(t, processingstore.ValidateMetadataRenditionBuild(overStringMax))
 	reservedOperation := value
-	reservedOperation.ProviderOperationID = legacyPlainTextProvider
-	require.ErrorContains(t, validateMetadataRenditionBuild(reservedOperation),
+	reservedOperation.ProviderOperationID = processingstore.LegacyPlainTextProvider
+	require.ErrorContains(t, processingstore.ValidateMetadataRenditionBuild(reservedOperation),
 		"reserved for the legacy plain-text profile")
 
 	jsonPrefix, jsonSuffix := `{"receipt":"`, `"}`
@@ -560,61 +566,61 @@ func TestRenditionCatalogPortableLimitsRejectMaxPlusOne(t *testing.T) {
 		jsonPrefix + strings.Repeat("r", (1<<20)-len(jsonPrefix)-len(jsonSuffix)) + jsonSuffix,
 	)
 	require.Len(t, atJSONMax.ProviderReceipt, 1<<20)
-	require.NoError(t, validateMetadataRenditionBuild(atJSONMax))
+	require.NoError(t, processingstore.ValidateMetadataRenditionBuild(atJSONMax))
 	overJSONMax := atJSONMax
 	overJSONMax.ProviderReceipt = jsontext.Value(
 		jsonPrefix + strings.Repeat("r", (1<<20)-len(jsonPrefix)-len(jsonSuffix)+1) + jsonSuffix,
 	)
-	require.Error(t, validateMetadataRenditionBuild(overJSONMax))
+	require.Error(t, processingstore.ValidateMetadataRenditionBuild(overJSONMax))
 
 	atCollectionMax := value
 	atCollectionMax.Warnings = make([]string, 256)
-	require.NoError(t, validateMetadataRenditionBuild(atCollectionMax))
+	require.NoError(t, processingstore.ValidateMetadataRenditionBuild(atCollectionMax))
 	overCollectionMax := atCollectionMax
 	overCollectionMax.Warnings = append(overCollectionMax.Warnings, "")
-	require.Error(t, validateMetadataRenditionBuild(overCollectionMax))
+	require.Error(t, processingstore.ValidateMetadataRenditionBuild(overCollectionMax))
 
-	atTextMax := metadataRenditionSegment{
-		Type: metadataRenditionSegmentType, BuildID: catalogBuildID,
+	atTextMax := processingstore.MetadataRenditionSegment{
+		Type: processingstore.MetadataRenditionSegmentType, BuildID: catalogBuildID,
 		SegmentID: "segment_" + fakeHash("33"), UnitID: "rendition_unit_" + fakeHash("31"),
-		CharEnd: maxLexicalSegmentRunes, Checksum: fakeHash("33"),
-		Text: strings.Repeat("s", maxLexicalSegmentRunes),
+		CharEnd: processingstore.MaxLexicalSegmentRunes, Checksum: fakeHash("33"),
+		Text: strings.Repeat("s", processingstore.MaxLexicalSegmentRunes),
 	}
-	require.NoError(t, validateMetadataRenditionSegment(atTextMax))
+	require.NoError(t, processingstore.ValidateMetadataRenditionSegment(atTextMax))
 	overTextMax := atTextMax
 	overTextMax.Text += "s"
 	overTextMax.CharEnd++
-	require.Error(t, validateMetadataRenditionSegment(overTextMax))
+	require.Error(t, processingstore.ValidateMetadataRenditionSegment(overTextMax))
 }
 
 func TestRenditionCatalogAPIRejectsPortableLimitOverflows(t *testing.T) {
 	t.Parallel()
-	for name, mutate := range map[string]func(*RenditionBuildRecord){
-		"provider operation ID": func(build *RenditionBuildRecord) {
+	for name, mutate := range map[string]func(*processingstore.RenditionBuildRecord){
+		"provider operation ID": func(build *processingstore.RenditionBuildRecord) {
 			build.ProviderOperationID = strings.Repeat("o", 4097)
 		},
-		"provider receipt JSON": func(build *RenditionBuildRecord) {
+		"provider receipt JSON": func(build *processingstore.RenditionBuildRecord) {
 			build.ProviderReceipt = jsontext.Value(`{"receipt":"` + strings.Repeat("r", 1<<20) + `"}`)
 		},
-		"warning collection": func(build *RenditionBuildRecord) {
+		"warning collection": func(build *processingstore.RenditionBuildRecord) {
 			build.Warnings = make([]string, 257)
 		},
-		"warning text": func(build *RenditionBuildRecord) {
+		"warning text": func(build *processingstore.RenditionBuildRecord) {
 			build.Warnings = []string{strings.Repeat("w", 4097)}
 		},
-		"artifact ID": func(build *RenditionBuildRecord) {
+		"artifact ID": func(build *processingstore.RenditionBuildRecord) {
 			build.Artifacts[0].ID = strings.Repeat("a", 1025)
 		},
-		"heading collection": func(build *RenditionBuildRecord) {
+		"heading collection": func(build *processingstore.RenditionBuildRecord) {
 			build.Units[0].HeadingPath = make([]string, 65)
 			for index := range build.Units[0].HeadingPath {
 				build.Units[0].HeadingPath[index] = "heading"
 			}
 		},
-		"heading text": func(build *RenditionBuildRecord) {
+		"heading text": func(build *processingstore.RenditionBuildRecord) {
 			build.Units[0].HeadingPath = []string{strings.Repeat("h", 4097)}
 		},
-		"lexical text": func(build *RenditionBuildRecord) {
+		"lexical text": func(build *processingstore.RenditionBuildRecord) {
 			build.LexicalSegments[0].Text = strings.Repeat("s", (1<<20)+1)
 			build.LexicalSegments[0].CharEnd = len(build.LexicalSegments[0].Text)
 		},
@@ -631,8 +637,8 @@ func TestRenditionCatalogAPIRejectsPortableLimitOverflows(t *testing.T) {
 
 func TestProcessingMetadataRejectsInvalidLocatorBeforeInsert(t *testing.T) {
 	t.Parallel()
-	value := metadataRenditionUnit{
-		Type: metadataRenditionUnitType, BuildID: catalogBuildID,
+	value := processingstore.MetadataRenditionUnit{
+		Type: processingstore.MetadataRenditionUnitType, BuildID: catalogBuildID,
 		UnitID: "rendition_unit_" + fakeHash("31"), EvidenceUnitID: "unit_" + fakeHash("32"),
 		Checksum: fakeHash("31"), HeadingPath: []string{},
 		Locator: document.EvidenceLocatorV1{
@@ -640,7 +646,7 @@ func TestProcessingMetadataRejectsInvalidLocatorBeforeInsert(t *testing.T) {
 			Start: 1, End: 1,
 		},
 	}
-	require.Error(t, validateMetadataRenditionUnit(value))
+	require.Error(t, processingstore.ValidateMetadataRenditionUnit(value))
 }
 
 func TestProcessingMetadataRejectsUnknownCapturedPolicyBeforeInsert(t *testing.T) {
@@ -648,8 +654,8 @@ func TestProcessingMetadataRejectsUnknownCapturedPolicyBeforeInsert(t *testing.T
 	s, _ := newRenditionCatalogFixture(t)
 	build := catalogRenditionBuild(s, catalogProcessingProfile(t, false))
 	policy := jsontext.Value(`{"roles":[{"max_count":1,"min_count":0,"role":"unknown"}],"version":1}`)
-	value := metadataRenditionBuild{
-		Type: metadataRenditionBuildType, ID: build.ID, VaultID: build.VaultID,
+	value := processingstore.MetadataRenditionBuild{
+		Type: processingstore.MetadataRenditionBuildType, ID: build.ID, VaultID: build.VaultID,
 		SourceSHA256:                      build.SourceSHA256,
 		RenditionRequestFingerprint:       build.RenditionRequestFingerprint,
 		EvidenceLexicalFingerprint:        build.EvidenceLexicalFingerprint,
@@ -659,7 +665,7 @@ func TestProcessingMetadataRejectsUnknownCapturedPolicyBeforeInsert(t *testing.T
 		RenditionChecksum: build.RenditionChecksum, MarkdownChecksum: build.MarkdownChecksum,
 		Completeness: build.Completeness, Warnings: build.Warnings, CompletedAt: build.CompletedAt,
 	}
-	require.Error(t, validateMetadataRenditionBuild(value))
+	require.Error(t, processingstore.ValidateMetadataRenditionBuild(value))
 }
 
 func TestRenditionCatalogInsertOrReuseRejectsImmutableConflicts(t *testing.T) {
@@ -680,7 +686,7 @@ func TestRenditionCatalogInsertOrReuseRejectsImmutableConflicts(t *testing.T) {
 	err := s.StageRenditionBuild(t.Context(), conflictingBuild)
 	require.ErrorContains(t, err, "different immutable")
 
-	attachment := RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
 		BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z",
 	}
@@ -705,7 +711,7 @@ func TestRenditionCatalogInsertOrReuseRejectsImmutableConflicts(t *testing.T) {
 	require.ErrorContains(t, err, "different immutable")
 
 	var providerOperationID string
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT provider_operation_id FROM rendition_builds WHERE build_id = ?`, build.ID,
 	).Scan(&providerOperationID))
 	assert.Equal(t, build.ProviderOperationID, providerOperationID)
@@ -718,9 +724,9 @@ func TestRenditionCatalogExactRetryCanonicalizesEmptyBuildCollections(t *testing
 	build.CapturedArtifactPolicy = jsontext.Value(`{"roles":[],"version":1}`)
 	build.CapturedArtifactPolicyFingerprint = testSHA256(build.CapturedArtifactPolicy)
 	build.DeclaredArtifactCount = 0
-	build.Artifacts = []RenditionArtifactRecord{}
-	build.Units = []RenditionUnitRecord{}
-	build.LexicalSegments = []RenditionLexicalSegmentRecord{}
+	build.Artifacts = []processingstore.RenditionArtifactRecord{}
+	build.Units = []processingstore.RenditionUnitRecord{}
+	build.LexicalSegments = []processingstore.RenditionLexicalSegmentRecord{}
 
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build),
@@ -733,7 +739,7 @@ func TestRenditionCatalogFailedReplacementKeepsOldHead(t *testing.T) {
 	profile := catalogProcessingProfile(t, false)
 	oldBuild := catalogRenditionBuild(s, profile)
 	require.NoError(t, s.StageRenditionBuild(t.Context(), oldBuild))
-	oldAttachment := RenditionAttachmentRecord{
+	oldAttachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
 		BuildID: oldBuild.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z",
 	}
@@ -750,11 +756,11 @@ func TestRenditionCatalogFailedReplacementKeepsOldHead(t *testing.T) {
 	replacement.ProviderOperationID = "synthetic-operation-replacement"
 	replacement.CompletedAt = "2026-08-22T11:00:00.000000000Z"
 	require.NoError(t, s.StageRenditionBuild(t.Context(), replacement))
-	newAttachment := RenditionAttachmentRecord{
+	newAttachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentSecond, VaultID: s.VaultID(), ContentVersionID: versions[0],
 		BuildID: replacement.ID, Profile: profile, AttachedAt: "2026-08-22T11:01:00.000000000Z",
 	}
-	mustExec(t, s.db, `CREATE TRIGGER synthetic_reject_rendition_head_update
+	mustExec(t, s.DB, `CREATE TRIGGER synthetic_reject_rendition_head_update
 		BEFORE UPDATE ON rendition_heads BEGIN
 			SELECT RAISE(ABORT, 'synthetic head publication failure');
 		END`)
@@ -777,12 +783,12 @@ func newRenditionCatalogFixture(t *testing.T) (*Store, []string) {
 }
 
 func publishRenditionForTest(
-	tb testing.TB, s *Store, attachment RenditionAttachmentRecord, publishedAt, generationID string,
+	tb testing.TB, s *Store, attachment processingstore.RenditionAttachmentRecord, publishedAt, generationID string,
 ) error {
 	tb.Helper()
 	generation, err := s.StageLexicalGeneration(tb.Context(), generationID)
 	require.NoError(tb, err)
-	return s.PublishRenditionAndLexicalHeads(tb.Context(), attachment, RenditionHeadRecord{
+	return s.PublishRenditionAndLexicalHeads(tb.Context(), attachment, corestore.RenditionHeadRecord{
 		ContentVersionID:             attachment.ContentVersionID,
 		ProcessingProfileFingerprint: attachment.Profile.Fingerprint,
 		AttachmentID:                 attachment.ID,
@@ -793,43 +799,43 @@ func publishRenditionForTest(
 // publishCatalogHead stages the synthetic build and publishes it as one
 // version's rendition and lexical head.
 func publishCatalogHead(
-	t *testing.T, s *Store, versionID string, profile ProcessingProfileRecord, generationID string,
-) (RenditionBuildRecord, LexicalGeneration) {
+	t *testing.T, s *Store, versionID string, profile processingstore.ProcessingProfileRecord, generationID string,
+) (processingstore.RenditionBuildRecord, processingstore.LexicalGeneration) {
 	t.Helper()
 	build := catalogRenditionBuild(s, profile)
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-	attachment := RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versionID,
-		BuildID: build.ID, Profile: profile, AttachedAt: nowRFC3339(),
+		BuildID: build.ID, Profile: profile, AttachedAt: corestore.NowRFC3339(),
 	}
-	require.NoError(t, publishRenditionForTest(t, s, attachment, nowRFC3339(), generationID))
+	require.NoError(t, publishRenditionForTest(t, s, attachment, corestore.NowRFC3339(), generationID))
 	generation, err := s.ActiveLexicalGeneration(t.Context())
 	require.NoError(t, err)
 	return build, generation
 }
 
 func publishAttachmentForTest(
-	t *testing.T, s *Store, attachment RenditionAttachmentRecord,
+	t *testing.T, s *Store, attachment processingstore.RenditionAttachmentRecord,
 ) error {
 	t.Helper()
 	return publishRenditionForTest(
-		t, s, attachment, nowRFC3339(), lexicalReplacementGenerationIDForTest(t, s),
+		t, s, attachment, corestore.NowRFC3339(), lexicalReplacementGenerationIDForTest(t, s),
 	)
 }
 
 func lexicalReplacementGenerationIDForTest(t *testing.T, s *Store) string {
 	t.Helper()
 	var generationID string
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-		rows, err := readCatalogLexicalManifestRowsTx(t.Context(), tx, "")
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+		rows, err := photostore.ReadCatalogLexicalManifestRowsTx(t.Context(), tx, "")
 		if err != nil {
 			return err
 		}
-		buildIDs, err := lexicalCatalogBuildIDsTx(t.Context(), tx)
+		buildIDs, err := querystore.LexicalCatalogBuildIDsTx(t.Context(), tx)
 		if err != nil {
 			return err
 		}
-		generationID = lexicalReplacementGenerationID(rows, buildIDs)
+		generationID = querystore.LexicalReplacementGenerationID(rows, buildIDs)
 		return nil
 	}))
 	return generationID
@@ -845,7 +851,7 @@ func seedRenditionCatalogVersions(tb testing.TB, s *Store) []string {
 
 func seedRenditionCatalogArtifactBlobs(tb testing.TB, s *Store) {
 	tb.Helper()
-	require.NoError(tb, s.withStorageTx(tb.Context(), func(tx *sql.Tx) error {
+	require.NoError(tb, s.WithStorageTx(tb.Context(), func(tx *sql.Tx) error {
 		if err := s.EnsureBlobTx(tb.Context(), tx, catalogEvidenceBlobHash, int64(len(catalogBlobContents[catalogEvidenceBlobHash]))); err != nil {
 			return err
 		}
@@ -853,14 +859,14 @@ func seedRenditionCatalogArtifactBlobs(tb testing.TB, s *Store) {
 	}))
 }
 
-func catalogProcessingProfile(tb testing.TB, withEmbedding bool) ProcessingProfileRecord {
+func catalogProcessingProfile(tb testing.TB, withEmbedding bool) processingstore.ProcessingProfileRecord {
 	tb.Helper()
 	return catalogProcessingProfileWith(tb, withEmbedding, nil)
 }
 
 func catalogProcessingProfileWith(
 	tb testing.TB, withEmbedding bool, mutate func(*document.ProcessingProfileV1),
-) ProcessingProfileRecord {
+) processingstore.ProcessingProfileRecord {
 	tb.Helper()
 	profile := document.ProcessingProfileV1{
 		ContractVersion: document.ProcessingProfileContractV1,
@@ -903,7 +909,7 @@ func catalogProcessingProfileWith(
 	}
 	canonical, fingerprints, err := document.CanonicalProfile(profile)
 	require.NoError(tb, err)
-	return ProcessingProfileRecord{
+	return processingstore.ProcessingProfileRecord{
 		Fingerprint: fingerprints.Profile, CanonicalProfile: jsontext.Value(canonical),
 		RenditionRequestFingerprint:    fingerprints.RenditionRequest,
 		EvidenceLexicalFingerprint:     fingerprints.EvidenceLexical,
@@ -915,9 +921,9 @@ func catalogProcessingProfileWith(
 	}
 }
 
-func catalogRenditionBuild(s *Store, profile ProcessingProfileRecord) RenditionBuildRecord {
+func catalogRenditionBuild(s *Store, profile processingstore.ProcessingProfileRecord) processingstore.RenditionBuildRecord {
 	policy := jsontext.Value(catalogCapturedPolicy)
-	return RenditionBuildRecord{
+	return processingstore.RenditionBuildRecord{
 		ID: catalogBuildID, VaultID: s.VaultID(), SourceSHA256: catalogSourceHash,
 		RenditionRequestFingerprint:       profile.RenditionRequestFingerprint,
 		EvidenceLexicalFingerprint:        profile.EvidenceLexicalFingerprint,
@@ -928,33 +934,33 @@ func catalogRenditionBuild(s *Store, profile ProcessingProfileRecord) RenditionB
 		MarkdownChecksum: catalogMarkdownBlobHash, Completeness: document.EvidenceComplete,
 		Warnings: []string{"synthetic warning"}, CompletedAt: "2026-08-22T09:00:00.000000000Z",
 		DeclaredArtifactCount: 2,
-		Artifacts: []RenditionArtifactRecord{
+		Artifacts: []processingstore.RenditionArtifactRecord{
 			{ID: "artifact_" + fakeHash("21"), Role: "normalized_evidence", BlobHash: catalogEvidenceBlobHash,
-				Size: int64(len(catalogBlobContents[catalogEvidenceBlobHash])), Checksum: catalogEvidenceBlobHash, State: RenditionArtifactVerified},
+				Size: int64(len(catalogBlobContents[catalogEvidenceBlobHash])), Checksum: catalogEvidenceBlobHash, State: processingstore.RenditionArtifactVerified},
 			{ID: "artifact_" + fakeHash("22"), Role: "sanitized_markdown", BlobHash: catalogMarkdownBlobHash,
-				Size: int64(len(catalogBlobContents[catalogMarkdownBlobHash])), Checksum: catalogMarkdownBlobHash, State: RenditionArtifactVerified},
+				Size: int64(len(catalogBlobContents[catalogMarkdownBlobHash])), Checksum: catalogMarkdownBlobHash, State: processingstore.RenditionArtifactVerified},
 		},
-		Units: []RenditionUnitRecord{{
+		Units: []processingstore.RenditionUnitRecord{{
 			ID: "rendition_unit_" + fakeHash("31"), EvidenceUnitID: "unit_" + fakeHash("32"),
 			Order: 0, Checksum: fakeHash("31"), HeadingPath: []string{"Synthetic report"},
 			Locator: document.EvidenceLocatorV1{Kind: document.EvidenceLocatorPage,
 				IndexOrigin: document.EvidenceIndexOriginOne, Start: 1, End: 1},
 		}},
-		LexicalSegments: []RenditionLexicalSegmentRecord{{
+		LexicalSegments: []processingstore.RenditionLexicalSegmentRecord{{
 			ID: "lexical_segment_" + fakeHash("41"), UnitID: "rendition_unit_" + fakeHash("31"),
 			Order: 0, CharStart: 0, CharEnd: 16, Checksum: fakeHash("41"), Text: "Synthetic report",
 		}},
 	}
 }
 
-func cloneCatalogBuild(build RenditionBuildRecord) RenditionBuildRecord {
+func cloneCatalogBuild(build processingstore.RenditionBuildRecord) processingstore.RenditionBuildRecord {
 	clone := build
 	clone.CapturedArtifactPolicy = append(jsontext.Value(nil), build.CapturedArtifactPolicy...)
 	clone.ProviderReceipt = append(jsontext.Value(nil), build.ProviderReceipt...)
 	clone.Warnings = append([]string(nil), build.Warnings...)
-	clone.Artifacts = append([]RenditionArtifactRecord(nil), build.Artifacts...)
-	clone.Units = append([]RenditionUnitRecord(nil), build.Units...)
-	clone.LexicalSegments = append([]RenditionLexicalSegmentRecord(nil), build.LexicalSegments...)
+	clone.Artifacts = append([]processingstore.RenditionArtifactRecord(nil), build.Artifacts...)
+	clone.Units = append([]processingstore.RenditionUnitRecord(nil), build.Units...)
+	clone.LexicalSegments = append([]processingstore.RenditionLexicalSegmentRecord(nil), build.LexicalSegments...)
 	for index := range clone.Units {
 		clone.Units[index].HeadingPath = append([]string(nil), build.Units[index].HeadingPath...)
 	}

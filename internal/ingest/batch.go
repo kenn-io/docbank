@@ -7,7 +7,8 @@ import (
 	"sync"
 
 	"go.kenn.io/docbank/internal/blob"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 var openBatchSource = blob.OpenNoFollow
@@ -15,7 +16,7 @@ var openBatchSource = blob.OpenNoFollow
 type pendingLocalFile struct {
 	parent               *ingestDirectory
 	openPath, sourcePath string
-	replacement          *store.Node // nil for ordinary imports; ID zero for an absent target.
+	replacement          *corestore.Node // nil for ordinary imports; ID zero for an absent target.
 	content              localFileContent
 	err                  error
 }
@@ -52,7 +53,7 @@ func (files *filesystemIngest) flush(
 			return err
 		}
 		var added bool
-		var resolution store.IngestDirectoryResolution
+		var resolution photostore.IngestDirectoryResolution
 		err := file.err
 		if err == nil {
 			if file.replacement != nil {
@@ -90,7 +91,7 @@ func prepareBatch(pending []pendingLocalFile, prepare func(int) (localFileConten
 	workers.Wait()
 	// Publication order can differ from input order. An earlier duplicate may
 	// need a later writer's verified receipt even if its source changed afterward.
-	created := make(map[string]store.BlobPhysical, len(pending))
+	created := make(map[string]corestore.BlobPhysical, len(pending))
 	for _, file := range pending {
 		if file.content.physical.Created && (file.err == nil || errors.Is(file.err, ErrSourceChanged)) {
 			created[file.content.hash] = file.content.physical

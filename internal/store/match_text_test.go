@@ -15,7 +15,12 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/kit/search/textmatch/textmatchtest"
@@ -45,8 +50,8 @@ func checkMatchExamplesInDocuments(t *testing.T, newStore func(*testing.T) *Stor
 		named = append(named, node.ID)
 		body := fmt.Sprintf("body-%03d.bin", i)
 		node = mustFile(t, s, s.RootID(), body, testSHA256([]byte(body)), 1, "text/plain")
-		require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: node.BlobHash,
-			Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: example.Text}))
+		require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{BlobHash: node.BlobHash,
+			Extractor: "synthetic", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: example.Text}))
 		bodies = append(bodies, node.ID)
 	}
 	for i, example := range textmatchtest.Examples() {
@@ -79,9 +84,9 @@ func checkMatchExamplesInPeople(t *testing.T, newStore func(*testing.T) *Store) 
 		if outsideWordSearch(example, true) {
 			continue
 		}
-		people, _, err := s.PeopleByDisplayName(t.Context(), example.Query, "", "", 250, false, PeopleSearchOptions{})
+		people, _, err := s.PeopleByDisplayName(t.Context(), example.Query, "", "", 250, false, peoplestore.PeopleSearchOptions{})
 		require.NoError(t, err)
-		found := slices.ContainsFunc(people, func(person PersonSearchResult) bool { return person.PersonID == ids[i] })
+		found := slices.ContainsFunc(people, func(person peoplestore.PersonSearchResult) bool { return person.PersonID == ids[i] })
 		assert.Equal(t, example.Match, found, "%+q in %+q", example.Query, example.Text)
 	}
 }
@@ -96,11 +101,11 @@ func checkPersonNamesWithNULMatchExactly(t *testing.T, newStore func(*testing.T)
 	for query, want := range map[string]int{
 		"zoë": 1, "müller": 1, "zoë\x00mü": 1, "zoe": 0, "muller": 0, "zoe\x00mu": 0,
 	} {
-		people, _, err := s.PeopleByDisplayName(t.Context(), query, "", "", 10, false, PeopleSearchOptions{})
+		people, _, err := s.PeopleByDisplayName(t.Context(), query, "", "", 10, false, peoplestore.PeopleSearchOptions{})
 		require.NoError(t, err)
 		assert.Len(t, people, want, "%+q", query)
 	}
-	resolver := queryResolver{q: s.db, postgres: s.postgresSchema != ""}
+	resolver := querystore.QueryResolver{Q: s.DB, Postgres: s.PostgresSchema != ""}
 	ref, err := resolver.Resolve(t.Context(), query.ReferencePerson, "ZOË\x00MÜLLER", false)
 	require.NoError(t, err)
 	assert.Equal(t, person.PersonID, ref.Dependency.ID)
@@ -120,7 +125,7 @@ func checkPersonFilterFollowsMatchRule(t *testing.T, newStore func(*testing.T) *
 	}
 	anna, plain, accented := create("Anna Müller"), create("Rene"), create("René")
 	resolve := func(name string) (string, error) {
-		ref, err := queryResolver{q: s.db, postgres: s.postgresSchema != ""}.Resolve(t.Context(), query.ReferencePerson, name, false)
+		ref, err := querystore.QueryResolver{Q: s.DB, Postgres: s.PostgresSchema != ""}.Resolve(t.Context(), query.ReferencePerson, name, false)
 		return ref.Dependency.ID, err
 	}
 	for name, want := range map[string]string{
@@ -143,11 +148,11 @@ func TestSearchExcerptsShowOriginalLetters(t *testing.T) {
 	s := newTestStore(t)
 	node := mustFile(t, s, s.RootID(), "Übersicht.txt", testSHA256([]byte("excerpt")), 1, "text/plain")
 	record := func(version int64, text string) {
-		require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: node.BlobHash,
-			Extractor: "synthetic", ExtractorVersion: version, Status: ExtractionOK, Text: text}))
+		require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{BlobHash: node.BlobHash,
+			Extractor: "synthetic", ExtractorVersion: version, Status: processingstore.ExtractionOK, Text: text}))
 	}
 	excerpt := func(query string) string {
-		hits, _, err := s.SearchExplainedLexicalCandidates(t.Context(), query, 10, SearchOptions{}, true)
+		hits, _, err := s.SearchExplainedLexicalCandidates(t.Context(), query, 10, querystore.SearchOptions{}, true)
 		require.NoError(t, err)
 		if len(hits) == 0 {
 			return ""
@@ -177,7 +182,7 @@ func TestSearchExcerptsShowOriginalLetters(t *testing.T) {
 	assert.Zero(t, found("rehor"))
 	for _, table := range []string{"content_fts", "nodes_fts", "rendition_lexical_fts"} {
 		// rank=0 checks the index against itself; the stored text keeps its accents.
-		mustExec(t, s.db, `INSERT INTO `+table+`(`+table+`,rank) VALUES('integrity-check',0)`)
+		mustExec(t, s.DB, `INSERT INTO `+table+`(`+table+`,rank) VALUES('integrity-check',0)`)
 	}
 }
 
@@ -194,15 +199,15 @@ func TestSearchExcerptsFindTheWordAfterMarkedLetters(t *testing.T) {
 			s := newTestStore(t)
 			text := strings.Repeat(word+" ", 40) + "zebra" + strings.Repeat(" filler", 40)
 			excerpt := func() string {
-				hits, _, err := s.SearchExplainedLexicalCandidates(t.Context(), "zebra", 10, SearchOptions{}, true)
+				hits, _, err := s.SearchExplainedLexicalCandidates(t.Context(), "zebra", 10, querystore.SearchOptions{}, true)
 				require.NoError(t, err)
 				require.Len(t, hits, 1)
 				return hits[0].Excerpt
 			}
 
 			node := mustFile(t, s, s.RootID(), "extracted.txt", testSHA256([]byte("extracted")), 1, "text/plain")
-			require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: node.BlobHash,
-				Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: text}))
+			require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{BlobHash: node.BlobHash,
+				Extractor: "synthetic", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: text}))
 			assert.Contains(t, excerpt(), "zebra", "extracted text")
 
 			// A published rendition replaces extracted text in search.
@@ -214,7 +219,7 @@ func TestSearchExcerptsFindTheWordAfterMarkedLetters(t *testing.T) {
 }
 
 // publishRenditionText publishes a searchable rendition of a new PDF.
-func publishRenditionText(t *testing.T, s *Store, text string) Node {
+func publishRenditionText(t *testing.T, s *Store, text string) corestore.Node {
 	t.Helper()
 	seedRenditionCatalogVersions(t, s)
 	node, err := s.CreateFile(t.Context(), s.RootID(), "rendition.pdf", catalogSourceHash, 20, "application/pdf")
@@ -224,9 +229,9 @@ func publishRenditionText(t *testing.T, s *Store, text string) Node {
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
 	generation, err := s.StageLexicalGeneration(t.Context(), hashVectorIndexTest("marked-letters"))
 	require.NoError(t, err)
-	attachment := RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(),
+	attachment := processingstore.RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(),
 		ContentVersionID: node.CurrentVersionID, BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(t.Context(), attachment, RenditionHeadRecord{
+	require.NoError(t, s.PublishRenditionAndLexicalHeads(t.Context(), attachment, corestore.RenditionHeadRecord{
 		ContentVersionID: node.CurrentVersionID, ProcessingProfileFingerprint: profile.Fingerprint,
 		AttachmentID: attachment.ID, PublishedAt: embeddingCatalogTime}, generation.ID))
 	return node
@@ -246,11 +251,11 @@ func TestSearchKeepsTheRulesMarks(t *testing.T) {
 				s := newTestStoreWithDriver(t, dc.driver)
 				named := mustFile(t, s, s.RootID(), tc.word+".txt", testSHA256([]byte("named")), 1, "text/plain")
 				body := mustFile(t, s, s.RootID(), "body.bin", testSHA256([]byte("body")), 1, "text/plain")
-				require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: body.BlobHash,
-					Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: tc.word}))
+				require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{BlobHash: body.BlobHash,
+					Extractor: "synthetic", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: tc.word}))
 
 				authored := albumAsset(t, s, "one.jpg")
-				_, err := editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: authored.Files[0].ID,
+				_, err := editPhotoAuthored(t.Context(), s, []photostore.PhotoAuthoredTarget{{FileID: authored.Files[0].ID,
 					Revision: authored.Files[0].Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("Frau Müller " + tc.word)}}})
 				require.NoError(t, err)
 				tagged := albumAsset(t, s, "two.jpg")
@@ -278,7 +283,7 @@ func TestSearchKeepsTheRulesMarks(t *testing.T) {
 				assert.Empty(t, documents(tc.other), "name and extracted text")
 
 				photos := func(query string) []string {
-					page := mustBrowse(t, s, PhotoBrowseRequest{Query: snapshotTestQuery(t,
+					page := mustBrowse(t, s, photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t,
 						`{"syntax":"simple","text":"`+query+`","sort":{"field":"name","direction":"asc"}}`)}, nil)
 					ids := []string{}
 					for _, item := range page.Items {
@@ -313,8 +318,8 @@ func TestUpgradeFromSchemaV53FoldsExistingText(t *testing.T) {
 			named := createReleasedFixtureFile(t, legacy, "Straße.txt", testSHA256([]byte("named")), 1, "text/plain")
 			body := createReleasedFixtureFile(t, legacy, "body.bin", testSHA256([]byte("body")), 1, "text/plain")
 			mustExec(t, db, `INSERT INTO extracted_text(blob_hash,extractor,extractor_version,status,attempts,text,extracted_at)
-				VALUES(?,?,?,'ok',1,'ОТЧЁТ',?)`, body.BlobHash, legacyPlainTextExtractor, legacyPlainTextExtractorVersion,
-				nowRFC3339())
+				VALUES(?,?,?,'ok',1,'ОТЧЁТ',?)`, body.BlobHash, processingstore.LegacyPlainTextExtractor, processingstore.LegacyPlainTextExtractorVersion,
+				corestore.NowRFC3339())
 			mustExec(t, db, `INSERT INTO content_fts(rowid,blob_hash,extractor,text)
 				SELECT rowid,blob_hash,extractor,text FROM extracted_text WHERE blob_hash=?`, body.BlobHash)
 			require.NoError(t, db.Close())

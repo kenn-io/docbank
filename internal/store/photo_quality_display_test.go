@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestPhotoQualityScalarBounds(t *testing.T) {
@@ -78,7 +80,7 @@ func TestPhotoQualityPendingDisplayOwnership(t *testing.T) {
 			{`{"syntax":"advanced","text":"focus_min:0"}`, ready},
 		} {
 			value := snapshotTestQuery(t, tc.query)
-			snapshot, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+			snapshot, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value})
 			require.NoError(t, err)
 			var documentIDs []int64
 			for _, row := range snapshot.Rows {
@@ -107,12 +109,12 @@ func TestPhotoQualityFiltersFollowMetadataVersion(t *testing.T) {
 	detachEnrolledImage(t, s, raw)
 	jpeg := browsePhotoNode(t, s, "quality.jpg", browseHash("quality-jpeg"), "image/jpeg")
 	jpegAsset := mustAssetOf(t, s, jpeg.ID)
-	mustDetach(t, s, jpegAsset.ID, jpegAsset.Revision, jpegAsset.Files[0].ID, PhotoDetachOptions{})
-	asset := mustPromote(t, s, raw.ID, nil, PhotoRoleRAW, "")
-	asset = mustAttach(t, s, asset.ID, asset.Revision, jpeg.ID, PhotoRoleImage, nil)
+	mustDetach(t, s, jpegAsset.ID, jpegAsset.Revision, jpegAsset.Files[0].ID, photostore.PhotoDetachOptions{})
+	asset := mustPromote(t, s, raw.ID, nil, photostore.PhotoRoleRAW, "")
+	asset = mustAttach(t, s, asset.ID, asset.Revision, jpeg.ID, photostore.PhotoRoleImage, nil)
 	require.NoError(t, s.PublishPhotoQualitySignals(ctx, qualityTarget(raw), document.PhotoQualitySignals{Focus: 0.8}, ""))
-	mustSetDisplay(t, s, asset.ID, asset.Revision, new(fileByRole(asset.Files, PhotoRoleImage).ID))
-	snapshot, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: snapshotTestQuery(t, `{"filters":{"focus_min":"0.7"}}`)})
+	mustSetDisplay(t, s, asset.ID, asset.Revision, new(fileByRole(asset.Files, photostore.PhotoRoleImage).ID))
+	snapshot, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: snapshotTestQuery(t, `{"filters":{"focus_min":"0.7"}}`)})
 	require.NoError(t, err)
 	require.Len(t, snapshot.Rows, 1)
 	require.Equal(t, raw.ID, snapshot.Rows[0].NodeID)
@@ -121,7 +123,7 @@ func TestPhotoQualityFiltersFollowMetadataVersion(t *testing.T) {
 	require.Len(t, page.Items, 1)
 	require.Equal(t, asset.ID, page.Items[0].AssetID)
 	require.Equal(t, jpeg.ID, page.Items[0].NodeID)
-	snapshot, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: snapshotTestQuery(t, `{"filters":{"unevaluated":true}}`)})
+	snapshot, err = s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: snapshotTestQuery(t, `{"filters":{"unevaluated":true}}`)})
 	require.NoError(t, err)
 	require.Len(t, snapshot.Rows, 1)
 	require.Equal(t, jpeg.ID, snapshot.Rows[0].NodeID)
@@ -155,9 +157,9 @@ func TestPhotoQualityRejectsInvalidStoredRows(t *testing.T) {
 			t.Parallel()
 			s := newTestStore(t)
 			node := browsePhotoNode(t, s, "stored.jpg", browseHash("stored-quality"), "image/jpeg")
-			mustExec(t, s.db, `INSERT INTO photo_quality_signals(content_version_id,evaluator_fingerprint,state,`+
-				photoQualityColumns+`) VALUES(?,?,`+row+`)`, node.CurrentVersionID, fingerprints.Evaluator)
-			_, err = s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`)}, nil)
+			mustExec(t, s.DB, `INSERT INTO photo_quality_signals(content_version_id,evaluator_fingerprint,state,`+
+				photostore.PhotoQualityColumns+`) VALUES(?,?,`+row+`)`, node.CurrentVersionID, fingerprints.Evaluator)
+			_, err = s.ListPhotoAssets(t.Context(), photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`)}, nil)
 			require.ErrorContains(t, err, "invalid photo quality state")
 		})
 	}

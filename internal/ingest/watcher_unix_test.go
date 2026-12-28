@@ -18,8 +18,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestWatchSourcePresenceSymlinkEvidence(t *testing.T) {
@@ -37,7 +38,7 @@ func TestWatchSourcePresenceSymlinkEvidence(t *testing.T) {
 		require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(source, filepath.FromSlash(ref))))
 		w = mustWatcher(t, ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 		require.NoError(t, w.scan(t.Context(), openWatcherRoot(t, w)))
-		fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), store.ProcessingSourceFenceRequest{Filters: &store.SearchOptions{SourcePresent: true}})
+		fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{Filters: &querystore.SearchOptions{SourcePresent: true}})
 		require.NoError(t, err)
 		want := 0
 		if ancestor {
@@ -75,7 +76,7 @@ func TestWatcherDoesNotFollowSwappedDirectoryAncestor(t *testing.T) {
 	assert.True(t, swapped)
 	assert.Empty(t, watcher.observations)
 	_, err := ing.Store.NodeByPath(t.Context(), "/inbox/outside.txt")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestWatcherAliasCheckPrunesUnreadableExcludedDirectory(t *testing.T) {
@@ -263,7 +264,7 @@ func TestWatcherRetriesFileDeniedAtImport(t *testing.T) {
 	require.ErrorContains(t, watcher.scan(t.Context(), root), `can't open the file "blocked.md"`)
 	mustNodeAt(t, ing.Store, "/archive/later.md")
 	_, err := ing.Store.NodeByPath(t.Context(), "/archive/blocked.md")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	watcher.observeFile = nil
 	require.NoError(t, os.Chmod(blocked, 0o600))
@@ -282,7 +283,7 @@ func TestWatcherFileAccessLostAfterObservation(t *testing.T) {
 		watcher := mustWatcher(t, newTestIngester(t), t.TempDir(), config.WatchConfig{
 			Name: "access", Source: source, Destination: "/archive", SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
 		}, runTestMutation, slog.New(slog.DiscardHandler))
-		watcher.AfterImport = func(_ context.Context, node store.Node) error {
+		watcher.AfterImport = func(_ context.Context, node corestore.Node) error {
 			return os.Chmod(blocked, 0)
 		}
 		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
@@ -309,7 +310,7 @@ func TestWatcherHeldFolderRefusalFailsAfterAdmissionDrains(t *testing.T) {
 			Name: "access", Source: source, Destination: "/archive", ScanInterval: config.Duration(time.Second),
 		}, runTestMutation, slog.New(slog.DiscardHandler))
 		fail := true
-		watcher.AfterImport = func(context.Context, store.Node) error {
+		watcher.AfterImport = func(context.Context, corestore.Node) error {
 			if fail {
 				return errors.New("queue unavailable")
 			}

@@ -24,7 +24,7 @@ import (
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func publicationArguments(f reviewedBatesFixture) map[string]any {
@@ -64,7 +64,7 @@ func TestPublishNumberedPDFRefusesUnboundReplies(t *testing.T) {
 				request, err := f.numbered.PlanRequest(uuid.MustParse(testBatesSnapshotID))
 				require.NoError(t, err)
 				request.RecipeSHA256 = digest
-				requestDigest, err := store.BatesRequestDigest(request)
+				requestDigest, err := productionstore.BatesRequestDigest(request)
 				require.NoError(t, err)
 				changed.receipt.Recipe, changed.receipt.RecipeSHA256 = encoded, digest
 				changed.receipt.Allocation.RecipeSHA256 = digest

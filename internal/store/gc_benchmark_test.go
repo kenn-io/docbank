@@ -18,7 +18,7 @@ func BenchmarkDeleteBlobRows(b *testing.B) {
 			s, err := Open(ctx, filepath.Join(b.TempDir(), "docbank.db"))
 			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
-			conn, err := s.writeDB.Conn(ctx)
+			conn, err := s.WriteDB.Conn(ctx)
 			require.NoError(b, err)
 			defer func() { _ = conn.Close() }()
 			mustExec(b, conn, `PRAGMA foreign_keys=OFF`)
@@ -45,7 +45,7 @@ func BenchmarkDeleteBlobRows(b *testing.B) {
 			}
 			for b.Loop() {
 				b.StopTimer()
-				tx, err := s.writeDB.BeginTx(ctx, nil)
+				tx, err := s.WriteDB.BeginTx(ctx, nil)
 				require.NoError(b, err)
 				for _, hash := range hashes {
 					mustExec(b, tx, `INSERT INTO blobs(hash, size, created_at) VALUES(?, 1, '2026-01-01T00:00:00Z')`, hash)

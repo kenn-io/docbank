@@ -13,9 +13,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
-	"go.kenn.io/docbank/internal/store"
 )
 
 var (
@@ -103,7 +103,7 @@ func runGet(cmd *cobra.Command, rawSelector, rawOutput string) (retErr error) {
 		return err
 	}
 	if node.Kind != "file" {
-		return fmt.Errorf("%q: %w", rawSelector, store.ErrNotFile)
+		return fmt.Errorf("%q: %w", rawSelector, corestore.ErrNotFile)
 	}
 	stream, err := c.VersionContent(cmd.Context(), node.CurrentVersionID)
 	if err != nil {

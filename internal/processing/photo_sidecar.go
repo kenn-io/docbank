@@ -13,8 +13,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -520,7 +520,7 @@ func readPhotoSidecar(ctx context.Context, data []byte, mode photoSidecarReadMod
 		result.Keywords[i] = name
 	}
 	result.Keywords = vaultrecord.PhotoXMPKeywords(result.Keywords)
-	result.refusal = errors.Join(result.refusal, store.ValidatePhotoXMPKeywords(result.Keywords))
+	result.refusal = errors.Join(result.refusal, photostore.ValidatePhotoXMPKeywords(result.Keywords))
 	if err := vaultrecord.ValidatePhotoAuthoredValues(result.PhotoAuthored); err != nil {
 		result.refusal = err
 		result.PhotoAuthored = result.extracted

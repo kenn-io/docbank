@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func checkResolveRenditionTextReportsExactFailedAttempts(t *testing.T, open func(*testing.T) *Store) {
@@ -22,16 +24,16 @@ func checkResolveRenditionTextReportsExactFailedAttempts(t *testing.T, open func
 			profile := catalogProcessingProfile(t, false)
 			node := mustFile(t, s, s.RootID(), "failed-source.pdf", catalogSourceHash, 20, "application/pdf")
 			collectionCoverageFail(t, s, node, profile, operator)
-			binding := RenditionTextBinding{NodeID: node.ID, NodeRevision: node.Revision,
+			binding := processingstore.RenditionTextBinding{NodeID: node.ID, NodeRevision: node.Revision,
 				ContentVersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash,
 				SourceSize: node.Size, ProfileFingerprint: profile.Fingerprint}
 			_, err := s.ResolveRenditionText(t.Context(), binding)
-			require.ErrorIs(t, err, ErrRenditionTextFailed)
+			require.ErrorIs(t, err, processingstore.ErrRenditionTextFailed)
 
 			otherProfile := binding
 			otherProfile.ProfileFingerprint = catalogProcessingProfile(t, true).Fingerprint
 			_, err = s.ResolveRenditionText(t.Context(), otherProfile)
-			require.ErrorIs(t, err, ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 
 			collectionCoveragePublish(t, s, node, profile, "complete")
 			_, err = s.ResolveRenditionText(t.Context(), binding)
@@ -40,7 +42,7 @@ func checkResolveRenditionTextReportsExactFailedAttempts(t *testing.T, open func
 			replaced, version := mustReplace(t, s, node.ID, node.Revision, node.BlobHash, node.Size, node.MimeType)
 			binding.NodeRevision, binding.ContentVersionID = replaced.Revision, version.ID
 			_, err = s.ResolveRenditionText(t.Context(), binding)
-			require.ErrorIs(t, err, ErrNotFound, "same bytes in a new version must not inherit the old failure")
+			require.ErrorIs(t, err, corestore.ErrNotFound, "same bytes in a new version must not inherit the old failure")
 		})
 	}
 }
@@ -53,7 +55,7 @@ func checkResolveRenditionTextBindsLiveNodeSourceHeadAndGeneration(t *testing.T,
 	profile := catalogProcessingProfile(t, false)
 	build := catalogRenditionBuild(s, profile)
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-	attachment := RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
 		BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z",
 	}
@@ -63,7 +65,7 @@ func checkResolveRenditionTextBindsLiveNodeSourceHeadAndGeneration(t *testing.T,
 	))
 	node := mustNodeAt(t, s, "/synthetic-source-a.pdf")
 
-	view, err := s.ResolveRenditionText(t.Context(), RenditionTextBinding{
+	view, err := s.ResolveRenditionText(t.Context(), processingstore.RenditionTextBinding{
 		NodeID: node.ID, NodeRevision: node.Revision, ContentVersionID: versions[0],
 		SourceSHA256: node.BlobHash, SourceSize: node.Size,
 		ProfileFingerprint: profile.Fingerprint, GenerationID: generationID,
@@ -86,7 +88,7 @@ func TestResolveRenditionTextRejectsEveryChangedAuthority(t *testing.T) {
 	profile := catalogProcessingProfile(t, false)
 	build := catalogRenditionBuild(s, profile)
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-	attachment := RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
 		BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z",
 	}
@@ -95,26 +97,32 @@ func TestResolveRenditionTextRejectsEveryChangedAuthority(t *testing.T) {
 		t, s, attachment, "2026-08-22T10:01:00.000000000Z", generationID,
 	))
 	node := mustNodeAt(t, s, "/synthetic-source-a.pdf")
-	valid := RenditionTextBinding{
+	valid := processingstore.RenditionTextBinding{
 		NodeID: node.ID, NodeRevision: node.Revision, ContentVersionID: versions[0],
 		SourceSHA256: node.BlobHash, SourceSize: node.Size,
 		ProfileFingerprint: profile.Fingerprint, GenerationID: generationID,
 		AttachmentID: attachment.ID, BuildID: build.ID,
 	}
 
-	for name, mutate := range map[string]func(*RenditionTextBinding){
-		"node revision": func(value *RenditionTextBinding) { value.NodeRevision++ },
-		"source hash":   func(value *RenditionTextBinding) { value.SourceSHA256 = testSHA256([]byte("wrong source")) },
-		"source size":   func(value *RenditionTextBinding) { value.SourceSize++ },
-		"attachment":    func(value *RenditionTextBinding) { value.AttachmentID = testSHA256([]byte("wrong attachment")) },
-		"build":         func(value *RenditionTextBinding) { value.BuildID = testSHA256([]byte("wrong build")) },
-		"generation":    func(value *RenditionTextBinding) { value.GenerationID = testSHA256([]byte("wrong generation")) },
+	for name, mutate := range map[string]func(*processingstore.RenditionTextBinding){
+		"node revision": func(value *processingstore.RenditionTextBinding) { value.NodeRevision++ },
+		"source hash": func(value *processingstore.RenditionTextBinding) {
+			value.SourceSHA256 = testSHA256([]byte("wrong source"))
+		},
+		"source size": func(value *processingstore.RenditionTextBinding) { value.SourceSize++ },
+		"attachment": func(value *processingstore.RenditionTextBinding) {
+			value.AttachmentID = testSHA256([]byte("wrong attachment"))
+		},
+		"build": func(value *processingstore.RenditionTextBinding) { value.BuildID = testSHA256([]byte("wrong build")) },
+		"generation": func(value *processingstore.RenditionTextBinding) {
+			value.GenerationID = testSHA256([]byte("wrong generation"))
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			changed := valid
 			mutate(&changed)
 			_, err := s.ResolveRenditionText(t.Context(), changed)
-			require.ErrorIs(t, err, ErrRenditionTextStale)
+			require.ErrorIs(t, err, processingstore.ErrRenditionTextStale)
 		})
 	}
 }
@@ -126,16 +134,16 @@ func TestResolveRenditionTextDoesNotTreatMissingSegmentsAsVerifiedEmptyMarkdown(
 	build := catalogRenditionBuild(s, profile)
 	build.LexicalSegments = nil
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-	attachment := RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(),
+	attachment := processingstore.RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(),
 		ContentVersionID: versions[0], BuildID: build.ID, Profile: profile,
 		AttachedAt: "2026-08-22T10:00:00.000000000Z"}
 	require.NoError(t, publishRenditionForTest(t, s, attachment,
 		"2026-08-22T10:01:00.000000000Z", testSHA256([]byte("empty-check-generation"))))
 	node := mustNodeAt(t, s, "/synthetic-source-a.pdf")
-	_, err := s.ResolveRenditionText(t.Context(), RenditionTextBinding{NodeID: node.ID,
+	_, err := s.ResolveRenditionText(t.Context(), processingstore.RenditionTextBinding{NodeID: node.ID,
 		NodeRevision: node.Revision, ContentVersionID: versions[0], SourceSHA256: node.BlobHash,
 		SourceSize: node.Size, ProfileFingerprint: profile.Fingerprint})
-	require.ErrorIs(t, err, ErrRenditionTextUnavailable)
+	require.ErrorIs(t, err, processingstore.ErrRenditionTextUnavailable)
 }
 
 func TestResolveRenditionTextIgnoresFailedPhotoDescriptions(t *testing.T) {
@@ -148,12 +156,12 @@ func TestResolveRenditionTextIgnoresFailedPhotoDescriptions(t *testing.T) {
 	grantRenditionJobConsent(t, s, request)
 	at := time.Now().UTC().Add(time.Minute)
 	_, _, claim := startPhotoDescription(t, s, request, at)
-	require.NoError(t, s.MarkRenditionJobFailed(ctx, claim, RenditionFailureTerminal, at.Add(time.Second)))
+	require.NoError(t, s.MarkRenditionJobFailed(ctx, claim, processingstore.RenditionFailureTerminal, at.Add(time.Second)))
 
-	_, err := s.ResolveRenditionText(ctx, RenditionTextBinding{NodeID: node.ID, NodeRevision: node.Revision,
+	_, err := s.ResolveRenditionText(ctx, processingstore.RenditionTextBinding{NodeID: node.ID, NodeRevision: node.Revision,
 		ContentVersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash, SourceSize: node.Size,
 		ProfileFingerprint: request.Profile.Fingerprint})
-	require.ErrorIs(t, err, ErrNotFound, "a description never produces text, so its failure is not a text failure")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "a description never produces text, so its failure is not a text failure")
 }
 
 func checkResolveRenditionTextOmissionOnlyPDF(t *testing.T, open func(*testing.T) *Store) {
@@ -168,9 +176,9 @@ func checkResolveRenditionTextOmissionOnlyPDF(t *testing.T, open func(*testing.T
 		t.Run(test.name, func(t *testing.T) {
 			s := open(t)
 			node, profile, artifactSize := seedOmissionOnlyPDF(t, s, test.corrupt)
-			view, err := s.ResolveRenditionText(t.Context(), RenditionTextBinding{NodeID: node.ID, NodeRevision: node.Revision, ContentVersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash, SourceSize: node.Size, ProfileFingerprint: profile.Fingerprint})
+			view, err := s.ResolveRenditionText(t.Context(), processingstore.RenditionTextBinding{NodeID: node.ID, NodeRevision: node.Revision, ContentVersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash, SourceSize: node.Size, ProfileFingerprint: profile.Fingerprint})
 			if test.corrupt {
-				require.ErrorIs(t, err, ErrRenditionTextUnavailable)
+				require.ErrorIs(t, err, processingstore.ErrRenditionTextUnavailable)
 				return
 			}
 			require.NoError(t, err)
@@ -181,7 +189,7 @@ func checkResolveRenditionTextOmissionOnlyPDF(t *testing.T, open func(*testing.T
 	}
 }
 
-func seedOmissionOnlyPDF(t *testing.T, s *Store, corrupt bool) (Node, ProcessingProfileRecord, int64) {
+func seedOmissionOnlyPDF(t *testing.T, s *Store, corrupt bool) (corestore.Node, processingstore.ProcessingProfileRecord, int64) {
 	t.Helper()
 	seedRenditionCatalogVersions(t, s)
 	node := mustNodeAt(t, s, "/synthetic-source-a.pdf")
@@ -201,18 +209,18 @@ func seedOmissionOnlyPDF(t *testing.T, s *Store, corrupt bool) (Node, Processing
 		empty.Markdown = append(empty.Markdown, []byte("missing text")...)
 	}
 	build.MarkdownChecksum = testSHA256(empty.Markdown)
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		return s.EnsureBlobTx(t.Context(), tx, build.MarkdownChecksum, int64(len(empty.Markdown)))
 	}))
 	for i := range build.Artifacts {
-		if build.Artifacts[i].Role == catalogArtifactSanitizedMarkdown {
+		if build.Artifacts[i].Role == processingstore.CatalogArtifactSanitizedMarkdown {
 			build.Artifacts[i].Checksum = build.MarkdownChecksum
 			build.Artifacts[i].BlobHash = build.MarkdownChecksum
 			build.Artifacts[i].Size = int64(len(empty.Markdown))
 		}
 	}
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-	attachment := RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: node.CurrentVersionID, BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z"}
+	attachment := processingstore.RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: node.CurrentVersionID, BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z"}
 	require.NoError(t, publishRenditionForTest(t, s, attachment, "2026-08-22T10:01:00.000000000Z", testSHA256([]byte("empty PDF generation"))))
 	return node, profile, int64(len(empty.Markdown))
 }
@@ -223,18 +231,18 @@ func checkEmptyPDFChunkSettlement(t *testing.T, open func(*testing.T) *Store) {
 	node, profile, _ := seedOmissionOnlyPDF(t, s, false)
 	profileFingerprint := profile.Fingerprint
 
-	coverage, err := s.ProcessingCoverage(t.Context(), ProcessingCoverageScope{ContentVersionIDs: []string{node.CurrentVersionID}, ProcessingProfileFingerprint: profileFingerprint, Bindings: []ProcessingCoverageBinding{{BindingID: "chunk"}, {BindingID: "optional"}}})
+	coverage, err := s.ProcessingCoverage(t.Context(), processingstore.ProcessingCoverageScope{ContentVersionIDs: []string{node.CurrentVersionID}, ProcessingProfileFingerprint: profileFingerprint, Bindings: []processingstore.ProcessingCoverageBinding{{BindingID: "chunk"}, {BindingID: "optional"}}})
 	require.NoError(t, err)
 	require.Equal(t, "complete", coverage.Embeddings[0].State)
 	require.Equal(t, "unavailable", coverage.Embeddings[1].State)
 	targets, err := s.MissingProcessingTargetsAfter(t.Context(), profileFingerprint, "", 4, 100)
 	require.NoError(t, err)
-	require.Contains(t, targets, DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}, "original-file bindings still need work")
+	require.Contains(t, targets, processingstore.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}, "original-file bindings still need work")
 	targets, err = s.MissingProcessingTargetsAfter(t.Context(), profileFingerprint, "", 2, 100)
 	require.NoError(t, err)
-	require.NotContains(t, targets, DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}, "both chunk bindings have a retained empty outcome")
+	require.NotContains(t, targets, processingstore.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}, "both chunk bindings have a retained empty outcome")
 	node, _ = mustReplace(t, s, node.ID, node.Revision, node.BlobHash, node.Size, node.MimeType)
 	targets, err = s.MissingProcessingTargetsAfter(t.Context(), profileFingerprint, "", 2, 100)
 	require.NoError(t, err)
-	require.Contains(t, targets, DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}, "a new source version needs its own outcome")
+	require.Contains(t, targets, processingstore.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}, "a new source version needs its own outcome")
 }

@@ -4,6 +4,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestDocumentPeopleCoverageTracksRetainedLifecycle(t *testing.T) {
@@ -15,13 +19,13 @@ func TestDocumentPeopleCoverageTracksRetainedLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, coverage.Published)
 
-	trashed := mustTrash(t, s, version.NodeID, UnconditionalRev)
+	trashed := mustTrash(t, s, version.NodeID, corestore.UnconditionalRev)
 	coverage, err = s.DocumentPeopleCoverage(t.Context())
 	require.NoError(t, err)
 	require.Zero(t, coverage.Published)
 	require.EqualValues(t, 1, coverage.Pending, "coverage includes retained files in trash")
 	_, _, err = s.DocumentPeopleForVersion(t.Context(), version.ID)
-	require.ErrorIs(t, err, ErrNotFound, "the old publication cannot bypass the node revision fence")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "the old publication cannot bypass the node revision fence")
 
 	restored, _, err := s.Restore(t.Context(), trashed.ID, trashed.Revision)
 	require.NoError(t, err)
@@ -40,7 +44,7 @@ func TestDocumentPeopleCoverageTracksRetainedLifecycle(t *testing.T) {
 		VersionPruneSelector{VersionIDs: []string{version.ID}})
 	require.Equal(t, 1, receipt.DeletedVersions)
 	var edges int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM document_people WHERE content_version_id=?`, version.ID).Scan(&edges))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM document_people WHERE content_version_id=?`, version.ID).Scan(&edges))
 	require.Zero(t, edges)
 	_, _, err = s.PersonByID(t.Context(), person.PersonID)
 	require.NoError(t, err, "pruning derived links retains person authority")
@@ -63,9 +67,9 @@ func TestChangedSourceEvidenceRemovesDocumentPeople(t *testing.T) {
 
 	mustPublishMetadata(t, s, version.BlobHash, fakeHash("a7"), mustSourceMetadata(t, "changed"))
 	_, _, err = s.DocumentPeopleForVersion(t.Context(), version.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	var edges int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM document_people WHERE content_version_id=?`, version.ID).Scan(&edges))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM document_people WHERE content_version_id=?`, version.ID).Scan(&edges))
 	require.Zero(t, edges)
 	after, err := s.DocumentPeopleCoverage(t.Context())
 	require.NoError(t, err)
@@ -84,34 +88,34 @@ func TestEmailDerivativePurgeInvalidatesPeopleAndPreservesManualAuthority(t *tes
 	target := requireDocumentEventTarget(t, s, published.Version.ID)
 	record := documentEventRecord(t, s.VaultID(), published.Version.ID, "a9")
 	record.DocumentKind = "email"
-	_, err = s.PublishDocumentEvents(t.Context(), target, DocumentEventsDeriverFingerprint,
+	_, err = s.PublishDocumentEvents(t.Context(), target, querystore.DocumentEventsDeriverFingerprint,
 		requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
 	require.NoError(t, err)
 	person := publishLifecycleDocumentPeople(t, s, published.Version.ID)
-	assertion := mustAssertPerson(t, s, PersonDocumentAssertion{
+	assertion := mustAssertPerson(t, s, photostore.PersonDocumentAssertion{
 		ContentVersionID: published.Version.ID, PersonID: person.PersonID,
 		Role: "author", Action: "assert", Note: "Synthetic operator assignment", Revision: 1,
 	})
 	publishLifecycleDocumentPeople(t, s, published.Version.ID)
 
-	_, err = s.PurgeDerivatives(t.Context(), PurgeRequest{ContentVersionIDs: []string{published.Version.ID}})
+	_, err = s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{ContentVersionIDs: []string{published.Version.ID}})
 	require.NoError(t, err)
 	_, _, err = s.DocumentPeopleForVersion(t.Context(), published.Version.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	var projected, heads, dirty, assertions int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM document_people WHERE content_version_id=?`, published.Version.ID).Scan(&projected))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM document_people_heads WHERE content_version_id=?`, published.Version.ID).Scan(&heads))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM document_event_dirty WHERE content_version_id=?`, published.Version.ID).Scan(&dirty))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM person_document_assertions WHERE assertion_id=?`, assertion.AssertionID).Scan(&assertions))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM document_people WHERE content_version_id=?`, published.Version.ID).Scan(&projected))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM document_people_heads WHERE content_version_id=?`, published.Version.ID).Scan(&heads))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM document_event_dirty WHERE content_version_id=?`, published.Version.ID).Scan(&dirty))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM person_document_assertions WHERE assertion_id=?`, assertion.AssertionID).Scan(&assertions))
 	require.Zero(t, projected)
 	require.Zero(t, heads)
 	require.Equal(t, 1, dirty)
 	require.Equal(t, 1, assertions, "derivative purge retains explicit person authority")
 	_, err = s.PublishEmailGeneration(t.Context(), email.publication)
-	require.ErrorIs(t, err, ErrEmailDerivativeSuppressed)
+	require.ErrorIs(t, err, photostore.ErrEmailDerivativeSuppressed)
 }
 
-func publishLifecycleDocumentPeople(t *testing.T, s *Store, versionID string) Person {
+func publishLifecycleDocumentPeople(t *testing.T, s *Store, versionID string) photostore.Person {
 	t.Helper()
 	input := mustPeopleInputs(t, s, versionID)
 	mustPublishPeople(t, s, documentPeoplePublicationForInput(t, input))

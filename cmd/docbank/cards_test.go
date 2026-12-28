@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/store"
@@ -119,12 +120,12 @@ func setupApprovalCard(t *testing.T, quote string, currentText ...string) (*daem
 	require.NoError(t, err)
 	blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(root, "blobs"))
 	require.NoError(t, err)
-	writeBlob := func(text string) (blob.WriteReceipt, store.BlobPhysical) {
+	writeBlob := func(text string) (blob.WriteReceipt, corestore.BlobPhysical) {
 		r, err := blobs.WriteDetailedContext(t.Context(), strings.NewReader(text))
 		require.NoError(t, err)
 		enc, err := r.EncodingName()
 		require.NoError(t, err)
-		return r, store.BlobPhysical{Encoding: enc, StoredBytes: r.StoredSize, PackEligible: r.PackEligible, MD5: r.MD5, Created: r.Created}
+		return r, corestore.BlobPhysical{Encoding: enc, StoredBytes: r.StoredSize, PackEligible: r.PackEligible, MD5: r.MD5, Created: r.Created}
 	}
 	pageEvidence := func(text string) document.SourceEvidenceV1 {
 		return document.SourceEvidenceV1{

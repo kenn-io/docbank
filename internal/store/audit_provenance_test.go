@@ -13,6 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
 	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -25,7 +28,7 @@ func TestAuditedProvenanceAppendAndSupersessionRoundTrip(t *testing.T) {
 	seedInitialAuditAuthority(t, s, scope.ID)
 
 	mtime := "2026-08-26T12:00:00Z"
-	first, err := s.AppendNodeProvenance(t.Context(), ProvenanceAppendInput{
+	first, err := s.AppendNodeProvenance(t.Context(), corestore.ProvenanceAppendInput{
 		NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent",
 		SourceDescription: "triage", OriginalPath: "opaque://report", OriginalMTime: &mtime,
 	})
@@ -33,7 +36,7 @@ func TestAuditedProvenanceAppendAndSupersessionRoundTrip(t *testing.T) {
 	assert.Equal(t, node.Revision+1, first.Node.Revision)
 	assert.Equal(t, "provenance_add", auditEventKindForSequence(t, s, 2))
 
-	second, err := s.AppendNodeProvenance(t.Context(), ProvenanceAppendInput{
+	second, err := s.AppendNodeProvenance(t.Context(), corestore.ProvenanceAppendInput{
 		NodeID: node.ID, IfRevision: first.Node.Revision, SourceKind: "agent",
 		SourceDescription: "reconcile", OriginalPath: "opaque://report-corrected",
 		Supersedes: &first.Fact.Identity,
@@ -48,7 +51,7 @@ func TestAuditedProvenanceAppendAndSupersessionRoundTrip(t *testing.T) {
 	assert.True(t, findProvenanceFact(page.Items, second.Fact.Identity).Active)
 	history, err := s.AuditHistory(t.Context(), node.ID, 10, "")
 	require.NoError(t, err)
-	var supersession AuditEvent
+	var supersession auditstore.AuditEvent
 	for _, event := range history.Items {
 		if event.Kind == "provenance_supersede" {
 			supersession = event
@@ -74,7 +77,7 @@ func TestAuditedProvenanceAppendRollsBackAllMetadata(t *testing.T) {
 	seedInitialAuditAuthority(t, s, scope.ID)
 	require.NoError(t, createAuditScopeFailureTrigger(t.Context(), s))
 
-	_, err := s.AppendNodeProvenance(t.Context(), ProvenanceAppendInput{
+	_, err := s.AppendNodeProvenance(t.Context(), corestore.ProvenanceAppendInput{
 		NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent",
 		SourceDescription: "rollback", OriginalPath: "opaque://rollback",
 	})
@@ -82,7 +85,7 @@ func TestAuditedProvenanceAppendRollsBackAllMetadata(t *testing.T) {
 	unchanged := mustNode(t, s, node.ID)
 	assert.Equal(t, node.Revision, unchanged.Revision)
 	var ingests, provenance, sequence int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT COUNT(*) FROM ingests WHERE source_desc=?),
 		(SELECT COUNT(*) FROM provenance WHERE original_path=?),
 		(SELECT operation_sequence_high_water FROM audit_authority)`,
@@ -105,16 +108,16 @@ func TestAuditedProvenanceReplayRejectsOperationalPredecessor(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
 	seedInitialAuditAuthority(t, s, s.RootID())
-	_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
+	_, err = s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{
 		NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent",
 		SourceDescription: "correction", OriginalPath: "opaque://corrected",
 		Supersedes: &page.Items[0].Identity,
 	})
 	require.NoError(t, err)
 
-	authority, scope, err := loadInitialAuditProjection(ctx, s.db)
+	authority, scope, err := loadInitialAuditProjection(ctx, s.DB)
 	require.NoError(t, err)
-	records, err := audithistory.LoadInitialAuditRecords(ctx, s.db)
+	records, err := audithistory.LoadInitialAuditRecords(ctx, s.DB)
 	require.NoError(t, err)
 	initial, err := audithistory.SelectInitialAuditRecords(authority, scope, records)
 	require.NoError(t, err)
@@ -159,7 +162,7 @@ func TestAuditedProvenanceReplayRejectsTamperedIngestIdentity(t *testing.T) {
 	scope := mustNodeAt(t, s, "/Projects")
 	node := mustNodeAt(t, s, "/Projects/report.txt")
 	seedInitialAuditAuthority(t, s, scope.ID)
-	_, err := s.AppendNodeProvenance(t.Context(), ProvenanceAppendInput{
+	_, err := s.AppendNodeProvenance(t.Context(), corestore.ProvenanceAppendInput{
 		NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent",
 		SourceDescription: "tamper", OriginalPath: "opaque://source",
 	})
@@ -205,7 +208,7 @@ func TestAuditedProvenanceReplayRejectsTamperedIngestIdentity(t *testing.T) {
 		require.NoError(t, tamperErr)
 		changes[index] = tampered
 	}
-	delta.Record, err = audithistory.ReplaceAuditRecordField(delta.Record, "changes", audit.List(auditNestedValues(changes)...))
+	delta.Record, err = audithistory.ReplaceAuditRecordField(delta.Record, "changes", audit.List(auditstore.AuditNestedValues(changes)...))
 	require.NoError(t, err)
 	deltas[digest] = delta
 	used = map[string]bool{}
@@ -220,7 +223,7 @@ func TestAuditedProvenanceImportRejectsTamperedFact(t *testing.T) {
 	scope := mustNodeAt(t, s, "/Projects")
 	node := mustNodeAt(t, s, "/Projects/report.txt")
 	seedInitialAuditAuthority(t, s, scope.ID)
-	_, err := s.AppendNodeProvenance(t.Context(), ProvenanceAppendInput{
+	_, err := s.AppendNodeProvenance(t.Context(), corestore.ProvenanceAppendInput{
 		NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent",
 		SourceDescription: "tamper", OriginalPath: "opaque://original",
 	})
@@ -232,7 +235,7 @@ func TestAuditedProvenanceImportRejectsTamperedFact(t *testing.T) {
 	err = restored.ImportMetadata(t.Context(), bytes.NewReader(malformed))
 	require.ErrorContains(t, err, "replayed audit attachments do not match current metadata")
 	var auditRows int64
-	require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_records`).Scan(&auditRows))
+	require.NoError(t, restored.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_records`).Scan(&auditRows))
 	assert.Zero(t, auditRows)
 }
 
@@ -257,16 +260,16 @@ func TestAuditedProvenanceImportRequiresCallerSuppliedIngest(t *testing.T) {
 
 			// Build a correctly hashed append with the supplied stored kind,
 			// bypassing the writer that always adds the caller-supplied prefix.
-			require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-				if _, err := s.ensureIngestRunTx(ctx, tx, run); err != nil {
+			require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+				if _, err := s.EnsureIngestRunTx(ctx, tx, run); err != nil {
 					return err
 				}
-				fact := metadataProvenance{
+				fact := corestore.MetadataProvenance{
 					Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: run.ID(),
 					OriginalPath: "report.txt",
 				}
 				var err error
-				fact.Identity, err = provenanceIdentity(fact)
+				fact.Identity, err = corestore.ProvenanceIdentity(fact)
 				if err != nil {
 					return err
 				}
@@ -275,40 +278,40 @@ func TestAuditedProvenanceImportRequiresCallerSuppliedIngest(t *testing.T) {
 					return err
 				}
 				if test.kind == "watch" {
-					if err := insertWatchSourceTx(t.Context(), tx, "source", fact.OriginalPath, node.ID, node.BlobHash, node.Size, false, false, ""); err != nil {
+					if err := photostore.InsertWatchSourceTx(t.Context(), tx, "source", fact.OriginalPath, node.ID, node.BlobHash, node.Size, false, false, ""); err != nil {
 						return err
 					}
 				}
-				if err := bumpRevisionTx(t.Context(), tx, node.ID, run.record.StartedAt); err != nil {
+				if err := corestore.BumpRevisionTx(t.Context(), tx, node.ID, run.Record.StartedAt); err != nil {
 					return err
 				}
-				resulting, err := nodeByIDTx(t.Context(), tx, node.ID)
+				resulting, err := corestore.NodeByIDTx(t.Context(), tx, node.ID)
 				if err != nil {
 					return err
 				}
-				authority, scopes, sequence, err := s.loadAuditedNodeAuthority(ctx, tx, node.ID)
+				authority, scopes, sequence, err := s.LoadAuditedNodeAuthority(ctx, tx, node.ID)
 				if err != nil {
 					return err
 				}
-				return persistAuditedProvenanceAppend(ctx, tx, s.vaultID, run.ID(), run.record.StartedAt,
-					sequence, authority, scopes, node, resulting, run.record, fact)
+				return auditstore.PersistAuditedProvenanceAppend(ctx, tx, s.Vault, run.ID(), run.Record.StartedAt,
+					sequence, authority, scopes, node, resulting, run.Record, fact)
 			}))
 
 			// Export the fixture's populated tables directly: ExportMetadata
 			// itself validates replay and would reject the malformed source.
 			var exported bytes.Buffer
-			write := newMetadataJSONWriter(&exported)
+			write := auditstore.NewMetadataJSONWriter(&exported)
 			require.NoError(t, write(metadataHeader{
 				Type: "meta", Format: "docbank-metadata", Version: metadataFormatVersion,
 				VaultID: s.VaultID(), NodeSequence: node.ID,
 			}))
-			require.NoError(t, exportBlobs(ctx, s.db, write, false))
-			require.NoError(t, exportNodes(ctx, s.db, write))
-			require.NoError(t, exportIngests(ctx, s.db, write))
-			require.NoError(t, exportContentVersions(ctx, s.db, write))
-			require.NoError(t, exportProvenance(ctx, s.db, write))
-			require.NoError(t, exportWatchSources(ctx, s.db, write, vaultrecord.CurrentStorageSchemaVersion))
-			require.NoError(t, exportAuditMetadata(ctx, s.db, write))
+			require.NoError(t, exportBlobs(ctx, s.DB, write, false))
+			require.NoError(t, exportNodes(ctx, s.DB, write))
+			require.NoError(t, exportIngests(ctx, s.DB, write))
+			require.NoError(t, exportContentVersions(ctx, s.DB, write))
+			require.NoError(t, exportProvenance(ctx, s.DB, write))
+			require.NoError(t, exportWatchSources(ctx, s.DB, write, vaultrecord.CurrentStorageSchemaVersion))
+			require.NoError(t, auditstore.ExportAuditMetadata(ctx, s.DB, write))
 
 			restored := newTestStore(t)
 			err := restored.ImportMetadata(ctx, bytes.NewReader(exported.Bytes()))
@@ -318,23 +321,23 @@ func TestAuditedProvenanceImportRequiresCallerSuppliedIngest(t *testing.T) {
 			}
 			require.ErrorContains(t, err, "provenance mutation ingest requires a non-empty caller-supplied source kind")
 			var auditRows int
-			require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_records`).Scan(&auditRows))
+			require.NoError(t, restored.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_records`).Scan(&auditRows))
 			assert.Zero(t, auditRows, "rejected import must roll back audit history")
 		})
 	}
 }
 
-func findProvenanceFact(facts []ProvenanceFact, identity string) ProvenanceFact {
+func findProvenanceFact(facts []corestore.ProvenanceFact, identity string) corestore.ProvenanceFact {
 	for _, fact := range facts {
 		if fact.Identity == identity {
 			return fact
 		}
 	}
-	return ProvenanceFact{}
+	return corestore.ProvenanceFact{}
 }
 
 func createAuditScopeFailureTrigger(ctx context.Context, s *Store) error {
-	_, err := s.db.ExecContext(ctx, `CREATE TRIGGER reject_provenance_scope_advance
+	_, err := s.DB.ExecContext(ctx, `CREATE TRIGGER reject_provenance_scope_advance
 		BEFORE UPDATE ON audit_scopes BEGIN
 		SELECT RAISE(ABORT, 'forced audited provenance failure'); END`)
 	return err
@@ -352,12 +355,12 @@ func rewriteAppendedProvenancePath(t *testing.T, input []byte, nodeID int64) []b
 		if header.Type != vaultrecord.MetadataProvenanceType {
 			continue
 		}
-		var provenance metadataProvenance
+		var provenance corestore.MetadataProvenance
 		require.NoError(t, json.Unmarshal(line, &provenance))
 		if provenance.NodeID == nodeID && provenance.OriginalPath == "opaque://original" {
 			provenance.OriginalPath = "opaque://tampered"
 			var err error
-			provenance.Identity, err = provenanceIdentity(provenance)
+			provenance.Identity, err = corestore.ProvenanceIdentity(provenance)
 			require.NoError(t, err)
 			lines[index], err = json.Marshal(provenance)
 			require.NoError(t, err)
@@ -374,26 +377,26 @@ func TestAuditedProvenanceReplayRejectsDirectoryTarget(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	dir := auditProjects(t, s)
-	_, err := s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
+	_, err := s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{
 		NodeID: dir.ID, IfRevision: dir.Revision, SourceKind: "agent",
 		SourceDescription: "synthetic directory replay", OriginalPath: "opaque://directory",
 	})
-	require.ErrorIs(t, err, ErrNotFile)
+	require.ErrorIs(t, err, corestore.ErrNotFile)
 	run, err := s.BeginCallerSuppliedIngest(ctx, "agent", "synthetic directory replay")
 	require.NoError(t, err)
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		prior, err := nodeByIDTx(t.Context(), tx, dir.ID)
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		prior, err := corestore.NodeByIDTx(t.Context(), tx, dir.ID)
 		if err != nil {
 			return err
 		}
-		if _, err = s.ensureIngestRunTx(ctx, tx, run); err != nil {
+		if _, err = s.EnsureIngestRunTx(ctx, tx, run); err != nil {
 			return err
 		}
-		fact := metadataProvenance{
-			Type: vaultrecord.MetadataProvenanceType, NodeID: dir.ID, IngestID: run.record.ID,
+		fact := corestore.MetadataProvenance{
+			Type: vaultrecord.MetadataProvenanceType, NodeID: dir.ID, IngestID: run.Record.ID,
 			OriginalPath: "opaque://directory",
 		}
-		fact.Identity, err = provenanceIdentity(fact)
+		fact.Identity, err = corestore.ProvenanceIdentity(fact)
 		if err != nil {
 			return err
 		}
@@ -401,19 +404,19 @@ func TestAuditedProvenanceReplayRejectsDirectoryTarget(t *testing.T) {
 			fact.Identity, fact.NodeID, fact.IngestID, fact.OriginalPath); err != nil {
 			return err
 		}
-		if err = bumpRevisionTx(t.Context(), tx, dir.ID, run.record.StartedAt); err != nil {
+		if err = corestore.BumpRevisionTx(t.Context(), tx, dir.ID, run.Record.StartedAt); err != nil {
 			return err
 		}
-		resulting, err := nodeByIDTx(t.Context(), tx, dir.ID)
+		resulting, err := corestore.NodeByIDTx(t.Context(), tx, dir.ID)
 		if err != nil {
 			return err
 		}
-		authority, scopes, sequence, err := s.loadAuditedNodeAuthority(ctx, tx, dir.ID)
+		authority, scopes, sequence, err := s.LoadAuditedNodeAuthority(ctx, tx, dir.ID)
 		if err != nil {
 			return err
 		}
-		return persistAuditedProvenanceAppend(ctx, tx, s.vaultID, run.record.ID, run.record.StartedAt,
-			sequence, authority, scopes, prior, resulting, run.record, fact)
+		return auditstore.PersistAuditedProvenanceAppend(ctx, tx, s.Vault, run.Record.ID, run.Record.StartedAt,
+			sequence, authority, scopes, prior, resulting, run.Record, fact)
 	}))
 	err = s.ValidateMetadata(ctx)
 	require.ErrorContains(t, err, "provenance mutation targets non-file node")
@@ -433,45 +436,45 @@ func TestAuditedProvenanceCanonicalRecords(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
 			seedMetadataRoundTrip(t, s)
-			s.vaultID = "99999999-9999-4999-8999-999999999999"
-			mustExec(t, s.db, "UPDATE vault_metadata SET vault_uid=?", s.vaultID)
+			s.Vault = "99999999-9999-4999-8999-999999999999"
+			mustExec(t, s.DB, "UPDATE vault_metadata SET vault_uid=?", s.Vault)
 			node := mustNodeAt(t, s, "/Projects/report.txt")
 			var predecessor string
 			if operation == "supersede" {
 				const priorIngest = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
-				mustExec(t, s.db, "INSERT INTO ingests(id,started_at,source_kind,source_desc) VALUES(?,?,'embedded:agent','Synthetic predecessor')",
+				mustExec(t, s.DB, "INSERT INTO ingests(id,started_at,source_kind,source_desc) VALUES(?,?,'embedded:agent','Synthetic predecessor')",
 					priorIngest, testAuditTimestamp)
-				prior := metadataProvenance{Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: priorIngest, OriginalPath: "/synthetic/prior.txt"}
+				prior := corestore.MetadataProvenance{Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: priorIngest, OriginalPath: "/synthetic/prior.txt"}
 				var err error
-				predecessor, err = provenanceIdentity(prior)
+				predecessor, err = corestore.ProvenanceIdentity(prior)
 				require.NoError(t, err)
-				mustExec(t, s.db, "INSERT INTO provenance(identity,node_id,ingest_id,original_path) VALUES(?,?,?,?)",
+				mustExec(t, s.DB, "INSERT INTO provenance(identity,node_id,ingest_id,original_path) VALUES(?,?,?,?)",
 					predecessor, prior.NodeID, prior.IngestID, prior.OriginalPath)
 			}
 			seedInitialAuditAuthority(t, s, *node.ParentID)
-			run := IngestRun{record: vaultrecord.MetadataIngest{
+			run := photostore.IngestRun{Record: vaultrecord.MetadataIngest{
 				Type: vaultrecord.MetadataIngestType, ID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
 				StartedAt: testAuditTimestamp, SourceKind: "embedded:agent", SourceDesc: "Synthetic canonical assertion",
 			}}
 			observation := operation == "observe new" || operation == "observe existing"
 			if observation {
-				run.record.SourceKind = "filesystem"
+				run.Record.SourceKind = "filesystem"
 			}
 			if operation == "observe existing" {
-				require.NoError(t, s.db.QueryRowContext(t.Context(), "SELECT id,started_at,source_kind,source_desc FROM ingests WHERE id=?", metadataIngestID).
-					Scan(&run.record.ID, &run.record.StartedAt, &run.record.SourceKind, &run.record.SourceDesc))
+				require.NoError(t, s.DB.QueryRowContext(t.Context(), "SELECT id,started_at,source_kind,source_desc FROM ingests WHERE id=?", metadataIngestID).
+					Scan(&run.Record.ID, &run.Record.StartedAt, &run.Record.SourceKind, &run.Record.SourceDesc))
 			}
-			require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-				ingestAdded, err := s.ensureIngestRunTx(ctx, tx, run)
+			require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+				ingestAdded, err := s.EnsureIngestRunTx(ctx, tx, run)
 				if err != nil {
 					return err
 				}
-				fact := metadataProvenance{Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID,
+				fact := corestore.MetadataProvenance{Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID,
 					IngestID: run.ID(), OriginalPath: "/synthetic/assertion.txt"}
 				if predecessor != "" {
 					fact.Supersedes = &predecessor
 				}
-				fact.Identity, err = provenanceIdentity(fact)
+				fact.Identity, err = corestore.ProvenanceIdentity(fact)
 				if err != nil {
 					return err
 				}
@@ -479,35 +482,35 @@ func TestAuditedProvenanceCanonicalRecords(t *testing.T) {
 					fact.Identity, fact.NodeID, fact.IngestID, fact.OriginalPath, fact.Supersedes); err != nil {
 					return err
 				}
-				if err = bumpRevisionTx(t.Context(), tx, node.ID, testAuditTimestamp); err != nil {
+				if err = corestore.BumpRevisionTx(t.Context(), tx, node.ID, testAuditTimestamp); err != nil {
 					return err
 				}
-				resulting, err := nodeByIDTx(t.Context(), tx, node.ID)
+				resulting, err := corestore.NodeByIDTx(t.Context(), tx, node.ID)
 				if err != nil {
 					return err
 				}
-				authority, scopes, sequence, err := s.loadAuditedNodeAuthority(ctx, tx, node.ID)
+				authority, scopes, sequence, err := s.LoadAuditedNodeAuthority(ctx, tx, node.ID)
 				if err != nil {
 					return err
 				}
 				const operationID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 				if observation {
-					return persistAuditedIngestObservation(ctx, tx, s.vaultID, operationID, testAuditTimestamp,
-						sequence, authority, scopes, node, resulting, run.record, fact, nil, ingestAdded)
+					return auditstore.PersistAuditedIngestObservation(ctx, tx, s.Vault, operationID, testAuditTimestamp,
+						sequence, authority, scopes, node, resulting, run.Record, fact, nil, ingestAdded)
 				}
-				return persistAuditedProvenanceAppend(ctx, tx, s.vaultID, operationID, testAuditTimestamp,
-					sequence, authority, scopes, node, resulting, run.record, fact)
+				return auditstore.PersistAuditedProvenanceAppend(ctx, tx, s.Vault, operationID, testAuditTimestamp,
+					sequence, authority, scopes, node, resulting, run.Record, fact)
 			}))
 			require.NoError(t, s.ValidateMetadata(ctx))
 			var bindings int64
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM provenance_version_bindings`).Scan(&bindings))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM provenance_version_bindings`).Scan(&bindings))
 			assert.Zero(t, bindings, "legacy audited provenance histories remain explicitly unbound")
 			if observation {
 				wantCount := uint64(2)
 				if operation == "observe existing" {
 					wantCount = 1
 				}
-				records, err := audithistory.LoadInitialAuditRecords(ctx, s.db)
+				records, err := audithistory.LoadInitialAuditRecords(ctx, s.DB)
 				require.NoError(t, err)
 				mutations, err := audithistory.AuditRecordsByOptionalSequence(records["canonical_mutation"], 2)
 				require.NoError(t, err)
@@ -518,7 +521,7 @@ func TestAuditedProvenanceCanonicalRecords(t *testing.T) {
 				exported := exportMetadata(t, s)
 				restored := restoreMetadata(t, exported)
 				var restoredBindings int64
-				require.NoError(t, restored.db.QueryRowContext(t.Context(),
+				require.NoError(t, restored.DB.QueryRowContext(t.Context(),
 					`SELECT COUNT(*) FROM provenance_version_bindings`,
 				).Scan(&restoredBindings))
 				assert.Zero(t, restoredBindings)
@@ -526,7 +529,7 @@ func TestAuditedProvenanceCanonicalRecords(t *testing.T) {
 				assert.Equal(t, exported, roundTrip)
 			}
 			var records bytes.Buffer
-			require.NoError(t, exportAuditRecords(ctx, s.db, newMetadataJSONWriter(&records)))
+			require.NoError(t, auditstore.ExportAuditRecords(ctx, s.DB, auditstore.NewMetadataJSONWriter(&records)))
 			assert.Equal(t, want, fmt.Sprintf("%x", sha256.Sum256(records.Bytes())))
 		})
 	}

@@ -8,6 +8,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func captureSeekVault(t *testing.T) *Store {
@@ -43,13 +46,13 @@ func captureSeekVault(t *testing.T) *Store {
 // statement it runs to record, until the test ends.
 func recordPhotoStatements(t *testing.T, s *Store, record func(statement string)) {
 	t.Helper()
-	readDB := s.db
+	readDB := s.DB
 	release := make(chan struct{})
 	close(release)
-	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: record})
+	s.DB = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: record})
 	t.Cleanup(func() {
-		require.NoError(t, s.db.Close())
-		s.db = readDB
+		require.NoError(t, s.DB.Close())
+		s.DB = readDB
 	})
 }
 
@@ -129,16 +132,16 @@ func TestPhotoBrowseYearPickKeepsPageTimelineAndFacets(t *testing.T) {
 		{`,"collapse_duplicates":true`, 2, 2, 1},
 	} {
 		raw := `{"filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"` + tc.collapse + `}}`
-		page := mustBrowse(t, s, PhotoBrowseRequest{Query: snapshotTestQuery(t, raw)}, nil)
+		page := mustBrowse(t, s, photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, raw)}, nil)
 		require.Equal(t, tc.total, page.Total, "collapse=%q", tc.collapse)
 
-		faceted := mustBrowse(t, s, PhotoBrowseRequest{
+		faceted := mustBrowse(t, s, photostore.PhotoBrowseRequest{
 			Query: snapshotTestQuery(t, raw), Facets: []string{"year"},
 		}, nil)
-		years := facetCounts(facetByDimension(t, SnapshotProjection{Facets: faceted.Facets}, "year"))
+		years := facetCounts(facetByDimension(t, querystore.SnapshotProjection{Facets: faceted.Facets}, "year"))
 		require.Equal(t, map[string]int64{"2019": 1, "2023": 1, "2024": tc.year, "2025": 2, "9999": 2}, years, "collapse=%q", tc.collapse)
 
-		timeline, err := s.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{
+		timeline, err := s.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{
 			FacetsOnly: true, Query: snapshotTestQuery(t, raw), Facets: []string{"capture_day"},
 		})
 		require.NoError(t, err)
@@ -151,7 +154,7 @@ func TestPhotoBrowseYearPickKeepsPageTimelineAndFacets(t *testing.T) {
 func TestPhotoBrowseCaptureSeekOnlyWhenRangeIsNarrow(t *testing.T) {
 	t.Parallel()
 	s := captureSeekVault(t)
-	readDB := s.db
+	readDB := s.DB
 	counts := recordPhotoCounts(t, s)
 	for _, tc := range []struct {
 		name, filters string
@@ -163,7 +166,7 @@ func TestPhotoBrowseCaptureSeekOnlyWhenRangeIsNarrow(t *testing.T) {
 		{"year collapsed", `{"capture_after":"2024-01-01","capture_before":"2025-01-01","collapse_duplicates":true}`, true},
 	} {
 		*counts = nil
-		mustBrowse(t, s, PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"filters":`+tc.filters+`}`)}, nil)
+		mustBrowse(t, s, photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"filters":`+tc.filters+`}`)}, nil)
 		require.Len(t, *counts, 1, tc.name)
 		require.Equal(t, tc.seeks, strings.Contains((*counts)[0], "FROM photo_timeline pl"), tc.name)
 		if tc.seeks {
@@ -213,7 +216,7 @@ func TestPhotoJumpCountSnapshotRace(t *testing.T) {
 		t.Run(order, func(t *testing.T) {
 			t.Parallel()
 			s := captureSeekVault(t)
-			s.photoSearchTest = &photoSearchTestHooks{}
+			s.PhotoSearchTest = &corestore.PhotoSearchTestHooks{}
 			request := captureRequest(t, "desc")
 			request.Stacks = false
 			first := mustBrowse(t, s, request, nil)
@@ -222,9 +225,9 @@ func TestPhotoJumpCountSnapshotRace(t *testing.T) {
 				require.NoError(t, addErr)
 			}
 			if order == "before pin" {
-				s.photoSearchTest.beforeLexicalReadHook = func() { s.photoSearchTest.beforeLexicalReadHook = nil; add() }
+				s.PhotoSearchTest.BeforeLexicalReadHook = func() { s.PhotoSearchTest.BeforeLexicalReadHook = nil; add() }
 			} else {
-				s.photoSearchTest.afterLexicalPinHook = func() { s.photoSearchTest.afterLexicalPinHook = nil; add() }
+				s.PhotoSearchTest.AfterLexicalPinHook = func() { s.PhotoSearchTest.AfterLexicalPinHook = nil; add() }
 			}
 			request.JumpMonth = "2024-01"
 			jump := mustBrowse(t, s, request, nil)

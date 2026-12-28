@@ -7,6 +7,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func checkDocumentEventCoverageReportUsesOnlyFreshCurrentFileHeads(t *testing.T, open func(*testing.T) *Store) {
@@ -22,7 +24,7 @@ func checkDocumentEventCoverageReportUsesOnlyFreshCurrentFileHeads(t *testing.T,
 	oldVersionID := node.CurrentVersionID
 	oldTarget := requireDocumentEventTarget(t, s, oldVersionID)
 	oldRecord := coverageDocumentEventRecord(t, s.VaultID(), oldVersionID, "a12", "created", false)
-	_, err = s.PublishDocumentEvents(t.Context(), oldTarget, DocumentEventsDeriverFingerprint,
+	_, err = s.PublishDocumentEvents(t.Context(), oldTarget, querystore.DocumentEventsDeriverFingerprint,
 		requireDocumentEventInputsSHA256(t, s, oldTarget), mustMarshalDocumentEvents(t, oldRecord))
 	require.NoError(t, err)
 
@@ -45,7 +47,7 @@ func checkDocumentEventCoverageReportUsesOnlyFreshCurrentFileHeads(t *testing.T,
 		Code: "calendar_dates_omitted", Detail: "Some dates were omitted.", SourceKey: "metadata/safe/calendar",
 	})
 	currentDigest := requireDocumentEventInputsSHA256(t, s, currentTarget)
-	_, err = s.PublishDocumentEvents(t.Context(), currentTarget, DocumentEventsDeriverFingerprint,
+	_, err = s.PublishDocumentEvents(t.Context(), currentTarget, querystore.DocumentEventsDeriverFingerprint,
 		currentDigest, mustMarshalDocumentEvents(t, currentRecord))
 	require.NoError(t, err)
 
@@ -56,25 +58,25 @@ func checkDocumentEventCoverageReportUsesOnlyFreshCurrentFileHeads(t *testing.T,
 	assert.Equal(t, int64(2), coverage.InvalidDates)
 	assert.Equal(t, int64(1), coverage.OperationalFallbacks)
 
-	mustExec(t, s.db, `INSERT INTO document_event_dirty(content_version_id,revision,reason)
+	mustExec(t, s.DB, `INSERT INTO document_event_dirty(content_version_id,revision,reason)
 		VALUES($1,1,'test')`, current.ID)
 	coverage, err = s.DocumentEventCoverageReport(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), coverage.Pending, "a mismatched dirty revision is pending")
 	currentTarget = requireDocumentEventTarget(t, s, current.ID)
-	_, err = s.PublishDocumentEvents(t.Context(), currentTarget, DocumentEventsDeriverFingerprint,
+	_, err = s.PublishDocumentEvents(t.Context(), currentTarget, querystore.DocumentEventsDeriverFingerprint,
 		currentDigest, mustMarshalDocumentEvents(t, currentRecord))
 	require.NoError(t, err)
 
-	mustExec(t, s.db, `UPDATE document_event_attempts SET inputs_sha256=$1
+	mustExec(t, s.DB, `UPDATE document_event_attempts SET inputs_sha256=$1
 		WHERE content_version_id=$2`, fakeHash("b23"), current.ID)
 	coverage, err = s.DocumentEventCoverageReport(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), coverage.Pending, "a head and attempt digest mismatch is pending")
-	mustExec(t, s.db, `UPDATE document_event_attempts SET inputs_sha256=$1
+	mustExec(t, s.DB, `UPDATE document_event_attempts SET inputs_sha256=$1
 		WHERE content_version_id=$2`, currentDigest, current.ID)
 
-	mustExec(t, s.db, `DELETE FROM document_event_heads WHERE content_version_id=$1`, current.ID)
+	mustExec(t, s.DB, `DELETE FROM document_event_heads WHERE content_version_id=$1`, current.ID)
 	coverage, err = s.DocumentEventCoverageReport(t.Context())
 	require.NoError(t, err)
 	assert.Zero(t, coverage.Indexed, "an attempt without its matching head is pending")
@@ -105,7 +107,7 @@ func checkDocumentEventCoverageReportsFreshTerminalStates(t *testing.T, open fun
 	assert.Equal(t, int64(1), coverage.Unavailable)
 	assert.Zero(t, coverage.Pending)
 
-	_, err = s.BumpDocumentEventInputEpoch(t.Context(), DocumentEventsDeriverFingerprint)
+	_, err = s.BumpDocumentEventInputEpoch(t.Context(), querystore.DocumentEventsDeriverFingerprint)
 	require.NoError(t, err)
 	coverage, err = s.DocumentEventCoverageReport(t.Context())
 	require.NoError(t, err)
@@ -125,7 +127,7 @@ func checkOlderCompleteReceiptCanCoexistWithNewerPendingCurrentCoverage(t *testi
 	target := requireDocumentEventTarget(t, s, node.CurrentVersionID)
 	record := coverageDocumentEventRecord(t, s.VaultID(), node.CurrentVersionID,
 		"c33", "created", false)
-	_, err = s.PublishDocumentEvents(t.Context(), target, DocumentEventsDeriverFingerprint,
+	_, err = s.PublishDocumentEvents(t.Context(), target, querystore.DocumentEventsDeriverFingerprint,
 		requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
 	require.NoError(t, err)
 
@@ -154,13 +156,13 @@ func TestDocumentEventCoverageRequiresF10MetadataContract(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	node := mustFile(t, s, s.RootID(), "metadata-contract.txt", fakeHash("d41"), 1, "text/plain")
-	mustExec(t, s.db, `INSERT INTO source_metadata_generations(
+	mustExec(t, s.DB, `INSERT INTO source_metadata_generations(
 		generation_id,source_sha256,contract_version,extractor_fingerprint,
 		canonical_json,checksum,created_at) VALUES(?,?,?,?,?,?,?)`,
 		"80000000-0000-4000-8000-000000000008", node.BlobHash, "not-f10",
-		fakeHash("d42"), []byte(`{}`), fakeHash("d43"), nowRFC3339())
-	mustExec(t, s.db, `INSERT INTO source_metadata_heads(source_sha256,generation_id,published_at)
-		VALUES(?,?,?)`, node.BlobHash, "80000000-0000-4000-8000-000000000008", nowRFC3339())
+		fakeHash("d42"), []byte(`{}`), fakeHash("d43"), corestore.NowRFC3339())
+	mustExec(t, s.DB, `INSERT INTO source_metadata_heads(source_sha256,generation_id,published_at)
+		VALUES(?,?,?)`, node.BlobHash, "80000000-0000-4000-8000-000000000008", corestore.NowRFC3339())
 
 	coverage, err := s.DocumentEventCoverageReport(t.Context())
 	require.NoError(t, err)

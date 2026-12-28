@@ -9,6 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 
 	"go.kenn.io/docbank/internal/pgstoretest"
 )
@@ -28,11 +31,11 @@ func checkReceivedPackageStagingAndRetention(t *testing.T, newStore func(*testin
 			require.Equal(t, job.Epoch, renewed.Epoch)
 			require.Greater(t, renewed.LeaseExpiresAt, job.LeaseExpiresAt)
 			_, err = s.RenewPackageImportJob(t.Context(), job.ID, job.Epoch, "stale", time.Minute)
-			require.ErrorIs(t, err, ErrPackageConflict)
-			var staged []ContentWriteReceipt
+			require.ErrorIs(t, err, querystore.ErrPackageConflict)
+			var staged []corestore.ContentWriteReceipt
 			for _, name := range []string{"supplied.txt", "uncommitted.txt"} {
 				got, err := s.IngestPackageFileWithReceipt(t.Context(), job, run, s.RootID(), name,
-					fakeHash(name), 1, "text/plain", name, BlobPhysical{Encoding: "raw", StoredBytes: 1, Created: true})
+					fakeHash(name), 1, "text/plain", name, corestore.BlobPhysical{Encoding: "raw", StoredBytes: 1, Created: true})
 				require.NoError(t, err)
 				staged = append(staged, got)
 			}
@@ -56,12 +59,12 @@ func checkReceivedPackageStagingAndRetention(t *testing.T, newStore func(*testin
 			mustNode(t, s, staged[0].Node.ID)
 			mustVersion(t, s, receipt.ContentVersionID)
 			_, err = s.NodeByID(t.Context(), staged[1].Node.ID)
-			require.ErrorIs(t, err, ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			_, err = s.IngestPackageFileWithReceipt(t.Context(), job, run, s.RootID(), "late.txt",
-				fakeHash("late"), 1, "text/plain", "late.txt", BlobPhysical{Encoding: "raw", StoredBytes: 1})
-			require.ErrorIs(t, err, ErrPackageConflict)
+				fakeHash("late"), 1, "text/plain", "late.txt", corestore.BlobPhysical{Encoding: "raw", StoredBytes: 1})
+			require.ErrorIs(t, err, querystore.ErrPackageConflict)
 			_, err = s.NodeByPath(t.Context(), "/late.txt")
-			require.ErrorIs(t, err, ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			checkRetentionMetadata(t, s)
 		})
 	}
@@ -78,16 +81,16 @@ func checkReceivedPackageAdmissionRollbackPostgres(t *testing.T) {
 	pkg.ManifestSHA256 = pkg.ManifestBlobSHA256
 	request := packageImportJobRequest(t, s, pkg)
 	var role string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT current_user`).Scan(&role))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT current_user`).Scan(&role))
 	role = pgx.Identifier{role}.Sanitize()
 	_, err := setup.ExecContext(t.Context(), "REVOKE INSERT ON documents.package_import_jobs FROM "+role)
 	require.NoError(t, err)
 	_, err = s.AdmitPackageImport(t.Context(), run, pkg, request)
 	require.ErrorContains(t, err, "permission denied")
 	_, err = s.Package(t.Context(), pkg.PackageID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	var retained int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM ingests WHERE id=$1`, run.ID()).Scan(&retained))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM ingests WHERE id=$1`, run.ID()).Scan(&retained))
 	require.Zero(t, retained)
 	_, err = setup.ExecContext(t.Context(), "GRANT INSERT ON documents.package_import_jobs TO "+role)
 	require.NoError(t, err)
@@ -108,7 +111,7 @@ func checkReceivedPackagePublicationRollbackPostgres(t *testing.T) {
 			s := openPostgresStore(t, owner, login)
 			job, record, labels, receipt := receivedRecordPublication(t, s)
 			var role string
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT current_user`).Scan(&role))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT current_user`).Scan(&role))
 			role = pgx.Identifier{role}.Sanitize()
 			if operation == "record" {
 				_, err := setup.ExecContext(t.Context(), "REVOKE INSERT ON documents.package_import_receipts FROM "+role)
@@ -116,7 +119,7 @@ func checkReceivedPackagePublicationRollbackPostgres(t *testing.T) {
 				_, err = s.CommitPackageRecordWithLease(t.Context(), job.ID, job.Epoch, job.Token, record, labels, receipt)
 				require.ErrorContains(t, err, "permission denied")
 				_, err = s.PackageRecord(t.Context(), job.PackageID, record.RowID)
-				require.ErrorIs(t, err, ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 				rows, err := s.PackageLabels(t.Context(), job.PackageID, record.OccurrenceID)
 				require.NoError(t, err)
 				require.Empty(t, rows)
@@ -135,7 +138,7 @@ func checkReceivedPackagePublicationRollbackPostgres(t *testing.T) {
 			before, err := s.Package(t.Context(), job.PackageID)
 			require.NoError(t, err)
 			snapshotID := uuid.New().String()
-			member := CollectionSnapshotMember{Ordinal: 1, OccurrenceID: record.OccurrenceID, NodeID: version.NodeID,
+			member := querystore.CollectionSnapshotMember{Ordinal: 1, OccurrenceID: record.OccurrenceID, NodeID: version.NodeID,
 				ContentVersionID: version.ID, BlobSHA256: version.BlobHash, Size: version.Size,
 				FamilyID: record.OccurrenceID, FamilyOrder: 1, DocumentKind: "other", FrozenFieldsJSON: "{}"}
 			finish := func() error {
@@ -159,7 +162,7 @@ func checkReceivedPackagePublicationRollbackPostgres(t *testing.T) {
 			require.Equal(t, job, current)
 			mustNode(t, s, version.NodeID)
 			_, err = s.CollectionSnapshot(t.Context(), snapshotID)
-			require.ErrorIs(t, err, ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			_, err = setup.ExecContext(t.Context(), "GRANT UPDATE ON documents.package_import_jobs TO "+role)
 			require.NoError(t, err)
 			require.NoError(t, finish())
@@ -171,7 +174,7 @@ func checkReceivedPackagePublicationRollbackPostgres(t *testing.T) {
 			} else {
 				require.Equal(t, "cancelled", after.State)
 				_, err = s.NodeByID(t.Context(), version.NodeID)
-				require.ErrorIs(t, err, ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 			}
 			checkRetentionMetadata(t, s)
 		})
@@ -187,9 +190,9 @@ func checkReceivedPackageReadSnapshotsPostgres(t *testing.T) {
 			job, record, labels, receipt := receivedRecordPublication(t, s)
 			_, err := s.CommitPackageRecordWithLease(t.Context(), job.ID, job.Epoch, job.Token, record, labels, receipt)
 			require.NoError(t, err)
-			key, err := PackageRecordKey("VOL001.dat", 2, "DOC-B")
+			key, err := productionstore.PackageRecordKey("VOL001.dat", 2, "DOC-B")
 			require.NoError(t, err)
-			record.RowID, record.RowOrdinal, record.OccurrenceID = key, 2, PackageOccurrenceID(job.PackageID, key)
+			record.RowID, record.RowOrdinal, record.OccurrenceID = key, 2, productionstore.PackageOccurrenceID(job.PackageID, key)
 			receipt.ReceiptID, receipt.RecordKey, receipt.OccurrenceID = uuid.New().String(), key, record.OccurrenceID
 			if operation == "progress" {
 				receipt.State, receipt.ContentVersionID, receipt.ReceiptJSON = "rejected", "", []byte(`{"gaps":[]}`)
@@ -206,10 +209,10 @@ func checkReceivedPackageReadSnapshotsPostgres(t *testing.T) {
 				before, err := reader.PackageImportProgress(t.Context(), job.PackageID)
 				require.NoError(t, writeErr)
 				require.NoError(t, err)
-				require.Equal(t, PackageImportProgress{Committed: 1, Gaps: []string{}}, before)
+				require.Equal(t, productionstore.PackageImportProgress{Committed: 1, Gaps: []string{}}, before)
 				after, err := s.PackageImportProgress(t.Context(), job.PackageID)
 				require.NoError(t, err)
-				require.Equal(t, PackageImportProgress{Committed: 1, GapCount: 1, Gaps: []string{key}}, after)
+				require.Equal(t, productionstore.PackageImportProgress{Committed: 1, GapCount: 1, Gaps: []string{key}}, after)
 			} else {
 				before, err := reader.PackageTimelineInputs(t.Context(), job.PackageID, "", 10)
 				require.NoError(t, writeErr)

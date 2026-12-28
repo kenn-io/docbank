@@ -219,7 +219,7 @@ Restoring a vault starts a new processing incarnation, which is a new local
 identity for provider authority. Restored history still explains previous
 consent, but old grants never authorize new outbound requests.
 
-The [consent catalog](https://github.com/kenn-io/docbank/blob/main/internal/store/consent.go),
+The [consent catalog](https://github.com/kenn-io/docbank/blob/main/internal/processingstore/consent.go),
 [upload package](https://github.com/kenn-io/docbank/tree/main/document/upload),
 and [provider transport](https://github.com/kenn-io/docbank/tree/main/document/providerhttp)
 implement these rules. Provider capability manifests and a vault's
@@ -304,9 +304,9 @@ Docbank discards validation results when the request ends; later reads evaluate
 the current catalog again.
 
 The [rendition worker](https://github.com/kenn-io/docbank/blob/main/internal/processing/rendition_worker.go),
-[rendition catalog](https://github.com/kenn-io/docbank/blob/main/internal/store/processing_catalog.go),
-[embedding catalog](https://github.com/kenn-io/docbank/blob/main/internal/store/embedding_catalog.go),
-and [vector-index catalog](https://github.com/kenn-io/docbank/blob/main/internal/store/vector_index.go)
+[rendition catalog](https://github.com/kenn-io/docbank/blob/main/internal/processingstore/processing_catalog.go),
+[embedding catalog](https://github.com/kenn-io/docbank/blob/main/internal/processingstore/embedding_catalog.go),
+and [vector-index catalog](https://github.com/kenn-io/docbank/blob/main/internal/processingstore/vector_index.go)
 own these implementations.
 
 ### Vector index
@@ -561,7 +561,7 @@ existing backup repositories. When you remove a source version, Docbank first
 revokes its derived serving authority and then leaves shared-result collection
 to the same retention rules. The
 [garbage collector](https://github.com/kenn-io/docbank/blob/main/internal/store/gc.go)
-and [purge suppressions](https://github.com/kenn-io/docbank/blob/main/internal/store/derivative_suppression.go)
+and [purge suppressions](https://github.com/kenn-io/docbank/blob/main/internal/processingstore/derivative_suppression.go)
 own these rules.
 
 For the sanitized Markdown envelope, body-relative navigation, and consumer

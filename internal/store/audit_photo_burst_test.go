@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func TestPhotoBurstAuditEnrollmentAndRestore(t *testing.T) {
@@ -20,8 +22,8 @@ func TestPhotoBurstAuditEnrollmentAndRestore(t *testing.T) {
 			for i := range 3 {
 				ids = append(ids, stackPhoto(t, s, run, fmt.Sprintf("/shots/frame-%d.jpg", i), fmt.Sprintf("2024-06-10T12:00:0%dZ", i*2), document.SourceMetadataPrecisionSecond))
 			}
-			choose := func(s *Store, id string) PhotoAuthoredReceipt {
-				r, err := s.DecidePhotoStack(ctx, PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), CurrentID: id, Decision: "representative"})
+			choose := func(s *Store, id string) photostore.PhotoAuthoredReceipt {
+				r, err := s.DecidePhotoStack(ctx, photostore.PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, photostore.PhotoSetSelection{AssetIDs: ids, Limit: photostore.MaxPhotoStackTargets}), CurrentID: id, Decision: "representative"})
 				require.NoError(t, err)
 				return r
 			}
@@ -30,7 +32,7 @@ func TestPhotoBurstAuditEnrollmentAndRestore(t *testing.T) {
 				folder := mustDir(t, s, target, "Audited")
 				target = folder.ID
 			}
-			var initial PhotoAuthoredReceipt
+			var initial photostore.PhotoAuthoredReceipt
 			if enrollment == "after choice" {
 				initial = choose(s, ids[0])
 			}
@@ -57,16 +59,16 @@ func TestPhotoBurstAuditEnrollmentAndRestore(t *testing.T) {
 			verify(s)
 			_, err = s.UndoPhotoAuthored(ctx, redo.ReceiptID)
 			require.NoError(t, err)
-			settings, err := s.SetPhotoSettings(ctx, 1, PhotoSettingsUpdate{BurstGapSeconds: new(1)})
+			settings, err := s.SetPhotoSettings(ctx, 1, photostore.PhotoSettingsUpdate{BurstGapSeconds: new(1)})
 			require.NoError(t, err)
 			verify(s)
 			backup := exportMetadata(t, s)
 			restored := restoreMetadata(t, backup)
 			verify(restored)
-			_, err = restored.SetPhotoSettings(ctx, settings.Revision, PhotoSettingsUpdate{BurstGapSeconds: new(2)})
+			_, err = restored.SetPhotoSettings(ctx, settings.Revision, photostore.PhotoSettingsUpdate{BurstGapSeconds: new(2)})
 			require.NoError(t, err)
 			_, err = restored.UndoPhotoAuthored(ctx, undo.ReceiptID)
-			require.ErrorIs(t, err, ErrStaleRevision)
+			require.ErrorIs(t, err, corestore.ErrStaleRevision)
 			verify(restored)
 		})
 	}
@@ -84,10 +86,10 @@ func TestPhotoBurstAuditRollback(t *testing.T) {
 			}
 			ids := burstPhotos(t, s, count)
 			seedInitialAuditAuthority(t, s, s.RootID())
-			choose := func() (PhotoAuthoredReceipt, error) {
-				return s.DecidePhotoStack(ctx, PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), CurrentID: ids[1], Decision: "representative"})
+			choose := func() (photostore.PhotoAuthoredReceipt, error) {
+				return s.DecidePhotoStack(ctx, photostore.PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, photostore.PhotoSetSelection{AssetIDs: ids, Limit: photostore.MaxPhotoStackTargets}), CurrentID: ids[1], Decision: "representative"})
 			}
-			var receipt PhotoAuthoredReceipt
+			var receipt photostore.PhotoAuthoredReceipt
 			if action == "undo" {
 				var err error
 				receipt, err = choose()
@@ -99,7 +101,7 @@ func TestPhotoBurstAuditRollback(t *testing.T) {
 			if action == "decision" {
 				trigger = `CREATE TRIGGER reject_stack_audit BEFORE UPDATE ON audit_scopes BEGIN SELECT RAISE(ABORT,'forced stack audit failure'); END`
 			}
-			mustExec(t, s.db, trigger)
+			mustExec(t, s.DB, trigger)
 			var err error
 			switch action {
 			case "choice":
@@ -107,9 +109,9 @@ func TestPhotoBurstAuditRollback(t *testing.T) {
 			case "undo":
 				_, err = s.UndoPhotoAuthored(ctx, receipt.ReceiptID)
 			case "decision":
-				_, err = s.DecidePhotoStack(ctx, PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), Decision: "current", CurrentID: ids[1]})
+				_, err = s.DecidePhotoStack(ctx, photostore.PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(ctx, t, s, photostore.PhotoSetSelection{AssetIDs: ids, Limit: photostore.MaxPhotoStackTargets}), Decision: "current", CurrentID: ids[1]})
 			case "gap":
-				_, err = s.SetPhotoSettings(ctx, 1, PhotoSettingsUpdate{BurstGapSeconds: new(5)})
+				_, err = s.SetPhotoSettings(ctx, 1, photostore.PhotoSettingsUpdate{BurstGapSeconds: new(5)})
 			}
 			if action == "decision" {
 				require.ErrorContains(t, err, "forced stack audit failure")
@@ -143,7 +145,7 @@ func TestPhotoBurstAuditDetectsUnexplainedState(t *testing.T) {
 			s := newTestStore(t)
 			ids := burstPhotos(t, s, 2)
 			seedInitialAuditAuthority(t, s, s.RootID())
-			_, err := s.DecidePhotoStack(t.Context(), PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), CurrentID: ids[1], Decision: mutation.decision})
+			_, err := s.DecidePhotoStack(t.Context(), photostore.PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, photostore.PhotoSetSelection{AssetIDs: ids, Limit: photostore.MaxPhotoStackTargets}), CurrentID: ids[1], Decision: mutation.decision})
 			require.NoError(t, err)
 			require.NoError(t, s.ValidateMetadata(t.Context()))
 			if mutation.roundTrip {
@@ -154,7 +156,7 @@ func TestPhotoBurstAuditDetectsUnexplainedState(t *testing.T) {
 				s = restored
 				require.NoError(t, s.ValidateMetadata(t.Context()))
 			}
-			mustExec(t, s.db, mutation.statement)
+			mustExec(t, s.DB, mutation.statement)
 			require.Error(t, s.ValidateMetadata(t.Context()))
 		})
 	}
@@ -163,14 +165,14 @@ func TestPhotoBurstAuditDetectsUnexplainedState(t *testing.T) {
 func TestPhotoBurstAuditSettingsReturnToDefault(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	_, err := s.SetPhotoSettings(t.Context(), 1, PhotoSettingsUpdate{Preference: new("image")})
+	_, err := s.SetPhotoSettings(t.Context(), 1, photostore.PhotoSettingsUpdate{Preference: new("image")})
 	require.NoError(t, err)
 	seedInitialAuditAuthority(t, s, s.RootID())
-	_, err = s.SetPhotoSettings(t.Context(), 2, PhotoSettingsUpdate{Preference: new("raw"), BurstGapSeconds: new(5)})
-	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	_, err = s.SetPhotoSettings(t.Context(), 2, photostore.PhotoSettingsUpdate{Preference: new("raw"), BurstGapSeconds: new(5)})
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 	require.ErrorContains(t, err, "display preference cannot be changed in an audited vault; set the burst gap without a preference")
 	for i, gap := range []int{5, 2} {
-		settings, err := s.SetPhotoSettings(t.Context(), int64(i+2), PhotoSettingsUpdate{BurstGapSeconds: &gap})
+		settings, err := s.SetPhotoSettings(t.Context(), int64(i+2), photostore.PhotoSettingsUpdate{BurstGapSeconds: &gap})
 		require.NoError(t, err)
 		require.Equal(t, gap, settings.BurstGapSeconds)
 		require.NotNil(t, settings.Preference)

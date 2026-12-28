@@ -12,15 +12,19 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestDocumentEventDeriverFingerprint(t *testing.T) {
 	t.Parallel()
-	sum := sha256.Sum256([]byte(DocumentEventsDeriverDescriptor))
-	require.Equal(t, DocumentEventsDeriverFingerprint, hex.EncodeToString(sum[:]))
+	sum := sha256.Sum256([]byte(peoplestore.DocumentEventsDeriverDescriptor))
+	require.Equal(t, querystore.DocumentEventsDeriverFingerprint, hex.EncodeToString(sum[:]))
 	require.Equal(t,
 		"docbank-document-events:f10-metadata+content-version+provenance-binding+actor-evidence:v3",
-		DocumentEventsDeriverDescriptor,
+		peoplestore.DocumentEventsDeriverDescriptor,
 	)
 }
 
@@ -30,19 +34,19 @@ func TestDirtyRevisionDoesNotInvalidateOtherVersions(t *testing.T) {
 	a := mustFile(t, s, s.RootID(), "a.txt", fakeHash("a1"), 1, "text/plain")
 	b := mustFile(t, s, s.RootID(), "b.txt", fakeHash("b1"), 1, "text/plain")
 	mark := func(id string) {
-		require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-			return markDocumentEventDirtyTx(t.Context(), tx, id, "test")
+		require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+			return corestore.MarkDocumentEventDirtyTx(t.Context(), tx, id, "test")
 		}))
 	}
 	mark(a.CurrentVersionID)
 	mark(a.CurrentVersionID)
 	var aRevision, bCount int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT revision FROM document_event_dirty WHERE content_version_id=$1`,
 		a.CurrentVersionID,
 	).Scan(&aRevision))
 	require.GreaterOrEqual(t, aRevision, int64(2))
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT count(*) FROM document_event_dirty WHERE content_version_id=$1`,
 		b.CurrentVersionID,
 	).Scan(&bCount))
@@ -58,7 +62,7 @@ func checkDocumentEventStateAndRecipeAreLazyAndIdempotent(t *testing.T, open fun
 
 	state, err := s.DocumentEventStateRow(ctx, firstFingerprint)
 	require.NoError(t, err)
-	require.Equal(t, DocumentEventState{
+	require.Equal(t, photostore.DocumentEventState{
 		ContractVersion:    document.DocumentEventsContractV1,
 		DeriverFingerprint: firstFingerprint,
 		InputEpoch:         1,
@@ -88,7 +92,7 @@ func checkDocumentEventStateAndRecipeAreLazyAndIdempotent(t *testing.T, open fun
 	require.Equal(t, secondFingerprint, state.DeriverFingerprint)
 	var storedEpoch int64
 	var storedFingerprint string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT input_epoch,deriver_fingerprint
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT input_epoch,deriver_fingerprint
 		FROM document_event_state WHERE singleton=1`).Scan(&storedEpoch, &storedFingerprint))
 	require.Equal(t, int64(1), storedEpoch)
 	require.Equal(t, firstFingerprint, storedFingerprint)
@@ -115,16 +119,16 @@ func TestDocumentEventIdleMaintenanceNeedsNoWriteTransaction(t *testing.T) {
 			s := newTestStore(t)
 			if state != "empty" {
 				mustFile(t, s, s.RootID(), "idle.txt", fakeHash("de"), 1, "text/plain")
-				require.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), DocumentEventsDeriverFingerprint))
+				require.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), querystore.DocumentEventsDeriverFingerprint))
 			}
 			if state == "running" {
 				_, err := s.StartDocumentEventRebuild(t.Context(),
 					"94000000-0000-4000-8000-000000000009", fakeHash("db"))
 				require.NoError(t, err)
 			}
-			_, err := s.writeDB.ExecContext(t.Context(), `PRAGMA query_only=ON`)
+			_, err := s.WriteDB.ExecContext(t.Context(), `PRAGMA query_only=ON`)
 			require.NoError(t, err)
-			assert.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), DocumentEventsDeriverFingerprint))
+			assert.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), querystore.DocumentEventsDeriverFingerprint))
 			assert.NoError(t, s.RefreshDocumentEventBuilds(t.Context()))
 		})
 	}
@@ -140,7 +144,7 @@ func checkMissingDocumentEventTargetsUsesEpochRevisionAndUUIDCursor(t *testing.T
 	targets, err := s.MissingDocumentEventTargetsAfter(t.Context(), fingerprint, "", 100)
 	require.NoError(t, err)
 	require.Len(t, targets, 2)
-	byID := make(map[string]DocumentEventTarget, len(targets))
+	byID := make(map[string]peoplestore.DocumentEventTarget, len(targets))
 	for _, target := range targets {
 		byID[target.ContentVersionID] = target
 		require.Equal(t, int64(1), target.InputEpoch)
@@ -154,7 +158,7 @@ func checkMissingDocumentEventTargetsUsesEpochRevisionAndUUIDCursor(t *testing.T
 	_, err = s.MissingDocumentEventTargetsAfter(t.Context(), fingerprint, "", 0)
 	require.Error(t, err)
 
-	mustExec(t, s.db, `INSERT INTO document_event_attempts(
+	mustExec(t, s.DB, `INSERT INTO document_event_attempts(
 		content_version_id,input_epoch,input_revision,inputs_sha256,state,diagnostic_json,attempted_at
 	) VALUES($1,$2,$3,$4,$5,$6,$7)`, first.CurrentVersionID, 1, 0, fakeHash("a1"),
 		"unavailable", []byte(`[]`), "2020-01-01T00:00:00Z")
@@ -163,7 +167,7 @@ func checkMissingDocumentEventTargetsUsesEpochRevisionAndUUIDCursor(t *testing.T
 	require.Len(t, targets, 1)
 	require.Equal(t, second.CurrentVersionID, targets[0].ContentVersionID)
 	require.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), fingerprint))
-	mustExec(t, s.db, `INSERT INTO document_event_attempts(
+	mustExec(t, s.DB, `INSERT INTO document_event_attempts(
 		content_version_id,input_epoch,input_revision,inputs_sha256,state,diagnostic_json,attempted_at
 	) VALUES($1,$2,$3,$4,$5,$6,$7)`, second.CurrentVersionID, 1, 0, fakeHash("a2"),
 		"failed", []byte(`[]`), "2020-01-01T00:00:00Z")
@@ -177,8 +181,8 @@ func checkMissingDocumentEventTargetsUsesEpochRevisionAndUUIDCursor(t *testing.T
 		require.Equal(t, int64(2), target.InputEpoch)
 	}
 
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-		return markDocumentEventDirtyTx(t.Context(), tx, first.CurrentVersionID, "changed")
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+		return corestore.MarkDocumentEventDirtyTx(t.Context(), tx, first.CurrentVersionID, "changed")
 	}))
 	targets, err = s.MissingDocumentEventTargetsAfter(t.Context(), fingerprint, "", 100)
 	require.NoError(t, err)
@@ -193,13 +197,13 @@ func checkMissingDocumentEventTargetsUsesEpochRevisionAndUUIDCursor(t *testing.T
 	}
 }
 
-func byTargetID(targets []DocumentEventTarget, id string) DocumentEventTarget {
+func byTargetID(targets []peoplestore.DocumentEventTarget, id string) peoplestore.DocumentEventTarget {
 	for _, target := range targets {
 		if target.ContentVersionID == id {
 			return target
 		}
 	}
-	return DocumentEventTarget{}
+	return peoplestore.DocumentEventTarget{}
 }
 
 func TestDocumentEventRecipeSerializesConcurrentSameRecipe(t *testing.T) {
@@ -236,19 +240,19 @@ func checkDocumentEventAttemptsFenceInputsAndStopTerminalRetry(t *testing.T, ope
 	t.Helper()
 	s := open(t)
 	version, _ := ingestDocumentEventTarget(t, s, "attempt.txt", "a4")
-	fingerprint := DocumentEventsDeriverFingerprint
+	fingerprint := querystore.DocumentEventsDeriverFingerprint
 	require.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), fingerprint))
 	target := requireDocumentEventTarget(t, s, version.ID)
 	digest := requireDocumentEventInputsSHA256(t, s, target)
 	diagnostics := []byte(`[{"code":"input_too_large"}]`)
 
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-		return markDocumentEventDirtyTx(t.Context(), tx, version.ID, "changed while deriving")
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+		return corestore.MarkDocumentEventDirtyTx(t.Context(), tx, version.ID, "changed while deriving")
 	}))
 	err := s.RecordDocumentEventAttempt(t.Context(), target, digest, "unavailable", diagnostics)
-	require.ErrorIs(t, err, ErrDocumentEventInputsChanged)
+	require.ErrorIs(t, err, peoplestore.ErrDocumentEventInputsChanged)
 	var count int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM document_event_attempts`).Scan(&count))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM document_event_attempts`).Scan(&count))
 	require.Zero(t, count)
 
 	record := documentEventRecord(t, s.VaultID(), version.ID, "a")
@@ -257,8 +261,8 @@ func checkDocumentEventAttemptsFenceInputsAndStopTerminalRetry(t *testing.T, ope
 	}}
 	canonical := mustMarshalDocumentEvents(t, record)
 	_, err = s.PublishDocumentEvents(t.Context(), target, fingerprint, digest, canonical)
-	require.ErrorIs(t, err, ErrDocumentEventInputsChanged)
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM document_event_heads`).Scan(&count))
+	require.ErrorIs(t, err, peoplestore.ErrDocumentEventInputsChanged)
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM document_event_heads`).Scan(&count))
 	require.Zero(t, count)
 
 	target = requireDocumentEventTarget(t, s, version.ID)
@@ -269,13 +273,13 @@ func checkDocumentEventAttemptsFenceInputsAndStopTerminalRetry(t *testing.T, ope
 	require.NoError(t, err)
 	require.Empty(t, targets, "a matching terminal attempt must prevent hot retry")
 
-	mustExec(t, s.db, `UPDATE document_event_attempts SET attempted_at=$1 WHERE content_version_id=$2`,
+	mustExec(t, s.DB, `UPDATE document_event_attempts SET attempted_at=$1 WHERE content_version_id=$2`,
 		"2020-01-01T00:00:00Z", version.ID)
 	require.NoError(t, s.RecordDocumentEventAttempt(
 		t.Context(), target, digest, "unavailable", diagnostics,
 	))
 	var attemptedAt string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT attempted_at FROM document_event_attempts
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT attempted_at FROM document_event_attempts
 		WHERE content_version_id=$1`, version.ID).Scan(&attemptedAt))
 	require.Equal(t, "2020-01-01T00:00:00Z", attemptedAt, "unchanged replay must not churn")
 
@@ -287,13 +291,13 @@ func checkDocumentEventAttemptsFenceInputsAndStopTerminalRetry(t *testing.T, ope
 	generation, err := s.PublishDocumentEvents(t.Context(), target, fingerprint, digest, canonical)
 	require.NoError(t, err)
 	require.NotEmpty(t, generation.GenerationID)
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM document_event_attempts
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM document_event_attempts
 		WHERE content_version_id=$1 AND input_epoch=$2 AND input_revision=$3
 		AND inputs_sha256=$4 AND state='indexed'`, version.ID, target.InputEpoch,
 		target.InputRevision, digest).Scan(&count))
 	require.Equal(t, 1, count)
 	var indexedDiagnostics []byte
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT diagnostic_json FROM document_event_attempts
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT diagnostic_json FROM document_event_attempts
 		WHERE content_version_id=$1`, version.ID).Scan(&indexedDiagnostics))
 	require.JSONEq(t, `[{"code":"date_unparseable","detail":"\u003csynthetic\u003e\u0026\u2028\u2029","source_key":"metadata/a/created"}]`,
 		string(indexedDiagnostics))
@@ -321,7 +325,7 @@ func checkDocumentEventRebuildReceiptIsAtomicAndIdempotent(t *testing.T, open fu
 
 	first, err := s.StartDocumentEventRebuild(t.Context(), operationID, requestDigest)
 	require.NoError(t, err)
-	require.Equal(t, DocumentEventsDeriverFingerprint, first.DeriverFingerprint)
+	require.Equal(t, querystore.DocumentEventsDeriverFingerprint, first.DeriverFingerprint)
 	require.Equal(t, "running", first.State)
 	require.Equal(t, int64(2), first.TargetEpoch)
 	require.Nil(t, first.FinishedAt)
@@ -329,13 +333,13 @@ func checkDocumentEventRebuildReceiptIsAtomicAndIdempotent(t *testing.T, open fu
 	replayed, err := s.StartDocumentEventRebuild(t.Context(), operationID, requestDigest)
 	require.NoError(t, err)
 	require.Equal(t, first, replayed)
-	state, err := s.DocumentEventStateRow(t.Context(), DocumentEventsDeriverFingerprint)
+	state, err := s.DocumentEventStateRow(t.Context(), querystore.DocumentEventsDeriverFingerprint)
 	require.NoError(t, err)
 	require.Equal(t, int64(2), state.InputEpoch, "receipt replay must not bump")
 
 	_, err = s.StartDocumentEventRebuild(t.Context(), operationID, fakeHash("d2"))
-	require.ErrorIs(t, err, ErrDocumentEventBuildConflict)
-	state, err = s.DocumentEventStateRow(t.Context(), DocumentEventsDeriverFingerprint)
+	require.ErrorIs(t, err, peoplestore.ErrDocumentEventBuildConflict)
+	state, err = s.DocumentEventStateRow(t.Context(), querystore.DocumentEventsDeriverFingerprint)
 	require.NoError(t, err)
 	require.Equal(t, int64(2), state.InputEpoch)
 
@@ -348,7 +352,7 @@ func checkDocumentEventRebuildReceiptIsAtomicAndIdempotent(t *testing.T, open fu
 	require.Equal(t, second, readBack)
 
 	_, err = s.DocumentEventBuild(t.Context(), "00000000-0000-4000-8000-000000000099")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestDocumentEventRebuildConcurrentReplayBumpsOnce(t *testing.T) {
@@ -359,7 +363,7 @@ func TestDocumentEventRebuildConcurrentReplayBumpsOnce(t *testing.T) {
 	digest := fakeHash("c1")
 
 	const callers = 8
-	builds := make(chan DocumentEventBuild, callers)
+	builds := make(chan peoplestore.DocumentEventBuild, callers)
 	errs := make(chan error, callers)
 	var ready sync.WaitGroup
 	ready.Add(callers)
@@ -375,7 +379,7 @@ func TestDocumentEventRebuildConcurrentReplayBumpsOnce(t *testing.T) {
 	}
 	ready.Wait()
 	close(start)
-	var first DocumentEventBuild
+	var first peoplestore.DocumentEventBuild
 	for i := range callers {
 		require.NoError(t, <-errs)
 		build := <-builds
@@ -385,7 +389,7 @@ func TestDocumentEventRebuildConcurrentReplayBumpsOnce(t *testing.T) {
 			require.Equal(t, first, build)
 		}
 	}
-	state, err := s.DocumentEventStateRow(t.Context(), DocumentEventsDeriverFingerprint)
+	state, err := s.DocumentEventStateRow(t.Context(), querystore.DocumentEventsDeriverFingerprint)
 	require.NoError(t, err)
 	require.Equal(t, int64(2), state.InputEpoch)
 }
@@ -394,7 +398,7 @@ func TestDocumentEventRebuildRollsBackEpochWhenReceiptInsertFails(t *testing.T) 
 	t.Parallel()
 	s := newTestStore(t)
 	mustFile(t, s, s.RootID(), "rollback.txt", fakeHash("d1"), 1, "text/plain")
-	mustExec(t, s.db, `CREATE TRIGGER reject_document_event_build
+	mustExec(t, s.DB, `CREATE TRIGGER reject_document_event_build
 		BEFORE INSERT ON document_event_builds BEGIN SELECT RAISE(ABORT, 'reject build'); END`)
 
 	_, err := s.StartDocumentEventRebuild(t.Context(),
@@ -416,13 +420,13 @@ func checkDocumentEventBuildRefreshCountsCurrentTerminalAttempts(t *testing.T, o
 	secondTarget := requireDocumentEventTarget(t, s, second.CurrentVersionID)
 	firstCanonical := mustMarshalDocumentEvents(t,
 		documentEventRecord(t, s.VaultID(), first.CurrentVersionID, "e"))
-	_, err = s.PublishDocumentEvents(t.Context(), firstTarget, DocumentEventsDeriverFingerprint,
+	_, err = s.PublishDocumentEvents(t.Context(), firstTarget, querystore.DocumentEventsDeriverFingerprint,
 		requireDocumentEventInputsSHA256(t, s, firstTarget), firstCanonical)
 	require.NoError(t, err)
-	mustExec(t, s.db, `DELETE FROM document_event_heads WHERE content_version_id=$1`,
+	mustExec(t, s.DB, `DELETE FROM document_event_heads WHERE content_version_id=$1`,
 		first.CurrentVersionID)
 	targets, err := s.MissingDocumentEventTargetsAfter(
-		t.Context(), DocumentEventsDeriverFingerprint, "", 10,
+		t.Context(), querystore.DocumentEventsDeriverFingerprint, "", 10,
 	)
 	require.NoError(t, err)
 	require.Equal(t, first.CurrentVersionID,
@@ -434,7 +438,7 @@ func checkDocumentEventBuildRefreshCountsCurrentTerminalAttempts(t *testing.T, o
 	require.NoError(t, err)
 	require.Zero(t, build.Scanned, "an indexed attempt without its valid head stays pending")
 	require.Zero(t, build.Published)
-	_, err = s.PublishDocumentEvents(t.Context(), firstTarget, DocumentEventsDeriverFingerprint,
+	_, err = s.PublishDocumentEvents(t.Context(), firstTarget, querystore.DocumentEventsDeriverFingerprint,
 		requireDocumentEventInputsSHA256(t, s, firstTarget), firstCanonical)
 	require.NoError(t, err)
 	require.NoError(t, s.RefreshDocumentEventBuilds(t.Context()))
@@ -460,14 +464,14 @@ func checkDocumentEventBuildRefreshCountsCurrentTerminalAttempts(t *testing.T, o
 		"30000000-0000-4000-8000-000000000002", fakeHash("e2"))
 	require.NoError(t, err)
 	staleTarget := requireDocumentEventTarget(t, s, second.CurrentVersionID)
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-		return markDocumentEventDirtyTx(t.Context(), tx, second.CurrentVersionID, "changed")
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+		return corestore.MarkDocumentEventDirtyTx(t.Context(), tx, second.CurrentVersionID, "changed")
 	}))
 	secondCanonical := mustMarshalDocumentEvents(t,
 		documentEventRecord(t, s.VaultID(), second.CurrentVersionID, "f"))
-	_, err = s.PublishDocumentEvents(t.Context(), staleTarget, DocumentEventsDeriverFingerprint,
+	_, err = s.PublishDocumentEvents(t.Context(), staleTarget, querystore.DocumentEventsDeriverFingerprint,
 		requireDocumentEventInputsSHA256(t, s, staleTarget), secondCanonical)
-	require.ErrorIs(t, err, ErrDocumentEventInputsChanged)
+	require.ErrorIs(t, err, peoplestore.ErrDocumentEventInputsChanged)
 	require.NoError(t, s.RefreshDocumentEventBuilds(t.Context()))
 	newBuild, err = s.DocumentEventBuild(t.Context(), newBuild.OperationID)
 	require.NoError(t, err)
@@ -479,10 +483,10 @@ func requireDocumentEventTarget(
 	t *testing.T,
 	s *Store,
 	versionID string,
-) DocumentEventTarget {
+) peoplestore.DocumentEventTarget {
 	t.Helper()
 	targets, err := s.MissingDocumentEventTargetsAfter(
-		t.Context(), DocumentEventsDeriverFingerprint, "", 100,
+		t.Context(), querystore.DocumentEventsDeriverFingerprint, "", 100,
 	)
 	require.NoError(t, err)
 	target := byTargetID(targets, versionID)
@@ -493,7 +497,7 @@ func requireDocumentEventTarget(
 func documentEventStateCount(t *testing.T, s *Store) int {
 	t.Helper()
 	var count int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM document_event_state`).Scan(&count))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM document_event_state`).Scan(&count))
 	return count
 }
 
@@ -509,6 +513,6 @@ func TestDocumentEventAttemptValidation(t *testing.T) {
 	err = s.RecordDocumentEventAttempt(t.Context(), target, digest, "failed", []byte(`[ ]`))
 	require.Error(t, err, "diagnostics must use canonical JSON")
 	err = s.RecordDocumentEventAttempt(t.Context(), target, digest, "failed",
-		[]byte(`["`+strings.Repeat("x", maxDocumentEventDiagnosticBytes)+`"]`))
+		[]byte(`["`+strings.Repeat("x", peoplestore.MaxDocumentEventDiagnosticBytes)+`"]`))
 	require.ErrorContains(t, err, "diagnostics exceed")
 }

@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 // Hold the duplicate groups fixed while unrelated content grows. Measurements
@@ -19,14 +21,14 @@ func BenchmarkDuplicates(b *testing.B) {
 			s := newTestStore(b)
 			ctx := b.Context()
 			hash := strings.Repeat("a1", 32)
-			var first, second Node
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			var first, second corestore.Node
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				for i := range 2 + unrelated {
 					contentHash := hash
 					if i >= 2 {
 						contentHash = fmt.Sprintf("%064x", i)
 					}
-					node, _, err := s.createFileTx(ctx, tx, s.RootID(),
+					node, _, err := s.CreateFileTx(ctx, tx, s.RootID(),
 						fmt.Sprintf("file-%05d.bin", i), contentHash, 1024, "application/octet-stream")
 					if err != nil {
 						return err
@@ -75,17 +77,17 @@ func BenchmarkDuplicateReferencePages(b *testing.B) {
 					parent, err := s.MkdirAll(ctx, prefix)
 					require.NoError(b, err)
 					run := mustIngestRun(b, s, "cli", "Synthetic duplicates")
-					nodes := make([][]Node, groups)
+					nodes := make([][]corestore.Node, groups)
 					paths := make([][]string, groups)
-					require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+					require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 						for group := range groups {
-							nodes[group] = make([]Node, references)
+							nodes[group] = make([]corestore.Node, references)
 							paths[group] = make([]string, references)
 							for replica := range references {
 								name := fmt.Sprintf("group-%03d-copy-%02d.bin", group, replica)
-								receipt, _, _, err := s.ingestFileTx(ctx, tx, run, parent.ID, name,
+								receipt, _, _, err := s.IngestFileTx(ctx, tx, run, parent.ID, name,
 									fmt.Sprintf("%064x", group+1), 1024, "application/octet-stream",
-									"/synthetic/"+name, "", ingestFileOptions{})
+									"/synthetic/"+name, "", photostore.IngestFileOptions{})
 								if err != nil {
 									return err
 								}
@@ -173,15 +175,15 @@ func BenchmarkDuplicateGroupWithUnrelatedCollections(b *testing.B) {
 			ctx := b.Context()
 			run := mustIngestRun(b, s, "cli", "Synthetic collection")
 			hash := strings.Repeat("a1", 32)
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				for i := range 16 + unrelated {
 					contentHash := hash
 					if i >= 16 {
 						contentHash = fmt.Sprintf("%064x", i)
 					}
 					name := fmt.Sprintf("file-%05d.bin", i)
-					_, _, _, err := s.ingestFileTx(ctx, tx, run, s.RootID(), name, contentHash, 1024,
-						"application/octet-stream", "/synthetic/"+name, "", ingestFileOptions{exact: true})
+					_, _, _, err := s.IngestFileTx(ctx, tx, run, s.RootID(), name, contentHash, 1024,
+						"application/octet-stream", "/synthetic/"+name, "", photostore.IngestFileOptions{Exact: true})
 					if err != nil {
 						return err
 					}

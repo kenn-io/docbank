@@ -8,6 +8,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func checkVectorReaderMemoTracksNativeWrites(t *testing.T, open func(*testing.T) *Store) {
@@ -16,8 +19,8 @@ func checkVectorReaderMemoTracksNativeWrites(t *testing.T, open func(*testing.T)
 		t.Run(change, func(t *testing.T) {
 			t.Parallel()
 			s := open(t)
-			var record EmbeddingSetRecord
-			var node Node
+			var record processingstore.EmbeddingSetRecord
+			var node corestore.Node
 			if change == "photo excluded" || change == "photo hidden" || change == "photo detach" {
 				f := seedImageEmbeddingCatalog(t, s, document.EmbeddingInputOriginalFile, document.EmbeddingInputRenditionChunk, document.EmbeddingInputImage)
 				record, _ = f.publish(t)
@@ -36,8 +39,8 @@ func checkVectorReaderMemoTracksNativeWrites(t *testing.T, open func(*testing.T)
 			other.VectorSpace.Descriptor = record.VectorSpace.Descriptor
 			require.Equal(t, record.VectorSpace.ID, other.VectorSpace.ID)
 			require.NoError(t, s.StageEmbeddingSet(t.Context(), other))
-			require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
-				FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: other.ContentVersionID, BindingID: other.BindingID, InputKind: other.InputKind},
+			require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
+				FencingToken: 1, Key: processingstore.EmbeddingHeadKey{ContentVersionID: other.ContentVersionID, BindingID: other.BindingID, InputKind: other.InputKind},
 				SetID: other.ID, VectorSpaceID: other.VectorSpace.ID, ProcessingProfileFingerprint: other.ProcessingProfileFingerprint, PublishedAt: embeddingCatalogTime,
 			}))
 			source, err := s.CaptureVectorIndexSource(t.Context(), record.VectorSpace.ID)
@@ -53,16 +56,16 @@ func checkVectorReaderMemoTracksNativeWrites(t *testing.T, open func(*testing.T)
 				replacement.ID = hashVectorIndexTest("replacement")
 				replacement.InputGeneration.ID = hashVectorIndexTest("replacement-input")
 				require.NoError(t, s.StageEmbeddingSet(t.Context(), replacement))
-				require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
-					FencingToken: 2, Key: EmbeddingHeadKey{ContentVersionID: replacement.ContentVersionID, BindingID: replacement.BindingID, InputKind: replacement.InputKind},
+				require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
+					FencingToken: 2, Key: processingstore.EmbeddingHeadKey{ContentVersionID: replacement.ContentVersionID, BindingID: replacement.BindingID, InputKind: replacement.InputKind},
 					SetID: replacement.ID, VectorSpaceID: replacement.VectorSpace.ID, ProcessingProfileFingerprint: replacement.ProcessingProfileFingerprint, PublishedAt: embeddingCatalogTime,
 				}))
 			case "trash restore":
-				_, _, err = s.Trash(t.Context(), node.ID, UnconditionalRev)
+				_, _, err = s.Trash(t.Context(), node.ID, corestore.UnconditionalRev)
 			case "content replace":
-				_, _, err = s.ReplaceContent(t.Context(), node.ID, UnconditionalRev, hashVectorIndexTest("reader-new-content"), 20, "application/pdf")
+				_, _, err = s.ReplaceContent(t.Context(), node.ID, corestore.UnconditionalRev, hashVectorIndexTest("reader-new-content"), 20, "application/pdf")
 			case "purge":
-				_, err = s.PurgeDerivatives(t.Context(), PurgeRequest{ContentVersionIDs: []string{record.ContentVersionID}})
+				_, err = s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{ContentVersionIDs: []string{record.ContentVersionID}})
 			default:
 				asset, loadErr := s.PhotoAssetForNode(t.Context(), node.ID)
 				require.NoError(t, loadErr)
@@ -73,12 +76,12 @@ func checkVectorReaderMemoTracksNativeWrites(t *testing.T, open func(*testing.T)
 					require.NoError(t, s.SetupPhotoHidden(t.Context(), "synthetic-passcode"))
 					_, err = s.SetPhotoAssetHidden(t.Context(), asset.ID, asset.Revision, true)
 				case "photo detach":
-					_, err = s.DetachPhotoFile(t.Context(), asset.ID, asset.Revision, *asset.DisplayFileID, PhotoDetachOptions{})
+					_, err = s.DetachPhotoFile(t.Context(), asset.ID, asset.Revision, *asset.DisplayFileID, photostore.PhotoDetachOptions{})
 				}
 			}
 			require.NoError(t, err)
 			_, err = s.AcquireVectorIndexGeneration(t.Context(), source.VectorSpaceID, "stale", time.Now(), time.Minute)
-			require.ErrorIs(t, err, ErrVectorIndexSourceStale)
+			require.ErrorIs(t, err, processingstore.ErrVectorIndexSourceStale)
 			after, err := s.CaptureVectorIndexSource(t.Context(), source.VectorSpaceID)
 			require.NoError(t, err)
 			require.NotEqual(t, source.ManifestChecksum, after.ManifestChecksum)
@@ -86,10 +89,10 @@ func checkVectorReaderMemoTracksNativeWrites(t *testing.T, open func(*testing.T)
 				publishVectorIndexForTest(t, s, after.VectorSpaceID, time.Now().UTC(), vectorIndexPublish{})
 				_, err = s.AcquireVectorIndexGeneration(t.Context(), source.VectorSpaceID, "after-trash", time.Now(), time.Minute)
 				require.NoError(t, err)
-				_, _, err = s.Restore(t.Context(), node.ID, UnconditionalRev)
+				_, _, err = s.Restore(t.Context(), node.ID, corestore.UnconditionalRev)
 				require.NoError(t, err)
 				_, err = s.AcquireVectorIndexGeneration(t.Context(), source.VectorSpaceID, "after-restore", time.Now(), time.Minute)
-				require.ErrorIs(t, err, ErrVectorIndexSourceStale)
+				require.ErrorIs(t, err, processingstore.ErrVectorIndexSourceStale)
 				require.Equal(t, source.ManifestChecksum, memoVectorSourceChecksum(t, s, source.VectorSpaceID))
 			}
 		})
@@ -115,8 +118,8 @@ func checkVectorReaderMemoReusesUnchangedMembership(t *testing.T, open func(*tes
 		require.EqualValues(t, 1, captures.Load(), "unchanged membership must not rescan vectors")
 	}
 	acquire()
-	require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
-		FencingToken: 2, Key: EmbeddingHeadKey{ContentVersionID: record.ContentVersionID, BindingID: record.BindingID, InputKind: record.InputKind},
+	require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
+		FencingToken: 2, Key: processingstore.EmbeddingHeadKey{ContentVersionID: record.ContentVersionID, BindingID: record.BindingID, InputKind: record.InputKind},
 		SetID: record.ID, VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: record.ProcessingProfileFingerprint, PublishedAt: embeddingCatalogTime,
 	}))
 	acquire()
@@ -130,8 +133,8 @@ func checkVectorReaderMemoReusesUnchangedMembership(t *testing.T, open func(*tes
 	other := embeddingSetFixture(t.Context(), s, record.ContentVersionID, embeddingCatalogProfile(t).Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 	require.NotEqual(t, record.VectorSpace.ID, other.VectorSpace.ID)
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), other))
-	require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
-		FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: other.ContentVersionID, BindingID: other.BindingID, InputKind: other.InputKind},
+	require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
+		FencingToken: 1, Key: processingstore.EmbeddingHeadKey{ContentVersionID: other.ContentVersionID, BindingID: other.BindingID, InputKind: other.InputKind},
 		SetID: other.ID, VectorSpaceID: other.VectorSpace.ID, ProcessingProfileFingerprint: other.ProcessingProfileFingerprint, PublishedAt: embeddingCatalogTime,
 	}))
 	acquire()
@@ -142,7 +145,7 @@ func checkVectorReaderMemoUsesConsumerSnapshot(t *testing.T, open func(*testing.
 	t.Parallel()
 	s, record, source := publishedVectorIndexFixture(t, open(t))
 	require.Equal(t, source.ManifestChecksum, memoVectorSourceChecksum(t, s, source.VectorSpaceID))
-	require.NoError(t, s.withReadTx(t.Context(), func(tx *sql.Tx) error {
+	require.NoError(t, s.WithReadTx(t.Context(), func(tx *sql.Tx) error {
 		var count int
 		require.NoError(t, tx.QueryRowContext(t.Context(), `SELECT count(*) FROM embedding_heads`).Scan(&count))
 		require.Equal(t, 1, count)
@@ -150,13 +153,13 @@ func checkVectorReaderMemoUsesConsumerSnapshot(t *testing.T, open func(*testing.
 		replacement.ID = hashVectorIndexTest("snapshot-replacement")
 		replacement.InputGeneration.ID = hashVectorIndexTest("snapshot-replacement-input")
 		require.NoError(t, s.StageEmbeddingSet(t.Context(), replacement))
-		require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
-			FencingToken: 2, Key: EmbeddingHeadKey{ContentVersionID: replacement.ContentVersionID, BindingID: replacement.BindingID, InputKind: replacement.InputKind},
+		require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
+			FencingToken: 2, Key: processingstore.EmbeddingHeadKey{ContentVersionID: replacement.ContentVersionID, BindingID: replacement.BindingID, InputKind: replacement.InputKind},
 			SetID: replacement.ID, VectorSpaceID: replacement.VectorSpace.ID, ProcessingProfileFingerprint: replacement.ProcessingProfileFingerprint, PublishedAt: embeddingCatalogTime,
 		}))
 		after := memoVectorSourceChecksum(t, s, source.VectorSpaceID)
 		require.NotEqual(t, source.ManifestChecksum, after)
-		old, err := s.vectorIndexSourceChecksumTx(t.Context(), tx, source.VectorSpaceID)
+		old, err := s.VectorIndexSourceChecksumTx(t.Context(), tx, source.VectorSpaceID)
 		require.NoError(t, err)
 		require.Equal(t, source.ManifestChecksum, old)
 		captures := countVectorSourceCaptures(t, s)
@@ -170,11 +173,11 @@ func checkVectorReaderMemoTracksRenditionChanges(t *testing.T, open func(*testin
 	t.Helper()
 	t.Parallel()
 	s, version, profile, attachment := seedEmbeddingCatalog(t, open(t))
-	publish := func(record EmbeddingSetRecord, fence int64) {
+	publish := func(record processingstore.EmbeddingSetRecord, fence int64) {
 		t.Helper()
 		require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-		require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
-			FencingToken: fence, Key: EmbeddingHeadKey{ContentVersionID: version, BindingID: record.BindingID, InputKind: record.InputKind},
+		require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
+			FencingToken: fence, Key: processingstore.EmbeddingHeadKey{ContentVersionID: version, BindingID: record.BindingID, InputKind: record.InputKind},
 			SetID: record.ID, VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 		}))
 	}
@@ -191,7 +194,7 @@ func checkVectorReaderMemoTracksRenditionChanges(t *testing.T, open func(*testin
 	build.ID = hashVectorIndexTest("reader-replacement-build")
 	build.EvidenceChecksum = embeddingCatalogEvidence(t).Checksum
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-	next := RenditionAttachmentRecord{ID: hashVectorIndexTest("reader-replacement-attachment"), VaultID: s.VaultID(), ContentVersionID: version, BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime}
+	next := processingstore.RenditionAttachmentRecord{ID: hashVectorIndexTest("reader-replacement-attachment"), VaultID: s.VaultID(), ContentVersionID: version, BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime}
 	require.NoError(t, publishRenditionForTest(t, s, next, embeddingCatalogTime, hashVectorIndexTest("reader-replacement-lexical")))
 	after, err := s.CaptureVectorIndexSource(t.Context(), before.VectorSpaceID)
 	require.NoError(t, err)
@@ -204,7 +207,7 @@ func checkVectorReaderMemoTracksRenditionChanges(t *testing.T, open func(*testin
 	require.NoError(t, err)
 	require.Len(t, before.Members, 2)
 	require.Equal(t, before.ManifestChecksum, memoVectorSourceChecksum(t, s, before.VectorSpaceID))
-	_, err = s.PurgeDerivatives(t.Context(), PurgeRequest{AttachmentIDs: []string{next.ID}})
+	_, err = s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{AttachmentIDs: []string{next.ID}})
 	require.NoError(t, err)
 	after, err = s.CaptureVectorIndexSource(t.Context(), before.VectorSpaceID)
 	require.NoError(t, err)
@@ -225,9 +228,9 @@ func checkVectorReaderMemoTracksPhotoDisplay(t *testing.T, open func(*testing.T)
 	asset, err := s.SetPhotoDisplay(t.Context(), asset.ID, asset.Revision, asset.DisplayFileID)
 	require.NoError(t, err)
 	other := mustAssetOf(t, s, node.ID)
-	_, err = s.DetachPhotoFile(t.Context(), other.ID, other.Revision, *other.DisplayFileID, PhotoDetachOptions{})
+	_, err = s.DetachPhotoFile(t.Context(), other.ID, other.Revision, *other.DisplayFileID, photostore.PhotoDetachOptions{})
 	require.NoError(t, err)
-	asset, err = s.AttachPhotoFile(t.Context(), asset.ID, asset.Revision, node.ID, PhotoRoleImage, nil)
+	asset, err = s.AttachPhotoFile(t.Context(), asset.ID, asset.Revision, node.ID, photostore.PhotoRoleImage, nil)
 	require.NoError(t, err)
 	before, err := s.CaptureVectorIndexSource(t.Context(), first.VectorSpace.ID)
 	require.NoError(t, err)

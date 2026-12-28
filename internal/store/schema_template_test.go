@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -23,7 +24,7 @@ func TestNewVaultFollowsEmbeddedSchemaChange(t *testing.T) { //nolint:parallelte
 	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "docbank.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, s.Close()) }()
-	columns, err := queryTableColumns(t.Context(), s.db, "blobs")
+	columns, err := queryTableColumns(t.Context(), s.DB, "blobs")
 	require.NoError(t, err)
 	assert.Contains(t, columns, "synthetic_template_column")
 }
@@ -33,8 +34,8 @@ func TestOpenBootstrapsVaultCopiedFromSchemaTemplate(t *testing.T) {
 	// Another opener can publish the template and not have bootstrapped it
 	// yet when this open inspects the file.
 	dbPath := filepath.Join(t.TempDir(), "docbank.db")
-	createFromSchemaTemplate(t.Context(), dbPath, DefaultSQLiteDriver())
-	template, err := DefaultSQLiteDriver().Open(dbPath, docsqlite.OpenOptions{
+	createFromSchemaTemplate(t.Context(), dbPath, corestore.DefaultSQLiteDriver())
+	template, err := corestore.DefaultSQLiteDriver().Open(dbPath, docsqlite.OpenOptions{
 		Access: docsqlite.ReadOnlyImmutable, TransactionMode: docsqlite.Deferred,
 	})
 	require.NoError(t, err)
@@ -49,9 +50,9 @@ func TestOpenBootstrapsVaultCopiedFromSchemaTemplate(t *testing.T) {
 	s, err := Open(t.Context(), dbPath)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, s.Close()) }()
-	require.NoError(t, validateUUIDv4(s.VaultID()))
+	require.NoError(t, corestore.ValidateUUIDv4(s.VaultID()))
 	var version int
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT schema_version FROM vault_metadata WHERE singleton = 1`).Scan(&version))
 	assert.Equal(t, vaultrecord.CurrentStorageSchemaVersion, version)
 }
@@ -64,7 +65,7 @@ func TestOpenRefusesPopulatedVaultWithoutIdentity(t *testing.T) {
 	require.NoError(t, err)
 	mustDir(t, s, s.RootID(), "kept")
 	mustTag(t, s, "kept-tag")
-	_, err = s.writeDB.ExecContext(ctx, `DELETE FROM vault_metadata`)
+	_, err = s.WriteDB.ExecContext(ctx, `DELETE FROM vault_metadata`)
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
 
@@ -74,7 +75,7 @@ func TestOpenRefusesPopulatedVaultWithoutIdentity(t *testing.T) {
 	}
 	require.ErrorContains(t, err, "vault has data but no vault_metadata identity row")
 
-	db, err := DefaultSQLiteDriver().Open(dbPath, docsqlite.OpenOptions{
+	db, err := corestore.DefaultSQLiteDriver().Open(dbPath, docsqlite.OpenOptions{
 		Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred,
 	})
 	require.NoError(t, err)

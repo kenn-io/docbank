@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/auditstore"
 )
 
 func TestVerifyAuditReturnsReplayedEvidenceAndProtectedBlobs(t *testing.T) {
@@ -37,7 +38,7 @@ func TestVerifyAuditReturnsReplayedEvidenceAndProtectedBlobs(t *testing.T) {
 	assert.Equal(t, enabled.Scopes[0].ID, verified.Evidence.Scopes[0].ID)
 	assert.Equal(t, enabled.Scopes[0].EntryCount, verified.Evidence.Scopes[0].EntryCount)
 	assert.Equal(t, enabled.Scopes[0].ChainHead, verified.Evidence.Scopes[0].ChainHead)
-	assert.Equal(t, []BlobInfo{
+	assert.Equal(t, []auditstore.BlobInfo{
 		{Hash: metadataHashCurrent, Size: 12},
 		{Hash: metadataHashTrashed, Size: 5},
 		{Hash: metadataHashVersion, Size: 9},
@@ -50,7 +51,7 @@ func TestVerifyAuditRejectsAuthorityThatDoesNotMatchReplay(t *testing.T) {
 	s := newTestStore(t)
 	auditProjects(t, s)
 
-	mustExec(t, s.db, `UPDATE audit_scopes SET chain_head=(
+	mustExec(t, s.DB, `UPDATE audit_scopes SET chain_head=(
 		SELECT digest FROM audit_records WHERE kind='enrollment_baseline' LIMIT 1
 	)`)
 	_, err := s.VerifyAudit(t.Context(), nil)
@@ -102,6 +103,6 @@ func TestVerifyAuditRejectsMalformedExpectedEvidence(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 
-	_, err := s.VerifyAudit(t.Context(), &AuditEvidence{})
+	_, err := s.VerifyAudit(t.Context(), &auditstore.AuditEvidence{})
 	require.ErrorContains(t, err, "invalid expected audit evidence")
 }

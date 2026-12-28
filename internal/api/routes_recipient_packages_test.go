@@ -26,8 +26,8 @@ import (
 	"go.kenn.io/docbank/document/redaction"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/redactiontest"
-	"go.kenn.io/docbank/internal/store"
 )
 
 type recipientHTTPFixture struct {
@@ -66,7 +66,7 @@ func newRecipientHTTPFixture(t *testing.T, gate *pausedCitationGate) recipientHT
 	node, err := vault.CreateFile(ctx, vault.RootID(), "source.pdf", hash, size, "application/pdf")
 	require.NoError(t, err)
 	prep, err := service.PrepareNativePDF(ctx, processing.RedactionPreparationRequest{
-		Selection: store.PageBinding{NodeID: node.ID, Revision: node.Revision,
+		Selection: processingstore.PageBinding{NodeID: node.ID, Revision: node.Revision,
 			Source: document.PageSource{VersionID: node.CurrentVersionID, SHA256: hash, Size: size}},
 	}, runtime)
 	require.NoError(t, err)

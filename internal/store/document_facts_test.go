@@ -6,6 +6,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func checkDocumentPeopleFactsRetiredSender(t *testing.T, newStore func(*testing.T) *Store) {
@@ -21,7 +25,7 @@ func checkDocumentPeopleFactsRetiredSender(t *testing.T, newStore func(*testing.
 			key := "email:sender@example.test"
 			if external {
 				person := mustPerson(t, s, "Synthetic Sender", "transfer")
-				identity := PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault", ArchiveID: "synthetic", UID: "person-1", UIDKind: "vcard_uid", UIDState: "current", DisplayNameSnapshot: person.DisplayName}
+				identity := peoplestore.PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault", ArchiveID: "synthetic", UID: "person-1", UIDKind: "vcard_uid", UIDState: "current", DisplayNameSnapshot: person.DisplayName}
 				_, err := s.LinkExternalIdentity(ctx, identity, person.Revision)
 				require.NoError(t, err)
 				key, err = document.ExternalPersonActorKey(identity.System, identity.ArchiveID, identity.UID)
@@ -32,7 +36,7 @@ func checkDocumentPeopleFactsRetiredSender(t *testing.T, newStore func(*testing.
 			record.Events[0].Actors = []document.DocumentEventActorV1{{
 				Role: "sender", ActorKey: key, DisplayName: "Synthetic Sender", Claim: "Synthetic Sender",
 			}}
-			_, err := s.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
+			_, err := s.PublishDocumentEvents(ctx, target, querystore.DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
 			require.NoError(t, err)
 			input, err := s.PrepareDocumentPeopleInputs(ctx, version.ID)
 			require.NoError(t, err)
@@ -42,9 +46,9 @@ func checkDocumentPeopleFactsRetiredSender(t *testing.T, newStore func(*testing.
 			require.NoError(t, err)
 			input, err = s.PrepareDocumentPeopleInputs(ctx, version.ID)
 			require.NoError(t, err)
-			_, err = s.PublishDocumentPeople(ctx, DocumentPeoplePublication{
+			_, err = s.PublishDocumentPeople(ctx, peoplestore.DocumentPeoplePublication{
 				People:     document.DocumentPeopleV1{ContractVersion: document.PersonContractV1, ContentVersionID: version.ID, EventGenerationID: input.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{}},
-				Resolution: DocumentPeopleResolution{SuppressedActors: 1}, InputsSHA256: fakeHash("a5"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
+				Resolution: peoplestore.DocumentPeopleResolution{SuppressedActors: 1}, InputsSHA256: fakeHash("a5"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
 			})
 			require.NoError(t, err)
 			for _, safe := range []bool{true, false} {
@@ -64,20 +68,20 @@ func checkDocumentPeopleFactsMergeResolvesCandidate(t *testing.T, newStore func(
 	ctx := t.Context()
 	first := mustPerson(t, s, "First", "operator")
 	second := mustPerson(t, s, "Second", "operator")
-	for _, p := range []Person{first, second} {
-		_, err := s.AddPersonIdentity(ctx, p.PersonID, p.Revision, PersonIdentity{Kind: "email", ValueDisplay: "shared@example.test", Origin: "operator", EvidenceKind: "operator_assertion", EvidenceID: p.PersonID, Confidence: "operator_asserted"})
+	for _, p := range []photostore.Person{first, second} {
+		_, err := s.AddPersonIdentity(ctx, p.PersonID, p.Revision, peoplestore.PersonIdentity{Kind: "email", ValueDisplay: "shared@example.test", Origin: "operator", EvidenceKind: "operator_assertion", EvidenceID: p.PersonID, Confidence: "operator_asserted"})
 		require.NoError(t, err)
 	}
 	version, target := ingestDocumentEventTarget(t, s, "candidates.txt", "d2")
 	record := documentEventRecord(t, s.VaultID(), version.ID, "d2")
 	record.Events[0].Actors = []document.DocumentEventActorV1{{Role: "sender", ActorKey: "email:shared@example.test", Address: "shared@example.test", Claim: "shared@example.test"}}
-	_, err := s.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
+	_, err := s.PublishDocumentEvents(ctx, target, querystore.DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
 	require.NoError(t, err)
 	input, err := s.PrepareDocumentPeopleInputs(ctx, version.ID)
 	require.NoError(t, err)
-	_, err = s.PublishDocumentPeople(ctx, DocumentPeoplePublication{
+	_, err = s.PublishDocumentPeople(ctx, peoplestore.DocumentPeoplePublication{
 		People:     document.DocumentPeopleV1{ContractVersion: document.PersonContractV1, ContentVersionID: version.ID, EventGenerationID: input.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{}},
-		Resolution: DocumentPeopleResolution{UnresolvedActors: 1}, InputsSHA256: fakeHash("a2"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
+		Resolution: peoplestore.DocumentPeopleResolution{UnresolvedActors: 1}, InputsSHA256: fakeHash("a2"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
 	})
 	require.NoError(t, err)
 	facts, err := s.DocumentPeopleFacts(ctx, version.ID, false)
@@ -97,7 +101,7 @@ func checkDocumentPeopleFactsMergeResolvesCandidate(t *testing.T, newStore func(
 	require.Equal(t, "metadata/d2", facts.Unresolved[0].EvidenceID)
 	for _, candidate := range open {
 		if candidate.SuggestedPersonID == second.PersonID {
-			_, err = s.DecidePersonCandidate(ctx, nil, CandidateDecision{
+			_, err = s.DecidePersonCandidate(ctx, nil, peoplestore.CandidateDecision{
 				CandidateID: candidate.CandidateID, ExpectedRevision: candidate.Revision, Action: "reject",
 			})
 			require.NoError(t, err)
@@ -105,9 +109,9 @@ func checkDocumentPeopleFactsMergeResolvesCandidate(t *testing.T, newStore func(
 	}
 	input, err = s.PrepareDocumentPeopleInputs(ctx, version.ID)
 	require.NoError(t, err)
-	_, err = s.PublishDocumentPeople(ctx, DocumentPeoplePublication{
+	_, err = s.PublishDocumentPeople(ctx, peoplestore.DocumentPeoplePublication{
 		People:     document.DocumentPeopleV1{ContractVersion: document.PersonContractV1, ContentVersionID: version.ID, EventGenerationID: input.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{}},
-		Resolution: DocumentPeopleResolution{UnresolvedActors: 1}, InputsSHA256: fakeHash("a4"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
+		Resolution: peoplestore.DocumentPeopleResolution{UnresolvedActors: 1}, InputsSHA256: fakeHash("a4"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
 	})
 	require.NoError(t, err)
 	facts, err = s.DocumentPeopleFacts(ctx, version.ID, false)
@@ -139,14 +143,14 @@ func checkDocumentPeopleFactsMergeResolvesCandidate(t *testing.T, newStore func(
 		require.Equal(t, first.PersonID, facts.Edges[0].PersonID)
 		require.Empty(t, facts.Unresolved)
 	}
-	_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{
+	_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{
 		ContentVersionID: version.ID, PersonID: first.PersonID, Role: "sender", Action: "suppress", Revision: 1,
 	})
 	require.NoError(t, err)
 	input, err = s.PrepareDocumentPeopleInputs(ctx, version.ID)
 	require.NoError(t, err)
 	require.Len(t, input.Bindings["email:shared@example.test"], 1)
-	_, err = s.PublishDocumentPeople(ctx, DocumentPeoplePublication{
+	_, err = s.PublishDocumentPeople(ctx, peoplestore.DocumentPeoplePublication{
 		People:       document.DocumentPeopleV1{ContractVersion: document.PersonContractV1, ContentVersionID: version.ID, EventGenerationID: input.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{}},
 		InputsSHA256: fakeHash("a3"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
 	})
@@ -167,25 +171,25 @@ func checkDocumentPeopleFactsRejectedCandidateKeepsName(t *testing.T, newStore f
 	record.Events[0].Actors = []document.DocumentEventActorV1{{
 		Role: "author", ActorKey: "name_alias:synthetic author", DisplayName: "Synthetic Author", Claim: "Synthetic Author",
 	}}
-	_, err := s.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
+	_, err := s.PublishDocumentEvents(ctx, target, querystore.DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
 	require.NoError(t, err)
 	_, err = s.PrepareDocumentPeopleInputs(ctx, version.ID)
 	require.NoError(t, err)
 	open, _, err := s.PersonCandidates(ctx, "open", 10, 0)
 	require.NoError(t, err)
 	require.Len(t, open, 1)
-	_, err = s.DecidePersonCandidate(ctx, nil, CandidateDecision{
+	_, err = s.DecidePersonCandidate(ctx, nil, peoplestore.CandidateDecision{
 		CandidateID: open[0].CandidateID, ExpectedRevision: open[0].Revision, Action: "reject",
 	})
 	require.NoError(t, err)
 	input, err := s.PrepareDocumentPeopleInputs(ctx, version.ID)
 	require.NoError(t, err)
-	_, err = s.PublishDocumentPeople(ctx, DocumentPeoplePublication{
+	_, err = s.PublishDocumentPeople(ctx, peoplestore.DocumentPeoplePublication{
 		People: document.DocumentPeopleV1{
 			ContractVersion: document.PersonContractV1, ContentVersionID: version.ID,
 			EventGenerationID: input.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{},
 		},
-		Resolution: DocumentPeopleResolution{UnresolvedActors: 1}, InputsSHA256: fakeHash("a6"),
+		Resolution: peoplestore.DocumentPeopleResolution{UnresolvedActors: 1}, InputsSHA256: fakeHash("a6"),
 		ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID,
 		BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
 	})
@@ -209,7 +213,7 @@ func checkDocumentPeopleFactsLinkedCandidateAfterMergeAndSplit(t *testing.T, new
 	const label = "Synthetic Author"
 	version := seedDocumentPeopleEvent(t, s, "linked-candidate.txt", "d7", []document.DocumentEventActorV1{{
 		Role: role, ActorKey: "name_alias:synthetic author", DisplayName: label, Claim: label,
-	}}, DocumentEventsDeriverFingerprint)
+	}}, querystore.DocumentEventsDeriverFingerprint)
 	original := mustPerson(t, s, "Original Author", "operator")
 	survivor := mustPerson(t, s, "Surviving Author", "operator")
 	_, err := s.PrepareDocumentPeopleInputs(ctx, version.ID)
@@ -217,7 +221,7 @@ func checkDocumentPeopleFactsLinkedCandidateAfterMergeAndSplit(t *testing.T, new
 	open, _, err := s.PersonCandidates(ctx, "open", 10, 0)
 	require.NoError(t, err)
 	require.Len(t, open, 1)
-	_, err = s.DecidePersonCandidate(ctx, nil, CandidateDecision{
+	_, err = s.DecidePersonCandidate(ctx, nil, peoplestore.CandidateDecision{
 		CandidateID: open[0].CandidateID, ExpectedRevision: open[0].Revision, Action: "link", PersonID: original.PersonID,
 	})
 	require.NoError(t, err)
@@ -237,7 +241,7 @@ func checkDocumentPeopleFactsLinkedCandidateAfterMergeAndSplit(t *testing.T, new
 				EvidenceID: assertion.AssertionID, Basis: "operator_assigned", Confidence: "operator_asserted", ClaimCount: 1,
 			})
 		}
-		_, err = s.PublishDocumentPeople(ctx, DocumentPeoplePublication{
+		_, err = s.PublishDocumentPeople(ctx, peoplestore.DocumentPeoplePublication{
 			People: document.DocumentPeopleV1{
 				ContractVersion: document.PersonContractV1, ContentVersionID: version.ID,
 				EventGenerationID: input.EventGenerationID, Edges: edges,
@@ -265,7 +269,7 @@ func checkDocumentPeopleFactsLinkedCandidateAfterMergeAndSplit(t *testing.T, new
 	}
 	publishAndCheck(originalAssertion.AssertionID, original.PersonID, false)
 
-	retained, err := s.AssertDocumentPerson(ctx, PersonDocumentAssertion{
+	retained, err := s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{
 		ContentVersionID: version.ID, PersonID: survivor.PersonID, Role: role, Action: "assert", Revision: 1,
 	})
 	require.NoError(t, err)
@@ -277,7 +281,7 @@ func checkDocumentPeopleFactsLinkedCandidateAfterMergeAndSplit(t *testing.T, new
 	require.NoError(t, err)
 	publishAndCheck(retained.AssertionID, survivor.PersonID, false)
 
-	split, err := s.SplitPerson(ctx, PersonSplitRequest{
+	split, err := s.SplitPerson(ctx, peoplestore.PersonSplitRequest{
 		PersonID: survivor.PersonID, OperationID: uuid.NewString(), DisplayName: "Split Author",
 		Revision: merge.SurvivorRevisionAfter, AssertionIDs: []string{retained.AssertionID},
 	})
@@ -292,7 +296,7 @@ func checkDocumentPeopleFactsAssertionsAndRetiredPerson(t *testing.T, newStore f
 	s := newStore(t)
 	_, versionID := seedPeopleVersion(t, s)
 	person := mustPerson(t, s, "Synthetic Bcc", "operator")
-	_, err := s.AssertDocumentPerson(t.Context(), PersonDocumentAssertion{ContentVersionID: versionID, PersonID: person.PersonID, Role: "blind_copy", Action: "assert", Revision: 1})
+	_, err := s.AssertDocumentPerson(t.Context(), photostore.PersonDocumentAssertion{ContentVersionID: versionID, PersonID: person.PersonID, Role: "blind_copy", Action: "assert", Revision: 1})
 	require.NoError(t, err)
 	safe, err := s.DocumentPeopleFacts(t.Context(), versionID, true)
 	require.NoError(t, err)
@@ -301,7 +305,7 @@ func checkDocumentPeopleFactsAssertionsAndRetiredPerson(t *testing.T, newStore f
 	require.NoError(t, err)
 	require.Len(t, full.Assertions, 1)
 	visible := mustPerson(t, s, "Retired Author", "operator")
-	_, err = s.AssertDocumentPerson(t.Context(), PersonDocumentAssertion{ContentVersionID: versionID, PersonID: visible.PersonID, Role: "author", Action: "assert", Revision: 1})
+	_, err = s.AssertDocumentPerson(t.Context(), photostore.PersonDocumentAssertion{ContentVersionID: versionID, PersonID: visible.PersonID, Role: "author", Action: "assert", Revision: 1})
 	require.NoError(t, err)
 	_, err = s.RetirePerson(t.Context(), visible.PersonID, visible.Revision)
 	require.NoError(t, err)
@@ -320,26 +324,26 @@ func checkDocumentDateFactsNeverReturnsStaleClaims(t *testing.T, newStore func(*
 	require.Equal(t, "none", facts.State)
 	require.Empty(t, facts.View.Events.Events)
 	_, err = s.DocumentDateFacts(t.Context(), "00000000-0000-4000-8000-000000000000")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	record := coverageDocumentEventRecord(t, s.VaultID(), version.ID, "d4", "created", false)
 	digest := requireDocumentEventInputsSHA256(t, s, target)
-	_, err = s.PublishDocumentEvents(t.Context(), target, DocumentEventsDeriverFingerprint, digest, mustMarshalDocumentEvents(t, record))
+	_, err = s.PublishDocumentEvents(t.Context(), target, querystore.DocumentEventsDeriverFingerprint, digest, mustMarshalDocumentEvents(t, record))
 	require.NoError(t, err)
 	facts, err = s.DocumentDateFacts(t.Context(), version.ID)
 	require.NoError(t, err)
 	require.Equal(t, "published", facts.State)
 	require.NotEmpty(t, facts.View.Events.Events)
-	mustExec(t, s.db, `INSERT INTO document_event_dirty(content_version_id,revision,reason) VALUES($1,1,'test') ON CONFLICT(content_version_id) DO UPDATE SET revision=document_event_dirty.revision+1`, version.ID)
+	mustExec(t, s.DB, `INSERT INTO document_event_dirty(content_version_id,revision,reason) VALUES($1,1,'test') ON CONFLICT(content_version_id) DO UPDATE SET revision=document_event_dirty.revision+1`, version.ID)
 	facts, err = s.DocumentDateFacts(t.Context(), version.ID)
 	require.NoError(t, err)
 	require.Equal(t, "pending", facts.State)
 	require.Empty(t, facts.View.Events.Events)
-	mustExec(t, s.db, `UPDATE document_event_attempts SET input_revision=(SELECT revision FROM document_event_dirty WHERE content_version_id=$1),state='failed' WHERE content_version_id=$1`, version.ID)
+	mustExec(t, s.DB, `UPDATE document_event_attempts SET input_revision=(SELECT revision FROM document_event_dirty WHERE content_version_id=$1),state='failed' WHERE content_version_id=$1`, version.ID)
 	facts, err = s.DocumentDateFacts(t.Context(), version.ID)
 	require.NoError(t, err)
 	require.Equal(t, "failed", facts.State)
 	require.Empty(t, facts.View.Events.Events)
-	mustExec(t, s.db, `UPDATE document_event_attempts SET state='unavailable' WHERE content_version_id=$1`, version.ID)
+	mustExec(t, s.DB, `UPDATE document_event_attempts SET state='unavailable' WHERE content_version_id=$1`, version.ID)
 	facts, err = s.DocumentDateFacts(t.Context(), version.ID)
 	require.NoError(t, err)
 	require.Equal(t, "failed", facts.State)
@@ -368,18 +372,18 @@ func checkDocumentPeopleFactsSensitiveUnresolvedActor(t *testing.T, newStore fun
 		{ActorKey: "email:sender@example.test", Address: "sender@example.test", Claim: `<sender@example.test>`, Role: "sender"}}
 	raw, _, err := document.MarshalDocumentEventsV1(record)
 	require.NoError(t, err)
-	_, err = s.PublishDocumentEvents(t.Context(), target, DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), raw)
+	_, err = s.PublishDocumentEvents(t.Context(), target, querystore.DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), raw)
 	require.NoError(t, err)
 	for _, name := range []string{"First Sender", "Second Sender"} {
 		person := mustPerson(t, s, name, "operator")
-		_, err = s.AddPersonIdentity(t.Context(), person.PersonID, person.Revision, PersonIdentity{Kind: "email", ValueDisplay: "sender@example.test", Origin: "operator", EvidenceKind: "operator_assertion", EvidenceID: person.PersonID, Confidence: "operator_asserted"})
+		_, err = s.AddPersonIdentity(t.Context(), person.PersonID, person.Revision, peoplestore.PersonIdentity{Kind: "email", ValueDisplay: "sender@example.test", Origin: "operator", EvidenceKind: "operator_assertion", EvidenceID: person.PersonID, Confidence: "operator_asserted"})
 		require.NoError(t, err)
 	}
 	input, err := s.PrepareDocumentPeopleInputs(t.Context(), version.ID)
 	require.NoError(t, err)
-	_, err = s.PublishDocumentPeople(t.Context(), DocumentPeoplePublication{
+	_, err = s.PublishDocumentPeople(t.Context(), peoplestore.DocumentPeoplePublication{
 		People:     document.DocumentPeopleV1{ContractVersion: document.PersonContractV1, ContentVersionID: version.ID, EventGenerationID: input.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{}},
-		Resolution: DocumentPeopleResolution{UnresolvedActors: 3}, InputsSHA256: fakeHash("a4"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
+		Resolution: peoplestore.DocumentPeopleResolution{UnresolvedActors: 3}, InputsSHA256: fakeHash("a4"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
 	})
 	require.NoError(t, err)
 	safe, err := s.DocumentPeopleFacts(t.Context(), version.ID, true)
@@ -417,16 +421,16 @@ func checkDocumentPeopleFactsCandidateQueueOverflow(t *testing.T, newStore func(
 	s := newStore(t)
 	ctx := t.Context()
 	version, target := ingestDocumentEventTarget(t, s, "overflow.txt", "d4")
-	fillFaceCandidateQueue(t, s, version.ID, maxOpenPersonCandidates)
+	fillFaceCandidateQueue(t, s, version.ID, photostore.MaxOpenPersonCandidates)
 	record := documentEventRecord(t, s.VaultID(), version.ID, "d4")
 	record.Events[0].Actors = []document.DocumentEventActorV1{{ActorKey: "name_alias:queue overflow", Claim: "Queue Overflow", DisplayName: "Queue Overflow", Role: "author"}}
-	_, err := s.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
+	_, err := s.PublishDocumentEvents(ctx, target, querystore.DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
 	require.NoError(t, err)
 	input, err := s.PrepareDocumentPeopleInputs(ctx, version.ID)
 	require.NoError(t, err)
-	_, err = s.PublishDocumentPeople(ctx, DocumentPeoplePublication{
+	_, err = s.PublishDocumentPeople(ctx, peoplestore.DocumentPeoplePublication{
 		People:     document.DocumentPeopleV1{ContractVersion: document.PersonContractV1, ContentVersionID: version.ID, EventGenerationID: input.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{}},
-		Resolution: DocumentPeopleResolution{UnresolvedActors: 1, CandidateOverflow: input.CandidateOverflow}, InputsSHA256: fakeHash("a3"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
+		Resolution: peoplestore.DocumentPeopleResolution{UnresolvedActors: 1, CandidateOverflow: input.CandidateOverflow}, InputsSHA256: fakeHash("a3"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
 	})
 	require.NoError(t, err)
 	facts, err := s.DocumentPeopleFacts(ctx, version.ID, true)
@@ -447,12 +451,12 @@ func checkDocumentPeopleFactsPublicationAndFailure(t *testing.T, newStore func(*
 	require.Equal(t, "none", facts.State)
 	require.Empty(t, facts.Edges)
 	person := mustPerson(t, s, "Assigned Author", "operator")
-	assertion, err := s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: person.PersonID, Role: "author", Action: "assert", Revision: 1})
+	assertion, err := s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: person.PersonID, Role: "author", Action: "assert", Revision: 1})
 	require.NoError(t, err)
 	digest := requireDocumentEventInputsSHA256(t, s, target)
 	record := documentEventRecord(t, s.VaultID(), version.ID, "d1")
 	raw := mustMarshalDocumentEvents(t, record)
-	_, err = s.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint, digest, raw)
+	_, err = s.PublishDocumentEvents(ctx, target, querystore.DocumentEventsDeriverFingerprint, digest, raw)
 	require.NoError(t, err)
 	publishPeople := func() {
 		t.Helper()
@@ -466,7 +470,7 @@ func checkDocumentPeopleFactsPublicationAndFailure(t *testing.T, newStore func(*
 		facts, err := s.DocumentPeopleFacts(ctx, version.ID, false)
 		require.NoError(t, err)
 		require.Equal(t, state, facts.State)
-		require.Equal(t, []PersonDocumentAssertion{assertion}, facts.Assertions)
+		require.Equal(t, []photostore.PersonDocumentAssertion{assertion}, facts.Assertions)
 		if edges {
 			require.NotEmpty(t, facts.Edges)
 			require.Empty(t, facts.Unresolved)
@@ -478,25 +482,25 @@ func checkDocumentPeopleFactsPublicationAndFailure(t *testing.T, newStore func(*
 	check("pending", false)
 	publishPeople()
 	check("published", true)
-	mustExec(t, s.db, `UPDATE document_people_heads SET resolver_fingerprint=$1 WHERE content_version_id=$2`, "old-resolver", version.ID)
+	mustExec(t, s.DB, `UPDATE document_people_heads SET resolver_fingerprint=$1 WHERE content_version_id=$2`, "old-resolver", version.ID)
 	check("pending", false)
 	publishPeople()
 	check("published", true)
 	person, err = s.UpdatePerson(ctx, person.PersonID, person.Revision, "Renamed")
 	require.NoError(t, err)
 	check("published", true)
-	mustAddIdentity(t, s, person.PersonID, person.Revision, PersonIdentity{Kind: "email", ValueDisplay: "assigned@example.test",
+	mustAddIdentity(t, s, person.PersonID, person.Revision, peoplestore.PersonIdentity{Kind: "email", ValueDisplay: "assigned@example.test",
 		Origin: "operator", EvidenceKind: "operator_assertion", EvidenceID: "address", Confidence: "operator_asserted"})
 	person = mustPersonByID(t, s, person.PersonID)
 	check("pending", false)
-	_, err = s.StartDocumentEventRebuild(ctx, "00000000-0000-4000-8000-000000000001", DocumentEventRebuildRequestSHA256)
+	_, err = s.StartDocumentEventRebuild(ctx, "00000000-0000-4000-8000-000000000001", peoplestore.DocumentEventRebuildRequestSHA256)
 	require.NoError(t, err)
 	check("pending", false)
 	target = requireDocumentEventTarget(t, s, version.ID)
 	digest = requireDocumentEventInputsSHA256(t, s, target)
 	require.NoError(t, s.RecordDocumentEventAttempt(ctx, target, digest, "failed", []byte(`[]`)))
 	check("failed", false)
-	_, err = s.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint, digest, raw)
+	_, err = s.PublishDocumentEvents(ctx, target, querystore.DocumentEventsDeriverFingerprint, digest, raw)
 	require.NoError(t, err)
 	publishPeople()
 	check("published", true)
@@ -519,8 +523,8 @@ func checkDocumentPeopleFactsSafeHiddenVisibilityUsesCallerSession(t *testing.T,
 	token, _, err := s.UnlockPhotoHidden(ctx, "synthetic-passcode")
 	require.NoError(t, err)
 	_, err = s.DocumentPeopleFacts(ctx, photo.CurrentVersionID, true)
-	require.ErrorIs(t, err, ErrNotFound)
-	_, err = s.DocumentPeopleFacts(WithPhotoHiddenToken(ctx, token), photo.CurrentVersionID, true)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	_, err = s.DocumentPeopleFacts(photostore.WithPhotoHiddenToken(ctx, token), photo.CurrentVersionID, true)
 	require.NoError(t, err)
 }
 
@@ -531,7 +535,7 @@ func checkDocumentPeopleFactsFiltersSensitiveEdge(t *testing.T, newStore func(*t
 	record := documentEventRecord(t, s.VaultID(), version.ID, "e4")
 	record.Events[0].Actors[0].Role = "author"
 	record.Events[0].Actors[0].Sensitive = true
-	_, err := s.PublishDocumentEvents(t.Context(), target, DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
+	_, err := s.PublishDocumentEvents(t.Context(), target, querystore.DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
 	require.NoError(t, err)
 	input, err := s.PrepareDocumentPeopleInputs(t.Context(), version.ID)
 	require.NoError(t, err)

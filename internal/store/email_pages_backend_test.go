@@ -12,7 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pgstoretest"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func checkEmailPublicationBeginFailurePostgres(t *testing.T) {
@@ -34,19 +36,19 @@ func checkEmailPublicationBeginFailurePostgres(t *testing.T) {
 			disconnectErr = setup.QueryRowContext(ctx, `SELECT pg_terminate_backend($1,5000)`, conn.PgConn().PID()).Scan(&disconnected)
 		}
 	})
-	s.writeDB = stdlib.OpenDB(*config)
+	s.WriteDB = stdlib.OpenDB(*config)
 
 	err = s.RemoveEmailDocumentPublication(ctx, receipt.OperationID, receipt.RequestDigest)
 	require.NoError(t, disconnectErr)
 	require.True(t, disconnected)
-	require.ErrorIs(t, err, errBeginTx)
+	require.ErrorIs(t, err, corestore.ErrBeginTx)
 	stored, err := s.EmailDocumentPublication(ctx, receipt.OperationID)
 	require.NoError(t, err)
 	require.Equal(t, receipt, stored)
 
 	require.NoError(t, s.RemoveEmailDocumentPublication(ctx, receipt.OperationID, receipt.RequestDigest))
 	_, err = s.EmailDocumentPublication(ctx, receipt.OperationID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func checkEmailPublicationRollbackPostgres(t *testing.T) {
@@ -55,7 +57,7 @@ func checkEmailPublicationRollbackPostgres(t *testing.T) {
 	s := openPostgresStore(t, owner, login)
 	ctx := t.Context()
 	var role string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
 	role = pgx.Identifier{role}.Sanitize()
 	f := newEmailFixture(t, s, "rollback.eml")
 	before := emailTableCounts(t, s)
@@ -77,7 +79,7 @@ func checkEmailPublicationRollbackPostgres(t *testing.T) {
 	beforeAudit, err := s.AuditStatus(ctx, nil)
 	require.NoError(t, err)
 	var beforeNodes int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM nodes`).Scan(&beforeNodes))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM nodes`).Scan(&beforeNodes))
 	request := attachmentRequest(t, s, view, "rollback-child")
 	_, err = setup.ExecContext(ctx, "REVOKE INSERT ON documents.email_document_publications FROM "+role)
 	require.NoError(t, err)
@@ -87,10 +89,10 @@ func checkEmailPublicationRollbackPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, beforeAudit, afterAudit)
 	var afterNodes int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM nodes`).Scan(&afterNodes))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM nodes`).Scan(&afterNodes))
 	require.Equal(t, beforeNodes, afterNodes)
 	_, err = s.EmailDocumentPublication(ctx, request.OperationID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	checkRetentionMetadata(t, s)
 	_, err = setup.ExecContext(ctx, "GRANT INSERT ON documents.email_document_publications TO "+role)
 	require.NoError(t, err)
@@ -107,9 +109,9 @@ func checkEmailPublicationRollbackPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "pending", current.BodySearch.State)
 	_, err = s.ActiveRendition(ctx, view.Version.ID, body.RenditionAttachment.Profile.Fingerprint)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	var heads int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM rendition_lexical_heads`).Scan(&heads))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM rendition_lexical_heads`).Scan(&heads))
 	require.Zero(t, heads)
 	_, err = setup.ExecContext(ctx, "GRANT INSERT ON documents.email_body_results TO "+role)
 	require.NoError(t, err)
@@ -135,26 +137,26 @@ func checkPagePublicationRollbackPostgres(t *testing.T) {
 	before, err := s.PageInventory(ctx, request.Binding())
 	require.NoError(t, err)
 	var role string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
 	// The final job result fails after recipe, blob and image insertion.
 	err = pgstoretest.RevokeColumnUpdates(ctx, setup, pgx.Identifier{role}.Sanitize(), "page_render_jobs", "results_json")
 	require.NoError(t, err)
-	require.ErrorContains(t, s.PublishPageImage(ctx, claim, image, recipe, &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 10}), "permission denied")
+	require.ErrorContains(t, s.PublishPageImage(ctx, claim, image, recipe, &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 10}), "permission denied")
 	after, err := s.PageInventory(ctx, request.Binding())
 	require.NoError(t, err)
 	require.Equal(t, before, after)
 	var blobs int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM blobs WHERE hash=$1`, image.SHA256).Scan(&blobs))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM blobs WHERE hash=$1`, image.SHA256).Scan(&blobs))
 	require.Zero(t, blobs)
 	_, err = setup.ExecContext(ctx, "GRANT UPDATE ON documents.page_render_jobs TO "+pgx.Identifier{role}.Sanitize())
 	require.NoError(t, err)
 	for _, frame := range frames {
-		require.NoError(t, s.PublishPageImage(ctx, claim, pageStoreImage(t, frame, recipe), recipe, &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 10}))
+		require.NoError(t, s.PublishPageImage(ctx, claim, pageStoreImage(t, frame, recipe), recipe, &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 10}))
 	}
-	require.NoError(t, s.FinishPageJob(ctx, claim, PageJobCompleted, ""))
+	require.NoError(t, s.FinishPageJob(ctx, claim, processingstore.PageJobCompleted, ""))
 	done, err := s.PageJob(ctx, job.ID, request.Binding())
 	require.NoError(t, err)
-	require.Equal(t, PageJobCompleted, done.State)
+	require.Equal(t, processingstore.PageJobCompleted, done.State)
 	require.Len(t, done.Results, 2)
 	for _, frame := range frames {
 		got, err := s.PageImage(ctx, request.Binding(), image.RecipeSHA256, frame.Page)
@@ -167,7 +169,7 @@ func checkPagePublicationRollbackPostgres(t *testing.T) {
 // The tracer commits a native write between the read's first and later SELECTs.
 func postgresSnapshotReader(t *testing.T, s *Store, change func()) *Store {
 	t.Helper()
-	conn, err := s.db.Conn(t.Context())
+	conn, err := s.DB.Conn(t.Context())
 	require.NoError(t, err)
 	var cfg *pgx.ConnConfig
 	err = conn.Raw(func(c any) error {
@@ -183,7 +185,7 @@ func postgresSnapshotReader(t *testing.T, s *Store, change func()) *Store {
 	cfg.Tracer = &afterFirstSelect{run: change}
 	db := stdlib.OpenDB(*cfg)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	return &Store{db: db, rootID: s.rootID, vaultID: s.vaultID, postgresSchema: s.postgresSchema}
+	return New(&corestore.Core{DB: db, Root: s.Root, Vault: s.Vault, PostgresSchema: s.PostgresSchema})
 }
 
 func checkEmailPageSnapshotsPostgres(t *testing.T) {
@@ -244,7 +246,7 @@ func checkEmailPageSnapshotsPostgres(t *testing.T) {
 		require.NoError(t, err)
 		var writeErr error
 		reader := postgresSnapshotReader(t, s, func() {
-			writeErr = s.PublishPageImage(t.Context(), claim, pageStoreImage(t, frames[0], pageStoreRecipe()), pageStoreRecipe(), &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 10})
+			writeErr = s.PublishPageImage(t.Context(), claim, pageStoreImage(t, frames[0], pageStoreRecipe()), pageStoreRecipe(), &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 10})
 		})
 		during, err := reader.PageInventory(t.Context(), request.Binding())
 		require.NoError(t, writeErr)

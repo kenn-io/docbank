@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func TestVaultChangesRecordMutations(t *testing.T) {
@@ -36,16 +37,16 @@ func TestVaultChangesRecordMutations(t *testing.T) {
 			require.False(t, unchanged.Changed)
 			_, err = s.UnassignTag(ctx, tag.ID, node.ID, 6)
 			require.NoError(t, err)
-			operation, err := newUUIDv4()
+			operation, err := corestore.NewUUIDv4()
 			require.NoError(t, err)
-			_, err = s.BatchTags(ctx, BatchTagRequest{OperationID: operation, TagID: tag.ID, Assign: true, Nodes: []BatchTagTarget{{NodeID: node.ID, Revision: 7}}})
+			_, err = s.BatchTags(ctx, corestore.BatchTagRequest{OperationID: operation, TagID: tag.ID, Assign: true, Nodes: []corestore.BatchTagTarget{{NodeID: node.ID, Revision: 7}}})
 			require.NoError(t, err)
-			tag, err = s.RenameTag(ctx, tag.ID, UnconditionalRev, "invoices")
+			tag, err = s.RenameTag(ctx, tag.ID, corestore.UnconditionalRev, "invoices")
 			require.NoError(t, err)
 			_, err = s.DeleteTag(ctx, tag.ID, tag.Revision)
 			require.NoError(t, err)
-			mustTrash(t, s, dir.ID, UnconditionalRev)
-			_, _, err = s.Restore(ctx, dir.ID, UnconditionalRev)
+			mustTrash(t, s, dir.ID, corestore.UnconditionalRev)
+			_, _, err = s.Restore(ctx, dir.ID, corestore.UnconditionalRev)
 			require.NoError(t, err)
 			changes, head, err := s.VaultChanges(ctx, "", 500)
 			require.NoError(t, err)
@@ -77,13 +78,13 @@ func TestVaultChangesRecordMutations(t *testing.T) {
 
 func TestVaultChangesCursors(t *testing.T) { //nolint:paralleltest // Pruning coverage changes process-wide retention.
 	// Retention is process-wide. This test runs before parallel store tests.
-	prior := vaultChangeRetention
-	vaultChangeRetention = 2
-	t.Cleanup(func() { vaultChangeRetention = prior })
+	prior := corestore.VaultChangeRetention
+	corestore.VaultChangeRetention = 2
+	t.Cleanup(func() { corestore.VaultChangeRetention = prior })
 	s := newTestStore(t)
 	ctx := t.Context()
 	_, _, err := s.VaultChanges(ctx, "broken", 500)
-	require.ErrorIs(t, err, ErrInvalidChangeCursor)
+	require.ErrorIs(t, err, corestore.ErrInvalidChangeCursor)
 	_, empty, err := s.VaultChanges(ctx, "", 500)
 	require.NoError(t, err)
 	for _, name := range []string{"one", "two", "three"} {
@@ -95,9 +96,9 @@ func TestVaultChangesCursors(t *testing.T) { //nolint:paralleltest // Pruning co
 	raw, err := base64.RawURLEncoding.DecodeString(head)
 	require.NoError(t, err)
 	epoch, _, _ := strings.Cut(string(raw), ":")
-	for _, cursor := range []string{empty, changeCursor("11111111-1111-4111-8111-111111111111", 0), changeCursor(epoch, 4)} {
+	for _, cursor := range []string{empty, corestore.ChangeCursor("11111111-1111-4111-8111-111111111111", 0), corestore.ChangeCursor(epoch, 4)} {
 		_, current, err := s.VaultChanges(ctx, cursor, 500)
-		require.ErrorIs(t, err, ErrChangeCursorExpired)
+		require.ErrorIs(t, err, corestore.ErrChangeCursorExpired)
 		require.Equal(t, head, current)
 	}
 	page, _, err := s.VaultChanges(ctx, head, 500)

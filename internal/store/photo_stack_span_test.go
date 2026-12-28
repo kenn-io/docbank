@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func TestPhotoStackPagingMatchesGroups(t *testing.T) {
@@ -203,7 +204,7 @@ func TestPhotoJumpMatchesWalk(t *testing.T) {
 			jump := mustBrowse(t, s, request, nil)
 			require.NotEmpty(t, jump.Items)
 			require.Equal(t, ids[1], jump.Items[0].AssetID)
-			index := slices.IndexFunc(walk.Items, func(row PhotoBrowseRow) bool { return row.AssetID == jump.Items[0].AssetID })
+			index := slices.IndexFunc(walk.Items, func(row photostore.PhotoBrowseRow) bool { return row.AssetID == jump.Items[0].AssetID })
 			require.GreaterOrEqual(t, index, 0)
 			require.Equal(t, walk.Items[index:], jump.Items)
 		}
@@ -293,7 +294,7 @@ func TestPhotoJumpSessionScanIsBounded(t *testing.T) {
 					ids = append(ids, stackPhoto(t, s, run, fmt.Sprintf("/timelapse/%d.jpg", i), stamp, document.SourceMetadataPrecisionSecond))
 				}
 				request := captureRequest(t, "desc")
-				request.Stacks, request.PageSize, request.JumpMonth, request.sessionRows = stacks, 5, "2024-01", 6
+				request.Stacks, request.PageSize, request.JumpMonth, request.SessionRows = stacks, 5, "2024-01", 6
 				page := mustBrowse(t, s, request, nil)
 				want := ids[0]
 				if chain == 6 {
@@ -319,7 +320,7 @@ func TestPhotoJumpSessionBudgetSpansCrossingStack(t *testing.T) {
 		stackPhoto(t, s, run, fmt.Sprintf("/timelapse/%d.jpg", i), stamp, document.SourceMetadataPrecisionSecond)
 	}
 	request := captureRequest(t, "desc")
-	request.Stacks, request.PageSize, request.JumpMonth, request.sessionRows = true, 1, "2024-01", 6
+	request.Stacks, request.PageSize, request.JumpMonth, request.SessionRows = true, 1, "2024-01", 6
 	page := mustBrowse(t, s, request, nil)
 	// The chain after the start is 7 rows, over the budget of 6. The stack moves
 	// the start to its newest photo, and the 6 rows from there must not earn a
@@ -336,7 +337,7 @@ func TestPhotoJumpKeepsStackAtInclusiveBoundary(t *testing.T) {
 	stackPhoto(t, s, run, "/chain/a.jpg", "2024-02-02T03:00:01Z", document.SourceMetadataPrecisionSecond)
 	stackPhoto(t, s, run, "/chain/b.jpg", "2024-02-02T06:00:01Z", document.SourceMetadataPrecisionSecond)
 	request := captureRequest(t, "desc")
-	request.Stacks, request.PageSize, request.JumpMonth, request.sessionRows = true, 1, "2024-01", 1
+	request.Stacks, request.PageSize, request.JumpMonth, request.SessionRows = true, 1, "2024-01", 1
 	page := mustBrowse(t, s, request, nil)
 	require.Equal(t, []string{newer, older}, rowIDs(page.Items))
 	require.Len(t, page.Stacks, 1)

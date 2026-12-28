@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pgtest"
 	"go.kenn.io/docbank/internal/store/pgschema"
 	"go.kenn.io/docbank/internal/vaultrecord"
@@ -40,13 +41,13 @@ func checkStorageTransactions(t *testing.T, s *Store) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			var id int64
-			err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				kind, version := vaultrecord.NodeKindDir, (*string)(nil)
 				if outcome == "commit error" {
 					kind, version = vaultrecord.NodeKindFile, new("11111111-1111-4111-8111-111111111111")
 				}
 				var err error
-				id, err = s.insertNodeTx(ctx, tx, s.RootID(), outcome, kind, version, "2026-01-01T00:00:00.000000000Z")
+				id, err = s.InsertNodeTx(ctx, tx, s.RootID(), outcome, kind, version, "2026-01-01T00:00:00.000000000Z")
 				if err != nil {
 					return err
 				}
@@ -67,7 +68,7 @@ func checkStorageTransactions(t *testing.T, s *Store) {
 			if err == nil {
 				highWater = id
 			}
-			sequence, sequenceErr := s.auditNodeSequence(t.Context(), s.db)
+			sequence, sequenceErr := s.AuditNodeSequence(t.Context(), s.DB)
 			require.NoError(t, sequenceErr)
 			require.Equal(t, highWater, sequence)
 			switch outcome {
@@ -82,7 +83,7 @@ func checkStorageTransactions(t *testing.T, s *Store) {
 			}
 			if err != nil {
 				_, readErr := s.NodeByID(t.Context(), id)
-				require.ErrorIs(t, readErr, ErrNotFound)
+				require.ErrorIs(t, readErr, corestore.ErrNotFound)
 				select {
 				case <-events:
 					t.Fatal("failed mutation published a change")
@@ -108,7 +109,7 @@ func checkStorageWriterAdmissionPostgres(t *testing.T) {
 		t.Run(outcome, func(t *testing.T) {
 			s := newPostgresQueryStore(t)
 			// A server default must not pin a writer's snapshot before admission.
-			conn, err := s.db.Conn(t.Context())
+			conn, err := s.DB.Conn(t.Context())
 			require.NoError(t, err)
 			var config *pgx.ConnConfig
 			err = conn.Raw(func(raw any) error {
@@ -120,8 +121,8 @@ func checkStorageWriterAdmissionPostgres(t *testing.T) {
 			require.NoError(t, conn.Close())
 			require.NoError(t, err)
 			config.RuntimeParams["default_transaction_isolation"] = "repeatable read"
-			s.writeDB = stdlib.OpenDB(*config)
-			t.Cleanup(func() { require.NoError(t, s.writeDB.Close()) })
+			s.WriteDB = stdlib.OpenDB(*config)
+			t.Cleanup(func() { require.NoError(t, s.WriteDB.Close()) })
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			release := make(chan struct{})
@@ -131,7 +132,7 @@ func checkStorageWriterAdmissionPostgres(t *testing.T) {
 			var firstErr error
 			go func() {
 				defer close(firstDone)
-				firstErr = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+				firstErr = s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 					if _, err := tx.ExecContext(ctx, `UPDATE nodes SET revision=2 WHERE id=$1`, s.RootID()); err != nil {
 						return err
 					}
@@ -161,8 +162,8 @@ func checkStorageWriterAdmissionPostgres(t *testing.T) {
 			var secondErr error
 			go func() {
 				defer close(secondDone)
-				secondErr = s.withStorageTx(waitCtx, func(tx *sql.Tx) error {
-					node, err := nodeByIDTx(t.Context(), tx, s.RootID())
+				secondErr = s.WithStorageTx(waitCtx, func(tx *sql.Tx) error {
+					node, err := corestore.NodeByIDTx(t.Context(), tx, s.RootID())
 					if err != nil {
 						return err
 					}
@@ -182,7 +183,7 @@ func checkStorageWriterAdmissionPostgres(t *testing.T) {
 					t.Fatal("second writer read before the first transaction ended")
 				default:
 				}
-				require.NoError(t, s.db.QueryRowContext(ctx, `SELECT EXISTS (
+				require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT EXISTS (
 					SELECT 1 FROM pg_catalog.pg_locks WHERE locktype='advisory' AND NOT granted
 					AND database=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()))`).Scan(&waiting))
 			}
@@ -209,7 +210,7 @@ func checkStorageWriterAdmissionPostgres(t *testing.T) {
 				require.Equal(t, want, <-read, "the admitted writer must read the preceding committed state")
 			}
 			// A cancelled waiter or failed writer must leave admission usable.
-			require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				_, err := tx.ExecContext(ctx, `UPDATE nodes SET modified_at=$1 WHERE id=$2`, "2026-01-02T00:00:00.000000000Z", s.RootID())
 				return err
 			}))
@@ -226,12 +227,12 @@ func checkStorageWritersSeparateSchemasPostgres(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	// The second schema must commit while the first still owns its writer.
-	require.NoError(t, first.withStorageTx(ctx, func(tx *sql.Tx) error {
-		if _, err := first.insertNodeTx(ctx, tx, first.RootID(), "first", vaultrecord.NodeKindDir, nil, "2026-01-01T00:00:00.000000000Z"); err != nil {
+	require.NoError(t, first.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		if _, err := first.InsertNodeTx(ctx, tx, first.RootID(), "first", vaultrecord.NodeKindDir, nil, "2026-01-01T00:00:00.000000000Z"); err != nil {
 			return err
 		}
-		return second.withStorageTx(ctx, func(tx *sql.Tx) error {
-			_, err := second.insertNodeTx(ctx, tx, second.RootID(), "second", vaultrecord.NodeKindDir, nil, "2026-01-01T00:00:00.000000000Z")
+		return second.WithStorageTx(ctx, func(tx *sql.Tx) error {
+			_, err := second.InsertNodeTx(ctx, tx, second.RootID(), "second", vaultrecord.NodeKindDir, nil, "2026-01-01T00:00:00.000000000Z")
 			return err
 		})
 	}))
@@ -240,5 +241,5 @@ func checkStorageWritersSeparateSchemasPostgres(t *testing.T) {
 	_, err = second.ChildByName(ctx, second.RootID(), "second")
 	require.NoError(t, err)
 	_, err = first.ChildByName(ctx, first.RootID(), "second")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }

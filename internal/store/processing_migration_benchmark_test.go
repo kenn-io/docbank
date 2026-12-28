@@ -8,6 +8,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // Include both a superseded text version and a terminal extraction failure.
@@ -27,9 +30,9 @@ func BenchmarkSettledLegacyMigration(b *testing.B) {
 			require.NoError(b, err)
 			failed := mustFile(b, s, s.RootID(), "failed.txt",
 				fmt.Sprintf("%064x", files+2), 1, "text/plain")
-			require.NoError(b, s.RecordExtraction(ctx, ExtractionResult{
+			require.NoError(b, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 				BlobHash: failed.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-				Status: ExtractionFailed, Error: "synthetic terminal failure",
+				Status: processingstore.ExtractionFailed, Error: "synthetic terminal failure",
 			}))
 			b.ReportAllocs()
 			for b.Loop() {
@@ -59,26 +62,26 @@ func BenchmarkPostCutoverTextExtraction(b *testing.B) {
 				hash := fmt.Sprintf("%064x", next)
 				mustFile(b, s, s.RootID(), fmt.Sprintf("text-%04d.txt", next), hash, int64(len(text)), "text/plain")
 				b.StartTimer()
-				require.NoError(b, s.RecordExtraction(ctx, ExtractionResult{
+				require.NoError(b, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 					BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
-					Status: ExtractionOK, Text: text,
+					Status: processingstore.ExtractionOK, Text: text,
 				}))
 			}
 		})
 	}
 }
 
-func populateLegacyMigrationBenchmark(ctx context.Context, b *testing.B, s *Store, files int, text string) Node {
+func populateLegacyMigrationBenchmark(ctx context.Context, b *testing.B, s *Store, files int, text string) corestore.Node {
 	b.Helper()
-	var last Node
+	var last corestore.Node
 	for i := range files {
 		hash := fmt.Sprintf("%064x", i+1)
 		var err error
 		last, err = s.CreateFile(ctx, s.RootID(), fmt.Sprintf("text-%04d.txt", i), hash, int64(len(text)), "text/plain")
 		require.NoError(b, err)
-		require.NoError(b, s.RecordExtraction(ctx, ExtractionResult{
+		require.NoError(b, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 			BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
-			Status: ExtractionOK, Text: text,
+			Status: processingstore.ExtractionOK, Text: text,
 		}))
 	}
 	return last

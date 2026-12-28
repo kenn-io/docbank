@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func checkEmbeddingCatalogHeadsAndFailuresAreProfileScoped(t *testing.T, open func(*testing.T) *Store) {
@@ -17,8 +18,8 @@ func checkEmbeddingCatalogHeadsAndFailuresAreProfileScoped(t *testing.T, open fu
 	t.Parallel()
 	s, versionID, firstProfile, _ := seedEmbeddingCatalog(t, open(t))
 	secondProfile := embeddingCatalogProfileVariant(t)
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-		return ensureProcessingProfileTx(t.Context(), tx, secondProfile, s.postgresSchema != "")
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+		return processingstore.EnsureProcessingProfileTx(t.Context(), tx, secondProfile, s.PostgresSchema != "")
 	}))
 
 	first := embeddingSetFixture(t.Context(), s, versionID, firstProfile.Fingerprint,
@@ -30,29 +31,29 @@ func checkEmbeddingCatalogHeadsAndFailuresAreProfileScoped(t *testing.T, open fu
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), first))
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), second))
 	for _, item := range []struct {
-		profile ProcessingProfileRecord
-		set     EmbeddingSetRecord
+		profile processingstore.ProcessingProfileRecord
+		set     processingstore.EmbeddingSetRecord
 	}{
 		{profile: firstProfile, set: first},
 		{profile: secondProfile, set: second},
 	} {
-		require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
+		require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
 			FencingToken: 1,
-			Key: EmbeddingHeadKey{ContentVersionID: versionID, BindingID: "optional",
+			Key: processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: "optional",
 				InputKind: document.EmbeddingInputOriginalFile},
 			SetID: item.set.ID, VectorSpaceID: item.set.VectorSpace.ID,
 			ProcessingProfileFingerprint: item.profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 		}))
-		require.NoError(t, s.RecordEmbeddingFailure(t.Context(), EmbeddingFailureRecord{
+		require.NoError(t, s.RecordEmbeddingFailure(t.Context(), processingstore.EmbeddingFailureRecord{
 			FencingToken:     1,
 			ContentVersionID: versionID, ProcessingProfileFingerprint: item.profile.Fingerprint,
 			BindingID: "required", InputKind: document.EmbeddingInputOriginalFile,
-			FailureCode: EmbeddingFailureProviderUnavailable, FailedAt: embeddingCatalogTime,
+			FailureCode: processingstore.EmbeddingFailureProviderUnavailable, FailedAt: embeddingCatalogTime,
 		}))
 	}
 
 	var heads, failures int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT COUNT(*) FROM embedding_heads WHERE content_version_id=$1),
 		(SELECT COUNT(*) FROM embedding_failures WHERE content_version_id=$2)`,
 		versionID, versionID).Scan(&heads, &failures))
@@ -103,26 +104,26 @@ func TestEmbeddingCatalogVocabularyIsValidatedOutsideSQLite(t *testing.T) {
 			record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint,
 				document.EmbeddingInputOriginalFile, "optional", "")
 			require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-			require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
+			require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
 				FencingToken: 1,
-				Key: EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID,
+				Key: processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: record.BindingID,
 					InputKind: record.InputKind},
 				SetID: record.ID, VectorSpaceID: record.VectorSpace.ID,
 				ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 			}))
-			require.NoError(t, s.RecordEmbeddingFailure(t.Context(), EmbeddingFailureRecord{
+			require.NoError(t, s.RecordEmbeddingFailure(t.Context(), processingstore.EmbeddingFailureRecord{
 				FencingToken:     1,
 				ContentVersionID: versionID, ProcessingProfileFingerprint: profile.Fingerprint,
 				BindingID: "required", InputKind: document.EmbeddingInputOriginalFile,
-				FailureCode: EmbeddingFailureProviderUnavailable, FailedAt: embeddingCatalogTime,
+				FailureCode: processingstore.EmbeddingFailureProviderUnavailable, FailedAt: embeddingCatalogTime,
 			}))
 			if testCase.dropTrigger != "" {
-				mustExec(t, s.db, `DROP TRIGGER `+testCase.dropTrigger)
+				mustExec(t, s.DB, `DROP TRIGGER `+testCase.dropTrigger)
 			}
 			if testCase.before != "" {
-				mustExec(t, s.db, testCase.before)
+				mustExec(t, s.DB, testCase.before)
 			}
-			mustExec(t, s.db, testCase.mutation)
+			mustExec(t, s.DB, testCase.mutation)
 			require.ErrorContains(t, s.ValidateMetadata(t.Context()), testCase.want)
 		})
 	}
@@ -132,7 +133,7 @@ func TestEmbeddingCatalogMetadataRejectsFailureOutsideProfile(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
 		name, bindingID string
-		inputKind       EmbeddingInputKind
+		inputKind       processingstore.EmbeddingInputKind
 		want            string
 	}{
 		{name: "missing binding", bindingID: "missing", inputKind: document.EmbeddingInputOriginalFile,
@@ -142,13 +143,13 @@ func TestEmbeddingCatalogMetadataRejectsFailureOutsideProfile(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			s, versionID, profile, _ := newEmbeddingCatalogFixture(t)
-			require.NoError(t, s.RecordEmbeddingFailure(t.Context(), EmbeddingFailureRecord{
+			require.NoError(t, s.RecordEmbeddingFailure(t.Context(), processingstore.EmbeddingFailureRecord{
 				FencingToken:     1,
 				ContentVersionID: versionID, ProcessingProfileFingerprint: profile.Fingerprint,
 				BindingID: "required", InputKind: document.EmbeddingInputOriginalFile,
-				FailureCode: EmbeddingFailureProviderUnavailable, FailedAt: embeddingCatalogTime,
+				FailureCode: processingstore.EmbeddingFailureProviderUnavailable, FailedAt: embeddingCatalogTime,
 			}))
-			mustExec(t, s.db, `UPDATE embedding_failures SET binding_id=?,input_kind=?`,
+			mustExec(t, s.DB, `UPDATE embedding_failures SET binding_id=?,input_kind=?`,
 				testCase.bindingID, testCase.inputKind)
 			require.ErrorContains(t, s.ValidateMetadata(t.Context()), testCase.want)
 		})
@@ -169,12 +170,12 @@ func TestEmbeddingCatalogPolicyLimitsAreValidatedOutsideSQLite(t *testing.T) {
 		{
 			name: "projected text", table: "embedding_vector_spaces",
 			mutation: `UPDATE embedding_vector_spaces SET provider_descriptor=?`,
-			args:     []any{strings.Repeat("x", maxEmbeddingCatalogIDBytes+1)}, want: "provider descriptor",
+			args:     []any{strings.Repeat("x", processingstore.MaxEmbeddingCatalogIDBytes+1)}, want: "provider descriptor",
 		},
 		{
 			name: "dimensions", table: "embedding_vector_spaces",
 			mutation: `UPDATE embedding_vector_spaces SET dimensions=?`,
-			args:     []any{maxEmbeddingDimensions + 1}, want: "dimensions are invalid",
+			args:     []any{processingstore.MaxEmbeddingDimensions + 1}, want: "dimensions are invalid",
 		},
 		{
 			name: "payload bytes", table: "embedding_vector_sets",
@@ -184,7 +185,7 @@ func TestEmbeddingCatalogPolicyLimitsAreValidatedOutsideSQLite(t *testing.T) {
 		{
 			name: "row count", table: "embedding_vector_sets",
 			mutation: `UPDATE embedding_vector_sets SET row_count=?`,
-			args:     []any{maxEmbeddingCatalogRows + 1}, want: "count or head authority is corrupt",
+			args:     []any{processingstore.MaxEmbeddingCatalogRows + 1}, want: "count or head authority is corrupt",
 		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -192,8 +193,8 @@ func TestEmbeddingCatalogPolicyLimitsAreValidatedOutsideSQLite(t *testing.T) {
 			record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint,
 				document.EmbeddingInputOriginalFile, "optional", "")
 			require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-			mustExec(t, s.db, `DROP TRIGGER embedding_`+strings.TrimPrefix(testCase.table, "embedding_")+`_immutable_update`)
-			mustExec(t, s.db, testCase.mutation, testCase.args...)
+			mustExec(t, s.DB, `DROP TRIGGER embedding_`+strings.TrimPrefix(testCase.table, "embedding_")+`_immutable_update`)
+			mustExec(t, s.DB, testCase.mutation, testCase.args...)
 			require.ErrorContains(t, s.ValidateMetadata(t.Context()), testCase.want)
 		})
 	}
@@ -205,12 +206,12 @@ func TestEmbeddingCatalogVersionPruneRetainsPinnedArtifactsUntilGC(t *testing.T)
 	record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint,
 		document.EmbeddingInputOriginalFile, "optional", "")
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-	roots := []CurrentRenditionRoot{
-		{ID: "pruned-generation-reader", Kind: RenditionRootReaderLease,
-			TargetKind: RenditionRootEmbeddingGeneration, TargetID: record.InputGeneration.ID,
+	roots := []processingstore.CurrentRenditionRoot{
+		{ID: "pruned-generation-reader", Kind: processingstore.RenditionRootReaderLease,
+			TargetKind: processingstore.RenditionRootEmbeddingGeneration, TargetID: record.InputGeneration.ID,
 			FencingToken: 1, RecordedAt: embeddingCatalogTime, ExpiresAt: "2099-08-25T10:00:00.000000000Z"},
-		{ID: "pruned-vector-backup", Kind: RenditionRootBackupPin,
-			TargetKind: RenditionRootEmbeddingVectorSet, TargetID: record.VectorSet.ID,
+		{ID: "pruned-vector-backup", Kind: processingstore.RenditionRootBackupPin,
+			TargetKind: processingstore.RenditionRootEmbeddingVectorSet, TargetID: record.VectorSet.ID,
 			FencingToken: 1, RecordedAt: embeddingCatalogTime},
 	}
 	for _, root := range roots {
@@ -218,10 +219,10 @@ func TestEmbeddingCatalogVersionPruneRetainsPinnedArtifactsUntilGC(t *testing.T)
 	}
 
 	var nodeID, revision int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT id,revision FROM nodes WHERE current_version_id=?`,
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT id,revision FROM nodes WHERE current_version_id=?`,
 		versionID).Scan(&nodeID, &revision))
 	replacementHash := fakeHash("pinned-authority-prune-replacement")
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		return s.EnsureBlobTx(t.Context(), tx, replacementHash, 24)
 	}))
 	updated, _ := mustReplace(t, s, nodeID, revision, replacementHash, 24, "application/pdf")
@@ -230,7 +231,7 @@ func TestEmbeddingCatalogVersionPruneRetainsPinnedArtifactsUntilGC(t *testing.T)
 	require.NoError(t, err)
 
 	var versionAndSet, artifacts, activeRoots int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT COUNT(*) FROM content_versions WHERE version_id=?) +
 		(SELECT COUNT(*) FROM embedding_sets WHERE embedding_set_id=?),
 		(SELECT COUNT(*) FROM embedding_input_generations WHERE generation_id=?) +
@@ -247,9 +248,9 @@ func TestEmbeddingCatalogVersionPruneRetainsPinnedArtifactsUntilGC(t *testing.T)
 		require.NoError(t, releaseErr)
 		require.True(t, released)
 	}
-	_, err = s.PurgeDerivatives(t.Context(), PurgeRequest{})
+	_, err = s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{})
 	require.NoError(t, err)
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT COUNT(*) FROM embedding_input_generations WHERE generation_id=?) +
 		(SELECT COUNT(*) FROM embedding_vector_sets WHERE vector_set_id=?)`,
 		record.InputGeneration.ID, record.VectorSet.ID).Scan(&artifacts))
@@ -266,21 +267,21 @@ func TestEmbeddingCatalogRejectsCorruptStoredRows(t *testing.T) {
 				document.EmbeddingInputOriginalFile, "optional", "")
 			require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
 			if damage == "input count" {
-				require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+				require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 					if _, err := tx.ExecContext(t.Context(), `DROP TRIGGER embedding_input_generations_immutable_update`); err != nil {
 						return err
 					}
 					_, err := tx.ExecContext(t.Context(), `UPDATE embedding_input_generations SET input_count=input_count+1 WHERE generation_id=$1`, record.InputGeneration.ID)
 					return err
 				}))
-				err := s.withReadTx(t.Context(), func(tx *sql.Tx) error {
-					_, err := loadInputGenerationTx(t.Context(), tx, record.InputGeneration.ID)
+				err := s.WithReadTx(t.Context(), func(tx *sql.Tx) error {
+					_, err := processingstore.LoadInputGenerationTx(t.Context(), tx, record.InputGeneration.ID)
 					return err
 				})
 				require.EqualError(t, err, "embedding input generation count is corrupt")
 				return
 			}
-			require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+			require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 				if _, err := tx.ExecContext(t.Context(), `DELETE FROM embedding_sets WHERE embedding_set_id=?`, record.ID); err != nil {
 					return err
 				}
@@ -297,7 +298,7 @@ func TestEmbeddingCatalogRejectsCorruptStoredRows(t *testing.T) {
 	}
 }
 
-func embeddingCatalogProfileVariant(t *testing.T) ProcessingProfileRecord {
+func embeddingCatalogProfileVariant(t *testing.T) processingstore.ProcessingProfileRecord {
 	t.Helper()
 	base := embeddingCatalogProfile(t)
 	var profile document.ProcessingProfileV1
@@ -305,7 +306,7 @@ func embeddingCatalogProfileVariant(t *testing.T) ProcessingProfileRecord {
 	profile.Retrieval.VectorLimit++
 	canonical, fingerprints, err := document.CanonicalProfile(profile)
 	require.NoError(t, err)
-	return ProcessingProfileRecord{
+	return processingstore.ProcessingProfileRecord{
 		Fingerprint: fingerprints.Profile, CanonicalProfile: canonical,
 		RenditionRequestFingerprint:    fingerprints.RenditionRequest,
 		EvidenceLexicalFingerprint:     fingerprints.EvidenceLexical,

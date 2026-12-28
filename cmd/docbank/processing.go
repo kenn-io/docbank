@@ -12,9 +12,9 @@ import (
 	"go.kenn.io/docbank/cmd/docbank/internal/processingplan"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/mcp"
-	"go.kenn.io/docbank/internal/store"
 )
 
 var (
@@ -328,7 +328,7 @@ func resolveProcessingSelector(cmd *cobra.Command, c *daemonconn.Connection, raw
 		return api.ProcessingSelector{}, err
 	}
 	if node.Kind != "file" {
-		return api.ProcessingSelector{}, fmt.Errorf("processing %q: %w", rawSelector, store.ErrNotFile)
+		return api.ProcessingSelector{}, fmt.Errorf("processing %q: %w", rawSelector, corestore.ErrNotFile)
 	}
 	if node.CurrentVersionID == "" {
 		return api.ProcessingSelector{}, errors.New("document has no current content version")

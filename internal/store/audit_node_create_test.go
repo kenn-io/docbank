@@ -9,6 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
 	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -22,7 +25,7 @@ func TestAuditedNodeCreationInheritsMembershipAndRoundTrips(t *testing.T) {
 	require.NoError(t, s.ValidateMetadata(t.Context()))
 
 	var sequence, allocationCount, scopeCount, baselineCount int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT operation_sequence_high_water FROM audit_authority),
 		(SELECT allocation_entry_count FROM audit_authority),
 		(SELECT entry_count FROM audit_scopes),
@@ -34,7 +37,7 @@ func TestAuditedNodeCreationInheritsMembershipAndRoundTrips(t *testing.T) {
 	assert.Equal(t, sequence, scopeCount)
 	assert.Equal(t, int64(3), baselineCount)
 
-	rows, err := s.db.QueryContext(t.Context(), `SELECT node_id FROM audit_memberships
+	rows, err := s.DB.QueryContext(t.Context(), `SELECT node_id FROM audit_memberships
 		WHERE node_id IN (?,?) ORDER BY node_id`, directory.ID, file.ID)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
@@ -64,7 +67,7 @@ func TestAuditedMkdirPathRecordsInheritedCreation(t *testing.T) {
 	require.NoError(t, s.ValidateMetadata(t.Context()))
 
 	var scopeID string
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT scope_id FROM audit_memberships WHERE node_id=?`, created.ID,
 	).Scan(&scopeID))
 	assert.Equal(t, testAuditScopeID, scopeID)
@@ -76,7 +79,7 @@ func TestAuditedNodeCreationImportRejectsMembershipRetarget(t *testing.T) {
 	scope := auditProjects(t, s)
 	created := mustDir(t, s, scope.ID, "retargeted")
 	var initialBaseline string
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT digest FROM audit_baselines WHERE operation_id=?`, testAuditOperationID,
 	).Scan(&initialBaseline))
 	exported := exportMetadata(t, s)
@@ -88,7 +91,7 @@ func TestAuditedNodeCreationImportRejectsMembershipRetarget(t *testing.T) {
 	err := restored.ImportMetadata(t.Context(), bytes.NewReader(malformed))
 	require.ErrorContains(t, err, "membership")
 	var auditRows int64
-	require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_records`).Scan(&auditRows))
+	require.NoError(t, restored.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_records`).Scan(&auditRows))
 	assert.Zero(t, auditRows)
 }
 
@@ -106,7 +109,7 @@ func TestAuditedNodeCreationImportRejectsCrossVaultBaseline(t *testing.T) {
 	err := restored.ImportMetadata(t.Context(), bytes.NewReader(malformed))
 	require.ErrorContains(t, err, "enrollment_baseline.vault_id")
 	var auditRows int64
-	require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_records`).Scan(&auditRows))
+	require.NoError(t, restored.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_records`).Scan(&auditRows))
 	assert.Zero(t, auditRows)
 }
 
@@ -125,7 +128,7 @@ func TestAuditedNodeCreationImportRejectsProtectedVersionReuse(t *testing.T) {
 	err := restored.ImportMetadata(t.Context(), bytes.NewReader(malformed))
 	require.ErrorContains(t, err, "reuses protected content version "+metadataVersionOld)
 	var auditRows int64
-	require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_records`).Scan(&auditRows))
+	require.NoError(t, restored.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_records`).Scan(&auditRows))
 	assert.Zero(t, auditRows)
 }
 
@@ -133,7 +136,7 @@ func TestAuditedNodeCreationRollsBackWholeOperation(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	scope := auditProjects(t, s)
-	mustExec(t, s.db, `CREATE TRIGGER reject_creation_scope_advance
+	mustExec(t, s.DB, `CREATE TRIGGER reject_creation_scope_advance
 		BEFORE UPDATE ON audit_scopes BEGIN
 		SELECT RAISE(ABORT, 'forced audited creation failure'); END`)
 
@@ -142,9 +145,9 @@ func TestAuditedNodeCreationRollsBackWholeOperation(t *testing.T) {
 	)
 	require.ErrorContains(t, err, "forced audited creation failure")
 	_, err = s.NodeByPath(t.Context(), "/Projects/rollback.txt")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	var blobRows, baselineRows, recordRows int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT COUNT(*) FROM blobs WHERE hash=?),
 		(SELECT COUNT(*) FROM audit_baselines),
 		(SELECT COUNT(*) FROM audit_records)`, fakeHash("ac2")).Scan(
@@ -162,9 +165,9 @@ func retargetAuditMembership(
 	t.Helper()
 	lines := bytes.Split(bytes.TrimSpace(input), []byte{'\n'})
 	for index, line := range lines {
-		var membership metadataAuditMembership
+		var membership auditstore.MetadataAuditMembership
 		if err := json.Unmarshal(line, &membership); err != nil ||
-			membership.Type != metadataAuditMembershipType || membership.NodeID != nodeID {
+			membership.Type != auditstore.MetadataAuditMembershipType || membership.NodeID != nodeID {
 			continue
 		}
 		membership.BaselineDigest = baselineDigest
@@ -243,7 +246,7 @@ func rewriteCreatedVersionCollision(
 					return nil
 				}
 			case "content_version":
-				var version metadataContentVersion
+				var version processingstore.MetadataContentVersion
 				require.NoError(t, json.Unmarshal(raw, &version))
 				switch version.VersionID {
 				case protectedVersionID:
@@ -379,7 +382,7 @@ func rewriteCreatedOperation(
 		}
 	}
 	mutation, err = audithistory.ReplaceAuditRecordField(
-		mutation, "events", audit.List(auditNestedValues(events)...),
+		mutation, "events", audit.List(auditstore.AuditNestedValues(events)...),
 	)
 	require.NoError(t, err)
 	newMutation := rewrite(oldMutation, mutation)
@@ -423,24 +426,24 @@ func rewriteCreatedOperation(
 				lines[index], err = json.Marshal(replacement)
 				require.NoError(t, err)
 			}
-		case metadataAuditMembershipType:
-			var membership metadataAuditMembership
+		case auditstore.MetadataAuditMembershipType:
+			var membership auditstore.MetadataAuditMembership
 			require.NoError(t, json.Unmarshal(line, &membership))
 			if membership.BaselineDigest == oldBaseline {
 				membership.BaselineDigest = newBaseline
 				lines[index], err = json.Marshal(membership)
 				require.NoError(t, err)
 			}
-		case metadataAuditScopeType:
-			var scope metadataAuditScope
+		case auditstore.MetadataAuditScopeType:
+			var scope auditstore.MetadataAuditScope
 			require.NoError(t, json.Unmarshal(line, &scope))
 			if scope.ChainHead == oldScopeEntry {
 				scope.ChainHead = newScopeEntry
 				lines[index], err = json.Marshal(scope)
 				require.NoError(t, err)
 			}
-		case metadataAuditAuthorityType:
-			var authority metadataAuditAuthority
+		case auditstore.MetadataAuditAuthorityType:
+			var authority auditstore.MetadataAuditAuthority
 			require.NoError(t, json.Unmarshal(line, &authority))
 			if authority.AllocationHead == oldAllocation {
 				authority.AllocationHead = newAllocation

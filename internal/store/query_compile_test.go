@@ -12,7 +12,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 const (
@@ -42,7 +44,7 @@ func compilerQuery(t *testing.T, text string) query.Query {
 func TestCompileQueryPreservesNormalizedQueryAndDependencies(t *testing.T) {
 	t.Parallel()
 	value := compilerQuery(t, `tag:urgent AND "alpha beta"*`)
-	compiled, err := compileQuery(t.Context(), value, compilerResolverFunc(func(
+	compiled, err := querystore.CompileQuery(t.Context(), value, compilerResolverFunc(func(
 		_ context.Context, kind query.ReferenceKind, key string, byID bool,
 	) (query.Reference, error) {
 		require.Equal(t, query.ReferenceTag, kind)
@@ -70,7 +72,7 @@ func TestCompiledQueryBindsSimpleAndAdvancedLexicalPredicates(t *testing.T) {
 	t.Run("simple is one same-source FTS expression", func(t *testing.T) {
 		value, err := query.Parse([]byte(`{"text":"alpha  beta"}`))
 		require.NoError(t, err)
-		compiled, err := compileQuery(t.Context(), value, nil)
+		compiled, err := querystore.CompileQuery(t.Context(), value, nil)
 		require.NoError(t, err)
 		_, args, err := compiled.Bind("")
 		require.NoError(t, err)
@@ -80,7 +82,7 @@ func TestCompiledQueryBindsSimpleAndAdvancedLexicalPredicates(t *testing.T) {
 
 	t.Run("advanced preserves source scope and quotes FTS values", func(t *testing.T) {
 		value := compilerQuery(t, `name:"a\"b"* OR (alpha NEAR/4 beta)`)
-		compiled, err := compileQuery(t.Context(), value, nil)
+		compiled, err := querystore.CompileQuery(t.Context(), value, nil)
 		require.NoError(t, err)
 		sql, args, err := compiled.Bind("generation-a")
 		require.NoError(t, err)
@@ -98,19 +100,19 @@ func TestCompileQueryCollectsLexicalOperandsOnlyForPhotos(t *testing.T) {
 	for _, text := range []string{`alpha`, `name:alpha OR NOT beta`, `alpha NEAR/4 beta`} {
 		t.Run(text, func(t *testing.T) {
 			value := compilerQuery(t, text)
-			documents, err := compileQuery(t.Context(), value, nil)
+			documents, err := querystore.CompileQuery(t.Context(), value, nil)
 			require.NoError(t, err)
-			require.Empty(t, documents.predicate.lexical)
-			photos, err := (queryCompiler{photoDisplayMetadata: true}).compile(t.Context(), value, nil)
+			require.Empty(t, documents.Predicate.Lexical)
+			photos, err := (querystore.QueryCompiler{PhotoDisplayMetadata: true}).Compile(t.Context(), value, nil)
 			require.NoError(t, err)
-			require.NotEmpty(t, photos.predicate.lexical)
+			require.NotEmpty(t, photos.Predicate.Lexical)
 		})
 	}
 }
 
 func TestCompiledQueryBindClonesGenerationArguments(t *testing.T) {
 	t.Parallel()
-	compiled, err := compileQuery(t.Context(), compilerQuery(t, "alpha"), nil)
+	compiled, err := querystore.CompileQuery(t.Context(), compilerQuery(t, "alpha"), nil)
 	require.NoError(t, err)
 	_, first, err := compiled.Bind("generation-a")
 	require.NoError(t, err)
@@ -144,7 +146,7 @@ func TestCompileQuerySupportsEveryBoundExpressionField(t *testing.T) {
 	}
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
-			compiled, err := compileQuery(t.Context(), compilerQuery(t, testCase.text), resolver)
+			compiled, err := querystore.CompileQuery(t.Context(), compilerQuery(t, testCase.text), resolver)
 			require.NoError(t, err)
 			sql, args, err := compiled.Bind("")
 			require.NoError(t, err)
@@ -162,7 +164,7 @@ func TestCompileQuerySupportsCanonicalCoverageAndDuplicatePredicates(t *testing.
 		`text_coverage:(complete OR partial OR failed OR unprocessed OR none OR unavailable)`,
 		`has_duplicates:(true OR false)`,
 	} {
-		compiled, err := compileQuery(t.Context(), compilerQuery(t, text), nil)
+		compiled, err := querystore.CompileQuery(t.Context(), compilerQuery(t, text), nil)
 		require.NoError(t, err)
 		_, _, err = compiled.Bind("")
 		require.ErrorContains(t, err, "matched population bindings")
@@ -173,7 +175,7 @@ func TestCompileQuerySupportsCanonicalCoverageAndDuplicatePredicates(t *testing.
 		`text_coverage:complete*`, `has_duplicates:true*`,
 		`text_coverage:(partial OR "complete"*)`, `has_duplicates:(true OR "false"*)`,
 	} {
-		_, err := compileQuery(t.Context(), compilerQuery(t, text), nil)
+		_, err := querystore.CompileQuery(t.Context(), compilerQuery(t, text), nil)
 		var expressionErr *query.ExpressionError
 		require.ErrorAs(t, err, &expressionErr)
 		require.Positive(t, expressionErr.End-expressionErr.Offset)
@@ -183,7 +185,7 @@ func TestCompileQuerySupportsCanonicalCoverageAndDuplicatePredicates(t *testing.
 func TestCompiledQueryRelationRequirementsSurviveNegation(t *testing.T) {
 	t.Parallel()
 	for _, text := range []string{`NOT text_coverage:complete`, `NOT has_duplicates:true`} {
-		compiled, err := compileQuery(t.Context(), compilerQuery(t, text), nil)
+		compiled, err := querystore.CompileQuery(t.Context(), compilerQuery(t, text), nil)
 		require.NoError(t, err)
 		_, _, err = compiled.Bind("")
 		require.ErrorContains(t, err, "matched population bindings")
@@ -194,7 +196,7 @@ func TestCompiledQueryBindRejectsTopLevelDuplicateCollapse(t *testing.T) {
 	t.Parallel()
 	value := compilerQuery(t, `name:alpha`)
 	value.Filters.CollapseDuplicates = true
-	compiled, err := compileQuery(t.Context(), value, nil)
+	compiled, err := querystore.CompileQuery(t.Context(), value, nil)
 	require.NoError(t, err)
 	_, _, err = compiled.Bind("")
 	require.ErrorContains(t, err, "matched population bindings")
@@ -202,7 +204,7 @@ func TestCompiledQueryBindRejectsTopLevelDuplicateCollapse(t *testing.T) {
 
 func TestCompileQueryRetainsInheritedFieldScopeAcrossBooleanChildren(t *testing.T) {
 	t.Parallel()
-	compiled, err := compileQuery(t.Context(), compilerQuery(t,
+	compiled, err := querystore.CompileQuery(t.Context(), compilerQuery(t,
 		`mime:(application/pdf OR image/png) AND NOT path:/archive`), nil)
 	require.NoError(t, err)
 	_, args, err := compiled.Bind("")
@@ -226,7 +228,7 @@ func TestCompiledQueryBindsFacetUnionsAndExclusions(t *testing.T) {
 	}
 	// no_tags cannot coexist with an inclusion list, so exercise it separately.
 	value.Filters.NoTags = false
-	compiled, err := compileQuery(t.Context(), value, compilerResolver(nil))
+	compiled, err := querystore.CompileQuery(t.Context(), value, compilerResolver(nil))
 	require.NoError(t, err)
 	_, args, err := compiled.Bind("")
 	require.NoError(t, err)
@@ -241,7 +243,7 @@ func TestCompiledQueryBindsFacetUnionsAndExclusions(t *testing.T) {
 
 	value.Filters.TagIDs = nil
 	value.Filters.NoTags = true
-	compiled, err = compileQuery(t.Context(), value, compilerResolver(nil))
+	compiled, err = querystore.CompileQuery(t.Context(), value, compilerResolver(nil))
 	require.NoError(t, err)
 	sql, _, err := compiled.Bind("")
 	require.NoError(t, err)
@@ -259,7 +261,7 @@ func TestCompileQueryRejectsUnsupportedFeaturesAndMalformedFieldOperands(t *test
 		}(),
 	}
 	for _, value := range rootUnsupported {
-		_, err := compileQuery(t.Context(), value, nil)
+		_, err := querystore.CompileQuery(t.Context(), value, nil)
 		assertWholeExpressionError(t, value.Text, err)
 	}
 
@@ -274,7 +276,7 @@ func TestCompileQueryRejectsUnsupportedFeaturesAndMalformedFieldOperands(t *test
 		`unevaluated:false`, `unevaluated:"false"`, `unevaluated:(true OR false)`,
 	} {
 		t.Run(text, func(t *testing.T) {
-			_, err := compileQuery(t.Context(), compilerQuery(t, text), nil)
+			_, err := querystore.CompileQuery(t.Context(), compilerQuery(t, text), nil)
 			var expressionErr *query.ExpressionError
 			require.ErrorAs(t, err, &expressionErr)
 			assert.GreaterOrEqual(t, expressionErr.Offset, 0)
@@ -287,7 +289,7 @@ func TestCompileQueryRemapsNestedSavedExpressionErrorsButPreservesBackendErrors(
 	t.Parallel()
 	nested := compilerQuery(t, `text_coverage:complete`)
 	text := `saved:inside`
-	compiled, err := compileQuery(t.Context(), compilerQuery(t, text), compilerResolver(&nested))
+	compiled, err := querystore.CompileQuery(t.Context(), compilerQuery(t, text), compilerResolver(&nested))
 	require.NoError(t, err)
 	_, _, err = compiled.Bind("")
 	var expressionErr *query.ExpressionError
@@ -297,13 +299,13 @@ func TestCompileQueryRemapsNestedSavedExpressionErrorsButPreservesBackendErrors(
 
 	nested = compilerQuery(t, "alpha")
 	nested.Sort.Field = "relevance"
-	_, err = compileQuery(t.Context(), compilerQuery(t, text), compilerResolver(&nested))
+	_, err = querystore.CompileQuery(t.Context(), compilerQuery(t, text), compilerResolver(&nested))
 	require.ErrorAs(t, err, &expressionErr)
 	assert.Equal(t, 6, expressionErr.Offset)
 	assert.Equal(t, len(text), expressionErr.End)
 
 	backendErr := errors.New("resolver unavailable")
-	_, err = compileQuery(t.Context(), compilerQuery(t, `tag:urgent`), compilerResolverFunc(func(
+	_, err = querystore.CompileQuery(t.Context(), compilerQuery(t, `tag:urgent`), compilerResolverFunc(func(
 		context.Context, query.ReferenceKind, string, bool,
 	) (query.Reference, error) {
 		return query.Reference{}, backendErr
@@ -326,32 +328,32 @@ func TestCompilePhotoMetadataProbeErrors(t *testing.T) {
 		for _, field := range []string{"camera", "lens", "location"} {
 			resolved, err := query.ResolveQuery(t.Context(), compilerQuery(t, field+`:example`), nil)
 			require.NoError(t, err)
-			compiler := queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true, photoMetadataDensity: func(value string) (bool, error) {
-				return (queryResolver{q: s.db}).photoMetadataHeadsFirst(tc.ctx, value)
+			compiler := querystore.QueryCompiler{PhotoDisplayMetadata: true, PhotoMetadataSet: true, PhotoMetadataDensity: func(value string) (bool, error) {
+				return (querystore.QueryResolver{Q: s.DB}).PhotoMetadataHeadsFirst(tc.ctx, value)
 			}}
-			_, err = compiler.compileResolvedQuery(resolved)
+			_, err = compiler.CompileResolvedQuery(resolved)
 			require.ErrorIs(t, err, tc.want, field)
 			var expressionErr *query.ExpressionError
 			require.NotErrorAs(t, err, &expressionErr, field)
 		}
 	}
-	tx, err := s.writeDB.BeginTx(t.Context(), nil)
+	tx, err := s.WriteDB.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, tx.Rollback()) }()
 	mustExec(t, tx, `DROP TABLE photo_metadata_fts`)
-	_, err = (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true}).compile(t.Context(), compilerQuery(t, `camera:example`), queryResolver{q: tx})
+	_, err = (querystore.QueryCompiler{PhotoDisplayMetadata: true, PhotoMetadataSet: true}).Compile(t.Context(), compilerQuery(t, `camera:example`), querystore.QueryResolver{Q: tx})
 	require.ErrorContains(t, err, "photo_metadata_fts")
 	var expressionErr *query.ExpressionError
 	require.NotErrorAs(t, err, &expressionErr)
 
-	_, err = (queryCompiler{}).compileScalarPredicate("camera", "", 0, 7)
+	_, err = (querystore.QueryCompiler{}).CompileScalarPredicate("camera", "", 0, 7)
 	require.ErrorAs(t, err, &expressionErr)
 }
 
 func TestCompiledQueryNeverInterpolatesBoundValuesAndEnforcesLimits(t *testing.T) {
 	t.Parallel()
 	attack := `Robert'); DROP TABLE nodes; --`
-	compiled, err := compileQuery(t.Context(), compilerQuery(t, `name:"`+attack+`"`), nil)
+	compiled, err := querystore.CompileQuery(t.Context(), compilerQuery(t, `name:"`+attack+`"`), nil)
 	require.NoError(t, err)
 	sql, args, err := compiled.Bind("generation-'attack")
 	require.NoError(t, err)
@@ -359,10 +361,10 @@ func TestCompiledQueryNeverInterpolatesBoundValuesAndEnforcesLimits(t *testing.T
 	assert.NotContains(t, sql, "generation-'attack")
 	assert.Contains(t, args, `"`+strings.ToLower(attack)+`"`)
 
-	tooLarge := CompiledQuery{Query: compilerQuery(t, "bounded"), predicate: compiledQueryFragment{sql: strings.Repeat("x", maxCompiledQuerySQL)}}
+	tooLarge := photostore.CompiledQuery{Query: compilerQuery(t, "bounded"), Predicate: photostore.CompiledQueryFragment{SQL: strings.Repeat("x", photostore.MaxCompiledQuerySQL)}}
 	_, _, err = tooLarge.Bind("")
 	assertWholeExpressionError(t, tooLarge.Query.Text, err)
-	tooMany := CompiledQuery{Query: compilerQuery(t, "bounded"), predicate: compiledQueryFragment{sql: "1", args: make([]any, maxCompiledQueryArgs+1)}}
+	tooMany := photostore.CompiledQuery{Query: compilerQuery(t, "bounded"), Predicate: photostore.CompiledQueryFragment{SQL: "1", Args: make([]any, photostore.MaxCompiledQueryArgs+1)}}
 	_, _, err = tooMany.Bind("")
 	assertWholeExpressionError(t, tooMany.Query.Text, err)
 }
@@ -406,11 +408,11 @@ func assertWholeExpressionError(t *testing.T, text string, err error) {
 
 func personMatchNodeIDs(t *testing.T, s *Store, value query.Query) []int64 {
 	t.Helper()
-	compiled, err := compileQuery(t.Context(), value, queryResolver{q: s.db})
+	compiled, err := querystore.CompileQuery(t.Context(), value, querystore.QueryResolver{Q: s.DB})
 	require.NoError(t, err)
 	predicate, args, err := compiled.Bind("")
 	require.NoError(t, err)
-	rows, err := s.db.QueryContext(t.Context(), `SELECT n.id FROM nodes n JOIN content_versions cv ON cv.node_id=n.id WHERE `+predicate+` ORDER BY n.id`, args...)
+	rows, err := s.DB.QueryContext(t.Context(), `SELECT n.id FROM nodes n JOIN content_versions cv ON cv.node_id=n.id WHERE `+predicate+` ORDER BY n.id`, args...)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
 	var ids []int64
@@ -430,19 +432,19 @@ func TestQueryPersonResolutionFiltersAndHiddenPhotoBrowsing(t *testing.T) {
 	p := mustPerson(t, s, "Ada Lovelace", "operator")
 	node, _ := faceForDecisionTest(t, s, p.PersonID)
 	doc, version := seedPeopleVersion(t, s)
-	_, err := s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: version, PersonID: p.PersonID, Role: "author", Action: "assert", Revision: 1})
+	_, err := s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: version, PersonID: p.PersonID, Role: "author", Action: "assert", Revision: 1})
 	require.NoError(t, err)
 	require.ElementsMatch(t, []int64{node.ID, doc}, personMatchNodeIDs(t, s, compilerQuery(t, `person:"ADA LOVELACE"`)))
 	typed := snapshotTestQuery(t, `{}`)
 	typed.Filters.PersonIDs = []string{p.PersonID}
-	compiled, err := compileQuery(ctx, typed, queryResolver{q: s.db})
+	compiled, err := querystore.CompileQuery(ctx, typed, querystore.QueryResolver{Q: s.DB})
 	require.NoError(t, err)
 	require.Equal(t, []query.Dependency{{Kind: query.ReferencePerson, ID: p.PersonID, Revision: p.Revision}}, compiled.Dependencies)
 	require.ElementsMatch(t, []int64{node.ID, doc}, personMatchNodeIDs(t, s, typed))
 	page := browsePhotoPage(t, s, `{"syntax":"advanced","text":"person:\"Ada Lovelace\""}`)
 	require.Len(t, page.Items, 1)
 	duplicate := mustPerson(t, s, "Ada Lovelace", "operator")
-	_, err = compileQuery(ctx, compilerQuery(t, `person:"Ada Lovelace"`), queryResolver{q: s.db})
+	_, err = querystore.CompileQuery(ctx, compilerQuery(t, `person:"Ada Lovelace"`), querystore.QueryResolver{Q: s.DB})
 	require.ErrorContains(t, err, "use a person ID")
 	_, err = s.MergePersons(ctx, p.PersonID, duplicate.PersonID, uuid.NewString(), 1, 1)
 	require.NoError(t, err)
@@ -455,7 +457,7 @@ func TestQueryPersonResolutionFiltersAndHiddenPhotoBrowsing(t *testing.T) {
 	require.ElementsMatch(t, []int64{node.ID, doc}, personMatchNodeIDs(t, s, compilerQuery(t, "person:"+p.PersonID)))
 	token, _, err := s.UnlockPhotoHidden(ctx, "synthetic-passcode")
 	require.NoError(t, err)
-	page, err = s.ListPhotoAssets(WithPhotoHiddenToken(ctx, token), PhotoBrowseRequest{Query: typed, Hidden: true}, nil)
+	page, err = s.ListPhotoAssets(photostore.WithPhotoHiddenToken(ctx, token), photostore.PhotoBrowseRequest{Query: typed, Hidden: true}, nil)
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
 }
@@ -473,7 +475,7 @@ func TestQueryPersonCurrentPublishedEdges(t *testing.T) {
 	require.NotEmpty(t, publication.People.Edges)
 	id := publication.People.Edges[0].PersonID
 	require.NotEmpty(t, personMatchNodeIDs(t, s, compilerQuery(t, "person:"+id)))
-	mustExec(t, s.db, `UPDATE document_people_state SET binding_epoch=binding_epoch+1`)
+	mustExec(t, s.DB, `UPDATE document_people_state SET binding_epoch=binding_epoch+1`)
 	require.Empty(t, personMatchNodeIDs(t, s, compilerQuery(t, "person:"+id)))
 }
 
@@ -486,7 +488,7 @@ func TestQueryPersonPhotoLiveSibling(t *testing.T) {
 			asset, nodes := photoTrashFixture(t, s)
 			jpeg, _ := mustReplace(t, s, nodes[1].ID, nodes[1].Revision, fakeHash("b2"), 20, "image/jpeg")
 			nodes[1] = jpeg
-			image := fileByRole(asset.Files, PhotoRoleImage)
+			image := fileByRole(asset.Files, photostore.PhotoRoleImage)
 			_, err := s.SetPhotoDisplay(ctx, asset.ID, asset.Revision, &image.ID)
 			require.NoError(t, err)
 			p := mustPerson(t, s, "Ada", "operator")
@@ -510,25 +512,25 @@ func TestQueryPersonPhotoLiveSibling(t *testing.T) {
 
 func TestCompilePhotoPickShorthandAndLiteralDocumentSearch(t *testing.T) {
 	t.Parallel()
-	compile := func(text, syntax string, photo bool) CompiledQuery {
+	compile := func(text, syntax string, photo bool) photostore.CompiledQuery {
 		value, err := query.Parse([]byte(`{"syntax":` + strconv.Quote(syntax) + `,"text":` + strconv.Quote(text) + `}`))
 		require.NoError(t, err)
-		compiled, err := (queryCompiler{photoDisplayMetadata: photo}).compile(t.Context(), value, nil)
+		compiled, err := (querystore.QueryCompiler{PhotoDisplayMetadata: photo}).Compile(t.Context(), value, nil)
 		require.NoError(t, err, text)
 		return compiled
 	}
 	photoPick := compile("pick", "advanced", true)
 	photoFlag := compile("flag:pick", "advanced", true)
-	require.Equal(t, photoFlag.predicate, photoPick.predicate)
+	require.Equal(t, photoFlag.Predicate, photoPick.Predicate)
 	nested := compilerQuery(t, "pick")
-	saved, err := (queryCompiler{photoDisplayMetadata: true}).compile(t.Context(), compilerQuery(t, "saved:inside"), compilerResolver(&nested))
+	saved, err := (querystore.QueryCompiler{PhotoDisplayMetadata: true}).Compile(t.Context(), compilerQuery(t, "saved:inside"), compilerResolver(&nested))
 	require.NoError(t, err)
 	nestedFlag := compilerQuery(t, "flag:pick")
-	savedFlag, err := (queryCompiler{photoDisplayMetadata: true}).compile(t.Context(), compilerQuery(t, "saved:inside"), compilerResolver(&nestedFlag))
+	savedFlag, err := (querystore.QueryCompiler{PhotoDisplayMetadata: true}).Compile(t.Context(), compilerQuery(t, "saved:inside"), compilerResolver(&nestedFlag))
 	require.NoError(t, err)
-	require.Equal(t, savedFlag.predicate, saved.predicate)
+	require.Equal(t, savedFlag.Predicate, saved.Predicate)
 	documents := compile("pick", "advanced", false)
-	require.Equal(t, compile(`"pick"`, "advanced", false).predicate, documents.predicate)
+	require.Equal(t, compile(`"pick"`, "advanced", false).Predicate, documents.Predicate)
 	simple := compile("pick", "simple", true)
-	require.Equal(t, compile(`"pick"*`, "advanced", true).predicate, simple.predicate)
+	require.Equal(t, compile(`"pick"*`, "advanced", true).Predicate, simple.Predicate)
 }

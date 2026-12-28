@@ -15,7 +15,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/loadfile"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestPackageImportRejectsInvalidIDBeforeConnecting(t *testing.T) {
@@ -34,7 +34,7 @@ func TestLabelsLookupShowsStampedSourcePageAndVersion(t *testing.T) {
 	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/api/v1/packages/label-candidates", r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
-		assert.NoError(t, json.MarshalWrite(w, api.PackageLabelCandidatePage{Items: []store.PackageLabelRow{{
+		assert.NoError(t, json.MarshalWrite(w, api.PackageLabelCandidatePage{Items: []productionstore.PackageLabelRow{{
 			Label: "ACME000002", Provenance: "assigned", LabelSet: "set", OccurrenceID: "occurrence", ContentVersionID: version, PageNumber: 2,
 		}}}))
 	})
@@ -49,7 +49,7 @@ func TestPackageReceiptsCLITextContinuation(t *testing.T) {
 	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/api/v1/packages/by-id/"+packageID+"/receipts", r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
-		assert.NoError(t, json.MarshalWrite(w, api.PackageReceiptPage{Items: []store.PackageCommittedReceipt{{RowID: cursor, RowOrdinal: 1, ContentVersionID: "version-1", LoadFile: "records.dat"}}, Limit: 1, NextAfterRowID: cursor}))
+		assert.NoError(t, json.MarshalWrite(w, api.PackageReceiptPage{Items: []productionstore.PackageCommittedReceipt{{RowID: cursor, RowOrdinal: 1, ContentVersionID: "version-1", LoadFile: "records.dat"}}, Limit: 1, NextAfterRowID: cursor}))
 	})
 	out, err := runCLI(t, "package", "receipts", packageID)
 	require.NoError(t, err)

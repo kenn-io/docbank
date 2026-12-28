@@ -15,6 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store/pgschema"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
@@ -23,7 +26,7 @@ import (
 // member, in vector set order.
 type vectorIndexDocuments struct {
 	s     *Store
-	first EmbeddingSetRecord
+	first processingstore.EmbeddingSetRecord
 	space string
 	rows  []vectorindex.RowIdentity
 }
@@ -47,7 +50,7 @@ func (d vectorIndexDocuments) currentRows(t *testing.T) []vectorindex.RowIdentit
 	require.NoError(t, err)
 	var rows []vectorindex.RowIdentity
 	for _, member := range source.Members {
-		require.NoError(t, queryRows(t.Context(), d.s.db, `SELECT vector_set_id,input_id,checksum FROM embedding_vector_rows WHERE vector_set_id=$1`,
+		require.NoError(t, corestore.QueryRows(t.Context(), d.s.DB, `SELECT vector_set_id,input_id,checksum FROM embedding_vector_rows WHERE vector_set_id=$1`,
 			[]any{member.VectorSetID}, func(r *sql.Rows) error {
 				var row vectorindex.RowIdentity
 				if err := r.Scan(&row.SetID, &row.InputKey, &row.InputChecksum); err != nil {
@@ -155,8 +158,8 @@ func checkVectorIndexUpdatesPublishedGenerationInPlace(t *testing.T, open func(*
 	node := mustFile(t, d.s, d.s.RootID(), "added.pdf", hashVectorIndexTest("added"), 20, "application/pdf")
 	added := embeddingSetFixture(t.Context(), d.s, node.CurrentVersionID, d.first.ProcessingProfileFingerprint, d.first.InputKind, d.first.BindingID, "")
 	require.NoError(t, d.s.StageEmbeddingSet(t.Context(), added))
-	require.NoError(t, d.s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
-		FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: node.CurrentVersionID, BindingID: added.BindingID, InputKind: added.InputKind},
+	require.NoError(t, d.s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{
+		FencingToken: 1, Key: processingstore.EmbeddingHeadKey{ContentVersionID: node.CurrentVersionID, BindingID: added.BindingID, InputKind: added.InputKind},
 		SetID: added.ID, VectorSpaceID: added.VectorSpace.ID, ProcessingProfileFingerprint: added.ProcessingProfileFingerprint, PublishedAt: embeddingCatalogTime,
 	}))
 	source, err := d.s.CaptureVectorIndexSource(t.Context(), d.space)
@@ -175,11 +178,11 @@ func checkVectorIndexUpdatesPublishedGenerationInPlace(t *testing.T, open func(*
 	require.NoError(t, err)
 	assert.Empty(t, head.SourceManifestChecksum, "a head whose rows are changing names no source")
 	_, err = d.s.AcquireVectorIndexGeneration(t.Context(), d.space, "during-update", now, time.Minute)
-	require.ErrorIs(t, err, ErrVectorIndexSourceStale)
+	require.ErrorIs(t, err, processingstore.ErrVectorIndexSourceStale)
 
-	set := IndexedVectorSet{VectorSetID: added.VectorSet.ID, Set: document.VectorSetV1{
+	set := processingstore.IndexedVectorSet{VectorSetID: added.VectorSet.ID, Set: document.VectorSetV1{
 		VectorSpaceFingerprint: d.space, Vectors: [][]float32{vectorIndexQuery(0, 1)}}}
-	require.NoError(t, d.s.SaveVectorIndexSets(t.Context(), claim, plan.GenerationID, []IndexedVectorSet{set}, now))
+	require.NoError(t, d.s.SaveVectorIndexSets(t.Context(), claim, plan.GenerationID, []processingstore.IndexedVectorSet{set}, now))
 	updated, err := d.s.PublishVectorIndexGeneration(t.Context(), claim, plan.GenerationID, now)
 	require.NoError(t, err)
 	assert.Equal(t, published.ID, updated.ID)
@@ -194,7 +197,7 @@ func checkVectorIndexUpdatesPublishedGenerationInPlace(t *testing.T, open func(*
 	assert.Equal(t, added.VectorSet.ID, neighbors[0].SetID, "the saved set is searchable")
 	require.NoError(t, d.s.ReleaseVectorIndexGeneration(t.Context(), lease.ID, lease.FencingToken, now))
 
-	mustTrash(t, d.s, node.ID, UnconditionalRev)
+	mustTrash(t, d.s, node.ID, corestore.UnconditionalRev)
 	source, err = d.s.CaptureVectorIndexSource(t.Context(), d.space)
 	require.NoError(t, err)
 	claim, claimed, err = d.s.ClaimVectorIndexBuild(t.Context(), d.space, source.ManifestChecksum, "incremental", now, time.Hour)
@@ -207,7 +210,7 @@ func checkVectorIndexUpdatesPublishedGenerationInPlace(t *testing.T, open func(*
 	assert.Equal(t, []string{added.VectorSet.ID}, plan.Remove)
 	require.NoError(t, d.s.RemoveVectorIndexSets(t.Context(), claim, plan.GenerationID, plan.Remove, now))
 	var sets int
-	require.NoError(t, d.s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM vector_index_sets WHERE vector_set_id=$1`, added.VectorSet.ID).Scan(&sets))
+	require.NoError(t, d.s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM vector_index_sets WHERE vector_set_id=$1`, added.VectorSet.ID).Scan(&sets))
 	assert.Zero(t, sets)
 	updated, err = d.s.PublishVectorIndexGeneration(t.Context(), claim, plan.GenerationID, now)
 	require.NoError(t, err)
@@ -256,11 +259,11 @@ func checkVectorIndexRebuildKeepsLeasedGenerationSearchable(t *testing.T, open f
 	assert.False(t, vectorIndexGenerationExistsForTest(t, d.s, first.ID))
 	// Kit keeps a retired generation's catalog row but drops its vectors.
 	join := `g.ordinal=st.ordinal`
-	if d.s.postgresSchema != "" {
+	if d.s.PostgresSchema != "" {
 		join = `g.id=st.generation_id`
 	}
 	var stamped int
-	require.NoError(t, d.s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM vector_store_stamps st
+	require.NoError(t, d.s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM vector_store_stamps st
 		JOIN vector_store_generations g ON `+join+` WHERE g.gen_key=$1`, first.ID).Scan(&stamped))
 	assert.Zero(t, stamped, "reclamation drops the generation's vectors")
 	neighbors, err = current.Search(t.Context(), vectorIndexQuery(1, 0), 2)
@@ -292,7 +295,7 @@ func TestVectorIndexSimilarSearchEnforcesScoringBudget(t *testing.T) {
 // each one exactly, and Search refuses a limit the KNN query cannot serve.
 func TestVectorIndexSQLiteSearchSpansVectorChunks(t *testing.T) {
 	t.Parallel()
-	const members = 2*vectorStoreChunkSize + 22
+	const members = 2*processingstore.VectorStoreChunkSize + 22
 	d := newVectorIndexDocuments(t, newTestStore, members)
 	// Row i points at angle i/members of a right angle, so every cosine
 	// score against the query differs.
@@ -305,14 +308,14 @@ func TestVectorIndexSQLiteSearchSpansVectorChunks(t *testing.T) {
 	record := publishVectorIndexForTest(t, d.s, d.space, time.Now().UTC(), vectorIndexPublish{Vectors: vectors})
 	require.Equal(t, members, record.RowCount)
 	var chunks int
-	require.NoError(t, d.s.db.QueryRowContext(t.Context(), fmt.Sprintf(
+	require.NoError(t, d.s.DB.QueryRowContext(t.Context(), fmt.Sprintf(
 		`SELECT COUNT(*) FROM vector_store_v%d_chunks`, vectorStoreOrdinalForTest(t, d.s, record.ID))).Scan(&chunks))
 	require.GreaterOrEqual(t, chunks, 3, "the rows must span several vec0 chunks")
 
 	view, err := d.s.OpenVectorIndexView(t.Context(), record)
 	require.NoError(t, err)
 	query := vectorIndexQuery(0.3, 1)
-	selected := []vectorindex.RowIdentity{d.rows[members-1], d.rows[3], d.rows[vectorStoreChunkSize+5], d.rows[2*vectorStoreChunkSize+1], d.rows[vectorStoreChunkSize-1]}
+	selected := []vectorindex.RowIdentity{d.rows[members-1], d.rows[3], d.rows[processingstore.VectorStoreChunkSize+5], d.rows[2*processingstore.VectorStoreChunkSize+1], d.rows[processingstore.VectorStoreChunkSize-1]}
 	want := make([]vectorindex.Neighbor, len(selected))
 	for i, row := range selected {
 		want[i] = vectorindex.Neighbor{RowIdentity: row, Score: vectorindex.Cosine(query, vectors[row.SetID][0])}
@@ -330,7 +333,7 @@ func TestVectorIndexSQLiteSearchSpansVectorChunks(t *testing.T) {
 	require.Len(t, all, members, "a limited search returns every selected row")
 
 	limit := view.SearchLimit()
-	require.Equal(t, sqliteVectorSearchLimit, limit)
+	require.Equal(t, processingstore.SqliteVectorSearchLimit, limit)
 	neighbors, err := view.Search(t.Context(), query, limit)
 	require.NoError(t, err)
 	assert.Equal(t, neighborRows(all), neighborRows(neighbors), "a search at the limit returns every row")
@@ -345,7 +348,7 @@ func TestVectorIndexSQLiteSearchSpansVectorChunks(t *testing.T) {
 func vectorStoreOrdinalForTest(t *testing.T, s *Store, generationID string) int64 {
 	t.Helper()
 	var ordinal int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT ordinal FROM vector_store_generations WHERE gen_key=$1`, generationID).Scan(&ordinal))
 	return ordinal
 }
@@ -415,7 +418,7 @@ func imageFixtureWithMetric(t *testing.T, f imageEmbeddingCatalogFixture, metric
 		}
 	}
 	fingerprints := refingerprintImageEmbeddingProfile(t, &f, profile)
-	_, err = f.s.GrantConsent(t.Context(), ProcessingConsentGrantRequest{Principal: f.request.Authorization.Principal, Scope: f.request.Authorization.Scope, ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: f.binding.DisclosureFingerprint, InputClasses: f.request.Authorization.InputClasses, RetainedArtifactClasses: f.request.Authorization.RetainedArtifactClasses})
+	_, err = f.s.GrantConsent(t.Context(), processingstore.ProcessingConsentGrantRequest{Principal: f.request.Authorization.Principal, Scope: f.request.Authorization.Scope, ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: f.binding.DisclosureFingerprint, InputClasses: f.request.Authorization.InputClasses, RetainedArtifactClasses: f.request.Authorization.RetainedArtifactClasses})
 	require.NoError(t, err)
 	return f
 }
@@ -442,10 +445,10 @@ func checkVectorIndexWithoutPgvectorPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, claimed)
 	_, err = s.PrepareVectorIndexUpdate(t.Context(), claim, source, false, now)
-	require.ErrorIs(t, err, ErrVectorIndexBackendUnavailable)
+	require.ErrorIs(t, err, processingstore.ErrVectorIndexBackendUnavailable)
 	_, err = s.AcquireSemanticSearchAuthority(t.Context(), record.ProcessingProfileFingerprint, record.BindingID,
-		"reader", now, time.Minute, SearchOptions{})
-	require.ErrorIs(t, err, ErrVectorIndexBackendUnavailable)
+		"reader", now, time.Minute, querystore.SearchOptions{})
+	require.ErrorIs(t, err, processingstore.ErrVectorIndexBackendUnavailable)
 	var tables int
 	require.NoError(t, setup.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM pg_tables WHERE schemaname='documents' AND tablename LIKE 'vector_store%'`).Scan(&tables))
 	assert.Zero(t, tables, "the store never creates pgvector tables at runtime")
@@ -610,7 +613,7 @@ func TestVectorIndexSQLiteResolvesCutoffTiesPastKNNLimit(t *testing.T) {
 		require.NoError(t, err)
 		return preparedChunkSet{evidence: evidence, generated: generated, payload: payload, setID: setID}
 	}
-	stagePreparedChunkSet := func(versionID, sourceBlobHash string, prep preparedChunkSet) EmbeddingSetRecord {
+	stagePreparedChunkSet := func(versionID, sourceBlobHash string, prep preparedChunkSet) processingstore.EmbeddingSetRecord {
 		build := catalogRenditionBuild(s, profile)
 		build.ID = testSHA256([]byte("tie-build\x00" + versionID))
 		build.SourceSHA256 = sourceBlobHash
@@ -619,7 +622,7 @@ func TestVectorIndexSQLiteResolvesCutoffTiesPastKNNLimit(t *testing.T) {
 			build.Artifacts[i].ID = "artifact_" + testSHA256([]byte(fmt.Sprintf("tie-art\x00%s\x00%d", versionID, i)))
 		}
 		require.NoError(t, s.StageRenditionBuild(ctx, build))
-		att := RenditionAttachmentRecord{
+		att := processingstore.RenditionAttachmentRecord{
 			ID: testSHA256([]byte("tie-att\x00" + versionID)), VaultID: s.VaultID(), ContentVersionID: versionID,
 			BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime,
 		}
@@ -632,7 +635,7 @@ func TestVectorIndexSQLiteResolvesCutoffTiesPastKNNLimit(t *testing.T) {
 		genBlobHash := testSHA256(genJSON)
 		evBlobHash := testSHA256(evidenceJSON)
 		payloadHash := testSHA256(prep.payload)
-		require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 			if err := s.EnsureBlobTx(ctx, tx, evBlobHash, int64(len(evidenceJSON))); err != nil {
 				return err
 			}
@@ -641,9 +644,9 @@ func TestVectorIndexSQLiteResolvesCutoffTiesPastKNNLimit(t *testing.T) {
 			}
 			return s.EnsureBlobTx(ctx, tx, payloadHash, int64(len(prep.payload)))
 		}))
-		refs := make([]EmbeddingInputReference, len(prep.generated.Inputs))
+		refs := make([]processingstore.EmbeddingInputReference, len(prep.generated.Inputs))
 		for i, inp := range prep.generated.Inputs {
-			refs[i] = EmbeddingInputReference{ID: inp.Key, RenderedChecksum: inp.Checksum}
+			refs[i] = processingstore.EmbeddingInputReference{ID: inp.Key, RenderedChecksum: inp.Checksum}
 		}
 		rec := embeddingSetFixture(ctx, s, versionID, profile.Fingerprint, document.EmbeddingInputRenditionChunk, "chunk", att.ID)
 		rec.InputGeneration.ID = testSHA256([]byte("embedding-generation-attachment/v1\x00" + prep.generated.Checksum + "\x00" + att.ID))
@@ -654,20 +657,20 @@ func TestVectorIndexSQLiteResolvesCutoffTiesPastKNNLimit(t *testing.T) {
 		rec.InputGeneration.GenerationEncodedSize = int64(len(genJSON))
 		rec.InputGeneration.GenerationChecksum = prep.generated.Checksum
 		rec.InputGeneration.Inputs = refs
-		rec.VectorSet = EmbeddingVectorSetRecord{
-			ID: prep.setID, ContractVersion: EmbeddingVectorSetContractV1, VectorSpaceID: rec.VectorSpace.ID,
+		rec.VectorSet = processingstore.EmbeddingVectorSetRecord{
+			ID: prep.setID, ContractVersion: processingstore.EmbeddingVectorSetContractV1, VectorSpaceID: rec.VectorSpace.ID,
 			PayloadBlobHash: payloadHash, PayloadChecksum: prep.setID, Payload: prep.payload,
 		}
 		rec.ID = testSHA256([]byte("tie-es\x00" + prep.setID))
 		require.NoError(t, s.StageEmbeddingSet(ctx, rec))
-		require.NoError(t, s.PublishEmbeddingHead(ctx, EmbeddingHeadRecord{
-			FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: versionID, BindingID: rec.BindingID, InputKind: rec.InputKind},
+		require.NoError(t, s.PublishEmbeddingHead(ctx, processingstore.EmbeddingHeadRecord{
+			FencingToken: 1, Key: processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: rec.BindingID, InputKind: rec.InputKind},
 			SetID: rec.ID, VectorSpaceID: rec.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 		}))
 		return rec
 	}
 
-	highTexts := make([]string, sqliteVectorSearchLimit)
+	highTexts := make([]string, processingstore.SqliteVectorSearchLimit)
 	for i := range highTexts {
 		highTexts[i] = fmt.Sprintf("h%d", i)
 	}
@@ -676,7 +679,7 @@ func TestVectorIndexSQLiteResolvesCutoffTiesPastKNNLimit(t *testing.T) {
 	highSet := stagePreparedChunkSet(nodeHigh.CurrentVersionID, hashVectorIndexTest("tie-high"), highPrep)
 
 	// Publish setHigh FIRST so its 4,096 rows occupy vec0 rowids 1..4096.
-	highVecs := make([][]float32, sqliteVectorSearchLimit)
+	highVecs := make([][]float32, processingstore.SqliteVectorSearchLimit)
 	for i := range highVecs {
 		highVecs[i] = unit
 	}
@@ -699,7 +702,7 @@ func TestVectorIndexSQLiteResolvesCutoffTiesPastKNNLimit(t *testing.T) {
 	published := publishVectorIndexForTest(t, s, highSet.VectorSpace.ID, now.Add(time.Second), vectorIndexPublish{
 		Vectors: map[string][][]float32{setLowID: {unit}},
 	})
-	require.Equal(t, sqliteVectorSearchLimit+1, published.RowCount)
+	require.Equal(t, processingstore.SqliteVectorSearchLimit+1, published.RowCount)
 
 	view, err := s.OpenVectorIndexView(ctx, published)
 	require.NoError(t, err)
@@ -710,9 +713,9 @@ func TestVectorIndexSQLiteResolvesCutoffTiesPastKNNLimit(t *testing.T) {
 
 	// Requesting the full SQLite KNN cap (4,096) must also fall back to exact
 	// scoring when the 4,096th row ties with rows beyond the cap.
-	full, err := view.Search(ctx, unit, sqliteVectorSearchLimit)
+	full, err := view.Search(ctx, unit, processingstore.SqliteVectorSearchLimit)
 	require.NoError(t, err)
-	require.Len(t, full, sqliteVectorSearchLimit)
+	require.Len(t, full, processingstore.SqliteVectorSearchLimit)
 	assert.Equal(t, setLowID, full[0].SetID, "capped 4,096-result search must include the lowest identity past the KNN cap")
 }
 
@@ -730,8 +733,8 @@ func checkVectorIndexConcurrencyAndIsolation(t *testing.T, open func(*testing.T)
 	extraNode := mustFile(t, d.s, d.s.RootID(), "ephemeral.pdf", hashVectorIndexTest("ephemeral"), 20, "application/pdf")
 	extra := embeddingSetFixture(ctx, d.s, extraNode.CurrentVersionID, d.first.ProcessingProfileFingerprint, d.first.InputKind, d.first.BindingID, "")
 	require.NoError(t, d.s.StageEmbeddingSet(ctx, extra))
-	require.NoError(t, d.s.PublishEmbeddingHead(ctx, EmbeddingHeadRecord{
-		FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: extraNode.CurrentVersionID, BindingID: extra.BindingID, InputKind: extra.InputKind},
+	require.NoError(t, d.s.PublishEmbeddingHead(ctx, processingstore.EmbeddingHeadRecord{
+		FencingToken: 1, Key: processingstore.EmbeddingHeadKey{ContentVersionID: extraNode.CurrentVersionID, BindingID: extra.BindingID, InputKind: extra.InputKind},
 		SetID: extra.ID, VectorSpaceID: extra.VectorSpace.ID, ProcessingProfileFingerprint: extra.ProcessingProfileFingerprint, PublishedAt: embeddingCatalogTime,
 	}))
 	extraRow := vectorindex.RowIdentity{SetID: extra.VectorSet.ID, InputKey: extra.InputGeneration.Inputs[0].ID, InputChecksum: extra.InputGeneration.Inputs[0].RenderedChecksum}
@@ -743,7 +746,7 @@ func checkVectorIndexConcurrencyAndIsolation(t *testing.T, open func(*testing.T)
 	publishVectorIndexForTest(t, d.s, d.space, now, vectorIndexPublish{Vectors: baseVectors})
 
 	// 1. Fenced worker cannot remove rows after a replacement worker takes over.
-	mustTrash(t, d.s, extraNode.ID, UnconditionalRev)
+	mustTrash(t, d.s, extraNode.ID, corestore.UnconditionalRev)
 	trashedSource, err := d.s.CaptureVectorIndexSource(ctx, d.space)
 	require.NoError(t, err)
 	oldClaim, claimed, err := d.s.ClaimVectorIndexBuild(ctx, d.space, trashedSource.ManifestChecksum, "old-worker", now, time.Hour)
@@ -754,12 +757,12 @@ func checkVectorIndexConcurrencyAndIsolation(t *testing.T, open func(*testing.T)
 	require.Equal(t, []string{extra.VectorSet.ID}, oldPlan.Remove)
 
 	// Restore the document and let a replacement worker claim and publish first.
-	_, _, err = d.s.Restore(ctx, extraNode.ID, UnconditionalRev)
+	_, _, err = d.s.Restore(ctx, extraNode.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	restored := publishVectorIndexForTest(t, d.s, d.space, now.Add(time.Second), vectorIndexPublish{Owner: "new-worker", Vectors: baseVectors})
 	require.Equal(t, 3, restored.RowCount)
 	err = d.s.RemoveVectorIndexSets(ctx, oldClaim, oldPlan.GenerationID, oldPlan.Remove, now.Add(time.Second))
-	require.ErrorIs(t, err, ErrVectorIndexBuildFenced, "fenced worker must not delete restored vectors")
+	require.ErrorIs(t, err, processingstore.ErrVectorIndexBuildFenced, "fenced worker must not delete restored vectors")
 	view, err := d.s.OpenVectorIndexView(ctx, restored)
 	require.NoError(t, err)
 	hits, err := view.SearchRows(ctx, vectorIndexQuery(0.6, 0.8), []vectorindex.RowIdentity{extraRow})
@@ -778,7 +781,7 @@ func checkVectorIndexConcurrencyAndIsolation(t *testing.T, open func(*testing.T)
 	releaseSnap := make(chan struct{})
 	snapDone := make(chan error, 1)
 	go func() {
-		snapDone <- d.s.withReadTx(ctx, func(tx *sql.Tx) error {
+		snapDone <- d.s.WithReadTx(ctx, func(tx *sql.Tx) error {
 			// Take a read snapshot by reading vector_index_generations before concurrent mutations.
 			var count int
 			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM vector_index_generations`).Scan(&count); err != nil {
@@ -786,7 +789,7 @@ func checkVectorIndexConcurrencyAndIsolation(t *testing.T, open func(*testing.T)
 			}
 			close(snapStarted)
 			<-releaseSnap
-			unpinned, err := d.s.openVectorIndexView(ctx, tx, d.space, lease.Generation.ID, 0, 0)
+			unpinned, err := d.s.VectorIndexViewIn(ctx, tx, d.space, lease.Generation.ID, 0, 0)
 			if err != nil {
 				return err
 			}
@@ -798,25 +801,25 @@ func checkVectorIndexConcurrencyAndIsolation(t *testing.T, open func(*testing.T)
 
 	// Record max set_key before deletion so we can assert monotonic non-reuse.
 	var maxKeyBefore int64
-	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT MAX(set_key) FROM vector_index_sets`).Scan(&maxKeyBefore))
+	require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT MAX(set_key) FROM vector_index_sets`).Scan(&maxKeyBefore))
 
-	mustTrash(t, d.s, extraNode.ID, UnconditionalRev)
+	mustTrash(t, d.s, extraNode.ID, corestore.UnconditionalRev)
 	afterTrash := publishVectorIndexForTest(t, d.s, d.space, now.Add(3*time.Second), vectorIndexPublish{Vectors: baseVectors})
 	require.Equal(t, 2, afterTrash.RowCount)
 	// Scoped search on the leased view must classify the concurrent removal as stale_index, not missing-row HTTP 500.
 	_, err = leasedView.SearchRows(ctx, vectorIndexQuery(0.6, 0.8), []vectorindex.RowIdentity{extraRow})
-	require.ErrorIs(t, err, ErrVectorIndexSourceStale)
+	require.ErrorIs(t, err, processingstore.ErrVectorIndexSourceStale)
 
 	// Restore back to the exact same source checksum (ABA!) and re-publish in place.
-	_, _, err = d.s.Restore(ctx, extraNode.ID, UnconditionalRev)
+	_, _, err = d.s.Restore(ctx, extraNode.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	afterRestore := publishVectorIndexForTest(t, d.s, d.space, now.Add(4*time.Second), vectorIndexPublish{Vectors: baseVectors})
 	require.Equal(t, lease.Generation.SourceManifestChecksum, afterRestore.SourceManifestChecksum)
 	require.Greater(t, afterRestore.Revision, lease.Generation.Revision)
 	_, err = leasedView.Search(ctx, vectorIndexQuery(0.6, 0.8), 1)
-	require.ErrorIs(t, err, ErrVectorIndexSourceStale, "ABA restore must still invalidate a view opened at an older revision")
+	require.ErrorIs(t, err, processingstore.ErrVectorIndexSourceStale, "ABA restore must still invalidate a view opened at an older revision")
 	var maxKeyAfter int64
-	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT MAX(set_key) FROM vector_index_sets`).Scan(&maxKeyAfter))
+	require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT MAX(set_key) FROM vector_index_sets`).Scan(&maxKeyAfter))
 	assert.Greater(t, maxKeyAfter, maxKeyBefore, "deleted set_key must never be reused")
 
 	// Release snapshot reader: it still observed extraRow consistently from before the trash.
@@ -832,10 +835,10 @@ func checkVectorIndexConcurrencyAndIsolation(t *testing.T, open func(*testing.T)
 	require.NoError(t, err)
 	require.True(t, claimed)
 	staged := stageVectorIndexForTest(t, d.s, claim, src, now.Add(6*time.Second), vectorIndexPublish{Rebuild: true, Vectors: baseVectors})
-	_, err = d.s.writeDB.ExecContext(ctx, `UPDATE vector_index_generations SET reclaiming=1 WHERE generation_id=$1`, staged.GenerationID)
+	_, err = d.s.WriteDB.ExecContext(ctx, `UPDATE vector_index_generations SET reclaiming=1 WHERE generation_id=$1`, staged.GenerationID)
 	require.NoError(t, err)
 	_, err = d.s.PublishVectorIndexGeneration(ctx, claim, staged.GenerationID, now.Add(6*time.Second))
-	require.ErrorIs(t, err, ErrVectorIndexBuildFenced, "reserved reclaiming generation must not be publishable")
+	require.ErrorIs(t, err, processingstore.ErrVectorIndexBuildFenced, "reserved reclaiming generation must not be publishable")
 	nextPlan, err := d.s.PrepareVectorIndexUpdate(ctx, claim, src, true, now.Add(6*time.Second))
 	require.NoError(t, err)
 	assert.NotEqual(t, staged.GenerationID, nextPlan.GenerationID, "PrepareVectorIndexUpdate must not resume a reclaiming generation")
@@ -849,7 +852,7 @@ func TestVectorIndexClassifiesOversizedDimensionsUnsupported(t *testing.T) {
 	ctx := t.Context()
 	s := newTestStore(t)
 	s, versionID, baseProfile, _ := seedEmbeddingCatalog(t, s)
-	wideDims := maxSQLiteVectorDimensions + 1
+	wideDims := processingstore.MaxSQLiteVectorDimensions + 1
 	wideDescriptor := embeddingCatalogDescriptor()
 	wideDescriptor.Dimension = wideDims
 	wideDescriptor.Fingerprint = ""
@@ -869,7 +872,7 @@ func TestVectorIndexClassifiesOversizedDimensionsUnsupported(t *testing.T) {
 	require.True(t, foundOptional)
 	wideCanonical, wideFingerprints, err := document.CanonicalProfile(wideProfileV1)
 	require.NoError(t, err)
-	wideProfile := ProcessingProfileRecord{
+	wideProfile := processingstore.ProcessingProfileRecord{
 		Fingerprint:                    wideFingerprints.Profile,
 		CanonicalProfile:               wideCanonical,
 		RenditionRequestFingerprint:    wideFingerprints.RenditionRequest,
@@ -880,15 +883,15 @@ func TestVectorIndexClassifiesOversizedDimensionsUnsupported(t *testing.T) {
 		RenditionDisclosureFingerprint: wideProfileV1.Rendition.DisclosureFingerprint,
 		TrustBoundary:                  wideProfileV1.RetentionDisclosure.TrustBoundary,
 	}
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		return ensureProcessingProfileTx(ctx, tx, wideProfile, false)
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		return processingstore.EnsureProcessingProfileTx(ctx, tx, wideProfile, false)
 	}))
 	wide := embeddingSetFixture(ctx, s, versionID, baseProfile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 	wide.ProcessingProfileFingerprint = wideProfile.Fingerprint
 	wide.EmbeddingInputFingerprint = wideFingerprints.EmbeddingInput["optional"]
-	wide.VectorSpace = EmbeddingVectorSpaceRecord{
+	wide.VectorSpace = processingstore.EmbeddingVectorSpaceRecord{
 		ID:                    wideFingerprints.VectorSpace["optional"],
-		ContractVersion:       EmbeddingVectorSpaceContractV1,
+		ContractVersion:       processingstore.EmbeddingVectorSpaceContractV1,
 		Descriptor:            wideDescriptor,
 		DescriptorFingerprint: wideDescriptor.Fingerprint,
 		CompatibilityID:       wideDescriptor.CompatibilityID,
@@ -911,15 +914,15 @@ func TestVectorIndexClassifiesOversizedDimensionsUnsupported(t *testing.T) {
 	payload, payloadChecksum, err := document.EncodeVectorSetV1(canonicalVectors)
 	require.NoError(t, err)
 	payloadHash := testSHA256(payload)
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error { return s.EnsureBlobTx(ctx, tx, payloadHash, int64(len(payload))) }))
-	wide.VectorSet = EmbeddingVectorSetRecord{
-		ID: payloadChecksum, ContractVersion: EmbeddingVectorSetContractV1, VectorSpaceID: wide.VectorSpace.ID,
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error { return s.EnsureBlobTx(ctx, tx, payloadHash, int64(len(payload))) }))
+	wide.VectorSet = processingstore.EmbeddingVectorSetRecord{
+		ID: payloadChecksum, ContractVersion: processingstore.EmbeddingVectorSetContractV1, VectorSpaceID: wide.VectorSpace.ID,
 		PayloadBlobHash: payloadHash, PayloadChecksum: payloadChecksum, Payload: payload,
 	}
 	wide.ID = hashVectorIndexTest("wide-embedding-set")
 	require.NoError(t, s.StageEmbeddingSet(ctx, wide))
-	require.NoError(t, s.PublishEmbeddingHead(ctx, EmbeddingHeadRecord{
-		FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: versionID, BindingID: wide.BindingID, InputKind: wide.InputKind},
+	require.NoError(t, s.PublishEmbeddingHead(ctx, processingstore.EmbeddingHeadRecord{
+		FencingToken: 1, Key: processingstore.EmbeddingHeadKey{ContentVersionID: versionID, BindingID: wide.BindingID, InputKind: wide.InputKind},
 		SetID: wide.ID, VectorSpaceID: wide.VectorSpace.ID, ProcessingProfileFingerprint: wideProfile.Fingerprint, PublishedAt: embeddingCatalogTime,
 	}))
 	pending, err := s.VectorIndexPublicationPending(ctx, wide.VectorSpace.ID)
@@ -933,9 +936,9 @@ func TestVectorIndexClassifiesOversizedDimensionsUnsupported(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, claimed)
 	_, err = s.PrepareVectorIndexUpdate(ctx, claim, source, false, now)
-	require.ErrorIs(t, err, ErrVectorIndexSpaceUnsupported)
+	require.ErrorIs(t, err, processingstore.ErrVectorIndexSpaceUnsupported)
 	var generations int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM vector_index_generations WHERE vector_space_id=$1`, wide.VectorSpace.ID).Scan(&generations))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM vector_index_generations WHERE vector_space_id=$1`, wide.VectorSpace.ID).Scan(&generations))
 	assert.Zero(t, generations, "refused oversized space must not leave an empty generation behind")
 }
 
@@ -962,7 +965,7 @@ func TestVectorIndexReclaimRetainsPartialProgressUntilMembershipChanges(t *testi
 	require.Len(t, plan1.Add, 2)
 	healthy := plan1.Add[0]
 	missing := plan1.Add[1]
-	require.NoError(t, d.s.SaveVectorIndexSets(ctx, claim1, plan1.GenerationID, []IndexedVectorSet{{
+	require.NoError(t, d.s.SaveVectorIndexSets(ctx, claim1, plan1.GenerationID, []processingstore.IndexedVectorSet{{
 		VectorSetID: healthy.VectorSetID,
 		Set:         document.VectorSetV1{VectorSpaceFingerprint: d.space, Vectors: [][]float32{vectorIndexQuery(1, 0)}},
 	}}, now))
@@ -987,10 +990,10 @@ func TestVectorIndexReclaimRetainsPartialProgressUntilMembershipChanges(t *testi
 
 	// Once membership changes, the abandoned partial generation becomes obsolete and is reclaimed.
 	var missingNodeID int64
-	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT n.id FROM nodes n
+	require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT n.id FROM nodes n
 		JOIN embedding_sets e ON e.content_version_id=n.current_version_id
 		WHERE e.vector_set_id=$1`, missing.VectorSetID).Scan(&missingNodeID))
-	mustTrash(t, d.s, missingNodeID, UnconditionalRev)
+	mustTrash(t, d.s, missingNodeID, corestore.UnconditionalRev)
 	removed, err = d.s.ReclaimVectorIndexGenerations(ctx, now.Add(5*time.Second))
 	require.NoError(t, err)
 	assert.Equal(t, 1, removed, "obsolete partial generation must be reclaimed once membership changes")
@@ -1018,32 +1021,32 @@ func checkVectorIndexPurgeFencesLeasedReader(t *testing.T, open func(*testing.T)
 	require.NoError(t, err)
 
 	// Detach every embedding_sets reference and purge orphan canonical sets.
-	require.NoError(t, d.s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	require.NoError(t, d.s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM embedding_heads WHERE vector_space_id=$1`, d.space); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM embedding_sets WHERE vector_space_id=$1`, d.space); err != nil {
 			return err
 		}
-		collected, err := d.s.collectOrphanEmbeddingArtifactsTx(ctx, tx, now.Add(2*time.Second).Format(timestampLayout), nil, nil)
+		collected, err := d.s.CollectOrphanEmbeddingArtifactsTx(ctx, tx, now.Add(2*time.Second).Format(corestore.TimestampLayout), nil, nil)
 		if err != nil {
 			return err
 		}
-		require.Equal(t, 2, collected.vectorSets)
+		require.Equal(t, 2, collected.VectorSets)
 		return nil
 	}))
 
 	// The vector space row must remain while the leased generation exists.
 	var spaces int
-	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM embedding_vector_spaces WHERE vector_space_id=$1`, d.space).Scan(&spaces))
+	require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM embedding_vector_spaces WHERE vector_space_id=$1`, d.space).Scan(&spaces))
 	assert.Equal(t, 1, spaces, "vector space row must not be collected while a generation still references it")
 
 	_, err = view.Search(ctx, vectorIndexQuery(1, 0), 2)
-	require.ErrorIs(t, err, ErrVectorIndexSourceStale)
+	require.ErrorIs(t, err, processingstore.ErrVectorIndexSourceStale)
 	_, err = view.SearchRows(ctx, vectorIndexQuery(1, 0), d.rows)
-	require.ErrorIs(t, err, ErrVectorIndexSourceStale)
+	require.ErrorIs(t, err, processingstore.ErrVectorIndexSourceStale)
 	_, err = view.RowVectors(ctx, d.rows)
-	require.ErrorIs(t, err, ErrVectorIndexSourceStale)
+	require.ErrorIs(t, err, processingstore.ErrVectorIndexSourceStale)
 }
 
 // checkVectorIndexSearchRowsAndSimilarRowsExactPostgres verifies that
@@ -1141,22 +1144,22 @@ func checkVectorIndexOrphanKitReclaimPostgres(t *testing.T) {
 		Vectors: map[string][][]float32{d.rows[0].SetID: {vectorIndexQuery(1, 0)}},
 	})
 	var kitID int64
-	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT id FROM vector_store_generations WHERE gen_key=$1`, gen.ID).Scan(&kitID))
-	chunkTable := pgx.Identifier{pgschema.VectorSchema(d.s.postgresSchema), fmt.Sprintf("vector_store_chunks_g%d", kitID)}.Sanitize()
+	require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT id FROM vector_store_generations WHERE gen_key=$1`, gen.ID).Scan(&kitID))
+	chunkTable := pgx.Identifier{pgschema.VectorSchema(d.s.PostgresSchema), fmt.Sprintf("vector_store_chunks_g%d", kitID)}.Sanitize()
 
 	// Simulate an interrupted reclaim where state='retired' committed before
 	// dropping the chunk table/stamps, and catalog metadata was deleted.
-	_, err := d.s.writeDB.ExecContext(ctx, `UPDATE vector_store_generations SET state='retired' WHERE gen_key=$1`, gen.ID)
+	_, err := d.s.WriteDB.ExecContext(ctx, `UPDATE vector_store_generations SET state='retired' WHERE gen_key=$1`, gen.ID)
 	require.NoError(t, err)
-	_, err = d.s.writeDB.ExecContext(ctx, `DELETE FROM vector_index_heads WHERE vector_space_id=$1`, d.space)
+	_, err = d.s.WriteDB.ExecContext(ctx, `DELETE FROM vector_index_heads WHERE vector_space_id=$1`, d.space)
 	require.NoError(t, err)
-	_, err = d.s.writeDB.ExecContext(ctx, `DELETE FROM vector_index_sets WHERE generation_id=$1`, gen.ID)
+	_, err = d.s.WriteDB.ExecContext(ctx, `DELETE FROM vector_index_sets WHERE generation_id=$1`, gen.ID)
 	require.NoError(t, err)
-	_, err = d.s.writeDB.ExecContext(ctx, `DELETE FROM vector_index_generations WHERE generation_id=$1`, gen.ID)
+	_, err = d.s.WriteDB.ExecContext(ctx, `DELETE FROM vector_index_generations WHERE generation_id=$1`, gen.ID)
 	require.NoError(t, err)
 
 	var existsBefore bool
-	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, chunkTable).Scan(&existsBefore))
+	require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, chunkTable).Scan(&existsBefore))
 	require.True(t, existsBefore, "chunk table must exist before orphan reclaim")
 
 	removed, err := d.s.ReclaimVectorIndexGenerations(ctx, now.Add(time.Minute))
@@ -1164,7 +1167,7 @@ func checkVectorIndexOrphanKitReclaimPostgres(t *testing.T) {
 	assert.Equal(t, 1, removed)
 
 	var existsAfter bool
-	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, chunkTable).Scan(&existsAfter))
+	require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, chunkTable).Scan(&existsAfter))
 	assert.False(t, existsAfter, "orphaned PostgreSQL chunk table must be dropped even if state was already retired")
 
 	removedAgain, err := d.s.ReclaimVectorIndexGenerations(ctx, now.Add(2*time.Minute))
@@ -1183,7 +1186,7 @@ func checkVectorIndexHalfvecOverflowPostgres(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now().UTC()
 	d := newVectorIndexDocuments(t, newPostgresQueryStore, 2)
-	_, err := d.s.writeDB.ExecContext(ctx, `UPDATE embedding_vector_spaces SET metric=$1, normalization=$2 WHERE vector_space_id=$3`,
+	_, err := d.s.WriteDB.ExecContext(ctx, `UPDATE embedding_vector_spaces SET metric=$1, normalization=$2 WHERE vector_space_id=$3`,
 		document.VectorMetricL2, document.VectorNormalizationNone, d.space)
 	require.NoError(t, err)
 	source, err := d.s.CaptureVectorIndexSource(ctx, d.space)
@@ -1199,11 +1202,11 @@ func checkVectorIndexHalfvecOverflowPostgres(t *testing.T) {
 	require.NoError(t, err)
 	huge := make([]float32, len(vectorIndexQuery(1, 0)))
 	huge[0] = 70000
-	err = d.s.SaveVectorIndexSets(ctx, claim, plan.GenerationID, []IndexedVectorSet{{
+	err = d.s.SaveVectorIndexSets(ctx, claim, plan.GenerationID, []processingstore.IndexedVectorSet{{
 		VectorSetID: d.rows[0].SetID,
 		Set:         document.VectorSetV1{VectorSpaceFingerprint: d.space, Vectors: [][]float32{huge}},
 	}}, now)
-	require.ErrorIs(t, err, ErrVectorIndexSpaceUnsupported)
+	require.ErrorIs(t, err, processingstore.ErrVectorIndexSpaceUnsupported)
 
 	// Recording the unsupported outcome for this exact source manifest allows
 	// idle shutdown (VectorIndexPublicationPending becomes false).
@@ -1217,10 +1220,10 @@ func checkVectorIndexHalfvecOverflowPostgres(t *testing.T) {
 	// immediately re-enable pending work and clear the recorded row once
 	// the remaining valid membership publishes.
 	var firstNodeID int64
-	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT cv.node_id FROM embedding_sets es
+	require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT cv.node_id FROM embedding_sets es
 		JOIN content_versions cv ON cv.version_id=es.content_version_id
 		WHERE es.vector_set_id=$1`, d.rows[0].SetID).Scan(&firstNodeID))
-	mustTrash(t, d.s, firstNodeID, UnconditionalRev)
+	mustTrash(t, d.s, firstNodeID, corestore.UnconditionalRev)
 	pending, err = d.s.VectorIndexPublicationPending(ctx, d.space)
 	require.NoError(t, err)
 	assert.True(t, pending, "authoritative membership change must re-enable publication")
@@ -1229,7 +1232,7 @@ func checkVectorIndexHalfvecOverflowPostgres(t *testing.T) {
 		Vectors: map[string][][]float32{d.rows[1].SetID: {vectorIndexQuery(1, 0)}},
 	})
 	var remaining int
-	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM vector_index_unsupported_spaces WHERE vector_space_id=$1`, d.space).Scan(&remaining))
+	require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM vector_index_unsupported_spaces WHERE vector_space_id=$1`, d.space).Scan(&remaining))
 	assert.Zero(t, remaining, "publishing a valid generation must clear vector_index_unsupported_spaces")
 }
 
@@ -1250,22 +1253,22 @@ func checkVectorIndexBrowseSnapshotConsistency(t *testing.T, newStore func(*test
 		},
 	})
 	var secondNodeID int64
-	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT cv.node_id FROM embedding_sets es
+	require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT cv.node_id FROM embedding_sets es
 		JOIN content_versions cv ON cv.version_id=es.content_version_id
 		WHERE es.vector_set_id=$1`, d.rows[1].SetID).Scan(&secondNodeID))
 
-	err := d.s.withLexicalGenerationRead(ctx, func(q metadataQuerier, _ LexicalGeneration) error {
+	err := d.s.WithLexicalGenerationRead(ctx, func(q corestore.MetadataQuerier, _ processingstore.LexicalGeneration) error {
 		tx, ok := q.(*sql.Tx)
 		require.True(t, ok, "withLexicalGenerationRead must supply a *sql.Tx so RowVectorsTx stays in the browsing snapshot")
-		reader, err := d.s.openVectorReader(ctx, tx, map[string]string{d.space: gen.ID})
+		reader, err := d.s.OpenVectorReader(ctx, tx, map[string]string{d.space: gen.ID})
 		require.NoError(t, err)
 		defer func() { require.NoError(t, reader.Close(ctx)) }()
-		require.Len(t, reader.indexes, 1)
+		require.Len(t, reader.Indexes, 1)
 
 		// Concurrently trash row 1 and republish the generation in place
 		// (removing row 1 from both vector_index_sets and Kit's chunks) while
 		// the browsing transaction stays open.
-		_, _, trashErr := d.s.Trash(ctx, secondNodeID, UnconditionalRev)
+		_, _, trashErr := d.s.Trash(ctx, secondNodeID, corestore.UnconditionalRev)
 		require.NoError(t, trashErr)
 		publishVectorIndexForTest(t, d.s, d.space, now.Add(time.Second), vectorIndexPublish{
 			Owner:   "concurrent-browse-publisher",
@@ -1273,7 +1276,7 @@ func checkVectorIndexBrowseSnapshotConsistency(t *testing.T, newStore func(*test
 		})
 
 		// The browsing transaction must still see BOTH rows from its snapshot.
-		got, err := reader.indexes[0].RowVectorsTx(ctx, tx, d.rows)
+		got, err := reader.Indexes[0].RowVectorsTx(ctx, tx, d.rows)
 		require.NoError(t, err)
 		require.Len(t, got, 2, "RowVectorsTx inside withLexicalGenerationRead must read the browsing snapshot even after concurrent row removal")
 		require.Contains(t, got, d.rows[0])
@@ -1304,37 +1307,37 @@ func TestVectorIndexUnleasedReclaimingRowVectorsAndOrphanKitReclaim(t *testing.T
 
 	// Mark reclaiming=1 and drop the underlying vec0 table, simulating mid-reclaim.
 	var ord int64
-	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT ordinal FROM vector_store_generations WHERE gen_key=$1`, gen.ID).Scan(&ord))
-	_, err = d.s.writeDB.ExecContext(ctx, fmt.Sprintf(`DROP TABLE vector_store_v%d`, ord))
+	require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT ordinal FROM vector_store_generations WHERE gen_key=$1`, gen.ID).Scan(&ord))
+	_, err = d.s.WriteDB.ExecContext(ctx, fmt.Sprintf(`DROP TABLE vector_store_v%d`, ord))
 	require.NoError(t, err)
-	_, err = d.s.writeDB.ExecContext(ctx, `UPDATE vector_index_generations SET reclaiming=1 WHERE generation_id=$1`, gen.ID)
+	_, err = d.s.WriteDB.ExecContext(ctx, `UPDATE vector_index_generations SET reclaiming=1 WHERE generation_id=$1`, gen.ID)
 	require.NoError(t, err)
 
 	rows, err := view.RowVectors(ctx, d.rows)
 	require.NoError(t, err, "unleased RowVectors must return empty map instead of no-such-table during reclaim")
 	assert.Empty(t, rows)
 	_, err = view.Search(ctx, vectorIndexQuery(1, 0), 1)
-	require.ErrorIs(t, err, ErrVectorIndexSourceStale)
+	require.ErrorIs(t, err, processingstore.ErrVectorIndexSourceStale)
 
 	// Simulate an interrupted reclaim where Kit already marked state='retired'
 	// before crashing prior to dropping chunks/stamps, and verify
 	// ReclaimVectorIndexGenerations still sweeps the leaked storage.
-	_, err = d.s.writeDB.ExecContext(ctx, `UPDATE vector_store_generations SET state='retired' WHERE gen_key=$1`, gen.ID)
+	_, err = d.s.WriteDB.ExecContext(ctx, `UPDATE vector_store_generations SET state='retired' WHERE gen_key=$1`, gen.ID)
 	require.NoError(t, err)
-	_, err = d.s.writeDB.ExecContext(ctx, `DELETE FROM vector_index_heads WHERE vector_space_id=$1`, d.space)
+	_, err = d.s.WriteDB.ExecContext(ctx, `DELETE FROM vector_index_heads WHERE vector_space_id=$1`, d.space)
 	require.NoError(t, err)
-	_, err = d.s.writeDB.ExecContext(ctx, `DELETE FROM vector_index_sets WHERE generation_id=$1`, gen.ID)
+	_, err = d.s.WriteDB.ExecContext(ctx, `DELETE FROM vector_index_sets WHERE generation_id=$1`, gen.ID)
 	require.NoError(t, err)
-	_, err = d.s.writeDB.ExecContext(ctx, `DELETE FROM vector_index_generations WHERE generation_id=$1`, gen.ID)
+	_, err = d.s.WriteDB.ExecContext(ctx, `DELETE FROM vector_index_generations WHERE generation_id=$1`, gen.ID)
 	require.NoError(t, err)
 	removed, err := d.s.ReclaimVectorIndexGenerations(ctx, now.Add(time.Minute))
 	require.NoError(t, err)
 	assert.Equal(t, 1, removed)
 	var state string
-	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT state FROM vector_store_generations WHERE gen_key=$1`, gen.ID).Scan(&state))
+	require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT state FROM vector_store_generations WHERE gen_key=$1`, gen.ID).Scan(&state))
 	assert.Equal(t, "retired", state, "orphaned Kit generation must remain retired")
 	var chunksLeft int
-	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM vector_store_chunks WHERE ordinal=$1`, ord).Scan(&chunksLeft))
+	require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM vector_store_chunks WHERE ordinal=$1`, ord).Scan(&chunksLeft))
 	assert.Zero(t, chunksLeft, "orphaned Kit chunks must be deleted even if state was already retired")
 	removedAgain, err := d.s.ReclaimVectorIndexGenerations(ctx, now.Add(2*time.Minute))
 	require.NoError(t, err)
@@ -1357,29 +1360,29 @@ func checkVectorIndexPhotoReaderSurvivesReclaim(t *testing.T, newStore func(*tes
 		},
 	})
 	var nodeID int64
-	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT cv.node_id FROM embedding_sets es
+	require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT cv.node_id FROM embedding_sets es
 		JOIN content_versions cv ON cv.version_id=es.content_version_id
 		WHERE es.vector_set_id=$1`, d.rows[0].SetID).Scan(&nodeID))
 
-	err := d.s.withLexicalGenerationRead(ctx, func(q metadataQuerier, _ LexicalGeneration) error {
+	err := d.s.WithLexicalGenerationRead(ctx, func(q corestore.MetadataQuerier, _ processingstore.LexicalGeneration) error {
 		tx, ok := q.(*sql.Tx)
 		require.True(t, ok)
-		reader, err := d.s.openVectorReader(ctx, tx, map[string]string{d.space: gen.ID})
+		reader, err := d.s.OpenVectorReader(ctx, tx, map[string]string{d.space: gen.ID})
 		require.NoError(t, err)
-		require.Len(t, reader.indexes, 1)
+		require.Len(t, reader.Indexes, 1)
 
 		// Trash the last eligible document, retire the empty head, and run
 		// cleanup between opening the reader and loading its vectors.
-		_, _, trashErr := d.s.Trash(ctx, nodeID, UnconditionalRev)
+		_, _, trashErr := d.s.Trash(ctx, nodeID, corestore.UnconditionalRev)
 		require.NoError(t, trashErr)
 		require.NoError(t, d.s.RetireEmptyVectorIndexHead(ctx, d.space, now.Add(time.Second)))
 		removed, reclaimErr := d.s.ReclaimVectorIndexGenerations(ctx, now.Add(2*time.Second))
 		require.NoError(t, reclaimErr)
-		if d.s.postgresSchema != "" {
+		if d.s.PostgresSchema != "" {
 			assert.Zero(t, removed, "PostgreSQL photo vector reader lease must prevent reclamation while open")
 		}
 
-		got, err := reader.indexes[0].RowVectorsTx(ctx, tx, d.rows)
+		got, err := reader.Indexes[0].RowVectorsTx(ctx, tx, d.rows)
 		require.NoError(t, err, "photo vector read must survive retirement and cleanup between open and load")
 		require.Contains(t, got, d.rows[0])
 
@@ -1388,7 +1391,7 @@ func checkVectorIndexPhotoReaderSurvivesReclaim(t *testing.T, newStore func(*tes
 	})
 	require.NoError(t, err)
 
-	if d.s.postgresSchema != "" {
+	if d.s.PostgresSchema != "" {
 		removed, err := d.s.ReclaimVectorIndexGenerations(ctx, now.Add(3*time.Second))
 		require.NoError(t, err)
 		assert.Equal(t, 1, removed, "closing the photo vector reader must release its lease so cleanup reclaims the retired generation")
@@ -1410,10 +1413,10 @@ func checkVectorIndexIncrementalUpdateReplacesMissingStorage(t *testing.T, newSt
 	// Start with only document 0 live by trashing document 1 first, then
 	// publish generation G1 with vector A = (1, 0, ...).
 	var node1 int64
-	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT cv.node_id FROM embedding_sets es
+	require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT cv.node_id FROM embedding_sets es
 		JOIN content_versions cv ON cv.version_id=es.content_version_id
 		WHERE es.vector_set_id=$1`, d.rows[1].SetID).Scan(&node1))
-	mustTrash(t, d.s, node1, UnconditionalRev)
+	mustTrash(t, d.s, node1, corestore.UnconditionalRev)
 
 	vecA := vectorIndexQuery(1, 0)
 	vecB := vectorIndexQuery(0, 1)
@@ -1424,22 +1427,22 @@ func checkVectorIndexIncrementalUpdateReplacesMissingStorage(t *testing.T, newSt
 	// Drop the active generation's physical vector table while leaving
 	// vector_store_generations, vector_store_stamps, and SQLite
 	// vector_store_chunks intact.
-	if d.s.postgresSchema != "" {
+	if d.s.PostgresSchema != "" {
 		var kitGenID int64
-		require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT id FROM vector_store_generations WHERE gen_key=$1`, g1.ID).Scan(&kitGenID))
-		chunksTable := pgx.Identifier{pgschema.VectorSchema(d.s.postgresSchema), fmt.Sprintf("vector_store_chunks_g%d", kitGenID)}.Sanitize()
-		_, err := d.s.writeDB.ExecContext(ctx, `DROP TABLE `+chunksTable)
+		require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT id FROM vector_store_generations WHERE gen_key=$1`, g1.ID).Scan(&kitGenID))
+		chunksTable := pgx.Identifier{pgschema.VectorSchema(d.s.PostgresSchema), fmt.Sprintf("vector_store_chunks_g%d", kitGenID)}.Sanitize()
+		_, err := d.s.WriteDB.ExecContext(ctx, `DROP TABLE `+chunksTable)
 		require.NoError(t, err)
 	} else {
 		var ordinal int64
-		require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT ordinal FROM vector_store_generations WHERE gen_key=$1`, g1.ID).Scan(&ordinal))
-		_, err := d.s.writeDB.ExecContext(ctx, fmt.Sprintf(`DROP TABLE vector_store_v%d`, ordinal))
+		require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT ordinal FROM vector_store_generations WHERE gen_key=$1`, g1.ID).Scan(&ordinal))
+		_, err := d.s.WriteDB.ExecContext(ctx, fmt.Sprintf(`DROP TABLE vector_store_v%d`, ordinal))
 		require.NoError(t, err)
 	}
 
 	// Restore document 1 so membership grows from {A} to {A, B}, then run a
 	// routine incremental update (rebuild=false).
-	_, _, err := d.s.Restore(ctx, node1, UnconditionalRev)
+	_, _, err := d.s.Restore(ctx, node1, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	source, err := d.s.CaptureVectorIndexSource(ctx, d.space)
 	require.NoError(t, err)
@@ -1458,9 +1461,9 @@ func checkVectorIndexIncrementalUpdateReplacesMissingStorage(t *testing.T, newSt
 		d.rows[0].SetID: {vecA},
 		d.rows[1].SetID: {vecB},
 	}
-	sets := make([]IndexedVectorSet, 0, len(plan.Add))
+	sets := make([]processingstore.IndexedVectorSet, 0, len(plan.Add))
 	for _, member := range plan.Add {
-		sets = append(sets, IndexedVectorSet{
+		sets = append(sets, processingstore.IndexedVectorSet{
 			VectorSetID: member.VectorSetID,
 			Set:         document.VectorSetV1{VectorSpaceFingerprint: d.space, Vectors: bySet[member.VectorSetID]},
 		})
@@ -1511,23 +1514,23 @@ func checkVectorIndexResumeRejectsPartialStorageLoss(t *testing.T, newStore func
 	require.NoError(t, err)
 	require.True(t, partial.Created)
 	require.Len(t, partial.Add, 2)
-	require.NoError(t, d.s.SaveVectorIndexSets(ctx, firstClaim, partial.GenerationID, []IndexedVectorSet{{
+	require.NoError(t, d.s.SaveVectorIndexSets(ctx, firstClaim, partial.GenerationID, []processingstore.IndexedVectorSet{{
 		VectorSetID: d.rows[0].SetID,
 		Set:         document.VectorSetV1{VectorSpaceFingerprint: d.space, Vectors: bySet[d.rows[0].SetID]},
 	}}, now.Add(time.Second)))
 
 	// Remove A's physical chunk storage while keeping the physical table and A's
 	// vector_store_stamps row intact.
-	if d.s.postgresSchema != "" {
+	if d.s.PostgresSchema != "" {
 		var kitGenID int64
-		require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT id FROM vector_store_generations WHERE gen_key=$1`, partial.GenerationID).Scan(&kitGenID))
-		chunksTable := pgx.Identifier{pgschema.VectorSchema(d.s.postgresSchema), fmt.Sprintf("vector_store_chunks_g%d", kitGenID)}.Sanitize()
-		_, err = d.s.writeDB.ExecContext(ctx, `DELETE FROM `+chunksTable)
+		require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT id FROM vector_store_generations WHERE gen_key=$1`, partial.GenerationID).Scan(&kitGenID))
+		chunksTable := pgx.Identifier{pgschema.VectorSchema(d.s.PostgresSchema), fmt.Sprintf("vector_store_chunks_g%d", kitGenID)}.Sanitize()
+		_, err = d.s.WriteDB.ExecContext(ctx, `DELETE FROM `+chunksTable)
 		require.NoError(t, err)
 	} else {
 		var ordinal int64
-		require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT ordinal FROM vector_store_generations WHERE gen_key=$1`, partial.GenerationID).Scan(&ordinal))
-		_, err = d.s.writeDB.ExecContext(ctx, `DELETE FROM vector_store_chunks WHERE ordinal=$1`, ordinal)
+		require.NoError(t, d.s.DB.QueryRowContext(ctx, `SELECT ordinal FROM vector_store_generations WHERE gen_key=$1`, partial.GenerationID).Scan(&ordinal))
+		_, err = d.s.WriteDB.ExecContext(ctx, `DELETE FROM vector_store_chunks WHERE ordinal=$1`, ordinal)
 		require.NoError(t, err)
 	}
 
@@ -1543,9 +1546,9 @@ func checkVectorIndexResumeRejectsPartialStorageLoss(t *testing.T, newStore func
 	require.True(t, retry.Created)
 	require.Len(t, retry.Add, 2, "fresh replacement generation must re-add both A and B")
 
-	sets := make([]IndexedVectorSet, 0, len(retry.Add))
+	sets := make([]processingstore.IndexedVectorSet, 0, len(retry.Add))
 	for _, member := range retry.Add {
-		sets = append(sets, IndexedVectorSet{
+		sets = append(sets, processingstore.IndexedVectorSet{
 			VectorSetID: member.VectorSetID,
 			Set:         document.VectorSetV1{VectorSpaceFingerprint: d.space, Vectors: bySet[member.VectorSetID]},
 		})

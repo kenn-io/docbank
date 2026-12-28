@@ -7,6 +7,10 @@ import (
 	"fmt"
 	"regexp"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -41,28 +45,28 @@ type BlobStoreEvacuationFinalization struct {
 // PrepareSecondaryBlobStore allocates the stable identity and ownership epoch
 // that must be published to the physical namespace before RegisterBlobStore
 // grants catalog authority.
-func (s *Store) PrepareSecondaryBlobStore(name, kind, binding string) (BlobStore, error) {
+func (s *Store) PrepareSecondaryBlobStore(name, kind, binding string) (corestore.BlobStore, error) {
 	if err := ValidateSecondaryBlobStoreName(name); err != nil {
-		return BlobStore{}, err
+		return corestore.BlobStore{}, err
 	}
-	if kind != blobStoreKindFilesystem && kind != blobStoreKindS3 {
-		return BlobStore{}, fmt.Errorf("blob-store kind %q must be filesystem or s3", kind)
+	if kind != corestore.BlobStoreKindFilesystem && kind != blobStoreKindS3 {
+		return corestore.BlobStore{}, fmt.Errorf("blob-store kind %q must be filesystem or s3", kind)
 	}
 	if binding == "" {
-		return BlobStore{}, errors.New("blob-store binding is required")
+		return corestore.BlobStore{}, errors.New("blob-store binding is required")
 	}
-	id, err := newUUIDv4()
+	id, err := corestore.NewUUIDv4()
 	if err != nil {
-		return BlobStore{}, fmt.Errorf("creating blob-store identity: %w", err)
+		return corestore.BlobStore{}, fmt.Errorf("creating blob-store identity: %w", err)
 	}
-	epoch, err := newUUIDv4()
+	epoch, err := corestore.NewUUIDv4()
 	if err != nil {
-		return BlobStore{}, fmt.Errorf("creating blob-store ownership epoch: %w", err)
+		return corestore.BlobStore{}, fmt.Errorf("creating blob-store ownership epoch: %w", err)
 	}
-	return BlobStore{
+	return corestore.BlobStore{
 		ID: id, Name: name, Kind: kind, Role: blobStoreRoleSecondary,
-		Lifecycle: blobStoreLifecycleActive, Binding: binding,
-		OwnershipEpoch: epoch, CreatedAt: parseStoredTime(nowRFC3339()),
+		Lifecycle: corestore.BlobStoreLifecycleActive, Binding: binding,
+		OwnershipEpoch: epoch, CreatedAt: corestore.ParseStoredTime(corestore.NowRFC3339()),
 	}, nil
 }
 
@@ -72,7 +76,7 @@ func ValidateSecondaryBlobStoreName(name string) error {
 	if !blobStoreNamePattern.MatchString(name) {
 		return errors.New("blob-store name must be 1-200 printable characters")
 	}
-	if name == primaryBlobStoreName {
+	if name == corestore.PrimaryBlobStoreName {
 		return fmt.Errorf("blob-store name %q is reserved for the built-in primary", name)
 	}
 	return nil
@@ -80,11 +84,11 @@ func ValidateSecondaryBlobStoreName(name string) error {
 
 // RegisterBlobStore records a namespace only after its ownership marker has
 // been durably published and independently read back by the caller.
-func (s *Store) RegisterBlobStore(ctx context.Context, candidate BlobStore) error {
+func (s *Store) RegisterBlobStore(ctx context.Context, candidate corestore.BlobStore) error {
 	if err := validateBlobStore(candidate); err != nil {
 		return err
 	}
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		var count int
 		if err := tx.QueryRowContext(ctx, `
 			SELECT COUNT(*) FROM blob_stores WHERE store_id = $1 OR name = $2`,
@@ -94,7 +98,7 @@ func (s *Store) RegisterBlobStore(ctx context.Context, candidate BlobStore) erro
 		}
 		if count != 0 {
 			return fmt.Errorf("blob store %q or %s: %w",
-				candidate.Name, candidate.ID, ErrExists)
+				candidate.Name, candidate.ID, corestore.ErrExists)
 		}
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO blob_stores(
@@ -102,7 +106,7 @@ func (s *Store) RegisterBlobStore(ctx context.Context, candidate BlobStore) erro
 			) VALUES($1, $2, $3, $4, $5, $6, $7, $8)`,
 			candidate.ID, candidate.Name, candidate.Kind, candidate.Role,
 			candidate.Lifecycle, candidate.Binding, candidate.OwnershipEpoch,
-			candidate.CreatedAt.UTC().Format(timestampLayout),
+			candidate.CreatedAt.UTC().Format(corestore.TimestampLayout),
 		)
 		if err != nil {
 			return fmt.Errorf("registering blob store %q: %w", candidate.Name, err)
@@ -112,8 +116,8 @@ func (s *Store) RegisterBlobStore(ctx context.Context, candidate BlobStore) erro
 }
 
 // BlobStores lists physical-store authority with the fixed primary first.
-func (s *Store) BlobStores(ctx context.Context) ([]BlobStore, error) {
-	rows, err := s.db.QueryContext(ctx, `
+func (s *Store) BlobStores(ctx context.Context) ([]corestore.BlobStore, error) {
+	rows, err := s.DB.QueryContext(ctx, `
 		SELECT store_id, name, kind, role, lifecycle, binding, ownership_epoch, created_at
 		FROM blob_stores
 		ORDER BY CASE role WHEN 'primary' THEN 0 ELSE 1 END, name, store_id`)
@@ -121,9 +125,9 @@ func (s *Store) BlobStores(ctx context.Context) ([]BlobStore, error) {
 		return nil, fmt.Errorf("listing blob stores: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	var stores []BlobStore
+	var stores []corestore.BlobStore
 	for rows.Next() {
-		store, err := scanBlobStore(rows)
+		store, err := corestore.ScanBlobStore(rows)
 		if err != nil {
 			return nil, fmt.Errorf("scanning blob store: %w", err)
 		}
@@ -144,11 +148,11 @@ func (s *Store) BlobStoreInventory(
 	// documents from current nodes once, rather than walking version history
 	// separately for each store. CROSS JOIN keeps that traversal node-first.
 	join, groupBy := "CROSS JOIN", "s.store_id"
-	if s.postgresSchema != "" {
+	if s.PostgresSchema != "" {
 		join, groupBy = "JOIN", "s.store_id,c.objects,a.documents"
 	}
-	d := metadataJSONDialect{postgres: s.postgresSchema != ""}
-	rows, err := s.db.QueryContext(ctx, `
+	d := corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}
+	rows, err := s.DB.QueryContext(ctx, `
 		WITH sole_blobs AS MATERIALIZED (
 		    SELECT blob_hash, MIN(store_id) AS store_id
 		    FROM blob_locations
@@ -173,7 +177,7 @@ func (s *Store) BlobStoreInventory(
 		           WHEN l.kind = 'packed' THEN e.stored_len
 		           ELSE 0 END), 0),
 		       (SELECT COUNT(*) FROM blob_packs p WHERE p.store_id = s.store_id),
-		       COALESCE((SELECT SUM(`+d.maximum()+`(p.stored_bytes - p.live_stored_bytes, 0))
+		       COALESCE((SELECT SUM(`+d.Maximum()+`(p.stored_bytes - p.live_stored_bytes, 0))
 		                 FROM blob_packs p WHERE p.store_id = s.store_id), 0),
 		       COALESCE(c.objects, 0),
 		       COALESCE(a.documents, 0)
@@ -232,7 +236,7 @@ func (s *Store) BlobStoreUnreadableObjects(
 		return map[string]int64{}, nil
 	}
 
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.DB.QueryContext(ctx, `
 		SELECT blob_hash,store_id
 		FROM blob_locations
 		ORDER BY blob_hash,store_id`)
@@ -275,19 +279,19 @@ func (s *Store) BlobStoreUnreadableObjects(
 
 // BlobStoreBySelector resolves canonical UUIDv4 selectors exclusively as IDs;
 // all other selectors are names.
-func (s *Store) BlobStoreBySelector(ctx context.Context, selector string) (BlobStore, error) {
-	column := SearchMatchName
-	if validateUUIDv4(selector) == nil {
+func (s *Store) BlobStoreBySelector(ctx context.Context, selector string) (corestore.BlobStore, error) {
+	column := querystore.SearchMatchName
+	if corestore.ValidateUUIDv4(selector) == nil {
 		column = "store_id"
 	}
-	store, err := scanBlobStore(s.db.QueryRowContext(ctx, `
+	store, err := corestore.ScanBlobStore(s.DB.QueryRowContext(ctx, `
 		SELECT store_id, name, kind, role, lifecycle, binding, ownership_epoch, created_at
 		FROM blob_stores WHERE `+column+` = $1`, selector))
 	if errors.Is(err, sql.ErrNoRows) {
-		return BlobStore{}, fmt.Errorf("blob store %q: %w", selector, ErrNotFound)
+		return corestore.BlobStore{}, fmt.Errorf("blob store %q: %w", selector, corestore.ErrNotFound)
 	}
 	if err != nil {
-		return BlobStore{}, fmt.Errorf("reading blob store %q: %w", selector, err)
+		return corestore.BlobStore{}, fmt.Errorf("reading blob store %q: %w", selector, err)
 	}
 	return store, nil
 }
@@ -295,21 +299,21 @@ func (s *Store) BlobStoreBySelector(ctx context.Context, selector string) (BlobS
 // BeginBlobStoreEvacuation makes one secondary read-only for new placement
 // destinations while keeping its current locations readable during copying.
 func (s *Store) BeginBlobStoreEvacuation(ctx context.Context, selector string) error {
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		store, err := blobStoreBySelectorTx(ctx, tx, selector)
 		if err != nil {
 			return err
 		}
-		if store.Role == blobStoreRolePrimary {
-			return ErrBlobStorePrimary
+		if store.Role == corestore.BlobStoreRolePrimary {
+			return corestore.ErrBlobStorePrimary
 		}
 		switch store.Lifecycle {
-		case blobStoreLifecycleDraining:
+		case corestore.BlobStoreLifecycleDraining:
 			return nil
-		case blobStoreLifecycleActive:
+		case corestore.BlobStoreLifecycleActive:
 		default:
 			return fmt.Errorf("blob store %s is %s: %w",
-				store.ID, store.Lifecycle, ErrBlobStoreState)
+				store.ID, store.Lifecycle, corestore.ErrBlobStoreState)
 		}
 		activeOperations, err := activeStorageOperationsForStoreTx(
 			ctx, tx, store.ID, "",
@@ -322,12 +326,12 @@ func (s *Store) BeginBlobStoreEvacuation(ctx context.Context, selector string) e
 		if activeOperations != 0 {
 			return fmt.Errorf(
 				"blob store %s has %d active operation(s): %w",
-				store.ID, activeOperations, ErrBlobStoreState,
+				store.ID, activeOperations, corestore.ErrBlobStoreState,
 			)
 		}
 		_, err = tx.ExecContext(ctx,
 			`UPDATE blob_stores SET lifecycle=$1 WHERE store_id=$2`,
-			blobStoreLifecycleDraining, store.ID,
+			corestore.BlobStoreLifecycleDraining, store.ID,
 		)
 		if err != nil {
 			return fmt.Errorf("beginning evacuation of blob store %s: %w", store.ID, err)
@@ -342,12 +346,12 @@ func (s *Store) BeginBlobStoreEvacuation(ctx context.Context, selector string) e
 func (s *Store) FinalizeBlobStoreEvacuation(
 	ctx context.Context, operationID, sourceID, destinationID string,
 ) (BlobStoreEvacuationFinalization, error) {
-	if err := validateUUIDv4(operationID); err != nil {
+	if err := corestore.ValidateUUIDv4(operationID); err != nil {
 		return BlobStoreEvacuationFinalization{},
 			fmt.Errorf("invalid storage operation ID: %w", err)
 	}
 	var result BlobStoreEvacuationFinalization
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		var operationKind, operationSource, operationState, operationCursor string
 		var cancelRequested bool
 		if err := tx.QueryRowContext(ctx, `
@@ -360,31 +364,31 @@ func (s *Store) FinalizeBlobStoreEvacuation(
 			&cancelRequested, &operationCursor,
 		); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
-				return fmt.Errorf("storage operation %s: %w", operationID, ErrNotFound)
+				return fmt.Errorf("storage operation %s: %w", operationID, corestore.ErrNotFound)
 			}
 			return fmt.Errorf("reading evacuation operation %s: %w", operationID, err)
 		}
-		if operationKind != storageOperationKindEvacuate || operationSource != sourceID {
+		if operationKind != processingstore.StorageOperationKindEvacuate || operationSource != sourceID {
 			return fmt.Errorf(
 				"storage operation %s does not evacuate blob store %s: %w",
-				operationID, sourceID, ErrBlobStoreState,
+				operationID, sourceID, corestore.ErrBlobStoreState,
 			)
 		}
 		if cancelRequested && operationCursor != storageOperationFinalizingCursor {
 			return ErrStorageOperationCancelled
 		}
-		if StorageOperationState(operationState) != StorageOperationRunning {
+		if photostore.StorageOperationState(operationState) != photostore.StorageOperationRunning {
 			return fmt.Errorf(
 				"storage operation %s is %s: %w",
-				operationID, operationState, ErrStorageOperationTerminal,
+				operationID, operationState, corestore.ErrStorageOperationTerminal,
 			)
 		}
 		source, err := blobStoreBySelectorTx(ctx, tx, sourceID)
 		if err != nil {
 			return err
 		}
-		if source.Role == blobStoreRolePrimary {
-			return ErrBlobStorePrimary
+		if source.Role == corestore.BlobStoreRolePrimary {
+			return corestore.ErrBlobStorePrimary
 		}
 		activeOperations, err := activeStorageOperationsForStoreTx(
 			ctx, tx, source.ID, operationID,
@@ -397,7 +401,7 @@ func (s *Store) FinalizeBlobStoreEvacuation(
 		if activeOperations != 0 {
 			return fmt.Errorf(
 				"blob store %s has %d active operation(s): %w",
-				source.ID, activeOperations, ErrBlobStoreState,
+				source.ID, activeOperations, corestore.ErrBlobStoreState,
 			)
 		}
 		if source.Lifecycle == blobStoreLifecycleDetached {
@@ -409,17 +413,17 @@ func (s *Store) FinalizeBlobStoreEvacuation(
 			result.Detached = true
 			return nil
 		}
-		if source.Lifecycle != blobStoreLifecycleDraining {
+		if source.Lifecycle != corestore.BlobStoreLifecycleDraining {
 			return fmt.Errorf("blob store %s is %s: %w",
-				source.ID, source.Lifecycle, ErrBlobStoreState)
+				source.ID, source.Lifecycle, corestore.ErrBlobStoreState)
 		}
 		destination, err := blobStoreBySelectorTx(ctx, tx, destinationID)
 		if err != nil {
 			return err
 		}
-		if destination.Lifecycle != blobStoreLifecycleActive {
+		if destination.Lifecycle != corestore.BlobStoreLifecycleActive {
 			return fmt.Errorf("destination blob store %s is %s: %w",
-				destination.ID, destination.Lifecycle, ErrBlobStoreState)
+				destination.ID, destination.Lifecycle, corestore.ErrBlobStoreState)
 		}
 		var uncovered int64
 		if err := tx.QueryRowContext(ctx, `
@@ -435,7 +439,7 @@ func (s *Store) FinalizeBlobStoreEvacuation(
 		}
 		if uncovered != 0 {
 			return fmt.Errorf("blob store %s has %d uncovered location(s): %w",
-				source.ID, uncovered, ErrBlobStoreNotEmpty)
+				source.ID, uncovered, corestore.ErrBlobStoreNotEmpty)
 		}
 		refs, err := blobStoreObjectRefsTx(ctx, tx, source.ID)
 		if err != nil {
@@ -546,10 +550,10 @@ func markStorageOperationFinalizingTx(
 	update, err := tx.ExecContext(ctx, `
 		UPDATE storage_operations SET cursor=$1,updated_at=$2
 		WHERE operation_id=$3 AND state=$4`,
-		storageOperationFinalizingCursor, nowRFC3339(),
-		operationID, StorageOperationRunning,
+		storageOperationFinalizingCursor, corestore.NowRFC3339(),
+		operationID, photostore.StorageOperationRunning,
 	)
-	return requireOneStorageOperationRow(
+	return photostore.RequireOneStorageOperationRow(
 		update, err, operationID, "marking finalizing",
 	)
 }
@@ -576,12 +580,12 @@ func blobStoreObjectRefsTx(
 			return nil, fmt.Errorf("scanning evacuated physical object: %w", err)
 		}
 		switch kind {
-		case blobLocationKindLoose:
+		case corestore.BlobLocationKindLoose:
 			var value packstore.LooseEncoding
 			switch encoding.String {
-			case looseEncodingRaw:
+			case corestore.LooseEncodingRaw:
 				value = packstore.LooseEncodingRaw
-			case looseEncodingZstd:
+			case corestore.LooseEncodingZstd:
 				value = packstore.LooseEncodingZstd
 			default:
 				return nil, fmt.Errorf("invalid loose encoding %q", encoding.String)
@@ -589,7 +593,7 @@ func blobStoreObjectRefsTx(
 			refs = append(refs, packstore.ObjectRef{
 				LooseHash: packstore.Hash(hash), LooseEncoding: value,
 			})
-		case blobLocationKindPacked:
+		case corestore.BlobLocationKindPacked:
 			// Pack containers are enumerated independently below. Their
 			// per-blob mappings may already have been revoked by placement.
 		default:
@@ -625,13 +629,13 @@ func blobStoreObjectRefsTx(
 // DetachBlobStore removes an empty secondary from ordinary backend admission
 // while retaining its stable catalog identity for explicit unregister.
 func (s *Store) DetachBlobStore(ctx context.Context, selector string) error {
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		store, err := blobStoreBySelectorTx(ctx, tx, selector)
 		if err != nil {
 			return err
 		}
-		if store.Role == blobStoreRolePrimary {
-			return ErrBlobStorePrimary
+		if store.Role == corestore.BlobStoreRolePrimary {
+			return corestore.ErrBlobStorePrimary
 		}
 		if store.Lifecycle == blobStoreLifecycleDetached {
 			return nil
@@ -645,7 +649,7 @@ func (s *Store) DetachBlobStore(ctx context.Context, selector string) error {
 		if activeOperations != 0 {
 			return fmt.Errorf(
 				"blob store %s has %d active operation(s): %w",
-				store.ID, activeOperations, ErrBlobStoreState,
+				store.ID, activeOperations, corestore.ErrBlobStoreState,
 			)
 		}
 		var locations, packs, cleanups int
@@ -662,7 +666,7 @@ func (s *Store) DetachBlobStore(ctx context.Context, selector string) error {
 		if locations != 0 || packs != 0 || cleanups != 0 {
 			return fmt.Errorf(
 				"blob store %s has %d location(s), %d pack(s), and %d pending cleanup(s): %w",
-				store.ID, locations, packs, cleanups, ErrBlobStoreNotEmpty,
+				store.ID, locations, packs, cleanups, corestore.ErrBlobStoreNotEmpty,
 			)
 		}
 		if _, err := tx.ExecContext(ctx,
@@ -676,17 +680,17 @@ func (s *Store) DetachBlobStore(ctx context.Context, selector string) error {
 
 // UnregisterBlobStore removes an already detached, empty secondary identity.
 func (s *Store) UnregisterBlobStore(ctx context.Context, selector string) error {
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		store, err := blobStoreBySelectorTx(ctx, tx, selector)
 		if err != nil {
 			return err
 		}
-		if store.Role == blobStoreRolePrimary {
-			return ErrBlobStorePrimary
+		if store.Role == corestore.BlobStoreRolePrimary {
+			return corestore.ErrBlobStorePrimary
 		}
 		if store.Lifecycle != blobStoreLifecycleDetached {
 			return fmt.Errorf("blob store %s is %s: %w",
-				store.ID, store.Lifecycle, ErrBlobStoreState)
+				store.ID, store.Lifecycle, corestore.ErrBlobStoreState)
 		}
 		activeOperations, err := activeStorageOperationsForStoreTx(ctx, tx, store.ID, "")
 		if err != nil {
@@ -697,7 +701,7 @@ func (s *Store) UnregisterBlobStore(ctx context.Context, selector string) error 
 		if activeOperations != 0 {
 			return fmt.Errorf(
 				"blob store %s has %d active operation(s): %w",
-				store.ID, activeOperations, ErrBlobStoreState,
+				store.ID, activeOperations, corestore.ErrBlobStoreState,
 			)
 		}
 		result, err := tx.ExecContext(ctx, `DELETE FROM blob_stores WHERE store_id = $1`, store.ID)
@@ -717,35 +721,35 @@ func (s *Store) UnregisterBlobStore(ctx context.Context, selector string) error 
 
 func blobStoreBySelectorTx(
 	ctx context.Context, tx *sql.Tx, selector string,
-) (BlobStore, error) {
-	column := SearchMatchName
-	if validateUUIDv4(selector) == nil {
+) (corestore.BlobStore, error) {
+	column := querystore.SearchMatchName
+	if corestore.ValidateUUIDv4(selector) == nil {
 		column = "store_id"
 	}
-	store, err := scanBlobStore(tx.QueryRowContext(ctx, `
+	store, err := corestore.ScanBlobStore(tx.QueryRowContext(ctx, `
 		SELECT store_id, name, kind, role, lifecycle, binding, ownership_epoch, created_at
 		FROM blob_stores WHERE `+column+` = $1`, selector))
 	if errors.Is(err, sql.ErrNoRows) {
-		return BlobStore{}, fmt.Errorf("blob store %q: %w", selector, ErrNotFound)
+		return corestore.BlobStore{}, fmt.Errorf("blob store %q: %w", selector, corestore.ErrNotFound)
 	}
 	return store, err
 }
 
-func validateBlobStore(store BlobStore) error {
-	if err := validateUUIDv4(store.ID); err != nil {
+func validateBlobStore(store corestore.BlobStore) error {
+	if err := corestore.ValidateUUIDv4(store.ID); err != nil {
 		return fmt.Errorf("invalid blob-store identity: %w", err)
 	}
-	if err := validateUUIDv4(store.OwnershipEpoch); err != nil {
+	if err := corestore.ValidateUUIDv4(store.OwnershipEpoch); err != nil {
 		return fmt.Errorf("invalid blob-store ownership epoch: %w", err)
 	}
 	if err := ValidateSecondaryBlobStoreName(store.Name); err != nil {
 		return err
 	}
-	if store.Kind != blobStoreKindFilesystem && store.Kind != blobStoreKindS3 {
+	if store.Kind != corestore.BlobStoreKindFilesystem && store.Kind != blobStoreKindS3 {
 		return fmt.Errorf("invalid blob-store kind %q", store.Kind)
 	}
 	if store.Role != blobStoreRoleSecondary ||
-		store.Lifecycle != blobStoreLifecycleActive ||
+		store.Lifecycle != corestore.BlobStoreLifecycleActive ||
 		store.Binding == "" || store.CreatedAt.IsZero() {
 		return errors.New("invalid secondary blob-store registration")
 	}

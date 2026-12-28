@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func TestSupersessionLifecycle(t *testing.T) {
@@ -30,7 +31,7 @@ func checkSupersessionLifecycle(t *testing.T, s *Store) {
 	require.False(t, unchanged.Changed)
 	require.Equal(t, c.Node.Revision, unchanged.Node.Revision)
 	_, err = s.PutSupersession(ctx, b.ID, a.ID, a.Revision, new(""))
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	v, err := s.NodeValidity(ctx, a.ID, "2025-01-01")
 	require.NoError(t, err)
 	require.Equal(t, "superseded", string(v.State))
@@ -69,9 +70,9 @@ func checkSupersessionLifecycle(t *testing.T, s *Store) {
 
 	trashed := mustTrash(t, s, a.ID, window.Node.Revision)
 	_, err = s.PutSupersession(ctx, b.ID, a.ID, trashed.Revision, new("changed"))
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.NodeValidity(ctx, a.ID, "2025-01-01")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	v, err = s.NodeValidity(ctx, b.ID, "2025-01-01")
 	require.NoError(t, err)
 	require.Empty(t, v.Predecessors)
@@ -80,8 +81,8 @@ func checkSupersessionLifecycle(t *testing.T, s *Store) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), report.Deleted)
 	var links, windows int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_supersessions WHERE predecessor_node_id=$1`, a.ID).Scan(&links))
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_effective_windows WHERE node_id=$1`, a.ID).Scan(&windows))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_supersessions WHERE predecessor_node_id=$1`, a.ID).Scan(&links))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_effective_windows WHERE node_id=$1`, a.ID).Scan(&windows))
 	require.Zero(t, links)
 	require.Zero(t, windows)
 	require.NoError(t, s.ValidateMetadata(ctx))
@@ -105,7 +106,7 @@ func TestDeleteSupersessionTrashedEndpoint(t *testing.T) {
 			predecessor := mustNode(t, s, old.ID)
 			if endpoint == "predecessor" {
 				_, err = s.DeleteSupersession(ctx, next.ID, old.ID, link.Node.Revision)
-				require.ErrorIs(t, err, ErrStaleRevision)
+				require.ErrorIs(t, err, corestore.ErrStaleRevision)
 				mustFile(t, s, s.RootID(), "old.txt", fakeHash("c3"), 1, "text/plain")
 			}
 			removed, err := s.DeleteSupersession(ctx, next.ID, old.ID, predecessor.Revision)
@@ -124,12 +125,12 @@ func TestSupersessionAuditRejected(t *testing.T) {
 	t.Parallel()
 	s, _, n := newAuditedTagStore(t)
 	_, err := s.PutEffectiveWindow(t.Context(), n.ID, n.Revision, "2025-01-01", "")
-	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 	after := mustNode(t, s, n.ID)
 	require.Equal(t, n.Revision, after.Revision)
 	other := mustFile(t, s, *n.ParentID, "successor.txt", fakeHash("b2"), 1, "text/plain")
 	_, err = s.DeleteSupersession(t.Context(), other.ID, n.ID, n.Revision)
-	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 }
 
 func TestSupersessionGraphValidation(t *testing.T) {
@@ -138,7 +139,7 @@ func TestSupersessionGraphValidation(t *testing.T) {
 		t.Run(fmt.Sprintf("trashed-middle=%t", trashedMiddle), func(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
-			var nodes []Node
+			var nodes []corestore.Node
 			for i := range 3 {
 				n := mustFile(t, s, s.RootID(), fmt.Sprintf("file-%d", i), fakeHash(fmt.Sprintf("%x", i+100)), 1, "text/plain")
 				nodes = append(nodes, n)
@@ -195,13 +196,13 @@ func TestSupersessionDegreeLimit(t *testing.T) {
 	}
 }
 
-func seedSupersessionTree(ctx context.Context, t *testing.T, tx *sql.Tx, stmt *sql.Stmt, nodes []Node) {
+func seedSupersessionTree(ctx context.Context, t *testing.T, tx *sql.Tx, stmt *sql.Stmt, nodes []corestore.Node) {
 	t.Helper()
 	for i := 1; i < 4095; i++ { //nolint:kennlint // benchtest: the tree has to reach the node limit
-		now := nowRFC3339()
+		now := corestore.NowRFC3339()
 		_, err := stmt.ExecContext(ctx, nodes[i].ID, nodes[(i-1)/2].ID, "", now)
 		require.NoError(t, err)
-		require.NoError(t, bumpRevisionTx(ctx, tx, nodes[(i-1)/2].ID, now))
+		require.NoError(t, corestore.BumpRevisionTx(ctx, tx, nodes[(i-1)/2].ID, now))
 	}
 }
 
@@ -210,14 +211,14 @@ func TestSupersessionNodeBudget(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	nodes := make([]Node, 4097)
+	nodes := make([]corestore.Node, 4097)
 	for i := range nodes {
 		n := mustFile(t, s, s.RootID(), fmt.Sprintf("node-%d.txt", i), fakeHash("ab"), 1, "text/plain")
 		nodes[i] = n
 	}
 	// Seed the 4095-node tree in one transaction; each public write validates
 	// the whole component, so using it for every edge would be quadratic.
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.DB.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
 	stmt, err := tx.PrepareContext(ctx, `INSERT INTO node_supersessions(successor_node_id,predecessor_node_id,note,recorded_at) VALUES(?,?,?,?)`)
@@ -238,7 +239,7 @@ func TestSupersessionNodeBudget(t *testing.T) {
 	after := mustNode(t, s, parent.ID)
 	require.Equal(t, change.Node.Revision, after.Revision)
 	var links int
-	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_supersessions WHERE successor_node_id=? AND predecessor_node_id=?`, nodes[4096].ID, parent.ID).Scan(&links)
+	err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_supersessions WHERE successor_node_id=? AND predecessor_node_id=?`, nodes[4096].ID, parent.ID).Scan(&links)
 	require.NoError(t, err)
 	require.Zero(t, links)
 }
@@ -255,7 +256,7 @@ func TestSupersessionWindowRevisionAndClear(t *testing.T) {
 		require.True(t, change.Changed)
 		require.Equal(t, n.Revision+1, change.Node.Revision)
 		_, err = s.DeleteEffectiveWindow(ctx, n.ID, n.Revision)
-		require.ErrorIs(t, err, ErrStaleRevision)
+		require.ErrorIs(t, err, corestore.ErrStaleRevision)
 		unchanged, err := s.PutEffectiveWindow(ctx, n.ID, change.Node.Revision, "2024-01-01", "2024-12-31")
 		require.NoError(t, err)
 		require.False(t, unchanged.Changed)
@@ -301,27 +302,27 @@ func TestSupersessionEndpointGuards(t *testing.T) {
 	_, err := s.PutSupersession(ctx, n.ID, n.ID, n.Revision, new(""))
 	require.ErrorIs(t, err, ErrInvalidSupersession)
 	_, err = s.PutSupersession(ctx, dir.ID, n.ID, n.Revision, new(""))
-	require.ErrorIs(t, err, ErrNotFile)
+	require.ErrorIs(t, err, corestore.ErrNotFile)
 	_, err = s.PutSupersession(ctx, n.ID, dir.ID, dir.Revision, new(""))
-	require.ErrorIs(t, err, ErrNotFile)
+	require.ErrorIs(t, err, corestore.ErrNotFile)
 	_, err = s.PutEffectiveWindow(ctx, dir.ID, dir.Revision, "2025-01-01", "")
-	require.ErrorIs(t, err, ErrNotFile)
+	require.ErrorIs(t, err, corestore.ErrNotFile)
 	_, err = s.PutEffectiveWindow(ctx, n.ID, n.Revision, "", "")
 	require.ErrorIs(t, err, ErrInvalidSupersession)
 	_, err = s.PutEffectiveWindow(ctx, n.ID, n.Revision, "2025-02-30", "")
 	require.ErrorIs(t, err, ErrInvalidSupersession)
 	require.ErrorContains(t, err, "invalid calendar date")
 	_, err = s.NodeValidity(ctx, dir.ID, "2025-01-01")
-	require.ErrorIs(t, err, ErrNotFile)
+	require.ErrorIs(t, err, corestore.ErrNotFile)
 	for _, note := range []string{strings.Repeat("é", 512) + "x", "\xff"} {
 		_, err = s.PutSupersession(ctx, other.ID, n.ID, n.Revision, &note)
 		require.ErrorIs(t, err, ErrInvalidSupersession)
 	}
 	trashed := mustTrash(t, s, n.ID, n.Revision)
 	_, err = s.PutSupersession(ctx, n.ID, other.ID, other.Revision, new(""))
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.PutEffectiveWindow(ctx, n.ID, trashed.Revision, "2025-01-01", "")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestSupersessionTrashRestoreAndPurge(t *testing.T) {
@@ -359,8 +360,8 @@ func TestSupersessionTrashRestoreAndPurge(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), report.Deleted)
 	var links, windows int
-	require.NoError(t, target.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_supersessions`).Scan(&links))
-	require.NoError(t, target.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_effective_windows`).Scan(&windows))
+	require.NoError(t, target.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_supersessions`).Scan(&links))
+	require.NoError(t, target.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_effective_windows`).Scan(&windows))
 	require.Zero(t, links)
 	require.Zero(t, windows)
 	require.NoError(t, target.ValidateMetadata(ctx))
@@ -378,7 +379,7 @@ func TestSupersessionSurvivesContentEditsAndMoves(t *testing.T) {
 	require.NoError(t, err)
 	nextWindow, err := s.PutEffectiveWindow(ctx, next.ID, next.Revision, "2025-01-01", "2025-12-31")
 	require.NoError(t, err)
-	for _, node := range []Node{oldWindow.Node, nextWindow.Node} {
+	for _, node := range []corestore.Node{oldWindow.Node, nextWindow.Node} {
 		before, err := s.NodeValidity(ctx, node.ID, "2025-06-01")
 		require.NoError(t, err)
 		replaced, _ := mustReplace(t, s, node.ID, node.Revision, fakeHash("c3"), 2, "text/plain")
@@ -440,12 +441,12 @@ func TestSupersessionMetadataRejectsInvalidDeclarations(t *testing.T) {
 		wantErr      error
 		wantMessage  string
 	}{
-		{"directory endpoint", fmt.Sprintf(`{"type":"node_supersession","successor_node_id":%d,"predecessor_node_id":%d,"note":"","recorded_at":%q}`, n.ID, source.RootID(), nowRFC3339()), ErrInvalidSupersession, ""},
-		{"long note", fmt.Sprintf(`{"type":"node_supersession","successor_node_id":%d,"predecessor_node_id":%d,"note":%q,"recorded_at":%q}`, next.ID, n.ID, strings.Repeat("x", 1025), nowRFC3339()), ErrInvalidSupersession, "invalid supersession note"},
+		{"directory endpoint", fmt.Sprintf(`{"type":"node_supersession","successor_node_id":%d,"predecessor_node_id":%d,"note":"","recorded_at":%q}`, n.ID, source.RootID(), corestore.NowRFC3339()), ErrInvalidSupersession, ""},
+		{"long note", fmt.Sprintf(`{"type":"node_supersession","successor_node_id":%d,"predecessor_node_id":%d,"note":%q,"recorded_at":%q}`, next.ID, n.ID, strings.Repeat("x", 1025), corestore.NowRFC3339()), ErrInvalidSupersession, "invalid supersession note"},
 		{"directory window", fmt.Sprintf(`{"type":"node_effective_window","node_id":%d,"effective_from":"2025-01-01","effective_to":null}`, source.RootID()), ErrInvalidSupersession, ""},
 		{"calendar date", fmt.Sprintf(`{"type":"node_effective_window","node_id":%d,"effective_from":"2026-02-30","effective_to":null}`, n.ID), nil, "invalid calendar date"},
 		{"empty window", fmt.Sprintf(`{"type":"node_effective_window","node_id":%d,"effective_from":null,"effective_to":null}`, n.ID), ErrInvalidSupersession, ""},
-		{"cycle", fmt.Sprintf(`{"type":"node_supersession","successor_node_id":%d,"predecessor_node_id":%d,"note":"","recorded_at":%q}`, n.ID, next.ID, nowRFC3339()), ErrInvalidSupersession, "supersession cycle"},
+		{"cycle", fmt.Sprintf(`{"type":"node_supersession","successor_node_id":%d,"predecessor_node_id":%d,"note":"","recorded_at":%q}`, n.ID, next.ID, corestore.NowRFC3339()), ErrInvalidSupersession, "supersession cycle"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			target := newTestStore(t)
@@ -457,7 +458,7 @@ func TestSupersessionMetadataRejectsInvalidDeclarations(t *testing.T) {
 				require.ErrorContains(t, err, tt.wantMessage)
 			}
 			_, err = target.NodeByPath(ctx, "/source.txt")
-			require.ErrorIs(t, err, ErrNotFound, "failed import must not publish partial authority")
+			require.ErrorIs(t, err, corestore.ErrNotFound, "failed import must not publish partial authority")
 			require.NoError(t, target.ImportMetadata(ctx, bytes.NewReader(snapshot)))
 		})
 	}
@@ -482,11 +483,11 @@ func TestAuditEnrollmentRejectsValidityDeclarations(t *testing.T) {
 				require.NoError(t, err)
 			}
 			_, err = s.PreviewInitialAudit(ctx, s.RootID(), "api", nil)
-			require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+			require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 			require.ErrorContains(t, err, "document validity declarations")
 			_, err = s.EnableInitialAudit(ctx, plan)
-			require.ErrorIs(t, err, ErrAuditMutationUnsupported)
-			active, err := auditAuthorityActiveTx(ctx, s.db)
+			require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
+			active, err := corestore.AuditAuthorityActiveTx(ctx, s.DB)
 			require.NoError(t, err)
 			require.False(t, active)
 		})
@@ -503,12 +504,12 @@ func TestAuditedImportRejectsValidityDeclarations(t *testing.T) {
 	baseline := exportMetadata(t, s)
 	// Hand-edit an audited stream to include unsupported declarations while
 	// retaining every audit record.
-	link := fmt.Sprintf("{\"type\":\"node_supersession\",\"successor_node_id\":%d,\"predecessor_node_id\":%d,\"note\":\"replacement\",\"recorded_at\":%q}\n", other.ID, n.ID, nowRFC3339())
+	link := fmt.Sprintf("{\"type\":\"node_supersession\",\"successor_node_id\":%d,\"predecessor_node_id\":%d,\"note\":\"replacement\",\"recorded_at\":%q}\n", other.ID, n.ID, corestore.NowRFC3339())
 	target := newTestStore(t)
 	err := target.ImportMetadata(ctx, strings.NewReader(string(baseline)+link))
-	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 	require.ErrorContains(t, err, "document validity declarations")
-	active, err := auditAuthorityActiveTx(ctx, target.db)
+	active, err := corestore.AuditAuthorityActiveTx(ctx, target.DB)
 	require.NoError(t, err)
 	require.False(t, active, "rejected import must roll back audit authority")
 }

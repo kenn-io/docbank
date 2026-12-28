@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/reporting"
 	"go.kenn.io/docbank/report"
 )
@@ -82,7 +83,7 @@ func repeatTermReportPublication(t *testing.T, s *Store, request document.EmailD
 	t.Helper()
 	// Keep every receipt valid while avoiding a durable commit per operation.
 	prefix := request.OperationID
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		for i := 1; i <= 100000; i++ { //nolint:kennlint // benchtest: the relations have to exceed the family limit
 			request.OperationID = fmt.Sprintf("%s-%d", prefix, i)
 			receipt.OperationID = request.OperationID
@@ -94,7 +95,7 @@ func repeatTermReportPublication(t *testing.T, s *Store, request document.EmailD
 			for j := range receipt.Relations {
 				receipt.Relations[j].OperationID = request.OperationID
 			}
-			if err := insertEmailDocumentPublication(t.Context(), tx, request, receipt); err != nil {
+			if err := peoplestore.InsertEmailDocumentPublication(t.Context(), tx, request, receipt); err != nil {
 				return err
 			}
 		}
@@ -125,7 +126,7 @@ func checkTermReportFamilyFollowsSelectedChildToCurrentExternalParents(t *testin
 			require.NoError(t, err)
 		}
 		request := attachmentRequest(t, s, view, fmt.Sprintf("shared-parent-%d", i))
-		request.Reuse = []document.EmailDocumentReuse{{PartPath: part.Path, Child: documentIdentity(childVersion), Revision: child.Revision}}
+		request.Reuse = []document.EmailDocumentReuse{{PartPath: part.Path, Child: peoplestore.DocumentIdentity(childVersion), Revision: child.Revision}}
 		_, err := s.PublishEmailDocuments(t.Context(), request)
 		require.NoError(t, err)
 	}

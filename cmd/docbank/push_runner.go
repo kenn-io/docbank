@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/store"
@@ -291,7 +292,7 @@ func (p *pusher) fail(ctx context.Context, file ingest.FolderFile, err error) er
 		}
 		return fmt.Errorf("%w: %w", ingest.ErrRetryLater, changed)
 	}
-	if p.opts.Watch && errors.Is(err, store.ErrPushSourceTrashed) {
+	if p.opts.Watch && errors.Is(err, corestore.ErrPushSourceTrashed) {
 		p.mu.Lock()
 		delete(p.waiting, file.Ref)
 		_, reported := p.trashed[file.Ref]
@@ -345,7 +346,7 @@ func (p *pusher) push(ctx context.Context, file ingest.FolderFile) (string, erro
 	cursor, known := p.cursors[ref]
 	p.mu.Unlock()
 	if known && cursor.Trashed {
-		return "", fmt.Errorf("archived document %d is in trash; restore it to push this file: %w", cursor.NodeID, store.ErrPushSourceTrashed)
+		return "", fmt.Errorf("archived document %d is in trash; restore it to push this file: %w", cursor.NodeID, corestore.ErrPushSourceTrashed)
 	}
 	digest, err := file.Digest(ctx)
 	if err != nil {

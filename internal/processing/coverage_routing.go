@@ -8,14 +8,15 @@ import (
 	"strings"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"golang.org/x/sync/errgroup"
 )
 
 // mediaSkippedBindings names the binding of each media fallback pair that
 // does not serve the version: the fallback when its kit binding is eligible,
 // otherwise the kit binding.
-func (service *Service) mediaSkippedBindings(ctx context.Context, version store.ContentVersion, profile configuredProfile) (map[string]bool, error) {
+func (service *Service) mediaSkippedBindings(ctx context.Context, version corestore.ContentVersion, profile configuredProfile) (map[string]bool, error) {
 	skipped := make(map[string]bool, len(profile.mediaFallbackBindings))
 	for kitName, fallbackName := range profile.mediaFallbackBindings {
 		index := slices.IndexFunc(profile.portable.Embeddings, func(binding document.EmbeddingBindingV1) bool { return binding.Name == kitName })
@@ -38,7 +39,7 @@ func (service *Service) mediaSkippedBindings(ctx context.Context, version store.
 // coverageSnapshot counts each binding only over the sources it serves, so a
 // media fallback pair never reports its unselected binding as missing.
 // Bindings that serve no source in ids are omitted.
-func (service *Service) coverageSnapshot(ctx context.Context, profile configuredProfile, ids []string) (store.ProcessingCoverageSnapshot, error) {
+func (service *Service) coverageSnapshot(ctx context.Context, profile configuredProfile, ids []string) (processingstore.ProcessingCoverageSnapshot, error) {
 	groups, order := map[string][]string{}, []string{}
 	skips := map[string]map[string]bool{}
 	var routes []map[string]bool
@@ -54,7 +55,7 @@ func (service *Service) coverageSnapshot(ctx context.Context, profile configured
 			})
 		}
 		if err := group.Wait(); err != nil {
-			return store.ProcessingCoverageSnapshot{}, fmt.Errorf("checking media fallback coverage: %w", err)
+			return processingstore.ProcessingCoverageSnapshot{}, fmt.Errorf("checking media fallback coverage: %w", err)
 		}
 	}
 	for i, id := range ids {
@@ -73,22 +74,22 @@ func (service *Service) coverageSnapshot(ctx context.Context, profile configured
 		}
 		groups[key] = append(groups[key], id)
 	}
-	var merged store.ProcessingCoverageSnapshot
-	embeddings := map[string]store.ProcessingClassCoverage{}
-	scopes := make([]store.ProcessingCoverageScope, 0, len(order))
+	var merged processingstore.ProcessingCoverageSnapshot
+	embeddings := map[string]processingstore.ProcessingClassCoverage{}
+	scopes := make([]processingstore.ProcessingCoverageScope, 0, len(order))
 	for _, key := range order {
-		var bindings []store.ProcessingCoverageBinding
+		var bindings []processingstore.ProcessingCoverageBinding
 		for _, binding := range profile.portable.Embeddings {
 			if !skips[key][binding.Name] {
-				bindings = append(bindings, store.ProcessingCoverageBinding{BindingID: binding.Name,
+				bindings = append(bindings, processingstore.ProcessingCoverageBinding{BindingID: binding.Name,
 					VectorSpaceID: profile.vectorSpaces[binding.Name], Required: binding.Activation == document.EmbeddingRequired})
 			}
 		}
-		scopes = append(scopes, store.ProcessingCoverageScope{ContentVersionIDs: groups[key], ProcessingProfileFingerprint: profile.record.Fingerprint, Bindings: bindings})
+		scopes = append(scopes, processingstore.ProcessingCoverageScope{ContentVersionIDs: groups[key], ProcessingProfileFingerprint: profile.record.Fingerprint, Bindings: bindings})
 	}
 	snapshots, err := service.catalog.ProcessingCoverageGroups(ctx, scopes)
 	if err != nil {
-		return store.ProcessingCoverageSnapshot{}, err
+		return processingstore.ProcessingCoverageSnapshot{}, err
 	}
 	for n, snapshot := range snapshots {
 		if n == 0 {
@@ -113,7 +114,7 @@ func (service *Service) coverageSnapshot(ctx context.Context, profile configured
 
 func (service *Service) coverageSkippedBindings(ctx context.Context, id string, profile configuredProfile) (map[string]bool, error) {
 	version, err := service.catalog.ContentVersionByID(ctx, id)
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, corestore.ErrNotFound) {
 		return map[string]bool{}, nil
 	}
 	if err != nil {

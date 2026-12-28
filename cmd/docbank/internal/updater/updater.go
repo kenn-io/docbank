@@ -11,9 +11,9 @@ import (
 
 	"go.kenn.io/kit/selfupdate"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/version"
 	kitdaemon "go.kenn.io/kit/daemon"
 )
@@ -176,7 +176,7 @@ func Run(ctx context.Context, out io.Writer, opts Options) error {
 		_, _ = fmt.Fprintf(out, "installed %s -> %s\n", info.LatestVersion, dest)
 		if rec != nil {
 			if err := startFn(ctx, root, daemonconn.Explicit(*rec)); err != nil {
-				if errors.Is(err, store.ErrUnsupportedDevelopmentSchema) {
+				if errors.Is(err, corestore.ErrUnsupportedDevelopmentSchema) {
 					return fmt.Errorf("daemon restart after update failed: %w", err)
 				}
 				return fmt.Errorf("daemon restart after update failed (start it with docbank daemon start): %w", err)

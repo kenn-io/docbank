@@ -5,6 +5,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -12,7 +14,7 @@ import (
 func TestPhotoXMPPropertyLedger(t *testing.T) {
 	t.Parallel()
 	packet := func(rating int, caption string, keywords ...string) vaultrecord.PhotoXMPPacket {
-		return vaultrecord.PhotoXMPPacket{Rating: rating, Caption: caption, Present: vaultrecord.PhotoConfirmedRating | vaultrecord.PhotoConfirmedCaption | PhotoXMPKeywordsBit, Keywords: vaultrecord.PhotoXMPKeywords(keywords)}
+		return vaultrecord.PhotoXMPPacket{Rating: rating, Caption: caption, Present: vaultrecord.PhotoConfirmedRating | vaultrecord.PhotoConfirmedCaption | photostore.PhotoXMPKeywordsBit, Keywords: vaultrecord.PhotoXMPKeywords(keywords)}
 	}
 	type catalogState struct {
 		vaultrecord.PhotoAuthored
@@ -46,19 +48,19 @@ func TestPhotoXMPPropertyLedger(t *testing.T) {
 		{name: "catalog choice only advances divergent field", base: packet(5, "A"), comparison: decision(5, "A"), catalog: decision(3, "C"), incoming: packet(5, ""), pending: vaultrecord.PhotoConfirmedCaption, choice: "catalog", want: packet(3, "C"), write: vaultrecord.PhotoConfirmedRating | vaultrecord.PhotoConfirmedCaption, ancestor: packet(5, "C")},
 		{name: "sidecar choice retains unrelated comparison", base: packet(5, "A"), comparison: decision(5, "A"), catalog: decision(3, "C"), incoming: packet(5, ""), pending: vaultrecord.PhotoConfirmedCaption, choice: "sidecar", want: packet(3, ""), imports: vaultrecord.PhotoConfirmedCaption, write: vaultrecord.PhotoConfirmedRating, ancestor: packet(5, "")},
 		{name: "keep legacy blank keyword", base: packet(0, "", "   ", "Travel"), comparison: decision(0, "", "   ", "Travel"), catalog: decision(0, "", "   ", "Travel"), incoming: packet(0, "", "Travel"), want: packet(0, "", "   ", "Travel"), ancestor: packet(0, "", "   ", "Travel")},
-		{name: "unread blank keyword is no outside edit", base: packet(0, "", "Travel"), comparison: decision(0, "", "   ", "Travel"), catalog: decision(0, "", "   ", "River"), incoming: packet(0, "", "Travel"), want: packet(0, "", "   ", "River"), write: PhotoXMPKeywordsBit, ancestor: packet(0, "", "   ", "Travel")},
-		{name: "removed blank keyword stays removed", base: packet(0, "", "   ", "Travel"), comparison: decision(0, "", "   ", "Travel"), catalog: decision(0, "", "River"), incoming: packet(0, "", "Travel"), want: packet(0, "", "River"), write: PhotoXMPKeywordsBit, ancestor: packet(0, "", "   ", "Travel")},
-		{name: "first packet without keywords keeps catalog", catalog: decision(0, "", "   ", "Travel"), incoming: packet(0, ""), first: true, want: packet(0, "", "   ", "Travel"), write: PhotoXMPKeywordsBit, ancestor: packet(0, "")},
-		{name: "first divergent keywords conflict", catalog: decision(0, "", "Travel"), incoming: packet(0, "", "Harbor"), first: true, want: packet(0, "", "Travel"), write: PhotoXMPKeywordsBit, conflicts: PhotoXMPKeywordsBit, ancestor: packet(0, "")},
-		{name: "catalog keyword choice replaces the set", base: packet(0, "", "Travel"), comparison: decision(0, "", "Travel"), catalog: decision(0, "", "River"), incoming: packet(0, "", "Travel"), pending: PhotoXMPKeywordsBit, choice: "catalog", want: packet(0, "", "River"), write: PhotoXMPKeywordsBit, ancestor: packet(0, "", "River")},
-		{name: "outside keyword choice replaces the set", base: packet(0, "", "Travel"), comparison: decision(0, "", "Travel"), catalog: decision(0, "", "River"), incoming: packet(0, "", "Travel"), pending: PhotoXMPKeywordsBit, choice: "sidecar", want: packet(0, "", "Travel"), imports: PhotoXMPKeywordsBit, ancestor: packet(0, "", "Travel")},
-		{name: "keyword conflict retains catalog set", base: packet(0, "", "Travel"), comparison: decision(0, "", "Travel"), catalog: decision(0, "", "River"), incoming: packet(0, "", "Travel"), pending: PhotoXMPKeywordsBit, want: packet(0, "", "River"), write: PhotoXMPKeywordsBit, conflicts: PhotoXMPKeywordsBit, ancestor: packet(0, "", "Travel")},
+		{name: "unread blank keyword is no outside edit", base: packet(0, "", "Travel"), comparison: decision(0, "", "   ", "Travel"), catalog: decision(0, "", "   ", "River"), incoming: packet(0, "", "Travel"), want: packet(0, "", "   ", "River"), write: photostore.PhotoXMPKeywordsBit, ancestor: packet(0, "", "   ", "Travel")},
+		{name: "removed blank keyword stays removed", base: packet(0, "", "   ", "Travel"), comparison: decision(0, "", "   ", "Travel"), catalog: decision(0, "", "River"), incoming: packet(0, "", "Travel"), want: packet(0, "", "River"), write: photostore.PhotoXMPKeywordsBit, ancestor: packet(0, "", "   ", "Travel")},
+		{name: "first packet without keywords keeps catalog", catalog: decision(0, "", "   ", "Travel"), incoming: packet(0, ""), first: true, want: packet(0, "", "   ", "Travel"), write: photostore.PhotoXMPKeywordsBit, ancestor: packet(0, "")},
+		{name: "first divergent keywords conflict", catalog: decision(0, "", "Travel"), incoming: packet(0, "", "Harbor"), first: true, want: packet(0, "", "Travel"), write: photostore.PhotoXMPKeywordsBit, conflicts: photostore.PhotoXMPKeywordsBit, ancestor: packet(0, "")},
+		{name: "catalog keyword choice replaces the set", base: packet(0, "", "Travel"), comparison: decision(0, "", "Travel"), catalog: decision(0, "", "River"), incoming: packet(0, "", "Travel"), pending: photostore.PhotoXMPKeywordsBit, choice: "catalog", want: packet(0, "", "River"), write: photostore.PhotoXMPKeywordsBit, ancestor: packet(0, "", "River")},
+		{name: "outside keyword choice replaces the set", base: packet(0, "", "Travel"), comparison: decision(0, "", "Travel"), catalog: decision(0, "", "River"), incoming: packet(0, "", "Travel"), pending: photostore.PhotoXMPKeywordsBit, choice: "sidecar", want: packet(0, "", "Travel"), imports: photostore.PhotoXMPKeywordsBit, ancestor: packet(0, "", "Travel")},
+		{name: "keyword conflict retains catalog set", base: packet(0, "", "Travel"), comparison: decision(0, "", "Travel"), catalog: decision(0, "", "River"), incoming: packet(0, "", "Travel"), pending: photostore.PhotoXMPKeywordsBit, want: packet(0, "", "River"), write: photostore.PhotoXMPKeywordsBit, conflicts: photostore.PhotoXMPKeywordsBit, ancestor: packet(0, "", "Travel")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.NoError(t, vaultrecord.ValidatePhotoAuthored(tc.catalog.PhotoAuthored))
 			require.NoError(t, vaultrecord.ValidatePhotoAuthored(tc.comparison.PhotoAuthored))
-			work := PhotoXMPWork{Original: PhotoFile{Rating: tc.catalog.Rating, Caption: tc.catalog.Caption, Confirmed: tc.catalog.Confirmed}, Keywords: tc.catalog.Keywords, Conflicts: tc.pending, ConflictPath: "camera", Sidecar: &PhotoXMPSidecar{FileID: "40000000-0000-4000-8000-000000000003", Node: Node{ID: 3, CurrentVersionID: "40000000-0000-4000-8000-000000000004"}}}
-			head := PhotoXMPHead{Path: "camera", Digest: fakeHash("d4"), VersionID: work.Sidecar.Node.CurrentVersionID, Size: 100}
+			work := photostore.PhotoXMPWork{Original: photostore.PhotoFile{Rating: tc.catalog.Rating, Caption: tc.catalog.Caption, Confirmed: tc.catalog.Confirmed}, Keywords: tc.catalog.Keywords, Conflicts: tc.pending, ConflictPath: "camera", Sidecar: &photostore.PhotoXMPSidecar{FileID: "40000000-0000-4000-8000-000000000003", Node: corestore.Node{ID: 3, CurrentVersionID: "40000000-0000-4000-8000-000000000004"}}}
+			head := photostore.PhotoXMPHead{Path: "camera", Digest: fakeHash("d4"), VersionID: work.Sidecar.Node.CurrentVersionID, Size: 100}
 			if !tc.first {
 				work.History = &vaultrecord.PhotoXMPSync{Outside: []vaultrecord.PhotoXMPSource{{Path: "camera", Packet: tc.base, Catalog: tc.comparison.PhotoAuthored, Keywords: tc.comparison.Keywords}}}
 				work.History.Outside[0].Digest = fakeHash("c3")
@@ -73,10 +75,10 @@ func TestPhotoXMPPropertyLedger(t *testing.T) {
 				work.History.Sidecar = vaultrecord.PhotoSidecarProvenance{NodeID: 3, FileID: work.Sidecar.FileID, VersionID: work.History.Settled.VersionID}
 				head.Base = &work.History.Outside[0].PhotoXMPSnapshot
 			}
-			work.Heads = []PhotoXMPHead{head}
+			work.Heads = []photostore.PhotoXMPHead{head}
 			steps := work.Steps()
 			steps[0].Packet = tc.incoming
-			result, write := PlanPhotoXMP(work, steps, tc.choice)
+			result, write := photostore.PlanPhotoXMP(work, steps, tc.choice)
 			require.NoError(t, vaultrecord.ValidatePhotoAuthored(result.Values))
 			assert.Equal(t, tc.want.Rating, result.Values.Rating)
 			assert.Equal(t, tc.want.Caption, result.Values.Caption)

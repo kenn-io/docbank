@@ -16,6 +16,9 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/recordtime"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -65,7 +68,7 @@ func main() {
 	node, err := s.CreateFile(ctx, s.RootID(), "Synthetic-review.pdf", pdfHash, pdfSize, "application/pdf")
 	check(err)
 	source := document.PageSource{VersionID: node.CurrentVersionID, SHA256: node.BlobHash, Size: pdfSize}
-	request := store.PageJobRequest{
+	request := processingstore.PageJobRequest{
 		NodeID: node.ID, Revision: node.Revision, Source: source, Pages: []int{3, 6}, DPI: 144,
 		RuntimeFingerprint: digest("synthetic renderer"),
 	}
@@ -83,7 +86,7 @@ func main() {
 
 	snapshotID := "10000000-0000-4000-8000-000000000002"
 	occurrence := strings.Repeat("a", 32)
-	_, err = s.SealCollectionSnapshot(ctx, store.SnapshotSealRequest{SnapshotID: snapshotID, Members: []store.CollectionSnapshotMember{{
+	_, err = s.SealCollectionSnapshot(ctx, productionstore.SnapshotSealRequest{SnapshotID: snapshotID, Members: []querystore.CollectionSnapshotMember{{
 		Ordinal: 1, OccurrenceID: occurrence, NodeID: node.ID, ContentVersionID: node.CurrentVersionID,
 		BlobSHA256: node.BlobHash, Size: pdfSize, FamilyID: occurrence, FamilyOrder: 1,
 		DisplayName: node.Name, FrozenFieldsJSON: "{}", DocumentKind: "pdf",
@@ -97,12 +100,12 @@ func main() {
 	_, err = s.CreateFile(ctx, s.RootID(), "Synthetic-Bates-manifest.json", manifestHash, manifestSize, "application/json")
 	check(err)
 	emptyJSONHash := digest("{}")
-	_, err = s.CreatePackage(ctx, store.PackageRequest{
+	_, err = s.CreatePackage(ctx, productionstore.PackageRequest{
 		PackageID: "10000000-0000-4000-8000-000000000003", SnapshotID: snapshotID, Direction: "produced",
 		PackageName: "Synthetic-Bates-production", PartyLabel: "Synthetic recipient",
 		ProfileJSON: "{}", ProfileSHA256: emptyJSONHash, MappingJSON: "{}", MappingSHA256: emptyJSONHash,
 		ManifestSHA256: digest("synthetic Bates logical manifest"), ManifestBlobSHA256: manifestHash,
-		State: "sealed", Volumes: []store.PackageVolume{{Ordinal: 1, VolumeName: "VOL001", DeclaredRoot: "VOL001", MappedRoot: "VOL001", ResolvedRootSHA256: digest("synthetic volume")}},
+		State: "sealed", Volumes: []productionstore.PackageVolume{{Ordinal: 1, VolumeName: "VOL001", DeclaredRoot: "VOL001", MappedRoot: "VOL001", ResolvedRootSHA256: digest("synthetic volume")}},
 	})
 	check(err)
 	check(s.Checkpoint(ctx))

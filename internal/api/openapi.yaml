@@ -1807,10 +1807,10 @@ components:
         - output_page
         - label
       type: object
-      x-go-type: store.BatesArtifactPage
+      x-go-type: productionstore.BatesArtifactPage
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/productionstore
+        name: productionstore
     BatesCandidate:
       additionalProperties: false
       properties:
@@ -2924,10 +2924,10 @@ components:
         - rendition_build_id
         - lexical_generation_id
       type: object
-      x-go-type: store.CollectionSnapshotRepresentation
+      x-go-type: querystore.CollectionSnapshotRepresentation
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/querystore
+        name: querystore
     ContentReference:
       additionalProperties: false
       properties:
@@ -7486,10 +7486,10 @@ components:
         - revision
         - faces
       type: object
-      x-go-type: store.FaceCandidate
+      x-go-type: photostore.FaceCandidate
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     FaceCandidateDecisionRequest:
       additionalProperties: false
       properties:
@@ -7668,10 +7668,10 @@ components:
         - created_at
         - dismissed
       type: object
-      x-go-type: store.FaceSuggestionFace
+      x-go-type: photostore.FaceSuggestionFace
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     FactDiagnostic:
       additionalProperties: false
       properties:
@@ -9490,10 +9490,10 @@ components:
         - owner
         - description
       type: object
-      x-go-type: store.MailboxArchive
+      x-go-type: productionstore.MailboxArchive
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/productionstore
+        name: productionstore
     MailboxArchiveInput:
       additionalProperties: false
       properties:
@@ -9539,10 +9539,10 @@ components:
         - sha256
         - size
       type: object
-      x-go-type: store.MailboxChunk
+      x-go-type: productionstore.MailboxChunk
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/productionstore
+        name: productionstore
     MailboxContainer:
       additionalProperties: false
       properties:
@@ -9585,10 +9585,10 @@ components:
         - size
         - format
       type: object
-      x-go-type: store.MailboxContainer
+      x-go-type: productionstore.MailboxContainer
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/productionstore
+        name: productionstore
     MailboxContainerInput:
       additionalProperties: false
       properties:
@@ -9711,10 +9711,10 @@ components:
         - container_sha256
         - settings
       type: object
-      x-go-type: store.MailboxJob
+      x-go-type: productionstore.MailboxJob
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/productionstore
+        name: productionstore
     MailboxJobInput:
       additionalProperties: false
       properties:
@@ -9791,10 +9791,10 @@ components:
         - eml_size
         - labels
       type: object
-      x-go-type: store.MailboxLocation
+      x-go-type: productionstore.MailboxLocation
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/productionstore
+        name: productionstore
     MailboxOccurrence:
       additionalProperties: false
       properties:
@@ -9820,10 +9820,10 @@ components:
         - reason
         - location
       type: object
-      x-go-type: store.MailboxOccurrence
+      x-go-type: productionstore.MailboxOccurrence
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/productionstore
+        name: productionstore
     MailboxResumeInput:
       additionalProperties: false
       properties:
@@ -9866,10 +9866,10 @@ components:
         - destination_id
         - label_tags
       type: object
-      x-go-type: store.MailboxSettings
+      x-go-type: productionstore.MailboxSettings
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/productionstore
+        name: productionstore
     MailboxSettingsInput:
       additionalProperties: false
       properties:
@@ -9933,10 +9933,10 @@ components:
         - created_at
         - outcome
       type: object
-      x-go-type: store.MailboxTransferReceipt
+      x-go-type: productionstore.MailboxTransferReceipt
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/productionstore
+        name: productionstore
     MailboxTransferRequest:
       additionalProperties: false
       properties:
@@ -9968,10 +9968,10 @@ components:
         - destination_id
         - name
       type: object
-      x-go-type: store.MailboxTransferRequest
+      x-go-type: productionstore.MailboxTransferRequest
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/productionstore
+        name: productionstore
     MediaAcquisitionGrantBody:
       additionalProperties: false
       properties:
@@ -12221,10 +12221,10 @@ components:
         - row_ordinal
         - content_version_id
       type: object
-      x-go-type: store.PackageCommittedReceipt
+      x-go-type: productionstore.PackageCommittedReceipt
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/productionstore
+        name: productionstore
     PackageContainer:
       additionalProperties: false
       properties:
@@ -12714,10 +12714,10 @@ components:
         - page_state
         - endpoint
       type: object
-      x-go-type: store.PackageLabelRow
+      x-go-type: productionstore.PackageLabelRow
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/productionstore
+        name: productionstore
     PackageMember:
       additionalProperties: false
       properties:
@@ -13148,10 +13148,10 @@ components:
         - declared_timezone
         - produced_on
       type: object
-      x-go-type: store.PackageTimelineInput
+      x-go-type: productionstore.PackageTimelineInput
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/productionstore
+        name: productionstore
     PackageTimelineInputPage:
       additionalProperties: false
       properties:
@@ -13219,10 +13219,10 @@ components:
         - revision
         - source
       type: object
-      x-go-type: store.PageBinding
+      x-go-type: processingstore.PageBinding
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/processingstore
+        name: processingstore
     PageFrameV1:
       additionalProperties: false
       properties:
@@ -13309,10 +13309,10 @@ components:
         - frame
         - sha256
       type: object
-      x-go-type: store.PageFrameView
+      x-go-type: processingstore.PageFrameView
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/processingstore
+        name: processingstore
     PageImageV1:
       additionalProperties: false
       properties:
@@ -13380,10 +13380,10 @@ components:
         - recipes
         - images
       type: object
-      x-go-type: store.PageInventory
+      x-go-type: processingstore.PageInventory
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/processingstore
+        name: processingstore
     PageInventoryResponse:
       additionalProperties: false
       properties:
@@ -13435,10 +13435,10 @@ components:
         - dpi
         - runtime_fingerprint
       type: object
-      x-go-type: store.PageJobRequest
+      x-go-type: processingstore.PageJobRequest
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/processingstore
+        name: processingstore
     PageRational:
       additionalProperties: false
       properties:
@@ -13489,10 +13489,10 @@ components:
         - recipe
         - sha256
       type: object
-      x-go-type: store.PageRecipeView
+      x-go-type: processingstore.PageRecipeView
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/processingstore
+        name: processingstore
     PageRenderJob:
       additionalProperties: false
       properties:
@@ -13531,10 +13531,10 @@ components:
         - created_at
         - updated_at
       type: object
-      x-go-type: store.PageRenderJob
+      x-go-type: processingstore.PageRenderJob
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/processingstore
+        name: processingstore
     PageRenderRequest:
       additionalProperties: false
       properties:
@@ -14121,10 +14121,10 @@ components:
         - generation_id
         - rotation
       type: object
-      x-go-type: store.PersonFacePreview
+      x-go-type: photostore.PersonFacePreview
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PersonFacePreviewPage:
       additionalProperties: false
       properties:
@@ -14143,10 +14143,10 @@ components:
       required:
         - items
       type: object
-      x-go-type: store.PersonFacePreviewPage
+      x-go-type: photostore.PersonFacePreviewPage
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PersonFilter:
       additionalProperties: false
       properties:
@@ -14827,10 +14827,10 @@ components:
         - revision
         - node_revision
       type: object
-      x-go-type: store.PhotoAuthoredEditTarget
+      x-go-type: photostore.PhotoAuthoredEditTarget
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoAuthoredPatch:
       additionalProperties: false
       properties:
@@ -14999,10 +14999,10 @@ components:
         - before
         - after
       type: object
-      x-go-type: store.PhotoAuthoredReceipt
+      x-go-type: photostore.PhotoAuthoredReceipt
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoAuthoredSnapshot:
       additionalProperties: false
       properties:
@@ -15074,10 +15074,10 @@ components:
         - flag
         - response
       type: object
-      x-go-type: store.PhotoBestShotResponse
+      x-go-type: photostore.PhotoBestShotResponse
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoBrowsePage:
       additionalProperties: false
       properties:
@@ -15495,10 +15495,10 @@ components:
         - state
         - error
       type: object
-      x-go-type: store.PhotoCheckout
+      x-go-type: photostore.PhotoCheckout
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoCheckoutCreateRequest:
       additionalProperties: false
       properties:
@@ -15595,10 +15595,10 @@ components:
         - path
         - published
       type: object
-      x-go-type: store.PhotoCheckoutEntry
+      x-go-type: photostore.PhotoCheckoutEntry
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoCheckoutEstimate:
       additionalProperties: false
       properties:
@@ -15633,10 +15633,10 @@ components:
         - files
         - bytes
       type: object
-      x-go-type: store.PhotoCheckoutEstimate
+      x-go-type: photostore.PhotoCheckoutEstimate
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoCheckoutList:
       additionalProperties: false
       properties:
@@ -15704,10 +15704,10 @@ components:
         years:
           $ref: "#/components/schemas/PhotoCheckoutYears"
       type: object
-      x-go-type: store.PhotoCheckoutSelection
+      x-go-type: photostore.PhotoCheckoutSelection
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoCheckoutSkip:
       additionalProperties: false
       properties:
@@ -15725,10 +15725,10 @@ components:
         - name
         - reason
       type: object
-      x-go-type: store.PhotoCheckoutSkip
+      x-go-type: photostore.PhotoCheckoutSkip
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoCheckoutStatus:
       additionalProperties: false
       properties:
@@ -15767,10 +15767,10 @@ components:
         - published_files
         - published_bytes
       type: object
-      x-go-type: store.PhotoCheckoutStatus
+      x-go-type: photostore.PhotoCheckoutStatus
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoCheckoutYears:
       additionalProperties: false
       properties:
@@ -15788,10 +15788,10 @@ components:
         - from
         - to
       type: object
-      x-go-type: store.PhotoCheckoutYears
+      x-go-type: photostore.PhotoCheckoutYears
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoCheckpointHeader:
       additionalProperties: false
       properties:
@@ -15918,10 +15918,10 @@ components:
         - created_at
         - dismissed
       type: object
-      x-go-type: store.PhotoFace
+      x-go-type: processingstore.PhotoFace
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/processingstore
+        name: processingstore
     PhotoFaceDecisionRequest:
       additionalProperties: false
       properties:
@@ -16046,10 +16046,10 @@ components:
         - display_name
         - state
       type: object
-      x-go-type: store.PhotoFacePerson
+      x-go-type: photostore.PhotoFacePerson
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoFaceReport:
       additionalProperties: false
       properties:
@@ -16234,10 +16234,10 @@ components:
         - asset_id
         - flag
       type: object
-      x-go-type: store.PhotoFlagRow
+      x-go-type: photostore.PhotoFlagRow
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoFlagsResponse:
       additionalProperties: false
       properties:
@@ -16315,10 +16315,10 @@ components:
       required:
         - configured
       type: object
-      x-go-type: store.PhotoHiddenState
+      x-go-type: photostore.PhotoHiddenState
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoImportCheckpoint:
       additionalProperties: false
       properties:
@@ -16389,10 +16389,10 @@ components:
         - before
         - after
       type: object
-      x-go-type: store.PhotoKeywordDelta
+      x-go-type: photostore.PhotoKeywordDelta
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoKeywordEdit:
       additionalProperties: false
       properties:
@@ -16405,10 +16405,10 @@ components:
         - tag_id
         - assign
       type: object
-      x-go-type: store.PhotoKeywordEdit
+      x-go-type: photostore.PhotoKeywordEdit
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoKeywordNode:
       additionalProperties: false
       properties:
@@ -16422,10 +16422,10 @@ components:
         - node_id
         - after_revision
       type: object
-      x-go-type: store.PhotoKeywordNode
+      x-go-type: photostore.PhotoKeywordNode
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoMapRow:
       additionalProperties: false
       properties:
@@ -16598,10 +16598,10 @@ components:
         - revision
         - node_revision
       type: object
-      x-go-type: store.PhotoPreparedTarget
+      x-go-type: photostore.PhotoPreparedTarget
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoPreviewSlot:
       additionalProperties: false
       properties:
@@ -16742,10 +16742,10 @@ components:
         - flag
         - in_trash
       type: object
-      x-go-type: store.PhotoRejectMember
+      x-go-type: photostore.PhotoRejectMember
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoRejectMixed:
       additionalProperties: false
       properties:
@@ -16759,10 +16759,10 @@ components:
         - asset_id
         - members
       type: object
-      x-go-type: store.PhotoRejectMixed
+      x-go-type: photostore.PhotoRejectMixed
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoRejectTarget:
       additionalProperties: false
       properties:
@@ -16782,10 +16782,10 @@ components:
         - revision
         - member_revision
       type: object
-      x-go-type: store.PhotoRejectTarget
+      x-go-type: photostore.PhotoRejectTarget
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoRejectsMoved:
       additionalProperties: false
       properties:
@@ -16803,10 +16803,10 @@ components:
       required:
         - moved
       type: object
-      x-go-type: store.PhotoRejectsMoved
+      x-go-type: photostore.PhotoRejectsMoved
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoRejectsPreflight:
       additionalProperties: false
       properties:
@@ -16849,10 +16849,10 @@ components:
         - mixed
         - mixed_count
       type: object
-      x-go-type: store.PhotoRejectsPreflight
+      x-go-type: photostore.PhotoRejectsPreflight
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoRejectsRequest:
       additionalProperties: false
       properties:
@@ -16932,10 +16932,10 @@ components:
         - before_revision
         - after_revision
       type: object
-      x-go-type: store.PhotoRepresentativeChange
+      x-go-type: auditstore.PhotoRepresentativeChange
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/auditstore
+        name: auditstore
     PhotoSettings:
       additionalProperties: false
       properties:
@@ -17136,10 +17136,10 @@ components:
         - target
         - value
       type: object
-      x-go-type: store.PhotoSuggestion
+      x-go-type: photostore.PhotoSuggestion
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoSuggestionResponse:
       additionalProperties: false
       properties:
@@ -17190,10 +17190,10 @@ components:
         - caption
         - tags
       type: object
-      x-go-type: store.PhotoSuggestionResponse
+      x-go-type: photostore.PhotoSuggestionResponse
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoTimeline:
       additionalProperties: false
       properties:
@@ -17330,10 +17330,10 @@ components:
         - catalog
         - sidecar
       type: object
-      x-go-type: store.PhotoXMPRow
+      x-go-type: photostore.PhotoXMPRow
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     PhotoXMPState:
       additionalProperties: false
       properties:
@@ -17360,10 +17360,10 @@ components:
       required:
         - state
       type: object
-      x-go-type: store.PhotoXMPState
+      x-go-type: photostore.PhotoXMPState
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/photostore
+        name: photostore
     Plan:
       additionalProperties: false
       properties:
@@ -21965,10 +21965,10 @@ components:
         - node_id
         - content_version_id
       type: object
-      x-go-type: store.SourceMetadataAttachmentFacts
+      x-go-type: peoplestore.SourceMetadataAttachmentFacts
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/peoplestore
+        name: peoplestore
     SourceMetadataFieldV1:
       additionalProperties: false
       properties:
@@ -23113,10 +23113,10 @@ components:
         - request
         - summary
       type: object
-      x-go-type: store.TermReportHistory
+      x-go-type: querystore.TermReportHistory
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/querystore
+        name: querystore
     TermReportHistoryPage:
       additionalProperties: false
       properties:
@@ -23138,10 +23138,10 @@ components:
         - items
         - total
       type: object
-      x-go-type: store.TermReportHistoryPage
+      x-go-type: querystore.TermReportHistoryPage
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/querystore
+        name: querystore
     TermReportSelectionItem:
       additionalProperties: false
       properties:
@@ -23163,10 +23163,10 @@ components:
         - selected
         - status
       type: object
-      x-go-type: store.TermReportSelectionItem
+      x-go-type: querystore.TermReportSelectionItem
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/querystore
+        name: querystore
     TextCitation:
       additionalProperties: false
       properties:

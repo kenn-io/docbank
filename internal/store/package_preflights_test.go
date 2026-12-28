@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestPackagePreflightReadExpiresBeforeCleanup(t *testing.T) {
@@ -20,9 +22,9 @@ func TestPackagePreflightReadExpiresBeforeCleanup(t *testing.T) {
 		require.NoError(t, err)
 		time.Sleep(time.Nanosecond)
 		_, err = s.PackagePreflight(t.Context(), record.Owner, record.PreflightID)
-		require.ErrorIs(t, err, ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 		var retained int
-		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM package_preflights WHERE preflight_id=?`, record.PreflightID).Scan(&retained))
+		require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM package_preflights WHERE preflight_id=?`, record.PreflightID).Scan(&retained))
 		require.Equal(t, 1, retained, "expiry must be enforced before cleanup deletes the row")
 	})
 }
@@ -37,7 +39,7 @@ func checkExpiredPreflightsAreSweptAndUnexpiredOnesSurvive(t *testing.T, newStor
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), removed)
 	_, err = s.PackagePreflight(t.Context(), stale.Owner, stale.PreflightID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.PackagePreflight(t.Context(), fresh.Owner, fresh.PreflightID)
 	require.NoError(t, err)
 }
@@ -46,7 +48,7 @@ func checkPackagePreflightOwnerBlockingAndExpiry(t *testing.T, newStore func(*te
 	t.Helper()
 	t.Parallel()
 	s := newStore(t)
-	record := PackagePreflightRecord{
+	record := productionstore.PackagePreflightRecord{
 		PreflightID: mustPackagePreflightID(t), Owner: "synthetic", SourceKind: "root", SourceRef: "synthetic-root",
 		ProfileSHA256: strings.Repeat("a", 64), MappingSHA256: strings.Repeat("b", 64),
 		ManifestSHA256: strings.Repeat("c", 64), ManifestBlobSHA256: strings.Repeat("c", 64),
@@ -60,24 +62,24 @@ func checkPackagePreflightOwnerBlockingAndExpiry(t *testing.T, newStore func(*te
 	require.Equal(t, stored, read)
 	require.True(t, read.Blocking)
 	_, err = s.PackagePreflight(t.Context(), "other-owner", record.PreflightID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	record.PreflightID = mustPackagePreflightID(t)
 	record.CreatedAt, record.ExpiresAt = hoursFromNow(t, -24), hoursFromNow(t, -1)
 	_, err = s.PutPackagePreflight(t.Context(), record)
 	require.NoError(t, err)
 	_, err = s.PackagePreflight(t.Context(), record.Owner, record.PreflightID)
-	require.ErrorIs(t, err, ErrNotFound, "reads enforce expiry before the sweep runs")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "reads enforce expiry before the sweep runs")
 	var retained int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM package_preflights WHERE preflight_id=$1`, record.PreflightID).Scan(&retained))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM package_preflights WHERE preflight_id=$1`, record.PreflightID).Scan(&retained))
 	require.Equal(t, 1, retained)
 }
 
 func TestPackagePreflightBlobStagingIsAGCHold(t *testing.T) {
 	t.Parallel()
 	want := map[string]bool{"manifest_blob_sha256": false, "diagnostics_blob_sha256": false}
-	for _, reference := range blobGCHolds {
-		if reference.table == "package_preflights" {
-			want[reference.column] = true
+	for _, reference := range corestore.BlobGCHolds {
+		if reference.Table == "package_preflights" {
+			want[reference.Column] = true
 		}
 	}
 	assert.Equal(t, map[string]bool{"manifest_blob_sha256": true, "diagnostics_blob_sha256": true}, want)
@@ -86,7 +88,7 @@ func TestPackagePreflightBlobStagingIsAGCHold(t *testing.T) {
 func TestPackagePreflightRequiresExactManifestBlobIdentity(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	record := PackagePreflightRecord{
+	record := productionstore.PackagePreflightRecord{
 		PreflightID: mustPackagePreflightID(t), Owner: "synthetic", SourceKind: "root", SourceRef: "synthetic-root",
 		ProfileSHA256: strings.Repeat("a", 64), MappingSHA256: strings.Repeat("b", 64),
 		ManifestSHA256: strings.Repeat("c", 64), ManifestBlobSHA256: strings.Repeat("d", 64),
@@ -96,10 +98,10 @@ func TestPackagePreflightRequiresExactManifestBlobIdentity(t *testing.T) {
 	require.ErrorContains(t, err, "manifest blob must match")
 }
 
-func putPreflight(t *testing.T, s *Store, createdAt, expiresAt string) PackagePreflightRecord {
+func putPreflight(t *testing.T, s *Store, createdAt, expiresAt string) productionstore.PackagePreflightRecord {
 	t.Helper()
 	id := mustPackagePreflightID(t)
-	record := PackagePreflightRecord{
+	record := productionstore.PackagePreflightRecord{
 		PreflightID: id, Owner: "synthetic", SourceKind: "root", SourceRef: "root-" + id,
 		ProfileSHA256: strings.Repeat("a", 64), MappingSHA256: strings.Repeat("b", 64),
 		ManifestSHA256: strings.Repeat("c", 64), ManifestBlobSHA256: strings.Repeat("c", 64),
@@ -113,12 +115,12 @@ func putPreflight(t *testing.T, s *Store, createdAt, expiresAt string) PackagePr
 
 func hoursFromNow(t *testing.T, delta int) string {
 	t.Helper()
-	return time.Now().UTC().Add(time.Duration(delta) * time.Hour).Format(timestampLayout)
+	return time.Now().UTC().Add(time.Duration(delta) * time.Hour).Format(corestore.TimestampLayout)
 }
 
 func mustPackagePreflightID(t *testing.T) string {
 	t.Helper()
-	id, err := newUUIDv4()
+	id, err := corestore.NewUUIDv4()
 	require.NoError(t, err)
 	return id
 }

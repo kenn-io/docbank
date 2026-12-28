@@ -11,6 +11,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestPhotoSearchRevalidationCompilesAfterPublication(t *testing.T) {
@@ -23,8 +27,8 @@ func TestPhotoSearchRevalidationCompilesAfterPublication(t *testing.T) {
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
 	first, err := s.StageLexicalGeneration(t.Context(), fakeHash("91"))
 	require.NoError(t, err)
-	attachment := RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: node.CurrentVersionID, BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z"}
-	head := RenditionHeadRecord{ContentVersionID: node.CurrentVersionID, ProcessingProfileFingerprint: profile.Fingerprint, AttachmentID: attachment.ID, PublishedAt: "2026-08-22T10:01:00.000000000Z"}
+	attachment := processingstore.RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: node.CurrentVersionID, BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z"}
+	head := corestore.RenditionHeadRecord{ContentVersionID: node.CurrentVersionID, ProcessingProfileFingerprint: profile.Fingerprint, AttachmentID: attachment.ID, PublishedAt: "2026-08-22T10:01:00.000000000Z"}
 	require.NoError(t, s.PublishRenditionAndLexicalHeads(t.Context(), attachment, head, first.ID))
 	second, err := s.StageLexicalGeneration(t.Context(), fakeHash("92"))
 	require.NoError(t, err)
@@ -37,29 +41,29 @@ func TestPhotoSearchRevalidationCompilesAfterPublication(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	resume := sync.OnceFunc(func() { close(release) })
 	defer resume()
-	readDB := s.db
-	s.db = sql.OpenDB(photoSearchBeginConnector{
+	readDB := s.DB
+	s.DB = sql.OpenDB(photoSearchBeginConnector{
 		db: readDB, start: sync.OnceFunc(func() { close(started) }), release: release,
 	})
 	t.Cleanup(func() {
-		require.NoError(t, s.db.Close())
+		require.NoError(t, s.DB.Close())
 		require.NoError(t, readDB.Close())
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	scope := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`)}
+	scope := photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`)}
 	lexical := snapshotTestQuery(t, `{"text":"mercury"}`)
-	candidates := []SearchCandidateIdentity{{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Evidence: []SearchEvidenceIdentity{{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Kind: "node_name", NodeName: node.Name}}}}
+	candidates := []querystore.SearchCandidateIdentity{{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Evidence: []querystore.SearchEvidenceIdentity{{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Kind: "node_name", NodeName: node.Name}}}}
 	done := make(chan struct {
-		result SearchCandidateRevalidation
+		result querystore.SearchCandidateRevalidation
 		err    error
 	}, 1)
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		result, err := s.RevalidateSearchCandidates(ctx, candidates, SearchOptions{PhotoScope: &scope, PhotoLexicalQuery: &lexical}, "", "")
+		result, err := s.RevalidateSearchCandidates(ctx, candidates, querystore.SearchOptions{PhotoScope: &scope, PhotoLexicalQuery: &lexical}, "", "")
 		done <- struct {
-			result SearchCandidateRevalidation
+			result querystore.SearchCandidateRevalidation
 			err    error
 		}{result, err}
 	}()
@@ -75,7 +79,7 @@ func TestPhotoSearchRevalidationCompilesAfterPublication(t *testing.T) {
 	}
 	require.NoError(t, publisher.PublishRenditionAndLexicalHeads(t.Context(), attachment, head, second.ID))
 	var remaining int
-	require.NoError(t, publisher.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_lexical_generations WHERE generation_id=?`, first.ID).Scan(&remaining))
+	require.NoError(t, publisher.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_lexical_generations WHERE generation_id=?`, first.ID).Scan(&remaining))
 	require.Zero(t, remaining)
 	resume()
 	got := <-done
@@ -172,17 +176,17 @@ func (c photoSearchBeginConn) BeginTx(ctx context.Context, opts driver.TxOptions
 func TestPhotoSemanticCoverage(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`)}
+	request := photostore.PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`)}
 	check := func(want int) {
 		t.Helper()
-		count, err := s.PhotoSearchScopeCount(t.Context(), SearchOptions{PhotoScope: &request})
+		count, err := s.PhotoSearchScopeCount(t.Context(), querystore.SearchOptions{PhotoScope: &request})
 		require.NoError(t, err)
 		require.Equal(t, want, count)
 	}
 	browsePhotoNode(t, s, "clip.mp4", browseHash("clip"), "video/mp4")
 	check(0)
-	err := s.withSearchOptionsTx(t.Context(), SearchOptions{PhotoScope: &request}, func(tx *sql.Tx, opts SearchOptions) error {
-		required, _, err := s.semanticSearchCoverageTx(t.Context(), tx, "profile", "binding", document.EmbeddingInputImage, "space", opts)
+	err := s.WithSearchOptionsTx(t.Context(), querystore.SearchOptions{PhotoScope: &request}, func(tx *sql.Tx, opts querystore.SearchOptions) error {
+		required, _, err := s.SemanticSearchCoverageTx(t.Context(), tx, "profile", "binding", document.EmbeddingInputImage, "space", opts)
 		require.NoError(t, err)
 		require.Zero(t, required)
 		return nil
@@ -202,7 +206,7 @@ func TestPhotoSemanticCoverage(t *testing.T) {
 	check(0)
 	recipe := visualPreviewRecipe()
 	recipe.MaxEdgePixels++
-	_, err = s.PublishVisualPreviewGeneration(t.Context(), photo.CurrentVersionID, readyVisualPreviewWithRecipe(t, photo.BlobHash, browseHash("ready-output"), 9, recipe), &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+	_, err = s.PublishVisualPreviewGeneration(t.Context(), photo.CurrentVersionID, readyVisualPreviewWithRecipe(t, photo.BlobHash, browseHash("ready-output"), 9, recipe), &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9})
 	require.NoError(t, err)
 	check(0)
 	other := browsePhotoNode(t, s, "other.jpg", browseHash("other"), "image/jpeg")

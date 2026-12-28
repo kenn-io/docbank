@@ -27,7 +27,9 @@ import (
 	"go.kenn.io/docbank/document/docling"
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -54,7 +56,7 @@ func checkRenditionWorkerPublishesNormalizedBuildAndAllAuthorizedWaiters(t *test
 	assert.Equal(t, 1, provider.calls)
 
 	current := mustRenditionJob(t, fixture.catalog, job.ID)
-	assert.Equal(t, store.RenditionJobCompleted, current.State)
+	assert.Equal(t, processingstore.RenditionJobCompleted, current.State)
 	assert.Equal(t, 2, current.PublishedWaiterCount)
 	firstView := mustActiveRendition(t, fixture.catalog, fixture.versionID, fixture.profile.Fingerprint)
 	secondView := mustActiveRendition(t, fixture.catalog, second.CurrentVersionID, fixture.profile.Fingerprint)
@@ -68,8 +70,8 @@ func checkRenditionWorkerPublishesNormalizedBuildAndAllAuthorizedWaiters(t *test
 		"late-same-source.pdf", fixture.mustSourceHash(), int64(len(workerSourceBytes)), "application/pdf")
 	request.ContentVersionID = late.CurrentVersionID
 	reopened, _ := mustEnqueueRendition(t, fixture.catalog, request)
-	assert.Equal(t, store.RenditionJobQueued, reopened.State)
-	assert.Equal(t, store.RenditionPhaseBuildStaged, reopened.Phase)
+	assert.Equal(t, processingstore.RenditionJobQueued, reopened.State)
+	assert.Equal(t, processingstore.RenditionPhaseBuildStaged, reopened.Phase)
 	now = time.Now().UTC().Add(time.Second)
 	processed = mustRunRendition(t, worker)
 	assert.True(t, processed)
@@ -80,7 +82,7 @@ func checkRenditionWorkerPublishesNormalizedBuildAndAllAuthorizedWaiters(t *test
 	request.Authorization.Principal = "operator:already-active"
 	grantWorkerConsent(t, fixture.catalog, request)
 	alreadyActive, waiter := mustEnqueueRendition(t, fixture.catalog, request)
-	assert.Equal(t, store.RenditionJobCompleted, alreadyActive.State)
+	assert.Equal(t, processingstore.RenditionJobCompleted, alreadyActive.State)
 	assert.Equal(t, "published", waiter.State)
 	processed = mustRunRendition(t, worker)
 	assert.False(t, processed)
@@ -125,7 +127,7 @@ func TestRenditionWorkerHonorsDaemonOperationGateAndCancellation(t *testing.T) {
 				synctest.Wait()
 				require.Zero(t, provider.calls)
 				current := mustRenditionJob(t, fixture.catalog, job.ID)
-				assert.Equal(t, store.RenditionJobQueued, current.State)
+				assert.Equal(t, processingstore.RenditionJobQueued, current.State)
 				assert.Zero(t, current.ClaimEpoch,
 					"claim and every later physical/catalog mutation stay behind the daemon gate")
 
@@ -263,7 +265,7 @@ func testRenditionWorkerFencesConsentRevocationThroughProviderExecution(
 	revoked := make(chan error, 1)
 	go func() {
 		_, revokeErr := fixture.catalog.RevokeConsent(
-			t.Context(), store.ProcessingConsentRevocationRequest{
+			t.Context(), processingstore.ProcessingConsentRevocationRequest{
 				Principal: request.Authorization.Principal,
 				Scope:     request.Authorization.Scope,
 			})
@@ -323,7 +325,7 @@ func TestRenditionWorkerRetriesTransientCatalogFailuresWithinClaim(t *testing.T)
 			assert.Equal(t, 1, provider.calls,
 				"retrying a catalog mutation must not repeat provider egress")
 			current := mustRenditionJob(t, fixture.catalog, job.ID)
-			assert.Equal(t, store.RenditionJobCompleted, current.State)
+			assert.Equal(t, processingstore.RenditionJobCompleted, current.State)
 		})
 	}
 }
@@ -385,7 +387,7 @@ func TestRenditionWorkerReleasesMaintenanceDuringRetry(t *testing.T) {
 				time.Sleep(worker.idleDelay)
 				synctest.Wait()
 				current := mustRenditionJob(t, fixture.catalog, job.ID)
-				require.Equal(t, store.RenditionJobCompleted, current.State)
+				require.Equal(t, processingstore.RenditionJobCompleted, current.State)
 				require.Equal(t, 1, provider.calls)
 			})
 		})
@@ -398,13 +400,13 @@ func TestRenditionWorkerBuildSaveStopsOnFencedClaim(t *testing.T) {
 	provider := newWorkerProvider(t)
 	request := fixture.consentedRequest(t, provider.Descriptor())
 	mustEnqueueRendition(t, fixture.catalog, request)
-	catalog := &transientRenditionCatalog{Store: fixture.catalog, stageError: store.ErrRenditionJobFenced}
+	catalog := &transientRenditionCatalog{Store: fixture.catalog, stageError: processingstore.ErrRenditionJobFenced}
 	catalog.stageFailures.Store(1)
 	worker := fixture.worker(t, RenditionWorkerConfig{Catalog: catalog, Runtime: workerRuntime{provider: provider}})
 	processed, err := worker.RunOne(t.Context())
 	require.True(t, processed)
 	require.Equal(t, int32(1), catalog.stageAttempts.Load())
-	require.ErrorIs(t, err, store.ErrRenditionJobFenced)
+	require.ErrorIs(t, err, processingstore.ErrRenditionJobFenced)
 	require.Equal(t, 1, provider.calls)
 }
 
@@ -424,7 +426,7 @@ func TestRenditionWorkerWakesOnEnqueue(t *testing.T) {
 		job, _ := mustEnqueueRendition(t, fixture.catalog, request)
 		synctest.Wait()
 		current := mustRenditionJob(t, fixture.catalog, job.ID)
-		require.Equal(t, store.RenditionJobCompleted, current.State)
+		require.Equal(t, processingstore.RenditionJobCompleted, current.State)
 	})
 }
 
@@ -494,7 +496,7 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 				}
 				synctest.Wait()
 				current := mustRenditionJob(t, fixture.catalog, job.ID)
-				require.Equal(t, store.RenditionJobCompleted, current.State)
+				require.Equal(t, processingstore.RenditionJobCompleted, current.State)
 				require.Equal(t, 1, provider.calls)
 				require.Empty(t, supervisor.Snapshot()[0].Error)
 			})
@@ -537,7 +539,7 @@ func TestRenditionWorkerStopsLeaseWhileRenewalRetries(t *testing.T) {
 		worker := fixture.worker(t, RenditionWorkerConfig{
 			Catalog: catalog, Runtime: workerRuntime{provider: newWorkerProvider(t)}, LeaseDuration: 3 * time.Second,
 		})
-		leaseCtx, stopLease := worker.keepLease(t.Context(), store.RenditionJobClaim{})
+		leaseCtx, stopLease := worker.keepLease(t.Context(), processingstore.RenditionJobClaim{})
 		synctest.Wait()
 		time.Sleep(worker.leaseDuration / 3)
 		synctest.Wait()
@@ -585,8 +587,8 @@ func TestRenditionWorkerPostEgressCatalogRetryCancelsWithoutTombstone(t *testing
 	})
 	assert.Equal(t, 1, provider.calls)
 	current := mustRenditionJob(t, fixture.catalog, job.ID)
-	assert.Equal(t, store.RenditionJobRunning, current.State)
-	assert.NotEqual(t, store.RenditionJobOperatorRequired, current.State)
+	assert.Equal(t, processingstore.RenditionJobRunning, current.State)
+	assert.NotEqual(t, processingstore.RenditionJobOperatorRequired, current.State)
 }
 
 func TestRenditionWorkerPersistsAmbiguousOutcomeWithoutResubmission(t *testing.T) {
@@ -600,11 +602,11 @@ func TestRenditionWorkerClassifiesRetainedTaskFailure(t *testing.T) {
 		name   string
 		worker bool
 		cause  error
-		want   store.RenditionFailureCode
+		want   processingstore.RenditionFailureCode
 	}{
-		{"recoverable worker", true, document.ErrWorkerRetainedTaskFailed, store.RenditionFailureProviderTaskFailed},
-		{"other provider", false, document.ErrWorkerRetainedTaskFailed, store.RenditionFailureTerminal},
-		{"terminal worker", true, errors.New("terminal"), store.RenditionFailureTerminal},
+		{"recoverable worker", true, document.ErrWorkerRetainedTaskFailed, processingstore.RenditionFailureProviderTaskFailed},
+		{"other provider", false, document.ErrWorkerRetainedTaskFailed, processingstore.RenditionFailureTerminal},
+		{"terminal worker", true, errors.New("terminal"), processingstore.RenditionFailureTerminal},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newPublicationFixture(t)
@@ -663,7 +665,7 @@ func TestRenditionWorkerLogsWhyAResultWasNotSaved(t *testing.T) {
 		Clock: func() time.Time { return now }, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
 
 	mustRunRendition(t, worker)
-	assertRenditionOutcome(t, fixture.catalog, job.ID, store.RenditionJobOperatorRequired, store.RenditionFailureAmbiguous)
+	assertRenditionOutcome(t, fixture.catalog, job.ID, processingstore.RenditionJobOperatorRequired, processingstore.RenditionFailureAmbiguous)
 	assert.Contains(t, logs.String(), "synthetic local staging failure")
 }
 
@@ -678,7 +680,7 @@ func checkRenditionWorkerPersistsAmbiguousOutcomeWithoutResubmission(t *testing.
 
 	processed := mustRunRendition(t, worker)
 	assert.True(t, processed)
-	assertRenditionOutcome(t, fixture.catalog, job.ID, store.RenditionJobOperatorRequired, store.RenditionFailureAmbiguous)
+	assertRenditionOutcome(t, fixture.catalog, job.ID, processingstore.RenditionJobOperatorRequired, processingstore.RenditionFailureAmbiguous)
 
 	processed = mustRunRendition(t, worker)
 	assert.False(t, processed)
@@ -699,8 +701,8 @@ func TestRenditionWorkerRetriesUnclassifiedResumeFailure(t *testing.T) {
 	})
 
 	require.NoError(t, worker.classifyProviderError(
-		t.Context(), claim, store.RenditionJobWork{}, errors.New("synthetic resume adapter failure"), true, 1))
-	assertRenditionOutcome(t, fixture.catalog, job.ID, store.RenditionJobRetryWait, store.RenditionFailureTransient)
+		t.Context(), claim, processingstore.RenditionJobWork{}, errors.New("synthetic resume adapter failure"), true, 1))
+	assertRenditionOutcome(t, fixture.catalog, job.ID, processingstore.RenditionJobRetryWait, processingstore.RenditionFailureTransient)
 }
 
 func TestRenditionWorkerResubmitsDefinitiveTransientWithFreshSealedAuthority(t *testing.T) {
@@ -728,7 +730,7 @@ func resubmitsDefinitiveTransientWithFreshSealedAuthority(t *testing.T) {
 	processed := mustRunRendition(t, worker)
 	assert.True(t, processed)
 	current := mustRenditionJob(t, fixture.catalog, job.ID)
-	assert.Equal(t, store.RenditionJobRetryWait, current.State)
+	assert.Equal(t, processingstore.RenditionJobRetryWait, current.State)
 	assert.Equal(t, 1, current.ProviderAttempts)
 	assert.Equal(t, int32(1), uploadCloseCalls.Load())
 
@@ -742,7 +744,7 @@ func resubmitsDefinitiveTransientWithFreshSealedAuthority(t *testing.T) {
 	assert.Equal(t, int32(2), uploadCloseCalls.Load(),
 		"each fresh upload transfers to the renderer and is closed exactly once")
 	current = mustRenditionJob(t, fixture.catalog, job.ID)
-	assert.Equal(t, store.RenditionJobCompleted, current.State)
+	assert.Equal(t, processingstore.RenditionJobCompleted, current.State)
 	assert.Equal(t, 2, current.ProviderAttempts)
 }
 
@@ -768,7 +770,7 @@ func TestRenditionWorkerFailsScanOutlastingItsAuthorization(t *testing.T) {
 		job, _ := mustEnqueueRendition(t, fixture.catalog, request)
 		worker := fixture.worker(t, RenditionWorkerConfig{Runtime: workerRuntime{provider: provider}})
 		require.True(t, mustRunRendition(t, worker))
-		assert.Equal(t, store.RenditionJobFailed, mustRenditionJob(t, fixture.catalog, job.ID).State)
+		assert.Equal(t, processingstore.RenditionJobFailed, mustRenditionJob(t, fixture.catalog, job.ID).State)
 	})
 }
 
@@ -778,21 +780,21 @@ func TestRenditionWorkerRefusesUnsealableExecutionBeforeEgress(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		runtime func(*workerProvider) RenditionRuntime
-		state   store.RenditionJobState
-		failure store.RenditionFailureCode
+		state   processingstore.RenditionJobState
+		failure processingstore.RenditionFailureCode
 		restore bool // the outcome must also survive a metadata export and import
 	}{
-		{name: "authorization expired at seal time", state: store.RenditionJobRetryWait, failure: store.RenditionFailureTransient,
+		{name: "authorization expired at seal time", state: processingstore.RenditionJobRetryWait, failure: processingstore.RenditionFailureTransient,
 			runtime: func(provider *workerProvider) RenditionRuntime { return expiringWorkerRuntime{provider: provider} }},
-		{name: "policy mismatch at seal time", state: store.RenditionJobFailed, failure: store.RenditionFailureTerminal, restore: true,
+		{name: "policy mismatch at seal time", state: processingstore.RenditionJobFailed, failure: processingstore.RenditionFailureTerminal, restore: true,
 			runtime: func(provider *workerProvider) RenditionRuntime {
 				return driftedWorkerRuntime{provider: provider, policyMismatch: true}
 			}},
-		{name: "unsafe upload filename", state: store.RenditionJobFailed, failure: store.RenditionFailureTerminal,
+		{name: "unsafe upload filename", state: processingstore.RenditionJobFailed, failure: processingstore.RenditionFailureTerminal,
 			runtime: func(provider *workerProvider) RenditionRuntime {
 				return driftedWorkerRuntime{provider: provider, unsafeFilename: true}
 			}},
-		{name: "prepared identity drift", state: store.RenditionJobFailed, failure: store.RenditionFailureTerminal,
+		{name: "prepared identity drift", state: processingstore.RenditionJobFailed, failure: processingstore.RenditionFailureTerminal,
 			runtime: func(provider *workerProvider) RenditionRuntime { return driftedWorkerRuntime{provider: provider} }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -828,10 +830,10 @@ func TestRenditionWorkerFailsSourceRefusedAtRuntime(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		err  error
-		code store.RenditionFailureCode
+		code processingstore.RenditionFailureCode
 	}{
-		{"source", fmt.Errorf("%w: %s", ErrSourceIneligible, media.CapabilityReasonSourceBytes), store.RenditionFailureStaleAuthority},
-		{"password removed after admission and restored unchanged", ErrPDFPasswordRequired, store.RenditionFailurePDFPasswordRequired},
+		{"source", fmt.Errorf("%w: %s", ErrSourceIneligible, media.CapabilityReasonSourceBytes), processingstore.RenditionFailureStaleAuthority},
+		{"password removed after admission and restored unchanged", ErrPDFPasswordRequired, processingstore.RenditionFailurePDFPasswordRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newPublicationFixture(t)
@@ -845,7 +847,7 @@ func TestRenditionWorkerFailsSourceRefusedAtRuntime(t *testing.T) {
 			mustRunRendition(t, worker)
 			assert.Equal(t, 1, prepareCalls)
 			current := mustRenditionJob(t, fixture.catalog, job.ID)
-			assert.Equal(t, store.RenditionJobFailed, current.State)
+			assert.Equal(t, processingstore.RenditionJobFailed, current.State)
 			assert.Equal(t, tc.code, current.FailureCode)
 			processed := mustRunRendition(t, worker)
 			assert.False(t, processed, "a refused source must not retry on its own")
@@ -857,7 +859,7 @@ func TestRenditionWorkerFailsSourceRefusedAtRuntime(t *testing.T) {
 			mustRunRendition(t, eligible)
 			assert.Equal(t, 1, provider.calls)
 			current = mustRenditionJob(t, fixture.catalog, job.ID)
-			assert.Equal(t, store.RenditionJobCompleted, current.State)
+			assert.Equal(t, processingstore.RenditionJobCompleted, current.State)
 		})
 	}
 }
@@ -871,13 +873,13 @@ func TestRenditionWorkerNamesCausesTheUserCanFix(t *testing.T) {
 		text  string
 		// refused marks an error the provider returned for the file.
 		refused bool
-		want    store.RenditionFailureCode
+		want    processingstore.RenditionFailureCode
 	}{
-		{name: "rejected key", cause: document.RenditionErrorAuthentication, want: store.RenditionFailureProviderAuthentication},
-		{name: "unsupported type", cause: document.RenditionErrorUnsupportedInput, want: store.RenditionFailureUnsupportedInput},
-		{name: "over the character limit", text: strings.Repeat("x", 100_001), want: store.RenditionFailureDocumentCharsExceeded},
-		{name: "refused request", cause: document.RenditionErrorPolicyRejected, refused: true, want: store.RenditionFailureProviderRejected},
-		{name: "local policy check", cause: document.RenditionErrorPolicyRejected, want: store.RenditionFailureTerminal},
+		{name: "rejected key", cause: document.RenditionErrorAuthentication, want: processingstore.RenditionFailureProviderAuthentication},
+		{name: "unsupported type", cause: document.RenditionErrorUnsupportedInput, want: processingstore.RenditionFailureUnsupportedInput},
+		{name: "over the character limit", text: strings.Repeat("x", 100_001), want: processingstore.RenditionFailureDocumentCharsExceeded},
+		{name: "refused request", cause: document.RenditionErrorPolicyRejected, refused: true, want: processingstore.RenditionFailureProviderRejected},
+		{name: "local policy check", cause: document.RenditionErrorPolicyRejected, want: processingstore.RenditionFailureTerminal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newPublicationFixture(t)
@@ -897,7 +899,7 @@ func TestRenditionWorkerNamesCausesTheUserCanFix(t *testing.T) {
 			worker := fixture.worker(t, RenditionWorkerConfig{Runtime: workerRuntime{provider: provider},
 				Clock: func() time.Time { return now }, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
 			mustRunRendition(t, worker)
-			assertRenditionOutcome(t, fixture.catalog, job.ID, store.RenditionJobFailed, tc.want)
+			assertRenditionOutcome(t, fixture.catalog, job.ID, processingstore.RenditionJobFailed, tc.want)
 			failed, err := fixture.catalog.RenditionJobByID(t.Context(), job.ID)
 			require.NoError(t, err)
 			if tc.text != "" {
@@ -929,7 +931,7 @@ func checkRenditionWorkerRetainsProviderCheckpointAcrossLocalStagingFailure(t *t
 
 	assert.True(t, mustRunRendition(t, worker))
 	assert.Equal(t, 1, baseProvider.calls)
-	assertRenditionOutcome(t, fixture.catalog, job.ID, store.RenditionJobRetryWait, store.RenditionFailureTransient)
+	assertRenditionOutcome(t, fixture.catalog, job.ID, processingstore.RenditionJobRetryWait, processingstore.RenditionFailureTransient)
 }
 
 func TestRenditionWorkerResumesAmbiguousProviderOutcomeWithDurableHandle(t *testing.T) {
@@ -965,7 +967,7 @@ func checkRenditionWorkerResumesAmbiguousProviderOutcomeWithDurableHandle(t *tes
 
 	processed := mustRunRendition(t, worker)
 	assert.True(t, processed)
-	assertRenditionOutcome(t, fixture.catalog, job.ID, store.RenditionJobRetryWait, store.RenditionFailureTransient)
+	assertRenditionOutcome(t, fixture.catalog, job.ID, processingstore.RenditionJobRetryWait, processingstore.RenditionFailureTransient)
 
 	baseProvider.renderErr = nil
 	now = now.Add(20 * time.Minute)
@@ -984,7 +986,7 @@ func checkRenditionWorkerResumesAmbiguousProviderOutcomeWithDurableHandle(t *tes
 	assert.Equal(t, baseProvider.authorizations[0], baseProvider.authorizations[1],
 		"resume must validate the receipt against the original sealed authorization interval")
 	current := mustRenditionJob(t, fixture.catalog, job.ID)
-	assert.Equal(t, store.RenditionJobCompleted, current.State)
+	assert.Equal(t, processingstore.RenditionJobCompleted, current.State)
 }
 
 // A resumable job whose durable authority no longer verifies goes to an operator
@@ -994,9 +996,9 @@ func TestRenditionWorkerQuarantinesUnverifiableResume(t *testing.T) {
 	for _, test := range []struct {
 		name        string
 		resumeCalls int // the runtime sees a policy mismatch, but never a malformed snapshot
-		mutate      func(*testing.T, *store.RenditionJobWork)
+		mutate      func(*testing.T, *processingstore.RenditionJobWork)
 	}{
-		{name: "policy mismatch", resumeCalls: 1, mutate: func(t *testing.T, work *store.RenditionJobWork) {
+		{name: "policy mismatch", resumeCalls: 1, mutate: func(t *testing.T, work *processingstore.RenditionJobWork) {
 			t.Helper()
 			mismatch := processingHash("restored-policy-mismatch")
 			work.ExecutionIdentity.Authorization.PolicyFingerprint = mismatch
@@ -1006,7 +1008,7 @@ func TestRenditionWorkerQuarantinesUnverifiableResume(t *testing.T) {
 			require.NoError(t, err)
 			work.Job.ExecutionIdentityFingerprint = fingerprint
 		}},
-		{name: "malformed durable snapshot", mutate: func(_ *testing.T, work *store.RenditionJobWork) {
+		{name: "malformed durable snapshot", mutate: func(_ *testing.T, work *processingstore.RenditionJobWork) {
 			work.ExecutionSnapshot.Identity.ContractVersion = "malformed-contract"
 		}},
 	} {
@@ -1022,7 +1024,7 @@ func TestRenditionWorkerQuarantinesUnverifiableResume(t *testing.T) {
 			job := fixture.queueRendition(t, provider.Descriptor())
 			now := time.Now().UTC()
 			catalog := &transientRenditionCatalog{Store: fixture.catalog}
-			catalog.mutateWork = func(work *store.RenditionJobWork) {
+			catalog.mutateWork = func(work *processingstore.RenditionJobWork) {
 				if work.ExecutionSnapshot != nil {
 					test.mutate(t, work)
 				}
@@ -1035,12 +1037,12 @@ func TestRenditionWorkerQuarantinesUnverifiableResume(t *testing.T) {
 
 			assert.True(t, mustRunRendition(t, worker))
 			current := mustRenditionJob(t, fixture.catalog, job.ID)
-			assert.Equal(t, store.RenditionJobRetryWait, current.State)
+			assert.Equal(t, processingstore.RenditionJobRetryWait, current.State)
 
 			baseProvider.renderErr = nil
 			now = now.Add(20 * time.Minute)
 			assert.True(t, mustRunRendition(t, worker))
-			assertRenditionOutcome(t, fixture.catalog, job.ID, store.RenditionJobOperatorRequired, store.RenditionFailureAmbiguous)
+			assertRenditionOutcome(t, fixture.catalog, job.ID, processingstore.RenditionJobOperatorRequired, processingstore.RenditionFailureAmbiguous)
 			assert.Equal(t, test.resumeCalls, resumeCalls)
 			assert.Empty(t, provider.resumes)
 			assert.Equal(t, 1, baseProvider.calls)
@@ -1079,7 +1081,7 @@ func checkRenditionWorkerReselectsAuthorizedWaiterWhenBeginConsentChanges(t *tes
 	catalog := &transientRenditionCatalog{Store: fixture.catalog}
 	catalog.beforeBegin = func(ctx context.Context) error {
 		_, revokeErr := fixture.catalog.RevokeConsent(
-			ctx, store.ProcessingConsentRevocationRequest{
+			ctx, processingstore.ProcessingConsentRevocationRequest{
 				Principal: revokedRequest.Authorization.Principal,
 				Scope:     revokedRequest.Authorization.Scope,
 			})
@@ -1094,13 +1096,13 @@ func checkRenditionWorkerReselectsAuthorizedWaiterWhenBeginConsentChanges(t *tes
 	assert.True(t, processed)
 	assert.Zero(t, provider.calls)
 	current := mustRenditionJob(t, fixture.catalog, job.ID)
-	assert.Equal(t, store.RenditionJobQueued, current.State)
+	assert.Equal(t, processingstore.RenditionJobQueued, current.State)
 
 	processed = mustRunRendition(t, worker)
 	assert.True(t, processed)
 	assert.Equal(t, 1, provider.calls)
 	current = mustRenditionJob(t, fixture.catalog, job.ID)
-	assert.Equal(t, store.RenditionJobCompleted, current.State)
+	assert.Equal(t, processingstore.RenditionJobCompleted, current.State)
 	assert.Equal(t, 1, current.PublishedWaiterCount)
 	mustActiveRendition(t, fixture.catalog, survivingVersion, profile.Fingerprint)
 }
@@ -1116,7 +1118,7 @@ func checkRenditionWorkerFailsClosedWhenConsentIsRevokedBeforeEgress(t *testing.
 	provider := newWorkerProvider(t)
 	request := fixture.consentedRequest(t, provider.Descriptor())
 	job, _ := mustEnqueueRendition(t, fixture.catalog, request)
-	_, err := fixture.catalog.RevokeConsent(t.Context(), store.ProcessingConsentRevocationRequest{
+	_, err := fixture.catalog.RevokeConsent(t.Context(), processingstore.ProcessingConsentRevocationRequest{
 		Principal: request.Authorization.Principal,
 		Scope:     request.Authorization.Scope,
 	})
@@ -1127,18 +1129,18 @@ func checkRenditionWorkerFailsClosedWhenConsentIsRevokedBeforeEgress(t *testing.
 	processed := mustRunRendition(t, worker)
 	assert.True(t, processed)
 	assert.Zero(t, provider.calls)
-	assertRenditionOutcome(t, fixture.catalog, job.ID, store.RenditionJobFailed, store.RenditionFailureConsent)
+	assertRenditionOutcome(t, fixture.catalog, job.ID, processingstore.RenditionJobFailed, processingstore.RenditionFailureConsent)
 
 	grantWorkerConsent(t, fixture.catalog, request)
 	requeued, waiter := mustEnqueueRendition(t, fixture.catalog, request)
-	assert.Equal(t, store.RenditionJobQueued, requeued.State)
+	assert.Equal(t, processingstore.RenditionJobQueued, requeued.State)
 	assert.Equal(t, "waiting", waiter.State)
 	now = time.Now().UTC()
 	processed = mustRunRendition(t, worker)
 	assert.True(t, processed)
 	assert.Equal(t, 1, provider.calls)
 	current := mustRenditionJob(t, fixture.catalog, job.ID)
-	assert.Equal(t, store.RenditionJobCompleted, current.State)
+	assert.Equal(t, processingstore.RenditionJobCompleted, current.State)
 }
 
 func TestRenditionWorkerReclaimsStagedBuildWithoutCallingProviderAgain(t *testing.T) {
@@ -1183,14 +1185,14 @@ func checkRenditionWorkerReclaimsStagedBuildWithoutCallingProviderAgain(t *testi
 	assert.True(t, mustRunRendition(t, recoveredWorker))
 	assert.Equal(t, 1, provider.calls, "a staged immutable build resumes after provider egress")
 	current := mustRenditionJob(t, fixture.catalog, job.ID)
-	assert.Equal(t, store.RenditionJobCompleted, current.State)
+	assert.Equal(t, processingstore.RenditionJobCompleted, current.State)
 }
 
 // consentedRequest selects a processing profile for the provider and returns a
 // consented request to render the fixture's source with it.
 func (fixture *publicationFixture) consentedRequest(
 	t *testing.T, descriptor document.RenditionDescriptor,
-) store.RenditionJobRequest {
+) processingstore.RenditionJobRequest {
 	t.Helper()
 	fixture.profile = workerProcessingProfile(t, descriptor)
 	request := workerJobRequest(fixture.versionID, fixture.profile, descriptor)
@@ -1199,13 +1201,13 @@ func (fixture *publicationFixture) consentedRequest(
 }
 
 // queueRendition enqueues a consented request and returns the job.
-func (fixture *publicationFixture) queueRendition(t *testing.T, descriptor document.RenditionDescriptor) store.RenditionJob {
+func (fixture *publicationFixture) queueRendition(t *testing.T, descriptor document.RenditionDescriptor) processingstore.RenditionJob {
 	t.Helper()
 	job, _ := mustEnqueueRendition(t, fixture.catalog, fixture.consentedRequest(t, descriptor))
 	return job
 }
 
-func assertRenditionOutcome(t *testing.T, catalog *store.Store, jobID string, state store.RenditionJobState, failure store.RenditionFailureCode) {
+func assertRenditionOutcome(t *testing.T, catalog *store.Store, jobID string, state processingstore.RenditionJobState, failure processingstore.RenditionFailureCode) {
 	t.Helper()
 	job := mustRenditionJob(t, catalog, jobID)
 	assert.Equal(t, state, job.State)
@@ -1257,7 +1259,7 @@ type countingWorkerRuntime struct {
 }
 
 func (runtime countingWorkerRuntime) Prepare(
-	ctx context.Context, work store.RenditionJobWork, now time.Time,
+	ctx context.Context, work processingstore.RenditionJobWork, now time.Time,
 ) (RenditionExecution, error) {
 	*runtime.prepareCalls++
 	execution, err := (workerRuntime{provider: runtime.provider}).Prepare(ctx, work, now)
@@ -1279,7 +1281,7 @@ type driftedWorkerRuntime struct {
 }
 
 func (runtime driftedWorkerRuntime) Prepare(
-	ctx context.Context, work store.RenditionJobWork, now time.Time,
+	ctx context.Context, work processingstore.RenditionJobWork, now time.Time,
 ) (RenditionExecution, error) {
 	execution, err := (workerRuntime{provider: runtime.provider}).Prepare(ctx, work, now)
 	if err != nil {
@@ -1309,7 +1311,7 @@ type ineligibleWorkerRuntime struct {
 }
 
 func (runtime ineligibleWorkerRuntime) Prepare(
-	context.Context, store.RenditionJobWork, time.Time,
+	context.Context, processingstore.RenditionJobWork, time.Time,
 ) (RenditionExecution, error) {
 	*runtime.prepareCalls++
 	return RenditionExecution{}, runtime.err
@@ -1318,7 +1320,7 @@ func (runtime ineligibleWorkerRuntime) Prepare(
 type expiringWorkerRuntime struct{ provider *workerProvider }
 
 func (runtime expiringWorkerRuntime) Prepare(
-	ctx context.Context, work store.RenditionJobWork, now time.Time,
+	ctx context.Context, work processingstore.RenditionJobWork, now time.Time,
 ) (RenditionExecution, error) {
 	execution, err := (workerRuntime(runtime)).Prepare(ctx, work, now)
 	if err != nil {
@@ -1330,7 +1332,7 @@ func (runtime expiringWorkerRuntime) Prepare(
 }
 
 func (runtime workerRuntime) Prepare(
-	_ context.Context, work store.RenditionJobWork, now time.Time,
+	_ context.Context, work processingstore.RenditionJobWork, now time.Time,
 ) (RenditionExecution, error) {
 	metadata := work.ExecutionIdentity.Upload
 	authorization := document.RenditionAuthorization{
@@ -1377,7 +1379,7 @@ type resumableWorkerRuntime struct {
 }
 
 func (runtime resumableWorkerRuntime) Prepare(
-	ctx context.Context, work store.RenditionJobWork, now time.Time,
+	ctx context.Context, work processingstore.RenditionJobWork, now time.Time,
 ) (RenditionExecution, error) {
 	if runtime.prepareCalls != nil {
 		*runtime.prepareCalls++
@@ -1391,7 +1393,7 @@ func (runtime resumableWorkerRuntime) Prepare(
 }
 
 func (runtime resumableWorkerRuntime) ResumeProvider(
-	_ context.Context, work store.RenditionJobWork, snapshot document.RenditionExecutionSnapshotV1,
+	_ context.Context, work processingstore.RenditionJobWork, snapshot document.RenditionExecutionSnapshotV1,
 ) (document.RenditionProvider, error) {
 	if runtime.resumeCalls != nil {
 		*runtime.resumeCalls++
@@ -1465,7 +1467,7 @@ type transientRenditionCatalog struct {
 	beforeBegin         func(context.Context) error
 	afterBeginOnce      sync.Once
 	afterBegin          func()
-	mutateWork          func(*store.RenditionJobWork)
+	mutateWork          func(*processingstore.RenditionJobWork)
 	failClaimsForever   bool
 	commitFailedClaim   bool
 	failRecordsForever  bool
@@ -1474,10 +1476,10 @@ type transientRenditionCatalog struct {
 }
 
 func (catalog *transientRenditionCatalog) RenditionJobWorkByClaim(
-	ctx context.Context, claim store.RenditionJobClaim, at time.Time,
-) (store.RenditionJobWork, error) {
+	ctx context.Context, claim processingstore.RenditionJobClaim, at time.Time,
+) (processingstore.RenditionJobWork, error) {
 	if catalog.catalogError != nil && catalog.workFailures.Add(-1) >= 0 {
-		return store.RenditionJobWork{}, catalog.catalogError
+		return processingstore.RenditionJobWork{}, catalog.catalogError
 	}
 	work, err := catalog.Store.RenditionJobWorkByClaim(ctx, claim, at)
 	if err == nil && catalog.mutateWork != nil {
@@ -1487,9 +1489,9 @@ func (catalog *transientRenditionCatalog) RenditionJobWorkByClaim(
 }
 
 func (catalog *transientRenditionCatalog) BeginRenditionProviderEgress(
-	ctx context.Context, claim store.RenditionJobClaim, waiterID string, at time.Time,
+	ctx context.Context, claim processingstore.RenditionJobClaim, waiterID string, at time.Time,
 	snapshots ...document.RenditionExecutionSnapshotV1,
-) (store.ProviderOperationAuthorization, *store.ProviderEgressFence, error) {
+) (processingstore.ProviderOperationAuthorization, *processingstore.ProviderEgressFence, error) {
 	var hookErr error
 	catalog.beforeBeginOnce.Do(func() {
 		if catalog.beforeBegin != nil {
@@ -1497,7 +1499,7 @@ func (catalog *transientRenditionCatalog) BeginRenditionProviderEgress(
 		}
 	})
 	if hookErr != nil {
-		return store.ProviderOperationAuthorization{}, nil, hookErr
+		return processingstore.ProviderOperationAuthorization{}, nil, hookErr
 	}
 	authorization, fence, err := catalog.Store.BeginRenditionProviderEgress(
 		ctx, claim, waiterID, at, snapshots...)
@@ -1512,26 +1514,26 @@ func (catalog *transientRenditionCatalog) BeginRenditionProviderEgress(
 }
 
 func (catalog *transientRenditionCatalog) ClaimNextRenditionJob(
-	ctx context.Context, owner string, at time.Time, lease time.Duration, servers store.RenditionServers,
-) (store.RenditionJobClaim, bool, error) {
+	ctx context.Context, owner string, at time.Time, lease time.Duration, servers processingstore.RenditionServers,
+) (processingstore.RenditionJobClaim, bool, error) {
 	catalog.claimAttempts.Add(1)
 	if catalog.failClaimsForever || catalog.claimFailures.Add(-1) >= 0 {
 		if catalog.commitFailedClaim {
 			_, _, err := catalog.Store.ClaimNextRenditionJob(ctx, owner, at, lease, servers)
 			if err != nil {
-				return store.RenditionJobClaim{}, false, err
+				return processingstore.RenditionJobClaim{}, false, err
 			}
 		}
 		if catalog.catalogError != nil {
-			return store.RenditionJobClaim{}, false, catalog.catalogError
+			return processingstore.RenditionJobClaim{}, false, catalog.catalogError
 		}
-		return store.RenditionJobClaim{}, false, errSyntheticTransientCatalog
+		return processingstore.RenditionJobClaim{}, false, errSyntheticTransientCatalog
 	}
 	return catalog.Store.ClaimNextRenditionJob(ctx, owner, at, lease, servers)
 }
 
 func (catalog *transientRenditionCatalog) RecordRenditionBlob(
-	ctx context.Context, hash string, size int64, physical store.BlobPhysical,
+	ctx context.Context, hash string, size int64, physical corestore.BlobPhysical,
 ) error {
 	catalog.recordAttempts.Add(1)
 	if catalog.failRecordsForever || catalog.recordFailures.Add(-1) >= 0 {
@@ -1544,7 +1546,7 @@ func (catalog *transientRenditionCatalog) RecordRenditionBlob(
 }
 
 func (catalog *transientRenditionCatalog) StageRenditionJobBuild(
-	ctx context.Context, claim store.RenditionJobClaim, build store.RenditionBuildRecord, at time.Time,
+	ctx context.Context, claim processingstore.RenditionJobClaim, build processingstore.RenditionBuildRecord, at time.Time,
 ) error {
 	catalog.stageAttempts.Add(1)
 	if catalog.stageFailures.Add(-1) >= 0 {
@@ -1554,11 +1556,11 @@ func (catalog *transientRenditionCatalog) StageRenditionJobBuild(
 }
 
 func (catalog *transientRenditionCatalog) RenewRenditionJobClaim(
-	ctx context.Context, claim store.RenditionJobClaim, at time.Time, lease time.Duration,
-) (store.RenditionJobClaim, error) {
+	ctx context.Context, claim processingstore.RenditionJobClaim, at time.Time, lease time.Duration,
+) (processingstore.RenditionJobClaim, error) {
 	catalog.renewalAttempts.Add(1)
 	if catalog.failRenewalsForever {
-		return store.RenditionJobClaim{}, errSyntheticTransientCatalog
+		return processingstore.RenditionJobClaim{}, errSyntheticTransientCatalog
 	}
 	return catalog.Store.RenewRenditionJobClaim(ctx, claim, at, lease)
 }
@@ -1659,7 +1661,7 @@ func (provider *workerProvider) Render(
 
 func workerProcessingProfile(
 	tb testing.TB, descriptor document.RenditionDescriptor, mutations ...func(*document.ProcessingProfileV1),
-) store.ProcessingProfileRecord {
+) processingstore.ProcessingProfileRecord {
 	tb.Helper()
 	profile := document.ProcessingProfileV1{
 		ContractVersion: document.ProcessingProfileContractV1,
@@ -1700,7 +1702,7 @@ func workerProcessingProfile(
 		mutate(&profile)
 	}
 	canonical, fingerprints := mustCanonicalProfile(tb, profile)
-	return store.ProcessingProfileRecord{
+	return processingstore.ProcessingProfileRecord{
 		Fingerprint: fingerprints.Profile, CanonicalProfile: jsontext.Value(canonical),
 		RenditionRequestFingerprint:    fingerprints.RenditionRequest,
 		EvidenceLexicalFingerprint:     fingerprints.EvidenceLexical,
@@ -1713,8 +1715,8 @@ func workerProcessingProfile(
 }
 
 func workerJobRequest(
-	versionID string, profile store.ProcessingProfileRecord, descriptor document.RenditionDescriptor,
-) store.RenditionJobRequest {
+	versionID string, profile processingstore.ProcessingProfileRecord, descriptor document.RenditionDescriptor,
+) processingstore.RenditionJobRequest {
 	digest := sha256.Sum256(workerSourceBytes)
 	metadata := document.AuthorizedUploadMetadata{
 		Filename: "source.pdf", MediaFamily: "pdf", MediaType: "application/pdf",
@@ -1752,12 +1754,12 @@ func workerJobRequest(
 	if err != nil {
 		panic(err)
 	}
-	return store.RenditionJobRequest{
+	return processingstore.RenditionJobRequest{
 		ContentVersionID: versionID, Profile: profile,
 		ExecutionIdentity: executionIdentity,
 		CapturedArtifactPolicy: jsontext.Value(
 			`{"roles":[{"max_count":1,"min_count":1,"role":"normalized_evidence"},{"max_count":1,"min_count":1,"role":"sanitized_markdown"}],"version":1}`),
-		Authorization: store.ProviderOperationAuthorizationRequest{
+		Authorization: processingstore.ProviderOperationAuthorizationRequest{
 			Principal: "operator:synthetic", Scope: "document-processing",
 			ProfileFingerprint:      profile.Fingerprint,
 			DisclosureFingerprint:   profile.RenditionDisclosureFingerprint,
@@ -1767,9 +1769,9 @@ func workerJobRequest(
 	}
 }
 
-func grantWorkerConsent(t *testing.T, catalog *store.Store, request store.RenditionJobRequest) {
+func grantWorkerConsent(t *testing.T, catalog *store.Store, request processingstore.RenditionJobRequest) {
 	t.Helper()
-	mustConsent(t, catalog, store.ProcessingConsentGrantRequest{
+	mustConsent(t, catalog, processingstore.ProcessingConsentGrantRequest{
 		Principal: request.Authorization.Principal, Scope: request.Authorization.Scope,
 		ProfileFingerprint:      request.Authorization.ProfileFingerprint,
 		DisclosureFingerprint:   request.Authorization.DisclosureFingerprint,
@@ -1829,7 +1831,7 @@ func TestRenditionRuntimeRegistryStartsWorkerOnlyAfterRegistration(t *testing.T)
 func TestRenditionRuntimeRegistryMissingDescriptorAfterRegistration(t *testing.T) {
 	t.Parallel()
 	provider := newWorkerProvider(t)
-	work := store.RenditionJobWork{Profile: workerProcessingProfile(t, provider.Descriptor())}
+	work := processingstore.RenditionJobWork{Profile: workerProcessingProfile(t, provider.Descriptor())}
 	var snapshot document.RenditionExecutionSnapshotV1
 	snapshot.Identity.Authorization.DescriptorFingerprint = provider.Descriptor().Fingerprint
 	registry := NewRenditionRuntimeRegistry()
@@ -1887,13 +1889,13 @@ func checkRenditionWorkerRejectsChangedSourcesBeforeEgress(t *testing.T, newFixt
 					if err != nil {
 						return err
 					}
-					_, _, err = fixture.catalog.ReplaceContent(ctx, version.NodeID, store.UnconditionalRev, replacement.Hash, replacement.Size, "application/pdf", processingBlobPhysical(t, replacement))
+					_, _, err = fixture.catalog.ReplaceContent(ctx, version.NodeID, corestore.UnconditionalRev, replacement.Hash, replacement.Size, "application/pdf", processingBlobPhysical(t, replacement))
 					return err
 				case "trash":
-					_, _, err := fixture.catalog.Trash(ctx, version.NodeID, store.UnconditionalRev)
+					_, _, err := fixture.catalog.Trash(ctx, version.NodeID, corestore.UnconditionalRev)
 					return err
 				case "revoke":
-					_, err := fixture.catalog.RevokeConsent(ctx, store.ProcessingConsentRevocationRequest{Principal: request.Authorization.Principal, Scope: request.Authorization.Scope})
+					_, err := fixture.catalog.RevokeConsent(ctx, processingstore.ProcessingConsentRevocationRequest{Principal: request.Authorization.Principal, Scope: request.Authorization.Scope})
 					return err
 				}
 				return nil
@@ -1906,12 +1908,12 @@ func checkRenditionWorkerRejectsChangedSourcesBeforeEgress(t *testing.T, newFixt
 			require.True(t, processed)
 			if mutation == "unchanged" {
 				require.Equal(t, 1, provider.calls)
-				require.Equal(t, store.RenditionJobCompleted, state.State)
+				require.Equal(t, processingstore.RenditionJobCompleted, state.State)
 			} else {
 				require.Zero(t, provider.calls)
-				require.Equal(t, store.RenditionJobFailed, state.State)
+				require.Equal(t, processingstore.RenditionJobFailed, state.State)
 				if mutation != "revoke" {
-					require.Equal(t, store.RenditionFailureStaleAuthority, state.FailureCode)
+					require.Equal(t, processingstore.RenditionFailureStaleAuthority, state.FailureCode)
 				}
 			}
 			if mutation == "replace" {
@@ -1956,7 +1958,7 @@ func checkRenditionWorkerRejectsResumeAfterSourceChanges(t *testing.T, newFixtur
 			grantWorkerConsent(t, fixture.catalog, request)
 			job, waiter := mustEnqueueRendition(t, fixture.catalog, request)
 			version := mustVersion(t, fixture.catalog, fixture.versionID)
-			var survivor store.RenditionJobWaiter
+			var survivor processingstore.RenditionJobWaiter
 			if scenario.shared {
 				second := mustFile(t, fixture.catalog, fixture.catalog.RootID(), "shared-source.pdf", version.BlobHash, version.Size, version.MimeType)
 				secondRequest := request
@@ -1972,12 +1974,12 @@ func checkRenditionWorkerRejectsResumeAfterSourceChanges(t *testing.T, newFixtur
 			worker := mustRenditionWorker(t, RenditionWorkerConfig{Catalog: fixture.catalog, Blobs: &failOnceRenditionBlobWriter{delegate: fixture.blobs}, Runtime: resumableWorkerRuntime{provider: provider}, Gate: newTestOperationGate(), Owner: "consent-resume-probe", LeaseDuration: time.Minute, IdleDelay: time.Millisecond, Clock: func() time.Time { return now }})
 			mustRunRendition(t, worker)
 			current := mustRenditionJob(t, fixture.catalog, job.ID)
-			require.Equal(t, store.RenditionJobRetryWait, current.State)
+			require.Equal(t, processingstore.RenditionJobRetryWait, current.State)
 			if scenario.mutation == "trash" {
-				mustTrash(t, fixture.catalog, version.NodeID, store.UnconditionalRev)
+				mustTrash(t, fixture.catalog, version.NodeID, corestore.UnconditionalRev)
 			} else {
 				replacement := mustWriteBlob(t, fixture.blobs, bytes.NewReader([]byte("synthetic resume replacement")))
-				mustReplace(t, fixture.catalog, version.NodeID, store.UnconditionalRev, replacement.Hash, replacement.Size, "application/pdf", processingBlobPhysical(t, replacement))
+				mustReplace(t, fixture.catalog, version.NodeID, corestore.UnconditionalRev, replacement.Hash, replacement.Size, "application/pdf", processingBlobPhysical(t, replacement))
 			}
 			now = now.Add(20 * time.Minute)
 			_, runErr := worker.RunOne(t.Context())
@@ -1986,14 +1988,14 @@ func checkRenditionWorkerRejectsResumeAfterSourceChanges(t *testing.T, newFixtur
 			require.Equal(t, 1, provider.sourceUploads)
 			if scenario.shared {
 				require.Equal(t, []string{"remote-job-1"}, provider.resumes)
-				require.Equal(t, store.RenditionJobCompleted, current.State)
+				require.Equal(t, processingstore.RenditionJobCompleted, current.State)
 				published, err := fixture.catalog.RenditionJobWaiterByID(t.Context(), survivor.ID)
 				require.NoError(t, err)
 				require.Equal(t, "published", published.State)
 			} else {
 				require.Empty(t, provider.resumes)
-				require.Equal(t, store.RenditionJobFailed, current.State)
-				require.Equal(t, store.RenditionFailureStaleAuthority, current.FailureCode)
+				require.Equal(t, processingstore.RenditionJobFailed, current.State)
+				require.Equal(t, processingstore.RenditionFailureStaleAuthority, current.FailureCode)
 			}
 			rejected, err := fixture.catalog.RenditionJobWaiterByID(t.Context(), waiter.ID)
 			require.NoError(t, err)
@@ -2033,7 +2035,7 @@ func QueuedRenditionWorker(t *testing.T, provider document.RenditionProvider) (*
 type fixedProviderRuntime struct{ provider document.RenditionProvider }
 
 func (runtime fixedProviderRuntime) Prepare(
-	ctx context.Context, work store.RenditionJobWork, now time.Time,
+	ctx context.Context, work processingstore.RenditionJobWork, now time.Time,
 ) (RenditionExecution, error) {
 	provider := &workerProvider{descriptor: runtime.provider.Descriptor()}
 	execution, err := (workerRuntime{provider: provider}).Prepare(ctx, work, now)
@@ -2042,7 +2044,7 @@ func (runtime fixedProviderRuntime) Prepare(
 }
 
 func (runtime fixedProviderRuntime) ResumeProvider(
-	context.Context, store.RenditionJobWork, document.RenditionExecutionSnapshotV1,
+	context.Context, processingstore.RenditionJobWork, document.RenditionExecutionSnapshotV1,
 ) (document.RenditionProvider, error) {
 	return runtime.provider, nil
 }

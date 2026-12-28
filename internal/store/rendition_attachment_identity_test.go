@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestRenditionAttachmentIDCompatibility(t *testing.T) {
@@ -16,7 +17,7 @@ func TestRenditionAttachmentIDCompatibility(t *testing.T) {
 		{"body-build", "version-b", "profile-a", "86d4ea16593dac4b317be7324042d9a94d44c64122b4baec211f17f9c25b91f7"},
 		{"body-build", "version-a", "profile-b", "ff59f6f1bdcb00933f57adbfcdf97addb67f1097ba4d4cfbe9baa764d1898dcb"},
 	} {
-		require.Equal(t, tc.want, RenditionAttachmentID(tc.publication, tc.version, tc.profile))
+		require.Equal(t, tc.want, processingstore.RenditionAttachmentID(tc.publication, tc.version, tc.profile))
 	}
 }
 func TestRenditionAttachmentIDQueuedJobSeed(t *testing.T) {
@@ -27,5 +28,5 @@ func TestRenditionAttachmentIDQueuedJobSeed(t *testing.T) {
 	job, waiter := queueRendition(t, s, request)
 	digest := sha256.Sum256([]byte("docbank:rendition-attachment:v1\x00" + job.ID + "\x00" + versions[0] + "\x00" + profile.Fingerprint))
 	require.Equal(t, hex.EncodeToString(digest[:]), waiter.AttachmentID)
-	require.Equal(t, waiter.AttachmentID, RenditionAttachmentID(job.ID, versions[0], profile.Fingerprint))
+	require.Equal(t, waiter.AttachmentID, processingstore.RenditionAttachmentID(job.ID, versions[0], profile.Fingerprint))
 }

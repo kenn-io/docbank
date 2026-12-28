@@ -12,8 +12,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/tui/termtext"
 )
 
@@ -322,7 +322,7 @@ func resolveTag(cmd *cobra.Command, c *daemonconn.Connection, selector string) (
 	}
 	if err != nil {
 		err = fmt.Errorf("resolving tag %q: %w", selector, err)
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, corestore.ErrNotFound) {
 			err = withHint(err, `list tags with "docbank tag list"`)
 		}
 		return api.Tag{}, err

@@ -8,6 +8,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -30,7 +34,7 @@ func requirePhotoSignal(t *testing.T, ch <-chan struct{}, message string) {
 
 func execStorageTx(t *testing.T, s *Store, statement string, args ...any) {
 	t.Helper()
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(t.Context(), statement, args...)
 		return err
 	}))
@@ -46,12 +50,12 @@ func TestPhotoEventsOneSignalPerCommit(t *testing.T) {
 		_, err := tx.ExecContext(t.Context(), `UPDATE photo_files SET caption='River',revision=revision+1`)
 		return err
 	}
-	require.ErrorIs(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error { require.NoError(t, write(tx)); return rejected }), rejected)
+	require.ErrorIs(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error { require.NoError(t, write(tx)); return rejected }), rejected)
 	require.Empty(t, ch, "a rolled-back write publishes nothing")
-	require.NoError(t, s.withStorageTx(t.Context(), write))
+	require.NoError(t, s.WithStorageTx(t.Context(), write))
 	requirePhotoSignal(t, ch, "the first committed write")
-	require.NoError(t, s.withStorageTx(t.Context(), write))
-	require.NoError(t, s.withStorageTx(t.Context(), write))
+	require.NoError(t, s.WithStorageTx(t.Context(), write))
+	require.NoError(t, s.WithStorageTx(t.Context(), write))
 	requirePhotoSignal(t, ch, "two unread commits merge")
 	for _, statement := range []string{`UPDATE photo_files SET caption='Absent' WHERE 0`, `SELECT 1`} {
 		execStorageTx(t, s, statement)
@@ -64,7 +68,7 @@ func TestPhotoEventsDropTriggersWithLastSubscriber(t *testing.T) {
 	s := newTestStore(t)
 	node := browsePhotoNode(t, s, "photo.jpg", catalogSourceHash, "image/jpeg")
 	installed := func() int {
-		conn, err := s.writeDB.Conn(t.Context())
+		conn, err := s.WriteDB.Conn(t.Context())
 		require.NoError(t, err)
 		defer func() { require.NoError(t, conn.Close()) }()
 		var count int
@@ -94,7 +98,7 @@ func TestPhotoEventsTellSubscriberJoiningMidWrite(t *testing.T) {
 	s := newTestStore(t)
 	node := browsePhotoNode(t, s, "photo.jpg", catalogSourceHash, "image/jpeg")
 	var events <-chan struct{}
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		events = watchPhotoChanges(t, s)
 		_, err := tx.ExecContext(t.Context(), `UPDATE nodes SET name='committed.jpg',revision=revision+1 WHERE id=?`, node.ID)
 		return err
@@ -104,15 +108,15 @@ func TestPhotoEventsTellSubscriberJoiningMidWrite(t *testing.T) {
 
 // publishRenditionHead stages a build and its lexical generation, then publishes the head on its own.
 // Staging commits signal too, so they are drained and only the publication can satisfy the caller.
-func publishRenditionHead(t *testing.T, s *Store, events <-chan struct{}, node Node, profile ProcessingProfileRecord) {
+func publishRenditionHead(t *testing.T, s *Store, events <-chan struct{}, node corestore.Node, profile processingstore.ProcessingProfileRecord) {
 	t.Helper()
 	build := catalogRenditionBuild(s, profile)
 	build.ID = testSHA256([]byte(node.CurrentVersionID + "complete"))
 	build.SourceSHA256 = node.BlobHash
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-	attachment := RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: testSHA256([]byte(node.CurrentVersionID + profile.Fingerprint)), VaultID: s.VaultID(),
-		ContentVersionID: node.CurrentVersionID, BuildID: build.ID, Profile: profile, AttachedAt: nowRFC3339(),
+		ContentVersionID: node.CurrentVersionID, BuildID: build.ID, Profile: profile, AttachedAt: corestore.NowRFC3339(),
 	}
 	generation, err := s.StageLexicalGeneration(t.Context(), lexicalReplacementGenerationIDForTest(t, s))
 	require.NoError(t, err)
@@ -120,11 +124,11 @@ func publishRenditionHead(t *testing.T, s *Store, events <-chan struct{}, node N
 	case <-events:
 	default:
 	}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(t.Context(), attachment, RenditionHeadRecord{
+	require.NoError(t, s.PublishRenditionAndLexicalHeads(t.Context(), attachment, corestore.RenditionHeadRecord{
 		ContentVersionID:             node.CurrentVersionID,
 		ProcessingProfileFingerprint: profile.Fingerprint,
 		AttachmentID:                 attachment.ID,
-		PublishedAt:                  nowRFC3339(),
+		PublishedAt:                  corestore.NowRFC3339(),
 	}, generation.ID))
 }
 
@@ -135,7 +139,7 @@ func TestPhotoEventsSignalWhatPhotosRead(t *testing.T) {
 	node := browsePhotoNode(t, s, "photo.jpg", catalogSourceHash, "image/jpeg")
 	asset := mustAssetOf(t, s, node.ID)
 	sidecar := mustFile(t, s, s.RootID(), "photo.xmp", browseHash("sidecar-text"), 20, "text/plain")
-	mustAttach(t, s, asset.ID, asset.Revision, sidecar.ID, PhotoRoleSidecar, &asset.Files[0].ID)
+	mustAttach(t, s, asset.ID, asset.Revision, sidecar.ID, photostore.PhotoRoleSidecar, &asset.Files[0].ID)
 	proposal := putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "A harbor."})
 	// The head exists before the subscriber arrives, so the case below moves it.
 	collectionCoveragePublish(t, s, documents[0], profile, "complete")
@@ -145,16 +149,16 @@ func TestPhotoEventsSignalWhatPhotosRead(t *testing.T) {
 		do   func() error
 	}{
 		{"detected face", func() error {
-			return s.withStorageTx(ctx, func(tx *sql.Tx) error {
-				return s.publishFaceDetectionTx(ctx, tx, node.CurrentVersionID, fakeHash("b1"), document.FaceDetection{Faces: []document.FaceObservation{{Box: document.FaceBox{Width: .2, Height: .3}}}}, time.Now())
+			return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+				return s.PublishFaceDetectionTx(ctx, tx, node.CurrentVersionID, fakeHash("b1"), document.FaceDetection{Faces: []document.FaceObservation{{Box: document.FaceBox{Width: .2, Height: .3}}}}, time.Now())
 			})
 		}},
 		{"caption edit", func() error {
-			_, err := editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: asset.Files[0].Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("River")}}})
+			_, err := editPhotoAuthored(ctx, s, []photostore.PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: asset.Files[0].Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("River")}}})
 			return err
 		}},
 		{"node rename", func() error {
-			_, _, err := s.Move(ctx, node.ID, s.RootID(), "renamed.jpg", UnconditionalRev)
+			_, _, err := s.Move(ctx, node.ID, s.RootID(), "renamed.jpg", corestore.UnconditionalRev)
 			return err
 		}},
 		{"keyword create", func() error { _, err := s.CreateTag(ctx, "Harbor"); return err }},
@@ -163,7 +167,7 @@ func TestPhotoEventsSignalWhatPhotosRead(t *testing.T) {
 			return err
 		}},
 		{"sidecar text", func() error {
-			return s.RecordExtraction(ctx, ExtractionResult{BlobHash: sidecar.BlobHash, Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: "River"})
+			return s.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: sidecar.BlobHash, Extractor: "synthetic", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "River"})
 		}},
 		// A document build moves the shared search generation, which changes which photos a text query matches.
 		{"unrelated rendition head move", func() error {
@@ -197,8 +201,8 @@ func TestPhotoEventsIgnoreBookkeeping(t *testing.T) {
 	events := watchPhotoChanges(t, s)
 	for name, write := range map[string]func(){
 		"empty face scan": func() {
-			require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-				return s.publishFaceDetectionTx(t.Context(), tx, node.CurrentVersionID, fakeHash("b1"), document.FaceDetection{}, now)
+			require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+				return s.PublishFaceDetectionTx(t.Context(), tx, node.CurrentVersionID, fakeHash("b1"), document.FaceDetection{}, now)
 			}))
 		},
 		"queue tick": func() {

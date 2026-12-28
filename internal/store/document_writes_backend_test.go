@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/kit/pack"
 )
@@ -28,8 +30,8 @@ func checkDocumentWrites(t *testing.T, openStore func(*testing.T) *Store) {
 			}
 			photo := mustFile(t, s, s.RootID(), "photo.jpg", fakeHash("a3"), 4, "image/jpeg")
 			// Exercise cursors beyond PostgreSQL's int4 range with a real file.
-			mustExec(t, s.db, `INSERT INTO vault_changes(seq,kind,node_id,node_revision) VALUES(2147483648,'processed',$1,$2)`, photo.ID, photo.Revision)
-			mustExec(t, s.db, `DELETE FROM vault_changes WHERE seq=1`)
+			mustExec(t, s.DB, `INSERT INTO vault_changes(seq,kind,node_id,node_revision) VALUES(2147483648,'processed',$1,$2)`, photo.ID, photo.Revision)
+			mustExec(t, s.DB, `DELETE FROM vault_changes WHERE seq=1`)
 			_, before, err := s.VaultChanges(ctx, "", 500)
 			require.NoError(t, err)
 			dir, path, err := s.MkdirPath(ctx, "/Documents")
@@ -43,11 +45,11 @@ func checkDocumentWrites(t *testing.T, openStore func(*testing.T) *Store) {
 			receipt, err := s.CreateFileWithReceipt(ctx, nested.ID, "note.txt", fakeHash("a1"), 4, "text/plain")
 			require.NoError(t, err)
 			original := receipt.Node
-			require.Equal(t, PhysicalContent{Kind: "loose", Encoding: "raw", LogicalBytes: 4, StoredBytes: 4, PackEligible: true}, receipt.Physical)
+			require.Equal(t, corestore.PhysicalContent{Kind: "loose", Encoding: "raw", LogicalBytes: 4, StoredBytes: 4, PackEligible: true}, receipt.Physical)
 			_, err = s.CreateFile(ctx, nested.ID, "note.txt", fakeHash("b1"), 5, "text/plain")
-			require.ErrorIs(t, err, ErrExists)
+			require.ErrorIs(t, err, corestore.ErrExists)
 			var rejectedBlobs int
-			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM blobs WHERE hash=$1`, fakeHash("b1")).Scan(&rejectedBlobs))
+			require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM blobs WHERE hash=$1`, fakeHash("b1")).Scan(&rejectedBlobs))
 			require.Zero(t, rejectedBlobs)
 			next := mustDir(t, s, nested.ID, "Next")
 			require.Equal(t, original.ID+1, next.ID, "failed insertion must not consume an audit node ID")
@@ -59,7 +61,7 @@ func checkDocumentWrites(t *testing.T, openStore func(*testing.T) *Store) {
 			require.Equal(t, original.ID, replaced.Node.ID)
 			require.Equal(t, int64(2), replaced.Node.Revision)
 			_, err = s.ReplaceContentWithReceipt(ctx, original.ID, original.Revision, fakeHash("b2"), 12, "text/plain")
-			require.ErrorIs(t, err, ErrStaleRevision)
+			require.ErrorIs(t, err, corestore.ErrStaleRevision)
 			reverted, version, _, err := s.RevertContent(ctx, original.ID, replaced.Node.Revision, original.CurrentVersionID)
 			require.NoError(t, err)
 			require.Equal(t, original.BlobHash, reverted.BlobHash)
@@ -72,7 +74,7 @@ func checkDocumentWrites(t *testing.T, openStore func(*testing.T) *Store) {
 			require.Equal(t, "/Documents/final.txt", path)
 			require.Equal(t, int64(4), moved.Revision)
 			_, _, err = s.Move(ctx, moved.ID, nested.ID, "Next", moved.Revision)
-			require.ErrorIs(t, err, ErrExists)
+			require.ErrorIs(t, err, corestore.ErrExists)
 			unchanged := mustNode(t, s, moved.ID)
 			require.Equal(t, moved, unchanged)
 			directory := mustNode(t, s, dir.ID)
@@ -85,12 +87,12 @@ func checkDocumentWrites(t *testing.T, openStore func(*testing.T) *Store) {
 			require.Equal(t, 3, total)
 			require.Len(t, history, 3)
 			var eligible, queued int
-			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM text_searchable_versions`).Scan(&eligible))
-			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM text_extraction_queue`).Scan(&queued))
+			require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM text_searchable_versions`).Scan(&eligible))
+			require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM text_extraction_queue`).Scan(&queued))
 			require.Equal(t, 3, eligible)
 			require.Equal(t, 2, queued)
 			var enrolled int
-			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM photo_files WHERE node_id=$1`, photo.ID).Scan(&enrolled))
+			require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM photo_files WHERE node_id=$1`, photo.ID).Scan(&enrolled))
 			if audited {
 				require.Zero(t, enrolled)
 			} else {
@@ -101,8 +103,8 @@ func checkDocumentWrites(t *testing.T, openStore func(*testing.T) *Store) {
 				kinds = append(kinds, change.Kind)
 			}
 			require.Equal(t, []string{"created", "created", "created", "created", "version_added", "version_added"}, kinds)
-			require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-				high, err := s.auditNodeSequence(ctx, tx)
+			require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+				high, err := s.AuditNodeSequence(ctx, tx)
 				if err != nil {
 					return err
 				}
@@ -119,11 +121,11 @@ func checkDocumentNegativeSizePostgres(t *testing.T) {
 	ctx := t.Context()
 	// An otherwise valid compressed receipt must not hide an invalid logical
 	// size. The omitted receipt must reject it too, before synthesizing raw bytes.
-	for _, physical := range [][]BlobPhysical{nil, {{Encoding: "zstd", StoredBytes: 4, PackEligible: true}}} {
+	for _, physical := range [][]corestore.BlobPhysical{nil, {{Encoding: "zstd", StoredBytes: 4, PackEligible: true}}} {
 		_, err := s.CreateFile(ctx, s.RootID(), "invalid.txt", fakeHash("f1"), -1, "text/plain", physical...)
 		require.ErrorContains(t, err, "content size must not be negative")
 		var retained int
-		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT
 			(SELECT count(*) FROM nodes WHERE parent_id IS NOT NULL) +
 			(SELECT count(*) FROM blobs) +
 			(SELECT count(*) FROM content_versions) +
@@ -148,11 +150,11 @@ func checkDocumentPhotoMaintenancePostgres(t *testing.T) {
 	target := openPostgresStore(t, owner, login)
 	tables := append(append([]string{}, postgresEnrollmentCatalogs...), "blob_locations", "blob_packs", "blob_pack_entries", "photo_source_claims", "photo_timeline")
 	copyStoreCatalogFixture(t, source, setup, tables)
-	target.primaryStoreID = source.primaryStoreID
+	target.PrimaryStoreID = source.PrimaryStoreID
 	type projection struct{ Path, Mtime, Folder, Sort, Day, Modified, TimelineFolder string }
 	read := func(s *Store) projection {
 		var p projection
-		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COALESCE(c.original_path,''), COALESCE(c.original_mtime,''), COALESCE(c.folder_key,''), COALESCE(t.sort_key,''), COALESCE(t.day,''), COALESCE(t.modified_time,''), COALESCE(t.folder_key,'') FROM photo_files f LEFT JOIN photo_source_claims c ON c.file_id=f.file_id LEFT JOIN photo_timeline t ON t.file_id=f.file_id WHERE f.node_id=$1`, node.ID).Scan(&p.Path, &p.Mtime, &p.Folder, &p.Sort, &p.Day, &p.Modified, &p.TimelineFolder))
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COALESCE(c.original_path,''), COALESCE(c.original_mtime,''), COALESCE(c.folder_key,''), COALESCE(t.sort_key,''), COALESCE(t.day,''), COALESCE(t.modified_time,''), COALESCE(t.folder_key,'') FROM photo_files f LEFT JOIN photo_source_claims c ON c.file_id=f.file_id LEFT JOIN photo_timeline t ON t.file_id=f.file_id WHERE f.node_id=$1`, node.ID).Scan(&p.Path, &p.Mtime, &p.Folder, &p.Sort, &p.Day, &p.Modified, &p.TimelineFolder))
 		return p
 	}
 	original := read(source)
@@ -188,8 +190,8 @@ func checkDocumentSidecarWorkPostgres(t *testing.T) {
 	target := openPostgresStore(t, owner, login)
 	tables := append(append([]string{}, postgresEnrollmentCatalogs...), "blob_locations", "blob_packs", "blob_pack_entries", "photo_source_claims", "photo_timeline")
 	copyStoreCatalogFixture(t, source, setup, tables)
-	target.primaryStoreID = source.primaryStoreID
-	var sidecars [2]Node
+	target.PrimaryStoreID = source.PrimaryStoreID
+	var sidecars [2]corestore.Node
 	for i, s := range []*Store{source, target} {
 		var err error
 		sidecars[i] = mustFile(t, s, s.RootID(), "capture.cr2.xmp", fakeHash("e5"), 4, "application/rdf+xml")
@@ -197,7 +199,7 @@ func checkDocumentSidecarWorkPostgres(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEmpty(t, targets, "a new sibling sidecar must requeue a settled original")
 		var queued int
-		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM photo_xmp_unsettled WHERE asset_id=$1`, asset.ID).Scan(&queued))
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM photo_xmp_unsettled WHERE asset_id=$1`, asset.ID).Scan(&queued))
 		require.Equal(t, 1, queued)
 	}
 	// Moving the unowned sidecar away restores the saved occupancy token and
@@ -205,7 +207,7 @@ func checkDocumentSidecarWorkPostgres(t *testing.T) {
 	for i, s := range []*Store{source, target} {
 		mustMove(t, s, sidecars[i].ID, s.RootID(), "unpaired.xmp", sidecars[i].Revision)
 		var queued int
-		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM photo_xmp_unsettled WHERE asset_id=$1`, asset.ID).Scan(&queued))
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM photo_xmp_unsettled WHERE asset_id=$1`, asset.ID).Scan(&queued))
 		require.Zero(t, queued)
 	}
 	// Renaming the original changes its saved photo input even though none of
@@ -227,20 +229,20 @@ func checkDocumentTextSuppressionPostgres(t *testing.T) {
 	source := newTestStore(t)
 	hash := fakeHash("f2")
 	node := mustFile(t, source, source.RootID(), "purged.txt", hash, 4, "text/plain")
-	_, err := source.PurgeDerivatives(ctx, PurgeRequest{ContentVersionIDs: []string{node.CurrentVersionID}})
+	_, err := source.PurgeDerivatives(ctx, processingstore.PurgeRequest{ContentVersionIDs: []string{node.CurrentVersionID}})
 	require.NoError(t, err)
 	setup, owner, login := newTemplateDatabase(t)
 	target := openPostgresStore(t, owner, login)
 	tables := append(append([]string{}, postgresEnrollmentCatalogs...), "blob_locations")
 	copyStoreCatalogFixture(t, source, setup, tables)
-	target.primaryStoreID = source.primaryStoreID
+	target.PrimaryStoreID = source.PrimaryStoreID
 	// Purge isn't ported yet. Its real SQLite output supplies the retained
 	// suppression against which the shared scheduling query must operate.
-	require.NoError(t, target.withStorageTx(ctx, func(tx *sql.Tx) error {
-		return target.queueVersionTextTx(ctx, tx, node.CurrentVersionID, hash, "text/plain", 4)
+	require.NoError(t, target.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		return target.QueueVersionTextTx(ctx, tx, node.CurrentVersionID, hash, "text/plain", 4)
 	}))
 	var queued, searchable int
-	require.NoError(t, target.db.QueryRowContext(ctx, `SELECT
+	require.NoError(t, target.DB.QueryRowContext(ctx, `SELECT
 		(SELECT count(*) FROM text_extraction_queue),
 		(SELECT count(*) FROM text_searchable_versions)`).Scan(&queued, &searchable))
 	require.Zero(t, queued)
@@ -248,9 +250,9 @@ func checkDocumentTextSuppressionPostgres(t *testing.T) {
 	// Suppression belongs to the purged version, not all future uses of its bytes.
 	created := mustFile(t, target, target.RootID(), "new.txt", hash, 4, "text/plain")
 	var version, queuedHash string
-	require.NoError(t, target.db.QueryRowContext(ctx, `SELECT version_id FROM text_searchable_versions`).Scan(&version))
+	require.NoError(t, target.DB.QueryRowContext(ctx, `SELECT version_id FROM text_searchable_versions`).Scan(&version))
 	require.Equal(t, created.CurrentVersionID, version)
-	require.NoError(t, target.db.QueryRowContext(ctx, `SELECT blob_hash FROM text_extraction_queue`).Scan(&queuedHash))
+	require.NoError(t, target.DB.QueryRowContext(ctx, `SELECT blob_hash FROM text_extraction_queue`).Scan(&queuedHash))
 	require.Equal(t, hash, queuedHash)
 }
 
@@ -261,7 +263,7 @@ func checkDocumentBlobPromotionPostgres(t *testing.T) {
 	setup, owner, login := newTemplateDatabase(t)
 	s := openPostgresStore(t, owner, login)
 	hash := fakeHash("c1")
-	physical := BlobPhysical{Encoding: "zstd", StoredBytes: 4, PackEligible: true, Created: true, MD5: "11111111111111111111111111111111"}
+	physical := corestore.BlobPhysical{Encoding: "zstd", StoredBytes: 4, PackEligible: true, Created: true, MD5: "11111111111111111111111111111111"}
 	require.NoError(t, s.RecordBlob(ctx, hash, 20, physical))
 	for _, table := range []string{"rendition_blob_staging", "derivative_blob_purge_pending"} {
 		_, err := setup.ExecContext(ctx, "INSERT INTO documents."+table+"(blob_hash) VALUES($1)", hash)
@@ -270,11 +272,11 @@ func checkDocumentBlobPromotionPostgres(t *testing.T) {
 	receipt, err := s.CreateFileWithReceipt(ctx, s.RootID(), "promoted.txt", hash, 20, "text/plain", physical)
 	require.NoError(t, err)
 	require.Equal(t, physical.MD5, receipt.Node.MD5)
-	require.Equal(t, PhysicalContent{Kind: "loose", Encoding: "zstd", LogicalBytes: 20, StoredBytes: 4, PackEligible: true}, receipt.Physical)
+	require.Equal(t, corestore.PhysicalContent{Kind: "loose", Encoding: "zstd", LogicalBytes: 20, StoredBytes: 4, PackEligible: true}, receipt.Physical)
 	var pending int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM rendition_blob_staging)+(SELECT count(*) FROM derivative_blob_purge_pending)`).Scan(&pending))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM rendition_blob_staging)+(SELECT count(*) FROM derivative_blob_purge_pending)`).Scan(&pending))
 	require.Zero(t, pending, "a document reference cancels staged or pending derivative collection")
-	_, err = s.ConfirmContentWithReceipt(ctx, receipt.Node.ID, receipt.Node.Revision, hash, 20, "text/plain", BlobPhysical{Encoding: "raw", StoredBytes: 20, PackEligible: true})
+	_, err = s.ConfirmContentWithReceipt(ctx, receipt.Node.ID, receipt.Node.Revision, hash, 20, "text/plain", corestore.BlobPhysical{Encoding: "raw", StoredBytes: 20, PackEligible: true})
 	require.ErrorContains(t, err, "verified repair required")
 	preserved, err := s.PhysicalContent(ctx, hash)
 	require.NoError(t, err)
@@ -285,7 +287,7 @@ func checkDocumentBlobPromotionPostgres(t *testing.T) {
 	_, err = setup.ExecContext(ctx, `DELETE FROM documents.blob_locations WHERE blob_hash=$1`, hash)
 	require.NoError(t, err)
 	refused, _, _, err := s.RevertContent(ctx, receipt.Node.ID, replacement.Node.Revision, receipt.Node.CurrentVersionID)
-	require.ErrorIs(t, err, ErrPhysicalAuthorityMissing)
+	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 	require.Zero(t, refused.ID)
 	current := mustNode(t, s, receipt.Node.ID)
 	require.Equal(t, replacement.Node, current)
@@ -303,18 +305,18 @@ func checkDocumentReintroducedPackMappingsPostgres(t *testing.T) {
 	const secondary = "11111111-1111-4111-8111-111111111111"
 	packID := pack.NewPackID()
 	_, err := setup.ExecContext(ctx, `INSERT INTO documents.blob_stores(store_id,name,kind,role,lifecycle,binding,ownership_epoch,created_at)
-  VALUES($1,'archive','filesystem','secondary','active','synthetic','22222222-2222-4222-8222-222222222222',$2)`, secondary, nowRFC3339())
+  VALUES($1,'archive','filesystem','secondary','active','synthetic','22222222-2222-4222-8222-222222222222',$2)`, secondary, corestore.NowRFC3339())
 	require.NoError(t, err)
-	for _, storeID := range []string{s.primaryStoreID, secondary} {
-		_, err := setup.ExecContext(ctx, `INSERT INTO documents.blob_packs(store_id,pack_id,entry_count,stored_bytes,created_at) VALUES($1,$2,1,32,$3)`, storeID, packID, nowRFC3339())
+	for _, storeID := range []string{s.PrimaryStoreID, secondary} {
+		_, err := setup.ExecContext(ctx, `INSERT INTO documents.blob_packs(store_id,pack_id,entry_count,stored_bytes,created_at) VALUES($1,$2,1,32,$3)`, storeID, packID, corestore.NowRFC3339())
 		require.NoError(t, err)
 		_, err = setup.ExecContext(ctx, `INSERT INTO documents.blob_pack_entries(blob_hash,store_id,pack_id,pack_offset,stored_len,raw_len,flags,crc32c) VALUES($1,$2,$3,$4,3,3,0,0)`, hash, storeID, packID, pack.MinEntryOffset)
 		require.NoError(t, err)
 	}
 	mustFile(t, s, s.RootID(), "reintroduced.bin", hash, 3, "application/octet-stream")
-	for _, storeID := range []string{s.primaryStoreID, secondary} {
+	for _, storeID := range []string{s.PrimaryStoreID, secondary} {
 		var entries, stored, raw, maxStored, maxRaw int64
-		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT live_entries,live_stored_bytes,live_raw_bytes,max_live_stored_len,max_live_raw_len FROM blob_packs WHERE store_id=$1`, storeID).Scan(&entries, &stored, &raw, &maxStored, &maxRaw))
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT live_entries,live_stored_bytes,live_raw_bytes,max_live_stored_len,max_live_raw_len FROM blob_packs WHERE store_id=$1`, storeID).Scan(&entries, &stored, &raw, &maxStored, &maxRaw))
 		expected := []int64{0, 0, 0, 0, 0}
 		if storeID == secondary {
 			expected = []int64{1, 3, 3, 3, 3}
@@ -322,6 +324,6 @@ func checkDocumentReintroducedPackMappingsPostgres(t *testing.T) {
 		require.Equal(t, expected, []int64{entries, stored, raw, maxStored, maxRaw})
 	}
 	var mappedStore string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT store_id FROM blob_pack_entries WHERE blob_hash=$1`, hash).Scan(&mappedStore))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT store_id FROM blob_pack_entries WHERE blob_hash=$1`, hash).Scan(&mappedStore))
 	require.Equal(t, secondary, mappedStore)
 }

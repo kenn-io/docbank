@@ -15,6 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func checkRenditionJobsDeduplicateSharedBuildAndFenceLeaseTheft(t *testing.T, open func(*testing.T) *Store) {
@@ -38,17 +41,17 @@ func checkRenditionJobsDeduplicateSharedBuildAndFenceLeaseTheft(t *testing.T, op
 	assert.Equal(t, int64(1), firstClaim.Epoch)
 
 	_, err := s.ClaimRenditionJob(t.Context(), first.ID, "worker-a", now.Add(time.Second), time.Minute, nil)
-	require.ErrorIs(t, err, ErrRenditionJobLeaseHeld)
+	require.ErrorIs(t, err, processingstore.ErrRenditionJobLeaseHeld)
 	_, err = s.ClaimRenditionJob(t.Context(), first.ID, "worker-b", now.Add(time.Second), time.Minute, nil)
-	require.ErrorIs(t, err, ErrRenditionJobLeaseHeld)
+	require.ErrorIs(t, err, processingstore.ErrRenditionJobLeaseHeld)
 
 	secondClaim, err := s.ClaimRenditionJob(t.Context(), first.ID, "worker-b", now.Add(2*time.Minute), time.Minute, nil)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), secondClaim.Epoch)
 	require.ErrorIs(t,
-		s.MarkRenditionJobRetry(t.Context(), firstClaim, RenditionFailureTransient,
+		s.MarkRenditionJobRetry(t.Context(), firstClaim, processingstore.RenditionFailureTransient,
 			now.Add(3*time.Minute), now.Add(4*time.Minute)),
-		ErrRenditionJobFenced,
+		processingstore.ErrRenditionJobFenced,
 	)
 }
 
@@ -66,12 +69,12 @@ func rejectReplacedWaiter(t *testing.T, s *Store, versionID string) (waiterID st
 	claim, now := claimRendition(t, s, job.ID, "worker:replacement-consent")
 	_, err := s.BeginRenditionProvider(t.Context(), claim, waiter.ID,
 		now.Add(time.Second), renditionJobTestSnapshot(request))
-	require.ErrorIs(t, err, ErrRenditionJobWaiterReselected)
-	requireWaiterRejected(t, s, waiter.ID, RenditionFailureConsent)
+	require.ErrorIs(t, err, processingstore.ErrRenditionJobWaiterReselected)
+	requireWaiterRejected(t, s, waiter.ID, processingstore.RenditionFailureConsent)
 	return waiter.ID
 }
 
-func requireWaiterRejected(t *testing.T, s *Store, waiterID string, code RenditionFailureCode) {
+func requireWaiterRejected(t *testing.T, s *Store, waiterID string, code processingstore.RenditionFailureCode) {
 	t.Helper()
 	waiter, err := s.RenditionJobWaiterByID(t.Context(), waiterID)
 	require.NoError(t, err)
@@ -93,7 +96,7 @@ func TestRenditionJobWaiterRejectedRestoresFromBackup(t *testing.T) {
 
 	backup := exportMetadata(t, s)
 	require.Contains(t, string(backup), `"failure_code":"consent"`)
-	requireWaiterRejected(t, restoreMetadata(t, backup), waiterID, RenditionFailureConsent)
+	requireWaiterRejected(t, restoreMetadata(t, backup), waiterID, processingstore.RenditionFailureConsent)
 }
 
 func checkRenditionJobsSeparateDifferentExecutionIdentities(t *testing.T, open func(*testing.T) *Store) {
@@ -155,16 +158,16 @@ func checkEnqueueRenditionJobRefusesUnfinishedJobAfterProfileChange(t *testing.T
 	moved.ExecutionIdentity.Authorization.CapabilityRecordChecksum = moved.ExecutionIdentity.Upload.CapabilityRecordChecksum
 
 	_, _, err := s.EnqueueRenditionJob(t.Context(), moved)
-	require.ErrorIs(t, err, ErrRenditionJobUnfinished)
+	require.ErrorIs(t, err, processingstore.ErrRenditionJobUnfinished)
 	job, _ := queueRendition(t, s, request)
 	assert.Equal(t, first.ID, job.ID)
 
-	doclingProfile := func(withEmbedding bool) ProcessingProfileRecord {
+	doclingProfile := func(withEmbedding bool) processingstore.ProcessingProfileRecord {
 		return catalogProcessingProfileWith(t, withEmbedding, func(profile *document.ProcessingProfileV1) {
 			profile.Rendition.Descriptor.ID = document.DoclingProviderID
 		})
 	}
-	doclingAudio := func(profile ProcessingProfileRecord, capability string) RenditionJobRequest {
+	doclingAudio := func(profile processingstore.ProcessingProfileRecord, capability string) processingstore.RenditionJobRequest {
 		req := renditionJobTestRequest(versions[0], profile)
 		req.ExecutionIdentity.Upload.MediaFamily, req.ExecutionIdentity.Upload.MediaType = "audio", "audio/mpeg"
 		req.ExecutionIdentity.Authorization.MediaFamily, req.ExecutionIdentity.Authorization.MediaType = "audio", "audio/mpeg"
@@ -179,7 +182,7 @@ func checkEnqueueRenditionJobRefusesUnfinishedJobAfterProfileChange(t *testing.T
 	queuedRecording, _ := queueRendition(t, s, recording)
 	movedRecording := doclingAudio(doclingProfile(true), "moved-docling-capability")
 	_, _, err = s.EnqueueRenditionJob(t.Context(), movedRecording)
-	require.ErrorIs(t, err, ErrRenditionJobUnfinished)
+	require.ErrorIs(t, err, processingstore.ErrRenditionJobUnfinished)
 	sameRecording, _ := queueRendition(t, s, recording)
 	assert.Equal(t, queuedRecording.ID, sameRecording.ID)
 }
@@ -194,7 +197,7 @@ func checkEnqueueRenditionJobRefusesReopenWhileAnotherProfileIsUnfinished(t *tes
 	request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
 	failed, _ := queueRendition(t, s, request)
 	claim, now := claimRendition(t, s, failed.ID, "worker:first-profile")
-	require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, RenditionFailureConsent, now.Add(time.Second)))
+	require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, processingstore.RenditionFailureConsent, now.Add(time.Second)))
 	moved := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, true))
 	moved.ExecutionIdentity.Upload.CapabilityRecordChecksum = testSHA256([]byte("moved-capability"))
 	moved.ExecutionIdentity.Authorization.CapabilityRecordChecksum = moved.ExecutionIdentity.Upload.CapabilityRecordChecksum
@@ -204,7 +207,7 @@ func checkEnqueueRenditionJobRefusesReopenWhileAnotherProfileIsUnfinished(t *tes
 	require.NoError(t, s.CheckpointRenditionProvider(t.Context(), claim, "provider-issued-handle", now.Add(2*time.Second)))
 
 	_, _, err := s.EnqueueRenditionJob(t.Context(), request)
-	require.ErrorIs(t, err, ErrRenditionJobUnfinished)
+	require.ErrorIs(t, err, processingstore.ErrRenditionJobUnfinished)
 }
 
 func checkRenditionJobsUseCapturedPolicyToSeparateRetentionOutputs(t *testing.T, open func(*testing.T) *Store) {
@@ -369,9 +372,9 @@ func checkEnqueueRenditionJobReusesAndRootsExistingSharedBuild(t *testing.T, ope
 	request := renditionJobTestRequest(versions[0], profile)
 	_, executionFingerprint, err := document.CanonicalRenditionExecutionIdentityV1(request.ExecutionIdentity)
 	require.NoError(t, err)
-	jobID := renditionSharedBuildID(
+	jobID := processingstore.RenditionSharedBuildID(
 		s.VaultID(), catalogSourceHash, profile.RenditionRequestFingerprint,
-		profile.EvidenceLexicalFingerprint, digestCatalogJSON(request.CapturedArtifactPolicy), executionFingerprint,
+		profile.EvidenceLexicalFingerprint, processingstore.DigestCatalogJSON(request.CapturedArtifactPolicy), executionFingerprint,
 	)
 	build := catalogRenditionBuild(s, profile)
 	build.ID = jobID
@@ -379,7 +382,7 @@ func checkEnqueueRenditionJobReusesAndRootsExistingSharedBuild(t *testing.T, ope
 
 	job, _ := queueRendition(t, s, request)
 	assert.Equal(t, jobID, job.ID)
-	assert.Equal(t, RenditionPhaseBuildStaged, job.Phase)
+	assert.Equal(t, processingstore.RenditionPhaseBuildStaged, job.Phase)
 	plan, err := s.DerivativeGCPlan(t.Context())
 	require.NoError(t, err)
 	assert.Empty(t, plan.Builds, "a queued build-reuse job must root its immutable input")
@@ -393,7 +396,7 @@ func checkEnqueueRenditionJobReusesAndRootsExistingSharedBuild(t *testing.T, ope
 	moved.ExecutionIdentity.Authorization.CapabilityRecordChecksum = moved.ExecutionIdentity.Upload.CapabilityRecordChecksum
 	reused, _ := queueRendition(t, s, moved)
 	require.Equal(t, jobID, reused.ID, "an embedding-only change must retain the existing rendition build")
-	require.Equal(t, RenditionPhaseBuildStaged, reused.Phase)
+	require.Equal(t, processingstore.RenditionPhaseBuildStaged, reused.Phase)
 	different := renditionJobTestRequest(versions[0], catalogProcessingProfileWith(t, true, func(p *document.ProcessingProfileV1) {
 		p.Rendition.UploadOptionsFingerprint = testSHA256([]byte("different-extractor-options"))
 	}))
@@ -433,22 +436,22 @@ func checkEnqueueCompletedRenditionJobRestoresSupersededHeadWithoutProviderEgres
 			replacementGeneration, err := s.StageLexicalGeneration(
 				t.Context(), testSHA256([]byte("superseding-same-version-generation")))
 			require.NoError(t, err)
-			replacementAttachment := RenditionAttachmentRecord{
-				ID:      renditionScopedID("attachment", replacement.ID, versions[0], profile.Fingerprint),
+			replacementAttachment := processingstore.RenditionAttachmentRecord{
+				ID:      processingstore.RenditionScopedID("attachment", replacement.ID, versions[0], profile.Fingerprint),
 				VaultID: s.VaultID(), ContentVersionID: versions[0], BuildID: replacement.ID,
-				Profile: profile, AttachedAt: now.Add(5 * time.Second).Format(timestampLayout),
+				Profile: profile, AttachedAt: now.Add(5 * time.Second).Format(corestore.TimestampLayout),
 			}
 			require.NoError(t, s.PublishRenditionAndLexicalHeads(
-				t.Context(), replacementAttachment, RenditionHeadRecord{
+				t.Context(), replacementAttachment, corestore.RenditionHeadRecord{
 					ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
 					AttachmentID: replacementAttachment.ID,
-					PublishedAt:  now.Add(5 * time.Second).Format(timestampLayout),
+					PublishedAt:  now.Add(5 * time.Second).Format(corestore.TimestampLayout),
 				}, replacementGeneration.ID))
 
 			request.Authorization.Principal = test.principal
 			requeued, _ := queueRendition(t, s, request)
-			assert.Equal(t, RenditionJobQueued, requeued.State)
-			assert.Equal(t, RenditionPhaseBuildStaged, requeued.Phase)
+			assert.Equal(t, processingstore.RenditionJobQueued, requeued.State)
+			assert.Equal(t, processingstore.RenditionPhaseBuildStaged, requeued.Phase)
 			republishClaim, err := s.ClaimRenditionJob(
 				t.Context(), job.ID, "worker:head-reconciliation", now.Add(6*time.Second), time.Minute, nil)
 			require.NoError(t, err)
@@ -462,7 +465,7 @@ func checkEnqueueCompletedRenditionJobRestoresSupersededHeadWithoutProviderEgres
 			require.NoError(t, err)
 			assert.Equal(t, job.ID, active.Build.ID)
 			var providerStarted bool
-			require.NoError(t, s.db.QueryRowContext(t.Context(),
+			require.NoError(t, s.DB.QueryRowContext(t.Context(),
 				`SELECT provider_started FROM rendition_jobs WHERE job_id=$1`, job.ID,
 			).Scan(&providerStarted))
 			assert.False(t, providerStarted,
@@ -480,27 +483,27 @@ func checkPurgeDerivativesCancelsQueuedRenditionJobAndSuppressesReenqueue(t *tes
 	request := renditionJobTestRequest(versions[0], profile)
 	job, _ := queueRendition(t, s, request)
 
-	_, err := s.PurgeDerivatives(t.Context(), PurgeRequest{
+	_, err := s.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{
 		ContentVersionIDs: []string{versions[0]},
 	})
 	require.NoError(t, err)
 	_, err = s.RenditionJobByID(t.Context(), job.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, _, err = s.EnqueueRenditionJob(t.Context(), request)
-	require.ErrorIs(t, err, ErrRenditionJobStaleAuthority)
+	require.ErrorIs(t, err, processingstore.ErrRenditionJobStaleAuthority)
 }
 
 func TestEnqueueRenditionJobRequiresCompleteConsentClasses(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name    string
-		narrow  func(*ProviderOperationAuthorizationRequest)
+		narrow  func(*processingstore.ProviderOperationAuthorizationRequest)
 		message string
 	}{
-		{"every retained artifact class", func(authorization *ProviderOperationAuthorizationRequest) {
+		{"every retained artifact class", func(authorization *processingstore.ProviderOperationAuthorizationRequest) {
 			authorization.RetainedArtifactClasses = []string{"normalized_evidence"}
 		}, "retained artifact classes"},
-		{"original source input", func(authorization *ProviderOperationAuthorizationRequest) {
+		{"original source input", func(authorization *processingstore.ProviderOperationAuthorizationRequest) {
 			authorization.InputClasses = []string{"derived_upload"}
 		}, "input classes"},
 	} {
@@ -520,23 +523,23 @@ func checkEnqueueRenditionJobRejectsNewWaiterForTerminalBuild(t *testing.T, open
 	t.Parallel()
 	for _, test := range []struct {
 		name      string
-		finish    func(*Store, RenditionJobClaim, time.Time) error
+		finish    func(*Store, processingstore.RenditionJobClaim, time.Time) error
 		wantErr   error
-		wantState RenditionJobState
+		wantState processingstore.RenditionJobState
 	}{
 		{
 			name: "operator required",
-			finish: func(s *Store, claim RenditionJobClaim, at time.Time) error {
+			finish: func(s *Store, claim processingstore.RenditionJobClaim, at time.Time) error {
 				return s.MarkRenditionJobOperatorRequired(t.Context(), claim, at)
 			},
-			wantErr: ErrRenditionJobOperatorRequired, wantState: RenditionJobOperatorRequired,
+			wantErr: processingstore.ErrRenditionJobOperatorRequired, wantState: processingstore.RenditionJobOperatorRequired,
 		},
 		{
 			name: "failed",
-			finish: func(s *Store, claim RenditionJobClaim, at time.Time) error {
-				return s.MarkRenditionJobFailed(t.Context(), claim, RenditionFailureTerminal, at)
+			finish: func(s *Store, claim processingstore.RenditionJobClaim, at time.Time) error {
+				return s.MarkRenditionJobFailed(t.Context(), claim, processingstore.RenditionFailureTerminal, at)
 			},
-			wantErr: ErrRenditionJobTerminal, wantState: RenditionJobFailed,
+			wantErr: processingstore.ErrRenditionJobTerminal, wantState: processingstore.RenditionJobFailed,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -576,18 +579,18 @@ func checkEnqueueRenditionJobReopensFailedScannedPDF(t *testing.T, open func(*te
 	job, waiter := queueRendition(t, s, request)
 	claim, now := claimRendition(t, s, job.ID, "worker-a")
 	beginRendition(t, s, claim, waiter.ID, request, now)
-	require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, RenditionFailureTerminal, now.Add(time.Second)))
+	require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, processingstore.RenditionFailureTerminal, now.Add(time.Second)))
 	_, _, err := s.EnqueueRenditionJob(t.Context(), request)
-	require.ErrorIs(t, err, ErrRenditionJobTerminal, "only a person's start reopens a failed job")
+	require.ErrorIs(t, err, processingstore.ErrRenditionJobTerminal, "only a person's start reopens a failed job")
 	request.ExplicitStart = true
 	reopened, _, err := s.EnqueueRenditionJob(t.Context(), request)
 	require.NoError(t, err)
-	assert.Equal(t, RenditionJobQueued, reopened.State)
-	assert.Equal(t, RenditionPhaseQueued, reopened.Phase)
+	assert.Equal(t, processingstore.RenditionJobQueued, reopened.State)
+	assert.Equal(t, processingstore.RenditionPhaseQueued, reopened.Phase)
 	assert.Zero(t, reopened.ProviderAttempts)
 	assert.Empty(t, reopened.FailureCode)
 	var explicit int
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT COUNT(*) FROM photo_description_explicit_waiters`).Scan(&explicit))
 	assert.Zero(t, explicit, "a scanned PDF is not a photo description")
 }
@@ -600,7 +603,7 @@ func checkEnqueueRenditionJobRejectsUnauthorizedWaiter(t *testing.T, open func(*
 	request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
 
 	_, _, err := s.EnqueueRenditionJob(t.Context(), request)
-	require.ErrorIs(t, err, ErrProcessingConsentRequired)
+	require.ErrorIs(t, err, processingstore.ErrProcessingConsentRequired)
 }
 
 func checkRenditionJobWorkChoosesAnAuthorizedWaiter(t *testing.T, open func(*testing.T) *Store) {
@@ -635,7 +638,7 @@ func TestRenditionJobWorkRejectsNonOriginalWaiterAuthority(t *testing.T) {
 	profile := catalogProcessingProfile(t, false)
 	request := renditionJobTestRequest(versions[0], profile)
 	job, waiter := queueRendition(t, s, request)
-	authority, err := normalizeConsentAuthority(ProviderOperationAuthorizationRequest{
+	authority, err := processingstore.NormalizeConsentAuthority(processingstore.ProviderOperationAuthorizationRequest{
 		Principal: request.Authorization.Principal, Scope: request.Authorization.Scope,
 		ProfileFingerprint:      request.Authorization.ProfileFingerprint,
 		DisclosureFingerprint:   request.Authorization.DisclosureFingerprint,
@@ -643,12 +646,12 @@ func TestRenditionJobWorkRejectsNonOriginalWaiterAuthority(t *testing.T) {
 		RetainedArtifactClasses: request.Authorization.RetainedArtifactClasses,
 	})
 	require.NoError(t, err)
-	mustExec(t, s.db, `UPDATE rendition_job_waiters SET input_classes_json=? WHERE waiter_id=?`,
-		authority.inputsJSON, waiter.ID)
+	mustExec(t, s.DB, `UPDATE rendition_job_waiters SET input_classes_json=? WHERE waiter_id=?`,
+		authority.InputsJSON, waiter.ID)
 	claim, now := claimRendition(t, s, job.ID, "worker-a")
 
 	_, err = s.RenditionJobWorkByClaim(t.Context(), claim, now.Add(time.Second))
-	require.ErrorIs(t, err, ErrRenditionJobStaleAuthority)
+	require.ErrorIs(t, err, processingstore.ErrRenditionJobStaleAuthority)
 }
 
 func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*testing.T) *Store, startupRecovery bool) {
@@ -714,7 +717,7 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 				if test.restart {
 					return
 				}
-				require.ErrorIs(t, s.RequeueRenditionJob(t.Context(), claim, retryAt), ErrRenditionJobFenced)
+				require.ErrorIs(t, s.RequeueRenditionJob(t.Context(), claim, retryAt), processingstore.ErrRenditionJobFenced)
 				require.NoError(t, s.RequeueRenditionJob(t.Context(), reclaimed, retryAt))
 				fresh, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker-c", retryAt, time.Minute, nil)
 				require.NoError(t, err)
@@ -727,7 +730,7 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 			}
 			if test.provider != "" {
 				require.NoError(t, err)
-				require.Equal(t, RenditionPhaseQueued, reclaimed.Phase)
+				require.Equal(t, processingstore.RenditionPhaseQueued, reclaimed.Phase)
 				require.Empty(t, reclaimed.ResumeHandle)
 				work, err := s.RenditionJobWorkByClaim(t.Context(), reclaimed, retryAt)
 				require.NoError(t, err)
@@ -739,11 +742,11 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 				require.Equal(t, 2, current.ProviderAttempts)
 				return
 			}
-			require.ErrorIs(t, err, ErrRenditionJobOperatorRequired)
+			require.ErrorIs(t, err, processingstore.ErrRenditionJobOperatorRequired)
 			current, readErr := s.RenditionJobByID(t.Context(), job.ID)
 			require.NoError(t, readErr)
-			assert.Equal(t, RenditionJobOperatorRequired, current.State)
-			assert.Equal(t, RenditionFailureAmbiguous, current.FailureCode)
+			assert.Equal(t, processingstore.RenditionJobOperatorRequired, current.State)
+			assert.Equal(t, processingstore.RenditionFailureAmbiguous, current.FailureCode)
 		})
 	}
 }
@@ -767,12 +770,12 @@ func TestRenditionJobsRestartAfterThirdOCRAttempt(t *testing.T) {
 			job, waiter := queueRendition(t, s, request)
 			claim, now := claimRendition(t, s, job.ID, "worker-a")
 			beginRendition(t, s, claim, waiter.ID, request, now)
-			mustExec(t, s.db, `UPDATE rendition_jobs SET provider_attempts=3 WHERE job_id=?`, job.ID)
+			mustExec(t, s.DB, `UPDATE rendition_jobs SET provider_attempts=3 WHERE job_id=?`, job.ID)
 
 			restart := now.Add(2 * time.Second)
 			require.NoError(t, s.ExpireInterruptedRenditionLeases(t.Context(), restart))
 			_, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker-b", restart, time.Minute, nil)
-			require.ErrorIs(t, err, ErrRenditionJobOperatorRequired)
+			require.ErrorIs(t, err, processingstore.ErrRenditionJobOperatorRequired)
 		})
 	}
 }
@@ -785,15 +788,15 @@ func TestRenditionJobsQuarantineProviderStartedWorkInQueuedPhase(t *testing.T) {
 	job, waiter := queueRendition(t, s, request)
 	claim, now := claimRendition(t, s, job.ID, "worker-a")
 	beginRendition(t, s, claim, waiter.ID, request, now)
-	mustExec(t, s.db, `UPDATE rendition_jobs SET phase='queued' WHERE job_id=?`, job.ID)
+	mustExec(t, s.DB, `UPDATE rendition_jobs SET phase='queued' WHERE job_id=?`, job.ID)
 
 	_, err := s.ClaimRenditionJob(
 		t.Context(), job.ID, "worker-b", now.Add(2*time.Minute), time.Minute, nil)
-	require.ErrorIs(t, err, ErrRenditionJobOperatorRequired)
+	require.ErrorIs(t, err, processingstore.ErrRenditionJobOperatorRequired)
 	current, err := s.RenditionJobByID(t.Context(), job.ID)
 	require.NoError(t, err)
-	assert.Equal(t, RenditionJobOperatorRequired, current.State)
-	assert.Equal(t, RenditionFailureAmbiguous, current.FailureCode)
+	assert.Equal(t, processingstore.RenditionJobOperatorRequired, current.State)
+	assert.Equal(t, processingstore.RenditionFailureAmbiguous, current.FailureCode)
 }
 
 func TestRenditionJobMetadataRoundTripPreservesAmbiguousFenceAndRequiresFreshConsent(t *testing.T) {
@@ -812,49 +815,49 @@ func TestRenditionJobMetadataRoundTripPreservesAmbiguousFenceAndRequiresFreshCon
 	restored := restoreMetadata(t, first)
 	restoredJob, err := restored.RenditionJobByID(t.Context(), job.ID)
 	require.NoError(t, err)
-	assert.Equal(t, RenditionJobOperatorRequired, restoredJob.State)
-	assert.Equal(t, RenditionFailureAmbiguous, restoredJob.FailureCode)
+	assert.Equal(t, processingstore.RenditionJobOperatorRequired, restoredJob.State)
+	assert.Equal(t, processingstore.RenditionFailureAmbiguous, restoredJob.FailureCode)
 
 	_, _, err = restored.EnqueueRenditionJob(t.Context(), request)
-	require.ErrorIs(t, err, ErrProcessingConsentRequired,
+	require.ErrorIs(t, err, processingstore.ErrProcessingConsentRequired,
 		"restored consent belongs to the old processing incarnation")
 	grantRenditionJobConsent(t, restored, request)
 	_, _, err = restored.EnqueueRenditionJob(t.Context(), request)
-	require.ErrorIs(t, err, ErrRenditionJobOperatorRequired,
+	require.ErrorIs(t, err, processingstore.ErrRenditionJobOperatorRequired,
 		"fresh consent must not join or restart an ambiguous tombstone")
 }
 
 func TestRenditionJobMetadataRestoreRejectsTamperedAuthority(t *testing.T) {
 	t.Parallel()
-	type advanceFunc func(*testing.T, *Store, string, string, RenditionJobRequest)
-	queued := func(*testing.T, *Store, string, string, RenditionJobRequest) {}
-	started := func(t *testing.T, s *Store, jobID, waiterID string, request RenditionJobRequest) {
+	type advanceFunc func(*testing.T, *Store, string, string, processingstore.RenditionJobRequest)
+	queued := func(*testing.T, *Store, string, string, processingstore.RenditionJobRequest) {}
+	started := func(t *testing.T, s *Store, jobID, waiterID string, request processingstore.RenditionJobRequest) {
 		t.Helper()
 
 		claim, now := claimRendition(t, s, jobID, "worker:tampered-backup")
 		beginRendition(t, s, claim, waiterID, request, now)
 	}
-	quarantined := func(t *testing.T, s *Store, jobID, waiterID string, request RenditionJobRequest) {
+	quarantined := func(t *testing.T, s *Store, jobID, waiterID string, request processingstore.RenditionJobRequest) {
 		t.Helper()
 
 		claim, now := claimRendition(t, s, jobID, "worker:tampered-backup")
 		beginRendition(t, s, claim, waiterID, request, now)
 		require.NoError(t, s.MarkRenditionJobOperatorRequired(t.Context(), claim, now.Add(2*time.Second)))
 	}
-	editJob := func(t *testing.T, export []byte, edit func(*metadataRenditionJob)) []byte {
+	editJob := func(t *testing.T, export []byte, edit func(*processingstore.MetadataRenditionJob)) []byte {
 		t.Helper()
 
-		return editMetadataRecord(t, export, metadataRenditionJobType, edit)
+		return editMetadataRecord(t, export, processingstore.MetadataRenditionJobType, edit)
 	}
-	editWaiter := func(t *testing.T, export []byte, edit func(*metadataRenditionJobWaiter)) []byte {
+	editWaiter := func(t *testing.T, export []byte, edit func(*processingstore.MetadataRenditionJobWaiter)) []byte {
 		t.Helper()
 
-		return editMetadataRecord(t, export, metadataRenditionJobWaiterType, edit)
+		return editMetadataRecord(t, export, processingstore.MetadataRenditionJobWaiterType, edit)
 	}
-	invalidFailure := func(code RenditionFailureCode) func(*testing.T, []byte) []byte {
+	invalidFailure := func(code processingstore.RenditionFailureCode) func(*testing.T, []byte) []byte {
 		return func(t *testing.T, export []byte) []byte {
 			t.Helper()
-			return editJob(t, export, func(job *metadataRenditionJob) { job.FailureCode = &code })
+			return editJob(t, export, func(job *processingstore.MetadataRenditionJob) { job.FailureCode = &code })
 		}
 	}
 	for _, test := range []struct {
@@ -871,7 +874,7 @@ func TestRenditionJobMetadataRestoreRejectsTamperedAuthority(t *testing.T) {
 			tamper: func(t *testing.T, export []byte) []byte {
 				t.Helper()
 
-				return editWaiter(t, export, func(waiter *metadataRenditionJobWaiter) {
+				return editWaiter(t, export, func(waiter *processingstore.MetadataRenditionJobWaiter) {
 					waiter.RetainedClasses = []string{"normalized_evidence"}
 					rekeyRenditionWaiter(t, waiter)
 				})
@@ -884,12 +887,12 @@ func TestRenditionJobMetadataRestoreRejectsTamperedAuthority(t *testing.T) {
 				t.Helper()
 
 				derived := []string{string(document.RenditionInputDerivedUpload)}
-				export = editWaiter(t, export, func(waiter *metadataRenditionJobWaiter) {
+				export = editWaiter(t, export, func(waiter *processingstore.MetadataRenditionJobWaiter) {
 					waiter.InputClasses = derived
 					rekeyRenditionWaiter(t, waiter)
 				})
-				return editMetadataRecord(t, export, metadataProcessingConsentGrantType,
-					func(grant *metadataProcessingConsentGrant) { grant.InputClasses = derived })
+				return editMetadataRecord(t, export, processingstore.MetadataProcessingConsentGrantType,
+					func(grant *processingstore.MetadataProcessingConsentGrant) { grant.InputClasses = derived })
 			},
 			message: "input classes do not match original source egress",
 		},
@@ -898,9 +901,9 @@ func TestRenditionJobMetadataRestoreRejectsTamperedAuthority(t *testing.T) {
 			tamper: func(t *testing.T, export []byte) []byte {
 				t.Helper()
 
-				return editJob(t, export, func(job *metadataRenditionJob) {
-					job.State = RenditionJobOperatorRequired
-					ambiguous := RenditionFailureAmbiguous
+				return editJob(t, export, func(job *processingstore.MetadataRenditionJob) {
+					job.State = processingstore.RenditionJobOperatorRequired
+					ambiguous := processingstore.RenditionFailureAmbiguous
 					job.FailureCode = &ambiguous
 				})
 			},
@@ -911,7 +914,7 @@ func TestRenditionJobMetadataRestoreRejectsTamperedAuthority(t *testing.T) {
 			tamper: func(t *testing.T, export []byte) []byte {
 				t.Helper()
 
-				return editJob(t, export, func(job *metadataRenditionJob) { job.Phase = RenditionPhaseQueued })
+				return editJob(t, export, func(job *processingstore.MetadataRenditionJob) { job.Phase = processingstore.RenditionPhaseQueued })
 			},
 			message: "provider boundary is inconsistent",
 		},
@@ -920,22 +923,22 @@ func TestRenditionJobMetadataRestoreRejectsTamperedAuthority(t *testing.T) {
 			tamper: func(t *testing.T, export []byte) []byte {
 				t.Helper()
 
-				policy, err := normalizeCapturedArtifactPolicyV1(jsontext.Value(
+				policy, err := processingstore.NormalizeCapturedArtifactPolicyV1(jsontext.Value(
 					`{"roles":[{"max_count":2,"min_count":2,"role":"normalized_evidence"},{"max_count":1,"min_count":1,"role":"sanitized_markdown"},{"max_count":1,"min_count":0,"role":"structured_evidence"}],"version":1}`))
 				require.NoError(t, err)
 				var jobID string
-				export = editJob(t, export, func(job *metadataRenditionJob) {
-					job.CapturedArtifactPolicy = policy.canonical
-					job.CapturedArtifactPolicyFingerprint = digestCatalogJSON(policy.canonical)
-					job.ID = renditionSharedBuildID(job.VaultID, job.SourceSHA256,
+				export = editJob(t, export, func(job *processingstore.MetadataRenditionJob) {
+					job.CapturedArtifactPolicy = policy.Canonical
+					job.CapturedArtifactPolicyFingerprint = processingstore.DigestCatalogJSON(policy.Canonical)
+					job.ID = processingstore.RenditionSharedBuildID(job.VaultID, job.SourceSHA256,
 						job.RenditionRequestFingerprint, job.EvidenceLexicalFingerprint,
 						job.CapturedArtifactPolicyFingerprint, job.ExecutionIdentityFingerprint)
 					jobID = job.ID
 				})
-				return editWaiter(t, export, func(waiter *metadataRenditionJobWaiter) {
+				return editWaiter(t, export, func(waiter *processingstore.MetadataRenditionJobWaiter) {
 					waiter.JobID = jobID
 					rekeyRenditionWaiter(t, waiter)
-					waiter.AttachmentID = renditionScopedID(
+					waiter.AttachmentID = processingstore.RenditionScopedID(
 						"attachment", waiter.JobID, waiter.ContentVersionID, waiter.ProfileFingerprint)
 				})
 			},
@@ -946,8 +949,8 @@ func TestRenditionJobMetadataRestoreRejectsTamperedAuthority(t *testing.T) {
 			tamper: func(t *testing.T, export []byte) []byte {
 				t.Helper()
 
-				return editJob(t, export, func(job *metadataRenditionJob) {
-					job.State = RenditionJobQueued
+				return editJob(t, export, func(job *processingstore.MetadataRenditionJob) {
+					job.State = processingstore.RenditionJobQueued
 					job.ClaimOwner = nil
 					job.LeaseExpiresAt = nil
 					job.ProviderStarted = false
@@ -987,25 +990,25 @@ func TestRenditionJobMetadataRoundTripPreservesTextSizes(t *testing.T) {
 	backup := exportMetadata(t, s)
 	restored, err := restoreMetadata(t, backup).RenditionJobByID(t.Context(), job.ID)
 	require.NoError(t, err)
-	assert.Equal(t, RenditionFailureDocumentCharsExceeded, restored.FailureCode)
+	assert.Equal(t, processingstore.RenditionFailureDocumentCharsExceeded, restored.FailureCode)
 	assert.Equal(t, 131_900, restored.FailureCharacters)
 	assert.Equal(t, 100_000, restored.FailureCharacterLimit)
 }
 
 // rekeyRenditionWaiter recomputes a waiter's content-derived ID, so a tampered
 // record fails on the rule under test and not on its identity.
-func rekeyRenditionWaiter(t *testing.T, waiter *metadataRenditionJobWaiter) {
+func rekeyRenditionWaiter(t *testing.T, waiter *processingstore.MetadataRenditionJobWaiter) {
 	t.Helper()
-	authority, err := normalizeConsentAuthority(ProviderOperationAuthorizationRequest{
+	authority, err := processingstore.NormalizeConsentAuthority(processingstore.ProviderOperationAuthorizationRequest{
 		Principal: waiter.Principal, Scope: waiter.Scope,
 		ProfileFingerprint: waiter.ProfileFingerprint, DisclosureFingerprint: waiter.DisclosureFingerprint,
 		InputClasses: waiter.InputClasses, RetainedArtifactClasses: waiter.RetainedClasses,
 	})
 	require.NoError(t, err)
-	waiter.ID = renditionScopedID(
+	waiter.ID = processingstore.RenditionScopedID(
 		"waiter", waiter.JobID, waiter.ContentVersionID, waiter.ProfileFingerprint,
-		authority.principal, authority.scope, authority.disclosure,
-		authority.inputsJSON, authority.retainedJSON, waiter.AuthorizationGrantID,
+		authority.Principal, authority.Scope, authority.Disclosure,
+		authority.InputsJSON, authority.RetainedJSON, waiter.AuthorizationGrantID,
 		waiter.AuthorizationIncarnationID, strconv.FormatInt(waiter.AuthorizationRevocationFence, 10))
 }
 
@@ -1023,24 +1026,24 @@ func TestRenditionJobMetadataRoundTripPreservesSealedDurableResumeAuthority(t *t
 	require.NoError(t, s.CheckpointRenditionProvider(
 		t.Context(), claim, "restored-provider-handle", now.Add(2*time.Second)))
 	require.NoError(t, s.MarkRenditionJobRetry(
-		t.Context(), claim, RenditionFailureTransient,
+		t.Context(), claim, processingstore.RenditionFailureTransient,
 		now.Add(3*time.Second), now.Add(4*time.Second)))
 
 	exported := exportMetadata(t, s)
 	restored := restoreMetadata(t, exported)
 	_, _, err = restored.EnqueueRenditionJob(t.Context(), request)
-	require.ErrorIs(t, err, ErrProcessingConsentRequired)
+	require.ErrorIs(t, err, processingstore.ErrProcessingConsentRequired)
 	restoredClaim, err := restored.ClaimRenditionJob(
 		t.Context(), job.ID, "worker:restored-without-consent", now.Add(5*time.Second), time.Minute, nil)
 	require.NoError(t, err)
 	_, err = restored.RenditionJobWorkByClaim(
 		t.Context(), restoredClaim, now.Add(5*time.Second))
-	require.ErrorIs(t, err, ErrProcessingConsentRequired)
+	require.ErrorIs(t, err, processingstore.ErrProcessingConsentRequired)
 	require.NoError(t, restored.MarkRenditionJobFailed(
-		t.Context(), restoredClaim, RenditionFailureConsent, now.Add(6*time.Second)))
+		t.Context(), restoredClaim, processingstore.RenditionFailureConsent, now.Add(6*time.Second)))
 
 	restoredJob, _ := queueRendition(t, restored, request)
-	assert.Equal(t, RenditionJobQueued, restoredJob.State)
+	assert.Equal(t, processingstore.RenditionJobQueued, restoredJob.State)
 	require.NoError(t, restored.ValidateMetadata(t.Context()))
 	// Re-enqueue uses wall time; restore and validation may outlast the earlier
 	// simulated timeline. Claim after both the re-enqueue and prior transitions.
@@ -1074,16 +1077,16 @@ func checkRenditionJobNoHandleRetryKeepsAdmissionAuthority(t *testing.T, open fu
 	claim, now := claimRendition(t, s, job.ID, "worker:no-handle-retry")
 	beginRendition(t, s, claim, waiter.ID, request, now)
 	require.NoError(t, s.MarkRenditionJobRetry(
-		t.Context(), claim, RenditionFailureTransient,
+		t.Context(), claim, processingstore.RenditionFailureTransient,
 		now.Add(2*time.Second), now.Add(3*time.Second)))
 
 	current, err := s.RenditionJobByID(t.Context(), job.ID)
 	require.NoError(t, err)
-	assert.Equal(t, RenditionJobRetryWait, current.State)
-	assert.Equal(t, RenditionPhaseQueued, current.Phase)
+	assert.Equal(t, processingstore.RenditionJobRetryWait, current.State)
+	assert.Equal(t, processingstore.RenditionPhaseQueued, current.Phase)
 	var selected, grant, incarnation, snapshot sql.NullString
 	var fence sql.NullInt64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT selected_waiter_id,authorization_grant_id,
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT selected_waiter_id,authorization_grant_id,
 		authorization_incarnation_id,authorization_revocation_fence,execution_snapshot_json
 		FROM rendition_jobs WHERE job_id=$1`, job.ID).Scan(
 		&selected, &grant, &incarnation, &fence, &snapshot))
@@ -1100,7 +1103,7 @@ func checkRenditionJobNoHandleRetryKeepsAdmissionAuthority(t *testing.T, open fu
 	require.NoError(t, err)
 	work, err := s.RenditionJobWorkByClaim(
 		t.Context(), freshClaim, now.Add(3*time.Second))
-	require.ErrorIs(t, err, ErrProcessingConsentRequired)
+	require.ErrorIs(t, err, processingstore.ErrProcessingConsentRequired)
 	require.Empty(t, work.Waiter.ID)
 }
 
@@ -1112,18 +1115,18 @@ func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T)
 	const lease = time.Minute
 	type holder struct {
 		s        *Store
-		claim    RenditionJobClaim
+		claim    processingstore.RenditionJobClaim
 		waiterID string
-		request  RenditionJobRequest
-		profile  ProcessingProfileRecord
+		request  processingstore.RenditionJobRequest
+		profile  processingstore.ProcessingProfileRecord
 		now      time.Time
 	}
 	doclingProfile := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
 		profile.Rendition.Descriptor.ID = document.DoclingProviderID
 	})
 	// Each seed is its own build of the same synthetic source.
-	servers := RenditionServers{fakeHash("a3"): true}
-	doclingRequest := func(versionID, family, mediaType, seed string) RenditionJobRequest {
+	servers := processingstore.RenditionServers{fakeHash("a3"): true}
+	doclingRequest := func(versionID, family, mediaType, seed string) processingstore.RenditionJobRequest {
 		request := renditionJobTestRequest(versionID, doclingProfile)
 		identity := &request.ExecutionIdentity
 		identity.Upload.MediaFamily, identity.Upload.MediaType = family, mediaType
@@ -1141,7 +1144,7 @@ func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T)
 		upload(t, h)
 		require.NoError(t, h.s.CheckpointRenditionProvider(t.Context(), h.claim, "task-1", h.now.Add(2*time.Second)))
 	}
-	park := func(code RenditionFailureCode) func(*testing.T, holder) {
+	park := func(code processingstore.RenditionFailureCode) func(*testing.T, holder) {
 		return func(t *testing.T, h holder) {
 			t.Helper()
 			accept(t, h)
@@ -1155,11 +1158,11 @@ func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T)
 		after time.Duration // when the second recording is claimed
 		want  error
 	}{
-		{"claimed for upload", func(*testing.T, holder) {}, 5 * time.Second, ErrRenditionJobLeaseHeld},
-		{"uploading", upload, 5 * time.Second, ErrRenditionJobLeaseHeld},
-		{"parked", park(RenditionFailureTransient), 5 * time.Second, ErrRenditionJobLeaseHeld},
-		{"overdue", park(RenditionFailureAmbiguous), 5 * time.Second, ErrRenditionJobTranscriptionOverdue},
-		{"polling past its lease", accept, 2 * lease, ErrRenditionJobLeaseHeld},
+		{"claimed for upload", func(*testing.T, holder) {}, 5 * time.Second, processingstore.ErrRenditionJobLeaseHeld},
+		{"uploading", upload, 5 * time.Second, processingstore.ErrRenditionJobLeaseHeld},
+		{"parked", park(processingstore.RenditionFailureTransient), 5 * time.Second, processingstore.ErrRenditionJobLeaseHeld},
+		{"overdue", park(processingstore.RenditionFailureAmbiguous), 5 * time.Second, processingstore.ErrRenditionJobTranscriptionOverdue},
+		{"polling past its lease", accept, 2 * lease, processingstore.ErrRenditionJobLeaseHeld},
 		{"upload lease expired", upload, 2 * lease, nil},
 		{"transcribed", func(t *testing.T, h holder) {
 			t.Helper()
@@ -1169,7 +1172,7 @@ func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T)
 		{"failed", func(t *testing.T, h holder) {
 			t.Helper()
 			accept(t, h)
-			require.NoError(t, h.s.MarkRenditionJobFailed(t.Context(), h.claim, RenditionFailureTerminal, h.now.Add(3*time.Second)))
+			require.NoError(t, h.s.MarkRenditionJobFailed(t.Context(), h.claim, processingstore.RenditionFailureTerminal, h.now.Add(3*time.Second)))
 		}, 5 * time.Second, nil},
 		{"needs an operator", func(t *testing.T, h holder) {
 			t.Helper()
@@ -1194,9 +1197,9 @@ func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T)
 			if test.want == nil {
 				require.NoError(t, err)
 			} else {
-				require.ErrorIs(t, err, ErrRenditionJobLeaseHeld)
-				assert.Equal(t, errors.Is(test.want, ErrRenditionJobTranscriptionOverdue),
-					errors.Is(err, ErrRenditionJobTranscriptionOverdue))
+				require.ErrorIs(t, err, processingstore.ErrRenditionJobLeaseHeld)
+				assert.Equal(t, errors.Is(test.want, processingstore.ErrRenditionJobTranscriptionOverdue),
+					errors.Is(err, processingstore.ErrRenditionJobTranscriptionOverdue))
 			}
 		})
 	}
@@ -1210,12 +1213,12 @@ func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T)
 		beginRendition(t, s, claim, waiter.ID, holderRequest, now)
 		require.NoError(t, s.CheckpointRenditionProvider(t.Context(), claim, "task-1", now.Add(2*time.Second)))
 		// As many as one claim reads, all ready before the rest.
-		s.renditionClaimScanLimit = 2
-		for i := range s.renditionClaimScanLimit {
+		s.RenditionClaimScanLimit = 2
+		for i := range s.RenditionClaimScanLimit {
 			mustEnqueueRendition(t, s, doclingRequest(versionID, "audio", "audio/wav", strconv.Itoa(i)))
 		}
 		pdf, _ := mustEnqueueRendition(t, s, doclingRequest(versionID, "pdf", "application/pdf", "pdf"))
-		require.NoError(t, s.MarkRenditionJobRetry(t.Context(), claim, RenditionFailureAmbiguous,
+		require.NoError(t, s.MarkRenditionJobRetry(t.Context(), claim, processingstore.RenditionFailureAmbiguous,
 			now.Add(3*time.Second), now.Add(time.Minute)))
 
 		var claimed []string
@@ -1245,8 +1248,8 @@ func TestRenditionJobMetadataRoundTripPreservesActiveStagedBuildRoot(t *testing.
 	restored := restoreMetadata(t, exported)
 	restoredJob, err := restored.RenditionJobByID(t.Context(), job.ID)
 	require.NoError(t, err)
-	assert.Equal(t, RenditionJobRunning, restoredJob.State)
-	assert.Equal(t, RenditionPhaseBuildStaged, restoredJob.Phase)
+	assert.Equal(t, processingstore.RenditionJobRunning, restoredJob.State)
+	assert.Equal(t, processingstore.RenditionPhaseBuildStaged, restoredJob.Phase)
 	plan, err := restored.DerivativeGCPlan(t.Context())
 	require.NoError(t, err)
 	for _, candidate := range plan.Builds {
@@ -1259,13 +1262,13 @@ func TestRenditionJobMetadataRoundTripPreservesActiveStagedBuildRoot(t *testing.
 	require.NoError(t, err)
 	_, err = restored.RenditionJobWorkByClaim(
 		t.Context(), restoredClaim, now.Add(2*time.Minute))
-	require.ErrorIs(t, err, ErrProcessingConsentRequired,
+	require.ErrorIs(t, err, processingstore.ErrProcessingConsentRequired,
 		"restored staged work must reacquire consent before local publication")
 	require.NoError(t, restored.MarkRenditionJobFailed(
-		t.Context(), restoredClaim, RenditionFailureConsent, now.Add(2*time.Minute+time.Second)))
+		t.Context(), restoredClaim, processingstore.RenditionFailureConsent, now.Add(2*time.Minute+time.Second)))
 	restoredJob, _ = queueRendition(t, restored, request)
-	assert.Equal(t, RenditionJobQueued, restoredJob.State)
-	assert.Equal(t, RenditionPhaseBuildStaged, restoredJob.Phase)
+	assert.Equal(t, processingstore.RenditionJobQueued, restoredJob.State)
+	assert.Equal(t, processingstore.RenditionPhaseBuildStaged, restoredJob.Phase)
 	rescuedClaim, err := restored.ClaimRenditionJob(
 		t.Context(), job.ID, "worker:restored-staged-consented",
 		now.Add(2*time.Minute+2*time.Second), time.Minute, nil)
@@ -1299,10 +1302,10 @@ func TestRenditionJobMetadataRestoreRejectsMissingOrMisdirectedJobRoots(t *testi
 	otherGenerationID := testSHA256([]byte("metadata-other-generation"))
 	_, err = s.StageLexicalGeneration(t.Context(), otherGenerationID)
 	require.NoError(t, err)
-	require.NoError(t, s.PutCurrentRenditionRoot(t.Context(), CurrentRenditionRoot{
-		ID: "retained-other-generation", Kind: RenditionRootRetention,
-		TargetKind: RenditionRootLexicalGeneration, TargetID: otherGenerationID,
-		FencingToken: 1, RecordedAt: now.Add(4 * time.Second).Format(timestampLayout),
+	require.NoError(t, s.PutCurrentRenditionRoot(t.Context(), processingstore.CurrentRenditionRoot{
+		ID: "retained-other-generation", Kind: processingstore.RenditionRootRetention,
+		TargetKind: processingstore.RenditionRootLexicalGeneration, TargetID: otherGenerationID,
+		FencingToken: 1, RecordedAt: now.Add(4 * time.Second).Format(corestore.TimestampLayout),
 	}))
 
 	exported := exportMetadata(t, s)
@@ -1313,16 +1316,16 @@ func TestRenditionJobMetadataRestoreRejectsMissingOrMisdirectedJobRoots(t *testi
 		wantError string
 	}{
 		{
-			name: "missing build root", rootID: renditionJobRootID("build", job.ID),
+			name: "missing build root", rootID: processingstore.RenditionJobRootID("build", job.ID),
 			wantError: "staged build root is missing",
 		},
 		{
-			name: "missing generation root", rootID: renditionJobRootID("generation", job.ID),
+			name: "missing generation root", rootID: processingstore.RenditionJobRootID("generation", job.ID),
 			wantError: "staged generation root is missing",
 		},
 		{
 			name:   "generation root targets another generation",
-			rootID: renditionJobRootID("generation", job.ID), replace: otherGenerationID,
+			rootID: processingstore.RenditionJobRootID("generation", job.ID), replace: otherGenerationID,
 			wantError: "does not match the job lexical generation",
 		},
 	}
@@ -1330,9 +1333,9 @@ func TestRenditionJobMetadataRestoreRejectsMissingOrMisdirectedJobRoots(t *testi
 		t.Run(test.name, func(t *testing.T) {
 			var malformed bytes.Buffer
 			for line := range bytes.SplitSeq(bytes.TrimSpace(exported), []byte{'\n'}) {
-				var root metadataCurrentRenditionRoot
+				var root processingstore.MetadataCurrentRenditionRoot
 				if err := json.Unmarshal(line, &root); err == nil &&
-					root.Type == metadataCurrentRenditionRootType && root.ID == test.rootID {
+					root.Type == processingstore.MetadataCurrentRenditionRootType && root.ID == test.rootID {
 					if test.replace == "" {
 						continue
 					}
@@ -1364,18 +1367,18 @@ func checkReopenableStagedFailureRetainsBuildAcrossDerivativeSweep(t *testing.T,
 	beginRendition(t, s, claim, waiter.ID, request, now)
 	stageRenditionBuild(t, s, claim, profile, now)
 	require.NoError(t, s.MarkRenditionJobFailed(
-		ctx, claim, RenditionFailureConsent, now.Add(3*time.Second)))
+		ctx, claim, processingstore.RenditionFailureConsent, now.Add(3*time.Second)))
 
-	report, err := s.PurgeDerivatives(ctx, PurgeRequest{})
+	report, err := s.PurgeDerivatives(ctx, processingstore.PurgeRequest{})
 	require.NoError(t, err)
 	assert.Zero(t, report.RemovedBuilds)
-	_, err = loadRenditionBuild(ctx, s.db, job.ID)
+	_, err = processingstore.LoadRenditionBuild(ctx, s.DB, job.ID)
 	require.NoError(t, err)
 	checkRetentionMetadata(t, s)
 
 	reopened, _ := mustEnqueueRendition(t, s, request)
-	assert.Equal(t, RenditionJobQueued, reopened.State)
-	assert.Equal(t, RenditionPhaseBuildStaged, reopened.Phase)
+	assert.Equal(t, processingstore.RenditionJobQueued, reopened.State)
+	assert.Equal(t, processingstore.RenditionPhaseBuildStaged, reopened.Phase)
 }
 
 func TestRenditionJobStagedBuildRootSurvivesLeaseExpiryUntilTerminalState(t *testing.T) {
@@ -1403,7 +1406,7 @@ func TestRenditionJobStagedBuildRootSurvivesLeaseExpiryUntilTerminalState(t *tes
 		require.NoError(t, err)
 		assert.Empty(t, plan.Builds, "durable staged work must survive an expired worker lease")
 		require.NoError(t, s.MarkRenditionJobFailed(
-			t.Context(), claim, RenditionFailureTerminal, started.Add(300*time.Millisecond)))
+			t.Context(), claim, processingstore.RenditionFailureTerminal, started.Add(300*time.Millisecond)))
 		plan, err = s.DerivativeGCPlan(t.Context())
 		require.NoError(t, err)
 		require.Len(t, plan.Builds, 1)
@@ -1445,7 +1448,7 @@ func TestRenditionJobProviderFenceRechecksConsentAndSource(t *testing.T) {
 		revokeConsentFor(t, s, request.Authorization)
 		_, err := s.BeginRenditionProvider(t.Context(), claim, waiter.ID,
 			now.Add(time.Second), renditionJobTestSnapshot(request))
-		require.ErrorIs(t, err, ErrProcessingConsentRevoked)
+		require.ErrorIs(t, err, processingstore.ErrProcessingConsentRevoked)
 	})
 
 	t.Run("source drift", func(t *testing.T) {
@@ -1455,7 +1458,7 @@ func TestRenditionJobProviderFenceRechecksConsentAndSource(t *testing.T) {
 		job, waiter := queueRendition(t, s, request)
 		claim, now := claimRendition(t, s, job.ID, "worker-a")
 		driftedHash := testSHA256([]byte("synthetic drifted authority"))
-		require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+		require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 			if err := s.EnsureBlobTx(t.Context(), tx, driftedHash, 20); err != nil {
 				return err
 			}
@@ -1470,14 +1473,14 @@ func TestRenditionJobProviderFenceRechecksConsentAndSource(t *testing.T) {
 }
 
 func renditionJobTestRequest(
-	versionID string, profile ProcessingProfileRecord,
-) RenditionJobRequest {
-	return RenditionJobRequest{
+	versionID string, profile processingstore.ProcessingProfileRecord,
+) processingstore.RenditionJobRequest {
+	return processingstore.RenditionJobRequest{
 		ContentVersionID:       versionID,
 		Profile:                profile,
 		CapturedArtifactPolicy: []byte(catalogCapturedPolicy),
 		ExecutionIdentity:      renditionJobTestExecutionIdentity(profile),
-		Authorization: ProviderOperationAuthorizationRequest{
+		Authorization: processingstore.ProviderOperationAuthorizationRequest{
 			Principal: "operator:synthetic", Scope: "document-processing",
 			ProfileFingerprint:    profile.Fingerprint,
 			DisclosureFingerprint: profile.RenditionDisclosureFingerprint,
@@ -1490,7 +1493,7 @@ func renditionJobTestRequest(
 }
 
 func renditionJobTestExecutionIdentity(
-	profile ProcessingProfileRecord,
+	profile processingstore.ProcessingProfileRecord,
 ) document.RenditionExecutionIdentityV1 {
 	metadata := document.AuthorizedUploadMetadata{
 		Filename: "source.pdf", MediaFamily: "pdf", MediaType: "application/pdf",
@@ -1532,7 +1535,7 @@ func renditionJobTestExecutionIdentity(
 }
 
 func renditionJobTestSnapshot(
-	request RenditionJobRequest,
+	request processingstore.RenditionJobRequest,
 ) document.RenditionExecutionSnapshotV1 {
 	identity := request.ExecutionIdentity.Authorization
 	authorization := document.RenditionAuthorization{
@@ -1561,7 +1564,7 @@ func renditionJobTestSnapshot(
 }
 
 // queueRendition consents to a rendition request and queues it.
-func queueRendition(t *testing.T, s *Store, request RenditionJobRequest) (RenditionJob, RenditionJobWaiter) {
+func queueRendition(t *testing.T, s *Store, request processingstore.RenditionJobRequest) (processingstore.RenditionJob, processingstore.RenditionJobWaiter) {
 	t.Helper()
 	grantRenditionJobConsent(t, s, request)
 	return mustEnqueueRendition(t, s, request)
@@ -1569,7 +1572,7 @@ func queueRendition(t *testing.T, s *Store, request RenditionJobRequest) (Rendit
 
 // claimRendition claims a queued job for one minute. The returned time starts
 // the timeline that the job's later steps run on.
-func claimRendition(t *testing.T, s *Store, jobID, worker string) (RenditionJobClaim, time.Time) {
+func claimRendition(t *testing.T, s *Store, jobID, worker string) (processingstore.RenditionJobClaim, time.Time) {
 	t.Helper()
 	now := time.Now().UTC().Add(time.Second)
 	claim, err := s.ClaimRenditionJob(t.Context(), jobID, worker, now, time.Minute, nil)
@@ -1578,8 +1581,8 @@ func claimRendition(t *testing.T, s *Store, jobID, worker string) (RenditionJobC
 }
 
 func beginRendition(
-	t *testing.T, s *Store, claim RenditionJobClaim, waiterID string,
-	request RenditionJobRequest, claimedAt time.Time,
+	t *testing.T, s *Store, claim processingstore.RenditionJobClaim, waiterID string,
+	request processingstore.RenditionJobRequest, claimedAt time.Time,
 ) {
 	t.Helper()
 	_, err := s.BeginRenditionProvider(t.Context(), claim, waiterID,
@@ -1589,8 +1592,8 @@ func beginRendition(
 
 // stageRenditionBuild stages the synthetic build of a claimed job.
 func stageRenditionBuild(
-	t *testing.T, s *Store, claim RenditionJobClaim, profile ProcessingProfileRecord, claimedAt time.Time,
-) RenditionBuildRecord {
+	t *testing.T, s *Store, claim processingstore.RenditionJobClaim, profile processingstore.ProcessingProfileRecord, claimedAt time.Time,
+) processingstore.RenditionBuildRecord {
 	t.Helper()
 	build := catalogRenditionBuild(s, profile)
 	build.ID = claim.JobID
@@ -1599,7 +1602,7 @@ func stageRenditionBuild(
 }
 
 func stageRenditionGeneration(
-	t *testing.T, s *Store, claim RenditionJobClaim, generation string, claimedAt time.Time,
+	t *testing.T, s *Store, claim processingstore.RenditionJobClaim, generation string, claimedAt time.Time,
 ) {
 	t.Helper()
 	_, err := s.StageRenditionJobGeneration(
@@ -1607,7 +1610,7 @@ func stageRenditionGeneration(
 	require.NoError(t, err)
 }
 
-func grantRenditionJobConsent(t *testing.T, s *Store, request RenditionJobRequest) {
+func grantRenditionJobConsent(t *testing.T, s *Store, request processingstore.RenditionJobRequest) {
 	t.Helper()
 	grantConsentFor(t, s, request.Authorization)
 }
@@ -1653,7 +1656,7 @@ func checkPublishRenditionJobAtomicallyActivatesAuthorizedWaiters(t *testing.T, 
 	assert.Equal(t, secondWaiter.AttachmentID, second.Attachment.ID)
 	var selected, grant, incarnation sql.NullString
 	var revocationFence sql.NullInt64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT selected_waiter_id,authorization_grant_id,
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT selected_waiter_id,authorization_grant_id,
 		authorization_incarnation_id,authorization_revocation_fence
 		FROM rendition_jobs WHERE job_id=$1`, job.ID).Scan(
 		&selected, &grant, &incarnation, &revocationFence))
@@ -1682,9 +1685,9 @@ func checkPublishRenditionJobFencesLeaseTheft(t *testing.T, open func(*testing.T
 		t.Context(), job.ID, "worker-b", now.Add(6*time.Second), time.Minute, nil)
 	require.NoError(t, err)
 	_, err = s.PublishRenditionJob(t.Context(), staleClaim, now.Add(7*time.Second))
-	require.ErrorIs(t, err, ErrRenditionJobFenced)
+	require.ErrorIs(t, err, processingstore.ErrRenditionJobFenced)
 	_, err = s.ActiveRendition(t.Context(), versions[0], profile.Fingerprint)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	_, err = s.PublishRenditionJob(t.Context(), winningClaim, now.Add(7*time.Second))
 	require.NoError(t, err)
@@ -1753,7 +1756,7 @@ func checkRenditionJobPublishesCurrentLexicalGenerationWithoutRepeatingEgress(t 
 	assert.Equal(t, 2, generation.BuildCount, "the serving generation includes both builds")
 	completed, err := s.RenditionJobByID(t.Context(), firstJob.ID)
 	require.NoError(t, err)
-	assert.Equal(t, RenditionJobCompleted, completed.State)
+	assert.Equal(t, processingstore.RenditionJobCompleted, completed.State)
 	assert.Equal(t, 1, completed.ProviderAttempts)
 }
 
@@ -1796,7 +1799,7 @@ func checkRenditionJobPublicationCollectsSupersededGenerations(t *testing.T, ope
 	require.NoError(t, err)
 	assert.Equal(t, publications, head.BuildCount)
 	var generations, superseded, streamBuilds, jobReferences int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 		(SELECT COUNT(*) FROM rendition_lexical_generations),
 		(SELECT COUNT(*) FROM rendition_lexical_superseded),
 		(SELECT COUNT(*) FROM rendition_lexical_stream_builds),
@@ -1820,17 +1823,17 @@ func checkPublishRenditionJobRejectsRevokedEgressAndPreservesPreviousHead(t *tes
 	versions := seedRenditionCatalogVersions(t, s)
 	profile := catalogProcessingProfile(t, false)
 	oldBuild := catalogRenditionBuild(s, profile)
-	oldAttachment := RenditionAttachmentRecord{
+	oldAttachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
-		BuildID: oldBuild.ID, Profile: profile, AttachedAt: nowRFC3339(),
+		BuildID: oldBuild.ID, Profile: profile, AttachedAt: corestore.NowRFC3339(),
 	}
 	require.NoError(t, s.StageRenditionBuild(t.Context(), oldBuild))
 	oldGeneration, err := s.StageLexicalGeneration(t.Context(), testSHA256([]byte("old-generation")))
 	require.NoError(t, err)
 	require.NoError(t, s.PublishRenditionAndLexicalHeads(t.Context(), oldAttachment,
-		RenditionHeadRecord{ContentVersionID: versions[0],
+		corestore.RenditionHeadRecord{ContentVersionID: versions[0],
 			ProcessingProfileFingerprint: profile.Fingerprint,
-			AttachmentID:                 oldAttachment.ID, PublishedAt: nowRFC3339()}, oldGeneration.ID))
+			AttachmentID:                 oldAttachment.ID, PublishedAt: corestore.NowRFC3339()}, oldGeneration.ID))
 
 	policy := []byte(`{"roles":[{"max_count":2,"min_count":1,"role":"normalized_evidence"},{"max_count":1,"min_count":1,"role":"sanitized_markdown"},{"max_count":1,"min_count":0,"role":"structured_evidence"}],"version":1}`)
 	request := renditionJobTestRequest(versions[0], profile)
@@ -1849,7 +1852,7 @@ func checkPublishRenditionJobRejectsRevokedEgressAndPreservesPreviousHead(t *tes
 	stageRenditionGeneration(t, s, claim, "new-generation", now)
 
 	_, err = s.PublishRenditionJob(t.Context(), claim, now.Add(4*time.Second))
-	require.ErrorIs(t, err, ErrProcessingConsentRevoked)
+	require.ErrorIs(t, err, processingstore.ErrProcessingConsentRevoked)
 	active, err := s.ActiveRendition(t.Context(), versions[0], profile.Fingerprint)
 	require.NoError(t, err)
 	assert.Equal(t, oldBuild.ID, active.Build.ID)
@@ -1868,19 +1871,19 @@ func TestPublishRenditionJobRejectsWaiterRetainedPolicyDrift(t *testing.T) {
 	beginRendition(t, s, claim, waiter.ID, request, now)
 	stageRenditionBuild(t, s, claim, profile, now)
 	stageRenditionGeneration(t, s, claim, "retained-policy-generation", now)
-	mustExec(t, s.db, `UPDATE rendition_job_waiters
+	mustExec(t, s.DB, `UPDATE rendition_job_waiters
 		SET retained_classes_json='["normalized_evidence"]' WHERE waiter_id=?`, waiter.ID)
 
 	_, err := s.PublishRenditionJob(t.Context(), claim, now.Add(4*time.Second))
-	require.ErrorIs(t, err, ErrRenditionJobStaleAuthority)
+	require.ErrorIs(t, err, processingstore.ErrRenditionJobStaleAuthority)
 }
 
 // verifyDegradedActivation spoils a second waiter while the first waiter's
 // provider call is running, and requires that publication serves the first and
 // rejects the second.
 func verifyDegradedActivation(
-	t *testing.T, s *Store, code RenditionFailureCode,
-	spoil func(*testing.T, *Store, RenditionJobRequest),
+	t *testing.T, s *Store, code processingstore.RenditionFailureCode,
+	spoil func(*testing.T, *Store, processingstore.RenditionJobRequest),
 ) {
 	t.Helper()
 	versions := seedRenditionCatalogVersions(t, s)
@@ -1903,7 +1906,7 @@ func verifyDegradedActivation(
 	_, err = s.ActiveRendition(t.Context(), versions[0], profile.Fingerprint)
 	require.NoError(t, err)
 	_, err = s.ActiveRendition(t.Context(), versions[1], profile.Fingerprint)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	published, err := s.RenditionJobWaiterByID(t.Context(), firstWaiter.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "published", published.State)
@@ -1914,8 +1917,8 @@ func verifyDegradedActivation(
 func checkPublishRenditionJobAllowsDegradedActivationForRevokedWaiter(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
-	verifyDegradedActivation(t, open(t), RenditionFailureConsent,
-		func(t *testing.T, s *Store, request RenditionJobRequest) {
+	verifyDegradedActivation(t, open(t), processingstore.RenditionFailureConsent,
+		func(t *testing.T, s *Store, request processingstore.RenditionJobRequest) {
 			t.Helper()
 
 			revokeConsentFor(t, s, request.Authorization)
@@ -1924,12 +1927,12 @@ func checkPublishRenditionJobAllowsDegradedActivationForRevokedWaiter(t *testing
 
 func TestPublishRenditionJobAllowsDegradedActivationForStaleWaiter(t *testing.T) {
 	t.Parallel()
-	verifyDegradedActivation(t, newTestStore(t), RenditionFailureStaleAuthority,
-		func(t *testing.T, s *Store, request RenditionJobRequest) {
+	verifyDegradedActivation(t, newTestStore(t), processingstore.RenditionFailureStaleAuthority,
+		func(t *testing.T, s *Store, request processingstore.RenditionJobRequest) {
 			t.Helper()
 
 			driftedHash := testSHA256([]byte("synthetic secondary waiter drift"))
-			require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+			require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 				if err := s.EnsureBlobTx(t.Context(), tx, driftedHash, 32); err != nil {
 					return err
 				}
@@ -1960,15 +1963,15 @@ func checkRenditionJobFencesDisclosedFilenameAfterRename(t *testing.T, open func
 			claim, now := claimRendition(t, s, job.ID, "rename-fence-test")
 			_, err := s.RenditionJobWorkByClaim(t.Context(), claim, now)
 			require.NoError(t, err)
-			mustMove(t, s, node.ID, *node.ParentID, "renamed.pdf", UnconditionalRev)
+			mustMove(t, s, node.ID, *node.ParentID, "renamed.pdf", corestore.UnconditionalRev)
 			_, err = s.BeginRenditionProvider(t.Context(), claim, waiter.ID, now.Add(time.Second), renditionJobTestSnapshot(request))
 			if disclose {
-				require.ErrorIs(t, err, ErrRenditionJobStaleAuthority)
+				require.ErrorIs(t, err, processingstore.ErrRenditionJobStaleAuthority)
 				rejected, err := s.RenditionJobWaiterByID(t.Context(), waiter.ID)
 				require.NoError(t, err)
 				require.Equal(t, "rejected", rejected.State)
 				_, _, err = s.EnqueueRenditionJob(t.Context(), request)
-				require.ErrorIs(t, err, ErrRenditionJobStaleAuthority)
+				require.ErrorIs(t, err, processingstore.ErrRenditionJobStaleAuthority)
 			} else {
 				require.NoError(t, err)
 			}
@@ -1999,8 +2002,8 @@ func checkPublishRenditionJobPersistsRejectionsOnFailure(t *testing.T, open func
 				stageRenditionGeneration(t, s, claim, "initial-generation", now)
 				revokeConsentFor(t, s, first.Authorization)
 				_, err := s.PublishRenditionJob(ctx, claim, now.Add(4*time.Second))
-				require.ErrorIs(t, err, ErrProcessingConsentRevoked)
-				require.NoError(t, s.MarkRenditionJobFailed(ctx, claim, RenditionFailureConsent, now.Add(5*time.Second)))
+				require.ErrorIs(t, err, processingstore.ErrProcessingConsentRevoked)
+				require.NoError(t, s.MarkRenditionJobFailed(ctx, claim, processingstore.RenditionFailureConsent, now.Add(5*time.Second)))
 				grantRenditionJobConsent(t, s, first)
 				mustEnqueueRendition(t, s, first)
 				now = now.Add(2 * time.Minute)
@@ -2010,11 +2013,11 @@ func checkPublishRenditionJobPersistsRejectionsOnFailure(t *testing.T, open func
 				require.NoError(t, err)
 			}
 			stageRenditionGeneration(t, s, claim, "publication-generation", now)
-			wantErr, wantCode := ErrProcessingConsentRevoked, RenditionFailureConsent
+			wantErr, wantCode := processingstore.ErrProcessingConsentRevoked, processingstore.RenditionFailureConsent
 			if mutation == "selected-trash" {
 				version := mustVersion(t, s, versions[0])
-				mustTrash(t, s, version.NodeID, UnconditionalRev)
-				wantErr, wantCode = ErrRenditionJobStaleAuthority, RenditionFailureStaleAuthority
+				mustTrash(t, s, version.NodeID, corestore.UnconditionalRev)
+				wantErr, wantCode = processingstore.ErrRenditionJobStaleAuthority, processingstore.RenditionFailureStaleAuthority
 			} else {
 				revokeConsentFor(t, s, first.Authorization)
 				if mutation == "selected-regrant" {
@@ -2022,8 +2025,8 @@ func checkPublishRenditionJobPersistsRejectionsOnFailure(t *testing.T, open func
 				}
 				if mutation == "all-reopened" {
 					version := mustVersion(t, s, versions[1])
-					mustTrash(t, s, version.NodeID, UnconditionalRev)
-					wantErr = ErrProcessingConsentRequired
+					mustTrash(t, s, version.NodeID, corestore.UnconditionalRev)
+					wantErr = processingstore.ErrProcessingConsentRequired
 				}
 			}
 			_, err := s.PublishRenditionJob(ctx, claim, now.Add(4*time.Second))
@@ -2033,14 +2036,14 @@ func checkPublishRenditionJobPersistsRejectionsOnFailure(t *testing.T, open func
 			require.NoError(t, err)
 			if mutation == "all-reopened" {
 				require.Equal(t, "rejected", other.State)
-				require.Equal(t, RenditionFailureStaleAuthority, other.FailureCode)
+				require.Equal(t, processingstore.RenditionFailureStaleAuthority, other.FailureCode)
 			} else {
 				require.Equal(t, "waiting", other.State, "a valid request must remain available for a later authorized publication")
 			}
 			require.NoError(t, s.MarkRenditionJobFailed(ctx, claim, wantCode, now.Add(5*time.Second)))
 			for _, version := range versions {
 				_, err = s.ActiveRendition(ctx, version, profile.Fingerprint)
-				require.ErrorIs(t, err, ErrNotFound, "failed publication must not change rendition heads")
+				require.ErrorIs(t, err, corestore.ErrNotFound, "failed publication must not change rendition heads")
 			}
 		})
 	}
@@ -2067,7 +2070,7 @@ func checkRenditionPublicationPreservesLegacyText(t *testing.T, open func(*testi
 	assertIndexed := func(version, term string) {
 		t.Helper()
 		var found bool
-		err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM rendition_heads h
+		err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM rendition_heads h
  JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
  JOIN rendition_lexical_generation_builds gb ON gb.build_id=a.build_id
  JOIN rendition_lexical_heads lh ON lh.generation_id=gb.generation_id
@@ -2075,7 +2078,7 @@ func checkRenditionPublicationPreservesLegacyText(t *testing.T, open func(*testi
  WHERE h.content_version_id=$1 AND seg.text=$2)`, version, term).Scan(&found)
 		require.NoError(t, err)
 		require.True(t, found)
-		if s.postgresSchema == "" {
+		if s.PostgresSchema == "" {
 			hits, _, err := s.SearchPage(ctx, term, 10)
 			require.NoError(t, err)
 			require.Len(t, hits, 1)
@@ -2084,6 +2087,6 @@ func checkRenditionPublicationPreservesLegacyText(t *testing.T, open func(*testi
 	assertIndexed(legacy.CurrentVersionID, "beforequartz")
 	laterHash := testSHA256([]byte("after PDF"))
 	later := mustFile(t, s, s.RootID(), "after.txt", laterHash, 9, "text/plain")
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: laterHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "afterquartz"}))
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{BlobHash: laterHash, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "afterquartz"}))
 	assertIndexed(later.CurrentVersionID, "afterquartz")
 }

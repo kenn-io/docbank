@@ -1,6 +1,6 @@
 package api
 
-import "go.kenn.io/docbank/internal/store"
+import "go.kenn.io/docbank/internal/peoplestore"
 
 type PackageContainer struct {
 	ContainerID string `json:"container_id"`
@@ -85,7 +85,7 @@ type PackageImportJob struct {
 	UpdatedAt   string   `json:"updated_at"`
 }
 
-type PersonPhotoSummary store.PersonPhotoSummary
+type PersonPhotoSummary peoplestore.PersonPhotoSummary
 
 type PersonSummary struct {
 	PhotoSummary      *PersonPhotoSummary `json:"photo_summary,omitzero"`

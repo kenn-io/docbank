@@ -5,7 +5,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 // DuplicateCollection is a display label, not a replacement for ingest identity.
@@ -104,7 +104,7 @@ func registerDuplicateRoutes(api huma.API, d Deps) {
 	})
 }
 
-func fromStoreDuplicatePage(page store.DuplicatePage) DuplicatePage {
+func fromStoreDuplicatePage(page querystore.DuplicatePage) DuplicatePage {
 	out := DuplicatePage{Items: []DuplicateGroup{}, Total: page.Total,
 		TotalReferences: page.TotalReferences, Limit: page.Limit, Offset: page.Offset}
 	for _, group := range page.Items {

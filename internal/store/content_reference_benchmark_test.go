@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // BenchmarkContentReferencesByHash measures a complete bounded page, including
@@ -20,10 +22,10 @@ func BenchmarkContentReferencesByHash(b *testing.B) {
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
 			ctx := b.Context()
 			hash := strings.Repeat("a1", 32)
-			var first, last Node
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			var first, last corestore.Node
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				for i := range files {
-					node, _, err := s.createFileTx(ctx, tx, s.RootID(),
+					node, _, err := s.CreateFileTx(ctx, tx, s.RootID(),
 						fmt.Sprintf("file-%05d.bin", i), hash, 1024, "application/octet-stream")
 					if err != nil {
 						return err
@@ -39,7 +41,7 @@ func BenchmarkContentReferencesByHash(b *testing.B) {
 			}))
 			b.ReportAllocs()
 			for b.Loop() {
-				refs, total, err := s.ContentReferencesByHash(ctx, hash, 50, 0, ContentReferenceOptions{})
+				refs, total, err := s.ContentReferencesByHash(ctx, hash, 50, 0, processingstore.ContentReferenceOptions{})
 				if err != nil || total != files || len(refs) != 50 {
 					b.Fatalf("references=%d total=%d err=%v", len(refs), total, err)
 				}

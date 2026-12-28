@@ -7,6 +7,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func checkRecordExternalUIDAliasesPreservesExistingHopBound(t *testing.T, newStore func(*testing.T) *Store) {
@@ -15,7 +18,7 @@ func checkRecordExternalUIDAliasesPreservesExistingHopBound(t *testing.T, newSto
 	s := newStore(t)
 	ctx := t.Context()
 	person := mustPerson(t, s, "Example Person", "operator")
-	mustLinkIdentity(t, s, PersonExternalIdentity{PersonID: person.PersonID,
+	mustLinkIdentity(t, s, peoplestore.PersonExternalIdentity{PersonID: person.PersonID,
 		System: "msgvault", ArchiveID: "example-archive", UID: "uid-32", UIDKind: "vcard_uid", UIDState: "current"}, person.Revision)
 	for index := range 32 {
 		require.NoError(t, s.RecordExternalUIDAliases(ctx, "msgvault", "example-archive",
@@ -38,12 +41,12 @@ func checkPersonExternalIdentityLimitRejectsNewAndAllowsExistingUpdate(t *testin
 	person := mustPerson(t, s, "Ada", "operator")
 	for index := range document.MaxPersonExternalIdentities {
 		uid := fmt.Sprintf("uid-%02d", index)
-		mustExec(t, s.db, `INSERT INTO person_external_identities(person_id,system,archive_id,uid,uid_kind,uid_state,display_name_snapshot,linked_at,updated_at) VALUES($1,'msgvault','synthetic',$2,'vcard_uid','retired','','2026-09-12T00:00:00Z','2026-09-12T00:00:00Z')`, person.PersonID, uid)
+		mustExec(t, s.DB, `INSERT INTO person_external_identities(person_id,system,archive_id,uid,uid_kind,uid_state,display_name_snapshot,linked_at,updated_at) VALUES($1,'msgvault','synthetic',$2,'vcard_uid','retired','','2026-09-12T00:00:00Z','2026-09-12T00:00:00Z')`, person.PersonID, uid)
 	}
-	identity := PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault", ArchiveID: "synthetic",
+	identity := peoplestore.PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault", ArchiveID: "synthetic",
 		UID: "overflow", UIDKind: "vcard_uid", UIDState: "retired"}
 	_, err := s.LinkExternalIdentity(t.Context(), identity, person.Revision)
-	require.ErrorIs(t, err, ErrPersonIdentityConflict)
+	require.ErrorIs(t, err, photostore.ErrPersonIdentityConflict)
 	identity.UID = "uid-00"
 	identity.DisplayNameSnapshot = "Ada updated"
 	updated := mustLinkIdentity(t, s, identity, person.Revision)
@@ -56,7 +59,7 @@ func checkPersonExternalIdentityForwardsAndHonorsUnlinkedTombstone(t *testing.T,
 	s := newStore(t)
 	ctx := t.Context()
 	person := mustPerson(t, s, "Ada", "transfer")
-	oldIdentity := PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault", ArchiveID: "synthetic",
+	oldIdentity := peoplestore.PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault", ArchiveID: "synthetic",
 		UID: "old", UIDKind: "vcard_uid", UIDState: "current", DisplayNameSnapshot: "Ada"}
 	mustLinkIdentity(t, s, oldIdentity, person.Revision)
 	person = mustPersonByID(t, s, person.PersonID)
@@ -75,7 +78,7 @@ func checkPersonExternalIdentityForwardsAndHonorsUnlinkedTombstone(t *testing.T,
 	person = mustPersonByID(t, s, person.PersonID)
 	require.NoError(t, s.UnlinkExternalIdentity(ctx, "msgvault", "synthetic", "new", person.Revision))
 	_, err = s.ResolveExternalPersonUID(ctx, "msgvault", "synthetic", "old")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func checkRecordExternalUIDAliasesRetiresCurrentIdentity(t *testing.T, newStore func(*testing.T) *Store) {
@@ -86,14 +89,14 @@ func checkRecordExternalUIDAliasesRetiresCurrentIdentity(t *testing.T, newStore 
 			s := newStore(t)
 			ctx := t.Context()
 			owner := mustPerson(t, s, "Original owner", "operator")
-			identity := PersonExternalIdentity{PersonID: owner.PersonID, System: "msgvault", ArchiveID: "synthetic",
+			identity := peoplestore.PersonExternalIdentity{PersonID: owner.PersonID, System: "msgvault", ArchiveID: "synthetic",
 				UID: "old", UIDKind: "vcard_uid", UIDState: "current"}
 			mustLinkIdentity(t, s, identity, owner.Revision)
 			owner = mustPersonByID(t, s, owner.PersonID)
-			var target Person
+			var target photostore.Person
 			if targetExists {
 				target = mustPerson(t, s, "Surviving owner", "operator")
-				mustLinkIdentity(t, s, PersonExternalIdentity{PersonID: target.PersonID, System: "msgvault", ArchiveID: "synthetic",
+				mustLinkIdentity(t, s, peoplestore.PersonExternalIdentity{PersonID: target.PersonID, System: "msgvault", ArchiveID: "synthetic",
 					UID: "new", UIDKind: "vcard_uid", UIDState: "current"}, target.Revision)
 			}
 			require.NoError(t, s.RecordExternalUIDAliases(ctx, "msgvault", "synthetic", "new", []string{"old"}))
@@ -101,21 +104,21 @@ func checkRecordExternalUIDAliasesRetiresCurrentIdentity(t *testing.T, newStore 
 			require.NoError(t, err)
 			require.Len(t, identities, 1)
 			require.Equal(t, "retired", identities[0].UIDState)
-			keys, err := s.ActorKeysForPerson(ctx, PersonActorKeysRequest{PersonID: owner.PersonID})
+			keys, err := s.ActorKeysForPerson(ctx, peoplestore.PersonActorKeysRequest{PersonID: owner.PersonID})
 			require.NoError(t, err)
 			require.Empty(t, keys.Items)
 			changed := mustPersonByID(t, s, owner.PersonID)
 			require.Equal(t, owner.Revision+1, changed.Revision)
 			_, err = s.LinkExternalIdentity(ctx, identity, owner.Revision)
-			require.ErrorIs(t, err, ErrStaleRevision)
+			require.ErrorIs(t, err, corestore.ErrStaleRevision)
 			_, err = s.LinkExternalIdentity(ctx, identity, changed.Revision)
-			require.ErrorIs(t, err, ErrPersonIdentityConflict)
+			require.ErrorIs(t, err, photostore.ErrPersonIdentityConflict)
 			resolved, err := s.ResolveExternalPersonUID(ctx, "msgvault", "synthetic", "old")
 			if targetExists {
 				require.NoError(t, err)
 				require.Equal(t, target.PersonID, resolved.PersonID)
 			} else {
-				require.ErrorIs(t, err, ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 			}
 		})
 	}
@@ -128,9 +131,9 @@ func checkLinkExternalIdentityRejectsCurrentAlias(t *testing.T, newStore func(*t
 	ctx := t.Context()
 	person := mustPerson(t, s, "Example Person", "operator")
 	require.NoError(t, s.RecordExternalUIDAliases(ctx, "msgvault", "synthetic", "new", []string{"old"}))
-	_, err := s.LinkExternalIdentity(ctx, PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault", ArchiveID: "synthetic",
+	_, err := s.LinkExternalIdentity(ctx, peoplestore.PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault", ArchiveID: "synthetic",
 		UID: "old", UIDKind: "vcard_uid", UIDState: "current"}, person.Revision)
-	require.ErrorIs(t, err, ErrPersonIdentityConflict)
+	require.ErrorIs(t, err, photostore.ErrPersonIdentityConflict)
 	identities, err := s.PersonExternalIdentities(ctx, person.PersonID)
 	require.NoError(t, err)
 	require.Empty(t, identities)
@@ -141,13 +144,13 @@ func checkPersonExternalCurrentIdentityRequiresAliasTransition(t *testing.T, new
 	t.Parallel()
 	s := newStore(t)
 	person := mustPerson(t, s, "Ada", "operator")
-	identity := PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault", ArchiveID: "synthetic",
+	identity := peoplestore.PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault", ArchiveID: "synthetic",
 		UID: "one", UIDKind: "vcard_uid", UIDState: "current"}
 	mustLinkIdentity(t, s, identity, person.Revision)
 	person = mustPersonByID(t, s, person.PersonID)
 	identity.UID = "two"
 	_, err := s.LinkExternalIdentity(t.Context(), identity, person.Revision)
-	require.ErrorIs(t, err, ErrPersonIdentityConflict)
+	require.ErrorIs(t, err, photostore.ErrPersonIdentityConflict)
 	identities, err := s.PersonExternalIdentities(t.Context(), person.PersonID)
 	require.NoError(t, err)
 	require.Len(t, identities, 1)
@@ -161,12 +164,12 @@ func checkPersonExternalIdentityCannotBeLinkedToAnotherPerson(t *testing.T, newS
 	s := newStore(t)
 	owner := mustPerson(t, s, "Owner", "operator")
 	other := mustPerson(t, s, "Other", "operator")
-	identity := PersonExternalIdentity{PersonID: owner.PersonID, System: "msgvault", ArchiveID: "synthetic",
+	identity := peoplestore.PersonExternalIdentity{PersonID: owner.PersonID, System: "msgvault", ArchiveID: "synthetic",
 		UID: "shared", UIDKind: "vcard_uid", UIDState: "current"}
 	mustLinkIdentity(t, s, identity, owner.Revision)
 	identity.PersonID = other.PersonID
 	_, err := s.LinkExternalIdentity(t.Context(), identity, other.Revision)
-	require.ErrorIs(t, err, ErrPersonIdentityConflict)
+	require.ErrorIs(t, err, photostore.ErrPersonIdentityConflict)
 	resolved, err := s.ResolveExternalPersonUID(t.Context(), "msgvault", "synthetic", "shared")
 	require.NoError(t, err)
 	require.Equal(t, owner.PersonID, resolved.PersonID)
@@ -178,10 +181,10 @@ func checkRecordExternalUIDAliasesRetargetsAfterSplit(t *testing.T, newStore fun
 	t.Helper()
 	t.Parallel()
 	s := newStore(t)
-	var people []Person
+	var people []photostore.Person
 	for _, uid := range []string{"survivor", "split"} {
 		person := mustPerson(t, s, uid, "transfer")
-		mustLinkIdentity(t, s, PersonExternalIdentity{
+		mustLinkIdentity(t, s, peoplestore.PersonExternalIdentity{
 			PersonID: person.PersonID, System: "msgvault", ArchiveID: "synthetic",
 			UID: uid, UIDKind: "vcard_uid", UIDState: "current",
 		}, person.Revision)
@@ -205,26 +208,26 @@ func checkPersonActorKeysPaginationValidatesCursor(t *testing.T, newStore func(*
 	s := newStore(t)
 	person := mustPerson(t, s, "Ada", "operator")
 	for index, address := range []string{"Ada@example.test", "Grace@example.test"} {
-		mustAddIdentity(t, s, person.PersonID, person.Revision, PersonIdentity{
+		mustAddIdentity(t, s, person.PersonID, person.Revision, peoplestore.PersonIdentity{
 			Kind: "email", ValueDisplay: address, Origin: "operator", EvidenceKind: "operator_assertion",
 			EvidenceID: "claim-" + string(rune('a'+index)), Confidence: "operator_asserted",
 		})
 		person = mustPersonByID(t, s, person.PersonID)
 	}
-	first, err := s.ActorKeysForPerson(t.Context(), PersonActorKeysRequest{PersonID: person.PersonID, Limit: 1})
+	first, err := s.ActorKeysForPerson(t.Context(), peoplestore.PersonActorKeysRequest{PersonID: person.PersonID, Limit: 1})
 	require.NoError(t, err)
 	require.Equal(t, []string{"email:ada@example.test"}, first.Items)
 	require.EqualValues(t, 2, first.Total)
 	require.NotEmpty(t, first.NextCursor)
-	second, err := s.ActorKeysForPerson(t.Context(), PersonActorKeysRequest{PersonID: person.PersonID, Limit: 1, Cursor: first.NextCursor})
+	second, err := s.ActorKeysForPerson(t.Context(), peoplestore.PersonActorKeysRequest{PersonID: person.PersonID, Limit: 1, Cursor: first.NextCursor})
 	require.NoError(t, err)
 	require.Equal(t, []string{"email:grace@example.test"}, second.Items)
 	require.Empty(t, second.NextCursor)
-	_, err = s.ActorKeysForPerson(t.Context(), PersonActorKeysRequest{PersonID: person.PersonID, Limit: 1, Cursor: first.NextCursor + "?"})
-	require.ErrorIs(t, err, ErrInvalidPerson)
+	_, err = s.ActorKeysForPerson(t.Context(), peoplestore.PersonActorKeysRequest{PersonID: person.PersonID, Limit: 1, Cursor: first.NextCursor + "?"})
+	require.ErrorIs(t, err, photostore.ErrInvalidPerson)
 	other := mustPerson(t, s, "Other", "operator")
-	_, err = s.ActorKeysForPerson(t.Context(), PersonActorKeysRequest{PersonID: other.PersonID, Cursor: first.NextCursor})
-	require.ErrorIs(t, err, ErrInvalidPerson)
+	_, err = s.ActorKeysForPerson(t.Context(), peoplestore.PersonActorKeysRequest{PersonID: other.PersonID, Cursor: first.NextCursor})
+	require.ErrorIs(t, err, photostore.ErrInvalidPerson)
 }
 
 func checkRecordExternalUIDAliasesRejectsCycleAtomically(t *testing.T, newStore func(*testing.T) *Store) {
@@ -232,23 +235,23 @@ func checkRecordExternalUIDAliasesRejectsCycleAtomically(t *testing.T, newStore 
 	t.Parallel()
 	s := newStore(t)
 	person := mustPerson(t, s, "Example Person", "operator")
-	mustLinkIdentity(t, s, PersonExternalIdentity{PersonID: person.PersonID,
+	mustLinkIdentity(t, s, peoplestore.PersonExternalIdentity{PersonID: person.PersonID,
 		System: "msgvault", ArchiveID: "synthetic", UID: "extra", UIDKind: "vcard_uid", UIDState: "current"}, person.Revision)
 	person = mustPersonByID(t, s, person.PersonID)
 	require.NoError(t, s.RecordExternalUIDAliases(t.Context(), "msgvault", "synthetic", "b", []string{"a"}))
 	require.NoError(t, s.RecordExternalUIDAliases(t.Context(), "msgvault", "synthetic", "a", []string{"c"}))
 	var epoch int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&epoch))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&epoch))
 	err := s.RecordExternalUIDAliases(t.Context(), "msgvault", "synthetic", "c", []string{"extra", "a"})
 	require.ErrorContains(t, err, "cycle")
 	var count int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_external_uid_aliases WHERE retired_uid='extra'`).Scan(&count))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_external_uid_aliases WHERE retired_uid='extra'`).Scan(&count))
 	require.Zero(t, count)
 	var target string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT surviving_uid FROM person_external_uid_aliases WHERE retired_uid='a'`).Scan(&target))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT surviving_uid FROM person_external_uid_aliases WHERE retired_uid='a'`).Scan(&target))
 	require.Equal(t, "b", target)
 	var unchangedEpoch int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&unchangedEpoch))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&unchangedEpoch))
 	require.Equal(t, epoch, unchangedEpoch)
 	identities, err := s.PersonExternalIdentities(t.Context(), person.PersonID)
 	require.NoError(t, err)
@@ -267,7 +270,7 @@ func checkActorKeysForPersonForwardsMergedPersonID(t *testing.T, newStore func(*
 	absorbed, _ = addTestPersonIdentity(t, s, absorbed, "email", "absorbed@example.test", "absorbed-email")
 	operationID := uuid.NewString()
 	mustMergePersons(t, s, survivor.PersonID, absorbed.PersonID, operationID, survivor.Revision, absorbed.Revision)
-	page, err := s.ActorKeysForPerson(t.Context(), PersonActorKeysRequest{PersonID: absorbed.PersonID, Limit: 10})
+	page, err := s.ActorKeysForPerson(t.Context(), peoplestore.PersonActorKeysRequest{PersonID: absorbed.PersonID, Limit: 10})
 	require.NoError(t, err)
 	require.Equal(t, []string{"email:absorbed@example.test"}, page.Items)
 }

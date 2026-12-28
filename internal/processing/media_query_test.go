@@ -10,8 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestMediaStatusSeparatesLatestAttemptFromSuccessfulCoverage(t *testing.T) {
@@ -36,11 +36,11 @@ func TestMediaStatusSeparatesLatestAttemptFromSuccessfulCoverage(t *testing.T) {
 	}
 	firstInput := importInput(retained.OccurrenceID, "first synthetic transcript")
 	secondInput := importInput(secondOccurrence.OccurrenceID, "second synthetic transcript")
-	queue := func(operationID, inputID, jobID string) store.MediaPublicationReceipt {
+	queue := func(operationID, inputID, jobID string) processingstore.MediaPublicationReceipt {
 		t.Helper()
-		op := store.MediaOperation{ID: operationID, Principal: service.principal,
+		op := processingstore.MediaOperation{ID: operationID, Principal: service.principal,
 			Verb: "retry_media", SourceID: retained.SourceID, RequestSHA256: processingHash(inputID)}
-		receipt := store.MediaPublicationReceipt{VaultUID: retained.VaultUID, SourceID: retained.SourceID,
+		receipt := processingstore.MediaPublicationReceipt{VaultUID: retained.VaultUID, SourceID: retained.SourceID,
 			SourceVersionID: retained.SourceVersionID, ContentVersionID: retained.ContentVersionID,
 			OccurrenceID: retained.OccurrenceID, OperationID: op.ID, OperationState: "queued",
 			CoverageState: "pending", ProcessingProfile: "speech", SuppliedInputID: inputID,
@@ -53,7 +53,7 @@ func TestMediaStatusSeparatesLatestAttemptFromSuccessfulCoverage(t *testing.T) {
 		}
 		return receipt
 	}
-	check := func(t *testing.T, attempt store.MediaPublicationReceipt, state, coverage string) {
+	check := func(t *testing.T, attempt processingstore.MediaPublicationReceipt, state, coverage string) {
 		t.Helper()
 		projection, err := fixture.catalog.MediaSource(t.Context(), service.principal, retained.SourceID)
 		require.NoError(t, err)
@@ -134,9 +134,9 @@ func TestMediaRevocationAcrossOperations(t *testing.T) {
 			service        *Service
 			wantErr        error
 		}{
-			{"wrong revision", "2", owner, store.ErrMediaOccurrenceConflict},
-			{"another principal", "1", other, store.ErrNotFound},
-			{"another principal wrong revision", "2", other, store.ErrNotFound},
+			{"wrong revision", "2", owner, processingstore.ErrMediaOccurrenceConflict},
+			{"another principal", "1", other, corestore.ErrNotFound},
+			{"another principal wrong revision", "2", other, corestore.ErrNotFound},
 		} {
 			t.Run(phase+"/"+check.name, func(t *testing.T) {
 				_, err := check.service.RevokeMediaOccurrence(t.Context(), uuid.New().String(),

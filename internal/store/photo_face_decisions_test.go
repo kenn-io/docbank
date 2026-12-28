@@ -11,6 +11,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // buildFaceMatchCandidateForTest inserts an open face_match candidate linked
@@ -19,16 +23,16 @@ import (
 // a controlled size.
 func buildFaceMatchCandidateForTest(t *testing.T, s *Store, versionID, faceID string, slot, padOccurrences int) {
 	t.Helper()
-	occ := []PersonCandidateOccurrence{{ContentVersionID: versionID, Role: "depicted", EvidenceKind: "face", EvidenceID: faceID}}
+	occ := []photostore.PersonCandidateOccurrence{{ContentVersionID: versionID, Role: "depicted", EvidenceKind: "face", EvidenceID: faceID}}
 	for j := range padOccurrences {
-		occ = append(occ, PersonCandidateOccurrence{ContentVersionID: versionID, Role: "depicted", EvidenceKind: "face", EvidenceID: fmt.Sprintf("00000000-0000-4000-9001-%03d%09d", slot, j)})
+		occ = append(occ, photostore.PersonCandidateOccurrence{ContentVersionID: versionID, Role: "depicted", EvidenceKind: "face", EvidenceID: fmt.Sprintf("00000000-0000-4000-9001-%03d%09d", slot, j)})
 	}
 	raw, err := json.Marshal(occ)
 	require.NoError(t, err)
-	normalized, err := normalizePersonCandidate(PersonMatchCandidate{ActorKey: "face:" + faceID, DisplayName: "Face", Reason: personCandidateReasonFaceMatch, Evidence: raw})
+	normalized, err := photostore.NormalizePersonCandidate(photostore.PersonMatchCandidate{ActorKey: "face:" + faceID, DisplayName: "Face", Reason: photostore.PersonCandidateReasonFaceMatch, Evidence: raw})
 	require.NoError(t, err)
 	normalized.CandidateID = fmt.Sprintf("00000000-0000-4000-9000-%012d", slot)
-	require.NoError(t, s.withLogicalTx(t.Context(), func(tx *sql.Tx) error {
+	require.NoError(t, s.WithLogicalTx(t.Context(), func(tx *sql.Tx) error {
 		_, retained, err := s.OpenPersonCandidate(t.Context(), tx, normalized)
 		require.True(t, retained)
 		return err
@@ -56,9 +60,9 @@ func TestPhotoFaceDecisionDismissReservesUndoBudget(t *testing.T) {
 				buildFaceMatchCandidateForTest(t, s, node.CurrentVersionID, face.FaceID, i, 100)
 			}
 			buildFaceMatchCandidateForTest(t, s, node.CurrentVersionID, face.FaceID, 12, tc.lastPadding)
-			receipt, err := s.DecidePhotoFace(ctx, node.CurrentVersionID, PhotoFaceDecisionRequest{FaceID: face.FaceID, Action: "dismiss", Revision: face.Revision})
+			receipt, err := s.DecidePhotoFace(ctx, node.CurrentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: face.FaceID, Action: "dismiss", Revision: face.Revision})
 			if tc.refusedAsHuge {
-				require.ErrorIs(t, err, ErrInvalidPhotoFace)
+				require.ErrorIs(t, err, processingstore.ErrInvalidPhotoFace)
 			} else {
 				require.NoError(t, err)
 				mustUndoFace(t, s, receipt.ReceiptID)
@@ -68,14 +72,14 @@ func TestPhotoFaceDecisionDismissReservesUndoBudget(t *testing.T) {
 	}
 }
 
-func faceForDecisionTest(t *testing.T, s *Store, person string) (Node, PhotoFace) {
+func faceForDecisionTest(t *testing.T, s *Store, person string) (corestore.Node, processingstore.PhotoFace) {
 	t.Helper()
 	node := browsePhotoNode(t, s, "portrait.jpg", fakeHash("f1"), "image/jpeg")
 	face := mustPhotoFace(t, s, node.CurrentVersionID, uuid.NewString(), document.FaceBox{Width: .3, Height: .4}, person)
 	return node, face
 }
 
-func decideFaceForTest(t *testing.T, s *Store, node Node, faceID, person, action string) PhotoFaceDecisionReceipt {
+func decideFaceForTest(t *testing.T, s *Store, node corestore.Node, faceID, person, action string) photostore.PhotoFaceDecisionReceipt {
 	t.Helper()
 	faces, _ := mustFacesOf(t, s, node.CurrentVersionID)
 	var rev int64
@@ -84,7 +88,7 @@ func decideFaceForTest(t *testing.T, s *Store, node Node, faceID, person, action
 			rev = f.Revision
 		}
 	}
-	receipt := mustDecideFace(t, s, node.CurrentVersionID, PhotoFaceDecisionRequest{FaceID: faceID, PersonID: person, Action: action, Revision: rev})
+	receipt := mustDecideFace(t, s, node.CurrentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: faceID, PersonID: person, Action: action, Revision: rev})
 	return receipt
 }
 
@@ -100,13 +104,13 @@ func checkPhotoFaceDecisionNameRetractUndo(t *testing.T, newStore func(*testing.
 	faces, assertions := mustFacesOf(t, s, node.CurrentVersionID)
 	require.Equal(t, int64(2), faces[0].Revision)
 	require.Equal(t, p.PersonID, assertions[0].PersonID)
-	_, err := s.DecidePhotoFace(ctx, node.CurrentVersionID, PhotoFaceDecisionRequest{FaceID: face.FaceID, Action: "retract", Revision: 1})
-	require.ErrorIs(t, err, ErrStaleRevision)
+	_, err := s.DecidePhotoFace(ctx, node.CurrentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: face.FaceID, Action: "retract", Revision: 1})
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	undo := mustUndoFace(t, s, named.ReceiptID)
 	faces, _ = mustFacesOf(t, s, node.CurrentVersionID)
 	require.Empty(t, faces[0].AssertionID)
 	_, err = s.UndoPhotoFaceDecision(ctx, named.ReceiptID)
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	mustUndoFace(t, s, undo.ReceiptID)
 	faces, _ = mustFacesOf(t, s, node.CurrentVersionID)
 	require.NotEmpty(t, faces[0].AssertionID)
@@ -172,44 +176,44 @@ func TestPhotoFaceDecisionKeyFaceAndSplit(t *testing.T) {
 			ctx := t.Context()
 			p := mustPerson(t, s, "Ada", "operator")
 			node, face := faceForDecisionTest(t, s, p.PersonID)
-			mustDecideFace(t, s, node.CurrentVersionID, PhotoFaceDecisionRequest{FaceID: face.FaceID, PersonID: p.PersonID, Action: "key", Revision: face.Revision, PersonRevision: p.Revision})
+			mustDecideFace(t, s, node.CurrentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: face.FaceID, PersonID: p.PersonID, Action: "key", Revision: face.Revision, PersonRevision: p.Revision})
 			if mode == "locked old key" {
 				asset := mustAssetOf(t, s, node.ID)
 				require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
 				mustHideAsset(t, s, asset.ID, asset.Revision, true)
 				n := browsePhotoNode(t, s, "second.jpg", fakeHash("b2"), "image/jpeg")
 				next := mustPhotoFace(t, s, n.CurrentVersionID, uuid.NewString(), document.FaceBox{Width: .2, Height: .2}, p.PersonID)
-				receipt := mustDecideFace(t, s, n.CurrentVersionID, PhotoFaceDecisionRequest{FaceID: next.FaceID, PersonID: p.PersonID, Action: "key", Revision: 1, PersonRevision: 2})
+				receipt := mustDecideFace(t, s, n.CurrentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: next.FaceID, PersonID: p.PersonID, Action: "key", Revision: 1, PersonRevision: 2})
 				require.Equal(t, next.FaceID, personKeyFaceForTest(t, s, p.PersonID))
-				detail := mustPersonDetail(t, s, p.PersonID, PersonAssertionPage{})
+				detail := mustPersonDetail(t, s, p.PersonID, photostore.PersonAssertionPage{})
 				require.Equal(t, next.FaceID, detail.KeyFaceID)
 				mustUndoFace(t, s, receipt.ReceiptID)
 				require.Equal(t, face.FaceID, personKeyFaceForTest(t, s, p.PersonID))
-				detail = mustPersonDetail(t, s, p.PersonID, PersonAssertionPage{})
+				detail = mustPersonDetail(t, s, p.PersonID, photostore.PersonAssertionPage{})
 				require.Empty(t, detail.KeyFaceID)
 				restored := restoredFromExport(t, s)
 				require.Equal(t, face.FaceID, personKeyFaceForTest(t, restored, p.PersonID))
 				require.NoError(t, restored.ValidateMetadata(ctx))
 				return
 			}
-			detail := mustPersonDetail(t, s, p.PersonID, PersonAssertionPage{})
+			detail := mustPersonDetail(t, s, p.PersonID, photostore.PersonAssertionPage{})
 			require.Equal(t, face.FaceID, detail.KeyFaceID)
 			require.Len(t, detail.Assertions, 1)
-			_, err := s.DecidePhotoFace(ctx, node.CurrentVersionID, PhotoFaceDecisionRequest{PersonID: p.PersonID, Action: "key", PersonRevision: 1})
-			require.ErrorIs(t, err, ErrStaleRevision)
-			cleared := mustDecideFace(t, s, node.CurrentVersionID, PhotoFaceDecisionRequest{PersonID: p.PersonID, Action: "key", PersonRevision: 2})
+			_, err := s.DecidePhotoFace(ctx, node.CurrentVersionID, photostore.PhotoFaceDecisionRequest{PersonID: p.PersonID, Action: "key", PersonRevision: 1})
+			require.ErrorIs(t, err, corestore.ErrStaleRevision)
+			cleared := mustDecideFace(t, s, node.CurrentVersionID, photostore.PhotoFaceDecisionRequest{PersonID: p.PersonID, Action: "key", PersonRevision: 2})
 			require.Empty(t, personKeyFaceForTest(t, s, p.PersonID))
 			restored := mustUndoFace(t, s, cleared.ReceiptID)
-			detail = mustPersonDetail(t, s, p.PersonID, PersonAssertionPage{})
-			split := mustSplitPerson(t, s, PersonSplitRequest{PersonID: p.PersonID, OperationID: uuid.NewString(), DisplayName: "Grace", Revision: detail.Revision, AssertionIDs: []string{detail.Assertions[0].AssertionID}})
+			detail = mustPersonDetail(t, s, p.PersonID, photostore.PersonAssertionPage{})
+			split := mustSplitPerson(t, s, peoplestore.PersonSplitRequest{PersonID: p.PersonID, OperationID: uuid.NewString(), DisplayName: "Grace", Revision: detail.Revision, AssertionIDs: []string{detail.Assertions[0].AssertionID}})
 			require.Equal(t, []string{face.AssertionID}, split.MovedAssertionIDs)
 			require.Empty(t, personKeyFaceForTest(t, s, p.PersonID))
 			require.Equal(t, face.FaceID, personKeyFaceForTest(t, s, split.NewPersonID))
-			moved := mustPersonDetail(t, s, split.NewPersonID, PersonAssertionPage{})
+			moved := mustPersonDetail(t, s, split.NewPersonID, photostore.PersonAssertionPage{})
 			require.Len(t, moved.Assertions, 1)
 			require.Equal(t, split.NewPersonID, moved.Assertions[0].PersonID)
 			_, err = s.UndoPhotoFaceDecision(ctx, restored.ReceiptID)
-			require.ErrorIs(t, err, ErrStaleRevision)
+			require.ErrorIs(t, err, corestore.ErrStaleRevision)
 			require.NoError(t, s.ValidateMetadata(ctx))
 		})
 	}
@@ -227,12 +231,12 @@ func checkPhotoFaceDecisionUndoFencesChangedRecords(t *testing.T, newStore func(
 			decideFaceForTest(t, s, node, face.FaceID, p.PersonID, "reject")
 			receipt := decideFaceForTest(t, s, node, face.FaceID, p.PersonID, "name")
 			queries := map[string]string{"face": `UPDATE photo_faces SET revision=revision+1`, "assertion": `UPDATE person_document_assertions SET revision=revision+1`, "candidate": `UPDATE person_match_candidates SET revision=revision+1`, "person": `UPDATE persons SET revision=revision+1`}
-			mustExec(t, s.db, queries[record])
+			mustExec(t, s.DB, queries[record])
 			_, err := s.UndoPhotoFaceDecision(ctx, receipt.ReceiptID)
 			if record == "person" {
 				require.NoError(t, err)
 			} else {
-				require.ErrorIs(t, err, ErrStaleRevision)
+				require.ErrorIs(t, err, corestore.ErrStaleRevision)
 			}
 		})
 	}
@@ -260,10 +264,10 @@ func TestPhotoFaceDecisionHiddenAndRestore(t *testing.T) {
 	asset := mustAssetOf(t, s, node.ID)
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
 	mustHideAsset(t, s, asset.ID, asset.Revision, true)
-	_, err := s.DecidePhotoFace(ctx, node.CurrentVersionID, PhotoFaceDecisionRequest{FaceID: face.FaceID, Action: "dismiss", Revision: 2})
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	_, err := s.DecidePhotoFace(ctx, node.CurrentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: face.FaceID, Action: "dismiss", Revision: 2})
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	_, err = s.UndoPhotoFaceDecision(ctx, receipt.ReceiptID)
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	restored := restoredFromExport(t, s)
 	_, err = restored.UndoPhotoFaceDecision(unlockedContext(ctx, t, restored, "synthetic-passcode"), receipt.ReceiptID)
 	require.NoError(t, err)
@@ -345,7 +349,7 @@ func TestPhotoFaceMergeReviewsContradictions(t *testing.T) {
 			}
 			require.NoError(t, err)
 			_, err = s.MergePersons(ctx, a.PersonID, b.PersonID, uuid.NewString(), 1, 1)
-			var conflict *PersonFaceMergeConflictError
+			var conflict *peoplestore.PersonFaceMergeConflictError
 			require.ErrorAs(t, err, &conflict)
 			require.Equal(t, test.hiddenConflict, conflict.HiddenConflict)
 			if hiddenFaceID != "" {
@@ -362,7 +366,7 @@ func TestPhotoFaceMergeReviewsContradictions(t *testing.T) {
 			require.Equal(t, test.inaccessible, conflict.InaccessibleConflict)
 			if test.visible == 1 {
 				// A retained conflict names the replaced version, not the current one.
-				require.Equal(t, []PersonFaceMergeConflict{{FaceID: f.FaceID, ContentVersionID: n.CurrentVersionID}}, conflict.Faces)
+				require.Equal(t, []peoplestore.PersonFaceMergeConflict{{FaceID: f.FaceID, ContentVersionID: n.CurrentVersionID}}, conflict.Faces)
 				require.Contains(t, err.Error(), "face "+f.FaceID+" on version "+n.CurrentVersionID)
 			}
 			if test.inaccessible {
@@ -377,7 +381,7 @@ func TestPhotoFaceMergeReviewsContradictions(t *testing.T) {
 				require.NoError(t, err)
 				_, err = s.MergePersons(ctx, a.PersonID, b.PersonID, uuid.NewString(), 1, 1)
 				require.ErrorAs(t, err, &conflict)
-				require.Equal(t, []PersonFaceMergeConflict{{FaceID: f.FaceID, ContentVersionID: n.CurrentVersionID}}, conflict.Faces)
+				require.Equal(t, []peoplestore.PersonFaceMergeConflict{{FaceID: f.FaceID, ContentVersionID: n.CurrentVersionID}}, conflict.Faces)
 			}
 
 			if test.reactivated {
@@ -386,7 +390,7 @@ func TestPhotoFaceMergeReviewsContradictions(t *testing.T) {
 				}
 				faces, _, _, err := s.PhotoFacePersonNames(ctx, n.CurrentVersionID)
 				require.NoError(t, err)
-				_, err = s.DecidePhotoFace(ctx, n.CurrentVersionID, PhotoFaceDecisionRequest{FaceID: f.FaceID, PersonID: rejectedPerson, Action: "withdraw_rejection", Revision: faces[0].Revision})
+				_, err = s.DecidePhotoFace(ctx, n.CurrentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: f.FaceID, PersonID: rejectedPerson, Action: "withdraw_rejection", Revision: faces[0].Revision})
 				require.NoError(t, err)
 				_, err = s.MergePersons(ctx, a.PersonID, b.PersonID, uuid.NewString(), 1, 1)
 				require.NoError(t, err)
@@ -400,7 +404,7 @@ func TestPhotoFaceMergeReviewsContradictions(t *testing.T) {
 			}
 			if test.excluded || test.trashed || test.retained {
 				if test.retained {
-					detail, err := s.PersonDetailPage(ctx, a.PersonID, PersonAssertionPage{})
+					detail, err := s.PersonDetailPage(ctx, a.PersonID, photostore.PersonAssertionPage{})
 					require.NoError(t, err)
 					require.Len(t, detail.Assertions, 1)
 				}
@@ -413,7 +417,7 @@ func TestPhotoFaceMergeReviewsContradictions(t *testing.T) {
 				require.NoError(t, err)
 				if test.retained {
 					_, err = s.UndoPhotoFaceDecision(ctx, receipt.ReceiptID)
-					require.ErrorIs(t, err, ErrStaleRevision)
+					require.ErrorIs(t, err, corestore.ErrStaleRevision)
 				}
 			}
 		})
@@ -435,22 +439,22 @@ func checkPhotoFaceDecisionGroupedRejection(t *testing.T, newStore func(*testing
 			p := mustPerson(t, s, "Ada", "operator")
 			node, face := faceForDecisionTest(t, s, "")
 			other := mustPhotoFace(t, s, node.CurrentVersionID, uuid.NewString(), document.FaceBox{X: .5, Width: .2, Height: .2}, "")
-			c := candidateForTest(t, "face:"+face.FaceID, "Ada", p.PersonID, []PersonCandidateOccurrence{{ContentVersionID: node.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: face.FaceID}, {ContentVersionID: node.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: other.FaceID}})
-			c.Reason = personCandidateReasonFaceMatch
+			c := candidateForTest(t, "face:"+face.FaceID, "Ada", p.PersonID, []photostore.PersonCandidateOccurrence{{ContentVersionID: node.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: face.FaceID}, {ContentVersionID: node.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: other.FaceID}})
+			c.Reason = photostore.PersonCandidateReasonFaceMatch
 			c = openCandidateForTest(t, s, c)
-			mustDecideCandidate(t, s, CandidateDecision{CandidateID: c.CandidateID, ExpectedRevision: c.Revision, Action: "reject"})
+			mustDecideCandidate(t, s, peoplestore.CandidateDecision{CandidateID: c.CandidateID, ExpectedRevision: c.Revision, Action: "reject"})
 			if test.retired {
 				mustRetirePerson(t, s, p.PersonID, p.Revision)
 			}
 			receipt := decideFaceForTest(t, s, node, face.FaceID, p.PersonID, test.action)
 			if !test.retired {
-				require.NoError(t, s.withLogicalTx(ctx, func(tx *sql.Tx) error {
-					original, e := personCandidateByIDTx(ctx, tx, c.CandidateID)
+				require.NoError(t, s.WithLogicalTx(ctx, func(tx *sql.Tx) error {
+					original, e := photostore.PersonCandidateByIDTx(ctx, tx, c.CandidateID)
 					require.NoError(t, e)
 					require.Equal(t, c.Evidence, original.Evidence)
 					require.Equal(t, c.EvidenceSHA256, original.EvidenceSHA256)
 					require.Equal(t, "rejected", original.State)
-					replay, kept, e := s.OpenPersonCandidate(ctx, tx, PersonMatchCandidate{ActorKey: c.ActorKey, DisplayName: c.DisplayName, SuggestedPersonID: c.SuggestedPersonID, Reason: c.Reason, Evidence: c.Evidence})
+					replay, kept, e := s.OpenPersonCandidate(ctx, tx, photostore.PersonMatchCandidate{ActorKey: c.ActorKey, DisplayName: c.DisplayName, SuggestedPersonID: c.SuggestedPersonID, Reason: c.Reason, Evidence: c.Evidence})
 					require.NoError(t, e)
 					require.True(t, kept)
 					require.Equal(t, c.CandidateID, replay.CandidateID)
@@ -475,15 +479,15 @@ func checkPhotoFaceDecisionUndoRejectsReusedPreviousKeyFace(t *testing.T, newSto
 	ctx := t.Context()
 	person := mustPerson(t, s, "Ada", "operator")
 	previousNode, previousFace := faceForDecisionTest(t, s, person.PersonID)
-	mustDecideFace(t, s, previousNode.CurrentVersionID, PhotoFaceDecisionRequest{
+	mustDecideFace(t, s, previousNode.CurrentVersionID, photostore.PhotoFaceDecisionRequest{
 		FaceID: previousFace.FaceID, PersonID: person.PersonID, Action: "key",
 		Revision: previousFace.Revision, PersonRevision: person.Revision,
 	})
 
 	currentNode := browsePhotoNode(t, s, "second.jpg", fakeHash("c1"), "image/jpeg")
 	currentFace := mustPhotoFace(t, s, currentNode.CurrentVersionID, uuid.NewString(), document.FaceBox{Width: .2, Height: .2}, person.PersonID)
-	personDetail := mustPersonDetail(t, s, person.PersonID, PersonAssertionPage{})
-	changed := mustDecideFace(t, s, currentNode.CurrentVersionID, PhotoFaceDecisionRequest{
+	personDetail := mustPersonDetail(t, s, person.PersonID, photostore.PersonAssertionPage{})
+	changed := mustDecideFace(t, s, currentNode.CurrentVersionID, photostore.PhotoFaceDecisionRequest{
 		FaceID: currentFace.FaceID, PersonID: person.PersonID, Action: "key",
 		Revision: currentFace.Revision, PersonRevision: personDetail.Revision,
 	})
@@ -495,7 +499,7 @@ func checkPhotoFaceDecisionUndoRejectsReusedPreviousKeyFace(t *testing.T, newSto
 	mustPhotoFace(t, s, replacementVersion.ID, previousFace.FaceID, previousFace.Box, person.PersonID)
 
 	_, err := s.UndoPhotoFaceDecision(ctx, changed.ReceiptID)
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	require.Equal(t, currentFace.FaceID, personKeyFaceForTest(t, s, person.PersonID))
 	checkRetentionMetadata(t, s)
 }
@@ -506,15 +510,15 @@ func TestPhotoFaceDecisionReceiptRejectsInvalidShape(t *testing.T) {
 		s := newTestStore(t)
 
 		node, face := faceForDecisionTest(t, s, "")
-		receipt := mustDecideFace(t, s, node.CurrentVersionID, PhotoFaceDecisionRequest{Action: "name", FaceID: face.FaceID, PersonName: "Grace", Revision: face.Revision, OperationID: uuid.NewString()})
+		receipt := mustDecideFace(t, s, node.CurrentVersionID, photostore.PhotoFaceDecisionRequest{Action: "name", FaceID: face.FaceID, PersonName: "Grace", Revision: face.Revision, OperationID: uuid.NewString()})
 		person := mustPerson(t, s, "Ada", "operator")
 		receipt.CreatedPerson.PersonID = person.PersonID
 		before, err := json.Marshal(receipt.Before)
 		require.NoError(t, err)
-		after, err := json.Marshal(photoFaceReceiptAfter{RequestSHA256: receipt.RequestSHA256, ReceiptID: receipt.ReceiptID, After: receipt.After, CreatedPerson: receipt.CreatedPerson})
+		after, err := json.Marshal(photostore.PhotoFaceReceiptAfter{RequestSHA256: receipt.RequestSHA256, ReceiptID: receipt.ReceiptID, After: receipt.After, CreatedPerson: receipt.CreatedPerson})
 		require.NoError(t, err)
-		_, err = decodeFaceDecisionReceipt(before, after, receipt.ReceiptID)
-		require.ErrorIs(t, err, ErrInvalidPhotoFace)
+		_, err = photostore.DecodeFaceDecisionReceipt(before, after, receipt.ReceiptID)
+		require.ErrorIs(t, err, processingstore.ErrInvalidPhotoFace)
 	})
 	t.Run("face from another version", func(t *testing.T) {
 		s := newTestStore(t)
@@ -522,11 +526,11 @@ func TestPhotoFaceDecisionReceiptRejectsInvalidShape(t *testing.T) {
 		node, face := faceForDecisionTest(t, s, "")
 		receipt := decideFaceForTest(t, s, node, face.FaceID, "", "dismiss")
 		receipt.After.Faces[0].ContentVersionID = uuid.NewString()
-		raw, err := json.Marshal(photoFaceReceiptAfter{ReceiptID: receipt.ReceiptID, After: receipt.After})
+		raw, err := json.Marshal(photostore.PhotoFaceReceiptAfter{ReceiptID: receipt.ReceiptID, After: receipt.After})
 		require.NoError(t, err)
-		mustExec(t, s.db, `UPDATE photo_change_receipts SET after_json=$1 WHERE receipt_id=$2`, string(raw), receipt.ReceiptID)
+		mustExec(t, s.DB, `UPDATE photo_change_receipts SET after_json=$1 WHERE receipt_id=$2`, string(raw), receipt.ReceiptID)
 		_, err = s.UndoPhotoFaceDecision(ctx, receipt.ReceiptID)
-		require.ErrorIs(t, err, ErrInvalidPhotoFace)
+		require.ErrorIs(t, err, processingstore.ErrInvalidPhotoFace)
 		require.Error(t, s.ValidateMetadata(ctx))
 	})
 	for _, delta := range []string{"face", "assertion", "candidate", "person"} {
@@ -536,15 +540,15 @@ func TestPhotoFaceDecisionReceiptRejectsInvalidShape(t *testing.T) {
 			node, face := faceForDecisionTest(t, s, "")
 			person := mustPerson(t, s, "Ada", "operator")
 			mark := mustMarkPerson(t, s, node.CurrentVersionID, person.PersonID, "")
-			var receipt PhotoFaceDecisionReceipt
+			var receipt photostore.PhotoFaceDecisionReceipt
 			if delta == "face" {
 				receipt = decideFaceForTest(t, s, node, face.FaceID, person.PersonID, "name")
 			} else {
-				receipt = mustDecideFace(t, s, node.CurrentVersionID, PhotoFaceDecisionRequest{AssertionID: mark.AssertionID, Action: "retract", Revision: mark.Revision})
+				receipt = mustDecideFace(t, s, node.CurrentVersionID, photostore.PhotoFaceDecisionRequest{AssertionID: mark.AssertionID, Action: "retract", Revision: mark.Revision})
 			}
 			switch delta {
 			case "face":
-				require.NoError(t, validateFaceDecisionReceipt(receipt, receipt.ReceiptID))
+				require.NoError(t, photostore.ValidateFaceDecisionReceipt(receipt, receipt.ReceiptID))
 				receipt.After.Assertions[0].PhotoMark = false
 			case "assertion":
 				other := mustPerson(t, s, "Grace", "operator")
@@ -561,15 +565,15 @@ func TestPhotoFaceDecisionReceiptRejectsInvalidShape(t *testing.T) {
 				dismissed := decideFaceForTest(t, s, node, face.FaceID, "", "dismiss")
 				receipt.Before.Candidates, receipt.After.Candidates = dismissed.Before.Candidates, dismissed.After.Candidates
 			case "person":
-				receipt.Before.People = []faceDecisionPerson{{PersonID: person.PersonID, Revision: 1}}
-				receipt.After.People = []faceDecisionPerson{{PersonID: person.PersonID, Revision: 2}}
+				receipt.Before.People = []photostore.FaceDecisionPerson{{PersonID: person.PersonID, Revision: 1}}
+				receipt.After.People = []photostore.FaceDecisionPerson{{PersonID: person.PersonID, Revision: 2}}
 			}
 			before, err := json.Marshal(receipt.Before)
 			require.NoError(t, err)
-			after, err := json.Marshal(photoFaceReceiptAfter{RequestSHA256: receipt.RequestSHA256, ReceiptID: receipt.ReceiptID, After: receipt.After})
+			after, err := json.Marshal(photostore.PhotoFaceReceiptAfter{RequestSHA256: receipt.RequestSHA256, ReceiptID: receipt.ReceiptID, After: receipt.After})
 			require.NoError(t, err)
-			_, err = decodeFaceDecisionReceipt(before, after, receipt.ReceiptID)
-			require.ErrorIs(t, err, ErrInvalidPhotoFace)
+			_, err = photostore.DecodeFaceDecisionReceipt(before, after, receipt.ReceiptID)
+			require.ErrorIs(t, err, processingstore.ErrInvalidPhotoFace)
 		})
 	}
 }
@@ -577,7 +581,7 @@ func TestPhotoFaceDecisionReceiptRejectsInvalidShape(t *testing.T) {
 func personKeyFaceForTest(t *testing.T, s *Store, id string) string {
 	t.Helper()
 	var key string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COALESCE(key_face_id,'') FROM persons WHERE person_id=$1`, id).Scan(&key))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COALESCE(key_face_id,'') FROM persons WHERE person_id=$1`, id).Scan(&key))
 	return key
 }
 
@@ -627,7 +631,7 @@ func TestPhotoFaceDecisionUndoSharedAssertion(t *testing.T) {
 			}
 			switch {
 			case test.key:
-				mustDecideFace(t, s, n.CurrentVersionID, PhotoFaceDecisionRequest{FaceID: remaining.FaceID, PersonID: p.PersonID, Action: "key", Revision: 2, PersonRevision: p.Revision})
+				mustDecideFace(t, s, n.CurrentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: remaining.FaceID, PersonID: p.PersonID, Action: "key", Revision: 2, PersonRevision: p.Revision})
 				mustUndoFace(t, s, a.ReceiptID)
 				require.Equal(t, remaining.FaceID, personKeyFaceForTest(t, s, p.PersonID))
 			case test.undoBoth:
@@ -649,26 +653,26 @@ func TestPhotoFaceDecisionUndoSharedAssertion(t *testing.T) {
 				var before, after bytes.Buffer
 				require.NoError(t, s.ExportMetadata(ctx, &before))
 				_, err := s.UndoPhotoFaceDecision(ctx, r.ReceiptID)
-				require.ErrorIs(t, err, ErrStaleRevision)
+				require.ErrorIs(t, err, corestore.ErrStaleRevision)
 				require.NoError(t, s.ExportMetadata(ctx, &after))
 				require.Equal(t, before.String(), after.String())
 				return
 			case test.roundTrip:
 				const note = "Ada \"quoted\"\n雪"
-				mustExec(t, s.db, `UPDATE person_document_assertions SET note=$1 WHERE assertion_id=$2`, note, a.After.Faces[0].AssertionID)
+				mustExec(t, s.DB, `UPDATE person_document_assertions SET note=$1 WHERE assertion_id=$2`, note, a.After.Faces[0].AssertionID)
 				r := decideFaceForTest(t, s, n, first.FaceID, "", "retract")
 				decideFaceForTest(t, s, n, second.FaceID, "", "retract")
 				restored := restoredFromExport(t, s)
 				s = restored
 				var assetID string
-				require.NoError(t, s.db.QueryRowContext(ctx, `SELECT asset_id FROM photo_change_receipts WHERE receipt_id=$1`, r.ReceiptID).Scan(&assetID))
+				require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT asset_id FROM photo_change_receipts WHERE receipt_id=$1`, r.ReceiptID).Scan(&assetID))
 				asset := mustAssetOf(t, s, n.ID)
 				require.Equal(t, asset.ID, assetID)
 				if test.moveAsset {
 					targetNode := browsePhotoNode(t, s, "other-portrait.jpg", fakeHash("a2"), "image/jpeg")
 					targetAsset := mustAssetOf(t, s, targetNode.ID)
-					mustDetach(t, s, asset.ID, asset.Revision, asset.Files[0].ID, PhotoDetachOptions{})
-					mustAttach(t, s, targetAsset.ID, targetAsset.Revision, n.ID, PhotoRoleImage, nil)
+					mustDetach(t, s, asset.ID, asset.Revision, asset.Files[0].ID, photostore.PhotoDetachOptions{})
+					mustAttach(t, s, targetAsset.ID, targetAsset.Revision, n.ID, photostore.PhotoRoleImage, nil)
 				}
 				remaining = first
 				undo := mustUndoFace(t, s, r.ReceiptID)
@@ -698,8 +702,8 @@ func TestPhotoFaceDecisionUndoSharedAssertion(t *testing.T) {
 			require.NoError(t, s.ValidateMetadata(ctx))
 		})
 	}
-	checkSuppression := func(shared bool) func(*testing.T, *Store, Person) {
-		return func(t *testing.T, s *Store, p Person) {
+	checkSuppression := func(shared bool) func(*testing.T, *Store, photostore.Person) {
+		return func(t *testing.T, s *Store, p photostore.Person) {
 			t.Helper()
 			ctx := t.Context()
 			n, f := faceForDecisionTest(t, s, p.PersonID)
@@ -723,13 +727,13 @@ func TestPhotoFaceDecisionUndoSharedAssertion(t *testing.T) {
 			assertion.Action = "assert"
 			mustAssertPerson(t, s, assertion)
 			_, err := s.UndoPhotoFaceDecision(ctx, redone.ReceiptID)
-			require.ErrorIs(t, err, ErrStaleRevision)
+			require.ErrorIs(t, err, corestore.ErrStaleRevision)
 			require.NoError(t, s.ValidateMetadata(ctx))
 		}
 	}
 
-	checkReactivation := func(existing bool) func(*testing.T, *Store, Person) {
-		return func(t *testing.T, s *Store, p Person) {
+	checkReactivation := func(existing bool) func(*testing.T, *Store, photostore.Person) {
+		return func(t *testing.T, s *Store, p photostore.Person) {
 			t.Helper()
 			ctx := t.Context()
 			n, first := faceForDecisionTest(t, s, p.PersonID)
@@ -762,20 +766,20 @@ func TestPhotoFaceDecisionUndoSharedAssertion(t *testing.T) {
 			redo := mustUndoFace(t, s, undo.ReceiptID)
 			decideFaceForTest(t, s, n, first.FaceID, "", "retract")
 			_, err := s.UndoPhotoFaceDecision(ctx, redo.ReceiptID)
-			require.ErrorIs(t, err, ErrStaleRevision)
+			require.ErrorIs(t, err, corestore.ErrStaleRevision)
 			require.NoError(t, s.ValidateMetadata(ctx))
 		}
 	}
 
 	for _, test := range []struct {
 		name string
-		run  func(*testing.T, *Store, Person)
+		run  func(*testing.T, *Store, photostore.Person)
 	}{
 		{"suppression/false", checkSuppression(false)},
 		{"suppression/true", checkSuppression(true)},
 		{"reactivation/false", checkReactivation(false)},
 		{"reactivation/true", checkReactivation(true)},
-		{"rename withdrawn", func(t *testing.T, s *Store, p Person) {
+		{"rename withdrawn", func(t *testing.T, s *Store, p photostore.Person) {
 			t.Helper()
 			ctx := t.Context()
 			grace := mustPerson(t, s, "Grace", "operator")
@@ -803,7 +807,7 @@ func TestPhotoFaceDecisionUndoSharedAssertion(t *testing.T) {
 			mustUndoFace(t, s, redo.ReceiptID)
 			require.NoError(t, s.ValidateMetadata(ctx))
 		}},
-		{"repeated naming with key", func(t *testing.T, s *Store, p Person) {
+		{"repeated naming with key", func(t *testing.T, s *Store, p photostore.Person) {
 			t.Helper()
 			ctx := t.Context()
 			n, first := faceForDecisionTest(t, s, "")
@@ -812,28 +816,28 @@ func TestPhotoFaceDecisionUndoSharedAssertion(t *testing.T) {
 			repeated := decideFaceForTest(t, s, n, first.FaceID, p.PersonID, "name")
 			other := mustPhotoFace(t, s, n.CurrentVersionID, uuid.NewString(), document.FaceBox{X: .5, Width: .2, Height: .2}, "")
 			otherNaming := decideFaceForTest(t, s, n, other.FaceID, p.PersonID, "name")
-			mustDecideFace(t, s, n.CurrentVersionID, PhotoFaceDecisionRequest{FaceID: other.FaceID, PersonID: p.PersonID, Action: "key", Revision: otherNaming.After.Faces[0].Revision, PersonRevision: p.Revision})
+			mustDecideFace(t, s, n.CurrentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: other.FaceID, PersonID: p.PersonID, Action: "key", Revision: otherNaming.After.Faces[0].Revision, PersonRevision: p.Revision})
 			var before, after bytes.Buffer
 			require.NoError(t, s.ExportMetadata(ctx, &before))
 			_, err := s.UndoPhotoFaceDecision(ctx, repeated.ReceiptID)
-			require.ErrorIs(t, err, ErrStaleRevision)
+			require.ErrorIs(t, err, corestore.ErrStaleRevision)
 			require.NoError(t, s.ExportMetadata(ctx, &after))
 			require.Equal(t, before.String(), after.String())
 			require.Equal(t, other.FaceID, personKeyFaceForTest(t, s, p.PersonID))
 			require.NoError(t, s.ValidateMetadata(ctx))
 		}},
-		{"retraction after split", func(t *testing.T, s *Store, p Person) {
+		{"retraction after split", func(t *testing.T, s *Store, p photostore.Person) {
 			t.Helper()
 			ctx := t.Context()
 			n, first := faceForDecisionTest(t, s, p.PersonID)
 			other := mustPhotoFace(t, s, n.CurrentVersionID, uuid.NewString(), document.FaceBox{X: .5, Width: .2, Height: .2}, p.PersonID)
 			retracted := decideFaceForTest(t, s, n, first.FaceID, "", "retract")
-			split := mustSplitPerson(t, s, PersonSplitRequest{PersonID: p.PersonID, OperationID: uuid.NewString(), DisplayName: "Grace", Revision: p.Revision, AssertionIDs: []string{other.AssertionID}})
+			split := mustSplitPerson(t, s, peoplestore.PersonSplitRequest{PersonID: p.PersonID, OperationID: uuid.NewString(), DisplayName: "Grace", Revision: p.Revision, AssertionIDs: []string{other.AssertionID}})
 			before := metadataExport(t, s)
 			_, err := s.UndoPhotoFaceDecision(ctx, retracted.ReceiptID)
-			require.ErrorIs(t, err, ErrStaleRevision)
+			require.ErrorIs(t, err, corestore.ErrStaleRevision)
 			require.Equal(t, before, metadataExport(t, s))
-			detail := mustPersonDetail(t, s, split.NewPersonID, PersonAssertionPage{})
+			detail := mustPersonDetail(t, s, split.NewPersonID, photostore.PersonAssertionPage{})
 			require.Len(t, detail.Assertions, 1)
 			require.Equal(t, split.NewPersonID, detail.Assertions[0].PersonID)
 			require.NoError(t, s.ValidateMetadata(ctx))
@@ -859,10 +863,10 @@ func TestPhotoFaceDecisionUndoFencedByLaterWholePhotoClear(t *testing.T) {
 	older := decideFaceForTest(t, s, n, first.FaceID, "", "retract")
 	decideFaceForTest(t, s, n, second.FaceID, "", "retract")
 	mark := mustMarkPerson(t, s, n.CurrentVersionID, p.PersonID, "")
-	mustDecideFace(t, s, n.CurrentVersionID, PhotoFaceDecisionRequest{AssertionID: mark.AssertionID, Action: "retract", Revision: mark.Revision})
+	mustDecideFace(t, s, n.CurrentVersionID, photostore.PhotoFaceDecisionRequest{AssertionID: mark.AssertionID, Action: "retract", Revision: mark.Revision})
 	before := metadataExport(t, s)
 	_, err := s.UndoPhotoFaceDecision(ctx, older.ReceiptID)
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	require.Equal(t, before, metadataExport(t, s))
 	assertions := mustAssertions(t, s, n.CurrentVersionID)
 	require.Len(t, assertions, 1)
@@ -907,13 +911,13 @@ func TestPhotoFaceDecisionPhotoMarkClearAndUndo(t *testing.T) {
 				naming = decideFaceForTest(t, s, n, f.FaceID, p.PersonID, "name")
 				mark = naming.After.Assertions[0]
 			}
-			request := PhotoFaceDecisionRequest{AssertionID: mark.AssertionID, Action: "retract", Revision: mark.Revision - 1}
+			request := photostore.PhotoFaceDecisionRequest{AssertionID: mark.AssertionID, Action: "retract", Revision: mark.Revision - 1}
 			_, err := s.DecidePhotoFace(ctx, n.CurrentVersionID, request)
-			require.ErrorIs(t, err, ErrStaleRevision)
+			require.ErrorIs(t, err, corestore.ErrStaleRevision)
 			request.Revision = mark.Revision
 			retracted := mustDecideFace(t, s, n.CurrentVersionID, request)
 			_, err = s.DecidePhotoFace(ctx, n.CurrentVersionID, request)
-			require.ErrorIs(t, err, ErrStaleRevision)
+			require.ErrorIs(t, err, corestore.ErrStaleRevision)
 			require.False(t, retracted.After.Assertions[0].PhotoMark)
 			if named {
 				require.Equal(t, "assert", retracted.After.Assertions[0].Action)
@@ -958,20 +962,20 @@ func checkPhotoFaceDecisionUndoClearRefusesRetiredPerson(t *testing.T, newStore 
 			ctx := t.Context()
 			p := mustPerson(t, s, "Ada", "operator")
 			n := browsePhotoNode(t, s, "portrait.jpg", fakeHash("b2"), "image/jpeg")
-			var face PhotoFace
+			var face processingstore.PhotoFace
 			if mode != "unnamed photo clear" {
 				face = mustPhotoFace(t, s, n.CurrentVersionID, uuid.NewString(), document.FaceBox{Width: .2, Height: .2}, p.PersonID)
 			}
-			var cleared PhotoFaceDecisionReceipt
+			var cleared photostore.PhotoFaceDecisionReceipt
 			if mode == "face retract" {
 				cleared = decideFaceForTest(t, s, n, face.FaceID, "", "retract")
 			} else {
 				mark := mustMarkPerson(t, s, n.CurrentVersionID, p.PersonID, "")
-				cleared = mustDecideFace(t, s, n.CurrentVersionID, PhotoFaceDecisionRequest{AssertionID: mark.AssertionID, Action: "retract", Revision: mark.Revision})
+				cleared = mustDecideFace(t, s, n.CurrentVersionID, photostore.PhotoFaceDecisionRequest{AssertionID: mark.AssertionID, Action: "retract", Revision: mark.Revision})
 			}
 			mustRetirePerson(t, s, p.PersonID, p.Revision)
 			_, err := s.UndoPhotoFaceDecision(ctx, cleared.ReceiptID)
-			require.ErrorIs(t, err, ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			assertions := mustAssertions(t, s, n.CurrentVersionID)
 			require.Equal(t, cleared.After.Assertions, assertions)
 			if mode != "face retract" {
@@ -991,7 +995,7 @@ func TestPhotoFaceUndoRetiresUnusedCreatedPerson(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
 			node, face := faceForDecisionTest(t, s, "")
-			named := mustDecideFace(t, s, node.CurrentVersionID, PhotoFaceDecisionRequest{
+			named := mustDecideFace(t, s, node.CurrentVersionID, photostore.PhotoFaceDecisionRequest{
 				FaceID: face.FaceID, PersonName: "Zed", Action: "name", Revision: face.Revision,
 			})
 			personID := named.After.Assertions[0].PersonID
@@ -1006,19 +1010,19 @@ func TestPhotoFaceUndoRetiresUnusedCreatedPerson(t *testing.T) {
 			}
 			undo := mustUndoFace(t, s, named.ReceiptID)
 			var state string
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT state FROM persons WHERE person_id=$1`, personID).Scan(&state))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT state FROM persons WHERE person_id=$1`, personID).Scan(&state))
 			if mode == "untouched" {
 				require.Equal(t, "retired", state)
-				people, _, err := s.PeopleByDisplayName(ctx, "Zed", "", "", 10, false, PeopleSearchOptions{})
+				people, _, err := s.PeopleByDisplayName(ctx, "Zed", "", "", 10, false, peoplestore.PeopleSearchOptions{})
 				require.NoError(t, err)
 				require.Empty(t, people)
 				_, err = s.UndoPhotoFaceDecision(ctx, undo.ReceiptID)
-				require.ErrorIs(t, err, ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 			} else {
 				require.NotEqual(t, "retired", state)
 				if mode == "second face" {
 					var action string
-					require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT action FROM person_document_assertions WHERE person_id=$1 AND content_version_id=$2`, personID, node.CurrentVersionID).Scan(&action))
+					require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT action FROM person_document_assertions WHERE person_id=$1 AND content_version_id=$2`, personID, node.CurrentVersionID).Scan(&action))
 					require.Equal(t, "assert", action)
 				}
 			}
@@ -1037,22 +1041,22 @@ func checkPhotoFaceNamingPreservesReplayDigestsAndClearedPeople(t *testing.T, ne
 			ctx := t.Context()
 			p := mustPerson(t, s, "Ada", "operator")
 			n, f := faceForDecisionTest(t, s, "")
-			request := PhotoFaceDecisionRequest{OperationID: uuid.NewString(), FaceID: f.FaceID, PersonID: p.PersonID, Action: "name", Revision: 1}
+			request := photostore.PhotoFaceDecisionRequest{OperationID: uuid.NewString(), FaceID: f.FaceID, PersonID: p.PersonID, Action: "name", Revision: 1}
 			if newName {
-				for _, invalid := range []PhotoFaceDecisionRequest{
+				for _, invalid := range []photostore.PhotoFaceDecisionRequest{
 					{Action: "name", FaceID: f.FaceID, PersonID: p.PersonID, PersonName: "Grace", Revision: 1},
 					{Action: "name", FaceID: f.FaceID, PersonName: " ", Revision: 1},
 					{Action: "retract", FaceID: f.FaceID, PersonName: "Grace", Revision: 1},
 				} {
 					_, err := s.DecidePhotoFace(ctx, n.CurrentVersionID, invalid)
-					require.ErrorIs(t, err, ErrInvalidPhotoFace)
+					require.ErrorIs(t, err, processingstore.ErrInvalidPhotoFace)
 				}
 				request.PersonID = ""
 				request.PersonName = "Grace"
 			}
 			first := mustDecideFace(t, s, n.CurrentVersionID, request)
 			if !newName {
-				legacyDigest, err := requestDigest([]any{n.CurrentVersionID, map[string]any{
+				legacyDigest, err := photostore.RequestDigest([]any{n.CurrentVersionID, map[string]any{
 					"operation_id": request.OperationID, "face_id": f.FaceID, "person_id": p.PersonID, "action": "name", "revision": 1,
 				}})
 				require.NoError(t, err)
@@ -1066,16 +1070,16 @@ func checkPhotoFaceNamingPreservesReplayDigestsAndClearedPeople(t *testing.T, ne
 				stale := request
 				stale.OperationID = uuid.NewString()
 				_, err := s.DecidePhotoFace(ctx, n.CurrentVersionID, stale)
-				require.ErrorIs(t, err, ErrStaleRevision)
+				require.ErrorIs(t, err, corestore.ErrStaleRevision)
 				var count int
-				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM persons WHERE display_name='Grace'`).Scan(&count))
+				require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM persons WHERE display_name='Grace'`).Scan(&count))
 				require.Equal(t, 1, count)
 			}
 			request.PersonName = ""
 			request.PersonID = p.PersonID
 			request.Action = "reject"
 			_, err := s.DecidePhotoFace(ctx, n.CurrentVersionID, request)
-			require.ErrorIs(t, err, ErrExists)
+			require.ErrorIs(t, err, corestore.ErrExists)
 			operationID := uuid.NewString()
 			undo, err := s.UndoPhotoFaceDecisionWithOperationID(ctx, first.ReceiptID, operationID)
 			require.NoError(t, err)
@@ -1099,18 +1103,18 @@ func TestPhotoFaceNamingPreservesPreparedMetadata(t *testing.T) {
 				s := newTestStore(t)
 				ctx := t.Context()
 				node, face := faceForDecisionTest(t, s, "")
-				request := PhotoFaceDecisionRequest{FaceID: face.FaceID, PersonName: "Grace", Action: "name", Revision: 1}
+				request := photostore.PhotoFaceDecisionRequest{FaceID: face.FaceID, PersonName: "Grace", Action: "name", Revision: 1}
 				if existing {
 					person := mustPerson(t, s, "Grace", "operator")
 					request.PersonName = ""
 					request.PersonID = person.PersonID
 				}
-				var oldPublication DocumentPeoplePublication
+				var oldPublication peoplestore.DocumentPeoplePublication
 				if events {
 					version := mustVersion(t, s, node.CurrentVersionID)
 					var inputRevision int64
-					require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COALESCE((SELECT revision FROM document_event_dirty WHERE content_version_id=$1),0)`, version.ID).Scan(&inputRevision))
-					target := DocumentEventTarget{ContentVersionID: version.ID, BlobHash: version.BlobHash, MIMEType: version.MimeType, RecordedAt: version.RecordedAt, NodeID: version.NodeID, Size: version.Size, InputEpoch: 1, InputRevision: inputRevision}
+					require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COALESCE((SELECT revision FROM document_event_dirty WHERE content_version_id=$1),0)`, version.ID).Scan(&inputRevision))
+					target := peoplestore.DocumentEventTarget{ContentVersionID: version.ID, BlobHash: version.BlobHash, MIMEType: version.MimeType, RecordedAt: version.RecordedAt, NodeID: version.NodeID, Size: version.Size, InputEpoch: 1, InputRevision: inputRevision}
 					record := documentEventRecord(t, s.VaultID(), version.ID, "f1")
 					record.DocumentKind = "image"
 					raw, _, err := document.MarshalDocumentEventsV1(record)
@@ -1122,28 +1126,28 @@ func TestPhotoFaceNamingPreservesPreparedMetadata(t *testing.T) {
 					mustPublishPeople(t, s, oldPublication)
 				}
 				asset := mustAssetOf(t, s, node.ID)
-				targets := preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}})
+				targets := preparedPhotoTargets(ctx, t, s, photostore.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 				tag := mustTag(t, s, "Portfolio")
 				var revision int64
 				var modified string
 				var epoch int64
-				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT revision,modified_at FROM nodes WHERE id=$1`, node.ID).Scan(&revision, &modified))
-				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&epoch))
+				require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT revision,modified_at FROM nodes WHERE id=$1`, node.ID).Scan(&revision, &modified))
+				require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&epoch))
 				mustDecideFace(t, s, node.CurrentVersionID, request)
 				var afterRevision, afterEpoch int64
 				var afterModified string
-				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT revision,modified_at FROM nodes WHERE id=$1`, node.ID).Scan(&afterRevision, &afterModified))
-				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&afterEpoch))
+				require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT revision,modified_at FROM nodes WHERE id=$1`, node.ID).Scan(&afterRevision, &afterModified))
+				require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&afterEpoch))
 				require.Equal(t, epoch, afterEpoch)
 				if events {
 					_, err := s.PublishDocumentPeople(ctx, oldPublication)
-					require.ErrorIs(t, err, ErrPeopleInputsChanged)
+					require.ErrorIs(t, err, peoplestore.ErrPeopleInputsChanged)
 				}
-				mustEditBatch(t, s, PhotoAuthoredBatch{Targets: targets, Keywords: []PhotoKeywordEdit{{tag.ID, true}}})
+				mustEditBatch(t, s, photostore.PhotoAuthoredBatch{Targets: targets, Keywords: []photostore.PhotoKeywordEdit{{TagID: tag.ID, Assign: true}}})
 				require.Equal(t, revision, afterRevision)
 				require.Equal(t, modified, afterModified)
 				var count int
-				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM node_tags WHERE node_id=$1 AND tag_id=$2`, node.ID, tag.ID).Scan(&count))
+				require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM node_tags WHERE node_id=$1 AND tag_id=$2`, node.ID, tag.ID).Scan(&count))
 				require.Equal(t, 1, count)
 			})
 		}
@@ -1154,59 +1158,59 @@ func TestPhotoFaceDecisionRejectionBound(t *testing.T) {
 	t.Parallel()
 	const rejectionLimit = 16
 	s := newTestStore(t)
-	s.photoFaceMaxRejections = rejectionLimit
+	s.PhotoFaceMaxRejections = rejectionLimit
 	ctx := t.Context()
 	p := mustPerson(t, s, "Ada", "operator")
 	n, f := faceForDecisionTest(t, s, "")
-	raw, err := json.Marshal([]PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: f.FaceID}})
+	raw, err := json.Marshal([]photostore.PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: f.FaceID}})
 	require.NoError(t, err)
-	c, err := normalizePersonCandidate(PersonMatchCandidate{ActorKey: "face:" + f.FaceID, DisplayName: "Face", SuggestedPersonID: p.PersonID, Reason: "face_match", Evidence: raw})
+	c, err := photostore.NormalizePersonCandidate(photostore.PersonMatchCandidate{ActorKey: "face:" + f.FaceID, DisplayName: "Face", SuggestedPersonID: p.PersonID, Reason: "face_match", Evidence: raw})
 	require.NoError(t, err)
-	mustExec(t, s.db, `WITH RECURSIVE slots(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM slots WHERE i<16) INSERT INTO persons(person_id,display_name,display_name_folded,origin,state,revision,created_at,updated_at) SELECT '00000000-0000-4000-8000-' || substr('000000000000' || CAST(i AS TEXT),length(CAST(i AS TEXT))+1,12),'Synthetic person','synthetic person','operator','curated',1,$1,$2 FROM slots`, nowRFC3339(), nowRFC3339())
-	mustExec(t, s.db, `INSERT INTO person_match_candidates(candidate_id,actor_key,display_name,suggested_person_id,reason,evidence_json,evidence_sha256,occurrence_count,revision,state,created_at,decided_at) SELECT person_id,$1,'Face',person_id,'face_match',$2,$3,1,1,'rejected',$4,$5 FROM persons WHERE person_id<>$6`, c.ActorKey, c.Evidence, c.EvidenceSHA256, nowRFC3339(), nowRFC3339(), p.PersonID)
+	mustExec(t, s.DB, `WITH RECURSIVE slots(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM slots WHERE i<16) INSERT INTO persons(person_id,display_name,display_name_folded,origin,state,revision,created_at,updated_at) SELECT '00000000-0000-4000-8000-' || substr('000000000000' || CAST(i AS TEXT),length(CAST(i AS TEXT))+1,12),'Synthetic person','synthetic person','operator','curated',1,$1,$2 FROM slots`, corestore.NowRFC3339(), corestore.NowRFC3339())
+	mustExec(t, s.DB, `INSERT INTO person_match_candidates(candidate_id,actor_key,display_name,suggested_person_id,reason,evidence_json,evidence_sha256,occurrence_count,revision,state,created_at,decided_at) SELECT person_id,$1,'Face',person_id,'face_match',$2,$3,1,1,'rejected',$4,$5 FROM persons WHERE person_id<>$6`, c.ActorKey, c.Evidence, c.EvidenceSHA256, corestore.NowRFC3339(), corestore.NowRFC3339(), p.PersonID)
 	faces, _ := mustFacesOf(t, s, n.CurrentVersionID)
 	require.Len(t, faces[0].RejectedPersonIDs, rejectionLimit)
-	_, err = s.DecidePhotoFace(ctx, n.CurrentVersionID, PhotoFaceDecisionRequest{FaceID: f.FaceID, PersonID: p.PersonID, Action: "reject", Revision: f.Revision})
-	require.ErrorIs(t, err, ErrPhotoFaceRejectionLimit)
+	_, err = s.DecidePhotoFace(ctx, n.CurrentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: f.FaceID, PersonID: p.PersonID, Action: "reject", Revision: f.Revision})
+	require.ErrorIs(t, err, photostore.ErrPhotoFaceRejectionLimit)
 	faces, _ = mustFacesOf(t, s, n.CurrentVersionID)
 	require.Equal(t, f.Revision, faces[0].Revision)
 	require.Len(t, faces[0].RejectedPersonIDs, rejectionLimit)
 	var backup bytes.Buffer
 	require.NoError(t, s.ExportMetadata(ctx, &backup))
 	atLimitStore := newTestStore(t)
-	atLimitStore.photoFaceMaxRejections = rejectionLimit
+	atLimitStore.PhotoFaceMaxRejections = rejectionLimit
 	require.NoError(t, atLimitStore.ImportMetadata(ctx, bytes.NewReader(backup.Bytes())))
-	now := nowRFC3339()
-	extra, err := json.Marshal(metadataPersonMatchCandidate{Type: metadataPersonCandidateType, CandidateID: uuid.NewString(), ActorKey: c.ActorKey, DisplayName: c.DisplayName, SuggestedPersonID: &p.PersonID, Reason: c.Reason, EvidenceJSON: c.Evidence, EvidenceSHA256: c.EvidenceSHA256, OccurrenceCount: 1, Revision: 1, State: "rejected", CreatedAt: now, DecidedAt: &now})
+	now := corestore.NowRFC3339()
+	extra, err := json.Marshal(photostore.MetadataPersonMatchCandidate{Type: photostore.MetadataPersonCandidateType, CandidateID: uuid.NewString(), ActorKey: c.ActorKey, DisplayName: c.DisplayName, SuggestedPersonID: &p.PersonID, Reason: c.Reason, EvidenceJSON: c.Evidence, EvidenceSHA256: c.EvidenceSHA256, OccurrenceCount: 1, Revision: 1, State: "rejected", CreatedAt: now, DecidedAt: &now})
 	require.NoError(t, err)
 	backup.Write(extra)
 	backup.WriteByte('\n')
 	overLimitStore := newTestStore(t)
-	overLimitStore.photoFaceMaxRejections = rejectionLimit
-	require.ErrorIs(t, overLimitStore.ImportMetadata(ctx, &backup), ErrInvalidPhotoFace)
-	var open PersonMatchCandidate
-	require.NoError(t, s.withLogicalTx(ctx, func(tx *sql.Tx) error {
+	overLimitStore.PhotoFaceMaxRejections = rejectionLimit
+	require.ErrorIs(t, overLimitStore.ImportMetadata(ctx, &backup), processingstore.ErrInvalidPhotoFace)
+	var open photostore.PersonMatchCandidate
+	require.NoError(t, s.WithLogicalTx(ctx, func(tx *sql.Tx) error {
 		var e error
 		open, _, e = s.OpenPersonCandidate(ctx, tx, c)
 		return e
 	}))
-	_, err = s.DecidePersonCandidate(ctx, nil, CandidateDecision{CandidateID: open.CandidateID, ExpectedRevision: open.Revision, Action: "reject"})
-	require.ErrorIs(t, err, ErrPhotoFaceRejectionLimit)
+	_, err = s.DecidePersonCandidate(ctx, nil, peoplestore.CandidateDecision{CandidateID: open.CandidateID, ExpectedRevision: open.Revision, Action: "reject"})
+	require.ErrorIs(t, err, photostore.ErrPhotoFaceRejectionLimit)
 	updated, current := mustReplace(t, s, n.ID, n.Revision, fakeHash("b2"), 20, "image/jpeg")
 	surviving := mustPhotoFace(t, s, current.ID, uuid.NewString(), document.FaceBox{Width: .2, Height: .2}, "")
-	grouped := candidateForTest(t, c.ActorKey, "Face", p.PersonID, []PersonCandidateOccurrence{
+	grouped := candidateForTest(t, c.ActorKey, "Face", p.PersonID, []photostore.PersonCandidateOccurrence{
 		{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: f.FaceID},
 		{ContentVersionID: current.ID, Role: "depicted", EvidenceKind: "face", EvidenceID: surviving.FaceID},
 	})
-	grouped.Reason = personCandidateReasonFaceMatch
+	grouped.Reason = photostore.PersonCandidateReasonFaceMatch
 	grouped = openCandidateForTest(t, s, grouped)
 	mustPrune(t, s, n.ID, updated.Revision, VersionPruneSelector{AllPrior: true})
-	decided := mustDecideCandidate(t, s, CandidateDecision{CandidateID: grouped.CandidateID, ExpectedRevision: grouped.Revision, Action: "reject"})
-	require.Equal(t, personCandidateStateRejected, decided.State)
+	decided := mustDecideCandidate(t, s, peoplestore.CandidateDecision{CandidateID: grouped.CandidateID, ExpectedRevision: grouped.Revision, Action: "reject"})
+	require.Equal(t, photostore.PersonCandidateStateRejected, decided.State)
 	backup.Reset()
 	require.NoError(t, s.ExportMetadata(ctx, &backup))
 	prunedStore := newTestStore(t)
-	prunedStore.photoFaceMaxRejections = rejectionLimit
+	prunedStore.PhotoFaceMaxRejections = rejectionLimit
 	require.NoError(t, prunedStore.ImportMetadata(ctx, &backup))
 }
 
@@ -1219,18 +1223,18 @@ func checkPhotoFaceCandidateAcceptanceClearsDecisions(t *testing.T, newStore fun
 	n, f := faceForDecisionTest(t, s, "")
 	decideFaceForTest(t, s, n, f.FaceID, "", "dismiss")
 	decideFaceForTest(t, s, n, f.FaceID, p.PersonID, "reject")
-	candidate := candidateForTest(t, "face:"+f.FaceID, "Ada", p.PersonID, []PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: f.FaceID}})
+	candidate := candidateForTest(t, "face:"+f.FaceID, "Ada", p.PersonID, []photostore.PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: f.FaceID}})
 	candidate.Reason = "face_match"
 	// A grouped suggestion coexists with the single-face rejection.
-	var occurrences []PersonCandidateOccurrence
+	var occurrences []photostore.PersonCandidateOccurrence
 	require.NoError(t, json.Unmarshal(candidate.Evidence, &occurrences))
 	other := mustPhotoFace(t, s, n.CurrentVersionID, uuid.NewString(), document.FaceBox{X: .5, Width: .2, Height: .2}, "")
-	occurrences = append(occurrences, PersonCandidateOccurrence{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: other.FaceID})
+	occurrences = append(occurrences, photostore.PersonCandidateOccurrence{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: other.FaceID})
 	var err error
 	candidate.Evidence, err = json.Marshal(occurrences)
 	require.NoError(t, err)
 	c := openCandidateForTest(t, s, candidate)
-	mustDecideCandidate(t, s, CandidateDecision{CandidateID: c.CandidateID, ExpectedRevision: c.Revision, Action: "link", PersonID: p.PersonID})
+	mustDecideCandidate(t, s, peoplestore.CandidateDecision{CandidateID: c.CandidateID, ExpectedRevision: c.Revision, Action: "link", PersonID: p.PersonID})
 	faces, _ := mustFacesOf(t, s, n.CurrentVersionID)
 	for _, face := range faces {
 		require.NotEmpty(t, face.AssertionID)
@@ -1248,14 +1252,14 @@ func checkPhotoFaceDecisionWithdrawalPreservesOpenSuggestion(t *testing.T, newSt
 	p := mustPerson(t, s, "Ada", "operator")
 	n, f := faceForDecisionTest(t, s, "")
 	decideFaceForTest(t, s, n, f.FaceID, "", "dismiss")
-	c := candidateForTest(t, "face:"+f.FaceID, "Ada", p.PersonID, []PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: f.FaceID}})
-	c.Reason = personCandidateReasonFaceMatch
+	c := candidateForTest(t, "face:"+f.FaceID, "Ada", p.PersonID, []photostore.PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: f.FaceID}})
+	c.Reason = photostore.PersonCandidateReasonFaceMatch
 	c = openCandidateForTest(t, s, c)
 	decideFaceForTest(t, s, n, f.FaceID, p.PersonID, "withdraw_rejection")
 	faces, _ := mustFacesOf(t, s, n.CurrentVersionID)
 	require.True(t, faces[0].Dismissed)
 	var state string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT state FROM person_match_candidates WHERE candidate_id=$1`, c.CandidateID).Scan(&state))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT state FROM person_match_candidates WHERE candidate_id=$1`, c.CandidateID).Scan(&state))
 	require.Equal(t, "open", state)
 }
 
@@ -1270,7 +1274,7 @@ func checkPersonAssertionSelectorsFilterBeforePaging(t *testing.T, newStore func
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
 	for group := range 3 {
 		photo := browsePhotoNode(t, s, "selector-"+strconv.Itoa(group)+".jpg", fmt.Sprintf("%064x", group+10000), "image/jpeg")
-		mustAssertPerson(t, s, PersonDocumentAssertion{AssertionID: fmt.Sprintf("20000000-0000-4000-8000-%012d", group+1), ContentVersionID: photo.CurrentVersionID, PersonID: p.PersonID, Role: "depicted", Action: "assert", Revision: 1})
+		mustAssertPerson(t, s, photostore.PersonDocumentAssertion{AssertionID: fmt.Sprintf("20000000-0000-4000-8000-%012d", group+1), ContentVersionID: photo.CurrentVersionID, PersonID: p.PersonID, Role: "depicted", Action: "assert", Revision: 1})
 		asset := mustAssetOf(t, s, photo.ID)
 		var err error
 		switch group {
@@ -1287,13 +1291,13 @@ func checkPersonAssertionSelectorsFilterBeforePaging(t *testing.T, newStore func
 	first := "f0000000-0000-4000-8000-000000000001"
 	second := "f0000000-0000-4000-8000-000000000002"
 	for i, id := range []string{first, second} {
-		mustAssertPerson(t, s, PersonDocumentAssertion{AssertionID: id, ContentVersionID: version, PersonID: p.PersonID, Role: []string{"author", "recipient"}[i], Action: "assert", Revision: 1})
+		mustAssertPerson(t, s, photostore.PersonDocumentAssertion{AssertionID: id, ContentVersionID: version, PersonID: p.PersonID, Role: []string{"author", "recipient"}[i], Action: "assert", Revision: 1})
 	}
-	page := mustPersonDetail(t, s, p.PersonID, PersonAssertionPage{Limit: 1})
+	page := mustPersonDetail(t, s, p.PersonID, photostore.PersonAssertionPage{Limit: 1})
 	require.Len(t, page.Assertions, 1)
 	require.Equal(t, first, page.Assertions[0].AssertionID)
 	require.Equal(t, first, page.AssertionsNextCursor)
-	page = mustPersonDetail(t, s, p.PersonID, PersonAssertionPage{After: page.AssertionsNextCursor, Limit: 1})
+	page = mustPersonDetail(t, s, p.PersonID, photostore.PersonAssertionPage{After: page.AssertionsNextCursor, Limit: 1})
 	require.Len(t, page.Assertions, 1)
 	require.Equal(t, second, page.Assertions[0].AssertionID)
 	require.Empty(t, page.AssertionsNextCursor)
@@ -1307,8 +1311,8 @@ func checkPhotoFaceCandidateReadsAndDecisionsRequireHiddenAccess(t *testing.T, n
 	p, err := s.CreatePerson(ctx, "Ada", "operator")
 	require.NoError(t, err)
 	n, f := faceForDecisionTest(t, s, "")
-	candidate := candidateForTest(t, "face:"+f.FaceID, "Ada", p.PersonID, []PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: f.FaceID}})
-	candidate.Reason = personCandidateReasonFaceMatch
+	candidate := candidateForTest(t, "face:"+f.FaceID, "Ada", p.PersonID, []photostore.PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: f.FaceID}})
+	candidate.Reason = photostore.PersonCandidateReasonFaceMatch
 	candidate = openCandidateForTest(t, s, candidate)
 	asset, err := s.PhotoAssetForNode(ctx, n.ID)
 	require.NoError(t, err)
@@ -1322,14 +1326,14 @@ func checkPhotoFaceCandidateReadsAndDecisionsRequireHiddenAccess(t *testing.T, n
 	count, _, err := s.OpenPersonCandidateCount(ctx)
 	require.NoError(t, err)
 	require.Zero(t, count)
-	_, err = s.DecidePersonCandidate(ctx, nil, CandidateDecision{CandidateID: candidate.CandidateID, ExpectedRevision: candidate.Revision, Action: "reject"})
-	require.ErrorIs(t, err, ErrHiddenLocked)
+	_, err = s.DecidePersonCandidate(ctx, nil, peoplestore.CandidateDecision{CandidateID: candidate.CandidateID, ExpectedRevision: candidate.Revision, Action: "reject"})
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 	ctx = unlockedContext(ctx, t, s, "synthetic-passcode")
 	candidates, total, err = s.PersonCandidates(ctx, "open", 10, 0)
 	require.NoError(t, err)
 	require.Len(t, candidates, 1)
 	require.EqualValues(t, 1, total)
-	_, err = s.DecidePersonCandidate(ctx, nil, CandidateDecision{CandidateID: candidate.CandidateID, ExpectedRevision: candidate.Revision, Action: "reject"})
+	_, err = s.DecidePersonCandidate(ctx, nil, peoplestore.CandidateDecision{CandidateID: candidate.CandidateID, ExpectedRevision: candidate.Revision, Action: "reject"})
 	require.NoError(t, err)
 }
 
@@ -1339,10 +1343,10 @@ func TestPhotoFaceDecisionUndoRestoresLinkedCandidate(t *testing.T) {
 	ctx := t.Context()
 	p := mustPerson(t, s, "Ada", "operator")
 	n, f := faceForDecisionTest(t, s, "")
-	candidate := candidateForTest(t, "face:"+f.FaceID, "Ada", p.PersonID, []PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: f.FaceID}})
+	candidate := candidateForTest(t, "face:"+f.FaceID, "Ada", p.PersonID, []photostore.PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: f.FaceID}})
 	candidate.Reason = "face_match"
 	c := openCandidateForTest(t, s, candidate)
-	linked := mustDecideCandidate(t, s, CandidateDecision{CandidateID: c.CandidateID, ExpectedRevision: c.Revision, Action: "link", PersonID: p.PersonID})
+	linked := mustDecideCandidate(t, s, peoplestore.CandidateDecision{CandidateID: c.CandidateID, ExpectedRevision: c.Revision, Action: "link", PersonID: p.PersonID})
 	receipt := decideFaceForTest(t, s, n, f.FaceID, p.PersonID, "reject")
 	mustUndoFace(t, s, receipt.ReceiptID)
 	rows, total, err := s.PersonCandidates(ctx, "linked", 10, 0)
@@ -1356,13 +1360,13 @@ func TestPhotoFaceDecisionUndoRestoresLinkedCandidate(t *testing.T) {
 func checkPhotoFaceDecisionCandidateCapacity(t *testing.T, newStore func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
-	for _, action := range []string{faceDecisionName, "dismiss"} {
+	for _, action := range []string{photostore.FaceDecisionName, "dismiss"} {
 		t.Run(action, func(t *testing.T) {
 			s := newStore(t)
 			ctx := t.Context()
 			p := mustPerson(t, s, "Ada", "operator")
 			n, f := faceForDecisionTest(t, s, "")
-			candidate := candidateForTest(t, "face:"+f.FaceID, "Ada", p.PersonID, []PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: f.FaceID}})
+			candidate := candidateForTest(t, "face:"+f.FaceID, "Ada", p.PersonID, []photostore.PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: f.FaceID}})
 			candidate.Reason = "face_match"
 			openCandidateForTest(t, s, candidate)
 			personID := p.PersonID
@@ -1372,7 +1376,7 @@ func checkPhotoFaceDecisionCandidateCapacity(t *testing.T, newStore func(*testin
 			receipt := decideFaceForTest(t, s, n, f.FaceID, personID, action)
 			fillFaceCandidateQueue(t, s, n.CurrentVersionID, 10000)
 			_, err := s.UndoPhotoFaceDecision(ctx, receipt.ReceiptID)
-			require.ErrorIs(t, err, ErrInvalidPhotoFace)
+			require.ErrorIs(t, err, processingstore.ErrInvalidPhotoFace)
 			count, full, err := s.OpenPersonCandidateCount(ctx)
 			require.NoError(t, err)
 			require.True(t, full)
@@ -1405,18 +1409,18 @@ func checkPhotoFaceDecisionRepeatedGroupedDismissal(t *testing.T, newStore func(
 			p := mustPerson(t, s, "Ada", "operator")
 			n, first := faceForDecisionTest(t, s, "")
 			other := mustPhotoFace(t, s, n.CurrentVersionID, uuid.NewString(), document.FaceBox{X: .5, Width: .2, Height: .2}, "")
-			remainder := candidateForTest(t, "face:"+other.FaceID, "Ada", p.PersonID, []PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: other.FaceID}})
+			remainder := candidateForTest(t, "face:"+other.FaceID, "Ada", p.PersonID, []photostore.PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: other.FaceID}})
 			remainder.Reason = "face_match"
 			if terminal != "" {
 				c := openCandidateForTest(t, s, remainder)
-				decision := CandidateDecision{CandidateID: c.CandidateID, ExpectedRevision: c.Revision, Action: "reject"}
+				decision := peoplestore.CandidateDecision{CandidateID: c.CandidateID, ExpectedRevision: c.Revision, Action: "reject"}
 				if terminal == "linked" {
 					decision.Action = "link"
 					decision.PersonID = p.PersonID
 				}
 				mustDecideCandidate(t, s, decision)
 			}
-			group := candidateForTest(t, "face:"+first.FaceID, "Ada", p.PersonID, []PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: first.FaceID}, {ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: other.FaceID}})
+			group := candidateForTest(t, "face:"+first.FaceID, "Ada", p.PersonID, []photostore.PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: first.FaceID}, {ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: other.FaceID}})
 			group.Reason = "face_match"
 			openCandidateForTest(t, s, group)
 			if terminal == "" {
@@ -1424,13 +1428,13 @@ func checkPhotoFaceDecisionRepeatedGroupedDismissal(t *testing.T, newStore func(
 			}
 			for range 2 {
 				receipt := decideFaceForTest(t, s, n, first.FaceID, "", "dismiss")
-				var retained PersonMatchCandidate
-				require.NoError(t, s.withLogicalTx(ctx, func(tx *sql.Tx) error {
-					normalized, err := normalizePersonCandidate(remainder)
+				var retained photostore.PersonMatchCandidate
+				require.NoError(t, s.WithLogicalTx(ctx, func(tx *sql.Tx) error {
+					normalized, err := photostore.NormalizePersonCandidate(remainder)
 					if err != nil {
 						return err
 					}
-					retained, err = personCandidateByIdentityTx(ctx, tx, normalized)
+					retained, err = photostore.PersonCandidateByIdentityTx(ctx, tx, normalized)
 					return err
 				}))
 				expected := terminal
@@ -1438,7 +1442,7 @@ func checkPhotoFaceDecisionRepeatedGroupedDismissal(t *testing.T, newStore func(
 					expected = "open"
 				}
 				require.Equal(t, expected, retained.State)
-				normalized, err := normalizePersonCandidate(remainder)
+				normalized, err := photostore.NormalizePersonCandidate(remainder)
 				require.NoError(t, err)
 				require.Equal(t, normalized.Evidence, retained.Evidence)
 				require.Equal(t, normalized.EvidenceSHA256, retained.EvidenceSHA256)
@@ -1463,13 +1467,13 @@ func TestPhotoFaceCandidateRejectAssignedPersonIsAtomic(t *testing.T) {
 	n, first := faceForDecisionTest(t, s, "")
 	assigned := mustPhotoFace(t, s, n.CurrentVersionID, uuid.NewString(), document.FaceBox{X: .4, Width: .2, Height: .2}, p.PersonID)
 	mustPhotoFace(t, s, n.CurrentVersionID, uuid.NewString(), document.FaceBox{X: .7, Width: .2, Height: .2}, p.PersonID)
-	mustDecideFace(t, s, n.CurrentVersionID, PhotoFaceDecisionRequest{FaceID: assigned.FaceID, PersonID: p.PersonID, Action: "key", Revision: assigned.Revision, PersonRevision: p.Revision})
-	candidate := candidateForTest(t, "face:"+first.FaceID, "Ada", p.PersonID, []PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: first.FaceID}, {ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: assigned.FaceID}})
+	mustDecideFace(t, s, n.CurrentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: assigned.FaceID, PersonID: p.PersonID, Action: "key", Revision: assigned.Revision, PersonRevision: p.Revision})
+	candidate := candidateForTest(t, "face:"+first.FaceID, "Ada", p.PersonID, []photostore.PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: first.FaceID}, {ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: assigned.FaceID}})
 	candidate.Reason = "face_match"
 	c := openCandidateForTest(t, s, candidate)
 	before := metadataExport(t, s)
-	_, err := s.DecidePersonCandidate(ctx, nil, CandidateDecision{CandidateID: c.CandidateID, ExpectedRevision: c.Revision, Action: "reject"})
-	require.ErrorIs(t, err, ErrPersonIdentityConflict)
+	_, err := s.DecidePersonCandidate(ctx, nil, peoplestore.CandidateDecision{CandidateID: c.CandidateID, ExpectedRevision: c.Revision, Action: "reject"})
+	require.ErrorIs(t, err, photostore.ErrPersonIdentityConflict)
 	require.Equal(t, before, metadataExport(t, s))
 	require.Equal(t, assigned.FaceID, personKeyFaceForTest(t, s, p.PersonID))
 }
@@ -1495,29 +1499,29 @@ func checkPersonMergeBumpsAffectedFaceOnce(t *testing.T, newStore func(*testing.
 			node, face := faceForDecisionTest(t, s, personID)
 			unrelated := mustPhotoFace(t, s, node.CurrentVersionID, uuid.NewString(), document.FaceBox{X: .5, Width: .2, Height: .2}, "")
 			if !test.moved {
-				candidate := candidateForTest(t, "face:"+face.FaceID, b.DisplayName, b.PersonID, []PersonCandidateOccurrence{{ContentVersionID: node.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: face.FaceID}})
-				candidate.Reason = personCandidateReasonFaceMatch
+				candidate := candidateForTest(t, "face:"+face.FaceID, b.DisplayName, b.PersonID, []photostore.PersonCandidateOccurrence{{ContentVersionID: node.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: face.FaceID}})
+				candidate.Reason = photostore.PersonCandidateReasonFaceMatch
 				openCandidateForTest(t, s, candidate)
 			}
 			mustMergePersons(t, s, a.PersonID, b.PersonID, uuid.NewString(), a.Revision, b.Revision)
 			var revision int64
-			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT revision FROM photo_faces WHERE face_id=$1`, face.FaceID).Scan(&revision))
+			require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT revision FROM photo_faces WHERE face_id=$1`, face.FaceID).Scan(&revision))
 			require.Equal(t, face.Revision+1, revision)
-			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT revision FROM photo_faces WHERE face_id=$1`, unrelated.FaceID).Scan(&revision))
+			require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT revision FROM photo_faces WHERE face_id=$1`, unrelated.FaceID).Scan(&revision))
 			require.Equal(t, unrelated.Revision, revision)
-			_, err := s.DecidePhotoFace(ctx, node.CurrentVersionID, PhotoFaceDecisionRequest{FaceID: face.FaceID, Action: "retract", Revision: face.Revision})
-			require.ErrorIs(t, err, ErrStaleRevision)
+			_, err := s.DecidePhotoFace(ctx, node.CurrentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: face.FaceID, Action: "retract", Revision: face.Revision})
+			require.ErrorIs(t, err, corestore.ErrStaleRevision)
 		})
 	}
 }
 
 func fillFaceCandidateQueue(t *testing.T, s *Store, version string, count int) {
 	t.Helper()
-	raw, err := json.Marshal([]PersonCandidateOccurrence{{ContentVersionID: version, Role: "author", EvidenceKind: "content_version", EvidenceID: version}})
+	raw, err := json.Marshal([]photostore.PersonCandidateOccurrence{{ContentVersionID: version, Role: "author", EvidenceKind: "content_version", EvidenceID: version}})
 	require.NoError(t, err)
-	queued, err := normalizePersonCandidate(PersonMatchCandidate{ActorKey: "name_alias:queued", DisplayName: "Queued", Reason: "name_only", Evidence: raw})
+	queued, err := photostore.NormalizePersonCandidate(photostore.PersonMatchCandidate{ActorKey: "name_alias:queued", DisplayName: "Queued", Reason: "name_only", Evidence: raw})
 	require.NoError(t, err)
-	mustExec(t, s.db, `WITH RECURSIVE slots(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM slots WHERE i<$1) INSERT INTO person_match_candidates(candidate_id,actor_key,display_name,reason,evidence_json,evidence_sha256,occurrence_count,revision,state,created_at) SELECT '00000000-0000-4000-8000-' || substr('000000000000' || CAST(i AS TEXT),length(CAST(i AS TEXT))+1,12),'name_alias:queued-' || CAST(i AS TEXT),'Queued','name_only',$2,$3,1,1,'open',$4 FROM slots`, count, queued.Evidence, queued.EvidenceSHA256, nowRFC3339())
+	mustExec(t, s.DB, `WITH RECURSIVE slots(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM slots WHERE i<$1) INSERT INTO person_match_candidates(candidate_id,actor_key,display_name,reason,evidence_json,evidence_sha256,occurrence_count,revision,state,created_at) SELECT '00000000-0000-4000-8000-' || substr('000000000000' || CAST(i AS TEXT),length(CAST(i AS TEXT))+1,12),'name_alias:queued-' || CAST(i AS TEXT),'Queued','name_only',$2,$3,1,1,'open',$4 FROM slots`, count, queued.Evidence, queued.EvidenceSHA256, corestore.NowRFC3339())
 }
 
 func checkPhotoFaceMergeUnionsRejections(t *testing.T, newStore func(*testing.T) *Store) {
@@ -1566,10 +1570,10 @@ func checkPhotoFaceCandidateHistoryDoesNotFollowReusedFaceID(t *testing.T, newSt
 			require.Empty(t, faces[0].RejectedPersonIDs)
 
 			decideFaceForTest(t, s, updated, face.FaceID, newPerson.PersonID, "name")
-			var afterCandidate PersonMatchCandidate
-			require.NoError(t, s.withLogicalTx(ctx, func(tx *sql.Tx) error {
+			var afterCandidate photostore.PersonMatchCandidate
+			require.NoError(t, s.WithLogicalTx(ctx, func(tx *sql.Tx) error {
 				var err error
-				afterCandidate, err = personCandidateByIDTx(ctx, tx, oldCandidate.CandidateID)
+				afterCandidate, err = photostore.PersonCandidateByIDTx(ctx, tx, oldCandidate.CandidateID)
 				return err
 			}))
 			require.Equal(t, oldCandidate.State, afterCandidate.State)
@@ -1590,13 +1594,13 @@ func checkFaceCandidateRetainsMembershipForReusedFaceID(t *testing.T, newStore f
 	const staleVersionID = "00000000-0000-4000-8000-000000000000"
 	require.NotEqual(t, staleVersionID, node.CurrentVersionID)
 
-	candidate := candidateForTest(t, "face:"+face.FaceID, "Face", person.PersonID, []PersonCandidateOccurrence{
+	candidate := candidateForTest(t, "face:"+face.FaceID, "Face", person.PersonID, []photostore.PersonCandidateOccurrence{
 		{ContentVersionID: staleVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: face.FaceID},
 		{ContentVersionID: node.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: face.FaceID},
 	})
-	candidate.Reason = personCandidateReasonFaceMatch
+	candidate.Reason = photostore.PersonCandidateReasonFaceMatch
 	candidate = openCandidateForTest(t, s, candidate)
-	mustDecideCandidate(t, s, CandidateDecision{CandidateID: candidate.CandidateID, ExpectedRevision: candidate.Revision, Action: "reject"})
+	mustDecideCandidate(t, s, peoplestore.CandidateDecision{CandidateID: candidate.CandidateID, ExpectedRevision: candidate.Revision, Action: "reject"})
 
 	faces, _ := mustFacesOf(t, s, node.CurrentVersionID)
 	require.Empty(t, faces[0].RejectedPersonIDs, "missing evidence does not turn a group rejection into a face rejection")
@@ -1631,11 +1635,11 @@ func checkPhotoFaceMergeKeepsSurvivorSuggestion(t *testing.T, newStore func(*tes
 	survivor := mustPerson(t, s, "Ada", "operator")
 	absorbed := mustPerson(t, s, "Ada duplicate", "operator")
 	n, f := faceForDecisionTest(t, s, "")
-	occurrence := []PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: f.FaceID}}
-	var suggestions []PersonMatchCandidate
-	for _, p := range []Person{survivor, absorbed} {
+	occurrence := []photostore.PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: f.FaceID}}
+	var suggestions []photostore.PersonMatchCandidate
+	for _, p := range []photostore.Person{survivor, absorbed} {
 		c := candidateForTest(t, "face:"+f.FaceID, "Face", p.PersonID, occurrence)
-		c.Reason = personCandidateReasonFaceMatch
+		c.Reason = photostore.PersonCandidateReasonFaceMatch
 		suggestions = append(suggestions, openCandidateForTest(t, s, c))
 	}
 	mustMergePersons(t, s, survivor.PersonID, absorbed.PersonID, uuid.NewString(), survivor.Revision, absorbed.Revision)
@@ -1658,18 +1662,18 @@ func checkPhotoFaceNamingSupersedesOtherSuggestions(t *testing.T, newStore func(
 			named := mustPerson(t, s, "Ada", "operator")
 			other := mustPerson(t, s, "Grace", "operator")
 			n, f := faceForDecisionTest(t, s, "")
-			suggest := func(personID string) PersonMatchCandidate {
-				c := candidateForTest(t, "face:"+f.FaceID, "Face", personID, []PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: f.FaceID}})
-				c.Reason = personCandidateReasonFaceMatch
+			suggest := func(personID string) photostore.PersonMatchCandidate {
+				c := candidateForTest(t, "face:"+f.FaceID, "Face", personID, []photostore.PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: f.FaceID}})
+				c.Reason = photostore.PersonCandidateReasonFaceMatch
 				return openCandidateForTest(t, s, c)
 			}
 			stale := suggest(other.PersonID)
-			var receipt PhotoFaceDecisionReceipt
+			var receipt photostore.PhotoFaceDecisionReceipt
 			if decision == "name" {
 				receipt = decideFaceForTest(t, s, n, f.FaceID, named.PersonID, "name")
 			} else {
 				chosen := suggest(named.PersonID)
-				mustDecideCandidate(t, s, CandidateDecision{CandidateID: chosen.CandidateID, ExpectedRevision: chosen.Revision, Action: "link", PersonID: named.PersonID})
+				mustDecideCandidate(t, s, peoplestore.CandidateDecision{CandidateID: chosen.CandidateID, ExpectedRevision: chosen.Revision, Action: "link", PersonID: named.PersonID})
 			}
 			open, _, err := s.PersonCandidates(ctx, "open", 250, 0)
 			require.NoError(t, err)
@@ -1694,27 +1698,27 @@ func checkPhotoFaceWithdrawalUndoFencedByLaterRejection(t *testing.T, newStore f
 	p := mustPerson(t, s, "Ada", "operator")
 	q := mustPerson(t, s, "Grace", "operator")
 	n, f := faceForDecisionTest(t, s, "")
-	raw, err := json.Marshal([]PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: f.FaceID}})
+	raw, err := json.Marshal([]photostore.PersonCandidateOccurrence{{ContentVersionID: n.CurrentVersionID, Role: "depicted", EvidenceKind: "face", EvidenceID: f.FaceID}})
 	require.NoError(t, err)
-	c, err := normalizePersonCandidate(PersonMatchCandidate{ActorKey: "face:" + f.FaceID, DisplayName: "Face", SuggestedPersonID: p.PersonID, Reason: "face_match", Evidence: raw})
+	c, err := photostore.NormalizePersonCandidate(photostore.PersonMatchCandidate{ActorKey: "face:" + f.FaceID, DisplayName: "Face", SuggestedPersonID: p.PersonID, Reason: "face_match", Evidence: raw})
 	require.NoError(t, err)
-	mustExec(t, s.db, `WITH RECURSIVE slots(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM slots WHERE i<999) INSERT INTO persons(person_id,display_name,display_name_folded,origin,state,revision,created_at,updated_at) SELECT '00000000-0000-4000-8000-' || substr('000000000000' || CAST(i AS TEXT),length(CAST(i AS TEXT))+1,12),'Synthetic person','synthetic person','operator','curated',1,$1,$2 FROM slots`, nowRFC3339(), nowRFC3339())
-	require.NoError(t, s.withLogicalTx(ctx, func(tx *sql.Tx) error {
+	mustExec(t, s.DB, `WITH RECURSIVE slots(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM slots WHERE i<999) INSERT INTO persons(person_id,display_name,display_name_folded,origin,state,revision,created_at,updated_at) SELECT '00000000-0000-4000-8000-' || substr('000000000000' || CAST(i AS TEXT),length(CAST(i AS TEXT))+1,12),'Synthetic person','synthetic person','operator','curated',1,$1,$2 FROM slots`, corestore.NowRFC3339(), corestore.NowRFC3339())
+	require.NoError(t, s.WithLogicalTx(ctx, func(tx *sql.Tx) error {
 		for i := 1; i <= 999; i++ {
 			input := c
 			input.SuggestedPersonID = fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
-			if _, _, err := s.retainPersonCandidate(ctx, tx, input, true); err != nil {
+			if _, _, err := s.RetainPersonCandidate(ctx, tx, input, true); err != nil {
 				return err
 			}
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE person_match_candidates SET state='rejected',decided_at=$1`, nowRFC3339())
+		_, err := tx.ExecContext(ctx, `UPDATE person_match_candidates SET state='rejected',decided_at=$1`, corestore.NowRFC3339())
 		return err
 	}))
 	decideFaceForTest(t, s, n, f.FaceID, p.PersonID, "reject")
 	withdrawn := decideFaceForTest(t, s, n, f.FaceID, p.PersonID, "withdraw_rejection")
 	decideFaceForTest(t, s, n, f.FaceID, q.PersonID, "reject")
 	_, err = s.UndoPhotoFaceDecision(ctx, withdrawn.ReceiptID)
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	faces, _ := mustFacesOf(t, s, n.CurrentVersionID)
 	require.Len(t, faces[0].RejectedPersonIDs, 1000)
 	checkRetentionMetadata(t, s)
@@ -1727,9 +1731,9 @@ func checkPhotoFaceClearedKeyUndoIgnoresRequestPhoto(t *testing.T, newStore func
 
 	p := mustPerson(t, s, "Ada", "operator")
 	n, f := faceForDecisionTest(t, s, p.PersonID)
-	mustDecideFace(t, s, n.CurrentVersionID, PhotoFaceDecisionRequest{FaceID: f.FaceID, PersonID: p.PersonID, Action: "key", Revision: f.Revision, PersonRevision: p.Revision})
+	mustDecideFace(t, s, n.CurrentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: f.FaceID, PersonID: p.PersonID, Action: "key", Revision: f.Revision, PersonRevision: p.Revision})
 	unrelated := browsePhotoNode(t, s, "unrelated.jpg", fakeHash("c1"), "image/jpeg")
-	cleared := mustDecideFace(t, s, unrelated.CurrentVersionID, PhotoFaceDecisionRequest{PersonID: p.PersonID, Action: "key", PersonRevision: p.Revision + 1})
+	cleared := mustDecideFace(t, s, unrelated.CurrentVersionID, photostore.PhotoFaceDecisionRequest{PersonID: p.PersonID, Action: "key", PersonRevision: p.Revision + 1})
 	require.Empty(t, personKeyFaceForTest(t, s, p.PersonID))
 	mustTrash(t, s, unrelated.ID, unrelated.Revision)
 	mustUndoFace(t, s, cleared.ReceiptID)

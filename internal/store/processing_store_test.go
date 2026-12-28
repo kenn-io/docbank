@@ -12,6 +12,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestResolveProcessingSourceFenceExplicitIDsAreSortedAndCurrentLive(t *testing.T) {
@@ -20,7 +23,7 @@ func TestResolveProcessingSourceFenceExplicitIDsAreSortedAndCurrentLive(t *testi
 	first := mustFile(t, s, s.RootID(), "first.txt", fakeHash("first"), 5, "text/plain")
 	second := mustFile(t, s, s.RootID(), "second.txt", fakeHash("second"), 6, "text/plain")
 
-	resolved, err := s.ResolveProcessingSourceFence(t.Context(), ProcessingSourceFenceRequest{
+	resolved, err := s.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{
 		ContentVersionIDs: []string{second.CurrentVersionID, first.CurrentVersionID},
 	})
 	require.NoError(t, err)
@@ -31,21 +34,21 @@ func TestResolveProcessingSourceFenceExplicitIDsAreSortedAndCurrentLive(t *testi
 
 	replaced, replacement := mustReplace(t, s, first.ID, first.Revision,
 		fakeHash("replacement"), 11, "text/plain")
-	_, err = s.ResolveProcessingSourceFence(t.Context(), ProcessingSourceFenceRequest{
+	_, err = s.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{
 		ContentVersionIDs: []string{first.CurrentVersionID},
 	})
-	require.ErrorIs(t, err, ErrProcessingSourceFenceStaleVersion)
+	require.ErrorIs(t, err, processingstore.ErrProcessingSourceFenceStaleVersion)
 
 	mustTrash(t, s, replaced.ID, replaced.Revision)
-	_, err = s.ResolveProcessingSourceFence(t.Context(), ProcessingSourceFenceRequest{
+	_, err = s.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{
 		ContentVersionIDs: []string{replacement.ID},
 	})
-	require.ErrorIs(t, err, ErrProcessingSourceFenceStaleVersion)
+	require.ErrorIs(t, err, processingstore.ErrProcessingSourceFenceStaleVersion)
 
-	_, err = s.ResolveProcessingSourceFence(t.Context(), ProcessingSourceFenceRequest{
+	_, err = s.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{
 		ContentVersionIDs: []string{"33333333-3333-4333-8333-333333333333"},
 	})
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestResolveProcessingSourceFenceMetadataFiltersReuseSearchNormalization(t *testing.T) {
@@ -57,7 +60,7 @@ func TestResolveProcessingSourceFenceMetadataFiltersReuseSearchNormalization(t *
 	outside := mustFile(t, s, s.RootID(), "outside.pdf", fakeHash("outside"), 7,
 		"application/pdf")
 	tag := mustTag(t, s, "selected")
-	inside, err := func() (Node, error) {
+	inside, err := func() (corestore.Node, error) {
 		change, assignErr := s.AssignTag(t.Context(), tag.ID, inside.ID, inside.Revision)
 		return change.Node, assignErr
 	}()
@@ -65,21 +68,21 @@ func TestResolveProcessingSourceFenceMetadataFiltersReuseSearchNormalization(t *
 	require.NoError(t, setProcessingFenceModifiedAt(t.Context(), s, inside.ID, "2026-08-28T10:00:00.000000000Z"))
 	require.NoError(t, setProcessingFenceModifiedAt(t.Context(), s, outside.ID, "2026-08-28T11:00:00.000000000Z"))
 
-	filters := SearchOptions{TagID: tag.ID, MIMEType: "TEXT/PLAIN", UnderNodeID: scope.ID,
+	filters := querystore.SearchOptions{TagID: tag.ID, MIMEType: "TEXT/PLAIN", UnderNodeID: scope.ID,
 		ModifiedSince: "2026-08-28T12:00:00+02:00", ModifiedBefore: "2026-08-28T10:00:01Z"}
-	resolved, err := s.ResolveProcessingSourceFence(t.Context(), ProcessingSourceFenceRequest{Filters: &filters})
+	resolved, err := s.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{Filters: &filters})
 	require.NoError(t, err)
 	assert.Equal(t, []string{inside.CurrentVersionID}, resolved.ContentVersionIDs)
 	assert.Equal(t, 1, resolved.ObservedScopeCount)
 
-	all := SearchOptions{}
-	resolved, err = s.ResolveProcessingSourceFence(t.Context(), ProcessingSourceFenceRequest{Filters: &all})
+	all := querystore.SearchOptions{}
+	resolved, err = s.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{Filters: &all})
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{inside.CurrentVersionID, outside.CurrentVersionID}, resolved.ContentVersionIDs)
 	assert.Equal(t, 2, resolved.ObservedScopeCount)
 
-	bad := SearchOptions{ModifiedSince: "2026-08-28T10:00:00Z", ModifiedBefore: "2026-08-28T10:00:00Z"}
-	_, err = s.ResolveProcessingSourceFence(t.Context(), ProcessingSourceFenceRequest{Filters: &bad})
+	bad := querystore.SearchOptions{ModifiedSince: "2026-08-28T10:00:00Z", ModifiedBefore: "2026-08-28T10:00:00Z"}
+	_, err = s.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{Filters: &bad})
 	require.ErrorContains(t, err, "modified_since must be earlier")
 }
 
@@ -88,24 +91,24 @@ func TestResolveProcessingSourceFenceAccepts4096AndNeverTruncates4097(t *testing
 	s := newTestStore(t)
 	ids := insertProcessingFenceFiles(t, s, 4097)
 
-	resolved, err := s.ResolveProcessingSourceFence(t.Context(), ProcessingSourceFenceRequest{
+	resolved, err := s.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{
 		ContentVersionIDs: ids[:4096],
 	})
 	require.NoError(t, err)
 	assert.Len(t, resolved.ContentVersionIDs, 4096)
 	assert.Equal(t, 4096, resolved.ObservedScopeCount)
 
-	_, err = s.ResolveProcessingSourceFence(t.Context(), ProcessingSourceFenceRequest{
+	_, err = s.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{
 		ContentVersionIDs: ids,
 	})
-	var tooLarge *ProcessingSourceFenceScopeError
+	var tooLarge *processingstore.ProcessingSourceFenceScopeError
 	require.ErrorAs(t, err, &tooLarge)
-	require.ErrorIs(t, err, ErrProcessingSourceFenceScopeTooLarge)
+	require.ErrorIs(t, err, processingstore.ErrProcessingSourceFenceScopeTooLarge)
 	assert.Equal(t, 4097, tooLarge.ObservedScopeCount)
 	assert.Contains(t, err.Error(), "narrow the source scope")
 
-	filters := SearchOptions{}
-	resolved, err = s.ResolveProcessingSourceFence(t.Context(), ProcessingSourceFenceRequest{Filters: &filters})
+	filters := querystore.SearchOptions{}
+	resolved, err = s.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{Filters: &filters})
 	require.ErrorAs(t, err, &tooLarge)
 	assert.Empty(t, resolved.ContentVersionIDs, "an oversized scope must not return a partial fence")
 	assert.Equal(t, 4097, tooLarge.ObservedScopeCount, "the full observed population must be reported")
@@ -114,8 +117,8 @@ func TestResolveProcessingSourceFenceAccepts4096AndNeverTruncates4097(t *testing
 func TestResolveProcessingSourceFenceRejectsInvalidModesAndIDs(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	empty := SearchOptions{}
-	for _, request := range []ProcessingSourceFenceRequest{
+	empty := querystore.SearchOptions{}
+	for _, request := range []querystore.ProcessingSourceFenceRequest{
 		{},
 		{ContentVersionIDs: []string{"11111111-1111-4111-8111-111111111111"}, Filters: &empty},
 		{ContentVersionIDs: []string{"not-a-uuid"}},
@@ -124,7 +127,7 @@ func TestResolveProcessingSourceFenceRejectsInvalidModesAndIDs(t *testing.T) {
 		}},
 	} {
 		_, err := s.ResolveProcessingSourceFence(t.Context(), request)
-		require.ErrorIs(t, err, ErrInvalidProcessingSourceFence)
+		require.ErrorIs(t, err, processingstore.ErrInvalidProcessingSourceFence)
 	}
 }
 
@@ -136,7 +139,7 @@ func TestResolveProcessingSourceFenceUsesOneReadSnapshot(t *testing.T) {
 	tag := mustTag(t, s, "snapshot-tag")
 	change := mustAssignTag(t, s, tag.ID, created.ID, created.Revision)
 	created = change.Node
-	filters := SearchOptions{TagID: tag.ID}
+	filters := querystore.SearchOptions{TagID: tag.ID}
 
 	snapshot, err := s.BeginMetadataSnapshot(t.Context())
 	require.NoError(t, err)
@@ -149,17 +152,17 @@ func TestResolveProcessingSourceFenceUsesOneReadSnapshot(t *testing.T) {
 	_, err = s.DeleteTag(t.Context(), tag.ID, change.Tag.Revision)
 	require.NoError(t, err)
 
-	resolved, err := s.resolveFilteredProcessingSourceFenceSnapshot(t.Context(), snapshot.tx, filters)
+	resolved, err := s.ResolveFilteredProcessingSourceFenceSnapshot(t.Context(), snapshot.tx, filters)
 	require.NoError(t, err)
 	assert.Equal(t, []string{created.CurrentVersionID}, resolved.ContentVersionIDs,
 		"one resolution must not mix authority committed after its snapshot was pinned")
 	require.NoError(t, snapshot.Close())
 
-	_, err = s.ResolveProcessingSourceFence(t.Context(), ProcessingSourceFenceRequest{Filters: &filters})
-	require.ErrorIs(t, err, ErrNotFound, "a fresh resolution must observe the tag deletion")
+	_, err = s.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{Filters: &filters})
+	require.ErrorIs(t, err, corestore.ErrNotFound, "a fresh resolution must observe the tag deletion")
 
-	resolved, err = s.ResolveProcessingSourceFence(t.Context(), ProcessingSourceFenceRequest{
-		Filters: &SearchOptions{},
+	resolved, err = s.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{
+		Filters: &querystore.SearchOptions{},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []string{replacement.ID}, resolved.ContentVersionIDs)
@@ -168,7 +171,7 @@ func TestResolveProcessingSourceFenceUsesOneReadSnapshot(t *testing.T) {
 func insertProcessingFenceFiles(t *testing.T, s *Store, count int) []string {
 	t.Helper()
 	ids := make([]string, count)
-	err := s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	err := s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		for i := range count {
 			ids[i] = uuid.New().String()
 			hash := fakeHash(fmt.Sprintf("processing-fence-%d", i))
@@ -202,7 +205,7 @@ func insertProcessingFenceFiles(t *testing.T, s *Store, count int) []string {
 }
 
 func setProcessingFenceModifiedAt(ctx context.Context, s *Store, nodeID int64, value string) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE nodes SET modified_at=? WHERE id=?`, value, nodeID)
+	result, err := s.DB.ExecContext(ctx, `UPDATE nodes SET modified_at=? WHERE id=?`, value, nodeID)
 	if err != nil {
 		return err
 	}
@@ -220,11 +223,11 @@ func TestProcessingSourceFencePreservesCanceledQuery(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	tag := mustTag(t, s, "cancelled-scope")
-	tx, err := s.db.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	tx, err := s.DB.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = s.resolveFilteredProcessingSourceFenceSnapshot(ctx, tx, SearchOptions{TagID: tag.ID})
+	_, err = s.ResolveFilteredProcessingSourceFenceSnapshot(ctx, tx, querystore.SearchOptions{TagID: tag.ID})
 	require.ErrorIs(t, err, context.Canceled)
 }

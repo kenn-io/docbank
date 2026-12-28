@@ -14,8 +14,13 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/pgtest"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store/pgschema"
 )
 
@@ -39,7 +44,7 @@ func checkQueryDocumentIDs(t *testing.T, s *Store) {
 	})
 	nodeID := strconv.FormatInt(file.ID, 10)
 	for _, id := range []string{nodeID, file.CurrentVersionID} {
-		result, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: compilerQuery(t, "id:"+id)})
+		result, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: compilerQuery(t, "id:"+id)})
 		require.NoError(t, err)
 		require.Len(t, result.Rows, 1)
 		require.Equal(t, file.ID, result.Rows[0].NodeID)
@@ -48,7 +53,7 @@ func checkQueryDocumentIDs(t *testing.T, s *Store) {
 	unknown := func(id string) {
 		t.Helper()
 		value := compilerQuery(t, "NOT id:"+id)
-		_, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+		_, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value})
 		require.ErrorIs(t, err, query.ErrUnknownReference)
 		var positioned *query.ExpressionError
 		require.ErrorAs(t, err, &positioned)
@@ -68,20 +73,20 @@ func checkDocumentVersionLookupPlan(t *testing.T, s *Store, version string) {
 	t.Helper()
 	expr, err := query.ParseExpression("id:"+version, "advanced")
 	require.NoError(t, err)
-	predicate, err := (queryCompiler{}).compileExpressionLeaf(&query.ResolvedExpression{Syntax: expr.Children[0]}, "id")
+	predicate, err := (querystore.QueryCompiler{}).CompileExpressionLeaf(&query.ResolvedExpression{Syntax: expr.Children[0]}, "id")
 	require.NoError(t, err)
-	statement := documentExistsSQL(predicate)
-	if s.postgresSchema == "" {
-		plan := explainQueryPlan(t, s, statement, predicate.args...)
+	statement := querystore.DocumentExistsSQL(predicate)
+	if s.PostgresSchema == "" {
+		plan := explainQueryPlan(t, s, statement, predicate.Args...)
 		require.Contains(t, plan, "SEARCH n USING INTEGER PRIMARY KEY")
 		require.Contains(t, plan, "SEARCH content_versions")
 		return
 	}
 	ctx := t.Context()
-	require.NoError(t, s.withReadTx(ctx, func(tx *sql.Tx) error {
+	require.NoError(t, s.WithReadTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, "SET LOCAL enable_seqscan=off")
 		require.NoError(t, err)
-		rows, err := tx.QueryContext(ctx, "EXPLAIN (COSTS OFF) "+bindCompiledRead(statement, true), predicate.args...)
+		rows, err := tx.QueryContext(ctx, "EXPLAIN (COSTS OFF) "+photostore.BindCompiledRead(statement, true), predicate.Args...)
 		require.NoError(t, err)
 		defer func() { _ = rows.Close() }()
 		var lines []string
@@ -106,7 +111,7 @@ func checkQueryPathReferences(t *testing.T, s *Store) {
 			`{"syntax":"advanced","text":"path:/cafe\u0301.txt"}`,
 			`{"filters":{"paths":["/cafe\u0301.txt"]}}`,
 		} {
-			result, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: snapshotTestQuery(t, raw)})
+			result, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: snapshotTestQuery(t, raw)})
 			require.NoError(t, err)
 			require.Len(t, result.Rows, 1)
 			require.Equal(t, "café.txt", result.Rows[0].Name)
@@ -115,22 +120,22 @@ func checkQueryPathReferences(t *testing.T, s *Store) {
 	t.Run("MissingSavedFilterPath", func(t *testing.T) {
 		for _, field := range []string{"paths", "exclude_paths"} {
 			payload := fmt.Sprintf(`{"filters":{%q:["/missing"]}}`, field)
-			_, err := s.CreateSavedQuery(ctx, field, "", SavedQueryKindQuery, []byte(payload))
+			_, err := s.CreateSavedQuery(ctx, field, "", querystore.SavedQueryKindQuery, []byte(payload))
 			require.NoError(t, err)
-			_, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: compilerQuery(t, "saved:"+field)})
+			_, err = s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: compilerQuery(t, "saved:"+field)})
 			require.ErrorIs(t, err, query.ErrUnknownReference)
 		}
 	})
 	t.Run("PhotoSearchPath", func(t *testing.T) {
 		browsePhotoNode(t, s, "outside.jpg", browseHash("outside"), "image/jpeg")
 		inside := browsePhotoNode(t, s, "inside.jpg", browseHash("inside"), "image/jpeg")
-		scope := PhotoBrowseRequest{Query: compilerQuery(t, "path:/inside.jpg")}
-		opts := SearchOptions{PhotoScope: &scope, PhotoLexicalQuery: &scope.Query}
+		scope := photostore.PhotoBrowseRequest{Query: compilerQuery(t, "path:/inside.jpg")}
+		opts := querystore.SearchOptions{PhotoScope: &scope, PhotoLexicalQuery: &scope.Query}
 		count, err := s.PhotoSearchScopeCount(ctx, opts)
 		require.NoError(t, err)
 		require.Equal(t, 1, count)
-		evidence := SearchEvidenceIdentity{NodeID: inside.ID, ContentVersionID: inside.CurrentVersionID, Kind: "node_name", NodeName: inside.Name}
-		candidates := []SearchCandidateIdentity{{NodeID: inside.ID, ContentVersionID: inside.CurrentVersionID, Evidence: []SearchEvidenceIdentity{evidence}}}
+		evidence := querystore.SearchEvidenceIdentity{NodeID: inside.ID, ContentVersionID: inside.CurrentVersionID, Kind: "node_name", NodeName: inside.Name}
+		candidates := []querystore.SearchCandidateIdentity{{NodeID: inside.ID, ContentVersionID: inside.CurrentVersionID, Evidence: []querystore.SearchEvidenceIdentity{evidence}}}
 		result, err := s.RevalidateSearchCandidates(ctx, candidates, opts, "", "")
 		require.NoError(t, err)
 		require.Len(t, result.Candidates, 1)
@@ -140,13 +145,13 @@ func checkQueryPathReferences(t *testing.T, s *Store) {
 	require.NoError(t, err)
 	t.Run("ExistingNegatedPath", func(t *testing.T) {
 		for _, path := range []string{"/", "/cases/acme"} {
-			_, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: compilerQuery(t, "NOT path:"+path)})
+			_, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: compilerQuery(t, "NOT path:"+path)})
 			require.NoError(t, err)
 		}
 	})
 	t.Run("MissingNegatedPath", func(t *testing.T) {
 		value := compilerQuery(t, "NOT path:/cases/acmee")
-		_, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+		_, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value})
 		require.ErrorIs(t, err, query.ErrUnknownReference)
 		var positioned *query.ExpressionError
 		require.ErrorAs(t, err, &positioned)
@@ -155,10 +160,10 @@ func checkQueryPathReferences(t *testing.T, s *Store) {
 	t.Run("TrashedSavedPath", func(t *testing.T) {
 		_, _, err := s.Trash(ctx, folder.ID, folder.Revision)
 		require.NoError(t, err)
-		_, err = s.CreateSavedQuery(ctx, "path", "", SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"path:/cases/acme"}`))
+		_, err = s.CreateSavedQuery(ctx, "path", "", querystore.SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"path:/cases/acme"}`))
 		require.NoError(t, err)
 		value := compilerQuery(t, "saved:path")
-		_, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+		_, err = s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value})
 		require.ErrorIs(t, err, query.ErrUnknownReference)
 		var positioned *query.ExpressionError
 		require.ErrorAs(t, err, &positioned)
@@ -166,9 +171,9 @@ func checkQueryPathReferences(t *testing.T, s *Store) {
 	})
 }
 
-func independentMemberHash(members []SnapshotMember) string {
+func independentMemberHash(members []photostore.SnapshotMember) string {
 	members = slices.Clone(members)
-	slices.SortFunc(members, func(left, right SnapshotMember) int {
+	slices.SortFunc(members, func(left, right photostore.SnapshotMember) int {
 		if result := cmp.Compare(left.NodeID, right.NodeID); result != 0 {
 			return result
 		}
@@ -186,13 +191,13 @@ func independentMemberHash(members []SnapshotMember) string {
 // lexically sorting decimal node IDs would put 10 before 2.
 func TestQuerySnapshotMemberHashUsesNumericIdentityOrder(t *testing.T) {
 	t.Parallel()
-	members := []SnapshotMember{
+	members := []photostore.SnapshotMember{
 		{NodeID: 10, ContentVersionID: "v10"},
 		{NodeID: 2, ContentVersionID: "v2"},
 	}
 	want := sha256.Sum256([]byte("2:v2\n10:v10\n"))
-	assert.Equal(t, hex.EncodeToString(want[:]), snapshotMemberHash(members))
-	assert.Equal(t, hex.EncodeToString(want[:]), snapshotMemberHash([]SnapshotMember{members[1], members[0]}))
+	assert.Equal(t, hex.EncodeToString(want[:]), querystore.SnapshotMemberHash(members))
+	assert.Equal(t, hex.EncodeToString(want[:]), querystore.SnapshotMemberHash([]photostore.SnapshotMember{members[1], members[0]}))
 }
 
 // Omitting member identity, source size, or frozen metadata from the selected
@@ -218,7 +223,7 @@ func checkQuerySnapshotMaterializesFrozenRowsAndReceipts(t *testing.T, open func
 	alpha = assigned.Node
 
 	value := snapshotTestQuery(t, `{}`)
-	projection, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+	projection, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value})
 	require.NoError(t, err)
 	require.Len(t, projection.Rows, 2)
 	assert.Equal(t, []string{"alpha.pdf", "zeta.TXT"}, []string{
@@ -228,20 +233,20 @@ func checkQuerySnapshotMaterializesFrozenRowsAndReceipts(t *testing.T, open func
 	assert.Equal(t, "/zeta.TXT", projection.Rows[1].Path)
 	assert.Equal(t, "document", projection.Rows[0].MediaFamily)
 	assert.Equal(t, "pdf", query.FilenameExtension(projection.Rows[0].Name))
-	assert.Equal(t, []SnapshotTag{{ID: assigned.Tag.ID, Name: assigned.Tag.Name, Revision: assigned.Tag.Revision}}, projection.Rows[0].Tags)
-	assert.Equal(t, []SnapshotTag{}, projection.Rows[1].Tags)
+	assert.Equal(t, []querystore.SnapshotTag{{ID: assigned.Tag.ID, Name: assigned.Tag.Name, Revision: assigned.Tag.Revision}}, projection.Rows[0].Tags)
+	assert.Equal(t, []querystore.SnapshotTag{}, projection.Rows[1].Tags)
 	assert.Equal(t, []string{run.ID()}, projection.Rows[0].CollectionIDs)
 	assert.Equal(t, run.ID(), projection.Rows[0].DisplayCollectionID)
 	assert.Nil(t, projection.Rows[0].DisplayCollectionLabel)
 	assert.Equal(t, int64(2), projection.Total)
 	assert.Equal(t, alpha.Size+zeta.Size, projection.TotalBytes)
 	assert.Equal(t, "sha256:5e60ffa8c5c733830f8dddba716f9bfce8a17121b5f8eb4de97cf23cf2fbe460", projection.QueryFingerprint)
-	assert.Equal(t, SnapshotGeneration{Kind: "native"}, projection.Generation)
+	assert.Equal(t, querystore.SnapshotGeneration{Kind: "native"}, projection.Generation)
 	assert.Equal(t, 100, projection.PageSize)
 	assert.Positive(t, projection.SerializedBytes)
 	assert.True(t, strings.HasPrefix(projection.SnapshotFingerprint, "sha256:"))
 
-	members := []SnapshotMember{projection.Rows[0].SnapshotMember, projection.Rows[1].SnapshotMember}
+	members := []photostore.SnapshotMember{projection.Rows[0].SnapshotMember, projection.Rows[1].SnapshotMember}
 	assert.Equal(t, independentMemberHash(members), projection.MemberHash)
 
 	originalRows := projection.Rows
@@ -254,7 +259,7 @@ func checkQuerySnapshotMaterializesFrozenRowsAndReceipts(t *testing.T, open func
 	assert.Equal(t, originalRows, projection.Rows)
 	assert.Equal(t, originalHash, projection.MemberHash)
 	assert.Equal(t, originalSnapshotFingerprint, projection.SnapshotFingerprint)
-	refreshed, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+	refreshed, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value})
 	require.NoError(t, err)
 	assert.Equal(t, originalHash, refreshed.MemberHash, "mutable metadata is not content membership identity")
 	assert.NotEqual(t, originalSnapshotFingerprint, refreshed.SnapshotFingerprint,
@@ -271,13 +276,13 @@ func TestQuerySnapshotRejectsBoundsDuringMaterialization(t *testing.T) {
 	}
 	value := snapshotTestQuery(t, `{}`)
 
-	_, err := s.materializeQuerySnapshot(ctx, SnapshotRequest{Query: value}, snapshotMaterializeOptions{MaxRows: 2})
-	require.ErrorIs(t, err, ErrQuerySnapshotTooLarge)
-	_, err = s.materializeQuerySnapshot(ctx, SnapshotRequest{Query: value}, snapshotMaterializeOptions{MaxSerializedBytes: 1})
-	require.ErrorIs(t, err, ErrQuerySnapshotTooLarge)
+	_, err := s.BuildQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value}, querystore.SnapshotMaterializeOptions{MaxRows: 2})
+	require.ErrorIs(t, err, querystore.ErrQuerySnapshotTooLarge)
+	_, err = s.BuildQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value}, querystore.SnapshotMaterializeOptions{MaxSerializedBytes: 1})
+	require.ErrorIs(t, err, querystore.ErrQuerySnapshotTooLarge)
 
 	rowCharges := 0
-	_, err = s.materializeQuerySnapshot(ctx, SnapshotRequest{Query: value}, snapshotMaterializeOptions{
+	_, err = s.BuildQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value}, querystore.SnapshotMaterializeOptions{
 		Charge: func(rows, bytes int64) error {
 			if rows > 0 {
 				rowCharges++
@@ -300,9 +305,9 @@ func TestQuerySnapshotSortsTypedPrimaryAndAscendingIdentityTies(t *testing.T) {
 	require.NoError(t, err)
 	second, err := s.CreateFile(ctx, s.RootID(), "a.pdf", fakeHash("sort-second"), 2, "application/pdf")
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `UPDATE nodes SET modified_at=? WHERE id=?`, "2026-01-02T00:00:00Z", first.ID)
+	_, err = s.DB.ExecContext(ctx, `UPDATE nodes SET modified_at=? WHERE id=?`, "2026-01-02T00:00:00Z", first.ID)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `UPDATE nodes SET modified_at=? WHERE id=?`, "2026-01-01T00:00:00Z", second.ID)
+	_, err = s.DB.ExecContext(ctx, `UPDATE nodes SET modified_at=? WHERE id=?`, "2026-01-01T00:00:00Z", second.ID)
 	require.NoError(t, err)
 
 	tests := []struct {
@@ -318,7 +323,7 @@ func TestQuerySnapshotSortsTypedPrimaryAndAscendingIdentityTies(t *testing.T) {
 	for _, testCase := range tests {
 		t.Run(testCase.field, func(t *testing.T) {
 			value := snapshotTestQuery(t, fmt.Sprintf(`{"sort":{"field":%q,"direction":%q}}`, testCase.field, testCase.direction))
-			projection, err := s.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{Query: value})
+			projection, err := s.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{Query: value})
 			require.NoError(t, err)
 			assert.Equal(t, testCase.want, []int64{projection.Rows[0].NodeID, projection.Rows[1].NodeID})
 			assert.Equal(t, []string{projection.Rows[0].SortKey, projection.Rows[1].SortKey}, testCase.keys)
@@ -328,7 +333,7 @@ func TestQuerySnapshotSortsTypedPrimaryAndAscendingIdentityTies(t *testing.T) {
 	second, _, err = s.ReplaceContent(ctx, second.ID, second.Revision, fakeHash("sort-second-tie"), 10, second.MimeType)
 	require.NoError(t, err)
 	value := snapshotTestQuery(t, `{"sort":{"field":"size","direction":"desc"}}`)
-	projection, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+	projection, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value})
 	require.NoError(t, err)
 	assert.Equal(t, []int64{first.ID, second.ID}, []int64{projection.Rows[0].NodeID, projection.Rows[1].NodeID},
 		"identity ties stay ascending even when the primary direction is descending")
@@ -346,7 +351,7 @@ func checkDocumentSnapshotSavedFacets(t *testing.T, open func(*testing.T) *Store
 	require.NoError(t, err)
 	tag, err := s.CreateTag(ctx, "Review")
 	require.NoError(t, err)
-	for _, node := range []Node{first, pending} {
+	for _, node := range []corestore.Node{first, pending} {
 		_, err = s.AssignTag(ctx, tag.ID, node.ID, node.Revision)
 		require.NoError(t, err)
 	}
@@ -354,12 +359,12 @@ func checkDocumentSnapshotSavedFacets(t *testing.T, open func(*testing.T) *Store
 	collectionCoveragePublish(t, s, second, profile, "complete")
 
 	payload := fmt.Appendf(nil, `{"filters":{"collection_ids":[%q],"tag_ids":[%q],"text_coverage":["complete"]}}`, collection.ID(), tag.ID)
-	definition, err := s.CreateSavedQuery(ctx, label, "", SavedQueryKindQuery, payload)
+	definition, err := s.CreateSavedQuery(ctx, label, "", querystore.SavedQueryKindQuery, payload)
 	require.NoError(t, err)
-	service := NewQuerySnapshotService(s)
+	service := querystore.NewQuerySnapshotService(s.Query)
 	t.Cleanup(func() { require.NoError(t, service.Close()) })
-	request := SnapshotRequest{
-		Coverage: CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint},
+	request := querystore.SnapshotRequest{
+		Coverage: photostore.CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint},
 		Facets:   []string{"collections", "tags", "text_coverage", "duplicates"},
 	}
 	initial, page, err := service.RunSaved(ctx, "owner", definition.ID, definition.Revision, request, nil)
@@ -368,7 +373,7 @@ func checkDocumentSnapshotSavedFacets(t *testing.T, open func(*testing.T) *Store
 	require.Equal(t, first.ID, page.Rows[0].NodeID)
 	require.Equal(t, page.MemberHash, initial.MemberHash)
 	require.Len(t, page.Facets, 4)
-	require.Equal(t, []SnapshotFacetValue{{Key: collection.ID(), Label: label, Count: 1, Selected: true}}, page.Facets[0].Values)
+	require.Equal(t, []photostore.SnapshotFacetValue{{Key: collection.ID(), Label: label, Count: 1, Selected: true}}, page.Facets[0].Values)
 	require.EqualValues(t, 2, *page.Facets[1].Total)
 	require.EqualValues(t, 1, *page.Facets[1].Missing)
 	require.EqualValues(t, 2, *page.Facets[2].Total)
@@ -387,12 +392,12 @@ func checkDocumentSnapshotSavedFacets(t *testing.T, open func(*testing.T) *Store
 	emptyTag, err := s.CreateTag(ctx, "No members")
 	require.NoError(t, err)
 	empty := snapshotTestQuery(t, fmt.Sprintf(`{"filters":{"collection_ids":[%q],"tag_ids":[%q]}}`, collection.ID(), emptyTag.ID))
-	zero, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: empty, Facets: []string{"collections", "tags"}})
+	zero, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: empty, Facets: []string{"collections", "tags"}})
 	require.NoError(t, err)
 	require.Empty(t, zero.Rows)
 	require.Len(t, zero.Facets, 2)
-	require.Equal(t, []SnapshotFacetValue{{Key: collection.ID(), Label: label, Selected: true}}, zero.Facets[0].Values)
-	require.Contains(t, zero.Facets[1].Values, SnapshotFacetValue{Key: emptyTag.ID, Label: emptyTag.Name, Selected: true})
+	require.Equal(t, []photostore.SnapshotFacetValue{{Key: collection.ID(), Label: label, Selected: true}}, zero.Facets[0].Values)
+	require.Contains(t, zero.Facets[1].Values, photostore.SnapshotFacetValue{Key: emptyTag.ID, Label: emptyTag.Name, Selected: true})
 }
 
 func checkDocumentSnapshotNativeTextCoverage(t *testing.T, open func(*testing.T) *Store) {
@@ -405,15 +410,15 @@ func checkDocumentSnapshotNativeTextCoverage(t *testing.T, open func(*testing.T)
 		{"costs.csv", "text/csv", "item,cost\ncrane,120"},
 	} {
 		node := mustFile(t, s, s.RootID(), doc.name, testSHA256([]byte(doc.name)), int64(len(doc.text)), doc.mime)
-		require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
-			BlobHash: node.BlobHash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion,
-			Status: ExtractionOK, Text: doc.text,
+		require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
+			BlobHash: node.BlobHash, Extractor: processingstore.LegacyPlainTextExtractor, ExtractorVersion: processingstore.LegacyPlainTextExtractorVersion,
+			Status: processingstore.ExtractionOK, Text: doc.text,
 		}))
 	}
 	collectionCoveragePublish(t, s, pdf, profile, "complete")
 
-	selection := CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint}
-	all, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{
+	selection := photostore.CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint}
+	all, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{
 		Query: snapshotTestQuery(t, `{}`), Coverage: selection, Facets: []string{"text_coverage"},
 	})
 	require.NoError(t, err)
@@ -433,8 +438,8 @@ func checkDocumentSnapshotLexicalTerms(t *testing.T, open func(*testing.T) *Stor
 	} {
 		node, err := s.CreateFile(ctx, s.RootID(), doc.name, testSHA256([]byte(doc.name)), 50, "text/plain")
 		require.NoError(t, err)
-		require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
-			BlobHash: node.BlobHash, Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: doc.text,
+		require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
+			BlobHash: node.BlobHash, Extractor: "synthetic", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: doc.text,
 		}))
 	}
 	for _, tc := range []struct {
@@ -448,7 +453,7 @@ func checkDocumentSnapshotLexicalTerms(t *testing.T, open func(*testing.T) *Stor
 		{`{"syntax":"advanced","text":"cobalt AND NOT \"cobalt harbor\""}`, []string{"apart.txt"}},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
-			projection, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: snapshotTestQuery(t, tc.query)})
+			projection, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: snapshotTestQuery(t, tc.query)})
 			require.NoError(t, err)
 			names := make([]string, 0, len(projection.Rows))
 			for _, row := range projection.Rows {
@@ -469,8 +474,8 @@ func checkDocumentSnapshotLexicalNULPostgres(t *testing.T) {
 	} {
 		node, err := s.CreateFile(ctx, s.RootID(), doc.name, testSHA256([]byte(doc.name)), int64(len(doc.text)), "text/plain")
 		require.NoError(t, err)
-		require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
-			BlobHash: node.BlobHash, Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: doc.text,
+		require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
+			BlobHash: node.BlobHash, Extractor: "synthetic", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: doc.text,
 		}))
 	}
 	const raw = `{"syntax":"advanced","text":"\"cobalt\u0000harbor\""}`
@@ -479,18 +484,18 @@ func checkDocumentSnapshotLexicalNULPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(canonical), `cobalt\u0000harbor`)
 
-	projection, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+	projection, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value})
 	require.NoError(t, err)
 	require.Len(t, projection.Rows, 1)
 	require.Equal(t, "adjacent.txt", projection.Rows[0].Name)
 	require.Equal(t, "\"cobalt\x00harbor\"", projection.Query.Text)
 	require.Equal(t, fingerprint, projection.QueryFingerprint)
 
-	definition, err := s.CreateSavedQuery(ctx, "Harbor phrase", "", SavedQueryKindQuery, []byte(raw))
+	definition, err := s.CreateSavedQuery(ctx, "Harbor phrase", "", querystore.SavedQueryKindQuery, []byte(raw))
 	require.NoError(t, err)
-	service := NewQuerySnapshotService(s)
+	service := querystore.NewQuerySnapshotService(s.Query)
 	t.Cleanup(func() { require.NoError(t, service.Close()) })
-	run, page, err := service.RunSaved(ctx, "owner", definition.ID, definition.Revision, SnapshotRequest{}, nil)
+	run, page, err := service.RunSaved(ctx, "owner", definition.ID, definition.Revision, querystore.SnapshotRequest{}, nil)
 	require.NoError(t, err)
 	require.Len(t, page.Rows, 1)
 	require.Equal(t, "adjacent.txt", page.Rows[0].Name)
@@ -506,7 +511,7 @@ func checkMediaFamilyQueries(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s := open(t)
 	ctx := t.Context()
-	newFile := func(name, mimeType string) Node {
+	newFile := func(name, mimeType string) corestore.Node {
 		t.Helper()
 		node, err := s.CreateFile(ctx, s.RootID(), name, testSHA256([]byte(name)), 12, mimeType)
 		require.NoError(t, err)
@@ -527,7 +532,7 @@ func checkMediaFamilyQueries(t *testing.T, open func(*testing.T) *Store) {
 		{`{"syntax":"advanced","text":"media_family:unknown"}`, []int64{broken.ID, dotfile.ID}},
 	} {
 		t.Run(tc.raw, func(t *testing.T) {
-			result, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: snapshotTestQuery(t, tc.raw)})
+			result, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: snapshotTestQuery(t, tc.raw)})
 			require.NoError(t, err)
 			ids := make([]int64, 0, len(result.Rows))
 			for _, row := range result.Rows {
@@ -536,7 +541,7 @@ func checkMediaFamilyQueries(t *testing.T, open func(*testing.T) *Store) {
 			require.ElementsMatch(t, tc.want, ids)
 		})
 	}
-	facets, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{
+	facets, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{
 		Query:  snapshotTestQuery(t, `{"filters":{"extensions":["pdf"],"media_families":["document"]}}`),
 		Facets: []string{"media_family"},
 	})
@@ -549,24 +554,24 @@ func checkMediaFamilyQueries(t *testing.T, open func(*testing.T) *Store) {
 	require.EqualValues(t, 1, counts["image"])
 	require.EqualValues(t, 1, counts["unknown"])
 
-	saved, err := s.CreateSavedQuery(ctx, "Documents only", "", SavedQueryKindQuery,
+	saved, err := s.CreateSavedQuery(ctx, "Documents only", "", querystore.SavedQueryKindQuery,
 		[]byte(`{"filters":{"media_families":["document"]}}`))
 	require.NoError(t, err)
-	service := NewQuerySnapshotService(s)
+	service := querystore.NewQuerySnapshotService(s.Query)
 	t.Cleanup(func() { require.NoError(t, service.Close()) })
 	nested := snapshotTestQuery(t, `{"syntax":"advanced","text":"saved:\"Documents only\""}`)
-	before, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: nested})
+	before, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: nested})
 	require.NoError(t, err)
 	require.Len(t, before.Rows, 1)
 	require.Equal(t, fallback.ID, before.Rows[0].NodeID)
-	initial, _, err := service.RunSaved(ctx, "owner", saved.ID, saved.Revision, SnapshotRequest{}, nil)
+	initial, _, err := service.RunSaved(ctx, "owner", saved.ID, saved.Revision, querystore.SnapshotRequest{}, nil)
 	require.NoError(t, err)
 
 	_, _, err = s.Move(ctx, fallback.ID, s.RootID(), "Résumé.JPG", fallback.Revision)
 	require.NoError(t, err)
 	replaced, _, err := s.ReplaceContent(ctx, image.ID, image.Revision, testSHA256([]byte("replacement")), 13, "application/octet-stream")
 	require.NoError(t, err)
-	next, current, err := service.RunSaved(ctx, "owner", saved.ID, saved.Revision, SnapshotRequest{}, nil)
+	next, current, err := service.RunSaved(ctx, "owner", saved.ID, saved.Revision, querystore.SnapshotRequest{}, nil)
 	require.NoError(t, err)
 	require.Equal(t, initial.RunID, next.PreviousRunID)
 	require.Len(t, current.Rows, 1)
@@ -575,7 +580,7 @@ func checkMediaFamilyQueries(t *testing.T, open func(*testing.T) *Store) {
 	_, reverted, _, err := s.RevertContent(ctx, replaced.ID, replaced.Revision, image.CurrentVersionID)
 	require.NoError(t, err)
 	require.Equal(t, image.MimeType, reverted.MimeType)
-	restored, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: nested})
+	restored, err := s.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: nested})
 	require.NoError(t, err)
 	require.Empty(t, restored.Rows)
 }
@@ -604,7 +609,7 @@ func checkMediaFamilyRestorePostgres(t *testing.T) {
 		id     int64
 	}{{"image", image.ID}, {"unknown", file.ID}} {
 		value := compilerQuery(t, "media_family:"+tc.family)
-		result, err := restored.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+		result, err := restored.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value})
 		require.NoError(t, err)
 		require.Len(t, result.Rows, 1)
 		require.Equal(t, tc.id, result.Rows[0].NodeID)

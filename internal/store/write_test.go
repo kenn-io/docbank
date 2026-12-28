@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 )
@@ -26,7 +27,7 @@ func TestCreateFile(t *testing.T) {
 	assert.Equal(t, fakeHash("a1"), f.BlobHash)
 	assert.Equal(t, int64(1234), f.Size)
 	assert.Equal(t, "application/pdf", f.MimeType)
-	require.NoError(t, validateUUIDv4(f.CurrentVersionID))
+	require.NoError(t, corestore.ValidateUUIDv4(f.CurrentVersionID))
 	versions, total, err := s.ContentVersions(ctx, f.ID, 10, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 1, total)
@@ -35,27 +36,27 @@ func TestCreateFile(t *testing.T) {
 	assert.Equal(t, f.BlobHash, versions[0].BlobHash)
 	assert.Equal(t, int64(1), versions[0].NodeRevision)
 	assert.Equal(t, "content_create", versions[0].TransitionKind)
-	require.NoError(t, validateUUIDv4(versions[0].IntroducedOperationID))
-	_, err = s.db.ExecContext(t.Context(), `UPDATE content_versions SET transition_kind='content_replace' WHERE version_id=?`,
+	require.NoError(t, corestore.ValidateUUIDv4(versions[0].IntroducedOperationID))
+	_, err = s.DB.ExecContext(t.Context(), `UPDATE content_versions SET transition_kind='content_replace' WHERE version_id=?`,
 		f.CurrentVersionID)
 	require.Error(t, err, "revision one must remain the content_create transition")
 
 	// Blob row exists.
 	var size int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT size FROM blobs WHERE hash = ?`, fakeHash("a1")).Scan(&size))
 	assert.Equal(t, int64(1234), size)
 
 	// Collision is strict.
 	_, err = s.CreateFile(ctx, s.RootID(), "report.pdf", fakeHash("b2"), 99, "application/pdf")
-	require.ErrorIs(t, err, ErrExists)
+	require.ErrorIs(t, err, corestore.ErrExists)
 
 	// Same blob twice under different names: one blob row, two nodes.
 	copyNode := mustFile(t, s, s.RootID(), "copy.pdf", fakeHash("a1"), 1234, "application/pdf")
 	assert.NotEqual(t, f.CurrentVersionID, copyNode.CurrentVersionID,
 		"deduplicated bytes still belong to distinct document versions")
 	var blobCount int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM blobs`).Scan(&blobCount))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM blobs`).Scan(&blobCount))
 	assert.Equal(t, 1, blobCount)
 }
 
@@ -77,7 +78,7 @@ func TestCreateFileRejectsFileParent(t *testing.T) {
 
 	f := mustFile(t, s, s.RootID(), "a.txt", fakeHash("a1"), 1, "text/plain")
 	_, err := s.CreateFile(ctx, f.ID, "b.txt", fakeHash("b2"), 1, "text/plain")
-	assert.ErrorIs(t, err, ErrNotDir)
+	assert.ErrorIs(t, err, corestore.ErrNotDir)
 }
 
 func TestCurrentVersionMustBelongToItsNode(t *testing.T) {
@@ -87,7 +88,7 @@ func TestCurrentVersionMustBelongToItsNode(t *testing.T) {
 	first := mustFile(t, s, s.RootID(), "first.txt", fakeHash("a1"), 1, "text/plain")
 	second := mustFile(t, s, s.RootID(), "second.txt", fakeHash("b2"), 1, "text/plain")
 
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		_, updateErr := tx.ExecContext(t.Context(), `UPDATE nodes SET current_version_id = ? WHERE id = ?`,
 			second.CurrentVersionID, first.ID)
 		return updateErr
@@ -114,8 +115,8 @@ func TestReplaceContentCreatesImmutableHead(t *testing.T) {
 	assert.Equal(t, updated.Revision, replacement.NodeRevision)
 	assert.Equal(t, "content_replace", replacement.TransitionKind)
 	assert.Nil(t, replacement.SourceVersionID)
-	require.NoError(t, validateUUIDv4(replacement.ID))
-	require.NoError(t, validateUUIDv4(replacement.IntroducedOperationID))
+	require.NoError(t, corestore.ValidateUUIDv4(replacement.ID))
+	require.NoError(t, corestore.ValidateUUIDv4(replacement.IntroducedOperationID))
 
 	versions, total, err := s.ContentVersions(ctx, created.ID, 10, 0)
 	require.NoError(t, err)
@@ -133,7 +134,7 @@ func TestReplaceContentCreatesImmutableHead(t *testing.T) {
 	assert.Equal(t, replacement.BlobHash, sameVersion.BlobHash)
 	assert.Equal(t, updated.Revision+1, sameBytes.Revision)
 	var blobCount int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM blobs`).Scan(&blobCount))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM blobs`).Scan(&blobCount))
 	assert.Equal(t, 2, blobCount)
 }
 
@@ -145,12 +146,12 @@ func TestReplaceContentRejectsInvalidTargetAndStaleRevision(t *testing.T) {
 	dir := mustDir(t, s, s.RootID(), "folder")
 
 	_, _, err := s.ReplaceContent(ctx, file.ID, file.Revision+1, fakeHash("b2"), 4, "text/plain")
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	_, _, err = s.ReplaceContent(ctx, dir.ID, dir.Revision, fakeHash("b2"), 4, "text/plain")
-	require.ErrorIs(t, err, ErrNotFile)
+	require.ErrorIs(t, err, corestore.ErrNotFile)
 	trashed := mustTrash(t, s, file.ID, file.Revision)
 	_, _, err = s.ReplaceContent(ctx, trashed.ID, trashed.Revision, fakeHash("b2"), 4, "text/plain")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	versions, total, err := s.ContentVersions(ctx, file.ID, 10, 0)
 	require.NoError(t, err)
@@ -158,7 +159,7 @@ func TestReplaceContentRejectsInvalidTargetAndStaleRevision(t *testing.T) {
 	require.Len(t, versions, 1)
 	assert.Equal(t, file.CurrentVersionID, versions[0].ID)
 	var candidateBlobs int
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT COUNT(*) FROM blobs WHERE hash = ?`, fakeHash("b2")).Scan(&candidateBlobs))
 	assert.Zero(t, candidateBlobs, "failed replacements must not grant blob authority")
 }
@@ -203,7 +204,7 @@ func TestRevertContentCreatesNewHeadFromPriorAuthority(t *testing.T) {
 	assert.Equal(t, replacement.ID, versions[2].ID)
 	assert.Equal(t, created.CurrentVersionID, versions[3].ID)
 	var blobCount int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM blobs`).Scan(&blobCount))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM blobs`).Scan(&blobCount))
 	assert.Equal(t, 2, blobCount, "reversion must not create or copy a blob")
 }
 
@@ -219,14 +220,14 @@ func TestRevertContentAcceptsSecondaryOnlyAuthority(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, secondary))
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES(?,?,?,'loose','raw',3,1)`,
 		oldHash, secondary.ID, "30000000-0000-4000-8000-000000000001",
 	)
-	mustExec(t, s.db, `DELETE FROM blob_locations WHERE blob_hash=? AND store_id=?`,
-		oldHash, s.primaryStoreID,
+	mustExec(t, s.DB, `DELETE FROM blob_locations WHERE blob_hash=? AND store_id=?`,
+		oldHash, s.PrimaryStoreID,
 	)
 
 	reverted, version, _, err := s.RevertContent(
@@ -248,19 +249,19 @@ func TestEnsureBlobTxAdoptsVerifiedPrimaryForSecondaryOnlyBlob(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, secondary))
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES(?,?,?,'loose','raw',3,1)`,
 		hash, secondary.ID, "30000000-0000-4000-8000-000000000002",
 	)
-	mustExec(t, s.db, `DELETE FROM blob_locations WHERE blob_hash=? AND store_id=?`,
-		hash, s.primaryStoreID,
+	mustExec(t, s.DB, `DELETE FROM blob_locations WHERE blob_hash=? AND store_id=?`,
+		hash, s.PrimaryStoreID,
 	)
 
-	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		return s.EnsureBlobTx(t.Context(), tx, hash, 3, BlobPhysical{
-			Encoding: looseEncodingRaw, StoredBytes: 3,
+	err = s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		return s.EnsureBlobTx(t.Context(), tx, hash, 3, corestore.BlobPhysical{
+			Encoding: corestore.LooseEncodingRaw, StoredBytes: 3,
 			PackEligible: true, Created: true,
 		})
 	})
@@ -268,7 +269,7 @@ func TestEnsureBlobTxAdoptsVerifiedPrimaryForSecondaryOnlyBlob(t *testing.T) {
 	resolution, err := s.ResolveBlobLocations(ctx, packstore.Hash(hash))
 	require.NoError(t, err)
 	require.Len(t, resolution.Candidates, 2)
-	assert.Equal(t, packstore.StoreID(s.primaryStoreID), resolution.Candidates[0].StoreID)
+	assert.Equal(t, packstore.StoreID(s.PrimaryStoreID), resolution.Candidates[0].StoreID)
 }
 
 func TestEnsureBlobTxPreservesSecondaryAuthorityForDeduplicatedPrimary(t *testing.T) {
@@ -282,19 +283,19 @@ func TestEnsureBlobTxPreservesSecondaryAuthorityForDeduplicatedPrimary(t *testin
 	)
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, secondary))
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES(?,?,?,'loose','raw',3,1)`,
 		hash, secondary.ID, "30000000-0000-4000-8000-000000000003",
 	)
-	mustExec(t, s.db, `DELETE FROM blob_locations WHERE blob_hash=? AND store_id=?`,
-		hash, s.primaryStoreID,
+	mustExec(t, s.DB, `DELETE FROM blob_locations WHERE blob_hash=? AND store_id=?`,
+		hash, s.PrimaryStoreID,
 	)
 
-	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		return s.EnsureBlobTx(t.Context(), tx, hash, 3, BlobPhysical{
-			Encoding: looseEncodingRaw, StoredBytes: 3,
+	err = s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		return s.EnsureBlobTx(t.Context(), tx, hash, 3, corestore.BlobPhysical{
+			Encoding: corestore.LooseEncodingRaw, StoredBytes: 3,
 			PackEligible: true, Created: false,
 		})
 	})
@@ -317,27 +318,27 @@ func TestReplaceContentReceiptAcceptsDeduplicatedSecondaryAuthority(t *testing.T
 	)
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, secondary))
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES(?,?,?,'loose','raw',4,1)`,
 		remoteHash, secondary.ID, "30000000-0000-4000-8000-000000000004",
 	)
-	mustExec(t, s.db, `DELETE FROM blob_locations WHERE blob_hash=? AND store_id=?`,
-		remoteHash, s.primaryStoreID,
+	mustExec(t, s.DB, `DELETE FROM blob_locations WHERE blob_hash=? AND store_id=?`,
+		remoteHash, s.PrimaryStoreID,
 	)
 
 	receipt, err := s.ReplaceContentWithReceipt(
 		ctx, target.ID, target.Revision, remoteHash, 4, "text/plain",
-		BlobPhysical{
-			Encoding: looseEncodingRaw, StoredBytes: 4,
+		corestore.BlobPhysical{
+			Encoding: corestore.LooseEncodingRaw, StoredBytes: 4,
 			PackEligible: true, Created: false,
 		},
 	)
 	require.NoError(t, err)
 	assert.Equal(t, remoteHash, receipt.Node.BlobHash)
-	assert.Equal(t, PhysicalContent{
-		Kind: "loose", Encoding: looseEncodingRaw,
+	assert.Equal(t, corestore.PhysicalContent{
+		Kind: "loose", Encoding: corestore.LooseEncodingRaw,
 		LogicalBytes: 4, StoredBytes: 4, PackEligible: true,
 	}, receipt.Physical)
 }
@@ -348,31 +349,31 @@ func TestEnsureBlobTxRetiresDeadPackMappingBeforeLooseReingest(t *testing.T) {
 	ctx := t.Context()
 	hash := fakeHash("a5")
 	packID := pack.NewPackID()
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		INSERT INTO blob_packs(
 			store_id,pack_id,entry_count,stored_bytes,created_at
 		) VALUES(?,?,1,32,?)`,
-		s.primaryStoreID, packID, nowRFC3339(),
+		s.PrimaryStoreID, packID, corestore.NowRFC3339(),
 	)
-	mustExec(t, s.db, `
+	mustExec(t, s.DB, `
 		INSERT INTO blob_pack_entries(
 			blob_hash,store_id,pack_id,pack_offset,stored_len,raw_len,flags,crc32c
 		) VALUES(?,?,?,?,3,3,0,0)`,
-		hash, s.primaryStoreID, packID, pack.MinEntryOffset,
+		hash, s.PrimaryStoreID, packID, pack.MinEntryOffset,
 	)
 
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		return s.EnsureBlobTx(t.Context(), tx, hash, 3, BlobPhysical{
-			Encoding: looseEncodingRaw, StoredBytes: 3,
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		return s.EnsureBlobTx(t.Context(), tx, hash, 3, corestore.BlobPhysical{
+			Encoding: corestore.LooseEncodingRaw, StoredBytes: 3,
 			PackEligible: true, Created: true,
 		})
 	})
 	require.NoError(t, err)
 	var mappings int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 		SELECT COUNT(*) FROM blob_pack_entries
 		WHERE blob_hash=? AND store_id=?`,
-		hash, s.primaryStoreID,
+		hash, s.PrimaryStoreID,
 	).Scan(&mappings))
 	assert.Zero(t, mappings)
 	physical, err := s.PhysicalContent(ctx, hash)
@@ -391,37 +392,37 @@ func TestRevertContentRejectsInvalidSourceAndTarget(t *testing.T) {
 	rejectedNode, rejectedVersion, rejectedSource, err := s.RevertContent(
 		ctx, first.ID, first.Revision, first.CurrentVersionID,
 	)
-	require.ErrorIs(t, err, ErrVersionAlreadyCurrent)
-	assert.Equal(t, Node{}, rejectedNode)
-	assert.Equal(t, ContentVersion{}, rejectedVersion)
-	assert.Equal(t, ContentVersion{}, rejectedSource)
+	require.ErrorIs(t, err, corestore.ErrVersionAlreadyCurrent)
+	assert.Equal(t, corestore.Node{}, rejectedNode)
+	assert.Equal(t, corestore.ContentVersion{}, rejectedVersion)
+	assert.Equal(t, corestore.ContentVersion{}, rejectedSource)
 	wrongNode, wrongVersion, wrongSource, err := s.RevertContent(
 		ctx, first.ID, first.Revision, second.CurrentVersionID,
 	)
-	require.ErrorIs(t, err, ErrVersionNodeMismatch)
-	assert.Equal(t, Node{}, wrongNode)
-	assert.Equal(t, ContentVersion{}, wrongVersion)
-	assert.Equal(t, ContentVersion{}, wrongSource)
+	require.ErrorIs(t, err, corestore.ErrVersionNodeMismatch)
+	assert.Equal(t, corestore.Node{}, wrongNode)
+	assert.Equal(t, corestore.ContentVersion{}, wrongVersion)
+	assert.Equal(t, corestore.ContentVersion{}, wrongSource)
 	staleNode, staleVersion, staleSource, err := s.RevertContent(
 		ctx, first.ID, first.Revision+1, second.CurrentVersionID,
 	)
-	require.ErrorIs(t, err, ErrStaleRevision)
-	assert.Equal(t, Node{}, staleNode)
-	assert.Equal(t, ContentVersion{}, staleVersion)
-	assert.Equal(t, ContentVersion{}, staleSource)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
+	assert.Equal(t, corestore.Node{}, staleNode)
+	assert.Equal(t, corestore.ContentVersion{}, staleVersion)
+	assert.Equal(t, corestore.ContentVersion{}, staleSource)
 	dirNode, dirVersion, dirSource, err := s.RevertContent(
 		ctx, dir.ID, dir.Revision, first.CurrentVersionID,
 	)
-	require.ErrorIs(t, err, ErrNotFile)
-	assert.Equal(t, Node{}, dirNode)
-	assert.Equal(t, ContentVersion{}, dirVersion)
-	assert.Equal(t, ContentVersion{}, dirSource)
+	require.ErrorIs(t, err, corestore.ErrNotFile)
+	assert.Equal(t, corestore.Node{}, dirNode)
+	assert.Equal(t, corestore.ContentVersion{}, dirVersion)
+	assert.Equal(t, corestore.ContentVersion{}, dirSource)
 	missingNode, missingVersion, missingSource, err := s.RevertContent(ctx, first.ID, first.Revision,
 		"11111111-1111-4111-8111-111111111111")
-	require.ErrorIs(t, err, ErrNotFound)
-	assert.Equal(t, Node{}, missingNode)
-	assert.Equal(t, ContentVersion{}, missingVersion)
-	assert.Equal(t, ContentVersion{}, missingSource)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	assert.Equal(t, corestore.Node{}, missingNode)
+	assert.Equal(t, corestore.ContentVersion{}, missingVersion)
+	assert.Equal(t, corestore.ContentVersion{}, missingSource)
 
 	versions, total, err := s.ContentVersions(ctx, first.ID, 10, 0)
 	require.NoError(t, err)
@@ -445,7 +446,7 @@ func TestContentVersionsRequiresBoundedPage(t *testing.T) {
 	assert.Empty(t, versions)
 	assert.Equal(t, 1, total, "an exhausted page still reports its snapshot's total")
 	_, _, err = s.ContentVersions(t.Context(), s.RootID(), 1, 0)
-	require.ErrorIs(t, err, ErrNotFile)
+	require.ErrorIs(t, err, corestore.ErrNotFile)
 	_, _, err = s.ContentVersions(t.Context(), file.ID+1000, 1, 0)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }

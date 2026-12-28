@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/pgstoretest"
 	"go.kenn.io/docbank/internal/pgtest"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store/pgschema"
 )
 
@@ -34,10 +35,10 @@ func TestPostgresPoolBindingPostgres(t *testing.T) {
 	s, err := OpenPostgres(t.Context(), connection, cfg, t.TempDir())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	first, err := s.db.Conn(t.Context())
+	first, err := s.DB.Conn(t.Context())
 	require.NoError(t, err)
 	defer func() { _ = first.Close() }()
-	second, err := s.db.Conn(t.Context())
+	second, err := s.DB.Conn(t.Context())
 	require.NoError(t, err)
 	defer func() { _ = second.Close() }()
 	for _, conn := range []*sql.Conn{first, second} {
@@ -47,7 +48,7 @@ func TestPostgresPoolBindingPostgres(t *testing.T) {
 	}
 	require.NoError(t, first.Close())
 	require.NoError(t, second.Close())
-	s.db.SetMaxIdleConns(0)
+	s.DB.SetMaxIdleConns(0)
 	mustDir(t, s, s.RootID(), "bound")
 	var wrong int
 	require.NoError(t, setup.QueryRowContext(t.Context(), `SELECT count(*) FROM other.nodes WHERE name='bound'`).Scan(&wrong))
@@ -88,9 +89,9 @@ func TestPostgresLaneControlsAreVaultLocalPostgres(t *testing.T) {
 	first := newPostgresQueryStore(t)
 	second := newPostgresQueryStore(t)
 	ctx := t.Context()
-	lane := StorageOperationKindPhotoImport
+	lane := processingstore.StorageOperationKindPhotoImport
 
-	_, err := first.SetLaneControl(ctx, LaneControl{Lane: lane, Paused: true, Concurrency: 1}, 1)
+	_, err := first.SetLaneControl(ctx, processingstore.LaneControl{Lane: lane, Paused: true, Concurrency: 1}, 1)
 	require.NoError(t, err)
 	firstControl, err := first.LaneControl(ctx, lane)
 	require.NoError(t, err)

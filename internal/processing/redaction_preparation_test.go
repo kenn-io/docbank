@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/redactiontest"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -46,7 +48,7 @@ func newPreparationFixture(t *testing.T, text string) preparationFixture {
 		SpoolDirectory: filepath.Join(t.TempDir(), "spool")})
 	t.Cleanup(func() { require.NoError(t, service.Shutdown(context.Background())) })
 	return preparationFixture{publicationFixture: f, service: service, request: RedactionPreparationRequest{
-		Selection: store.PageBinding{NodeID: node.ID, Revision: node.Revision,
+		Selection: processingstore.PageBinding{NodeID: node.ID, Revision: node.Revision,
 			Source: document.PageSource{VersionID: node.CurrentVersionID, SHA256: node.BlobHash, Size: node.Size}}}}
 }
 
@@ -64,12 +66,12 @@ func TestRedactionPreparationSelection(t *testing.T) {
 	}{
 		{"missing version", func(r *RedactionPreparationRequest) {
 			r.Selection.Source.VersionID = "00000000-0000-4000-8000-000000000001"
-		}, store.ErrNotFound},
-		{"wrong owner", func(r *RedactionPreparationRequest) { r.Selection.NodeID = f.catalog.RootID() }, store.ErrNotFound},
+		}, corestore.ErrNotFound},
+		{"wrong owner", func(r *RedactionPreparationRequest) { r.Selection.NodeID = f.catalog.RootID() }, corestore.ErrNotFound},
 		{"stale before hash", func(r *RedactionPreparationRequest) {
 			r.Selection.Revision++
 			r.Selection.Source.SHA256 = strings.Repeat("a", 64)
-		}, store.ErrStaleRevision},
+		}, corestore.ErrStaleRevision},
 		{"bad hash", func(r *RedactionPreparationRequest) { r.Selection.Source.SHA256 = strings.Repeat("a", 64) }, ErrRedactionPreparationInvalid},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -80,14 +82,14 @@ func TestRedactionPreparationSelection(t *testing.T) {
 		})
 	}
 	receipt := mustWriteBlob(t, f.blobs, strings.NewReader("replacement"))
-	node, _ := mustReplace(t, f.catalog, f.request.Selection.NodeID, store.UnconditionalRev,
+	node, _ := mustReplace(t, f.catalog, f.request.Selection.NodeID, corestore.UnconditionalRev,
 		receipt.Hash, receipt.Size, "text/plain", processingBlobPhysical(t, receipt))
 	f.request.Selection.Revision = node.Revision
 	old := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	require.Equal(t, result.Map, old.Map)
-	mustTrash(t, f.catalog, node.ID, store.UnconditionalRev)
+	mustTrash(t, f.catalog, node.ID, corestore.UnconditionalRev)
 	_, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestRedactionPreparationUnavailable(t *testing.T) {
@@ -124,7 +126,7 @@ func TestRedactionPreparationAdmittedRead(t *testing.T) {
 	_, err := f.service.PrepareNativePDF(ctx, f.request, runtime)
 	require.ErrorIs(t, err, ErrRedactionPreparationBusy)
 	err = f.service.gate.MutateContext(ctx, func() error {
-		_, _, err := f.catalog.Trash(ctx, f.request.Selection.NodeID, store.UnconditionalRev)
+		_, _, err := f.catalog.Trash(ctx, f.request.Selection.NodeID, corestore.UnconditionalRev)
 		return err
 	})
 	require.NoError(t, err)
@@ -211,8 +213,8 @@ func TestRedactionPreparationPageLimit(t *testing.T) {
 	require.NoError(t, pdf.Output(&data))
 	receipt := mustWriteBlob(t, f.blobs, &data)
 	node, version := mustReplace(t, f.catalog, f.request.Selection.NodeID,
-		store.UnconditionalRev, receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
-	f.request.Selection = store.PageBinding{NodeID: node.ID, Revision: node.Revision,
+		corestore.UnconditionalRev, receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
+	f.request.Selection = processingstore.PageBinding{NodeID: node.ID, Revision: node.Revision,
 		Source: document.PageSource{VersionID: version.ID, SHA256: receipt.Hash, Size: receipt.Size}}
 	result, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
 	require.ErrorIs(t, err, ErrRedactionPreparationLimit)

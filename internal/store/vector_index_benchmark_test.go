@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
 
@@ -35,7 +37,7 @@ func BenchmarkSemanticSearchIngestLatency(b *testing.B) {
 						return
 					}
 					_, searchErr := s.ResolveSemanticCandidates(ctx, first.ProcessingProfileFingerprint, first.BindingID, first.InputKind, source.VectorSpaceID, source.ManifestChecksum,
-						[]vectorindex.Neighbor{{SetID: first.VectorSet.ID, InputKey: first.InputGeneration.Inputs[0].ID, InputChecksum: first.InputGeneration.Inputs[0].RenderedChecksum, Score: 0.8}}, 10, SearchOptions{}, nil)
+						[]vectorindex.Neighbor{{SetID: first.VectorSet.ID, InputKey: first.InputGeneration.Inputs[0].ID, InputChecksum: first.InputGeneration.Inputs[0].RenderedChecksum, Score: 0.8}}, 10, querystore.SearchOptions{}, nil)
 					// Release must finish even when the benchmark cancels a search.
 					cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 					err = s.ReleaseVectorIndexGeneration(cleanupCtx, lease.ID, lease.FencingToken, time.Now().UTC())
@@ -80,14 +82,14 @@ func BenchmarkSemanticSearchIngestLatency(b *testing.B) {
 	}
 }
 
-func publishVectorIndexMembersForTest(tb testing.TB, s *Store, first EmbeddingSetRecord, members int) {
+func publishVectorIndexMembersForTest(tb testing.TB, s *Store, first processingstore.EmbeddingSetRecord, members int) {
 	tb.Helper()
 	for i := 1; i < members; i++ {
 		node := mustFile(tb, s, s.RootID(), fmt.Sprintf("member-%06d.pdf", i), fmt.Sprintf("%064x", i), 20, "application/pdf")
 		record := embeddingSetFixture(tb.Context(), s, node.CurrentVersionID, first.ProcessingProfileFingerprint, first.InputKind, first.BindingID, "")
 		require.NoError(tb, s.StageEmbeddingSet(tb.Context(), record))
-		require.NoError(tb, s.PublishEmbeddingHead(tb.Context(), EmbeddingHeadRecord{
-			FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: node.CurrentVersionID, BindingID: record.BindingID, InputKind: record.InputKind},
+		require.NoError(tb, s.PublishEmbeddingHead(tb.Context(), processingstore.EmbeddingHeadRecord{
+			FencingToken: 1, Key: processingstore.EmbeddingHeadKey{ContentVersionID: node.CurrentVersionID, BindingID: record.BindingID, InputKind: record.InputKind},
 			SetID: record.ID, VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: record.ProcessingProfileFingerprint, PublishedAt: embeddingCatalogTime,
 		}))
 	}
@@ -107,10 +109,10 @@ func BenchmarkVectorIndexSourceSearch(b *testing.B) {
 				b.Run(fmt.Sprintf("warm=%t", warm), func(b *testing.B) {
 					for b.Loop() {
 						if !warm {
-							clear(s.vectorSourceMemos)
+							clear(s.VectorSourceMemos)
 						}
 						_, err := s.ResolveSemanticCandidates(b.Context(), first.ProcessingProfileFingerprint, first.BindingID, first.InputKind, source.VectorSpaceID, source.ManifestChecksum,
-							[]vectorindex.Neighbor{{SetID: first.VectorSet.ID, InputKey: first.InputGeneration.Inputs[0].ID, InputChecksum: first.InputGeneration.Inputs[0].RenderedChecksum, Score: 0.8}}, 10, SearchOptions{}, nil)
+							[]vectorindex.Neighbor{{SetID: first.VectorSet.ID, InputKey: first.InputGeneration.Inputs[0].ID, InputChecksum: first.InputGeneration.Inputs[0].RenderedChecksum, Score: 0.8}}, 10, querystore.SearchOptions{}, nil)
 						require.NoError(b, err)
 					}
 				})

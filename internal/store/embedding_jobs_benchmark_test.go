@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // BenchmarkClaimNextEmbeddingWork grows retained sets in the queued job's
@@ -22,17 +24,17 @@ func BenchmarkClaimNextEmbeddingWork(b *testing.B) {
 			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
 			profile := embeddingCatalogProfile(b)
-			var retained, pending Node
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-				if err := ensureProcessingProfileTx(ctx, tx, profile, s.postgresSchema != ""); err != nil {
+			var retained, pending corestore.Node
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+				if err := processingstore.EnsureProcessingProfileTx(ctx, tx, profile, s.PostgresSchema != ""); err != nil {
 					return err
 				}
 				var err error
-				retained, _, err = s.createFileTx(ctx, tx, s.RootID(), "retained.txt", catalogSourceHash, 20, "text/plain")
+				retained, _, err = s.CreateFileTx(ctx, tx, s.RootID(), "retained.txt", catalogSourceHash, 20, "text/plain")
 				if err != nil {
 					return err
 				}
-				pending, _, err = s.createFileTx(ctx, tx, s.RootID(), "pending.txt", catalogSourceHash, 20, "text/plain")
+				pending, _, err = s.CreateFileTx(ctx, tx, s.RootID(), "pending.txt", catalogSourceHash, 20, "text/plain")
 				return err
 			}))
 			record := embeddingSetFixture(ctx, s, retained.CurrentVersionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
@@ -40,7 +42,7 @@ func BenchmarkClaimNextEmbeddingWork(b *testing.B) {
 			// Reuse the vector payload across retained source versions.
 			// Each version belongs to its own revision-1 file node.
 			// Bulk inserts keep setup bounded without disabling foreign keys.
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				if err := bulkBenchmarkFileVersionsTx(ctx, tx, retained, pending.ID, sets-1); err != nil {
 					return err
 				}

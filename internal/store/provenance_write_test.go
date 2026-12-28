@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func TestAppendNodeProvenanceAppendsAndFencesHistory(t *testing.T) {
@@ -17,7 +18,7 @@ func TestAppendNodeProvenanceAppendsAndFencesHistory(t *testing.T) {
 	require.NoError(t, err)
 
 	mtime := "2026-08-26T12:00:00Z"
-	first, err := s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
+	first, err := s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{
 		NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent",
 		SourceDescription: "triage", OriginalPath: "laptop/Downloads/report.txt",
 		OriginalMTime: &mtime,
@@ -28,7 +29,7 @@ func TestAppendNodeProvenanceAppendsAndFencesHistory(t *testing.T) {
 	assert.Equal(t, "agent", first.Fact.SourceKind)
 	assert.True(t, first.Fact.Active)
 
-	second, err := s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
+	second, err := s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{
 		NodeID: node.ID, IfRevision: first.Node.Revision, SourceKind: "agent",
 		SourceDescription: "reconcile", OriginalPath: "drive/report.txt",
 		Supersedes: &first.Fact.Identity,
@@ -46,32 +47,32 @@ func TestAppendNodeProvenanceAppendsAndFencesHistory(t *testing.T) {
 	}
 	assert.True(t, active[second.Fact.Identity])
 	assert.False(t, active[first.Fact.Identity])
-	_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
+	_, err = s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{
 		NodeID: node.ID, IfRevision: first.Node.Revision, SourceKind: "agent",
 		SourceDescription: "stale", OriginalPath: "stale",
 	})
-	require.ErrorIs(t, err, ErrStaleRevision)
-	_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
+	_, err = s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{
 		NodeID: node.ID, IfRevision: second.Node.Revision, SourceKind: "agent",
 		SourceDescription: "bad", OriginalPath: "bad", Supersedes: &first.Fact.Identity,
 	})
-	require.ErrorIs(t, err, ErrProvenanceMismatch)
-	_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
+	require.ErrorIs(t, err, corestore.ErrProvenanceMismatch)
+	_, err = s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{
 		NodeID: s.RootID(), IfRevision: 1, SourceKind: "agent",
 		SourceDescription: "dir", OriginalPath: "dir",
 	})
-	require.ErrorIs(t, err, ErrNotFile)
+	require.ErrorIs(t, err, corestore.ErrNotFile)
 	other := mustFile(t, s, s.RootID(), "other.txt", fakeHash("b2"), 7, "text/plain")
-	_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
+	_, err = s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{
 		NodeID: other.ID, IfRevision: other.Revision, SourceKind: "agent",
 		SourceDescription: "cross-node", OriginalPath: "other", Supersedes: &second.Fact.Identity,
 	})
-	require.ErrorIs(t, err, ErrProvenanceMismatch)
-	_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
+	require.ErrorIs(t, err, corestore.ErrProvenanceMismatch)
+	_, err = s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{
 		NodeID: 99999, IfRevision: 1, SourceKind: "agent",
 		SourceDescription: "missing", OriginalPath: "missing",
 	})
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	require.NoError(t, s.ValidateMetadata(ctx))
 }
 
@@ -88,7 +89,7 @@ func TestAppendNodeProvenanceWatchKindStaysEvidenceOnly(t *testing.T) {
 		4, "text/plain", "/source/watched.txt", "")
 	require.NoError(t, err)
 
-	appended, err := s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
+	appended, err := s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{
 		NodeID: node.ID, IfRevision: node.Revision, SourceKind: "watch",
 		SourceDescription: "inbox sweep", OriginalPath: "inbox/watched.txt",
 	})
@@ -96,7 +97,7 @@ func TestAppendNodeProvenanceWatchKindStaysEvidenceOnly(t *testing.T) {
 	assert.Equal(t, "watch", appended.Fact.SourceKind, "the evidence string reads back verbatim")
 
 	var watchRows int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM watch_sources`).Scan(&watchRows))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM watch_sources`).Scan(&watchRows))
 	assert.Zero(t, watchRows, "a watch-kind fact must not create operational watch state")
 }
 
@@ -109,12 +110,12 @@ func TestAppendNodeProvenanceRejectsMissingPredecessor(t *testing.T) {
 	// writing and leave node revision and history untouched.
 	node := mustFile(t, s, s.RootID(), "bare.txt", fakeHash("c3"), 5, "text/plain")
 	missing := fakeHash("no-such-fact")
-	_, err := s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
+	_, err := s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{
 		NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent",
 		SourceDescription: "orphan correction", OriginalPath: "laptop/bare.txt",
 		Supersedes: &missing,
 	})
-	require.ErrorIs(t, err, ErrProvenanceMismatch)
+	require.ErrorIs(t, err, corestore.ErrProvenanceMismatch)
 	require.ErrorContains(t, err, "was not found")
 
 	refreshed := mustNode(t, s, node.ID)
@@ -145,21 +146,21 @@ func TestAppendNodeProvenancePreservesOperationalIngest(t *testing.T) {
 			require.Len(t, page.Items, 1)
 			before := exportMetadata(t, s)
 
-			_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
+			_, err = s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{
 				NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent",
 				SourceDescription: "reconcile", OriginalPath: "opaque://report",
 				Supersedes: &page.Items[0].Identity,
 			})
-			require.ErrorIs(t, err, ErrProvenanceMismatch)
+			require.ErrorIs(t, err, corestore.ErrProvenanceMismatch)
 			after := exportMetadata(t, s)
 			assert.Equal(t, string(before), string(after), "rejection must leave all metadata unchanged")
 
-			appended, err := s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
+			appended, err := s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{
 				NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent",
 				SourceDescription: "reconcile", OriginalPath: "opaque://report",
 			})
 			require.NoError(t, err)
-			_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
+			_, err = s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{
 				NodeID: node.ID, IfRevision: appended.Node.Revision, SourceKind: "agent",
 				SourceDescription: "correction", OriginalPath: "opaque://corrected",
 				Supersedes: &appended.Fact.Identity,
@@ -182,7 +183,7 @@ func TestAppendNodeProvenanceReturnsEmptyPathForTrashedNodes(t *testing.T) {
 	ctx := t.Context()
 	trashRoot := mustFile(t, s, s.RootID(), "trash-root.txt", fakeHash("a1"), 1, "text/plain")
 	trashedRoot := mustTrash(t, s, trashRoot.ID, trashRoot.Revision)
-	appendedRoot, err := s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
+	appendedRoot, err := s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{
 		NodeID: trashedRoot.ID, IfRevision: trashedRoot.Revision, SourceKind: "agent",
 		SourceDescription: "trash-root", OriginalPath: "opaque://trash-root",
 	})
@@ -195,7 +196,7 @@ func TestAppendNodeProvenanceReturnsEmptyPathForTrashedNodes(t *testing.T) {
 	directory = mustNode(t, s, directory.ID)
 	mustTrash(t, s, directory.ID, directory.Revision)
 	trashedChild := mustNode(t, s, child.ID)
-	appendedChild, err := s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
+	appendedChild, err := s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{
 		NodeID: trashedChild.ID, IfRevision: trashedChild.Revision, SourceKind: "agent",
 		SourceDescription: "trash-child", OriginalPath: "opaque://trash-child",
 	})
@@ -209,11 +210,11 @@ func TestAppendNodeProvenanceRejectsInvalidOriginalMTime(t *testing.T) {
 	s := newTestStore(t)
 	node := mustFile(t, s, s.RootID(), "report.txt", fakeHash("a1"), 1, "text/plain")
 	for _, value := range []string{"not-a-time", "2026-08-26T14:00:00+02:00", ""} {
-		_, err := s.AppendNodeProvenance(t.Context(), ProvenanceAppendInput{
+		_, err := s.AppendNodeProvenance(t.Context(), corestore.ProvenanceAppendInput{
 			NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent",
 			SourceDescription: "invalid-time", OriginalPath: "opaque://report", OriginalMTime: &value,
 		})
-		require.ErrorIs(t, err, ErrInvalidProvenanceTime)
+		require.ErrorIs(t, err, corestore.ErrInvalidProvenanceTime)
 	}
 }
 
@@ -225,7 +226,7 @@ func TestAppendNodeProvenanceAuditedRoundTrips(t *testing.T) {
 	target := mustNodeAt(t, s, "/Projects/report.txt")
 	seedInitialAuditAuthority(t, s, scope.ID)
 
-	appended, err := s.AppendNodeProvenance(t.Context(), ProvenanceAppendInput{
+	appended, err := s.AppendNodeProvenance(t.Context(), corestore.ProvenanceAppendInput{
 		NodeID: target.ID, IfRevision: target.Revision, SourceKind: "agent",
 		SourceDescription: "reconcile", OriginalPath: "opaque://report",
 	})
@@ -251,12 +252,12 @@ func TestImportedMixedCaseEmbeddedProvenanceCanBeCorrected(t *testing.T) {
 	target := restoreMetadata(t, exported)
 	seedInitialAuditAuthority(t, target, target.RootID())
 	_, err = target.CollectionByID(ctx, run.ID())
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	page, err := target.NodeProvenance(ctx, node.ID, 10, 0)
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
 	assert.Equal(t, "agent", page.Items[0].SourceKind)
-	_, err = target.AppendNodeProvenance(ctx, ProvenanceAppendInput{
+	_, err = target.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{
 		NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent",
 		SourceDescription: "Synthetic correction", OriginalPath: "opaque://corrected",
 		Supersedes: &page.Items[0].Identity,

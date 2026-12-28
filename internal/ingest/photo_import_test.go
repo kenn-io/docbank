@@ -22,7 +22,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -32,9 +35,9 @@ func TestBrowserPhotoResumeKeepsOriginal(t *testing.T) {
 	ctx := t.Context()
 	destination, err := ing.Store.PrepareIngestDirectory(ctx, "/photos")
 	require.NoError(t, err)
-	commit := func(run store.IngestRun, importID uuid.UUID, folder, name, content string) store.PhotoImportResult {
+	commit := func(run photostore.IngestRun, importID uuid.UUID, folder, name, content string) photostore.PhotoImportResult {
 		digest := sha256.Sum256([]byte(content))
-		var result store.PhotoImportResult
+		var result photostore.PhotoImportResult
 		err := ing.Blobs.WithMutation(ctx, func() error {
 			prepared, err := ing.PrepareUpload(ctx, ing.Store.RootID(), name, "image/jpeg", strings.NewReader(content), hex.EncodeToString(digest[:]), int64(len(content)))
 			if err != nil {
@@ -72,14 +75,14 @@ func TestBrowserPhotoSplitAmbiguity(t *testing.T) {
 	require.NoError(t, err)
 	names := []string{"a.ARW", "a.CR2", "a.DNG", "a.JPG", "a.NEF"}
 	const march, june, november = "2023-03-02T10:00:00Z", "2023-06-02T10:00:00Z", "2023-11-20T18:30:00Z"
-	var result store.PhotoImportResult
+	var result photostore.PhotoImportResult
 	require.NoError(t, ing.Blobs.WithMutation(ctx, func() error {
 		commit := PhotoGroupCommit{Run: run, Destination: &destination,
 			CaptureTimes: []string{march, november, march, june, november}}
 		var prepared []*PreparedUpload
 		for _, name := range names {
 			digest := sha256.Sum256([]byte(name))
-			upload, err := ing.PrepareUpload(ctx, ing.Store.RootID(), name, store.ClassifyPhotoSource(name).MediaType,
+			upload, err := ing.PrepareUpload(ctx, ing.Store.RootID(), name, photostore.ClassifyPhotoSource(name).MediaType,
 				strings.NewReader(name), hex.EncodeToString(digest[:]), int64(len(name)))
 			if err != nil {
 				return err
@@ -102,10 +105,10 @@ func TestPhotoImportGrouping(t *testing.T) {
 	t.Run("a basename groups its RAW, JPEG, sidecar, and video", func(t *testing.T) {
 		root := t.TempDir()
 		grouped := GroupPhotoCandidates([]PhotoImportCandidate{
-			{Path: filepath.Join(root, "IMG_0001.ARW"), Kind: store.PhotoSourceRAW},
-			{Path: filepath.Join(root, "IMG_0001.JPG"), Kind: store.PhotoSourceImage},
-			{Path: filepath.Join(root, "IMG_0001.XMP"), Kind: store.PhotoSourceSidecar},
-			{Path: filepath.Join(root, "IMG_0001.MP4"), Kind: store.PhotoSourceVideo},
+			{Path: filepath.Join(root, "IMG_0001.ARW"), Kind: photostore.PhotoSourceRAW},
+			{Path: filepath.Join(root, "IMG_0001.JPG"), Kind: photostore.PhotoSourceImage},
+			{Path: filepath.Join(root, "IMG_0001.XMP"), Kind: photostore.PhotoSourceSidecar},
+			{Path: filepath.Join(root, "IMG_0001.MP4"), Kind: photostore.PhotoSourceVideo},
 		})
 		require.Len(t, grouped, 2)
 		assert.Len(t, grouped[0].Members, 3)
@@ -114,8 +117,8 @@ func TestPhotoImportGrouping(t *testing.T) {
 	t.Run("composed and decomposed names group together", func(t *testing.T) {
 		root := t.TempDir()
 		groups := GroupPhotoCandidates([]PhotoImportCandidate{
-			{Path: filepath.Join(root, "café", "café.ARW"), Kind: store.PhotoSourceRAW},
-			{Path: filepath.Join(root, "cafe\u0301", "cafe\u0301.xmp"), Kind: store.PhotoSourceSidecar},
+			{Path: filepath.Join(root, "café", "café.ARW"), Kind: photostore.PhotoSourceRAW},
+			{Path: filepath.Join(root, "cafe\u0301", "cafe\u0301.xmp"), Kind: photostore.PhotoSourceSidecar},
 		})
 		require.Len(t, groups, 1)
 		require.Len(t, groups[0].Members, 2)
@@ -152,7 +155,7 @@ func TestPhotoImportGrouping(t *testing.T) {
 			var candidates []PhotoImportCandidate
 			for name, date := range tc.files {
 				candidates = append(candidates, PhotoImportCandidate{
-					Path: name, Kind: store.ClassifyPhotoSource(name).Kind, CaptureTime: date,
+					Path: name, Kind: photostore.ClassifyPhotoSource(name).Kind, CaptureTime: date,
 				})
 			}
 			var got [][]string
@@ -206,7 +209,7 @@ func checkPhotoImportAmbiguity(t *testing.T, open ingesterFixtureFactory) {
 	assert.Equal(t, int64(1), first.Receipt.Ambiguous)
 	require.Len(t, first.Receipt.Ambiguities, 1)
 	ambiguity := first.Receipt.Ambiguities[0]
-	assert.Equal(t, store.PhotoImportMultipleRAW, ambiguity.Reason)
+	assert.Equal(t, photostore.PhotoImportMultipleRAW, ambiguity.Reason)
 	require.Len(t, ambiguity.Files, 3)
 	for _, name := range []string{"IMG_0001.ARW", "IMG_0001.DNG", "IMG_0001.JPG"} {
 		asset, err := ing.Store.PhotoAssetForNode(t.Context(), nodeByName(t, ing, "/photos/"+name).ID)
@@ -267,11 +270,11 @@ func TestPhotoImportTakeoutDate(t *testing.T) {
 	edited := filepath.Join(root, "IMG-20150704-WA0001-edited.jpg")
 	require.NoError(t, os.WriteFile(edited, []byte("edited chat picture"), 0o600))
 	ing := newTestIngesterWithOptions(t, blob.ManagedOptions())
-	browse := func() []store.PhotoBrowseRow {
+	browse := func() []photostore.PhotoBrowseRow {
 		t.Helper()
 		expression, err := query.Parse([]byte(`{"filters":{}}`))
 		require.NoError(t, err)
-		page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
+		page, err := ing.Store.ListPhotoAssets(t.Context(), photostore.PhotoBrowseRequest{Query: expression}, nil)
 		require.NoError(t, err)
 		require.Len(t, page.Items, 2)
 		return page.Items
@@ -318,7 +321,7 @@ func TestPhotoImportRewrittenTakeoutFile(t *testing.T) {
 	}
 	ing := newTestIngester(t)
 	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{
-		Progress: func(_ context.Context, done, _ int, _ store.PhotoImportReceipt) error {
+		Progress: func(_ context.Context, done, _ int, _ photostore.PhotoImportReceipt) error {
 			switch done {
 			case 0:
 				// a.jpg.json outranks the file a.jpg was dated by.
@@ -337,9 +340,9 @@ func TestPhotoImportRewrittenTakeoutFile(t *testing.T) {
 	assert.Equal(t, int64(3), report.Receipt.Added)
 	expression, err := query.Parse([]byte(`{"filters":{}}`))
 	require.NoError(t, err)
-	page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
+	page, err := ing.Store.ListPhotoAssets(t.Context(), photostore.PhotoBrowseRequest{Query: expression}, nil)
 	require.NoError(t, err)
-	dated := slices.IndexFunc(page.Items, func(row store.PhotoBrowseRow) bool { return row.Name == "a.jpg" })
+	dated := slices.IndexFunc(page.Items, func(row photostore.PhotoBrowseRow) bool { return row.Name == "a.jpg" })
 	require.GreaterOrEqual(t, dated, 0)
 	captured := page.Items[dated].Fields.CaptureTime
 	require.NotNil(t, captured)
@@ -356,7 +359,7 @@ func TestPhotoImportPictureRewrittenInPlace(t *testing.T) {
 	})
 	ing := newTestIngester(t)
 	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{
-		Progress: func(_ context.Context, done, _ int, _ store.PhotoImportReceipt) error {
+		Progress: func(_ context.Context, done, _ int, _ photostore.PhotoImportReceipt) error {
 			if done != 0 {
 				return nil
 			}
@@ -407,7 +410,7 @@ func TestPhotoImportPairReplacedDuringScan(t *testing.T) {
 	require.Equal(t, int64(1), report.Receipt.Added)
 	expression, err := query.Parse([]byte(`{"filters":{}}`))
 	require.NoError(t, err)
-	page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
+	page, err := ing.Store.ListPhotoAssets(t.Context(), photostore.PhotoBrowseRequest{Query: expression}, nil)
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
 	captured := page.Items[0].Fields.CaptureTime
@@ -430,7 +433,7 @@ func TestPhotoImportPairReplacedAroundScan(t *testing.T) {
 	}}
 	ing := newTestIngester(t)
 	report, err := ing.ImportPhotoDirectory(ctx, root, "/photos", PhotoImportOptions{
-		Progress: func(_ context.Context, done, _ int, _ store.PhotoImportReceipt) error {
+		Progress: func(_ context.Context, done, _ int, _ photostore.PhotoImportReceipt) error {
 			if done != 0 {
 				return nil
 			}
@@ -481,7 +484,7 @@ func TestPhotoImportHigherPriorityTakeoutDateAppears(t *testing.T) {
 			root := writeTree(t, tc.files)
 			ing := newTestIngester(t)
 			report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{
-				Progress: func(_ context.Context, done, _ int, _ store.PhotoImportReceipt) error {
+				Progress: func(_ context.Context, done, _ int, _ photostore.PhotoImportReceipt) error {
 					if done != tc.writeAt {
 						return nil
 					}
@@ -498,9 +501,9 @@ func TestPhotoImportHigherPriorityTakeoutDateAppears(t *testing.T) {
 			assert.Zero(t, rerun.Receipt.Changed)
 			expression, err := query.Parse([]byte(`{"filters":{}}`))
 			require.NoError(t, err)
-			page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
+			page, err := ing.Store.ListPhotoAssets(t.Context(), photostore.PhotoBrowseRequest{Query: expression}, nil)
 			require.NoError(t, err)
-			idx := slices.IndexFunc(page.Items, func(row store.PhotoBrowseRow) bool { return row.Name == tc.targetName })
+			idx := slices.IndexFunc(page.Items, func(row photostore.PhotoBrowseRow) bool { return row.Name == tc.targetName })
 			require.GreaterOrEqual(t, idx, 0)
 			captured := page.Items[idx].Fields.CaptureTime
 			require.NotNil(t, captured)
@@ -526,7 +529,7 @@ func TestPhotoImportTakeoutEditedCopiesSplitByDate(t *testing.T) {
 	assert.Zero(t, report.Receipt.Unsupported)
 	expression, err := query.Parse([]byte(`{"filters":{}}`))
 	require.NoError(t, err)
-	page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
+	page, err := ing.Store.ListPhotoAssets(t.Context(), photostore.PhotoBrowseRequest{Query: expression}, nil)
 	require.NoError(t, err)
 	require.Len(t, page.Items, 4)
 	for _, row := range page.Items {
@@ -578,9 +581,9 @@ func TestPhotoImportAmbiguousTakeoutJSON(t *testing.T) {
 
 	expression, err := query.Parse([]byte(`{"filters":{}}`))
 	require.NoError(t, err)
-	page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
+	page, err := ing.Store.ListPhotoAssets(t.Context(), photostore.PhotoBrowseRequest{Query: expression}, nil)
 	require.NoError(t, err)
-	idx := slices.IndexFunc(page.Items, func(row store.PhotoBrowseRow) bool { return row.Name == photo })
+	idx := slices.IndexFunc(page.Items, func(row photostore.PhotoBrowseRow) bool { return row.Name == photo })
 	require.GreaterOrEqual(t, idx, 0)
 	captured := page.Items[idx].Fields.CaptureTime
 	require.NotNil(t, captured)
@@ -595,7 +598,7 @@ func TestPhotoImportUndatedPicturePermissionsChanged(t *testing.T) {
 	root := writeTree(t, map[string]string{"a.jpg": "picture"})
 	ing := newTestIngester(t)
 	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{
-		Progress: func(_ context.Context, done, _ int, _ store.PhotoImportReceipt) error {
+		Progress: func(_ context.Context, done, _ int, _ photostore.PhotoImportReceipt) error {
 			if done != 0 {
 				return nil
 			}
@@ -632,10 +635,10 @@ func TestPhotoImportUndatedTakeoutFile(t *testing.T) {
 	assert.Zero(t, report.Receipt.Failed)
 	expression, err := query.Parse([]byte(`{"filters":{}}`))
 	require.NoError(t, err)
-	page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
+	page, err := ing.Store.ListPhotoAssets(t.Context(), photostore.PhotoBrowseRequest{Query: expression}, nil)
 	require.NoError(t, err)
 	require.Len(t, page.Items, pictures)
-	dated := slices.IndexFunc(page.Items, func(row store.PhotoBrowseRow) bool { return row.Name == "a.jpg" })
+	dated := slices.IndexFunc(page.Items, func(row photostore.PhotoBrowseRow) bool { return row.Name == "a.jpg" })
 	require.GreaterOrEqual(t, dated, 0)
 	captured := page.Items[dated].Fields.CaptureTime
 	require.NotNil(t, captured)
@@ -643,7 +646,7 @@ func TestPhotoImportUndatedTakeoutFile(t *testing.T) {
 	assert.True(t, strings.HasPrefix(*captured, day), *captured)
 }
 
-func nodeByName(t *testing.T, ing *Ingester, path string) store.Node {
+func nodeByName(t *testing.T, ing *Ingester, path string) corestore.Node {
 	t.Helper()
 	node, err := ing.Store.NodeByPath(t.Context(), path)
 	require.NoError(t, err)
@@ -685,7 +688,7 @@ func TestPhotoImportRunnerReportsBothFailures(t *testing.T) {
 	require.NoError(t, os.WriteFile(photo, []byte("jpeg"), 0o000))
 
 	ing := newTestIngester(t)
-	operation, err := ing.Store.CreateLocalOperation(t.Context(), store.StorageOperationKindPhotoImport,
+	operation, err := ing.Store.CreateLocalOperation(t.Context(), processingstore.StorageOperationKindPhotoImport,
 		fmt.Sprintf(`{"source_root":%q,"destination":"/photos"}`, root))
 	require.NoError(t, err)
 	runner := PhotoImportRunner{Ingester: ing}
@@ -706,7 +709,7 @@ func TestPhotoImportSkipsNamesThatAreNotUTF8(t *testing.T) {
 		"DCIM/a.jpg": "first", "DCIM/caf\xe9.jpg": "second", "old\xff/b.jpg": "third",
 	})
 	ing := newTestIngester(t)
-	operation, err := ing.Store.CreateLocalOperation(t.Context(), store.StorageOperationKindPhotoImport,
+	operation, err := ing.Store.CreateLocalOperation(t.Context(), processingstore.StorageOperationKindPhotoImport,
 		fmt.Sprintf(`{"source_root":%q,"destination":"/photos"}`, root))
 	require.NoError(t, err)
 	runner := PhotoImportRunner{Ingester: ing}
@@ -716,7 +719,7 @@ func TestPhotoImportSkipsNamesThatAreNotUTF8(t *testing.T) {
 	finished, err := ing.Store.StorageOperation(t.Context(), operation.ID)
 	require.NoError(t, err)
 	assert.Equal(t, store.StorageOperationFailed, finished.State)
-	var receipt store.PhotoImportReceipt
+	var receipt photostore.PhotoImportReceipt
 	require.NoError(t, json.Unmarshal([]byte(finished.ReceiptJSON), &receipt))
 	assert.Equal(t, int64(1), receipt.Added)
 	assert.Equal(t, int64(2), receipt.Failed)
@@ -856,9 +859,9 @@ func checkPhotoImportAuditedVaultDoesNotCreateDestination(t *testing.T, open ing
 	source := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(source, "IMG.JPG"), []byte("synthetic-jpeg"), 0o600))
 	_, err = ing.ImportPhotoDirectory(ctx, source, "/audited/new/nested", PhotoImportOptions{})
-	require.ErrorIs(t, err, store.ErrAuditMutationUnsupported)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 	_, err = ing.Store.NodeByPath(ctx, "/audited/new")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestPhotoImportPublishedBytes(t *testing.T) {
@@ -927,7 +930,7 @@ func checkPhotoImportRunnerHonorsCancelAfterLastGroup(t *testing.T, open ingeste
 	ing := open(t, blob.ManagedOptions())
 	root := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, "IMG_0.JPG"), []byte("jpeg"), 0o600))
-	operation, err := ing.Store.CreateLocalOperation(t.Context(), store.StorageOperationKindPhotoImport,
+	operation, err := ing.Store.CreateLocalOperation(t.Context(), processingstore.StorageOperationKindPhotoImport,
 		fmt.Sprintf(`{"source_root":%q,"destination":"/photos"}`, root))
 	require.NoError(t, err)
 	runner := PhotoImportRunner{Ingester: ing}
@@ -979,17 +982,17 @@ func checkPhotoImportRunnerCancelsAndResumes(t *testing.T, open ingesterFixtureF
 		}
 		return nil
 	}
-	interrupted, err := ing.Store.CreateLocalOperation(t.Context(), store.StorageOperationKindPhotoImport, request)
+	interrupted, err := ing.Store.CreateLocalOperation(t.Context(), processingstore.StorageOperationKindPhotoImport, request)
 	require.NoError(t, err)
 	require.ErrorIs(t, shutdown.Run(stopped, interrupted.ID), context.Canceled)
 	resumable, err := ing.Store.ResumableStorageOperations(t.Context())
 	require.NoError(t, err)
 	require.Len(t, resumable, 1)
-	assert.Equal(t, store.StorageOperationRunning, resumable[0].State)
+	assert.Equal(t, photostore.StorageOperationRunning, resumable[0].State)
 	assert.Zero(t, resumable[0].CompletedObjects)
 	first := nodeByName(t, ing, "/photos/IMG_0.JPG")
 	_, err = ing.Store.NodeByPath(t.Context(), "/photos/IMG_1.JPG")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	supervisor := jobs.New(t.Context(), nil)
 	t.Cleanup(func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context()))) })
@@ -1005,7 +1008,7 @@ func checkPhotoImportRunnerCancelsAndResumes(t *testing.T, open ingesterFixtureF
 	nodeByName(t, ing, "/photos/IMG_1.JPG")
 	nodeByName(t, ing, "/photos/IMG_2.JPG")
 
-	cancelled, err := ing.Store.CreateLocalOperation(t.Context(), store.StorageOperationKindPhotoImport, request)
+	cancelled, err := ing.Store.CreateLocalOperation(t.Context(), processingstore.StorageOperationKindPhotoImport, request)
 	require.NoError(t, err)
 	require.NoError(t, ing.Store.RequestStorageOperationCancel(t.Context(), cancelled.ID))
 	require.NoError(t, runner.Run(t.Context(), cancelled.ID))
@@ -1023,12 +1026,12 @@ func TestPhotoImportCaptureIdentityExtractorPaths(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("shot-1"), 0o600))
 
 	readerCalls, blobCalls := 0, 0
-	shot1ID := store.PhotoCaptureIdentity{
+	shot1ID := photostore.PhotoCaptureIdentity{
 		CaptureSortKey: "2025-01-10T09:00:00.000000000",
 		CameraMake:     "canon",
 		CameraModel:    "canon eos r5",
 	}
-	shot2ID := store.PhotoCaptureIdentity{
+	shot2ID := photostore.PhotoCaptureIdentity{
 		CaptureSortKey: "2025-02-15T14:30:00.000000000",
 		CameraMake:     "canon",
 		CameraModel:    "canon eos r5",
@@ -1038,14 +1041,14 @@ func TestPhotoImportCaptureIdentityExtractorPaths(t *testing.T) {
 	opts := PhotoImportOptions{
 		CaptureIdentity: PhotoCaptureIdentityExtractor{
 			Fingerprint: strings.Repeat("a", 64),
-			FromReader: func(_ context.Context, _ io.ReaderAt, _ int64) (store.PhotoCaptureIdentity, error) {
+			FromReader: func(_ context.Context, _ io.ReaderAt, _ int64) (photostore.PhotoCaptureIdentity, error) {
 				readerCalls++
 				return incomingID, nil
 			},
-			FromBlob: func(_ context.Context, _ store.SourceMetadataTarget) (store.PhotoCaptureIdentity, error) {
+			FromBlob: func(_ context.Context, _ photostore.SourceMetadataTarget) (photostore.PhotoCaptureIdentity, error) {
 				blobCalls++
 				if blobErr != nil {
-					return store.PhotoCaptureIdentity{}, blobErr
+					return photostore.PhotoCaptureIdentity{}, blobErr
 				}
 				return shot1ID, nil
 			},
@@ -1101,9 +1104,9 @@ func TestPhotoImportCaptureIdentityExtractorPaths(t *testing.T) {
 	// Truncating the source file while capture identity is being read reports ErrSourceChanged (not Failed).
 	require.NoError(t, os.WriteFile(path, []byte("shot-3-before-truncate"), 0o600))
 	truncateOpts := opts
-	truncateOpts.CaptureIdentity.FromReader = func(_ context.Context, _ io.ReaderAt, _ int64) (store.PhotoCaptureIdentity, error) {
+	truncateOpts.CaptureIdentity.FromReader = func(_ context.Context, _ io.ReaderAt, _ int64) (photostore.PhotoCaptureIdentity, error) {
 		require.NoError(t, os.Truncate(path, 2))
-		return store.PhotoCaptureIdentity{}, io.ErrUnexpectedEOF
+		return photostore.PhotoCaptureIdentity{}, io.ErrUnexpectedEOF
 	}
 	changed, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", truncateOpts)
 	require.NoError(t, err)

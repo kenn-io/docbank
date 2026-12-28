@@ -24,6 +24,7 @@ import (
 
 	clientruntime "github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
 	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/selfupdate"
 	"golang.org/x/mod/semver"
@@ -31,7 +32,6 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/home"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/version"
 )
 
@@ -87,7 +87,7 @@ func WriteDaemonStartProblem(w io.Writer, err error) error {
 		code = daemonStartProblemVaultLocked
 	case errors.Is(err, ErrDaemonConfigInvalid):
 		code = daemonStartProblemConfigInvalid
-	case errors.Is(err, store.ErrUnsupportedDevelopmentSchema):
+	case errors.Is(err, corestore.ErrUnsupportedDevelopmentSchema):
 		code = daemonStartProblemDevelopmentSchema
 	case isAddressInUse(err):
 		code = daemonStartProblemPortInUse
@@ -711,7 +711,7 @@ func daemonStartFailure(output *os.File, summary string) error {
 	}
 	detail, cause := parseDaemonStartOutput(string(data))
 	message := summary
-	if errors.Is(cause, store.ErrUnsupportedDevelopmentSchema) && detail != "" {
+	if errors.Is(cause, corestore.ErrUnsupportedDevelopmentSchema) && detail != "" {
 		message = strings.TrimPrefix(detail, "error: ")
 	} else if errors.Is(cause, ErrDaemonConfigInvalid) {
 		if start := strings.Index(detail, ErrDaemonConfigInvalid.Error()+":"); start >= 0 {
@@ -737,7 +737,7 @@ func parseDaemonStartOutput(output string) (string, error) {
 		case daemonStartProblemPrefix + daemonStartProblemConfigInvalid:
 			cause = ErrDaemonConfigInvalid
 		case daemonStartProblemPrefix + daemonStartProblemDevelopmentSchema:
-			cause = store.ErrUnsupportedDevelopmentSchema
+			cause = corestore.ErrUnsupportedDevelopmentSchema
 		case daemonStartProblemPrefix + daemonStartProblemPortInUse:
 			cause = ErrDaemonPortInUse
 		case daemonStartProblemPrefix + daemonStartProblemDatabaseDamaged:

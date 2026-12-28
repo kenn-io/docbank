@@ -9,14 +9,16 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
-func pageStoreRequest(t *testing.T, s *Store) PageJobRequest {
+func pageStoreRequest(t *testing.T, s *Store) processingstore.PageJobRequest {
 	t.Helper()
 	node := mustFile(t, s, s.RootID(), "synthetic.pdf", fakeHash("a1"), 123, "application/pdf")
-	return PageJobRequest{Source: document.PageSource{VersionID: node.CurrentVersionID, SHA256: node.BlobHash, Size: 123}, NodeID: node.ID, Revision: node.Revision, Pages: []int{1, 2}, DPI: 144, RuntimeFingerprint: fakeHash("b1")}
+	return processingstore.PageJobRequest{Source: document.PageSource{VersionID: node.CurrentVersionID, SHA256: node.BlobHash, Size: 123}, NodeID: node.ID, Revision: node.Revision, Pages: []int{1, 2}, DPI: 144, RuntimeFingerprint: fakeHash("b1")}
 }
-func pageStoreFrames(t *testing.T, r PageJobRequest) []document.PageFrameV1 {
+func pageStoreFrames(t *testing.T, r processingstore.PageJobRequest) []document.PageFrameV1 {
 	t.Helper()
 	var frames []document.PageFrameV1
 	for page := 1; page <= 2; page++ {
@@ -55,7 +57,7 @@ func checkPagePublicationFencesClaimsAndPreservesPartialAuthority(t *testing.T, 
 	require.NoError(t, s.PublishPageFrames(t.Context(), claim, frames))
 	recipe := pageStoreRecipe()
 	receipt := pageStoreImage(t, frames[0], recipe)
-	physical := &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 10}
+	physical := &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 10}
 	require.NoError(t, s.PublishPageImage(t.Context(), claim, receipt, recipe, physical))
 	require.NoError(t, s.PublishPageImage(t.Context(), claim, receipt, recipe, nil))
 	inventory, err := s.PageInventory(t.Context(), request.Binding())
@@ -64,16 +66,16 @@ func checkPagePublicationFencesClaimsAndPreservesPartialAuthority(t *testing.T, 
 	require.Len(t, inventory.Images, 1)
 	altered := receipt
 	altered.SHA256 = fakeHash("c2")
-	require.ErrorIs(t, s.PublishPageImage(t.Context(), claim, altered, recipe, physical), ErrPageConflict)
+	require.ErrorIs(t, s.PublishPageImage(t.Context(), claim, altered, recipe, physical), processingstore.ErrPageConflict)
 	require.NoError(t, s.CancelPageJob(t.Context(), first.ID, request.Binding()))
-	require.ErrorIs(t, s.PublishPageImage(t.Context(), claim, pageStoreImage(t, frames[1], recipe), recipe, physical), ErrPageFenced)
+	require.ErrorIs(t, s.PublishPageImage(t.Context(), claim, pageStoreImage(t, frames[1], recipe), recipe, physical), processingstore.ErrPageFenced)
 	roots, err := s.UnreachableBlobs(t.Context())
 	require.NoError(t, err)
 	for _, root := range roots {
 		require.NotEqual(t, receipt.SHA256, root.Hash)
 	}
 	// Recovery remains SQLite-only; PostgreSQL publication is checked above.
-	if s.postgresSchema != "" {
+	if s.PostgresSchema != "" {
 		checkRetentionMetadata(t, s)
 		return
 	}
@@ -98,9 +100,9 @@ func checkPageJobRestartCannotPublishAnOldClaim(t *testing.T, open func(*testing
 	current, err := s.ClaimPageJob(t.Context())
 	require.NoError(t, err)
 	require.Greater(t, current.Epoch, old.Epoch)
-	require.ErrorIs(t, s.FinishPageJob(t.Context(), old, "completed", ""), ErrPageFenced)
+	require.ErrorIs(t, s.FinishPageJob(t.Context(), old, "completed", ""), processingstore.ErrPageFenced)
 	require.NoError(t, s.CheckPageClaim(t.Context(), current), "obsolete completion cannot retire the replacement claim")
-	require.ErrorIs(t, s.PublishPageFrames(t.Context(), old, pageStoreFrames(t, request)), ErrPageFenced)
+	require.ErrorIs(t, s.PublishPageFrames(t.Context(), old, pageStoreFrames(t, request)), processingstore.ErrPageFenced)
 	require.NoError(t, s.PublishPageFrames(t.Context(), current, pageStoreFrames(t, request)))
 	require.Error(t, s.FinishPageJob(t.Context(), current, "completed", ""), "completion requires every requested receipt")
 }
@@ -108,7 +110,7 @@ func checkPageJobRestartCannotPublishAnOldClaim(t *testing.T, open func(*testing
 func checkPageJobNewOperationRetriesFailedAndCanceledRequests(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
-	for _, state := range []string{PageJobFailed, "canceled"} {
+	for _, state := range []string{processingstore.PageJobFailed, "canceled"} {
 		t.Run(state, func(t *testing.T) {
 			s := open(t)
 			request := pageStoreRequest(t, s)
@@ -116,7 +118,7 @@ func checkPageJobNewOperationRetriesFailedAndCanceledRequests(t *testing.T, open
 			require.NoError(t, err)
 			claim, err := s.ClaimPageJob(t.Context())
 			require.NoError(t, err)
-			if state == PageJobFailed {
+			if state == processingstore.PageJobFailed {
 				require.NoError(t, s.FinishPageJob(t.Context(), claim, state, "interrupted"))
 			} else {
 				require.NoError(t, s.CancelPageJob(t.Context(), first.ID, request.Binding()))
@@ -128,8 +130,8 @@ func checkPageJobNewOperationRetriesFailedAndCanceledRequests(t *testing.T, open
 			require.NoError(t, err)
 			require.NotEqual(t, first.ID, next.ID)
 			require.Equal(t, "queued", next.State)
-			require.ErrorIs(t, s.PublishPageFrames(t.Context(), claim, pageStoreFrames(t, request)), ErrPageFenced)
-			if s.postgresSchema != "" {
+			require.ErrorIs(t, s.PublishPageFrames(t.Context(), claim, pageStoreFrames(t, request)), processingstore.ErrPageFenced)
+			if s.PostgresSchema != "" {
 				return
 			} // PostgreSQL recovery is not qualified.
 			var metadata bytes.Buffer
@@ -157,14 +159,14 @@ func checkPageJobStaleCompletionRetiresClaim(t *testing.T, open func(*testing.T)
 	frames := pageStoreFrames(t, request)
 	require.NoError(t, s.PublishPageFrames(t.Context(), claim, frames))
 	recipe := pageStoreRecipe()
-	require.NoError(t, s.PublishPageImage(t.Context(), claim, pageStoreImage(t, frames[0], recipe), recipe, &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 10}))
-	mustExec(t, s.db, `UPDATE nodes SET revision=revision+1 WHERE id=$1`, request.NodeID)
-	require.NoError(t, s.FinishPageJob(t.Context(), claim, PageJobCompleted, ""))
-	finished, err := loadPageJob(t.Context(), s.db, `id=$1`, job.ID)
+	require.NoError(t, s.PublishPageImage(t.Context(), claim, pageStoreImage(t, frames[0], recipe), recipe, &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 10}))
+	mustExec(t, s.DB, `UPDATE nodes SET revision=revision+1 WHERE id=$1`, request.NodeID)
+	require.NoError(t, s.FinishPageJob(t.Context(), claim, processingstore.PageJobCompleted, ""))
+	finished, err := processingstore.LoadPageJob(t.Context(), s.DB, `id=$1`, job.ID)
 	require.NoError(t, err)
-	require.Equal(t, PageJobFailed, finished.State)
+	require.Equal(t, processingstore.PageJobFailed, finished.State)
 	require.Equal(t, "stale_source", finished.FailureCode)
-	require.ErrorIs(t, s.CheckPageClaim(t.Context(), claim), ErrPageFenced)
+	require.ErrorIs(t, s.CheckPageClaim(t.Context(), claim), processingstore.ErrPageFenced)
 }
 
 func TestQueuePageJobRejectsUnsupportedPDFDPI(t *testing.T) {
@@ -174,10 +176,10 @@ func TestQueuePageJobRejectsUnsupportedPDFDPI(t *testing.T) {
 	for _, dpi := range []float64{0.5, 1201} {
 		request.DPI = dpi
 		_, err := s.QueuePageJob(t.Context(), uuid.NewString(), request)
-		require.ErrorIs(t, err, ErrPageLimit)
+		require.ErrorIs(t, err, processingstore.ErrPageLimit)
 	}
 	_, err := s.ClaimPageJob(t.Context())
-	require.ErrorIs(t, err, ErrNotFound, "unsupported DPI must not leave durable jobs")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "unsupported DPI must not leave durable jobs")
 	for _, dpi := range []float64{0, 1, 1200} {
 		request.DPI = dpi
 		_, err := s.QueuePageJob(t.Context(), uuid.NewString(), request)
@@ -200,31 +202,31 @@ func checkPageJobStaleCompletionRetiresOnlyItsOwnedClaim(t *testing.T, open func
 			require.NoError(t, s.PublishPageFrames(t.Context(), claim, frames))
 			recipe := pageStoreRecipe()
 			for _, frame := range frames {
-				require.NoError(t, s.PublishPageImage(t.Context(), claim, pageStoreImage(t, frame, recipe), recipe, &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 10}))
+				require.NoError(t, s.PublishPageImage(t.Context(), claim, pageStoreImage(t, frame, recipe), recipe, &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 10}))
 			}
 			switch change {
 			case "revision":
-				_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET revision=revision+1 WHERE id=$1`, request.NodeID)
+				_, err = s.DB.ExecContext(t.Context(), `UPDATE nodes SET revision=revision+1 WHERE id=$1`, request.NodeID)
 			case "head":
 				_, _, err = s.ReplaceContent(t.Context(), request.NodeID, request.Revision, fakeHash("d1"), 124, "application/pdf")
 			case "trash":
 				_, _, err = s.Trash(t.Context(), request.NodeID, request.Revision)
 			}
 			require.NoError(t, err)
-			require.NoError(t, s.FinishPageJob(t.Context(), claim, PageJobCompleted, ""))
-			retired, err := loadPageJob(t.Context(), s.db, `id=$1`, job.ID)
+			require.NoError(t, s.FinishPageJob(t.Context(), claim, processingstore.PageJobCompleted, ""))
+			retired, err := processingstore.LoadPageJob(t.Context(), s.DB, `id=$1`, job.ID)
 			require.NoError(t, err)
 			require.Equal(t, "failed", retired.State)
 			require.Equal(t, "stale_source", retired.FailureCode)
 			require.Len(t, retired.Results, 2)
 			var token string
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT token FROM page_render_jobs WHERE id=$1`, job.ID).Scan(&token))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT token FROM page_render_jobs WHERE id=$1`, job.ID).Scan(&token))
 			require.Empty(t, token)
 			var active int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM page_render_jobs WHERE state IN ('queued','running')`).Scan(&active))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM page_render_jobs WHERE state IN ('queued','running')`).Scan(&active))
 			require.Zero(t, active)
 			for _, receipt := range retired.Results {
-				stored, err := loadPageImage(t.Context(), s.db, request.Source.VersionID, receipt.RecipeSHA256, receipt.Page)
+				stored, err := processingstore.LoadPageImage(t.Context(), s.DB, request.Source.VersionID, receipt.RecipeSHA256, receipt.Page)
 				require.NoError(t, err)
 				require.Equal(t, receipt, stored.Image)
 			}
@@ -244,21 +246,21 @@ func TestPageJobCompletionDoesNotHideSourceDatabaseFailure(t *testing.T) {
 	require.NoError(t, s.PublishPageFrames(t.Context(), claim, frames))
 	recipe := pageStoreRecipe()
 	for _, frame := range frames {
-		require.NoError(t, s.PublishPageImage(t.Context(), claim, pageStoreImage(t, frame, recipe), recipe, &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 10}))
+		require.NoError(t, s.PublishPageImage(t.Context(), claim, pageStoreImage(t, frame, recipe), recipe, &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 10}))
 	}
 	// A real SQLite source-query failure must not be mislabeled as staleness.
-	mustExec(t, s.db, `ALTER TABLE nodes RENAME TO unavailable_nodes`)
+	mustExec(t, s.DB, `ALTER TABLE nodes RENAME TO unavailable_nodes`)
 	defer func() {
-		mustExec(t, s.db, `ALTER TABLE unavailable_nodes RENAME TO nodes`)
+		mustExec(t, s.DB, `ALTER TABLE unavailable_nodes RENAME TO nodes`)
 	}()
 	err = s.FinishPageJob(t.Context(), claim, "completed", "")
 	require.Error(t, err)
-	require.NotErrorIs(t, err, ErrPageFenced)
-	job, err := loadPageJob(t.Context(), s.db, `id=?`, claim.Job.ID)
+	require.NotErrorIs(t, err, processingstore.ErrPageFenced)
+	job, err := processingstore.LoadPageJob(t.Context(), s.DB, `id=?`, claim.Job.ID)
 	require.NoError(t, err)
 	require.Equal(t, "running", job.State)
 	var token string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT token FROM page_render_jobs WHERE id=?`, job.ID).Scan(&token))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT token FROM page_render_jobs WHERE id=?`, job.ID).Scan(&token))
 	require.Equal(t, claim.Token, token)
 }
 
@@ -295,7 +297,7 @@ func checkPageJobsConcurrentIdentityLimitsAndSourceFences(t *testing.T, open fun
 	second, err := s.QueuePageJob(t.Context(), uuid.NewString(), other)
 	require.NoError(t, err)
 	_, err = s.QueuePageJob(t.Context(), second.ID, request)
-	require.ErrorIs(t, err, ErrPageConflict)
+	require.ErrorIs(t, err, processingstore.ErrPageConflict)
 	for dpi := 151; dpi < 213; dpi++ {
 		other.DPI = float64(dpi)
 		_, err = s.QueuePageJob(t.Context(), uuid.NewString(), other)
@@ -303,11 +305,11 @@ func checkPageJobsConcurrentIdentityLimitsAndSourceFences(t *testing.T, open fun
 	}
 	other.DPI = 214
 	_, err = s.QueuePageJob(t.Context(), uuid.NewString(), other)
-	require.ErrorIs(t, err, ErrPageLimit)
+	require.ErrorIs(t, err, processingstore.ErrPageLimit)
 	claim, err := s.ClaimPageJob(t.Context())
 	require.NoError(t, err)
-	mustExec(t, s.db, `UPDATE nodes SET revision=revision+1 WHERE id=$1`, request.NodeID)
-	require.ErrorIs(t, s.PublishPageFrames(t.Context(), claim, pageStoreFrames(t, request)), ErrPageFenced)
+	mustExec(t, s.DB, `UPDATE nodes SET revision=revision+1 WHERE id=$1`, request.NodeID)
+	require.ErrorIs(t, s.PublishPageFrames(t.Context(), claim, pageStoreFrames(t, request)), processingstore.ErrPageFenced)
 }
 
 func TestPageJobRejectsFailureCodeOnQueuedResult(t *testing.T) {
@@ -317,7 +319,7 @@ func TestPageJobRejectsFailureCodeOnQueuedResult(t *testing.T) {
 	job, err := s.QueuePageJob(t.Context(), uuid.NewString(), request)
 	require.NoError(t, err)
 	job.FailureCode = "unsupported"
-	require.Error(t, validatePageJob(job))
+	require.Error(t, processingstore.ValidatePageJob(job))
 }
 
 func TestPageAuthoritySurvivesCurrentSchemaReopen(t *testing.T) {
@@ -339,5 +341,5 @@ func TestPageAuthoritySurvivesCurrentSchemaReopen(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, inventory.Frames, 2)
 	require.NoError(t, reopened.RequeuePageJobs(t.Context()))
-	require.ErrorIs(t, reopened.CheckPageClaim(t.Context(), claim), ErrPageFenced)
+	require.ErrorIs(t, reopened.CheckPageClaim(t.Context(), claim), processingstore.ErrPageFenced)
 }

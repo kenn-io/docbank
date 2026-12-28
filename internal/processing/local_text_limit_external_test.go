@@ -11,7 +11,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestLocalTextSetupListsOfficeFilesOverCharacterLimit(t *testing.T) {
@@ -44,7 +44,7 @@ func TestLocalTextSetupListsOfficeFilesOverCharacterLimit(t *testing.T) {
 				require.Equal(t, fixture.Limit+1, plan.FailureCharacters)
 				require.Equal(t, fixture.Limit, plan.FailureCharacterLimit)
 				_, err = service.Start(t.Context(), processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
-				var failed *store.RenditionJobFailedError
+				var failed *processingstore.RenditionJobFailedError
 				require.ErrorAs(t, err, &failed)
 				require.Equal(t, fixture.Limit+1, failed.Characters)
 				require.Equal(t, fixture.Limit, failed.CharacterLimit)
@@ -94,7 +94,7 @@ func TestStartReportsDocumentCharacterLimit(t *testing.T) {
 	plan, err := service.Plan(t.Context(), selector)
 	require.NoError(t, err)
 	_, err = service.Start(t.Context(), processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
-	var failed *store.RenditionJobFailedError
+	var failed *processingstore.RenditionJobFailedError
 	require.ErrorAs(t, err, &failed)
 	require.Equal(t, 100_001, failed.Characters)
 	require.Equal(t, 100_000, failed.CharacterLimit)

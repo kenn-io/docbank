@@ -20,7 +20,7 @@ import (
 	"golang.org/x/text/encoding/charmap"
 
 	"go.kenn.io/docbank/document/bundle"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -78,7 +78,7 @@ type photoPackets struct {
 	animated         bool
 }
 
-func photoExportMetadata(ctx context.Context, packets photoPackets, input store.PhotoExportInput, receipt bundle.PhotoRenderReceipt, sourceOrientation int, pixels []byte) ([]byte, error) {
+func photoExportMetadata(ctx context.Context, packets photoPackets, input productionstore.PhotoExportInput, receipt bundle.PhotoRenderReceipt, sourceOrientation int, pixels []byte) ([]byte, error) {
 	exif, packet := packets.exif, packets.xmp
 	if !receipt.Profile.IncludeMetadata {
 		exif, packet = nil, nil
@@ -887,7 +887,7 @@ func (w *photoXMPEncoder) EncodeElement(value string, start xml.StartElement) er
 	return nil
 }
 
-func mergePhotoXMP(ctx context.Context, packet []byte, input store.PhotoExportInput, receipt bundle.PhotoRenderReceipt, sourceOrientation int, embedded []string) ([]byte, error) {
+func mergePhotoXMP(ctx context.Context, packet []byte, input productionstore.PhotoExportInput, receipt bundle.PhotoRenderReceipt, sourceOrientation int, embedded []string) ([]byte, error) {
 	if len(packet) == 0 && input.Authored.Confirmed == 0 && len(input.Keywords) == 0 && len(embedded) == 0 {
 		return nil, nil
 	}
@@ -1311,7 +1311,7 @@ func writePhotoXMPProperty(encoder *photoXMPEncoder, space, name, value, collect
 	return encoder.EncodeToken(e.End())
 }
 
-func writePhotoAuthoredXMP(encoder *photoXMPEncoder, input store.PhotoExportInput, subject photoXMPSubject) error {
+func writePhotoAuthoredXMP(encoder *photoXMPEncoder, input productionstore.PhotoExportInput, subject photoXMPSubject) error {
 	if input.Authored.Confirmed == 0 && len(input.Keywords) == 0 {
 		return nil
 	}
@@ -1355,7 +1355,7 @@ func photoXMPKeywords(n xml.Name) bool {
 	return n.Space == xmpDublinCoreNamespace && n.Local == "subject" || photoXMPLightroomKeywords(n) && n.Local == "hierarchicalSubject" || n.Space == xmpPDFNamespace && n.Local == "Keywords"
 }
 
-func photoXMPConfirmed(n xml.Name, input store.PhotoExportInput) bool {
+func photoXMPConfirmed(n xml.Name, input productionstore.PhotoExportInput) bool {
 	if photoXMPKeywords(n) {
 		return len(input.Keywords) > 0
 	}

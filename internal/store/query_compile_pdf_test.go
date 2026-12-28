@@ -11,8 +11,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pgtest"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store/pgschema"
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"go.kenn.io/docbank/sqlite/modernc"
@@ -21,7 +24,7 @@ import (
 func checkPDFFactSearchMatchesRecordedEvidence(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s := open(t)
-	nodes := make([]Node, 4)
+	nodes := make([]corestore.Node, 4)
 	for i, name := range []string{"unknown.pdf", "plain.pdf", "changed.pdf", "script.pdf"} {
 		var err error
 		nodes[i], err = s.CreateFile(t.Context(), s.RootID(), name, fmt.Sprintf("%064x", i+1), 12, "application/pdf")
@@ -76,7 +79,7 @@ func checkPDFFactSearchMatchesRecordedEvidence(t *testing.T, open func(*testing.
 		{`pdf_permissions:"High-quality"`, nil},
 	} {
 		t.Run(tc.filter, func(t *testing.T) {
-			snapshot, err := s.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{Query: compilerQuery(t, tc.filter)})
+			snapshot, err := s.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{Query: compilerQuery(t, tc.filter)})
 			require.NoError(t, err)
 			var ids []int64
 			for _, row := range snapshot.Rows {
@@ -89,7 +92,7 @@ func checkPDFFactSearchMatchesRecordedEvidence(t *testing.T, open func(*testing.
 	file, err := s.CreateFile(t.Context(), s.RootID(), "review.pdf", fakeHash("a1"), 12, "application/pdf")
 	require.NoError(t, err)
 	for _, text := range []string{"", "review"} {
-		hits, _, err := s.SearchPageWithOptions(t.Context(), text, 50, SearchOptions{PDFFilter: "NOT pdf_has_javascript:true"})
+		hits, _, err := s.SearchPageWithOptions(t.Context(), text, 50, querystore.SearchOptions{PDFFilter: "NOT pdf_has_javascript:true"})
 		require.NoError(t, err)
 		if text == "" {
 			var ids []int64
@@ -110,32 +113,32 @@ func checkPDFFactSearchMatchesRecordedEvidence(t *testing.T, open func(*testing.
 		build := lexicalSearchBuild(s, profile, fmt.Sprintf("%064x", index+100), "synthetic witness")
 		build.SourceSHA256 = node.BlobHash
 		require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-		require.NoError(t, publishAttachmentForTest(t, s, RenditionAttachmentRecord{
+		require.NoError(t, publishAttachmentForTest(t, s, processingstore.RenditionAttachmentRecord{
 			ID: fmt.Sprintf("%064x", index+200), VaultID: s.VaultID(), ContentVersionID: node.CurrentVersionID,
 			BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime,
 		}))
 	}
-	content, _, err := s.SearchPageWithOptions(t.Context(), "witness", 50, SearchOptions{PDFFilter: "pdf_has_javascript:false"})
+	content, _, err := s.SearchPageWithOptions(t.Context(), "witness", 50, querystore.SearchOptions{PDFFilter: "pdf_has_javascript:false"})
 	require.NoError(t, err)
 	require.Len(t, content, 1)
 	require.Equal(t, nodes[1].ID, content[0].Node.ID)
 
-	saved, err := s.CreateSavedQuery(t.Context(), "Active scripts", "", SavedQueryKindQuery,
+	saved, err := s.CreateSavedQuery(t.Context(), "Active scripts", "", querystore.SavedQueryKindQuery,
 		[]byte(`{"syntax":"advanced","text":"pdf_has_javascript:true"}`))
 	require.NoError(t, err)
-	service := NewQuerySnapshotService(s)
+	service := querystore.NewQuerySnapshotService(s.Query)
 	t.Cleanup(func() { require.NoError(t, service.Close()) })
-	initial, page, err := service.RunSaved(t.Context(), "owner", saved.ID, saved.Revision, SnapshotRequest{}, nil)
+	initial, page, err := service.RunSaved(t.Context(), "owner", saved.ID, saved.Revision, querystore.SnapshotRequest{}, nil)
 	require.NoError(t, err)
 	require.Len(t, page.Rows, 1)
 	require.Equal(t, nodes[3].ID, page.Rows[0].NodeID)
 
 	_, _, err = s.ReplaceContent(t.Context(), nodes[3].ID, nodes[3].Revision, fakeHash("a9"), 12, "application/pdf")
 	require.NoError(t, err)
-	hits, _, err := s.SearchPageWithOptions(t.Context(), "", 50, SearchOptions{PDFFilter: "pdf_has_javascript:true", MIMEType: "application/pdf"})
+	hits, _, err := s.SearchPageWithOptions(t.Context(), "", 50, querystore.SearchOptions{PDFFilter: "pdf_has_javascript:true", MIMEType: "application/pdf"})
 	require.NoError(t, err)
 	assert.Empty(t, hits, "historical bytes must not match the current PDF")
-	next, page, err := service.RunSaved(t.Context(), "owner", saved.ID, saved.Revision, SnapshotRequest{}, nil)
+	next, page, err := service.RunSaved(t.Context(), "owner", saved.ID, saved.Revision, querystore.SnapshotRequest{}, nil)
 	require.NoError(t, err)
 	require.Empty(t, page.Rows)
 	require.Equal(t, initial.RunID, next.PreviousRunID)
@@ -171,11 +174,11 @@ func checkPDFFactSearchRestoredPostgres(t *testing.T) {
 	require.NoError(t, err)
 	restored := newPostgresSchemaStore(t, setup, cfg)
 
-	hits, _, err := restored.SearchPageWithOptions(ctx, "", 50, SearchOptions{PDFFilter: `pdf_permissions:"` + permission + `"`})
+	hits, _, err := restored.SearchPageWithOptions(ctx, "", 50, querystore.SearchOptions{PDFFilter: `pdf_permissions:"` + permission + `"`})
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
 	require.Equal(t, node.ID, hits[0].Node.ID)
-	hits, _, err = restored.SearchPageWithOptions(ctx, "", 50, SearchOptions{PDFFilter: `pdf_permissions:"Print"`})
+	hits, _, err = restored.SearchPageWithOptions(ctx, "", 50, querystore.SearchOptions{PDFFilter: `pdf_permissions:"Print"`})
 	require.NoError(t, err)
 	require.Empty(t, hits)
 	generation, _, err := restored.ActiveSourceMetadata(ctx, node.BlobHash)
@@ -200,7 +203,7 @@ func TestPDFFilterRejectsInvalidOperands(t *testing.T) {
 		{"pdf_encrypted:(mime:application/pdf)", "nested field overrides are not supported"},
 		{"pdf_encrypted:true NEAR/5 pdf_has_javascript:false", "NEAR is supported only for text and name operands"},
 	} {
-		_, err := compilePDFFilter(t.Context(), tc.text, false)
+		_, err := querystore.CompilePDFFilter(t.Context(), tc.text, false)
 		expressionErr, ok := errors.AsType[*query.ExpressionError](err)
 		require.True(t, ok, "%s: %v", tc.text, err)
 		assert.Equal(t, tc.want, expressionErr.Message, tc.text)
@@ -213,7 +216,7 @@ func TestPDFFactSearchRejectsInvalidGenerations(t *testing.T) {
 		name   string
 		driver docsqlite.Driver
 	}{
-		{"default", DefaultSQLiteDriver()}, {"pure Go", modernc.Driver{}},
+		{"default", corestore.DefaultSQLiteDriver()}, {"pure Go", modernc.Driver{}},
 	} {
 		for _, damage := range []string{"checksum", "unknown contract", "malformed JSON"} {
 			t.Run(adapter.name+"/"+damage, func(t *testing.T) {
@@ -228,23 +231,23 @@ func TestPDFFactSearchRejectsInvalidGenerations(t *testing.T) {
 				require.NoError(t, err)
 				_, err = s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("f1"), canonical)
 				require.NoError(t, err)
-				hits, _, err := s.SearchPageWithOptions(ctx, "", 50, SearchOptions{PDFFilter: "pdf_has_javascript:true"})
+				hits, _, err := s.SearchPageWithOptions(ctx, "", 50, querystore.SearchOptions{PDFFilter: "pdf_has_javascript:true"})
 				require.NoError(t, err)
 				require.Len(t, hits, 1)
-				_, err = s.db.ExecContext(ctx, `DROP TRIGGER source_metadata_generations_immutable_update`)
+				_, err = s.DB.ExecContext(ctx, `DROP TRIGGER source_metadata_generations_immutable_update`)
 				require.NoError(t, err)
 				switch damage {
 				case "checksum":
-					_, err = s.db.ExecContext(ctx, `UPDATE source_metadata_generations SET checksum=?`, fakeHash("bad"))
+					_, err = s.DB.ExecContext(ctx, `UPDATE source_metadata_generations SET checksum=?`, fakeHash("bad"))
 				case "unknown contract":
-					_, err = s.db.ExecContext(ctx, `UPDATE source_metadata_generations SET contract_version='source-metadata/v2'`)
+					_, err = s.DB.ExecContext(ctx, `UPDATE source_metadata_generations SET contract_version='source-metadata/v2'`)
 				case "malformed JSON":
 					malformed := append(append([]byte(nil), canonical...), '}')
 					checksum := fmt.Sprintf("%x", sha256.Sum256(malformed))
-					_, err = s.db.ExecContext(ctx, `UPDATE source_metadata_generations SET canonical_json=?,checksum=?`, malformed, checksum)
+					_, err = s.DB.ExecContext(ctx, `UPDATE source_metadata_generations SET canonical_json=?,checksum=?`, malformed, checksum)
 				}
 				require.NoError(t, err)
-				hits, _, err = s.SearchPageWithOptions(ctx, "", 50, SearchOptions{PDFFilter: "pdf_has_javascript:true"})
+				hits, _, err = s.SearchPageWithOptions(ctx, "", 50, querystore.SearchOptions{PDFFilter: "pdf_has_javascript:true"})
 				require.NoError(t, err)
 				assert.Empty(t, hits)
 			})

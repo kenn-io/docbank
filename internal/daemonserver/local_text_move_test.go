@@ -19,9 +19,11 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/localmodels"
 	"go.kenn.io/docbank/internal/modelruntimetest"
+	"go.kenn.io/docbank/internal/querystore"
 
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/processing"
@@ -118,12 +120,12 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 				return service
 			}
 			service := serviceFor(cfg)
-			var nodes []store.Node
-			add := func(name, text string) store.Node {
+			var nodes []corestore.Node
+			add := func(name, text string) corestore.Node {
 				node := storeFile(t, catalog, blobs, catalog.RootID(), name, text, "text/plain")
 				return node
 			}
-			process := func(service *processing.Service, node store.Node, profile string) {
+			process := func(service *processing.Service, node corestore.Node, profile string) {
 				selector := processing.Selector{Profile: profile, NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
 				plan, err := service.Plan(t.Context(), selector)
 				require.NoError(t, err)
@@ -136,7 +138,7 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 				process(service, node, name)
 			}
 			search := func(service *processing.Service, profile string) []string {
-				report, err := service.Search(t.Context(), processing.SearchRequest{Profile: profile, Query: "lease renewal", Mode: "semantic", Limit: 2, AllLive: &store.SearchOptions{}})
+				report, err := service.Search(t.Context(), processing.SearchRequest{Profile: profile, Query: "lease renewal", Mode: "semantic", Limit: 2, AllLive: &querystore.SearchOptions{}})
 				require.NoError(t, err)
 				var ids []string
 				for _, result := range report.Results {

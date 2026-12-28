@@ -5,19 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/kit/packstore"
 )
-
-const auxiliaryMD5Length = 32
-
-// BlobChecksumRecord binds auxiliary interoperability metadata to Docbank's
-// authoritative SHA-256 blob identity.
-type BlobChecksumRecord struct {
-	BlobSHA256 string `json:"blob_sha256"`
-	MD5        string `json:"md5"`
-}
 
 // BlobChecksumTarget identifies retained bytes whose auxiliary checksum is
 // not yet known. The SHA-256 identity and size remain authoritative.
@@ -26,72 +18,30 @@ type BlobChecksumTarget struct {
 	Size       int64
 }
 
-func validateAuxiliaryMD5(value string) error {
-	if len(value) != auxiliaryMD5Length || value != strings.ToLower(value) {
-		return errors.New("auxiliary checksum must be canonical lowercase MD5")
-	}
-	for _, character := range value {
-		if (character < '0' || character > '9') && (character < 'a' || character > 'f') {
-			return errors.New("auxiliary checksum must be canonical lowercase MD5")
-		}
-	}
-	return nil
-}
-
-func validateBlobChecksumRecord(record BlobChecksumRecord) error {
-	parsed, err := packstore.ParseHash(record.BlobSHA256)
-	if err != nil || parsed.String() != record.BlobSHA256 {
-		return errors.New("blob checksum SHA-256 identity is invalid")
-	}
-	return validateAuxiliaryMD5(record.MD5)
-}
-
-func ensureBlobChecksumTx(ctx context.Context, tx *sql.Tx, record BlobChecksumRecord) error {
-	if record.MD5 == "" {
-		return nil
-	}
-	if err := validateBlobChecksumRecord(record); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO blob_checksums(blob_sha256,md5) VALUES($1,$2)
-		ON CONFLICT(blob_sha256) DO NOTHING`, record.BlobSHA256, record.MD5); err != nil {
-		return fmt.Errorf("recording auxiliary checksum for blob %s: %w", record.BlobSHA256, err)
-	}
-	var stored string
-	if err := tx.QueryRowContext(ctx, `SELECT md5 FROM blob_checksums WHERE blob_sha256=$1`,
-		record.BlobSHA256).Scan(&stored); err != nil {
-		return fmt.Errorf("reading auxiliary checksum for blob %s: %w", record.BlobSHA256, err)
-	}
-	if stored != record.MD5 {
-		return fmt.Errorf("blob %s has different MD5 %s", record.BlobSHA256, stored)
-	}
-	return nil
-}
-
 // BlobChecksums returns auxiliary checksums for one retained SHA-256 blob.
-func (s *Store) BlobChecksums(ctx context.Context, sha256 string) (BlobChecksumRecord, error) {
+func (s *Store) BlobChecksums(ctx context.Context, sha256 string) (corestore.BlobChecksumRecord, error) {
 	if _, err := packstore.ParseHash(sha256); err != nil {
-		return BlobChecksumRecord{}, fmt.Errorf("blob checksum %q: %w", sha256, ErrNotFound)
+		return corestore.BlobChecksumRecord{}, fmt.Errorf("blob checksum %q: %w", sha256, corestore.ErrNotFound)
 	}
-	record := BlobChecksumRecord{}
-	if err := s.db.QueryRowContext(ctx,
+	record := corestore.BlobChecksumRecord{}
+	if err := s.DB.QueryRowContext(ctx,
 		`SELECT blob_sha256,md5 FROM blob_checksums WHERE blob_sha256=$1`, sha256,
 	).Scan(&record.BlobSHA256, &record.MD5); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return BlobChecksumRecord{}, ErrNotFound
+			return corestore.BlobChecksumRecord{}, corestore.ErrNotFound
 		}
-		return BlobChecksumRecord{}, fmt.Errorf("reading blob checksum %s: %w", sha256, err)
+		return corestore.BlobChecksumRecord{}, fmt.Errorf("reading blob checksum %s: %w", sha256, err)
 	}
 	return record, nil
 }
 
 // RecordVerifiedBlobChecksum commits a locally computed auxiliary checksum.
 // The caller must have read the exact bytes through a verified blob resolver.
-func (s *Store) RecordVerifiedBlobChecksum(ctx context.Context, record BlobChecksumRecord) error {
-	if err := validateBlobChecksumRecord(record); err != nil {
+func (s *Store) RecordVerifiedBlobChecksum(ctx context.Context, record corestore.BlobChecksumRecord) error {
+	if err := corestore.ValidateBlobChecksumRecord(record); err != nil {
 		return err
 	}
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		var present int
 		if err := tx.QueryRowContext(ctx,
 			`SELECT COUNT(*) FROM blobs WHERE hash=$1`, record.BlobSHA256,
@@ -99,9 +49,9 @@ func (s *Store) RecordVerifiedBlobChecksum(ctx context.Context, record BlobCheck
 			return fmt.Errorf("checking blob checksum target %s: %w", record.BlobSHA256, err)
 		}
 		if present != 1 {
-			return fmt.Errorf("blob checksum target %s: %w", record.BlobSHA256, ErrNotFound)
+			return fmt.Errorf("blob checksum target %s: %w", record.BlobSHA256, corestore.ErrNotFound)
 		}
-		return ensureBlobChecksumTx(ctx, tx, record)
+		return corestore.EnsureBlobChecksumTx(ctx, tx, record)
 	})
 }
 
@@ -115,11 +65,11 @@ func (s *Store) MissingBlobChecksumTargetsAfter(
 		return nil, errors.New("blob checksum backfill limit must be between 1 and 1000")
 	}
 	if afterSHA256 != "" {
-		if err := validateCatalogSHA256(afterSHA256, "blob checksum backfill cursor"); err != nil {
+		if err := processingstore.ValidateCatalogSHA256(afterSHA256, "blob checksum backfill cursor"); err != nil {
 			return nil, err
 		}
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.DB.QueryContext(ctx, `
 		SELECT b.hash,b.size FROM blobs b
 		LEFT JOIN blob_checksums c ON c.blob_sha256=b.hash
 		WHERE b.hash>? AND c.blob_sha256 IS NULL AND (

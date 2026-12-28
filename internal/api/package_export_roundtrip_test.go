@@ -17,10 +17,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/pdfstamp"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestPackageImportSharesPagePDFWithinRecord(t *testing.T) {
@@ -165,7 +167,7 @@ func TestPackageExportSelectedPDFThroughPublicImport(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			member := members[0]
 			member.SelectedSourcePages = test.pages
-			snapshot, err := catalog.SealCollectionSnapshot(t.Context(), store.SnapshotSealRequest{SnapshotID: uuid.NewString(), SourceCollectionIDs: member.SourceCollectionIDs, Members: []store.CollectionSnapshotMember{member}})
+			snapshot, err := catalog.SealCollectionSnapshot(t.Context(), productionstore.SnapshotSealRequest{SnapshotID: uuid.NewString(), SourceCollectionIDs: member.SourceCollectionIDs, Members: []querystore.CollectionSnapshotMember{member}})
 			require.NoError(t, err)
 			request := processing.LoadFileExportRequest{SnapshotID: snapshot.SnapshotID, ProfileID: "export-dat-pdf-v1"}
 			if len(test.pages) < 8 {
@@ -175,7 +177,7 @@ func TestPackageExportSelectedPDFThroughPublicImport(t *testing.T) {
 				require.Equal(t, http.StatusUnprocessableEntity, rejected.Code, rejected.Body.String())
 			}
 			var originalArtifact []byte
-			var before store.BatesAllocation
+			var before productionstore.BatesAllocation
 			if test.stamped {
 				namespace, err := catalog.EnsureBatesNamespace(t.Context(), "SYN", "", 6)
 				require.NoError(t, err)
@@ -184,7 +186,7 @@ func TestPackageExportSelectedPDFThroughPublicImport(t *testing.T) {
 				require.NoError(t, err)
 				pages, err := catalog.SnapshotBatesPages(t.Context(), snapshot.SnapshotID)
 				require.NoError(t, err)
-				allocation, err := catalog.ReserveBatesRange(t.Context(), store.BatesPlanRequest{OperationID: uuid.NewString(), NamespaceID: namespace.NamespaceID, SnapshotID: snapshot.SnapshotID, RecipeSHA256: digest, StartAt: 1, Pages: pages})
+				allocation, err := catalog.ReserveBatesRange(t.Context(), productionstore.BatesPlanRequest{OperationID: uuid.NewString(), NamespaceID: namespace.NamespaceID, SnapshotID: snapshot.SnapshotID, RecipeSHA256: digest, StartAt: 1, Pages: pages})
 				require.NoError(t, err)
 				_, err = processing.PublishBatesExport(t.Context(), catalog.Store, catalog.Blobs, allocation.AllocationID, recipe)
 				require.NoError(t, err)
@@ -310,12 +312,12 @@ func TestPackageExportSelectsOnlyProfileTextRoles(t *testing.T) {
 		"supplied_text":  "Supplied text from the sender.\n",
 		"rendition_text": "Text extracted from the document.\n",
 	}
-	textRepresentations := make(map[string]store.CollectionSnapshotRepresentation)
+	textRepresentations := make(map[string]querystore.CollectionSnapshotRepresentation)
 	for role, content := range textContents {
 		hash, size, err := catalog.Blobs.WriteContext(t.Context(), bytes.NewBufferString(content))
 		require.NoError(t, err)
-		require.NoError(t, catalog.RecordBlob(t.Context(), hash, size, store.BlobPhysical{Encoding: "raw", StoredBytes: size}))
-		textRepresentations[role] = store.CollectionSnapshotRepresentation{
+		require.NoError(t, catalog.RecordBlob(t.Context(), hash, size, corestore.BlobPhysical{Encoding: "raw", StoredBytes: size}))
+		textRepresentations[role] = querystore.CollectionSnapshotRepresentation{
 			OccurrenceID: members[0].OccurrenceID, ContentVersionID: members[0].ContentVersionID,
 			Role: role, Status: "available", TextAuthority: "none", BlobSHA256: hash, Size: size, MediaType: "text/plain",
 		}
@@ -332,14 +334,14 @@ func TestPackageExportSelectsOnlyProfileTextRoles(t *testing.T) {
 		for index, roles := range [][]string{{"supplied_text"}, {"rendition_text"}, {"supplied_text", "rendition_text"}} {
 			t.Run(fmt.Sprintf("%s/%v", profile.id, roles), func(t *testing.T) {
 				member := members[0]
-				member.Representations = slices.DeleteFunc(slices.Clone(member.Representations), func(rep store.CollectionSnapshotRepresentation) bool {
+				member.Representations = slices.DeleteFunc(slices.Clone(member.Representations), func(rep querystore.CollectionSnapshotRepresentation) bool {
 					return rep.Role == "supplied_text" || rep.Role == "rendition_text"
 				})
 				for _, role := range roles {
 					member.Representations = append(member.Representations, textRepresentations[role])
 				}
-				snapshot, err := catalog.SealCollectionSnapshot(t.Context(), store.SnapshotSealRequest{
-					SnapshotID: uuid.NewString(), SourceCollectionIDs: member.SourceCollectionIDs, Members: []store.CollectionSnapshotMember{member},
+				snapshot, err := catalog.SealCollectionSnapshot(t.Context(), productionstore.SnapshotSealRequest{
+					SnapshotID: uuid.NewString(), SourceCollectionIDs: member.SourceCollectionIDs, Members: []querystore.CollectionSnapshotMember{member},
 				})
 				require.NoError(t, err)
 				var archive bytes.Buffer
@@ -415,7 +417,7 @@ func admitExportFixture(t *testing.T, srv *testServer, catalog *testStore, root,
 	return request.OperationID, worker
 }
 
-func importExportFixture(t *testing.T, srv *testServer, catalog *testStore, root, profile string, mapping []byte) (store.Package, []store.CollectionSnapshotMember) {
+func importExportFixture(t *testing.T, srv *testServer, catalog *testStore, root, profile string, mapping []byte) (productionstore.Package, []querystore.CollectionSnapshotMember) {
 	t.Helper()
 	operationID, worker := admitExportFixture(t, srv, catalog, root, profile, mapping, false)
 	_, err := worker.ProcessOnce(t.Context())
@@ -454,7 +456,7 @@ func TestPackageImportPartialChecksEachPDFCopy(t *testing.T) {
 			}
 			_, err = worker.ProcessOnce(t.Context())
 			if scenario == "changed page copy" {
-				require.ErrorIs(t, err, store.ErrPackageConflict)
+				require.ErrorIs(t, err, querystore.ErrPackageConflict)
 				return
 			}
 			require.NoError(t, err)

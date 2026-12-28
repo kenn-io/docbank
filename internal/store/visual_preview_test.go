@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -28,7 +30,7 @@ func TestVisualPreviewReadyPublicationRequiresPhysicalReceipt(t *testing.T) {
 			}
 			_, err := write(t.Context(), node.CurrentVersionID, canonical, nil)
 			require.ErrorContains(t, err, "ready visual preview requires physical blob authority")
-			first, err := write(t.Context(), node.CurrentVersionID, canonical, &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+			first, err := write(t.Context(), node.CurrentVersionID, canonical, &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9})
 			require.NoError(t, err)
 			before, beforeErr := s.ContentVersionVisualPreview(t.Context(), node.CurrentVersionID)
 			_, err = write(t.Context(), node.CurrentVersionID, canonical, nil)
@@ -49,7 +51,7 @@ func checkVisualPreviewPublicationIsExactVersionAndIdempotent(t *testing.T, open
 	s := open(t)
 	node := mustFile(t, s, s.RootID(), "photo.raw", fakeHash("11"), 12, "image/x-raw")
 	canonical := readyVisualPreview(t, node.BlobHash, fakeHash("22"), 9)
-	physical := &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9}
+	physical := &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9}
 
 	first, err := s.PublishVisualPreview(t.Context(), node.CurrentVersionID, canonical, physical)
 	require.NoError(t, err)
@@ -72,7 +74,7 @@ func checkVisualPreviewPublicationIsExactVersionAndIdempotent(t *testing.T, open
 	_, err = s.PublishVisualPreview(t.Context(), node.CurrentVersionID, changed, physical)
 	require.ErrorContains(t, err, "already has a different result")
 	_, err = s.BlobInfo(t.Context(), fakeHash("23"))
-	require.ErrorIs(t, err, ErrNotFound, "conflicting output membership must roll back")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "conflicting output membership must roll back")
 }
 
 func checkVisualPreviewHeadAdvancesOnFirstRecordingAndHoldsOnRepublication(t *testing.T, open func(*testing.T) *Store) {
@@ -80,7 +82,7 @@ func checkVisualPreviewHeadAdvancesOnFirstRecordingAndHoldsOnRepublication(t *te
 	t.Parallel()
 	s := open(t)
 	node := mustFile(t, s, s.RootID(), "photo.raw", fakeHash("91"), 12, "image/x-raw")
-	physical := &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9}
+	physical := &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9}
 
 	previewA := readyVisualPreview(t, node.BlobHash, fakeHash("92"), 9)
 	first, err := s.PublishVisualPreview(t.Context(), node.CurrentVersionID, previewA, physical)
@@ -112,12 +114,12 @@ func checkVisualPreviewHeadAppearsWhenMissingForRecordedGeneration(t *testing.T,
 	s := open(t)
 	node := mustFile(t, s, s.RootID(), "photo.raw", fakeHash("95"), 12, "image/x-raw")
 	canonical := readyVisualPreview(t, node.BlobHash, fakeHash("96"), 9)
-	physical := &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9}
+	physical := &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9}
 
 	first, err := s.PublishVisualPreviewGeneration(t.Context(), node.CurrentVersionID, canonical, physical)
 	require.NoError(t, err)
 	_, err = s.ContentVersionVisualPreview(t.Context(), node.CurrentVersionID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	recovered, err := s.PublishVisualPreview(t.Context(), node.CurrentVersionID, canonical, physical)
 	require.NoError(t, err)
@@ -173,7 +175,7 @@ func TestVisualPreviewMetadataRoundTrip(t *testing.T) {
 	node := mustFile(t, source, source.RootID(), "image.jpg", fakeHash("31"), 12, "image/jpeg")
 	canonical := readyVisualPreview(t, node.BlobHash, fakeHash("32"), 7)
 	_, err := source.PublishVisualPreview(t.Context(), node.CurrentVersionID, canonical,
-		&BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 7})
+		&corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 7})
 	require.NoError(t, err)
 
 	var exported bytes.Buffer
@@ -213,7 +215,7 @@ func checkVisualPreviewLifecycleFollowsExactContentVersion(t *testing.T, open fu
 	created := mustFile(t, s, s.RootID(), "image.jpg", fakeHash("61"), 6, "image/jpeg")
 	canonical := readyVisualPreview(t, created.BlobHash, fakeHash("62"), 8)
 	_, err := s.PublishVisualPreview(t.Context(), created.CurrentVersionID, canonical,
-		&BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 8})
+		&corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 8})
 	require.NoError(t, err)
 	priorVersionID := created.CurrentVersionID
 	updated, _ := mustReplace(t, s, created.ID, created.Revision,
@@ -223,10 +225,10 @@ func checkVisualPreviewLifecycleFollowsExactContentVersion(t *testing.T, open fu
 	require.NoError(t, err)
 
 	_, err = s.ContentVersionVisualPreview(t.Context(), priorVersionID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	unreachable, err := s.UnreachableBlobs(t.Context())
 	require.NoError(t, err)
-	assert.Contains(t, unreachable, BlobInfo{Hash: fakeHash("62"), Size: 8})
+	assert.Contains(t, unreachable, auditstore.BlobInfo{Hash: fakeHash("62"), Size: 8})
 }
 
 func TestRestoreByteVerificationIncludesReadyVisualPreview(t *testing.T) {
@@ -235,7 +237,7 @@ func TestRestoreByteVerificationIncludesReadyVisualPreview(t *testing.T) {
 	created := mustFile(t, s, s.RootID(), "image.jpg", fakeHash("71"), 6, "image/jpeg")
 	canonical := readyVisualPreview(t, created.BlobHash, fakeHash("72"), 8)
 	_, err := s.PublishVisualPreview(t.Context(), created.CurrentVersionID, canonical,
-		&BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 8})
+		&corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 8})
 	require.NoError(t, err)
 
 	corrupt := errors.New("corrupt preview bytes")
@@ -251,9 +253,9 @@ func TestVisualPreviewMetadataRejectsOutputBlobSizeMismatch(t *testing.T) {
 	created := mustFile(t, s, s.RootID(), "image.jpg", fakeHash("81"), 6, "image/jpeg")
 	canonical := readyVisualPreview(t, created.BlobHash, fakeHash("82"), 8)
 	_, err := s.PublishVisualPreview(t.Context(), created.CurrentVersionID, canonical,
-		&BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 8})
+		&corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 8})
 	require.NoError(t, err)
-	mustExec(t, s.db, `UPDATE blobs SET size=9 WHERE hash=?`, fakeHash("82"))
+	mustExec(t, s.DB, `UPDATE blobs SET size=9 WHERE hash=?`, fakeHash("82"))
 
 	err = s.ValidateMetadata(t.Context())
 	require.ErrorContains(t, err, "visual preview output size does not match its cataloged blob")

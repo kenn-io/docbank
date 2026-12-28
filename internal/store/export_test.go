@@ -14,6 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 // A lost response must not cause a source resolver to select a newer head.
@@ -39,7 +42,7 @@ func checkExportSourceRetryFreezesHistoricalMembershipAndProtectsPrune(t *testin
 	_, err = s.CreateExportSource(t.Context(), "owner", changed, resolve)
 	require.ErrorIs(t, err, bundle.ErrConflict)
 	_, err = s.ExportSource(t.Context(), "other", first.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestExportJobsFenceRestartCancelAndPortableAuthority(t *testing.T) {
@@ -64,19 +67,19 @@ func TestExportJobsFenceRestartCancelAndPortableAuthority(t *testing.T) {
 	metadata := exportMetadata(t, s)
 	restored := restoreMetadata(t, metadata)
 	_, err = restored.ExportPlan(t.Context(), "owner", plan.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	var docs []bundle.Document
 	require.NoError(t, restored.WalkExportDocuments(t.Context(), plan.ID, func(d bundle.Document) error { docs = append(docs, d); return nil }))
 	require.Len(t, docs, 1)
 	// Cancellation drops the two-hour job extension. After the admission
 	// window and terminal record expire, exact prune protection is released.
-	mustExec(t, s.db, `UPDATE export_jobs SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=?`, job.ID)
+	mustExec(t, s.DB, `UPDATE export_jobs SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=?`, job.ID)
 	expired, err := s.ExpiredExportJobs(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, []string{job.ID}, expired)
 	require.NoError(t, s.DeleteExpiredExportJob(t.Context(), job.ID))
-	mustExec(t, s.db, `UPDATE export_plans SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=?`, plan.ID)
-	mustExec(t, s.db, `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=?`, source.ID)
+	mustExec(t, s.DB, `UPDATE export_plans SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=?`, plan.ID)
+	mustExec(t, s.DB, `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=?`, source.ID)
 	next, _ := mustReplace(t, s, n.ID, n.Revision, fakeHash("d2"), 13, "text/plain")
 	_, err = s.PruneContentVersions(t.Context(), n.ID, next.Revision, VersionPruneSelector{AllPrior: true}, true)
 	require.ErrorIs(t, err, bundle.ErrRetained, "expired authority still protects its versions until cleanup")
@@ -89,7 +92,7 @@ func checkExportSealReportsFirstFailureInMemberOrder(t *testing.T, open func(*te
 	t.Helper()
 	t.Parallel()
 	s := open(t)
-	s.exportChunkSize = 2
+	s.ExportChunkSize = 2
 	members := make([]bundle.Member, 4)
 	for i := range members {
 		n := mustFile(t, s, s.RootID(), fmt.Sprintf("member-%d.txt", i), fakeHash(fmt.Sprintf("a%d", i)), int64(i+1), "text/plain")
@@ -115,21 +118,21 @@ func checkExportSealReportsFirstFailureInMemberOrder(t *testing.T, open func(*te
 		members []bundle.Member
 		want    error
 	}{
-		"unknown version":          {[]bundle.Member{members[0], unknown}, ErrNotFound},
-		"trashed":                  {[]bundle.Member{members[0], trashed}, ErrNotFound},
+		"unknown version":          {[]bundle.Member{members[0], unknown}, corestore.ErrNotFound},
+		"trashed":                  {[]bundle.Member{members[0], trashed}, corestore.ErrNotFound},
 		"another node's version":   {[]bundle.Member{members[0], wrongNode}, bundle.ErrConflict},
 		"wrong hash":               {[]bundle.Member{members[0], wrongHash}, bundle.ErrConflict},
 		"wrong size":               {[]bundle.Member{members[0], wrongSize}, bundle.ErrConflict},
 		"wrong revision":           {[]bundle.Member{members[0], wrongRevision}, bundle.ErrConflict},
 		"conflict before trashed":  {[]bundle.Member{wrongSize, trashed}, bundle.ErrConflict},
-		"trashed in later batch":   {[]bundle.Member{members[0], members[1], trashed}, ErrNotFound},
+		"trashed in later batch":   {[]bundle.Member{members[0], members[1], trashed}, corestore.ErrNotFound},
 		"conflict in later batch":  {[]bundle.Member{members[0], members[1], wrongLast}, bundle.ErrConflict},
-		"unknown before conflicts": {[]bundle.Member{unknown, {NodeID: members[2].NodeID, VersionID: members[2].VersionID, SHA256: members[2].SHA256, Size: 99}}, ErrNotFound},
+		"unknown before conflicts": {[]bundle.Member{unknown, {NodeID: members[2].NodeID, VersionID: members[2].VersionID, SHA256: members[2].SHA256, Size: 99}}, corestore.ErrNotFound},
 	} {
 		require.ErrorIs(t, seal(test.members...), test.want, name)
 	}
 	var stored int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM export_members`).Scan(&stored))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM export_members`).Scan(&stored))
 	require.Equal(t, len(members), stored, "failed seals keep no members")
 }
 
@@ -144,7 +147,7 @@ func TestExportAdmissionRejectsOversizedUploadBeforeResolution(t *testing.T) {
 	require.ErrorIs(t, err, bundle.ErrLimit)
 	require.False(t, called)
 	var count int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM export_sources`).Scan(&count))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM export_sources`).Scan(&count))
 	require.Zero(t, count)
 }
 
@@ -156,7 +159,7 @@ func checkExportChunksSealExactVersionsAndRejectChangedRetries(t *testing.T, ope
 	old := bundle.Member{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}
 	next, _ := mustReplace(t, s, n.ID, n.Revision, fakeHash("b2"), 2, "text/plain")
 	members := []bundle.Member{old, {NodeID: n.ID, VersionID: next.CurrentVersionID, SHA256: next.BlobHash, Size: next.Size}}
-	source, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "upload", Total: 2, MemberHash: ExportMemberHash(members)}, nil)
+	source, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "upload", Total: 2, MemberHash: productionstore.ExportMemberHash(members)}, nil)
 	require.NoError(t, err)
 	require.NoError(t, s.PutExportChunk(t.Context(), "owner", source.ID, 0, members))
 	require.NoError(t, s.PutExportChunk(t.Context(), "owner", source.ID, 0, members))
@@ -201,11 +204,11 @@ func checkExportPlanFailureRollsBackAdmissionAndAllowsRetry(t *testing.T, open f
 	profile := catalogProcessingProfile(t, false)
 	build := catalogRenditionBuild(s, profile)
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-	attachment := RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
-		BuildID: build.ID, Profile: profile, AttachedAt: nowRFC3339(),
+		BuildID: build.ID, Profile: profile, AttachedAt: corestore.NowRFC3339(),
 	}
-	require.NoError(t, publishRenditionForTest(t, s, attachment, nowRFC3339(), fakeHash("c1")))
+	require.NoError(t, publishRenditionForTest(t, s, attachment, corestore.NowRFC3339(), fakeHash("c1")))
 	first := mustNodeAt(t, s, "/synthetic-source-a.pdf")
 	second := mustNodeAt(t, s, "/synthetic-source-b.pdf")
 	source, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "nodes", NodeIDs: []int64{first.ID, second.ID}}, nil)
@@ -215,14 +218,14 @@ func checkExportPlanFailureRollsBackAdmissionAndAllowsRetry(t *testing.T, open f
 	require.ErrorIs(t, err, bundle.ErrUnavailable)
 	require.Equal(t, 2, failed.RoleEntries, "the first member was populated before the second member lacked text")
 	var plans, documents, roots int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT (SELECT count(*) FROM export_plans),(SELECT count(*) FROM export_documents),(SELECT count(*) FROM export_role_roots)`).Scan(&plans, &documents, &roots))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT (SELECT count(*) FROM export_plans),(SELECT count(*) FROM export_documents),(SELECT count(*) FROM export_role_roots)`).Scan(&plans, &documents, &roots))
 	require.Zero(t, plans, "failed admission must not reserve the operation or quota")
 	require.Zero(t, documents)
 	require.Zero(t, roots)
 
 	attachment.ID = catalogAttachmentSecond
 	attachment.ContentVersionID = versions[1]
-	require.NoError(t, publishRenditionForTest(t, s, attachment, nowRFC3339(), fakeHash("c1")))
+	require.NoError(t, publishRenditionForTest(t, s, attachment, corestore.NowRFC3339(), fakeHash("c1")))
 	plan, err := s.CreateExportPlan(t.Context(), "owner", request)
 	require.NoError(t, err)
 	require.NotEmpty(t, plan.Fingerprint)
@@ -264,9 +267,9 @@ func checkExportPlanOptionalPagesRespectMetadataBounds(t *testing.T, open func(*
 				require.NoError(t, err)
 				require.NoError(t, s.PublishPageFrames(t.Context(), claim, frames))
 				for _, frame := range batch {
-					require.NoError(t, s.PublishPageImage(t.Context(), claim, pageStoreImage(t, frame, recipe), recipe, &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 10}))
+					require.NoError(t, s.PublishPageImage(t.Context(), claim, pageStoreImage(t, frame, recipe), recipe, &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 10}))
 				}
-				require.NoError(t, s.FinishPageJob(t.Context(), claim, PageJobCompleted, ""))
+				require.NoError(t, s.FinishPageJob(t.Context(), claim, processingstore.PageJobCompleted, ""))
 			}
 			source, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: []bundle.Member{{NodeID: request.NodeID, VersionID: request.Source.VersionID, SHA256: request.Source.SHA256, Size: request.Source.Size}}}, nil)
 			require.NoError(t, err)
@@ -360,8 +363,8 @@ func TestExportPathCache(t *testing.T) {
 	}{{s.RootID(), "one.txt"}, {s.RootID(), "two.txt"}, {folder.ID, "nested.txt"}} {
 		n := mustFile(t, s, file.parent, file.name, fakeHash("a1"), 12, "text/plain")
 		d := bundle.Document{NodeID: n.ID, Name: file.name}
-		require.NoError(t, setExportDocumentPath(t.Context(), s.db, &d, sql.NullInt64{Int64: file.parent, Valid: true}, paths))
-		expected, err := pathOf(t.Context(), s.db, n.ID)
+		require.NoError(t, productionstore.SetExportDocumentPath(t.Context(), s.DB, &d, sql.NullInt64{Int64: file.parent, Valid: true}, paths))
+		expected, err := corestore.PathOf(t.Context(), s.DB, n.ID)
 		require.NoError(t, err)
 		require.Equal(t, expected, d.Path)
 	}
@@ -373,6 +376,6 @@ func TestExportPathCache(t *testing.T) {
 	}
 	n := mustFile(t, s, folder.ID, "later.txt", fakeHash("a1"), 12, "text/plain")
 	d := bundle.Document{NodeID: n.ID, Name: "later.txt"}
-	require.NoError(t, setExportDocumentPath(t.Context(), s.db, &d, sql.NullInt64{Int64: folder.ID, Valid: true}, full))
+	require.NoError(t, productionstore.SetExportDocumentPath(t.Context(), s.DB, &d, sql.NullInt64{Int64: folder.ID, Valid: true}, full))
 	require.Equal(t, map[int64]string{folder.ID: "/folder"}, full)
 }

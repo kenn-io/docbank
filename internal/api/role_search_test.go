@@ -14,7 +14,9 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/canonical"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/report"
 )
 
@@ -25,7 +27,7 @@ func TestRoleSearchBrowserPrivacyRouteMatrix(t *testing.T) {
 	person, err := s.CreatePerson(t.Context(), "Matrix Concealed", "operator")
 	require.NoError(t, err)
 	node := createStoredFile(t, s, s.RootID(), "letter.txt", "synthetic letter", "text/plain")
-	_, err = s.AssertDocumentPerson(t.Context(), store.PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: person.PersonID, Role: "blind_copy", Action: "assert", Revision: 1})
+	_, err = s.AssertDocumentPerson(t.Context(), photostore.PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: person.PersonID, Role: "blind_copy", Action: "assert", Revision: 1})
 	require.NoError(t, err)
 	browser := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts), "If-Match": `"1"`}
 	payload := `{"syntax":"advanced","text":"bcc:\"Matrix Concealed\""}`
@@ -65,29 +67,29 @@ func TestRoleSearchPeopleEvidenceWireFields(t *testing.T) {
 
 	visible, err := s.CreatePerson(t.Context(), "Matrix Sender", "operator")
 	require.NoError(t, err)
-	_, err = s.AssertDocumentPerson(t.Context(), store.PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: visible.PersonID, Role: "sender", Action: "assert", Revision: 1})
+	_, err = s.AssertDocumentPerson(t.Context(), photostore.PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: visible.PersonID, Role: "sender", Action: "assert", Revision: 1})
 	require.NoError(t, err)
-	_, err = s.AssertDocumentPerson(t.Context(), store.PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: visible.PersonID, Role: "author", Action: "assert", Revision: 1})
+	_, err = s.AssertDocumentPerson(t.Context(), photostore.PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: visible.PersonID, Role: "author", Action: "assert", Revision: 1})
 	require.NoError(t, err)
 	ctx := t.Context()
-	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, store.DocumentEventsDeriverFingerprint))
-	targets, err := s.MissingDocumentEventTargetsAfter(ctx, store.DocumentEventsDeriverFingerprint, "", 100)
+	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, querystore.DocumentEventsDeriverFingerprint))
+	targets, err := s.MissingDocumentEventTargetsAfter(ctx, querystore.DocumentEventsDeriverFingerprint, "", 100)
 	require.NoError(t, err)
 	require.Len(t, targets, 1)
 	target := targets[0]
 	evidence, err := s.LoadDocumentEventEvidence(ctx, target)
 	require.NoError(t, err)
-	record := document.DocumentEventsV1{VaultUID: s.VaultID(), ContentVersionID: target.ContentVersionID, ContractVersion: document.DocumentEventsContractV1, DocumentKind: store.DocumentEventKindForMIMEType(target.MIMEType), Diagnostics: []document.DocumentEventDiagnosticV1{}, Events: []document.DocumentEventV1{}, Primaries: []document.DocumentEventPrimaryV1{}, Sources: []document.DocumentEventSourceV1{}}
+	record := document.DocumentEventsV1{VaultUID: s.VaultID(), ContentVersionID: target.ContentVersionID, ContractVersion: document.DocumentEventsContractV1, DocumentKind: querystore.DocumentEventKindForMIMEType(target.MIMEType), Diagnostics: []document.DocumentEventDiagnosticV1{}, Events: []document.DocumentEventV1{}, Primaries: []document.DocumentEventPrimaryV1{}, Sources: []document.DocumentEventSourceV1{}}
 	raw, _, err := document.MarshalDocumentEventsV1(record)
 	require.NoError(t, err)
-	_, err = s.PublishDocumentEvents(ctx, target, store.DocumentEventsDeriverFingerprint, evidence.InputsSHA256, raw)
+	_, err = s.PublishDocumentEvents(ctx, target, querystore.DocumentEventsDeriverFingerprint, evidence.InputsSHA256, raw)
 	require.NoError(t, err)
 	input, err := s.PrepareDocumentPeopleInputs(ctx, node.CurrentVersionID)
 	require.NoError(t, err)
 	raw, err = canonical.Marshal(input)
 	require.NoError(t, err)
 	digest := sha256.Sum256(raw)
-	_, err = s.PublishDocumentPeople(ctx, store.DocumentPeoplePublication{People: document.DocumentPeopleV1{ContractVersion: document.PersonContractV1, ContentVersionID: node.CurrentVersionID, EventGenerationID: input.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{}}, InputsSHA256: hex.EncodeToString(digest[:]), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, NodeRevision: input.NodeRevision, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions})
+	_, err = s.PublishDocumentPeople(ctx, peoplestore.DocumentPeoplePublication{People: document.DocumentPeopleV1{ContractVersion: document.PersonContractV1, ContentVersionID: node.CurrentVersionID, EventGenerationID: input.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{}}, InputsSHA256: hex.EncodeToString(digest[:]), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, NodeRevision: input.NodeRevision, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions})
 	require.NoError(t, err)
 	request := fmt.Sprintf(`{"query":{"syntax":"advanced","text":"from:\"Matrix Sender\"","filters":{"people":[{"person_id":%q,"roles":["sender"]},{"person_id":%q,"roles":["author"]}]}},"facets":["person_role"]}`, visible.PersonID, visible.PersonID)
 	resp, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/workspace/queries", browser, request)
@@ -105,8 +107,8 @@ func TestSavedDateRunUsesSameSafeDisclosureAsWorkspace(t *testing.T) {
 	ts, s := newTestServer(t, nil)
 	ctx := t.Context()
 	node := createStoredFile(t, s, s.RootID(), "letter.txt", "synthetic letter", "text/plain")
-	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, store.DocumentEventsDeriverFingerprint))
-	targets, err := s.MissingDocumentEventTargetsAfter(ctx, store.DocumentEventsDeriverFingerprint, "", 100)
+	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, querystore.DocumentEventsDeriverFingerprint))
+	targets, err := s.MissingDocumentEventTargetsAfter(ctx, querystore.DocumentEventsDeriverFingerprint, "", 100)
 	require.NoError(t, err)
 	require.Len(t, targets, 1)
 	target := targets[0]
@@ -123,7 +125,7 @@ func TestSavedDateRunUsesSameSafeDisclosureAsWorkspace(t *testing.T) {
 	record := document.DocumentEventsV1{VaultUID: s.VaultID(), ContentVersionID: node.CurrentVersionID, ContractVersion: document.DocumentEventsContractV1, DocumentKind: "other", Diagnostics: []document.DocumentEventDiagnosticV1{}, Events: []document.DocumentEventV1{event}, Primaries: []document.DocumentEventPrimaryV1{primary}, Sources: []document.DocumentEventSourceV1{{EvidenceID: event.EvidenceID, EvidenceKind: event.EvidenceKind, EvidenceSHA256: digest}}}
 	raw, _, err := document.MarshalDocumentEventsV1(record)
 	require.NoError(t, err)
-	_, err = s.PublishDocumentEvents(ctx, target, store.DocumentEventsDeriverFingerprint, evidence.InputsSHA256, raw)
+	_, err = s.PublishDocumentEvents(ctx, target, querystore.DocumentEventsDeriverFingerprint, evidence.InputsSHA256, raw)
 	require.NoError(t, err)
 	payload := `{"syntax":"advanced","text":"date_kind:created date:2019-03-04"}`
 	saved, _ := createSavedQuery(t, ts.URL, "Sensitive date", payload)
@@ -169,8 +171,8 @@ func dateZoneFixture(t *testing.T) *httptest.Server {
 	ts, s := newTestServer(t, nil)
 	ctx := t.Context()
 	node := createStoredFile(t, s, s.RootID(), "letter.txt", "synthetic letter", "text/plain")
-	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, store.DocumentEventsDeriverFingerprint))
-	targets, err := s.MissingDocumentEventTargetsAfter(ctx, store.DocumentEventsDeriverFingerprint, "", 100)
+	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, querystore.DocumentEventsDeriverFingerprint))
+	targets, err := s.MissingDocumentEventTargetsAfter(ctx, querystore.DocumentEventsDeriverFingerprint, "", 100)
 	require.NoError(t, err)
 	require.Len(t, targets, 1)
 	target := targets[0]
@@ -195,7 +197,7 @@ func dateZoneFixture(t *testing.T) *httptest.Server {
 	record := document.DocumentEventsV1{VaultUID: s.VaultID(), ContentVersionID: node.CurrentVersionID, ContractVersion: document.DocumentEventsContractV1, DocumentKind: "other", Diagnostics: []document.DocumentEventDiagnosticV1{}, Events: []document.DocumentEventV1{event, visible}, Primaries: []document.DocumentEventPrimaryV1{safe, primary}, Sources: []document.DocumentEventSourceV1{{EvidenceID: event.EvidenceID, EvidenceKind: event.EvidenceKind, EvidenceSHA256: digest}}}
 	raw, _, err := document.MarshalDocumentEventsV1(record)
 	require.NoError(t, err)
-	_, err = s.PublishDocumentEvents(ctx, target, store.DocumentEventsDeriverFingerprint, evidence.InputsSHA256, raw)
+	_, err = s.PublishDocumentEvents(ctx, target, querystore.DocumentEventsDeriverFingerprint, evidence.InputsSHA256, raw)
 	require.NoError(t, err)
 	return ts
 }

@@ -7,6 +7,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -16,7 +19,7 @@ func TestCollectionsExposeActiveOperationalMembership(t *testing.T) {
 	ctx := t.Context()
 
 	first := mustIngestRun(t, s, "cli", "First synthetic import")
-	first.record.StartedAt = "2026-01-01T00:00:00.000000000Z"
+	first.Record.StartedAt = "2026-01-01T00:00:00.000000000Z"
 	firstNode, added, err := s.IngestFile(ctx, first, s.RootID(), "b.txt", fakeHash("a1"),
 		4, "text/plain", "/synthetic/b.txt", "")
 	require.NoError(t, err)
@@ -27,7 +30,7 @@ func TestCollectionsExposeActiveOperationalMembership(t *testing.T) {
 	require.True(t, added)
 
 	second := mustIngestRun(t, s, "watch", "Second synthetic import")
-	second.record.StartedAt = "2026-01-01T00:00:01.000000000Z"
+	second.Record.StartedAt = "2026-01-01T00:00:01.000000000Z"
 	thirdNode, err := s.IngestFileExact(ctx, second, s.RootID(), "c.txt", fakeHash("c3"),
 		8, "text/plain", "c.txt", "")
 	require.NoError(t, err)
@@ -55,7 +58,7 @@ func TestCollectionsExposeActiveOperationalMembership(t *testing.T) {
 	assert.Equal(t, int64(10), collections[1].TotalBytes)
 	assert.Nil(t, collections[1].Label)
 	assert.Equal(t, int64(1), collections[1].LabelRevision)
-	assert.Equal(t, first.record.StartedAt, collections[1].LabelUpdatedAt)
+	assert.Equal(t, first.Record.StartedAt, collections[1].LabelUpdatedAt)
 
 	// The newer embedded run cannot consume a page slot. Totals describe all
 	// eligible collections even when the selected page is exhausted.
@@ -100,9 +103,9 @@ func TestCollectionsExposeActiveOperationalMembership(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, thirdNode.Size+firstNode.Size, detail.TotalBytes)
 	_, err = s.CollectionByID(ctx, embedded.ID())
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.CollectionMembers(ctx, embedded.ID(), 10, 0)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestCollectionsOrderEqualStartTimesByID(t *testing.T) {
@@ -119,8 +122,8 @@ func TestCollectionsOrderEqualStartTimesByID(t *testing.T) {
 	// without the ORDER BY tie-breaker; this test documents the contract.
 	for _, id := range []string{ids[1], ids[0]} {
 		run := mustIngestRun(t, s, "cli", "Synthetic import")
-		run.record.ID = id
-		run.record.StartedAt = "2026-01-01T00:00:00.000000000Z"
+		run.Record.ID = id
+		run.Record.StartedAt = "2026-01-01T00:00:00.000000000Z"
 		_, _, err := s.IngestFile(ctx, run, s.RootID(), id+".txt", fakeHash("a1"),
 			4, "text/plain", "/synthetic/"+id+".txt", "")
 		require.NoError(t, err)
@@ -162,7 +165,7 @@ func TestCollectionMemberPathsFollowPagingAndMoves(t *testing.T) {
 	assert.Equal(t, rootFile.ID, page.Items[1].Node.ID)
 	assert.Equal(t, "/same.txt", page.Items[1].Path)
 
-	mustMove(t, s, directory.ID, s.RootID(), "renamed", UnconditionalRev)
+	mustMove(t, s, directory.ID, s.RootID(), "renamed", corestore.UnconditionalRev)
 	page, err = s.CollectionMembers(ctx, run.ID(), 1, 1)
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
@@ -190,27 +193,27 @@ func TestCollectionMembershipFollowsSupersessionAndTrash(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), collection.FileCount)
 
-	mustTrash(t, s, dir.ID, UnconditionalRev)
+	mustTrash(t, s, dir.ID, corestore.UnconditionalRev)
 	_, err = s.CollectionByID(ctx, run.ID())
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	collections, total, err := s.Collections(ctx, 100, 0)
 	require.NoError(t, err)
 	assert.Empty(t, collections)
 	assert.Zero(t, total)
 
-	_, _, err = s.Restore(ctx, dir.ID, UnconditionalRev)
+	_, _, err = s.Restore(ctx, dir.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	collection, err = s.CollectionByID(ctx, run.ID())
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), collection.FileCount)
 
 	var prior string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT identity FROM provenance WHERE node_id=?`, node.ID).Scan(&prior))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT identity FROM provenance WHERE node_id=?`, node.ID).Scan(&prior))
 	correction, err := s.BeginCallerSuppliedIngest(ctx, "correction", "Synthetic correction")
 	require.NoError(t, err)
 	addCollectionMembership(t, s, correction, node.ID, "opaque/corrected.txt", &prior)
 	_, err = s.CollectionByID(ctx, run.ID())
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	collections, total, err = s.Collections(ctx, 1, 0)
 	require.NoError(t, err)
 	assert.Empty(t, collections)
@@ -220,7 +223,7 @@ func TestCollectionMembershipFollowsSupersessionAndTrash(t *testing.T) {
 func TestCollectionMembershipUsesIngestIndex(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	plan := explainQueryPlan(t, s, collectionsPageSQL(false), 50, 0)
+	plan := explainQueryPlan(t, s, querystore.CollectionsPageSQL(false), 50, 0)
 	assert.Contains(t, plan, "SCAN selected")
 	assert.Contains(t, plan, "SEARCH p USING INDEX provenance_ingest (ingest_id=?)")
 }
@@ -251,19 +254,19 @@ func TestCollectionReadBounds(t *testing.T) {
 }
 
 func addCollectionMembership(
-	tb testing.TB, s *Store, run IngestRun, nodeID int64, originalPath string, supersedes *string,
+	tb testing.TB, s *Store, run photostore.IngestRun, nodeID int64, originalPath string, supersedes *string,
 ) {
 	tb.Helper()
 	ctx := context.Background()
-	require.NoError(tb, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		if _, err := s.ensureIngestRunTx(ctx, tx, run); err != nil {
+	require.NoError(tb, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		if _, err := s.EnsureIngestRunTx(ctx, tx, run); err != nil {
 			return err
 		}
-		fact := metadataProvenance{
+		fact := corestore.MetadataProvenance{
 			Type: vaultrecord.MetadataProvenanceType, NodeID: nodeID, IngestID: run.ID(),
 			OriginalPath: originalPath, Supersedes: supersedes,
 		}
-		identity, err := provenanceIdentity(fact)
+		identity, err := corestore.ProvenanceIdentity(fact)
 		if err != nil {
 			return err
 		}

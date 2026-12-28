@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // BenchmarkIngestMetadata includes one metadata transaction per file, without
@@ -24,9 +26,9 @@ func BenchmarkIngestMetadata(b *testing.B) {
 					dir := b.TempDir()
 					s, err := Open(b.Context(), filepath.Join(dir, "docbank.db"))
 					require.NoError(b, err)
-					require.NoError(b, s.withStorageTx(b.Context(), func(tx *sql.Tx) error {
+					require.NoError(b, s.WithStorageTx(b.Context(), func(tx *sql.Tx) error {
 						for i := range existing {
-							_, _, err := s.createFileTx(b.Context(), tx, s.RootID(),
+							_, _, err := s.CreateFileTx(b.Context(), tx, s.RootID(),
 								fmt.Sprintf("seed-%05d.bin", i), fmt.Sprintf("%064x", i+1), 8192, "application/octet-stream")
 							if err != nil {
 								return err
@@ -67,13 +69,13 @@ func BenchmarkRebuildTextExtractionState(b *testing.B) {
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				require.NoError(b, s.withStorageTx(b.Context(), func(tx *sql.Tx) error {
-					return rebuildImportedTextExtractionStateTx(b.Context(), tx)
+				require.NoError(b, s.WithStorageTx(b.Context(), func(tx *sql.Tx) error {
+					return peoplestore.RebuildImportedTextExtractionStateTx(b.Context(), tx)
 				}))
 			}
 			var queued, searchable int
-			require.NoError(b, s.db.QueryRowContext(b.Context(), `SELECT count(*) FROM text_extraction_queue`).Scan(&queued))
-			require.NoError(b, s.db.QueryRowContext(b.Context(), `SELECT count(*) FROM text_searchable_versions`).Scan(&searchable))
+			require.NoError(b, s.DB.QueryRowContext(b.Context(), `SELECT count(*) FROM text_extraction_queue`).Scan(&queued))
+			require.NoError(b, s.DB.QueryRowContext(b.Context(), `SELECT count(*) FROM text_searchable_versions`).Scan(&searchable))
 			require.Equal(b, files, queued)
 			require.Equal(b, files, searchable)
 		})
@@ -87,14 +89,14 @@ func BenchmarkSeedTextExtractionQueue(b *testing.B) {
 				ctx := b.Context()
 				s := newTestStore(b)
 				first := mustFile(b, s, s.RootID(), "first.txt", fakeHash("a1"), 20, "text/plain")
-				require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+				require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 					return bulkBenchmarkFileVersionsTx(ctx, tx, first, first.ID, versions-1)
 				}))
 				require.NoError(b, s.SeedTextExtractionQueue(ctx, "plain-text", 1))
 				if settled {
-					require.NoError(b, s.RecordExtraction(ctx, ExtractionResult{
+					require.NoError(b, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 						BlobHash: first.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-						Status: ExtractionOK, Text: "synthetic text",
+						Status: processingstore.ExtractionOK, Text: "synthetic text",
 					}))
 				}
 				b.ReportAllocs()
@@ -102,8 +104,8 @@ func BenchmarkSeedTextExtractionQueue(b *testing.B) {
 					require.NoError(b, s.SeedTextExtractionQueue(ctx, "plain-text", 1))
 				}
 				var searchable, queued int
-				require.NoError(b, s.db.QueryRowContext(ctx, `SELECT count(*) FROM text_searchable_versions`).Scan(&searchable))
-				require.NoError(b, s.db.QueryRowContext(ctx, `SELECT count(*) FROM text_extraction_queue`).Scan(&queued))
+				require.NoError(b, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM text_searchable_versions`).Scan(&searchable))
+				require.NoError(b, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM text_extraction_queue`).Scan(&queued))
 				require.Equal(b, versions, searchable)
 				if settled {
 					require.Zero(b, queued)

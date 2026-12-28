@@ -6,18 +6,21 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestTimelineDirtyStateCascadesWithVersion(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	node := mustFile(t, s, s.RootID(), "a.txt", fakeHash("a1"), 1, "text/plain")
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-		return markDocumentEventDirtyTx(t.Context(), tx, node.CurrentVersionID, "test")
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+		return corestore.MarkDocumentEventDirtyTx(t.Context(), tx, node.CurrentVersionID, "test")
 	}))
-	mustExec(t, s.db, `DELETE FROM nodes WHERE id=?`, node.ID)
+	mustExec(t, s.DB, `DELETE FROM nodes WHERE id=?`, node.ID)
 	var count int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM document_event_dirty`).Scan(&count))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM document_event_dirty`).Scan(&count))
 	require.Zero(t, count)
 }
 
@@ -26,15 +29,15 @@ func TestInvalidateDocumentEventsForVersionsRollsBackWithItsDirtyState(t *testin
 	s := newTestStore(t)
 	node := mustFile(t, s, s.RootID(), "atomic.txt", fakeHash("a41"), 1, "text/plain")
 	generations := publishLifecycleDocumentEvents(t, s, node.CurrentVersionID)
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(t.Context(), `CREATE TRIGGER reject_timeline_dirty
 			BEFORE INSERT ON document_event_dirty BEGIN
 			SELECT RAISE(ABORT, 'forced dirty failure'); END`)
 		return err
 	}))
 
-	err := s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-		_, err := s.invalidateDocumentEventsForVersionsTx(t.Context(), tx, []string{node.CurrentVersionID})
+	err := s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+		_, err := s.InvalidateDocumentEventsForVersionsTx(t.Context(), tx, []string{node.CurrentVersionID})
 		return err
 	})
 	require.ErrorContains(t, err, "forced dirty failure")
@@ -75,7 +78,7 @@ func TestChangedEvidenceRevokesPublishedDocumentEvents(t *testing.T) {
 				return err
 			}
 
-			mustExec(t, s.db, `CREATE TRIGGER reject_timeline_dirty
+			mustExec(t, s.DB, `CREATE TRIGGER reject_timeline_dirty
 				BEFORE INSERT ON document_event_dirty BEGIN
 				SELECT RAISE(ABORT, 'forced dirty failure'); END`)
 			require.ErrorContains(t, changeEvidence(), "forced dirty failure")
@@ -84,7 +87,7 @@ func TestChangedEvidenceRevokesPublishedDocumentEvents(t *testing.T) {
 			view, err := s.DocumentEventsForVersion(ctx, version.ID)
 			require.NoError(t, err)
 			require.Equal(t, generations[version.ID], view.Generation.GenerationID)
-			mustExec(t, s.db, `DROP TRIGGER reject_timeline_dirty`)
+			mustExec(t, s.DB, `DROP TRIGGER reject_timeline_dirty`)
 
 			require.NoError(t, changeEvidence())
 			affected := []string{version.ID}
@@ -96,7 +99,7 @@ func TestChangedEvidenceRevokesPublishedDocumentEvents(t *testing.T) {
 			}
 			for _, id := range affected {
 				_, err := s.DocumentEventsForVersion(ctx, id)
-				require.ErrorIs(t, err, ErrNotFound, "changed evidence must immediately revoke the old timeline")
+				require.ErrorIs(t, err, corestore.ErrNotFound, "changed evidence must immediately revoke the old timeline")
 				assertDocumentEventGenerationCount(t, s, generations[id], 0)
 			}
 			for _, id := range unaffected {
@@ -113,14 +116,14 @@ func TestChangedEvidenceRevokesPublishedDocumentEvents(t *testing.T) {
 			require.NotEqual(t, beforeDigest, digest)
 			require.NoError(t, s.RecordDocumentEventAttempt(ctx, target, digest, "failed", []byte(`[]`)))
 			_, err = s.DocumentEventsForVersion(ctx, version.ID)
-			require.ErrorIs(t, err, ErrNotFound, "a failed rebuild must not expose the retired timeline")
+			require.ErrorIs(t, err, corestore.ErrNotFound, "a failed rebuild must not expose the retired timeline")
 			rebuilt := make(map[string]string, len(affected))
 			for _, id := range affected {
 				if id != version.ID {
 					target = requireDocumentEventTarget(t, s, id)
 				}
 				record := coverageDocumentEventRecord(t, s.VaultID(), id, target.BlobHash, "created", false)
-				generation, err := s.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint,
+				generation, err := s.PublishDocumentEvents(ctx, target, querystore.DocumentEventsDeriverFingerprint,
 					requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
 				require.NoError(t, err)
 				rebuilt[id] = generation.GenerationID
@@ -149,7 +152,7 @@ func TestLifecycleKeepsTimelineCoverageTruthful(t *testing.T) {
 	profile := catalogProcessingProfile(t, false)
 	build := catalogRenditionBuild(s, profile)
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-	attachment := RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: catalogAttachmentFirst, VaultID: s.VaultID(),
 		ContentVersionID: trashedVersionID, BuildID: build.ID,
 		Profile: profile, AttachedAt: "2026-09-12T09:00:00.000000000Z",
@@ -176,7 +179,7 @@ func TestLifecycleKeepsTimelineCoverageTruthful(t *testing.T) {
 		"current retained file coverage includes trash")
 	assert.Equal(t, int64(2), coverage.Indexed)
 
-	beforePrune, err := s.DocumentEventStateRow(t.Context(), DocumentEventsDeriverFingerprint)
+	beforePrune, err := s.DocumentEventStateRow(t.Context(), querystore.DocumentEventsDeriverFingerprint)
 	require.NoError(t, err)
 	receipt, err := s.PruneContentVersions(
 		t.Context(), first.ID, first.Revision,
@@ -184,47 +187,47 @@ func TestLifecycleKeepsTimelineCoverageTruthful(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.Equal(t, 1, receipt.DeletedVersions)
-	afterPrune, err := s.DocumentEventStateRow(t.Context(), DocumentEventsDeriverFingerprint)
+	afterPrune, err := s.DocumentEventStateRow(t.Context(), querystore.DocumentEventsDeriverFingerprint)
 	require.NoError(t, err)
 	assert.Greater(t, afterPrune.PublicationEpoch, beforePrune.PublicationEpoch)
 	assertDocumentEventGenerationCount(t, s, generations[historicalVersionID], 0)
 	_, err = s.DocumentEventsForVersion(t.Context(), historicalVersionID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.DocumentEventsForVersion(t.Context(), current.ID)
 	require.NoError(t, err, "pruning one version must retain another version's head")
 
 	purge, err := s.PurgeDerivatives(
-		t.Context(), PurgeRequest{ContentVersionIDs: []string{trashedVersionID}},
+		t.Context(), processingstore.PurgeRequest{ContentVersionIDs: []string{trashedVersionID}},
 	)
 	require.NoError(t, err)
 	require.Equal(t, 1, purge.RemovedHeads)
 	_, err = s.ActiveRendition(t.Context(), trashedVersionID, profile.Fingerprint)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.DocumentEventsForVersion(t.Context(), trashedVersionID)
 	require.NoError(t, err, "rendition purge does not remove original-source timeline evidence")
 
-	_, err = s.BumpDocumentEventInputEpoch(t.Context(), DocumentEventsDeriverFingerprint)
+	_, err = s.BumpDocumentEventInputEpoch(t.Context(), querystore.DocumentEventsDeriverFingerprint)
 	require.NoError(t, err)
 	drainLifecycleDocumentEventsOnce(t, s)
 	_, err = s.ActiveRendition(t.Context(), trashedVersionID, profile.Fingerprint)
-	require.ErrorIs(t, err, ErrNotFound,
+	require.ErrorIs(t, err, corestore.ErrNotFound,
 		"rebuilding the timeline must not recreate a purged rendition")
 
 	invalidatedGeneration, err := s.DocumentEventsForVersion(t.Context(), trashedVersionID)
 	require.NoError(t, err)
 	var removed int64
-	err = s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	err = s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		var err error
-		removed, err = s.invalidateDocumentEventsForVersionsTx(t.Context(), tx, []string{trashedVersionID})
+		removed, err = s.InvalidateDocumentEventsForVersionsTx(t.Context(), tx, []string{trashedVersionID})
 		return err
 	})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), removed)
 	_, err = s.DocumentEventsForVersion(t.Context(), trashedVersionID)
-	require.ErrorIs(t, err, ErrNotFound, "removed consumed evidence cannot serve an old head")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "removed consumed evidence cannot serve an old head")
 	assertDocumentEventGenerationCount(t, s, invalidatedGeneration.Generation.GenerationID, 0)
 	var dirtyRevision int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT revision FROM document_event_dirty
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT revision FROM document_event_dirty
 		WHERE content_version_id=?`, trashedVersionID).Scan(&dirtyRevision))
 	require.Positive(t, dirtyRevision)
 	coverage, err = s.DocumentEventCoverageReport(t.Context())
@@ -259,7 +262,7 @@ func publishLifecycleDocumentEvents(
 			t, s.VaultID(), versionID, target.BlobHash, "created", false,
 		)
 		generation, err := s.PublishDocumentEvents(
-			t.Context(), target, DocumentEventsDeriverFingerprint,
+			t.Context(), target, querystore.DocumentEventsDeriverFingerprint,
 			requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record),
 		)
 		require.NoError(t, err)
@@ -271,7 +274,7 @@ func publishLifecycleDocumentEvents(
 func drainLifecycleDocumentEventsOnce(t *testing.T, s *Store) {
 	t.Helper()
 	targets, err := s.MissingDocumentEventTargetsAfter(
-		t.Context(), DocumentEventsDeriverFingerprint, "", 100,
+		t.Context(), querystore.DocumentEventsDeriverFingerprint, "", 100,
 	)
 	require.NoError(t, err)
 	versionIDs := make([]string, 0, len(targets))
@@ -280,7 +283,7 @@ func drainLifecycleDocumentEventsOnce(t *testing.T, s *Store) {
 	}
 	publishLifecycleDocumentEvents(t, s, versionIDs...)
 	remaining, err := s.MissingDocumentEventTargetsAfter(
-		t.Context(), DocumentEventsDeriverFingerprint, "", 100,
+		t.Context(), querystore.DocumentEventsDeriverFingerprint, "", 100,
 	)
 	require.NoError(t, err)
 	require.Empty(t, remaining, "one drain must publish every retained target")
@@ -289,7 +292,7 @@ func drainLifecycleDocumentEventsOnce(t *testing.T, s *Store) {
 func assertDocumentEventGenerationCount(t *testing.T, s *Store, generationID string, want int) {
 	t.Helper()
 	var count int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM document_event_generations
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM document_event_generations
 		WHERE generation_id=?`, generationID).Scan(&count))
 	assert.Equal(t, want, count)
 }

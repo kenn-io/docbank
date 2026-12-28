@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 // ingestBenchmarkSizes adds a 100k-file folder when DOCBANK_INGEST_SCALE=1.
@@ -39,12 +41,12 @@ func BenchmarkResolveIngestName(b *testing.B) {
 					mustFile(b, s, elsewhere.ID, fmt.Sprintf("copy-%06d.bin", i),
 						shared, 4096, "application/octet-stream")
 				}
-				tx, err := s.writeDB.BeginTx(b.Context(), nil)
+				tx, err := s.WriteDB.BeginTx(b.Context(), nil)
 				require.NoError(b, err)
 				defer func() { require.NoError(b, tx.Rollback()) }()
 				b.ReportAllocs()
 				for b.Loop() {
-					name, _, skipped, err := resolveIngestNameTx(b.Context(), tx, s.RootID(), "new.bin",
+					name, _, skipped, err := photostore.ResolveIngestNameTx(b.Context(), tx, s.RootID(), "new.bin",
 						shared, "cli", "new.bin")
 					require.NoError(b, err)
 					require.False(b, skipped)
@@ -64,7 +66,7 @@ func BenchmarkResolveIngestNameSharedContent(b *testing.B) {
 			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
 			run := mustIngestRun(b, s, "cli", "Synthetic identical files")
-			var first, last Node
+			var first, last corestore.Node
 			for i := range siblings {
 				name := fmt.Sprintf("file-%06d.bin", i)
 				node, err := s.IngestFileExact(b.Context(), run, s.RootID(), name,
@@ -75,7 +77,7 @@ func BenchmarkResolveIngestNameSharedContent(b *testing.B) {
 				}
 				last = node
 			}
-			tx, err := s.writeDB.BeginTx(b.Context(), nil)
+			tx, err := s.WriteDB.BeginTx(b.Context(), nil)
 			require.NoError(b, err)
 			defer func() { require.NoError(b, tx.Rollback()) }()
 			for _, tc := range []struct {
@@ -89,7 +91,7 @@ func BenchmarkResolveIngestNameSharedContent(b *testing.B) {
 				b.Run(tc.label, func(b *testing.B) {
 					b.ReportAllocs()
 					for b.Loop() {
-						name, id, skipped, err := resolveIngestNameTx(b.Context(), tx, s.RootID(), tc.name, fakeHash("a1"), "cli", tc.name)
+						name, id, skipped, err := photostore.ResolveIngestNameTx(b.Context(), tx, s.RootID(), tc.name, fakeHash("a1"), "cli", tc.name)
 						if err != nil || id != tc.existingID || skipped != (tc.existingID != 0) ||
 							(!skipped && name != tc.name) {
 							b.Fatalf("resolved name=%q id=%d skipped=%v err=%v", name, id, skipped, err)

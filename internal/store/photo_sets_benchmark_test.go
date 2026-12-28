@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 // BenchmarkPhotoSetSummaries includes the read transaction, counts, and cover
@@ -25,14 +27,14 @@ func BenchmarkPhotoSetSummaries(b *testing.B) {
 			s := newTestStore(b)
 			ctx := b.Context()
 			var first string
-			var covers []Node
+			var covers []corestore.Node
 			var coverIDs []string
 			recipe := visualPreviewRecipe()
 			_, fingerprint, err := document.MarshalVisualPreviewRecipeV1(recipe)
 			require.NoError(b, err)
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				for album := range shape.albums {
-					set, err := insertPhotoSet(ctx, tx, fmt.Sprintf("Album %03d", album))
+					set, err := photostore.InsertPhotoSet(ctx, tx, fmt.Sprintf("Album %03d", album))
 					if err != nil {
 						return err
 					}
@@ -41,12 +43,12 @@ func BenchmarkPhotoSetSummaries(b *testing.B) {
 					}
 					for member := range shape.members {
 						index := album*shape.members + member
-						node, _, err := s.createFileTx(ctx, tx, s.RootID(),
+						node, _, err := s.CreateFileTx(ctx, tx, s.RootID(),
 							fmt.Sprintf("photo-%05d.jpg", index), fmt.Sprintf("%064x", index+1), 128, "image/jpeg")
 						if err != nil {
 							return err
 						}
-						asset, err := s.insertPhotoAssetTx(ctx, tx, node.ID, PhotoRoleImage, PhotoKindPhoto)
+						asset, err := s.InsertPhotoAssetTx(ctx, tx, node.ID, photostore.PhotoRoleImage, photostore.PhotoKindPhoto)
 						if err != nil {
 							return err
 						}
@@ -64,7 +66,7 @@ func BenchmarkPhotoSetSummaries(b *testing.B) {
 			}))
 			included := shape.members
 			if shape.excluded {
-				mustExec(b, s.db, `UPDATE photo_assets SET excluded_at='2026-01-01T00:00:00Z'`)
+				mustExec(b, s.DB, `UPDATE photo_assets SET excluded_at='2026-01-01T00:00:00Z'`)
 				included = 0
 			}
 			for _, ready := range []bool{false, true} {
@@ -79,7 +81,7 @@ func BenchmarkPhotoSetSummaries(b *testing.B) {
 							Output: &document.VisualPreviewOutputV1{BlobSHA256: browseHash("synthetic-preview"), Size: 9, MediaType: "image/jpeg", Width: 100, Height: 100},
 						})
 						require.NoError(b, err)
-						_, err = s.PublishVisualPreviewGeneration(ctx, node.CurrentVersionID, canonical, &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+						_, err = s.PublishVisualPreviewGeneration(ctx, node.CurrentVersionID, canonical, &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9})
 						require.NoError(b, err)
 					}
 				}

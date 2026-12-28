@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 // packageSocket is an upload socket for a container that has been declared but
@@ -130,7 +130,7 @@ func TestBrowserPackageSocketSplitsOneMiBFramesAt64MiBBoundary(t *testing.T) {
 	t.Parallel()
 	srv, db := newPackageTestServer(t)
 	token := packageBrowserToken(t, srv)
-	raw := bytes.Repeat([]byte("Z"), int(store.MailboxChunkBytes)+17)
+	raw := bytes.Repeat([]byte("Z"), int(productionstore.MailboxChunkBytes)+17)
 	socket := openPackageSocket(t, srv, token, token, "split-zip", raw)
 	reply := socket.begin(t, "split")
 	require.Equal(t, "ready", reply.Type, reply.Code)
@@ -143,7 +143,7 @@ func TestBrowserPackageSocketSplitsOneMiBFramesAt64MiBBoundary(t *testing.T) {
 	container, err := db.MailboxContainer(t.Context(), hex.EncodeToString(owner[:]), "split-zip")
 	require.NoError(t, err)
 	require.Len(t, container.Chunks, 2)
-	require.Equal(t, store.MailboxChunkBytes, container.Chunks[0].Size)
+	require.Equal(t, productionstore.MailboxChunkBytes, container.Chunks[0].Size)
 	require.EqualValues(t, 17, container.Chunks[1].Size)
 }
 

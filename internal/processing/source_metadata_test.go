@@ -25,7 +25,10 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/emailmime"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
 )
@@ -1413,8 +1416,8 @@ func TestInvalidCompactDateDoesNotDiscardOtherMetadata(t *testing.T) {
 func TestBackfillSourceMetadataPublishesOnlyAfterVerifiedEOF(t *testing.T) {
 	t.Parallel()
 	payload := []byte("%PDF-1.7 /Title (Verified report)")
-	target := store.SourceMetadataTarget{SourceSHA256: processingHash("a1"), Size: int64(len(payload))}
-	catalog := &sourceMetadataCatalogStub{targets: []store.SourceMetadataTarget{target}}
+	target := photostore.SourceMetadataTarget{SourceSHA256: processingHash("a1"), Size: int64(len(payload))}
+	catalog := &sourceMetadataCatalogStub{targets: []photostore.SourceMetadataTarget{target}}
 	reader := &sourceMetadataReaderStub{payload: payload, closeErr: errors.New("verification failed")}
 	completed, err := BackfillSourceMetadataTargets(t.Context(), catalog, reader, sourceMetadataTestSpool(t), catalog.targets)
 	require.ErrorContains(t, err, "verification failed")
@@ -1439,7 +1442,7 @@ func TestSourceMetadataPublishesPhotoTechnicalProjection(t *testing.T) {
 	node, err := s.CreateFile(ctx, s.RootID(), "photo.tiff", sourceSHA256, int64(len(payload)), "image/tiff")
 	require.NoError(t, err)
 	completed, err := BackfillSourceMetadataTargets(ctx, s, &sourceMetadataReaderStub{payload: payload},
-		sourceMetadataTestSpool(t), []store.SourceMetadataTarget{{SourceSHA256: sourceSHA256, Size: int64(len(payload))}})
+		sourceMetadataTestSpool(t), []photostore.SourceMetadataTarget{{SourceSHA256: sourceSHA256, Size: int64(len(payload))}})
 	require.NoError(t, err)
 	assert.Equal(t, 1, completed)
 	projection, err := s.ContentVersionPhotoMetadata(ctx, node.CurrentVersionID)
@@ -1469,7 +1472,7 @@ func TestBackfillSourceMetadataRetriesEmailSpoolFailure(t *testing.T) { //nolint
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.Zero(t, completed)
 	_, _, err = f.catalog.ActiveSourceMetadata(t.Context(), target.Version.BlobHash)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	retryTargets, err := f.catalog.MissingSourceMetadataTargetsAfter(t.Context(), SourceMetadataExtractorFingerprint, "", 10)
 	require.NoError(t, err)
 	require.Equal(t, targets, retryTargets)
@@ -1495,13 +1498,13 @@ func TestBackfillUnavailablePhotoKeepsMetadataIncomplete(t *testing.T) {
 	require.NoError(t, err)
 	targets, err := f.catalog.MissingSourceMetadataTargetsAfter(ctx, SourceMetadataExtractorFingerprint, "", 10)
 	require.NoError(t, err)
-	require.Equal(t, []store.SourceMetadataTarget{{SourceSHA256: hash, Size: int64(len(payload))}}, targets)
+	require.Equal(t, []photostore.SourceMetadataTarget{{SourceSHA256: hash, Size: int64(len(payload))}}, targets)
 	for range 2 {
 		completed, err := BackfillSourceMetadataTargets(ctx, f.catalog, f.blobs, f.spool, targets)
 		require.True(t, IsSourceContentUnavailable(err), "%v", err)
 		require.Zero(t, completed)
 		_, _, err = f.catalog.ActiveSourceMetadata(ctx, hash)
-		require.ErrorIs(t, err, store.ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 		retry, err := f.catalog.MissingSourceMetadataTargetsAfter(ctx, SourceMetadataExtractorFingerprint, "", 10)
 		require.NoError(t, err)
 		require.Equal(t, targets, retry)
@@ -1511,7 +1514,7 @@ func TestBackfillUnavailablePhotoKeepsMetadataIncomplete(t *testing.T) {
 func TestBackfillSourceMetadataContinuesPastUnreadableTarget(t *testing.T) {
 	t.Parallel()
 	payload := []byte("%PDF-1.7 /Title (Verified report)")
-	targets := []store.SourceMetadataTarget{{SourceSHA256: processingHash("a1"), Size: int64(len(payload))}, {SourceSHA256: processingHash("b2"), Size: int64(len(payload))}}
+	targets := []photostore.SourceMetadataTarget{{SourceSHA256: processingHash("a1"), Size: int64(len(payload))}, {SourceSHA256: processingHash("b2"), Size: int64(len(payload))}}
 	catalog := &sourceMetadataCatalogStub{targets: targets}
 	reader := &sourceMetadataReaderStub{payload: payload, closeErrors: []error{errors.New("first corrupt"), nil}}
 	completed, err := BackfillSourceMetadataTargets(t.Context(), catalog, reader, sourceMetadataTestSpool(t), targets)
@@ -1529,7 +1532,7 @@ func TestLargeMP4SourceMetadataSkipsPayloadWithoutBufferingIt(t *testing.T) {
 	expected := hex.EncodeToString(hasher.Sum(nil))
 	blobs := &largeSourceMetadataReaderStub{reader: reader}
 
-	metadata, err := sourceMetadataForTarget(t.Context(), blobs, sourceMetadataTestSpool(t), store.SourceMetadataTarget{
+	metadata, err := sourceMetadataForTarget(t.Context(), blobs, sourceMetadataTestSpool(t), photostore.SourceMetadataTarget{
 		SourceSHA256: expected, Size: reader.size,
 	})
 	require.NoError(t, err)
@@ -1556,7 +1559,7 @@ func TestLargeMP4SourceMetadataMalformedBoxWarnsInsteadOfRetrying(t *testing.T) 
 	require.NoError(t, err)
 	blobs := &largeSourceMetadataReaderStub{reader: reader}
 
-	metadata, err := sourceMetadataForTarget(t.Context(), blobs, sourceMetadataTestSpool(t), store.SourceMetadataTarget{
+	metadata, err := sourceMetadataForTarget(t.Context(), blobs, sourceMetadataTestSpool(t), photostore.SourceMetadataTarget{
 		SourceSHA256: hex.EncodeToString(hasher.Sum(nil)), Size: reader.size,
 	})
 	require.NoError(t, err)
@@ -1605,13 +1608,13 @@ func TestLargeCR3SourceMetadataUsesBoundedContainerReads(t *testing.T) {
 }
 
 type sourceMetadataCatalogStub struct {
-	targets   []store.SourceMetadataTarget
+	targets   []photostore.SourceMetadataTarget
 	published int
 }
 
-func (s *sourceMetadataCatalogStub) PublishSourceMetadata(context.Context, string, string, []byte) (store.SourceMetadataGeneration, error) {
+func (s *sourceMetadataCatalogStub) PublishSourceMetadata(context.Context, string, string, []byte) (photostore.SourceMetadataGeneration, error) {
 	s.published++
-	return store.SourceMetadataGeneration{}, nil
+	return photostore.SourceMetadataGeneration{}, nil
 }
 
 type sourceMetadataReaderStub struct {
@@ -1794,7 +1797,7 @@ func TestSourceMetadataPDFFactsSearch(t *testing.T) {
 	hash := hex.EncodeToString(digest[:])
 	node, err := s.CreateFile(ctx, s.RootID(), "review.pdf", hash, int64(len(payload)), "application/pdf")
 	require.NoError(t, err)
-	completed, err := BackfillSourceMetadataTargets(ctx, s, &sourceMetadataReaderStub{payload: payload}, sourceMetadataTestSpool(t), []store.SourceMetadataTarget{{SourceSHA256: hash, Size: int64(len(payload))}})
+	completed, err := BackfillSourceMetadataTargets(ctx, s, &sourceMetadataReaderStub{payload: payload}, sourceMetadataTestSpool(t), []photostore.SourceMetadataTarget{{SourceSHA256: hash, Size: int64(len(payload))}})
 	require.NoError(t, err)
 	require.Equal(t, 1, completed)
 	payload = mediatest.PDFWithActionsAndAttachment()
@@ -1802,10 +1805,10 @@ func TestSourceMetadataPDFFactsSearch(t *testing.T) {
 	hash = hex.EncodeToString(digest[:])
 	positive, err := s.CreateFile(ctx, s.RootID(), "active.pdf", hash, int64(len(payload)), "application/pdf")
 	require.NoError(t, err)
-	completed, err = BackfillSourceMetadataTargets(ctx, s, &sourceMetadataReaderStub{payload: payload}, sourceMetadataTestSpool(t), []store.SourceMetadataTarget{{SourceSHA256: hash, Size: int64(len(payload))}})
+	completed, err = BackfillSourceMetadataTargets(ctx, s, &sourceMetadataReaderStub{payload: payload}, sourceMetadataTestSpool(t), []photostore.SourceMetadataTarget{{SourceSHA256: hash, Size: int64(len(payload))}})
 	require.NoError(t, err)
 	require.Equal(t, 1, completed)
-	hits, _, err := s.SearchPageWithOptions(ctx, "", 50, store.SearchOptions{PDFFilter: "pdf_embedded_file_count:0 AND pdf_has_javascript:false", MIMEType: "application/pdf"})
+	hits, _, err := s.SearchPageWithOptions(ctx, "", 50, querystore.SearchOptions{PDFFilter: "pdf_embedded_file_count:0 AND pdf_has_javascript:false", MIMEType: "application/pdf"})
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
 	assert.Equal(t, node.ID, hits[0].Node.ID)
@@ -1813,7 +1816,7 @@ func TestSourceMetadataPDFFactsSearch(t *testing.T) {
 		"pdf_has_javascript:true",
 		"pdf_embedded_file_count_min:1",
 	} {
-		hits, _, err = s.SearchPageWithOptions(ctx, "", 50, store.SearchOptions{PDFFilter: filter, MIMEType: "application/pdf"})
+		hits, _, err = s.SearchPageWithOptions(ctx, "", 50, querystore.SearchOptions{PDFFilter: filter, MIMEType: "application/pdf"})
 		require.NoError(t, err, filter)
 		require.Len(t, hits, 1, filter)
 		assert.Equal(t, positive.ID, hits[0].Node.ID, filter)
@@ -2122,7 +2125,7 @@ func TestPhotoCaptureIdentityMatchesExtractSourceMetadata(t *testing.T) {
 			t.Parallel()
 			expectedMetadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), tc.payload)
 			require.NoError(t, err)
-			expected := store.PhotoCaptureIdentityFromMetadata(expectedMetadata)
+			expected := photostore.PhotoCaptureIdentityFromMetadata(expectedMetadata)
 			require.Equal(t, tc.complete, expected.Complete())
 
 			fromReader, err := PhotoCaptureIdentityFromReader(t.Context(), bytes.NewReader(tc.payload), int64(len(tc.payload)))
@@ -2131,7 +2134,7 @@ func TestPhotoCaptureIdentityMatchesExtractSourceMetadata(t *testing.T) {
 
 			sum := sha256.Sum256(tc.payload)
 			fromBlob, err := PhotoCaptureIdentityFromBlob(t.Context(), &sourceMetadataReaderStub{payload: tc.payload},
-				store.SourceMetadataTarget{SourceSHA256: hex.EncodeToString(sum[:]), Size: int64(len(tc.payload))})
+				photostore.SourceMetadataTarget{SourceSHA256: hex.EncodeToString(sum[:]), Size: int64(len(tc.payload))})
 			require.NoError(t, err)
 			require.Equal(t, expected, fromBlob)
 		})

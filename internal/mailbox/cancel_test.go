@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestMailboxWorkerCancellationFencesPendingAndClosesSpools(t *testing.T) {
@@ -22,13 +22,13 @@ func TestMailboxWorkerCancellationFencesPendingAndClosesSpools(t *testing.T) {
 		f := mailboxFixture(t)
 		ctx := t.Context()
 		raw := []byte(separator + "Subject: Cancel\nContent-Type: text/plain\n\nSynthetic body.\n")
-		c := store.MailboxContainerRequest{ID: "cancel-source", Owner: "one", SHA256: hashBytes(raw), Size: int64(len(raw)), Format: "mbox"}
+		c := productionstore.MailboxContainerRequest{ID: "cancel-source", Owner: "one", SHA256: hashBytes(raw), Size: int64(len(raw)), Format: "mbox"}
 		_, err := f.Store.BeginMailboxContainer(ctx, c)
 		require.NoError(t, err)
 		require.NoError(t, f.UploadChunk(ctx, c.Owner, c.ID, 0, c.SHA256, c.Size, bytes.NewReader(raw)))
 		_, err = f.Seal(ctx, c.Owner, c.ID)
 		require.NoError(t, err)
-		request := store.MailboxJobRequest{ID: "cancel-job", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: store.MailboxSettings{DestinationID: f.Store.RootID()}}
+		request := productionstore.MailboxJobRequest{ID: "cancel-job", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: productionstore.MailboxSettings{DestinationID: f.Store.RootID()}}
 		_, err = f.Store.BeginMailboxJob(ctx, c.Owner, request)
 		require.NoError(t, err)
 		pending := make(chan struct{}, 1)
@@ -91,7 +91,7 @@ func checkMailboxCancellationFencesPublicationUntilResume(t *testing.T, f *Servi
 	// Give a new worker the claim after the old worker has decoded the message
 	// but before it tries to publish. The job is running at publication time,
 	// so the state check alone cannot fence the old worker.
-	var resumed store.MailboxJob
+	var resumed productionstore.MailboxJob
 	f.Mutate = func(ctx context.Context, fn func() error) error {
 		current, err := f.Store.MailboxJob(ctx, claim.Owner, claim.ID)
 		if err != nil {
@@ -110,7 +110,7 @@ func checkMailboxCancellationFencesPublicationUntilResume(t *testing.T, f *Servi
 		}
 		return fn()
 	}
-	require.ErrorIs(t, f.RunJob(ctx, claim), store.ErrMailboxConflict)
+	require.ErrorIs(t, f.RunJob(ctx, claim), corestore.ErrMailboxConflict)
 	running, err := f.Store.MailboxJob(ctx, claim.Owner, claim.ID)
 	require.NoError(t, err)
 	require.Equal(t, resumed, running, "the old worker must leave the fresh claim intact")
@@ -121,7 +121,7 @@ func checkMailboxCancellationFencesPublicationUntilResume(t *testing.T, f *Servi
 	require.Equal(t, "pending", occurrences[0].Outcome)
 	require.Nil(t, occurrences[0].Target)
 	_, err = f.Store.MailboxTransfer(ctx, claim.Owner, "mailbox:"+claim.CollectionID, "0:1")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	f.Mutate = nil
 	require.NoError(t, f.RunJob(ctx, resumed))

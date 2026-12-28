@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func checkBatesNamespaceDetailCursor(t *testing.T, newStore func(*testing.T) *Store) {
@@ -13,9 +15,9 @@ func checkBatesNamespaceDetailCursor(t *testing.T, newStore func(*testing.T) *St
 	snapshot, inputs := batesFixture(t, s)
 	members, err := s.SnapshotMembers(t.Context(), snapshot.SnapshotID, 0, 1)
 	require.NoError(t, err)
-	id, err := newUUIDv4()
+	id, err := corestore.NewUUIDv4()
 	require.NoError(t, err)
-	snapshot, err = s.SealCollectionSnapshot(t.Context(), SnapshotSealRequest{SnapshotID: id, Members: members})
+	snapshot, err = s.SealCollectionSnapshot(t.Context(), productionstore.SnapshotSealRequest{SnapshotID: id, Members: members})
 	require.NoError(t, err)
 	ns, err := s.EnsureBatesNamespace(t.Context(), "DETAIL", "", 1)
 	require.NoError(t, err)
@@ -44,13 +46,13 @@ func checkBatesNamespaceDetailCursor(t *testing.T, newStore func(*testing.T) *St
 	require.NoError(t, err)
 	read(10)
 	var count int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM bates_allocations`).Scan(&count))
+	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM bates_allocations`).Scan(&count))
 	require.Equal(t, 3, count)
 	_, err = s.BatesNamespaceDetail(t.Context(), "00000000-0000-4000-8000-000000000001")
-	require.ErrorIs(t, err, ErrNotFound)
-	if s.postgresSchema == "" {
-		mustExec(t, s.db, `DELETE FROM bates_namespace_cursors WHERE namespace_id=$1`, ns.NamespaceID)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	if s.PostgresSchema == "" {
+		mustExec(t, s.DB, `DELETE FROM bates_namespace_cursors WHERE namespace_id=$1`, ns.NamespaceID)
 		_, err = s.BatesNamespaceDetail(t.Context(), ns.NamespaceID)
-		require.ErrorIs(t, err, ErrInvalidBatesLedger)
+		require.ErrorIs(t, err, productionstore.ErrInvalidBatesLedger)
 	}
 }

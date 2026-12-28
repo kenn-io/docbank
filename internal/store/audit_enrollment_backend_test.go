@@ -6,6 +6,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -22,7 +25,7 @@ func checkAuditEnrollmentPhotosPostgres(t *testing.T) {
 
 	readInputs := func(s *Store) []photoInputSnapshot {
 		out := []photoInputSnapshot{}
-		require.NoError(t, queryRows(t.Context(), s.db, `SELECT file_id,token,eligible,extracted,pending,audited,audit_active,conflicts FROM photo_xmp_inputs ORDER BY file_id`, nil, func(rows *sql.Rows) error {
+		require.NoError(t, corestore.QueryRows(t.Context(), s.DB, `SELECT file_id,token,eligible,extracted,pending,audited,audit_active,conflicts FROM photo_xmp_inputs ORDER BY file_id`, nil, func(rows *sql.Rows) error {
 			var row photoInputSnapshot
 			if err := rows.Scan(&row.FileID, &row.Token, &row.Eligible, &row.Extracted, &row.Pending, &row.Audited, &row.AuditActive, &row.Conflicts); err != nil {
 				return err
@@ -35,7 +38,7 @@ func checkAuditEnrollmentPhotosPostgres(t *testing.T) {
 
 	readQueue := func(s *Store) []string {
 		out := []string{}
-		require.NoError(t, queryRows(t.Context(), s.db, `SELECT asset_id FROM photo_xmp_unsettled ORDER BY asset_id`, nil, func(rows *sql.Rows) error {
+		require.NoError(t, corestore.QueryRows(t.Context(), s.DB, `SELECT asset_id FROM photo_xmp_unsettled ORDER BY asset_id`, nil, func(rows *sql.Rows) error {
 			var id string
 			if err := rows.Scan(&id); err != nil {
 				return err
@@ -50,8 +53,8 @@ func checkAuditEnrollmentPhotosPostgres(t *testing.T) {
 	destination := openPostgresStore(t, owner, login)
 	source, asset, raw := xmpSidecarPhoto(t, newTestStore(t))
 	// Both backends represent the same vault, including canonical record hashes.
-	source.vaultID = destination.vaultID
-	_, err := source.writeDB.ExecContext(ctx, `UPDATE vault_metadata SET vault_uid=$1`, source.vaultID)
+	source.Vault = destination.Vault
+	_, err := source.WriteDB.ExecContext(ctx, `UPDATE vault_metadata SET vault_uid=$1`, source.Vault)
 	require.NoError(t, err)
 	scope, err := source.Mkdir(ctx, source.RootID(), "Audited")
 	require.NoError(t, err)
@@ -63,15 +66,15 @@ func checkAuditEnrollmentPhotosPostgres(t *testing.T) {
 	require.NoError(t, err)
 	report, _, err := source.IngestFileWithMembership(ctx, run, scope.ID, "report.txt", fakeHash("b8"), 4, "text/plain", "/synthetic/report.txt", "")
 	require.NoError(t, err)
-	_, err = source.PurgeDerivatives(ctx, PurgeRequest{ContentVersionIDs: []string{report.CurrentVersionID}})
+	_, err = source.PurgeDerivatives(ctx, processingstore.PurgeRequest{ContentVersionIDs: []string{report.CurrentVersionID}})
 	require.NoError(t, err)
-	_, _, err = source.Trash(ctx, report.ID, UnconditionalRev)
+	_, _, err = source.Trash(ctx, report.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
-	_, err = source.SetPhotoSettings(ctx, 1, PhotoSettingsUpdate{BurstGapSeconds: new(3)})
+	_, err = source.SetPhotoSettings(ctx, 1, photostore.PhotoSettingsUpdate{BurstGapSeconds: new(3)})
 	require.NoError(t, err)
 	for _, file := range asset.Files {
 		parent := originals.ID
-		if file.Role == PhotoRoleSidecar {
+		if file.Role == photostore.PhotoRoleSidecar {
 			parent = sidecars.ID
 		}
 		node := requireNodeByID(t, source, file.NodeID)
@@ -90,7 +93,7 @@ func checkAuditEnrollmentPhotosPostgres(t *testing.T) {
 		photo, err := source.PhotoAssetForNode(ctx, node.ID)
 		require.NoError(t, err)
 		if name != "untouched.jpg" && name != "tagged.jpg" {
-			_, err = editPhotoAuthored(ctx, source, []PhotoAuthoredTarget{{FileID: photo.Files[0].ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(3)}}})
+			_, err = editPhotoAuthored(ctx, source, []photostore.PhotoAuthoredTarget{{FileID: photo.Files[0].ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(3)}}})
 			require.NoError(t, err)
 		}
 		if name == "tagged.jpg" {
@@ -103,7 +106,7 @@ func checkAuditEnrollmentPhotosPostgres(t *testing.T) {
 			publishXMPOrientation(t, source, node.ID, fakeHash("ee"))
 		}
 		if name == "trashed.jpg" {
-			_, _, err = source.Trash(ctx, node.ID, UnconditionalRev)
+			_, _, err = source.Trash(ctx, node.ID, corestore.UnconditionalRev)
 			require.NoError(t, err)
 		}
 	}
@@ -117,7 +120,7 @@ func checkAuditEnrollmentPhotosPostgres(t *testing.T) {
 		copyStoreCatalogFixture(t, source, setup, postgresEnrollmentCatalogs)
 		before, err := destination.AuditStatus(ctx, nil)
 		require.NoError(t, err)
-		beforeRecords, err := audithistory.LoadInitialAuditRecords(ctx, destination.db)
+		beforeRecords, err := audithistory.LoadInitialAuditRecords(ctx, destination.DB)
 		require.NoError(t, err)
 		beforeInputs := readInputs(destination)
 		require.Equal(t, readInputs(source), beforeInputs)
@@ -134,7 +137,7 @@ func checkAuditEnrollmentPhotosPostgres(t *testing.T) {
 		require.NoError(t, source.ValidateMetadata(ctx))
 		want, err := source.AuditStatus(ctx, nil)
 		require.NoError(t, err)
-		wantRecords, err := audithistory.LoadInitialAuditRecords(ctx, source.db)
+		wantRecords, err := audithistory.LoadInitialAuditRecords(ctx, source.DB)
 		require.NoError(t, err)
 		for _, invalid := range []bool{true, false} {
 			if invalid {
@@ -157,7 +160,7 @@ func checkAuditEnrollmentPhotosPostgres(t *testing.T) {
 			got, err := destination.AuditStatus(ctx, nil)
 			require.NoError(t, err)
 			require.Equal(t, expected, got)
-			records, err := audithistory.LoadInitialAuditRecords(ctx, destination.db)
+			records, err := audithistory.LoadInitialAuditRecords(ctx, destination.DB)
 			require.NoError(t, err)
 			require.Len(t, records, len(expectedRecords))
 			for kind, group := range expectedRecords {
@@ -185,7 +188,7 @@ func checkAuditEnrollmentPhotosPostgres(t *testing.T) {
 			after = want[0].Cursor()
 		}
 		_, err = destination.PreviewInitialAudit(ctx, target, "cli", nil)
-		require.ErrorIs(t, err, ErrAuditScopeOverlap)
+		require.ErrorIs(t, err, corestore.ErrAuditScopeOverlap)
 	}
 	// A well-formed projection can still disagree with canonical history.
 	// Additional preview must validate that history before proposing a scope.
