@@ -181,7 +181,7 @@ export function characterLimitSentence(characters: number, limit: number): strin
 
 export const conversionFailures: Record<string, { what: string; remedy: string }> = {
   operator_required: {
-    what: "Docbank couldn't finish converting this file. Check the daemon log, then select Extract text or Transcribe on the file. If Docbank uploads it again, the provider may process it twice. If it still isn't converted, add a re-exported copy.",
+    what: "Docbank couldn't finish converting this file. Check the daemon log, then select Extract text or Transcribe on the file. If Docbank uploads it again, the provider may process it twice. If you see \"requires operator intervention\" or it still isn't converted, add a re-exported copy.",
     remedy: "",
   },
   pdf_password_required: {

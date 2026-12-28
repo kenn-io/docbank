@@ -1471,7 +1471,7 @@ it.each([
     expect(
       within(hint).getByText(
         "/Reports/lost.pdf: Docbank couldn't finish converting this file. " +
-          "Check the daemon log, then select Extract text or Transcribe on the file. If Docbank uploads it again, the provider may process it twice. If it still isn't converted, add a re-exported copy.",
+          'Check the daemon log, then select Extract text or Transcribe on the file. If Docbank uploads it again, the provider may process it twice. If you see "requires operator intervention" or it still isn\'t converted, add a re-exported copy.',
       ),
     ).toBeTruthy();
     await waitFor(() =>
