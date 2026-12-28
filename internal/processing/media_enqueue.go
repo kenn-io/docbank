@@ -134,7 +134,7 @@ func (service *Service) enqueuePreparedRendition(
 	profile configuredProfile,
 	authorization store.ProviderOperationAuthorizationRequest,
 	inputBinding string,
-	explicitStart, directBuild bool,
+	explicitStart, retryUnknown bool,
 	prior *preparedRendition,
 ) (store.RenditionJob, store.RenditionJobWaiter, error) {
 	prepared, err := service.prepareExecutableRendition(ctx, node, version, profile, inputBinding, prior)
@@ -161,7 +161,7 @@ func (service *Service) enqueuePreparedRendition(
 		job, waiter, enqueueErr = service.catalog.EnqueueRenditionJob(ctx, store.RenditionJobRequest{
 			ContentVersionID: version.ID, Profile: profile.record,
 			CapturedArtifactPolicy: prepared.capturedPolicy, ExecutionIdentity: prepared.identity,
-			Authorization: authorization, ExplicitStart: explicitStart, DirectBuild: directBuild,
+			Authorization: authorization, ExplicitStart: explicitStart, RetryUnknownOutcome: retryUnknown,
 		})
 		return enqueueErr
 	})

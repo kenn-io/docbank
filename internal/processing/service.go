@@ -310,7 +310,7 @@ type WatchEmbeddingConsentPlan struct {
 	Scope       string
 }
 
-type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait bool }
+type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait, retryUnknown bool }
 
 type pdfPasswordKey struct{}
 type officeExternalReferencesKey struct{}
@@ -321,6 +321,8 @@ type StartRequest struct {
 	PlanFingerprint string
 	Consent         bool
 	PDFPassword     string `json:"-"`
+	// RetryUnknownOutcome, like Consent, marks a person asking to upload again.
+	RetryUnknownOutcome bool
 
 	AllowOfficeExternalReferences bool
 }
@@ -1105,6 +1107,7 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 				ContentVersionID: version.ID})
 		}
 	}
+	request.runOptions.retryUnknown = request.Consent || request.RetryUnknownOutcome
 	if profile.portable.Rendition != nil && !request.runOptions.directOnly {
 		var renditionRun renditionRun
 		renditionRun, err = service.runRendition(ctx, node, version, request.Selector.Profile, profile, principal, scope, prepared, renditionProgress, request.runOptions)
@@ -1460,15 +1463,15 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 	if err != nil {
 		return renditionRun{}, err
 	}
-	directBuild := options == (processingRunOptions{})
+	directBuild := options == (processingRunOptions{retryUnknown: options.retryUnknown})
 	job, waiter, err := service.enqueuePreparedRendition(ctx, node, version, profile,
 		store.ProviderOperationAuthorizationRequest{Principal: principal, Scope: scope,
 			ProfileFingerprint:      profile.record.Fingerprint,
 			DisclosureFingerprint:   profile.record.RenditionDisclosureFingerprint,
 			InputClasses:            []string{string(profileRenditionInput(profile))},
 			RetainedArtifactClasses: retainedRenditionClasses(profile.portable)}, inputBinding,
-		// Explicit setup requests retries; a single build sets no run options.
-		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || directBuild || options.retryUnavailable, directBuild, prepared)
+		// Explicit setup requests retries; a single build sets no setup options.
+		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || directBuild || options.retryUnavailable, directBuild && options.retryUnknown, prepared)
 	if err != nil {
 		return renditionRun{}, err
 	}

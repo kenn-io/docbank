@@ -404,7 +404,7 @@ func (f *fakeBackend) SimilarDocuments(_ context.Context, request api.DocumentSi
 
 func (f *fakeBackend) StartProcessingStream(ctx context.Context, request api.StartProcessingRequest, profileFingerprint string) (ProcessingEventStream, error) {
 	f.processingStarts = append(f.processingStarts, request)
-	if request.Selector != f.plan.Selector || request.PlanFingerprint != f.plan.Fingerprint || request.Consent != f.plan.ConsentRequired || profileFingerprint != f.plan.ProfileFingerprint {
+	if request.Selector != f.plan.Selector || request.PlanFingerprint != f.plan.Fingerprint || request.Consent != f.plan.ConsentRequired || !request.RetryUnknownOutcome || profileFingerprint != f.plan.ProfileFingerprint {
 		return nil, errors.New("unexpected processing start")
 	}
 	job, status := f.processingJob, f.processingStatus

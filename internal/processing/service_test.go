@@ -1014,6 +1014,38 @@ func TestProcessingMissingImageBindingCompletesOptionalAndKeepsRequiredPartial(t
 	}
 }
 
+func TestStartResubmitsUnknownUploadOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	provider := newWorkerProvider(t)
+	provider.renderErr = workerProviderError(t, document.RenditionErrorAmbiguousSubmission)
+	var portable document.ProcessingProfileV1
+	record := workerProcessingProfile(t, provider.Descriptor(), func(p *document.ProcessingProfileV1) {
+		p.Rendition.TrustBoundary = string(document.RenditionTrustLocalProcess)
+		p.RetentionDisclosure.TrustBoundary = string(document.RenditionTrustLocalProcess)
+	})
+	require.NoError(t, json.Unmarshal(record.CanonicalProfile, &portable))
+	service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(),
+		SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"direct": {Profile: portable, RenditionProvider: provider}}})
+	t.Cleanup(service.Stop)
+	node := replacePDFSource(t, fixture, mediatest.PDFTextPages([]string{"synthetic text"}, false))
+	selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "direct"}
+	request := StartRequest{Selector: selector, PlanFingerprint: mustPlan(t, service, selector).Fingerprint, Consent: true}
+	_, err := service.Start(t.Context(), request)
+	require.ErrorIs(t, err, ErrRenditionOperatorRequired)
+
+	// MCP's start_processing relies on the saved grant and sends no consent.
+	provider.renderErr = nil
+	request.Consent = false
+	_, err = service.Start(t.Context(), request)
+	require.ErrorIs(t, err, ErrRenditionOperatorRequired)
+	assert.Equal(t, 1, provider.calls)
+
+	request.RetryUnknownOutcome = true
+	mustStart(t, service, request)
+	assert.Equal(t, 2, provider.calls)
+}
+
 func TestImageOnlyStartRefusesMissingPreviewBeforeSavingConsent(t *testing.T) {
 	t.Parallel()
 	f := newPhotoDescriptionFixture(t)

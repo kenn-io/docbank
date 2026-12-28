@@ -214,8 +214,8 @@ type RenditionJobRequest struct {
 	Authorization          ProviderOperationAuthorizationRequest
 	// ExplicitStart marks a person's request, including text search setup.
 	ExplicitStart bool
-	// DirectBuild allows a person to retry an upload whose outcome is unknown.
-	DirectBuild bool
+	// RetryUnknownOutcome allows a person to retry an upload whose outcome is unknown.
+	RetryUnknownOutcome bool
 }
 
 // RenditionJob is sanitized durable status for one shared immutable build.
@@ -515,7 +515,7 @@ func (s *Store) EnqueueRenditionJob(
 					(state='failed' AND phase IN ('queued','provider')
 					 AND failure_code IN ('terminal','provider_authentication','unsupported_input','provider_rejected'))
 					OR ($3 AND state='operator_required' AND provider_resume_handle IS NULL)
-				)`, now, jobID, request.DirectBuild); err != nil {
+				)`, now, jobID, request.RetryUnknownOutcome); err != nil {
 				return fmt.Errorf("requeueing failed rendition on request: %w", err)
 			}
 		}

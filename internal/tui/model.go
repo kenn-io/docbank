@@ -1972,7 +1972,7 @@ func (m Model) startProcessingWithContext(
 	backend := m.backend
 	return func() tea.Msg {
 		stream, err := backend.StartProcessingStream(ctx, api.StartProcessingRequest{
-			Selector: plan.Selector, PlanFingerprint: plan.Fingerprint, Consent: consent,
+			Selector: plan.Selector, PlanFingerprint: plan.Fingerprint, Consent: consent, RetryUnknownOutcome: true,
 		}, plan.ProfileFingerprint)
 		if err != nil {
 			return processingStartedMsg{requestID: requestID, streamID: streamID, err: err}

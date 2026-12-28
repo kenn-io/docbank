@@ -22147,6 +22147,9 @@ components:
         plan_fingerprint:
           pattern: ^[0-9a-f]{64}$
           type: string
+        retry_unknown_outcome:
+          description: A person asks to upload again if an earlier upload's outcome is unknown. The provider may process the file twice.
+          type: boolean
         selector:
           $ref: "#/components/schemas/ProcessingSelector"
       required:

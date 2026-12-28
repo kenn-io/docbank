@@ -280,6 +280,7 @@ describe("document processing browser API", () => {
     expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toMatchObject({
       consent: true,
       plan_fingerprint: "c".repeat(64),
+      retry_unknown_outcome: true,
     });
   });
 
