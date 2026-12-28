@@ -672,8 +672,10 @@ drawer shows the destination path once in its heading.
 3. Select files or a folder from this device, then choose **Upload** in the drawer.
 4. Check each file's result in the upload drawer.
 
-Closing the drawer while an upload runs asks before stopping it. Files already
-uploaded stay in the vault.
+For a local vault, the browser uploads up to four files at once. Each uses a
+separate connection that the daemon proves before the browser sends any bytes.
+Closing the drawer asks before stopping the upload. Files already uploaded
+stay in the vault.
 
 Docbank makes two bounded-memory passes over each selected file. The first pass
 computes the browser's declared SHA-256 while showing hashing progress, and the
@@ -682,8 +684,8 @@ Before the upload button becomes available, the daemon proves that channel with
 a random secret issued through the ownership-pinned CLI handoff. File bytes
 never use an ordinary reconnectable browser HTTP request.
 
-The channel is bound to one browser session and one daemon lifetime. If it
-breaks, Docbank retries the connection and verifies a fresh proof before
+Each channel is bound to one browser session and one daemon lifetime. If the
+main channel breaks, Docbank retries the connection and verifies a fresh proof before
 enabling uploads. Choose **Reconnect** if automatic retries fail. An upload
 whose result is unconfirmed is never resent automatically; when you retry one,
 the daemon checks for the stored result before receiving file bytes. The daemon
@@ -693,8 +695,9 @@ when both match. The browser compares that receipt again before reporting
 
 Each file is an independent queue entry: one rejection does not make another
 success ambiguous, and you can retry failed entries. Cancellation can race with
-a daemon commit whose receipt did not reach the browser, so the drawer labels
-that item **Unconfirmed**, refreshes the destination, and asks you to retry.
+a daemon commit whose receipt did not reach the browser. Stopping once can
+mark up to four more files **Unconfirmed**. The drawer refreshes the
+destination and asks you to retry those files.
 Uploads are idempotent, so the retry converges on the stored result.
 Name/content collisions keep the ordinary ingest suffix behavior instead of
 overwriting a document. Selecting a local file never changes or removes the

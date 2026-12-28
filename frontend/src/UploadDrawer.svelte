@@ -101,10 +101,10 @@
   let controller: AbortController | null = null;
   let nextID = 1;
 
-  const pending = $derived(
-    items.filter((item) => ["ready", "failed", "unconfirmed", "cancelled"].includes(item.state))
-      .length,
+  const pendingItems = $derived(
+    items.filter((item) => ["ready", "failed", "unconfirmed", "cancelled"].includes(item.state)),
   );
+  const pending = $derived(pendingItems.length);
   const completed = $derived(
     items.filter((item) => item.state === "added" || item.state === "skipped").length,
   );
@@ -173,9 +173,27 @@
     let failedCause: unknown;
     let authFailed = false;
 
-    for (const queued of items) {
-      if (!["ready", "failed", "unconfirmed", "cancelled"].includes(queued.state)) continue;
-      if (active.signal.aborted) break;
+    const queue = pendingItems;
+    const extraCount = hosted || !channel.openAnother ? 0 : Math.min(3, queue.length - 1);
+    const opening = new AbortController();
+    const signal = AbortSignal.any([active.signal, opening.signal]);
+    let next = 0;
+    let stopped = false;
+
+    function stop(): void {
+      stopped = true;
+      opening.abort();
+    }
+
+    async function work(channel: UploadTransport): Promise<void> {
+      while (!active.signal.aborted && !stopped && next < queue.length) {
+        const queued = queue[next++]!;
+        if (next === queue.length) opening.abort();
+        await uploadOne(channel, queued);
+      }
+    }
+
+    async function uploadOne(channel: UploadTransport, queued: UploadItem): Promise<void> {
       const wasUnconfirmed = queued.state === "unconfirmed";
       let transmissionStarted = false;
       try {
@@ -262,16 +280,18 @@
               error: "Cancelled before upload began.",
             });
           }
-          break;
+          return stop();
         }
         if (cause instanceof APIError && cause.status === 401) {
           updateItem(queued.id, {
             state: wasUnconfirmed ? "unconfirmed" : "failed",
             error: cause.message,
           });
-          authFailed = true;
-          onauthfailure(cause);
-          break;
+          if (!authFailed) {
+            authFailed = true;
+            onauthfailure(cause);
+          }
+          return stop();
         }
         if (hosted && cause instanceof APIError && cause.code === "upload_undecided") {
           updateItem(queued.id, {
@@ -281,7 +301,7 @@
               "Upload outcome could not be confirmed. Retry this file to verify whether it was added.",
           });
           failedCause ??= cause;
-          break;
+          return stop();
         }
         if (hosted && isHostedVaultWideUploadRefusal(cause) && cause instanceof APIError) {
           updateItem(queued.id, {
@@ -298,7 +318,7 @@
                 : null,
           };
           failedCause ??= cause;
-          break;
+          return stop();
         }
         if (
           hosted &&
@@ -313,7 +333,7 @@
               "Upload outcome could not be confirmed. Retry this file to verify whether it was added.",
           });
           failedCause ??= cause;
-          break;
+          return stop();
         }
         if (wasUnconfirmed || (transmissionStarted && !(cause instanceof APIError))) {
           updateItem(queued.id, {
@@ -324,17 +344,35 @@
                 : "Upload could not be confirmed. Retry this file to check whether it was added.",
           });
           failedCause ??= cause;
-          break;
+          return stop();
         }
         updateItem(queued.id, {
           state: "failed",
           error: cause instanceof Error ? cause.message : String(cause),
         });
         failedCause ??= cause;
-        if (cause instanceof UploadChannelError) break;
+        if (cause instanceof UploadChannelError) return stop();
       }
       remaining--;
     }
+
+    const workers = [work(channel)];
+    for (let i = 0; i < extraCount; i++) {
+      workers.push(
+        channel.openAnother!(signal).then(
+          async (extra) => {
+            try {
+              await work(extra);
+            } finally {
+              extra.close();
+            }
+          },
+          // The main connection can finish the queue on its own.
+          () => {},
+        ),
+      );
+    }
+    await Promise.all(workers);
 
     if (added) reportAction(session, "document_added");
     if (failedCause) reportFailure(session, "add", failedCause);

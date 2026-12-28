@@ -24,6 +24,117 @@ afterEach(() => {
 });
 
 describe("upload documents drawer", () => {
+  async function startBatch(count: number, hosted = false) {
+    vi.spyOn(upload, "hashFile").mockResolvedValue("a".repeat(64));
+    vi.spyOn(actions, "reportAction").mockImplementation(() => {});
+    const finish = new Map<string, (status: "added" | "skipped") => void>();
+    const uploadFile = vi.fn<upload.UploadTransport["uploadFile"]>(
+      async (_, file, hash, signal, progress) =>
+        new Promise((resolve, reject) => {
+          progress({ processed: 0, total: file.size });
+          signal.addEventListener("abort", () => reject(signal.reason));
+          finish.set(file.name, (status) =>
+            resolve({
+              status,
+              computed_size: file.size,
+              computed_hash: hash,
+              node: { ...reports, kind: "file", name: file.name },
+            }),
+          );
+        }),
+    );
+    const close = vi.fn();
+    const openAnother = vi.fn<NonNullable<upload.UploadTransport["openAnother"]>>(async () => ({
+      uploadFile,
+      close,
+    }));
+    const complete = vi.fn();
+    const onclose = vi.fn();
+    render(UploadDrawer, {
+      session: "session",
+      channel: { uploadFile, openAnother },
+      directory: reports,
+      hosted: hosted
+        ? {
+            provider: "test",
+            vaultID: "id",
+            configRevision: "1",
+            name: "Vault",
+            origin: "https://example.org",
+            browserOrigin: "https://example.org",
+          }
+        : undefined,
+      onclose,
+      oncomplete: complete,
+      onauthfailure: vi.fn(),
+    });
+    const files = Array.from({ length: count }, (_, i) => new File(["a"], i + ".txt"));
+    await fireEvent.change(screen.getByLabelText("Choose local files"), { target: { files } });
+    const start = () =>
+      fireEvent.click(screen.getByRole("button", { name: "Upload " + count + " files" }));
+    return { start, finish, uploadFile, openAnother, close, complete, onclose };
+  }
+
+  it("uploads four files at once and refreshes once after out-of-order receipts", async () => {
+    const { start, finish, uploadFile, close, complete } = await startBatch(6);
+    await start();
+    await waitFor(() => expect(uploadFile).toHaveBeenCalledTimes(4));
+    finish.get("2.txt")!("skipped");
+    await waitFor(() => expect(uploadFile).toHaveBeenCalledTimes(5));
+    finish.get("4.txt")!("added");
+    await waitFor(() => expect(uploadFile).toHaveBeenCalledTimes(6));
+    for (const i of [5, 3, 1]) finish.get(i + ".txt")!("added");
+    await screen.findAllByText("Added");
+    expect(complete).not.toHaveBeenCalled();
+    finish.get("0.txt")!("added");
+    await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+    expect(close).toHaveBeenCalledTimes(3);
+    for (const [name] of finish) {
+      const row = screen.getByText(name).closest("li")!;
+      expect(within(row).getByText(name === "2.txt" ? "Already present" : "Added")).toBeTruthy();
+    }
+  });
+
+  it("stops four uploads and leaves two files unsent", async () => {
+    const { start, uploadFile, onclose, complete } = await startBatch(6);
+    await start();
+    await waitFor(() => expect(uploadFile).toHaveBeenCalledTimes(4));
+    await fireEvent.click(screen.getByRole("button", { name: "Close upload documents" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Stop upload" }));
+    await waitFor(() => expect(onclose).toHaveBeenCalledOnce());
+    expect(complete).toHaveBeenCalledOnce();
+    expect(uploadFile).toHaveBeenCalledTimes(4);
+    expect(screen.getAllByText("Unconfirmed")).toHaveLength(4);
+    expect(getToasts().map((toast) => toast.message)).toContain(
+      "Upload stopped. 2 files were not uploaded, and 4 could not be confirmed.",
+    );
+  });
+
+  it.each(["unavailable", "stalled", "hosted"])(
+    "finishes on the main channel: %s",
+    async (mode) => {
+      const { start, finish, openAnother, complete } = await startBatch(2, mode === "hosted");
+      if (mode === "stalled") {
+        openAnother.mockImplementation(
+          (signal) =>
+            new Promise((_, reject) => {
+              signal.addEventListener("abort", () => reject(signal.reason));
+            }),
+        );
+      } else {
+        openAnother.mockRejectedValue(new Error("Connection unavailable"));
+      }
+      await start();
+      for (const name of ["0.txt", "1.txt"]) {
+        await waitFor(() => expect(finish.has(name)).toBe(true));
+        finish.get(name)!("added");
+      }
+      await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+      expect(openAnother).toHaveBeenCalledTimes(mode === "hosted" ? 0 : 1);
+      if (mode === "stalled") expect(openAnother.mock.calls[0][0].aborted).toBe(true);
+    },
+  );
+
   it("offers recovery when reconnecting fails", async () => {
     const reconnect = vi.fn();
     render(UploadDrawer, {
@@ -191,10 +302,12 @@ describe("upload documents drawer", () => {
     });
     await fireEvent.click(screen.getByRole("button", { name: "Upload 2 files" }));
     await waitFor(() => expect(channel.uploadFile).toHaveBeenCalledTimes(2));
-    expect(failure).toHaveBeenCalledExactlyOnceWith(
-      "session",
-      "add",
-      expect.objectContaining({ status: 422, code: "validation" }),
+    await waitFor(() =>
+      expect(failure).toHaveBeenCalledExactlyOnceWith(
+        "session",
+        "add",
+        expect.objectContaining({ status: 422, code: "validation" }),
+      ),
     );
   });
 
@@ -275,10 +388,10 @@ describe("upload documents drawer", () => {
     expect(channel.uploadFile).toHaveBeenCalledOnce();
     await waitFor(() => expect(complete).toHaveBeenCalledOnce());
     vi.mocked(channel.uploadFile).mockRejectedValue(new upload.UploadChannelError("Lookup failed"));
-    await fireEvent.click(screen.getByRole("button", { name: "Upload 2 files" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Upload 2 files" }));
     await waitFor(() => expect(channel.uploadFile).toHaveBeenCalledTimes(2));
     expect(await screen.findByText("Unconfirmed")).toBeTruthy();
-    await fireEvent.click(screen.getByRole("button", { name: "Upload 2 files" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Upload 2 files" }));
     await waitFor(() => expect(channel.uploadFile).toHaveBeenCalledTimes(3));
     expect(vi.mocked(channel.uploadFile).mock.calls[1][5]).toBe(true);
     expect(vi.mocked(channel.uploadFile).mock.calls[2][5]).toBe(true);

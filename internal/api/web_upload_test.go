@@ -354,9 +354,50 @@ func TestServerShutdownDrainsActiveBrowserUpload(t *testing.T) {
 	require.NoError(t, gate.MaintainContext(t.Context(), func() error { return nil }))
 }
 
+func TestBrowserUploadSharesSessionAcrossConnections(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, nil)
+	token := issueWebSession(t, ts)
+	conns := []*websocket.Conn{browserUploadSocketForToken(t, ts, token), browserUploadSocketForToken(t, ts, token)}
+	names := []string{"first.txt", "second.txt"}
+	for i, conn := range conns {
+		name := names[i]
+		digest := sha256.Sum256([]byte(name))
+		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{
+			"type": "begin", "request_id": name, "parent_id": s.RootID(), "name": name,
+			"mime_type": "text/plain", "expected_hash": hex.EncodeToString(digest[:]), "expected_size": len(name),
+		}))
+		var reply struct{ Type string }
+		require.NoError(t, wsjson.Read(t.Context(), conn, &reply))
+		require.Equal(t, "ready", reply.Type)
+	}
+	for i, conn := range conns {
+		require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, []byte(names[i])))
+		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]string{"type": "end", "request_id": names[i]}))
+		var reply struct {
+			Type    string
+			Receipt api.UploadReceipt
+		}
+		require.NoError(t, wsjson.Read(t.Context(), conn, &reply))
+		require.Equal(t, "receipt", reply.Type)
+		require.Equal(t, "added", reply.Receipt.Status)
+		require.Equal(t, names[i], reply.Receipt.Node.Name)
+	}
+	resp, body := do(t, ts, http.MethodDelete, "/api/daemon/web-session", map[string]string{"X-Api-Key": "", api.WebSessionHeader: token}, nil)
+	require.Equal(t, http.StatusNoContent, resp.StatusCode, body)
+	for _, conn := range conns {
+		_, _, err := conn.Read(t.Context())
+		require.Error(t, err)
+	}
+}
+
 func browserUploadSocket(t *testing.T, ts *httptest.Server) *websocket.Conn {
 	t.Helper()
-	token := issueWebSession(t, ts)
+	return browserUploadSocketForToken(t, ts, issueWebSession(t, ts))
+}
+
+func browserUploadSocketForToken(t *testing.T, ts *httptest.Server, token string) *websocket.Conn {
+	t.Helper()
 	conn, response, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/daemon/web-upload", &websocket.DialOptions{HTTPClient: ts.Client(), HTTPHeader: http.Header{"Origin": {strings.TrimSuffix(testWebURL, "/")}}})
 	require.NoError(t, err)
 	if response != nil && response.Body != nil {

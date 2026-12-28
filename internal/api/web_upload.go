@@ -253,7 +253,7 @@ func handleWebUploadConnection(
 		return
 	}
 	secret, ok := sessions.uploadSecret(auth.Token)
-	if !ok || !sessions.bindUpload(auth.Token, conn) {
+	if !ok {
 		_ = conn.Close(websocket.StatusPolicyViolation, "upload session unavailable")
 		return
 	}
@@ -263,7 +263,6 @@ func handleWebUploadConnection(
 		return
 	}
 	isLoginSession := sessions.isLoginSession(auth.Token)
-	defer sessions.releaseUpload(auth.Token, conn)
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(sessionCtx, cancel)
 	defer stop()

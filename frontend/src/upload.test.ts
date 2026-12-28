@@ -7,6 +7,7 @@ import {
   hashFile,
   photoImportDeclaration,
   UploadChannelError,
+  UploadProofError,
   validateUploadReceipt,
   VerifiedUploadChannel,
 } from "./upload.js";
@@ -49,6 +50,43 @@ afterEach(() => {
 });
 
 describe("verified browser upload", () => {
+  it("requires a fresh daemon proof on each extra connection", async () => {
+    const sockets: DaemonSocket[] = [];
+    const main = new VerifiedUploadChannel(
+      { token: testToken, uploadSecret: testUploadSecret },
+      () => {
+        const socket = new DaemonSocket();
+        socket.proofValid = sockets.length < 2;
+        sockets.push(socket);
+        return socket as unknown as WebSocket;
+      },
+    );
+    await main.connect();
+    const opening = new AbortController();
+    const extra = await main.openAnother(opening.signal);
+    opening.abort();
+    expect(sockets[1].closed).toBe(false);
+    extra.close();
+    expect(sockets[1].closed).toBe(true);
+    await expect(main.openAnother(new AbortController().signal)).rejects.toBeInstanceOf(
+      UploadProofError,
+    );
+    expect(sockets[2].frames).toEqual([expect.stringContaining("authenticate")]);
+    expect(sockets[2].closed).toBe(true);
+    expect(sockets[0].closed).toBe(false);
+    main.close();
+  });
+
+  it("closes an extra connection when opening is cancelled", async () => {
+    const socket = new DaemonSocket();
+    const opening = new AbortController();
+    const pending = channelFor(socket).openAnother(opening.signal);
+    opening.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(socket.closed).toBe(true);
+    expect(socket.frames).toHaveLength(0);
+  });
+
   it("waits for a slow stored-content check while bytes advance", async () => {
     const socket = new DaemonSocket();
     socket.ready = false;
