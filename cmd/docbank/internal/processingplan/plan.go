@@ -29,9 +29,11 @@ func Write(out io.Writer, plan api.ProcessingPlan, nodeSelector string) error {
 	}
 	rows = append(rows, []string{"consent required:", strconv.FormatBool(plan.ConsentRequired)})
 	if watch := plan.WatchEmbeddingConsent; watch != nil {
-		rows = append(rows, []string{"watch embedding consent:", watch.State})
-		rows = append(rows, []string{"watch embedding scope:", watch.Scope})
-		rows = append(rows, []string{"watch embedding fingerprint:", watch.Fingerprint})
+		rows = append(rows,
+			[]string{"watch embedding consent:", watch.State},
+			[]string{"watch embedding scope:", watch.Scope},
+			[]string{"watch embedding fingerprint:", watch.Fingerprint},
+		)
 	}
 	rows = append(rows, []string{"backup:", plan.BackupConsequence})
 	if plan.RenditionIneligibleReason != "" {
@@ -55,17 +57,21 @@ func WriteFlow(out io.Writer, hops []api.ProcessingFlowHop) error {
 	for _, hop := range hops {
 		rows = append(rows, []string{hop.Capability, hop.ProviderID, hop.TrustBoundary, displayList(hop.InputClasses), hop.Filename})
 		runtime := hop.RuntimeDisclosure
-		rows = append(rows, []string{"  processors", fmt.Sprintf("%s -> %s", runtime.ImmediateProcessor, runtime.UltimateProcessor)})
-		rows = append(rows, []string{"  endpoint", runtime.Endpoint})
-		rows = append(rows, []string{"  deployment", runtime.Deployment})
+		rows = append(rows,
+			[]string{"  processors", fmt.Sprintf("%s -> %s", runtime.ImmediateProcessor, runtime.UltimateProcessor)},
+			[]string{"  endpoint", runtime.Endpoint},
+			[]string{"  deployment", runtime.Deployment},
+		)
 		if runtime.Model != "" || runtime.ModelRevision != "" {
 			rows = append(rows, []string{"  model", processingModelIdentity(runtime.Model, runtime.ModelRevision)})
 		}
 		if runtime.VectorSpace != "" {
 			rows = append(rows, []string{"  vector space", runtime.VectorSpace})
 		}
-		rows = append(rows, []string{"  provider metadata", displayList(runtime.MetadataClasses)})
-		rows = append(rows, []string{"  retained artifacts", displayList(runtime.RetainedArtifactRoles)})
+		rows = append(rows,
+			[]string{"  provider metadata", displayList(runtime.MetadataClasses)},
+			[]string{"  retained artifacts", displayList(runtime.RetainedArtifactRoles)},
+		)
 	}
 	if err := termtext.WriteTable(out, rows); err != nil {
 		return fmt.Errorf("writing processing flow: %w", err)

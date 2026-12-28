@@ -173,17 +173,23 @@ func writeLocalTextPlan(cmd *cobra.Command, p api.LocalTextPlan) error {
 		for _, profile := range p.Profiles {
 			names = append(names, profile.Name)
 		}
-		rows = append(rows, []string{"profiles:", strings.Join(names, ", ")})
-		rows = append(rows, []string{"server:", p.Target.EmbeddingServer})
-		rows = append(rows, []string{"model:", p.Target.EmbeddingModel})
-		rows = append(rows, []string{"dimensions:", strconv.Itoa(p.Target.EmbeddingDimensions)})
+		rows = append(rows,
+			[]string{"profiles:", strings.Join(names, ", ")},
+			[]string{"server:", p.Target.EmbeddingServer},
+			[]string{"model:", p.Target.EmbeddingModel},
+			[]string{"dimensions:", strconv.Itoa(p.Target.EmbeddingDimensions)},
+		)
 	} else {
-		rows = append(rows, []string{"profile:", p.Profile})
-		rows = append(rows, []string{"server:", p.Server})
+		rows = append(rows,
+			[]string{"profile:", p.Profile},
+			[]string{"server:", p.Server},
+		)
 	}
-	rows = append(rows, []string{"index:", p.VectorEffect})
-	rows = append(rows, []string{"scope:", p.Scope})
-	rows = append(rows, []string{"retained:", strings.Join(p.RetainedClasses, ", ")})
+	rows = append(rows,
+		[]string{"index:", p.VectorEffect},
+		[]string{"scope:", p.Scope},
+		[]string{"retained:", strings.Join(p.RetainedClasses, ", ")},
+	)
 	for _, reason := range p.Retained {
 		rows = append(rows, []string{"kept:", reason})
 	}

@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -353,7 +352,7 @@ func writeSearchReport(cmd *cobra.Command, rep api.SearchReport, tagName, underP
 		}
 		return nil
 	}
-	if err := writeSearchHits(cmd.OutOrStdout(), rep.Hits); err != nil {
+	if err := termtext.WriteTable(cmd.OutOrStdout(), searchHitRows(rep.Hits)); err != nil {
 		return fmt.Errorf("writing search results: %w", err)
 	}
 	if rep.Truncated {
@@ -372,12 +371,12 @@ func writeSearchReport(cmd *cobra.Command, rep api.SearchReport, tagName, underP
 	return nil
 }
 
-func writeSearchHits(out io.Writer, hits []api.SearchHit) error {
+func searchHitRows(hits []api.SearchHit) [][]string {
 	rows := [][]string{{"SELECTOR", "MATCH", "PATH"}}
 	for _, hit := range hits {
 		rows = append(rows, []string{formatNodeSelector(hit.Node.ID), hit.Match, displayName(hit.Path)})
 	}
-	return termtext.WriteTable(out, rows)
+	return rows
 }
 
 func documentSearchFlagsChanged(cmd *cobra.Command) bool {
@@ -706,7 +705,7 @@ func writeFolderSearchHits(cmd *cobra.Command, folders []api.SearchHit, separate
 	if separate {
 		_, _ = fmt.Fprintln(cmd.OutOrStdout())
 	}
-	if err := writeSearchHits(cmd.OutOrStdout(), folders); err != nil {
+	if err := termtext.WriteTable(cmd.OutOrStdout(), searchHitRows(folders)); err != nil {
 		return fmt.Errorf("writing folder search results: %w", err)
 	}
 	return nil

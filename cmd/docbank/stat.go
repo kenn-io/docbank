@@ -62,11 +62,13 @@ func writeNodeStat(cmd *cobra.Command, node api.Node) error {
 	if node.Path != "" {
 		rows = append(rows, []string{"path:", strconv.Quote(node.Path)})
 	}
-	rows = append(rows, []string{"name:", strconv.Quote(node.Name)})
-	rows = append(rows, []string{"kind:", node.Kind})
-	rows = append(rows, []string{"revision:", strconv.FormatInt(node.Revision, 10)})
-	rows = append(rows, []string{"created:", createdAt})
-	rows = append(rows, []string{"modified:", modifiedAt})
+	rows = append(rows,
+		[]string{"name:", strconv.Quote(node.Name)},
+		[]string{"kind:", node.Kind},
+		[]string{"revision:", strconv.FormatInt(node.Revision, 10)},
+		[]string{"created:", createdAt},
+		[]string{"modified:", modifiedAt},
+	)
 	if node.TrashedAt != "" {
 		trashedAt, formatErr := formatHumanTimestamp(node.TrashedAt)
 		if formatErr != nil {
@@ -75,8 +77,10 @@ func writeNodeStat(cmd *cobra.Command, node api.Node) error {
 		rows = append(rows, []string{"trashed:", trashedAt})
 	}
 	if node.Kind == "file" {
-		rows = append(rows, []string{"version:", node.CurrentVersionID})
-		rows = append(rows, []string{"sha256:", node.BlobHash})
+		rows = append(rows,
+			[]string{"version:", node.CurrentVersionID},
+			[]string{"sha256:", node.BlobHash},
+		)
 		if node.MD5 != "" {
 			rows = append(rows, []string{"md5:", node.MD5})
 		}

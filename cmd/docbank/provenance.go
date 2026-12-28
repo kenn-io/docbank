@@ -87,17 +87,21 @@ func writeProvenance(cmd *cobra.Command, page api.ProvenancePage) error {
 			if fact.Active {
 				state = "active"
 			}
-			rows = append(rows, []string{"Provenance:", fact.Identity})
-			rows = append(rows, []string{"Status:", state})
-			rows = append(rows, []string{"Ingest:", fmt.Sprintf("%s at %s", fact.IngestID, fact.IngestStartedAt)})
+			rows = append(rows,
+				[]string{"Provenance:", fact.Identity},
+				[]string{"Status:", state},
+				[]string{"Ingest:", fmt.Sprintf("%s at %s", fact.IngestID, fact.IngestStartedAt)},
+			)
 			if fact.URLFetch == nil {
 				rows = append(rows, []string{"Source:", fmt.Sprintf("%s / %s", strconv.Quote(fact.SourceKind), strconv.Quote(fact.SourceDescription))})
 			}
 			rows = append(rows, []string{"Original path:", strconv.Quote(fact.OriginalPath)})
 			if f := fact.URLFetch; f != nil {
-				rows = append(rows, []string{"Requested URL:", strconv.Quote(f.RequestedURL)})
-				rows = append(rows, []string{"Final URL:", strconv.Quote(f.FinalURL)})
-				rows = append(rows, []string{"Fetch time:", strconv.Quote(f.FetchedAt)})
+				rows = append(rows,
+					[]string{"Requested URL:", strconv.Quote(f.RequestedURL)},
+					[]string{"Final URL:", strconv.Quote(f.FinalURL)},
+					[]string{"Fetch time:", strconv.Quote(f.FetchedAt)},
+				)
 				if len(f.ETag) > 0 {
 					rows = append(rows, []string{"ETag:", strconv.Quote(string(f.ETag))})
 				}
