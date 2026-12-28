@@ -154,6 +154,7 @@ type LocalTextPlan struct {
 // LocalTextSetup builds a private service for the reviewed profile. Activation
 // happens on daemon restart, so all consumers keep one effective identity.
 type LocalTextSetup struct {
+	Switch           func(bool) error
 	Service          *Service
 	Previous         *Service
 	Candidate        func(mode, name string) (*Service, error)
@@ -647,6 +648,12 @@ func (setup *LocalTextSetup) pendingTargetCount(ctx context.Context) (int, error
 	}
 }
 
+func (setup *LocalTextSetup) SetEnabled(enabled bool) error {
+	setup.mu.Lock()
+	defer setup.mu.Unlock()
+	return setup.Switch(enabled)
+}
+
 func (setup *LocalTextSetup) Apply(ctx context.Context, mode, fingerprint string) (LocalTextPlan, error) {
 	setup.mu.Lock()
 	defer setup.mu.Unlock()
@@ -965,7 +972,7 @@ func (setup *LocalTextSetup) pendingTargets(ctx context.Context, after string, l
 		// Each pair routes a source to exactly one binding.
 		bindings -= len(profile.mediaFallbackBindings)
 	}
-	if bindings == 0 {
+	if bindings == 0 || setup.Service.meaningOff && profile.portable.Rendition == nil {
 		return nil, nil
 	}
 	var result []store.DocumentSummary
@@ -1081,7 +1088,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 			if err != nil {
 				return err
 			}
-			directOnly = kitMediaType(version.MimeType) && slices.ContainsFunc(profile.portable.Embeddings, func(binding document.EmbeddingBindingV1) bool {
+			directOnly = !setup.Service.meaningOff && kitMediaType(version.MimeType) && slices.ContainsFunc(profile.portable.Embeddings, func(binding document.EmbeddingBindingV1) bool {
 				return binding.InputKind == document.EmbeddingInputOriginalFile
 			})
 			if !directOnly {
@@ -1164,7 +1171,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 			}
 		}
 	}
-	if err == nil && (skipCode != "" || directOnly) {
+	if err == nil && (skipCode != "" || directOnly || setup.Service.meaningOff) {
 		setup.skip(item, skipCode)
 	}
 	return err

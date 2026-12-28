@@ -54,6 +54,18 @@ func (localTextReranker) Rerank(context.Context, retrieval.RerankingRequest) ([]
 	return nil, errors.New("unexpected reranking during text setup")
 }
 
+func TestTurnOffDuringLocalTextApply(t *testing.T) {
+	t.Parallel()
+	var setup LocalTextSetup
+	switched := errors.New("switched")
+	setup.Switch = func(enabled bool) error {
+		require.False(t, enabled)
+		require.False(t, setup.mu.TryLock())
+		return switched
+	}
+	require.ErrorIs(t, setup.SetEnabled(false), switched)
+}
+
 func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)
@@ -71,16 +83,14 @@ func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 			RerankingDeadline:   time.Second,
 			RerankingDisclosure: RuntimeDisclosure{ImmediateProcessor: "synthetic", UltimateProcessor: "synthetic", Endpoint: "https://rerank.example.invalid", Deployment: workerHash("reranker")},
 		}}}
-	service, err := NewService(t.Context(), config)
-	require.NoError(t, err)
+	service := mustService(t, config)
 	defer service.Stop()
 	profile := service.profiles["local-text"]
 	binding := profile.portable.Embeddings[0]
 	requests := service.profileConsentRequests(profile)
 	require.Greater(t, len(requests), 1)
 	for _, request := range requests[:len(requests)-1] {
-		_, err = fixture.catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{Principal: request.Principal, Scope: request.Scope, ProfileFingerprint: request.ProfileFingerprint, DisclosureFingerprint: request.DisclosureFingerprint, InputClasses: request.InputClasses, RetainedArtifactClasses: request.RetainedArtifactClasses})
-		require.NoError(t, err)
+		mustConsent(t, fixture.catalog, store.ProcessingConsentGrantRequest{Principal: request.Principal, Scope: request.Scope, ProfileFingerprint: request.ProfileFingerprint, DisclosureFingerprint: request.DisclosureFingerprint, InputClasses: request.InputClasses, RetainedArtifactClasses: request.RetainedArtifactClasses})
 	}
 	full, err := service.ProfileConsentActive(t.Context(), "local-text")
 	require.NoError(t, err)
@@ -88,8 +98,7 @@ func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	query, err := service.ProfileQueryConsentActive(t.Context(), "local-text", binding.Name)
 	require.NoError(t, err)
 	require.True(t, query)
-	_, err = service.RevokeConsent(t.Context())
-	require.NoError(t, err)
+	mustServiceRevoke(t, service)
 	setup := &LocalTextSetup{Service: service, Selected: "local-text"}
 	gateFailure := errors.New("synthetic grant failure")
 	saveFailure := errors.New("synthetic save failure")
@@ -167,8 +176,7 @@ func TestProfilesReportWhatSkipsPDFs(t *testing.T) {
 	require.NoError(t, err)
 	embedder := &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)}
 	portable := localTextTestProfile(t, plain, embedder)
-	pdfName, pdfProfile, err := NewPDFTextProfile()
-	require.NoError(t, err)
+	pdfName, pdfProfile := mustPDFTextProfile(t)
 	unread := portable // no text reader at all
 	unread.Rendition = nil
 	unread.RetentionDisclosure.RetainSanitizedMarkdown = false
@@ -206,9 +214,8 @@ func TestLocalTextSelection(t *testing.T) {
 			EmbeddingProviders: source.embedders, Tokenizers: source.tokenizers}
 	}
 	serviceFor := func(profiles map[string]ProfileConfig) *Service {
-		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+		service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
 			Gate: newWorkerTestGate(), Profiles: profiles, SpoolDirectory: t.TempDir()})
-		require.NoError(t, err)
 		t.Cleanup(service.Stop)
 		return service
 	}
@@ -228,16 +235,11 @@ func TestLocalTextSelection(t *testing.T) {
 			}
 			return serviceFor(map[string]ProfileConfig{name: profileFor(identity)}), nil
 		}}
-	written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
-	require.NoError(t, err)
-	node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "indexed.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-	require.NoError(t, err)
+	node := storeFile(t, fixture.catalog, fixture.blobs, "indexed.pdf", mediatest.PDF(), "application/pdf")
 	process := func(service *Service, profile string) {
 		selector := Selector{Profile: profile, NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
-		plan, err := service.Plan(t.Context(), selector)
-		require.NoError(t, err)
-		_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
-		require.NoError(t, err)
+		plan := mustPlan(t, service, selector)
+		mustStart(t, service, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 	}
 	empty, err := setup.Plan(t.Context(), "local")
 	require.NoError(t, err)
@@ -277,16 +279,11 @@ func TestLocalTextSelection(t *testing.T) {
 func TestLocalTextServerPlanCountsRebuildDocuments(t *testing.T) {
 	t.Parallel()
 	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
-	written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
-	require.NoError(t, err)
-	version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
-	require.NoError(t, err)
-	original, err := fixture.catalog.NodeByID(t.Context(), version.NodeID)
-	require.NoError(t, err)
-	_, _, err = fixture.catalog.ReplaceContent(t.Context(), original.ID, original.Revision, written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-	require.NoError(t, err)
-	_, err = fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "another.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-	require.NoError(t, err)
+	written := mustWriteBlob(t, fixture.blobs, bytes.NewReader(mediatest.PDF()))
+	version := mustVersion(t, fixture.catalog, fixture.versionID)
+	original := mustNode(t, fixture.catalog, version.NodeID)
+	mustReplace(t, fixture.catalog, original.ID, original.Revision, written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+	mustFile(t, fixture.catalog, fixture.catalog.RootID(), "another.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
 	pending, err := setup.pendingTargets(t.Context(), "", 1000, false)
 	require.NoError(t, err)
 	require.Len(t, pending, 2)
@@ -364,13 +361,10 @@ func TestLocalTextBackfillAfterConsentRenewal(t *testing.T) {
 				if !fail {
 					setup.Service.profiles[config.LocalTextProfile] = setup.Service.profiles["pdf"]
 					setup.Selected = config.LocalTextProfile
-					version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
-					require.NoError(t, err)
-					_, _, err = fixture.catalog.Trash(t.Context(), version.NodeID, store.UnconditionalRev)
-					require.NoError(t, err)
+					version := mustVersion(t, fixture.catalog, fixture.versionID)
+					mustTrash(t, fixture.catalog, version.NodeID, store.UnconditionalRev)
 				}
-				_, err := setup.Service.RevokeConsent(t.Context())
-				require.NoError(t, err)
+				mustServiceRevoke(t, setup.Service)
 				var startups atomic.Int64
 				setup.Startup = func(context.Context, bool, string) error {
 					if startups.Add(1) <= 2 && fail {
@@ -460,11 +454,9 @@ func TestLocalTextSkipsIneligibleSweepAndPrunesAbsentInputs(t *testing.T) {
 	)
 	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
 	setup.pageSize = pageSize
-	version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
-	require.NoError(t, err)
+	version := mustVersion(t, fixture.catalog, fixture.versionID)
 	for i := range extra {
-		_, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), fmt.Sprintf("ineligible-%04d.pdf", i), version.BlobHash, version.Size, "application/pdf")
-		require.NoError(t, err)
+		mustFile(t, fixture.catalog, fixture.catalog.RootID(), fmt.Sprintf("ineligible-%04d.pdf", i), version.BlobHash, version.Size, "application/pdf")
 	}
 	count, after := 0, ""
 	for {
@@ -486,36 +478,24 @@ func TestLocalTextSkipsIneligibleSweepAndPrunesAbsentInputs(t *testing.T) {
 		}
 	}
 	require.Equal(t, extra+1, count)
-	targets, err := setup.targets(t.Context(), "", batchSize)
+	require.Empty(t, mustTargets(t, setup, batchSize), "a fully ineligible sweep lets the lane idle")
+	node := mustNode(t, fixture.catalog, version.NodeID)
+	trashed := mustTrash(t, fixture.catalog, node.ID, node.Revision)
+	require.Empty(t, mustTargets(t, setup, 50))
+	_, _, err := fixture.catalog.Restore(t.Context(), node.ID, trashed.Revision)
 	require.NoError(t, err)
-	require.Empty(t, targets, "a fully ineligible sweep lets the lane idle")
-	node, err := fixture.catalog.NodeByID(t.Context(), version.NodeID)
-	require.NoError(t, err)
-	trashed, _, err := fixture.catalog.Trash(t.Context(), node.ID, node.Revision)
-	require.NoError(t, err)
-	targets, err = setup.targets(t.Context(), "", 50)
-	require.NoError(t, err)
-	require.Empty(t, targets)
-	_, _, err = fixture.catalog.Restore(t.Context(), node.ID, trashed.Revision)
-	require.NoError(t, err)
-	targets, err = setup.targets(t.Context(), "", 50)
-	require.NoError(t, err)
-	require.Equal(t, []store.DocumentSummary{{NodeID: node.ID, ContentVersionID: version.ID, Name: node.Name}}, targets)
+	require.Equal(t, []store.DocumentSummary{{NodeID: node.ID, ContentVersionID: version.ID, Name: node.Name}}, mustTargets(t, setup, 50))
 }
 
 func TestLocalTextInspectionErrorsRemainRetryable(t *testing.T) {
 	t.Parallel()
 	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
-	targets, err := setup.targets(t.Context(), "", 50)
-	require.NoError(t, err)
+	targets := mustTargets(t, setup, 50)
 	require.Len(t, targets, 1)
-	version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
-	require.NoError(t, err)
+	version := mustVersion(t, fixture.catalog, fixture.versionID)
 	require.NoError(t, fixture.blobs.Remove(version.BlobHash))
 	require.Error(t, setup.process(t.Context(), targets[0]))
-	retry, err := setup.targets(t.Context(), "", 50)
-	require.NoError(t, err)
-	require.Equal(t, targets, retry)
+	require.Equal(t, targets, mustTargets(t, setup, 50))
 }
 
 type localTextEmbeddingProvider struct {
@@ -581,10 +561,7 @@ func TestLocalTextBackfillRecoversBesidePermanentFailure(t *testing.T) {
 			}
 			return time.Now().UTC().Add(time.Duration(clock.Add(1)) * 10 * time.Second)
 		}
-		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
-		require.NoError(t, err)
-		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "outage.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-		require.NoError(t, err)
+		node := storeFile(t, fixture.catalog, fixture.blobs, "outage.pdf", mediatest.PDF(), "application/pdf")
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() { done <- setup.Backfill(ctx, nil) }()
@@ -644,15 +621,10 @@ func TestLocalTextHoldsActivityUntilPublication(t *testing.T) {
 			// The backfill's idle delays run on the bubble's clock.
 			synctest.Test(t, func(t *testing.T) {
 				fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
-				initial, err := setup.targets(t.Context(), "", 50)
-				require.NoError(t, err)
-				for _, item := range initial {
+				for _, item := range mustTargets(t, setup, 50) {
 					require.NoError(t, setup.process(t.Context(), item))
 				}
-				written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
-				require.NoError(t, err)
-				node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "pending-index.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-				require.NoError(t, err)
+				node := storeFile(t, fixture.catalog, fixture.blobs, "pending-index.pdf", mediatest.PDF(), "application/pdf")
 				require.NoError(t, setup.process(t.Context(), store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}))
 				space := setup.Service.profiles[setup.Selected].vectorSpaces["chunk"]
 				if missing {
@@ -703,31 +675,46 @@ func TestLocalTextHoldsActivityUntilPublication(t *testing.T) {
 	}
 }
 
+func localTextOff(t *testing.T, fixture publicationFixture, setup *LocalTextSetup) *LocalTextSetup {
+	t.Helper()
+	profile := setup.Service.profiles[setup.Selected]
+	return &LocalTextSetup{Selected: setup.Selected, Service: mustService(t, ServiceConfig{
+		MeaningOff: true, Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
+		Profiles: map[string]ProfileConfig{setup.Selected: {Profile: profile.portable, RenditionProvider: profile.provider,
+			EmbeddingProviders: profile.embedders, Tokenizers: profile.tokenizers}},
+	})}
+}
+
+func TestLocalTextOffSkipsConvertedTargets(t *testing.T) {
+	t.Parallel()
+	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+	off := localTextOff(t, fixture, setup)
+	node := storeFile(t, fixture.catalog, fixture.blobs, "converted.pdf", mediatest.PDF(), "application/pdf")
+	item := store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}
+	require.Contains(t, mustTargets(t, off, 50), item)
+	require.NoError(t, off.process(t.Context(), item))
+	require.NotContains(t, mustTargets(t, off, 50), item)
+}
+
 func TestLocalTextPurgeSuppressionControlsTargets(t *testing.T) {
 	t.Parallel()
 	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
-	written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
-	require.NoError(t, err)
-	node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "purged.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-	require.NoError(t, err)
+	node := storeFile(t, fixture.catalog, fixture.blobs, "purged.pdf", mediatest.PDF(), "application/pdf")
 	item := store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}
 	require.NoError(t, setup.process(t.Context(), item))
 	profile := setup.Service.profiles[setup.Selected]
-	jobs, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), node.CurrentVersionID, profile.record.Fingerprint)
-	require.NoError(t, err)
+	jobs := mustEmbeddingJobs(t, fixture.catalog, node.CurrentVersionID, profile.record.Fingerprint)
 	require.Len(t, jobs, 1)
 	require.Equal(t, "completed", jobs[0].State)
-	_, err = fixture.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{ContentVersionIDs: []string{node.CurrentVersionID}})
+	_, err := fixture.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{ContentVersionIDs: []string{node.CurrentVersionID}})
 	require.NoError(t, err)
-	targets, err := setup.targets(t.Context(), "", 50)
-	require.NoError(t, err)
-	require.NotContains(t, targets, item)
+	require.NotContains(t, mustTargets(t, setup, 50), item)
+	off := localTextOff(t, fixture, setup)
+	require.NotContains(t, mustTargets(t, off, 50), item)
 	binding := profile.portable.Embeddings[0]
 	require.NoError(t, fixture.catalog.AuthorizeEmbeddingRebuild(t.Context(), store.EmbeddingRebuildAuthorization{
 		Key: store.EmbeddingHeadKey{ContentVersionID: node.CurrentVersionID, BindingID: binding.Name, InputKind: binding.InputKind}, ProcessingProfileFingerprint: profile.record.Fingerprint, SetID: workerHash("authorized-local-text-replacement"), AuthorizedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z07:00")}))
-	targets, err = setup.targets(t.Context(), "", 50)
-	require.NoError(t, err)
-	require.Contains(t, targets, item)
+	require.Contains(t, mustTargets(t, setup, 50), item)
 }
 
 func TestLocalTextPermanentFailureLeavesSweep(t *testing.T) {
@@ -752,39 +739,30 @@ func TestLocalTextPermanentFailureLeavesSweep(t *testing.T) {
 				portable := resolved.Document
 				portable.Embeddings = setup.Service.profiles[setup.Selected].portable.Embeddings
 				portable.Embeddings[0].MaxInputBytes = 16 << 20
-				service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"text": {Profile: portable, RenditionProvider: plain, EmbeddingProviders: map[string]document.EmbeddingProvider{"chunk": localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)}}, Tokenizers: map[string]document.Tokenizer{"chunk": embeddingIntegrationTokenizer{}}}}})
-				require.NoError(t, err)
+				service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"text": {Profile: portable, RenditionProvider: plain, EmbeddingProviders: map[string]document.EmbeddingProvider{"chunk": localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)}}, Tokenizers: map[string]document.Tokenizer{"chunk": embeddingIntegrationTokenizer{}}}}})
 				defer service.Stop()
 				setup = &LocalTextSetup{Service: service, Selected: "text"}
 				require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles["text"], nil))
 
 				data, name, mime = []byte(strings.Repeat("word ", 250_001)), "large.txt", "text/plain"
 			}
-			initial, err := setup.targets(t.Context(), "", 50)
-			require.NoError(t, err)
-			for _, item := range initial {
+			for _, item := range mustTargets(t, setup, 50) {
 				require.NoError(t, setup.process(t.Context(), item))
 			}
-			written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
-			require.NoError(t, err)
-			node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), name, written.Hash, written.Size, mime, processingBlobPhysical(t, written))
-			require.NoError(t, err)
+			node := storeFile(t, fixture.catalog, fixture.blobs, name, data, mime)
 			item := store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: name}
 			if failure == "stale_authority" {
 				profile := setup.Service.profiles[setup.Selected]
-				version, err := fixture.catalog.ContentVersionByID(t.Context(), node.CurrentVersionID)
-				require.NoError(t, err)
-				_, err = setup.Service.runRendition(t.Context(), node, version, setup.Selected, profile, setup.Service.principal, setup.Service.scope, nil, nil, processingRunOptions{})
+				version := mustVersion(t, fixture.catalog, node.CurrentVersionID)
+				_, err := setup.Service.runRendition(t.Context(), node, version, setup.Selected, profile, setup.Service.principal, setup.Service.scope, nil, nil, processingRunOptions{})
 				require.NoError(t, err)
 				binding := profile.portable.Embeddings[0]
 				generation, err := setup.Service.chunkEmbeddingGeneration(t.Context(), version, profile, binding)
 				require.NoError(t, err)
-				job, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), store.EmbeddingJobRequest{ContentVersionID: version.ID, Profile: profile.record, BindingID: binding.Name, VectorSpaceID: profile.vectorSpaces[binding.Name], Descriptor: provider.Descriptor(), InputGeneration: generation,
+				job := mustEnqueueEmbedding(t, fixture.catalog, store.EmbeddingJobRequest{ContentVersionID: version.ID, Profile: profile.record, BindingID: binding.Name, VectorSpaceID: profile.vectorSpaces[binding.Name], Descriptor: provider.Descriptor(), InputGeneration: generation,
 					Authorization: store.ProviderOperationAuthorizationRequest{Principal: setup.Service.principal, Scope: setup.Service.scope, ProfileFingerprint: profile.record.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{string(binding.InputKind)}, RetainedArtifactClasses: []string{"embedding_vector_set"}}})
-				require.NoError(t, err)
 				at := time.Now().UTC()
-				claim, work, found, err := fixture.catalog.ClaimEmbeddingWork(t.Context(), job.ID, "stale-test", at, time.Minute, []string{provider.Descriptor().Fingerprint})
-				require.NoError(t, err)
+				claim, work, found := mustClaimEmbedding(t, fixture.catalog, job.ID, "stale-test", at, []string{provider.Descriptor().Fingerprint})
 				require.True(t, found)
 				require.NoError(t, fixture.catalog.FailEmbeddingWork(t.Context(), claim, work, store.EmbeddingFailureStaleAuthority, store.EmbeddingAttemptReceipt{AttemptID: job.ID}, at))
 			}
@@ -793,12 +771,8 @@ func TestLocalTextPermanentFailureLeavesSweep(t *testing.T) {
 			require.NoError(t, setup.process(t.Context(), item))
 			logged := logs.String()
 			require.Contains(t, logged, failure)
-			targets, err := setup.targets(t.Context(), "", 50)
-			require.NoError(t, err)
-			require.Empty(t, targets)
-			targets, err = setup.targets(t.Context(), "", 50)
-			require.NoError(t, err)
-			require.Empty(t, targets)
+			require.Empty(t, mustTargets(t, setup, 50))
+			require.Empty(t, mustTargets(t, setup, 50))
 			require.Equal(t, logged, logs.String())
 			if failure != "tokenizer_limit" {
 				require.Equal(t, 1, renderer.calls)
@@ -806,13 +780,9 @@ func TestLocalTextPermanentFailureLeavesSweep(t *testing.T) {
 			if failure == "invalid_response" {
 				require.Equal(t, 1, calls)
 			}
-			replacement, err := fixture.blobs.WriteDetailedContext(t.Context(), strings.NewReader("short replacement"))
-			require.NoError(t, err)
-			changed, _, err := fixture.catalog.ReplaceContent(t.Context(), node.ID, node.Revision, replacement.Hash, replacement.Size, mime, processingBlobPhysical(t, replacement))
-			require.NoError(t, err)
-			targets, err = setup.targets(t.Context(), "", 50)
-			require.NoError(t, err)
-			require.Equal(t, []store.DocumentSummary{{NodeID: changed.ID, ContentVersionID: changed.CurrentVersionID, Name: name}}, targets)
+			replacement := mustWriteBlob(t, fixture.blobs, strings.NewReader("short replacement"))
+			changed, _ := mustReplace(t, fixture.catalog, node.ID, node.Revision, replacement.Hash, replacement.Size, mime, processingBlobPhysical(t, replacement))
+			require.Equal(t, []store.DocumentSummary{{NodeID: changed.ID, ContentVersionID: changed.CurrentVersionID, Name: name}}, mustTargets(t, setup, 50))
 		})
 	}
 }
@@ -883,8 +853,7 @@ func TestLocalTextInheritedConsent(t *testing.T) {
 			portable.Rendition = new(*portable.Rendition)
 			portable.Rendition.AuthorizationFingerprint = workerHash(tc.name)
 			makeService := func() *Service {
-				service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"inherited": {Profile: portable, RenditionProvider: original.provider, EmbeddingProviders: original.embedders, Tokenizers: original.tokenizers}}})
-				require.NoError(t, err)
+				service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"inherited": {Profile: portable, RenditionProvider: original.provider, EmbeddingProviders: original.embedders, Tokenizers: original.tokenizers}}})
 				t.Cleanup(service.Stop)
 				return service
 			}
@@ -920,8 +889,7 @@ func TestLocalTextInheritedConsent(t *testing.T) {
 				require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles["inherited"], nil))
 			}
 			if tc.revoke {
-				_, err = service.RevokeConsent(t.Context())
-				require.NoError(t, err)
+				mustServiceRevoke(t, service)
 			}
 			if tc.name == "previous renewed" {
 				require.NoError(t, previous.grantProfileConsent(t.Context(), previous.profiles["inherited"], nil))
@@ -931,8 +899,7 @@ func TestLocalTextInheritedConsent(t *testing.T) {
 			}
 			if tc.partial {
 				request := service.profileConsentRequests(service.profiles["inherited"])[0]
-				_, err = fixture.catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{Principal: request.Principal, Scope: request.Scope, ProfileFingerprint: request.ProfileFingerprint, DisclosureFingerprint: request.DisclosureFingerprint, InputClasses: request.InputClasses, RetainedArtifactClasses: request.RetainedArtifactClasses})
-				require.NoError(t, err)
+				mustConsent(t, fixture.catalog, store.ProcessingConsentGrantRequest{Principal: request.Principal, Scope: request.Scope, ProfileFingerprint: request.ProfileFingerprint, DisclosureFingerprint: request.DisclosureFingerprint, InputClasses: request.InputClasses, RetainedArtifactClasses: request.RetainedArtifactClasses})
 			}
 			if tc.name == "expired" {
 				expiry := time.Now().Add(-time.Hour)
@@ -1011,8 +978,7 @@ func TestLocalTextInheritedGrantDoesNotUndoConcurrentRevocation(t *testing.T) {
 	portable := profile.portable
 	portable.Rendition = new(*portable.Rendition)
 	portable.Rendition.AuthorizationFingerprint = workerHash("inherited-revocation-race")
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"inherited": {Profile: portable, RenditionProvider: profile.provider, EmbeddingProviders: profile.embedders, Tokenizers: profile.tokenizers}}})
-	require.NoError(t, err)
+	service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"inherited": {Profile: portable, RenditionProvider: profile.provider, EmbeddingProviders: profile.embedders, Tokenizers: profile.tokenizers}}})
 	defer service.Stop()
 	setup := &LocalTextSetup{Service: service, Selected: "inherited"}
 	// InitializeInherited checks eligibility and grants in consecutive calls.
@@ -1021,8 +987,7 @@ func TestLocalTextInheritedGrantDoesNotUndoConcurrentRevocation(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, eligible)
 	require.True(t, undecided)
-	_, err = service.RevokeConsent(t.Context())
-	require.NoError(t, err)
+	mustServiceRevoke(t, service)
 	granted, err := service.catalog.GrantConsentSetIfUndecided(t.Context(), service.profileConsentGrants(service.profiles["inherited"], nil))
 	require.NoError(t, err)
 	require.False(t, granted)
@@ -1207,8 +1172,7 @@ func TestLocalTextReportBindingMoves(t *testing.T) {
 		second.Name = "second"
 		portable.Embeddings = append(portable.Embeddings, second)
 		serviceFor := func(profile document.ProcessingProfileV1) *Service {
-			service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"pdf": {Profile: profile, RenditionProvider: source.provider, EmbeddingProviders: map[string]document.EmbeddingProvider{"chunk": source.embedders["chunk"], "second": source.embedders["chunk"]}, Tokenizers: map[string]document.Tokenizer{"chunk": source.tokenizers["chunk"], "second": source.tokenizers["chunk"]}}}})
-			require.NoError(t, err)
+			service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"pdf": {Profile: profile, RenditionProvider: source.provider, EmbeddingProviders: map[string]document.EmbeddingProvider{"chunk": source.embedders["chunk"], "second": source.embedders["chunk"]}, Tokenizers: map[string]document.Tokenizer{"chunk": source.tokenizers["chunk"], "second": source.tokenizers["chunk"]}}}})
 			t.Cleanup(service.Stop)
 			return service
 		}
@@ -1250,8 +1214,7 @@ func TestLocalTextReportBindingMoves(t *testing.T) {
 				}
 				provider := source.embedders[original.BindingID]
 				serviceFor := func(profile document.ProcessingProfileV1) *Service {
-					service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"media": {Profile: profile, EmbeddingProviders: map[string]document.EmbeddingProvider{"media": provider, "media-kit": provider}}}})
-					require.NoError(t, err)
+					service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"media": {Profile: profile, EmbeddingProviders: map[string]document.EmbeddingProvider{"media": provider, "media-kit": provider}}}})
 					t.Cleanup(service.Stop)
 					return service
 				}
@@ -1353,8 +1316,7 @@ func TestCandidateEndpointRegistrationWaitsForActiveRun(t *testing.T) {
 	t.Parallel()
 	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)})
 	source := setup.Service.profiles["pdf"]
-	candidate, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), EmbeddingHoldsFrom: setup.Service, Profiles: map[string]ProfileConfig{"pdf": {Profile: source.portable, RenditionProvider: source.provider, EmbeddingProviders: source.embedders, Tokenizers: source.tokenizers}}})
-	require.NoError(t, err)
+	candidate := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), EmbeddingHoldsFrom: setup.Service, Profiles: map[string]ProfileConfig{"pdf": {Profile: source.portable, RenditionProvider: source.provider, EmbeddingProviders: source.embedders, Tokenizers: source.tokenizers}}})
 	_, finish, err := candidate.beginRun(t.Context())
 	require.NoError(t, err)
 	candidate.Stop()
@@ -1414,8 +1376,7 @@ func TestLocalTextBuildingGatesNamedSearch(t *testing.T) {
 	require.ErrorIs(t, err, ErrSemanticNotReady)
 	require.ErrorIs(t, err, ErrSemanticUnavailable)
 	request.Mode = "hybrid"
-	report, err := service.Search(t.Context(), request)
-	require.NoError(t, err)
+	report := mustSearch(t, service, request)
 	require.Equal(t, retrieval.ModeLexical, report.ActualMode)
 	require.Contains(t, report.Degradations, retrieval.Degradation("Search by meaning isn't ready. This search used keywords."))
 	service.SetBuilding(false)
@@ -1431,14 +1392,9 @@ func TestLocalTextBuildingFinishes(t *testing.T) {
 		fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), provider)
 		setup.Service.profiles[config.LocalTextProfile] = setup.Service.profiles["pdf"]
 		setup.Selected = config.LocalTextProfile
-		version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
-		require.NoError(t, err)
-		_, _, err = fixture.catalog.Trash(t.Context(), version.NodeID, store.UnconditionalRev)
-		require.NoError(t, err)
-		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
-		require.NoError(t, err)
-		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "failed.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-		require.NoError(t, err)
+		version := mustVersion(t, fixture.catalog, fixture.versionID)
+		mustTrash(t, fixture.catalog, version.NodeID, store.UnconditionalRev)
+		node := storeFile(t, fixture.catalog, fixture.blobs, "failed.pdf", mediatest.PDF(), "application/pdf")
 		setup.Service.SetBuilding(true)
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
@@ -1452,8 +1408,7 @@ func TestLocalTextBuildingFinishes(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 		require.False(t, setup.Service.building.Load())
-		jobs, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), node.CurrentVersionID, setup.Service.profiles[setup.Selected].record.Fingerprint)
-		require.NoError(t, err)
+		jobs := mustEmbeddingJobs(t, fixture.catalog, node.CurrentVersionID, setup.Service.profiles[setup.Selected].record.Fingerprint)
 		require.Len(t, jobs, 1)
 		require.Equal(t, "failed", jobs[0].State)
 	})
@@ -1470,11 +1425,9 @@ func TestPhotoConsentAfterTextSearchReenabled(t *testing.T) {
 		require.NotEqual(t, config.LocalPhotosProfile, profile.Name)
 	}
 	require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles[config.LocalPhotosProfile], nil))
-	_, err := service.RevokeConsent(t.Context())
-	require.NoError(t, err)
+	mustServiceRevoke(t, service)
 	textGrant := store.ProcessingConsentGrantRequest{Principal: service.principal, Scope: service.scope, ProfileFingerprint: workerHash("text-profile"), DisclosureFingerprint: workerHash("text-disclosure"), InputClasses: []string{"query_text"}}
-	_, err = fixture.catalog.GrantConsent(t.Context(), textGrant)
-	require.NoError(t, err)
+	mustConsent(t, fixture.catalog, textGrant)
 	setup := &LocalTextSetup{Service: service, Selected: config.LocalPhotosProfile, Startup: func(context.Context, bool, string) error { return nil }, PhotoTextConsent: func(ctx context.Context) (bool, *time.Time, error) {
 		authorization, err := fixture.catalog.AuthorizeProviderOperation(ctx, store.ProviderOperationAuthorizationRequest{Principal: textGrant.Principal, Scope: textGrant.Scope, ProfileFingerprint: textGrant.ProfileFingerprint, DisclosureFingerprint: textGrant.DisclosureFingerprint, InputClasses: textGrant.InputClasses})
 		if errors.Is(err, store.ErrProcessingConsentRevoked) || errors.Is(err, store.ErrProcessingConsentRequired) {
@@ -1488,8 +1441,7 @@ func TestPhotoConsentAfterTextSearchReenabled(t *testing.T) {
 	active, err := setup.InitializeInherited(t.Context(), true)
 	require.NoError(t, err)
 	require.True(t, active)
-	_, err = service.RevokeConsent(t.Context())
-	require.NoError(t, err)
+	mustServiceRevoke(t, service)
 	eligible, err = setup.InheritedConsentEligible(t.Context())
 	require.NoError(t, err)
 	require.False(t, eligible)
@@ -1505,8 +1457,7 @@ func TestPhotoConsentInheritsTextExpiryAndResumes(t *testing.T) {
 		service.profiles[config.LocalPhotosProfile] = photo
 		expiry := time.Now().UTC().Add(time.Hour)
 		textGrant := store.ProcessingConsentGrantRequest{Principal: service.principal, Scope: service.scope, ProfileFingerprint: workerHash("text-profile"), DisclosureFingerprint: workerHash("text-disclosure"), InputClasses: []string{"query_text"}, ExpiresAt: &expiry}
-		_, err := fixture.catalog.GrantConsent(t.Context(), textGrant)
-		require.NoError(t, err)
+		mustConsent(t, fixture.catalog, textGrant)
 		setup := &LocalTextSetup{Service: service, Selected: config.LocalPhotosProfile, Startup: func(context.Context, bool, string) error { return nil }, PhotoTextConsent: func(ctx context.Context) (bool, *time.Time, error) {
 			authorization, err := fixture.catalog.AuthorizeProviderOperation(ctx, store.ProviderOperationAuthorizationRequest{Principal: textGrant.Principal, Scope: textGrant.Scope, ProfileFingerprint: textGrant.ProfileFingerprint, DisclosureFingerprint: textGrant.DisclosureFingerprint, InputClasses: textGrant.InputClasses})
 			if errors.Is(err, store.ErrProcessingConsentExpired) || errors.Is(err, store.ErrProcessingConsentRequired) {
@@ -1531,8 +1482,7 @@ func TestPhotoConsentInheritsTextExpiryAndResumes(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, eligible)
 		textGrant.ExpiresAt = nil
-		_, err = fixture.catalog.GrantConsent(t.Context(), textGrant)
-		require.NoError(t, err)
+		mustConsent(t, fixture.catalog, textGrant)
 		active, err = setup.InitializeInherited(t.Context(), true)
 		require.NoError(t, err)
 		require.True(t, active)

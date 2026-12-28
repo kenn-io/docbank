@@ -53,13 +53,14 @@ const (
 	DefaultSearchLimit = 20
 	MaxSearchLimit     = 100
 	timestampForm      = "2006-01-02T15:04:05.000000000Z"
+	phaseEmbedding     = "embedding"
 )
 
 var (
 	ErrForeignVault              = errors.New("processing source fence belongs to another vault")
 	ErrProfileNotConfigured      = errors.New("processing profile is not configured")
 	ErrNothingToMove             = errors.New(`nothing to move to the embedding server yet; turn on Search by meaning first`)
-	ErrSemanticUnavailable       = errors.New("semantic retrieval is not configured")
+	ErrSemanticUnavailable       = errors.New("search by meaning is off or not set up for this profile")
 	ErrSemanticNotReady          = fmt.Errorf("search by meaning isn't ready yet: %w", ErrSemanticUnavailable)
 	ErrPlanChanged               = errors.New("processing plan changed after preview")
 	ErrConsentRequired           = errors.New("processing consent is required")
@@ -106,10 +107,11 @@ func (err *PDFSourceIneligibleError) Error() string {
 func (err *PDFSourceIneligibleError) Unwrap() error { return ErrSourceIneligible }
 
 type ServiceConfig struct {
-	Catalog  *store.Store
-	Blobs    *blob.Store
-	Gate     processingOperationGate
-	Profiles map[string]ProfileConfig
+	MeaningOff bool
+	Catalog    *store.Store
+	Blobs      *blob.Store
+	Gate       processingOperationGate
+	Profiles   map[string]ProfileConfig
 	// RenditionRuntimes lets a daemon supervise the same provider registry the
 	// service populates. Embedded callers may leave it nil for a private registry.
 	RenditionRuntimes *RenditionRuntimeRegistry
@@ -158,6 +160,7 @@ func (profile configuredProfile) hasFaces() bool {
 }
 
 type Service struct {
+	meaningOff          bool
 	logger              *slog.Logger
 	building            atomic.Bool
 	navigationSlots     *semaphore.Weighted
@@ -497,7 +500,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 	maps.Copy(mediaOrigins, config.MediaOrigins)
 	mediaOriginProbes := make(map[string]MediaOriginProbe, len(config.MediaOriginProbes))
 	maps.Copy(mediaOriginProbes, config.MediaOriginProbes)
-	service := &Service{navigationSlots: semaphore.NewWeighted(2), textParser: newTextSectionParser,
+	service := &Service{meaningOff: config.MeaningOff, navigationSlots: semaphore.NewWeighted(2), textParser: newTextSectionParser,
 		catalog: config.Catalog, blobs: config.Blobs, gate: config.Gate, logger: config.Logger,
 		profiles:         make(map[string]configuredProfile, len(config.Profiles)),
 		startPhotoSetup:  config.StartPhotoSetup,
@@ -554,6 +557,11 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 	registeredRenditions := make(map[string]document.RenditionProvider)
 	registeredEmbeddings := make(map[string]document.EmbeddingProvider)
 	registeredEmbeddingBindings := make(map[embeddingRuntimeBinding]bool)
+	// Validate all profiles together without giving background workers disabled runtimes.
+	meaningRegistry := service.embeddings
+	if service.meaningOff {
+		meaningRegistry = NewEmbeddingRuntimeRegistry()
+	}
 	for name, supplied := range config.Profiles {
 		if err := validateProfileName(name); err != nil {
 			return nil, err
@@ -624,6 +632,10 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 					"another profile's provider for the same descriptor", name, descriptor.ID)
 			}
 		}
+		registry := meaningRegistry
+		if configured.hasFaces() {
+			registry = service.embeddings
+		}
 		for _, binding := range profile.Embeddings {
 			if binding.MediaFallbackBinding != "" {
 				if configured.mediaFallbackBindings == nil {
@@ -688,7 +700,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 			}
 			service.embeddings.profiles[configured.record.Fingerprint] = configured.record
 			if existing, exists := registeredEmbeddings[descriptor.Fingerprint]; !exists {
-				if err := service.embeddings.Register(descriptor.Fingerprint, runtime); err != nil {
+				if err := registry.Register(descriptor.Fingerprint, runtime); err != nil {
 					return nil, fmt.Errorf("processing profile %q embedding %q: %w", name, binding.Name, err)
 				}
 				registeredEmbeddings[descriptor.Fingerprint] = provider
@@ -704,7 +716,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 						"another profile's classifier for the same canonical binding", name, binding.Name)
 				}
 			} else {
-				if err := service.embeddings.RegisterBinding(configured.record.Fingerprint, binding.Name,
+				if err := registry.RegisterBinding(configured.record.Fingerprint, binding.Name,
 					descriptor.Fingerprint, runtime); err != nil {
 					return nil, fmt.Errorf("processing profile %q embedding %q: %w", name, binding.Name, err)
 				}
@@ -812,6 +824,10 @@ func (service *Service) Profiles() []ProfileSummary {
 		textSkipsPDFs := profile.portable.Rendition == nil || !profile.provider.Descriptor().Supports(
 			document.RenditionFormatCapability{MediaFamily: "pdf", MediaType: "application/pdf",
 				InputKind: document.RenditionInputOriginalFile})
+		if service.meaningOff {
+			profile.portable.Embeddings = nil
+			profile.mediaFallbackBindings = nil
+		}
 		var pdfSkippingBindings []string
 		bindings := make([]string, 0, len(profile.portable.Embeddings))
 		queryBindings := make([]string, 0, len(profile.portable.Embeddings))
@@ -1620,8 +1636,8 @@ func (service *Service) profileStatus(ctx context.Context, jobID, profileFingerp
 	}
 	embeddings = selectBindingJobs(jobID, selectedMediaJobs(profile, jobID, embeddings))
 	status := aggregateStatus(jobID, rendition, embeddings)
-	if status.State == "completed" && missingRequiredEmbedding(profile, embeddings) {
-		status.State, status.Phase = "partial", "embedding"
+	if status.State == "completed" && !service.meaningOff && missingRequiredEmbedding(profile, embeddings) {
+		status.State, status.Phase = "partial", phaseEmbedding
 	}
 	return status, nil
 }
@@ -1720,7 +1736,7 @@ func missingRequiredEmbedding(profile document.ProcessingProfileV1, embeddings [
 func aggregateStatus(jobID string, rendition *store.RenditionJob,
 	embeddings []store.EmbeddingJobStatus,
 ) Status {
-	status := Status{JobID: jobID, State: "completed", Phase: "embedding",
+	status := Status{JobID: jobID, State: "completed", Phase: phaseEmbedding,
 		EmbeddingJobIDs: make([]string, len(embeddings))}
 	if rendition != nil {
 		status.State, status.Phase, status.FailureCode = string(rendition.State),
@@ -1748,7 +1764,7 @@ func aggregateStatus(jobID string, rendition *store.RenditionJob,
 				state = statusPartial
 			}
 			if state == wanted {
-				status.State, status.Phase = state, "embedding"
+				status.State, status.Phase = state, phaseEmbedding
 				status.FailureCode = string(embedding.FailureCode)
 				return status
 			}
@@ -1756,13 +1772,13 @@ func aggregateStatus(jobID string, rendition *store.RenditionJob,
 	}
 	for _, embedding := range embeddings {
 		if embedding.State != statusCompleted && !embeddingJobSatisfied(embedding) {
-			status.State, status.Phase = embedding.State, "embedding"
+			status.State, status.Phase = embedding.State, phaseEmbedding
 			status.FailureCode = string(embedding.FailureCode)
 			return status
 		}
 	}
 	if len(embeddings) != 0 {
-		status.State, status.Phase, status.FailureCode = "completed", "embedding", ""
+		status.State, status.Phase, status.FailureCode = "completed", phaseEmbedding, ""
 	}
 	return status
 }
@@ -2122,7 +2138,7 @@ func (service *Service) prepareSearch(
 		Owner: "embedded-document-search", LeaseDuration: 5 * time.Minute,
 		MediaEvidence: service.mediaEvidence}
 	var authorization document.EmbeddingAuthorization
-	if len(profile.portable.Embeddings) != 0 {
+	if !service.meaningOff && len(profile.portable.Embeddings) != 0 {
 		selectedSemantic := request.MediaSources != nil && (mode == retrieval.ModeSemantic || mode == retrieval.ModeHybrid)
 		var (
 			binding    document.EmbeddingBindingV1
@@ -2199,7 +2215,10 @@ func (service *Service) prepareSearch(
 func (service *Service) runEmbeddings(ctx context.Context, version store.ContentVersion,
 	profile configuredProfile, principal, scope, consentSetGrantID string, onEnqueued func([]string), options processingRunOptions,
 ) ([]string, error) {
-	if len(profile.portable.Embeddings) == 0 {
+	if service.meaningOff && profile.portable.Rendition == nil {
+		return nil, ErrSemanticUnavailable
+	}
+	if service.meaningOff || len(profile.portable.Embeddings) == 0 {
 		return []string{}, nil
 	}
 	_, fingerprints, err := document.CanonicalProfile(profile.portable)

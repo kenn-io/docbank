@@ -19,6 +19,9 @@ type SimilarRequest struct {
 }
 
 func (service *Service) FindSimilar(ctx context.Context, request SimilarRequest) (retrieval.SimilarReport, error) {
+	if service.meaningOff {
+		return retrieval.SimilarReport{}, ErrSemanticUnavailable
+	}
 	profile, ids, err := service.profileFence(request.Selector.Profile, request.Fence)
 	if err != nil {
 		return retrieval.SimilarReport{}, err

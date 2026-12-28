@@ -348,7 +348,6 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 
 	configured := localmodels.HasTextEmbedding(processingProfiles)
 	choice, err := localmodels.ReadTextChoice(layout.Root)
-	startupChoice := choice
 	if err != nil {
 		if choice.Targets != nil {
 			return nil, fmt.Errorf("read embedding server selection: %w", err)
@@ -356,6 +355,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		logger.Warn("read local text selection; indexing remains inactive", "error", err)
 		choice = config.LocalTextConfig{}
 	}
+	startupChoice := choice
 	inherited, inheritedServer := false, false
 	if err == nil && choice.Profile == "" && choice.Targets == nil {
 		choice, err = localmodels.InheritedTextChoice(processingProfiles)
@@ -451,7 +451,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	processingProfiles[config.LocalFacesProfile] = faceProfile
 	var photoModels *localmodels.PhotoSetup
 	var photoEmbeddingWorker atomic.Pointer[processing.EmbeddingWorker]
-	if (inherited || len(selectedProfiles) > 0 || localmodels.HasTextEmbedding(processingProfiles)) && !localmodels.HasImageQueryBinding(processingProfiles) {
+	if !startupChoice.Off && (inherited || len(selectedProfiles) > 0 || localmodels.HasTextEmbedding(processingProfiles)) && !localmodels.HasImageQueryBinding(processingProfiles) {
 		photoProfile, err := localmodels.PhotoProfile()
 		if err != nil {
 			return nil, fmt.Errorf("configure local photos: %w", err)
@@ -478,6 +478,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	watchProfiles := watchProfileNames(cfg.Watches)
 	processingService, err := processing.NewService(sigCtx, processing.ServiceConfig{
 		Catalog: s, Blobs: blobs, Gate: operationGate, Logger: logger, Profiles: processingProfiles,
+		MeaningOff:        startupChoice.Off,
 		Clock:             ProcessingServiceClock,
 		WatchProfiles:     watchProfiles,
 		RenditionRuntimes: runtimeRegistry,
@@ -530,6 +531,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	localText := &processing.LocalTextSetup{Service: processingService, Selected: choice.Profile,
 		ActivityBegin: tracker.Begin, ActivityEnd: tracker.End,
 		Startup: localmodels.TextStartup(modelruntime.LocalEmbeddingOrigin, localmodels.StopOldEmbeddingServer),
+		Switch:  localmodels.TextSwitch(layout.Root, &restartPending, localmodels.SaveTextChoice),
 		Save:    localmodels.TextSaver(layout.Root, &restartPending, localmodels.SaveTextChoice, logger),
 		CheckLocal: func() error {
 			current, err := localmodels.ReadTextChoice(layout.Root)
@@ -903,7 +905,13 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			logger.Warn("telemetry heartbeat not started", "error", err)
 		}
 	}
-	if choice.Profile != "" {
+	if startupChoice.Off && choice.Profile != "" {
+		if err := jobSupervisor.StartWorker("embed:local-text", func(ctx context.Context) error {
+			return localText.Backfill(ctx, logger)
+		}); err != nil {
+			return nil, err
+		}
+	} else if choice.Profile != "" {
 		if choice.Profile == config.LocalTextProfile && choice.Targets == nil && !inheritedServer {
 			for _, profile := range processingService.Profiles() {
 				if profile.Name == config.LocalTextProfile {

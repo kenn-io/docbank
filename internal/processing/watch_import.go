@@ -56,7 +56,7 @@ func (service *Service) AdmitImportedRendition(ctx context.Context, node store.N
 // the separate watch embedding consent.
 func (service *Service) WatchEmbeddings(name string, watches []config.WatchConfig, coveredByLocalText bool) *LocalTextSetup {
 	profile := service.profiles[name]
-	if profile.portable.Rendition == nil || !slices.ContainsFunc(profile.portable.Embeddings, isChunkEmbedding) {
+	if service.meaningOff || profile.portable.Rendition == nil || !slices.ContainsFunc(profile.portable.Embeddings, isChunkEmbedding) {
 		return nil
 	}
 	routed := make(map[string]config.WatchConfig)

@@ -29,6 +29,9 @@ func (service *Service) searchPhotosWithAssetLookup(ctx context.Context, request
 	if request.Query.Mode == query.ModeLexical {
 		return result, nil
 	}
+	if service.meaningOff {
+		return fallback("provider_unavailable")
+	}
 	semanticText, scope, supported := photoSemanticScope(request.Query)
 	if !supported {
 		return fallback("unsupported_query")

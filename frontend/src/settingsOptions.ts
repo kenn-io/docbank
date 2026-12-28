@@ -31,6 +31,7 @@ export type SearchByMeaningSetup = {
   reading: boolean;
   readError: string;
   pending: boolean;
+  turningOff?: boolean;
   error: string;
   /** Files the last Turn on finished without converting. */
   skipped?: LocalTextSkipped[];
@@ -38,6 +39,9 @@ export type SearchByMeaningSetup = {
 
 /** Said beside every Turn on, since setup ends with a restart that other browsers notice. */
 export const setupRestarts = "Turning it on restarts Docbank";
+
+/** Said beside Turn off, for the same reason. */
+export const turnOffRestarts = "Turning it off restarts Docbank";
 
 /** The services a setup plan can send files or searches to, apart from Docbank's own server. */
 export function outsideServices(flow: ProcessingFlowHop[]): string[] {

@@ -653,7 +653,7 @@ func TestSearchAllLiveEmptyScope(t *testing.T) {
 					Gate: newTestOperationGate(), SpoolDirectory: t.TempDir(), Lifecycle: t.Context(),
 					Profiles: map[string]ProfileConfig{"current": {Profile: f.profile, RenditionProvider: newWorkerProvider(t)}}})
 				report, err := service.Search(t.Context(), SearchRequest{Profile: "current", Query: "synthetic", Mode: "semantic", AllLive: &store.SearchOptions{}})
-				require.ErrorContains(t, err, "semantic retrieval is not configured")
+				require.ErrorContains(t, err, "search by meaning is off or not set up for this profile")
 				assert.Equal(t, retrieval.Report{}, report)
 				for _, mode := range []retrieval.Mode{retrieval.ModeLexical, retrieval.ModeAuto} {
 					t.Run(string(mode), func(t *testing.T) {

@@ -701,7 +701,7 @@ func TestProcessingServiceRejectsRevokedRenditionWaiter(t *testing.T) {
 
 func TestEmbeddingOnlyConsentPreconditions(t *testing.T) {
 	t.Parallel()
-	for _, phase := range []string{"missing", "revoked", "expired-before", "expired-during", "allowed", "provider-authorization", "optional-provider-authorization"} {
+	for _, phase := range []string{"off", "missing", "revoked", "expired-before", "expired-during", "allowed", "provider-authorization", "optional-provider-authorization"} {
 		t.Run(phase, func(t *testing.T) {
 			t.Parallel()
 			// Consent expiry is measured on the bubble's clock.
@@ -725,10 +725,26 @@ func TestEmbeddingOnlyConsentPreconditions(t *testing.T) {
 					configured.EmbeddingClassifiers = map[string]func(error) (EmbeddingProviderFailure, time.Duration){original.BindingID: func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 }}
 					config.Profiles["direct"] = configured
 				}
+				config.MeaningOff = phase == "off"
 				service := mustService(t, config)
 				version := mustVersion(t, fixture.catalog, original.ContentVersionID)
 				selector := Selector{NodeID: version.NodeID, ContentVersionID: version.ID, Profile: "direct"}
 				plan := mustPlan(t, service, selector)
+				if phase == "off" {
+					mustServiceConsent(t, service, ConsentGrantRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
+					node := storeFile(t, fixture.catalog, fixture.blobs, "new.png", mediatest.PNG(2, 2, color.White), "image/png")
+					lane := &LocalTextSetup{Service: service, Selected: selector.Profile}
+					pending, err := lane.Pending(t.Context())
+					require.NoError(t, err)
+					require.False(t, pending)
+					_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+					require.ErrorIs(t, err, ErrSemanticUnavailable)
+					service.Stop()
+					config.MeaningOff = false
+					lane = &LocalTextSetup{Service: mustService(t, config), Selected: selector.Profile}
+					require.Contains(t, mustTargets(t, lane, 10), store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name})
+					return
+				}
 				if phase != "missing" {
 					var expiry *time.Time
 					if phase == "expired-before" || phase == "expired-during" {
