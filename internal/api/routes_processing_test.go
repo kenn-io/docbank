@@ -2101,6 +2101,7 @@ func TestResolveRenditions(t *testing.T) {
 
 type uncertainUploadProvider struct {
 	document.RenditionProvider
+
 	calls    atomic.Int32
 	firstErr error
 	uploads  chan chan struct{}
