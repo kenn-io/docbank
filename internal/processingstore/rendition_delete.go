@@ -59,7 +59,10 @@ func (s *Processing) DeleteRenditionAuthorityForVersionsTx(
 			return fmt.Errorf("deleting rendition job waiters for content version %s: %w", versionID, err)
 		}
 	}
-	return s.reconcileRenditionJobsAfterWaiterDeletionTx(ctx, tx, corestore.NowRFC3339(), nil)
+	if err := s.reconcileRenditionJobsAfterWaiterDeletionTx(ctx, tx, corestore.NowRFC3339(), nil); err != nil {
+		return err
+	}
+	return s.DeleteOrphanedAmbiguousJobsTx(ctx, tx, versionIDs)
 }
 
 // deleteEmbeddingAuthorityForVersionsTx removes dependent derivative
@@ -308,6 +311,31 @@ func (s *Processing) reconcileRenditionJobsAfterWaiterDeletionTx(
 			SELECT 1 FROM rendition_job_waiters w WHERE w.job_id=rendition_jobs.job_id
 		  )`, jobIDs == nil, string(encoded)); err != nil {
 		return fmt.Errorf("deleting orphaned rendition jobs: %w", err)
+	}
+	return nil
+}
+
+// DeleteOrphanedAmbiguousJobsTx keeps retries blocked while any surviving version uses the source.
+// GC passes an empty list to clean up orphans left by earlier releases.
+func (s *Processing) DeleteOrphanedAmbiguousJobsTx(ctx context.Context, tx *sql.Tx, deleting []string) error {
+	encoded, err := json.Marshal(deleting)
+	if err != nil {
+		return err
+	}
+	d := corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}
+	orphan := `state='operator_required' AND NOT EXISTS (
+		SELECT 1 FROM content_versions v WHERE v.blob_hash=rendition_jobs.source_sha256
+		AND v.version_id NOT IN (SELECT value FROM ` + d.ArrayValues("$1") + `)
+	)`
+	for _, kind := range []string{"build", "generation"} {
+		rootID := corestore.StoredStringSQL(d.Postgres, "'rendition_job_"+kind+"_' || job_id")
+		if _, err := tx.ExecContext(ctx, `DELETE FROM current_rendition_roots WHERE root_id IN (
+			SELECT `+rootID+` FROM rendition_jobs WHERE `+orphan+`)`, string(encoded)); err != nil {
+			return fmt.Errorf("deleting orphaned ambiguous rendition roots: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM rendition_jobs WHERE `+orphan, string(encoded)); err != nil {
+		return fmt.Errorf("deleting orphaned ambiguous rendition jobs: %w", err)
 	}
 	return nil
 }

@@ -233,6 +233,8 @@ type RenditionJobRequest struct {
 	Authorization          ProviderOperationAuthorizationRequest
 	// ExplicitStart marks a person's request, including text search setup.
 	ExplicitStart bool
+	// RetryUnknownOutcome allows a person to retry an upload whose outcome is unknown.
+	RetryUnknownOutcome bool
 }
 
 // RenditionJob is sanitized durable status for one shared immutable build.

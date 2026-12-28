@@ -461,11 +461,49 @@ func TestPruneSelectedWaiterReleasesRootsWhenOnlyRejectedWaitersRemain(t *testin
 	storetest.ExportMetadata(t, s)
 }
 
-func TestPruneSoleWaiterKeepsAmbiguousJobSourceOutOfGC(t *testing.T) {
+func TestPruneAmbiguousJobSourceStats(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		shared     int
+		releasable int
+		bytes      int64
+	}{
+		{"last source", 0, 1, 20},
+		{"shared source", 1, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := storetest.New(t)
+			ctx := t.Context()
+			file := storetest.MustFile(t, s, s.RootID(), "source.pdf", storetest.CatalogSourceHash, 20, "application/pdf")
+			if tc.shared > 0 {
+				storetest.MustFile(t, s, s.RootID(), "copy.pdf", storetest.CatalogSourceHash, 20, "application/pdf")
+			}
+			request := storetest.RenditionJobTestRequest(file.CurrentVersionID, storetest.CatalogProcessingProfile(t, false))
+			job, waiter := storetest.QueueRendition(t, s, request)
+			claim, now := storetest.ClaimRendition(t, s, job.ID, "worker:prune-stats")
+			storetest.BeginRendition(t, s, claim, waiter.ID, request, now)
+			require.NoError(t, s.MarkRenditionJobOperatorRequired(ctx, claim, now.Add(2*time.Second)))
+
+			node, _ := storetest.MustReplace(t, s, file.ID, file.Revision, storetest.TestSHA256([]byte("replacement")), 11, "application/pdf")
+			selector := store.VersionPruneSelector{VersionIDs: []string{file.CurrentVersionID}}
+			for _, run := range []bool{false, true} {
+				result, err := s.PruneContentVersions(ctx, node.ID, node.Revision, selector, run)
+				require.NoError(t, err)
+				assert.Equal(t, tc.shared, result.SharedBlobs, "run=%t", run)
+				assert.Equal(t, tc.releasable, result.ReleasableBlobs, "run=%t", run)
+				assert.Equal(t, tc.bytes, result.ReleasableBytes, "run=%t", run)
+			}
+		})
+	}
+}
+
+func TestPruneSoleWaiterKeepsAmbiguousJobUntilLastSourceIsPruned(t *testing.T) {
 	t.Parallel()
 	s := storetest.New(t)
 	ctx := t.Context()
 	created := storetest.MustFile(t, s, s.RootID(), "single-waiter-source.pdf", storetest.CatalogSourceHash, 20, "application/pdf")
+	other := storetest.MustFile(t, s, s.RootID(), "shared.pdf", storetest.CatalogSourceHash, 20, "application/pdf")
 	profile := storetest.CatalogProcessingProfile(t, false)
 	request := storetest.RenditionJobTestRequest(created.CurrentVersionID, profile)
 	job, waiter := storetest.QueueRendition(t, s, request)
@@ -478,7 +516,7 @@ func TestPruneSoleWaiterKeepsAmbiguousJobSourceOutOfGC(t *testing.T) {
 		store.VersionPruneSelector{VersionIDs: []string{created.CurrentVersionID}}, true)
 	require.NoError(t, err)
 	assert.Equal(t, 1, receipt.SharedBlobs,
-		"the job still pins the pruned version's bytes, so prune must not call them releasable")
+		"another version still uses the source")
 	assert.Zero(t, receipt.ReleasableBlobs)
 	assert.Zero(t, receipt.ReleasableBytes)
 	current, err := s.RenditionJobByID(ctx, job.ID)
@@ -518,6 +556,12 @@ func TestPruneSoleWaiterKeepsAmbiguousJobSourceOutOfGC(t *testing.T) {
 	_, _, err = restored.EnqueueRenditionJob(ctx, retryRequest)
 	require.ErrorIs(t, err, processingstore.ErrRenditionJobOperatorRequired,
 		"metadata restore must not join or restart a zero-waiter ambiguity fence")
+
+	replacement, _ := storetest.MustReplace(t, s, other.ID, other.Revision, storetest.TestSHA256([]byte("other replacement")), 21, "application/pdf")
+	_, err = s.PruneContentVersions(ctx, other.ID, replacement.Revision, store.VersionPruneSelector{VersionIDs: []string{other.CurrentVersionID}}, true)
+	require.NoError(t, err)
+	_, err = s.RenditionJobByID(ctx, job.ID)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestPruneSoleWaiterKeepsRetriedProviderResumeFence(t *testing.T) {
@@ -555,6 +599,8 @@ func TestPruneSoleWaiterKeepsRetriedProviderResumeFence(t *testing.T) {
 
 	retryRequest := storetest.RenditionJobTestRequest(versions[1], profile)
 	retryRequest.Authorization.Principal = "operator:retry-after-prune"
+	retryRequest.ExplicitStart = true
+	retryRequest.RetryUnknownOutcome = true
 	storetest.GrantRenditionJobConsent(t, s, retryRequest)
 	_, _, err = s.EnqueueRenditionJob(ctx, retryRequest)
 	require.ErrorIs(t, err, processingstore.ErrRenditionJobOperatorRequired,

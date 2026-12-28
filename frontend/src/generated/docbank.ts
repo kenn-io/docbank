@@ -9423,6 +9423,8 @@ export interface StartProcessingRequest {
   pdf_password?: string;
   /** @pattern ^[0-9a-f]{64}$ */
   plan_fingerprint: string;
+  /** A person asks to upload again if an earlier upload's outcome is unknown. The provider may process the file twice. */
+  retry_unknown_outcome?: boolean;
   selector: ProcessingSelector;
 }
 
