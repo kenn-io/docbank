@@ -390,9 +390,9 @@ review.
 
 In document text, Docbank reads dates such as `2024-03-03`, `March 3, 2024`,
 `3 March 2024`, and `3rd Mar. 2024`. A numeric date such as `3/4/2024` needs
-review unless you set `numeric_date_order`. In a document with more than 128
-dates, such as a bank statement, unlabeled dates that start with the day, or
-have `3rd` or `Mar.`, are left out.
+review unless you set `numeric_date_order`. If a document would have more than
+256 dates, such as a long bank statement, unlabeled dates that start with the
+day, or have `3rd` or `Mar.`, are left out.
 
 Reports ignore file modification dates. When an import or recorded date puts
 matching documents outside a term's date range, the CLI and web app show a
