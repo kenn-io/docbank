@@ -67,7 +67,7 @@ jobs:
           trap 'docker rm -f docbank-smoke >/dev/null 2>&1 || true' EXIT
           kit-retry 3 5 docker build --build-arg VERSION=dev -t docbank:smoke .
           docker run --rm docbank:smoke version
-          test "$(docker run --rm --entrypoint id docbank:smoke -u)" = 1000
+          test "$(docker image inspect docbank:smoke --format '{{.Config.User}}')" = 1000:1000
           if timeout --kill-after=5s 30s docker run --rm --name docbank-smoke docbank:smoke > startup.log 2>&1; then
             echo 'A network daemon without an explicit key must refuse startup' >&2
             exit 1
@@ -120,15 +120,12 @@ jobs:
           test "$(status -H 'Host: unconfigured.example' -H "Authorization: Bearer $key")" = 403
       - name: Readiness fails without a daemon
         run: |
-          docker run --rm --entrypoint sh docbank:smoke -c '
-            ! docbank daemon status --ready || exit 1
-            for record in /data/daemon.*.json; do
-              test ! -e "$record" || exit 1
-            done
-            for exe in /proc/[0-9]*/exe; do
-              test "$(readlink "$exe")" != /usr/local/bin/docbank || exit 1
-            done
-          '
+          trap 'docker rm -f docbank-idle >/dev/null 2>&1 || true' EXIT
+          status=0
+          docker run --name docbank-idle docbank:smoke daemon status --ready || status=$?
+          test "$status" = 1
+          # The probe must not start a daemon, which would write to the vault.
+          test "$(docker cp docbank-idle:/data - | tar -t)" = data/
 
       - name: Run the Compose example
         run: |
@@ -141,6 +138,13 @@ jobs:
             docker compose --profile proxy down -v || true
           }
           trap cleanup EXIT
+          curl_image=curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
+          # The Docbank image has no shell or coreutils, so run file checks as its
+          # user from a second container that shares its volumes.
+          tool() {
+            docker run --rm --network none --user 1000:1000 --entrypoint "$1" \
+              --volumes-from "$(docker compose ps -q docbank)" "$curl_image" "${@:2}"
+          }
           mkdir -p "$inbox"
           chmod 0755 "$inbox"
           printf 'synthetic inbox document\n' > "$inbox/example.txt"
@@ -165,13 +169,13 @@ jobs:
           test "$found" = 1
           docker compose exec -T docbank docbank document cat /Inbox/example.txt > "$RUNNER_TEMP/imported.txt"
           cmp "$inbox/example.txt" "$RUNNER_TEMP/imported.txt"
-          if docker compose exec -T docbank sh -c 'touch /inbox/x' 2> "$RUNNER_TEMP/inbox-error"; then
+          if tool touch /inbox/x 2> "$RUNNER_TEMP/inbox-error"; then
             echo 'Inbox was writable' >&2
             exit 1
           fi
           grep -i 'read-only file system' "$RUNNER_TEMP/inbox-error"
           status() {
-            docker run --rm --network "container:$(docker compose ps -q docbank)" curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c \
+            docker run --rm --network "container:$(docker compose ps -q docbank)" "$curl_image" \
               -s -o /dev/null -w '%{http_code}' "$@" http://127.0.0.1:8485/api/v1/info
           }
           test "$(status -H 'Host: docbank.localhost' -H "Authorization: Bearer $key")" = 200
@@ -179,8 +183,10 @@ jobs:
           # workflowretry: allow Wait for the local HTTPS proxy.
           test "$(curl -k --retry 30 --retry-delay 1 --retry-connrefused --fail --connect-to "docbank.localhost:443:127.0.0.1:$proxy_port" \
             -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" https://docbank.localhost/api/v1/info)" = 200
-          docker compose exec -T docbank sed -i 's/docbank.localhost/docbank2.localhost/' /data/config.toml
-          docker compose exec -T docbank touch /var/lib/docbank-locks/.persist-check
+          docker compose cp docbank:/data/config.toml "$RUNNER_TEMP/live-config.toml"
+          sed -i 's/docbank.localhost/docbank2.localhost/' "$RUNNER_TEMP/live-config.toml"
+          docker compose cp -a "$RUNNER_TEMP/live-config.toml" docbank:/data/config.toml
+          tool touch /var/lib/docbank-locks/.persist-check
           docker compose exec -T docbank docbank document list /Inbox > "$RUNNER_TEMP/list-before"
           docker compose --profile proxy down
           docker compose --profile proxy up -d --force-recreate
@@ -195,5 +201,5 @@ jobs:
           done
           test "$ready" = 1
           cmp "$RUNNER_TEMP/list-before" "$RUNNER_TEMP/list-after"
-          docker compose exec -T docbank test -f /var/lib/docbank-locks/.persist-check
-          docker compose exec -T docbank grep -F 'docbank2.localhost' /data/config.toml
+          tool test -f /var/lib/docbank-locks/.persist-check
+          tool grep -F 'docbank2.localhost' /data/config.toml

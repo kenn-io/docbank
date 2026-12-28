@@ -2608,7 +2608,7 @@ uses the internal import/export entry points described above.
 For PostgreSQL tests, start a disposable server, never an operator database:
 
 ```sh
-docker run --detach --rm --name docbank-pg-test \
+docker run --detach --rm --user postgres --name docbank-pg-test \
   --publish 127.0.0.1:15432:5432 \
   --tmpfs /pgdata --env PGDATA=/pgdata/data \
   --env POSTGRES_USER=docbank_test \
@@ -2735,6 +2735,10 @@ each on a native Linux runner. The pipeline sets `VERSION`, `OCI_VERSION`,
 `<arch>.oci.tar` in that directory. Keep those target names, variables, and
 file names stable, and keep the binary's version string the same as in the
 native archives.
+
+The final stage is distroless: it has no shell, so create files and directories
+in the build stage and copy them in. The default target is the stock image. The
+`compose` target adds the first `config.toml` for `deploy/compose`.
 
 To export both archives locally, use a builder that can write OCI archives for
 both architectures, such as a `docker-container` builder:

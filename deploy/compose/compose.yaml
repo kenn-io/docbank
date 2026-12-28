@@ -1,16 +1,15 @@
 services:
   docbank:
-    build: ../..
+    build:
+      context: ../..
+      target: compose
     restart: unless-stopped
-    entrypoint: [sh, -c, 'set -e; test -f /data/config.toml || cp /seed/config.toml /data/config.toml; exec docbank "$$@"', docbank]
-    command: [daemon, run]
     environment:
       DOCBANK_API_KEY_FILE: /run/secrets/api-key
     secrets: [api-key]
     volumes:
       - data:/data
       - locks:/var/lib/docbank-locks
-      - ./config.toml:/seed/config.toml:ro
       - type: bind
         source: ${DOCBANK_INBOX:?Set DOCBANK_INBOX in .env}
         target: /inbox
@@ -19,10 +18,24 @@ services:
           create_host_path: false
     networks: [private]
 
+  # Caddy used to run as root. This gives the certificates it saved then to the
+  # user it runs as now, and exits.
+  proxy-data-owner:
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+    profiles: [proxy]
+    network_mode: none
+    command: [chown, -R, '1000:1000', /data]
+    volumes:
+      - caddy_data:/data
+
   proxy:
     restart: unless-stopped
     image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+    user: 1000:1000
     profiles: [proxy]
+    depends_on:
+      proxy-data-owner:
+        condition: service_completed_successfully
     ports: ['${DOCBANK_HTTPS_PORT:-443}:443']
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
