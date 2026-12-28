@@ -27,6 +27,9 @@ beforeEach(() => {
     },
   );
   vi.stubGlobal("fetch", () => new Promise(() => {}));
+  // jsdom has no animations, which the cluster group uses to move its markers.
+  Object.assign(Element.prototype, { animate: vi.fn(), getAnimations: () => [] });
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
 });
 afterEach(() => {
   cleanup();
@@ -125,4 +128,20 @@ it("lists photos that arrive while the map is hidden", async () => {
   expect(props.onvisible).toHaveBeenLastCalledWith(photos.slice(0, 2));
   await view.rerender({ ...props, items: photos, appendedFrom: photos.slice(0, 2) });
   expect(props.onvisible).toHaveBeenLastCalledWith(photos);
+});
+it.each(["Enter", " "])("opens a cluster with the %j key", async (key) => {
+  const nearby = [
+    { ...mapPhoto(1), latitude: 40.7, longitude: -74 },
+    { ...mapPhoto(2), latitude: 40.701, longitude: -74.001 },
+    { ...mapPhoto(3), latitude: 34, longitude: -118 },
+  ];
+  const { view } = setup(nearby);
+  const cluster = await vi.waitFor(() => {
+    const element = view.container.querySelector(".photo-map-cluster");
+    expect(element).not.toBeNull();
+    return element!;
+  });
+  const before = map.getZoom();
+  cluster.dispatchEvent(new KeyboardEvent("keypress", { key, bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(map.getZoom()).toBeGreaterThan(before));
 });

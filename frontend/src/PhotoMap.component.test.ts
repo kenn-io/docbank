@@ -85,11 +85,14 @@ vi.mock("leaflet", () => ({
     map: mocks.makeMap,
     marker: mocks.marker,
     TileLayer: { extend: mocks.extend },
-    markerClusterGroup: () => mocks.cluster,
     divIcon: vi.fn(),
   },
 }));
-vi.mock("leaflet.markercluster", () => ({}));
+vi.mock("leaflet.markercluster", () => ({
+  MarkerClusterGroup: vi.fn(function () {
+    return mocks.cluster;
+  }),
+}));
 import type { PhotoMapRow } from "./generated/docbank.js";
 import PhotoMap from "./PhotoMap.svelte";
 import PhotosWorkspace from "./PhotosWorkspace.svelte";

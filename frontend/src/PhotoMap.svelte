@@ -2,8 +2,7 @@
   import { onMount, untrack } from "svelte";
   import L from "leaflet";
   import "leaflet/dist/leaflet.css";
-  import "leaflet.markercluster";
-  import "leaflet.markercluster/dist/MarkerCluster.css";
+  import { MarkerClusterGroup as ClusterGroup } from "leaflet.markercluster";
   import { type MapTiles } from "./photoMap.js";
   import { APIError, sessionResponse } from "./api-transport.js";
   import type { PhotoMapRow } from "./generated/docbank.js";
@@ -31,6 +30,8 @@
   } = $props();
   let container: HTMLDivElement;
   let map: L.Map | undefined;
+  // The package only has types for Leaflet 2. @types/leaflet.markercluster has those for 1.9.
+  const MarkerClusterGroup = ClusterGroup as unknown as typeof L.MarkerClusterGroup;
   let cluster: L.MarkerClusterGroup | undefined;
   let frame: number | undefined;
   let tileError = $state(false);
@@ -280,7 +281,7 @@
         clearTile(event);
       })
       .addTo(map);
-    cluster = L.markerClusterGroup({
+    cluster = new MarkerClusterGroup({
       showCoverageOnHover: false,
       iconCreateFunction: (group) =>
         L.divIcon({
@@ -295,8 +296,9 @@
         event.originalEvent instanceof KeyboardEvent &&
         event.originalEvent.key === " "
       ) {
-        event.originalEvent.preventDefault();
+        // The group ignores a click whose key press is already prevented.
         cluster?.fire("click", event);
+        event.originalEvent.preventDefault();
       }
     });
     cluster.addTo(map);
