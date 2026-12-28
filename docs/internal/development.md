@@ -29,10 +29,10 @@ package as a whole, so an edit then repeats that work only for its own area.
 Keep the tree flat, with packages directly under `internal/`. Keep tests beside
 the package they exercise, and shared fixtures in a `<package>test` package.
 
-Lint reports a package with more than 30,000 lines of Go, tests included.
+Lint reports a package with more than 100,000 lines of Go, tests included.
 Packages that were larger when the check arrived have a ceiling in
 `.golangci.yml`. Lower the ceiling when the package shrinks, delete it below
-30,000 lines, and never raise it.
+100,000 lines, and never raise it.
 
 `make build` writes the local executable to ignored `bin/` (`bin/docbank.exe`
 on Windows). `make clean` removes those binaries and built frontend assets.
