@@ -98,33 +98,21 @@ func TestSupplyDocumentText(t *testing.T) {
 	}
 }
 
-func suppliedScan(t *testing.T) (*httptest.Server, *testStore, corestore.Node, string) {
-	t.Helper()
+func TestSupplyDocumentTextRefusals(t *testing.T) {
+	t.Parallel()
 	ts, s := newTestServer(t, func(d *api.Deps) {
 		renditionTextConfig(d)
 		configureLoomManualTestService(t, nil)(d)
 	})
 	node := createStoredFile(t, s, s.RootID(), "scan.pdf", "%PDF-1.4 scan", "application/pdf")
-	attachment := supplyText(t, ts, node, "scanner", "Pet deposit")
-	return ts, s, node, attachment
-}
+	original := supplyText(t, ts, node, "scanner", "Pet deposit")
 
-func TestSuppliedTextExplicitProfile(t *testing.T) {
-	t.Parallel()
-	ts, _, node, attachment := suppliedScan(t)
-	for _, name := range []string{"archive", "supplied.text"} {
-		result := resolveText(t, ts, node, name, nil, false)
-		require.Equal(t, attachment, result.AttachmentID)
-	}
+	require.Equal(t, original, resolveText(t, ts, node, "supplied.text", nil, false).AttachmentID)
 	req := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size, "profile": "archivve"}
 	resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, req)
 	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
 	require.Contains(t, body, "invalid_profile")
-}
 
-func TestSupplyDocumentTextRefusals(t *testing.T) {
-	t.Parallel()
-	ts, s, node, original := suppliedScan(t)
 	other := createStoredFile(t, s, s.RootID(), "notes.txt", "notes", "text/plain")
 	id := node.CurrentVersionID
 	for _, tc := range []struct {

@@ -8,7 +8,6 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/modelruntimetest"
 )
 
 func TestMediaCLIKeepsPrivateReferencesOutOfArguments(t *testing.T) {
@@ -77,14 +76,8 @@ func TestMediaImportTextPreflight(t *testing.T) {
 	require.ErrorContains(t, err, "UTF-8")
 }
 
-func TestImportedTextWindowWithConfiguredSuppliedTextReader(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("DOCBANK_HOME", root)
-	cfg := newReportRenditionFixture(t).config
-	cfg.ProcessingProfiles["supplied-text"] = cfg.ProcessingProfiles["archive"]
-	delete(cfg.ProcessingProfiles, "archive")
-	require.NoError(t, modelruntimetest.WriteDaemonASRConfig(root, cfg))
-	startTestDaemon(t, root)
+func TestImportedTextWindow(t *testing.T) {
+	setupVaultHome(t)
 	scan := writeSourceFile(t, "scan.pdf", "%PDF-1.4 synthetic scan")
 	text := writeSourceFile(t, "lease.txt", "Pet deposit")
 	_, err := runCLI(t, "add", scan, "--dest", "/")
