@@ -93,6 +93,7 @@ func TestProcessingCLIOfficeReferenceChoice(t *testing.T) {
 			assert.NoError(t, json.UnmarshalRead(r.Body, &request))
 			assert.True(t, request.AllowOfficeExternalReferences)
 			assert.True(t, request.Consent)
+			assert.True(t, request.RetryUnknownOutcome)
 			w.Header().Set("Content-Type", "application/x-ndjson")
 			job := api.ProcessingJob{ID: fingerprint, ProfileFingerprint: fingerprint, ContentVersionID: processingTestVersionID, EmbeddingJobIDs: []string{}}
 			assert.NoError(t, json.MarshalWrite(w, api.ProcessingJobEvent{Sequence: 1, Type: "job", Job: &job}))

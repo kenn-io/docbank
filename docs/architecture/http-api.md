@@ -370,11 +370,11 @@ inspection against the queued job's checksum. Later runs still require their
 own approval. Provider consent alone leaves this check in place.
 
 If Docbank can't tell whether the provider accepted an earlier upload and has
-no saved provider task, starting the plan uploads the file again only when the
-request sets `consent` or `retry_unknown_outcome` to `true`. Set
-`retry_unknown_outcome` only when a person asks to upload again; it grants no
-consent. The provider may process the file twice. Without either field, or if
-a provider task was saved, the start fails with `rendition_operator_required`.
+no saved provider task, set `retry_unknown_outcome` to `true` only when a person
+asks to upload again. The provider may process the file twice. This field
+doesn't grant consent, and `consent` alone never retries the upload.
+Without `retry_unknown_outcome`, or if a provider task was saved, the start
+fails with `rendition_operator_required`.
 
 For locked PDFs, the built-in PDF text extractor, Docling, and Mistral start a job that ends `failed` with `failure_code=pdf_password_required` when no configured password opens the PDF. A start request may include `pdf_password` for that run; an incorrect password returns 422 `pdf_password_incorrect` before consent or a job is created. With a conversion worker profile, a job ends `failed` with `failure_code=provider_task_failed` when the worker accepted the file and then reported a retryable failure. The worker keeps the input, and starting the plan again resubmits it under the same request key; see [Recover a failed conversion](../usage/conversion-worker.md#recover-a-failed-conversion).
 If the daemon refuses the configured password file, planning or starting

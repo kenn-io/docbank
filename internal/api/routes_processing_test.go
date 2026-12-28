@@ -2144,6 +2144,8 @@ func TestStartResubmitsUnknownUploadOnlyWhenAsked(t *testing.T) {
 		return body
 	}
 	require.Contains(t, start(http.StatusOK), "rendition_operator_required")
+	require.Contains(t, start(http.StatusConflict), "rendition_operator_required")
+	require.Equal(t, int32(1), provider.calls.Load())
 	// MCP's start_processing relies on the saved grant and sends no consent.
 	request.Consent = false
 	require.Contains(t, start(http.StatusConflict), "rendition_operator_required")

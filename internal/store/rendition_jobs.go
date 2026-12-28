@@ -749,17 +749,9 @@ func (s *Store) ExpireInterruptedRenditionLeases(ctx context.Context, at time.Ti
 			now, RenditionProviderAttemptLimit, document.MistralOCRProviderID, document.DoclingProviderID, document.PDFPagesProviderID, document.ImageUnderstandingProviderID); err != nil {
 			return fmt.Errorf("requeueing interrupted provider calls: %w", err)
 		}
-		return s.expireRunningRenditionsTx(ctx, tx, now)
-	})
-}
-
-// expireRunningRenditionsTx also removes jobs that earlier releases kept after
-// deleting their last source, before anyone can preview GC.
-func (s *Store) expireRunningRenditionsTx(ctx context.Context, tx *sql.Tx, now string) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET lease_expires_at=$1 WHERE state='running'`, now); err != nil {
+		_, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET lease_expires_at=$1 WHERE state='running'`, now)
 		return err
-	}
-	return s.deleteOrphanedAmbiguousJobsTx(ctx, tx)
+	})
 }
 
 // ClaimRenditionJob claims or reclaims one exact job. An expired provider

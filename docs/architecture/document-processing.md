@@ -256,8 +256,9 @@ If Docbank can't tell whether the provider accepted an upload and has no
 saved task, only a person can start another upload: select **Extract text** or
 **Transcribe**, or run `docbank processing build` on the file with `--profile`,
 `--plan-fingerprint` from `docbank processing plan`, and `--consent`. The
-provider may process the file twice. API clients must set `consent` or
-`retry_unknown_outcome` to `true`; MCP `start_processing` sets neither.
+provider may process the file twice. API clients must set
+`retry_unknown_outcome` to `true`. Consent alone never retries the upload.
+MCP `start_processing` doesn't request retries.
 At startup, the daemon expires
 all leftover leases so these checks run at once. It never queues an audio or
 video job for another upload there. A late or stale worker cannot publish

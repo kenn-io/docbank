@@ -239,7 +239,7 @@ func runProcessingBuild(cmd *cobra.Command, c *daemonconn.Connection, rawSelecto
 	}
 	stream, err := c.StartProcessingStream(cmd.Context(), api.StartProcessingRequest{
 		AllowOfficeExternalReferences: allowOfficeReferences,
-		Selector:                      selector, PlanFingerprint: fingerprint, Consent: true,
+		Selector:                      selector, PlanFingerprint: fingerprint, Consent: true, RetryUnknownOutcome: true,
 	}, plan.ProfileFingerprint)
 	if err != nil {
 		return err

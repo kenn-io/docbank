@@ -265,7 +265,7 @@ func (s *Store) PurgeDerivatives(
 		asOf := nowRFC3339()
 		var result sql.Result
 		if collectGarbage {
-			if err := s.deleteOrphanedAmbiguousJobsTx(ctx, tx); err != nil {
+			if err := s.deleteOrphanedAmbiguousJobsTx(ctx, tx, []string{}); err != nil {
 				return err
 			}
 			result, err = tx.ExecContext(ctx, `

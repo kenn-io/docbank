@@ -701,9 +701,6 @@ func (s *Store) trashEmpty(
 		if err != nil {
 			return fmt.Errorf("emptying trash: %w", err)
 		}
-		if err := s.deleteOrphanedAmbiguousJobsTx(ctx, tx); err != nil {
-			return err
-		}
 		for _, asset := range pairedAssets {
 			if err := s.refreshPhotoAssetWorkTx(ctx, tx, asset); err != nil {
 				return err
