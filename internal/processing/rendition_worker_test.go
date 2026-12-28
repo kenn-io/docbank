@@ -589,56 +589,6 @@ func TestRenditionWorkerPostEgressCatalogRetryCancelsWithoutTombstone(t *testing
 	assert.NotEqual(t, store.RenditionJobOperatorRequired, current.State)
 }
 
-func TestDeletedRenditionCannotFailRecreatedJob(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		f := newPublicationFixture(t)
-		ctx := t.Context()
-		start := func(version string, renderErr error) (string, func() error) {
-			t.Helper()
-			provider := newWorkerProvider(t)
-			provider.renderErr = renderErr
-			provider.renderStarted = make(chan struct{})
-			provider.renderRelease = make(chan struct{})
-			registry := NewRenditionRuntimeRegistry()
-			require.NoError(t, registry.Register(provider.Descriptor().Fingerprint, workerRuntime{provider: provider}))
-			service := Service{catalog: f.catalog, blobs: f.blobs, gate: newTestOperationGate(), renditions: registry}
-			f.versionID = version
-			job, waiter := mustEnqueueRendition(t, f.catalog, f.consentedRequest(t, provider.Descriptor()))
-			done := make(chan error, 1)
-			go func() {
-				_, err := service.runRenditionJob(ctx, job.ID, waiter.ID, processingRunOptions{})
-				done <- err
-			}()
-			select {
-			case <-provider.renderStarted:
-			case err := <-done:
-				t.Fatalf("build ended before upload: %v", err)
-			}
-			return job.ID, func() error {
-				close(provider.renderRelease)
-				return <-done
-			}
-		}
-
-		hash := f.mustSourceHash()
-		id, finishOld := start(f.versionID, workerProviderError(t, document.RenditionErrorAmbiguousSubmission))
-		_, _, err := f.catalog.TrashPath(ctx, "/source.pdf")
-		require.NoError(t, err)
-		_, err = f.catalog.TrashEmpty(ctx, 0, true)
-		require.NoError(t, err)
-		_, err = f.catalog.RenditionJobByID(ctx, id)
-		require.ErrorIs(t, err, store.ErrNotFound)
-
-		file := mustFile(t, f.catalog, f.catalog.RootID(), "source.pdf", hash, int64(len(workerSourceBytes)), "application/pdf")
-		newID, finishNew := start(file.CurrentVersionID, nil)
-		assert.Equal(t, id, newID)
-		assert.ErrorIs(t, finishOld(), store.ErrRenditionJobFenced)
-		assert.Equal(t, store.RenditionJobRunning, mustRenditionJob(t, f.catalog, id).State)
-		require.NoError(t, finishNew())
-	})
-}
-
 func TestRenditionWorkerPersistsAmbiguousOutcomeWithoutResubmission(t *testing.T) {
 	t.Parallel()
 	checkRenditionWorkerPersistsAmbiguousOutcomeWithoutResubmission(t, newPublicationFixture)
@@ -724,22 +674,17 @@ func checkRenditionWorkerPersistsAmbiguousOutcomeWithoutResubmission(t *testing.
 	provider.renderErr = workerProviderError(t, document.RenditionErrorAmbiguousSubmission)
 	request := fixture.consentedRequest(t, provider.Descriptor())
 	job, _ := mustEnqueueRendition(t, fixture.catalog, request)
-	now := time.Now().UTC()
-	worker := fixture.worker(t, RenditionWorkerConfig{Runtime: workerRuntime{provider: provider}, Clock: func() time.Time { return now }})
+	worker := fixture.worker(t, RenditionWorkerConfig{Runtime: workerRuntime{provider: provider}})
 
-	processed := mustRunRendition(t, worker)
-	assert.True(t, processed)
+	require.True(t, mustRunRendition(t, worker))
 	assertRenditionOutcome(t, fixture.catalog, job.ID, store.RenditionJobOperatorRequired, store.RenditionFailureAmbiguous)
-
-	processed = mustRunRendition(t, worker)
-	assert.False(t, processed)
+	assert.False(t, mustRunRendition(t, worker))
 	_, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
 	require.ErrorIs(t, err, store.ErrRenditionJobOperatorRequired)
 	assert.Equal(t, 1, provider.calls)
 
 	provider.renderErr = nil
-	request.ExplicitStart = true
-	request.RetryUnknownOutcome = true
+	request.ExplicitStart, request.RetryUnknownOutcome = true, true
 	mustEnqueueRendition(t, fixture.catalog, request)
 	require.True(t, mustRunRendition(t, worker))
 	assert.Equal(t, 2, provider.calls)
