@@ -1,6 +1,7 @@
 package processingstore_test
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
@@ -23,5 +24,5 @@ func TestReleasedReceiptKeepsItsPriorAuthorization(t *testing.T) {
 	request.PriorAuthorization.Expiry = time.Date(2026, time.February, 1, 0, 0, 0, 0, time.UTC)
 	encoded, err := canonical.Marshal(request)
 	require.NoError(t, err)
-	assert.Equal(t, []byte(released), encoded)
+	assert.True(t, bytes.Equal([]byte(released), encoded), "receipt bytes changed: %s", encoded)
 }
