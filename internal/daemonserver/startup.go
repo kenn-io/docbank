@@ -329,17 +329,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			cfg, managedReader = withReader, config.ImageReaderProfile
 		}
 	}
-	pdfReaderName := ""
-	for _, name := range slices.Sorted(maps.Keys(cfg.ProcessingProfiles)) {
-		candidate := cfg.ProcessingProfiles[name]
-		profile := cfg.RenditionProfiles[candidate.Rendition]
-		// Settings reviews only the scan destination, never other providers.
-		if profile.DescriptorID == document.PDFPagesProviderID && profile.Runtime != nil && vision.IsGLMOCR(profile.Model) &&
-			len(candidate.Embeddings) == 0 && candidate.Reranking == nil {
-			pdfReaderName = name
-			runtimeRegistry.ScanReader = profile.DescriptorFingerprint
-			break
-		}
+	pdfReaderName := configuredScanReader(cfg, logger)
+	if pdfReaderName != "" {
+		runtimeRegistry.ScanReader = cfg.RenditionProfiles[cfg.ProcessingProfiles[pdfReaderName].Rendition].DescriptorFingerprint
 	}
 	if pdfReaderName == "" {
 		readers := ownReaders
@@ -973,6 +965,22 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 
 	return vault, nil
+}
+
+func configuredScanReader(cfg config.Config, logger *slog.Logger) string {
+	for _, name := range slices.Sorted(maps.Keys(cfg.ProcessingProfiles)) {
+		candidate := cfg.ProcessingProfiles[name]
+		profile := cfg.RenditionProfiles[candidate.Rendition]
+		if profile.DescriptorID != document.PDFPagesProviderID || profile.Runtime == nil || !vision.IsGLMOCR(profile.Model) {
+			continue
+		}
+		if len(candidate.Embeddings) != 0 || candidate.Reranking != nil {
+			logger.Warn("Scanned PDFs requires a reader without embeddings or reranking", "profile", name)
+			continue
+		}
+		return name
+	}
+	return ""
 }
 
 const nonScanWorker = 2

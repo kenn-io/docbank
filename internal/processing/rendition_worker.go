@@ -772,14 +772,22 @@ func (worker *RenditionWorker) beginEgress(ctx context.Context, claim processing
 		return ctx, fence, err
 	}
 	fence.Close()
-	ctx = vision.WithPDFPageEgress(ctx, func(ctx context.Context) (func(), error) {
-		page, err := worker.catalog.BeginPDFPageEgress(ctx, grant)
+	return vision.WithPDFPageEgress(ctx, worker.pageEgress(grant)), nil, nil
+}
+
+func (worker *RenditionWorker) pageEgress(grant processingstore.ProviderOperationAuthorization) func(context.Context) (func(), error) {
+	return func(ctx context.Context) (func(), error) {
+		var page *processingstore.ProviderEgressFence
+		err := worker.retryCatalog(ctx, func() error {
+			var err error
+			page, err = worker.catalog.BeginPDFPageEgress(ctx, grant)
+			return err
+		})
 		if err != nil {
 			return nil, err
 		}
 		return page.Close, nil
-	})
-	return ctx, nil, nil
+	}
 }
 
 func (worker *RenditionWorker) mutate(ctx context.Context, operation func() error) error {

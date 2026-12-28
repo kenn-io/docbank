@@ -13,6 +13,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"net/http"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -79,12 +80,17 @@ type Provider struct {
 }
 
 // IsGLMOCR reports whether a scanned-page model uses plain text.
-func IsGLMOCR(model string) bool { return strings.Contains(strings.ToLower(model), "glm-ocr") }
+func IsGLMOCR(model string) bool {
+	return strings.Contains(strings.ToLower(path.Base(model)), "glm-ocr")
+}
 
 // taskPrompt selects a task's prompt and completion budget. Detection output grows with each face.
-func taskPrompt(id string) (string, int, error) {
+func taskPrompt(id, model string) (string, int, error) {
 	switch id {
 	case document.PDFPagesProviderID:
+		if IsGLMOCR(model) {
+			return glmocr.LlamaPrompt, glmocr.LlamaMaxTokens, nil
+		}
 		return pdfPagesPrompt, 8192, nil
 	case UnderstandingProviderID:
 		return understandingPrompt, 8192, nil
@@ -99,10 +105,19 @@ func taskPrompt(id string) (string, int, error) {
 
 // Descriptor pins the selected task as well as its model and input policy.
 func Descriptor(id, model string, trust document.RenditionTrustBoundary) (document.RenditionDescriptor, error) {
-	text, _, err := taskPrompt(id)
+	text, _, err := taskPrompt(id, model)
 	if err != nil {
 		return document.RenditionDescriptor{}, err
 	}
+	return descriptorForPrompt(id, model, trust, text)
+}
+
+// PreviousPDFDescriptor identifies profiles written when all PDF readers used JSON.
+func PreviousPDFDescriptor(model string, trust document.RenditionTrustBoundary) (document.RenditionDescriptor, error) {
+	return descriptorForPrompt(document.PDFPagesProviderID, model, trust, pdfPagesPrompt)
+}
+
+func descriptorForPrompt(id, model string, trust document.RenditionTrustBoundary, text string) (document.RenditionDescriptor, error) {
 	if trust != document.RenditionTrustOperatorNetwork && trust != document.RenditionTrustHostedProvider {
 		return document.RenditionDescriptor{}, ErrInvalidTrustBoundary
 	}
@@ -119,6 +134,9 @@ func Descriptor(id, model string, trust document.RenditionTrustBoundary) (docume
 	}
 	if id == document.PDFPagesProviderID {
 		contract, inputProfile = document.PDFPagesAdapterContract, "pdf-pages-jpeg-1600-scanned-v2"
+		if text == glmocr.LlamaPrompt {
+			inputProfile = "pdf-pages-jpeg-1600-min120dpi-max2048-scanned-v1"
+		}
 		formats = []document.RenditionFormatCapability{{MediaFamily: "pdf", MediaType: "application/pdf", InputKind: document.RenditionInputOriginalFile}}
 	}
 	fingerprint := providerutil.SHA256Hex([]byte(contract + "\x00" + model + "\x00" + inputProfile + "\x00" + text))
@@ -157,17 +175,8 @@ func New(profile Profile, secrets providerutil.SecretResolver, client *http.Clie
 	}
 	copyClient := *client
 	copyClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	text, tokens := profile.requestPrompt()
+	text, tokens, _ := taskPrompt(profile.DescriptorID, profile.Model)
 	return &Provider{prompt: text, tokens: tokens, profile: profile, descriptor: descriptor, http: &copyClient, credential: credential}, nil
-}
-
-// Select the model-specific request without invalidating existing profile bindings.
-func (profile Profile) requestPrompt() (string, int) {
-	if profile.DescriptorID == document.PDFPagesProviderID && IsGLMOCR(profile.Model) {
-		return glmocr.LlamaPrompt, glmocr.LlamaMaxTokens
-	}
-	text, tokens, _ := taskPrompt(profile.DescriptorID)
-	return text, tokens
 }
 
 func (p *Provider) Descriptor() document.RenditionDescriptor {

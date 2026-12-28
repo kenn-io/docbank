@@ -521,7 +521,7 @@ func TestPDFReaderExhaustedRetriesStayTerminal(t *testing.T) {
 }
 
 func TestPDFReaderManualConsent(t *testing.T) {
-	for _, model := range []string{"synthetic-vision", scanModel} {
+	for _, model := range []string{"glm-ocr-lab/Qwen3-VL", scanModel} {
 		t.Run(model, func(t *testing.T) {
 			if !packagetest.RunIsolated(t) {
 				return
@@ -531,6 +531,10 @@ func TestPDFReaderManualConsent(t *testing.T) {
 			scan := cfg.RenditionProfiles["vision-pdf-pages"]
 			descriptor, err := vision.Descriptor(document.PDFPagesProviderID, model, document.RenditionTrustOperatorNetwork)
 			require.NoError(t, err)
+			if model == scanModel {
+				// The released reader requested JSON even for GLM-OCR.
+				descriptor.Fingerprint = "b7b904492cf4c2cb928b2ec174e849c57a963966b8041a2fe59b9f088cb08b6c"
+			}
 			scan.Model, scan.DescriptorFingerprint = model, descriptor.Fingerprint
 			scan.DisclosureFingerprint = vision.DisclosureFingerprint(descriptor, reader.URL, scan.DeploymentFingerprint)
 			cfg.RenditionProfiles["vision-pdf-pages"] = scan
@@ -554,6 +558,11 @@ func TestPDFReaderManualConsent(t *testing.T) {
 			if model == scanModel {
 				require.NotNil(t, status.Enabled)
 				require.False(t, *status.Enabled)
+				old, err := cfg.ProcessingProfile("scans")
+				require.NoError(t, err)
+				_, pins, err := document.CanonicalProfile(old.Document)
+				require.NoError(t, err)
+				require.NotEqual(t, pins.Profile, status.ProfileFingerprint)
 			} else {
 				require.Nil(t, status.Enabled)
 			}

@@ -3,6 +3,7 @@ package processing
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"runtime"
 	"sync"
@@ -56,11 +57,10 @@ func TestImageReaderSetupDescribesPDFScope(t *testing.T) {
 	require.Equal(t, "Adds text from scanned pages", plan.VectorEffect)
 }
 
-func TestPDFReaderRevokeBetweenPages(t *testing.T) {
-	t.Parallel()
+func queueTwoPageScan(t *testing.T) (*photoDescriptionFixture, *Service, processingstore.RenditionJob) {
+	t.Helper()
+	ctx := t.Context()
 	f := newPhotoDescriptionFixture(t)
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
 	service := f.newVisionServiceWith(t, map[string]string{"scan": "GLM-OCR"}, document.PDFPagesProviderID)
 	setup := ImageReaderSetup{Service: service, Profile: "scan"}
 	plan, err := setup.Plan(ctx)
@@ -77,6 +77,39 @@ func TestPDFReaderRevokeBetweenPages(t *testing.T) {
 	profile := service.profiles["scan"]
 	job, _, err := service.enqueuePreparedRendition(ctx, node, version, profile, service.renditionConsentRequest(profile), "", false, nil)
 	require.NoError(t, err)
+	return f, service, job
+}
+
+type pageRetryCatalog struct {
+	renditionWorkerCatalog
+
+	calls int
+}
+
+func (c *pageRetryCatalog) BeginPDFPageEgress(ctx context.Context, grant processingstore.ProviderOperationAuthorization) (*processingstore.ProviderEgressFence, error) {
+	c.calls++
+	if c.calls == 2 {
+		return nil, sql.ErrConnDone
+	}
+	return c.renditionWorkerCatalog.BeginPDFPageEgress(ctx, grant)
+}
+
+func TestPDFReaderRetriesPageAuthorization(t *testing.T) {
+	t.Parallel()
+	f, service, job := queueTwoPageScan(t)
+	catalog := &pageRetryCatalog{renditionWorkerCatalog: f.catalog}
+	worker := mustRenditionWorker(t, RenditionWorkerConfig{Catalog: catalog, Blobs: service.blobs, Runtime: service.renditions, Gate: service.gate, Owner: "pdf-test", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
+	mustRunRendition(t, worker)
+	_, sent := f.counts()
+	require.Equal(t, 2, sent)
+	assertRenditionOutcome(t, f.catalog, job.ID, processingstore.RenditionJobCompleted, "")
+}
+
+func TestPDFReaderRevokeBetweenPages(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	f, service, job := queueTwoPageScan(t)
 	revoked := make(chan error, 1)
 	f.onDescribe = sync.OnceFunc(func() {
 		go func() { _, err := service.RevokeConsent(ctx); revoked <- err }()

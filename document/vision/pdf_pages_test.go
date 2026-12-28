@@ -129,7 +129,7 @@ func TestPDFPagesMixed(t *testing.T) {
 				_, _ = w.Write(mediatest.VisionCompletion(`{"text":"scanned words"}`))
 			}))
 			defer server.Close()
-			p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
+			p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "glm-ocr-lab/Qwen3-VL", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
 			require.NoError(t, err)
 			data := textOnlyPDF(tc.pages)
 			upload := mediatest.NewUpload(data, document.AuthorizedUploadMetadata{Filename: "test.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})

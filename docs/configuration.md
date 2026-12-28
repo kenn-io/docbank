@@ -814,7 +814,9 @@ kennembed --data-dir "$HOME/.local/share/scan-reader" --listen 127.0.0.1:18999
 
 At typical page speeds, a 20-page scan takes about 38 minutes on four CPU
 cores, four minutes on an Apple M4, or one minute on an RTX 5050. Dense pages
-can take longer.
+can take longer. Docbank renders pages at up to 2,048 pixels on the long
+edge. That doubles a 60 dpi scan up to tabloid size, but larger pages may
+get less than double the resolution.
 
 #### Configure Docbank
 
@@ -826,7 +828,13 @@ docbank processing vision-fingerprints --task compatible-vision.pdf-pages-v1 --m
 ```
 
 Add this example to `config.toml`, replacing the two placeholder lines with the
-command's output. Keep `glm-ocr` in the model name if you rename it.
+command's output. If you rename the model, keep `glm-ocr` in the part after
+the last slash.
+
+If you previously configured GLM-OCR for PDF pages, Docbank recognizes the
+old fingerprint pair at startup without editing your file. Update both values
+with the command above and turn on **Scanned PDFs** again to let the new
+reader revisit scans that failed or returned only some pages.
 
 ```toml
 [credential_bindings.scans]
