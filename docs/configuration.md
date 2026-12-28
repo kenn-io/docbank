@@ -894,6 +894,10 @@ this GLM-OCR profile doesn't turn on automatic scanning.
 New scans can wait behind PDFs already queued, including existing documents
 with images such as letterheads.
 
+On blank or picture-only pages, GLM-OCR may return text that isn't on the page,
+such as a remark about the image. Docbank stores that text as the page's
+searchable text, so the page can appear in unrelated searches.
+
 Run `docbank daemon restart`, then turn on **Scanned PDFs** in Settings if needed.
 
 ### Image and meme understanding
