@@ -95,6 +95,49 @@ func TestPDFPagesGLMOCR(t *testing.T) {
 	}
 }
 
+func TestPDFPagesGLMOCRAbsentContent(t *testing.T) {
+	for _, tc := range []struct {
+		name, message string
+		pages         int
+	}{
+		{"null", `{"content":null}`, 1},
+		{"missing", `{}`, 1},
+		{"mixed", `{"content":null}`, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			transport := mediatest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				w := httptest.NewRecorder()
+				w.Header().Set("Content-Type", "application/json")
+				if calls == 1 {
+					_, _ = fmt.Fprintf(w, `{"choices":[{"message":%s,"finish_reason":"stop"}]}`, tc.message)
+				} else {
+					_, _ = w.Write(mediatest.VisionCompletion("Invoice 48213"))
+				}
+				return w.Result(), nil
+			})
+			p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: "http://synthetic.invalid", Model: "zai-org/GLM-OCR", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Minute, MaxResponseBytes: 1 << 20}, nil, &http.Client{Transport: transport})
+			require.NoError(t, err)
+			upload := mediatest.NewUpload(mediatest.PDFScanPages(tc.pages), document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+			result, err := document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+			require.Equal(t, tc.pages, calls)
+			if tc.pages == 1 {
+				var failure *document.RenditionProviderError
+				require.ErrorAs(t, err, &failure)
+				require.Equal(t, document.RenditionErrorMalformedEvidence, failure.Code())
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, result.Evidence.Omissions, 1)
+			require.Equal(t, "page_unreadable", result.Evidence.Omissions[0].Reason)
+			require.Len(t, result.Evidence.Units, 1)
+			require.Equal(t, "Invoice 48213", result.Evidence.Units[0].Text)
+			require.Equal(t, int64(2), result.Evidence.Units[0].Locator.Start)
+		})
+	}
+}
+
 func TestPDFPagesMixed(t *testing.T) {
 	for _, tc := range []struct {
 		name             string

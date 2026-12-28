@@ -179,6 +179,9 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 		}
 		return "", err
 	}
+	if plainText && raw == nil {
+		return "", provider.Classified(document.RenditionErrorMalformedEvidence, "invalid PDF page response", errPageUnreadable)
+	}
 	page := string(raw)
 	if !plainText {
 		var reply struct {
