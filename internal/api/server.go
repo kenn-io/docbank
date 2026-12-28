@@ -647,5 +647,5 @@ func (s *Server) registerShutdown(mux *http.ServeMux) {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.MarshalWrite(w, v)
+	_ = json.MarshalWrite(w, v) //nolint:errchkjson // the status is already sent, so a failed body write has nowhere to go
 }

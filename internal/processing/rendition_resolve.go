@@ -98,7 +98,7 @@ func resolutionWarnings(warnings []string) []string {
 	const marker = "warnings_truncated"
 	size := len(`[]`) + len(`,"warnings_truncated"`)
 	for i, warning := range warnings {
-		encoded, _ := json.Marshal(warning)
+		encoded, _ := json.Marshal(warning) //nolint:errchkjson // only the length counts here
 		size += len(encoded) + 1
 		if size > maxWarningsBytes {
 			return append(append([]string{}, warnings[:i]...), marker)
