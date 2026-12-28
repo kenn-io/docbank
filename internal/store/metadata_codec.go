@@ -20,5 +20,5 @@ var metadataCodecs = corestore.IndexMetadataCodecs(
 	},
 )
 
-// Media's five kinds merge in from media_metadata.go's init until #733 converts them.
-var metadataRequiredFields, metadataNullableFields = corestore.MetadataFieldMaps(metadataCodecs)
+// MetadataRequiredFields: Media's five kinds merge in from media_metadata.go's init until #733 converts them.
+var MetadataRequiredFields, MetadataNullableFields = corestore.MetadataFieldMaps(metadataCodecs)

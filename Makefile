@@ -86,9 +86,12 @@ TEST_RUN_ARG = $(if $(filter undefined,$(origin TEST_RUN)),,-run '$(subst ','"'"
 test:
 	scripts/with-test-tmpdir.sh go test -timeout 20m -tags "$(BUILD_TAGS)" $(TEST_RUN_ARG) $(TEST_PACKAGES)
 
+# The vault store and the areas it is made of. Each has its own backend contracts.
+STORE_PACKAGES := ./internal/store ./internal/corestore ./internal/auditstore ./internal/processingstore ./internal/photostore ./internal/querystore ./internal/peoplestore ./internal/productionstore
+
 .PHONY: backend-coverage test-pg
 backend-coverage:
-	go test -v -tags "$(BUILD_TAGS)" ./internal/store -run '^$$' -args -backend-coverage
+	go test -v -tags "$(BUILD_TAGS)" $(STORE_PACKAGES) -run '^$$' -args -backend-coverage
 
 # Limit package and test parallelism to leave PostgreSQL connections for
 # readers, schema setup, and database cleanup. Processing has its own phase
@@ -108,8 +111,11 @@ test-pg-pgschema:
 # The full Store contract suite includes photo edits and XMP synchronization.
 # It creates a database for each of about a thousand tests and takes about
 # five and a half minutes on PostgreSQL 18 in CI, so allow nearly twice that.
+# The packages compile together but run one at a time. Each already spreads its
+# scenarios over every CPU, and together they would use up the connections.
 test-pg-store:
-	$(call gotestsum,$(PG_SUITE)-store,./internal/store) -race -parallel 12 -count=1 -timeout 10m -tags "$(BUILD_TAGS)" -run 'Postgres$$'
+	go test -race -tags "$(BUILD_TAGS)" -exec true $(STORE_PACKAGES)
+	$(call gotestsum,$(PG_SUITE)-store,$(STORE_PACKAGES)) -p 1 -race -parallel 12 -count=1 -timeout 10m -tags "$(BUILD_TAGS)" -run 'Postgres$$'
 test-pg-backup:
 	$(call gotestsum,$(PG_SUITE)-backup,./internal/backupapp) -race -parallel 4 -count=1 -timeout 3m -tags "$(BUILD_TAGS)" -run 'Postgres$$'
 test-pg-embedded:

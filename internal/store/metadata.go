@@ -25,16 +25,14 @@ import (
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
-const metadataFormatVersion = 2
-
-const ()
+const MetadataFormatVersion = 2
 
 // MetadataSnapshot owns a pinned read transaction. SQLite uses a dedicated
 // deferred pool to avoid taking the writer lock; PostgreSQL borrows its runtime
 // pool and holds a read-only repeatable-read transaction.
 type MetadataSnapshot struct {
 	db     *sql.DB // Owned only for SQLite's dedicated deferred pool.
-	tx     *sql.Tx
+	Tx     *sql.Tx
 	layout vaultrecord.MetadataSourceLayout
 }
 
@@ -44,17 +42,17 @@ func (s *MetadataSnapshot) IsPostgres() bool { return s.layout.Postgres }
 func (s *MetadataSnapshot) QueryContext(
 	ctx context.Context, query string, args ...any,
 ) (*sql.Rows, error) {
-	return s.tx.QueryContext(ctx, query, args...)
+	return s.Tx.QueryContext(ctx, query, args...)
 }
 
 func (s *MetadataSnapshot) QueryRowContext(
 	ctx context.Context, query string, args ...any,
 ) *sql.Row {
-	return s.tx.QueryRowContext(ctx, query, args...)
+	return s.Tx.QueryRowContext(ctx, query, args...)
 }
 
 func (s *MetadataSnapshot) Close() error {
-	rollbackErr := s.tx.Rollback()
+	rollbackErr := s.Tx.Rollback()
 	if errors.Is(rollbackErr, sql.ErrTxDone) {
 		rollbackErr = nil
 	}
@@ -66,7 +64,7 @@ func (s *MetadataSnapshot) Close() error {
 
 // Export writes the deterministic logical metadata held by this snapshot.
 func (s *MetadataSnapshot) Export(ctx context.Context, w io.Writer) error {
-	return exportMetadataSnapshotWithVaultIdentity(ctx, s.tx, w, s.layout)
+	return ExportMetadataSnapshotWithVaultIdentity(ctx, s.Tx, w, s.layout)
 }
 
 // ExportBackup writes the deterministic logical authority carried by a backup
@@ -75,7 +73,7 @@ func (s *MetadataSnapshot) Export(ctx context.Context, w io.Writer) error {
 func (s *MetadataSnapshot) ExportBackup(ctx context.Context, w io.Writer) error {
 	layout := s.layout
 	layout.BackupScoped = true
-	return exportMetadataSnapshotWithVaultIdentity(ctx, s.tx, w, layout)
+	return ExportMetadataSnapshotWithVaultIdentity(ctx, s.Tx, w, layout)
 }
 
 // BeginMetadataSnapshot establishes a pinned read transaction for logical
@@ -94,9 +92,9 @@ func (s *Store) BeginMetadataSnapshot(ctx context.Context) (*MetadataSnapshot, e
 		}
 		layout := vaultrecord.CurrentMetadataLayout()
 		layout.Postgres = true
-		return &MetadataSnapshot{tx: tx, layout: layout}, nil
+		return &MetadataSnapshot{Tx: tx, layout: layout}, nil
 	}
-	db, err := s.Driver.Open(s.path, docsqlite.OpenOptions{
+	db, err := s.Driver.Open(s.DBPath, docsqlite.OpenOptions{
 		Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred,
 	})
 	if err != nil {
@@ -113,10 +111,10 @@ func (s *Store) BeginMetadataSnapshot(ctx context.Context) (*MetadataSnapshot, e
 		_ = db.Close()
 		return nil, fmt.Errorf("pinning metadata snapshot: %w", err)
 	}
-	return &MetadataSnapshot{db: db, tx: tx, layout: vaultrecord.CurrentMetadataLayout()}, nil
+	return &MetadataSnapshot{db: db, Tx: tx, layout: vaultrecord.CurrentMetadataLayout()}, nil
 }
 
-type metadataHeader struct {
+type MetadataHeader struct {
 	Type         string `json:"type"`
 	Format       string `json:"format"`
 	Version      int    `json:"version"`
@@ -124,7 +122,7 @@ type metadataHeader struct {
 	NodeSequence int64  `json:"node_sequence"`
 }
 
-type metadataBlob struct {
+type MetadataBlob struct {
 	Type      string `json:"type"`
 	Hash      string `json:"hash" db:"hash"`
 	Size      int64  `json:"size" db:"size"`
@@ -175,7 +173,7 @@ type metadataVisualPreviewHead struct {
 	PublishedAt      string `json:"published_at" db:"published_at"`
 }
 
-type metadataNode struct {
+type MetadataNode struct {
 	Type             string  `json:"type"`
 	ID               int64   `json:"id" db:"id"`
 	ParentID         *int64  `json:"parent_id" db:"parent_id"`
@@ -190,21 +188,21 @@ type metadataNode struct {
 	TrashName        *string `json:"trash_name" db:"trash_name"`
 }
 
-type metadataTag struct {
+type MetadataTag struct {
 	Type     string `json:"type"`
 	ID       string `json:"tag_id" db:"id"`
 	Name     string `json:"name" db:"name"`
 	Revision int64  `json:"revision" db:"revision"`
 }
 
-type metadataNodeTag struct {
+type MetadataNodeTag struct {
 	Type   string `json:"type"`
 	NodeID int64  `json:"node_id" db:"node_id"`
 	TagID  string `json:"tag_id" db:"tag_id"`
 }
 
 var (
-	nodeMetadata = corestore.NewMetadataTable(corestore.MetadataTable[metadataNode]{Record: metadataNode{Type: "node"},
+	nodeMetadata = corestore.NewMetadataTable(corestore.MetadataTable[MetadataNode]{Record: MetadataNode{Type: "node"},
 		Table: "nodes", Suffix: "ORDER BY id", Validate: validateNodeRecord, CheckExport: true})
 	contentVersionMetadata = corestore.NewMetadataTable(corestore.MetadataTable[processingstore.MetadataContentVersion]{
 		Record: processingstore.MetadataContentVersion{Type: "content_version"}, Table: "content_versions",
@@ -218,9 +216,9 @@ var (
 		Table: "watch_sources", Suffix: "ORDER BY watch_name, source_ref", Validate: photostore.ValidateWatchSourceRecord, CheckExport: true})
 	pushSourceMetadata = corestore.NewMetadataTable(corestore.MetadataTable[photostore.MetadataPushSource]{Record: photostore.MetadataPushSource{Type: photostore.MetadataPushSourceType},
 		Table: "push_sources", Suffix: "ORDER BY push_name, source_ref", Validate: photostore.ValidatePushSourceRecord, CheckExport: true})
-	tagMetadata = corestore.NewMetadataTable(corestore.MetadataTable[metadataTag]{Record: metadataTag{Type: "tag"},
+	tagMetadata = corestore.NewMetadataTable(corestore.MetadataTable[MetadataTag]{Record: MetadataTag{Type: "tag"},
 		Table: "tags", Suffix: "ORDER BY id", Validate: validateTagRecord, CheckExport: true})
-	nodeTagMetadata = corestore.NewMetadataTable(corestore.MetadataTable[metadataNodeTag]{Record: metadataNodeTag{Type: "node_tag"},
+	nodeTagMetadata = corestore.NewMetadataTable(corestore.MetadataTable[MetadataNodeTag]{Record: MetadataNodeTag{Type: "node_tag"},
 		Table: "node_tags", Suffix: "ORDER BY node_id, tag_id", Validate: validateNodeTagRecord, CheckExport: true})
 	visualPreviewHeadMetadata = corestore.NewMetadataTable(corestore.MetadataTable[metadataVisualPreviewHead]{
 		Record: metadataVisualPreviewHead{Type: metadataVisualPreviewHeadType}, Table: "visual_preview_heads",
@@ -235,7 +233,7 @@ var coreMetadataTables = []corestore.MetadataRecordCodec{
 	tagMetadata, nodeTagMetadata, supersessionMetadata, effectiveWindowMetadata, visualPreviewHeadMetadata, querystore.CollectionLabelMetadata,
 	provenanceVersionBindingMetadata, querystore.SavedQueryMetadata, querystore.SavedQueryRunImportMetadata,
 	querystore.TermReportHistoryImportMetadata, corestore.BatchTagReceiptMetadata,
-	corestore.NewMetadataTable(corestore.MetadataTable[metadataBlob]{Record: metadataBlob{Type: "blob"}, Table: "blobs",
+	corestore.NewMetadataTable(corestore.MetadataTable[MetadataBlob]{Record: MetadataBlob{Type: "blob"}, Table: "blobs",
 		Validate: validateBlobRecord, Insert: importBlobRecord}),
 	corestore.NewMetadataTable(corestore.MetadataTable[metadataBlobChecksum]{
 		Record: metadataBlobChecksum{Type: metadataBlobChecksumType}, Table: "blob_checksums",
@@ -259,7 +257,7 @@ var coreMetadataTables = []corestore.MetadataRecordCodec{
 		Table: "extracted_text", Validate: validateExtractedTextRecord, Insert: querystore.InsertExtractedTextMetadata}),
 }
 
-func importBlobRecord(ctx context.Context, tx *sql.Tx, v metadataBlob, postgres bool) error {
+func importBlobRecord(ctx context.Context, tx *sql.Tx, v MetadataBlob, postgres bool) error {
 	if err := corestore.InsertMetadataRecord(ctx, tx, "blobs", v, postgres); err != nil {
 		return err
 	}
@@ -330,20 +328,20 @@ func (s *Store) ValidateMetadata(ctx context.Context) (err error) {
 	return nil
 }
 
-func exportMetadataSnapshot(ctx context.Context, tx corestore.MetadataQuerier, w io.Writer) error {
-	return exportMetadataSnapshotWithVaultIdentity(ctx, tx, w, vaultrecord.CurrentMetadataLayout())
+func ExportMetadataSnapshot(ctx context.Context, tx corestore.MetadataQuerier, w io.Writer) error {
+	return ExportMetadataSnapshotWithVaultIdentity(ctx, tx, w, vaultrecord.CurrentMetadataLayout())
 }
 
-// exportReleasedMetadataSnapshot exports the logical authority of a database
+// ExportReleasedMetadataSnapshot exports the logical authority of a database
 // that still uses an earlier released storage schema.
-func exportReleasedMetadataSnapshot(
+func ExportReleasedMetadataSnapshot(
 	ctx context.Context, tx corestore.MetadataQuerier, w io.Writer, schemaVersion int,
 ) error {
-	return exportMetadataSnapshotWithVaultIdentity(ctx, tx, w,
+	return ExportMetadataSnapshotWithVaultIdentity(ctx, tx, w,
 		vaultrecord.MetadataSourceLayout{SchemaVersion: schemaVersion})
 }
 
-func exportMetadataSnapshotWithVaultIdentity(
+func ExportMetadataSnapshotWithVaultIdentity(
 	ctx context.Context, tx corestore.MetadataQuerier, w io.Writer, layout vaultrecord.MetadataSourceLayout,
 ) error {
 	if tx == nil {
@@ -366,13 +364,13 @@ func exportMetadataSnapshotWithVaultIdentity(
 	}
 	backupScoped := layout.BackupScoped
 	write := auditstore.NewMetadataJSONWriter(w)
-	if err := write(metadataHeader{
-		Type: "meta", Format: "docbank-metadata", Version: metadataFormatVersion,
+	if err := write(MetadataHeader{
+		Type: "meta", Format: "docbank-metadata", Version: MetadataFormatVersion,
 		VaultID: vaultID, NodeSequence: nodeSequence,
 	}); err != nil {
 		return err
 	}
-	if err := exportBlobs(ctx, tx, write, backupScoped); err != nil {
+	if err := ExportBlobs(ctx, tx, write, backupScoped); err != nil {
 		return err
 	}
 	if layout.HasPostV3Metadata() {
@@ -383,10 +381,10 @@ func exportMetadataSnapshotWithVaultIdentity(
 			return err
 		}
 	}
-	if err := exportNodes(ctx, tx, write); err != nil {
+	if err := ExportNodes(ctx, tx, write); err != nil {
 		return err
 	}
-	if err := exportIngests(ctx, tx, write); err != nil {
+	if err := ExportIngests(ctx, tx, write); err != nil {
 		return err
 	}
 	if layout.HasPostV3Metadata() {
@@ -394,7 +392,7 @@ func exportMetadataSnapshotWithVaultIdentity(
 			return err
 		}
 	}
-	if err := exportContentVersions(ctx, tx, write); err != nil {
+	if err := ExportContentVersions(ctx, tx, write); err != nil {
 		return err
 	}
 	if layout.HasPersons() {
@@ -419,7 +417,7 @@ func exportMetadataSnapshotWithVaultIdentity(
 			return err
 		}
 	}
-	if err := exportProvenance(ctx, tx, write); err != nil {
+	if err := ExportProvenance(ctx, tx, write); err != nil {
 		return err
 	}
 	if layout.HasPostV3Metadata() {
@@ -453,7 +451,7 @@ func exportMetadataSnapshotWithVaultIdentity(
 			return err
 		}
 	}
-	if err := exportWatchSources(ctx, tx, write, layout.SchemaVersion); err != nil {
+	if err := ExportWatchSources(ctx, tx, write, layout.SchemaVersion); err != nil {
 		return err
 	}
 	if layout.HasPushSources() {
@@ -533,7 +531,7 @@ func exportMetadataSnapshotWithVaultIdentity(
 	return processingstore.DerivativePurgeSuppressionMetadata.Export(ctx, tx, write)
 }
 
-func exportBlobs(
+func ExportBlobs(
 	ctx context.Context, tx corestore.MetadataQuerier, write corestore.MetadataWrite, backupScoped bool,
 ) error {
 	query := `SELECT hash, size, created_at FROM blobs ORDER BY hash`
@@ -549,7 +547,7 @@ ORDER BY b.hash`
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		r := metadataBlob{Type: "blob"}
+		r := MetadataBlob{Type: "blob"}
 		if err := rows.Scan(&r.Hash, &r.Size, &r.CreatedAt); err != nil {
 			return fmt.Errorf("scanning blob metadata: %w", err)
 		}
@@ -770,23 +768,23 @@ func validateVisualPreviewGenerationRecord(record metadataVisualPreviewGeneratio
 	return nil
 }
 
-func exportNodes(ctx context.Context, tx corestore.MetadataQuerier, write corestore.MetadataWrite) error {
+func ExportNodes(ctx context.Context, tx corestore.MetadataQuerier, write corestore.MetadataWrite) error {
 	return nodeMetadata.Export(ctx, tx, write)
 }
 
-func exportContentVersions(ctx context.Context, tx corestore.MetadataQuerier, write corestore.MetadataWrite) error {
+func ExportContentVersions(ctx context.Context, tx corestore.MetadataQuerier, write corestore.MetadataWrite) error {
 	return contentVersionMetadata.Export(ctx, tx, write)
 }
 
-func exportIngests(ctx context.Context, tx corestore.MetadataQuerier, write corestore.MetadataWrite) error {
+func ExportIngests(ctx context.Context, tx corestore.MetadataQuerier, write corestore.MetadataWrite) error {
 	return ingestMetadata.Export(ctx, tx, write)
 }
 
-func exportProvenance(ctx context.Context, tx corestore.MetadataQuerier, write corestore.MetadataWrite) error {
+func ExportProvenance(ctx context.Context, tx corestore.MetadataQuerier, write corestore.MetadataWrite) error {
 	return provenanceMetadata.Export(ctx, tx, write)
 }
 
-func exportWatchSources(ctx context.Context, tx corestore.MetadataQuerier, write corestore.MetadataWrite, schemaVersion int) error {
+func ExportWatchSources(ctx context.Context, tx corestore.MetadataQuerier, write corestore.MetadataWrite, schemaVersion int) error {
 	table := *watchSourceMetadata
 	if schemaVersion < 53 {
 		table.Table = "(SELECT *, NULL AS pending_version_id FROM watch_sources)"
@@ -853,7 +851,7 @@ func (s *Store) importMetadata(ctx context.Context, r io.Reader, beforeCommit fu
 				return err
 			}
 		}
-		if err := requirePristineMetadataTarget(ctx, tx, postgres); err != nil {
+		if err := RequirePristineMetadataTarget(ctx, tx, postgres); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM nodes`); err != nil {
@@ -894,7 +892,7 @@ func (s *Store) importMetadata(ctx context.Context, r io.Reader, beforeCommit fu
 		if err := s.RefreshPhotoDisplaysTx(ctx, tx, ids, false); err != nil {
 			return err
 		}
-		if err := s.validateMetadataState(ctx, tx, header.NodeSequence); err != nil {
+		if err := s.ValidateMetadataState(ctx, tx, header.NodeSequence); err != nil {
 			return err
 		}
 		if err := peoplestore.RebuildImportedTextExtractionStateTx(ctx, tx); err != nil {
@@ -942,7 +940,7 @@ func (s *Store) importMetadata(ctx context.Context, r io.Reader, beforeCommit fu
 var pristineMetadataTables = corestore.PristineMetadataTableSum(metadataCodecs, false)
 var pristinePostgresMetadataTables = corestore.PristineMetadataTableSum(metadataCodecs, true)
 
-func requirePristineMetadataTarget(ctx context.Context, tx *sql.Tx, postgres bool) error {
+func RequirePristineMetadataTarget(ctx context.Context, tx *sql.Tx, postgres bool) error {
 	tables := pristineMetadataTables
 	if postgres {
 		var bound bool
@@ -1011,26 +1009,26 @@ func requirePristineMetadataTarget(ctx context.Context, tx *sql.Tx, postgres boo
 
 func (s *Store) importMetadataLines(
 	ctx context.Context, tx *sql.Tx, r io.Reader,
-) (metadataHeader, error) {
+) (MetadataHeader, error) {
 	dec := jsontext.NewDecoder(bufio.NewReader(r))
 	rawHeader, err := dec.ReadValue()
 	if err != nil {
-		return metadataHeader{}, fmt.Errorf("decoding metadata header: %w", err)
+		return MetadataHeader{}, fmt.Errorf("decoding metadata header: %w", err)
 	}
 	if err := processingstore.RequireMetadataFields(rawHeader, metadataHeaderFields, nil); err != nil {
-		return metadataHeader{}, fmt.Errorf("decoding metadata header: %w", err)
+		return MetadataHeader{}, fmt.Errorf("decoding metadata header: %w", err)
 	}
-	var header metadataHeader
+	var header MetadataHeader
 	if err := corestore.DecodeMetadataRecord(rawHeader, &header); err != nil {
-		return metadataHeader{}, fmt.Errorf("decoding metadata header: %w", err)
+		return MetadataHeader{}, fmt.Errorf("decoding metadata header: %w", err)
 	}
 	if header.Type != "meta" || header.Format != "docbank-metadata" ||
-		header.Version < 1 || header.Version > metadataFormatVersion || header.NodeSequence <= 0 {
-		return metadataHeader{}, fmt.Errorf("unsupported metadata header: type=%q format=%q version=%d node_sequence=%d",
+		header.Version < 1 || header.Version > MetadataFormatVersion || header.NodeSequence <= 0 {
+		return MetadataHeader{}, fmt.Errorf("unsupported metadata header: type=%q format=%q version=%d node_sequence=%d",
 			header.Type, header.Format, header.Version, header.NodeSequence)
 	}
 	if err := corestore.ValidateUUIDv4(header.VaultID); err != nil {
-		return metadataHeader{}, fmt.Errorf("invalid metadata vault_id: %w", err)
+		return MetadataHeader{}, fmt.Errorf("invalid metadata vault_id: %w", err)
 	}
 	for record := 2; ; record++ {
 		raw, err := dec.ReadValue()
@@ -1038,17 +1036,17 @@ func (s *Store) importMetadataLines(
 			return header, nil
 		}
 		if err != nil {
-			return metadataHeader{}, fmt.Errorf("decoding metadata record %d: %w", record, err)
+			return MetadataHeader{}, fmt.Errorf("decoding metadata record %d: %w", record, err)
 		}
 		var kind struct {
 			Type string `json:"type"`
 		}
 		if err := json.Unmarshal(raw, &kind); err != nil {
-			return metadataHeader{}, fmt.Errorf("decoding metadata record %d type: %w", record, err)
+			return MetadataHeader{}, fmt.Errorf("decoding metadata record %d type: %w", record, err)
 		}
 		err = s.importMetadataRecord(ctx, tx, header.Version, kind.Type, raw)
 		if err != nil {
-			return metadataHeader{}, fmt.Errorf("importing metadata record %d (%s): %w", record, kind.Type, err)
+			return MetadataHeader{}, fmt.Errorf("importing metadata record %d (%s): %w", record, kind.Type, err)
 		}
 	}
 }
@@ -1085,11 +1083,11 @@ func (s *Store) importMetadataRecord(
 			}
 		}
 	}
-	required, ok := metadataRequiredFields[kind]
+	required, ok := MetadataRequiredFields[kind]
 	if !ok {
 		return fmt.Errorf("unknown record type %q", kind)
 	}
-	if err := processingstore.RequireMetadataFields(raw, required, metadataNullableFields[kind]); err != nil {
+	if err := processingstore.RequireMetadataFields(raw, required, MetadataNullableFields[kind]); err != nil {
 		return err
 	}
 	if s.PostgresSchema != "" && kind == "photo_hidden_failure" {
@@ -1108,7 +1106,7 @@ func (s *Store) importMetadataRecord(
 }
 
 const (
-	metadataTagRecordType = "tag"
+	MetadataTagRecordType = "tag"
 
 	metadataBlobChecksumType             = "blob_checksum"
 	metadataSourceMetadataGenerationType = "source_metadata_generation"
@@ -1119,7 +1117,7 @@ const (
 
 var metadataHeaderFields = []string{processingstore.MetadataTypeField, "format", "version", audithistory.AuditVaultIDField, "node_sequence"}
 
-func validateBlobRecord(v metadataBlob) error {
+func validateBlobRecord(v MetadataBlob) error {
 	if v.Type != "blob" || v.Size < 0 {
 		return errors.New("invalid blob record")
 	}
@@ -1129,7 +1127,7 @@ func validateBlobRecord(v metadataBlob) error {
 	return corestore.CheckMetadataTime("blob created_at", v.CreatedAt)
 }
 
-func validateNodeRecord(v metadataNode) error {
+func validateNodeRecord(v MetadataNode) error {
 	if v.Type != "node" || v.ID <= 0 || v.Revision <= 0 {
 		return errors.New("invalid node record")
 	}
@@ -1236,7 +1234,7 @@ func validateContentVersionRecord(v processingstore.MetadataContentVersion) erro
 	return corestore.CheckMetadataTime("content version recorded_at", v.RecordedAt)
 }
 
-func validateTagRecord(v metadataTag) error {
+func validateTagRecord(v MetadataTag) error {
 	if v.Type != "tag" || v.Name == "" || v.Revision < 1 {
 		return errors.New("invalid tag record")
 	}
@@ -1253,7 +1251,7 @@ func validateTagRecord(v metadataTag) error {
 	return nil
 }
 
-func validateNodeTagRecord(v metadataNodeTag) error {
+func validateNodeTagRecord(v MetadataNodeTag) error {
 	if v.Type != "node_tag" || v.NodeID <= 0 {
 		return errors.New("invalid node tag record")
 	}
@@ -1295,13 +1293,13 @@ func validateExtractedTextRecord(v querystore.MetadataExtractedText) error {
 	return corestore.CheckMetadataTime("extracted text extracted_at", v.ExtractedAt)
 }
 
-// validateMetadataState checks a storage mutation before its transaction commits.
+// ValidateMetadataState checks a storage mutation before its transaction commits.
 // Call it after the final mutation: PostgreSQL leaves deferred references immediate.
-func (s *Store) validateMetadataState(ctx context.Context, tx *sql.Tx, nodeSequence int64) error {
+func (s *Store) ValidateMetadataState(ctx context.Context, tx *sql.Tx, nodeSequence int64) error {
 	layout := vaultrecord.CurrentMetadataLayout()
 	layout.Postgres = s.PostgresSchema != ""
 	layout.PhotoFaceMaxRejections = s.PhotoFaceRejectionLimit()
-	layout.MaxAuditEvidenceScopes = s.maxAuditEvidenceScopes
+	layout.MaxAuditEvidenceScopes = s.MaxAuditEvidenceScopes
 	return validateMetadataStateWithVaultIdentity(ctx, tx, nodeSequence, layout)
 }
 
@@ -1329,7 +1327,7 @@ func validateMetadataStateWithVaultIdentity(
 			}
 		}
 	}
-	if err := validateMetadataRelations(ctx, tx); err != nil {
+	if err := ValidateMetadataRelations(ctx, tx); err != nil {
 		return err
 	}
 	if layout.HasPostV3Metadata() {
@@ -1342,7 +1340,7 @@ func validateMetadataStateWithVaultIdentity(
 			return err
 		}
 	}
-	if err := validateWatchSourceRelations(ctx, tx); err != nil {
+	if err := ValidateWatchSourceRelations(ctx, tx); err != nil {
 		return err
 	}
 	if layout.HasPostV3Metadata() {
@@ -1521,7 +1519,7 @@ func readVaultIdentity(ctx context.Context, tx corestore.MetadataQuerier, legacy
 	return vaultID, nil
 }
 
-func validateMetadataRelations(ctx context.Context, tx corestore.MetadataQuerier) error {
+func ValidateMetadataRelations(ctx context.Context, tx corestore.MetadataQuerier) error {
 	checks := []struct {
 		name  string
 		query string
@@ -1657,12 +1655,12 @@ func validateMetadataRelations(ctx context.Context, tx corestore.MetadataQuerier
 	return nil
 }
 
-type watchSourceKey struct {
-	watchName string
-	sourceRef string
+type WatchSourceKey struct {
+	WatchName string
+	SourceRef string
 }
 
-func validateWatchSourceRelations(ctx context.Context, tx corestore.MetadataQuerier) error {
+func ValidateWatchSourceRelations(ctx context.Context, tx corestore.MetadataQuerier) error {
 	nodeKinds, err := loadMetadataNodeKinds(ctx, tx)
 	if err != nil {
 		return err
@@ -1672,7 +1670,7 @@ func validateWatchSourceRelations(ctx context.Context, tx corestore.MetadataQuer
 	if err != nil {
 		return err
 	}
-	if err := requireWatchSourceFiles("cursor", cursors, nodeKinds); err != nil {
+	if err := RequireWatchSourceFiles("cursor", cursors, nodeKinds); err != nil {
 		return err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT i.source_desc, p.original_path, p.node_id
@@ -1682,11 +1680,11 @@ func validateWatchSourceRelations(ctx context.Context, tx corestore.MetadataQuer
 		return fmt.Errorf("reading watched provenance: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	originals := make(map[int64]watchSourceKey)
+	originals := make(map[int64]WatchSourceKey)
 	for rows.Next() {
-		var key watchSourceKey
+		var key WatchSourceKey
 		var nodeID int64
-		if err := rows.Scan(&key.watchName, &key.sourceRef, &nodeID); err != nil {
+		if err := rows.Scan(&key.WatchName, &key.SourceRef, &nodeID); err != nil {
 			return err
 		}
 		if nodeKinds[nodeID] != vaultrecord.NodeKindFile {
@@ -1704,8 +1702,8 @@ func validateWatchSourceRelations(ctx context.Context, tx corestore.MetadataQuer
 		return errors.New("watched source cursors do not match provenance")
 	}
 	for key, nodeID := range cursors {
-		if original, exists := originals[nodeID]; !exists || original.watchName != key.watchName {
-			return fmt.Errorf("watched source cursor %q/%q does not match provenance owner", key.watchName, key.sourceRef)
+		if original, exists := originals[nodeID]; !exists || original.WatchName != key.WatchName {
+			return fmt.Errorf("watched source cursor %q/%q does not match provenance owner", key.WatchName, key.SourceRef)
 		}
 	}
 	return nil
@@ -1732,19 +1730,19 @@ func loadMetadataNodeKinds(ctx context.Context, tx corestore.MetadataQuerier) (m
 	return kinds, nil
 }
 
-func requireWatchSourceFiles(
-	kind string, sources map[watchSourceKey]int64, nodeKinds map[int64]string,
+func RequireWatchSourceFiles(
+	kind string, sources map[WatchSourceKey]int64, nodeKinds map[int64]string,
 ) error {
-	claimed := make(map[int64]watchSourceKey, len(sources))
+	claimed := make(map[int64]WatchSourceKey, len(sources))
 	for key, nodeID := range sources {
 		if nodeKinds[nodeID] != vaultrecord.NodeKindFile {
 			return fmt.Errorf("watched source %s %q/%q references non-file node %d",
-				kind, key.watchName, key.sourceRef, nodeID)
+				kind, key.WatchName, key.SourceRef, nodeID)
 		}
 		if prior, exists := claimed[nodeID]; exists {
 			return fmt.Errorf(
 				"watched source %s %q/%q and %q/%q reference the same node %d",
-				kind, prior.watchName, prior.sourceRef, key.watchName, key.sourceRef, nodeID,
+				kind, prior.WatchName, prior.SourceRef, key.WatchName, key.SourceRef, nodeID,
 			)
 		}
 		claimed[nodeID] = key
@@ -1754,22 +1752,22 @@ func requireWatchSourceFiles(
 
 func loadWatchSourceNodes(
 	ctx context.Context, tx corestore.MetadataQuerier, kind, query string,
-) (map[watchSourceKey]int64, error) {
+) (map[WatchSourceKey]int64, error) {
 	rows, err := tx.QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("reading watched source %s: %w", kind, err)
 	}
 	defer func() { _ = rows.Close() }()
-	result := make(map[watchSourceKey]int64)
+	result := make(map[WatchSourceKey]int64)
 	for rows.Next() {
-		var key watchSourceKey
+		var key WatchSourceKey
 		var nodeID int64
-		if err := rows.Scan(&key.watchName, &key.sourceRef, &nodeID); err != nil {
+		if err := rows.Scan(&key.WatchName, &key.SourceRef, &nodeID); err != nil {
 			return nil, fmt.Errorf("scanning watched source %s: %w", kind, err)
 		}
 		if priorNode, exists := result[key]; exists && priorNode != nodeID {
 			return nil, fmt.Errorf("watched source %q/%q identifies multiple nodes",
-				key.watchName, key.sourceRef)
+				key.WatchName, key.SourceRef)
 		}
 		result[key] = nodeID
 	}

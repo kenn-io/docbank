@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"context"
@@ -16,6 +16,8 @@ import (
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/querystore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 )
 
 func TestTrashDeleteUsesParentIndexSQLite(t *testing.T) {
@@ -29,19 +31,19 @@ func TestTrashDeleteUsesParentIndexSQLite(t *testing.T) {
 			t.Parallel()
 			path := filepath.Join(t.TempDir(), "docbank.db")
 			if existing {
-				s, err := Open(t.Context(), path)
+				s, err := store.Open(t.Context(), path)
 				require.NoError(t, err)
 				// Simulate a vault created before the trash-parent index existed.
 				_, err = s.DB.ExecContext(t.Context(), "DROP INDEX IF EXISTS nodes_trash_parent")
 				require.NoError(t, err)
 				require.NoError(t, s.Close())
 			}
-			s, err := Open(t.Context(), path)
+			s, err := store.Open(t.Context(), path)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, s.Close()) }()
 
 			// Deleting a node must find trash-parent references through an index.
-			plan := explainQueryPlan(t, s, "DELETE FROM nodes WHERE id = ?", s.RootID())
+			plan := storetest.ExplainQueryPlan(t, s, "DELETE FROM nodes WHERE id = ?", s.RootID())
 			require.Contains(t, plan, "SEARCH nodes USING COVERING INDEX nodes_trash_parent (trash_parent=?)")
 		})
 	}
@@ -49,20 +51,20 @@ func TestTrashDeleteUsesParentIndexSQLite(t *testing.T) {
 
 func TestRestoreFindsFilesByIDSQLite(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
-	plan := explainQueryPlan(t, s, s.RestoreDescendantsSQL(), "2026-01-01T00:00:01Z", "[1,2,3]", s.RootID())
+	s := storetest.New(t)
+	plan := storetest.ExplainQueryPlan(t, s, s.RestoreDescendantsSQL(), "2026-01-01T00:00:01Z", "[1,2,3]", s.RootID())
 	require.Contains(t, plan, "INTEGER PRIMARY KEY")
 	require.NotContains(t, plan, "nodes_trashed")
 }
 
 func TestTrashAndRestoreRoundTrip(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
 
 	docs, err := s.Mkdir(ctx, s.RootID(), "docs")
 	require.NoError(t, err)
-	f, err := s.CreateFile(ctx, docs.ID, "a.txt", fakeHash("a1"), 1, "text/plain")
+	f, err := s.CreateFile(ctx, docs.ID, "a.txt", storetest.FakeHash("a1"), 1, "text/plain")
 	require.NoError(t, err)
 
 	_, origPath, err := s.Trash(ctx, docs.ID, -1)
@@ -113,9 +115,9 @@ func TestRestoreChoosesFirstAvailableExactName(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s := newTestStore(t)
+			s := storetest.New(t)
 			ctx := t.Context()
-			node, err := s.CreateFile(ctx, s.RootID(), tc.original, fakeHash("a1"), 1, "text/plain")
+			node, err := s.CreateFile(ctx, s.RootID(), tc.original, storetest.FakeHash("a1"), 1, "text/plain")
 			require.NoError(t, err)
 			_, _, err = s.Trash(ctx, node.ID, corestore.UnconditionalRev)
 			require.NoError(t, err)
@@ -123,7 +125,7 @@ func TestRestoreChoosesFirstAvailableExactName(t *testing.T) {
 				if i%2 == 0 {
 					_, err = s.Mkdir(ctx, s.RootID(), name)
 				} else {
-					_, err = s.CreateFile(ctx, s.RootID(), name, fakeHash("a2"), 1, "text/plain")
+					_, err = s.CreateFile(ctx, s.RootID(), name, storetest.FakeHash("a2"), 1, "text/plain")
 				}
 				require.NoError(t, err)
 			}
@@ -151,7 +153,7 @@ func TestRestoreChoosesFirstAvailableExactName(t *testing.T) {
 
 func TestRestoreNameCollisionHonorsCanceledSearch(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	_, err := s.Mkdir(t.Context(), s.RootID(), "report.pdf")
 	require.NoError(t, err)
 	_, err = s.Mkdir(t.Context(), s.RootID(), "report (2).pdf")
@@ -169,7 +171,7 @@ func TestRestoreNameCollisionHonorsCanceledSearch(t *testing.T) {
 
 func TestNestedTrashRestoreKeepsEarlierTrash(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
 
 	docs, err := s.Mkdir(ctx, s.RootID(), "docs")
@@ -198,7 +200,7 @@ func TestNestedTrashRestoreKeepsEarlierTrash(t *testing.T) {
 
 // deleteTrashRoot hard-deletes a node row directly — a test-only shortcut
 // for "the original parent no longer exists".
-func deleteTrashRoot(t *testing.T, s *Store, id int64) {
+func deleteTrashRoot(t *testing.T, s *store.Store, id int64) {
 	t.Helper()
 	_, err := s.DB.ExecContext(t.Context(), `DELETE FROM nodes WHERE id = ?`, id)
 	require.NoError(t, err)
@@ -206,12 +208,12 @@ func deleteTrashRoot(t *testing.T, s *Store, id int64) {
 
 func TestRestoreFallsBackToRootWhenParentGone(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
 
 	docs, err := s.Mkdir(ctx, s.RootID(), "docs")
 	require.NoError(t, err)
-	f, err := s.CreateFile(ctx, docs.ID, "a.txt", fakeHash("a1"), 1, "text/plain")
+	f, err := s.CreateFile(ctx, docs.ID, "a.txt", storetest.FakeHash("a1"), 1, "text/plain")
 	require.NoError(t, err)
 
 	// f becomes its own trash root, then its original home disappears.
@@ -230,7 +232,7 @@ func TestRestoreFallsBackToRootWhenParentGone(t *testing.T) {
 
 func TestTrashGuards(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
 
 	_, _, err := s.Trash(ctx, s.RootID(), -1)
@@ -246,7 +248,7 @@ func TestTrashGuards(t *testing.T) {
 	// Restore of a non-trash-root child is refused.
 	inner, err := s.Mkdir(ctx, s.RootID(), "x")
 	require.NoError(t, err)
-	leaf, err := s.CreateFile(ctx, inner.ID, "y.txt", fakeHash("b2"), 1, "text/plain")
+	leaf, err := s.CreateFile(ctx, inner.ID, "y.txt", storetest.FakeHash("b2"), 1, "text/plain")
 	require.NoError(t, err)
 	_, _, err = s.Trash(ctx, inner.ID, -1)
 	require.NoError(t, err)
@@ -256,12 +258,12 @@ func TestTrashGuards(t *testing.T) {
 
 func TestTrashPath(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
 
 	docs, err := s.Mkdir(ctx, s.RootID(), "docs")
 	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, docs.ID, "a.txt", fakeHash("a1"), 1, "text/plain")
+	_, err = s.CreateFile(ctx, docs.ID, "a.txt", storetest.FakeHash("a1"), 1, "text/plain")
 	require.NoError(t, err)
 
 	n, origPath, err := s.TrashPath(ctx, "/docs")
@@ -288,7 +290,7 @@ func TestTrashPath(t *testing.T) {
 
 func TestTrashedRootsPageIsBounded(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
 
 	for _, name := range []string{"first", "second", "third"} {
@@ -318,7 +320,7 @@ func TestTrashedRootsPageIsBounded(t *testing.T) {
 
 func TestTrashedRootsAfterConcurrentChanges(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
 	for _, name := range []string{"first", "second", "third"} {
 		node, err := s.Mkdir(ctx, s.RootID(), name)
@@ -337,7 +339,7 @@ func TestTrashedRootsAfterConcurrentChanges(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = s.Trash(ctx, node.ID, node.Revision)
 	require.NoError(t, err)
-	last, total, more, err := s.TrashedRootsAfter(ctx, 2, TrashCursor{TrashedAt: *first[1].TrashedAt, ID: first[1].ID})
+	last, total, more, err := s.TrashedRootsAfter(ctx, 2, store.TrashCursor{TrashedAt: *first[1].TrashedAt, ID: first[1].ID})
 	require.NoError(t, err)
 	require.Equal(t, 3, total)
 	require.False(t, more)
@@ -347,12 +349,12 @@ func TestTrashedRootsAfterConcurrentChanges(t *testing.T) {
 
 func TestTrashEmpty(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
 
 	a, err := s.Mkdir(ctx, s.RootID(), "a")
 	require.NoError(t, err)
-	child, err := s.CreateFile(ctx, a.ID, "f.txt", fakeHash("a1"), 1, "text/plain")
+	child, err := s.CreateFile(ctx, a.ID, "f.txt", storetest.FakeHash("a1"), 1, "text/plain")
 	require.NoError(t, err)
 	_, _, err = s.Trash(ctx, a.ID, -1)
 	require.NoError(t, err)
@@ -399,23 +401,23 @@ func TestTrashEmpty(t *testing.T) {
 }
 
 // Each hold keeps its own trash root without failing the run for the others.
-func checkTrashEmptyRetainsHeldVersions(t *testing.T, open func(*testing.T) *Store) {
+func checkTrashEmptyRetainsHeldVersions(t *testing.T, open func(*testing.T) *store.Store) {
 	t.Helper()
 	t.Parallel()
-	for name, hold := range map[string]func(*testing.T, *Store, corestore.Node){
-		"recording": func(t *testing.T, s *Store, n corestore.Node) {
+	for name, hold := range map[string]func(*testing.T, *store.Store, corestore.Node){
+		"recording": func(t *testing.T, s *store.Store, n corestore.Node) {
 			t.Helper()
 			version, err := s.ContentVersionByID(t.Context(), n.CurrentVersionID)
 			require.NoError(t, err)
-			source := testSHA256([]byte("held-recording"))
-			request := processingstore.MediaPublicationRequest{Operation: testMediaOperation("submit_supplied_media", "operator"),
+			source := storetest.TestSHA256([]byte("held-recording"))
+			request := processingstore.MediaPublicationRequest{Operation: storetest.TestMediaOperation("submit_supplied_media", "operator"),
 				SourceID: source, ContentVersion: version, CaptureJSON: "{}",
 				Occurrence: processingstore.MediaOccurrenceInput{SourceID: source, Principal: "operator", Ref: "ref", Revision: "1", MessageJSON: "{}"}}
 			request.Operation.SourceID = source
 			_, err = s.RetainSuppliedMedia(t.Context(), request)
 			require.NoError(t, err)
 		},
-		"package": func(t *testing.T, s *Store, n corestore.Node) {
+		"package": func(t *testing.T, s *store.Store, n corestore.Node) {
 			t.Helper()
 			const occurrence = "11111111-1111-4111-8111-111111111111"
 			_, err := s.SealCollectionSnapshot(t.Context(), productionstore.SnapshotSealRequest{SnapshotID: uuid.New().String(),
@@ -424,7 +426,7 @@ func checkTrashEmptyRetainsHeldVersions(t *testing.T, open func(*testing.T) *Sto
 					FamilyOrder: 1, DisplayName: n.Name, FrozenFieldsJSON: "{}", DocumentKind: "other"}}})
 			require.NoError(t, err)
 		},
-		"export": func(t *testing.T, s *Store, n corestore.Node) {
+		"export": func(t *testing.T, s *store.Store, n corestore.Node) {
 			t.Helper()
 			_, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(),
 				Kind: "explicit", Members: []bundle.Member{{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}}}, nil)
@@ -436,9 +438,9 @@ func checkTrashEmptyRetainsHeldVersions(t *testing.T, open func(*testing.T) *Sto
 			ctx := t.Context()
 			folder, err := s.Mkdir(ctx, s.RootID(), "folder")
 			require.NoError(t, err)
-			protected, err := s.CreateFile(ctx, folder.ID, "protected.bin", fakeHash("a1"), 10, "application/octet-stream")
+			protected, err := s.CreateFile(ctx, folder.ID, "protected.bin", storetest.FakeHash("a1"), 10, "application/octet-stream")
 			require.NoError(t, err)
-			unrelated, err := s.CreateFile(ctx, s.RootID(), "unrelated.bin", fakeHash("b2"), 20, "application/octet-stream")
+			unrelated, err := s.CreateFile(ctx, s.RootID(), "unrelated.bin", storetest.FakeHash("b2"), 20, "application/octet-stream")
 			require.NoError(t, err)
 			hold(t, s, protected)
 			for _, id := range []int64{folder.ID, unrelated.ID} {
@@ -464,17 +466,17 @@ func checkTrashEmptyRetainsHeldVersions(t *testing.T, open func(*testing.T) *Sto
 
 func TestTrashEmptyRemovesProcessedDocumentRenditionAttachment(t *testing.T) {
 	t.Parallel()
-	s, versions := newRenditionCatalogFixture(t)
+	s, versions := storetest.NewRenditionCatalogFixture(t)
 	ctx := t.Context()
-	profile := catalogProcessingProfile(t, false)
-	build := catalogRenditionBuild(s, profile)
+	profile := storetest.CatalogProcessingProfile(t, false)
+	build := storetest.CatalogRenditionBuild(s, profile)
 	require.NoError(t, s.StageRenditionBuild(ctx, build))
 	attachment := processingstore.RenditionAttachmentRecord{
-		ID: catalogAttachmentFirst, VaultID: s.VaultID(),
+		ID: storetest.CatalogAttachmentFirst, VaultID: s.VaultID(),
 		ContentVersionID: versions[0], BuildID: build.ID, Profile: profile,
 		AttachedAt: "2026-08-24T15:10:00.000000000Z",
 	}
-	require.NoError(t, publishAttachmentForTest(t, s, attachment))
+	require.NoError(t, storetest.PublishAttachmentForTest(t, s, attachment))
 
 	node, err := s.NodeByPath(ctx, "/synthetic-source-a.pdf")
 	require.NoError(t, err)
@@ -494,7 +496,7 @@ func TestTrashEmptyRemovesProcessedDocumentRenditionAttachment(t *testing.T) {
 
 func TestVaultEmptyTrashBoundedStore(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
 	for _, name := range []string{"first", "second", "third"} {
 		node, err := s.Mkdir(ctx, s.RootID(), name)
@@ -505,14 +507,14 @@ func TestVaultEmptyTrashBoundedStore(t *testing.T) {
 
 	dryRun, err := s.TrashEmptyBounded(ctx, 0, 2, false)
 	require.NoError(t, err)
-	assert.Equal(t, TrashEmptyResult{Candidates: 2, More: true}, dryRun)
+	assert.Equal(t, store.TrashEmptyResult{Candidates: 2, More: true}, dryRun)
 	roots, err := s.TrashedRoots(ctx)
 	require.NoError(t, err)
 	require.Len(t, roots, 3)
 
 	deleted, err := s.TrashEmptyBounded(ctx, 0, 2, true)
 	require.NoError(t, err)
-	assert.Equal(t, TrashEmptyResult{Candidates: 2, Deleted: 2, More: true, Run: true}, deleted)
+	assert.Equal(t, store.TrashEmptyResult{Candidates: 2, Deleted: 2, More: true, Run: true}, deleted)
 	remaining, err := s.TrashedRoots(ctx)
 	require.NoError(t, err)
 	require.Len(t, remaining, 1)
@@ -523,8 +525,8 @@ func TestVaultEmptyTrashBoundedStore(t *testing.T) {
 
 func TestTrashEmptyRemovesRenditionAttachment(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
-	versions, profiles, _ := seedProcessingMetadataCatalog(t, s)
+	s := storetest.New(t)
+	versions, profiles, _ := storetest.SeedProcessingMetadataCatalog(t, s)
 	node, err := s.NodeByPath(t.Context(), "/synthetic-source-a.pdf")
 	require.NoError(t, err)
 	_, _, err = s.Trash(t.Context(), node.ID, node.Revision)
@@ -539,12 +541,12 @@ func TestTrashEmptyRemovesRenditionAttachment(t *testing.T) {
 
 func TestTrashEmptyAdvancesAffectedTagRevisionsOnce(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
 
 	dir, err := s.Mkdir(ctx, s.RootID(), "tagged-trash")
 	require.NoError(t, err)
-	child, err := s.CreateFile(ctx, dir.ID, "child.txt", fakeHash("tagged"), 6, "text/plain")
+	child, err := s.CreateFile(ctx, dir.ID, "child.txt", storetest.FakeHash("tagged"), 6, "text/plain")
 	require.NoError(t, err)
 	dir, err = s.NodeByID(ctx, dir.ID)
 	require.NoError(t, err)
@@ -586,7 +588,7 @@ func TestTrashEmptyAdvancesAffectedTagRevisionsOnce(t *testing.T) {
 
 func TestTrashEmptyWholeSecondTimestamp(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
 
 	// trashed_at is compared to the cutoff as a string, so a whole-second
@@ -608,13 +610,13 @@ func TestTrashEmptyWholeSecondTimestamp(t *testing.T) {
 
 func TestRestoreAfterParentHardDeleteNeverRetargets(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
 
 	// f gets a lower id than its parent D, so hard-deleting D frees the
 	// maximum rowid — exactly the id a fresh directory would reuse if node
 	// ids were reusable.
-	f, err := s.CreateFile(ctx, s.RootID(), "f.txt", fakeHash("a1"), 1, "text/plain")
+	f, err := s.CreateFile(ctx, s.RootID(), "f.txt", storetest.FakeHash("a1"), 1, "text/plain")
 	require.NoError(t, err)
 	d, err := s.Mkdir(ctx, s.RootID(), "D")
 	require.NoError(t, err)
@@ -642,18 +644,18 @@ func TestRestoreAfterParentHardDeleteNeverRetargets(t *testing.T) {
 
 func TestTrashEmptyRetainsCheckoutAndDeletesUnrelatedRoots(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
-	protected, err := s.CreateFile(ctx, s.RootID(), "protected.jpg", fakeHash("a1"), 10, "image/jpeg")
+	protected, err := s.CreateFile(ctx, s.RootID(), "protected.jpg", storetest.FakeHash("a1"), 10, "image/jpeg")
 	require.NoError(t, err)
 	unrelated, err := s.CreateFile(
-		ctx, s.RootID(), "unrelated.bin", fakeHash("b2"), 20, "application/octet-stream")
+		ctx, s.RootID(), "unrelated.bin", storetest.FakeHash("b2"), 20, "application/octet-stream")
 	require.NoError(t, err)
 	asset, lookupErr := s.PhotoAssetForNode(ctx, protected.ID)
 	require.NoError(t, lookupErr)
 	checkout, operation, _, createErr := s.CreatePhotoCheckout(ctx, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
 	require.NoError(t, createErr)
-	err = s.FinishPhotoCheckout(ctx, checkout.ID, operation.ID, StorageOperationCompleted, `{}`, "", time.Time{})
+	err = s.FinishPhotoCheckout(ctx, checkout.ID, operation.ID, store.StorageOperationCompleted, `{}`, "", time.Time{})
 	require.NoError(t, err)
 	_, _, err = s.Trash(ctx, protected.ID, protected.Revision)
 	require.NoError(t, err)

@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"fmt"
@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 )
 
 // BenchmarkDeleteBlobRows grows retained references while deleting a fixed batch.
@@ -15,20 +17,20 @@ func BenchmarkDeleteBlobRows(b *testing.B) {
 	for _, retained := range []int{1000, 4000, 16000, 64000} {
 		b.Run(fmt.Sprintf("retained=%d", retained), func(b *testing.B) {
 			ctx := b.Context()
-			s, err := Open(ctx, filepath.Join(b.TempDir(), "docbank.db"))
+			s, err := store.Open(ctx, filepath.Join(b.TempDir(), "docbank.db"))
 			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
 			conn, err := s.WriteDB.Conn(ctx)
 			require.NoError(b, err)
 			defer func() { _ = conn.Close() }()
-			mustExec(b, conn, `PRAGMA foreign_keys=OFF`)
+			storetest.MustExec(b, conn, `PRAGMA foreign_keys=OFF`)
 			tx, err := conn.BeginTx(ctx, nil)
 			require.NoError(b, err)
 			for i := range retained {
 				hash := fmt.Sprintf("%064x", i+1)
-				mustExec(b, tx, `INSERT INTO blobs(hash, size, created_at) VALUES(?, 1, '2026-01-01T00:00:00Z')`, hash)
-				mustExec(b, tx, `INSERT INTO export_role_roots(plan_id, blob_hash) VALUES(?, ?)`, strconv.Itoa(i%50), hash)
-				mustExec(b, tx, `INSERT INTO rendition_jobs(
+				storetest.MustExec(b, tx, `INSERT INTO blobs(hash, size, created_at) VALUES(?, 1, '2026-01-01T00:00:00Z')`, hash)
+				storetest.MustExec(b, tx, `INSERT INTO export_role_roots(plan_id, blob_hash) VALUES(?, ?)`, strconv.Itoa(i%50), hash)
+				storetest.MustExec(b, tx, `INSERT INTO rendition_jobs(
 					job_id, vault_uid, source_sha256, rendition_request_fingerprint,
 					evidence_lexical_fingerprint, captured_artifact_policy_fingerprint,
 					execution_identity_fingerprint, execution_identity_json, captured_artifact_policy_json,
@@ -36,7 +38,7 @@ func BenchmarkDeleteBlobRows(b *testing.B) {
 				) VALUES(?, ?, ?, '', '', '', '', '{}', '{}', 'queued', 'queued', '', '', '')`, hash, s.VaultID(), hash)
 			}
 			require.NoError(b, tx.Commit())
-			mustExec(b, conn, `PRAGMA foreign_keys=ON`)
+			storetest.MustExec(b, conn, `PRAGMA foreign_keys=ON`)
 			require.NoError(b, conn.Close())
 			require.NoError(b, s.Checkpoint(ctx))
 			hashes := make([]string, batch)
@@ -48,7 +50,7 @@ func BenchmarkDeleteBlobRows(b *testing.B) {
 				tx, err := s.WriteDB.BeginTx(ctx, nil)
 				require.NoError(b, err)
 				for _, hash := range hashes {
-					mustExec(b, tx, `INSERT INTO blobs(hash, size, created_at) VALUES(?, 1, '2026-01-01T00:00:00Z')`, hash)
+					storetest.MustExec(b, tx, `INSERT INTO blobs(hash, size, created_at) VALUES(?, 1, '2026-01-01T00:00:00Z')`, hash)
 				}
 				require.NoError(b, tx.Commit())
 				b.StartTimer()

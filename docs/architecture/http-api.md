@@ -1978,7 +1978,7 @@ people and 40,000 photos, and 50,000 people, 10,000 mail contacts, and
 The assertion index occupies 201.8 MiB on the mail-heavy fixture, and an
 existing vault builds it once on its first open after upgrade. To measure the
 standard cases, run
-`CGO_ENABLED=1 go test -tags fts5 ./internal/store -run '^$' -bench 'BenchmarkPeopleRecentAtVaultScale/(3000|50000)' -benchtime=3x -count=1`.
+`CGO_ENABLED=1 go test -tags fts5 ./internal/peoplestore -run '^$' -bench 'BenchmarkPeopleRecentAtVaultScale/(3000|50000)' -benchtime=3x -count=1`.
 
 Browser rename and merge apply the same visibility rule to the canonical person
 inside the write transaction. A person the browser cannot list, such as a

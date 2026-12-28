@@ -33,18 +33,18 @@ func (s *Store) CreatePhotoCheckout(ctx context.Context, selection photostore.Ph
 	}); err != nil {
 		return photostore.PhotoCheckout{}, StorageOperation{}, photostore.PhotoCheckoutEstimate{}, err
 	}
-	checkout, operation, estimate, err := s.insertPhotoCheckout(ctx, selection, destination, identity, byteLimit, func(*sql.Tx) ([]photostore.PhotoCheckoutEntry, photostore.PhotoCheckoutEstimate, error) {
+	checkout, operation, estimate, err := s.InsertPhotoCheckout(ctx, selection, destination, identity, byteLimit, func(*sql.Tx) ([]photostore.PhotoCheckoutEntry, photostore.PhotoCheckoutEstimate, error) {
 		return entries, estimate, nil
 	})
 	if errors.Is(err, photostore.ErrPhotoCheckoutSelectionStale) {
-		checkout, operation, estimate, err = s.insertPhotoCheckout(ctx, selection, destination, identity, byteLimit, func(tx *sql.Tx) ([]photostore.PhotoCheckoutEntry, photostore.PhotoCheckoutEstimate, error) {
+		checkout, operation, estimate, err = s.InsertPhotoCheckout(ctx, selection, destination, identity, byteLimit, func(tx *sql.Tx) ([]photostore.PhotoCheckoutEntry, photostore.PhotoCheckoutEstimate, error) {
 			return s.CheckoutEntriesTx(ctx, tx, selection)
 		})
 	}
 	return checkout, operation, estimate, err
 }
 
-func (s *Store) insertPhotoCheckout(ctx context.Context, selection photostore.PhotoCheckoutSelection, destination, identity string, byteLimit int64, resolve func(*sql.Tx) ([]photostore.PhotoCheckoutEntry, photostore.PhotoCheckoutEstimate, error)) (photostore.PhotoCheckout, StorageOperation, photostore.PhotoCheckoutEstimate, error) {
+func (s *Store) InsertPhotoCheckout(ctx context.Context, selection photostore.PhotoCheckoutSelection, destination, identity string, byteLimit int64, resolve func(*sql.Tx) ([]photostore.PhotoCheckoutEntry, photostore.PhotoCheckoutEstimate, error)) (photostore.PhotoCheckout, StorageOperation, photostore.PhotoCheckoutEstimate, error) {
 	var checkout photostore.PhotoCheckout
 	var operation StorageOperation
 	var estimate photostore.PhotoCheckoutEstimate

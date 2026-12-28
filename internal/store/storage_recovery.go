@@ -51,7 +51,7 @@ func (s *Store) PlanStorageRecovery(
 	var requiredSource string
 	if kind == "salvage" {
 		if selectedStore.Role == corestore.BlobStoreRolePrimary ||
-			selectedStore.Lifecycle == blobStoreLifecycleDetached {
+			selectedStore.Lifecycle == BlobStoreLifecycleDetached {
 			return StorageRecoveryPlan{}, fmt.Errorf(
 				"salvage source must be an attached secondary: %w",
 				corestore.ErrBlobStoreState,

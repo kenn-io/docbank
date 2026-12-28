@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"context"
@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 	"go.kenn.io/kit/packstore/packstoretest"
@@ -25,17 +27,17 @@ func checkPackCatalogContractSQLite(t *testing.T) {
 
 func TestListPackUsageTracksMembershipAndRepack(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	h := &docbankPackHarness{t: t, store: s}
 	catalog := h.Catalog()
 	ctx := t.Context()
 	first, second := pack.NewPackID(), pack.NewPackID()
 	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	a, err := packstore.ParseHash(fakeHash("aa"))
+	a, err := packstore.ParseHash(storetest.FakeHash("aa"))
 	require.NoError(t, err)
-	b, err := packstore.ParseHash(fakeHash("bb"))
+	b, err := packstore.ParseHash(storetest.FakeHash("bb"))
 	require.NoError(t, err)
-	dead, err := packstore.ParseHash(fakeHash("dd"))
+	dead, err := packstore.ParseHash(storetest.FakeHash("dd"))
 	require.NoError(t, err)
 	h.SetMember(a, true)
 	h.SetMember(b, true)
@@ -64,7 +66,7 @@ func TestListPackUsageTracksMembershipAndRepack(t *testing.T) {
 
 	// Restore membership directly to exercise the blob-insert trigger. SetMember
 	// also publishes loose authority, which removes the old primary mapping.
-	mustExec(t, s.DB, `INSERT INTO blobs(hash, size, created_at) VALUES (?, 31, ?)`,
+	storetest.MustExec(t, s.DB, `INSERT INTO blobs(hash, size, created_at) VALUES (?, 31, ?)`,
 		dead.String(), created.Format(corestore.TimestampLayout))
 	revived := []packstore.PackUsage{{
 		PackID: first, EntryCount: 3, StoredBytes: 30, CreatedAt: created,
@@ -100,10 +102,10 @@ func TestListPackUsageTracksMembershipAndRepack(t *testing.T) {
 
 func TestPackAdoptionClearsLooseAuthority(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	hash, err := packstore.ParseHash("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	require.NoError(t, err)
-	mustFile(t, s, s.RootID(), "compressed.txt", hash.String(), 20, "text/plain",
+	storetest.MustFile(t, s, s.RootID(), "compressed.txt", hash.String(), 20, "text/plain",
 		corestore.BlobPhysical{Encoding: "zstd", StoredBytes: 9, PackEligible: true})
 
 	packID := pack.NewPackID()
@@ -115,7 +117,7 @@ func TestPackAdoptionClearsLooseAuthority(t *testing.T) {
 		Hash: hash, PackID: packID, Offset: pack.MinEntryOffset,
 		StoredLen: 9, RawLen: 20,
 	}
-	require.NoError(t, NewPackCatalog(s).RecordPack(t.Context(), record, []packstore.Adoption{{
+	require.NoError(t, store.NewPackCatalog(s).RecordPack(t.Context(), record, []packstore.Adoption{{
 		Entry: entry, OriginalHashes: []string{hash.String()},
 	}}))
 
@@ -135,7 +137,7 @@ func TestPackAdoptionClearsLooseAuthority(t *testing.T) {
 
 	// A later logical reference through the legacy raw-default API must not
 	// overwrite the existing packed authority.
-	mustFile(t, s, s.RootID(), "same-content.txt", hash.String(), 20, "text/plain")
+	storetest.MustFile(t, s, s.RootID(), "same-content.txt", hash.String(), 20, "text/plain")
 	after, err := s.PhysicalContent(t.Context(), hash.String())
 	require.NoError(t, err)
 	assert.Equal(t, physical, after)
@@ -143,13 +145,13 @@ func TestPackAdoptionClearsLooseAuthority(t *testing.T) {
 
 func TestDeletingPackRevokesItsPackedLocations(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
-	hash, err := packstore.ParseHash(fakeHash("d1"))
+	hash, err := packstore.ParseHash(storetest.FakeHash("d1"))
 	require.NoError(t, err)
-	mustFile(t, s, s.RootID(), "packed.txt", hash.String(), 20, "text/plain")
+	storetest.MustFile(t, s, s.RootID(), "packed.txt", hash.String(), 20, "text/plain")
 	packID := pack.NewPackID()
-	catalog := NewPackCatalog(s)
+	catalog := store.NewPackCatalog(s)
 	require.NoError(t, catalog.RecordPack(ctx, packstore.PackRecord{
 		PackID: packID, EntryCount: 1, StoredBytes: 32,
 		CreatedAt: time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC),
@@ -168,25 +170,25 @@ func TestDeletingPackRevokesItsPackedLocations(t *testing.T) {
 
 func TestLogicalWritesRejectMissingPhysicalAuthority(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
-	missingHash, err := packstore.ParseHash(fakeHash("deadbeef"))
+	missingHash, err := packstore.ParseHash(storetest.FakeHash("deadbeef"))
 	require.NoError(t, err)
-	original := mustFile(t, s, s.RootID(), "original.txt", missingHash.String(), 20, "text/plain",
+	original := storetest.MustFile(t, s, s.RootID(), "original.txt", missingHash.String(), 20, "text/plain",
 		corestore.BlobPhysical{Encoding: "raw", StoredBytes: 20, PackEligible: true})
 
 	packID := pack.NewPackID()
-	require.NoError(t, NewPackCatalog(s).RecordPack(ctx, packstore.PackRecord{
+	require.NoError(t, store.NewPackCatalog(s).RecordPack(ctx, packstore.PackRecord{
 		PackID: packID, EntryCount: 1, StoredBytes: 32,
 		CreatedAt: time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC),
 	}, []packstore.Adoption{{Entry: packstore.IndexEntry{
 		Hash: missingHash, PackID: packID, Offset: pack.MinEntryOffset,
 		StoredLen: 9, RawLen: 20,
 	}}}))
-	require.NoError(t, NewPackCatalog(s).DeleteIndexEntry(ctx, missingHash))
+	require.NoError(t, store.NewPackCatalog(s).DeleteIndexEntry(ctx, missingHash))
 	_, err = s.PhysicalContent(ctx, missingHash.String())
 	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
-	_, err = NewPackCatalog(s).Resolve(ctx, missingHash)
+	_, err = store.NewPackCatalog(s).Resolve(ctx, missingHash)
 	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 
 	var nodesBefore, versionsBefore int64
@@ -201,40 +203,40 @@ func TestLogicalWritesRejectMissingPhysicalAuthority(t *testing.T) {
 	assert.Equal(t, nodesBefore, nodesAfter)
 	assert.Equal(t, versionsBefore, versionsAfter)
 
-	targetHash := fakeHash("replacement-target")
-	target := mustFile(t, s, s.RootID(), "target.txt", targetHash, 7, "text/plain",
+	targetHash := storetest.FakeHash("replacement-target")
+	target := storetest.MustFile(t, s, s.RootID(), "target.txt", targetHash, 7, "text/plain",
 		corestore.BlobPhysical{Encoding: "raw", StoredBytes: 7, PackEligible: true})
 	_, _, err = s.ReplaceContent(ctx, target.ID, target.Revision, missingHash.String(), 20, "text/plain",
 		corestore.BlobPhysical{Encoding: "raw", StoredBytes: 20, PackEligible: true})
 	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
-	unchanged := mustNode(t, s, target.ID)
+	unchanged := storetest.MustNode(t, s, target.ID)
 	assert.Equal(t, target.Revision, unchanged.Revision)
 	assert.Equal(t, targetHash, unchanged.BlobHash)
 
 	// Existing logical references remain intact for the explicit repair path.
-	stillPresent := mustNode(t, s, original.ID)
+	stillPresent := storetest.MustNode(t, s, original.ID)
 	assert.Equal(t, missingHash.String(), stillPresent.BlobHash)
 }
 
 func TestRevertRejectsMissingPhysicalAuthority(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
-	oldHash, err := packstore.ParseHash(fakeHash("cab005e"))
+	oldHash, err := packstore.ParseHash(storetest.FakeHash("cab005e"))
 	require.NoError(t, err)
-	file := mustFile(t, s, s.RootID(), "document.txt", oldHash.String(), 20, "text/plain")
+	file := storetest.MustFile(t, s, s.RootID(), "document.txt", oldHash.String(), 20, "text/plain")
 	oldVersionID := file.CurrentVersionID
-	file, _ = mustReplace(t, s, file.ID, file.Revision, fakeHash("face"), 9, "text/plain")
+	file, _ = storetest.MustReplace(t, s, file.ID, file.Revision, storetest.FakeHash("face"), 9, "text/plain")
 
 	packID := pack.NewPackID()
-	require.NoError(t, NewPackCatalog(s).RecordPack(ctx, packstore.PackRecord{
+	require.NoError(t, store.NewPackCatalog(s).RecordPack(ctx, packstore.PackRecord{
 		PackID: packID, EntryCount: 1, StoredBytes: 32,
 		CreatedAt: time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC),
 	}, []packstore.Adoption{{Entry: packstore.IndexEntry{
 		Hash: oldHash, PackID: packID, Offset: pack.MinEntryOffset,
 		StoredLen: 9, RawLen: 20,
 	}}}))
-	require.NoError(t, NewPackCatalog(s).DeleteIndexEntry(ctx, oldHash))
+	require.NoError(t, store.NewPackCatalog(s).DeleteIndexEntry(ctx, oldHash))
 
 	revertedNode, revertedVersion, revertedSource, err := s.RevertContent(
 		ctx, file.ID, file.Revision, oldVersionID,
@@ -243,27 +245,27 @@ func TestRevertRejectsMissingPhysicalAuthority(t *testing.T) {
 	assert.Empty(t, revertedNode.Kind)
 	assert.Empty(t, revertedVersion.ID)
 	assert.Empty(t, revertedSource.ID)
-	unchanged := mustNode(t, s, file.ID)
+	unchanged := storetest.MustNode(t, s, file.ID)
 	assert.Equal(t, file.Revision, unchanged.Revision)
 	assert.Equal(t, file.CurrentVersionID, unchanged.CurrentVersionID)
 }
 
 func TestRepairBlobAuthorityPreservesReferences(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
-	hash := fakeHash("a11ce")
-	replacementHash := fakeHash("b0b")
-	first := mustFile(t, s, s.RootID(), "first.txt", hash, 20, "text/plain",
+	hash := storetest.FakeHash("a11ce")
+	replacementHash := storetest.FakeHash("b0b")
+	first := storetest.MustFile(t, s, s.RootID(), "first.txt", hash, 20, "text/plain",
 		corestore.BlobPhysical{Encoding: "raw", StoredBytes: 20, PackEligible: true})
-	mustReplace(t, s, first.ID, first.Revision, replacementHash, 9, "text/plain",
+	storetest.MustReplace(t, s, first.ID, first.Revision, replacementHash, 9, "text/plain",
 		corestore.BlobPhysical{Encoding: "raw", StoredBytes: 9, PackEligible: true})
-	mustFile(t, s, s.RootID(), "second.txt", hash, 20, "text/plain")
+	storetest.MustFile(t, s, s.RootID(), "second.txt", hash, 20, "text/plain")
 
 	parsed, err := packstore.ParseHash(hash)
 	require.NoError(t, err)
 	packID := pack.NewPackID()
-	require.NoError(t, NewPackCatalog(s).RecordPack(ctx, packstore.PackRecord{
+	require.NoError(t, store.NewPackCatalog(s).RecordPack(ctx, packstore.PackRecord{
 		PackID: packID, EntryCount: 1, StoredBytes: 32,
 		CreatedAt: time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC),
 	}, []packstore.Adoption{{Entry: packstore.IndexEntry{
@@ -305,23 +307,23 @@ func TestRepairBlobAuthorityPreservesReferences(t *testing.T) {
 
 func TestRepairBlobAuthorityRequiresExistingMembership(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
-	_, err := s.RepairBlobAuthority(t.Context(), fakeHash("missing"), 10,
+	s := storetest.New(t)
+	_, err := s.RepairBlobAuthority(t.Context(), storetest.FakeHash("missing"), 10,
 		corestore.BlobPhysical{Encoding: "raw", StoredBytes: 10, PackEligible: true})
 	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 type docbankPackHarness struct {
 	t     *testing.T
-	store *Store
+	store *store.Store
 }
 
 func newDocbankPackHarness(t *testing.T) packstoretest.CatalogHarness {
 	t.Helper()
-	return &docbankPackHarness{t: t, store: newTestStore(t)}
+	return &docbankPackHarness{t: t, store: storetest.New(t)}
 }
 
-func (h *docbankPackHarness) Catalog() packstore.Catalog { return NewPackCatalog(h.store) }
+func (h *docbankPackHarness) Catalog() packstore.Catalog { return store.NewPackCatalog(h.store) }
 
 func (h *docbankPackHarness) SetMember(hash packstore.Hash, member bool) {
 	h.t.Helper()
@@ -359,7 +361,7 @@ func (h *docbankPackHarness) PutPack(record packstore.PackRecord, entries []pack
 	for _, entry := range entries {
 		adoptions = append(adoptions, packstore.Adoption{Entry: entry})
 	}
-	require.NoError(h.t, NewPackCatalog(h.store).RecordPack(h.t.Context(), record, adoptions))
+	require.NoError(h.t, store.NewPackCatalog(h.store).RecordPack(h.t.Context(), record, adoptions))
 }
 
 func (h *docbankPackHarness) Snapshot() packstoretest.CatalogState {
@@ -370,17 +372,17 @@ func (h *docbankPackHarness) Snapshot() packstoretest.CatalogState {
 		Entries: make(map[packstore.Hash]packstore.IndexEntry),
 		Packs:   make(map[string]packstore.PackRecord),
 	}
-	refs, err := NewPackCatalog(h.store).ListReferences(ctx)
+	refs, err := store.NewPackCatalog(h.store).ListReferences(ctx)
 	require.NoError(h.t, err)
 	for _, ref := range refs.References {
 		state.Members[ref.Hash] = true
 	}
-	entries, err := NewPackCatalog(h.store).ListIndexed(ctx)
+	entries, err := store.NewPackCatalog(h.store).ListIndexed(ctx)
 	require.NoError(h.t, err)
 	for _, entry := range entries {
 		state.Entries[entry.Hash] = entry
 	}
-	records, err := NewPackCatalog(h.store).ListPackRecords(ctx)
+	records, err := store.NewPackCatalog(h.store).ListPackRecords(ctx)
 	require.NoError(h.t, err)
 	for _, record := range records {
 		state.Packs[record.PackID] = record

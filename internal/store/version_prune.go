@@ -59,7 +59,7 @@ type VersionPruneResult struct {
 	Run                          bool
 }
 
-type pruneBlobStats struct {
+type PruneBlobStats struct {
 	refs            int
 	size            int64
 	looseLocations  int
@@ -214,7 +214,7 @@ func (s *Store) retainPhotoXMPVersionsTx(ctx context.Context, tx *sql.Tx, node c
 			retained[source.VersionID] = true
 		}
 	}
-	rows, err := tx.QueryContext(ctx, s.retainedPhotoXMPReceiptsSQL(), node.ID)
+	rows, err := tx.QueryContext(ctx, s.RetainedPhotoXMPReceiptsSQL(), node.ID)
 	if err != nil {
 		return err
 	}
@@ -236,7 +236,7 @@ func (s *Store) retainPhotoXMPVersionsTx(ctx context.Context, tx *sql.Tx, node c
 	return errors.Join(rows.Err(), rows.Close())
 }
 
-func (s *Store) retainedPhotoXMPReceiptsSQL() string {
+func (s *Store) RetainedPhotoXMPReceiptsSQL() string {
 	d := corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}
 	receiptTable := "photo_change_receipts r"
 	if !d.Postgres {
@@ -286,10 +286,10 @@ func snapshotRetainedVersionTx(ctx context.Context, tx *sql.Tx, candidates map[s
 }
 
 func retainMediaAuthorityVersionsTx(ctx context.Context, tx *sql.Tx, candidates, retained map[string]bool) error {
-	return retainMediaAuthorityVersionsWithBatchSizeTx(ctx, tx, candidates, retained, 200)
+	return RetainMediaAuthorityVersionsWithBatchSizeTx(ctx, tx, candidates, retained, 200)
 }
 
-func retainMediaAuthorityVersionsWithBatchSizeTx(ctx context.Context, tx *sql.Tx, candidates, retained map[string]bool, batchSize int) error {
+func RetainMediaAuthorityVersionsWithBatchSizeTx(ctx context.Context, tx *sql.Tx, candidates, retained map[string]bool, batchSize int) error {
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -538,7 +538,7 @@ func populateVersionPruneBlobStats(
 		hashes = append(hashes, hash)
 	}
 	sort.Strings(hashes)
-	stats, err := versionPruneBlobStatsTx(ctx, tx, hashes)
+	stats, err := VersionPruneBlobStatsTx(ctx, tx, hashes)
 	if err != nil {
 		return err
 	}
@@ -644,9 +644,9 @@ func addVersionPruneOutputRefsBatchTx(
 	return nil
 }
 
-func versionPruneBlobStatsTx(ctx context.Context, tx *sql.Tx, hashes []string) (map[string]pruneBlobStats, error) {
+func VersionPruneBlobStatsTx(ctx context.Context, tx *sql.Tx, hashes []string) (map[string]PruneBlobStats, error) {
 	const batchSize = 500
-	stats := make(map[string]pruneBlobStats, len(hashes))
+	stats := make(map[string]PruneBlobStats, len(hashes))
 	for start := 0; start < len(hashes); start += batchSize {
 		end := min(start+batchSize, len(hashes))
 		if err := versionPruneBlobStatsBatchTx(ctx, tx, hashes[start:end], stats); err != nil {
@@ -658,7 +658,7 @@ func versionPruneBlobStatsTx(ctx context.Context, tx *sql.Tx, hashes []string) (
 
 func versionPruneBlobStatsBatchTx(
 	ctx context.Context,
-	tx *sql.Tx, hashes []string, stats map[string]pruneBlobStats,
+	tx *sql.Tx, hashes []string, stats map[string]PruneBlobStats,
 ) error {
 	args := make([]any, len(hashes))
 	for index, hash := range hashes {
@@ -678,7 +678,7 @@ func versionPruneBlobStatsBatchTx(
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var hash string
-		var item pruneBlobStats
+		var item PruneBlobStats
 		if err := rows.Scan(&hash, &item.refs, &item.size); err != nil {
 			return fmt.Errorf("inventorying version-prune blobs: %w", err)
 		}
@@ -695,7 +695,7 @@ func versionPruneBlobStatsBatchTx(
 
 func inventoryVersionPruneLocationsTx(
 	ctx context.Context,
-	tx *sql.Tx, hashes []string, stats map[string]pruneBlobStats,
+	tx *sql.Tx, hashes []string, stats map[string]PruneBlobStats,
 ) error {
 	args := make([]any, len(hashes))
 	for index, hash := range hashes {

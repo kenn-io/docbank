@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"encoding/json/v2"
@@ -13,13 +13,15 @@ import (
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/querystore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
-func seedNULMailbox(t *testing.T, s *Store) *Store {
+func seedNULMailbox(t *testing.T, s *store.Store) *store.Store {
 	t.Helper()
 	ctx := t.Context()
-	req := productionstore.MailboxContainerRequest{ID: "container\x00id", Owner: "owner\x00id", SHA256: fakeHash("a3"), Size: 3, Format: "mbox"}
+	req := productionstore.MailboxContainerRequest{ID: "container\x00id", Owner: "owner\x00id", SHA256: storetest.FakeHash("a3"), Size: 3, Format: "mbox"}
 	_, err := s.BeginMailboxContainer(ctx, req)
 	require.NoError(t, err)
 	require.NoError(t, s.RecordRenditionBlob(ctx, req.SHA256, 3, corestore.BlobPhysical{Encoding: "raw", StoredBytes: 3, Created: true}))
@@ -36,7 +38,7 @@ func seedNULMailbox(t *testing.T, s *Store) *Store {
 	return s
 }
 
-func checkNULMailbox(t *testing.T, s *Store) {
+func checkNULMailbox(t *testing.T, s *store.Store) {
 	t.Helper()
 	ctx := t.Context()
 	container, err := s.MailboxContainer(ctx, "owner\x00id", "container\x00id")
@@ -56,13 +58,13 @@ func checkNULMailbox(t *testing.T, s *Store) {
 	require.Equal(t, "message\x00error", occurrences[0].Reason)
 }
 
-func seedNULXMP(t *testing.T, s *Store) *Store {
+func seedNULXMP(t *testing.T, s *store.Store) *store.Store {
 	t.Helper()
-	_, _, raw := xmpSidecarPhoto(t, s)
+	_, _, raw := storetest.XMPSidecarPhoto(t, s)
 	work, _, err := s.ClassifyPhotoXMP(t.Context(), raw.ID)
 	require.NoError(t, err)
 	sidecar := work.Sidecar.Node
-	run := mustIngestRun(t, s, "photo-import", "outside metadata")
+	run := storetest.MustIngestRun(t, s, "photo-import", "outside metadata")
 	_, _, err = s.IngestFileWithMembership(t.Context(), run, s.RootID(), sidecar.Name, sidecar.BlobHash, sidecar.Size, "application/rdf+xml", "/source\x00/capture.xmp", "")
 	require.NoError(t, err)
 	work, _, err = s.ClassifyPhotoXMP(t.Context(), raw.ID)
@@ -84,7 +86,7 @@ func seedNULXMP(t *testing.T, s *Store) *Store {
 	return s
 }
 
-func checkNULXMP(t *testing.T, s *Store) {
+func checkNULXMP(t *testing.T, s *store.Store) {
 	t.Helper()
 	var file string
 	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT file_id FROM photo_files WHERE role='raw'`).Scan(&file))
@@ -103,10 +105,10 @@ func checkRetainedStringNativeWritesPostgres(t *testing.T) {
 	t.Parallel()
 	t.Run("consent", func(t *testing.T) {
 		t.Parallel()
-		s := newPostgresQueryStore(t)
-		request := testProviderAuthorizationRequest()
+		s := storetest.NewPostgresQueryStore(t)
+		request := storetest.TestProviderAuthorizationRequest()
 		request.Principal, request.Scope = "operator\x00id", "scope\x00id"
-		grants := []processingstore.ProcessingConsentGrantRequest{grantRequestForAuthorization(request, nil)}
+		grants := []processingstore.ProcessingConsentGrantRequest{storetest.GrantRequestForAuthorization(request, nil)}
 		created, err := s.GrantConsentSetIfUndecided(t.Context(), grants)
 		require.NoError(t, err)
 		require.True(t, created)
@@ -116,7 +118,7 @@ func checkRetainedStringNativeWritesPostgres(t *testing.T) {
 		revoked, err := s.HasConsentRevocation(t.Context(), request.Principal, request.Scope)
 		require.NoError(t, err)
 		require.False(t, revoked)
-		revokeConsentFor(t, s, request)
+		storetest.RevokeConsentFor(t, s, request)
 		revoked, err = s.HasConsentRevocation(t.Context(), request.Principal, request.Scope)
 		require.NoError(t, err)
 		require.True(t, revoked)
@@ -126,37 +128,37 @@ func checkRetainedStringNativeWritesPostgres(t *testing.T) {
 	})
 	t.Run("mailbox", func(t *testing.T) {
 		t.Parallel()
-		s := seedNULMailbox(t, newPostgresQueryStore(t))
+		s := seedNULMailbox(t, storetest.NewPostgresQueryStore(t))
 		checkNULMailbox(t, s)
 		require.NoError(t, s.ValidateMetadata(t.Context()))
 	})
 	t.Run("MIME", func(t *testing.T) {
 		t.Parallel()
-		s := seedNULMIME(t, newPostgresQueryStore(t))
+		s := seedNULMIME(t, storetest.NewPostgresQueryStore(t))
 		checkNULMIME(t, s)
 		require.NoError(t, s.ValidateMetadata(t.Context()))
 	})
 	t.Run("saved-query", func(t *testing.T) {
 		t.Parallel()
-		s := seedNULSavedQuery(t, newPostgresQueryStore(t))
+		s := seedNULSavedQuery(t, storetest.NewPostgresQueryStore(t))
 		checkNULSavedQuery(t, s)
 		require.NoError(t, s.ValidateMetadata(t.Context()))
 	})
 	t.Run("events", func(t *testing.T) {
 		t.Parallel()
-		s := seedNULEvents(t, newPostgresQueryStore(t))
+		s := seedNULEvents(t, storetest.NewPostgresQueryStore(t))
 		checkNULEvents(t, s)
 		require.NoError(t, s.ValidateMetadata(t.Context()))
 	})
 	t.Run("watch", func(t *testing.T) {
 		t.Parallel()
-		s := seedNULWatch(t, newPostgresQueryStore(t))
+		s := seedNULWatch(t, storetest.NewPostgresQueryStore(t))
 		checkNULWatch(t, s)
 		require.NoError(t, s.ValidateMetadata(t.Context()))
 	})
 	t.Run("package-header", func(t *testing.T) {
 		t.Parallel()
-		s := seedNULPackageHeader(t, newPostgresQueryStore(t))
+		s := seedNULPackageHeader(t, storetest.NewPostgresQueryStore(t))
 		checkNULPackageHeader(t, s)
 		var preflightID string
 		require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT preflight_id FROM package_import_jobs`).Scan(&preflightID))
@@ -173,19 +175,19 @@ func checkRetainedStringNativeWritesPostgres(t *testing.T) {
 	})
 	t.Run("preview", func(t *testing.T) {
 		t.Parallel()
-		s := seedNULPreview(t, newPostgresQueryStore(t))
+		s := seedNULPreview(t, storetest.NewPostgresQueryStore(t))
 		checkNULPreview(t, s)
 		require.NoError(t, s.ValidateMetadata(t.Context()))
 	})
 	t.Run("snapshot", func(t *testing.T) {
 		t.Parallel()
-		s := seedNULSnapshot(t, newPostgresQueryStore(t))
+		s := seedNULSnapshot(t, storetest.NewPostgresQueryStore(t))
 		checkNULSnapshot(t, s)
 		require.NoError(t, s.ValidateMetadata(t.Context()))
 	})
 	t.Run("processing", func(t *testing.T) {
 		t.Parallel()
-		s := seedNULProcessing(t, newPostgresQueryStore(t))
+		s := seedNULProcessing(t, storetest.NewPostgresQueryStore(t))
 		var id, fingerprint string
 		require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT job_id FROM rendition_jobs`).Scan(&id))
 		require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT profile_fingerprint FROM processing_profiles`).Scan(&fingerprint))
@@ -199,28 +201,28 @@ func checkRetainedStringNativeWritesPostgres(t *testing.T) {
 	})
 	t.Run("package-labels", func(t *testing.T) {
 		t.Parallel()
-		s := seedNULPackageLabels(t, newPostgresQueryStore(t))
+		s := seedNULPackageLabels(t, storetest.NewPostgresQueryStore(t))
 		checkNULPackageLabels(t, s)
 		require.NoError(t, s.ValidateMetadata(t.Context()))
 	})
 	t.Run("XMP", func(t *testing.T) {
 		t.Parallel()
-		s := seedNULXMP(t, newPostgresQueryStore(t))
+		s := seedNULXMP(t, storetest.NewPostgresQueryStore(t))
 		checkNULXMP(t, s)
 		require.NoError(t, s.ValidateMetadata(t.Context()))
 	})
 }
 
-func seedNULSnapshot(t *testing.T, s *Store) *Store {
+func seedNULSnapshot(t *testing.T, s *store.Store) *store.Store {
 	t.Helper()
-	node := mustFile(t, s, s.RootID(), "snapshot.txt", fakeHash("b7"), 9, "text/plain")
+	node := storetest.MustFile(t, s, s.RootID(), "snapshot.txt", storetest.FakeHash("b7"), 9, "text/plain")
 	id, err := corestore.NewUUIDv4()
 	require.NoError(t, err)
 	_, err = s.SealCollectionSnapshot(t.Context(), productionstore.SnapshotSealRequest{SnapshotID: id, Members: []querystore.CollectionSnapshotMember{{Ordinal: 1, OccurrenceID: "occurrence\x00id", NodeID: node.ID, ContentVersionID: node.CurrentVersionID, BlobSHA256: node.BlobHash, Size: node.Size, FamilyID: "occurrence\x00id", FamilyOrder: 1, DisplayName: "display\x00name", FrozenFieldsJSON: "{}", DocumentKind: "kind\x00value", Representations: []querystore.CollectionSnapshotRepresentation{{OccurrenceID: "occurrence\x00id", Role: "custom\x00role", Status: productionstore.RoleAvailable, TextAuthority: "none", ContentVersionID: node.CurrentVersionID, BlobSHA256: node.BlobHash, Size: node.Size, MediaType: "media\x00type"}}}}})
 	require.NoError(t, err)
 	return s
 }
-func checkNULSnapshot(t *testing.T, s *Store) {
+func checkNULSnapshot(t *testing.T, s *store.Store) {
 	t.Helper()
 	var id string
 	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT snapshot_id FROM collection_snapshots`).Scan(&id))
@@ -235,15 +237,15 @@ func checkNULSnapshot(t *testing.T, s *Store) {
 	require.Equal(t, "custom\x00role", members[0].Representations[0].Role)
 	require.Equal(t, "media\x00type", members[0].Representations[0].MediaType)
 }
-func seedNULProcessing(t *testing.T, s *Store) *Store {
+func seedNULProcessing(t *testing.T, s *store.Store) *store.Store {
 	t.Helper()
-	versions := seedRenditionCatalogVersions(t, s)
-	profile := catalogProcessingProfileWith(t, true, func(p *document.ProcessingProfileV1) {
+	versions := storetest.SeedRenditionCatalogVersions(t, s)
+	profile := storetest.CatalogProcessingProfileWith(t, true, func(p *document.ProcessingProfileV1) {
 		p.RetentionDisclosure.TrustBoundary = "vault\x00boundary"
 		p.Rendition.TrustBoundary = "provider\x00boundary"
 		p.Embeddings[0].TrustBoundary = "embedding\x00boundary"
 	})
-	build := catalogRenditionBuild(s, profile)
+	build := storetest.CatalogRenditionBuild(s, profile)
 	build.ProviderOperationID = "provider\x00operation"
 	for i := range build.Artifacts {
 		build.Artifacts[i].ID += "\x00artifact"
@@ -257,19 +259,19 @@ func seedNULProcessing(t *testing.T, s *Store) *Store {
 		build.LexicalSegments[i].UnitID += "\x00unit"
 	}
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-	require.NoError(t, publishRenditionForTest(t, s, processingstore.RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0], BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z"}, "2026-08-22T10:02:00.000000000Z", fakeHash("c7")))
-	request := renditionJobTestRequest(versions[1], profile)
+	require.NoError(t, storetest.PublishRenditionForTest(t, s, processingstore.RenditionAttachmentRecord{ID: storetest.CatalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0], BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-22T10:00:00.000000000Z"}, "2026-08-22T10:02:00.000000000Z", storetest.FakeHash("c7")))
+	request := storetest.RenditionJobTestRequest(versions[1], profile)
 	request.Authorization.Principal = "operator\x00principal"
 	request.Authorization.Scope = "scope\x00value"
 
-	grantRenditionJobConsent(t, s, request)
-	mustEnqueueRendition(t, s, request)
+	storetest.GrantRenditionJobConsent(t, s, request)
+	storetest.MustEnqueueRendition(t, s, request)
 	require.NoError(t, s.PutCurrentRenditionRoot(t.Context(), processingstore.CurrentRenditionRoot{ID: "retained\x00build", Kind: processingstore.RenditionRootRetention, TargetKind: processingstore.RenditionRootBuild, TargetID: build.ID, FencingToken: 1, RecordedAt: build.CompletedAt}))
 	return s
 }
-func seedNULPackageLabels(t *testing.T, s *Store) *Store {
+func seedNULPackageLabels(t *testing.T, s *store.Store) *store.Store {
 	t.Helper()
-	job, record, labels, receipt := receivedRecordPublication(t, s)
+	job, record, labels, receipt := storetest.ReceivedRecordPublication(t, s)
 	record.LoadFile = "VOL\x00001.dat"
 	key, err := productionstore.PackageRecordKey(record.LoadFile, record.RowOrdinal, "DOC-A")
 	require.NoError(t, err)
@@ -293,7 +295,7 @@ func seedNULPackageLabels(t *testing.T, s *Store) *Store {
 	require.NoError(t, err)
 	return s
 }
-func checkNULPackageLabels(t *testing.T, s *Store) {
+func checkNULPackageLabels(t *testing.T, s *store.Store) {
 	t.Helper()
 	rows, err := s.LookupPackageLabel(t.Context(), "label\x00value", "", "set\x00id", productionstore.PackageDirectionReceived)
 	require.NoError(t, err)
@@ -308,30 +310,30 @@ func checkNULPackageLabels(t *testing.T, s *Store) {
 
 var retainedMIMETypes = []string{"text/\x00plain", "message/rfc822\x00suffix", "\x00message/rfc822", "application/pdf\x00tail", "application/pdf\x00tail; charset=x", "image/jpeg\x00suffix", "application/pdf; attr=\x00value", "message/rfc822"}
 
-func seedNULMIME(t *testing.T, s *Store) *Store {
+func seedNULMIME(t *testing.T, s *store.Store) *store.Store {
 	t.Helper()
 	for i, mime := range retainedMIMETypes {
-		mustFile(t, s, s.RootID(), fmt.Sprintf("mime-%d.jpg", i), fakeHash(fmt.Sprintf("%02x", 20+i)), 9, mime)
+		storetest.MustFile(t, s, s.RootID(), fmt.Sprintf("mime-%d.jpg", i), storetest.FakeHash(fmt.Sprintf("%02x", 20+i)), 9, mime)
 	}
 	return s
 }
-func checkNULMIME(t *testing.T, s *Store) {
+func checkNULMIME(t *testing.T, s *store.Store) {
 	t.Helper()
 	for i, mime := range retainedMIMETypes {
-		node := mustNodeAt(t, s, fmt.Sprintf("/mime-%d.jpg", i))
+		node := storetest.MustNodeAt(t, s, fmt.Sprintf("/mime-%d.jpg", i))
 		require.Equal(t, mime, node.MimeType)
 		history, err := s.ContentVersionViewByID(t.Context(), node.ID, node.CurrentVersionID)
 		require.NoError(t, err)
 		require.Equal(t, mime, history.Version.MimeType)
 	}
 }
-func seedNULSavedQuery(t *testing.T, s *Store) *Store {
+func seedNULSavedQuery(t *testing.T, s *store.Store) *store.Store {
 	t.Helper()
 	_, err := s.CreateSavedQuery(t.Context(), "photo query", "", querystore.SavedQueryKindQuery, []byte(`{"text":"before\u0000after","filters":{"kinds":["photo"]}}`))
 	require.NoError(t, err)
 	return s
 }
-func checkNULSavedQuery(t *testing.T, s *Store) {
+func checkNULSavedQuery(t *testing.T, s *store.Store) {
 	t.Helper()
 	rows, total, err := s.PhotoSavedQueries(t.Context(), 10, 0)
 	require.NoError(t, err)
@@ -345,11 +347,11 @@ func checkNULSavedQuery(t *testing.T, s *Store) {
 	require.Equal(t, 1, total)
 	require.Len(t, rows, 1)
 }
-func seedNULEvents(t *testing.T, s *Store) *Store {
+func seedNULEvents(t *testing.T, s *store.Store) *store.Store {
 	t.Helper()
-	require.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), fakeHash("f1")))
-	version, target := ingestDocumentEventTarget(t, s, "events.txt", "c5")
-	record := documentEventRecord(t, s.VaultID(), version.ID, "a")
+	require.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), storetest.FakeHash("f1")))
+	version, target := storetest.IngestDocumentEventTarget(t, s, "events.txt", "c5")
+	record := storetest.DocumentEventRecord(t, s.VaultID(), version.ID, "a")
 	event := &record.Events[0]
 	event.SourceKey = "source\x00key"
 	event.SourceKindRaw = "kind\x00raw"
@@ -362,13 +364,13 @@ func seedNULEvents(t *testing.T, s *Store) *Store {
 	event.EventID = document.DocumentEventID(s.VaultID(), version.ID, event.SourceKey, event.DateKind, event.DateValue, event.Precision, event.TimezoneKind, event.EvidenceSHA256)
 	record.Primaries[0].EventID = event.EventID
 	record.Primaries[0].Reason = "reason\x00value"
-	_, err := s.PublishDocumentEvents(t.Context(), target, fakeHash("f1"), requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
+	_, err := s.PublishDocumentEvents(t.Context(), target, storetest.FakeHash("f1"), storetest.RequireDocumentEventInputsSHA256(t, s, target), storetest.MustMarshalDocumentEvents(t, record))
 	require.NoError(t, err)
 	return s
 }
-func checkNULEvents(t *testing.T, s *Store) {
+func checkNULEvents(t *testing.T, s *store.Store) {
 	t.Helper()
-	node := mustNodeAt(t, s, "/events.txt")
+	node := storetest.MustNodeAt(t, s, "/events.txt")
 	view, err := s.DocumentEventsForVersion(t.Context(), node.CurrentVersionID)
 	require.NoError(t, err)
 	require.Len(t, view.Events.Events, 1)
@@ -378,17 +380,17 @@ func checkNULEvents(t *testing.T, s *Store) {
 	require.Equal(t, "reason\x00value", view.Events.Primaries[0].Reason)
 }
 
-func seedNULWatch(t *testing.T, s *Store) *Store {
+func seedNULWatch(t *testing.T, s *store.Store) *store.Store {
 	t.Helper()
-	run := mustIngestRun(t, s, "watch", "watch\x00name")
-	_, err := s.IngestFileExact(t.Context(), run, s.RootID(), "watched.txt", fakeHash("c6"), 9, "text/plain", "folder\x00/file.txt", "")
+	run := storetest.MustIngestRun(t, s, "watch", "watch\x00name")
+	_, err := s.IngestFileExact(t.Context(), run, s.RootID(), "watched.txt", storetest.FakeHash("c6"), 9, "text/plain", "folder\x00/file.txt", "")
 	require.NoError(t, err)
-	run = mustIngestRun(t, s, "watch", "push-test")
-	_, err = s.IngestFileExact(t.Context(), run, s.RootID(), "cursor.txt", fakeHash("c7"), 9, "text/plain", "folder\x00/file.txt", "")
+	run = storetest.MustIngestRun(t, s, "watch", "push-test")
+	_, err = s.IngestFileExact(t.Context(), run, s.RootID(), "cursor.txt", storetest.FakeHash("c7"), 9, "text/plain", "folder\x00/file.txt", "")
 	require.NoError(t, err)
 	return s
 }
-func checkNULWatch(t *testing.T, s *Store) {
+func checkNULWatch(t *testing.T, s *store.Store) {
 	t.Helper()
 	cursors, err := s.PushCursors(t.Context(), "push-test", "", 10)
 	require.NoError(t, err)
@@ -400,21 +402,21 @@ func checkNULWatch(t *testing.T, s *Store) {
 	target, err := s.WatchTarget(t.Context(), "watch\x00name", "folder\x00/file.txt")
 	require.NoError(t, err)
 	require.Equal(t, "watched.txt", target.Name)
-	node := mustNodeAt(t, s, "/watched.txt")
+	node := storetest.MustNodeAt(t, s, "/watched.txt")
 	_, err = s.RebindWatchedSource(t.Context(), "watch\x00name", "folder\x00/file.txt", "new\x00/file.txt", node.ID)
 	require.NoError(t, err)
 	target, err = s.WatchTarget(t.Context(), "watch\x00name", "new\x00/file.txt")
 	require.NoError(t, err)
 	require.Equal(t, "watched.txt", target.Name)
 }
-func seedNULPackageHeader(t *testing.T, s *Store) *Store {
+func seedNULPackageHeader(t *testing.T, s *store.Store) *store.Store {
 	t.Helper()
-	request, run, _ := prepareReceivedPackage(t, s, "header")
+	request, run, _ := storetest.PrepareReceivedPackage(t, s, "header")
 	request.PartyLabel = "party\x00label"
 	request.Relation = "relation\x00label"
 	request.ProducedOn = "date\x00label"
-	request.Volumes = []productionstore.PackageVolume{{Ordinal: 1, VolumeName: "volume\x00name", DeclaredRoot: "declared\x00root", MappedRoot: "mapped\x00root", ResolvedRootSHA256: fakeHash("a4")}}
-	job := packageImportJobRequest(t, s, request)
+	request.Volumes = []productionstore.PackageVolume{{Ordinal: 1, VolumeName: "volume\x00name", DeclaredRoot: "declared\x00root", MappedRoot: "mapped\x00root", ResolvedRootSHA256: storetest.FakeHash("a4")}}
+	job := storetest.PackageImportJobRequest(t, s, request)
 	preflight, err := s.PackagePreflight(t.Context(), job.Owner, job.PreflightID)
 	require.NoError(t, err)
 	preflight.PreflightID, err = corestore.NewUUIDv4()
@@ -428,7 +430,7 @@ func seedNULPackageHeader(t *testing.T, s *Store) *Store {
 	require.NoError(t, err)
 	return s
 }
-func checkNULPackageHeader(t *testing.T, s *Store) {
+func checkNULPackageHeader(t *testing.T, s *store.Store) {
 	t.Helper()
 	rows, err := s.Packages(t.Context(), productionstore.PackageDirectionReceived, "", 10)
 	require.NoError(t, err)
@@ -446,18 +448,18 @@ func checkNULPackageHeader(t *testing.T, s *Store) {
 	require.Equal(t, "declared\x00root", rows[0].Volumes[0].DeclaredRoot)
 	require.Equal(t, "mapped\x00root", rows[0].Volumes[0].MappedRoot)
 }
-func seedNULPreview(t *testing.T, s *Store) *Store {
+func seedNULPreview(t *testing.T, s *store.Store) *store.Store {
 	t.Helper()
-	node := mustFile(t, s, s.RootID(), "preview.txt", fakeHash("a5"), 9, "text/plain")
-	raw, _, err := document.MarshalVisualPreviewV1(document.VisualPreviewV1{ContractVersion: document.VisualPreviewContractV1, SourceSHA256: node.BlobHash, Recipe: visualPreviewRecipe(), State: document.VisualPreviewUnsupported, Failure: &document.VisualPreviewFailureV1{Code: "unsupported_media_type", Detail: "reason\x00detail"}})
+	node := storetest.MustFile(t, s, s.RootID(), "preview.txt", storetest.FakeHash("a5"), 9, "text/plain")
+	raw, _, err := document.MarshalVisualPreviewV1(document.VisualPreviewV1{ContractVersion: document.VisualPreviewContractV1, SourceSHA256: node.BlobHash, Recipe: storetest.VisualPreviewRecipe(), State: document.VisualPreviewUnsupported, Failure: &document.VisualPreviewFailureV1{Code: "unsupported_media_type", Detail: "reason\x00detail"}})
 	require.NoError(t, err)
 	_, err = s.PublishVisualPreview(t.Context(), node.CurrentVersionID, raw, nil)
 	require.NoError(t, err)
 	return s
 }
-func checkNULPreview(t *testing.T, s *Store) {
+func checkNULPreview(t *testing.T, s *store.Store) {
 	t.Helper()
-	node := mustNodeAt(t, s, "/preview.txt")
+	node := storetest.MustNodeAt(t, s, "/preview.txt")
 	view, err := s.ContentVersionVisualPreview(t.Context(), node.CurrentVersionID)
 	require.NoError(t, err)
 	require.Equal(t, "reason\x00detail", view.Generation.Preview.Failure.Detail)

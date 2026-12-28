@@ -46,7 +46,7 @@ func OpenExisting(ctx context.Context, path string, driver docsqlite.Driver, scr
 			retErr = errors.Join(retErr, db.Close())
 		}
 	}()
-	schema, err := classifyDatabaseSchema(ctx, driver, db, scratchDir)
+	schema, err := ClassifyDatabaseSchema(ctx, driver, db, scratchDir)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +54,7 @@ func OpenExisting(ctx context.Context, path string, driver docsqlite.Driver, scr
 		return nil, fmt.Errorf("database requires initialization or upgrade: %w", corestore.ErrNeedsOwner)
 	}
 	s := New(&corestore.Core{DB: db, Driver: driver})
-	s.path = path
+	s.DBPath = path
 	s.VaultDir = filepath.Dir(path)
 	if err := db.QueryRowContext(ctx, `SELECT vault_uid FROM vault_metadata WHERE singleton = 1`).Scan(&s.Vault); err != nil {
 		return nil, fmt.Errorf("reading vault identity: %w", err)

@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"context"
@@ -14,23 +14,25 @@ import (
 
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pgtest"
+	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/store/pgschema"
+	"go.kenn.io/docbank/internal/storetest"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func checkStorageTransactionsSQLite(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	checkStorageTransactions(t, newTestStore(t))
+	checkStorageTransactions(t, storetest.New(t))
 }
 
 func checkStorageTransactionsPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	checkStorageTransactions(t, newPostgresQueryStore(t))
+	checkStorageTransactions(t, storetest.NewPostgresQueryStore(t))
 }
 
-func checkStorageTransactions(t *testing.T, s *Store) {
+func checkStorageTransactions(t *testing.T, s *store.Store) {
 	t.Helper()
 	events, unsubscribe := s.SubscribePhotoEvents()
 	defer unsubscribe()
@@ -96,7 +98,7 @@ func checkStorageTransactions(t *testing.T, s *Store) {
 			default:
 				t.Fatal("committed mutation did not publish a change")
 			}
-			node := mustNode(t, s, id)
+			node := storetest.MustNode(t, s, id)
 			require.Equal(t, outcome, node.Name)
 		})
 	}
@@ -107,7 +109,7 @@ func checkStorageWriterAdmissionPostgres(t *testing.T) {
 	t.Parallel()
 	for _, outcome := range []string{"commit", "rollback", "cancel waiter"} {
 		t.Run(outcome, func(t *testing.T) {
-			s := newPostgresQueryStore(t)
+			s := storetest.NewPostgresQueryStore(t)
 			// A server default must not pin a writer's snapshot before admission.
 			conn, err := s.DB.Conn(t.Context())
 			require.NoError(t, err)
@@ -222,8 +224,8 @@ func checkStorageWritersSeparateSchemasPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
 	setup, owner := pgtest.NewDatabase(t)
-	first := newPostgresSchemaStore(t, setup, pgschema.Config{Schema: "first_vault", SchemaOwner: owner})
-	second := newPostgresSchemaStore(t, setup, pgschema.Config{Schema: "second_vault", SchemaOwner: owner})
+	first := storetest.NewPostgresSchemaStore(t, setup, pgschema.Config{Schema: "first_vault", SchemaOwner: owner})
+	second := storetest.NewPostgresSchemaStore(t, setup, pgschema.Config{Schema: "second_vault", SchemaOwner: owner})
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	// The second schema must commit while the first still owns its writer.

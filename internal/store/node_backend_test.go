@@ -1,9 +1,7 @@
-package store
+package store_test
 
 import (
-	"context"
 	"database/sql"
-	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -11,66 +9,26 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/corestore"
-	"go.kenn.io/docbank/internal/pgstoretest"
-	"go.kenn.io/docbank/internal/store/pgschema"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
-
-// Queries use setup-owned DDL and an explicitly granted runtime login. This
-// constructs the qualified store surface; complete PostgreSQL vaults are not openable.
-func newPostgresQueryStore(t *testing.T) *Store {
-	t.Helper()
-	_, cfg, config := pgstoretest.NewDatabase(t)
-	s, err := OpenPostgres(t.Context(), config, cfg, t.TempDir())
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	return s
-}
-
-// newTemplateDatabase returns a new database that already holds the
-// canonical "documents" schema, its owner, and the settings of a runtime
-// login with the qualified Store grants. Use it when a test needs the
-// installed schema, not the installation.
-func newTemplateDatabase(t *testing.T) (*sql.DB, string, *pgx.ConnConfig) {
-	t.Helper()
-	setup, cfg, runtime := pgstoretest.NewDatabase(t)
-	return setup, cfg.SchemaOwner, runtime
-}
-
-// openPostgresStore opens a Store in the "documents" schema through the
-// runtime login settings from newTemplateDatabase.
-func openPostgresStore(tb testing.TB, owner string, login *pgx.ConnConfig) *Store {
-	tb.Helper()
-	s, err := OpenPostgres(tb.Context(), login, pgschema.Config{Schema: "documents", SchemaOwner: owner}, tb.TempDir())
-	require.NoError(tb, err)
-	tb.Cleanup(func() { require.NoError(tb, s.Close()) })
-	return s
-}
-
-func newPostgresSchemaStore(t *testing.T, setup *sql.DB, cfg pgschema.Config) *Store {
-	t.Helper()
-	config := pgstoretest.RuntimeConfig(t, setup, cfg)
-	s, err := OpenPostgres(t.Context(), config, cfg, t.TempDir())
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	return s
-}
 
 func checkNodeQueriesSQLite(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	checkNodeQueries(t, newTestStore(t))
+	checkNodeQueries(t, storetest.New(t))
 }
 
 func checkNodeQueriesPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	s := newPostgresQueryStore(t)
+	s := storetest.NewPostgresQueryStore(t)
 	checkNodeQueries(t, s)
 	t.Run("directory snapshot", func(t *testing.T) { checkDirectorySnapshotPostgres(t, s) })
 }
 
-func checkDirectorySnapshotPostgres(t *testing.T, s *Store) {
+func checkDirectorySnapshotPostgres(t *testing.T, s *store.Store) {
 	t.Helper()
 	ctx := t.Context()
 	const recordedAt = "2026-01-01T00:00:00.000000000Z"
@@ -98,7 +56,7 @@ func checkDirectorySnapshotPostgres(t *testing.T, s *Store) {
 	require.NoError(t, conn.Close())
 	require.NoError(t, err)
 	var writeErr error
-	config.Tracer = &afterFirstSelect{run: func() {
+	config.Tracer = &storetest.AfterFirstSelect{Run: func() {
 		writeErr = s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx, `UPDATE nodes SET name='snapshot-after' WHERE id=$1`, dirID); err != nil {
 				return err
@@ -109,7 +67,7 @@ func checkDirectorySnapshotPostgres(t *testing.T, s *Store) {
 	}}
 	readDB := stdlib.OpenDB(*config)
 	t.Cleanup(func() { require.NoError(t, readDB.Close()) })
-	reader := New(&corestore.Core{DB: readDB, Root: s.RootID()})
+	reader := store.New(&corestore.Core{DB: readDB, Root: s.RootID()})
 	page, err := reader.DirectoryChildrenPage(ctx, dirID, 10, 0)
 	require.NoError(t, writeErr)
 	require.NoError(t, err)
@@ -129,22 +87,7 @@ func checkDirectorySnapshotPostgres(t *testing.T, s *Store) {
 	require.Equal(t, childID, after.Children[1].ID)
 }
 
-type afterFirstSelect struct {
-	once sync.Once
-	run  func()
-}
-
-func (*afterFirstSelect) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	return ctx
-}
-
-func (trace *afterFirstSelect) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	if data.Err == nil && data.CommandTag.Select() {
-		trace.once.Do(trace.run)
-	}
-}
-
-func checkNodeQueries(t *testing.T, s *Store) {
+func checkNodeQueries(t *testing.T, s *store.Store) {
 	t.Helper()
 	ctx := t.Context()
 	const recordedAt = "2026-01-01T00:00:00.000000000Z"
@@ -160,9 +103,9 @@ func checkNodeQueries(t *testing.T, s *Store) {
 	fileID, err := s.InsertNodeTx(ctx, tx, dirID, "report.pdf", vaultrecord.NodeKindFile, new(versionID), recordedAt)
 	require.NoError(t, err)
 	require.NotEqual(t, dirID, fileID)
-	mustExec(t, tx, `INSERT INTO blobs(hash, size, created_at) VALUES ($1, 17, $2)`, hash, recordedAt)
-	mustExec(t, tx, `INSERT INTO blob_checksums(blob_sha256, md5) VALUES ($1, $2)`, hash, md5)
-	mustExec(t, tx, `INSERT INTO content_versions
+	storetest.MustExec(t, tx, `INSERT INTO blobs(hash, size, created_at) VALUES ($1, 17, $2)`, hash, recordedAt)
+	storetest.MustExec(t, tx, `INSERT INTO blob_checksums(blob_sha256, md5) VALUES ($1, $2)`, hash, md5)
+	storetest.MustExec(t, tx, `INSERT INTO content_versions
 		(version_id, node_id, blob_hash, size, mime_type, recorded_at, node_revision, introduced_operation_id, transition_kind)
 		VALUES ($1, $2, $3, 17, 'application/pdf', $4, 1, $5, 'content_create')`,
 		versionID, fileID, hash, recordedAt, operationID)
@@ -175,7 +118,7 @@ func checkNodeQueries(t *testing.T, s *Store) {
 	require.NoError(t, err)
 	require.Equal(t, corestore.Node{ID: dirID, ParentID: new(s.RootID()), Name: "café", Kind: vaultrecord.NodeKindDir,
 		Revision: 1, CreatedAt: recordedAt, ModifiedAt: recordedAt}, dir)
-	file := mustNode(t, s, fileID)
+	file := storetest.MustNode(t, s, fileID)
 	require.Equal(t, corestore.Node{ID: fileID, ParentID: new(dirID), Name: "report.pdf", Kind: vaultrecord.NodeKindFile,
 		CurrentVersionID: versionID, BlobHash: hash, MD5: md5, Size: 17, MimeType: "application/pdf",
 		Revision: 1, CreatedAt: recordedAt, ModifiedAt: recordedAt}, file)
@@ -196,7 +139,7 @@ func checkNodeQueries(t *testing.T, s *Store) {
 		require.NoError(t, err)
 		trashID, err := s.InsertNodeTx(ctx, tx, dirID, "discarded-folder", vaultrecord.NodeKindDir, nil, recordedAt)
 		require.NoError(t, err)
-		mustExec(t, tx, `UPDATE nodes SET trashed_at=$1 WHERE id=$2`, recordedAt, trashID)
+		storetest.MustExec(t, tx, `UPDATE nodes SET trashed_at=$1 WHERE id=$2`, recordedAt, trashID)
 		require.NoError(t, tx.Commit())
 
 		first, err := s.DirectoryChildrenPage(ctx, dirID, 1, 0)
@@ -298,7 +241,7 @@ func checkNodeQueries(t *testing.T, s *Store) {
 		require.NoError(t, err)
 		_, err = s.ChildByName(ctx, dirID, "report.pdf")
 		require.ErrorIs(t, err, corestore.ErrNotFound)
-		trashed := mustNode(t, s, fileID)
+		trashed := storetest.MustNode(t, s, fileID)
 		require.Equal(t, new(recordedAt), trashed.TrashedAt)
 		tx, err := s.WriteDB.BeginTx(ctx, nil)
 		require.NoError(t, err)

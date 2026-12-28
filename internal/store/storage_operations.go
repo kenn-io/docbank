@@ -32,8 +32,8 @@ func (s *Store) boundPhotoCheckoutRebindSQL() string {
 }
 
 const (
-	storageOperationRoleSource      = "source"
-	storageOperationRoleDestination = "destination"
+	StorageOperationRoleSource      = "source"
+	StorageOperationRoleDestination = "destination"
 
 	StorageOperationCompleted photostore.StorageOperationState = "completed"
 	StorageOperationFailed    photostore.StorageOperationState = "failed"
@@ -142,7 +142,7 @@ func createStorageOperationTx(ctx context.Context, tx *sql.Tx, input StorageOper
 				)
 			}
 			allowed := store.Lifecycle == corestore.BlobStoreLifecycleActive ||
-				(reference.Role == storageOperationRoleSource &&
+				(reference.Role == StorageOperationRoleSource &&
 					store.Lifecycle == corestore.BlobStoreLifecycleDraining)
 			if !allowed {
 				return fmt.Errorf(
@@ -331,7 +331,7 @@ func validateStorageOperationCreate(
 	references := append([]StorageOperationStoreReference(nil), input.StoreReferences...)
 	if input.SourceStoreID != "" {
 		references = append(references, StorageOperationStoreReference{
-			StoreID: input.SourceStoreID, Role: storageOperationRoleSource,
+			StoreID: input.SourceStoreID, Role: StorageOperationRoleSource,
 		})
 	}
 	byStore := make(map[string]string, len(references))
@@ -340,8 +340,8 @@ func validateStorageOperationCreate(
 		if err := corestore.ValidateUUIDv4(reference.StoreID); err != nil {
 			return nil, fmt.Errorf("storage operation store ID is invalid: %w", err)
 		}
-		if reference.Role != storageOperationRoleSource &&
-			reference.Role != storageOperationRoleDestination {
+		if reference.Role != StorageOperationRoleSource &&
+			reference.Role != StorageOperationRoleDestination {
 			return nil, fmt.Errorf("storage operation store role %q is invalid", reference.Role)
 		}
 		if prior, exists := byStore[reference.StoreID]; exists {
@@ -568,7 +568,7 @@ func (s *Store) ResumableStorageOperations(ctx context.Context) ([]StorageOperat
 	return scanStorageOperations(rows)
 }
 
-func recordStorageOperationCleanupTx(
+func RecordStorageOperationCleanupTx(
 	ctx context.Context,
 	tx *sql.Tx,
 	operationID, storeID string,

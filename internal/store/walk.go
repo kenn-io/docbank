@@ -33,15 +33,15 @@ func (s *Store) BeginWalk(
 	var err error
 	postgres := s.PostgresSchema != ""
 	if postgres {
-		config := s.postgresConfig.Copy()
+		config := s.PostgresConfig.Copy()
 		config.BuildContextWatcherHandler = func(conn *pgconn.PgConn) ctxwatch.Handler {
 			// Cancel and drain the command so page rollback can keep its snapshot.
 			// Bound an unresponsive server's cancellation cleanup to five seconds.
 			return &pgconn.CancelRequestContextWatcherHandler{Conn: conn, DeadlineDelay: 5 * time.Second}
 		}
-		db = openPostgresDB(*config)
+		db = OpenPostgresDB(*config)
 	} else {
-		db, err = s.Driver.Open(s.path, docsqlite.OpenOptions{
+		db, err = s.Driver.Open(s.DBPath, docsqlite.OpenOptions{
 			Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred,
 		})
 	}

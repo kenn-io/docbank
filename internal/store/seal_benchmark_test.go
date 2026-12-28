@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"database/sql"
@@ -15,24 +15,26 @@ import (
 	"go.kenn.io/docbank/internal/pgstoretest"
 	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/querystore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 )
 
 // BenchmarkSeal seals half of the files in a vault. The PostgreSQL runs need
 // DOCBANK_TEST_POSTGRES_DSN.
 func BenchmarkSeal(b *testing.B) {
 	b.Run("sqlite", func(b *testing.B) {
-		s := newTestStore(b)
+		s := storetest.New(b)
 		benchmarkSeal(b, s, s.DB)
 	})
 	b.Run("postgres", func(b *testing.B) {
 		setup, cfg, login := pgstoretest.NewDatabase(b)
-		benchmarkSeal(b, openPostgresStore(b, cfg.SchemaOwner, login), setup)
+		benchmarkSeal(b, storetest.OpenPostgresStore(b, cfg.SchemaOwner, login), setup)
 	})
 }
 
 // benchmarkSeal takes the schema owner's pool because PostgreSQL lets only the
 // owner run ANALYZE.
-func benchmarkSeal(b *testing.B, s *Store, owner *sql.DB) {
+func benchmarkSeal(b *testing.B, s *store.Store, owner *sql.DB) {
 	b.Helper()
 	const files, sealed = 20_000, 10_000
 	members := seedSealMembers(b, s, files)[:sealed]
@@ -49,7 +51,7 @@ func benchmarkSeal(b *testing.B, s *Store, owner *sql.DB) {
 	})
 
 	b.Run("package", func(b *testing.B) {
-		stream := streamSnapshotMembers(b, members...)
+		stream := storetest.StreamSnapshotMembers(b, members...)
 		b.ReportAllocs()
 		for b.Loop() {
 			_, err := stream.Seek(0, io.SeekStart)
@@ -58,7 +60,7 @@ func benchmarkSeal(b *testing.B, s *Store, owner *sql.DB) {
 			require.NoError(b, err)
 
 			b.StopTimer()
-			mustExec(b, s.DB, `DELETE FROM collection_snapshots WHERE snapshot_id=$1`, sealed.SnapshotID)
+			storetest.MustExec(b, s.DB, `DELETE FROM collection_snapshots WHERE snapshot_id=$1`, sealed.SnapshotID)
 			b.StartTimer()
 		}
 	})
@@ -86,7 +88,7 @@ func benchmarkSeal(b *testing.B, s *Store, owner *sql.DB) {
 			require.NoError(b, err)
 
 			b.StopTimer()
-			mustExec(b, s.DB, `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, source.ID)
+			storetest.MustExec(b, s.DB, `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, source.ID)
 			require.NoError(b, s.CleanupExportAuthority(b.Context()))
 			b.StartTimer()
 		}
@@ -95,7 +97,7 @@ func benchmarkSeal(b *testing.B, s *Store, owner *sql.DB) {
 
 // seedSealMembers creates files that each have a native, a page image and a
 // text representation.
-func seedSealMembers(b *testing.B, s *Store, files int) []querystore.CollectionSnapshotMember {
+func seedSealMembers(b *testing.B, s *store.Store, files int) []querystore.CollectionSnapshotMember {
 	b.Helper()
 	ctx := b.Context()
 	members := make([]querystore.CollectionSnapshotMember, files)

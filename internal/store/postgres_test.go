@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"context"
@@ -19,7 +19,9 @@ import (
 	"go.kenn.io/docbank/internal/pgstoretest"
 	"go.kenn.io/docbank/internal/pgtest"
 	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/store/pgschema"
+	"go.kenn.io/docbank/internal/storetest"
 )
 
 func TestPostgresPoolBindingPostgres(t *testing.T) {
@@ -32,7 +34,7 @@ func TestPostgresPoolBindingPostgres(t *testing.T) {
 	release()
 	require.NoError(t, err)
 	connection.RuntimeParams["search_path"] = "other,pg_catalog"
-	s, err := OpenPostgres(t.Context(), connection, cfg, t.TempDir())
+	s, err := store.OpenPostgres(t.Context(), connection, cfg, t.TempDir())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	first, err := s.DB.Conn(t.Context())
@@ -49,7 +51,7 @@ func TestPostgresPoolBindingPostgres(t *testing.T) {
 	require.NoError(t, first.Close())
 	require.NoError(t, second.Close())
 	s.DB.SetMaxIdleConns(0)
-	mustDir(t, s, s.RootID(), "bound")
+	storetest.MustDir(t, s, s.RootID(), "bound")
 	var wrong int
 	require.NoError(t, setup.QueryRowContext(t.Context(), `SELECT count(*) FROM other.nodes WHERE name='bound'`).Scan(&wrong))
 	require.Zero(t, wrong)
@@ -78,7 +80,7 @@ func TestPostgresOpenerRefusesOwnerPostgres(t *testing.T) {
 		return nil
 	}))
 	require.NoError(t, conn.Close())
-	s, err := OpenPostgres(t.Context(), connection, cfg, t.TempDir())
+	s, err := store.OpenPostgres(t.Context(), connection, cfg, t.TempDir())
 	require.Error(t, err)
 	require.Nil(t, s)
 }
@@ -86,8 +88,8 @@ func TestPostgresOpenerRefusesOwnerPostgres(t *testing.T) {
 func TestPostgresLaneControlsAreVaultLocalPostgres(t *testing.T) {
 	// Isolate the working directory in case the store uses it for lane controls.
 	t.Chdir(t.TempDir())
-	first := newPostgresQueryStore(t)
-	second := newPostgresQueryStore(t)
+	first := storetest.NewPostgresQueryStore(t)
+	second := storetest.NewPostgresQueryStore(t)
 	ctx := t.Context()
 	lane := processingstore.StorageOperationKindPhotoImport
 
@@ -175,7 +177,7 @@ func TestOpenPostgresDBPreservesCancellationPostgres(t *testing.T) {
 				cancel()
 			}
 		}}
-		db := openPostgresDB(*config)
+		db := store.OpenPostgresDB(*config)
 		t.Cleanup(func() { require.NoError(t, db.Close()) })
 		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 		require.NoError(t, err)
@@ -196,7 +198,7 @@ func TestOpenPostgresDBPreservesCancellationPostgres(t *testing.T) {
 				cancel()
 			}
 		}}
-		db := openPostgresDB(*config)
+		db := store.OpenPostgresDB(*config)
 		t.Cleanup(func() { require.NoError(t, db.Close()) })
 		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 		require.NoError(t, err)
@@ -219,7 +221,7 @@ func TestOpenPostgresDBPreservesCancellationPostgres(t *testing.T) {
 						cancel()
 					}
 				}}
-				db := openPostgresDB(*config)
+				db := store.OpenPostgresDB(*config)
 				t.Cleanup(func() { require.NoError(t, db.Close()) })
 				tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 				require.NoError(t, err)
@@ -249,7 +251,7 @@ func TestOpenPostgresDBPreservesCancellationPostgres(t *testing.T) {
 				expire(context.DeadlineExceeded)
 			}
 		}}
-		db := openPostgresDB(*config)
+		db := store.OpenPostgresDB(*config)
 		t.Cleanup(func() { require.NoError(t, db.Close()) })
 		tx, err := db.BeginTx(deadlineCtx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 		require.NoError(t, err)
@@ -270,7 +272,7 @@ func TestOpenPostgresDBPreservesCancellationPostgres(t *testing.T) {
 				cancel()
 			}
 		}}
-		db := openPostgresDB(*config)
+		db := store.OpenPostgresDB(*config)
 		t.Cleanup(func() { require.NoError(t, db.Close()) })
 		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 		require.NoError(t, err)
@@ -285,7 +287,7 @@ func TestOpenPostgresDBPreservesCancellationPostgres(t *testing.T) {
 
 	t.Run("rows column scanner and column types preserved", func(t *testing.T) {
 		t.Parallel()
-		db := openPostgresDB(*runtime)
+		db := store.OpenPostgresDB(*runtime)
 		t.Cleanup(func() { require.NoError(t, db.Close()) })
 		rows, err := db.QueryContext(t.Context(),
 			`SELECT ARRAY['alpha','beta']::text[], 42::int4, 'hello'::varchar(16), 12.34::numeric(10,2)`)
@@ -331,7 +333,7 @@ func TestOpenPostgresDBPreservesCancellationPostgres(t *testing.T) {
 		config.BuildContextWatcherHandler = func(conn *pgconn.PgConn) ctxwatch.Handler {
 			return &pgconn.CancelRequestContextWatcherHandler{Conn: conn, DeadlineDelay: 5 * time.Second}
 		}
-		db := openPostgresDB(*config)
+		db := store.OpenPostgresDB(*config)
 		t.Cleanup(func() { require.NoError(t, db.Close()) })
 		db.SetMaxOpenConns(1)
 		var pid int
