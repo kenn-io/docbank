@@ -553,8 +553,25 @@ func TestGCReleasesAmbiguousJobAfterLastSourceIsDeleted(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestStartupRemovesJobLeftByEarlierReleaseBeforeGCPreview(t *testing.T) {
+func TestCleanupRemovesJobLeftByEarlierRelease(t *testing.T) {
 	t.Parallel()
+	t.Run("startup", func(t *testing.T) {
+		t.Parallel()
+		checkCleanupRemovesJobLeftByEarlierRelease(t, func(s *Store, at time.Time) error {
+			return s.ExpireInterruptedRenditionLeases(t.Context(), at)
+		})
+	})
+	t.Run("purge", func(t *testing.T) {
+		t.Parallel()
+		checkCleanupRemovesJobLeftByEarlierRelease(t, func(s *Store, _ time.Time) error {
+			_, err := s.PurgeDerivatives(t.Context(), PurgeRequest{})
+			return err
+		})
+	})
+}
+
+func checkCleanupRemovesJobLeftByEarlierRelease(t *testing.T, cleanup func(*Store, time.Time) error) {
+	t.Helper()
 	s := newTestStore(t)
 	ctx := t.Context()
 	file := mustFile(t, s, s.RootID(), "source.pdf", catalogSourceHash, 20, "application/pdf")
@@ -581,7 +598,9 @@ func TestStartupRemovesJobLeftByEarlierReleaseBeforeGCPreview(t *testing.T) {
 	_, err = s.RenditionJobByID(ctx, job.ID)
 	require.NoError(t, err)
 
-	require.NoError(t, s.ExpireInterruptedRenditionLeases(ctx, now.Add(time.Minute)))
+	require.NoError(t, cleanup(s, now.Add(time.Minute)))
+	_, err = s.RenditionJobByID(ctx, job.ID)
+	require.ErrorIs(t, err, ErrNotFound)
 	preview, err := s.UnreachableBlobs(ctx)
 	require.NoError(t, err)
 	require.Len(t, preview, 1)

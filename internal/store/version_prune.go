@@ -645,9 +645,7 @@ func addVersionPruneOutputRefsBatchTx(
 	return nil
 }
 
-func versionPruneBlobStatsTx(
-	ctx context.Context, tx *sql.Tx, hashes []string, pruned []ContentVersion,
-) (map[string]pruneBlobStats, error) {
+func versionPruneBlobStatsTx(ctx context.Context, tx *sql.Tx, hashes []string, pruned []ContentVersion) (map[string]pruneBlobStats, error) {
 	const batchSize = 500
 	stats := make(map[string]pruneBlobStats, len(hashes))
 	for start := 0; start < len(hashes); start += batchSize {
@@ -661,9 +659,7 @@ func versionPruneBlobStatsTx(
 
 // discountPrunedSourceJobRefsTx ignores references held by unknown-outcome jobs
 // that deleteOrphanedAmbiguousJobsTx removes once pruning takes their source.
-func discountPrunedSourceJobRefsTx(
-	ctx context.Context, tx *sql.Tx, pruned []ContentVersion, stats map[string]pruneBlobStats,
-) (retErr error) {
+func discountPrunedSourceJobRefsTx(ctx context.Context, tx *sql.Tx, pruned []ContentVersion, stats map[string]pruneBlobStats) (retErr error) {
 	selected := make(map[string]int, len(pruned))
 	for _, version := range pruned {
 		selected[version.BlobHash]++
