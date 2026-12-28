@@ -104,6 +104,18 @@ func testOfficeReferenceApproval(t *testing.T, linked bool) {
 		_, err = prepareProviderExecution(t.Context(), fixture.catalog, fixture.blobs, t.TempDir(), node, version,
 			service.profiles["office"], service.clock, &document.AuthorizedUploadMetadata{CapabilityRecordChecksum: strings.Repeat("0", 64)})
 		require.ErrorIs(t, err, ErrSourceIneligible)
+
+		// Reproduce the approval queued before chart support.
+		policy := renditionInspectionPolicy(node, version, service.profiles["office"])
+		policy.MaxCharacters = 1_000_000_000
+		policy.AllowOfficeExternalReferences = true
+		approved, err := media.InspectCapability(t.Context(), bytes.NewReader(source.Bytes()), policy)
+		require.NoError(t, err)
+		require.True(t, approved.Eligible)
+		execution, err := prepareProviderExecution(t.Context(), fixture.catalog, fixture.blobs, t.TempDir(), node, version,
+			service.profiles["office"], service.clock, &document.AuthorizedUploadMetadata{CapabilityRecordChecksum: approved.Checksum})
+		require.NoError(t, err)
+		require.NoError(t, execution.Upload.Close())
 	} else {
 		require.Empty(t, plan.RenditionIneligibleReason)
 	}

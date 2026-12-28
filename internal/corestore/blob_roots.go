@@ -2,6 +2,7 @@ package corestore
 
 import (
 	"go.kenn.io/docbank/internal/vaultrecord"
+	"slices"
 	"strings"
 )
 
@@ -113,4 +114,16 @@ func blobReferenceSetSQL(references []BlobReference) string {
 func BackupBlobAuthorityCTE() string {
 	return "WITH backup_authorized_blobs(hash) AS (\n\t" +
 		blobReferenceSetSQL(BlobRootReferences) + "\n)\n"
+}
+
+// PruneBlobReferences counts an ambiguous job’s source only through the
+// content versions that keep the job alive.
+func PruneBlobReferences() []BlobReference {
+	refs := slices.Clone(BlobRootReferences)
+	for i := range refs {
+		if refs[i].Table == "rendition_jobs" {
+			refs[i].condition = "r.state <> 'operator_required'"
+		}
+	}
+	return refs
 }

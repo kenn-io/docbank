@@ -136,6 +136,7 @@ func registerProcessingRoutes(api huma.API, d Deps) {
 				ContentVersionID: input.Body.Selector.ContentVersionID, Profile: input.Body.Selector.Profile},
 			PlanFingerprint: input.Body.PlanFingerprint, Consent: input.Body.Consent, PDFPassword: input.Body.PDFPassword,
 			AllowOfficeExternalReferences: input.Body.AllowOfficeExternalReferences,
+			RetryUnknownOutcome:           input.Body.RetryUnknownOutcome,
 		}
 		started, done := make(chan processing.Job, 1), make(chan processingStartResult, 1)
 		if err := startProcessingRun(ctx, d, request, started, done); err != nil {

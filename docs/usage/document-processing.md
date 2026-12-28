@@ -244,6 +244,9 @@ Calc (ODS), or Impress (ODP). A linked image, workbook, or other external
 resource can cause a converter to contact a website or read a file it can
 access. For these files, the plan reports `office_external_reference`.
 
+Docbank applies the same link rules to XLSX workbooks embedded directly in
+DOCX, PPTX, or XLSX files.
+
 To proceed, check **Process this file with external references for this run
 only** in the web app or add `--allow-office-external-references` to the
 build command below. API clients set `allow_office_external_references` to
@@ -1062,9 +1065,14 @@ restart Docbank. Raising `max_transcript_chars` also
 
 The failure names a rejected API key, a file type the provider doesn't accept,
 or text longer than the profile's `max_document_chars` (audio and video must
-also fit `max_transcript_chars`). Text search setup finishes without a file that fails and lists it. If Docbank can't finish a
-conversion, because the result never arrived or couldn't be saved, it won't
-send that file again. Check the daemon log, then add a re-exported copy.
+also fit `max_transcript_chars`). Text search setup skips files it couldn't convert and lists them.
+If Docbank couldn't finish a conversion, because the result never arrived or
+couldn't be saved, running setup again won't resend the file. Check the daemon
+log, then select **Extract text** or **Transcribe** on it, press `b` in the
+TUI's processing view, or run `docbank processing build` on this file with
+`--profile`, `--plan-fingerprint` from `docbank processing plan`, and
+`--consent`. Docbank uploads the file again only if it has no saved provider
+task, and the provider may then process it twice. If it still isn't converted, add a re-exported copy.
 A rejected API key stops setup instead: correct the key, restart
 Docbank, and run setup again. An unreadable PDF passwords file also stops it.
 

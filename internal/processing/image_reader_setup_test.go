@@ -118,7 +118,7 @@ func queueTwoPageScan(t *testing.T) (*photoDescriptionFixture, *Service, process
 	version, err := f.catalog.ContentVersionByID(ctx, node.CurrentVersionID)
 	require.NoError(t, err)
 	profile := service.profiles["scan"]
-	job, _, err := service.enqueuePreparedRendition(ctx, node, version, profile, service.renditionConsentRequest(profile), "", false, nil)
+	job, _, err := service.enqueuePreparedRendition(ctx, node, version, profile, service.renditionConsentRequest(profile), "", false, false, nil)
 	require.NoError(t, err)
 	return f, service, job
 }

@@ -304,7 +304,7 @@ func (r *PDFTextRunner) process(ctx context.Context, item processingstore.Docume
 				if consentErr != nil || !active {
 					return consentErr
 				}
-				_, _, err = s.enqueuePreparedRendition(ctx, node, version, p, s.renditionConsentRequest(p), "", false, &prepared)
+				_, _, err = s.enqueuePreparedRendition(ctx, node, version, p, s.renditionConsentRequest(p), "", false, false, &prepared)
 			}
 		}
 	}
