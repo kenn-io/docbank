@@ -20,6 +20,7 @@ import (
 	"golang.org/x/text/encoding/charmap"
 
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/photoxml"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
@@ -821,9 +822,9 @@ func (w *photoXMPEncoder) EncodeToken(token xml.Token) error {
 			if err := vaultrecord.ValidatePhotoXMPText("XMP text", attr.Value); err != nil {
 				return err
 			}
-			if attr.Name.Space == xmlNamespacePrefix {
+			if attr.Name.Space == photoxml.DeclarationPrefix {
 				namespaces[attr.Name.Local] = attr.Value
-			} else if attr.Name.Space == "" && attr.Name.Local == xmlNamespacePrefix {
+			} else if attr.Name.Space == "" && attr.Name.Local == photoxml.DeclarationPrefix {
 				namespaces[""] = attr.Value
 			}
 		}
@@ -854,7 +855,7 @@ func (w *photoXMPEncoder) EncodeToken(token xml.Token) error {
 		original := t.Name
 		t.Name = qualify(t.Name, false)
 		for _, attr := range t.Attr {
-			if attr.Name.Space == xmlNamespacePrefix {
+			if attr.Name.Space == photoxml.DeclarationPrefix {
 				attr.Name = xml.Name{Local: "xmlns:" + attr.Name.Local}
 			} else {
 				attr.Name = qualify(attr.Name, true)
@@ -905,7 +906,7 @@ func mergePhotoXMP(ctx context.Context, packet []byte, input store.PhotoExportIn
 	plainSubject := xml.Name{Space: xmpDublinCoreNamespace, Local: "subject"}
 	plainSubjectAttrs := func(attrs []xml.Attr) bool {
 		for _, attr := range attrs {
-			if attr.Name.Space != xmlNamespacePrefix && attr.Name != (xml.Name{Local: xmlNamespacePrefix}) {
+			if attr.Name.Space != photoxml.DeclarationPrefix && attr.Name != (xml.Name{Local: photoxml.DeclarationPrefix}) {
 				return false
 			}
 		}
@@ -917,7 +918,7 @@ func mergePhotoXMP(ctx context.Context, packet []byte, input store.PhotoExportIn
 		}
 		subjectText.Reset()
 	}
-	decoder := newPhotoXMLDecoder(packet)
+	decoder := photoxml.NewDecoder(packet)
 	var out bytes.Buffer
 	encoder := &photoXMPEncoder{encoder: xml.NewEncoder(&out)}
 	ratingConfirmed := input.Authored.Confirmed&vaultrecord.PhotoConfirmedRating != 0
@@ -949,7 +950,7 @@ func mergePhotoXMP(ctx context.Context, packet []byte, input store.PhotoExportIn
 		return n.Space == "http://ns.adobe.com/xmp/note/" && n.Local == "HasExtendedXMP"
 	}
 	remove := func(n xml.Name, photoProperty bool) bool {
-		if n.Space == xmlNamespacePrefix || n.Space == "" && n.Local == xmlNamespacePrefix {
+		if n.Space == photoxml.DeclarationPrefix || n.Space == "" && n.Local == photoxml.DeclarationPrefix {
 			return false
 		}
 		if receipt.Profile.RemoveGPS && strings.HasPrefix(strings.ToUpper(n.Local), "GPS") {
@@ -1174,7 +1175,7 @@ func mergePhotoXMP(ctx context.Context, packet []byte, input store.PhotoExportIn
 				// The replacement is a plain RDF literal, so the old value's
 				// resource attributes and qualifiers no longer describe it.
 				t.Attr = slices.DeleteFunc(t.Attr, func(attr xml.Attr) bool {
-					return attr.Name.Space != xmlNamespacePrefix && attr.Name != (xml.Name{Local: xmlNamespacePrefix})
+					return attr.Name.Space != photoxml.DeclarationPrefix && attr.Name != (xml.Name{Local: photoxml.DeclarationPrefix})
 				})
 				if t.Name.Local == "Orientation" {
 					orientationDepth = depth

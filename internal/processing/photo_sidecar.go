@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"go.kenn.io/docbank/internal/photoxml"
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/vaultrecord"
@@ -176,7 +177,7 @@ func readPhotoSidecar(ctx context.Context, data []byte, mode photoSidecarReadMod
 	if len(data) > maxSourceMetadataOriginalBytes || !utf8.Valid(data) {
 		return result, errors.New("invalid photo sidecar bytes")
 	}
-	decoder := newPhotoXMLDecoder(data)
+	decoder := photoxml.NewDecoder(data)
 	stack := []xml.Name{}
 	rootCount := 0
 	rdfCount := 0

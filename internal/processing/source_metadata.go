@@ -24,6 +24,7 @@ import (
 	documentmedia "go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/emailmime"
+	"go.kenn.io/docbank/internal/photoxml"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -44,7 +45,7 @@ const (
 	sourceMetadataCR3Brand               = "crx "
 	xmpMetaNamespace                     = "adobe:ns:meta/"
 	rdfNamespace                         = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
-	xmlNamespace                         = "http://www.w3.org/XML/1998/namespace"
+	xmlNamespace                         = photoxml.Namespace
 	xmpBasicNamespace                    = "http://ns.adobe.com/xap/1.0/"
 	xmpDublinCoreNamespace               = "http://purl.org/dc/elements/1.1/"
 	lightroomXMPNamespace                = "http://ns.adobe.com/lightroom/1.0/"
