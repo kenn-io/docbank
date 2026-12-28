@@ -715,6 +715,7 @@ func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfi
 			return status, err
 		}
 	}
+	var failedModel string
 	facts := meaningFacts{followed: followed, phase: phase, pending: restartPending}
 	for _, profile := range service.Profiles() {
 		if len(profile.QueryEmbeddingBindings) == 0 {
@@ -743,12 +744,12 @@ func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfi
 			continue
 		}
 		binding := profiles[profile.Name].EmbeddingDisclosures[name]
-		kind, endpoint := textEndpoint(binding.Endpoint)
-		if kind == "local" && profile.Name == setup.Selected && setup.SavedStartupFailed() {
-			status.State = "failed"
-			status.DownloadBytes, err = TextDownloadBytes(ctx, binding.Model)
-			return status, err
+		if profile.Name == setup.Selected && setup.SavedStartupFailed() {
+			failedModel = binding.Model
+			facts.followed, facts.phase = true, PhaseFailed
+			continue
 		}
+		kind, endpoint := textEndpoint(binding.Endpoint)
 		status.Active, status.Provider, status.State, status.Rebuilding = true, kind, "on", rebuilding && !restartPending
 		if startingRebuild {
 			status.State = "starting"
@@ -789,6 +790,11 @@ func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfi
 	}
 	status.State, status.Reason = meaningState(facts)
 	status.RestartRequired = restartPending || status.State == "awaiting_restart"
+	if failedModel != "" {
+		// The helper directory may be unreadable for the same reason startup failed.
+		status.DownloadBytes, _ = TextDownloadBytes(ctx, failedModel)
+		return status, nil
+	}
 	status.DownloadBytes, err = TextDownloadBytes(ctx, embedlocal.Granite30MModel)
 	return status, err
 }
