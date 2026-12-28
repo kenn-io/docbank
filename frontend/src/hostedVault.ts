@@ -200,9 +200,12 @@ export function isHostedUncertainUploadOutcome(cause: unknown): boolean {
   return cause instanceof APIError && (cause.code === "upload_undecided" || cause.status >= 500);
 }
 
-export function providerHostLabel(origin: string): string {
+export function providerLabel(name: string, origin: string): string {
   try {
-    return new URL(origin).host;
+    const { host, hostname } = new URL(origin);
+    // A service that runs on this computer has an address that says nothing
+    // about where its vaults are, so its name stands in.
+    return ["localhost", "127.0.0.1", "[::1]"].includes(hostname) ? name : host;
   } catch {
     return origin;
   }

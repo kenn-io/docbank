@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-22
+last_edited: 2026-12-28
 title: CLI reference
 description: Every docbank command, with its flags, output formats, and error behavior.
 ---
@@ -2037,6 +2037,7 @@ the [MCP setup guide](usage/mcp.md#start-the-server).
 ```
 docbank provider configure [--json]
 docbank provider list [--json]
+docbank provider remove <name>
 docbank provider vaults <name> [--json]
 docbank provider access <name> <vault> [--actions read|upload|read,upload] [--wait <duration>] [--json]
 ```
@@ -2047,8 +2048,11 @@ user configuration directory, or in `$DOCBANK_CONFIG_HOME` when set.
 
 `configure` reads one JSON connection document from stdin, checks that the
 helper answers for the connection, and saves it without disturbing other
-providers or this installation's ID. `list` shows saved connections, and
-`vaults` asks the named provider's helper which vaults you can open.
+providers or this installation's ID. The document's optional `certificate`
+holds the PEM certificates Docbank accepts from `origin` in place of the ones
+the operating system trusts. `list` shows saved connections, and `vaults` asks
+the named provider's helper which vaults you can open. `remove` deletes one
+saved connection and leaves the service's vaults and approval as they are.
 
 `access` asks the provider's helper to open one vault by ID or exact name,
 renews the credential once, and ends the open without printing the credential.

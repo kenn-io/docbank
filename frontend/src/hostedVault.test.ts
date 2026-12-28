@@ -138,6 +138,42 @@ describe("hostedVault helpers", () => {
 });
 
 describe("VaultSwitcher", () => {
+  it("names a service on this computer instead of showing its local address", async () => {
+    render(VaultSwitcher, {
+      providers: [
+        workProvider,
+        { ...workProvider, name: "studio", origin: "https://127.0.0.1:4611" },
+      ],
+      discoveries: {
+        studio: {
+          loading: false,
+          error: "",
+          code: "",
+          result: {
+            provider: "studio",
+            config_revision: configRev,
+            enabled: true,
+            can_create: false,
+            vaults: [{ id: vaultUUID, name: "Archive" }],
+          },
+        },
+      },
+      activeHosted: { provider: "studio", vaultID: vaultUUID },
+      activeVaultName: "Archive",
+      open: true,
+      onselectlocal: vi.fn(),
+      onselecthosted: vi.fn(),
+      ondiscover: vi.fn(),
+    });
+    expect(screen.getByRole("button", { name: /Switch vault/ }).textContent).toMatch(
+      /Archive\s*studio/,
+    );
+    const menu = screen.getByRole("region", { name: "Available vaults" });
+    expect(within(menu).getAllByText("studio")).toHaveLength(1);
+    expect(within(menu).getByText("vaults.example.org")).toBeTruthy();
+    expect(menu.textContent).not.toContain("127.0.0.1");
+  });
+
   it("stays hidden when no providers exist and discovers lazily on open", async () => {
     const discover = vi.fn();
     const { rerender } = render(VaultSwitcher, {

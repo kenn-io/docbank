@@ -82,12 +82,14 @@ func configRevision(installationID uuid.UUID, entry config.HostedProvider) strin
 		MountPrefix    string    `json:"mount_prefix"`
 		BrowserOrigin  string    `json:"browser_origin"`
 		Helper         []string  `json:"helper"`
+		Certificate    string    `json:"certificate"`
 	}{
 		InstallationID: installationID,
 		Origin:         entry.Origin,
 		MountPrefix:    entry.MountPrefix,
 		BrowserOrigin:  entry.BrowserOrigin,
 		Helper:         entry.Helper,
+		Certificate:    entry.Certificate,
 	})
 	if err != nil {
 		return ""
@@ -237,7 +239,7 @@ func (f *Forwarder) EnsureAccess(
 	configRevision string,
 	upload bool,
 ) error {
-	_, _, _, err := f.renewingAccess(ctx, openKey{provider: providerName, vault: vaultID}, configRevision, upload) //nolint:dogsled // EnsureAccess validates access without exposing credentials.
+	_, err := f.renewingAccess(ctx, openKey{provider: providerName, vault: vaultID}, configRevision, upload)
 	return f.normalizeAccessError(ctx, providerName, err)
 }
 
@@ -285,7 +287,7 @@ func (f *Forwarder) Do(ctx context.Context, req Request) (*http.Response, error)
 // credential for the request itself; a refusal at first contact was already
 // tried again by renewingAccess and is not.
 func (f *Forwarder) do(ctx context.Context, req Request) (response *http.Response, vaultRefused bool, err error) {
-	open, openReq, access, err := f.renewingAccess(
+	access, err := f.renewingAccess(
 		ctx,
 		openKey{provider: req.Provider, vault: req.VaultID},
 		req.ConfigRevision,
@@ -315,7 +317,7 @@ func (f *Forwarder) do(ctx context.Context, req Request) (response *http.Respons
 	}
 	outReq.Header.Set("Authorization", "Bearer "+access.Credential)
 
-	response, err = f.options.Client.Do(outReq)
+	response, err = access.client.Do(outReq)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, false, err
@@ -328,12 +330,12 @@ func (f *Forwarder) do(ctx context.Context, req Request) (response *http.Respons
 		_ = response.Body.Close()
 		return nil, false, refuse(http.StatusBadGateway, "vault_redirect", "The vault answered with a redirect, which Docbank does not follow")
 	case response.StatusCode == http.StatusUnauthorized:
-		open.markStale(ctx, openReq, access.Generation)
+		access.open.markStale(ctx, access.request, access.Generation)
 		_ = response.Body.Close()
 		return nil, true, refuse(http.StatusServiceUnavailable, "credential_refused", "The vault refused Docbank's credential; try again")
 	case response.StatusCode == http.StatusForbidden:
 		if problemCode(response) == "access_ended" {
-			open.ended(ctx, openReq)
+			access.open.ended(ctx, access.request)
 			_ = response.Body.Close()
 			return nil, false, refuse(http.StatusForbidden, "access_ended", "Access to this vault has ended")
 		}

@@ -44,7 +44,7 @@
     cancelPendingHostedUpload,
     hostedSessionOptions,
     isHostedBlockingError,
-    providerHostLabel,
+    providerLabel,
     type HostedBlockingProblem,
     type HostedVaultTarget,
   } from "./hostedVault.js";
@@ -625,7 +625,7 @@
         {/if}
         <Chip size="xs" tone="neutral" uppercase={false}>
           <CloudIcon size="11" aria-hidden="true" />
-          {providerHostLabel(vault.origin)}
+          {providerLabel(vault.provider, vault.origin)}
         </Chip>
       </div>
       <div class="hosted-toolbar-right">

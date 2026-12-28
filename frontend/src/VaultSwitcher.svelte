@@ -8,7 +8,7 @@
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
   import { Button, IconButton, Spinner } from "@kenn-io/kit-ui";
   import {
-    providerHostLabel,
+    providerLabel,
     type HostedBlockingProblem,
     type HostedVaultRoute,
     type ProviderDiscoveryState,
@@ -64,7 +64,7 @@
   const currentSubtitle = $derived(
     activeHosted
       ? activeProvider
-        ? providerHostLabel(activeProvider.origin)
+        ? providerLabel(activeProvider.name, activeProvider.origin)
         : activeHosted.provider
       : "Local vault",
   );
@@ -149,11 +149,12 @@
 
           {#each providers as provider (provider.name)}
             {@const state = discoveries[provider.name]}
+            {@const place = providerLabel(provider.name, provider.origin)}
             <div class="provider-section">
               <div class="provider-header">
                 <div class="provider-heading">
                   <span class="provider-name">{provider.name}</span>
-                  <span class="provider-host">{providerHostLabel(provider.origin)}</span>
+                  {#if place !== provider.name}<span class="provider-host">{place}</span>{/if}
                 </div>
                 <IconButton
                   size="sm"
