@@ -107,25 +107,6 @@ func pdfPageError(operation *providerutil.Operation, message string, err error) 
 	return provider.Classified(code, message, err)
 }
 
-type pdfPageEgressKey struct{}
-
-// WithPDFPageEgress lets the worker check the original grant before each
-// request, including retries, without holding up revocation between pages.
-func WithPDFPageEgress(ctx context.Context, begin func(context.Context) (func(), error)) context.Context {
-	return context.WithValue(ctx, pdfPageEgressKey{}, begin)
-}
-
-func (p *Provider) requestPDFPage(ctx context.Context, image []byte, expiresAt string) ([]byte, error) {
-	if begin, ok := ctx.Value(pdfPageEgressKey{}).(func(context.Context) (func(), error)); ok {
-		release, err := begin(ctx)
-		if err != nil {
-			return nil, provider.Classified(document.RenditionErrorPolicyRejected, "PDF page authorization failed", err)
-		}
-		defer release()
-	}
-	return p.describe(ctx, image, "image/jpeg", p.prompt, p.tokens, expiresAt)
-}
-
 func (p *Provider) transcribePDFPage(ctx context.Context, operation *providerutil.Operation, data []byte, index int, expiresAt string, usage *document.RenditionUsage) (string, error) {
 	plainText := p.prompt == glmocr.LlamaPrompt
 	maxEdge := 1600
@@ -145,7 +126,7 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 			return "", err
 		}
 		usage.Requests++
-		raw, err = p.requestPDFPage(ctx, image, expiresAt)
+		raw, err = p.describe(ctx, image, "image/jpeg", p.prompt, p.tokens, expiresAt)
 		if err == nil {
 			break
 		}

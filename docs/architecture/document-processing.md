@@ -286,9 +286,8 @@ background scan, reopens a failed scanned PDF job with its attempt count cleared
 Scanned PDF authorization lasts 200 minutes per attempt, allowing ten minutes
 for each of 20 pages. A [dedicated scan reader](../configuration.md#read-scanned-pdfs-with-glm-ocr)
 adds a worker. Turning it on in Settings grants automatic discovery separately
-from the permission to build one file. Docbank checks the scan's original
-grant before each page request, including retries. Revocation waits for the
-current request to finish and stops later pages.
+from the permission to build one file. Revocation waits for the reader to
+finish the current PDF.
 
 The extra worker skips jobs for the dedicated scan reader so it can describe
 photos even when scans fill the queue. GLM-OCR returns plain

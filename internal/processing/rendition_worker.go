@@ -226,7 +226,6 @@ type RenditionMutationGate interface {
 }
 
 type renditionWorkerCatalog interface {
-	BeginPDFPageEgress(ctx context.Context, prior processingstore.ProviderOperationAuthorization) (*processingstore.ProviderEgressFence, error)
 	ClaimNextRenditionJob(ctx context.Context, owner string, at time.Time, lease time.Duration,
 		servers processingstore.RenditionServers, skipDescriptor string) (
 		processingstore.RenditionJobClaim, bool, error)
@@ -536,7 +535,6 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 
 	var execution RenditionExecution
 	var snapshot document.RenditionExecutionSnapshotV1
-	var egressFence *processingstore.ProviderEgressFence
 	var snapshots []document.RenditionExecutionSnapshotV1
 	var durableResume atomic.Bool
 	// A photo description has no side effects, so asking again is always safe and
@@ -624,7 +622,7 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 		execution.Authorization = snapshot.Authorization
 		snapshots = append(snapshots, snapshot)
 	}
-	ctx, egressFence, err = worker.beginEgress(ctx, claim, work, snapshots...)
+	egressFence, err := worker.beginEgress(ctx, claim, work, snapshots...)
 	if err != nil {
 		return true, worker.classifyAuthorityError(ctx, claim, err)
 	}
@@ -657,9 +655,6 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 			ctx, execution.Provider, execution.Upload, execution.Authorization, nil, checkpoint)
 	}
 	if err != nil {
-		if errors.Is(err, processingstore.ErrProcessingConsentRequired) || errors.Is(err, processingstore.ErrProcessingConsentExpired) || errors.Is(err, processingstore.ErrProcessingConsentRevoked) {
-			return true, worker.classifyAuthorityError(ctx, claim, err)
-		}
 		if execution.providerFailed != nil {
 			execution.providerFailed()
 		}
@@ -758,36 +753,16 @@ func (worker *RenditionWorker) keepLease(
 	}
 }
 
-func (worker *RenditionWorker) beginEgress(ctx context.Context, claim processingstore.RenditionJobClaim, work processingstore.RenditionJobWork, snapshots ...document.RenditionExecutionSnapshotV1) (context.Context, *processingstore.ProviderEgressFence, error) {
-	var grant processingstore.ProviderOperationAuthorization
+func (worker *RenditionWorker) beginEgress(ctx context.Context, claim processingstore.RenditionJobClaim, work processingstore.RenditionJobWork, snapshots ...document.RenditionExecutionSnapshotV1) (*processingstore.ProviderEgressFence, error) {
 	var fence *processingstore.ProviderEgressFence
 	err := worker.mutate(ctx, func() error {
 		return worker.retryCatalog(ctx, func() error {
 			var beginErr error
-			grant, fence, beginErr = worker.catalog.BeginRenditionProviderEgress(ctx, claim, work.Waiter.ID, worker.clock().UTC(), snapshots...)
+			_, fence, beginErr = worker.catalog.BeginRenditionProviderEgress(ctx, claim, work.Waiter.ID, worker.clock().UTC(), snapshots...)
 			return beginErr
 		})
 	})
-	if err != nil || work.ExecutionIdentity.Authorization.ProviderID != document.PDFPagesProviderID {
-		return ctx, fence, err
-	}
-	fence.Close()
-	return vision.WithPDFPageEgress(ctx, worker.pageEgress(grant)), nil, nil
-}
-
-func (worker *RenditionWorker) pageEgress(grant processingstore.ProviderOperationAuthorization) func(context.Context) (func(), error) {
-	return func(ctx context.Context) (func(), error) {
-		var page *processingstore.ProviderEgressFence
-		err := worker.retryCatalog(ctx, func() error {
-			var err error
-			page, err = worker.catalog.BeginPDFPageEgress(ctx, grant)
-			return err
-		})
-		if err != nil {
-			return nil, err
-		}
-		return page.Close, nil
-	}
+	return fence, err
 }
 
 func (worker *RenditionWorker) mutate(ctx context.Context, operation func() error) error {

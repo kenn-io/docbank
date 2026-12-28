@@ -3,7 +3,6 @@ package processing
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"fmt"
 	"runtime"
 	"sync"
@@ -57,6 +56,16 @@ func TestImageReaderSetupDescribesPDFScope(t *testing.T) {
 	require.Equal(t, "Adds text from scanned pages", plan.VectorEffect)
 }
 
+type beforeScanEnqueue struct {
+	processingOperationGate
+	before func()
+}
+
+func (g beforeScanEnqueue) MutateContext(ctx context.Context, fn func() error) error {
+	g.before()
+	return g.processingOperationGate.MutateContext(ctx, fn)
+}
+
 func TestPDFReaderRechecksAutomaticConsentAfterListing(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -98,6 +107,23 @@ func TestPDFReaderRechecksAutomaticConsentAfterListing(t *testing.T) {
 	eligible, err := runner.targets(ctx, "", 50)
 	require.NoError(t, err)
 	require.Contains(t, eligible, items[1])
+
+	// Revoke after the reader check, while the automatic enqueue waits to write.
+	gate := service.gate
+	service.gate = beforeScanEnqueue{gate, func() {
+		service.gate = gate
+		mustServiceRevoke(t, service)
+		require.NoError(t, service.grantProfileConsent(ctx, profile, nil))
+	}}
+	require.NoError(t, runner.process(ctx, items[1]))
+	processed, err = worker.RunOne(ctx)
+	require.NoError(t, err)
+	require.False(t, processed, "a manual grant must not authorize a pending automatic scan")
+	_, err = setup.Apply(ctx, plan.Fingerprint)
+	require.NoError(t, err)
+	eligible, err = runner.targets(ctx, "", 50)
+	require.NoError(t, err)
+	require.Contains(t, eligible, items[1])
 }
 
 func queueTwoPageScan(t *testing.T) (*photoDescriptionFixture, *Service, processingstore.RenditionJob) {
@@ -123,32 +149,7 @@ func queueTwoPageScan(t *testing.T) (*photoDescriptionFixture, *Service, process
 	return f, service, job
 }
 
-type pageRetryCatalog struct {
-	renditionWorkerCatalog
-
-	calls int
-}
-
-func (c *pageRetryCatalog) BeginPDFPageEgress(ctx context.Context, grant processingstore.ProviderOperationAuthorization) (*processingstore.ProviderEgressFence, error) {
-	c.calls++
-	if c.calls == 2 {
-		return nil, sql.ErrConnDone
-	}
-	return c.renditionWorkerCatalog.BeginPDFPageEgress(ctx, grant)
-}
-
-func TestPDFReaderRetriesPageAuthorization(t *testing.T) {
-	t.Parallel()
-	f, service, job := queueTwoPageScan(t)
-	catalog := &pageRetryCatalog{renditionWorkerCatalog: f.catalog}
-	worker := mustRenditionWorker(t, RenditionWorkerConfig{Catalog: catalog, Blobs: service.blobs, Runtime: service.renditions, Gate: service.gate, Owner: "pdf-test", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
-	mustRunRendition(t, worker)
-	_, sent := f.counts()
-	require.Equal(t, 2, sent)
-	assertRenditionOutcome(t, f.catalog, job.ID, processingstore.RenditionJobCompleted, "")
-}
-
-func TestPDFReaderRevokeBetweenPages(t *testing.T) {
+func TestPDFReaderRevocationWaitsForScan(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -156,7 +157,7 @@ func TestPDFReaderRevokeBetweenPages(t *testing.T) {
 	revoked := make(chan error, 1)
 	f.onDescribe = sync.OnceFunc(func() {
 		go func() { _, err := service.RevokeConsent(ctx); revoked <- err }()
-		// Wait until the writer has queued behind the first page.
+		// Wait until the writer has queued behind the scan.
 		for ctx.Err() == nil && f.catalog.ProviderEgressMu.TryRLock() {
 			f.catalog.ProviderEgressMu.RUnlock()
 			runtime.Gosched()
@@ -170,6 +171,19 @@ func TestPDFReaderRevokeBetweenPages(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 	_, sent := f.counts()
-	require.Equal(t, 1, sent)
+	require.Equal(t, 2, sent)
 	assertRenditionOutcome(t, f.catalog, job.ID, processingstore.RenditionJobFailed, processingstore.RenditionFailureConsent)
+
+	setup := ImageReaderSetup{Service: service, Profile: "scan"}
+	plan, err := setup.Plan(ctx)
+	require.NoError(t, err)
+	_, err = setup.Apply(ctx, plan.Fingerprint)
+	require.NoError(t, err)
+	runner := &PDFTextRunner{Service: service, Profile: "scan"}
+	items, err := runner.targets(ctx, "", 50)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.NoError(t, runner.process(ctx, items[0]))
+	runPDFTextWorker(t, service)
+	assertRenditionOutcome(t, f.catalog, job.ID, processingstore.RenditionJobCompleted, "")
 }

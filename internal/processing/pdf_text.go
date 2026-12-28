@@ -300,11 +300,7 @@ func (r *PDFTextRunner) process(ctx context.Context, item processingstore.Docume
 				err = ErrPDFPasswordRequired
 			}
 			if err == nil {
-				active, consentErr := s.readerConsentActive(ctx, r.profileName())
-				if consentErr != nil || !active {
-					return consentErr
-				}
-				_, _, err = s.enqueuePreparedRendition(ctx, node, version, p, s.renditionConsentRequest(p), "", false, false, &prepared)
+				err = s.enqueueAutomaticPDF(ctx, node, version, p, &prepared)
 			}
 		}
 	}
@@ -320,7 +316,7 @@ func (r *PDFTextRunner) process(ctx context.Context, item processingstore.Docume
 			return nil
 		}
 	}
-	if errors.Is(err, processingstore.ErrRenditionJobStaleAuthority) || errors.Is(err, ErrSourceIneligible) || errors.Is(err, ErrPDFPasswordRequired) || errors.Is(err, ErrPlanChanged) || errors.Is(err, ErrRenditionFailed) || errors.Is(err, ErrRenditionOperatorRequired) || errors.Is(err, ErrConsentRequired) || errors.Is(err, processingstore.ErrProcessingConsentRevoked) || errors.Is(err, processingstore.ErrProcessingConsentExpired) || errors.Is(err, corestore.ErrNotFound) {
+	if errors.Is(err, processingstore.ErrRenditionJobStaleAuthority) || errors.Is(err, ErrSourceIneligible) || errors.Is(err, ErrPDFPasswordRequired) || errors.Is(err, ErrPlanChanged) || errors.Is(err, ErrRenditionFailed) || errors.Is(err, ErrRenditionOperatorRequired) || errors.Is(err, ErrConsentRequired) || errors.Is(err, processingstore.ErrProcessingConsentExpired) || errors.Is(err, corestore.ErrNotFound) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if revision != r.passwordRevision {
@@ -336,6 +332,25 @@ func (r *PDFTextRunner) process(ctx context.Context, item processingstore.Docume
 			slog.Warn("PDF text skip limit reached; additional ineligible files will be inspected again", "limit", r.maxSkips())
 			r.skipWarned = true
 		}
+		return nil
+	}
+	return err
+}
+
+func (s *Service) enqueueAutomaticPDF(ctx context.Context, node corestore.Node, version corestore.ContentVersion, p configuredProfile, prepared *preparedRendition) error {
+	// Bind the enqueue to the grant from before discovery was checked. A later
+	// manual build can renew rendition consent without enabling discovery.
+	request := s.renditionConsentRequest(p)
+	grant, err := s.catalog.AuthorizeProviderOperation(ctx, request)
+	if active, checkErr := s.consentRequestsActive(ctx, s.readerConsentRequests(p)); checkErr != nil || !active {
+		return checkErr
+	}
+	if err != nil {
+		return err
+	}
+	request.PriorAuthorization = &grant
+	_, _, err = s.enqueuePreparedRendition(ctx, node, version, p, request, "", false, false, prepared)
+	if errors.Is(err, processingstore.ErrProcessingConsentRevoked) {
 		return nil
 	}
 	return err

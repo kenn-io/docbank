@@ -881,23 +881,6 @@ func (s *Processing) BeginRenditionProviderEgress(
 	return authorization, fence, nil
 }
 
-// BeginPDFPageEgress binds each page to the grant that started this scan.
-// A later grant must not restart a revoked scan.
-func (s *Processing) BeginPDFPageEgress(ctx context.Context, prior ProviderOperationAuthorization) (*ProviderEgressFence, error) {
-	if err := s.ProviderEgressMu.RLock(ctx); err != nil {
-		return nil, err
-	}
-	fence := &ProviderEgressFence{release: s.ProviderEgressMu.RUnlock}
-	err := s.WithReadTx(ctx, func(tx *sql.Tx) error {
-		return AuthorizeStoredEgressTx(ctx, tx, s.Vault, prior, corestore.Now().UTC(), s.PostgresSchema != "")
-	})
-	if err != nil {
-		fence.Close()
-		return nil, err
-	}
-	return fence, nil
-}
-
 func nullableBytes(value []byte) any {
 	if len(value) == 0 {
 		return nil
