@@ -2959,6 +2959,11 @@ it("reads a folder that was cut off again in the order picked", async () => {
   await waitFor(() => expect(listed()).toEqual(["zlast.txt", "c.txt", "b.txt", "renamed.txt"]));
   selectedName = "a.txt";
 
+  // It leaves the list once another file is selected.
+  await fireEvent.click(screen.getByRole("cell", { name: "b.txt" }));
+  window.dispatchEvent(new Event("focus"));
+  await waitFor(() => expect(listed()).toEqual(["zlast.txt", "c.txt", "b.txt"]));
+
   await clickHeader(/Document/);
   await waitFor(() => expect(listed()).toEqual(["a.txt", "b.txt", "c.txt"]));
 });

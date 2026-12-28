@@ -1909,9 +1909,9 @@
       if (page.directory.revision !== folder.revision || path !== folder.path)
         directory = page.directory;
       // After a new order is chosen the whole page shows, and the selection follows it.
+      const reordered = listedOrder !== JSON.stringify(params);
       const follows =
-        listedOrder !== JSON.stringify(params) ||
-        rows.findIndex((row) => row.node.id === checked) >= folderPageSize;
+        reordered || rows.findIndex((row) => row.node.id === checked) >= folderPageSize;
       const items = !kept
         ? page.items
         : follows
@@ -1920,9 +1920,11 @@
       const nextRows = folderRows(path, items);
       if (page.total > page.items.length) {
         // A document opened from a collection is listed after the first page, so it stays.
-        const placed = new Set([checked, ...page.items.map((item) => item.id)]);
+        // A file that only followed a new order goes once another one is selected.
+        const placed = new Set([checked, followedOrder, ...page.items.map((item) => item.id)]);
         nextRows.push(...rows.slice(folderPageSize).filter((row) => !placed.has(row.node.id)));
       }
+      if (reordered || followedOrder !== checked) followedOrder = reordered ? kept?.id : undefined;
       updateRows(nextRows, undefined);
       truncated = page.total > rows.length;
       noteFolderOrder(params);
@@ -1959,6 +1961,7 @@
   // The order that the listed folder was read in. A cut list holds the first entries of that
   // order only, so choosing another order while it was being read needs one more read.
   let listedOrder = "";
+  let followedOrder: number | undefined;
   function noteFolderOrder(params: ReturnType<typeof folderPageParams>): void {
     listedOrder = JSON.stringify(params);
     if (truncated && listedOrder !== JSON.stringify(folderPageParams())) returns += 1;
