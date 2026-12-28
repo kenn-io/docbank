@@ -36,7 +36,8 @@ var (
 
 var mediaCmd = &cobra.Command{
 	Example: `  docbank media list`,
-	Long: `Supply text for scans and photos, or retain recordings and transcripts. Output: JSON receipts and pages.
+	Long: `Supply text for scans and photos, or retain recordings and transcripts.
+Output: JSON receipts and pages.
 source ID: recording identity from submit or list.
 occurrence: one caller's reference and revision for that recording.
 origin: registered acquisition site from origins.
@@ -557,7 +558,7 @@ func newMediaImportTextCmd() *cobra.Command {
 			return writeCLIJSON(cmd.OutOrStdout(), receipt)
 		},
 	}
-	command.Flags().StringVar(&file, "file", "", "UTF-8 text file")
+	command.Flags().StringVar(&file, "file", "", "text file in UTF-8")
 	command.Flags().StringVar(&provider, "provider", "", "name of the text source (lowercase letters, digits, periods, underscores, and hyphens)")
 	return command
 }

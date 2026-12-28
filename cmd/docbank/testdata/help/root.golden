@@ -65,7 +65,7 @@ Search and text:
 
 Email, media, photos, people:
   email  Import mailboxes and inspect or render retained email
-  media  Retain and inspect recordings
+  media  Supply text for scans and photos, or manage recordings
   people  Manage canonical people
   photos  Manage photo assets
   push  Push a local folder to a remote daemon
