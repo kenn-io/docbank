@@ -4,13 +4,13 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 var statJSON bool
@@ -55,46 +55,49 @@ func writeNodeStat(cmd *cobra.Command, node api.Node) error {
 		return err
 	}
 
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintf(w, "selector:\t%s\n", formatNodeSelector(node.ID))
-	_, _ = fmt.Fprintf(w, "state:\t%s\n", nodeState(node))
-	if node.Path != "" {
-		_, _ = fmt.Fprintf(w, "path:\t%s\n", strconv.Quote(node.Path))
+	rows := [][]string{
+		{"selector:", formatNodeSelector(node.ID)},
+		{"state:", nodeState(node)},
 	}
-	_, _ = fmt.Fprintf(w, "name:\t%s\n", strconv.Quote(node.Name))
-	_, _ = fmt.Fprintf(w, "kind:\t%s\n", node.Kind)
-	_, _ = fmt.Fprintf(w, "revision:\t%d\n", node.Revision)
-	_, _ = fmt.Fprintf(w, "created:\t%s\n", createdAt)
-	_, _ = fmt.Fprintf(w, "modified:\t%s\n", modifiedAt)
+	if node.Path != "" {
+		rows = append(rows, []string{"path:", strconv.Quote(node.Path)})
+	}
+	rows = append(rows, []string{"name:", strconv.Quote(node.Name)})
+	rows = append(rows, []string{"kind:", node.Kind})
+	rows = append(rows, []string{"revision:", strconv.FormatInt(node.Revision, 10)})
+	rows = append(rows, []string{"created:", createdAt})
+	rows = append(rows, []string{"modified:", modifiedAt})
 	if node.TrashedAt != "" {
 		trashedAt, formatErr := formatHumanTimestamp(node.TrashedAt)
 		if formatErr != nil {
 			return formatErr
 		}
-		_, _ = fmt.Fprintf(w, "trashed:\t%s\n", trashedAt)
+		rows = append(rows, []string{"trashed:", trashedAt})
 	}
 	if node.Kind == "file" {
-		_, _ = fmt.Fprintf(w, "version:\t%s\n", node.CurrentVersionID)
-		_, _ = fmt.Fprintf(w, "sha256:\t%s\n", node.BlobHash)
+		rows = append(rows, []string{"version:", node.CurrentVersionID})
+		rows = append(rows, []string{"sha256:", node.BlobHash})
 		if node.MD5 != "" {
-			_, _ = fmt.Fprintf(w, "md5:\t%s\n", node.MD5)
+			rows = append(rows, []string{"md5:", node.MD5})
 		}
-		_, _ = fmt.Fprintf(w, "size:\t%d\n", node.Size)
+		rows = append(rows, []string{"size:", strconv.FormatInt(node.Size, 10)})
 		mimeType := "not recorded"
 		if node.MimeType != "" {
 			mimeType = strconv.Quote(node.MimeType)
 		}
-		_, _ = fmt.Fprintf(w, "mime:\t%s\n", mimeType)
+		rows = append(rows, []string{"mime:", mimeType})
 		if node.SourceMetadata != nil {
-			_, _ = fmt.Fprintf(w, "metadata:\t%s (%d fields, %d warnings)\n",
-				node.SourceMetadata.ContractVersion, len(node.SourceMetadata.Fields), len(node.SourceMetadata.Warnings))
+			rows = append(rows, []string{"metadata:", fmt.Sprintf("%s (%d fields, %d warnings)", node.SourceMetadata.ContractVersion, len(node.SourceMetadata.Fields), len(node.SourceMetadata.Warnings))})
 			for _, field := range node.SourceMetadata.Fields {
-				_, _ = fmt.Fprintf(w, "  %s:\t%s%s\n", field.Key, sourceMetadataDisplayValue(field.Value),
-					map[bool]string{true: " [sensitive]"}[field.Sensitive])
+				value := sourceMetadataDisplayValue(field.Value)
+				if field.Sensitive {
+					value += " [sensitive]"
+				}
+				rows = append(rows, []string{"  " + field.Key + ":", value})
 			}
 		}
 	}
-	if err := w.Flush(); err != nil {
+	if err := termtext.WriteTable(cmd.OutOrStdout(), rows); err != nil {
 		return fmt.Errorf("writing node details: %w", err)
 	}
 	return nil
