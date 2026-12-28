@@ -515,6 +515,46 @@ func TestVaultEmptyTrashBoundedStore(t *testing.T) {
 	require.ErrorContains(t, err, "maximum trash roots must be positive")
 }
 
+func TestGCReleasesAmbiguousJobAfterLastSourceIsDeleted(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	first := mustFile(t, s, s.RootID(), "first.pdf", catalogSourceHash, 20, "application/pdf")
+	second := mustFile(t, s, s.RootID(), "second.pdf", catalogSourceHash, 20, "application/pdf")
+	request := renditionJobTestRequest(first.CurrentVersionID, catalogProcessingProfile(t, false))
+	job, waiter := queueRendition(t, s, request)
+	claim, now := claimRendition(t, s, job.ID, "worker:trash")
+	beginRendition(t, s, claim, waiter.ID, request, now)
+	require.NoError(t, s.MarkRenditionJobOperatorRequired(ctx, claim, now.Add(2*time.Second)))
+
+	remove := func(id int64) {
+		t.Helper()
+		_, _, err := s.Trash(ctx, id, -1)
+		require.NoError(t, err)
+		_, err = s.TrashEmpty(ctx, 0, true)
+		require.NoError(t, err)
+		_, err = s.PurgeDerivatives(ctx, PurgeRequest{Operator: true})
+		require.NoError(t, err)
+	}
+	remove(first.ID)
+	request.ContentVersionID = second.CurrentVersionID
+	_, _, err := s.EnqueueRenditionJob(ctx, request)
+	require.ErrorIs(t, err, ErrRenditionJobOperatorRequired)
+
+	remove(second.ID)
+	_, err = s.RenditionJobByID(ctx, job.ID)
+	require.ErrorIs(t, err, ErrNotFound)
+	unreachable, err := s.UnreachableBlobs(ctx)
+	require.NoError(t, err)
+	require.Len(t, unreachable, 1)
+	assert.Equal(t, catalogSourceHash, unreachable[0].Hash)
+
+	readded := mustFile(t, s, s.RootID(), "again.pdf", catalogSourceHash, 20, "application/pdf")
+	request.ContentVersionID = readded.CurrentVersionID
+	_, _, err = s.EnqueueRenditionJob(ctx, request)
+	require.NoError(t, err)
+}
+
 func TestTrashEmptyRemovesRenditionAttachment(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)

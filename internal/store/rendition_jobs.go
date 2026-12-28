@@ -509,8 +509,11 @@ func (s *Store) EnqueueRenditionJob(
 		}
 		if request.ExplicitStart {
 			if _, err := tx.ExecContext(ctx, requeueRenditionSQL+`,provider_attempts=0
-				WHERE job_id=$2 AND state='failed' AND phase IN ('queued','provider')
-				  AND failure_code IN ('terminal','provider_authentication','unsupported_input','provider_rejected')`, now, jobID); err != nil {
+				WHERE job_id=$2 AND (
+					(state='failed' AND phase IN ('queued','provider')
+					 AND failure_code IN ('terminal','provider_authentication','unsupported_input','provider_rejected'))
+					OR (state='operator_required' AND failure_code='ambiguous' AND provider_resume_handle IS NULL)
+				)`, now, jobID); err != nil {
 				return fmt.Errorf("requeueing failed rendition on request: %w", err)
 			}
 		}

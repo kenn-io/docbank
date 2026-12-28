@@ -455,7 +455,7 @@ func TestPruneSelectedWaiterReleasesRootsWhenOnlyRejectedWaitersRemain(t *testin
 	exportMetadata(t, s)
 }
 
-func TestPruneSoleWaiterKeepsAmbiguousJobSourceOutOfGC(t *testing.T) {
+func TestPruneSoleWaiterKeepsAmbiguousJobUntilGC(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
@@ -512,6 +512,11 @@ func TestPruneSoleWaiterKeepsAmbiguousJobSourceOutOfGC(t *testing.T) {
 	_, _, err = restored.EnqueueRenditionJob(ctx, retryRequest)
 	require.ErrorIs(t, err, ErrRenditionJobOperatorRequired,
 		"metadata restore must not join or restart a zero-waiter ambiguity fence")
+
+	_, err = s.PurgeDerivatives(ctx, PurgeRequest{})
+	require.NoError(t, err)
+	_, err = s.RenditionJobByID(ctx, job.ID)
+	require.ErrorIs(t, err, ErrNotFound)
 }
 
 func TestPruneSoleWaiterKeepsRetriedProviderResumeFence(t *testing.T) {
@@ -549,6 +554,7 @@ func TestPruneSoleWaiterKeepsRetriedProviderResumeFence(t *testing.T) {
 
 	retryRequest := renditionJobTestRequest(versions[1], profile)
 	retryRequest.Authorization.Principal = "operator:retry-after-prune"
+	retryRequest.ExplicitStart = true
 	grantRenditionJobConsent(t, s, retryRequest)
 	_, _, err = s.EnqueueRenditionJob(ctx, retryRequest)
 	require.ErrorIs(t, err, ErrRenditionJobOperatorRequired,

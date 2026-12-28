@@ -311,6 +311,25 @@ func (s *Store) reconcileRenditionJobsAfterWaiterDeletionTx(
 	return nil
 }
 
+// Waiter deletion precedes version deletion. Only GC can tell whether
+// another version still needs the fence against automatic resubmission.
+func (s *Store) deleteOrphanedAmbiguousJobsTx(ctx context.Context, tx *sql.Tx) error {
+	const orphan = `state='operator_required' AND NOT EXISTS (
+		SELECT 1 FROM content_versions v WHERE v.blob_hash=rendition_jobs.source_sha256
+	)`
+	for _, kind := range []string{"build", "generation"} {
+		rootID := storedStringSQL(s.postgresSchema != "", "'rendition_job_"+kind+"_' || job_id")
+		if _, err := tx.ExecContext(ctx, `DELETE FROM current_rendition_roots WHERE root_id IN (
+			SELECT `+rootID+` FROM rendition_jobs WHERE `+orphan+`)`); err != nil {
+			return fmt.Errorf("deleting orphaned ambiguous rendition roots: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM rendition_jobs WHERE `+orphan); err != nil {
+		return fmt.Errorf("deleting orphaned ambiguous rendition jobs: %w", err)
+	}
+	return nil
+}
+
 // purgeRenditionJobWaitersTx applies explicit derivative selectors to pending
 // consumers before GC computes reachability. It returns exact durable
 // suppressions so the same authority cannot be silently enqueued again.

@@ -672,7 +672,8 @@ func checkRenditionWorkerPersistsAmbiguousOutcomeWithoutResubmission(t *testing.
 	fixture := newFixture(t)
 	provider := newWorkerProvider(t)
 	provider.renderErr = workerProviderError(t, document.RenditionErrorAmbiguousSubmission)
-	job := fixture.queueRendition(t, provider.Descriptor())
+	request := fixture.consentedRequest(t, provider.Descriptor())
+	job, _ := mustEnqueueRendition(t, fixture.catalog, request)
 	now := time.Now().UTC()
 	worker := fixture.worker(t, RenditionWorkerConfig{Runtime: workerRuntime{provider: provider}, Clock: func() time.Time { return now }})
 
@@ -682,7 +683,16 @@ func checkRenditionWorkerPersistsAmbiguousOutcomeWithoutResubmission(t *testing.
 
 	processed = mustRunRendition(t, worker)
 	assert.False(t, processed)
-	assert.Equal(t, 1, provider.calls, "operator-required work must never be resubmitted")
+	_, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
+	require.ErrorIs(t, err, store.ErrRenditionJobOperatorRequired)
+	assert.Equal(t, 1, provider.calls)
+
+	provider.renderErr = nil
+	request.ExplicitStart = true
+	mustEnqueueRendition(t, fixture.catalog, request)
+	require.True(t, mustRunRendition(t, worker))
+	assert.Equal(t, 2, provider.calls)
+	assertRenditionOutcome(t, fixture.catalog, job.ID, store.RenditionJobCompleted, "")
 }
 
 func TestRenditionWorkerRetriesUnclassifiedResumeFailure(t *testing.T) {

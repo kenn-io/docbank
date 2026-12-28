@@ -251,8 +251,11 @@ photo descriptions, PDF text extraction, and conversion-worker jobs run again
 when their claim expires. Docling, Mistral OCR, and scanned-page or image
 reading retry at startup only if the daemon stopped during the call and the
 job has made fewer than three provider attempts. After three attempts or if
-the claim expires while the daemon stays up, an operator must act before
-another upload. At startup, the daemon expires
+the claim expires while the daemon stays up, automatic uploads stop.
+If Docbank can't tell whether the provider accepted an upload and has no
+saved task, choose **Extract text** or run `docbank processing build` with
+`--consent` to upload again. The provider may process the file twice.
+At startup, the daemon expires
 all leftover leases so these checks run at once. It never queues an audio or
 video job for another upload there. A late or stale worker cannot publish
 over newer authority, and rendition attachment changes publish together with

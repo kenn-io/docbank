@@ -265,6 +265,9 @@ func (s *Store) PurgeDerivatives(
 		asOf := nowRFC3339()
 		var result sql.Result
 		if collectGarbage {
+			if err := s.deleteOrphanedAmbiguousJobsTx(ctx, tx); err != nil {
+				return err
+			}
 			result, err = tx.ExecContext(ctx, `
 			UPDATE current_rendition_roots SET active=0,released_at=$1
 			WHERE active=1 AND expires_at IS NOT NULL AND expires_at<=$2`, asOf, asOf)
