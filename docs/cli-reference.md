@@ -635,13 +635,14 @@ Source checks are not an atomic snapshot. A stale card stays stale until it is
 approved again after its citations are updated.
 
 Use `--rebind` after a source update or revert to find each saved `quote` in
-the source's current rendition. The command chooses the active rendition with
-the lowest profile fingerprint, then attachment ID and build ID. It scans the
+the source's active renditions. The command tries them in ascending order by
+profile fingerprint, attachment ID, and build ID. It tries the next rendition
+only if the quote is missing from the current one. It scans the
 complete rendition in windows of up to 16,000 Unicode code points and requires
 exactly one occurrence, including overlapping occurrences and window boundaries.
-Each citation scan is limited to 1,048,576 code points and 4 MiB of UTF-8 text.
+Each rendition scan is limited to 1,048,576 code points and 4 MiB of UTF-8 text.
 The rendition identity and full checksum must remain consistent throughout the
-scan. An empty, missing or ambiguous quote, an unavailable rendition, or a scan
+scan. An empty or ambiguous quote, a quote missing from all renditions, an unavailable rendition, or a scan
 over the limit requires manual citation editing. Rebound citations and quotations
 are shown for approval and saved together only after the ordinary source and
 card revision checks pass. A refusal leaves the card unchanged.

@@ -51,7 +51,7 @@ Prints a continuation command when more text remains.`,
 			}
 		}
 		if cmd.Flags().Changed("profile") {
-			if err := validateInspectionProfile(options.profile); err != nil {
+			if err := validateInspectionProfile(options.profile, renditionProfilePattern); err != nil {
 				return err
 			}
 		}
