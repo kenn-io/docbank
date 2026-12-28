@@ -50,7 +50,7 @@ func driveDocumentPeopleWorker(t *testing.T, s *Store) {
 				ContentVersionID: input.ContentVersionID, EventGenerationID: input.EventGenerationID,
 				Edges: []document.DocumentPersonEdgeV1{}},
 			InputsSHA256: fakeSHA256(raw), ResolverFingerprint: document.PersonResolverFingerprint(),
-			NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
+			NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
 		})
 		require.NoError(t, err)
 	}

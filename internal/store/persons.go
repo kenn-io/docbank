@@ -103,10 +103,7 @@ func (s *Store) CreatePerson(ctx context.Context, displayName, origin string) (P
 	err := s.withLogicalTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		created, err = s.createPersonTx(ctx, tx, displayName, origin)
-		if err != nil {
-			return err
-		}
-		return advancePersonBindingEpochTx(ctx, tx)
+		return err
 	})
 	if err != nil {
 		return Person{}, err
@@ -137,12 +134,9 @@ func (s *Store) UpdatePerson(ctx context.Context, id string, revision int64, nam
 		if count != 1 {
 			return ErrStaleRevision
 		}
-		if err := tx.QueryRowContext(ctx, `SELECT person_id,display_name,display_name_folded,origin,state,revision,created_at,updated_at FROM persons WHERE person_id=$1`, id).Scan(
+		return tx.QueryRowContext(ctx, `SELECT person_id,display_name,display_name_folded,origin,state,revision,created_at,updated_at FROM persons WHERE person_id=$1`, id).Scan(
 			&updated.PersonID, &updated.DisplayName, &updated.DisplayNameFolded, &updated.Origin, &updated.State,
-			&updated.Revision, &updated.CreatedAt, &updated.UpdatedAt); err != nil {
-			return err
-		}
-		return advancePersonBindingEpochTx(ctx, tx)
+			&updated.Revision, &updated.CreatedAt, &updated.UpdatedAt)
 	})
 	if err != nil {
 		return Person{}, err
@@ -845,22 +839,13 @@ func fencePersonTx(ctx context.Context, tx *sql.Tx, personID string, revision in
 	return nil
 }
 
-// advancePersonBindingEpochTx invalidates person bindings after an authority change.
+// advancePersonBindingEpochTx makes every version's derived people stale. Use it only for edits
+// that can change any document, such as identities, custodians, merges, and retirement.
+// A new person links to nothing yet, a rename changes no link, and a document assertion
+// changes one version: use invalidateDocumentPeopleForVersionsTx for that.
 func advancePersonBindingEpochTx(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, `UPDATE document_people_state SET binding_epoch=binding_epoch+1,updated_at=$1 WHERE singleton=1`, nowRFC3339())
 	return err
-}
-
-// advancePersonBindingEpochForVersionTx avoids invalidating projections that cannot read this version.
-func advancePersonBindingEpochForVersionTx(ctx context.Context, tx *sql.Tx, versionID string) error {
-	var hasEventHead bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM document_event_heads WHERE content_version_id=$1)`, versionID).Scan(&hasEventHead); err != nil {
-		return err
-	}
-	if !hasEventHead {
-		return nil
-	}
-	return advancePersonBindingEpochTx(ctx, tx)
 }
 
 // PostgreSQL's locale-defined word classes differ from Go's Unicode letters,
