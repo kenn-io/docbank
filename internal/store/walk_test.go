@@ -175,6 +175,8 @@ func TestWalkLiveOnlySeekUsesPartialIndexAcrossTrashedCardinality(t *testing.T) 
 					s := newTestStoreWithDriver(t, driver.driver)
 					query, args := walkSeekQuery(s.RootID(), false, "middle", 1, first, false)
 					plan := explainQueryPlan(t, s, query, args...)
+					// SQLite 3.55 reports an index-only lookup as COVERING INDEX.
+					plan = strings.ReplaceAll(plan, "USING COVERING INDEX", "USING INDEX")
 					assert.Contains(t, plan, "USING INDEX live_sibling_names")
 				})
 			}
