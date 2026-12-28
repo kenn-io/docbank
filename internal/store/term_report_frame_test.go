@@ -322,7 +322,8 @@ func checkTermReportMatchesSelectedProcessingProfile(t *testing.T, open func(*te
 	selection := report.CoverageSelection{Configuration: "configured", ProfileFingerprint: selected.Fingerprint}
 	frame, err := s.MaterializeTermReportFrame(t.Context(), request, selection, budget, budget)
 	require.NoError(t, err)
-	require.Equal(t, []bool{true, true, false}, frame.Members[0].RawMatches)
+	// With no named profile each text is tested alone: one has alpha without beta.
+	require.Equal(t, []bool{true, true, true}, frame.Members[0].RawMatches)
 
 	request.Profile = "selected"
 	frame, err = s.MaterializeTermReportFrame(t.Context(), request, selection, budget, budget)

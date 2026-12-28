@@ -60,6 +60,7 @@ type CompiledQuery struct {
 	Dependencies      []query.Dependency
 
 	postgres          bool
+	perText           bool
 	photoHidden       bool
 	withoutSuggestion bool
 	predicate         compiledQueryFragment
@@ -81,6 +82,9 @@ func compileQuery(
 
 // Photos use display metadata for every member; document queries use each file's metadata.
 type queryCompiler struct {
+	// perText makes every content operand match the same text of a file,
+	// the report_text row that matchedPopulation joins.
+	perText              bool
 	dateZone             string
 	fullDisclosure       bool
 	safeDates            bool
@@ -162,6 +166,7 @@ func (c queryCompiler) compile(
 		Timezone: zone, TimezoneDefaulted: defaulted,
 		Query: resolved.Query, Dependencies: resolved.Dependencies,
 		postgres:          c.postgres,
+		perText:           c.perText,
 		photoHidden:       c.photoHidden,
 		predicate:         predicate,
 		positiveTextTerms: query.PositiveTextTerms(resolved),
@@ -363,7 +368,7 @@ func (c queryCompiler) compileExpressionLeaf(expression *query.ResolvedExpressio
 		return c.compileScalarPredicate(field, syntax.Value, syntax.Start, syntax.End)
 	case field == "" || field == compiledNameField:
 		if c.postgres && !c.photoDisplayMetadata {
-			return postgresDocumentLexicalPredicate(postgresLiteralQuery(syntax.Value, syntax.Prefix), field == ""), nil
+			return c.postgresDocumentLexicalPredicate(postgresLiteralQuery(syntax.Value, syntax.Prefix), field == ""), nil
 		}
 		return c.compileLexicalPredicate(quoteFTSOperand(syntax.Value, syntax.Prefix), field == ""), nil
 	case field == "id":
@@ -426,13 +431,13 @@ func (c queryCompiler) compileExpressionLeaf(expression *query.ResolvedExpressio
 			for _, name := range names {
 				phrases = append(phrases, postgresLiteralQuery(name, false))
 			}
-			return postgresDocumentContentPredicate(joinCompiledFragments(phrases, ` || `)), nil
+			return c.postgresDocumentContentPredicate(joinCompiledFragments(phrases, ` || `)), nil
 		}
 		parts := make([]string, 0, len(names))
 		for _, name := range names {
 			parts = append(parts, quoteFTSOperand(name, false))
 		}
-		return compileDocumentContentPredicate(strings.Join(parts, ` OR `)), nil
+		return c.compileDocumentContentPredicate(strings.Join(parts, ` OR `)), nil
 	case field == "tag":
 		if expression.Dependency == nil {
 			return compiledQueryFragment{}, errors.New("resolved tag operand lacks a dependency")
@@ -496,7 +501,14 @@ func (c queryCompiler) compileSavedPredicate(expression *query.ResolvedExpressio
 			nested, {sql: photoBrowseEligibleMemberPredicate(c.photoHidden)},
 		}, ` AND `)
 	}
-	return collapsedSavedMembershipForBackend(nested, c.postgres), nil
+	if !c.perText {
+		return collapsedSavedMembershipForBackend(nested, c.postgres), nil
+	}
+	// Duplicate copies compare as whole files: a file is in the saved query when
+	// any one of its texts matches. The text being tested must match as well.
+	return joinCompiledFragments([]compiledQueryFragment{
+		nested, collapsedSavedMembershipForBackend(anyTextPredicate(nested, c.postgres), c.postgres),
+	}, ` AND `), nil
 }
 
 // collapsedSavedMembership keeps SQL three-valued logic across the duplicate
@@ -818,7 +830,7 @@ func (c queryCompiler) compileSimpleLexicalPredicate(text string) compiledQueryF
 		for _, word := range words {
 			terms = append(terms, postgresLiteralQuery(word, true))
 		}
-		return postgresDocumentLexicalPredicate(joinCompiledFragments(terms, ` && `), true)
+		return c.postgresDocumentLexicalPredicate(joinCompiledFragments(terms, ` && `), true)
 	}
 	fts := ftsQuery(text)
 	if fts == "" {
@@ -837,7 +849,7 @@ func (c queryCompiler) compileLexicalPredicate(fts string, includeContent bool) 
 	if !includeContent {
 		return name
 	}
-	content := compileDocumentContentPredicate(fts)
+	content := c.compileDocumentContentPredicate(fts)
 	metadata := compiledQueryFragment{sql: `cv.rowid IN (SELECT v.rowid FROM photo_metadata_fts JOIN source_metadata_heads h ON h.generation_id=photo_metadata_fts.generation_id JOIN content_versions v ON v.blob_hash=h.source_sha256 WHERE photo_metadata_fts MATCH ?)`, args: []any{"text : (" + fts + ")"}}
 	parts := []compiledQueryFragment{name, content}
 	if c.photoDisplayMetadata {
@@ -846,15 +858,25 @@ func (c queryCompiler) compileLexicalPredicate(fts string, includeContent bool) 
 	return joinCompiledFragments(parts, ` OR `)
 }
 
-func compileDocumentContentPredicate(fts string) compiledQueryFragment {
+// renditionMatchColumns pairs the columns a content operand tests with the
+// columns its rendition matches return.
+func (c queryCompiler) renditionMatchColumns() (string, string) {
+	if c.perText {
+		return `(cv.version_id,COALESCE(report_text.profile_fingerprint,''))`, `a.content_version_id,a.profile_fingerprint`
+	}
+	return `cv.version_id`, `a.content_version_id`
+}
+
+func (c queryCompiler) compileDocumentContentPredicate(fts string) compiledQueryFragment {
 	marker := compiledGenerationArgument{}
+	tested, matched := c.renditionMatchColumns()
 	return compiledQueryFragment{
 		sql: `(
 			(?='' AND cv.blob_hash IN (
 				SELECT content_fts.blob_hash FROM content_fts WHERE content_fts MATCH ?
 			) AND EXISTS (SELECT 1 FROM text_searchable_versions tsv WHERE tsv.version_id=cv.version_id))
-			OR (?<>'' AND cv.version_id IN (
-				SELECT a.content_version_id FROM rendition_lexical_fts
+			OR (?<>'' AND ` + tested + ` IN (
+				SELECT ` + matched + ` FROM rendition_lexical_fts
 				JOIN rendition_attachments a ON a.build_id=rendition_lexical_fts.build_id
 				JOIN rendition_heads rh
 				  ON rh.content_version_id=a.content_version_id

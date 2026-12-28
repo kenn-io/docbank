@@ -10,7 +10,7 @@ func postgresLiteralQuery(text string, prefix bool) compiledQueryFragment {
 	return compiledQueryFragment{sql: phrase, args: []any{lexicalSearchText(text)}}
 }
 
-func postgresDocumentLexicalPredicate(query compiledQueryFragment, includeContent bool) compiledQueryFragment {
+func (c queryCompiler) postgresDocumentLexicalPredicate(query compiledQueryFragment, includeContent bool) compiledQueryFragment {
 	name := compiledQueryFragment{
 		sql:  `n.id IN (SELECT id FROM nodes WHERE to_tsvector('pg_catalog.simple',lexical_text(name)) @@ (` + query.sql + `))`,
 		args: query.args,
@@ -18,23 +18,24 @@ func postgresDocumentLexicalPredicate(query compiledQueryFragment, includeConten
 	if !includeContent {
 		return name
 	}
-	return joinCompiledFragments([]compiledQueryFragment{name, postgresDocumentContentPredicate(query)}, ` OR `)
+	return joinCompiledFragments([]compiledQueryFragment{name, c.postgresDocumentContentPredicate(query)}, ` OR `)
 }
 
-func postgresDocumentContentPredicate(query compiledQueryFragment) compiledQueryFragment {
+func (c queryCompiler) postgresDocumentContentPredicate(query compiledQueryFragment) compiledQueryFragment {
 	generation := compiledGenerationArgument{}
 	profile := compiledProfileArgument{}
 	args := append([]any{generation}, query.args...)
 	args = append(args, generation, profile, profile)
 	args = append(args, query.args...)
 	args = append(args, generation)
+	tested, matched := c.renditionMatchColumns()
 	return compiledQueryFragment{
 		sql: `(
 			(CAST(? AS text)='' AND cv.blob_hash IN (
 				SELECT t.blob_hash FROM extracted_text t WHERE t.status='ok' AND t.search_vector @@ (` + query.sql + `)
 			) AND EXISTS (SELECT 1 FROM text_searchable_versions tsv WHERE tsv.version_id=cv.version_id))
-			OR (CAST(? AS text)<>'' AND cv.version_id IN (
-				SELECT a.content_version_id FROM rendition_lexical_index li
+			OR (CAST(? AS text)<>'' AND ` + tested + ` IN (
+				SELECT ` + matched + ` FROM rendition_lexical_index li
 				JOIN rendition_attachments a ON a.build_id=li.build_id
 				JOIN rendition_heads rh
 				  ON rh.content_version_id=a.content_version_id

@@ -311,7 +311,12 @@ For a completed production import, each load file record counts once. A match
 in the native file, supplied text, or a page image counts for that record.
 Docbank evaluates the whole expression against each file. For example,
 `alpha NOT beta` matches if one file contains alpha without beta, even if
-another contains beta. A file edited after import counts separately.
+another contains beta. A file can hold several texts, such as its own and the
+sender's supplied text. Without a named profile, one of them must match the
+whole expression: `alpha AND beta` doesn't match when one text has only alpha
+and another has only beta. File names, tags, and other file details count with
+every text. Advanced search combines a file's texts, so it can list different
+files. A file edited after import counts separately.
 With **Selected documents**, each file you pick counts separately.
 Each import counts separately: if you import the same production twice, each of
 its records counts twice.

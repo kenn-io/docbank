@@ -527,10 +527,17 @@ func buildLoadFileRecord(ctx context.Context, catalog *store.Store, blobs *blob.
 	if partialPages && slices.Contains(exportProfile.RequiredRoles, "native") {
 		return loadfile.Record{}, nil, nil, nil, nil, fmt.Errorf("%w: profile %s requires a whole native file; document %s selects only part of it", loadfile.ErrUnrepresentable, exportProfile.ID, crosswalk.DocumentID)
 	}
+	rep := firstRepresentation(available["native"])
+	// Package import lists a native role for every record, sent or not. Without
+	// one, the record's own file is a page image, PDF or text, not a native.
+	noNative := rep == nil && slices.ContainsFunc(member.Representations,
+		func(r store.CollectionSnapshotRepresentation) bool { return r.Role == "native" })
+	if noNative && slices.Contains(exportProfile.RequiredRoles, "native") {
+		return loadfile.Record{}, nil, nil, nil, nil, fmt.Errorf("%w: native: the imported package has no native file for %s; use an image or PDF export profile", loadfile.ErrPackageIncomplete, member.DisplayName)
+	}
 	// A whole native file would disclose pages outside a partial selection.
-	if slices.Contains(exportProfile.RequiredRoles, "native") ||
-		(slices.Contains(exportProfile.OptionalRoles, "native") && !partialPages) {
-		rep := firstRepresentation(available["native"])
+	if !noNative && (slices.Contains(exportProfile.RequiredRoles, "native") ||
+		(slices.Contains(exportProfile.OptionalRoles, "native") && !partialPages)) {
 		versionID, hash, size := member.ContentVersionID, member.BlobSHA256, member.Size
 		extension := safeExportExtension(member.DisplayName, ".bin")
 		if rep != nil {

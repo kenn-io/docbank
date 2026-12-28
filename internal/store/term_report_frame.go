@@ -110,7 +110,10 @@ func (s *Store) MaterializeTermReportFrame(
 			}
 			value := query.Query{V: 1, Text: term.Expression, Syntax: term.Syntax,
 				Mode: query.ModeLexical, Sort: query.Sort{Field: string(DocumentCatalogSortName), Direction: "asc"}}
-			compiled, err := compileQuery(ctx, value, queryResolver{q: q, postgres: postgres})
+			// A file can hold several texts, such as its own and the sender's. With no
+			// named profile, one of them must satisfy the whole term by itself.
+			compiler := queryCompiler{perText: generation.ID != "" && matchProfile == nil}
+			compiled, err := compiler.compile(ctx, value, queryResolver{q: q, postgres: postgres})
 			if err != nil {
 				return fmt.Errorf("term %d: %w", term.Number, err)
 			}
