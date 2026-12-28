@@ -153,6 +153,111 @@ func TestInspectBoundsZIPContainers(t *testing.T) {
 	}
 }
 
+func TestInspectOfficeEmbeddings(t *testing.T) {
+	t.Parallel()
+	const pptx = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+	const docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	const odp = "application/vnd.oasis.opendocument.presentation"
+	const part = "ppt/embeddings/data.xlsx"
+	word := []zipEntry{
+		{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="` + docx + `.main+xml"/></Types>`},
+		{"word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>ABC</w:t></w:r></w:p></w:body></w:document>`},
+	}
+	longWord := []zipEntry{word[0], {"word/document.xml", strings.Replace(word[1].body, "ABC", strings.Repeat("A", 100_001), 1)}}
+	slide := zipEntry{"ppt/slides/slide1.xml", `<sld xmlns="http://schemas.openxmlformats.org/presentationml/2006/main"/>`}
+	deck := zipBytes(t, validPPTXEntries(slide))
+	sheet := zipEntry{"xl/worksheets/sheet1.xml", `<worksheet><sheetData><row><c><v>7</v></c></row></sheetData></worksheet>`}
+	book := string(zipBytes(t, validXLSXEntries(sheet)))
+	linked := zipBytes(t, validXLSXEntries(sheet, zipEntry{"xl/externalLinks/_rels/externalLink1.xml.rels",
+		`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath" TargetMode="External" Target="file:///rates.xlsx"/></Relationships>`}))
+	nested := zipBytes(t, validXLSXEntries(zipEntry{"xl/embeddings/more.xlsx", book}))
+	presentation := []zipEntry{
+		{"mimetype", odp},
+		{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
+		{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:d="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"><office:body><office:presentation><d:page/></office:presentation></office:body></office:document-content>`},
+		{part, book},
+	}
+
+	for _, tc := range []struct {
+		name, filename, mime string
+		entries              []zipEntry
+		reason               media.CapabilityReason
+		depth                int64
+	}{
+		{"deck chart", "deck.pptx", pptx, validPPTXEntries(zipEntry{part, book}), media.CapabilityReasonEligible, 1},
+		{"embedded Word over 100000 characters", "deck.pptx", pptx, validPPTXEntries(zipEntry{"ppt/embeddings/report.docx", string(zipBytes(t, longWord))}), media.CapabilityReasonNestedContainer, 2},
+		{"embedded deck", "deck.pptx", pptx, validPPTXEntries(zipEntry{"ppt/embeddings/deck.pptx", string(deck)}), media.CapabilityReasonNestedContainer, 2},
+		{"Word chart", "report.docx", docx, append(word, zipEntry{"word/embeddings/data.xlsx", book}), media.CapabilityReasonEligible, 1},
+		{"linked workbook", "deck.pptx", pptx, validPPTXEntries(zipEntry{part, string(linked)}), media.CapabilityReasonOfficeExternalReference, 1},
+		{"nested workbook", "deck.pptx", pptx, validPPTXEntries(zipEntry{part, string(nested)}), media.CapabilityReasonNestedContainer, 2},
+		{"wrong format", "deck.pptx", pptx, validPPTXEntries(zipEntry{part, string(zipBytes(t, word))}), media.CapabilityReasonMalformed, 1},
+		{"OpenDocument", "deck.odp", odp, presentation, media.CapabilityReasonNestedContainer, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := zipBytes(t, tc.entries)
+			policy := inspectionPolicy(data, tc.filename, tc.mime)
+			record := mustInspect(t, bytes.NewReader(data), policy)
+			require.Equal(t, tc.reason, record.Reason)
+			require.Equal(t, tc.depth, record.Measurements.NestingDepth)
+			require.Equal(t, tc.reason == media.CapabilityReasonEligible, record.Eligible)
+			if tc.reason == media.CapabilityReasonOfficeExternalReference {
+				policy.AllowOfficeExternalReferences = true
+				approved := mustInspect(t, bytes.NewReader(data), policy)
+				require.True(t, approved.Eligible, approved.Reason)
+			}
+		})
+	}
+
+	t.Run("shared archive limits", func(t *testing.T) {
+		large := strings.Repeat("a", 4096)
+		workbook := validXLSXEntries(zipEntry{"xl/media/data.bin", large})
+		body := string(zipBytes(t, workbook))
+		deck := validPPTXEntries(zipEntry{part, body}, zipEntry{"ppt/embeddings/more.xlsx", body})
+		data := zipBytes(t, deck)
+		policy := inspectionPolicy(data, "deck.pptx", pptx)
+		policy.MaxEntries = int64(len(deck) + 2*len(workbook))
+		record := mustInspect(t, bytes.NewReader(data), policy)
+		require.True(t, record.Eligible, record.Reason)
+		require.Equal(t, policy.MaxEntries, record.Measurements.Entries)
+		require.Equal(t, int64(len(large)), record.Measurements.MaxEntryBytes)
+
+		policy.MaxEntries--
+		require.Equal(t, media.CapabilityReasonEntryCount, mustInspect(t, bytes.NewReader(data), policy).Reason)
+
+		// Allow the outer entries and the expanded contents of just one workbook.
+		policy = inspectionPolicy(data, "deck.pptx", pptx)
+		policy.MaxExpandedBytes = 0
+		for _, entry := range append(deck, workbook...) {
+			policy.MaxExpandedBytes += int64(len(entry.body))
+		}
+		require.Equal(t, media.CapabilityReasonExpandedBytes, mustInspect(t, bytes.NewReader(data), policy).Reason)
+	})
+
+	t.Run("separate unit counts", func(t *testing.T) {
+		data := zipBytes(t, validPPTXEntries(slide,
+			zipEntry{part, book},
+			zipEntry{"ppt/embeddings/more.xlsx", book},
+		))
+		policy := inspectionPolicy(data, "deck.pptx", pptx)
+		policy.MaxSlides, policy.MaxSheets = 1, 1
+		record := mustInspect(t, bytes.NewReader(data), policy)
+		require.True(t, record.Eligible, record.Reason)
+		require.Equal(t, int64(1), record.Measurements.Slides)
+		require.Zero(t, record.Measurements.Sheets)
+		require.Zero(t, record.Measurements.Cells)
+		require.Zero(t, record.Measurements.TextLines)
+		require.Zero(t, record.Measurements.Characters)
+	})
+
+	t.Run("embedded workbook over sheet limit", func(t *testing.T) {
+		twoSheets := zipBytes(t, validXLSXEntries(sheet, zipEntry{"xl/worksheets/sheet2.xml", sheet.body}))
+		data := zipBytes(t, validPPTXEntries(slide, zipEntry{part, string(twoSheets)}))
+		policy := inspectionPolicy(data, "deck.pptx", pptx)
+		policy.MaxSheets = 1
+		require.Equal(t, media.CapabilityReasonSemanticUnits, mustInspect(t, bytes.NewReader(data), policy).Reason)
+	})
+}
+
 func TestInspectOfficeRelationships(t *testing.T) {
 	t.Parallel()
 	const ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
