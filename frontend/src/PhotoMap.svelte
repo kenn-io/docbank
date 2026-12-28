@@ -38,7 +38,8 @@
   const failedTiles = new Set<string>();
   let scanned: PhotoMapRow[] = [];
   let inView: PhotoMapRow[] = [];
-  const markers = new Map<string, L.Marker>();
+  // An open cluster moves its markers aside, so each keeps the photo it was made for.
+  const markers = new Map<string, { marker: L.Marker; photo: PhotoMapRow }>();
   let built: PhotoMapRow[] = [];
   let pending: PhotoMapRow[] = [];
   let offset = 0;
@@ -104,25 +105,21 @@
       pending = [];
       offset = 0;
       const ids = new Set(photos.map((row) => row.asset_id));
-      for (const [id, marker] of markers)
+      for (const [id, { marker }] of markers)
         if (!ids.has(id)) {
           removed.push(marker);
           markers.delete(id);
         }
     }
     for (const row of append ? photos.slice(built.length) : photos) {
-      const marker = markers.get(row.asset_id);
-      const position = marker?.getLatLng();
+      const shown = markers.get(row.asset_id);
       if (
-        !marker ||
-        row.latitude == null ||
-        row.longitude == null ||
-        position?.lat !== row.latitude ||
-        position?.lng !== row.longitude ||
-        marker.options.title !== row.name
+        shown?.photo.latitude !== row.latitude ||
+        shown?.photo.longitude !== row.longitude ||
+        shown?.photo.name !== row.name
       ) {
-        if (marker) {
-          removed.push(marker);
+        if (shown) {
+          removed.push(shown.marker);
           markers.delete(row.asset_id);
         }
         pending.push(row);
@@ -159,7 +156,7 @@
           const element = marker.getElement();
           if (element) element.dataset.mapAsset = photo.asset_id;
         });
-        markers.set(photo.asset_id, marker);
+        markers.set(photo.asset_id, { marker, photo });
         layers.push(marker);
       }
       target.addLayers(layers);
@@ -179,7 +176,7 @@
     return cancelBuild;
   });
   export function focus(id: string) {
-    const marker = markers.get(id);
+    const marker = markers.get(id)?.marker;
     const element = marker ? cluster?.getVisibleParent(marker)?.getElement() : undefined;
     (element ?? container).focus({ preventScroll: true });
   }
