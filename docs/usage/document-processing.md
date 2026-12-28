@@ -214,8 +214,8 @@ Calc (ODS), or Impress (ODP). A linked image, workbook, or other external
 resource can cause a converter to contact a website or read a file it can
 access. For these files, the plan reports `office_external_reference`.
 
-The same link rules apply to Word, PowerPoint, and Excel files embedded directly
-in a DOCX, PPTX, or XLSX file.
+Docbank applies the same link rules to DOCX, PPTX, and XLSX files embedded
+directly in any of these three formats.
 
 To proceed, check **Process this file with external references for this run
 only** in the web app or add `--allow-office-external-references` to the

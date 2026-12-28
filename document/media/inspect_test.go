@@ -248,6 +248,18 @@ func TestInspectOfficeEmbeddings(t *testing.T) {
 		require.Zero(t, record.Measurements.Characters)
 	})
 
+	t.Run("report the oversized embedded Word document's character count", func(t *testing.T) {
+		report := zipBytes(t, word)
+		outer := []zipEntry{word[0], {"word/document.xml", strings.Replace(word[1].body, "ABC", "A", 1)},
+			{"word/embeddings/report.docx", string(report)}}
+		data := zipBytes(t, outer)
+		policy := inspectionPolicy(data, "letter.docx", docx)
+		policy.MaxCharacters = 2
+		record := mustInspect(t, bytes.NewReader(data), policy)
+		require.Equal(t, media.CapabilityReasonSemanticUnits, record.Reason)
+		require.Equal(t, int64(3), record.Measurements.Characters)
+	})
+
 	t.Run("embedded workbook over sheet limit", func(t *testing.T) {
 		twoSheets := zipBytes(t, validXLSXEntries(sheet, zipEntry{"xl/worksheets/sheet2.xml", sheet.body}))
 		data := zipBytes(t, validPPTXEntries(slide, zipEntry{part, string(twoSheets)}))

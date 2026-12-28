@@ -3093,7 +3093,7 @@ inspected:
 
 // The inspector groups character, line, and other limits under one reason.
 func officeCharacterFailure(capability media.CapabilityRecord, profile configuredProfile) *store.RenditionJobFailedError {
-	if capability.Reason != media.CapabilityReasonSemanticUnits || (capability.MediaFamily != "word" && capability.Measurements.NestingDepth == 0) {
+	if capability.Reason != media.CapabilityReasonSemanticUnits || capability.MediaFamily != "word" {
 		return nil
 	}
 	limit := profile.portable.EvidenceLexical.MaxDocumentChars
@@ -3139,9 +3139,7 @@ func inspectionPolicy(filename string, version store.ContentVersion, profile con
 		declaredMediaType = canonicalMediaType(baseType)
 	}
 	maxCharacters := int64(1_000_000_000)
-	// Presentations and workbooks can contain a Word document.
-	switch strings.ToLower(filepath.Ext(filename)) {
-	case ".docx", ".odt", ".pptx", ".xlsx":
+	if ext := filepath.Ext(filename); strings.EqualFold(ext, ".docx") || strings.EqualFold(ext, ".odt") {
 		maxCharacters = int64(profile.portable.EvidenceLexical.MaxDocumentChars)
 	}
 	contract := profile.portable.Rendition.AdapterContract

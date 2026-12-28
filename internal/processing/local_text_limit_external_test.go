@@ -17,14 +17,13 @@ import (
 func TestLocalTextSetupListsOfficeFilesOverCharacterLimit(t *testing.T) {
 	t.Parallel()
 	const docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-	const pptx = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 	const odt = "application/vnd.oasis.opendocument.text"
 	run := func(t *testing.T, formats ...document.RenditionFormatCapability) []processing.LocalTextSkipped {
 		t.Helper()
 		saved := "previous"
 		fixture := processing.NewLocalTextLimitFixture(t, &saved, "", formats...)
 		text := strings.Repeat("a", fixture.Limit+1)
-		archive := func(entries ...[2]string) []byte {
+		add := func(name, mime string, entries ...[2]string) {
 			t.Helper()
 			var source bytes.Buffer
 			writer := zip.NewWriter(&source)
@@ -35,11 +34,7 @@ func TestLocalTextSetupListsOfficeFilesOverCharacterLimit(t *testing.T) {
 				require.NoError(t, err)
 			}
 			require.NoError(t, writer.Close())
-			return source.Bytes()
-		}
-		add := func(name, mime string, source []byte) {
-			t.Helper()
-			node := fixture.StoreFile(name, source, mime)
+			node := fixture.StoreFile(name, source.Bytes(), mime)
 			if len(formats) != 0 {
 				selector := processing.Selector{Profile: "pdf", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
 				service := fixture.Setup.Service
@@ -55,18 +50,13 @@ func TestLocalTextSetupListsOfficeFilesOverCharacterLimit(t *testing.T) {
 				require.Equal(t, fixture.Limit, failed.CharacterLimit)
 			}
 		}
-		report := archive(
+		add("report.docx", docx,
 			[2]string{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="` + docx + `.main+xml"/></Types>`},
 			[2]string{"word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>` + text + `</w:t></w:r></w:p></w:body></w:document>`})
-		add("report.docx", docx, report)
-		add("deck.pptx", pptx, archive(
-			[2]string{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/ppt/presentation.xml" ContentType="` + pptx + `.main+xml"/></Types>`},
-			[2]string{"ppt/presentation.xml", `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>`},
-			[2]string{"ppt/embeddings/report.docx", string(report)}))
-		add("notes.odt", odt, archive(
+		add("notes.odt", odt,
 			[2]string{"mimetype", odt},
 			[2]string{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
-			[2]string{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text><text:p>` + text + `</text:p></office:text></office:body></office:document-content>`}))
+			[2]string{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text><text:p>` + text + `</text:p></office:text></office:body></office:document-content>`})
 
 		setup := fixture.Setup
 		plan, err := setup.Plan(t.Context(), "local")
@@ -80,11 +70,9 @@ func TestLocalTextSetupListsOfficeFilesOverCharacterLimit(t *testing.T) {
 	t.Run("supported", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			require.Equal(t, []processing.LocalTextSkipped{
-				{Path: "/deck.pptx", Code: "document_chars_exceeded", FailureCharacters: 100_001, FailureCharacterLimit: 100_000},
 				{Path: "/notes.odt", Code: "document_chars_exceeded", FailureCharacters: 100_001, FailureCharacterLimit: 100_000},
 				{Path: "/report.docx", Code: "document_chars_exceeded", FailureCharacters: 100_001, FailureCharacterLimit: 100_000},
 			}, run(t,
-				document.RenditionFormatCapability{MediaFamily: "presentation", MediaType: pptx, InputKind: document.RenditionInputOriginalFile},
 				document.RenditionFormatCapability{MediaFamily: "word", MediaType: docx, InputKind: document.RenditionInputOriginalFile},
 				document.RenditionFormatCapability{MediaFamily: "word", MediaType: odt, InputKind: document.RenditionInputOriginalFile},
 			))
