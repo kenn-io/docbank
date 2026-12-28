@@ -1471,7 +1471,7 @@ it.each([
     expect(
       within(hint).getByText(
         "/Reports/lost.pdf: Docbank couldn't finish converting this file. " +
-          "Check the daemon log, then select Extract text or run `docbank processing build --consent`. The provider may process the file twice. If conversion still hasn't finished, add a re-exported copy.",
+          "Check the daemon log, then select Extract text or Transcribe on it, or run `docbank processing build` on this file with `--profile`, `--plan-fingerprint` from `docbank processing plan`, and `--consent`. If Docbank uploads it again, the provider may process it twice. If it still isn't converted, add a re-exported copy.",
       ),
     ).toBeTruthy();
     await waitFor(() =>

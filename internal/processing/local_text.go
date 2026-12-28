@@ -98,7 +98,7 @@ func CharacterLimitMessage(characters, limit int) string {
 func (s LocalTextSkipped) Reason() string {
 	switch s.Code {
 	case "operator_required":
-		return "Docbank couldn't finish converting this file. Check the daemon log, then select Extract text or run `docbank processing build --consent`. The provider may process the file twice. If conversion still hasn't finished, add a re-exported copy."
+		return "Docbank couldn't finish converting this file. Check the daemon log, then select Extract text or Transcribe on it, or run `docbank processing build` on this file with `--profile`, `--plan-fingerprint` from `docbank processing plan`, and `--consent`. If Docbank uploads it again, the provider may process it twice. If it still isn't converted, add a re-exported copy."
 	case "provider_task_failed":
 		return "the worker couldn't process this file; check the worker's backend key and make sure Docling is running; if you change the key, restart the worker with the same job storage directory; then run setup again"
 	case "document_chars_exceeded":

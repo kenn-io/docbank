@@ -253,10 +253,11 @@ reading retry at startup only if the daemon stopped during the call and the
 job has made fewer than three provider attempts. After three attempts or if
 the claim expires while the daemon stays up, automatic uploads stop.
 If Docbank can't tell whether the provider accepted an upload and has no
-saved task, choose **Extract text** or run `docbank processing build` with
-`--consent` to upload again. The provider may process the file twice. API
-clients must send `consent` or `retry_unknown_outcome`; MCP
-`start_processing` sends neither.
+saved task, only a person can start another upload: select **Extract text** or
+**Transcribe**, or run `docbank processing build` on the file with `--profile`,
+`--plan-fingerprint` from `docbank processing plan`, and `--consent`. The
+provider may process the file twice. API clients must set `consent` or
+`retry_unknown_outcome` to `true`; MCP `start_processing` sets neither.
 At startup, the daemon expires
 all leftover leases so these checks run at once. It never queues an audio or
 video job for another upload there. A late or stale worker cannot publish
