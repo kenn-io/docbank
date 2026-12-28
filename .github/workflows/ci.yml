@@ -721,7 +721,8 @@ jobs:
       - name: Restore Go caches
         uses: $/.github/actions/go-cache-restore
         with:
-          group: linux-lint
+          # Another linter version cannot use the old results, so it needs a key of its own.
+          group: linux-lint-${{ hashFiles('.custom-gcl.yml') }}
           save-owner: "true"
           extra-path: ~/.cache/golangci-lint
 
