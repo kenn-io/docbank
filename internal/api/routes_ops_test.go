@@ -1287,3 +1287,43 @@ func TestMaintenanceGateReportsBusyToMutations(t *testing.T) {
 		map[string]any{"parent_id": s.RootID(), "name": "after-maintenance", "kind": "dir"})
 	assert.Equal(t, http.StatusCreated, resp.StatusCode, body)
 }
+
+func TestGCPreviewsSourceHeldByEarlierRelease(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	ts, s := newTestServer(t, configureProcessingTestServiceWithProvider(t, newUncertainUploadProvider(t)))
+	node := createFileWithContent(t, ts, s, "/source.txt", "lost upload")
+	selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "private"}
+	plan := doJSON[api.ProcessingPlan](t, ts, http.MethodPost, "/api/v1/processing/plans", nil, api.ProcessingPlanRequest{Selector: selector}, http.StatusOK)
+	request := api.StartProcessingRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true}
+	resp, body := do(t, ts, http.MethodPost, "/api/v1/processing/jobs", nil, request)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	require.Contains(t, body, "rendition_operator_required")
+
+	// Earlier releases deleted the document but kept the job and its roots.
+	db, err := s.SQLiteDriver().Open(s.DBPath, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, db.Close()) }()
+	_, err = db.ExecContext(ctx, `CREATE TRIGGER keep_job BEFORE DELETE ON rendition_jobs BEGIN SELECT RAISE(IGNORE); END;
+		CREATE TRIGGER keep_roots BEFORE DELETE ON current_rendition_roots BEGIN SELECT RAISE(IGNORE); END`)
+	require.NoError(t, err)
+	_, _, err = s.Trash(ctx, node.ID, -1)
+	require.NoError(t, err)
+	_, err = s.TrashEmpty(ctx, 0, true)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `DROP TRIGGER keep_job; DROP TRIGGER keep_roots`)
+	require.NoError(t, err)
+
+	gc := func(run bool) api.GCReport {
+		return doJSON[api.GCReport](t, ts, http.MethodPost, "/api/v1/gc", nil, map[string]bool{"run": run}, http.StatusOK)
+	}
+	preview := gc(false)
+	assert.Equal(t, 1, preview.CandidateBlobs)
+	assert.Equal(t, int64(len("lost upload")), preview.ReclaimableBytes)
+	ordinary, err := maintenance.GarbageCollect(ctx, s.Store, s.Blobs, maintenance.GCOptions{DryRun: true})
+	require.NoError(t, err)
+	require.Zero(t, ordinary.CandidateBlobs)
+	run := gc(true)
+	require.Equal(t, 1, run.RemovedBlobs)
+	assert.Equal(t, run.ReclaimableBytes, preview.ReclaimableBytes)
+}

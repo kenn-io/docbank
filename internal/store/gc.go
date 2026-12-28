@@ -1653,6 +1653,21 @@ func scanBlobInfos(rows *sql.Rows, op string) ([]BlobInfo, error) {
 	return out, nil
 }
 
+// A job awaiting an operator survives cleanup only if a content version
+// keeps its source. That version already counts as a reference.
+func gcBlobReferences(afterJobCleanup bool) []blobReference {
+	if !afterJobCleanup {
+		return blobRootReferences
+	}
+	refs := slices.Clone(blobRootReferences)
+	for i := range refs {
+		if refs[i].table == "rendition_jobs" {
+			refs[i].condition = "r.state <> 'operator_required'"
+		}
+	}
+	return refs
+}
+
 // UnreachableBlobs lists blobs referenced by no original content version,
 // retained rendition artifact, or visual preview. Every current file head is
 // itself a content version, as are retained prior versions. These are the GC
@@ -1661,9 +1676,13 @@ func scanBlobInfos(rows *sql.Rows, op string) ([]BlobInfo, error) {
 // running, a concurrent ingest can dedup against a candidate's file between
 // this query and deletion, leaving a live node pointing at a removed blob.
 func (s *Store) UnreachableBlobs(ctx context.Context) ([]BlobInfo, error) {
+	return s.GCBlobs(ctx, false)
+}
+
+func (s *Store) GCBlobs(ctx context.Context, afterJobCleanup bool) ([]BlobInfo, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT b.hash, b.size FROM blobs b
-		WHERE `+blobUnreferencedSQL("b.hash", blobRootReferences, blobGCHolds)+`
+		WHERE `+blobUnreferencedSQL("b.hash", gcBlobReferences(afterJobCleanup), blobGCHolds)+`
 		ORDER BY b.hash`)
 	if err != nil {
 		return nil, fmt.Errorf("finding unreachable blobs: %w", err)
@@ -1693,11 +1712,15 @@ func (s *Store) UnreachableDerivativePurgeBlobs(ctx context.Context) ([]BlobInfo
 func (s *Store) UnreachableBlobsPageFrom(
 	ctx context.Context, after *string, limit int,
 ) (GCCandidateScanPage, error) {
+	return s.GCBlobsPageFrom(ctx, after, limit, false)
+}
+
+func (s *Store) GCBlobsPageFrom(ctx context.Context, after *string, limit int, afterJobCleanup bool) (GCCandidateScanPage, error) {
 	queryLimit, err := pageLimitWithSentinel(limit)
 	if err != nil {
 		return GCCandidateScanPage{}, fmt.Errorf("blob page limit: %w", err)
 	}
-	query, args := unreachableBlobScanQuery(after, queryLimit)
+	query, args := unreachableBlobScanQuery(after, queryLimit, afterJobCleanup)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return GCCandidateScanPage{}, fmt.Errorf("finding unreachable blobs: %w", err)
@@ -1738,7 +1761,7 @@ func (s *Store) UnreachableBlobsPageFrom(
 	return page, nil
 }
 
-var unreachableBlobsStartPageSQL = `
+const rawBlobPage = `
 	WITH raw_page AS MATERIALIZED (
 		SELECT b.hash, l.stored_size AS loose_stored_size
 		FROM blobs b
@@ -1746,31 +1769,15 @@ var unreachableBlobsStartPageSQL = `
 		  ON l.blob_hash = b.hash
 		 AND l.store_id = (SELECT store_id FROM blob_stores WHERE role = 'primary')
 		 AND l.kind = 'loose'
-		ORDER BY b.hash LIMIT $1
-	)
-	SELECT p.hash, p.loose_stored_size,
-	       ` + blobUnreferencedSQL("p.hash", blobRootReferences, blobGCHolds) + `
-	FROM raw_page p ORDER BY p.hash`
+`
 
-var unreachableBlobsResumePageSQL = `
-	WITH raw_page AS MATERIALIZED (
-		SELECT b.hash, l.stored_size AS loose_stored_size
-		FROM blobs b
-		LEFT JOIN blob_locations l
-		  ON l.blob_hash = b.hash
-		 AND l.store_id = (SELECT store_id FROM blob_stores WHERE role = 'primary')
-		 AND l.kind = 'loose'
-		WHERE b.hash > $1 ORDER BY b.hash LIMIT $2
-	)
-	SELECT p.hash, p.loose_stored_size,
-	       ` + blobUnreferencedSQL("p.hash", blobRootReferences, blobGCHolds) + `
-	FROM raw_page p ORDER BY p.hash`
-
-func unreachableBlobScanQuery(after *string, limit int) (string, []any) {
+func unreachableBlobScanQuery(after *string, limit int, afterJobCleanup bool) (string, []any) {
+	eligible := blobUnreferencedSQL("p.hash", gcBlobReferences(afterJobCleanup), blobGCHolds)
+	results := `) SELECT p.hash, p.loose_stored_size, ` + eligible + ` FROM raw_page p ORDER BY p.hash`
 	if after == nil {
-		return unreachableBlobsStartPageSQL, []any{limit}
+		return rawBlobPage + `ORDER BY b.hash LIMIT $1` + results, []any{limit}
 	}
-	return unreachableBlobsResumePageSQL, []any{*after, limit}
+	return rawBlobPage + `WHERE b.hash > $1 ORDER BY b.hash LIMIT $2` + results, []any{*after, limit}
 }
 
 // BlobsPage returns one bounded hash-keyset page of recorded blob identities.

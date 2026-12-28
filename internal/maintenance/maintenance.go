@@ -49,6 +49,8 @@ type MaintenanceProgress struct {
 type GCOptions struct {
 	Budget MaintenanceBudget
 	DryRun bool
+	// Operator previews the job cleanup that vault gc runs before scanning.
+	Operator bool
 }
 
 type GCReport struct {
@@ -227,8 +229,8 @@ func GarbageCollect(
 	if err != nil {
 		return GCReport{}, err
 	}
-	scan, err := metadata.UnreachableBlobsPageFrom(
-		ctx, cursorPosition(state), budget.MaxObjects)
+	scan, err := metadata.GCBlobsPageFrom(
+		ctx, cursorPosition(state), budget.MaxObjects, opts.Operator && opts.DryRun)
 	if err != nil {
 		return GCReport{}, err
 	}
