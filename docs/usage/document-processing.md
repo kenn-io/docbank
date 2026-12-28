@@ -538,6 +538,11 @@ cannot start a review. **Fit page** shows the whole page at first; switch to
 differ from the server renderer. Server coverage gaps and the verified
 **Redacted** view remain authoritative. Drawing is disabled while the displayed
 page is loading or has failed; choose **Retry page** to retry a failed image.
+If the browser places letters differently than the server, for example because
+the PDF doesn't embed its fonts, the reader reopens the PDF once with the
+server's fonts and keeps your page. If a page still differs, drawing is disabled
+there, because a rectangle could miss letters you see under it. Use **Mask
+selected text** or mask the whole page instead.
 Cropped pages may use fractional point coordinates, but unsupported precision or
 a browser/server geometry disagreement still disables drawing.
 

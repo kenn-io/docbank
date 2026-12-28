@@ -1,6 +1,11 @@
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
-  import { PDFReviewBridge, type ReaderReview, type ReaderReviewStatus } from "./pdfReview.js";
+  import {
+    PDFReviewBridge,
+    type ReaderReview,
+    type ReaderReviewStatus,
+    type ReviewPosition,
+  } from "./pdfReview.js";
   import { getThemeMode } from "@kenn-io/kit-ui";
   import { PDFViewer } from "@embedpdf/svelte-pdf-viewer";
   import wasmUrl from "@embedpdf/pdfium/pdfium.wasm?url";
@@ -20,6 +25,15 @@
   } = $props();
   let bridge = $state<PDFReviewBridge>();
   let position = $state("");
+  // The server has no replacement for a font that the PDF doesn't embed, and
+  // uses PDFium's own. The reader's replacement shows more alphabets, but it
+  // places Latin letters differently, so marking such a PDF needs PDFium's own.
+  // The charsets are the Windows numbers for Asian and other non-Latin fonts.
+  let serverFontsURL = $state("");
+  const serverFonts = $derived(serverFontsURL === url);
+  let resume: ReviewPosition | undefined;
+  const nonLatinCharsets = [128, 129, 130, 134, 136, 161, 177, 178, 204, 222];
+  const replacementFont = new URL(fallbackFont, window.location.href).href;
   $effect(() => {
     const b = bridge,
       r = review;
@@ -28,7 +42,7 @@
   onDestroy(() => bridge?.dispose());
 </script>
 
-{#key url}
+{#key `${serverFonts} ${url}`}
   <PDFViewer
     style="width: 100%; height: 100%;"
     oninit={(container) => {
@@ -37,7 +51,16 @@
         container,
         (status) => untrack(() => onstatus?.(status)),
         (value) => (position = value),
+        serverFonts
+          ? undefined
+          : () => {
+              resume = bridge?.position();
+              bridge?.dispose();
+              serverFontsURL = url;
+            },
+        resume,
       );
+      resume = undefined;
       onbridge?.(bridge);
       container.setAttribute("aria-label", `PDF document: ${name}`);
     }}
@@ -45,10 +68,9 @@
     config={{
       // The engine runs in a blob worker, whose URL cannot resolve relative assets.
       wasmUrl: new URL(wasmUrl, window.location.href).href,
-      fontFallback: {
-        fonts: {},
-        defaultFont: new URL(fallbackFont, window.location.href).href,
-      },
+      fontFallback: serverFonts
+        ? { fonts: Object.fromEntries(nonLatinCharsets.map((c) => [c, replacementFont])) }
+        : { fonts: {}, defaultFont: replacementFont },
       fonts: { ui: null, signature: null },
       stamp: { manifests: [] },
       documentManager: { initialDocuments: [{ url, name }], maxDocuments: 1 },

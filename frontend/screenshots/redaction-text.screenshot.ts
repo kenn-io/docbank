@@ -12,6 +12,7 @@ import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import {
+  substitutedText,
   textSelectionPDF,
   textCoveragePDF,
   standardTextFonts,
@@ -121,7 +122,15 @@ test("masks selected PDF text using native spans and verified delivery", async (
       { cwd: repository, env, timeout: 120000 },
     );
     await mkdir(captures!, { recursive: true });
-    for (const kind of ["small", "fractional", "duplicate", "edge", "tight", "large"] as const) {
+    for (const kind of [
+      "small",
+      "fractional",
+      "duplicate",
+      "edge",
+      "tight",
+      "large",
+      "substituted",
+    ] as const) {
       const name = `${kind}-selection.pdf`;
       await writeFile(path.join(workspace, name), textSelectionPDF(kind));
       started = true;
@@ -135,6 +144,62 @@ test("masks selected PDF text using native spans and verified delivery", async (
       await expect(draw).toBeEnabled({ timeout: 60000 });
       const host = drawer.locator("embedpdf-container"),
         add = drawer.getByRole("button", { name: "Mask selected text", exact: true });
+      if (kind === "substituted") {
+        // A rectangle drawn over the last word as the screen shows it.
+        const layer = drawer.locator('[data-review-page="1"]');
+        const word = await host.evaluate(async (el) => {
+          const r = await (el as HTMLElement & { registry: Promise<PluginRegistry> }).registry;
+          const d = r
+            .getPlugin<DocumentManagerPlugin>("document-manager")!
+            .provides()
+            .getActiveDocument()!;
+          const { runs } = await r.getEngine().getPageGeometry(d, d.pages[0]!).toPromise();
+          const letters = runs.flatMap((run) => run.glyphs).slice(-3);
+          const { width, height } = d.pages[0]!.size;
+          return {
+            left: letters[0]!.tightX! / width,
+            right: (letters[2]!.tightX! + letters[2]!.tightWidth!) / width,
+            top: letters[0]!.tightY! / height,
+            bottom: (letters[0]!.tightY! + letters[0]!.tightHeight!) / height,
+          };
+        });
+        await draw.click();
+        await expect
+          .poll(() => layer.evaluate((el) => getComputedStyle(el.parentElement!).cursor))
+          .toBe("crosshair");
+        const bounds = (await layer.boundingBox())!;
+        const at = (x: number, y: number) =>
+          [bounds.x + x * bounds.width, bounds.y + y * bounds.height] as const;
+        await page.mouse.move(...at(word.left, word.top));
+        await page.mouse.down();
+        await page.mouse.move(...at(word.right, word.bottom), { steps: 5 });
+        await page.mouse.up();
+        await expect(drawer.getByRole("button", { name: "Remove", exact: true })).toHaveCount(1);
+        await drawer.screenshot({
+          path: path.join(captures!, "rectangle-substituted-font.png"),
+          animations: "disabled",
+        });
+        await drawer.getByRole("button", { name: "Preview redaction", exact: true }).click();
+        const finished = drawer.getByRole("button", { name: "Text", exact: true });
+        const expand = drawer.getByRole("button", { name: "Use expanded mask", exact: true });
+        await expect(finished.and(page.locator(":enabled")).or(expand)).toBeVisible({
+          timeout: 120000,
+        });
+        if (await expand.isVisible()) {
+          await expand.click();
+          await drawer.getByRole("button", { name: "Preview redaction", exact: true }).click();
+        }
+        await expect(finished).toBeEnabled({ timeout: 120000 });
+        await finished.click();
+        await expect(drawer.locator("pre")).toHaveText(
+          substitutedText.replace("Ito", "[REDACTED]"),
+        );
+        await drawer.getByRole("button", { name: "Back to reading", exact: true }).click();
+        const discard = page.getByRole("dialog", { name: "Discard redaction?", exact: true });
+        if (await discard.isVisible())
+          await discard.getByRole("button", { name: "Discard and close", exact: true }).click();
+        continue;
+      }
       const resizeReader = async (size: { width: number; height: number }) => {
         const dimensions = () =>
           host.evaluate(async (el) => {

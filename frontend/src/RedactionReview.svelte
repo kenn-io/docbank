@@ -97,7 +97,12 @@
   let pendingMasks = $state<RedactionMask[]>();
   let maskFileInput = $state<HTMLInputElement>();
   let title = $state(untrack(() => source.name));
-  let readerStatus = $state<ReaderReviewStatus>({ page: 1, ready: false, error: "" });
+  let readerStatus = $state<ReaderReviewStatus>({
+    page: 1,
+    ready: false,
+    letters: "checking",
+    error: "",
+  });
   let bridge = $state<PDFReviewBridge>();
   let closeWorkspace = false;
   let generation = 0,
@@ -676,9 +681,13 @@
                 <Button onclick={() => bridge?.retry(page)}>Retry page</Button>
               {:else if !imageReady}<p role="status">
                   <Spinner size={16} /> Rendering page {page}…
+                </p>
+              {:else if readerStatus.letters === "shifted"}<p class="notice" role="status">
+                  The redacted PDF places the letters on this page differently, so a rectangle could
+                  miss some. Use Mask selected text or mask the whole page.
                 </p>{/if}
             {/if}
-            {#if drawing}<p id="mask-keyboard" class="notice">
+            {#if drawing && readerStatus.letters !== "shifted"}<p id="mask-keyboard" class="notice">
                 Drag a rectangle, or use arrows (Shift: 0.1 inch), Enter for each corner, Escape to
                 cancel.
               </p>{/if}
@@ -843,7 +852,11 @@
             >Download unnumbered ZIP</Button
           >
         {:else if preparation}<Toggle
-            disabled={busy || numberingLocked || !imageReady || masks.length >= 256}
+            disabled={busy ||
+              numberingLocked ||
+              !imageReady ||
+              (readerStatus.letters !== "aligned" && !drawing) ||
+              masks.length >= 256}
             label="Draw rectangle"
             bind:checked={drawing}
             onchange={() => {
