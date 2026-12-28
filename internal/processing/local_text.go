@@ -188,6 +188,9 @@ type LocalTextSetup struct {
 	watches map[string]config.WatchConfig
 	// skippedStartup holds the server mode until backfill starts the helper.
 	skippedStartup *bool
+	// Saved custom recipes can still extract text while the helper is unavailable.
+	savedStartup bool
+	startupRetry time.Time
 }
 
 func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalTextPlan, *Service, error) {
@@ -824,19 +827,21 @@ func (setup *LocalTextSetup) InheritedConsentEligible(ctx context.Context) (bool
 func (setup *LocalTextSetup) startupEligible(ctx context.Context, managed bool) (bool, error) {
 	eligible, _, err := setup.inheritedConsent(ctx)
 	if err == nil && !eligible {
-		setup.StartWhenConsented(managed)
+		setup.skippedStartup = &managed
 	}
 	return eligible, err
 }
 
 // StartWhenConsented queues model startup for backfill without granting consent.
-func (setup *LocalTextSetup) StartWhenConsented(managed bool) {
-	setup.skippedStartup = &managed
+func (setup *LocalTextSetup) StartWhenConsented() {
+	setup.skippedStartup = new(true)
+	setup.savedStartup = true
 }
 
 // Recheck consent before each attempt to start the model.
 func (setup *LocalTextSetup) startedTargets(ctx context.Context, after string, limit int) ([]processingstore.DocumentSummary, error) {
-	for setup.skippedStartup != nil {
+	for setup.skippedStartup != nil && !time.Now().Before(setup.startupRetry) {
+		setup.startupRetry = time.Time{}
 		active, err := setup.Service.ProfileConsentActive(ctx, setup.Selected)
 		if err != nil {
 			return nil, err
@@ -852,6 +857,10 @@ func (setup *LocalTextSetup) startedTargets(ctx context.Context, after string, l
 			break
 		}
 		jobs.ReportErrorSummary(ctx, err, (&LocalTextStartupError{Cause: err}).Summary())
+		if setup.savedStartup {
+			setup.startupRetry = time.Now().Add(time.Minute)
+			break
+		}
 		jobs.ReportRetryPending(ctx, true)
 		if err := jobs.Idle(ctx, time.Minute, false); err != nil {
 			return nil, err
@@ -1308,7 +1317,7 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 	defer release()
 	// Publication can finish without a counted write, so poll while holding activity.
 	lane := Backfill[processingstore.DocumentSummary]{Name: cmp.Or(setup.lane, "local-text"), Page: 50, IdleDelay: time.Second, Logger: logger,
-		WriteRevision: setup.Service.catalog.WriteRevision, Busy: func() bool { return holding },
+		WriteRevision: setup.Service.catalog.WriteRevision, Busy: func() bool { return holding || !setup.startupRetry.IsZero() },
 		List: func(ctx context.Context, after string, limit int) ([]processingstore.DocumentSummary, error) {
 			items, err := setup.startedTargets(ctx, after, limit)
 			pending := len(items) > 0

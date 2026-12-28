@@ -353,6 +353,36 @@ func newLocalTextBackfillFixture(tb testing.TB, renderer document.RenditionProvi
 	return fixture, &LocalTextSetup{Service: service, Selected: "pdf"}
 }
 
+func TestSavedRecipeBackfillRetriesHelperWhileProcessingFiles(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+		var startups atomic.Int64
+		setup.Startup = func(context.Context, bool, string) error {
+			if startups.Add(1) == 1 {
+				return errors.New("helper needs replacement")
+			}
+			return nil
+		}
+		setup.StartWhenConsented()
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- setup.Backfill(ctx, nil) }()
+		defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
+		synctest.Wait()
+		require.Equal(t, int64(1), startups.Load())
+		items, err := setup.targets(ctx, "", 1)
+		require.NoError(t, err)
+		require.Empty(t, items, "backfill must process the file before the helper retry")
+		time.Sleep(time.Minute - time.Second)
+		synctest.Wait()
+		require.Equal(t, int64(1), startups.Load())
+		time.Sleep(11 * time.Second)
+		synctest.Wait()
+		require.Equal(t, int64(2), startups.Load(), "retry even without a catalog write")
+	})
+}
+
 func TestLocalTextBackfillAfterConsentRenewal(t *testing.T) {
 	t.Parallel()
 	for fail, name := range map[bool]string{false: "helper starts", true: "helper fails to start"} {

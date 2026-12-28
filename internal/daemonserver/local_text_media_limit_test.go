@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -25,7 +27,12 @@ func TestLocalTextSetupPreservesAudioCeiling(t *testing.T) {
 	modelruntimetest.IsolateUserHome(t)
 	t.Setenv("DOCBANK_TEST_DOCLING_KEY", daemonservertest.DoclingProviderKey)
 	provider := daemonservertest.NewDoclingServer(t)
-	local := httptest.NewServer(modelruntimetest.LocalTextDiscoveryHandler(embedlocal.TextModel))
+	var requests atomic.Int64
+	discovery := modelruntimetest.LocalTextDiscoveryHandler(embedlocal.TextModel)
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		discovery.ServeHTTP(w, r)
+	}))
 	t.Cleanup(local.Close)
 	modelruntimetest.RegisterLocalRuntime(t, local.URL)
 	cfg, _ := modelruntimetest.DoclingASRProcessingConfig(t, provider.URL())
@@ -56,6 +63,7 @@ func TestLocalTextSetupPreservesAudioCeiling(t *testing.T) {
 	connection := daemonservertest.Client(t)
 	defer func() { require.NoError(t, connection.Close()) }()
 	daemonservertest.Settle(t)
+	require.Zero(t, requests.Load(), "startup must not contact the helper without consent")
 	status, err := connection.API().GetLocalTextStatus(t.Context())
 	require.NoError(t, err)
 	require.False(t, status.Active, "restoring a saved recipe must not grant consent")
