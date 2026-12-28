@@ -194,6 +194,7 @@ it.each<
     false,
     true,
     async (props) => {
+      expect(screen.getByText("Turning it off restarts Docbank")).toBeTruthy();
       await fireEvent.click(screen.getByRole("button", { name: "Turn off" }));
       expect(props.onturnoffsearchbymeaning).toHaveBeenCalledOnce();
     },

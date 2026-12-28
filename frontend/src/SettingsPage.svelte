@@ -21,6 +21,7 @@
   import SettingsProtectedFolders from "./SettingsProtectedFolders.svelte";
   import {
     setupRestarts,
+    turnOffRestarts,
     type SearchByMeaningSetup,
     type SettingsSectionID,
     type TagChoices,
@@ -206,6 +207,7 @@
               busy={searchByMeaning.turningOff}
               onclick={onturnoffsearchbymeaning}
             />
+            {#if meaning?.state !== "failed"}<p class="line">{turnOffRestarts}</p>{/if}
           {/if}
         </div>
       {:else if !searchByMeaning.readError}
@@ -271,9 +273,16 @@
     display: none;
   }
 
-  .row :global(.kit-search-by-meaning__line) {
+  .row :global(.kit-search-by-meaning__line),
+  .line {
     order: 1;
     flex-basis: 100%;
+  }
+
+  .line {
+    max-width: none;
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
   }
 
   /* A pending restart is an action still owed, not a healthy state. */
