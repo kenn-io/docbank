@@ -246,6 +246,8 @@
 
   async function loadPath(targetPath: string): Promise<void> {
     const { id, controller } = startRequest();
+    // Another order chosen meanwhile applies to the folder at this path, not to the last one.
+    requestedFolderID = undefined;
     loading = true;
     error = "";
     activeQuery = "";

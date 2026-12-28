@@ -1903,12 +1903,18 @@
   }
 
   async function updateFolderList(folder: Node, options: { session: string }): Promise<() => void> {
-    const { page, kept } = await folderPage(folder.id, options);
+    const { page, kept, params } = await folderPage(folder.id, options);
     return () => {
       const path = page.directory.path!;
       if (page.directory.revision !== folder.revision || path !== folder.path)
         directory = page.directory;
-      const items = kept ? [kept, ...page.items.slice(0, folderPageSize - 1)] : page.items;
+      // After a new order is chosen the whole page shows, and the selection follows it.
+      const reordered = listedOrder !== JSON.stringify(params);
+      const items = !kept
+        ? page.items
+        : reordered
+          ? [...page.items, kept]
+          : [kept, ...page.items.slice(0, folderPageSize - 1)];
       const nextRows = folderRows(path, items);
       if (page.total > page.items.length) {
         // A document opened from a collection is listed after the first page, so it stays.
@@ -1917,6 +1923,7 @@
       }
       updateRows(nextRows, undefined);
       truncated = page.total > rows.length;
+      noteFolderOrder(params);
     };
   }
 
@@ -1937,14 +1944,23 @@
   // stays listed while it is still in the folder or tag. A folder already keeps rows listed
   // after the first page.
   async function folderPage(folderID: number, options: { session: string }) {
-    const page = await generated.listChildren(folderID, folderPageParams(), options);
+    const params = folderPageParams();
+    const page = await generated.listChildren(folderID, params, options);
     const row = selected;
     let kept: Node | undefined;
     if (row && page.total > page.items.length && rows.indexOf(row) < folderPageSize) {
       const node = await readUnlisted(row.node.id, page.items, options);
       if (node?.parent_id === folderID) kept = node;
     }
-    return { page, kept };
+    return { page, kept, params };
+  }
+
+  // The order that the listed folder was read in. A cut list holds the first entries of that
+  // order only, so choosing another order while it was being read needs one more read.
+  let listedOrder = "";
+  function noteFolderOrder(params: ReturnType<typeof folderPageParams>): void {
+    listedOrder = JSON.stringify(params);
+    if (truncated && listedOrder !== JSON.stringify(folderPageParams())) returns += 1;
   }
 
   // A folder list shows the kept order, so that is the order it is read in.
@@ -2905,9 +2921,8 @@
     error = "";
     loadFailure = null;
     try {
-      const page = await generated.listChildren(nodeID, folderPageParams(), {
-        session: webSession,
-      });
+      const params = folderPageParams();
+      const page = await generated.listChildren(nodeID, params, { session: webSession });
       if (request !== generation) return;
       if (preferredRow && !page.items.some((item) => item.id === preferredSelectedID)) {
         const current = await generated.resolvePath(
@@ -2974,6 +2989,7 @@
       taggedTotal = 0;
       taggedTrashed = 0;
       truncated = page.total > rows.length;
+      noteFolderOrder(params);
     } catch (cause) {
       if (request === generation) {
         if (cause instanceof APIError && cause.status === 404) {

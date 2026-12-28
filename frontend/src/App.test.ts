@@ -2930,11 +2930,12 @@ it("reads a folder that was cut off again in the order picked", async () => {
       url === base
         ? early
         : url === `${base}&sort=size&direction=desc`
-          ? [largest, ...early.slice(0, 2)]
+          ? [largest, ...early.slice(1)]
           : undefined;
+    if (url === "/api/v1/nodes/100") return Response.json({ ...early[0], path: "/a.txt" });
     if (!items) return original(input, init);
     const directory = selectionNode(1, "", "dir", undefined);
-    return Response.json({ directory, items, total: 4, limit: 3, offset: 0 });
+    return Response.json({ directory, items, total: 5, limit: 3, offset: 0 });
   });
   render(App, { folderPageSize: 3 });
   await screen.findByRole("cell", { name: "c.txt" });
@@ -2942,9 +2943,15 @@ it("reads a folder that was cut off again in the order picked", async () => {
   await clickHeader(/Size/);
 
   expect(await screen.findByRole("cell", { name: "zlast.txt" })).toBeTruthy();
-  const names = screen.getAllByRole("cell", { name: /^(a|b|zlast)\.txt$/ });
-  expect(names[0]?.textContent?.trim()).toBe("zlast.txt");
-  expect(screen.getByText("3+ items")).toBeTruthy();
+  // The selected a.txt isn't among the largest. It stays listed without hiding one that is.
+  const names = screen.getAllByRole("cell", { name: /^(a|b|c|zlast)\.txt$/ });
+  expect(names.map((cell) => cell.textContent?.trim())).toEqual([
+    "zlast.txt",
+    "c.txt",
+    "b.txt",
+    "a.txt",
+  ]);
+  expect(screen.getByText("4+ items")).toBeTruthy();
 
   await clickHeader(/Document/);
   expect(await screen.findByRole("cell", { name: "c.txt" })).toBeTruthy();

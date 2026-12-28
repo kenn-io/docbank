@@ -968,6 +968,21 @@ func TestPhotoPreviewDisplayTrashedChoice(t *testing.T) {
 			_, _, err = s.Restore(ctx, trashed.ID, trashed.Revision)
 			require.NoError(t, err)
 			require.Equal(t, heic.ID, *mustAsset(t, s, asset.ID).DisplayFileID)
+
+			// A trashed clip gives way to the other one, and returns.
+			first := mustFile(t, s, s.RootID(), "first.mp4", fakeHash("first clip"), 10, "video/mp4")
+			second := mustFile(t, s, s.RootID(), "second.mp4", fakeHash("second clip"), 11, "application/octet-stream")
+			clips, err := s.PhotoAssetForNode(ctx, first.ID)
+			require.NoError(t, err)
+			clips, err = s.AttachPhotoFile(ctx, clips.ID, clips.Revision, second.ID, PhotoRoleVideo, nil)
+			require.NoError(t, err)
+			clip := fileByID(clips.Files, *clips.DisplayFileID)
+			trashed = mustTrash(t, s, clip.NodeID, UnconditionalRev)
+			require.NotEqual(t, clip.ID, *mustAsset(t, s, clips.ID).DisplayFileID)
+			require.Len(t, browsePhotoPage(t, s, `{}`).Items, 2)
+			_, _, err = s.Restore(ctx, trashed.ID, trashed.Revision)
+			require.NoError(t, err)
+			require.Equal(t, clip.ID, *mustAsset(t, s, clips.ID).DisplayFileID)
 		})
 	}
 }
