@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/docbank/docbank/provider/exampleservice"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/packagetest"
 	"go.kenn.io/docbank/internal/pdfproduction"
 )
@@ -34,8 +35,8 @@ func TestEditCreatesVersionAndSkipsUnchangedContent(t *testing.T) {
 	_ = setupVaultHome(t)
 	initial := writeSourceFile(t, "notes.txt", "initial text")
 	mustCLI(t, "add", initial, "--dest", "/inbox")
-	c := daemonClient(t)
-	initialNode := resolveNode(t, c, "/inbox/notes.txt")
+	c := daemonservertest.Client(t)
+	initialNode := daemonservertest.ResolveNode(t, c, "/inbox/notes.txt")
 	initialVersion := initialNode.CurrentVersionID
 
 	setEditHelper(t, "edited text")
@@ -141,8 +142,8 @@ func TestEditFailureAndConcurrentReplacementDoNotOverwrite(t *testing.T) {
 	}()
 	release := editor.started(t, done)
 
-	c := daemonClient(t)
-	node := resolveNode(t, c, "/inbox/notes.txt")
+	c := daemonservertest.Client(t)
+	node := daemonservertest.ResolveNode(t, c, "/inbox/notes.txt")
 	concurrent := []byte("concurrent replacement")
 	sum := sha256.Sum256(concurrent)
 	_, err = c.ReplaceContent(t.Context(), node.ID, node.Revision, node.MimeType,
@@ -181,8 +182,8 @@ func TestEditRecoverConflict(t *testing.T) {
 				done <- editResult{out, err}
 			}()
 			release := editor.started(t, done)
-			c := daemonClient(t)
-			node := resolveNode(t, c, "/inbox/notes.txt")
+			c := daemonservertest.Client(t)
+			node := daemonservertest.ResolveNode(t, c, "/inbox/notes.txt")
 			content := []byte("other writer")
 			sum := sha256.Sum256(content)
 			_, err := c.ReplaceContent(t.Context(), node.ID, node.Revision, node.MimeType, hex.EncodeToString(sum[:]), int64(len(content)), bytes.NewReader(content))
@@ -415,8 +416,8 @@ func TestEditUnchangedRejectsConcurrentReplacement(t *testing.T) {
 	}()
 	release := editor.started(t, done)
 
-	c := daemonClient(t)
-	node := resolveNode(t, c, "/inbox/notes.txt")
+	c := daemonservertest.Client(t)
+	node := daemonservertest.ResolveNode(t, c, "/inbox/notes.txt")
 	concurrent := []byte("concurrent replacement")
 	sum := sha256.Sum256(concurrent)
 	_, err := c.ReplaceContent(t.Context(), node.ID, node.Revision, node.MimeType,

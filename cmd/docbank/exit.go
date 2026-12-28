@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"strings"
@@ -161,7 +162,7 @@ func commandErrorHint(cmd *cobra.Command, err error, code int, started bool) str
 	case "backup_repository":
 		return `hint: check --repo and repository permissions, or set [backup] repo in $DOCBANK_HOME/config.toml; initialize a new repository with "docbank backup init --repo <dir>"`
 	case "export_capacity":
-		return `hint: use "docbank export status <job-id>" for known jobs; use "docbank export release <job-id>" only for an unneeded finished job you own, or wait for cleanup`
+		return `hint: run "docbank export list" to see your jobs; use "docbank export release <job-id>" only for an unneeded finished job you own, or wait for cleanup`
 	}
 	if errors.Is(err, daemonconn.ErrDaemonConfigInvalid) {
 		return `hint: fix $DOCBANK_HOME/config.toml or its startup environment overrides, then retry; see "docbank daemon start --help"`
@@ -175,6 +176,9 @@ func commandErrorHint(cmd *cobra.Command, err error, code int, started bool) str
 	if (cmd == processingBuildCmd || cmd == searchCmd) &&
 		(errors.Is(err, daemonconn.ErrProcessingConsent) || errors.Is(err, daemonconn.ErrProcessingPlanChanged)) {
 		return `hint: review a fresh "docbank processing plan <path-or-id> --profile <profile>"; build only with its --plan-fingerprint and --consent`
+	}
+	if (cmd == mediaSubmitCmd || cmd == mediaRetryCmd) && errors.Is(err, daemonconn.ErrProcessingConsent) {
+		return mediaConsentHint(cmd, cmp.Or(mediaProfile, "<profile>"))
 	}
 	if cmd == processingBuildCmd && code == exitGeneral {
 		return `hint: if a job id was returned, inspect "docbank processing status <job-id> --json" before starting more work; otherwise inspect "docbank jobs" for an accepted job before retrying`
@@ -223,6 +227,28 @@ func commandErrorHint(cmd *cobra.Command, err error, code int, started bool) str
 	default:
 		return "hint: " + help + `; inspect "docbank daemon status" before deciding whether to retry`
 	}
+}
+
+// mediaConsentHint names the commands that grant consent and then use it. Media
+// receipts carry no document ID, so it says how to look it up. The retry reuses
+// the finished build; it is what makes media status show the transcript.
+func mediaConsentHint(cmd *cobra.Command, profile string) string {
+	// A refused submit retains nothing, so there may be no document yet.
+	find := `get the recording's node ID with "docbank document versions show <content-version-id>", using content_version_id from "docbank media status <source-id>"`
+	if cmd == mediaSubmitCmd {
+		find = `submit without --processing-profile, then ` + find
+	}
+	consent := fmt.Sprintf(`then "docbank processing build id:<node-id> --profile %s --plan-fingerprint <fingerprint> --consent"`, profile)
+	retry := profile
+	if mediaInputID != "" {
+		// A build can't select an input: it would process the newest one instead.
+		consent = `then grant its fingerprint through POST /api/v1/processing/consent/grants ("processing build" would use the newest supplied input, not the one you chose)`
+		retry += " --supplied-input-id " + mediaInputID
+	}
+	// The last step is a retry after a submit too: the submit without a profile
+	// already used its operation ID.
+	return fmt.Sprintf(`hint: %s; run "docbank processing plan id:<node-id> --profile %s", %s, and last "docbank media retry <source-id> --processing-profile %s --operation-id <new-uuid>"`,
+		find, profile, consent, retry)
 }
 
 func exitCodeName(code int) string {

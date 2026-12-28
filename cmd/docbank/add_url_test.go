@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 )
 
 func TestAddURLImportsEvidence(t *testing.T) {
@@ -310,7 +311,7 @@ func TestFetchURLContentEncoding(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 			assert.EqualValues(t, len(tc.want), download.size)
-			assert.Equal(t, sha256HexBytes(tc.want), download.digest)
+			assert.Equal(t, modelruntimetest.SHA256HexBytes(tc.want), download.digest)
 		})
 	}
 }

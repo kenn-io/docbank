@@ -417,6 +417,21 @@ func (s *Store) SeedTextExtractionQueueBatched(
 	}
 }
 
+const pendingTextExtractionsQuery = `
+	SELECT q.blob_hash, b.size
+	FROM text_extraction_queue q
+	JOIN blobs b ON b.hash=q.blob_hash
+	WHERE EXISTS(
+	  SELECT 1
+	  FROM content_versions v
+	  JOIN nodes n ON n.id=v.node_id AND n.current_version_id=v.version_id
+	  JOIN text_searchable_versions sv ON sv.version_id=v.version_id
+	  WHERE v.blob_hash=q.blob_hash
+	)
+	  AND q.next_attempt_at <= $1
+	ORDER BY q.next_attempt_at, q.blob_hash
+	LIMIT $2`
+
 // PendingTextExtractions returns a bounded hash-ordered batch from the derived
 // work queue. Logical writes and one startup seed of selected versions fill the
 // queue, so steady-state polling never scans the version catalog.
@@ -426,20 +441,7 @@ func (s *Store) PendingTextExtractions(
 	if limit < 1 || limit > 1000 {
 		return nil, errors.New("extraction batch limit must be between 1 and 1000")
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT q.blob_hash, b.size
-		FROM text_extraction_queue q
-		JOIN blobs b ON b.hash=q.blob_hash
-		WHERE EXISTS(
-		  SELECT 1
-		  FROM content_versions v
-		  JOIN nodes n ON n.current_version_id=v.version_id
-		  JOIN text_searchable_versions sv ON sv.version_id=v.version_id
-		  WHERE v.blob_hash=q.blob_hash
-		)
-		  AND q.next_attempt_at <= $1
-		ORDER BY q.next_attempt_at, q.blob_hash
-		LIMIT $2`, nowRFC3339(), limit)
+	rows, err := s.db.QueryContext(ctx, pendingTextExtractionsQuery, nowRFC3339(), limit)
 	if err != nil {
 		return nil, fmt.Errorf("listing pending text extractions: %w", err)
 	}

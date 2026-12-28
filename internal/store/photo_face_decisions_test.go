@@ -1134,12 +1134,10 @@ func TestPhotoFaceNamingPreservesPreparedMetadata(t *testing.T) {
 				var afterModified string
 				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT revision,modified_at FROM nodes WHERE id=$1`, node.ID).Scan(&afterRevision, &afterModified))
 				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&afterEpoch))
+				require.Equal(t, epoch, afterEpoch)
 				if events {
-					require.Equal(t, epoch+1, afterEpoch)
 					_, err := s.PublishDocumentPeople(ctx, oldPublication)
 					require.ErrorIs(t, err, ErrPeopleInputsChanged)
-				} else {
-					require.Equal(t, epoch, afterEpoch)
 				}
 				mustEditBatch(t, s, PhotoAuthoredBatch{Targets: targets, Keywords: []PhotoKeywordEdit{{tag.ID, true}}})
 				require.Equal(t, revision, afterRevision)

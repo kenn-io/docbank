@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/docbank/document/redaction"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/mcp"
 	"go.kenn.io/docbank/internal/pdfproduction"
@@ -67,8 +68,8 @@ func qualifyRecipientPackage(t *testing.T) {
 	var cfg bytes.Buffer
 	require.NoError(t, toml.NewEncoder(&cfg).Encode(map[string]any{"server": map[string]string{"api_key": "recipient-test-key"}, "page_runtime": redactiontest.PageProfile(t)}))
 	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), cfg.Bytes(), 0600))
-	stop := startServe(t)
-	waitForDaemon(t, home)
+	stop := daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, home)
 	out := mustCLI(t, "bates", "namespaces", "--create", "--prefix", "CASE", "--padding", "6", "--json")
 	ns := decodeJSON[api.BatesNamespace](t, out)
 	root := t.TempDir()
@@ -100,8 +101,8 @@ func qualifyRecipientPackage(t *testing.T) {
 			require.NoError(t, os.WriteFile(f.review, encoded, 0600))
 			stop()
 			seedRecipientV2Reservation(t, home, ns, 200, review)
-			stop = startServe(t)
-			waitForDaemon(t, home)
+			stop = daemonservertest.Start(t)
+			daemonservertest.WaitFor(t, home)
 		}
 		start := []string{"101", "200"}[i]
 		allocation := cliJSON[processing.NumberedReservation](t, "redaction", "reserve", f.preparation, f.masks, f.review, "--namespace", ns.NamespaceID, "--start", start, "--retain-original", "--json")
@@ -132,8 +133,8 @@ func qualifyRecipientPackage(t *testing.T) {
 	cfg.Reset()
 	require.NoError(t, toml.NewEncoder(&cfg).Encode(config))
 	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), cfg.Bytes(), 0600))
-	stop = startServe(t)
-	runtime := waitForDaemon(t, home)
+	stop = daemonservertest.Start(t)
+	runtime := daemonservertest.WaitFor(t, home)
 	recipientAdmissionChecks(t, "http://"+runtime.Address, "recipient-test-key", selection, stampedID)
 	encoded, err := json.Marshal(selection)
 	require.NoError(t, err)
@@ -204,21 +205,21 @@ func qualifyRecipientPackage(t *testing.T) {
 	require.Equal(t, "[REDACTED] KEEP SECRET\f[REDACTED] SECOND PAGE\f", string(expectedTexts[1]))
 	fresh := t.TempDir()
 	t.Setenv("DOCBANK_HOME", fresh)
-	stop = startServe(t)
-	waitForDaemon(t, fresh)
+	stop = daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, fresh)
 
 	out = mustCLI(t, "package", "preflight", root, "--profile", "dat-concordance-v1", "--page-map-profile", "opt-standard-v1", "--encoding", "utf-8", "--map", filepath.Join(root, "mapping.json"), "--json")
 	pre := decodeJSON[api.PackagePreflight](t, out)
 	require.False(t, pre.Blocking, out)
 	require.Equal(t, 2, pre.Records)
 	job := cliJSON[api.PackageImportJob](t, "package", "import", pre.PreflightID, "--name", "recipient", "--index-supplied-text", "--json")
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	out = mustCLI(t, "package", "import", "status", job.OperationID, "--json")
 	require.NoError(t, json.Unmarshal([]byte(out), &job))
 	require.Equal(t, "complete", job.State, out)
 	members := cliJSON[api.PackageMemberPage](t, "package", "members", job.PackageID, "--json")
 	require.Len(t, members.Items, 2)
-	recipient := daemonClient(t)
+	recipient := daemonservertest.Client(t)
 	for i, member := range members.Items {
 		require.Equal(t, redactionPDFHash(expectedPDFs[i]), member.BlobSHA256)
 		roles := map[string]bool{}

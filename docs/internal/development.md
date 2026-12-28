@@ -22,11 +22,17 @@ lists the checks contributors must preserve.
 
 The root also holds project entry points, legal notices, module metadata, and
 configuration discovered there by development tools. Go code lives in
-packages under directories, never at the root. Keep the Go package tree flat:
-add new code to an existing owning package by default (packages with many files
-are normal and preferred), and create a new package only when an import cycle,
-binary/visibility boundary, heavy dependency boundary, or explicit public API
-requires one. Keep tests beside the package they exercise.
+packages under directories, never at the root. Put new code in the package that
+owns its area. Give an area its own package when it can be built and tested
+without the rest of the package it is in: Go compiles, tests, and lints a
+package as a whole, so an edit then repeats that work only for its own area.
+Keep the tree flat, with packages directly under `internal/`. Keep tests beside
+the package they exercise, and shared fixtures in a `<package>test` package.
+
+Lint reports a package with more than 30,000 lines of Go, tests included.
+Packages that were larger when the check arrived have a ceiling in
+`.golangci.yml`. Lower the ceiling when the package shrinks, delete it below
+30,000 lines, and never raise it.
 
 `make build` writes the local executable to ignored `bin/` (`bin/docbank.exe`
 on Windows). `make clean` removes those binaries and built frontend assets.
@@ -117,6 +123,9 @@ Debuggers need a source mapping for trimmed binaries:
 | `internal/home` | vault layout, privacy, and portable vault/tree locking | data operations |
 | `internal/config` | strict config parsing and security validation | runtime discovery |
 | `document/mistral` | Mistral OCR, capability evidence, unit limits, and the optional office render-to-PDF route | generic format detection, office conversion, or storage authority |
+| `internal/modelruntime` | rendition, embedding, and reranking providers built from the vault configuration, with their credentials and egress rules | CLI output, consent, or publication state |
+| `internal/localmodels` | setup of the text, photo, and face models on this machine, and the saved text model choice | provider construction |
+| `internal/daemonserver` | the running daemon: vault startup, background jobs, HTTP and MCP listeners, idle shutdown | Cobra commands, wire contract |
 | `cmd/docbank` | Cobra ergonomics and human output | store business logic |
 | `docbank` | lifecycle and bounded public operations for one exclusively owned embedded vault | standalone CLI paths or a second storage implementation |
 
@@ -144,7 +153,7 @@ and virtual usage. It consumes the shared utility and the bounded
 Markdown writer with explicit XML token handling. Existing Markdown input
 keeps its own token semantics. Provider libraries own no vault, consent, or
 publication state. See [local EPUB extraction][epub-local] for limits and the
-embedded and daemon routes. `cmd/docbank/rendition_runtime.go` selects the EPUB
+embedded and daemon routes. `internal/modelruntime/rendition.go` selects the EPUB
 provider using the existing generic profile limits and descriptor guard.
 Keep virtual-unit counting in `document/epub`. Daemon coverage uses the public
 planning, consent, retained-read, and lexical-search path with exact source
@@ -2077,7 +2086,9 @@ suppression rules. Inputs include current custodians and operator assertions.
 Preparing inputs in an audited vault does not create unaudited person authority.
 
 Preparation and publication use writer admission. Publication checks the person
-binding epoch, event generation and node revision before writing. Retained
+binding epoch, event generation, node revision and the version's assertion
+revisions before writing. A result that found the review queue full is read again
+once the queue has room. Retained
 generations are insert-only; edges, the current head, publication epoch and change
 events commit together. An identical replay keeps the existing publication, and
 input-only changes do not emit a processed event when the result is unchanged.
@@ -2597,7 +2608,7 @@ uses the internal import/export entry points described above.
 For PostgreSQL tests, start a disposable server, never an operator database:
 
 ```sh
-docker run --detach --rm --name docbank-pg-test \
+docker run --detach --rm --user postgres --name docbank-pg-test \
   --publish 127.0.0.1:15432:5432 \
   --tmpfs /pgdata --env PGDATA=/pgdata/data \
   --env POSTGRES_USER=docbank_test \
@@ -2879,7 +2890,7 @@ push to `main` runs it again. A merge group therefore runs only the Linux checks
 that catch integration breakage between separately green PRs:
 
 - `test` (`Linux tests`): the full Linux CGO Go test suite, Huma API contract
-  check, `go vet`, Unix installer syntax check, S3-compatible service tests,
+  check, Unix installer syntax check, S3-compatible service tests,
   SQLite schema-contract (`TestStorageSchemaVersionContract`) and
   released-schema upgrade tests, the embedded PostgreSQL migration-chain check
   (`TestEmbeddedMigrationChainValid`), and the embedded `modernc` restore check
@@ -2889,14 +2900,19 @@ that catch integration breakage between separately green PRs:
   packages that differ there and type checks the rest.
 - `frontend` (`Web application`): formatting, lint, type checks, kit-ui checks,
   screenshot checks, Vitest unit tests, and production build.
-- `report-export-browser` (`Browser reports and original exports`): Chromium
-  end-to-end checks against the built frontend and real daemon.
+- `report-export-browser` (`Browser ...`, two parts): Chromium end-to-end checks
+  against the built frontend and real daemon.
 - `docs` (`Public documentation`): strict docs build, bridge contract tests,
   and docs-site browser checks.
 - `released-schemas` (`Released storage schemas`): comparison of release-named
   schema fixtures with their tags.
 - `CI gate` (in `ci-pr.yml`): verifies CI success and preserves base schema
   records from the pull-request or merge-group base.
+
+Test jobs run `go vet`, and Windows also `go build`, only on pushes to `main`,
+where they fill the Go caches for every job. On pull requests and in merge
+groups, `lint` runs the same `govet` checks for Linux, Windows, and macOS, and
+`go test` reports code that does not compile.
 
 `release-commands` (`Released commands`) runs only on pull requests that change
 the README, public docs, the website, an install script, or the CI workflow.
@@ -2960,7 +2976,7 @@ The browser proofs still install Poppler, util-linux, and Chromium on their runn
 The GHCR package must be public so fork pull requests can reuse the image.
 
 Go jobs restore build and module caches through `.github/actions/go-cache-restore`
-by group: Linux CGO, Linux pure-Go, lint (with the golangci-lint analysis
+by group: Linux CGO, Linux pure-Go, Linux with the race detector (PostgreSQL jobs), macOS, lint (with the golangci-lint analysis
 cache), and each Windows architecture. Only `main` pushes save, once per group
 per day, from the job that builds the most of that group; pull requests restore
 without saving so they cannot evict `main`'s caches from the repository quota.

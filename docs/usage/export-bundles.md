@@ -303,10 +303,21 @@ make that page readable.
 All CLI calls and other API-key clients share two retained job slots. If no
 retained job slot is available, starting a new export returns
 `409 export_capacity` without creating a job. Reducing the export size does
-not free a slot. For a job ID you already know, check
-`docbank export status <job-id>`. Release only an unneeded finished job you
-own, or wait for an expired job to be cleaned up. Without explicit release,
-completed CLI and API jobs stay retained for 24 hours.
+not free a slot. Release only an unneeded finished job you own, or wait for an
+expired job to be cleaned up. Without explicit release, completed CLI and API
+jobs stay retained for 24 hours.
+
+To see the ID, state, and expiry of your jobs, call `GET /api/v1/exports/jobs`
+or list them:
+
+Not in the latest release yet
+
+```sh
+docbank export list
+```
+
+All API-key clients see the same list, so it can include a job that another
+client started. Jobs from web sessions aren't listed.
 
 The vault holds eight jobs across all callers. When all eight slots are taken, a
 new export from any caller deletes one finished browser job and its ZIP to make
@@ -500,9 +511,10 @@ An active or completed job also keeps its plan readable at
 deadline and fingerprint. That retention does not let you start new jobs after
 the admission deadline passes.
 
-While an export retains its data, destructive version pruning, permanent
-deletion, and purging selected retained derivatives fail with `export_retained`
-and return an expiry. Selected attachment publications stay protected until
+While an export retains its data, destructive version pruning and purging
+selected retained derivatives fail with `export_retained` and return an expiry.
+`trash empty` keeps the exported documents, counts them in `retained_roots`, and
+deletes the rest. Selected attachment publications stay protected until
 export cleanup releases their plan authority, while ordinary document
 replacement continues to work. Failed and canceled jobs release their
 protection during cleanup once their remaining admission and short

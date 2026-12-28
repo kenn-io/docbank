@@ -16,10 +16,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/mistral"
 	"go.kenn.io/docbank/document/mistral/mistraltest"
+	"go.kenn.io/docbank/internal/modelruntime"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 )
 
 func TestNewMistralProbeClientRequiresMistralRuntimeAndCredential(t *testing.T) {
-	cfg, _ := mistralOCRProcessingConfig(t)
+	cfg, _ := modelruntimetest.MistralOCRProcessingConfig(t)
 	t.Setenv("DOCBANK_TEST_MISTRAL_OCR_KEY", "synthetic-key")
 	_, client, configured, err := newMistralProbeClient(t.Context(), cfg, "documents")
 	require.NoError(t, err)
@@ -30,14 +32,14 @@ func TestNewMistralProbeClientRequiresMistralRuntimeAndCredential(t *testing.T) 
 	_, client, _, err = newMistralProbeClient(t.Context(), cfg, "documents")
 	require.ErrorContains(t, err, "credential environment variable is unavailable")
 	require.Nil(t, client)
-	cfg, _ = doclingDocumentProcessingConfig(t, "https://example.test")
+	cfg, _ = modelruntimetest.DoclingDocumentProcessingConfig(t, "https://example.test")
 	_, client, _, err = newMistralProbeClient(t.Context(), cfg, "documents")
 	require.ErrorContains(t, err, "Mistral OCR")
 	require.Nil(t, client)
 }
 
 func TestRunMistralProbePublishesManifestWithoutReplacingExistingFile(t *testing.T) {
-	cfg, _ := mistralOCRProcessingConfig(t)
+	cfg, _ := modelruntimetest.MistralOCRProcessingConfig(t)
 	configured := cfg.RenditionProfiles["documents"]
 	policy, err := configured.MistralPolicy()
 	require.NoError(t, err)
@@ -69,7 +71,7 @@ func TestRunMistralProbePublishesManifestWithoutReplacingExistingFile(t *testing
 	require.Len(t, fingerprints, 2)
 	configured.DescriptorFingerprint, configured.DisclosureFingerprint = fingerprints[0][2], fingerprints[1][2]
 	cfg.RenditionProfiles["documents"] = configured
-	providers, _, err := configureRenditionProviders(cfg)
+	providers, _, err := modelruntime.ConfigureRenditionProviders(cfg)
 	require.NoError(t, err)
 	require.Contains(t, providers, "documents")
 
@@ -102,7 +104,7 @@ func TestRunMistralProbePublishesManifestWithoutReplacingExistingFile(t *testing
 }
 
 func TestRunMistralProbeRemovesTemporaryFilesWhenCanceled(t *testing.T) {
-	cfg, _ := mistralOCRProcessingConfig(t)
+	cfg, _ := modelruntimetest.MistralOCRProcessingConfig(t)
 	configured := cfg.RenditionProfiles["documents"]
 	policy, err := configured.MistralPolicy()
 	require.NoError(t, err)

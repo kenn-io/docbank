@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/docbank/document/pagerender"
 	"go.kenn.io/docbank/document/redaction"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/mcp"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/processing"
@@ -52,8 +53,8 @@ func TestNativePDFPreparationCLI(t *testing.T) {
 	var cfg bytes.Buffer
 	require.NoError(t, toml.NewEncoder(&cfg).Encode(map[string]any{"page_runtime": profile}))
 	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), cfg.Bytes(), 0o600))
-	stop := startServe(t)
-	waitForDaemon(t, home)
+	stop := daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, home)
 	fixture := redactionFixture{font: "Helvetica", x: 72, y: 72, text: "SECRET KEEP SECRET",
 		mask: redaction.Box{X0: 9000, Y0: 7800, X1: 17000, Y1: 11000}, black: image.Rect(280, 240, 505, 325),
 		retained: []image.Rectangle{image.Rect(515, 240, 655, 325), image.Rect(660, 240, 875, 325)}}

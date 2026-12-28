@@ -375,7 +375,7 @@ func PurgeDerivatives(
 		}
 		report.CatalogCommitted = true
 		physical, err := collectExactUnreachableBlobs(
-			ctx, metadata, blobs, purged.PhysicalDerivativeBlobsPendingGC)
+			ctx, metadata, blobs, purged.PhysicalDerivativeBlobsPendingGC, !request.Operator)
 		physical.ReclaimedFiles += report.Physical.ReclaimedFiles
 		report.Physical = physical
 		if err != nil {
@@ -383,7 +383,7 @@ func PurgeDerivatives(
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil || request.Operator {
 		return report, err
 	}
 	packIDs := report.Physical.retiredPackIDs
@@ -477,8 +477,11 @@ func forcedDerivativeRepackUsage(usage packstore.PackUsage) packstore.PackUsage 
 	return usage
 }
 
+// collectExactUnreachableBlobs removes the given blobs if nothing uses them.
+// With erasePacks it also schedules their packs for rewriting; otherwise packed
+// bytes stay dead until an ordinary repack.
 func collectExactUnreachableBlobs(
-	ctx context.Context, metadata *store.Store, blobs *blob.Store, hashes []string,
+	ctx context.Context, metadata *store.Store, blobs *blob.Store, hashes []string, erasePacks bool,
 ) (GCReport, error) {
 	report := GCReport{}
 	if len(hashes) == 0 {
@@ -530,8 +533,10 @@ func collectExactUnreachableBlobs(
 		if err := validateUnreachableLooseLocations(blobs, primary.ID, resolution); err != nil {
 			return report, err
 		}
-		if err := validateUnreachablePackLocations(primary.ID, resolution); err != nil {
-			return report, err
+		if erasePacks {
+			if err := validateUnreachablePackLocations(primary.ID, resolution); err != nil {
+				return report, err
+			}
 		}
 		for _, location := range resolution.Candidates {
 			if location.Loose != nil {
@@ -540,7 +545,7 @@ func collectExactUnreachableBlobs(
 					Encoding: location.Loose.Encoding,
 				})
 			}
-			if location.Pack != nil {
+			if location.Pack != nil && erasePacks {
 				packRetirements = append(packRetirements, store.GCPackRetirement{
 					StoreID: string(location.StoreID), PackID: location.Pack.PackID,
 				})

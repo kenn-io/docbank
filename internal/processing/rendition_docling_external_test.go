@@ -28,6 +28,8 @@ type doclingServer struct {
 	accepted       time.Time
 	busy           bool               // the next upload is refused
 	asr            bool               // results are timed transcripts
+	rejectPoll     bool               // the polling key is invalid
+	failed         bool               // the first accepted task failed
 	forgotten      bool               // task routes answer 404
 	finished       bool               // the task succeeded and has a result
 	stop           context.CancelFunc // stops the daemon at the next poll
@@ -57,6 +59,10 @@ func (server *doclingServer) RoundTrip(request *http.Request) (*http.Response, e
 		server.polls++
 		done := server.finished || task != "task-1"
 		switch {
+		case server.rejectPoll:
+			status = http.StatusUnauthorized
+		case server.failed && task == "task-1":
+			state = "failure"
 		case server.forgotten:
 			status = http.StatusNotFound
 		case done && server.asr && strings.HasPrefix(request.URL.Path, "/v1/result/"):
@@ -377,6 +383,30 @@ func TestRemovedDoclingProfileDoesNotHoldRecordings(t *testing.T) {
 		require.NoError(t, <-second)
 		cancel()
 	})
+}
+
+func TestBuildRetriesFailedDoclingTaskWithNewUpload(t *testing.T) {
+	t.Parallel()
+	for _, rejectPoll := range []bool{false, true} {
+		t.Run("rejected key="+strconv.FormatBool(rejectPoll), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				server := &doclingServer{failed: true, rejectPoll: rejectPoll}
+				_, _, build := processing.TwoFileLocalText(t, doclingClient(t, server, docling.Profile{}))
+				var failure *store.RenditionJobFailedError
+				require.ErrorAs(t, build(t.Context()), &failure)
+				if rejectPoll {
+					require.Equal(t, store.RenditionFailureProviderAuthentication, failure.Code)
+				} else {
+					require.Equal(t, store.RenditionFailureTerminal, failure.Code)
+				}
+				require.Equal(t, 1, server.uploads)
+				require.Equal(t, 1, server.polls)
+				server.rejectPoll = false
+				require.NoError(t, build(t.Context()))
+				require.Equal(t, 2, server.uploads)
+			})
+		})
+	}
 }
 
 func TestRenditionWorkerReuploadsForgottenDoclingTaskWithinLimit(t *testing.T) {

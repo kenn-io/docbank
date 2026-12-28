@@ -206,7 +206,7 @@ func checkDocumentPeopleSkipsCandidateForControlCharacterAlias(t *testing.T, new
 				Edges: []document.DocumentPersonEdgeV1{}},
 			Resolution:   DocumentPeopleResolution{UnresolvedActors: 1},
 			InputsSHA256: fakeSHA256(raw), ResolverFingerprint: document.PersonResolverFingerprint(),
-			NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
+			NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
 		})
 		require.Equal(t, documentPeopleStatePublished, head.State)
 		targets, err := s.MissingDocumentPeopleTargetsAfter(t.Context(), document.PersonResolverFingerprint(), "", 10)
@@ -320,7 +320,7 @@ func checkDocumentPeopleDerivationDoesNotMutateAuditedAuthority(t *testing.T, ne
 		},
 		Resolution:   DocumentPeopleResolution{UnresolvedActors: 1},
 		InputsSHA256: fakeSHA256(raw), ResolverFingerprint: document.PersonResolverFingerprint(),
-		NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
+		NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
 	}
 	head := mustPublishPeople(t, s, publication)
 	require.Equal(t, documentPeopleStatePublished, head.State)
@@ -436,7 +436,13 @@ func checkPublishDocumentPeopleRejectsChangedInputsBeforeWriting(t *testing.T, n
 	}{
 		{"binding epoch", func(t *testing.T, s *Store, _ DocumentPeopleInputs) {
 			t.Helper()
-			mustPerson(t, s, "Another person", "operator")
+			person := mustPerson(t, s, "Another person", "operator")
+			mustRetirePerson(t, s, person.PersonID, person.Revision)
+		}},
+		{"document assertion", func(t *testing.T, s *Store, input DocumentPeopleInputs) {
+			t.Helper()
+			person := mustPerson(t, s, "Another person", "operator")
+			mustAssertPerson(t, s, PersonDocumentAssertion{ContentVersionID: input.ContentVersionID, PersonID: person.PersonID, Role: "author", Action: "assert", Revision: 1})
 		}},
 		{"event generation", func(t *testing.T, s *Store, input DocumentPeopleInputs) {
 			t.Helper()
@@ -767,11 +773,119 @@ func documentPeoplePublicationForInput(t *testing.T, input DocumentPeopleInputs)
 				Confidence: "exact_identifier", Basis: "identifier_match", RawLabel: claim.DisplayName,
 				ClaimCount: 1, FirstAxisKey: claim.AxisKey, LastAxisKey: claim.AxisKey}}},
 		InputsSHA256: sum, ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID,
-		BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
+		BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
 	}
 }
 
 func fakeSHA256(raw []byte) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
+}
+
+// checkPersonEditsKeepOtherDocumentsCurrent requires each edit to leave stale only the
+// documents whose people it can change.
+func checkPersonEditsKeepOtherDocumentsCurrent(t *testing.T, newStore func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s := newStore(t)
+	ctx := t.Context()
+	photo, face := faceForDecisionTest(t, s, "")
+	letter := seedDocumentPeopleEvent(t, s, "letter.txt", "d5", nil, DocumentEventsDeriverFingerprint)
+	target := requireDocumentEventTarget(t, s, photo.CurrentVersionID)
+	record := documentEventRecord(t, s.VaultID(), photo.CurrentVersionID, "f1")
+	record.DocumentKind = DocumentEventKindForMIMEType(target.MIMEType)
+	_, err := s.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint,
+		requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
+	require.NoError(t, err)
+	stale := func() []string {
+		t.Helper()
+		targets, err := s.MissingDocumentPeopleTargetsAfter(ctx, document.PersonResolverFingerprint(), "", 10)
+		require.NoError(t, err)
+		names := []string{}
+		for _, target := range targets {
+			names = append(names, map[string]string{photo.CurrentVersionID: "photo", letter.ID: "letter"}[target.ContentVersionID])
+		}
+		return names
+	}
+	// Both documents name the same author, who gets a person record on first publication.
+	author := mustPeopleInputs(t, s, letter.ID).Bindings["email:ada@example.test"][0]
+	friend := mustPerson(t, s, "Grace", "operator")
+	for _, edit := range []struct {
+		name string
+		do   func()
+		want []string
+	}{
+		{"create a person", func() { mustPerson(t, s, "Lin", "operator") }, []string{}},
+		{"rename a linked person", func() {
+			_, err := s.UpdatePerson(ctx, author.PersonID, author.Revision, "Ada Lovelace")
+			require.NoError(t, err)
+		}, []string{}},
+		{"tag a person in a photo", func() { mustMarkPerson(t, s, photo.CurrentVersionID, friend.PersonID, "") }, []string{"photo"}},
+		{"name a face", func() { decideFaceForTest(t, s, photo, face.FaceID, friend.PersonID, "name") }, []string{"photo"}},
+		{"assign a person to a document", func() {
+			mustAssertPerson(t, s, PersonDocumentAssertion{ContentVersionID: letter.ID, PersonID: friend.PersonID, Role: "recipient", Action: "assert", Revision: 1})
+		}, []string{"letter"}},
+		{"add an email address", func() {
+			mustAddIdentity(t, s, friend.PersonID, mustPersonByID(t, s, friend.PersonID).Revision, PersonIdentity{Kind: "email", ValueDisplay: "grace@example.test",
+				Origin: "operator", EvidenceKind: "operator_assertion", EvidenceID: "address", Confidence: "operator_asserted"})
+		}, []string{"letter", "photo"}},
+	} {
+		for _, id := range []string{photo.CurrentVersionID, letter.ID} {
+			mustPublishPeople(t, s, documentPeoplePublicationForInput(t, mustPeopleInputs(t, s, id)))
+		}
+		require.Empty(t, stale(), edit.name)
+		edit.do()
+		require.ElementsMatch(t, edit.want, stale(), edit.name)
+	}
+}
+
+// checkFaceDecisionGivesQueueSpaceToWaitingDocument covers a document whose name match found
+// the review queue full: deciding a face suggestion must let it in, and nothing else reprocess.
+func checkFaceDecisionGivesQueueSpaceToWaitingDocument(t *testing.T, newStore func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	for _, path := range []string{"suggestion", "face"} {
+		t.Run(path, func(t *testing.T) { checkQueueSpaceAfterFaceDecision(t, newStore(t), path == "suggestion") })
+	}
+}
+
+func checkQueueSpaceAfterFaceDecision(t *testing.T, s *Store, bySuggestion bool) {
+	t.Helper()
+	ctx := t.Context()
+	faces := faceCandidatePair(t, s)
+	group, err := NewFaceCandidate(faces.faces[:1], "", "")
+	require.NoError(t, err)
+	suggestion := openCandidateForTest(t, s, group)
+	s.SetMaxOpenPersonCandidatesForTest(1)
+	letter := seedDocumentPeopleEvent(t, s, "letter.txt", "d5", nil, DocumentEventsDeriverFingerprint)
+	waiting := seedDocumentPeopleEvent(t, s, "waiting.txt", "d6", []document.DocumentEventActorV1{{
+		Role: "author", ActorKey: "name_alias:lin", DisplayName: "Lin", Claim: "Lin",
+	}}, DocumentEventsDeriverFingerprint)
+	mustPublishPeople(t, s, documentPeoplePublicationForInput(t, mustPeopleInputs(t, s, letter.ID)))
+	input := mustPeopleInputs(t, s, waiting.ID)
+	require.EqualValues(t, 1, input.CandidateOverflow)
+	digest, err := input.Digest()
+	require.NoError(t, err)
+	publication := DocumentPeoplePublication{
+		People: document.DocumentPeopleV1{ContractVersion: document.PersonContractV1, ContentVersionID: waiting.ID,
+			EventGenerationID: input.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{}},
+		Resolution:   DocumentPeopleResolution{UnresolvedActors: 1, CandidateOverflow: input.CandidateOverflow},
+		InputsSHA256: digest, ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID,
+		NodeRevision: input.NodeRevision, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions,
+	}
+	mustPublishPeople(t, s, publication)
+
+	if bySuggestion {
+		mustDecideCandidate(t, s, CandidateDecision{CandidateID: suggestion.CandidateID, ExpectedRevision: suggestion.Revision,
+			Action: "new_person", DisplayName: "Grace"})
+	} else {
+		mustDecideFace(t, s, faces.node.CurrentVersionID, PhotoFaceDecisionRequest{FaceID: faces.first.FaceID, PersonName: "Grace", Action: "name", Revision: faces.first.Revision})
+	}
+	targets, err := s.MissingDocumentPeopleTargetsAfter(ctx, document.PersonResolverFingerprint(), "", 10)
+	require.NoError(t, err)
+	require.Len(t, targets, 1)
+	require.Equal(t, waiting.ID, targets[0].ContentVersionID)
+	_, err = s.PublishDocumentPeople(ctx, publication)
+	require.ErrorIs(t, err, ErrPeopleInputsChanged, "a result read while the queue was full must be read again")
+	require.Zero(t, mustPeopleInputs(t, s, waiting.ID).CandidateOverflow)
 }

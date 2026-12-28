@@ -18,8 +18,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonserver"
+	"go.kenn.io/docbank/internal/daemonservertest"
+	"go.kenn.io/docbank/internal/packagetest"
 	"go.kenn.io/docbank/internal/query"
 )
 
@@ -66,7 +70,7 @@ func TestExportPreflightDoesNotContactDaemon(t *testing.T) {
 func TestExportCLIHistoricalVersionsAndExplicitRelease(t *testing.T) {
 	waitCLIExport := func(t *testing.T, id string) {
 		t.Helper()
-		settleDaemon(t)
+		daemonservertest.Settle(t)
 		out, err := runCLI(t, "export", "status", id, "--json")
 		require.NoError(t, err)
 		var job bundle.Job
@@ -140,7 +144,16 @@ func TestExportCLIHistoricalVersionsAndExplicitRelease(t *testing.T) {
 	_, err = start(third)
 	require.ErrorContains(t, err, "export_capacity")
 	hint := commandErrorHint(exportStartCmd, err, commandExitCode(err, true), true)
-	require.Contains(t, hint, "docbank export status <job-id>")
+	require.Contains(t, hint, "docbank export list")
+	listed, err := runCLI(t, "export", "list", "--json")
+	require.NoError(t, err)
+	var jobs api.ExportJobList
+	require.NoError(t, json.Unmarshal([]byte(listed), &jobs))
+	require.Len(t, jobs.Items, 2)
+	require.Equal(t, []string{first, second}, []string{jobs.Items[0].ID, jobs.Items[1].ID})
+	listed, err = runCLI(t, "export", "list")
+	require.NoError(t, err)
+	require.Contains(t, listed, first+"  completed")
 	require.Contains(t, hint, "docbank export release <job-id>")
 	require.NotContains(t, hint, "daemon status")
 	_, err = start(first)
@@ -193,13 +206,13 @@ func TestExportCLIHistoricalVersionsAndExplicitRelease(t *testing.T) {
 // DOCBANK_HOME has received has returned from its handler.
 func waitDaemonRequestsDone(t *testing.T) {
 	t.Helper()
-	value, _ := testDaemons.Load(os.Getenv("DOCBANK_HOME"))
-	daemon, ok := value.(serveReady)
+	value, _ := daemonservertest.TestDaemons.Load(os.Getenv("DOCBANK_HOME"))
+	daemon, ok := value.(daemonserver.Ready)
 	require.True(t, ok, "no in-process daemon serves DOCBANK_HOME")
 	// The timeout is a safety net for a hung handler; the wait never needs it.
-	ctx, cancel := context.WithTimeout(t.Context(), daemonStartTimeout)
+	ctx, cancel := context.WithTimeout(t.Context(), packagetest.DaemonStartTimeout)
 	defer cancel()
-	require.NoError(t, daemon.tracker.WaitQuiet(ctx))
+	require.NoError(t, daemon.Tracker.WaitQuiet(ctx))
 }
 
 func releaseCLIExport(t *testing.T, id string) string {

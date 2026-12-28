@@ -86,6 +86,61 @@ func TestPhotoSearchCacheSurvivesExportProgress(t *testing.T) {
 	}
 }
 
+func TestPhotoSearchCacheSurvivesPeopleUpdates(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	albumAsset(t, s, "harbor.jpg")
+	linked := seedDocumentPeopleEvent(t, s, "letter.txt", "d5", nil)
+	unlinked := seedDocumentPeopleEvent(t, s, "note.txt", "d6", nil)
+	// The first publication gives the letter's author a person record.
+	mustPublishPeople(t, s, documentPeoplePublicationForInput(t, mustPeopleInputs(t, s, linked.ID)))
+	withoutPeople := documentPeoplePublicationForInput(t, mustPeopleInputs(t, s, unlinked.ID))
+	withoutPeople.People.Edges = []document.DocumentPersonEdgeV1{}
+	mustPublishPeople(t, s, withoutPeople)
+	execStorageTx(t, s, `UPDATE document_people_state SET binding_epoch=binding_epoch+1`)
+
+	// Adding a person clears saved results, so Grace must exist before the first
+	// search for the tag at the end to be what clears them.
+	grace := mustPerson(t, s, "Grace", "operator")
+	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"syntax":"simple","text":"harbor"}`)}
+	want := mustBrowse(t, s, request, nil)
+	require.Len(t, want.Items, 1)
+	searches := 0
+	recordPhotoFTSSearches(t, s, &searches)
+	events := watchPhotoChanges(t, s)
+
+	withoutPeople = documentPeoplePublicationForInput(t, mustPeopleInputs(t, s, unlinked.ID))
+	withoutPeople.People.Edges = []document.DocumentPersonEdgeV1{}
+	mustPublishPeople(t, s, withoutPeople)
+	require.Empty(t, events, "a document that links to nobody changes no open view")
+	mustPublishPeople(t, s, documentPeoplePublicationForInput(t, mustPeopleInputs(t, s, linked.ID)))
+	requirePhotoSignal(t, events, "the People view lists people by their document links")
+	require.Equal(t, want, mustBrowse(t, s, request, nil))
+	require.Zero(t, searches, "people updates must not repeat the search")
+
+	saving, release := make(chan struct{}), make(chan struct{})
+	s.photoSearchTest = &photoSearchTestHooks{beforeCommitHook: func() { close(saving); <-release }}
+	saved := make(chan error, 1)
+	go func() {
+		saved <- s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(t.Context(), `UPDATE document_people_state SET binding_epoch=binding_epoch+1`)
+			return err
+		})
+	}()
+	<-saving
+	page, err := s.ListPhotoAssets(t.Context(), request, nil)
+	close(release)
+	require.NoError(t, <-saved)
+	s.photoSearchTest = nil
+	require.NoError(t, err)
+	require.Equal(t, want, page)
+	require.Zero(t, searches, "a people update being saved must not repeat the search")
+
+	mustMarkPerson(t, s, want.Items[0].ContentVersionID, grace.PersonID, "")
+	mustBrowse(t, s, request, nil)
+	require.NotZero(t, searches, "a person tag can change which photos match")
+}
+
 func recordPhotoFTSSearches(t *testing.T, s *Store, count *int) {
 	t.Helper()
 	recordPhotoStatements(t, s, func(statement string) {

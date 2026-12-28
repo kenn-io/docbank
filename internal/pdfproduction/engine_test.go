@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"image"
+	"os"
+	"os/exec"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
@@ -97,10 +99,19 @@ func TestRSSAdmissionFreesMemoryBeforeRefusing(t *testing.T) {
 // against the next job. macOS keeps returned pages in resident_size, so a
 // worker that read that value refused every job after one large page.
 func TestRSSAdmissionIgnoresMemoryReturnedToOS(t *testing.T) {
-	// Memory an earlier test in the process freed stays resident until the
-	// runtime returns it, and new allocations would reuse it without growing
-	// the reading.
-	debug.FreeOSMemory()
+	// Memory that earlier tests used can return to the OS at any time and change
+	// the readings, so measure in a process that runs only this test.
+	const ownProcess = "DOCBANK_TEST_RSS_OWN_PROCESS"
+	if os.Getenv(ownProcess) == "" {
+		executable, err := os.Executable()
+		require.NoError(t, err)
+		command := exec.CommandContext(t.Context(), executable, "-test.run=^"+t.Name()+"$", "-test.v")
+		command.Env = append(os.Environ(), ownProcess+"=1")
+		output, err := command.CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		require.Contains(t, string(output), "--- PASS: "+t.Name())
+		return
+	}
 	baseline, err := readProcessRSS(t.Context())
 	require.NoError(t, err)
 	const garbage = 256 << 20

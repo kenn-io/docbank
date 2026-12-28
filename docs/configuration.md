@@ -37,6 +37,9 @@ All data defaults to `~/.docbank/`. To use another location, set the
 export DOCBANK_HOME=/Volumes/Archive/docbank
 ```
 
+On macOS, a vault cannot be on a drive formatted as exFAT. Use a drive formatted
+as APFS or Mac OS Extended.
+
 After you select a vault, run `docbank vault info` to inspect its canonical path
 and vault ID. This is useful when one machine holds several independent Docbank
 archives:
@@ -1025,7 +1028,10 @@ provenance can be mapped. Its description or classification stays an omission.
 
 Other formats use bounded Markdown with explicitly degraded provenance. The
 existing upload authorization, sanitization, publication, and lexical indexing
-checks still apply, and original bytes remain unchanged. After you change the
+checks still apply, and original bytes remain unchanged. A document whose text is
+longer than the processing profile's `max_document_chars` fails with
+`document_chars_exceeded`; the job reports both character counts. Raise the
+limit, restart Docbank, and build again. After you change the
 descriptor, queued work fails with `stale_authority`; plan and grant consent
 for the changed profile before retrying.
 
@@ -1096,8 +1102,8 @@ daemon pins `standard` retention, `default-opt-out` training, the EU region,
 `max_units` accepts 3 to 5,000, subject to manifest authority, while document
 and response limits are 500 MiB and 512 MiB.
 
-The probe prints both fingerprints, and startup reports the expected
-`descriptor_fingerprint` if it drifts. You can also compute
+The probe prints both fingerprints, and startup reports the expected values if
+they drift. You can also compute
 `disclosure_fingerprint` with the
 [Python disclosure command](#supplied-audio-transcription) or Go's
 `mistral.DisclosureFingerprint`. After a model re-pin, re-probe and recompute
@@ -1160,7 +1166,7 @@ consent_fingerprint = "777777777777777777777777777777777777777777777777777777777
 lexical_segmenter_fingerprint = "8888888888888888888888888888888888888888888888888888888888888888"
 normalizer_fingerprint = "9999999999999999999999999999999999999999999999999999999999999999"
 sanitizer_fingerprint = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-max_document_chars = 100000
+max_document_chars = 4000000
 max_segment_runes = 2000
 max_unit_runes = 100000
 retain_provider_markdown = true
@@ -1199,11 +1205,15 @@ and
 [ALAC/M4A](https://github.com/kenn-io/docbank/blob/main/document/docling/testdata/asr-m4a-alac-qualification.json)
 speech.
 
-The adapter requests `from_formats=audio`, JSON output, and in-body results; it
-accepts only timed tracks in document schema 1.10.0. It does not select or claim
+The adapter requests `from_formats=audio`, JSON output, and in-body results. It
+accepts only timed tracks in document schema 1.10.0, 1.11.0, 1.12.0, or 1.13.0,
+and refuses cues without times or with no duration. Accepting a newer schema
+leaves profile fingerprints and consent unchanged. It does not select or claim
 a particular model. The M4A path inspects audio-only AAC/ALAC containers.
 Transcript artifacts from a v2 profile omit `provider_version` because the
-response does not identify the deployment's installed version.
+response does not identify the deployment's installed version. A v1 profile also
+omits it for schema 1.11.0 or later, which the qualified 1.32.0 release does not
+return.
 
 Use `adapter_contract = "docbank-docling-asr/v3"` to add original MP4 video
 with an AAC or ALAC sound track. This contract also accepts every v2 audio
@@ -1312,6 +1322,18 @@ or language. Without it, normalized evidence remains readable but
 consumers require that artifact identity. A runtime with no selecting profile
 remains staged and cannot execute.
 
+A transcript longer than `max_transcript_chars` fails with
+`document_chars_exceeded`. To raise the limit:
+
+1. Raise `max_transcript_chars`, and `max_document_chars` if the transcript is
+   longer than that too.
+2. Run `docbank daemon restart`. It fails, names the rendition profile, and
+   prints its new `descriptor_fingerprint` and `disclosure_fingerprint`.
+3. Copy both into that profile and run `docbank daemon restart` again. Each
+   restart names one profile, so if you raised the limit on several, repeat
+   until the daemon starts.
+4. Plan the recording again, grant consent, and transcribe it.
+
 After a restart, queued work whose descriptor is no longer configured fails
 with `stale_authority`. Plan the work and grant consent for the changed profile
 before retrying it.
@@ -1322,8 +1344,8 @@ changes; the daemon rejects a mismatched binding before starting provider work.
 To find the descriptor fingerprint, set `descriptor_id` to `docling.serve-v1`
 and use 64 zeroes as a placeholder `descriptor_fingerprint`. Configure a
 selecting processing profile and start the daemon. Startup reports the expected
-fingerprint; copy it into the rendition profile before calculating the
-disclosure fingerprint below. Go applications can call
+descriptor and disclosure fingerprints; copy both into the rendition profile.
+Go applications can call
 `docling.ASRDisclosureFingerprint` for v1,
 `docling.ASRM4ADisclosureFingerprint` for v2,
 `docling.ASRVideoDisclosureFingerprint` for v3, or

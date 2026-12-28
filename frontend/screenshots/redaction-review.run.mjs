@@ -15,6 +15,18 @@ const scratch = await mkdtemp(path.join(tmpdir(), "docbank-redaction-browser-bui
 let keepScratch = false;
 const failures = [];
 
+// CI runs each part in its own job. Without an argument, one run covers them all.
+const parts = {
+  reader: { specs: ["document-reader", "redaction-numbered"], cases: 7 },
+  review: { specs: ["redaction-review"], cases: 2 },
+  text: { specs: ["redaction-text"], cases: 1 },
+};
+const [part] = process.argv.slice(2);
+assert.ok(part === undefined || part in parts, `Unknown part ${part}`);
+const selected = part === undefined ? Object.values(parts) : [parts[part]];
+const specs = selected.flatMap((entry) => entry.specs);
+const cases = selected.reduce((total, entry) => total + entry.cases, 0);
+
 function run(command, args, env, timeout, mode) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
@@ -55,14 +67,16 @@ async function stopAbandonedDaemon(binary, workspace, env) {
 }
 
 try {
-  console.log("Checking the web launch file after a daemon restart");
-  await run(
-    "make",
-    ["test", "TEST_PACKAGES=./cmd/docbank", "TEST_RUN=^TestRestartOpenWebOpensLaunchFile$"],
-    { ...process.env, CGO_ENABLED: "1", DOCBANK_TELEMETRY_ENABLED: "0" },
-    600_000,
-    "restart",
-  );
+  if (part === undefined || part === "text") {
+    console.log("Checking the web launch file after a daemon restart");
+    await run(
+      "make",
+      ["test", "TEST_PACKAGES=./cmd/docbank", "TEST_RUN=^TestRestartOpenWebOpensLaunchFile$"],
+      { ...process.env, CGO_ENABLED: "1", DOCBANK_TELEMETRY_ENABLED: "0" },
+      600_000,
+      "restart",
+    );
+  }
 
   async function runMode(mode, cgo) {
     const binary = path.join(scratch, `docbank-${mode}`);
@@ -118,10 +132,7 @@ try {
         [
           "frontend/node_modules/@playwright/test/cli.js",
           "test",
-          "redaction-review.screenshot.ts",
-          "redaction-text.screenshot.ts",
-          "redaction-numbered.screenshot.ts",
-          "document-reader.screenshot.ts",
+          ...specs.map((spec) => `${spec}.screenshot.ts`),
           "--config",
           "frontend/screenshots/playwright.config.ts",
           "--project",
@@ -140,21 +151,24 @@ try {
       );
       const result = JSON.parse(await readFile(report, "utf8"));
       assert.equal(result.errors.length, 0, `${mode} runner errors`);
-      const specs = (suites) =>
-        suites.flatMap((suite) => [...(suite.specs ?? []), ...specs(suite.suites ?? [])]);
-      const recipient = specs(result.suites).filter(
-        (spec) =>
-          spec.title === "downloads recipient ZIPs for completed reviews and imports their numbers",
-      );
-      assert.equal(recipient.length, 1, `${mode} must include recipient handoff`);
-      assert.equal(recipient[0].ok, true, `${mode} recipient handoff must pass`);
+      if (specs.includes("redaction-numbered")) {
+        const results = (suites) =>
+          suites.flatMap((suite) => [...(suite.specs ?? []), ...results(suite.suites ?? [])]);
+        const recipient = results(result.suites).filter(
+          (spec) =>
+            spec.title ===
+            "downloads recipient ZIPs for completed reviews and imports their numbers",
+        );
+        assert.equal(recipient.length, 1, `${mode} must include recipient handoff`);
+        assert.equal(recipient[0].ok, true, `${mode} recipient handoff must pass`);
+      }
       const { expected, unexpected, flaky, skipped } = result.stats;
       assert.deepEqual(
         { expected, unexpected, flaky, skipped },
-        { expected: 10, unexpected: 0, flaky: 0, skipped: 0 },
-        `${mode} must execute ten passing cases`,
+        { expected: cases, unexpected: 0, flaky: 0, skipped: 0 },
+        `${mode} must execute ${cases} passing cases`,
       );
-      console.log(`${mode}: executed=10 passed=10 skipped=0 failed=0`);
+      console.log(`${mode}: executed=${cases} passed=${cases} skipped=0 failed=0`);
     } catch (error) {
       failures.push(mode);
       keepScratch = true;

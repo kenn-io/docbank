@@ -55,22 +55,18 @@ func checkPersonIdentityAuthorityAndSharedContactPoints(t *testing.T, newStore f
 	require.Empty(t, identities)
 }
 
-func checkPersonMutationsAdvanceBindingEpoch(t *testing.T, newStore func(*testing.T) *Store) {
+func checkRetiringAPersonAdvancesBindingEpoch(t *testing.T, newStore func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
 	s := newStore(t)
-	ctx := t.Context()
 	person := mustPerson(t, s, "Ada", "operator")
-	var before int64
+	var before, after int64
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&before))
-	person, err := s.UpdatePerson(ctx, person.PersonID, person.Revision, "Ada L.")
-	require.NoError(t, err)
-	var after int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&after))
-	require.Equal(t, before+1, after)
 	retired := mustRetirePerson(t, s, person.PersonID, person.Revision)
 	require.Equal(t, "retired", retired.State)
-	_, err = s.UpdatePerson(ctx, person.PersonID, retired.Revision, "No")
+	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&after))
+	require.Equal(t, before+1, after)
+	_, err := s.UpdatePerson(t.Context(), person.PersonID, retired.Revision, "No")
 	require.ErrorIs(t, err, ErrPersonRetired)
 }
 

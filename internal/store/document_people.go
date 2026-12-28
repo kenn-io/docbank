@@ -68,12 +68,15 @@ type DocumentPeopleInputs struct {
 	NodeID            int64
 	NodeRevision      int64
 	BindingEpoch      int64
-	CandidateOverflow int64
-	Actors            []DocumentPeopleActor
-	Bindings          map[string][]Person
-	Custodians        []CustodianAssignment
-	Assertions        []PersonDocumentAssertion
-	Persons           map[string]Person
+	// AssertionRevisions sums the version's assertion revisions. Every assertion write raises it,
+	// so publication can tell that this version's assertions changed after they were read.
+	AssertionRevisions int64 `json:"-"`
+	CandidateOverflow  int64
+	Actors             []DocumentPeopleActor
+	Bindings           map[string][]Person
+	Custodians         []CustodianAssignment
+	Assertions         []PersonDocumentAssertion
+	Persons            map[string]Person
 }
 
 type DocumentPeopleResolution struct {
@@ -91,6 +94,7 @@ type DocumentPeoplePublication struct {
 	NodeID              int64
 	NodeRevision        int64
 	BindingEpoch        int64
+	AssertionRevisions  int64
 }
 
 type DocumentPeopleHead struct {
@@ -177,6 +181,9 @@ func (s *Store) loadDocumentPeopleInputsTx(ctx context.Context, tx *sql.Tx, inpu
 		return err
 	}
 	if err := tx.QueryRowContext(ctx, `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&input.BindingEpoch); err != nil {
+		return err
+	}
+	if input.AssertionRevisions, err = personAssertionRevisionsTx(ctx, tx, input.ContentVersionID); err != nil {
 		return err
 	}
 	if err := s.checkDocumentPeopleInputRowBoundsTx(ctx, tx, input.ContentVersionID); err != nil {
@@ -574,7 +581,7 @@ func (s *Store) publishDocumentPeopleTx(ctx context.Context, tx *sql.Tx, p Docum
 		state = documentPeopleStateUnavailable
 	}
 
-	if err := checkPeoplePublicationFence(ctx, tx, p); err != nil {
+	if err := s.checkPeoplePublicationFence(ctx, tx, p); err != nil {
 		return err
 	}
 	var storedChecksum string
@@ -629,7 +636,13 @@ func (s *Store) publishDocumentPeopleTx(ctx context.Context, tx *sql.Tx, p Docum
 	return nil
 }
 
-func checkPeoplePublicationFence(ctx context.Context, tx *sql.Tx, p DocumentPeoplePublication) error {
+func personAssertionRevisionsTx(ctx context.Context, tx *sql.Tx, versionID string) (int64, error) {
+	var revisions int64
+	err := tx.QueryRowContext(ctx, `SELECT CAST(COALESCE(SUM(revision),0) AS BIGINT) FROM person_document_assertions WHERE content_version_id=$1`, versionID).Scan(&revisions)
+	return revisions, err
+}
+
+func (s *Store) checkPeoplePublicationFence(ctx context.Context, tx *sql.Tx, p DocumentPeoplePublication) error {
 	var epoch, nodeRevision int64
 	var eventGeneration string
 	if err := tx.QueryRowContext(ctx, `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&epoch); err != nil {
@@ -642,6 +655,23 @@ func checkPeoplePublicationFence(ctx context.Context, tx *sql.Tx, p DocumentPeop
 	// Other node edits may conservatively rebuild this document, never the vault.
 	if epoch != p.BindingEpoch || eventGeneration != p.People.EventGenerationID || nodeRevision != p.NodeRevision {
 		return ErrPeopleInputsChanged
+	}
+	assertions, err := personAssertionRevisionsTx(ctx, tx, p.People.ContentVersionID)
+	if err != nil {
+		return err
+	}
+	if assertions != p.AssertionRevisions {
+		return ErrPeopleInputsChanged
+	}
+	if p.Resolution.CandidateOverflow > 0 {
+		// The review queue was full when this version was read. If it now has room, read it again.
+		_, full, err := s.openPersonCandidateCount(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !full {
+			return ErrPeopleInputsChanged
+		}
 	}
 	return nil
 }
@@ -702,8 +732,8 @@ func (s *Store) MarkDocumentPeopleFailed(ctx context.Context, input DocumentPeop
 		return errors.New("invalid document people failure reason")
 	}
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		p := DocumentPeoplePublication{People: document.DocumentPeopleV1{ContentVersionID: input.ContentVersionID, EventGenerationID: input.EventGenerationID}, NodeID: input.NodeID, NodeRevision: input.NodeRevision, BindingEpoch: input.BindingEpoch}
-		if err := checkPeoplePublicationFence(ctx, tx, p); err != nil {
+		p := DocumentPeoplePublication{People: document.DocumentPeopleV1{ContentVersionID: input.ContentVersionID, EventGenerationID: input.EventGenerationID}, NodeID: input.NodeID, NodeRevision: input.NodeRevision, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions}
+		if err := s.checkPeoplePublicationFence(ctx, tx, p); err != nil {
 			return err
 		}
 		raw, err := canonical.Marshal(input)

@@ -707,6 +707,7 @@ func TestPhotoImportDiscovery(t *testing.T) {
 	require.NoError(t, os.Mkdir(folder, 0o700))
 	hidden := filepath.Join(folder, "hidden.JPG")
 	require.NoError(t, os.WriteFile(hidden, []byte("photo"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "._capture.JPG"), []byte("macOS metadata"), 0o600))
 	linkTarget := filepath.Join(root, "linked.JPG")
 	require.NoError(t, os.WriteFile(linkTarget, []byte("linked"), 0o600))
 	link := filepath.Join(root, "descendant.JPG")
@@ -716,9 +717,9 @@ func TestPhotoImportDiscovery(t *testing.T) {
 	var report PhotoImportReport
 	candidates, unsupported, err := report.discoverPhotoCandidatesChecked(root, t.Context().Err)
 	require.NoError(t, err)
-	require.Len(t, candidates, 3)
-	assert.Equal(t, int64(2), unsupported, ".DS_Store and notes.txt are counted, not imported")
-	assert.ElementsMatch(t, []string{keep, linkTarget, hidden}, []string{candidates[0].Path, candidates[1].Path, candidates[2].Path})
+	require.Len(t, candidates, 2)
+	assert.Equal(t, int64(4), unsupported, "hidden files, the hidden folder and notes.txt are counted, not imported")
+	assert.ElementsMatch(t, []string{keep, linkTarget}, []string{candidates[0].Path, candidates[1].Path})
 
 	rootLink := filepath.Join(t.TempDir(), "camera-link")
 	if err := os.Symlink(root, rootLink); err != nil {
@@ -985,4 +986,101 @@ func checkPhotoImportRunnerCancelsAndResumes(t *testing.T, open ingesterFixtureF
 	require.NoError(t, err)
 	assert.Equal(t, store.StorageOperationCancelled, finished.State)
 	assert.Zero(t, finished.CompletedObjects)
+}
+
+func TestPhotoImportCaptureIdentityExtractorPaths(t *testing.T) {
+	t.Parallel()
+	ing := newTestIngester(t)
+	root := t.TempDir()
+	path := filepath.Join(root, "IMG_0001.JPG")
+	require.NoError(t, os.WriteFile(path, []byte("shot-1"), 0o600))
+
+	readerCalls, blobCalls := 0, 0
+	shot1ID := store.PhotoCaptureIdentity{
+		CaptureSortKey: "2025-01-10T09:00:00.000000000",
+		CameraMake:     "canon",
+		CameraModel:    "canon eos r5",
+	}
+	shot2ID := store.PhotoCaptureIdentity{
+		CaptureSortKey: "2025-02-15T14:30:00.000000000",
+		CameraMake:     "canon",
+		CameraModel:    "canon eos r5",
+	}
+	incomingID := shot1ID
+	var blobErr error
+	opts := PhotoImportOptions{
+		CaptureIdentity: PhotoCaptureIdentityExtractor{
+			Fingerprint: strings.Repeat("a", 64),
+			FromReader: func(_ context.Context, _ io.ReaderAt, _ int64) (store.PhotoCaptureIdentity, error) {
+				readerCalls++
+				return incomingID, nil
+			},
+			FromBlob: func(_ context.Context, _ store.SourceMetadataTarget) (store.PhotoCaptureIdentity, error) {
+				blobCalls++
+				if blobErr != nil {
+					return store.PhotoCaptureIdentity{}, blobErr
+				}
+				return shot1ID, nil
+			},
+		},
+	}
+
+	// Brand-new import and unchanged rerun do not invoke capture-identity extraction.
+	first, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), first.Receipt.Added)
+	assert.Zero(t, readerCalls)
+	assert.Zero(t, blobCalls)
+
+	rerun, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), rerun.Receipt.Skipped)
+	assert.Zero(t, readerCalls)
+	assert.Zero(t, blobCalls)
+	firstNode := nodeByName(t, ing, "/photos/IMG_0001.JPG")
+
+	// Changed bytes with matching capture identity become a new version of the existing photo.
+	require.NoError(t, os.WriteFile(path, []byte("shot-1-edited"), 0o600))
+	edited, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), edited.Receipt.Added)
+	assert.Equal(t, 1, readerCalls)
+	assert.Equal(t, 1, blobCalls)
+	editedNode := nodeByName(t, ing, "/photos/IMG_0001.JPG")
+	assert.Equal(t, firstNode.ID, editedNode.ID)
+	assert.NotEqual(t, firstNode.BlobHash, editedNode.BlobHash)
+
+	// If the current photo cannot be read, even bytes from its own history add a new photo instead of overwriting it.
+	blobErr = errors.New("prior blob temporarily offline")
+	require.NoError(t, os.WriteFile(path, []byte("shot-1"), 0o600))
+	offline, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), offline.Receipt.Added)
+	assert.Equal(t, editedNode.BlobHash, nodeByName(t, ing, "/photos/IMG_0001.JPG").BlobHash)
+	offlineNode := nodeByName(t, ing, "/photos/IMG_0001 (2).JPG")
+	assert.NotEqual(t, firstNode.ID, offlineNode.ID)
+
+	// Changed bytes with a different capture time add another distinct photo.
+	blobErr = nil
+	incomingID = shot2ID
+	require.NoError(t, os.WriteFile(path, []byte("shot-2"), 0o600))
+	reused, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), reused.Receipt.Added)
+	reusedNode := nodeByName(t, ing, "/photos/IMG_0001 (3).JPG")
+	assert.NotEqual(t, firstNode.ID, reusedNode.ID)
+	assert.NotEqual(t, offlineNode.ID, reusedNode.ID)
+
+	// Truncating the source file while capture identity is being read reports ErrSourceChanged (not Failed).
+	require.NoError(t, os.WriteFile(path, []byte("shot-3-before-truncate"), 0o600))
+	truncateOpts := opts
+	truncateOpts.CaptureIdentity.FromReader = func(_ context.Context, _ io.ReaderAt, _ int64) (store.PhotoCaptureIdentity, error) {
+		require.NoError(t, os.Truncate(path, 2))
+		return store.PhotoCaptureIdentity{}, io.ErrUnexpectedEOF
+	}
+	changed, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", truncateOpts)
+	require.NoError(t, err)
+	assert.Empty(t, changed.Errors)
+	assert.Zero(t, changed.Receipt.Failed)
+	assert.Equal(t, int64(1), changed.Receipt.Changed)
 }

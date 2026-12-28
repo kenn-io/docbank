@@ -14,11 +14,14 @@ import (
 )
 
 func TestInspectM4A(t *testing.T) {
-	for _, codec := range []string{"mp4a", "alac"} {
+	for codec, source := range map[string][]byte{
+		"mp4a": mediatest.M4A("mp4a"), "alac": mediatest.M4A("alac"),
+		"mp4a with sbtd": withSampleEntryBox(mediatest.M4A("mp4a"), mediatest.Box("sbtd", make([]byte, 4))),
+	} {
 		for _, brand := range []string{"M4A ", "isom", "mp42"} {
 			for _, mime := range []string{"audio/mp4", "audio/x-m4a"} {
 				t.Run(codec+brand+mime, func(t *testing.T) {
-					data := mediatest.M4A(codec)
+					data := bytes.Clone(source)
 					copy(data[8:12], brand)
 					policy := inspectionPolicy(data, "call.M4A", mime)
 					policy.MaxDurationMS = 1000
@@ -39,6 +42,19 @@ func TestInspectM4A(t *testing.T) {
 			}
 		}
 	}
+}
+
+// withSampleEntryBox appends a child box to the mp4a sample entry and grows
+// every enclosing box to match.
+func withSampleEntryBox(data, box []byte) []byte {
+	start := bytes.Index(data, []byte("mp4a")) - 4
+	end := start + int(binary.BigEndian.Uint32(data[start:]))
+	out := slices.Concat(data[:end], box, data[end:])
+	for _, kind := range []string{"moov", "trak", "mdia", "minf", "stbl", "stsd", "mp4a"} {
+		header := out[bytes.Index(out, []byte(kind))-4:]
+		binary.BigEndian.PutUint32(header, binary.BigEndian.Uint32(header)+uint32(len(box)))
+	}
+	return out
 }
 
 func TestInspectM4ARejectsUnsafeContainers(t *testing.T) {

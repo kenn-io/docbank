@@ -12,6 +12,7 @@
   import * as generated from "./generated/docbank.js";
   import type { DocbankRestart } from "./docbankRestart.svelte.js";
   import RestartDocbank from "./RestartDocbank.svelte";
+  import SkippedFiles from "./SkippedFiles.svelte";
   import SettingsBackups from "./SettingsBackups.svelte";
   import SettingsDefaults from "./SettingsDefaults.svelte";
   import { planPDFReader, applyPDFReader } from "./generated/docbank.js";
@@ -186,6 +187,9 @@
       {#if searchByMeaning.error}
         <p class="error" role="alert">{searchByMeaning.error}</p>
       {/if}
+      {#if searchByMeaning.skipped?.length}
+        <SkippedFiles files={searchByMeaning.skipped} />
+      {/if}
       {#if searchByMeaning.readError}
         <p class="error" role="alert">{searchByMeaning.readError}</p>
         <Button size="sm" onclick={() => onreadsearchbymeaning()}>Try again</Button>
@@ -217,6 +221,11 @@
 
   .row {
     justify-self: stretch;
+  }
+
+  /* Set the skipped files apart from the restart action below them. */
+  .meaning > :global(div[role="status"]:not(:last-child)) {
+    margin-bottom: var(--space-4);
   }
 
   /* The section title names the setting, so the row leads with its state. */
