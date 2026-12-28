@@ -2923,6 +2923,7 @@ it("reads a folder that was cut off again in the order picked", async () => {
     selectionNode(100 + index, name, "file", 1),
   );
   const largest = { ...selectionNode(200, "zlast.txt", "file", 1), size: 4096 };
+  let selectedName = "a.txt";
   const base = "/api/v1/nodes/1/children?limit=3&offset=0";
   fetchMock.mockImplementation(async (input, init) => {
     const url = String(input);
@@ -2932,7 +2933,8 @@ it("reads a folder that was cut off again in the order picked", async () => {
         : url === `${base}&sort=size&direction=desc`
           ? [largest, ...early.slice(1)]
           : undefined;
-    if (url === "/api/v1/nodes/100") return Response.json({ ...early[0], path: "/a.txt" });
+    if (url === "/api/v1/nodes/100")
+      return Response.json({ ...early[0], name: selectedName, path: `/${selectedName}` });
     if (!items) return original(input, init);
     const directory = selectionNode(1, "", "dir", undefined);
     return Response.json({ directory, items, total: 5, limit: 3, offset: 0 });
@@ -2944,17 +2946,21 @@ it("reads a folder that was cut off again in the order picked", async () => {
 
   expect(await screen.findByRole("cell", { name: "zlast.txt" })).toBeTruthy();
   // The selected a.txt isn't among the largest. It stays listed without hiding one that is.
-  const names = screen.getAllByRole("cell", { name: /^(a|b|c|zlast)\.txt$/ });
-  expect(names.map((cell) => cell.textContent?.trim())).toEqual([
-    "zlast.txt",
-    "c.txt",
-    "b.txt",
-    "a.txt",
-  ]);
+  const listed = () =>
+    screen
+      .getAllByRole("cell", { name: /^(a|b|c|renamed|zlast)\.txt$/ })
+      .map((cell) => cell.textContent?.trim());
+  expect(listed()).toEqual(["zlast.txt", "c.txt", "b.txt", "a.txt"]);
   expect(screen.getByText("4+ items")).toBeTruthy();
 
+  // Another program renames it. It is checked again although it is after the page.
+  selectedName = "renamed.txt";
+  window.dispatchEvent(new Event("focus"));
+  await waitFor(() => expect(listed()).toEqual(["zlast.txt", "c.txt", "b.txt", "renamed.txt"]));
+  selectedName = "a.txt";
+
   await clickHeader(/Document/);
-  expect(await screen.findByRole("cell", { name: "c.txt" })).toBeTruthy();
+  await waitFor(() => expect(listed()).toEqual(["a.txt", "b.txt", "c.txt"]));
 });
 
 it("checks a return made during a listing load once the load ends", async () => {

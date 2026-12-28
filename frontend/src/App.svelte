@@ -1903,23 +1903,25 @@
   }
 
   async function updateFolderList(folder: Node, options: { session: string }): Promise<() => void> {
-    const { page, kept, params } = await folderPage(folder.id, options);
+    const { page, kept, checked, params } = await folderPage(folder.id, options);
     return () => {
       const path = page.directory.path!;
       if (page.directory.revision !== folder.revision || path !== folder.path)
         directory = page.directory;
       // After a new order is chosen the whole page shows, and the selection follows it.
-      const reordered = listedOrder !== JSON.stringify(params);
+      const follows =
+        listedOrder !== JSON.stringify(params) ||
+        rows.findIndex((row) => row.node.id === checked) >= folderPageSize;
       const items = !kept
         ? page.items
-        : reordered
+        : follows
           ? [...page.items, kept]
           : [kept, ...page.items.slice(0, folderPageSize - 1)];
       const nextRows = folderRows(path, items);
       if (page.total > page.items.length) {
         // A document opened from a collection is listed after the first page, so it stays.
-        const paged = new Set(page.items.map((item) => item.id));
-        nextRows.push(...rows.slice(folderPageSize).filter((row) => !paged.has(row.node.id)));
+        const placed = new Set([checked, ...page.items.map((item) => item.id)]);
+        nextRows.push(...rows.slice(folderPageSize).filter((row) => !placed.has(row.node.id)));
       }
       updateRows(nextRows, undefined);
       truncated = page.total > rows.length;
@@ -1941,18 +1943,17 @@
   }
 
   // New entries can push the selected document off the first page, so it is read by ID and
-  // stays listed while it is still in the folder or tag. A folder already keeps rows listed
-  // after the first page.
+  // stays listed while it is still in the folder or tag.
   async function folderPage(folderID: number, options: { session: string }) {
     const params = folderPageParams();
     const page = await generated.listChildren(folderID, params, options);
     const row = selected;
     let kept: Node | undefined;
-    if (row && page.total > page.items.length && rows.indexOf(row) < folderPageSize) {
+    if (row && page.total > page.items.length) {
       const node = await readUnlisted(row.node.id, page.items, options);
       if (node?.parent_id === folderID) kept = node;
     }
-    return { page, kept, params };
+    return { page, kept, checked: row?.node.id, params };
   }
 
   // The order that the listed folder was read in. A cut list holds the first entries of that

@@ -225,6 +225,7 @@
       return;
     }
     const { id, controller } = startRequest();
+    requestedFolderID = undefined;
     loading = true;
     error = "";
     activeQuery = "";
