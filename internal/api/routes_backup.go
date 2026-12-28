@@ -22,6 +22,7 @@ import (
 
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/version"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -357,8 +358,12 @@ func openBackupForCapture(ctx context.Context, d Deps, request backupCreateReque
 	if err != nil {
 		return nil, err
 	}
-	if request.ExpectedBackupFolder != nil && filepath.Clean(*request.ExpectedBackupFolder) != filepath.Clean(repo.Root()) {
-		return nil, NewError(http.StatusConflict, "backup_folder_changed", "Backup folder changed. Refresh settings and try again.")
+	if request.ExpectedBackupFolder != nil {
+		// Settings show the path as written while its drive is not connected.
+		expected, err := home.AbsolutePath(*request.ExpectedBackupFolder)
+		if err != nil || expected != filepath.Clean(repo.Root()) {
+			return nil, NewError(http.StatusConflict, "backup_folder_changed", "Backup folder changed. Refresh settings and try again.")
+		}
 	}
 	return repo, nil
 }
@@ -669,7 +674,7 @@ func backupRestoreReport(
 // a not-yet-created suffix. This makes overlap checks meaningful for a new
 // restore target nested beneath a symlinked repository or vault path.
 func canonicalServerPath(path string) (string, error) {
-	abs, err := filepath.Abs(path)
+	abs, err := home.AbsolutePath(path)
 	if err != nil {
 		return "", err
 	}
@@ -824,7 +829,11 @@ func backupRepoPath(ctx context.Context, d Deps, requested string) (string, erro
 		return "", NewError(http.StatusUnprocessableEntity, "validation",
 			fmt.Sprintf("backup repository %q must be an absolute server path", repo))
 	}
-	return filepath.Clean(repo), nil
+	repo, err := home.AbsolutePath(repo)
+	if err != nil {
+		return "", NewError(http.StatusUnprocessableEntity, "backup_repository", err.Error())
+	}
+	return repo, nil
 }
 
 func backupSnapshot(manifest *backup.Manifest) (BackupSnapshot, error) {
