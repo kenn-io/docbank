@@ -79,7 +79,8 @@ func officeMetadata(part string, element, attr xml.Name) bool {
 		return element.Local == "schemaRef" && attr == (xml.Name{Space: element.Space, Local: "uri"})
 	case "http://www.w3.org/2001/XMLSchema":
 		return strings.HasPrefix(part, "customXml/") && attr.Space == "" &&
-			(element.Local == "schema" && attr.Local == "targetNamespace" || element.Local == "import" && attr.Local == "namespace")
+			(element.Local == "schema" && attr.Local == "targetNamespace" ||
+				element.Local == "import" && (attr.Local == "namespace" || attr.Local == "schemaLocation"))
 	case "http://schemas.openxmlformats.org/drawingml/2006/main", "http://purl.oclc.org/ooxml/drawingml/main", "http://schemas.openxmlformats.org/drawingml/2006/diagram", "http://purl.oclc.org/ooxml/drawingml/diagram", "http://schemas.microsoft.com/office/drawing/2008/diagram":
 		return attr == (xml.Name{Local: "minVer"}) || attr == (xml.Name{Local: "uri"}) && (element.Local == "graphicData" || element.Local == "ext")
 	case "http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac":

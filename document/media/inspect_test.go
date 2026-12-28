@@ -272,7 +272,7 @@ func TestInspectWordHyperlinkAndLimits(t *testing.T) {
 		{"word/document.xml", `<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main" xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships"><w:body><w:p><w:hyperlink r:id="r1" w:tooltip="https://example.invalid/"><w:r><w:t>Café</w:t></w:r></w:hyperlink></w:p></w:body></w:document>`},
 		{"word/settings.xml", `<w:compatSetting xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" w:uri="http://schemas.microsoft.com/office/word"/>`},
 		{"customXml/itemProps1.xml", `<ds:schemaRef xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml" ds:uri="https://example.invalid/schema"/>`},
-		{"customXml/item1.xml", `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="https://example.invalid/schema"><xs:import namespace="https://example.invalid/fields"/></xs:schema>`},
+		{"customXml/item1.xml", `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="https://example.invalid/schema"><xs:import namespace="https://example.invalid/fields" schemaLocation="https://example.invalid/fields.xsd"/></xs:schema>`},
 	}
 	data := zipBytes(t, entries)
 	policy := inspectionPolicy(data, "report.docx", mime)
