@@ -249,13 +249,16 @@ func TestCompressedWriteKeepsIncompressibleObjectRaw(t *testing.T) {
 func TestCompressedWriteSkipsVideosAndArchives(t *testing.T) {
 	// Make the bytes compressible so the encoding reveals whether we tried zstd.
 	tail := bytes.Repeat([]byte("a"), 128<<10)
-	for name, header := range map[string]string{
-		"mp4": "\x00\x00\x00\x18ftypisom",
-		"mov": "\x00\x00\x00\x18ftypqt  ",
-		"zip": "PK\x03\x04",
+	archive := append([]byte("PK\x03\x04"), tail...)
+	for name, content := range map[string][]byte{
+		"mp4":          append([]byte("\x00\x00\x00\x18ftypisom"), tail...),
+		"mov":          append([]byte("\x00\x00\x00\x18ftypqt  "), tail...),
+		"zip buffered": archive[:(64<<10)-1],
+		"zip streamed": archive[:64<<10],
+		"ts":           append([]byte{0: 0x47, 188: 0x47}, tail...),
+		"m2ts":         append([]byte{4: 0x47, 196: 0x47}, tail...),
 	} {
 		t.Run(name, func(t *testing.T) {
-			content := append([]byte(header), tail...)
 			bs := newTestBlobStoreWithOptions(t, Options{LooseCompression: testLooseCompression()})
 			receipt, err := bs.WriteDetailedContext(t.Context(), bytes.NewReader(content))
 			require.NoError(t, err)

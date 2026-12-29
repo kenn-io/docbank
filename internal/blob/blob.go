@@ -633,21 +633,23 @@ func (s *Store) WriteDetailedContext(ctx context.Context, r io.Reader) (WriteRec
 	const readAheadBytes = 64 << 10
 	buffered := bufio.NewReaderSize(contextReader{ctx: ctx, reader: r}, readAheadBytes)
 	head, err := buffered.Peek(readAheadBytes)
-	switch err {
-	case nil:
-		// Videos and ZIPs are usually compressed already. Trying zstd writes
-		// them twice.
-		if opts.Compression.Enabled {
-			kind := mimetype.Detect(head)
-			if strings.HasPrefix(kind.String(), "video/") || kind.Is("application/zip") {
-				opts.Compression.Enabled = false
-			}
-		}
-		r = buffered
-	case io.EOF: //nolint:errorlint // Match io.Copy: a wrapped EOF is a failure.
-		if int64(len(head)) < opts.Compression.MinBytes {
+	if err != nil && err != io.EOF { //nolint:errorlint // Match io.Copy: a wrapped EOF is a failure.
+		return WriteReceipt{}, fmt.Errorf("reading blob prefix: %w", err)
+	}
+	complete := len(head) < readAheadBytes
+	if complete && int64(len(head)) < opts.Compression.MinBytes {
+		opts.Compression.Enabled = false
+	} else if opts.Compression.Enabled {
+		// Avoid staging videos and ZIPs twice. MPEG-TS packets start with
+		// 0x47 every 188 bytes; M2TS adds a four-byte timestamp per packet.
+		kind := mimetype.Detect(head)
+		if strings.HasPrefix(kind.String(), "video/") || kind.Is("application/zip") ||
+			(len(head) > 188 && head[0] == 0x47 && head[188] == 0x47) ||
+			(len(head) > 196 && head[4] == 0x47 && head[196] == 0x47) {
 			opts.Compression.Enabled = false
 		}
+	}
+	if complete {
 		result, err := s.loose.WriteBytes(ctx, head, opts)
 		if err != nil {
 			return WriteReceipt{}, fmt.Errorf("writing blob: %w", err)
@@ -655,12 +657,10 @@ func (s *Store) WriteDetailedContext(ctx context.Context, r io.Reader) (WriteRec
 		receipt := writeReceipt(result)
 		receipt.MD5 = md5Bytes(head)
 		return receipt, nil
-	default:
-		return WriteReceipt{}, fmt.Errorf("reading blob prefix: %w", err)
 	}
 
 	auxiliary := NewMD5Digest()
-	result, err := s.loose.Write(ctx, io.TeeReader(r, auxiliary), opts)
+	result, err := s.loose.Write(ctx, io.TeeReader(buffered, auxiliary), opts)
 	if err != nil {
 		return WriteReceipt{}, fmt.Errorf("writing blob: %w", err)
 	}

@@ -917,9 +917,9 @@ raw loose content. Enabling compression does not migrate or rewrite existing
 objects. `RepairContent` preserves an existing loose object's raw or zstd
 encoding and applies this policy only when trusted bytes replace a packed or
 missing physical copy. The zero value writes new loose content as raw.
-New files of 64 KiB or more stay raw regardless of either threshold if Docbank
-detects `video/*` or `application/zip` from the header. ZIP files detected as
-other formats, such as Word documents, still follow the thresholds, as do
+New files stay raw regardless of either threshold if Docbank detects
+`video/*`, MPEG transport streams, or `application/zip` from the header.
+ZIP files detected as other formats, such as Word documents, still follow the thresholds, as do
 repairs of packed or missing copies, videos and ZIPs included.
 [Backup restore](usage/backup.md#where-does-restored-content-go) applies its own
 managed packing and compression policy, independently of these write options.
