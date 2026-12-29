@@ -355,40 +355,6 @@ func TestServerShutdownDrainsActiveBrowserUpload(t *testing.T) {
 	require.NoError(t, gate.MaintainContext(t.Context(), func() error { return nil }))
 }
 
-func TestBrowserUploadReportsReceivedBytesBeforeNextFrame(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		ts, s := newBubbleTestServer(t, nil)
-		conn := browserUploadSocket(t, ts)
-		const chunk = 256 * 1024
-		content := make([]byte, 3*chunk)
-		digest := sha256.Sum256(content)
-		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{
-			"type": "begin", "request_id": "slow", "parent_id": s.RootID(),
-			"name": "report.bin", "expected_hash": hex.EncodeToString(digest[:]), "expected_size": len(content),
-		}))
-		var reply struct {
-			Type         string
-			RequestID    string `json:"request_id"`
-			VerifiedSize int    `json:"verified_size"`
-		}
-		require.NoError(t, wsjson.Read(t.Context(), conn, &reply))
-		require.Equal(t, "ready", reply.Type)
-		for offset := 0; offset < len(content); offset += chunk {
-			require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, content[offset:offset+chunk]))
-			if offset+chunk < len(content) {
-				require.NoError(t, wsjson.Read(t.Context(), conn, &reply))
-				require.Equal(t, "upload_progress", reply.Type)
-				require.Equal(t, "slow", reply.RequestID)
-				require.Equal(t, offset+chunk, reply.VerifiedSize)
-			}
-		}
-		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]string{"type": "end", "request_id": "slow"}))
-		require.NoError(t, wsjson.Read(t.Context(), conn, &reply))
-		require.Equal(t, "receipt", reply.Type)
-	})
-}
-
 func TestBrowserUploadWaitsThroughBackupFreeze(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

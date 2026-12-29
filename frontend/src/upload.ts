@@ -11,8 +11,8 @@ import type { UploadReceipt } from "./generated/docbank.js";
 import { detectUploadMediaType } from "./uploadMediaType.js";
 
 const hashChunkBytes = 1024 * 1024;
-const uploadChunkBytes = 256 * 1024;
-const uploadWindowBytes = 2 * uploadChunkBytes;
+const hostedUploadChunkBytes = 256 * 1024;
+const hostedUploadWindowBytes = 2 * hostedUploadChunkBytes;
 const uploadSocketPath = "/api/daemon/web-upload";
 const uploadProofDomain = "docbank-web-upload-v1\u0000";
 const uploadHandshakeTimeoutMs = 10_000;
@@ -280,7 +280,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
   private transmitting: string | null = null;
   private earlyProblem: UploadMessage | null = null;
   private cancelAcknowledged = false;
-  private documentUpload: {
+  private hostedUpload: {
     requestID: string;
     total: number;
     sent: number;
@@ -406,7 +406,9 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
       }
       if (ready.type !== "ready") throw this.protocolError();
       readyForBytes = true;
-      const terminal = await this.transmitDocument(requestID, file, signal, onprogress);
+      const terminal = hosted
+        ? await this.transmitHosted(requestID, file, signal, onprogress)
+        : await this.transmit(requestID, file, signal, onprogress);
       this.requireMessage(terminal, requestID);
       this.throwProblem(terminal);
       if (terminal.type !== "receipt" || !terminal.receipt) {
@@ -759,7 +761,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
     }
   }
 
-  private async transmitDocument(
+  private async transmitHosted(
     requestID: string,
     data: Blob,
     signal: AbortSignal,
@@ -776,10 +778,10 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
       canceled: false,
       onprogress,
     };
-    this.documentUpload = state;
+    this.hostedUpload = state;
     try {
-      for (let offset = 0; offset < data.size; offset += uploadChunkBytes) {
-        while (state.sent - state.forwarded >= uploadWindowBytes) {
+      for (let offset = 0; offset < data.size; offset += hostedUploadChunkBytes) {
+        while (state.sent - state.forwarded >= hostedUploadWindowBytes) {
           if (signal.aborted) await this.cancelUpload(requestID);
           let message: UploadMessage;
           try {
@@ -801,7 +803,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
         }
         if (signal.aborted) await this.cancelUpload(requestID);
         await this.waitForWritable(signal);
-        const end = Math.min(data.size, offset + uploadChunkBytes);
+        const end = Math.min(data.size, offset + hostedUploadChunkBytes);
         const bytes = await data.slice(offset, end).arrayBuffer();
         if (signal.aborted) await this.cancelUpload(requestID);
         state.sent = end;
@@ -818,7 +820,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
       if (this.earlyProblem) this.throwProblem(this.earlyProblem);
       throw cause;
     } finally {
-      this.documentUpload = null;
+      this.hostedUpload = null;
       this.transmitting = null;
       this.earlyProblem = null;
     }
@@ -888,8 +890,8 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
               armTimer();
               if (
                 uploadProgress === "credit" &&
-                this.documentUpload &&
-                this.documentUpload.sent - this.documentUpload.forwarded < uploadWindowBytes
+                this.hostedUpload &&
+                this.hostedUpload.sent - this.hostedUpload.forwarded < hostedUploadWindowBytes
               ) {
                 settle(resolve, message);
               }
@@ -903,8 +905,8 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
   }
 
   private async cancelUpload(requestID: string): Promise<never> {
-    if (this.documentUpload && this.documentUpload.requestID === requestID) {
-      this.documentUpload.canceled = true;
+    if (this.hostedUpload && this.hostedUpload.requestID === requestID) {
+      this.hostedUpload.canceled = true;
     }
     this.send({ type: "cancel", request_id: requestID });
     try {
@@ -989,27 +991,27 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
       return;
     }
     if (
-      this.documentUpload &&
+      this.hostedUpload &&
       message.type === "upload_progress" &&
-      message.request_id === this.documentUpload.requestID
+      message.request_id === this.hostedUpload.requestID
     ) {
       const forwarded = message.verified_size;
       if (
         !Number.isSafeInteger(forwarded) ||
         forwarded === undefined ||
-        forwarded <= this.documentUpload.forwarded ||
-        forwarded > this.documentUpload.sent ||
-        forwarded > this.documentUpload.total
+        forwarded <= this.hostedUpload.forwarded ||
+        forwarded > this.hostedUpload.sent ||
+        forwarded > this.hostedUpload.total
       ) {
         this.fail();
         return;
       }
-      this.documentUpload.forwarded = forwarded;
-      if (!this.documentUpload.canceled) {
-        this.documentUpload.onprogress({
+      this.hostedUpload.forwarded = forwarded;
+      if (!this.hostedUpload.canceled) {
+        this.hostedUpload.onprogress({
           processed: forwarded,
-          total: this.documentUpload.total,
-          ...(this.documentUpload.submitted ? { submitted: true } : {}),
+          total: this.hostedUpload.total,
+          ...(this.hostedUpload.submitted ? { submitted: true } : {}),
         });
       }
       this.waiter?.onUploadProgress?.(message);

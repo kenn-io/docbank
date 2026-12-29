@@ -87,6 +87,30 @@ describe("verified browser upload", () => {
     expect(socket.frames).toHaveLength(0);
   });
 
+  it("streams a local document without waiting for acknowledgments between frames", async () => {
+    const socket = new DaemonSocket();
+    const channel = await connected(socket);
+    const file = new File([new Uint8Array(3 * 1024 * 1024)], "report.bin");
+    const hash = "a".repeat(64);
+    socket.onend = () =>
+      socket.emit({
+        type: "receipt",
+        request_id: socket.requestID,
+        receipt: {
+          status: "added",
+          computed_hash: hash,
+          computed_size: file.size,
+          node: { parent_id: 2, name: file.name, blob_hash: hash, size: file.size },
+        },
+      });
+    vi.useFakeTimers();
+    const upload = channel.uploadFile(2, file, hash, new AbortController().signal, () => {});
+    await Promise.all([
+      expect(upload).resolves.toMatchObject({ status: "added" }),
+      vi.advanceTimersByTimeAsync(60_000),
+    ]);
+  });
+
   it("waits for a slow stored-content check while bytes advance", async () => {
     const socket = new DaemonSocket();
     socket.ready = false;
