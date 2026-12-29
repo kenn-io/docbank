@@ -30,6 +30,28 @@ for (const source of ["localStorage", "cookie"]) {
   });
 }
 
+test("keeps the saved dark theme when the early script fails to load", async ({ page }) => {
+  await mkdir(path.join(repository, ".superpowers"), { recursive: true });
+  const fixture = photoFixture(
+    await fixedTempDir(path.join(repository, ".superpowers", "theme-fallback-")),
+  );
+  try {
+    await page.emulateMedia({ colorScheme: "light" });
+    await page
+      .context()
+      .addCookies([
+        { name: "docbank-theme", value: "dark", domain: ".docbank.localhost", path: "/" },
+      ]);
+    await page.route("**/assets/restore-theme.js", (route) => route.abort());
+    await page.goto(await fixture.run("web", "--no-browser"));
+    await expect(page.locator("#app")).not.toBeEmpty();
+    await expect.soft(page.locator("body")).toHaveCSS("background-color", "rgb(12, 13, 16)");
+    expect(await page.evaluate(() => document.cookie)).toContain("docbank-theme=dark");
+  } finally {
+    await fixture.dispose();
+  }
+});
+
 test("uses the host theme and preserves standalone colors", async ({ page }) => {
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
   const fixture = photoFixture(
