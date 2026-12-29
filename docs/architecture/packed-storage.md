@@ -20,6 +20,11 @@ that saves at least 10% of its size; otherwise it stores the raw bytes. Docbank
 makes this choice automatically, and standalone users do not pick a compression
 format.
 
+To avoid writing a second copy, Docbank stores new videos and ZIP archives
+of 64 KiB or more as raw bytes even if they would shrink. It excludes Office
+documents it recognizes. Repairs of packed or missing copies still use the
+size and savings thresholds for all file types.
+
 You can inspect and manage packed storage through the CLI or the embedded Go
 API:
 

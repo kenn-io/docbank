@@ -4,6 +4,7 @@ package blob
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/gabriel-vasile/mimetype"
 	"go.kenn.io/kit/backup"
 	"go.kenn.io/kit/packstore"
 )
@@ -634,6 +636,15 @@ func (s *Store) WriteDetailedContext(ctx context.Context, r io.Reader) (WriteRec
 	head, err := buffered.Peek(readAheadBytes)
 	switch err {
 	case nil:
+		// Videos and ZIPs are usually compressed already. Trying zstd writes
+		// them twice. Office files can still shrink even when detected as ZIPs.
+		if opts.Compression.Enabled {
+			kind := mimetype.Detect(head)
+			if strings.HasPrefix(kind.String(), "video/") ||
+				(kind.Is("application/zip") && !bytes.Contains(head, []byte("[Content_Types].xml"))) {
+				opts.Compression.Enabled = false
+			}
+		}
 		r = buffered
 	case io.EOF: //nolint:errorlint // Match io.Copy: a wrapped EOF is a failure.
 		if int64(len(head)) < opts.Compression.MinBytes {

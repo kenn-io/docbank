@@ -1,6 +1,7 @@
 package blob
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/md5" //nolint:gosec // F9 requires auxiliary MD5 interoperability metadata.
@@ -244,6 +245,46 @@ func TestCompressedWriteKeepsIncompressibleObjectRaw(t *testing.T) {
 	require.FileExists(t, bs.path(receipt.Hash))
 	require.NoFileExists(t, bs.compressedPath(receipt.Hash))
 	assertVerifiedBlob(t, bs, receipt.Hash, content)
+}
+
+func TestCompressedWriteSkipsVideosAndArchives(t *testing.T) {
+	// Make the bytes compressible so the encoding reveals whether we tried zstd.
+	tail := bytes.Repeat([]byte("a"), 128<<10)
+	var office bytes.Buffer
+	zw := zip.NewWriter(&office)
+	for _, entry := range []struct {
+		name string
+		data []byte
+	}{
+		{"[Content_Types].xml", []byte("<Types/>")},
+		{"docProps/thumbnail.jpeg", tail[:8<<10]},
+		{"word/document.xml", tail},
+	} {
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: entry.name, Method: zip.Store})
+		require.NoError(t, err)
+		_, err = w.Write(entry.data)
+		require.NoError(t, err)
+	}
+	require.NoError(t, zw.Close())
+
+	for _, tc := range []struct {
+		name    string
+		content []byte
+		want    packstore.LooseEncoding
+	}{
+		{"mp4", append([]byte("\x00\x00\x00\x18ftypisom"), tail...), packstore.LooseEncodingRaw},
+		{"mov", append([]byte("\x00\x00\x00\x18ftypqt  "), tail...), packstore.LooseEncodingRaw},
+		{"zip", append([]byte("PK\x03\x04"), tail...), packstore.LooseEncodingRaw},
+		{"office", office.Bytes(), packstore.LooseEncodingZstd},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bs := newTestBlobStoreWithOptions(t, Options{LooseCompression: testLooseCompression()})
+			receipt, err := bs.WriteDetailedContext(t.Context(), bytes.NewReader(tc.content))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, receipt.Encoding)
+			assertVerifiedBlob(t, bs, receipt.Hash, tc.content)
+		})
+	}
 }
 
 func TestLegacyRawLooseObjectRemainsVerifiedReadable(t *testing.T) {
