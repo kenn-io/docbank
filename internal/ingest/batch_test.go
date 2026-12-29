@@ -387,3 +387,98 @@ func TestAddReplaceKeepsNormalizedTargetOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestAddCommitsOneBatch(t *testing.T) {
+	ing := newTestIngester(t)
+	dir := t.TempDir()
+	paths := make([]string, localBatchSize)
+	for i := range paths {
+		paths[i] = filepath.Join(dir, fmt.Sprintf("%d.txt", i))
+		require.NoError(t, os.WriteFile(paths[i], []byte(filepath.Base(paths[i])), 0o600))
+	}
+	before := ing.Store.WriteRevision()
+	rep, err := ing.AddPaths(t.Context(), paths, "/")
+	require.NoError(t, err)
+	require.Empty(t, rep.Failed)
+	require.Equal(t, len(paths), rep.Added)
+	require.Equal(t, uint64(1), ing.Store.WriteRevision()-before)
+}
+
+func TestAddReplaceStaleBatchMember(t *testing.T) {
+	checkAddReplaceStaleBatchMember(t, newTestIngesterWithOptions)
+}
+
+func checkAddReplaceStaleBatchMember(t *testing.T, open ingesterFixtureFactory) {
+	t.Helper()
+	ctx := t.Context()
+	ing := open(t, blob.Options{})
+	dir := writeTree(t, map[string]string{"a.txt": "a", "b.txt": "b", "c.txt": "c"})
+	paths := []string{filepath.Join(dir, "a.txt"), filepath.Join(dir, "b.txt"), filepath.Join(dir, "c.txt")}
+	rep, err := ing.AddPaths(ctx, paths, "/")
+	require.NoError(t, err)
+	require.Equal(t, 3, rep.Added)
+	for _, path := range paths {
+		require.NoError(t, os.WriteFile(path, []byte("new "+filepath.Base(path)), 0o600))
+	}
+	middle, err := ing.Store.NodeByPath(ctx, "/b.txt")
+	require.NoError(t, err)
+	original := openBatchSource
+	t.Cleanup(func() { openBatchSource = original })
+	openBatchSource = func(path string) (*os.File, error) {
+		if path == paths[1] {
+			_, _, err := ing.Store.ReplaceContent(ctx, middle.ID, middle.Revision,
+				middle.BlobHash, middle.Size, "application/octet-stream")
+			if err != nil {
+				return nil, err
+			}
+		}
+		return original(path)
+	}
+
+	var atFailure ProgressEvent
+	rep, err = ing.AddPathsWithOptions(ctx, paths, "/", Options{
+		Replace: true,
+		Progress: func(event ProgressEvent) {
+			if event.Failed > 0 && atFailure.Failed == 0 {
+				atFailure = event
+			}
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, rep.Failed, 1)
+	require.Equal(t, paths[1], rep.Failed[0].Path)
+	require.ErrorIs(t, rep.Failed[0].Err, corestore.ErrStaleRevision)
+	assert.Equal(t, 1, atFailure.Added)
+	assert.Equal(t, 2, rep.Added)
+	for _, path := range paths {
+		node, err := ing.Store.NodeByPath(ctx, "/"+filepath.Base(path))
+		require.NoError(t, err)
+		_, total := mustContentVersions(t, ing.Store, node.ID)
+		assert.Equal(t, 2, total)
+		if node.ID == middle.ID {
+			assert.Equal(t, middle.BlobHash, node.BlobHash)
+		}
+	}
+}
+
+func TestAddAuditedBatch(t *testing.T) {
+	checkAddAuditedBatch(t, newTestIngesterWithOptions)
+}
+
+func checkAddAuditedBatch(t *testing.T, open ingesterFixtureFactory) {
+	t.Helper()
+	ctx := t.Context()
+	ing := open(t, blob.Options{})
+	plan, err := ing.Store.PreviewInitialAudit(ctx, ing.Store.RootID(), "api", nil)
+	require.NoError(t, err)
+	_, err = ing.Store.EnableInitialAudit(ctx, plan)
+	require.NoError(t, err)
+	dir := writeTree(t, map[string]string{"a.txt": "a", "b.txt": "b", "c.txt": "c"})
+	rep, err := ing.AddPaths(ctx, []string{dir}, "/")
+	require.NoError(t, err)
+	require.Empty(t, rep.Failed)
+	require.Equal(t, 3, rep.Added)
+	verified, err := ing.Store.VerifyAudit(ctx, nil)
+	require.NoError(t, err)
+	require.Len(t, verified.ProtectedBlobs, 3)
+}

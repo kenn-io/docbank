@@ -9,6 +9,7 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/store"
 )
 
 var openBatchSource = blob.OpenNoFollow
@@ -47,8 +48,30 @@ func (files *filesystemIngest) flush(
 			}
 		}
 	}()
+
+	results := files.saveBatch(ctx, pending)
+	saved := results != nil
+	if saved {
+		// Count the entire commit before a cancelled preparation can stop reporting.
+		for i := range pending {
+			file := &pending[i]
+			if file.err != nil {
+				continue
+			}
+			result := results[0]
+			results = results[1:]
+			_ = files.ing.cleanupLoose(ctx, file.content.hash)
+			file.content.hash = ""
+			if err := files.recordOutcome(ctx, rep, file.sourcePath, result.Added, result.Resolution, nil, progress); err != nil {
+				return err
+			}
+		}
+	}
 	for i := range pending {
 		file := &pending[i]
+		if saved && file.err == nil {
+			continue
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -73,6 +96,31 @@ func (files *filesystemIngest) flush(
 		}
 	}
 	return nil
+}
+
+// saveBatch returns nil to retry files individually when a group fails.
+func (files *filesystemIngest) saveBatch(ctx context.Context, pending []pendingLocalFile) []store.IngestedFile {
+	if len(pending) < 2 {
+		return nil
+	}
+	prepared := make([]store.PreparedIngestFile, 0, len(pending))
+	for _, file := range pending {
+		if file.err == nil {
+			prepared = append(prepared, store.PreparedIngestFile{
+				ParentID: file.parent.id, DirectoryPlan: file.parent.plan, Replacement: file.replacement,
+				BlobHash: file.content.hash, Size: file.content.size, MimeType: file.content.mimeType,
+				OriginalPath: file.sourcePath, OriginalMtime: file.content.mtime, Physical: file.content.physical,
+			})
+		}
+	}
+	if len(prepared) < 2 {
+		return nil
+	}
+	results, err := files.ing.Store.IngestFiles(ctx, files.run, prepared)
+	if err != nil {
+		return nil
+	}
+	return results
 }
 
 const localBatchSize = 32
