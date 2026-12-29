@@ -228,19 +228,20 @@ func TestLocalTextStatusProvider(t *testing.T) {
 		name, endpoint, provider string
 		server, shown            string
 		pending                  bool
-		moveFirst                bool
+		other                    string
 		inherited                bool
 		startupFailed            bool
 	}{
-		{"off", "", "", "", "", false, false, false, false},
-		{"restart_pending", "", "", "", "", true, false, false, false},
-		{"ollama", "http://127.0.0.1:11434", "ollama", "", "", false, false, false, false},
-		{"configured", "http://127.0.0.1:12345", "configured", "", "", false, false, false, false},
-		{"server_on_ollama_port", "", "configured", "http://127.0.0.1:11434", "127.0.0.1:11434", false, false, false, false},
-		{"server_with_path", "", "configured", "http://embed.example.test:4600/api/v1/servers/alpha", "embed.example.test:4600/api/v1/servers/alpha", false, false, false, false},
-		{"shared_binding_after_move", "http://127.0.0.1:11434", "local", "", "", false, true, false, false},
-		{"inherited_revoked", "", "", "", "", false, false, true, false},
-		{"inherited_startup_failed", "", "", "", "", true, false, true, true},
+		{"off", "", "", "", "", false, "", false, false},
+		{"restart_pending", "", "", "", "", true, "", false, false},
+		{"ollama", "http://127.0.0.1:11434", "ollama", "", "", false, "", false, false},
+		{"configured", "http://127.0.0.1:12345", "configured", "", "", false, "", false, false},
+		{"server_on_ollama_port", "", "configured", "http://127.0.0.1:11434", "127.0.0.1:11434", false, "", false, false},
+		{"server_with_path", "", "configured", "http://embed.example.test:4600/api/v1/servers/alpha", "embed.example.test:4600/api/v1/servers/alpha", false, "", false, false},
+		{"shared_binding_after_move", "http://127.0.0.1:11434", "local", "", "", false, "later", false, false},
+		{"earlier_binding_after_move", "http://127.0.0.1:11434", "ollama", "", "", false, "another", false, false},
+		{"inherited_revoked", "", "", "", "", false, "", true, false},
+		{"inherited_startup_failed", "", "", "", "", true, "", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			layout := home.Layout{Root: t.TempDir()}
@@ -263,11 +264,11 @@ func TestLocalTextStatusProvider(t *testing.T) {
 				cfg, _, err = localTextServerCandidateWithBindings(cfg, processing.LocalTextTarget{EmbeddingServer: tc.server, EmbeddingModel: "text-model", EmbeddingDimensions: 2}, config.LocalTextProfile, nil)
 				require.NoError(t, err)
 			}
-			if tc.moveFirst {
-				cfg.ProcessingProfiles["later"] = cfg.ProcessingProfiles["archive"]
+			if tc.other != "" {
+				cfg.ProcessingProfiles[tc.other] = cfg.ProcessingProfiles["archive"]
 			}
 			profiles := modelruntimetest.RuntimeProfiles(t, cfg)
-			if tc.moveFirst {
+			if tc.other != "" {
 				candidate, err := TextCandidate(cfg, "local", "archive", "")
 				require.NoError(t, err)
 				selectedProfiles := modelruntimetest.RuntimeProfiles(t, candidate)
@@ -287,6 +288,7 @@ func TestLocalTextStatusProvider(t *testing.T) {
 				require.Equal(t, "starting", status.State)
 				service.SetBuilding(false)
 			}
+			var saved *processing.LocalTextSetup
 			if tc.inherited || tc.provider != "" {
 				for _, profile := range service.Profiles() {
 					if len(profile.QueryEmbeddingBindings) == 0 {
@@ -296,20 +298,57 @@ func TestLocalTextStatusProvider(t *testing.T) {
 					active, err := setup.InitializeInherited(t.Context(), false)
 					require.NoError(t, err)
 					require.True(t, active)
-					if tc.moveFirst && profile.Name == "archive" {
-						var approvedModel string
-						setup.Startup = TextStartup(func(ctx context.Context, model string, confirm func(context.Context, int64) (bool, error)) (string, error) {
-							require.NotNil(t, confirm)
-							approved, err := confirm(ctx, 1234)
-							require.NoError(t, err)
-							require.True(t, approved)
-							approvedModel = model
-							return "http://127.0.0.1", nil
-						}, nil)
-						require.NoError(t, setup.StartWhenConsented(t.Context()))
-						require.Equal(t, embedlocal.TextModel, approvedModel)
+					if tc.other != "" && profile.Name == "archive" {
+						ctx, cancel := context.WithCancel(t.Context())
+						defer cancel()
+						setup.Startup = func(context.Context, bool, string) error {
+							cancel()
+							return errors.New("download failed")
+						}
+						require.ErrorIs(t, setup.StartWhenConsented(ctx), context.Canceled)
+						saved = setup
+						if tc.other == "later" {
+							checkFailed := func(t *testing.T) {
+								t.Helper()
+								status, err := TextStatus(t.Context(), profiles, service, saved, layout.Root, config.LocalTextConfig{Profile: "archive", Server: "local"}, false, true, false, phaseNone)
+								require.NoError(t, err)
+								require.False(t, status.Active)
+								require.Equal(t, "failed", status.State)
+							}
+							checkFailed(t)
+							t.Run("unreadable_helper_directory", func(t *testing.T) {
+								t.Setenv("HOME", "")
+								t.Setenv("USERPROFILE", "")
+								_, err := TextDownloadBytes(t.Context(), embedlocal.TextModel)
+								require.Error(t, err)
+								checkFailed(t)
+							})
+						}
 					}
 				}
+			}
+			if saved != nil {
+				choice := config.LocalTextConfig{Profile: saved.Selected, Server: "local"}
+				status, err := TextStatus(t.Context(), profiles, service, saved, layout.Root, choice, false, true, false, phaseNone)
+				require.NoError(t, err)
+				require.False(t, status.Active)
+				require.Equal(t, "failed", status.State)
+				var approvedModel string
+				saved.Startup = TextStartup(func(ctx context.Context, model string, confirm func(context.Context, int64) (bool, error)) (string, error) {
+					require.NotNil(t, confirm)
+					approved, err := confirm(ctx, 1234)
+					require.NoError(t, err)
+					require.True(t, approved)
+					approvedModel = model
+					return "http://127.0.0.1", nil
+				}, nil)
+				require.NoError(t, saved.StartWhenConsented(t.Context()))
+				require.Equal(t, embedlocal.TextModel, approvedModel)
+				status, err = TextStatus(t.Context(), profiles, service, saved, layout.Root, choice, false, true, false, phaseNone)
+				require.NoError(t, err)
+				require.True(t, status.Active)
+				require.Equal(t, "on", status.State)
+				require.Equal(t, tc.provider, status.Provider)
 			}
 			phase := phaseNone
 			if tc.inherited {
