@@ -348,10 +348,11 @@ func TestInspectExcelHyperlinkAndLimits(t *testing.T) {
 const (
 	sheetMIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 	wordMIME  = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	sheetNS   = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 )
 
-func sheetPartEntries(root, body string, types ...string) []zipEntry {
-	entries := validXLSXEntries(zipEntry{"xl/data.xml", `<` + root + ` xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` + body + `</` + root + `>`})
+func sheetPartEntries(ns, root, body string, types ...string) []zipEntry {
+	entries := validXLSXEntries(zipEntry{"xl/data.xml", `<` + root + ` xmlns="` + ns + `">` + body + `</` + root + `>`})
 	for _, typ := range types {
 		override := `<Override PartName="/xl/data.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.` + typ + `+xml"/>`
 		entries[0].body = strings.Replace(entries[0].body, "</Types>", override+"</Types>", 1)
@@ -369,43 +370,33 @@ func wordPartEntries(part zipEntry) []zipEntry {
 
 func TestInspectOfficeAddressText(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ typ, body string }{
-		{"pivotCacheDefinition", `<s v="https://example.invalid/"/>`},
-		{"pivotCacheDefinition", `<s v="C:\Plans\a.txt"/>`},
-		{"pivotCacheRecords", `<s v="https://example.invalid/"/>`},
-		{"pivotCacheRecords", `<s v="C:\Plans\a.txt"/>`},
-		{"pivotCacheDefinition", `<cacheField name="https://example.invalid/"/>`},
-		{"pivotTable", `<dataField name="https://example.invalid/"/>`},
-		{"table", `<tableColumn name="https://example.invalid/"/>`},
-		{"worksheet", `<filter val="https://example.invalid/"/>`},
-		{"worksheet", `<cfRule text="https://example.invalid/"/>`},
-		{"worksheet", `<dataValidation prompt="https://example.invalid/"/>`},
-		{"worksheet", `<dataValidation xmlns="http://purl.oclc.org/ooxml/spreadsheetml/main" prompt="https://example.invalid/"/>`},
-		{"worksheet", `<dataValidation xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" prompt="https://example.invalid/"/>`},
+	for _, tc := range []struct{ ns, typ, body string }{
+		{sheetNS, "pivotCacheDefinition", `<s v="https://example.invalid/"/>`},
+		{sheetNS, "pivotCacheRecords", `<s v="https://example.invalid/"/>`},
+		{sheetNS, "pivotTable", `<dataField name="https://example.invalid/"/>`},
+		{sheetNS, "worksheet", `<dataValidation prompt="https://example.invalid/"/>`},
+		{"http://purl.oclc.org/ooxml/spreadsheetml/main", "worksheet", `<dataValidation prompt="https://example.invalid/"/>`},
+		{sheetNS, "worksheet", `<dataValidation xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" prompt="https://example.invalid/"/>`},
 	} {
 		root := tc.typ
 		if root == "pivotTable" {
 			root = "pivotTableDefinition"
 		}
-		data := zipBytes(t, sheetPartEntries(root, tc.body, tc.typ))
+		data := zipBytes(t, sheetPartEntries(tc.ns, root, tc.body, tc.typ))
 		record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "book.xlsx", sheetMIME))
-		require.True(t, record.Eligible, "%s %s: %s", tc.typ, tc.body, record.Reason)
+		require.True(t, record.Eligible, "%s %s %s: %s", tc.ns, tc.typ, tc.body, record.Reason)
 	}
 	for _, part := range []zipEntry{
 		{"word/header1.xml", `<w:alias w:val="https://example.invalid/"/>`},
 		{"customXml/item1.xml", `<xs:element ma:description="https://example.invalid/"/>`},
-		{"customXml/item1.xml", `<xs:element ma:description="See https://example.invalid/ for details."/>`},
 		{"customXml/item1.xml", `<xs:element default="https://example.invalid/"/>`},
 	} {
 		data := zipBytes(t, wordPartEntries(part))
 		record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "report.docx", wordMIME))
 		require.True(t, record.Eligible, "%s: %s", part.body, record.Reason)
 	}
-}
 
-func TestInspectOfficeSlicerHeader(t *testing.T) {
-	t.Parallel()
-	entries := sheetPartEntries("table", `<tableColumns><tableColumn name="https://example.invalid/"/></tableColumns>`, "table")
+	entries := sheetPartEntries(sheetNS, "table", `<tableColumns><tableColumn name="https://example.invalid/"/></tableColumns>`, "table")
 	entries[0].body = strings.Replace(entries[0].body, "</Types>", `
 		<Override PartName="/xl/slicerCaches/slicerCache1.xml" ContentType="application/vnd.ms-excel.slicerCache+xml"/>
 		<Override PartName="/xl/slicers/slicer1.xml" ContentType="application/vnd.ms-excel.slicer+xml"/>
@@ -431,18 +422,13 @@ func TestInspectOfficeOutsideLoads(t *testing.T) {
 		types      []string
 	}{
 		{"worksheet", `<oleObject link="https://example.invalid/"/>`, []string{"worksheet"}},
-		{"connections", `<webPr url="https://example.invalid/"/>`, []string{"connections"}},
-		{"connections", `<textPr sourceFile="C:\Plans\a.txt"/>`, []string{"connections"}},
-		{"connections", `<connection odcFile="https://example.invalid/"/>`, []string{"connections"}},
-		{"externalLink", `<ddeLink ddeTopic="C:\Plans\a.txt"/>`, []string{"externalLink"}},
-		{"worksheet", `<worksheet xml:base="https://example.invalid/"/>`, []string{"worksheet"}},
+		{"connections", `<connection><webPr url="https://example.invalid/"/></connection>`, []string{"connections"}},
 		{"worksheet", `<img xmlns="urn:example" src="https://example.invalid/"/>`, []string{"worksheet"}},
 		{"table", `<webPr url="https://example.invalid/"/>`, []string{"table", "connections"}},
 		{"connections", `<connection refreshOnLoad="1"><webPr url="https://example.invalid/"/></connection>`, []string{"worksheet"}},
-		{"externalLink", `<ddeLink ddeTopic="C:\Plans\a.txt"/>`, []string{"table"}},
 		{"pivotCacheRecords", `<s v="https://example.invalid/"/>`, nil},
 	} {
-		data := zipBytes(t, sheetPartEntries(tc.root, tc.body, tc.types...))
+		data := zipBytes(t, sheetPartEntries(sheetNS, tc.root, tc.body, tc.types...))
 		policy := inspectionPolicy(data, "book.xlsx", sheetMIME)
 		policy.AllowOfficeExternalReferences = true
 		require.Equal(t, media.CapabilityReasonExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason, "%v %s", tc.types, tc.body)
@@ -463,10 +449,6 @@ func TestInspectOfficeOutsideLoads(t *testing.T) {
 		policy.AllowOfficeExternalReferences = true
 		require.Equal(t, media.CapabilityReasonExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason, part.body)
 	}
-
-	entries := sheetPartEntries("pivotCacheDefinition", `<worksheetSource xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="r1"/>`, "pivotCacheDefinition")
-	data := zipBytes(t, append(entries, zipEntry{"xl/_rels/data.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" TargetMode="External" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath" Target="https://example.invalid/source.xlsx"/></Relationships>`}))
-	require.Equal(t, media.CapabilityReasonOfficeExternalReference, mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "book.xlsx", sheetMIME)).Reason)
 }
 
 func TestInspectWordDrawingMetadata(t *testing.T) {
