@@ -678,6 +678,45 @@ func TestNewRefusesMissingDatabaseWithOnlyUpgradeBackup(t *testing.T) {
 	require.FileExists(t, backup)
 }
 
+func TestMissingDatabaseRecoverySteps(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T) (cfg Config, saved, id string) {
+		t.Helper()
+		cfg = Config{Root: filepath.Join(t.TempDir(), "vault")}
+		vault, err := New(t.Context(), cfg)
+		require.NoError(t, err)
+		id = vault.ID()
+		require.NoError(t, vault.Close())
+		path := filepath.Join(cfg.Root, "docbank.db")
+		saved = filepath.Join(t.TempDir(), "saved.db")
+		require.NoError(t, os.Rename(path, saved))
+		require.NoError(t, os.WriteFile(path+store.V090BackupSuffix, []byte("recovery copy"), 0o600))
+		_, err = New(t.Context(), cfg)
+		require.ErrorContains(t, err, "put the missing database back")
+		return cfg, saved, id
+	}
+
+	t.Run("put database back", func(t *testing.T) {
+		t.Parallel()
+		cfg, saved, id := setup(t)
+		require.NoError(t, os.Rename(saved, filepath.Join(cfg.Root, "docbank.db")))
+		require.Equal(t, id, OpenTestVault(t, cfg).ID())
+	})
+	t.Run("move contents aside", func(t *testing.T) {
+		t.Parallel()
+		cfg, _, id := setup(t)
+		aside := t.TempDir()
+		entries, err := os.ReadDir(cfg.Root)
+		require.NoError(t, err)
+		for _, entry := range entries {
+			require.NoError(t, os.Rename(filepath.Join(cfg.Root, entry.Name()), filepath.Join(aside, entry.Name())))
+		}
+		require.NotEqual(t, id, OpenTestVault(t, cfg).ID())
+		require.DirExists(t, filepath.Join(aside, "blobs"))
+		require.FileExists(t, filepath.Join(aside, "docbank.db"+store.V090BackupSuffix))
+	})
+}
+
 func TestNewRecoversInterruptedRestoreBeforeOpeningMetadata(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

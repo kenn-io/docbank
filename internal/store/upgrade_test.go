@@ -956,6 +956,11 @@ func TestReleasedRecoveryCopyDoesNotResurrectDeletedVault(t *testing.T) {
 
 	_, err = store.Open(t.Context(), dbPath, driver)
 	require.ErrorContains(t, err, "refusing to resurrect an old vault")
+	_, inspectErr := store.InspectReleasedSchemaUpgrade(t.Context(), dbPath)
+	for _, refusal := range []error{err, inspectErr} {
+		require.ErrorContains(t, refusal, `put the missing database back at "`+dbPath+`"`)
+		require.ErrorContains(t, refusal, `move the contents of the vault folder "`+filepath.Dir(dbPath)+`" aside`)
+	}
 	_, statErr := os.Stat(dbPath)
 	require.ErrorIs(t, statErr, os.ErrNotExist)
 	_, statErr = os.Stat(dbPath + store.V090BackupSuffix)

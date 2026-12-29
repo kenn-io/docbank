@@ -327,9 +327,21 @@ func InspectReleasedSchemaUpgrade(
 
 func WithDevelopmentSchemaRecovery(path string, err error) error {
 	if errors.Is(err, corestore.ErrUnsupportedDevelopmentSchema) {
-		return fmt.Errorf("%w; move the contents of the vault folder \"%s\" aside and keep the moved files, including config.toml. A new vault will be empty and use default settings. Start Docbank again", err, filepath.Dir(path))
+		return fmt.Errorf("%w; %s", err, newVaultSteps(path))
 	}
 	return err
+}
+
+// Blobs belong to one database, so a new vault cannot start beside old blobs.
+func newVaultSteps(path string) string {
+	return fmt.Sprintf("move the contents of the vault folder \"%s\" aside and keep the moved files, including config.toml. A new vault will be empty and use default settings. Start Docbank again", filepath.Dir(path))
+}
+
+func missingDatabaseError(path, backupPath string) error {
+	return fmt.Errorf(
+		"database is missing while released recovery copy %s remains; refusing to resurrect an old vault without upgrade staging; put the missing database back at \"%s\", replacing any empty file there, with its -wal file if it had one. Start Docbank again. To create a new vault instead, %s",
+		backupPath, path, newVaultSteps(path),
+	)
 }
 
 // Vault setup can create an empty placeholder before recovery runs.
@@ -370,10 +382,7 @@ func inspectInterruptedUpgrade(path string) (bool, error) {
 		return true, nil
 	}
 	if newestBackupPath != "" {
-		return false, fmt.Errorf(
-			"database is missing while released recovery copy %s remains; refusing to resurrect an old vault without upgrade staging",
-			newestBackupPath,
-		)
+		return false, missingDatabaseError(path, newestBackupPath)
 	}
 	return false, nil
 }
@@ -1768,10 +1777,7 @@ func recoverInterruptedUpgrade(ctx context.Context, path string, driver docsqlit
 		return syncUpgradeDirectory(path)
 	}
 	if newestBackupPath != "" {
-		return fmt.Errorf(
-			"database is missing while released recovery copy %s remains; refusing to resurrect an old vault without upgrade staging",
-			newestBackupPath,
-		)
+		return missingDatabaseError(path, newestBackupPath)
 	}
 	return nil
 }
