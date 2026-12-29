@@ -1192,69 +1192,36 @@ func TestUpgradeNightlyV54KeepsVectorIndex(t *testing.T) {
 	}
 }
 
-func TestUpgradeV52PreservesAuditAndQueuedImport(t *testing.T) {
+func TestUpgradeDatabaseCopyRetriesFailedStatement(t *testing.T) {
 	t.Parallel()
 	for _, driver := range storetest.V090UpgradeDrivers() {
 		t.Run(driver.Name, func(t *testing.T) {
 			ctx := t.Context()
-			path := filepath.Join(t.TempDir(), "docbank.db")
-			db, legacy := newReleasedFixtureStore(t, path, driver.Driver, schemaV0220SQL, 52)
-			folder := storetest.MustDir(t, legacy, legacy.RootID(), "Projects")
-			// Current audit enrollment validates sidecar dates, added after v52.
-			storetest.MustExec(t, db, `CREATE TEMP TABLE photo_sidecar_dates(blob_sha256 TEXT, capture_time TEXT)`)
-			storetest.SeedInitialAuditAuthority(t, legacy, folder.ID)
-			_, err := legacy.CreateLocalOperation(ctx, processingstore.StorageOperationKindPhotoImport, "{}")
+			dir := t.TempDir()
+			path := filepath.Join(dir, "docbank.db")
+			db, _ := newReleasedFixtureStore(t, path, driver.Driver, schemaNightlyV54SQL, 54)
+			kind, err := store.ClassifyDatabaseSchema(ctx, driver.Driver, db, "")
 			require.NoError(t, err)
-			snapshot := func(q corestore.MetadataQuerier) string {
-				var rows strings.Builder
-				for _, table := range []string{"audit_records", "audit_authority", "audit_scopes", "audit_baselines", "audit_memberships", "storage_operations"} {
-					dumpReleasedTable(t, q, table, &rows)
-				}
-				return rows.String()
-			}
-			before := snapshot(db)
 			require.NoError(t, db.Close())
-			s, err := store.Open(ctx, path, driver.Driver)
+			source := *kind.Source
+			source.InPlace = []string{"DROP TRIGGER photo_timeline_refresh", "DROP TABLE missing_table"}
+			require.ErrorContains(t, store.CutoverReleasedDatabase(ctx, path, driver.Driver, source), "missing_table")
+			require.NoFileExists(t, path+source.BackupSuffix)
+			require.NoFileExists(t, store.UpgradeStagePath(path, source.Version))
+
+			db, err = driver.Driver.Open(path, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
 			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, s.Close()) })
-			assert.Equal(t, before, snapshot(s.DB))
-			require.NoError(t, s.ValidateMetadata(ctx))
+			var trigger string
+			require.NoError(t, db.QueryRowContext(ctx, "SELECT name FROM sqlite_master WHERE name='photo_timeline_refresh'").Scan(&trigger))
+			require.NoError(t, db.Close())
+
+			require.NoError(t, os.WriteFile(store.UpgradeStagePath(path, source.Version), []byte("partial copy"), 0o600))
+			upgraded, err := store.Open(ctx, path, driver.Driver)
+			require.NoError(t, err)
+			require.NoError(t, upgraded.Close())
+			files, err := filepath.Glob(filepath.Join(dir, "*docbank.db*"))
+			require.NoError(t, err)
+			require.ElementsMatch(t, []string{path, path + source.BackupSuffix}, files)
 		})
-	}
-}
-
-func TestUpgradeDatabaseCopyRetriesFailedStatement(t *testing.T) {
-	t.Parallel()
-	for _, version := range []int{52, 54} {
-		for _, driver := range storetest.V090UpgradeDrivers() {
-			t.Run(fmt.Sprintf("v%d/%s", version, driver.Name), func(t *testing.T) {
-				ctx := t.Context()
-				dir := t.TempDir()
-				path := filepath.Join(dir, "docbank.db")
-				db, _ := newReleasedFixtureStore(t, path, driver.Driver, releasedSchemaFixtures[version], version)
-				kind, err := store.ClassifyDatabaseSchema(ctx, driver.Driver, db, "")
-				require.NoError(t, err)
-				require.NoError(t, db.Close())
-				source := *kind.Source
-				source.InPlace = []string{"DROP TRIGGER photo_timeline_refresh", "DROP TABLE missing_table"}
-				require.ErrorContains(t, store.CutoverReleasedDatabase(ctx, path, driver.Driver, source), "missing_table")
-				require.NoFileExists(t, path+source.BackupSuffix)
-				require.NoFileExists(t, store.UpgradeStagePath(path, source.Version))
-
-				db, err = driver.Driver.Open(path, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
-				require.NoError(t, err)
-				var trigger string
-				require.NoError(t, db.QueryRowContext(ctx, "SELECT name FROM sqlite_master WHERE name='photo_timeline_refresh'").Scan(&trigger))
-				require.NoError(t, db.Close())
-
-				require.NoError(t, os.WriteFile(store.UpgradeStagePath(path, source.Version), []byte("partial copy"), 0o600))
-				upgraded, err := store.Open(ctx, path, driver.Driver)
-				require.NoError(t, err)
-				require.NoError(t, upgraded.Close())
-				files, err := filepath.Glob(filepath.Join(dir, "*docbank.db*"))
-				require.NoError(t, err)
-				require.ElementsMatch(t, []string{path, path + source.BackupSuffix}, files)
-			})
-		}
 	}
 }

@@ -461,8 +461,9 @@ func PrepareReleasedSchemaUpgrade(
 }
 
 // PrepareReleasedSchemaUpgradeWith recognizes supported released and nightly storage
-// layouts. Additive updates run SQL on a copy. Other updates rebuild from
-// metadata JSONL. Both preserve the original database as a recovery copy.
+// layouts. Docbank applies additions and rebuilds search indexes on a copy
+// when every step supports it. Otherwise it rebuilds from metadata JSONL.
+// Both paths keep the original database for recovery.
 // v0.9.0 is the sole unversioned released layout. Every later layout
 // carries an explicit schema version and adds a source adapter here only when
 // its physical or logical shape differs from the current schema.
