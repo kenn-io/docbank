@@ -707,9 +707,12 @@ func (r *webUploadReader) acceptFrame(ctx context.Context, data []byte) error {
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, webUploadInactivity)
 	defer cancel()
-	return wsjson.Write(writeCtx, r.conn, webUploadMessage{
+	if err := wsjson.Write(writeCtx, r.conn, webUploadMessage{
 		Type: "upload_progress", RequestID: r.requestID, VerifiedSize: r.received,
-	})
+	}); err != nil {
+		return fmt.Errorf("writing upload progress: %w", err)
+	}
+	return nil
 }
 
 func (r *webUploadReader) Read(p []byte) (int, error) {
