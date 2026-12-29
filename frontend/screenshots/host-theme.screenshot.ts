@@ -21,7 +21,14 @@ for (const source of ["localStorage", "cookie"]) {
         await page.addInitScript(() => localStorage.setItem("docbank-theme", "dark"));
       }
       await page.route("**/assets/index-*.js", (route) => route.abort());
-      await page.goto(await fixture.run("web", "--no-browser"));
+      const url = await fixture.run("web", "--no-browser");
+      const [script] = await Promise.all([
+        source === "cookie" ? page.waitForResponse("**/assets/restore-theme.js") : null,
+        page.goto(url),
+      ]);
+      if (script) {
+        expect(await script.headerValue("cache-control")).toBe("no-store");
+      }
       await expect(page.locator("#app")).toBeEmpty();
       await expect(page.locator("body")).toHaveCSS("background-color", "rgb(12, 13, 16)");
     } finally {

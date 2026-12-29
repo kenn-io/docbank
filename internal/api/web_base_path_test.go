@@ -33,9 +33,6 @@ func TestWebBasePathEntryAssetsLoad(t *testing.T) {
 				s.Handler().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://localhost"+asset[1], nil))
 				require.Equal(t, http.StatusOK, response.Code, asset[1])
 				require.NotEmpty(t, response.Body.Bytes(), asset[1])
-				if asset[1] == basePath+"/assets/restore-theme.js" {
-					assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
-				}
 			}
 		})
 	}
