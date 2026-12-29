@@ -19,7 +19,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/document/glmocr"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
@@ -75,7 +74,7 @@ func NewReaderServer(t *testing.T, token, word string) *ReaderServer {
 			answer = "red,blue"
 		} else {
 			reader.Photos.Add(1)
-			plain := bytes.Contains(body, []byte(glmocr.LlamaPrompt))
+			plain := bytes.Contains(body, []byte("Text Recognition:"))
 			if plain || bytes.Contains(body, []byte("Transcribe the visible text")) {
 				if reader.OnPage != nil {
 					reader.OnPage()
