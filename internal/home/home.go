@@ -146,7 +146,7 @@ func containsFileIdentity(rootInfo os.FileInfo, dir string, allowMissing bool) (
 // Pre-creating the private database also makes SQLite's WAL and SHM siblings
 // inherit the vault's protection.
 func (l Layout) Ensure() error {
-	if err := l.EnsureDirectories(); err != nil {
+	if err := l.EnsureWithoutDatabase(); err != nil {
 		return err
 	}
 	db, err := os.OpenFile(l.DBPath(), os.O_CREATE|os.O_RDONLY, 0o600)
@@ -154,7 +154,17 @@ func (l Layout) Ensure() error {
 		return fmt.Errorf("creating %s: %w", l.DBPath(), err)
 	}
 	_ = db.Close()
-	if err := enforceMode(l.DBPath(), 0o600); err != nil {
+	return SecureDatabaseFile(l.DBPath())
+}
+
+// SecureDatabaseFile applies the vault's permissions before SQLite creates sidecars.
+func SecureDatabaseFile(path string) error {
+	return enforceMode(path, 0o600)
+}
+
+// EnsureWithoutDatabase secures the layout while upgrade recovery owns the database path.
+func (l Layout) EnsureWithoutDatabase() error {
+	if err := l.EnsureDirectories(); err != nil {
 		return err
 	}
 	return secureOptionalConfig(filepath.Join(l.Root, "config.toml"))

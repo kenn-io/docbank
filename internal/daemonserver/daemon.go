@@ -204,7 +204,7 @@ func serveOnce(ctx context.Context, ready func(Ready), inPlace bool, recPath *st
 	); err != nil {
 		return err
 	}
-	if err := layout.Ensure(); err != nil {
+	if err := store.EnsureSQLiteLayout(layout); err != nil {
 		return err
 	}
 	cfg, err := config.Load(layout.Root)

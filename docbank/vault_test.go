@@ -640,6 +640,22 @@ func TestLeasedLimitedReaderShortRead(t *testing.T) {
 	require.Equal(t, 1, releases)
 }
 
+func TestNewRefusesMissingDatabaseWithOnlyUpgradeBackup(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	path := filepath.Join(root, "docbank.db")
+	backup := path + store.V090BackupSuffix
+	require.NoError(t, os.WriteFile(backup, []byte("recovery copy"), 0o600))
+
+	vault, err := New(t.Context(), Config{Root: root})
+	if vault != nil {
+		require.NoError(t, vault.Close())
+	}
+	require.ErrorContains(t, err, "without upgrade staging")
+	require.NoFileExists(t, path)
+	require.FileExists(t, backup)
+}
+
 func TestNewRecoversInterruptedRestoreBeforeOpeningMetadata(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

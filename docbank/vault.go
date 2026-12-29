@@ -248,7 +248,7 @@ func openVaultWithRootOpener(
 		if err := backupapp.RecoverInterruptedPrimaryHandoff(ctx, layout.Root, config.SQLite); err != nil {
 			return nil, err
 		}
-		if err := layout.Ensure(); err != nil {
+		if err := store.EnsureSQLiteLayout(layout); err != nil {
 			return nil, err
 		}
 		return store.Open(ctx, layout.DBPath(), config.SQLite)

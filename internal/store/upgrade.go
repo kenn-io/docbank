@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/kit/pack"
 
 	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
@@ -333,6 +334,25 @@ func WithDevelopmentSchemaRecovery(path string, err error) error {
 		return fmt.Errorf("%w; move the contents of the vault folder \"%s\" aside and keep the moved files, including config.toml. A new vault will be empty and use default settings. Start Docbank again", err, filepath.Dir(path))
 	}
 	return err
+}
+
+// EnsureSQLiteLayout prepares a locked vault without masking an interrupted
+// upgrade. Recovery needs the database path to stay absent until publication.
+func EnsureSQLiteLayout(layout home.Layout) error {
+	path := layout.DBPath()
+	if _, err := os.Stat(path); err == nil {
+		return layout.Ensure()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspecting database before open: %w", err)
+	}
+	interrupted, err := inspectInterruptedUpgrade(path)
+	if err != nil {
+		return fmt.Errorf("recovering interrupted database upgrade: %w", err)
+	}
+	if interrupted {
+		return layout.EnsureWithoutDatabase()
+	}
+	return layout.Ensure()
 }
 
 func inspectInterruptedUpgrade(path string) (bool, error) {
@@ -1759,6 +1779,9 @@ func recoverInterruptedUpgrade(ctx context.Context, path string, driver docsqlit
 				return errors.Join(err, cleanupErr)
 			}
 			return syncUpgradeDirectory(path)
+		}
+		if err := home.SecureDatabaseFile(stagePath); err != nil {
+			return err
 		}
 		if err := RenameUpgradeFile(stagePath, path); err != nil {
 			return err
