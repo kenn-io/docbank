@@ -652,6 +652,7 @@ func TestNewRecoversInterruptedUpgradePublication(t *testing.T) {
 	stage := store.UpgradeStagePath(path, 1)
 	require.NoError(t, os.Rename(path, stage))
 	require.NoError(t, os.WriteFile(path+store.V090BackupSuffix, []byte("recovery copy"), 0o600))
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
 
 	recovered := OpenTestVault(t, cfg)
 	require.Equal(t, id, recovered.ID())
@@ -671,7 +672,9 @@ func TestNewRefusesMissingDatabaseWithOnlyUpgradeBackup(t *testing.T) {
 		require.NoError(t, vault.Close())
 	}
 	require.ErrorContains(t, err, "without upgrade staging")
-	require.NoFileExists(t, path)
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Zero(t, info.Size())
 	require.FileExists(t, backup)
 }
 

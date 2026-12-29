@@ -17,7 +17,6 @@ import (
 	"go.kenn.io/kit/pack"
 
 	"go.kenn.io/docbank/internal/corestore"
-	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
@@ -282,18 +281,22 @@ func InspectReleasedSchemaUpgrade(
 	if err := ValidateReleasedStorageSchemas(); err != nil {
 		return ReleasedSchemaUpgradeStatus{}, err
 	}
-	info, interrupted, err := inspectUpgradePath(path)
-	if err != nil {
-		return ReleasedSchemaUpgradeStatus{}, err
+	info, err := os.Stat(path)
+	if missingUpgradeDatabase(info, err) {
+		interrupted, interruptedErr := inspectInterruptedUpgrade(path)
+		if interruptedErr != nil {
+			return ReleasedSchemaUpgradeStatus{}, fmt.Errorf("recovering interrupted database upgrade: %w", interruptedErr)
+		}
+		if interrupted {
+			return ReleasedSchemaUpgradeStatus{Needed: true, Interrupted: true}, nil
+		}
+		return ReleasedSchemaUpgradeStatus{}, nil
 	}
-	if info == nil {
-		return ReleasedSchemaUpgradeStatus{Needed: interrupted, Interrupted: interrupted}, nil
+	if err != nil {
+		return ReleasedSchemaUpgradeStatus{}, fmt.Errorf("inspecting database before open: %w", err)
 	}
 	if !info.Mode().IsRegular() {
 		return ReleasedSchemaUpgradeStatus{}, fmt.Errorf("opening database: %s is not a regular file", path)
-	}
-	if info.Size() == 0 {
-		return ReleasedSchemaUpgradeStatus{}, nil
 	}
 
 	db, err := driver.Open(path, docsqlite.OpenOptions{
@@ -329,32 +332,9 @@ func WithDevelopmentSchemaRecovery(path string, err error) error {
 	return err
 }
 
-// EnsureSQLiteLayout prepares a locked vault without masking an interrupted
-// upgrade. Recovery needs the database path to stay absent until publication.
-func EnsureSQLiteLayout(layout home.Layout) error {
-	_, interrupted, err := inspectUpgradePath(layout.DBPath())
-	if err != nil {
-		return err
-	}
-	if interrupted {
-		return layout.EnsureWithoutDatabase()
-	}
-	return layout.Ensure()
-}
-
-func inspectUpgradePath(path string) (os.FileInfo, bool, error) {
-	info, err := os.Stat(path)
-	if err == nil {
-		return info, false, nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return nil, false, fmt.Errorf("inspecting database before open: %w", err)
-	}
-	interrupted, err := inspectInterruptedUpgrade(path)
-	if err != nil {
-		return nil, false, fmt.Errorf("recovering interrupted database upgrade: %w", err)
-	}
-	return nil, interrupted, nil
+// Vault setup can create an empty placeholder before recovery runs.
+func missingUpgradeDatabase(info os.FileInfo, err error) bool {
+	return errors.Is(err, os.ErrNotExist) || (err == nil && info.Mode().IsRegular() && info.Size() == 0)
 }
 
 func inspectInterruptedUpgrade(path string) (bool, error) {
@@ -1728,11 +1708,8 @@ func publishReleasedUpgrade(path, stagePath, backupPath string) error {
 }
 
 func recoverInterruptedUpgrade(ctx context.Context, path string, driver docsqlite.Driver) error {
-	_, pathErr := os.Stat(path)
-	if pathErr == nil {
-		return nil
-	}
-	if !errors.Is(pathErr, os.ErrNotExist) {
+	info, pathErr := os.Stat(path)
+	if !missingUpgradeDatabase(info, pathErr) {
 		return pathErr
 	}
 	type interruptedUpgrade struct {
