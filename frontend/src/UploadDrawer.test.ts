@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 describe("upload documents drawer", () => {
-  async function startBatch(count: number, hosted = false) {
+  async function startBatch(selection: number | number[], hosted = false) {
     vi.spyOn(upload, "hashFile").mockResolvedValue("a".repeat(64));
     vi.spyOn(actions, "reportAction").mockImplementation(() => {});
     const finish = new Map<string, (status: "added" | "skipped") => void>();
@@ -68,10 +68,11 @@ describe("upload documents drawer", () => {
       oncomplete: complete,
       onauthfailure: vi.fn(),
     });
-    const files = Array.from({ length: count }, (_, i) => new File(["a"], i + ".txt"));
+    const sizes = typeof selection === "number" ? Array<number>(selection).fill(1) : selection;
+    const files = sizes.map((size, i) => new File([new Uint8Array(size)], i + ".txt"));
     await fireEvent.change(screen.getByLabelText("Choose local files"), { target: { files } });
     const start = () =>
-      fireEvent.click(screen.getByRole("button", { name: "Upload " + count + " files" }));
+      fireEvent.click(screen.getByRole("button", { name: "Upload " + files.length + " files" }));
     return { start, finish, uploadFile, openAnother, close, complete, onclose };
   }
 
@@ -93,6 +94,34 @@ describe("upload documents drawer", () => {
       const row = screen.getByText(name).closest("li")!;
       expect(within(row).getByText(name === "2.txt" ? "Already present" : "Added")).toBeTruthy();
     }
+  });
+
+  it("finishes small files first, then sends larger files one at a time on the main connection", async () => {
+    const limit = 256 * 1024;
+    const { start, finish, uploadFile, openAnother, close, complete } = await startBatch([
+      limit + 1,
+      limit,
+      4 * 1024 * 1024,
+      1,
+    ]);
+    await start();
+    await waitFor(() => expect(finish.size).toBe(2));
+    expect([...finish.keys()].sort()).toEqual(["1.txt", "3.txt"]);
+    expect(openAnother).toHaveBeenCalledOnce();
+    finish.get("1.txt")!("added");
+    await screen.findByText("Added");
+    expect(uploadFile).toHaveBeenCalledTimes(2);
+    finish.get("3.txt")!("added");
+    await waitFor(() => expect(finish.has("0.txt")).toBe(true));
+    expect(close).toHaveBeenCalledOnce();
+    expect(uploadFile).toHaveBeenCalledTimes(3);
+    finish.get("0.txt")!("added");
+    await waitFor(() => expect(finish.has("2.txt")).toBe(true));
+    for (const connection of uploadFile.mock.contexts.slice(2)) {
+      expect(connection).toHaveProperty("openAnother", openAnother);
+    }
+    finish.get("2.txt")!("added");
+    await waitFor(() => expect(complete).toHaveBeenCalledOnce());
   });
 
   it.each(["channel failure", "user stop"])("leaves two files unsent: %s", async (reason) => {
@@ -130,10 +159,14 @@ describe("upload documents drawer", () => {
     expect(uploadFile).toHaveBeenCalledTimes(4);
   });
 
-  it.each(["unavailable", "stalled", "hosted"])(
+  it.each(["unavailable", "stalled", "hosted", "large files"])(
     "finishes on the main channel: %s",
     async (mode) => {
-      const { start, finish, openAnother, complete } = await startBatch(2, mode === "hosted");
+      const selection = mode === "large files" ? [4 * 1024 * 1024, 4 * 1024 * 1024] : 2;
+      const { start, finish, openAnother, complete } = await startBatch(
+        selection,
+        mode === "hosted",
+      );
       if (mode === "stalled") {
         openAnother.mockImplementation(
           (signal) =>
@@ -150,7 +183,9 @@ describe("upload documents drawer", () => {
         finish.get(name)!("added");
       }
       await waitFor(() => expect(complete).toHaveBeenCalledOnce());
-      expect(openAnother).toHaveBeenCalledTimes(mode === "hosted" ? 0 : 1);
+      expect(openAnother).toHaveBeenCalledTimes(
+        mode === "hosted" || mode === "large files" ? 0 : 1,
+      );
       if (mode === "stalled") expect(openAnother.mock.calls[0][0].aborted).toBe(true);
     },
   );

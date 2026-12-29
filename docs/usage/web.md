@@ -672,8 +672,10 @@ drawer shows the destination path once in its heading.
 3. Select files or a folder from this device, then choose **Upload** in the drawer.
 4. Check each file's result in the upload drawer.
 
-For a local vault, the browser uploads up to four files at once. Each uses a
-separate connection that the daemon proves before the browser sends any bytes.
+For a local vault, the browser uploads files of 256 KiB or less first, up to
+four at a time. Each uses a separate connection that the daemon proves before
+the browser sends any bytes. Larger files follow one at a time on the main
+connection.
 
 Closing the drawer while an upload runs asks before stopping it. Files already
 uploaded stay in the vault.

@@ -159,6 +159,31 @@
     if (!running) run = start();
   }
 
+  async function uploadSmallFiles(
+    main: UploadTransport,
+    count: number,
+    signal: AbortSignal,
+    work: (channel: UploadTransport) => Promise<void>,
+  ): Promise<void> {
+    const workers = [work(main)];
+    for (let i = 1; i < Math.min(4, count) && main.openAnother; i++) {
+      workers.push(
+        main.openAnother(signal).then(
+          async (extra) => {
+            try {
+              await work(extra);
+            } finally {
+              extra.close();
+            }
+          },
+          // The main connection can finish the queue on its own.
+          () => {},
+        ),
+      );
+    }
+    await Promise.all(workers);
+  }
+
   async function start(): Promise<void> {
     if (pending === 0 || disabledReason || !channel) return;
     const active = new AbortController();
@@ -173,8 +198,14 @@
     let failedCause: unknown;
     let authFailed = false;
 
-    const queue = pendingItems;
-    const extraCount = hosted || !channel.openAnother ? 0 : Math.min(3, queue.length - 1);
+    const main = channel;
+    const small: UploadItem[] = [];
+    const serial: UploadItem[] = [];
+    for (const item of pendingItems) {
+      if (!hosted && item.file.size <= 256 * 1024) small.push(item);
+      else serial.push(item);
+    }
+    const queue = small.concat(serial);
     const opening = new AbortController();
     const signal = AbortSignal.any([active.signal, opening.signal]);
     let next = 0;
@@ -185,10 +216,10 @@
       opening.abort();
     }
 
-    async function work(channel: UploadTransport): Promise<void> {
-      while (!active.signal.aborted && next < queue.length) {
+    async function work(channel: UploadTransport, end = small.length): Promise<void> {
+      while (!active.signal.aborted && next < end) {
         const queued = queue[next++]!;
-        if (next === queue.length) opening.abort();
+        if (next === small.length) opening.abort();
         await uploadOne(channel, queued);
         remaining--;
       }
@@ -354,23 +385,8 @@
       }
     }
 
-    const workers = [work(channel)];
-    for (let i = 0; i < extraCount; i++) {
-      workers.push(
-        channel.openAnother!(signal).then(
-          async (extra) => {
-            try {
-              await work(extra);
-            } finally {
-              extra.close();
-            }
-          },
-          // The main connection can finish the queue on its own.
-          () => {},
-        ),
-      );
-    }
-    await Promise.all(workers);
+    if (small.length) await uploadSmallFiles(main, small.length, signal, work);
+    if (serial.length) await work(main, queue.length);
 
     if (added) reportAction(session, "document_added");
     if (failedCause) reportFailure(session, "add", failedCause);
