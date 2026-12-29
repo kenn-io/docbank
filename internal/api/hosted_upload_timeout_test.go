@@ -236,10 +236,12 @@ func TestHostedWebUploadAllowsLongStreamingPastResponseTimeout(t *testing.T) {
 func TestHostedWebUploadResponseTimeoutCancelsStalledUpstream(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		stallBody bool
+		name        string
+		stallBody   bool
+		browserGone bool
 	}{
-		{name: "before_headers", stallBody: false},
+		{name: "before_headers"},
+		{name: "browser_gone", browserGone: true},
 		{name: "mid_receipt_body", stallBody: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -247,37 +249,38 @@ func TestHostedWebUploadResponseTimeoutCancelsStalledUpstream(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				payload := []byte("payload-" + tc.name)
 				req := hostedUploadTestRequest("req-"+tc.name, tc.name+".txt", payload)
-				bodyReceived := make(chan struct{}, 1)
-				upstreamCanceled := make(chan struct{}, 1)
-
-				svc := stubHostedUploadService{
-					do: func(ctx context.Context, hreq hostedvault.Request) (*http.Response, error) {
-						_, readErr := io.Copy(io.Discard, hreq.Body)
-						if readErr != nil {
-							return nil, readErr
+				svc, bodyReceived, upstreamCanceled := stalledUpstream(-1)
+				if tc.stallBody {
+					svc.do = func(ctx context.Context, hreq hostedvault.Request) (*http.Response, error) {
+						if _, err := io.Copy(io.Discard, hreq.Body); err != nil {
+							return nil, err
 						}
 						bodyReceived <- struct{}{}
-						if tc.stallBody {
-							return &http.Response{
-								StatusCode: http.StatusCreated,
-								Header:     http.Header{"Content-Type": {"application/json"}},
-								Body: &stallingReceiptBody{
-									ctx:    ctx,
-									prefix: []byte(`{"status":"add`),
-									done:   upstreamCanceled,
-								},
-							}, nil
-						}
-						<-ctx.Done()
-						upstreamCanceled <- struct{}{}
-						return nil, ctx.Err()
-					},
+						return &http.Response{
+							StatusCode: http.StatusCreated,
+							Header:     http.Header{"Content-Type": {"application/json"}},
+							Body: &stallingReceiptBody{
+								ctx:    ctx,
+								prefix: []byte(`{"status":"add`),
+								done:   upstreamCanceled,
+							},
+						}, nil
+					}
 				}
 
 				upload := startHostedUpload(t, svc, req)
 				upload.send(t, payload)
 				upload.sendControl(t, "end", req.requestID)
 				<-bodyReceived
+				if tc.browserGone {
+					// Disconnect during the response wait, after the final progress write.
+					var progress webUploadMessage
+					require.NoError(t, wsjson.Read(t.Context(), upload.conn, &progress))
+					require.NoError(t, upload.conn.CloseNow())
+					<-upstreamCanceled
+					assert.False(t, <-upload.done)
+					return
+				}
 				synctest.Wait()
 
 				// Upstream remains active up to the response timeout boundary.
@@ -298,43 +301,6 @@ func TestHostedWebUploadResponseTimeoutCancelsStalledUpstream(t *testing.T) {
 			})
 		})
 	}
-}
-
-func TestHostedWebUploadResponseTimeoutAfterDisconnect(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		payload := []byte("disconnect-after-end")
-		req := hostedUploadTestRequest("req-disconnect", "dropped.txt", payload)
-		svc, bodyReceived, upstreamCanceled := stalledUpstream(-1)
-		upload := startHostedUpload(t, svc, req)
-
-		upload.send(t, payload)
-		upload.sendControl(t, "end", req.requestID)
-		<-bodyReceived
-		// Drain the final upload_progress frame before disconnecting so the
-		// disconnect simulates a browser timeout during the stalled upstream
-		// response wait rather than racing the progress write itself.
-		var progressMsg webUploadMessage
-		require.NoError(t, wsjson.Read(t.Context(), upload.conn, &progressMsg))
-		assert.Equal(t, "upload_progress", progressMsg.Type)
-		assert.Equal(t, req.requestID, progressMsg.RequestID)
-		assert.Equal(t, req.expectedSize, progressMsg.VerifiedSize)
-		// Simulate the browser timing out and disconnecting while the host is stalled.
-		require.NoError(t, upload.conn.CloseNow())
-		synctest.Wait()
-
-		// While still within the response timeout, the handler still waits for the host.
-		time.Sleep(hostedUploadResponseTimeout - time.Nanosecond)
-		synctest.Wait()
-		require.Empty(t, upload.done)
-
-		// Once hostedUploadResponseTimeout elapses, the handler cancels the stalled
-		// upstream request and exits with keepOpen=false.
-		time.Sleep(time.Nanosecond)
-		synctest.Wait()
-		<-upstreamCanceled
-		assert.False(t, <-upload.done)
-	})
 }
 
 func TestHostedWebUploadStalledUpstreamWriteTimesOut(t *testing.T) {

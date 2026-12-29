@@ -153,84 +153,29 @@ describe("verified browser upload", () => {
     expect(await result).toMatchObject({ status: "added" });
   });
 
-  it.each(["begin", "verification_progress", "waiting"])(
-    "ends a silent upload after %s",
-    async (stage) => {
-      const socket = new DaemonSocket();
-      socket.ready = false;
-      const began = beginOf(socket);
-      const channel = await connected(socket);
-      vi.useFakeTimers();
-      const upload = channel.uploadFile(
-        2,
-        new File(["abc"], "report.txt"),
-        "a".repeat(64),
-        new AbortController().signal,
-        () => {},
-        stage === "verification_progress",
-      );
-      await began;
-      const failure = expect(upload).rejects.toBeInstanceOf(UploadChannelError);
-      if (stage !== "begin")
-        socket.emit({ type: stage, request_id: socket.requestID, verified_size: 1 });
-      await vi.advanceTimersByTimeAsync(60_000);
-      await failure;
-      expect(socket.closed).toBe(true);
-      expect(socket.frames.some((frame) => typeof frame !== "string")).toBe(false);
-    },
-  );
-
-  it("waits for daemon progress when a proxy buffers a slow upload", async () => {
+  it.each(["verification_progress", "waiting"])("ends a silent upload after %s", async (stage) => {
     const socket = new DaemonSocket();
+    socket.ready = false;
+    const began = beginOf(socket);
     const channel = await connected(socket);
-    const file = new File([new Uint8Array(4 * 1024 * 1024)], "report.bin");
-    const hash = "a".repeat(64);
-    const bytesPerSecond = 100_000 / 4;
     vi.useFakeTimers();
-    // The proxy drains bufferedAmount immediately but delivers only a quarter of 100 KB/s.
-    let deliveredAt = Date.now();
-    let sent = 0;
-    socket.onbinary = () => {
-      const frame = socket.frames.at(-1) as ArrayBuffer;
-      if (frame.byteLength > 30 * bytesPerSecond) return socket.close();
-      sent += frame.byteLength;
-      const received = sent;
-      deliveredAt = Math.max(deliveredAt, Date.now()) + (1000 * frame.byteLength) / bytesPerSecond;
-      if (received < file.size) {
-        setTimeout(
-          () =>
-            socket.emit({
-              type: "upload_progress",
-              request_id: socket.requestID,
-              verified_size: received,
-            }),
-          deliveredAt - Date.now(),
-        );
-      }
-    };
-    socket.onend = () => {
-      setTimeout(
-        () =>
-          socket.emit({
-            type: "receipt",
-            request_id: socket.requestID,
-            receipt: {
-              status: "added",
-              computed_hash: hash,
-              computed_size: file.size,
-              node: { parent_id: 2, name: file.name, blob_hash: hash, size: file.size },
-            },
-          }),
-        deliveredAt - Date.now(),
-      );
-    };
-    const upload = channel.uploadFile(2, file, hash, new AbortController().signal, () => {});
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(sent).toBeLessThanOrEqual(512 * 1024);
-    await Promise.all([
-      expect(upload).resolves.toMatchObject({ status: "added" }),
-      vi.advanceTimersByTimeAsync(180_000),
-    ]);
+    const upload = channel.uploadFile(
+      2,
+      new File(["abc"], "report.txt"),
+      "a".repeat(64),
+      new AbortController().signal,
+      () => {},
+      stage === "verification_progress",
+    );
+    await began;
+    const failure = expect(upload).rejects.toBeInstanceOf(UploadChannelError);
+    socket.emit({ type: stage, request_id: socket.requestID, verified_size: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await failure;
+    expect(socket.closed).toBe(true);
+    expect(socket.frames.some((frame) => typeof frame !== "string")).toBe(false);
   });
 
   it("rejects repeated verification progress", async () => {

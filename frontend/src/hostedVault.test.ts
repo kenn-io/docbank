@@ -2062,7 +2062,7 @@ describe("VerifiedUploadChannel hosted progress and flow control", () => {
     expect(badFailure).toHaveBeenCalledTimes(1);
   });
 
-  it("bounds hosted in-flight chunks to 512 KiB and cancels cleanly under backpressure", async () => {
+  it.each(["local", "hosted"])("cancels %s uploads at the 512 KiB limit", async (target) => {
     const socket = new DaemonSocket();
     const onfailure = vi.fn();
     let binaryCount = 0;
@@ -2118,7 +2118,9 @@ describe("VerifiedUploadChannel hosted progress and flow control", () => {
       controller.signal,
       () => {},
       false,
-      { provider: "work", vaultID: vaultUUID, configRevision: configRev },
+      target === "hosted"
+        ? { provider: "work", vaultID: vaultUUID, configRevision: configRev }
+        : undefined,
     );
 
     // Wait for the initial 2-chunk window (512 KiB) and verify chunk 3 is withheld.
