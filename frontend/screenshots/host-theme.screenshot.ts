@@ -329,3 +329,33 @@ test("keeps the picked theme after the daemon restarts", async ({ page }) => {
     await fixture.dispose();
   }
 });
+
+test("uses the latest theme when reopening another vault", async ({ page }) => {
+  await mkdir(path.join(repository, ".superpowers"), { recursive: true });
+  const prefix = path.join(repository, ".superpowers", "theme-vault-");
+  const first = photoFixture(await fixedTempDir(prefix));
+  const second = photoFixture(await fixedTempDir(prefix));
+  try {
+    const toggle = page.getByRole("button", { name: /^Change theme/ });
+    await page.goto(await first.run("web", "--no-browser"));
+    const firstOrigin = new URL(page.url()).origin;
+    await toggle.click();
+    await expect(toggle).toHaveAccessibleName("Change theme (current: Light)");
+
+    await page.goto(await second.run("web", "--no-browser"));
+    await expect(toggle).toHaveAccessibleName("Change theme (current: Light)");
+    await toggle.click();
+    await expect(toggle).toHaveAccessibleName("Change theme (current: Dark)");
+
+    await page.goto(await first.run("web", "--no-browser"));
+    expect(new URL(page.url()).origin).toBe(firstOrigin);
+    await expect(toggle).toHaveAccessibleName("Change theme (current: Dark)");
+    await toggle.click();
+    await expect(toggle).toHaveAccessibleName("Change theme (current: System)");
+
+    await page.goto(await second.run("web", "--no-browser"));
+    await expect(toggle).toHaveAccessibleName("Change theme (current: System)");
+  } finally {
+    await Promise.all([first.dispose(), second.dispose()]);
+  }
+});
