@@ -388,22 +388,6 @@ func TestAddReplaceKeepsNormalizedTargetOrder(t *testing.T) {
 	}
 }
 
-func TestAddCommitsOneBatch(t *testing.T) {
-	ing := newTestIngester(t)
-	dir := t.TempDir()
-	paths := make([]string, localBatchSize)
-	for i := range paths {
-		paths[i] = filepath.Join(dir, fmt.Sprintf("%d.txt", i))
-		require.NoError(t, os.WriteFile(paths[i], []byte(filepath.Base(paths[i])), 0o600))
-	}
-	before := ing.Store.WriteRevision()
-	rep, err := ing.AddPaths(t.Context(), paths, "/")
-	require.NoError(t, err)
-	require.Empty(t, rep.Failed)
-	require.Equal(t, len(paths), rep.Added)
-	require.Equal(t, uint64(1), ing.Store.WriteRevision()-before)
-}
-
 func TestAddReplaceStaleBatchMember(t *testing.T) {
 	checkAddReplaceStaleBatchMember(t, newTestIngesterWithOptions)
 }
@@ -448,6 +432,7 @@ func checkAddReplaceStaleBatchMember(t *testing.T, open ingesterFixtureFactory) 
 	require.Len(t, rep.Failed, 1)
 	require.Equal(t, paths[1], rep.Failed[0].Path)
 	require.ErrorIs(t, rep.Failed[0].Err, corestore.ErrStaleRevision)
+	require.ErrorContains(t, rep.Failed[0].Err, paths[1])
 	assert.Equal(t, 1, atFailure.Added)
 	assert.Equal(t, 2, rep.Added)
 	for _, path := range paths {
@@ -473,19 +458,27 @@ func checkAddAuditedBatch(t *testing.T, open ingesterFixtureFactory) {
 	require.NoError(t, err)
 	_, err = ing.Store.EnableInitialAudit(ctx, plan)
 	require.NoError(t, err)
-	dir := writeTree(t, map[string]string{"a.txt": "a", "b.txt": "b", "c.txt": "c"})
-	rep, err := ing.AddPaths(ctx, []string{dir}, "/")
+	dir := t.TempDir()
+	paths := make([]string, localBatchSize)
+	for i := range paths {
+		paths[i] = filepath.Join(dir, fmt.Sprintf("%d.txt", i))
+		require.NoError(t, os.WriteFile(paths[i], []byte(filepath.Base(paths[i])), 0o600))
+	}
+	before := ing.Store.WriteRevision()
+	rep, err := ing.AddPaths(ctx, paths, "/")
 	require.NoError(t, err)
 	require.Empty(t, rep.Failed)
-	require.Equal(t, 3, rep.Added)
+	require.Equal(t, len(paths), rep.Added)
+	require.Equal(t, uint64(1), ing.Store.WriteRevision()-before)
 	verified, err := ing.Store.VerifyAudit(ctx, nil)
 	require.NoError(t, err)
-	require.Len(t, verified.ProtectedBlobs, 3)
+	require.Len(t, verified.ProtectedBlobs, len(paths))
 }
 
 func TestAddLabeledBatchCreatesSharedDirectories(t *testing.T) {
 	ing := newTestIngester(t)
 	dir := writeTree(t, map[string]string{"sub/a.txt": "a", "sub/b.txt": "b", "sub/deeper/c.txt": "c"})
+	before := ing.Store.WriteRevision()
 	rep, err := ing.AddPathsWithOptions(t.Context(), []string{dir}, "/new/inbox", Options{
 		CollectionLabel: new("New files"),
 	})
@@ -493,28 +486,11 @@ func TestAddLabeledBatchCreatesSharedDirectories(t *testing.T) {
 	require.Empty(t, rep.Failed)
 	require.Equal(t, 3, rep.Added)
 	require.NotEmpty(t, rep.IngestID)
+	// Entering deeper flushes a.txt and b.txt together before c.txt.
+	require.Equal(t, uint64(2), ing.Store.WriteRevision()-before)
 	for _, name := range []string{"a.txt", "b.txt", "deeper/c.txt"} {
 		mustNodeAt(t, ing.Store, "/new/inbox/"+filepath.Base(dir)+"/sub/"+name)
 	}
-}
-
-func TestAddRetriesAfterFileFailure(t *testing.T) {
-	ing := newTestIngester(t)
-	ctx := t.Context()
-	_, err := ing.Store.WriteDB.ExecContext(ctx, `CREATE TRIGGER reject_middle BEFORE INSERT ON nodes
-		WHEN NEW.name = 'b.txt' BEGIN SELECT RAISE(ABORT, 'rejected middle file'); END`)
-	require.NoError(t, err)
-	dir := writeTree(t, map[string]string{"a.txt": "a", "b.txt": "b", "c.txt": "c"})
-	middle := filepath.Join(dir, "b.txt")
-	rep, err := ing.AddPaths(ctx, []string{filepath.Join(dir, "a.txt"), middle, filepath.Join(dir, "c.txt")}, "/")
-	require.NoError(t, err)
-	require.Len(t, rep.Failed, 1)
-	assert.Equal(t, middle, rep.Failed[0].Path)
-	require.ErrorContains(t, rep.Failed[0].Err, middle)
-	require.ErrorContains(t, rep.Failed[0].Err, "rejected middle file")
-	assert.Equal(t, 2, rep.Added)
-	mustNodeAt(t, ing.Store, "/a.txt")
-	mustNodeAt(t, ing.Store, "/c.txt")
 }
 
 func TestAddCancellationReportsCommittedFilesInOrder(t *testing.T) {
