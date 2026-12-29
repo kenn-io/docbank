@@ -265,7 +265,7 @@ the new node; existing content is preserved.
 If a file fails during the transaction, the importer rolls back the group and
 retries each file separately. If the commit outcome is unknown, the importer
 stops without retrying. Cancellation stops further writes, but a commit already
-in progress can finish. The report counts all files in a confirmed commit.
+in progress can finish.
 The importer collects source errors and continues, so rerunning after permissions or mount
 problems converges without discarding prior progress. The destination directory
 is ID-based once resolved so a concurrent move cannot cause later files to
