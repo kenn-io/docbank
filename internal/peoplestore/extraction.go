@@ -478,11 +478,9 @@ func (s *People) RecordExtraction(ctx context.Context, result ExtractionResult) 
 				return FinishTextExtractionTx(ctx, tx, result.BlobHash)
 			}
 		}
-		// Published plain text already returned above. Publication clears the legacy index.
-		if s.PostgresSchema == "" {
-			if err := replaceContentFTSTx(ctx, tx, result); err != nil {
-				return err
-			}
+		// Successful plain-text publication clears the legacy index and returns above.
+		if err := s.ReplaceContentFTSTx(ctx, tx, result); err != nil {
+			return err
 		}
 		if storedText != (sql.NullString{String: result.Text, Valid: result.Status == processingstore.ExtractionOK}) {
 			if err := corestore.RecordProcessedTx(ctx, tx, "", result.BlobHash); err != nil {
@@ -592,7 +590,11 @@ func ExtractionResultSuppressedTx(ctx context.Context, tx corestore.MetadataQuer
 	return suppressed, nil
 }
 
-func replaceContentFTSTx(ctx context.Context, tx *sql.Tx, result ExtractionResult) error {
+// ReplaceContentFTSTx updates SQLite's legacy search index for a stored extraction.
+func (s *People) ReplaceContentFTSTx(ctx context.Context, tx *sql.Tx, result ExtractionResult) error {
+	if s.PostgresSchema != "" {
+		return nil
+	}
 	var rowID int64
 	if err := tx.QueryRowContext(ctx,
 		`SELECT rowid FROM extracted_text WHERE blob_hash = $1 AND extractor = $2`,

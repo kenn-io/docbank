@@ -21,13 +21,8 @@ func SeedCachedPlainText(t *testing.T, s *store.Store, hash, text string) {
 		if err := s.StoreExtractionTx(ctx, tx, result, LegacyMigrationTimestamp); err != nil {
 			return err
 		}
-		if s.PostgresSchema == "" {
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO content_index(row_id,blob_hash,extractor,text)
-				SELECT id,blob_hash,extractor,text FROM extracted_text WHERE blob_hash=$1 AND extractor=$2
-			`, hash, result.Extractor); err != nil {
-				return err
-			}
+		if err := s.ReplaceContentFTSTx(ctx, tx, result); err != nil {
+			return err
 		}
 		return peoplestore.FinishTextExtractionTx(ctx, tx, hash)
 	}))
