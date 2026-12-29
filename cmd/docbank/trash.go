@@ -2,13 +2,13 @@ package main
 
 import (
 	"fmt"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 var trashListJSON bool
@@ -48,17 +48,15 @@ var trashListCmd = &cobra.Command{
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "trash is empty")
 			return nil
 		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "SELECTOR\tTRASHED AT\tNAME")
+		rows := [][]string{{"SELECTOR", "TRASHED AT", "NAME"}}
 		for _, n := range roots.Items {
 			trashedAt, err := formatHumanTimestamp(n.TrashedAt)
 			if err != nil {
 				return err
 			}
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n",
-				formatNodeSelector(n.ID), trashedAt, displayName(n.Name))
+			rows = append(rows, []string{formatNodeSelector(n.ID), trashedAt, displayName(n.Name)})
 		}
-		return w.Flush()
+		return termtext.WriteTable(cmd.OutOrStdout(), rows)
 	},
 }
 
