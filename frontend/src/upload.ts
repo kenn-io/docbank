@@ -11,8 +11,8 @@ import type { UploadReceipt } from "./generated/docbank.js";
 import { detectUploadMediaType } from "./uploadMediaType.js";
 
 const hashChunkBytes = 1024 * 1024;
-const hostedUploadChunkBytes = 256 * 1024;
-const hostedUploadWindowBytes = 2 * hostedUploadChunkBytes;
+const uploadChunkBytes = 256 * 1024;
+const uploadWindowBytes = 2 * uploadChunkBytes;
 const uploadSocketPath = "/api/daemon/web-upload";
 const uploadProofDomain = "docbank-web-upload-v1\u0000";
 const uploadHandshakeTimeoutMs = 10_000;
@@ -377,10 +377,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
         expected_size: file.size,
         check_existing: effectiveCheckExisting,
       });
-      // A local backup can block admission until another file in this batch finishes.
-      // Use the longest browser timer while waiting for admission or verification.
-      const readyTimeout = hosted ? uploadResponseTimeoutMs : 2_147_483_647;
-      let ready = await this.nextMessage(signal, readyTimeout);
+      let ready = await this.nextMessage(signal);
       this.requireMessage(ready, requestID);
       let verifiedSize = 0;
       while (effectiveCheckExisting && ready.type === "verification_progress") {
@@ -392,7 +389,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
           throw this.protocolError();
         }
         verifiedSize = ready.verified_size!;
-        ready = await this.nextMessage(signal, readyTimeout);
+        ready = await this.nextMessage(signal);
         this.requireMessage(ready, requestID);
       }
       this.throwProblem(ready);
@@ -736,10 +733,10 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
     onprogress({ processed: 0, total: data.size });
     this.transmitting = requestID;
     try {
-      for (let offset = 0; offset < data.size; offset += hashChunkBytes) {
+      for (let offset = 0; offset < data.size; offset += uploadChunkBytes) {
         if (signal.aborted) await this.cancelUpload(requestID);
         await this.waitForWritable(signal);
-        const end = Math.min(data.size, offset + hashChunkBytes);
+        const end = Math.min(data.size, offset + uploadChunkBytes);
         const bytes = await data.slice(offset, end).arrayBuffer();
         if (signal.aborted) await this.cancelUpload(requestID);
         this.sendBinary(bytes);
@@ -777,8 +774,8 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
     };
     this.hostedUpload = state;
     try {
-      for (let offset = 0; offset < data.size; offset += hostedUploadChunkBytes) {
-        while (state.sent - state.forwarded >= hostedUploadWindowBytes) {
+      for (let offset = 0; offset < data.size; offset += uploadChunkBytes) {
+        while (state.sent - state.forwarded >= uploadWindowBytes) {
           if (signal.aborted) await this.cancelUpload(requestID);
           let message: UploadMessage;
           try {
@@ -800,7 +797,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
         }
         if (signal.aborted) await this.cancelUpload(requestID);
         await this.waitForWritable(signal);
-        const end = Math.min(data.size, offset + hostedUploadChunkBytes);
+        const end = Math.min(data.size, offset + uploadChunkBytes);
         const bytes = await data.slice(offset, end).arrayBuffer();
         if (signal.aborted) await this.cancelUpload(requestID);
         state.sent = end;
@@ -888,7 +885,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
               if (
                 uploadProgress === "credit" &&
                 this.hostedUpload &&
-                this.hostedUpload.sent - this.hostedUpload.forwarded < hostedUploadWindowBytes
+                this.hostedUpload.sent - this.hostedUpload.forwarded < uploadWindowBytes
               ) {
                 settle(resolve, message);
               }
@@ -923,7 +920,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
     while (
       this.socket &&
       this.socket.readyState === WebSocket.OPEN &&
-      this.socket.bufferedAmount > 2 * hashChunkBytes
+      this.socket.bufferedAmount > uploadWindowBytes
     ) {
       if (signal.aborted) {
         this.fail();

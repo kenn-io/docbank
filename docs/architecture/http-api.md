@@ -1598,8 +1598,8 @@ secret on each connection before sending bytes, including on reconnect.
 On an unconfirmed file retry, the daemon checks for an existing
 matching upload before receiving bytes. During stored-content verification,
 `verification_progress` messages carry the request ID and the increasing
-`verified_size` read from storage. The browser lets you cancel while the
-daemon waits for maintenance or verifies stored content, before sending file bytes.
+`verified_size` read from storage, and each message renews the browser's
+60-second inactivity deadline; a stalled check ends without sending file bytes.
 An ordinary browser token is forbidden from `POST /api/v1/uploads`.
 
 Photo folders use `plan_photo_import` and `begin_photo_group` on
