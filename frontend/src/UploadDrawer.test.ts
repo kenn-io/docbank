@@ -80,6 +80,7 @@ describe("upload documents drawer", () => {
     const { start, finish, uploadFile, close, complete } = await startBatch(6);
     await start();
     await waitFor(() => expect(uploadFile).toHaveBeenCalledTimes(4));
+    expect(new Set(uploadFile.mock.contexts).size).toBe(4);
     finish.get("2.txt")!("skipped");
     await waitFor(() => expect(uploadFile).toHaveBeenCalledTimes(5));
     finish.get("4.txt")!("added");
