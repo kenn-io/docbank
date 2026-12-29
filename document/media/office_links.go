@@ -94,13 +94,7 @@ func (declarations contentDeclarations) sheetData(part string, root xml.Name) bo
 			want = "application/vnd.ms-excel.slicercache+xml"
 		}
 	}
-	types := declarations[part]
-	for _, typ := range types {
-		if typ != want {
-			return false
-		}
-	}
-	return want != "" && len(types) != 0
+	return want != "" && slices.Equal(declarations[part], []string{want})
 }
 
 // officeMetadata recognizes text and data, including addresses displayed as words.
