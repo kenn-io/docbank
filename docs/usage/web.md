@@ -1535,7 +1535,11 @@ a future browser session.
 Photo import recovery uses a persistent HttpOnly, SameSite=Strict cookie on
 `docbank.localhost` to locate the saved selection in the same vault after a
 restart. The cookie grants no API access; each checkpoint request still needs
-the current browser session along with a matching Host and Origin. Other
+the current browser session along with a matching Host and Origin.
+
+Another cookie on `docbank.localhost` keeps the theme you pick across restarts.
+It holds only `light`, `dark`, or `system`, and every vault you open in that
+browser at a local daemon address (`*.docbank.localhost`) shares it. Other
 browser data stays with its per-run origin.
 
 The launch page carries the scoped session and its random upload-proof secret
