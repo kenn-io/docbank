@@ -124,21 +124,14 @@ func (s *Store) ingestFile(
 	var receipt corestore.ContentWriteReceipt
 	var added bool
 	var resolution photostore.IngestDirectoryResolution
-	stored := false
-	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.WithIngestTx(ctx, run, func(tx *sql.Tx) error {
 		var err error
 		receipt, added, resolution, err = s.IngestFileTx(ctx, tx, run, parentID,
 			name, blobHash, size, mimeType, originalPath, originalMtime, options, physical...)
-		if err != nil || run.State == nil || run.Stored() {
-			return err
-		}
-		return tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ingests WHERE id=$1)`, run.ID()).Scan(&stored)
+		return err
 	})
 	if err != nil {
 		return corestore.ContentWriteReceipt{}, false, photostore.IngestDirectoryResolution{}, err
-	}
-	if stored {
-		run.State.Stored.Store(true)
 	}
 	return receipt, added, resolution, nil
 }
