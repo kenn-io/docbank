@@ -590,7 +590,6 @@ func ExtractionResultSuppressedTx(ctx context.Context, tx corestore.MetadataQuer
 	return suppressed, nil
 }
 
-// ReplaceContentFTSTx updates SQLite's legacy search index for a stored extraction.
 func (s *People) ReplaceContentFTSTx(ctx context.Context, tx *sql.Tx, result ExtractionResult) error {
 	if s.PostgresSchema != "" {
 		return nil
