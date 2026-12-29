@@ -59,44 +59,68 @@ func (links officeLinks) inspectUse(part string, element xml.StartElement) []xml
 	if click {
 		// Excel and Word can repeat the URL as a label or tooltip.
 		return slices.DeleteFunc(element.Attr, func(attr xml.Attr) bool {
-			return attr.Name.Space == "" && (attr.Name.Local == "display" || attr.Name.Local == "tooltip") ||
-				(element.Name.Space == wordNamespace || element.Name.Space == strictWordNamespace) && attr.Name.Space == element.Name.Space && attr.Name.Local == "tooltip"
+			return attr.Name.Space == "" && (attr.Name.Local == "display" || attr.Name.Local == "tooltip")
 		})
 	}
 	return element.Attr
 }
 
-// Only skip address checks when every declaration identifies a sheet data part.
-// Connections and external links can store source addresses in the same namespace.
-func (declarations contentDeclarations) sheetData(part string) bool {
+const (
+	sheetNamespace       = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+	strictSheetNamespace = "http://purl.oclc.org/ooxml/spreadsheetml/main"
+	excel2010Namespace   = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"
+)
+
+// Connections and external links share the sheet namespace. Require the root
+// and every content declaration to agree before treating addresses as data.
+func (declarations contentDeclarations) sheetData(part string, root xml.Name) bool {
 	const prefix = "application/vnd.openxmlformats-officedocument.spreadsheetml."
+	var want string
+	switch root.Space {
+	case sheetNamespace, strictSheetNamespace:
+		switch root.Local {
+		case "worksheet":
+			want = ooxmlWorksheetType
+		case "table", "pivotCacheDefinition", "pivotCacheRecords":
+			want = prefix + strings.ToLower(root.Local) + "+xml"
+		case "pivotTableDefinition":
+			want = prefix + "pivottable+xml"
+		}
+	case excel2010Namespace:
+		switch root.Local {
+		case "slicers":
+			want = "application/vnd.ms-excel.slicer+xml"
+		case "slicerCacheDefinition":
+			want = "application/vnd.ms-excel.slicercache+xml"
+		}
+	}
 	types := declarations[part]
 	for _, typ := range types {
-		switch typ {
-		case prefix + "worksheet+xml", prefix + "table+xml", prefix + "pivotcachedefinition+xml",
-			prefix + "pivotcacherecords+xml", prefix + "pivottable+xml":
-		default:
+		if typ != want {
 			return false
 		}
 	}
-	return len(types) != 0
+	return want != "" && len(types) != 0
 }
 
 // officeMetadata recognizes text and data, including addresses displayed as words.
 // Keep checking fields that can load resources directly. inspectUse handles relationship IDs.
-func (container *zipContainer) officeMetadata(part string, element, attr xml.Name) bool {
+func officeMetadata(part string, sheetData bool, element, attr xml.Name) bool {
 	if strings.HasPrefix(part, "customXml/") && attr.Space == "http://schemas.microsoft.com/office/2006/metadata/properties/metaAttributes" {
 		return true
 	}
 	switch element.Space {
-	case "http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://purl.oclc.org/ooxml/spreadsheetml/main",
-		"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main":
-		if attr.Space == "" && container.declaredTypes.sheetData(part) {
+	case sheetNamespace, strictSheetNamespace, excel2010Namespace:
+		if attr.Space == "" && sheetData {
 			return element.Local != "oleObject" || attr.Local != "link"
 		}
-		return element.Local == "numFmt" && attr == (xml.Name{Local: "formatCode"})
+		fallthrough
 	case "http://schemas.openxmlformats.org/drawingml/2006/chart", "http://purl.oclc.org/ooxml/drawingml/chart", "http://schemas.microsoft.com/office/drawing/2014/chartex":
 		return element.Local == "numFmt" && attr == (xml.Name{Local: "formatCode"})
+	case "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing", "http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing":
+		return element.Local == "cNvPr" && attr == (xml.Name{Local: "name"})
+	case "http://schemas.microsoft.com/office/drawing/2010/slicer":
+		return element.Local == "slicer" && attr == (xml.Name{Local: "name"})
 	case wordNamespace, strictWordNamespace:
 		switch element.Local {
 		case "connectString", "query", "udl":
@@ -122,8 +146,7 @@ func (container *zipContainer) officeMetadata(part string, element, attr xml.Nam
 
 func officeHyperlink(element xml.StartElement) (click, drawing bool) {
 	switch element.Name.Space {
-	case wordNamespace, strictWordNamespace,
-		"http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://purl.oclc.org/ooxml/spreadsheetml/main":
+	case wordNamespace, strictWordNamespace, sheetNamespace, strictSheetNamespace:
 		return element.Name.Local == "hyperlink", false
 	case "http://schemas.openxmlformats.org/drawingml/2006/main", "http://purl.oclc.org/ooxml/drawingml/main":
 		if element.Name.Local != "hlinkClick" {
