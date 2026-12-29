@@ -3,6 +3,23 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { photoFixture, repository } from "./photo-fixture.js";
 
+test("paints the saved dark theme before the app loads on a light system", async ({ page }) => {
+  await mkdir(path.join(repository, ".superpowers"), { recursive: true });
+  const fixture = photoFixture(
+    await fixedTempDir(path.join(repository, ".superpowers", "first-paint-")),
+  );
+  try {
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.addInitScript(() => localStorage.setItem("docbank-theme", "dark"));
+    await page.route("**/assets/index-*.js", (route) => route.abort());
+    await page.goto(await fixture.run("web", "--no-browser"));
+    await expect(page.locator("#app")).toBeEmpty();
+    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(12, 13, 16)");
+  } finally {
+    await fixture.dispose();
+  }
+});
+
 test("uses the host theme and preserves standalone colors", async ({ page }) => {
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
   const fixture = photoFixture(
