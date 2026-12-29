@@ -962,6 +962,22 @@ func TestReleasedRecoveryCopyDoesNotResurrectDeletedVault(t *testing.T) {
 	require.NoError(t, statErr)
 }
 
+func TestCanceledUpgradeRecoveryPreservesStageAndBackup(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "docbank.db")
+	createV090Fixture(t, path, corestore.DefaultSQLiteDriver())
+	require.NoError(t, store.PrepareReleasedSchemaUpgrade(t.Context(), path))
+	stage := store.UpgradeStagePath(path, 1)
+	require.NoError(t, os.Rename(path, stage))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, store.PrepareReleasedSchemaUpgrade(ctx, path), context.Canceled)
+	require.NoFileExists(t, path)
+	require.FileExists(t, stage)
+	require.FileExists(t, path+store.V090BackupSuffix)
+}
+
 func TestOpenCompletesInterruptedReleasedCutover(t *testing.T) {
 	t.Parallel()
 	driver := corestore.DefaultSQLiteDriver()

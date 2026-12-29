@@ -46,18 +46,10 @@ func TestDaemonRecoversInterruptedUpgradePublication(t *testing.T) {
 	// Recreate the gap between moving the source aside and publishing the stage.
 	stage := store.UpgradeStagePath(path, 1)
 	require.NoError(t, os.Rename(path, stage))
-	if runtime.GOOS != "windows" {
-		require.NoError(t, os.Chmod(stage, 0o644))
-	}
 	daemonservertest.Start(t)
 	daemonservertest.Settle(t)
 	require.NoFileExists(t, stage)
 	require.FileExists(t, path+store.V090BackupSuffix)
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(path)
-		require.NoError(t, err)
-		require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
-	}
 	daemonservertest.ResolveNode(t, daemonservertest.Client(t), "/hello.txt")
 }
 

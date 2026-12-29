@@ -640,6 +640,25 @@ func TestLeasedLimitedReaderShortRead(t *testing.T) {
 	require.Equal(t, 1, releases)
 }
 
+func TestNewRecoversInterruptedUpgradePublication(t *testing.T) {
+	t.Parallel()
+	cfg := Config{Root: t.TempDir()}
+	vault, err := New(t.Context(), cfg)
+	require.NoError(t, err)
+	id := vault.ID()
+	require.NoError(t, vault.Close())
+
+	path := filepath.Join(cfg.Root, "docbank.db")
+	stage := store.UpgradeStagePath(path, 1)
+	require.NoError(t, os.Rename(path, stage))
+	require.NoError(t, os.WriteFile(path+store.V090BackupSuffix, []byte("recovery copy"), 0o600))
+
+	recovered := OpenTestVault(t, cfg)
+	require.Equal(t, id, recovered.ID())
+	require.NoFileExists(t, stage)
+	require.FileExists(t, path+store.V090BackupSuffix)
+}
+
 func TestNewRefusesMissingDatabaseWithOnlyUpgradeBackup(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

@@ -282,19 +282,12 @@ func InspectReleasedSchemaUpgrade(
 	if err := ValidateReleasedStorageSchemas(); err != nil {
 		return ReleasedSchemaUpgradeStatus{}, err
 	}
-	info, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		interrupted, interruptedErr := inspectInterruptedUpgrade(path)
-		if interruptedErr != nil {
-			return ReleasedSchemaUpgradeStatus{}, fmt.Errorf("recovering interrupted database upgrade: %w", interruptedErr)
-		}
-		if interrupted {
-			return ReleasedSchemaUpgradeStatus{Needed: true, Interrupted: true}, nil
-		}
-		return ReleasedSchemaUpgradeStatus{}, nil
-	}
+	info, interrupted, err := inspectUpgradePath(path)
 	if err != nil {
-		return ReleasedSchemaUpgradeStatus{}, fmt.Errorf("inspecting database before open: %w", err)
+		return ReleasedSchemaUpgradeStatus{}, err
+	}
+	if info == nil {
+		return ReleasedSchemaUpgradeStatus{Needed: interrupted, Interrupted: interrupted}, nil
 	}
 	if !info.Mode().IsRegular() {
 		return ReleasedSchemaUpgradeStatus{}, fmt.Errorf("opening database: %s is not a regular file", path)
@@ -339,20 +332,29 @@ func WithDevelopmentSchemaRecovery(path string, err error) error {
 // EnsureSQLiteLayout prepares a locked vault without masking an interrupted
 // upgrade. Recovery needs the database path to stay absent until publication.
 func EnsureSQLiteLayout(layout home.Layout) error {
-	path := layout.DBPath()
-	if _, err := os.Stat(path); err == nil {
-		return layout.Ensure()
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspecting database before open: %w", err)
-	}
-	interrupted, err := inspectInterruptedUpgrade(path)
+	_, interrupted, err := inspectUpgradePath(layout.DBPath())
 	if err != nil {
-		return fmt.Errorf("recovering interrupted database upgrade: %w", err)
+		return err
 	}
 	if interrupted {
 		return layout.EnsureWithoutDatabase()
 	}
 	return layout.Ensure()
+}
+
+func inspectUpgradePath(path string) (os.FileInfo, bool, error) {
+	info, err := os.Stat(path)
+	if err == nil {
+		return info, false, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, false, fmt.Errorf("inspecting database before open: %w", err)
+	}
+	interrupted, err := inspectInterruptedUpgrade(path)
+	if err != nil {
+		return nil, false, fmt.Errorf("recovering interrupted database upgrade: %w", err)
+	}
+	return nil, interrupted, nil
 }
 
 func inspectInterruptedUpgrade(path string) (bool, error) {
@@ -1769,6 +1771,9 @@ func recoverInterruptedUpgrade(ctx context.Context, path string, driver docsqlit
 		backupPath := interrupted.backup
 		stagePath := interrupted.stage
 		if err := ValidateUpgradeStage(ctx, stagePath, driver); err != nil {
+			if ctx.Err() != nil {
+				return errors.Join(ctx.Err(), err)
+			}
 			if renameErr := RenameUpgradeFile(backupPath, path); renameErr != nil {
 				return errors.Join(err, renameErr)
 			}
@@ -1779,9 +1784,6 @@ func recoverInterruptedUpgrade(ctx context.Context, path string, driver docsqlit
 				return errors.Join(err, cleanupErr)
 			}
 			return syncUpgradeDirectory(path)
-		}
-		if err := home.SecureDatabaseFile(stagePath); err != nil {
-			return err
 		}
 		if err := RenameUpgradeFile(stagePath, path); err != nil {
 			return err

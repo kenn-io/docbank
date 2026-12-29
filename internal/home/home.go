@@ -154,12 +154,7 @@ func (l Layout) Ensure() error {
 		return fmt.Errorf("creating %s: %w", l.DBPath(), err)
 	}
 	_ = db.Close()
-	return SecureDatabaseFile(l.DBPath())
-}
-
-// SecureDatabaseFile applies the vault's permissions before SQLite creates sidecars.
-func SecureDatabaseFile(path string) error {
-	return enforceMode(path, 0o600)
+	return enforceMode(l.DBPath(), 0o600)
 }
 
 // EnsureWithoutDatabase secures the layout while upgrade recovery owns the database path.
