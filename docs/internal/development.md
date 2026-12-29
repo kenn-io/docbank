@@ -3002,8 +3002,10 @@ by group: Linux CGO, Linux pure-Go, Linux with the race detector (PostgreSQL job
 cache), and each Windows architecture. Only `main` pushes save, once per group
 per day (the lint group: per hour), from the job that builds the most of that group; pull requests restore
 without saving so they cannot evict `main`'s caches from the repository quota.
-Before each save, the owning job retains the build and analysis action
-records it used and their referenced outputs, including executable directories.
+Before each save, the owning job retains the build action records it used and
+their referenced outputs, including executable directories. It does not trim the
+golangci-lint cache: a run without changes reads only part of the results that the
+next change needs, and golangci-lint deletes results unused for five days itself.
 Trimming reads Go's v1 action records and rejects unknown record formats.
 The job rebuilds the module cache from restored downloads through a local file
 proxy, dropping stale versions while retaining the current `go.mod` graph,
