@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"image/color"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -561,6 +562,9 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 			return
 		}
 		reply := `{"text":"LEASE AGREEMENT scanned words"}`
+		if bytes.Contains(body, []byte("literal_description")) {
+			reply = `{"visible_text":"LEASE AGREEMENT","literal_description":"A lease","possible_meaning":"Lease","uncertainty":"Unknown date"}`
+		}
 		if mediatest.IsVisionProbe(body) {
 			reply = "red,blue"
 		}
@@ -583,16 +587,20 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 		textName, textProfile, err := processing.NewPDFTextProfile()
 		require.NoError(t, err)
 		profiles := map[string]processing.ProfileConfig{textName: textProfile}
-		for name, task := range map[string]string{config.ImageReaderProfile: vision.ProviderID, pagesName: document.PDFPagesProviderID} {
+		for name, task := range map[string]string{"understanding": vision.UnderstandingProviderID, config.ImageReaderProfile: vision.ProviderID, pagesName: document.PDFPagesProviderID} {
 			provider, err := vision.New(vision.Profile{DescriptorID: task, Origin: endpoint.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Minute, MaxResponseBytes: 1 << 20}, nil, endpoint.Client())
 			require.NoError(t, err)
 			profile := processingTestProfile(provider.Descriptor())
 			profile.Rendition.Name = name
 			profile.Rendition.AdapterContract = vision.AdapterContract
 			profile.Rendition.DiscloseFilename = false
-			if task == document.PDFPagesProviderID {
+			switch task {
+			case document.PDFPagesProviderID:
 				profile.Rendition.AdapterContract = document.PDFPagesAdapterContract
-			} else {
+			case vision.UnderstandingProviderID:
+				profile.Rendition.AdapterContract = vision.UnderstandingAdapterContract
+				profile.Rendition.MaxUnits = 4
+			default:
 				profile.RetentionDisclosure.RetainSanitizedMarkdown = false
 			}
 			profiles[name] = processing.ProfileConfig{Profile: profile, RenditionProvider: provider, RenditionDisclosure: processing.RuntimeDisclosure{Endpoint: endpoint.URL}}
@@ -713,6 +721,28 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	require.NoError(t, err)
 	name, state = text(scanned, map[string]any{"configuration": "configured", "profile_fingerprint": fingerprints.Profile, "coverage_state": "unprocessed"})
 	assert.Equal(t, []string{pagesName, "ready"}, []string{name, state})
+	photo := createStoredFile(t, s, s.RootID(), "photo.jpg", string(mediatest.JPEG(128, 128, color.White)), "image/jpeg")
+	process(photo, "understanding")
+	for _, tc := range []struct {
+		node    corestore.Node
+		profile string
+	}{{scanned, ""}, {photo, "understanding"}} {
+		node := tc.node
+		reader := resolveText(t, ts, node, tc.profile, nil, false)
+		require.Nil(t, reader.SuppliedBy)
+		require.Contains(t, readText(t, ts, node, reader), "LEASE AGREEMENT")
+		supplied := supplyText(t, ts, node, "scanner", "Pet deposit")
+		for _, pin := range []*apiclient.RenditionTextReceipt{nil, &reader} {
+			selected := resolveText(t, ts, node, tc.profile, pin, false)
+			require.Equal(t, supplied, selected.AttachmentID)
+			require.Equal(t, new("scanner"), selected.SuppliedBy)
+		}
+		exact := resolveText(t, ts, node, "", &reader, true)
+		require.Equal(t, reader.AttachmentID, exact.AttachmentID)
+		require.Contains(t, readText(t, ts, node, exact), "LEASE AGREEMENT")
+		require.Contains(t, searchTextIDs(t, ts, "lease agreement"), node.ID)
+		require.Contains(t, searchTextIDs(t, ts, "pet deposit"), node.ID)
+	}
 }
 
 func TestRenditionTextHTTPReadsPDFTextWithASecondReader(t *testing.T) {

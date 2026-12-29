@@ -21,8 +21,9 @@ import (
 const rebindWindowChars = 16_000
 
 var (
-	maxRebindChars = 1 << 20
-	maxRebindBytes = 4 << 20
+	errMissingQuote = errors.New("rebind_refused: missing quote")
+	maxRebindChars  = 1 << 20
+	maxRebindBytes  = 4 << 20
 )
 
 // scanExactQuote scans to EOF, carrying partial matches across window boundaries.
@@ -83,7 +84,7 @@ func scanExactQuote(quote string, windowChars int, read func(int, int) (string, 
 		}
 	}
 	if count == 0 {
-		return 0, "", errors.New("rebind_refused: missing quote")
+		return 0, "", errMissingQuote
 	}
 	if count != 1 {
 		return 0, "", errors.New("rebind_refused: ambiguous quote")
@@ -108,13 +109,24 @@ func rebindCitation(ctx context.Context, c *daemonconn.Connection, citation Cita
 	if len(summaries) == 0 || len(summaries[0].ActiveRenditions) == 0 {
 		return Citation{}, errors.New("rebind_refused: current rendition unavailable; edit the citation manually")
 	}
-	selected := slices.MinFunc(summaries[0].ActiveRenditions, func(a, b api.DocumentRenditionIdentity) int {
+	renditions := summaries[0].ActiveRenditions
+	slices.SortFunc(renditions, func(a, b api.DocumentRenditionIdentity) int {
 		return cmp.Or(
 			strings.Compare(a.ProfileFingerprint, b.ProfileFingerprint),
 			strings.Compare(a.AttachmentID, b.AttachmentID),
 			strings.Compare(a.BuildID, b.BuildID),
 		)
 	})
+	for _, selected := range renditions {
+		rebound, err := rebindRendition(ctx, c, citation, source, selected)
+		if !errors.Is(err, errMissingQuote) {
+			return rebound, err
+		}
+	}
+	return Citation{}, errMissingQuote
+}
+
+func rebindRendition(ctx context.Context, c *daemonconn.Connection, citation Citation, source api.Node, selected api.DocumentRenditionIdentity) (Citation, error) {
 	checksum := ""
 	start, digest, err := scanExactQuote(citation.Quote, rebindWindowChars, func(offset, maxChars int) (string, bool, error) {
 		window, err := c.RenditionTextWindow(ctx, api.RenditionWindowRequest{

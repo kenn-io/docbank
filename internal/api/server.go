@@ -337,7 +337,7 @@ func NewServer(d Deps) *Server {
 	registerBatchTagRoutes(humaAPI, d, g)
 	registerSavedQueryRoutes(humaAPI, d, g, s.snapshots)
 	registerQueryCompileRoutes(humaAPI, d)
-	registerRenditionTextRoutes(humaAPI, d)
+	registerRenditionTextRoutes(humaAPI, d, g)
 	registerPageRoutes(humaAPI, d, g)
 	registerExportRoutes(mux, humaAPI, d, g, s.snapshots, s.webDownloads, s.webSessions)
 	registerWorkspaceQueryRoutes(humaAPI, d, s.snapshots)

@@ -8696,6 +8696,7 @@ export interface RenditionTextReceipt {
   scanned?: RenditionTextScanned;
   source: RenditionTextSource;
   state: RenditionTextReceiptState;
+  supplied_by?: string;
 }
 
 export interface RenditionTextRequest {
@@ -9583,6 +9584,20 @@ export interface SupersessionRequest {
   readonly $schema?: string;
   /** @nullable */
   note?: string | null;
+}
+
+export interface SuppliedDocumentTextReceipt {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  attachment_id: string;
+  version_id: string;
+}
+
+export interface SupplyDocumentTextBody {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  provider: string;
+  text: string;
 }
 
 export interface Tag {
@@ -24810,6 +24825,45 @@ export const getVersionPeople = async (versionId: string,
     method: 'GET'
 
 
+  }
+);}
+
+
+
+export const getSupplyDocumentTextUrl = (versionId: string,) => {
+
+
+
+
+  return `/api/v1/versions/${encodeURIComponent(String(versionId))}/text`
+}
+
+/**
+ * @summary Supply or replace searchable text for a PDF or image
+ */
+export const supplyDocumentText = async (versionId: string,
+    supplyDocumentTextBody: SupplyDocumentTextBody, options?: Parameters<typeof sessionJSON>[1]): Promise<SuppliedDocumentTextReceipt> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<SuppliedDocumentTextReceipt>(getSupplyDocumentTextUrl(versionId),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(supplyDocumentTextBody)
   }
 );}
 
