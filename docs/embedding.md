@@ -913,8 +913,10 @@ vault, err := docbank.New(ctx, docbank.Config{
 
 Docbank keeps zstd only when the logical size meets `MinBytes` and the
 completed encoding saves at least `MinSavingsPercent`; otherwise it publishes
-raw loose content. New videos and ZIP archives of 64 KiB or more stay raw
-regardless of either threshold, except for recognized Office documents.
+raw loose content. New files of 64 KiB or more stay raw regardless of either
+threshold if Docbank detects `video/*` or `application/zip` from the header.
+ZIP files detected as other formats, such as Word documents, still follow
+the configured thresholds.
 The zero value writes new loose content as raw.
 
 Enabling compression does not rewrite existing objects. `RepairContent`
