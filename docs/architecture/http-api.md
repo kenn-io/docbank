@@ -1597,6 +1597,9 @@ one session, and the page verifies a fresh challenge proof over the upload
 secret on each connection before sending bytes, including on reconnect.
 While a backup blocks an upload, the daemon sends `waiting` with the request ID
 every 20 seconds to renew the browser’s 60-second response deadline.
+For document uploads, the browser keeps at most 512 KiB unacknowledged per
+connection. The daemon reports cumulative bytes received in `verified_size`
+on each `upload_progress` message. The receipt confirms the final frame.
 On an unconfirmed file retry, the daemon checks for an existing
 matching upload before receiving bytes. During stored-content verification,
 `verification_progress` messages carry the request ID and the increasing

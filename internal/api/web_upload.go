@@ -325,7 +325,7 @@ func handleWebUploadConnection(
 
 		reader := &webUploadReader{
 			ctx: ctx, conn: conn, requestID: request.requestID,
-			inactivity: webUploadInactivity,
+			inactivity: webUploadInactivity, documentSize: request.expectedSize,
 		}
 		var result ingest.UploadResult
 		ready := false
@@ -685,12 +685,32 @@ func executeWebUpload(
 }
 
 type webUploadReader struct {
-	ctx        context.Context
-	conn       *websocket.Conn
-	requestID  string
-	current    io.Reader
-	inactivity time.Duration
-	ended      bool
+	ctx          context.Context
+	conn         *websocket.Conn
+	requestID    string
+	current      io.Reader
+	inactivity   time.Duration
+	documentSize int64
+	received     int64
+	ended        bool
+}
+
+func (r *webUploadReader) acceptFrame(ctx context.Context, data []byte) error {
+	if len(data) > webUploadChunkBytes {
+		return errWebUploadProtocol
+	}
+	r.current = bytes.NewReader(data)
+	r.received += int64(len(data))
+	// Document uploads wait for credit from the daemon, since a proxy can
+	// buffer the whole file. The receipt acknowledges the final frame.
+	if len(data) == 0 || r.received >= r.documentSize {
+		return nil
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, webUploadInactivity)
+	defer cancel()
+	return wsjson.Write(writeCtx, r.conn, webUploadMessage{
+		Type: "upload_progress", RequestID: r.requestID, VerifiedSize: r.received,
+	})
 }
 
 func (r *webUploadReader) Read(p []byte) (int, error) {
@@ -718,10 +738,9 @@ func (r *webUploadReader) Read(p []byte) (int, error) {
 		}
 		switch messageType {
 		case websocket.MessageBinary:
-			if len(data) > webUploadChunkBytes {
-				return 0, errWebUploadProtocol
+			if err := r.acceptFrame(r.ctx, data); err != nil {
+				return 0, err
 			}
-			r.current = bytes.NewReader(data)
 		case websocket.MessageText:
 			if len(data) > 4096 {
 				return 0, errWebUploadProtocol

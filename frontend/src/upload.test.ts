@@ -180,23 +180,33 @@ describe("verified browser upload", () => {
     },
   );
 
-  it("fits frame and receipt deadlines on a quarter of a 100 KB/s uplink", async () => {
+  it("waits for daemon progress when a proxy buffers a slow upload", async () => {
     const socket = new DaemonSocket();
     const channel = await connected(socket);
-    const file = new File([new Uint8Array(2 * 1024 * 1024)], "report.bin");
+    const file = new File([new Uint8Array(4 * 1024 * 1024)], "report.bin");
     const hash = "a".repeat(64);
     const bytesPerSecond = 100_000 / 4;
     vi.useFakeTimers();
+    // The proxy drains bufferedAmount immediately but delivers only a quarter of 100 KB/s.
+    let deliveredAt = Date.now();
+    let sent = 0;
     socket.onbinary = () => {
       const frame = socket.frames.at(-1) as ArrayBuffer;
       if (frame.byteLength > 30 * bytesPerSecond) return socket.close();
-      socket.bufferedAmount += frame.byteLength;
-      setTimeout(
-        () => {
-          socket.bufferedAmount -= frame.byteLength;
-        },
-        (1000 * socket.bufferedAmount) / bytesPerSecond,
-      );
+      sent += frame.byteLength;
+      const received = sent;
+      deliveredAt = Math.max(deliveredAt, Date.now()) + (1000 * frame.byteLength) / bytesPerSecond;
+      if (received < file.size) {
+        setTimeout(
+          () =>
+            socket.emit({
+              type: "upload_progress",
+              request_id: socket.requestID,
+              verified_size: received,
+            }),
+          deliveredAt - Date.now(),
+        );
+      }
     };
     socket.onend = () => {
       setTimeout(
@@ -211,13 +221,15 @@ describe("verified browser upload", () => {
               node: { parent_id: 2, name: file.name, blob_hash: hash, size: file.size },
             },
           }),
-        (1000 * socket.bufferedAmount) / bytesPerSecond,
+        deliveredAt - Date.now(),
       );
     };
     const upload = channel.uploadFile(2, file, hash, new AbortController().signal, () => {});
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sent).toBeLessThanOrEqual(512 * 1024);
     await Promise.all([
       expect(upload).resolves.toMatchObject({ status: "added" }),
-      vi.advanceTimersByTimeAsync(100_000),
+      vi.advanceTimersByTimeAsync(180_000),
     ]);
   });
 

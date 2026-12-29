@@ -280,7 +280,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
   private transmitting: string | null = null;
   private earlyProblem: UploadMessage | null = null;
   private cancelAcknowledged = false;
-  private hostedUpload: {
+  private documentUpload: {
     requestID: string;
     total: number;
     sent: number;
@@ -406,9 +406,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
       }
       if (ready.type !== "ready") throw this.protocolError();
       readyForBytes = true;
-      const terminal = hosted
-        ? await this.transmitHosted(requestID, file, signal, onprogress)
-        : await this.transmit(requestID, file, signal, onprogress);
+      const terminal = await this.transmitDocument(requestID, file, signal, onprogress);
       this.requireMessage(terminal, requestID);
       this.throwProblem(terminal);
       if (terminal.type !== "receipt" || !terminal.receipt) {
@@ -765,7 +763,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
     }
   }
 
-  private async transmitHosted(
+  private async transmitDocument(
     requestID: string,
     data: Blob,
     signal: AbortSignal,
@@ -782,7 +780,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
       canceled: false,
       onprogress,
     };
-    this.hostedUpload = state;
+    this.documentUpload = state;
     try {
       for (let offset = 0; offset < data.size; offset += uploadChunkBytes) {
         while (state.sent - state.forwarded >= uploadWindowBytes) {
@@ -824,7 +822,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
       if (this.earlyProblem) this.throwProblem(this.earlyProblem);
       throw cause;
     } finally {
-      this.hostedUpload = null;
+      this.documentUpload = null;
       this.transmitting = null;
       this.earlyProblem = null;
     }
@@ -894,8 +892,8 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
               armTimer();
               if (
                 uploadProgress === "credit" &&
-                this.hostedUpload &&
-                this.hostedUpload.sent - this.hostedUpload.forwarded < uploadWindowBytes
+                this.documentUpload &&
+                this.documentUpload.sent - this.documentUpload.forwarded < uploadWindowBytes
               ) {
                 settle(resolve, message);
               }
@@ -909,8 +907,8 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
   }
 
   private async cancelUpload(requestID: string): Promise<never> {
-    if (this.hostedUpload && this.hostedUpload.requestID === requestID) {
-      this.hostedUpload.canceled = true;
+    if (this.documentUpload && this.documentUpload.requestID === requestID) {
+      this.documentUpload.canceled = true;
     }
     this.send({ type: "cancel", request_id: requestID });
     try {
@@ -995,27 +993,27 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
       return;
     }
     if (
-      this.hostedUpload &&
+      this.documentUpload &&
       message.type === "upload_progress" &&
-      message.request_id === this.hostedUpload.requestID
+      message.request_id === this.documentUpload.requestID
     ) {
       const forwarded = message.verified_size;
       if (
         !Number.isSafeInteger(forwarded) ||
         forwarded === undefined ||
-        forwarded <= this.hostedUpload.forwarded ||
-        forwarded > this.hostedUpload.sent ||
-        forwarded > this.hostedUpload.total
+        forwarded <= this.documentUpload.forwarded ||
+        forwarded > this.documentUpload.sent ||
+        forwarded > this.documentUpload.total
       ) {
         this.fail();
         return;
       }
-      this.hostedUpload.forwarded = forwarded;
-      if (!this.hostedUpload.canceled) {
-        this.hostedUpload.onprogress({
+      this.documentUpload.forwarded = forwarded;
+      if (!this.documentUpload.canceled) {
+        this.documentUpload.onprogress({
           processed: forwarded,
-          total: this.hostedUpload.total,
-          ...(this.hostedUpload.submitted ? { submitted: true } : {}),
+          total: this.documentUpload.total,
+          ...(this.documentUpload.submitted ? { submitted: true } : {}),
         });
       }
       this.waiter?.onUploadProgress?.(message);
