@@ -830,6 +830,29 @@ func (setup *LocalTextSetup) startupEligible(ctx context.Context, managed bool) 
 	return eligible, err
 }
 
+// StartWhenConsented starts the saved recipe's helper independently of text extraction.
+func (setup *LocalTextSetup) StartWhenConsented(ctx context.Context) error {
+	for {
+		active, err := setup.Service.ProfileConsentActive(ctx, setup.Selected)
+		if err == nil && active {
+			jobs.ReportBusy(ctx, true)
+			err = setup.inheritedStartup(ctx, true)
+			if err == nil {
+				jobs.ReportError(ctx, nil)
+				return nil
+			}
+			jobs.ReportErrorSummary(ctx, err, (&LocalTextStartupError{Cause: err}).Summary())
+		} else {
+			jobs.ReportError(ctx, err)
+		}
+		jobs.ReportBusy(ctx, false)
+		jobs.ReportRetryPending(ctx, err != nil)
+		if err := jobs.Idle(ctx, time.Minute, false); err != nil {
+			return err
+		}
+	}
+}
+
 // Recheck consent before each retry of a skipped model start.
 func (setup *LocalTextSetup) startedTargets(ctx context.Context, after string, limit int) ([]processingstore.DocumentSummary, error) {
 	for setup.skippedStartup != nil {

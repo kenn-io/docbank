@@ -47,11 +47,14 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 			modelruntimetest.IsolateUserHome(t)
 			t.Setenv(credentialEnvironment, "synthetic-key")
 			t.Setenv("DOCBANK_HOME", t.TempDir())
-			var localDocuments atomic.Int64
+			var localDocuments, discoveries atomic.Int64
 			handler := func(counter *atomic.Int64) http.Handler {
 				ping := modelruntimetest.LocalTextDiscoveryHandler(embedlocal.TextModel)
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path != "/v1/embeddings" {
+						if counter != nil && r.URL.Path == "/v1/models" {
+							discoveries.Add(1)
+						}
 						ping.ServeHTTP(w, r)
 						return
 					}
@@ -176,9 +179,12 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 			restored, err := localmodels.TextCandidate(cfg, choice.Server, choice.Profile, embedlocal.Granite30MModel)
 			require.NoError(t, err)
 			require.Equal(t, before, search(serviceFor(restored), name))
+			discoveries.Store(0)
 			stop = daemonservertest.Start(t)
 			defer stop()
 			daemonservertest.WaitFor(t, layout.Root)
+			daemonservertest.Settle(t)
+			require.Positive(t, discoveries.Load(), "restart must discover the saved model before the first search")
 			connection = daemonservertest.Client(t)
 			profile := choice.Profile
 			semantic, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: profile, Query: "lease renewal", Mode: "semantic", Limit: 2, Scope: &api.DocumentSearchScope{Kind: "all_live"}})

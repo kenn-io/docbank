@@ -353,6 +353,48 @@ func newLocalTextBackfillFixture(tb testing.TB, renderer document.RenditionProvi
 	return fixture, &LocalTextSetup{Service: service, Selected: "pdf"}
 }
 
+func TestSavedRecipeBackfillRetriesHelperWhileProcessingFiles(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		renderer := newWorkerProvider(t)
+		fixture, setup := newLocalTextBackfillFixture(t, renderer)
+		storeFile(t, fixture.catalog, fixture.blobs, "backfill.pdf", mediatest.PDF(), "application/pdf")
+		var startups atomic.Int64
+		release := make(chan struct{})
+		setup.Startup = func(ctx context.Context, _ bool, _ string) error {
+			if startups.Add(1) == 1 {
+				select {
+				case <-release:
+					return errors.New("helper needs replacement")
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return nil
+		}
+		ctx := t.Context()
+		supervisor := jobs.New(ctx, slog.New(slog.DiscardHandler))
+		defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(ctx))) }()
+		require.NoError(t, supervisor.StartWorker("model:local-text", setup.StartWhenConsented))
+		synctest.Wait()
+		require.Equal(t, int64(1), startups.Load())
+		require.NoError(t, supervisor.StartWorker("embed:local-text", func(ctx context.Context) error {
+			return setup.Backfill(ctx, nil)
+		}))
+		synctest.Wait()
+		require.Equal(t, int64(1), startups.Load())
+		require.Equal(t, 1, renderer.calls, "backfill must render the PDF while helper startup is blocked")
+		close(release)
+		synctest.Wait()
+		time.Sleep(time.Minute - time.Second)
+		synctest.Wait()
+		require.Equal(t, int64(1), startups.Load())
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.Equal(t, int64(2), startups.Load(), "retry even without a catalog write")
+	})
+}
+
 func TestLocalTextBackfillAfterConsentRenewal(t *testing.T) {
 	t.Parallel()
 	for fail, name := range map[bool]string{false: "helper starts", true: "helper fails to start"} {
