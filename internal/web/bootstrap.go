@@ -61,12 +61,11 @@ func WriteBootstrap(root, authenticatedURL string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("encoding web bootstrap destination: %w", err)
 	}
-	// The file URL can't read the app's saved theme. Start dark even on a light OS.
 	content := []byte(`<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
   <title>Opening Docbank</title>
