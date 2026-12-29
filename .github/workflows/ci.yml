@@ -723,6 +723,8 @@ jobs:
         with:
           # Another linter version cannot use the old results, so it needs a key of its own.
           group: linux-lint-${{ hashFiles('.custom-gcl.yml') }}
+          # Every package merged since the last save is linted again.
+          hourly: "true"
           save-owner: "true"
           extra-path: ~/.cache/golangci-lint
 
