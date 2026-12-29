@@ -345,6 +345,103 @@ func TestInspectExcelHyperlinkAndLimits(t *testing.T) {
 	require.Equal(t, media.CapabilityReasonExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason)
 }
 
+const (
+	sheetMIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	wordMIME  = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+)
+
+func sheetPartEntries(body string, types ...string) []zipEntry {
+	entries := validXLSXEntries(zipEntry{"xl/data.xml", `<root xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` + body + `</root>`})
+	for _, typ := range types {
+		override := `<Override PartName="/xl/data.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.` + typ + `+xml"/>`
+		entries[0].body = strings.Replace(entries[0].body, "</Types>", override+"</Types>", 1)
+	}
+	return entries
+}
+
+func wordPartEntries(part zipEntry) []zipEntry {
+	return []zipEntry{
+		{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="` + wordMIME + `.main+xml"/></Types>`},
+		{"word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>`},
+		{part.name, `<root xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:ma="http://schemas.microsoft.com/office/2006/metadata/properties/metaAttributes">` + part.body + `</root>`},
+	}
+}
+
+func TestInspectOfficeAddressText(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ typ, body string }{
+		{"pivotCacheDefinition", `<s v="https://example.invalid/"/>`},
+		{"pivotCacheDefinition", `<s v="C:\Plans\a.txt"/>`},
+		{"pivotCacheRecords", `<s v="https://example.invalid/"/>`},
+		{"pivotCacheRecords", `<s v="C:\Plans\a.txt"/>`},
+		{"pivotCacheDefinition", `<cacheField name="https://example.invalid/"/>`},
+		{"pivotTable", `<dataField name="https://example.invalid/"/>`},
+		{"table", `<tableColumn name="https://example.invalid/"/>`},
+		{"worksheet", `<filter val="https://example.invalid/"/>`},
+		{"worksheet", `<cfRule text="https://example.invalid/"/>`},
+		{"worksheet", `<dataValidation prompt="https://example.invalid/"/>`},
+		{"worksheet", `<dataValidation xmlns="http://purl.oclc.org/ooxml/spreadsheetml/main" prompt="https://example.invalid/"/>`},
+		{"worksheet", `<dataValidation xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" prompt="https://example.invalid/"/>`},
+	} {
+		data := zipBytes(t, sheetPartEntries(tc.body, tc.typ))
+		record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "book.xlsx", sheetMIME))
+		require.True(t, record.Eligible, "%s %s: %s", tc.typ, tc.body, record.Reason)
+	}
+	for _, part := range []zipEntry{
+		{"word/header1.xml", `<w:alias w:val="https://example.invalid/"/>`},
+		{"customXml/item1.xml", `<xs:element ma:description="https://example.invalid/"/>`},
+		{"customXml/item1.xml", `<xs:element ma:description="See https://example.invalid/ for details."/>`},
+		{"customXml/item1.xml", `<xs:element default="https://example.invalid/"/>`},
+	} {
+		data := zipBytes(t, wordPartEntries(part))
+		record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "report.docx", wordMIME))
+		require.True(t, record.Eligible, "%s: %s", part.body, record.Reason)
+	}
+}
+
+func TestInspectOfficeOutsideLoads(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		body  string
+		types []string
+	}{
+		{`<oleObject link="https://example.invalid/"/>`, []string{"worksheet"}},
+		{`<webPr url="https://example.invalid/"/>`, []string{"connections"}},
+		{`<textPr sourceFile="C:\Plans\a.txt"/>`, []string{"connections"}},
+		{`<connection odcFile="https://example.invalid/"/>`, []string{"connections"}},
+		{`<ddeLink ddeTopic="C:\Plans\a.txt"/>`, []string{"externalLink"}},
+		{`<worksheet xml:base="https://example.invalid/"/>`, []string{"worksheet"}},
+		{`<img xmlns="urn:example" src="https://example.invalid/"/>`, []string{"worksheet"}},
+		{`<webPr url="https://example.invalid/"/>`, []string{"table", "connections"}},
+		{`<s v="https://example.invalid/"/>`, nil},
+	} {
+		data := zipBytes(t, sheetPartEntries(tc.body, tc.types...))
+		policy := inspectionPolicy(data, "book.xlsx", sheetMIME)
+		policy.AllowOfficeExternalReferences = true
+		require.Equal(t, media.CapabilityReasonExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason, "%v %s", tc.types, tc.body)
+	}
+	for _, part := range []zipEntry{
+		{"word/header1.xml", `<w:fldSimple w:instr='INCLUDEPICTURE "https://example.invalid/image.png"'/>`},
+		{"word/header1.xml", `<w:objectLink w:fieldCodes="https://example.invalid/"/>`},
+		{"word/settings.xml", `<w:connectString w:val="https://example.invalid/"/>`},
+		{"word/settings.xml", `<w:query w:val="https://example.invalid/"/>`},
+		{"word/settings.xml", `<w:udl w:val="https://example.invalid/"/>`},
+		{"word/settings.xml", `<w:smartTagType w:url="https://example.invalid/"/>`},
+		{"word/header1.xml", `<v:imagedata xmlns:v="urn:schemas-microsoft-com:vml" src="https://example.invalid/"/>`},
+		{"customXml/item1.xml", `<xi:include xmlns:xi="http://www.w3.org/2001/XInclude" href="https://example.invalid/"/>`},
+		{"customXml/item1.xml", `<xs:redefine schemaLocation="https://example.invalid/fields.xsd"/>`},
+	} {
+		data := zipBytes(t, wordPartEntries(part))
+		policy := inspectionPolicy(data, "report.docx", wordMIME)
+		policy.AllowOfficeExternalReferences = true
+		require.Equal(t, media.CapabilityReasonExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason, part.body)
+	}
+
+	entries := sheetPartEntries(`<worksheetSource xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="r1"/>`, "pivotCacheDefinition")
+	data := zipBytes(t, append(entries, zipEntry{"xl/_rels/data.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" TargetMode="External" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath" Target="https://example.invalid/source.xlsx"/></Relationships>`}))
+	require.Equal(t, media.CapabilityReasonOfficeExternalReference, mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "book.xlsx", sheetMIME)).Reason)
+}
+
 func TestInspectWordDrawingMetadata(t *testing.T) {
 	t.Parallel()
 	const mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"

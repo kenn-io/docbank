@@ -66,21 +66,52 @@ func (links officeLinks) inspectUse(part string, element xml.StartElement) []xml
 	return element.Attr
 }
 
-// These attributes identify vocabularies, formatting, or the saved folder.
-// None supplies a resource to load.
-func officeMetadata(part string, element, attr xml.Name) bool {
+// Only skip address checks when every declaration identifies a sheet data part.
+// Connections and external links can store source addresses in the same namespace.
+func (declarations contentDeclarations) sheetData(part string) bool {
+	const prefix = "application/vnd.openxmlformats-officedocument.spreadsheetml."
+	types := declarations[part]
+	for _, typ := range types {
+		switch typ {
+		case prefix + "worksheet+xml", prefix + "table+xml", prefix + "pivotcachedefinition+xml",
+			prefix + "pivotcacherecords+xml", prefix + "pivottable+xml":
+		default:
+			return false
+		}
+	}
+	return len(types) != 0
+}
+
+// officeMetadata recognizes text and data, including addresses displayed as words.
+// Keep checking fields that can load resources directly. inspectUse handles relationship IDs.
+func (container *zipContainer) officeMetadata(part string, element, attr xml.Name) bool {
+	if strings.HasPrefix(part, "customXml/") && attr.Space == "http://schemas.microsoft.com/office/2006/metadata/properties/metaAttributes" {
+		return true
+	}
 	switch element.Space {
 	case "http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://purl.oclc.org/ooxml/spreadsheetml/main",
-		"http://schemas.openxmlformats.org/drawingml/2006/chart", "http://purl.oclc.org/ooxml/drawingml/chart", "http://schemas.microsoft.com/office/drawing/2014/chartex":
+		"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main":
+		if attr.Space == "" && container.declaredTypes.sheetData(part) {
+			return element.Local != "oleObject" || attr.Local != "link"
+		}
+		return element.Local == "numFmt" && attr == (xml.Name{Local: "formatCode"})
+	case "http://schemas.openxmlformats.org/drawingml/2006/chart", "http://purl.oclc.org/ooxml/drawingml/chart", "http://schemas.microsoft.com/office/drawing/2014/chartex":
 		return element.Local == "numFmt" && attr == (xml.Name{Local: "formatCode"})
 	case wordNamespace, strictWordNamespace:
-		return element.Local == "compatSetting" && attr == (xml.Name{Space: element.Space, Local: "uri"})
+		switch element.Local {
+		case "connectString", "query", "udl":
+			return false
+		case "smartTagType":
+			if attr.Local == "url" {
+				return false
+			}
+		}
+		return attr.Space == element.Space && attr.Local != "instr" && attr.Local != "fieldCodes"
 	case "http://schemas.openxmlformats.org/officeDocument/2006/customXml", "http://purl.oclc.org/ooxml/officeDocument/customXml":
 		return element.Local == "schemaRef" && attr == (xml.Name{Space: element.Space, Local: "uri"})
 	case "http://www.w3.org/2001/XMLSchema":
 		return strings.HasPrefix(part, "customXml/") && attr.Space == "" &&
-			(element.Local == "schema" && attr.Local == "targetNamespace" ||
-				element.Local == "import" && (attr.Local == "namespace" || attr.Local == "schemaLocation"))
+			(attr.Local != "schemaLocation" || element.Local == "import")
 	case "http://schemas.openxmlformats.org/drawingml/2006/main", "http://purl.oclc.org/ooxml/drawingml/main", "http://schemas.openxmlformats.org/drawingml/2006/diagram", "http://purl.oclc.org/ooxml/drawingml/diagram", "http://schemas.microsoft.com/office/drawing/2008/diagram":
 		return attr == (xml.Name{Local: "minVer"}) || attr == (xml.Name{Local: "uri"}) && (element.Local == "graphicData" || element.Local == "ext")
 	case "http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac":

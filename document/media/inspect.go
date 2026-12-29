@@ -1073,7 +1073,7 @@ func inspectXMLAttributes(element xml.StartElement, scope xmlScope, container *z
 					return xmlScope{}, true, nil
 				}
 			}
-		case nonLocatorXMLAttribute(attribute), container != nil && container.links != nil && officeMetadata(part, element.Name, attribute.Name):
+		case nonLocatorXMLAttribute(attribute), container != nil && container.links != nil && container.officeMetadata(part, element.Name, attribute.Name):
 		default:
 			if isExternalXMLURI(value, scope.url, scope.home) {
 				return xmlScope{}, true, nil
