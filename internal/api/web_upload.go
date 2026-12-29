@@ -253,7 +253,7 @@ func handleWebUploadConnection(
 		return
 	}
 	secret, ok := sessions.uploadSecret(auth.Token)
-	if !ok || !sessions.bindUpload(auth.Token, conn) {
+	if !ok {
 		_ = conn.Close(websocket.StatusPolicyViolation, "upload session unavailable")
 		return
 	}
@@ -263,7 +263,6 @@ func handleWebUploadConnection(
 		return
 	}
 	isLoginSession := sessions.isLoginSession(auth.Token)
-	defer sessions.releaseUpload(auth.Token, conn)
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(sessionCtx, cancel)
 	defer stop()
@@ -361,7 +360,7 @@ func handleWebUploadConnection(
 			}
 		}
 		if uploadErr == nil {
-			uploadErr = g.mutate(ctx, func() error {
+			uploadErr = mutateWebUpload(ctx, conn, request.requestID, g, func() error {
 				if problem := validateWebUploadDestination(ctx, d, request.parentID); problem != nil {
 					return problem
 				}
@@ -419,6 +418,41 @@ func handleWebUploadConnection(
 			return
 		}
 	}
+}
+
+// A backup freeze can queue this upload behind another file for longer than
+// the browser's response timeout. Stop waiting messages before sending ready.
+func mutateWebUpload(ctx context.Context, conn *websocket.Conn, requestID string, g *gate, fn func() error) error {
+	waitCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(20 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-waitCtx.Done():
+				return
+			case <-ticker.C:
+				// Admission must not cancel a write in progress and close the socket.
+				writeCtx, stop := context.WithTimeout(ctx, webUploadInactivity)
+				err := wsjson.Write(writeCtx, conn, webUploadMessage{Type: "waiting", RequestID: requestID})
+				stop()
+				if err != nil {
+					return
+				}
+			}
+		}
+	}()
+	stopWaiting := func() {
+		cancel()
+		<-done
+	}
+	defer stopWaiting()
+	return g.mutate(ctx, func() error {
+		stopWaiting()
+		return fn()
+	})
 }
 
 // A blocked storage read cannot always be interrupted. Keep its slot until it returns.
