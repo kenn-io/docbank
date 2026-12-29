@@ -960,7 +960,10 @@ ingest without any provider.
 ## Read a single image on a laptop or small GPU
 
 For a PNG or JPEG, use [Kit’s `embedclient.ReadImage`](https://pkg.go.dev/go.kenn.io/kit/embedclient#ReadImage) from Kit v0.75.0 or later.
-Use [`embedlocal.Endpoint`](https://pkg.go.dev/go.kenn.io/kit/embedlocal#Endpoint) with `Model: embedlocal.OCRModel` to find the local GLM-OCR server.
+First, call [`embedlocal.Install`](https://pkg.go.dev/go.kenn.io/kit/embedlocal#Install) with `Model: embedlocal.OCRModel`, the `DataDir` from `embedlocal.DefaultDir()`, and a `Confirm` callback that approves the download.
+Then pass the returned `DataDir` and `Executable` with the same `Model` to [`embedlocal.Endpoint`](https://pkg.go.dev/go.kenn.io/kit/embedlocal#Endpoint), which starts the local GLM-OCR server if it isn't running.
+See [Kit's install guide](https://github.com/kenn-io/kit/blob/v0.75.0/docs/kennembed.md#reading-an-image) for download size and image limits.
+
 Pass the returned `/v1` URL and the image bytes to `embedclient.ReadImage(ctx, baseURL, image)`.
 
 If you used `glmocr.LlamaClient` in Docbank v0.22.0, Kit returns plain text instead of an `ocr.Result`.
