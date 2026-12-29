@@ -482,3 +482,84 @@ func checkAddAuditedBatch(t *testing.T, open ingesterFixtureFactory) {
 	require.NoError(t, err)
 	require.Len(t, verified.ProtectedBlobs, 3)
 }
+
+func TestAddLabeledBatchCreatesSharedDirectories(t *testing.T) {
+	ing := newTestIngester(t)
+	dir := writeTree(t, map[string]string{"sub/a.txt": "a", "sub/b.txt": "b", "sub/deeper/c.txt": "c"})
+	rep, err := ing.AddPathsWithOptions(t.Context(), []string{dir}, "/new/inbox", Options{
+		CollectionLabel: new("New files"),
+	})
+	require.NoError(t, err)
+	require.Empty(t, rep.Failed)
+	require.Equal(t, 3, rep.Added)
+	require.NotEmpty(t, rep.IngestID)
+	for _, name := range []string{"a.txt", "b.txt", "deeper/c.txt"} {
+		mustNodeAt(t, ing.Store, "/new/inbox/"+filepath.Base(dir)+"/sub/"+name)
+	}
+}
+
+func TestAddRetriesAfterFileFailure(t *testing.T) {
+	ing := newTestIngester(t)
+	ctx := t.Context()
+	_, err := ing.Store.WriteDB.ExecContext(ctx, `CREATE TRIGGER reject_middle BEFORE INSERT ON nodes
+		WHEN NEW.name = 'b.txt' BEGIN SELECT RAISE(ABORT, 'rejected middle file'); END`)
+	require.NoError(t, err)
+	dir := writeTree(t, map[string]string{"a.txt": "a", "b.txt": "b", "c.txt": "c"})
+	middle := filepath.Join(dir, "b.txt")
+	rep, err := ing.AddPaths(ctx, []string{filepath.Join(dir, "a.txt"), middle, filepath.Join(dir, "c.txt")}, "/")
+	require.NoError(t, err)
+	require.Len(t, rep.Failed, 1)
+	assert.Equal(t, middle, rep.Failed[0].Path)
+	assert.ErrorContains(t, rep.Failed[0].Err, middle)
+	assert.ErrorContains(t, rep.Failed[0].Err, "rejected middle file")
+	assert.Equal(t, 2, rep.Added)
+	mustNodeAt(t, ing.Store, "/a.txt")
+	mustNodeAt(t, ing.Store, "/c.txt")
+}
+
+func TestAddCancellationReportsCommittedFilesInOrder(t *testing.T) {
+	ing := newTestIngester(t)
+	dir := writeTree(t, map[string]string{"a.txt": "a", "b.txt": "b", "c.txt": "c"})
+	middle := filepath.Join(dir, "b.txt")
+	original := openBatchSource
+	t.Cleanup(func() { openBatchSource = original })
+	openBatchSource = func(path string) (*os.File, error) {
+		if path == middle {
+			return nil, os.ErrPermission
+		}
+		return original(path)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var atFailure ProgressEvent
+	paths := []string{filepath.Join(dir, "a.txt"), middle, filepath.Join(dir, "c.txt")}
+	rep, err := ing.AddPathsWithOptions(ctx, paths, "/", Options{Progress: func(event ProgressEvent) {
+		if event.Failed > 0 && atFailure.Failed == 0 {
+			atFailure = event
+			cancel()
+		}
+	}})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 1, atFailure.Added)
+	require.Len(t, rep.Failed, 1)
+	assert.Equal(t, middle, rep.Failed[0].Path)
+	assert.Equal(t, 2, rep.Added)
+	mustNodeAt(t, ing.Store, "/c.txt")
+}
+
+func TestAddDoesNotRetryCommitError(t *testing.T) {
+	ing := newTestIngester(t)
+	ctx := t.Context()
+	// Defer the failure until Commit, after every file was accepted.
+	_, err := ing.Store.WriteDB.ExecContext(ctx, `CREATE TABLE commit_probe (
+		node_id INTEGER REFERENCES nodes(id) DEFERRABLE INITIALLY DEFERRED);
+		CREATE TRIGGER fail_commit AFTER INSERT ON nodes WHEN NEW.name = 'b.txt'
+		BEGIN INSERT INTO commit_probe VALUES (-1); END`)
+	require.NoError(t, err)
+	dir := writeTree(t, map[string]string{"a.txt": "a", "b.txt": "b"})
+	rep, err := ing.AddPaths(ctx, []string{filepath.Join(dir, "a.txt"), filepath.Join(dir, "b.txt")}, "/")
+	require.ErrorIs(t, err, corestore.ErrCommitTx)
+	assert.Empty(t, rep.Failed)
+	assert.Zero(t, rep.Added)
+	assert.Zero(t, rep.Skipped)
+}

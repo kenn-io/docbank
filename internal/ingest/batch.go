@@ -3,12 +3,12 @@ package ingest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/corestore"
-	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -49,60 +49,6 @@ func (files *filesystemIngest) flush(
 		}
 	}()
 
-	results := files.saveBatch(ctx, pending)
-	saved := results != nil
-	if saved {
-		// Count the entire commit before a cancelled preparation can stop reporting.
-		for i := range pending {
-			file := &pending[i]
-			if file.err != nil {
-				continue
-			}
-			result := results[0]
-			results = results[1:]
-			_ = files.ing.cleanupLoose(ctx, file.content.hash)
-			file.content.hash = ""
-			if err := files.recordOutcome(ctx, rep, file.sourcePath, result.Added, result.Resolution, nil, progress); err != nil {
-				return err
-			}
-		}
-	}
-	for i := range pending {
-		file := &pending[i]
-		if saved && file.err == nil {
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		var added bool
-		var resolution photostore.IngestDirectoryResolution
-		err := file.err
-		if err == nil {
-			if file.replacement != nil {
-				added, resolution, err = files.recordReplacement(
-					ctx, file.parent, file.sourcePath, file.content, file.replacement,
-				)
-			} else {
-				added, resolution, err = files.recordPreparedFile(ctx, file.parent, file.sourcePath, file.content)
-			}
-		}
-		if file.content.hash != "" {
-			err = mutationCleanupResult(err, files.ing.cleanupLoose(ctx, file.content.hash))
-			file.content.hash = ""
-		}
-		if err := files.recordOutcome(ctx, rep, file.sourcePath, added, resolution, err, progress); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// saveBatch returns nil to retry files individually when a group fails.
-func (files *filesystemIngest) saveBatch(ctx context.Context, pending []pendingLocalFile) []store.IngestedFile {
-	if len(pending) < 2 {
-		return nil
-	}
 	prepared := make([]store.PreparedIngestFile, 0, len(pending))
 	for _, file := range pending {
 		if file.err == nil {
@@ -113,14 +59,53 @@ func (files *filesystemIngest) saveBatch(ctx context.Context, pending []pendingL
 			})
 		}
 	}
-	if len(prepared) < 2 {
-		return nil
+	var results []store.IngestedFile
+	reportCtx := ctx
+	if len(prepared) > 1 {
+		var err error
+		results, err = files.ing.Store.IngestFiles(ctx, files.run, prepared)
+		if errors.Is(err, corestore.ErrCommitTx) {
+			// A lost commit response does not mean the files rolled back.
+			return fmt.Errorf("unknown commit outcome for batch starting at %s: %w", prepared[0].OriginalPath, err)
+		}
+		if err == nil {
+			// Report the whole commit in order even if a progress callback cancels.
+			reportCtx = context.WithoutCancel(ctx)
+		}
 	}
-	results, err := files.ing.Store.IngestFiles(ctx, files.run, prepared)
-	if err != nil {
-		return nil
+	for i := range pending {
+		file := &pending[i]
+		if err := reportCtx.Err(); err != nil {
+			return err
+		}
+		var result store.IngestedFile
+		err := file.err
+		if err == nil && results != nil {
+			result = results[0]
+			results = results[1:]
+		} else if err == nil {
+			// Single file or a rolled-back group: isolate each file's error.
+			var one []store.IngestedFile
+			one, err = files.ing.Store.IngestFiles(ctx, files.run, prepared[:1])
+			prepared = prepared[1:]
+			if errors.Is(err, corestore.ErrCommitTx) {
+				return fmt.Errorf("unknown commit outcome for %s: %w", file.sourcePath, err)
+			}
+			if err != nil {
+				err = fmt.Errorf("recording %s: %w", file.sourcePath, err)
+			} else {
+				result = one[0]
+			}
+		}
+		if file.content.hash != "" {
+			err = mutationCleanupResult(err, files.ing.cleanupLoose(ctx, file.content.hash))
+			file.content.hash = ""
+		}
+		if err := files.recordOutcome(reportCtx, rep, file.sourcePath, result.Added, result.Resolution, err, progress); err != nil {
+			return err
+		}
 	}
-	return results
+	return ctx.Err()
 }
 
 const localBatchSize = 32

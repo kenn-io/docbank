@@ -1,5 +1,5 @@
 // Package ingest implements the single import pipeline shared by all entry
-// points: hash → durable blob write → one metadata transaction per file.
+// points: hash → durable blob write → metadata commit.
 package ingest
 
 import (
@@ -984,58 +984,6 @@ func (files *filesystemIngest) observeReplacement(
 		}
 	}
 	return &corestore.Node{Name: name}, nil
-}
-
-func (files *filesystemIngest) recordReplacement(
-	ctx context.Context, parent *ingestDirectory, sourcePath string,
-	content localFileContent, observed *corestore.Node,
-) (added bool, resolution photostore.IngestDirectoryResolution, err error) {
-	if observed.ID != 0 {
-		_, added, err = files.ing.Store.ReplaceContentForIngest(
-			ctx, files.run, observed.ID, observed.Revision,
-			content.hash, content.size, content.mimeType, sourcePath, content.mtime,
-			content.physical,
-		)
-		if err != nil {
-			return false, resolution, fmt.Errorf("recording %s: %w", sourcePath, err)
-		}
-		return added, resolution, nil
-	}
-	if parent.plan == nil {
-		_, err = files.ing.Store.IngestFileExact(
-			ctx, files.run, parent.id, filepath.Base(sourcePath), content.hash,
-			content.size, content.mimeType, sourcePath, content.mtime, content.physical,
-		)
-	} else {
-		_, resolution, err = files.ing.Store.IngestFileExactPlanned(
-			ctx, files.run, *parent.plan, filepath.Base(sourcePath), content.hash,
-			content.size, content.mimeType, sourcePath, content.mtime, content.physical,
-		)
-	}
-	if err != nil {
-		return false, resolution, fmt.Errorf("recording %s: %w", sourcePath, err)
-	}
-	return true, resolution, nil
-}
-
-func (files *filesystemIngest) recordPreparedFile(
-	ctx context.Context, parent *ingestDirectory, sourcePath string, content localFileContent,
-) (added bool, resolution photostore.IngestDirectoryResolution, err error) {
-	if parent.plan == nil {
-		_, added, err = files.ing.Store.IngestFileWithMembership(
-			ctx, files.run, parent.id, filepath.Base(sourcePath), content.hash, content.size,
-			content.mimeType, sourcePath, content.mtime, content.physical,
-		)
-	} else {
-		_, added, resolution, err = files.ing.Store.IngestFileWithMembershipPlanned(
-			ctx, files.run, *parent.plan, filepath.Base(sourcePath), content.hash, content.size,
-			content.mimeType, sourcePath, content.mtime, content.physical,
-		)
-	}
-	if err != nil {
-		return false, resolution, fmt.Errorf("recording %s: %w", sourcePath, err)
-	}
-	return added, resolution, nil
 }
 
 func (files *filesystemIngest) finalize(

@@ -262,9 +262,11 @@ after a match. It still examines same-content candidates as their count grows.
 When no origin matches, the next free name in the numeric suffix family receives
 the new node; existing content is preserved.
 
-If a group fails to commit, the importer retries each file separately. Cancellation
-rolls back the group in progress and stops retries. The importer collects source
-errors and continues, so rerunning after permissions or mount
+If a file fails during the transaction, the importer rolls back the group and
+retries each file separately. If the commit outcome is unknown, the importer
+stops without retrying. Cancellation stops further writes, but a commit already
+in progress can finish. The report counts all files in a confirmed commit.
+The importer collects source errors and continues, so rerunning after permissions or mount
 problems converges without discarding prior progress. The destination directory
 is ID-based once resolved so a concurrent move cannot cause later files to
 recreate an old path.

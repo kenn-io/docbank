@@ -87,6 +87,9 @@ type IngestedFile struct {
 
 // IngestFiles records the prepared files in order and returns results only after commit.
 func (s *Store) IngestFiles(ctx context.Context, run photostore.IngestRun, files []PreparedIngestFile) ([]IngestedFile, error) {
+	if len(files) == 0 {
+		return nil, nil
+	}
 	if err := photostore.RequireOperationalIngestRun(run); err != nil {
 		return nil, err
 	}
