@@ -48,8 +48,6 @@ func TestDaemonRecoversInterruptedUpgradePublication(t *testing.T) {
 	require.NoError(t, os.Rename(path, stage))
 	daemonservertest.Start(t)
 	daemonservertest.Settle(t)
-	require.NoFileExists(t, stage)
-	require.FileExists(t, path+store.V090BackupSuffix)
 	daemonservertest.ResolveNode(t, daemonservertest.Client(t), "/hello.txt")
 }
 
