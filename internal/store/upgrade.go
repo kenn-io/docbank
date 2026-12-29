@@ -282,7 +282,7 @@ func InspectReleasedSchemaUpgrade(
 		return ReleasedSchemaUpgradeStatus{}, err
 	}
 	info, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
+	if missingUpgradeDatabase(info, err) {
 		interrupted, interruptedErr := inspectInterruptedUpgrade(path)
 		if interruptedErr != nil {
 			return ReleasedSchemaUpgradeStatus{}, fmt.Errorf("recovering interrupted database upgrade: %w", interruptedErr)
@@ -297,9 +297,6 @@ func InspectReleasedSchemaUpgrade(
 	}
 	if !info.Mode().IsRegular() {
 		return ReleasedSchemaUpgradeStatus{}, fmt.Errorf("opening database: %s is not a regular file", path)
-	}
-	if info.Size() == 0 {
-		return ReleasedSchemaUpgradeStatus{}, nil
 	}
 
 	db, err := driver.Open(path, docsqlite.OpenOptions{
@@ -330,9 +327,26 @@ func InspectReleasedSchemaUpgrade(
 
 func WithDevelopmentSchemaRecovery(path string, err error) error {
 	if errors.Is(err, corestore.ErrUnsupportedDevelopmentSchema) {
-		return fmt.Errorf("%w; move the contents of the vault folder \"%s\" aside and keep the moved files, including config.toml. A new vault will be empty and use default settings. Start Docbank again", err, filepath.Dir(path))
+		return fmt.Errorf("%w; %s", err, newVaultSteps(path))
 	}
 	return err
+}
+
+// Blobs belong to one database, so a new vault cannot start beside old blobs.
+func newVaultSteps(path string) string {
+	return fmt.Sprintf("move the contents of the vault folder \"%s\" aside and keep the moved files, including config.toml. A new vault will be empty and use default settings. Start Docbank again", filepath.Dir(path))
+}
+
+func missingDatabaseError(path, backupPath string) error {
+	return fmt.Errorf(
+		"database is missing while released recovery copy %s remains; refusing to resurrect an old vault without upgrade staging; put the missing database back at \"%s\", replacing any empty file there, with its -wal file if it had one. Start Docbank again. To create a new vault instead, %s",
+		backupPath, path, newVaultSteps(path),
+	)
+}
+
+// Vault setup can create an empty placeholder before recovery runs.
+func missingUpgradeDatabase(info os.FileInfo, err error) bool {
+	return errors.Is(err, os.ErrNotExist) || (err == nil && info.Mode().IsRegular() && info.Size() == 0)
 }
 
 func inspectInterruptedUpgrade(path string) (bool, error) {
@@ -368,10 +382,7 @@ func inspectInterruptedUpgrade(path string) (bool, error) {
 		return true, nil
 	}
 	if newestBackupPath != "" {
-		return false, fmt.Errorf(
-			"database is missing while released recovery copy %s remains; refusing to resurrect an old vault without upgrade staging",
-			newestBackupPath,
-		)
+		return false, missingDatabaseError(path, newestBackupPath)
 	}
 	return false, nil
 }
@@ -1706,11 +1717,8 @@ func publishReleasedUpgrade(path, stagePath, backupPath string) error {
 }
 
 func recoverInterruptedUpgrade(ctx context.Context, path string, driver docsqlite.Driver) error {
-	_, pathErr := os.Stat(path)
-	if pathErr == nil {
-		return nil
-	}
-	if !errors.Is(pathErr, os.ErrNotExist) {
+	info, pathErr := os.Stat(path)
+	if !missingUpgradeDatabase(info, pathErr) {
 		return pathErr
 	}
 	type interruptedUpgrade struct {
@@ -1749,6 +1757,9 @@ func recoverInterruptedUpgrade(ctx context.Context, path string, driver docsqlit
 		backupPath := interrupted.backup
 		stagePath := interrupted.stage
 		if err := ValidateUpgradeStage(ctx, stagePath, driver); err != nil {
+			if ctx.Err() != nil {
+				return errors.Join(ctx.Err(), err)
+			}
 			if renameErr := RenameUpgradeFile(backupPath, path); renameErr != nil {
 				return errors.Join(err, renameErr)
 			}
@@ -1766,10 +1777,7 @@ func recoverInterruptedUpgrade(ctx context.Context, path string, driver docsqlit
 		return syncUpgradeDirectory(path)
 	}
 	if newestBackupPath != "" {
-		return fmt.Errorf(
-			"database is missing while released recovery copy %s remains; refusing to resurrect an old vault without upgrade staging",
-			newestBackupPath,
-		)
+		return missingDatabaseError(path, newestBackupPath)
 	}
 	return nil
 }
