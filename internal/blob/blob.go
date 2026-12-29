@@ -640,12 +640,9 @@ func (s *Store) WriteDetailedContext(ctx context.Context, r io.Reader) (WriteRec
 	if complete && int64(len(head)) < opts.Compression.MinBytes {
 		opts.Compression.Enabled = false
 	} else if opts.Compression.Enabled {
-		// Avoid staging videos and ZIPs twice. MPEG-TS packets start with
-		// 0x47 every 188 bytes; M2TS adds a four-byte timestamp per packet.
+		// Avoid staging videos and ZIPs twice.
 		kind := mimetype.Detect(head)
-		if strings.HasPrefix(kind.String(), "video/") || kind.Is("application/zip") ||
-			(len(head) > 188 && head[0] == 0x47 && head[188] == 0x47) ||
-			(len(head) > 196 && head[4] == 0x47 && head[196] == 0x47) {
+		if strings.HasPrefix(kind.String(), "video/") || kind.Is("application/zip") {
 			opts.Compression.Enabled = false
 		}
 	}

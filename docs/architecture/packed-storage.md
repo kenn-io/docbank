@@ -21,7 +21,7 @@ makes this choice automatically, and standalone users do not pick a compression
 format.
 
 Docbank skips compression for new files it recognizes as video or ZIP from
-their headers, including MPEG transport streams, even if the file would shrink.
+their headers even if the file would shrink.
 Unrecognized videos and ZIPs identified as other formats still follow
 the usual thresholds, as do repairs of packed or missing copies.
 
