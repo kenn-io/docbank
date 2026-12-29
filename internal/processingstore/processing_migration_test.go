@@ -715,7 +715,6 @@ func TestFirstExtractionPublicationPreservesSearch(t *testing.T) {
 	t.Parallel()
 	s := storetest.New(t)
 	storetest.MustFile(t, s, s.RootID(), "older.txt", storetest.FakeHash("71"), 32, "text/plain")
-	storetest.SeedCachedPlainText(t, s, storetest.FakeHash("71"), "grove")
 	storetest.SeedCachedPlainText(t, s, storetest.FakeHash("71"), "orchard")
 	rejectLegacyIndexWrites(t, s)
 	storetest.SeedLegacyMigrationRow(t, s, "new.txt", "72", peoplestore.ExtractionResult{
