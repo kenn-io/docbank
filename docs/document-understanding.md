@@ -965,8 +965,6 @@ Then pass the returned `DataDir` and `Executable` with the same `Model` to [`emb
 See [Kit's install guide](https://github.com/kenn-io/kit/blob/v0.75.0/docs/kennembed.md#reading-an-image) for download size and image limits.
 
 Pass the returned `/v1` URL and the image bytes to `embedclient.ReadImage(ctx, baseURL, image)`.
-
-If you used `glmocr.LlamaClient` in Docbank v0.22.0, Kit returns plain text instead of an `ocr.Result`.
 Convert WebP images to PNG or JPEG first.
 
 For PDF page layout, use Docbank’s `document/glmocr` client with the [vLLM service](https://github.com/kenn-io/docbank/tree/main/deploy/glmocr).
