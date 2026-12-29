@@ -84,7 +84,6 @@ type releasedStorageSchema struct {
 
 // foldSearchIndexes upgrades schema 53 to 54. FTS5's rebuild command would
 // index the original text instead of folding it as the new triggers do.
-// ApplySchema restores the triggers after all upgrade steps have run.
 var foldSearchIndexes = []string{
 	"DROP TRIGGER IF EXISTS photo_metadata_fts_insert",
 	"DROP TRIGGER IF EXISTS photo_metadata_fts_delete",
@@ -105,43 +104,43 @@ var foldSearchIndexes = []string{
 
 	// Conversion clears content_fts but retains extracted_text. Copying from
 	// extracted_text would queue every converted file for conversion again.
-	`CREATE TABLE IF NOT EXISTS content_index (row_id INTEGER PRIMARY KEY, blob_hash TEXT NOT NULL, extractor TEXT NOT NULL, text TEXT NOT NULL)`,
+	`CREATE TABLE content_index (row_id INTEGER PRIMARY KEY, blob_hash TEXT NOT NULL, extractor TEXT NOT NULL, text TEXT NOT NULL)`,
 	`INSERT INTO content_index(row_id, blob_hash, extractor, text) SELECT rowid, blob_hash, extractor, text FROM content_fts`,
 	`DROP TABLE content_fts`,
-	`CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(blob_hash UNINDEXED, extractor UNINDEXED, text, content='content_index', content_rowid='row_id', tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+	`CREATE VIRTUAL TABLE content_fts USING fts5(blob_hash UNINDEXED, extractor UNINDEXED, text, content='content_index', content_rowid='row_id', tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
 	`INSERT INTO content_fts(rowid, blob_hash, extractor, text)
 	 SELECT row_id, blob_hash, extractor, docbank_match_text_v1(text) FROM content_index`,
 
 	`DROP TABLE nodes_fts`,
-	`CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(name, content='nodes', content_rowid='id', tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+	`CREATE VIRTUAL TABLE nodes_fts USING fts5(name, content='nodes', content_rowid='id', tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
 	`INSERT INTO nodes_fts(rowid, name)
 	 SELECT id, docbank_match_text_v1(name) FROM nodes`,
 
 	`DROP TABLE rendition_lexical_fts`,
-	`CREATE VIRTUAL TABLE IF NOT EXISTS rendition_lexical_fts USING fts5(build_id UNINDEXED, segment_id UNINDEXED, text, content='rendition_lexical_index', content_rowid='row_id', tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+	`CREATE VIRTUAL TABLE rendition_lexical_fts USING fts5(build_id UNINDEXED, segment_id UNINDEXED, text, content='rendition_lexical_index', content_rowid='row_id', tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
 	`INSERT INTO rendition_lexical_fts(rowid, build_id, segment_id, text)
 	 SELECT row_id, build_id, segment_id, docbank_match_text_v1(text) FROM rendition_lexical_index`,
 
 	`ALTER TABLE photo_metadata_fts RENAME TO old_photo_metadata_fts`,
-	`CREATE VIRTUAL TABLE IF NOT EXISTS photo_metadata_fts USING fts5(generation_id, text, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+	`CREATE VIRTUAL TABLE photo_metadata_fts USING fts5(generation_id, text, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
 	`INSERT INTO photo_metadata_fts(rowid, generation_id, text)
 	 SELECT rowid, generation_id, docbank_match_text_v1(text) FROM old_photo_metadata_fts`,
 	`DROP TABLE old_photo_metadata_fts`,
 
 	`ALTER TABLE photo_authored_fts RENAME TO old_photo_authored_fts`,
-	`CREATE VIRTUAL TABLE IF NOT EXISTS photo_authored_fts USING fts5(caption, creator, copyright, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+	`CREATE VIRTUAL TABLE photo_authored_fts USING fts5(caption, creator, copyright, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
 	`INSERT INTO photo_authored_fts(rowid, caption, creator, copyright)
 	 SELECT rowid, docbank_match_text_v1(caption), docbank_match_text_v1(creator), docbank_match_text_v1(copyright) FROM old_photo_authored_fts`,
 	`DROP TABLE old_photo_authored_fts`,
 
 	`ALTER TABLE photo_suggestion_fts RENAME TO old_photo_suggestion_fts`,
-	`CREATE VIRTUAL TABLE IF NOT EXISTS photo_suggestion_fts USING fts5(caption, tags, visible_text, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+	`CREATE VIRTUAL TABLE photo_suggestion_fts USING fts5(caption, tags, visible_text, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
 	`INSERT INTO photo_suggestion_fts(rowid, caption, tags, visible_text)
 	 SELECT rowid, docbank_match_text_v1(caption), docbank_match_text_v1(tags), docbank_match_text_v1(visible_text) FROM old_photo_suggestion_fts`,
 	`DROP TABLE old_photo_suggestion_fts`,
 
 	`ALTER TABLE tag_fts RENAME TO old_tag_fts`,
-	`CREATE VIRTUAL TABLE IF NOT EXISTS tag_fts USING fts5(name, tag_id UNINDEXED, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+	`CREATE VIRTUAL TABLE tag_fts USING fts5(name, tag_id UNINDEXED, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
 	`INSERT INTO tag_fts(rowid, name, tag_id)
 	 SELECT rowid, docbank_match_text_v1(name), tag_id FROM old_tag_fts`,
 	`DROP TABLE old_tag_fts`,
