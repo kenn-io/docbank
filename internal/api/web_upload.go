@@ -439,7 +439,6 @@ func mutateWebUpload(ctx context.Context, conn *websocket.Conn, requestID string
 				err := wsjson.Write(writeCtx, conn, webUploadMessage{Type: "waiting", RequestID: requestID})
 				stop()
 				if err != nil {
-					cancel()
 					return
 				}
 			}
@@ -450,7 +449,7 @@ func mutateWebUpload(ctx context.Context, conn *websocket.Conn, requestID string
 		<-done
 	}
 	defer stopWaiting()
-	return g.mutate(waitCtx, func() error {
+	return g.mutate(ctx, func() error {
 		stopWaiting()
 		return fn()
 	})
@@ -703,7 +702,7 @@ func (r *webUploadReader) acceptFrame(ctx context.Context, data []byte) error {
 	r.received += int64(len(data))
 	// Document uploads wait for credit from the daemon, since a proxy can
 	// buffer the whole file. The receipt acknowledges the final frame.
-	if len(data) == 0 || r.received >= r.documentSize {
+	if r.received >= r.documentSize {
 		return nil
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, webUploadInactivity)

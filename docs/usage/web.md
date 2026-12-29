@@ -674,8 +674,9 @@ drawer shows the destination path once in its heading.
 
 For a local vault, the browser uploads up to four files at once. Each uses a
 separate connection that the daemon proves before the browser sends any bytes.
-Closing the drawer asks before stopping the upload. Files already uploaded
-stay in the vault.
+
+Closing the drawer while an upload runs asks before stopping it. Files already
+uploaded stay in the vault.
 
 Docbank makes two bounded-memory passes over each selected file. The first pass
 computes the browser's declared SHA-256 while showing hashing progress, and the

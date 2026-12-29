@@ -288,10 +288,8 @@
             state: wasUnconfirmed ? "unconfirmed" : "failed",
             error: cause.message,
           });
-          if (!authFailed) {
-            authFailed = true;
-            onauthfailure(cause);
-          }
+          authFailed = true;
+          onauthfailure(cause);
           return stop();
         }
         if (hosted && cause instanceof APIError && cause.code === "upload_undecided") {

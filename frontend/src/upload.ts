@@ -377,7 +377,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
         expected_size: file.size,
         check_existing: effectiveCheckExisting,
       });
-      let ready = await this.nextUploadResponse(signal, requestID, hosted);
+      let ready = await this.nextUploadResponse(signal, requestID);
       let verifiedSize = 0;
       while (effectiveCheckExisting && ready.type === "verification_progress") {
         if (
@@ -388,7 +388,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
           throw this.protocolError();
         }
         verifiedSize = ready.verified_size!;
-        ready = await this.nextUploadResponse(signal, requestID, hosted);
+        ready = await this.nextUploadResponse(signal, requestID);
       }
       this.throwProblem(ready);
       if (
@@ -720,15 +720,11 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
     }
   }
 
-  private async nextUploadResponse(
-    signal: AbortSignal,
-    requestID: string,
-    hosted?: HostedUploadTarget,
-  ): Promise<UploadMessage> {
+  private async nextUploadResponse(signal: AbortSignal, requestID: string): Promise<UploadMessage> {
     for (;;) {
       const message = await this.nextMessage(signal);
       this.requireMessage(message, requestID);
-      if (hosted || message.type !== "waiting") return message;
+      if (message.type !== "waiting") return message;
     }
   }
 
@@ -741,10 +737,10 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
     onprogress({ processed: 0, total: data.size });
     this.transmitting = requestID;
     try {
-      for (let offset = 0; offset < data.size; offset += uploadChunkBytes) {
+      for (let offset = 0; offset < data.size; offset += hashChunkBytes) {
         if (signal.aborted) await this.cancelUpload(requestID);
         await this.waitForWritable(signal);
-        const end = Math.min(data.size, offset + uploadChunkBytes);
+        const end = Math.min(data.size, offset + hashChunkBytes);
         const bytes = await data.slice(offset, end).arrayBuffer();
         if (signal.aborted) await this.cancelUpload(requestID);
         this.sendBinary(bytes);
@@ -928,7 +924,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
     while (
       this.socket &&
       this.socket.readyState === WebSocket.OPEN &&
-      this.socket.bufferedAmount > uploadWindowBytes
+      this.socket.bufferedAmount > 2 * hashChunkBytes
     ) {
       if (signal.aborted) {
         this.fail();
