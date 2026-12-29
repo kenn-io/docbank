@@ -913,15 +913,14 @@ vault, err := docbank.New(ctx, docbank.Config{
 
 Docbank keeps zstd only when the logical size meets `MinBytes` and the
 completed encoding saves at least `MinSavingsPercent`; otherwise it publishes
-raw loose content. New files of 64 KiB or more stay raw regardless of either
-threshold if Docbank detects `video/*` or `application/zip` from the header.
-ZIP files detected as other formats, such as Word documents, still follow
-the configured thresholds.
-The zero value writes new loose content as raw.
-
-Enabling compression does not rewrite existing objects. `RepairContent`
-preserves an existing loose object's encoding. When replacing a packed or
-missing copy, it applies the configured thresholds even to videos and ZIPs.
+raw loose content. Enabling compression does not migrate or rewrite existing
+objects. `RepairContent` preserves an existing loose object's raw or zstd
+encoding and applies this policy only when trusted bytes replace a packed or
+missing physical copy. The zero value writes new loose content as raw.
+New files of 64 KiB or more stay raw regardless of either threshold if Docbank
+detects `video/*` or `application/zip` from the header. ZIP files detected as
+other formats, such as Word documents, still follow the thresholds, as do
+repairs of packed or missing copies, videos and ZIPs included.
 [Backup restore](usage/backup.md#where-does-restored-content-go) applies its own
 managed packing and compression policy, independently of these write options.
 Mixed raw, zstd, and packed content all stay readable through the same verified

@@ -21,10 +21,9 @@ makes this choice automatically, and standalone users do not pick a compression
 format.
 
 For new files of 64 KiB or more, Docbank skips compression if it detects
-`video/*` or `application/zip` from the file header. This avoids writing a
-second copy even if the file would shrink. Unrecognized videos and ZIPs
-identified as other formats still follow the usual thresholds, as do repairs
-of packed or missing copies.
+`video/*` or `application/zip` from the file header, even if the file would
+shrink. Unrecognized videos and ZIPs identified as other formats still follow
+the usual thresholds, as do repairs of packed or missing copies.
 
 You can inspect and manage packed storage through the CLI or the embedded Go
 API:
