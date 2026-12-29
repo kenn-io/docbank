@@ -295,3 +295,37 @@ test("hosted vault tables have no outline in quiet dark", async ({ page }) => {
     await fixture.dispose();
   }
 });
+
+test("keeps the picked theme after the daemon restarts", async ({ page }) => {
+  await mkdir(path.join(repository, ".superpowers"), { recursive: true });
+  const fixture = photoFixture(
+    await fixedTempDir(path.join(repository, ".superpowers", "theme-restart-")),
+  );
+  try {
+    const toggle = page.getByRole("button", { name: /^Change theme/ });
+    const restart = async () => {
+      const hostname = new URL(page.url()).hostname;
+      await fixture.run("daemon", "stop");
+      await page.goto(await fixture.run("web", "--no-browser"));
+      expect(new URL(page.url()).hostname).not.toBe(hostname);
+    };
+
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.goto(await fixture.run("web", "--no-browser"));
+    await expect(toggle).toHaveAccessibleName("Change theme (current: System)");
+    await toggle.click();
+    await toggle.click();
+    await expect(toggle).toHaveAccessibleName("Change theme (current: Dark)");
+
+    await restart();
+    await expect(toggle).toHaveAccessibleName("Change theme (current: Dark)");
+    await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+
+    await toggle.click();
+    await expect(toggle).toHaveAccessibleName("Change theme (current: System)");
+    await restart();
+    await expect(toggle).toHaveAccessibleName("Change theme (current: System)");
+  } finally {
+    await fixture.dispose();
+  }
+});
