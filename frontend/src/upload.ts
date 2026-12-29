@@ -377,8 +377,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
         expected_size: file.size,
         check_existing: effectiveCheckExisting,
       });
-      let ready = await this.nextMessage(signal);
-      this.requireMessage(ready, requestID);
+      let ready = await this.nextUploadResponse(signal, requestID, hosted);
       let verifiedSize = 0;
       while (effectiveCheckExisting && ready.type === "verification_progress") {
         if (
@@ -389,8 +388,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
           throw this.protocolError();
         }
         verifiedSize = ready.verified_size!;
-        ready = await this.nextMessage(signal);
-        this.requireMessage(ready, requestID);
+        ready = await this.nextUploadResponse(signal, requestID, hosted);
       }
       this.throwProblem(ready);
       if (
@@ -721,6 +719,18 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
       throw cause;
     } finally {
       this.busy = false;
+    }
+  }
+
+  private async nextUploadResponse(
+    signal: AbortSignal,
+    requestID: string,
+    hosted?: HostedUploadTarget,
+  ): Promise<UploadMessage> {
+    for (;;) {
+      const message = await this.nextMessage(signal);
+      this.requireMessage(message, requestID);
+      if (hosted || message.type !== "waiting") return message;
     }
   }
 

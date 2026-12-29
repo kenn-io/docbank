@@ -121,29 +121,64 @@ describe("verified browser upload", () => {
     expect(socket.frames.some((frame) => typeof frame !== "string")).toBe(false);
   });
 
-  it.each(["begin", "verification_progress"])("ends a silent upload after %s", async (stage) => {
+  it("renews the ready deadline while a backup blocks the upload", async () => {
     const socket = new DaemonSocket();
     socket.ready = false;
     const began = beginOf(socket);
     const channel = await connected(socket);
     vi.useFakeTimers();
-    const upload = channel.uploadFile(
-      2,
-      new File(["abc"], "report.txt"),
-      "a".repeat(64),
-      new AbortController().signal,
-      () => {},
-      stage === "verification_progress",
-    );
+    const hash = "a".repeat(64);
+    const file = new File(["abc"], "report.txt");
+    const upload = channel.uploadFile(2, file, hash, new AbortController().signal, () => {});
     await began;
-    const failure = expect(upload).rejects.toBeInstanceOf(UploadChannelError);
-    if (stage === "verification_progress")
-      socket.emit({ type: stage, request_id: socket.requestID, verified_size: 1 });
-    await vi.advanceTimersByTimeAsync(60_000);
-    await failure;
-    expect(socket.closed).toBe(true);
+    const result = upload.catch((cause) => cause);
+    for (let i = 0; i < 3; i++) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      socket.emit({ type: "waiting", request_id: socket.requestID });
+      await vi.advanceTimersByTimeAsync(0);
+    }
     expect(socket.frames.some((frame) => typeof frame !== "string")).toBe(false);
+    socket.onend = () =>
+      socket.emit({
+        type: "receipt",
+        request_id: socket.requestID,
+        receipt: {
+          status: "added",
+          computed_hash: hash,
+          computed_size: file.size,
+          node: { parent_id: 2, name: file.name, blob_hash: hash, size: file.size },
+        },
+      });
+    socket.emit({ type: "ready", request_id: socket.requestID });
+    expect(await result).toMatchObject({ status: "added" });
   });
+
+  it.each(["begin", "verification_progress", "waiting"])(
+    "ends a silent upload after %s",
+    async (stage) => {
+      const socket = new DaemonSocket();
+      socket.ready = false;
+      const began = beginOf(socket);
+      const channel = await connected(socket);
+      vi.useFakeTimers();
+      const upload = channel.uploadFile(
+        2,
+        new File(["abc"], "report.txt"),
+        "a".repeat(64),
+        new AbortController().signal,
+        () => {},
+        stage === "verification_progress",
+      );
+      await began;
+      const failure = expect(upload).rejects.toBeInstanceOf(UploadChannelError);
+      if (stage !== "begin")
+        socket.emit({ type: stage, request_id: socket.requestID, verified_size: 1 });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await failure;
+      expect(socket.closed).toBe(true);
+      expect(socket.frames.some((frame) => typeof frame !== "string")).toBe(false);
+    },
+  );
 
   it("fits frame and receipt deadlines on a quarter of a 100 KB/s uplink", async () => {
     const socket = new DaemonSocket();

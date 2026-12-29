@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -352,6 +353,39 @@ func TestServerShutdownDrainsActiveBrowserUpload(t *testing.T) {
 	defer cancel()
 	require.NoError(t, s.Server.Shutdown(shutdownCtx))
 	require.NoError(t, gate.MaintainContext(t.Context(), func() error { return nil }))
+}
+
+func TestBrowserUploadWaitsThroughBackupFreeze(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		gate := api.NewOperationGate()
+		ts, s := newBubbleTestServer(t, func(d *api.Deps) { d.Gate = gate })
+		conn := browserUploadSocket(t, ts)
+		end := sync.OnceFunc(api.BeginTextCitationTestFreeze(t, gate))
+		defer end()
+		digest := sha256.Sum256(nil)
+		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{
+			"type": "begin", "request_id": "queued", "parent_id": s.RootID(),
+			"name": "empty.txt", "expected_hash": hex.EncodeToString(digest[:]), "expected_size": 0,
+		}))
+		start := time.Now()
+		for time.Since(start) <= time.Minute {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			var message map[string]any
+			err := wsjson.Read(ctx, conn, &message)
+			cancel()
+			require.NoError(t, err)
+			require.Equal(t, "waiting", message["type"])
+			require.Equal(t, "queued", message["request_id"])
+		}
+		end()
+		var message map[string]any
+		require.NoError(t, wsjson.Read(t.Context(), conn, &message))
+		require.Equal(t, "ready", message["type"])
+		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]string{"type": "end", "request_id": "queued"}))
+		require.NoError(t, wsjson.Read(t.Context(), conn, &message))
+		require.Equal(t, "receipt", message["type"])
+	})
 }
 
 func TestBrowserUploadSharesSessionAcrossConnections(t *testing.T) {

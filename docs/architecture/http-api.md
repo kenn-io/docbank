@@ -1595,6 +1595,8 @@ Browser file bytes travel over the hidden `/api/daemon/web-upload` WebSocket
 instead. A browser session can have several sockets. Each socket belongs to
 one session, and the page verifies a fresh challenge proof over the upload
 secret on each connection before sending bytes, including on reconnect.
+While a backup blocks an upload, the daemon sends `waiting` with the request ID
+every 20 seconds to renew the browser’s 60-second response deadline.
 On an unconfirmed file retry, the daemon checks for an existing
 matching upload before receiving bytes. During stored-content verification,
 `verification_progress` messages carry the request ID and the increasing
