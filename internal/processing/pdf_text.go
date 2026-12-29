@@ -217,7 +217,7 @@ func (r *PDFTextRunner) targets(ctx context.Context, after string, limit int) ([
 }
 
 func (r *PDFTextRunner) listTargets(ctx context.Context, after string, limit int, includeWaiting bool) ([]processingstore.DocumentSummary, error) {
-	active, err := r.Service.ProfileConsentActive(ctx, r.profileName())
+	active, err := r.Service.readerConsentActive(ctx, r.profileName())
 	if err != nil || !active {
 		return nil, err
 	}
@@ -300,7 +300,7 @@ func (r *PDFTextRunner) process(ctx context.Context, item processingstore.Docume
 				err = ErrPDFPasswordRequired
 			}
 			if err == nil {
-				_, _, err = s.enqueuePreparedRendition(ctx, node, version, p, s.renditionConsentRequest(p), "", false, false, &prepared)
+				err = s.enqueueAutomaticPDF(ctx, node, version, p, &prepared)
 			}
 		}
 	}
@@ -316,7 +316,7 @@ func (r *PDFTextRunner) process(ctx context.Context, item processingstore.Docume
 			return nil
 		}
 	}
-	if errors.Is(err, processingstore.ErrRenditionJobStaleAuthority) || errors.Is(err, ErrSourceIneligible) || errors.Is(err, ErrPDFPasswordRequired) || errors.Is(err, ErrPlanChanged) || errors.Is(err, ErrRenditionFailed) || errors.Is(err, ErrRenditionOperatorRequired) || errors.Is(err, ErrConsentRequired) || errors.Is(err, processingstore.ErrProcessingConsentRevoked) || errors.Is(err, processingstore.ErrProcessingConsentExpired) || errors.Is(err, corestore.ErrNotFound) {
+	if errors.Is(err, processingstore.ErrRenditionJobStaleAuthority) || errors.Is(err, ErrSourceIneligible) || errors.Is(err, ErrPDFPasswordRequired) || errors.Is(err, ErrPlanChanged) || errors.Is(err, ErrRenditionFailed) || errors.Is(err, ErrRenditionOperatorRequired) || errors.Is(err, ErrConsentRequired) || errors.Is(err, processingstore.ErrProcessingConsentExpired) || errors.Is(err, corestore.ErrNotFound) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if revision != r.passwordRevision {
@@ -337,9 +337,28 @@ func (r *PDFTextRunner) process(ctx context.Context, item processingstore.Docume
 	return err
 }
 
+func (service *Service) enqueueAutomaticPDF(ctx context.Context, node corestore.Node, version corestore.ContentVersion, p configuredProfile, prepared *preparedRendition) error {
+	// Bind the enqueue to the grant from before discovery was checked. A later
+	// manual build can renew rendition consent without enabling discovery.
+	request := service.renditionConsentRequest(p)
+	grant, err := service.catalog.AuthorizeProviderOperation(ctx, request)
+	if active, checkErr := service.consentRequestsActive(ctx, service.readerConsentRequests(p)); checkErr != nil || !active {
+		return checkErr
+	}
+	if err != nil {
+		return err
+	}
+	request.PriorAuthorization = &grant
+	_, _, err = service.enqueuePreparedRendition(ctx, node, version, p, request, "", false, false, prepared)
+	if errors.Is(err, processingstore.ErrProcessingConsentRevoked) {
+		return nil
+	}
+	return err
+}
+
 // UnqueuedPending reports which eligible sources the runner has yet to queue.
 func (r *PDFTextRunner) UnqueuedPending(ctx context.Context) (func(string, int64) bool, error) {
-	active, err := r.Service.ProfileConsentActive(ctx, r.profileName())
+	active, err := r.Service.readerConsentActive(ctx, r.profileName())
 	if err != nil || !active {
 		return nil, err
 	}

@@ -70,6 +70,7 @@ type Deps struct {
 	ImageReader           *processing.ImageReaderSetup
 	PDFReader             *processing.ImageReaderSetup
 	ImageReaderSource     ImageReaderSource
+	PDFReaderSource       ImageReaderSource
 	FaceDownloadBytes     func(context.Context) (int64, error)
 	TextDownloadBytes     func(ctx context.Context, models ...string) (int64, error)
 	MissLog               *MissLogService

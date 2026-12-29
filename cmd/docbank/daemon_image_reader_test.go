@@ -8,12 +8,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/api"
@@ -113,6 +115,108 @@ func TestImageReaderDoesNotReplaceConfiguredReader(t *testing.T) {
 	require.Empty(t, plan.Manager)
 	addReaderPhoto(t)
 	require.Zero(t, managed.Photos.Load())
+}
+
+const scanModel = "ggml-org/GLM-OCR-GGUF:Q8_0"
+
+func separateReaderConfig(t *testing.T, scanURL, photoURL string, own bool) config.Config {
+	t.Helper()
+	t.Setenv("DOCBANK_TEST_VISION_KEY", "synthetic-vision-key")
+	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", daemonservertest.ImageReaderKey)
+	cfg, err := modelruntimetest.VisionProcessingConfig(t, photoURL, vision.ProviderID).WithPDFReader("vision")
+	require.NoError(t, err)
+	const name = "vision-pdf-pages"
+	scan := cfg.RenditionProfiles[name]
+	descriptor, err := vision.Descriptor(document.PDFPagesProviderID, scanModel, document.RenditionTrustOperatorNetwork)
+	require.NoError(t, err)
+	scan.Model, scan.DescriptorFingerprint = scanModel, descriptor.Fingerprint
+	scan.Runtime.Endpoint, scan.Runtime.RequestTimeout = scanURL, config.Duration(vision.MaxRequestTimeout)
+	scan.DisclosureFingerprint = vision.DisclosureFingerprint(descriptor, scanURL, scan.DeploymentFingerprint)
+	cfg.RenditionProfiles[name] = scan
+	cfg.ProcessingProfiles["scans"] = cfg.ProcessingProfiles[name]
+	delete(cfg.ProcessingProfiles, name)
+	if own {
+		cfg.ProcessingProfiles["photo-processing"] = cfg.ProcessingProfiles["vision"]
+	} else {
+		delete(cfg.RenditionProfiles, "vision")
+	}
+	delete(cfg.ProcessingProfiles, "vision")
+	return cfg
+}
+
+func TestSeparatePDFReader(t *testing.T) {
+	for _, own := range []bool{false, true} {
+		name := "managed photos"
+		if own {
+			name = "configured photos"
+		}
+		t.Run(name, func(t *testing.T) {
+			if !packagetest.RunIsolated(t) {
+				return
+			}
+			scan := daemonservertest.NewReaderServer(t, "synthetic-vision-key", "SCANNEEDLE")
+			key := daemonservertest.ImageReaderKey
+			if own {
+				key = "synthetic-vision-key"
+			}
+			photo := daemonservertest.NewReaderServer(t, key, "RECEIPT")
+			cfg := separateReaderConfig(t, scan.URL, photo.URL, own)
+			started, release, described := make(chan struct{}), make(chan struct{}), make(chan struct{}, 2)
+			scan.OnPage = sync.OnceFunc(func() { close(started); <-release })
+			photo.OnPhoto = func() { described <- struct{}{} }
+			stop, daemon := daemonservertest.StartImageReader(t, cfg, daemonservertest.ManagedReaderTable(photo.URL, "managed-vision"))
+			defer stop()
+			resume := sync.OnceFunc(func() { close(release) })
+			defer resume()
+			addReaderPDF(t, mediatest.PDFScanPages(2), "invoice.pdf")
+			photoPlan := daemonservertest.PlanImageReader(t, daemon)
+			if own {
+				require.Nil(t, photoPlan.Enabled)
+				addReaderPhoto(t)
+				path := "/photos/photo-" + strconv.Itoa(photoCount) + ".jpg"
+				var plan api.ProcessingPlan
+				require.NoError(t, json.Unmarshal([]byte(mustCLI(t, "processing", "plan", path, "--profile", "photo-processing", "--json")), &plan))
+				mustCLI(t, "processing", "build", path, "--profile", "photo-processing", "--plan-fingerprint", plan.Fingerprint, "--consent")
+				daemonservertest.Settle(t)
+				require.Equal(t, 1, photosWithWord(t, daemon))
+				<-described
+			} else {
+				require.Equal(t, "managed-vision", photoPlan.Model)
+				turnOnImageReader(t, daemon)
+			}
+			plan, err := daemon.API().PlanPDFReader(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, strings.TrimPrefix(scan.URL, "http://"), plan.Provider)
+			require.Equal(t, scanModel, plan.Model)
+			require.Empty(t, plan.Manager)
+			require.Zero(t, scan.Photos.Load())
+			_, err = daemon.API().ApplyPDFReader(t.Context(), &apiclient.ApplyPDFReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
+			require.NoError(t, err)
+			daemonservertest.Wake(t)
+			select {
+			case <-started:
+			case <-time.After(packagetest.DaemonStartTimeout):
+				t.Fatal("scan did not start")
+			}
+			path := filepath.Join(t.TempDir(), "during.jpg")
+			require.NoError(t, os.WriteFile(path, mediatest.JPEG(1024, 768, color.White), 0600))
+			mustCLI(t, "add", path, "--dest", "/photos")
+			daemonservertest.Wake(t)
+			select {
+			case <-described:
+			case <-time.After(packagetest.DaemonStartTimeout):
+				t.Fatal("photo waited for the scan")
+			}
+			resume()
+			daemonservertest.Settle(t)
+			require.EqualValues(t, 2, scan.Photos.Load())
+			require.Contains(t, mustCLI(t, "search", "SCANNEEDLE"), "invoice.pdf")
+			require.Equal(t, int(photo.Photos.Load()), photosWithWord(t, daemon))
+			photo.Mu.Lock()
+			defer photo.Mu.Unlock()
+			require.Empty(t, photo.Pages)
+		})
+	}
 }
 
 func TestPDFReaderIndexesExistingScans(t *testing.T) {
@@ -414,4 +518,54 @@ func TestPDFReaderExhaustedRetriesStayTerminal(t *testing.T) {
 	mustCLI(t, append(args, "--plan-fingerprint", processingPlan.Fingerprint, "--consent")...)
 	require.EqualValues(t, 11, provider.Photos.Load(), "building again reads both pages")
 	require.Contains(t, mustCLI(t, "search", "RETRYNEEDLE"), "candidate.pdf")
+}
+
+func TestPDFReaderManualConsent(t *testing.T) {
+	for _, model := range []string{"glm-ocr-lab/Qwen3-VL", scanModel} {
+		t.Run(model, func(t *testing.T) {
+			if !packagetest.RunIsolated(t) {
+				return
+			}
+			reader := daemonservertest.NewReaderServer(t, "synthetic-vision-key", "WORD")
+			cfg := separateReaderConfig(t, reader.URL, reader.URL, false)
+			scan := cfg.RenditionProfiles["vision-pdf-pages"]
+			descriptor, err := vision.Descriptor(document.PDFPagesProviderID, model, document.RenditionTrustOperatorNetwork)
+			require.NoError(t, err)
+			if model == scanModel {
+				// The released reader requested JSON even for GLM-OCR.
+				descriptor.Fingerprint = "b7b904492cf4c2cb928b2ec174e849c57a963966b8041a2fe59b9f088cb08b6c"
+			}
+			scan.Model, scan.DescriptorFingerprint = model, descriptor.Fingerprint
+			scan.DisclosureFingerprint = vision.DisclosureFingerprint(descriptor, reader.URL, scan.DeploymentFingerprint)
+			cfg.RenditionProfiles["vision-pdf-pages"] = scan
+			root := t.TempDir()
+			stop, _ := daemonservertest.StartImageReaderAt(t, root, cfg, config.ImageReaderConfig{})
+			addReaderPDF(t, mediatest.PDFScanPages(1), "chosen.pdf")
+			addReaderPDF(t, mediatest.PDFScanPages(2), "private.pdf")
+			daemonservertest.Settle(t)
+			var plan api.ProcessingPlan
+			require.NoError(t, json.Unmarshal([]byte(mustCLI(t, "processing", "plan", "/scans/chosen.pdf", "--profile", "scans", "--json")), &plan))
+			mustCLI(t, "processing", "build", "/scans/chosen.pdf", "--profile", "scans", "--plan-fingerprint", plan.Fingerprint, "--consent")
+			daemonservertest.Wake(t)
+			daemonservertest.Settle(t)
+			stop()
+			stop, daemon := daemonservertest.StartImageReaderAt(t, root, cfg, config.ImageReaderConfig{})
+			defer stop()
+			daemonservertest.Settle(t)
+			status, err := daemon.API().PlanPDFReader(t.Context())
+			require.NoError(t, err)
+			require.EqualValues(t, 1, reader.Photos.Load())
+			if model == scanModel {
+				require.NotNil(t, status.Enabled)
+				require.False(t, *status.Enabled)
+				old, err := cfg.ProcessingProfile("scans")
+				require.NoError(t, err)
+				_, pins, err := document.CanonicalProfile(old.Document)
+				require.NoError(t, err)
+				require.NotEqual(t, pins.Profile, status.ProfileFingerprint)
+			} else {
+				require.Nil(t, status.Enabled)
+			}
+		})
+	}
 }

@@ -37,6 +37,7 @@ import (
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/document/pdftext"
 	"go.kenn.io/docbank/document/upload"
+	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/corestore"
@@ -1414,15 +1415,14 @@ func (service *Service) profileConsentRequests(profile configuredProfile) []proc
 }
 
 func (service *Service) grantProfileConsent(ctx context.Context, profile configuredProfile, expiresAt *time.Time) error {
-	return service.gate.MutateContext(ctx, func() error {
-		return service.grantProfileConsentUngated(ctx, profile, expiresAt)
-	})
+	return service.grantConsentRequests(ctx, service.profileConsentRequests(profile), expiresAt)
 }
 
-func (service *Service) grantProfileConsentUngated(ctx context.Context, profile configuredProfile, expiresAt *time.Time) error {
-	grants := service.profileConsentGrants(profile, expiresAt)
-	_, err := service.catalog.GrantConsentSet(ctx, grants)
-	return err
+func (service *Service) grantConsentRequests(ctx context.Context, requests []processingstore.ProviderOperationAuthorizationRequest, expiresAt *time.Time) error {
+	return service.gate.MutateContext(ctx, func() error {
+		_, err := service.catalog.GrantConsentSet(ctx, processingConsentGrants(requests, expiresAt))
+		return err
+	})
 }
 
 func (service *Service) profileConsentGrants(profile configuredProfile, expiresAt *time.Time) []processingstore.ProcessingConsentGrantRequest {
@@ -3003,7 +3003,11 @@ func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *
 func (execution *providerExecution) openAuthorization(clock func() time.Time) {
 	authorizedAt := clock().UTC()
 	execution.Authorization.AuthorizedAt = authorizedAt.Format(timestampForm)
-	execution.Authorization.ExpiresAt = authorizedAt.Add(10 * time.Minute).Format(timestampForm)
+	lifetime := 10 * time.Minute
+	if execution.Authorization.ProviderID == document.PDFPagesProviderID {
+		lifetime = vision.PDFPageLimit * vision.MaxRequestTimeout
+	}
+	execution.Authorization.ExpiresAt = authorizedAt.Add(lifetime).Format(timestampForm)
 }
 
 // newProviderExecution holds what every input kind's execution shares: the

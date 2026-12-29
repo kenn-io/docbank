@@ -920,7 +920,7 @@ func (setup *LocalTextSetup) InitializeInherited(ctx context.Context, managed bo
 				if err != nil || !consented {
 					return err
 				}
-				err = setup.Service.grantProfileConsentUngated(ctx, setup.Service.profiles[setup.Selected], expiresAt)
+				_, err = setup.Service.catalog.GrantConsentSet(ctx, setup.Service.profileConsentGrants(setup.Service.profiles[setup.Selected], expiresAt))
 				active = err == nil
 			} else if setup.Previous != nil {
 				old := setup.Previous
@@ -957,7 +957,11 @@ func (s *Service) ProfileConsentActive(ctx context.Context, name string) (bool, 
 	if !ok {
 		return false, nil
 	}
-	for _, request := range s.profileConsentRequests(profile) {
+	return s.consentRequestsActive(ctx, s.profileConsentRequests(profile))
+}
+
+func (s *Service) consentRequestsActive(ctx context.Context, requests []processingstore.ProviderOperationAuthorizationRequest) (bool, error) {
+	for _, request := range requests {
 		_, err := s.catalog.AuthorizeProviderOperation(ctx, request)
 		state, err := processingConsentState(err)
 		if err != nil {

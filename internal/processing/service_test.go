@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/plaintext"
+	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processingstore"
 )
@@ -158,7 +159,7 @@ func TestProcessingServiceRefusesUnsupportedFormatBeforeEnqueue(t *testing.T) {
 	job, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 	require.ErrorIs(t, err, ErrSourceIneligible)
 	require.Empty(t, job.ID)
-	_, queued, err := fixture.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute, nil)
+	_, queued, err := fixture.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute, nil, "")
 	require.NoError(t, err)
 	require.False(t, queued)
 }
@@ -1111,4 +1112,16 @@ func TestProcessingServiceContinuesAfterHeldBinding(t *testing.T) {
 	require.Equal(t, 1, fake.runtime.callCount("later"))
 	_, err = fixture.catalog.ActiveVectorIndexGeneration(t.Context(), profile.vectorSpaces["later"])
 	require.NoError(t, err)
+}
+
+func TestProviderAuthorizationLifetime(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	for id, lifetime := range map[string]time.Duration{document.PDFPagesProviderID: 200 * time.Minute, vision.ProviderID: 10 * time.Minute} {
+		var execution providerExecution
+		execution.Authorization.ProviderID = id
+		execution.openAuthorization(func() time.Time { return start })
+		assert.Equal(t, start.Format(timestampForm), execution.Authorization.AuthorizedAt)
+		assert.Equal(t, start.Add(lifetime).Format(timestampForm), execution.Authorization.ExpiresAt)
+	}
 }

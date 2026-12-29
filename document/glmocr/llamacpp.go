@@ -27,8 +27,8 @@ const (
 	// The model metadata reports these values for the pinned Q8_0 revision.
 	llamaModelParams = 891138048
 	llamaModelSize   = 947159040
-	llamaPrompt      = "Text Recognition:"
-	llamaMaxTokens   = 4096
+	LlamaPrompt      = "Text Recognition:"
+	LlamaMaxTokens   = 4096
 )
 
 var llamaMediaTypes = map[string]string{"image/png": "image", "image/jpeg": "image", "image/webp": "image"}
@@ -75,7 +75,7 @@ func NewLlamaPolicy(c LlamaPolicyConfig) (LlamaPolicy, error) {
 	if c.MaxDocumentBytes <= 0 || c.MaxDocumentBytes > MaxDocumentBytes || c.MaxResponseBytes <= 0 || c.MaxResponseBytes > MaxResponseBytes || c.NormalizePolicy.Identity().Version == 0 {
 		return LlamaPolicy{}, errors.New("invalid llama OCR policy bounds or normalization")
 	}
-	v := LlamaPolicyValues{Provider: LlamaProvider, Endpoint: c.Endpoint, Model: LlamaModel, Revision: LlamaRevision, WeightsSHA256: LlamaWeightsSHA256, ProjectorSHA256: LlamaProjectorSHA256, Prompt: llamaPrompt, MaxTokens: llamaMaxTokens, MaxDocumentBytes: c.MaxDocumentBytes, MaxResponseBytes: c.MaxResponseBytes, Normalization: c.NormalizePolicy.Identity()}
+	v := LlamaPolicyValues{Provider: LlamaProvider, Endpoint: c.Endpoint, Model: LlamaModel, Revision: LlamaRevision, WeightsSHA256: LlamaWeightsSHA256, ProjectorSHA256: LlamaProjectorSHA256, Prompt: LlamaPrompt, MaxTokens: LlamaMaxTokens, MaxDocumentBytes: c.MaxDocumentBytes, MaxResponseBytes: c.MaxResponseBytes, Normalization: c.NormalizePolicy.Identity()}
 	b, err := json.Marshal(v)
 	if err != nil {
 		return LlamaPolicy{}, err
@@ -139,8 +139,8 @@ func (c *LlamaClient) Process(ctx context.Context, source ocr.Source) (ocr.Resul
 		MaxTokens   int              `json:"max_tokens"`
 	}{Messages: []map[string]any{{"role": "user", "content": []any{
 		map[string]any{"type": "image_url", "image_url": map[string]string{"url": "data:" + source.MediaType + ";base64," + base64.StdEncoding.EncodeToString(content)}},
-		map[string]string{"type": "text", "text": llamaPrompt},
-	}}}, Temperature: c.policy.values.Temperature, MaxTokens: llamaMaxTokens})
+		map[string]string{"type": "text", "text": LlamaPrompt},
+	}}}, Temperature: c.policy.values.Temperature, MaxTokens: LlamaMaxTokens})
 	if err != nil {
 		return ocr.Result{}, err
 	}

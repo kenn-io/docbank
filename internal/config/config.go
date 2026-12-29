@@ -754,9 +754,10 @@ func resolveConfig(root string, c Config) (Config, error) {
 			relativePaths = append(relativePaths, &profile.Runtime.CapabilityManifest)
 		}
 	}
-	for _, profile := range c.RenditionProfiles {
+	for name, profile := range c.RenditionProfiles {
 		if profile.Runtime != nil {
 			relativePaths = append(relativePaths, &profile.Runtime.CapabilityManifest)
+			c.RenditionProfiles[name] = resolveScanReader(profile)
 		}
 	}
 	for _, configuredPath := range relativePaths {

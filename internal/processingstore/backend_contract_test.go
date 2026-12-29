@@ -660,6 +660,10 @@ var backendSuites = []storetest.BackendSuite{
 			t.Helper()
 			checkRenditionJobNoHandleRetryKeepsAdmissionAuthority(t, storetest.NewPostgresQueryStore)
 		}},
+		{Name: "RenditionWorkerSkipsScans", SQLite: func(t *testing.T) { t.Helper(); checkRenditionWorkerSkipsScans(t, storetest.New) }, Postgres: func(t *testing.T) {
+			t.Helper()
+			checkRenditionWorkerSkipsScans(t, storetest.NewPostgresQueryStore)
+		}},
 		{Name: "RenditionJobsHoldDoclingRecordings", SQLite: func(t *testing.T) { t.Helper(); checkRenditionJobsHoldDoclingRecordings(t, storetest.New) }, Postgres: func(t *testing.T) {
 			t.Helper()
 			checkRenditionJobsHoldDoclingRecordings(t, storetest.NewPostgresQueryStore)

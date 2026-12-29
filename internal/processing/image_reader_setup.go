@@ -9,6 +9,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // ImageReaderSetup reviews and grants consent for the image reader a managing
@@ -55,10 +56,31 @@ func (setup *ImageReaderSetup) Apply(ctx context.Context, fingerprint string) (L
 	if fingerprint == "" || fingerprint != plan.Fingerprint {
 		return plan, ErrPlanChanged
 	}
-	return plan, setup.Service.grantProfileConsent(ctx, setup.Service.profiles[setup.Profile], nil)
+	requests := setup.Service.readerConsentRequests(setup.Service.profiles[setup.Profile])
+	return plan, setup.Service.grantConsentRequests(ctx, requests, nil)
 }
 
 // IsEnabled reports whether the profile has current consent.
 func (setup *ImageReaderSetup) IsEnabled(ctx context.Context) (bool, error) {
-	return setup.Service.ProfileConsentActive(ctx, setup.Profile)
+	return setup.Service.readerConsentActive(ctx, setup.Profile)
+}
+
+// A single-file build also grants the rendition permission. Only the reviewed
+// Settings plan grants automatic discovery for a dedicated scan reader.
+func (s *Service) readerConsentRequests(profile configuredProfile) []processingstore.ProviderOperationAuthorizationRequest {
+	requests := s.profileConsentRequests(profile)
+	if reader := s.renditions.ScanReader; reader != "" && profile.portable.Rendition != nil && profile.portable.Rendition.Descriptor.Fingerprint == reader {
+		discovery := s.renditionConsentRequest(profile)
+		discovery.InputClasses = []string{"automatic_pdf_pages"}
+		requests = append(requests, discovery)
+	}
+	return requests
+}
+
+func (s *Service) readerConsentActive(ctx context.Context, name string) (bool, error) {
+	profile, ok := s.profiles[name]
+	if !ok {
+		return false, nil
+	}
+	return s.consentRequestsActive(ctx, s.readerConsentRequests(profile))
 }

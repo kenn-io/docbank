@@ -1508,12 +1508,12 @@ func (catalog *transientRenditionCatalog) BeginRenditionProviderEgress(
 }
 
 func (catalog *transientRenditionCatalog) ClaimNextRenditionJob(
-	ctx context.Context, owner string, at time.Time, lease time.Duration, servers processingstore.RenditionServers,
+	ctx context.Context, owner string, at time.Time, lease time.Duration, servers processingstore.RenditionServers, skipDescriptor string,
 ) (processingstore.RenditionJobClaim, bool, error) {
 	catalog.claimAttempts.Add(1)
 	if catalog.failClaimsForever || catalog.claimFailures.Add(-1) >= 0 {
 		if catalog.commitFailedClaim {
-			_, _, err := catalog.Store.ClaimNextRenditionJob(ctx, owner, at, lease, servers)
+			_, _, err := catalog.Store.ClaimNextRenditionJob(ctx, owner, at, lease, servers, skipDescriptor)
 			if err != nil {
 				return processingstore.RenditionJobClaim{}, false, err
 			}
@@ -1523,7 +1523,7 @@ func (catalog *transientRenditionCatalog) ClaimNextRenditionJob(
 		}
 		return processingstore.RenditionJobClaim{}, false, errSyntheticTransientCatalog
 	}
-	return catalog.Store.ClaimNextRenditionJob(ctx, owner, at, lease, servers)
+	return catalog.Store.ClaimNextRenditionJob(ctx, owner, at, lease, servers, skipDescriptor)
 }
 
 func (catalog *transientRenditionCatalog) RecordRenditionBlob(

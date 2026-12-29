@@ -1108,6 +1108,42 @@ func checkRenditionJobNoHandleRetryKeepsAdmissionAuthority(t *testing.T, open fu
 	require.Empty(t, work.Waiter.ID)
 }
 
+func checkRenditionWorkerSkipsScans(t *testing.T, open func(*testing.T) *store.Store) {
+	t.Helper()
+	t.Parallel()
+	s := open(t)
+	version := storetest.SeedRenditionCatalogVersions(t, s)[0]
+	profile := storetest.CatalogProcessingProfile(t, false)
+	scan := storetest.RenditionJobTestRequest(version, profile)
+	reader := scan.ExecutionIdentity.Authorization.DescriptorFingerprint
+	storetest.GrantRenditionJobConsent(t, s, scan)
+	s.RenditionClaimScanLimit = 2
+	for i := range s.RenditionClaimScanLimit {
+		scan.ExecutionIdentity.Authorization.PolicyFingerprint = storetest.TestSHA256([]byte(strconv.Itoa(i)))
+		storetest.MustEnqueueRendition(t, s, scan)
+	}
+	photoProfile := storetest.CatalogProcessingProfileWith(t, false, func(p *document.ProcessingProfileV1) {
+		p.Rendition.Descriptor.Fingerprint = storetest.FakeHash("a6")
+	})
+	photo := storetest.RenditionJobTestRequest(version, photoProfile)
+	photo.ExecutionIdentity.Authorization.DescriptorFingerprint = storetest.FakeHash("a6")
+	photo.ExecutionIdentity.Authorization.MediaFamily, photo.ExecutionIdentity.Authorization.MediaType = "image", "image/jpeg"
+	photo.ExecutionIdentity.Upload.MediaFamily, photo.ExecutionIdentity.Upload.MediaType = "image", "image/jpeg"
+	job, _ := storetest.QueueRendition(t, s, photo)
+	servers := processingstore.RenditionServers{reader: true, photo.ExecutionIdentity.Authorization.DescriptorFingerprint: true}
+	now := time.Now().UTC().Add(time.Second)
+	claim := func() (processingstore.RenditionJobClaim, bool) {
+		got, found, err := s.ClaimNextRenditionJob(t.Context(), "worker:photo", now, time.Minute, servers, reader)
+		require.NoError(t, err)
+		return got, found
+	}
+	got, found := claim()
+	require.True(t, found)
+	require.Equal(t, job.ID, got.JobID)
+	_, found = claim()
+	require.False(t, found)
+}
+
 // checkRenditionJobsHoldDoclingRecordings covers sending Docling one recording
 // at a time.
 func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T) *store.Store) {
@@ -1224,7 +1260,7 @@ func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T)
 
 		var claimed []string
 		for range 4 {
-			next, found, err := s.ClaimNextRenditionJob(t.Context(), "worker:next", now.Add(2*time.Minute), time.Minute, servers)
+			next, found, err := s.ClaimNextRenditionJob(t.Context(), "worker:next", now.Add(2*time.Minute), time.Minute, servers, "")
 			require.NoError(t, err)
 			if found {
 				claimed = append(claimed, next.JobID)
