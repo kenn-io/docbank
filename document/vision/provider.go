@@ -24,7 +24,6 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/document/glmocr"
 	"go.kenn.io/docbank/document/internal/providerutil"
 	"go.kenn.io/docbank/internal/recordtime"
 )
@@ -89,7 +88,7 @@ func taskPrompt(id, model string) (string, int, error) {
 	switch id {
 	case document.PDFPagesProviderID:
 		if IsGLMOCR(model) {
-			return glmocr.LlamaPrompt, glmocr.LlamaMaxTokens, nil
+			return glmOCRPrompt, 4096, nil
 		}
 		return pdfPagesPrompt, 8192, nil
 	case UnderstandingProviderID:
@@ -134,7 +133,7 @@ func descriptorForPrompt(id, model string, trust document.RenditionTrustBoundary
 	}
 	if id == document.PDFPagesProviderID {
 		contract, inputProfile = document.PDFPagesAdapterContract, "pdf-pages-jpeg-1600-scanned-v2"
-		if text == glmocr.LlamaPrompt {
+		if text == glmOCRPrompt {
 			inputProfile = "pdf-pages-jpeg-1600-min120dpi-max2048-scanned-v1"
 		}
 		formats = []document.RenditionFormatCapability{{MediaFamily: "pdf", MediaType: "application/pdf", InputKind: document.RenditionInputOriginalFile}}
