@@ -696,7 +696,7 @@ when both match. The browser compares that receipt again before reporting
 Each file is an independent queue entry: one rejection does not make another
 success ambiguous, and you can retry failed entries. Cancellation can race with
 a daemon commit whose receipt did not reach the browser. Stopping once can
-mark up to four more files **Unconfirmed**. The drawer refreshes the
+mark up to four files **Unconfirmed**. The drawer refreshes the
 destination and asks you to retry those files.
 Uploads are idempotent, so the retry converges on the stored result.
 Name/content collisions keep the ordinary ingest suffix behavior instead of

@@ -102,11 +102,11 @@ describe("verified browser upload", () => {
       true,
     );
     for (const verified_size of [1, 2]) {
-      await vi.advanceTimersByTimeAsync(40_000);
+      await vi.advanceTimersByTimeAsync(90_000);
       socket.emit({ type: "verification_progress", request_id: socket.requestID, verified_size });
       await vi.advanceTimersByTimeAsync(0);
     }
-    await vi.advanceTimersByTimeAsync(40_000);
+    await vi.advanceTimersByTimeAsync(90_000);
     socket.emit({
       type: "receipt",
       request_id: socket.requestID,
@@ -121,25 +121,27 @@ describe("verified browser upload", () => {
     expect(socket.frames.some((frame) => typeof frame !== "string")).toBe(false);
   });
 
-  it("ends a stored-content check after progress stops", async () => {
+  it("can cancel a stalled stored-content check", async () => {
     const socket = new DaemonSocket();
     socket.ready = false;
     const began = beginOf(socket);
     const channel = await connected(socket);
     vi.useFakeTimers();
+    const controller = new AbortController();
     const upload = channel.uploadFile(
       2,
       new File(["abc"], "report.txt"),
       "a".repeat(64),
-      new AbortController().signal,
+      controller.signal,
       () => {},
       true,
     );
     await began;
     expect(socket.requestID).not.toBe("");
-    const failure = expect(upload).rejects.toBeInstanceOf(UploadChannelError);
+    const failure = expect(upload).rejects.toMatchObject({ name: "AbortError" });
     socket.emit({ type: "verification_progress", request_id: socket.requestID, verified_size: 1 });
     await vi.advanceTimersByTimeAsync(60_000);
+    controller.abort();
     await failure;
     expect(socket.closed).toBe(true);
     expect(socket.frames.some((frame) => typeof frame !== "string")).toBe(false);

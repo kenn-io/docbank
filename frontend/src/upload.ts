@@ -297,7 +297,6 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
   ) {}
 
   async openAnother(signal: AbortSignal): Promise<VerifiedUploadChannel> {
-    throwIfAborted(signal);
     const channel = new VerifiedUploadChannel(this.session, this.socketFactory);
     await channel.connect(signal);
     return channel;
@@ -378,7 +377,10 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
         expected_size: file.size,
         check_existing: effectiveCheckExisting,
       });
-      let ready = await this.nextMessage(signal, uploadResponseTimeoutMs);
+      // A local backup can block admission until another file in this batch finishes.
+      // Use the longest browser timer while waiting for admission or verification.
+      const readyTimeout = hosted ? uploadResponseTimeoutMs : 2_147_483_647;
+      let ready = await this.nextMessage(signal, readyTimeout);
       this.requireMessage(ready, requestID);
       let verifiedSize = 0;
       while (effectiveCheckExisting && ready.type === "verification_progress") {
@@ -390,7 +392,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
           throw this.protocolError();
         }
         verifiedSize = ready.verified_size!;
-        ready = await this.nextMessage(signal, uploadResponseTimeoutMs);
+        ready = await this.nextMessage(signal, readyTimeout);
         this.requireMessage(ready, requestID);
       }
       this.throwProblem(ready);

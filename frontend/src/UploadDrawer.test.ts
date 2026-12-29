@@ -95,6 +95,28 @@ describe("upload documents drawer", () => {
     }
   });
 
+  it("counts only active files after a channel failure stops the queue", async () => {
+    vi.spyOn(actions, "reportFailure").mockImplementation(() => {});
+    const { start, uploadFile, finish, complete } = await startBatch(6);
+    let fail!: (cause: Error) => void;
+    uploadFile.mockReturnValueOnce(
+      new Promise<never>((_, reject) => {
+        fail = reject;
+      }),
+    );
+    await start();
+    await waitFor(() => expect(uploadFile).toHaveBeenCalledTimes(4));
+    fail(new upload.UploadChannelError("Disconnected"));
+    await screen.findByText("Failed");
+    await fireEvent.click(screen.getByRole("button", { name: "Close upload documents" }));
+    await screen.findByRole("dialog", { name: "Stop uploading 3 remaining files?" });
+    await fireEvent.click(screen.getByRole("button", { name: "Keep uploading" }));
+    for (const resolve of finish.values()) resolve("added");
+    await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+    expect(screen.getAllByText("Added")).toHaveLength(3);
+    expect(uploadFile).toHaveBeenCalledTimes(4);
+  });
+
   it("stops four uploads and leaves two files unsent", async () => {
     const { start, uploadFile, onclose, complete } = await startBatch(6);
     await start();
@@ -275,7 +297,7 @@ describe("upload documents drawer", () => {
       target: { files: [file] },
     });
     await fireEvent.click(screen.getByRole("button", { name: "Upload 1 file" }));
-    await fireEvent.click(await screen.findByRole("button", { name: "Cancel current upload" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Cancel upload" }));
 
     expect(await screen.findByText("Unconfirmed")).toBeTruthy();
     expect(screen.getByText(/Retry this file to check/)).toBeTruthy();
@@ -342,7 +364,7 @@ describe("upload documents drawer", () => {
       },
     });
     await fireEvent.click(screen.getByRole("button", { name: "Upload 1 file" }));
-    await fireEvent.click(await screen.findByRole("button", { name: "Cancel current upload" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Cancel upload" }));
 
     expect(await screen.findByText("Cancelled")).toBeTruthy();
     expect(screen.getByText("Cancelled before upload began.")).toBeTruthy();
@@ -620,7 +642,7 @@ it("keeps the queue fixed while a stopped upload refreshes the folder", async ()
 
   expect(screen.queryByRole("button", { name: /^Upload \d+ files?$/ })).toBeNull();
   expect(screen.queryByRole("button", { name: "Remove b.txt from upload" })).toBeNull();
-  for (const name of ["Cancel current upload", "Choose files"])
+  for (const name of ["Cancel upload", "Choose files"])
     expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
   refreshed();
   await waitFor(() => expect(close).toHaveBeenCalledOnce());

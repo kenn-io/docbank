@@ -5,7 +5,7 @@ import { localFilePath } from "./localFiles.js";
 export async function uploadParent(
   file: File,
   root: Pick<Node, "id" | "path">,
-  directories: Map<string, number>,
+  directories: Map<string, Promise<number>>,
   session: string,
   signal: AbortSignal,
   oncreate: () => void,
@@ -19,19 +19,26 @@ export async function uploadParent(
   for (const name of parts) {
     signal.throwIfAborted();
     path = path ? `${path}/${name}` : name;
-    const cached = directories.get(path);
-    if (cached !== undefined) {
-      parentID = cached;
-      continue;
+    let directory = directories.get(path);
+    if (!directory) {
+      directory = createDirectory(parentID, name, path).catch((cause) => {
+        directories.delete(path);
+        throw cause;
+      });
+      directories.set(path, directory);
     }
-    let id: number | undefined;
+    parentID = await directory;
+  }
+  return parentID;
+
+  async function createDirectory(parentID: number, name: string, path: string): Promise<number> {
     try {
       const directory = await createNode(
         { parent_id: parentID, name, kind: "dir" },
         { session, signal },
       );
-      id = directory.id;
       oncreate();
+      return directory.id;
     } catch (cause) {
       if (!(cause instanceof APIError) || cause.status !== 409 || cause.code !== "exists")
         throw cause;
@@ -42,10 +49,7 @@ export async function uploadParent(
       if (existing.kind !== "dir") throw new Error(`A file already uses the folder name ${name}.`);
       if (existing.parent_id !== parentID)
         throw new Error(`The parent of folder ${name} changed. Try uploading again.`);
-      id = existing.id;
+      return existing.id;
     }
-    directories.set(path, id);
-    parentID = id;
   }
-  return parentID;
 }

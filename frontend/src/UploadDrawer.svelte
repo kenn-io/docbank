@@ -87,7 +87,7 @@
     oncomplete,
     onauthfailure,
   }: Props = $props();
-  const directories = new Map<string, number>();
+  const directories = new Map<string, Promise<number>>();
   let items = $state<UploadItem[]>([]);
   let running = $state(false);
   let remaining = $state(0);
@@ -178,18 +178,19 @@
     const opening = new AbortController();
     const signal = AbortSignal.any([active.signal, opening.signal]);
     let next = 0;
-    let stopped = false;
 
     function stop(): void {
-      stopped = true;
+      remaining -= queue.length - next;
+      next = queue.length;
       opening.abort();
     }
 
     async function work(channel: UploadTransport): Promise<void> {
-      while (!active.signal.aborted && !stopped && next < queue.length) {
+      while (!active.signal.aborted && next < queue.length) {
         const queued = queue[next++]!;
         if (next === queue.length) opening.abort();
         await uploadOne(channel, queued);
+        remaining--;
       }
     }
 
@@ -353,7 +354,6 @@
         failedCause ??= cause;
         if (cause instanceof UploadChannelError) return stop();
       }
-      remaining--;
     }
 
     const workers = [work(channel)];
@@ -454,7 +454,7 @@
     <Button
       tone="danger"
       surface="soft"
-      label="Cancel current upload"
+      label="Cancel upload"
       disabled={!remaining}
       onclick={cancel}
     >
