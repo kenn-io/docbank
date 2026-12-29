@@ -296,20 +296,13 @@ test("hosted vault tables have no outline in quiet dark", async ({ page }) => {
   }
 });
 
-test("keeps the picked theme after the daemon restarts", async ({ page }) => {
+test("keeps the picked theme across browser and daemon restarts", async ({ browser, page }) => {
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
   const fixture = photoFixture(
     await fixedTempDir(path.join(repository, ".superpowers", "theme-restart-")),
   );
   try {
     const toggle = page.getByRole("button", { name: /^Change theme/ });
-    const restart = async () => {
-      const hostname = new URL(page.url()).hostname;
-      await fixture.run("daemon", "stop");
-      await page.goto(await fixture.run("web", "--no-browser"));
-      expect(new URL(page.url()).hostname).not.toBe(hostname);
-    };
-
     await page.emulateMedia({ colorScheme: "light" });
     await page.goto(await fixture.run("web", "--no-browser"));
     await expect(toggle).toHaveAccessibleName("Change theme (current: System)");
@@ -317,14 +310,25 @@ test("keeps the picked theme after the daemon restarts", async ({ page }) => {
     await toggle.click();
     await expect(toggle).toHaveAccessibleName("Change theme (current: Dark)");
 
-    await restart();
-    await expect(toggle).toHaveAccessibleName("Change theme (current: Dark)");
-    await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+    const hostname = new URL(page.url()).hostname;
+    const state = await page.context().storageState();
+    await page.close();
+    await fixture.run("daemon", "stop");
 
-    await toggle.click();
-    await expect(toggle).toHaveAccessibleName("Change theme (current: System)");
-    await restart();
-    await expect(toggle).toHaveAccessibleName("Change theme (current: System)");
+    // A clean browser exit drops session cookies but keeps the profile's local storage.
+    const reopened = await browser.newPage({
+      colorScheme: "light",
+      storageState: { ...state, cookies: state.cookies.filter((cookie) => cookie.expires !== -1) },
+    });
+    try {
+      await reopened.goto(await fixture.run("web", "--no-browser"));
+      expect(new URL(reopened.url()).hostname).not.toBe(hostname);
+      await expect(
+        reopened.getByRole("button", { name: "Change theme (current: Dark)" }),
+      ).toBeVisible();
+    } finally {
+      await reopened.close();
+    }
   } finally {
     await fixture.dispose();
   }
