@@ -344,6 +344,17 @@
       // A damaged draft is ignored.
     }
   }
+  // The reservation keeps the numbering settings from here on, so the draft keeps only the
+  // new-namespace fields. Settings another tab stored since are not this range's.
+  function clearReservedSettings(): void {
+    if (unsaved || settingDrafts.get("create") !== settings()) return;
+    if (prefix || suffix)
+      settingDrafts.set(
+        "create",
+        JSON.stringify({ ...(JSON.parse(baseline) as object), prefix, suffix, padding }),
+      );
+    else settingDrafts.discard("create");
+  }
   $effect(() => {
     if (mode !== "create" || !settingsLoaded) return;
     const value = settings();
@@ -452,6 +463,7 @@
         recipe: batesRecipe(plan.namespace, plan.start_sequence, position, Number(margin)),
         plan,
       });
+      clearReservedSettings();
     }
     const current = pending;
     if (!current) return;
@@ -477,8 +489,6 @@
     ];
     historyError = "";
     clearPendingBatesReservation();
-    // The published range used these settings, so the next one starts clean.
-    settingDrafts.discard("create");
     baseline = settings();
     written = false;
     pending = null;

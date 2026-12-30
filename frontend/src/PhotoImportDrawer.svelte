@@ -118,6 +118,7 @@
     error = "";
     elsewhere = false;
     if (id) {
+      destination = untrack(() => destinationDrafts.get(draftKey(id, "")) ?? destination);
       void runsElsewhere()
         .then(async (held) => {
           if (held || obsolete || destroyed) return;
@@ -139,9 +140,14 @@
   });
 
   let picker = $state<LocalFilePicker>();
-  let destination = $state(untrack(() => destinationDrafts.get(draftKey(vaultID, "")) ?? "/"));
+  let destination = $state("/");
   // An interrupted import has its own destination, apart from the next new import.
-  const destinationKey = () => draftKey(vaultID, recovery?.sourceID ?? "");
+  const destinationKey = () => draftKey(vaultID, recovery?.sourceID ?? checkpoint?.sourceID ?? "");
+  // The saved progress or the running import has this destination now.
+  function clearDestinationDraft(): void {
+    const key = destinationKey();
+    if (destinationDrafts.get(key) === destination) destinationDrafts.discard(key);
+  }
   let items = $state<Item[]>([]);
   let selectedFiles: File[] = [];
   let unsupported = $state<{ file: File; reason: string }[]>([]);
@@ -488,6 +494,7 @@
       if (!reconnect && !sessionOnly && !(active.signal.aborted && plan.groups.length)) {
         try {
           await currentStorage.replace(plan.groups.length ? next : undefined, expected);
+          if (plan.groups.length && !destroyed) clearDestinationDraft();
         } catch (cause) {
           if (!useSessionOnly(cause)) throw cause;
         }
@@ -593,7 +600,7 @@
         elsewhere = true;
         return;
       }
-      destinationDrafts.discard(destinationKey());
+      clearDestinationDraft();
       for (const item of items) {
         if (stopping || disabledReason || controller.signal.aborted) break;
         if (item.state !== "ready" && item.state !== "failed") continue;

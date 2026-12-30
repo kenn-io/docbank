@@ -1227,3 +1227,37 @@ it("keeps typed settings when Escape closes the drawer, until a range is publish
   openDrawer();
   expect((await field("First Bates number")).value).toBe("");
 });
+
+it("does not move a typed first number to another namespace", async () => {
+  fakeServer();
+  const first = openDrawer({ onclose: () => first.unmount() });
+  await fireEvent.input(await field("First Bates number"), { target: { value: "41" } });
+  await fireEvent.input(await field("Bates margin points"), { target: { value: "36" } });
+  first.unmount();
+  vi.restoreAllMocks();
+  const other = { ...namespace, namespace_id: "55555555-5555-4555-8555-555555555555" };
+  const others = () => Response.json({ items: [other], total: 1 });
+  fakeServer({
+    "GET /api/v1/bates/namespaces?limit=250": others,
+    "GET /api/v1/bates/namespaces": others,
+  });
+  openDrawer();
+  await waitFor(async () => expect((await field("Bates margin points")).value).toBe("36"));
+  expect((await field("First Bates number")).value).toBe("");
+});
+
+it("keeps settings another tab typed while this one publishes", async () => {
+  fakeServer();
+  const view = openDrawer();
+  await fireEvent.input(await field("Bates margin points"), { target: { value: "36" } });
+  const key = Object.keys(localStorage).find((name) => name.includes("docbank-bates-settings"))!;
+  const draft = JSON.parse(localStorage.getItem(key)!);
+  await previewAndReserve();
+  expect(localStorage.getItem(key)).toBeNull();
+  localStorage.setItem(key, JSON.stringify({ ...draft, margin: "48" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Start Bates export" }));
+  await screen.findByText("Stamped PDF ready");
+  view.unmount();
+  openDrawer();
+  await waitFor(async () => expect((await field("Bates margin points")).value).toBe("48"));
+});

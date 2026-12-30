@@ -2146,3 +2146,36 @@ it("keeps a typed destination when Escape closes the drawer, until the import st
 
   expect(open().value).toBe("/");
 });
+
+it("restores a typed destination when the vault identity arrives late", async () => {
+  const first = render(PhotoImportDrawer, drawerProps(silentTransport(), "vault-late-draft"));
+  await enabled();
+  await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/trips" } });
+  first.unmount();
+  const view = render(PhotoImportDrawer, drawerProps(silentTransport(), ""));
+  await view.rerender({ vaultID: "vault-late-draft" });
+  await enabled();
+  expect(screen.getByLabelText("Destination")).toHaveProperty("value", "/trips");
+});
+
+it("does not reuse a resumed import's destination for the next import", async () => {
+  const props = drawerProps(transport({ import_id: "import-1" }, added()), "vault-resumed-draft");
+  render(PhotoImportDrawer, props);
+  await enabled();
+  await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/trips" } });
+  await chooseFiles([files()[0]]);
+  await screen.findByRole("button", { name: "Add 1 group" });
+  cleanup();
+
+  render(PhotoImportDrawer, props);
+  await fireEvent.click(await screen.findByRole("button", { name: "Choose the same files…" }));
+  expect(screen.getByLabelText("Destination")).toHaveProperty("value", "/trips");
+  await chooseFiles([files()[0]]);
+  await fireEvent.click(await screen.findByRole("button", { name: /^Add 1/ }));
+  await screen.findByText("Added: 1");
+  cleanup();
+
+  render(PhotoImportDrawer, props);
+  await enabled();
+  expect(screen.getByLabelText("Destination")).toHaveProperty("value", "/");
+});

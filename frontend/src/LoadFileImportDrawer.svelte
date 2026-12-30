@@ -164,6 +164,7 @@
     busy = true;
     error = "";
     if (!operationID) operationID = randomUUID();
+    const submitted = file && detailDrafts.get(file.name);
     try {
       job = await startPackageImport(
         session,
@@ -178,7 +179,8 @@
         },
         controller.signal,
       );
-      if (file) detailDrafts.discard(file.name);
+      // Another tab may have stored newer details for this file.
+      if (file && detailDrafts.get(file.name) === submitted) detailDrafts.discard(file.name);
       preview = null;
     } catch (cause) {
       fail(cause);
