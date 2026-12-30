@@ -495,6 +495,9 @@
   footer={items.length || disabledReason ? uploadFooter : undefined}
 >
   <div class="tool-body">
+    {#if hosted}
+      <p class="hosted-upload-note"><strong>{hosted.name}</strong> on {hosted.service}</p>
+    {/if}
     {#if hostedPause}
       <div class="hosted-upload-pause" role="alert">
         <p class="hosted-pause-detail">{hostedPause.detail}</p>
