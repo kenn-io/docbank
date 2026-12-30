@@ -647,6 +647,22 @@ it("keeps the typed name of a frozen album after Escape", async () => {
   await escape();
   await fireEvent.click(screen.getByRole("button", { name: "Save as album" }));
   expect(nameField("Album name").value).toBe("Client picks");
+  await escape();
+
+  // The same smart set, saved again with another query, is another album.
+  const changed = parseQuery('{"syntax":"advanced","text":"rating:4"}');
+  const frozen = photos.frozen!;
+  photos.query = changed;
+  photos.smartSet = savedSmartSetFixture(
+    photos.savedPhotoQuery,
+    await queryFingerprint(photos.savedPhotoQuery),
+    { name: "Picks", revision: 2 },
+  );
+  await tick();
+  photos.setFrozen(frozen);
+  await tick();
+  await fireEvent.click(screen.getByRole("button", { name: "Save as album" }));
+  expect(nameField("Album name").value).toBe("Picks");
   photos.dispose();
   albums.dispose();
 });

@@ -71,7 +71,7 @@
   import { maxPhotoExportMembers } from "./exports.js";
   import SelectionDock from "./SelectionDock.svelte";
   import PhotoAlbumPicker from "./PhotoAlbumPicker.svelte";
-  import { nameDrafts } from "./nameDrafts.js";
+  import { clearSavedName, nameDrafts } from "./nameDrafts.js";
   import PhotoAlbumPending from "./PhotoAlbumPending.svelte";
   import { missingAlbum, type PhotoAlbums, type PhotoAlbumItem } from "./photoAlbums.svelte.js";
   import { PhotoCull as CullRun } from "./photoCullState.svelte.js";
@@ -1107,11 +1107,12 @@
       return;
     modalError = "";
     const inspected = modalAlbum;
+    const submitted = duplicateName;
     const result =
       modal === "delete"
         ? await albums.delete(inspected)
-        : await albums.duplicate(inspected, duplicateName);
-    if (result) nameDrafts.discard(draftKey("copy", inspected.id));
+        : await albums.duplicate(inspected, submitted);
+    if (result && modal !== "delete") clearSavedName(draftKey("copy", inspected.id), submitted);
     if (!alive || !modal) return;
     if (!result) {
       modalError = albums.error;

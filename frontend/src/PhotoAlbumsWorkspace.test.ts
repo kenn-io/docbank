@@ -56,9 +56,8 @@ it("requires acknowledgement before retrying an album creation after a network f
   await waitFor(() => expect(albums.loading).toBe(false));
   await fireEvent.click(screen.getByRole("button", { name: "Allow another album" }));
   await fireEvent.click(screen.getByRole("button", { name: "New album" }));
-  await fireEvent.input(screen.getByRole("textbox", { name: "Album name" }), {
-    target: { value: "Trip" },
-  });
+  // The album may not exist, so its name is still there for the retry.
+  expect(screen.getByRole("textbox", { name: "Album name" })).toHaveProperty("value", "Trip");
   const before = fetcher.mock.calls.length;
   fetcher.mockResolvedValueOnce(albumResponse(album));
   await fireEvent.click(screen.getByRole("button", { name: "Create album" }));
@@ -833,4 +832,30 @@ it("keeps the typed name of an album copy after Escape", async () => {
   albums.items = [album];
   await openCopy();
   expect(nameField("Copy name").value).toBe(`${album.name} copy`);
+});
+
+it("keeps a newer name typed while the first one saves", async () => {
+  let finish!: (value: Response) => void;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((_url: string, init?: RequestInit) =>
+      init?.method === "POST"
+        ? new Promise<Response>((resolve) => (finish = resolve))
+        : Promise.resolve(albumResponse([])),
+    ),
+  );
+  const albums = new PhotoAlbums("scoped", vi.fn());
+  render(PhotoAlbumsIndex, {
+    albums,
+    cache: new PhotoPreviewCache("scoped", vi.fn()),
+    onnavigate: vi.fn(),
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "New album" }));
+  await fireEvent.input(nameField("Album name"), { target: { value: "Harbor walk" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Create album" }));
+  await fireEvent.input(nameField("Album name"), { target: { value: "Quay at dusk" } });
+  finish(albumResponse(album));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await fireEvent.click(screen.getByRole("button", { name: "New album" }));
+  expect(nameField("Album name").value).toBe("Quay at dusk");
 });

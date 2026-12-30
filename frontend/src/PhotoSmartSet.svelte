@@ -4,7 +4,7 @@
   import { Button, Modal, TextInput, draftKey } from "@kenn-io/kit-ui";
   import type { Photos } from "./photos.svelte.js";
   import type { PhotoAlbums } from "./photoAlbums.svelte.js";
-  import { nameDrafts } from "./nameDrafts.js";
+  import { clearSavedName, nameDrafts } from "./nameDrafts.js";
   import PhotoAlbumPending from "./PhotoAlbumPending.svelte";
   import { canonicalQuery } from "./query.js";
   import { createSavedQuery, subscribeSavedQueries } from "./savedQueries.js";
@@ -62,7 +62,10 @@
   onDestroy(() => controller.abort());
 
   function open(kind: "smart" | "album") {
-    nameKey = kind === "smart" ? draftKey("search", identity) : draftKey("frozen", saved?.id ?? "");
+    nameKey =
+      kind === "smart"
+        ? draftKey("search", identity)
+        : draftKey("frozen", saved?.id ?? "", identity);
     name = nameDrafts.get(nameKey) ?? (kind === "album" ? (saved?.name ?? "") : "");
     dialog = kind;
   }
@@ -75,6 +78,7 @@
     }
     const signal = controller.signal;
     const savingKey = nameKey;
+    const submitted = name;
     busy = true;
     error = "";
     try {
@@ -84,7 +88,7 @@
           kind: "query",
           payload: query,
         });
-        nameDrafts.discard(savingKey);
+        clearSavedName(savingKey, submitted);
         if (signal.aborted) return;
         photos.rememberSmartSet(result);
         photos.clearFrozen();
@@ -94,7 +98,7 @@
           snapshot_id: frozen.snapshot.snapshot_id,
           member_hash: frozen.snapshot.member_hash,
         });
-        if (result) nameDrafts.discard(savingKey);
+        if (result) clearSavedName(savingKey, submitted);
         if (signal.aborted) return;
         if (result) {
           photos.clearFrozen();

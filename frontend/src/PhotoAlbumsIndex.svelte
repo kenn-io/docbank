@@ -15,7 +15,7 @@
   import { type PhotoAlbums } from "./photoAlbums.svelte.js";
   import type { PhotoPreviewCache } from "./photoPreviewCache.js";
   import PhotoAlbumCover from "./PhotoAlbumCover.svelte";
-  import { nameDrafts } from "./nameDrafts.js";
+  import { clearSavedName, nameDrafts } from "./nameDrafts.js";
   import PhotoAlbumPending from "./PhotoAlbumPending.svelte";
   import { listSavedQueries, subscribeSavedQueries, type SavedQuery } from "./savedQueries.js";
   let {
@@ -96,8 +96,9 @@
   }
   async function create() {
     if (albums.busy || albums.unconfirmed) return;
-    const album = await albums.create(name);
-    if (album) nameDrafts.discard("album");
+    const submitted = name;
+    const album = await albums.create(submitted);
+    if (album) clearSavedName("album", submitted);
     if (!alive || !creating) return;
     if (!album) {
       createError = albums.error;
