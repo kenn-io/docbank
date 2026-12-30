@@ -3144,15 +3144,18 @@ func TestEscapeClearsSearchTextBeforeClosingTheField(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := tc.open(t, newFakeBackend())
+			model.width, model.height = 120, 24
 			require.True(t, tc.isOpen(model))
 			for _, letter := range "harbor" {
 				model, _ = updateModel(t, model, runeKey(letter))
 			}
 			require.Equal(t, "harbor", model.searchInput.Value())
+			assert.Contains(t, model.renderFooter(), "esc clear")
 
 			model, _ = updateModel(t, model, key(tea.KeyEscape))
 			assert.True(t, tc.isOpen(model), "the first Esc keeps the field open")
 			assert.Empty(t, model.searchInput.Value())
+			assert.Contains(t, model.renderFooter(), "esc cancel")
 
 			model, _ = updateModel(t, model, key(tea.KeyEscape))
 			assert.False(t, tc.isOpen(model), "the second Esc closes the field")
