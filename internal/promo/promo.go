@@ -54,7 +54,8 @@ func show(dataDir string, disabled bool, stdout, stderr io.Writer, isTerminal fu
 }
 
 func isTerminal(w io.Writer) bool {
-	f, ok := w.(*os.File)
+	// The CLI wraps stderr, so look for the descriptor, not for a file.
+	f, ok := w.(interface{ Fd() uintptr })
 	return ok && term.IsTerminal(int(f.Fd()))
 }
 

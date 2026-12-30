@@ -96,3 +96,16 @@ func TestShowSkipsNonTerminalWriters(t *testing.T) {
 	assert.Empty(t, stdout.String()+stderr.String())
 	assert.True(t, Claim(dir, false))
 }
+
+// wrappedFile stands in for the CLI's stderr wrapper, which forwards Fd.
+type wrappedFile struct{ *os.File }
+
+func TestIsTerminalLooksThroughWriterWrappers(t *testing.T) {
+	tty, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
+	if err != nil {
+		t.Skip("no pseudo-terminal on this system")
+	}
+	t.Cleanup(func() { _ = tty.Close() })
+	assert.True(t, isTerminal(wrappedFile{tty}))
+	assert.False(t, isTerminal(&bytes.Buffer{}))
+}
