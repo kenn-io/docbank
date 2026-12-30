@@ -34,6 +34,9 @@ var labelsLookupCmd = &cobra.Command{
 	Short:   "Find every scoped match for an exact Bates label",
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := rejectBlankFilters(cmd, "package", "label-set", "provenance"); err != nil {
+			return err
+		}
 		if labelLookupPackage != "" {
 			if _, err := uuid.Parse(labelLookupPackage); err != nil {
 				return usageError(errors.New("--package must be a UUID"))

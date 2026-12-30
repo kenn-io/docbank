@@ -29,9 +29,9 @@ func (s *Photos) TrashSubtreeTx(ctx context.Context, tx *sql.Tx, n corestore.Nod
 			WHERE id IN (SELECT id FROM subtree)
 			RETURNING id,name,parent_id,
             (SELECT f.asset_id FROM photo_files f
-             WHERE f.node_id=nodes.id AND f.role IN ('raw','image') AND EXISTS (
+             WHERE f.node_id=nodes.id AND f.role<>'sidecar' AND EXISTS (
                  SELECT 1 FROM photo_files other WHERE other.asset_id=f.asset_id
-                 AND other.file_id<>f.file_id AND other.role IN ('raw','image'))),
+                 AND other.file_id<>f.file_id AND other.role<>'sidecar')),
             (SELECT sidecar_of_file_id FROM photo_files WHERE node_id=nodes.id),
 			(SELECT o.node_id FROM photo_files f JOIN photo_files o ON o.file_id=f.sidecar_of_file_id WHERE f.node_id=nodes.id)`, []any{n.ID, now, now}, func(rows *sql.Rows) error {
 		var node corestore.Node

@@ -15,7 +15,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/kenn-io/kennembed/embedserver"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
@@ -25,6 +24,7 @@ import (
 	"go.kenn.io/docbank/internal/localmodels"
 	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kennembed/embedserver"
 	"go.kenn.io/kit/embedlocal"
 )
 

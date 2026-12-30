@@ -44,12 +44,18 @@
     cancelPendingHostedUpload,
     hostedSessionOptions,
     isHostedBlockingError,
-    providerHostLabel,
+    servicePlace,
     type HostedBlockingProblem,
     type HostedVaultTarget,
   } from "./hostedVault.js";
   import type { PickerKind } from "./localFiles.js";
-  import { orderRows, reconcileSearchView, type SortDirection, type SortField } from "./rows.js";
+  import {
+    folderOrder,
+    orderRows,
+    reconcileSearchView,
+    type SortDirection,
+    type SortField,
+  } from "./rows.js";
   import { selectedSourceFromNode, type LiveSelectedSource } from "./selectedSource.js";
   import { isAppShortcutSuppressed, moveInspection } from "./shortcuts.js";
   import type { UploadTransport } from "./upload.js";
@@ -125,6 +131,7 @@
   let verifyController: AbortController | undefined;
   let handledRootTick = untrack(() => rootNavigationTick);
   let rootLoaded = false;
+  let requestedFolderID: number | undefined;
 
   const sortedRows = $derived(orderRows(rows, sortField, sortDirection));
 
@@ -135,6 +142,10 @@
       sortField = field;
       sortDirection = field === "modified" || field === "size" ? "desc" : "asc";
     }
+    // A cut folder list holds the first entries of one order, so it is read again.
+    // A folder still loading was asked for in the old order.
+    if (!activeQuery && !searchPending && requestedFolderID && (truncated || loading))
+      void loadDirectory(requestedFolderID, selectedID);
   }
 
   const effectiveBlocking = $derived(discoveryBlocking ?? blockingProblem);
@@ -214,6 +225,7 @@
       return;
     }
     const { id, controller } = startRequest();
+    requestedFolderID = undefined;
     loading = true;
     error = "";
     activeQuery = "";
@@ -235,6 +247,8 @@
 
   async function loadPath(targetPath: string): Promise<void> {
     const { id, controller } = startRequest();
+    // Another order chosen meanwhile applies to the folder at this path, not to the last one.
+    requestedFolderID = undefined;
     loading = true;
     error = "";
     activeQuery = "";
@@ -255,13 +269,14 @@
 
   async function loadDirectory(nodeID: number, preferredSelectedID?: number): Promise<void> {
     const { id, controller } = startRequest();
+    requestedFolderID = nodeID;
     loading = true;
     error = "";
     textCoverage = null;
     try {
       const page = await generated.listChildren(
         nodeID,
-        { limit: 1000, offset: 0 },
+        { limit: 1000, offset: 0, ...folderOrder(sortField, sortDirection) },
         hostedSessionOptions(session, vault, controller.signal),
       );
       if (id !== requestGeneration || controller.signal.aborted) return;
@@ -582,7 +597,7 @@
 
   {#if effectiveBlocking}
     <HostedVaultState
-      provider={vault.provider}
+      provider={vault.service}
       vaultName={vault.name}
       browserOrigin={vault.browserOrigin}
       problem={effectiveBlocking}
@@ -625,7 +640,7 @@
         {/if}
         <Chip size="xs" tone="neutral" uppercase={false}>
           <CloudIcon size="11" aria-hidden="true" />
-          {providerHostLabel(vault.origin)}
+          {servicePlace(vault.service, vault.origin)}
         </Chip>
       </div>
       <div class="hosted-toolbar-right">

@@ -1314,6 +1314,9 @@ components:
           type: integer
         parent_id:
           type: string
+        repository_warning:
+          description: Set on a new capture when the backup folder is not separate from the vault.
+          type: string
         tag:
           type: string
       required:
@@ -29240,6 +29243,7 @@ paths:
       summary: Move and/or rename a node (metadata only; bytes never move)
   /api/v1/nodes/{id}/children:
     get:
+      description: The whole directory is ordered before limit and offset apply. Directories come before files in either direction, and entries that tie order by name, then ID. type orders files by the file type the web app shows.
       operationId: listChildren
       parameters:
         - in: path
@@ -29265,6 +29269,26 @@ paths:
             format: int64
             minimum: 0
             type: integer
+        - explode: false
+          in: query
+          name: sort
+          schema:
+            default: name
+            enum:
+              - name
+              - type
+              - size
+              - modified_at
+            type: string
+        - explode: false
+          in: query
+          name: direction
+          schema:
+            default: asc
+            enum:
+              - asc
+              - desc
+            type: string
       responses:
         "200":
           content:
@@ -29278,7 +29302,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
           description: Error
-      summary: List a directory's live children (dirs first, name-sorted), paginated
+      summary: List a directory's live children (dirs first), paginated
   /api/v1/nodes/{id}/content:
     get:
       description: X-Docbank-Content-Version, X-Docbank-Blob-Hash, and X-Docbank-Blob-Size carry catalog identity before the body. Content-Digest is an RFC 9530 trailer computed from the bytes actually streamed; the standard Content-Length header is omitted so HTTP/1.1 can transmit that trailer without a second physical read.

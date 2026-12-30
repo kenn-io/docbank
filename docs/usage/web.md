@@ -88,6 +88,9 @@ its media type.
   that order, or the one you pick with **Sort by** under **Filter**, until
   you pick another. Closing **Filter** re-sorts the open folder or tag; **Cancel**
   keeps the old order. Directories stay grouped ahead of files in folder views.
+  A folder is sorted as a whole, so one with more than 1,000 entries shows the
+  first 1,000 in the order you picked. Tag and search views sort only the rows
+  they list.
   Narrow windows hide **Type** first, then **Modified**. Deep folder paths show
   the first folder and the last two, with the folders in between tucked into
   the **…** menu.

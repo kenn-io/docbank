@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/storetest"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
@@ -30,6 +31,61 @@ func TestDirectoryChildrenPageUsesLiveChildIndex(t *testing.T) {
 				strings.Contains(plan, "USING COVERING INDEX nodes_live_children") ||
 					strings.Contains(plan, "USING COVERING INDEX live_sibling_names"),
 				plan)
+		})
+	}
+}
+
+func TestDirectoryChildrenPageOrdersBeforeItCutsThePage(t *testing.T) {
+	t.Parallel()
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			var s *store.Store
+			if backend == "postgres" {
+				s = storetest.NewPostgresQueryStore(t)
+			} else {
+				s = storetest.New(t)
+			}
+			dir := storetest.MustDir(t, s, s.RootID(), "list")
+			modified := func(node corestore.Node, day string) {
+				storetest.MustExec(t, s.WriteDB, `UPDATE nodes SET modified_at=$1 WHERE id=$2`, "2026-01-"+day+"T00:00:00.000000000Z", node.ID)
+			}
+			modified(storetest.MustDir(t, s, dir.ID, "zdir"), "05")
+			modified(storetest.MustDir(t, s, dir.ID, "adir"), "04")
+			for _, file := range []struct {
+				name, mime, day string
+				size            int64
+			}{
+				{"a.txt", "text/plain", "03", 1},
+				{"b.pdf", "application/pdf", "01", 5},
+				{"c.txt", "text/plain; charset=utf-8", "01", 5},
+				{"d.eml", "message/rfc822", "02", 2},
+			} {
+				modified(storetest.MustFile(t, s, dir.ID, file.name, storetest.FakeHash(file.name), file.size, file.mime), file.day)
+			}
+			for _, tc := range []struct {
+				order corestore.ChildOrder
+				want  string
+			}{
+				{corestore.ChildOrder{}, "adir zdir a.txt b.pdf c.txt d.eml"},
+				{corestore.ChildOrder{Sort: corestore.ChildSortName, Descending: true}, "zdir adir d.eml c.txt b.pdf a.txt"},
+				{corestore.ChildOrder{Sort: corestore.ChildSortSize}, "adir zdir a.txt d.eml b.pdf c.txt"},
+				{corestore.ChildOrder{Sort: corestore.ChildSortSize, Descending: true}, "adir zdir b.pdf c.txt d.eml a.txt"},
+				{corestore.ChildOrder{Sort: corestore.ChildSortModified}, "adir zdir b.pdf c.txt d.eml a.txt"},
+				{corestore.ChildOrder{Sort: corestore.ChildSortModified, Descending: true}, "zdir adir a.txt d.eml b.pdf c.txt"},
+				{corestore.ChildOrder{Sort: corestore.ChildSortType}, "adir zdir d.eml b.pdf a.txt c.txt"},
+				{corestore.ChildOrder{Sort: corestore.ChildSortType, Descending: true}, "adir zdir a.txt c.txt b.pdf d.eml"},
+			} {
+				var names []string
+				for offset := 0; offset <= 6; offset += 4 {
+					page, err := s.DirectoryChildrenPage(t.Context(), dir.ID, tc.order, 4, offset)
+					require.NoError(t, err)
+					assert.Equal(t, 6, page.Total)
+					for _, child := range page.Children {
+						names = append(names, child.Name)
+					}
+				}
+				assert.Equal(t, tc.want, strings.Join(names, " "), "%+v", tc.order)
+			}
 		})
 	}
 }

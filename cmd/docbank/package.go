@@ -261,6 +261,9 @@ var packageListCmd = &cobra.Command{
 	Short:   "List received and produced load-file packages",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		if err := rejectBlankFilters(cmd, "direction"); err != nil {
+			return err
+		}
 		if err := validatePackageReadLimit(packageReadLimit); err != nil {
 			return usageError(err)
 		}

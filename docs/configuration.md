@@ -262,10 +262,11 @@ exclude_patterns = ["*.swp"]
   `Host`, the returned URL uses the validated backend origin instead.
 - **`[backup] repo`.** The default snapshot repository used when a backup
   command or API request omits `repo`. A `~/...` path expands against the daemon
-  user's home directory, and a relative path resolves beneath `$DOCBANK_HOME`.
+  user's home directory, and a relative path resolves beneath `$DOCBANK_HOME`,
+  so write an absolute or `~/...` path for a repository.
   **Settings → Backups** in the web app saves this key and applies it without a
-  restart; it refuses a folder inside the vault. Keep the repository outside
-  the live vault.
+  restart. Keep the repository
+  [outside the vault](usage/backup.md#repository-placement).
 - **`[backup] zstd_level`.** The repository compression level. Setting `0` uses
   Kit's default; other values must be between `1` and `19`.
 - **`[backup] interval`.** Schedules captures at this interval. Setting `"0"`

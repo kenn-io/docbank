@@ -2879,7 +2879,10 @@ Build large inputs with `slices.Repeat`, `bytes.Repeat`, `strings.Repeat`, or
 Outside the merge queue, repository workflows use GitHub-hosted runners. The
 main CI workflow uses Ubuntu 26.04 for Linux jobs and Windows Server 2025 for
 Windows amd64. Windows arm64 uses `windows-11-vs2026-arm`. Each Windows architecture runs four package
-shards. Pull requests and merge groups call `ci.yml` from `main`, so changes to
+shards. Linux, pure-Go and macOS tests run in three shards each:
+`scripts/test-go-ci.sh` lists the slowest packages of each shard and deals out
+the rest. Shard 1 also runs the one-off checks, the S3 test service, and the
+daily cache save. Pull requests and merge groups call `ci.yml` from `main`, so changes to
 that workflow take effect for pull requests and merge groups after merge.
 Workflow validation runs against the proposed workflow changes.
 
@@ -3003,7 +3006,8 @@ The GHCR package must be public so fork pull requests can reuse the image.
 Go jobs restore build and module caches through `.github/actions/go-cache-restore`
 by group: Linux CGO, Linux pure-Go, Linux with the race detector (PostgreSQL jobs), macOS, lint (with the golangci-lint analysis
 cache), and each Windows architecture. Only `main` pushes save, once per group
-per day (the lint group: per hour), from the job that builds the most of that group; pull requests restore
+per day (the lint group: per hour), from one job per group; before it saves, a sharded job
+compiles the other shards' tests. Pull requests restore
 without saving so they cannot evict `main`'s caches from the repository quota.
 Before each save, the owning job retains the build action records it used and
 their referenced outputs, including executable directories. It does not trim the

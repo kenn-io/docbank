@@ -41,6 +41,11 @@ func TestPackageExportPreservesPageImageFormats(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "page"+format.extension), original.Bytes(), 0o600))
 			source, catalog := newPackageTestServer(t)
 			pkg, _ := importExportFixture(t, source, catalog, root, "dat-concordance-v1", nil)
+			// The sender sent only a page image, so no file can stand in as the native.
+			_, err := processing.WriteLoadFileExport(t.Context(), catalog.Store, catalog.Blobs,
+				processing.LoadFileExportRequest{SnapshotID: pkg.SnapshotID, ProfileID: "export-csv-natives-v1"}, &bytes.Buffer{})
+			require.ErrorIs(t, err, loadfile.ErrPackageIncomplete)
+			require.ErrorContains(t, err, "SOURCE")
 			for _, profile := range []string{"export-dat-opt-images-v1", "export-dat-lfp-images-v1"} {
 				t.Run(profile, func(t *testing.T) {
 					var archive bytes.Buffer
@@ -54,6 +59,7 @@ func TestPackageExportPreservesPageImageFormats(t *testing.T) {
 					require.NoError(t, err)
 					verified, err := processing.VerifyLoadFileExport(t.Context(), bytes.NewReader(archive.Bytes()), int64(archive.Len()))
 					require.NoError(t, err)
+					require.NotContains(t, loadFileColumn(t, verified, "NATIVE"), "NATIVE/")
 					extracted, err := loadfile.ExtractZIP(t.Context(), bytes.NewReader(archive.Bytes()), int64(archive.Len()))
 					require.NoError(t, err)
 					t.Cleanup(func() { require.NoError(t, loadfile.RemoveExtractedZIP(extracted)) })
@@ -72,6 +78,9 @@ func TestPackageExportPreservesPageImageFormats(t *testing.T) {
 					fresh, freshCatalog := newPackageTestServer(t)
 					_, members := importExportFixture(t, fresh, freshCatalog, extracted, verified.Receipt.Profile.ID, mapping)
 					require.Len(t, members, 1)
+					native := slices.IndexFunc(members[0].Representations, func(rep querystore.CollectionSnapshotRepresentation) bool { return rep.Role == "native" })
+					require.NotEqual(t, -1, native)
+					require.Equal(t, "omitted", members[0].Representations[native].Status)
 					page := slices.IndexFunc(members[0].Representations, func(rep querystore.CollectionSnapshotRepresentation) bool { return rep.Role == "page_image" })
 					require.NotEqual(t, -1, page)
 					require.Equal(t, "image/"+format.name, members[0].Representations[page].MediaType)
@@ -79,4 +88,15 @@ func TestPackageExportPreservesPageImageFormats(t *testing.T) {
 			}
 		})
 	}
+}
+
+func loadFileColumn(t *testing.T, export processing.LoadFileExportResult, column string) string {
+	t.Helper()
+	for _, field := range export.Manifest.Records[0].Fields {
+		if field.Column == column {
+			return field.Raw
+		}
+	}
+	t.Fatalf("export has no %s column", column)
+	return ""
 }

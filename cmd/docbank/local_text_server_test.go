@@ -18,7 +18,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kenn-io/kennembed/embedserver"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
@@ -27,6 +26,7 @@ import (
 	"go.kenn.io/docbank/internal/localmodels"
 	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kennembed/embedserver"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/secretref"
 

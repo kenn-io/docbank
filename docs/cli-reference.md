@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-22
+last_edited: 2026-12-28
 title: CLI reference
 description: Every docbank command, with its flags, output formats, and error behavior.
 ---
@@ -73,7 +73,11 @@ tree in your shell, regenerate installed completion scripts with
 ## Vault selection and execution
 
 Vault commands use `~/.docbank` unless `DOCBANK_HOME` selects another location.
-See [Configuration](configuration.md). Virtual paths are absolute, separated by
+See [Configuration](configuration.md). `document list`, `document tree`,
+`document stat`, `document cat`, `document get`, and `search` can also read a
+hosted vault with `--provider` and `--vault`; see
+[Read a hosted vault from the command line](usage/providers.md#read-a-hosted-vault-from-the-command-line).
+Virtual paths are absolute, separated by
 `/`, and case-sensitive. Errors go to stderr and return a nonzero exit code.
 Parsing errors, such as unknown commands or flags, wrong argument counts, or
 missing required flags, include usage or a help command. An unknown child of a
@@ -246,7 +250,8 @@ file bytes remain subject to ordinary garbage collection.
 If you reuse the same preflight and import options with `--operation-id`, a
 retry returns the original job. Use `list`, `show`, `members`, and `record` to
 browse retained packages and their immutable rows, with page limits of 50, 100,
-or 250.
+or 250. A blank `list --direction` is refused. Leave it out to list both
+directions.
 
 `export` builds a ZIP from a sealed package snapshot. Choose its layout with
 `--profile`:
@@ -257,6 +262,11 @@ or 250.
 | `export-dat-opt-images-v1` | DAT and OPT | Page images |
 | `export-csv-natives-v1` | CSV | Native file |
 | `export-dat-lfp-images-v1` | DAT and LFP | Page images |
+
+A page image, PDF, or supplied text never stands in for a native file. When an
+imported record has none, `export-csv-natives-v1` fails with
+`package_incomplete` and names the record, so choose a profile it can meet. The
+other profiles leave `NATIVE` empty.
 
 ```text
 docbank package receipts <package-id> [--after-row-id ID] [--limit 50|100|250] [--json]
@@ -284,6 +294,9 @@ Find every scoped occurrence or page that carries one exact Bates label. A
 label is only unique inside its package and label set, so scope the lookup
 with `--package` when senders reuse numbering. Received labels come from the
 sender's load file, while assigned labels come from Docbank's own productions.
+
+A blank `--package`, `--label-set`, or `--provenance` is refused. Leave the
+option out to search every value.
 
 For numbers Docbank stamped, the label set is the namespace ID shown by
 `docbank bates namespaces`. Numbers reserved with `docbank redaction reserve`
@@ -339,7 +352,7 @@ row for each of the seven capability keys. Use `--family` to limit returned
 format rows (an unknown family is refused with the valid names), or use
 `--format` or `--extension` to attach an exact lookup and return only the
 matching classified row. You cannot combine `--format` and
-`--extension`.
+`--extension`. A blank `--family`, `--format`, or `--extension` is refused.
 
 `--json` emits the flat `format-coverage/v1` response with `contract_version`,
 `formats`, `pending`, `generated_by`, and an optional `lookup`. Both a
@@ -683,6 +696,12 @@ errors also fail the command. Matching never writes lifecycle fields.
 docbank document stat <path-or-id> [--json]
 ```
 
+Not in the latest release yet
+
+```
+docbank document stat <path-or-id> --provider <name> [--vault <name-or-id>] [--json]
+```
+
 Inspect one document or directory. Human output shows its stable `id:N`
 selector, live or trashed state, quoted live path and name, kind, revision, and
 timestamps. For files, it also shows the current immutable version ID, SHA-256
@@ -905,6 +924,8 @@ least one date. The CLI keeps the current value of any omitted end. To reopen
 one end, use `--clear` and then set the date for the other end. `--clear` cannot
 be combined with either date flag.
 
+A blank `--as-of` is refused. Leave it out to use today.
+
 Plain `validity` output includes each link's nonempty note after its node ID.
 `validity --json` prints the full validity response.
 See [Document validity](usage/organizing.md#document-validity).
@@ -950,6 +971,12 @@ returns the complete directory node.
 docbank document list [path-or-id] [--json]
 ```
 
+Not in the latest release yet
+
+```
+docbank document list [path-or-id] --provider <name> [--vault <name-or-id>] [--json]
+```
+
 List a virtual directory, defaulting to `/`. Columns are `SELECTOR`, `KIND`
 for `dir` or `file`, `SIZE` in bytes with 0 for directories, `MODIFIED` in UTC
 RFC 3339 at second precision, and `NAME`. The command fails with
@@ -963,6 +990,12 @@ JSON preserves full-precision timestamps.
 
 ```
 docbank document tree [path-or-id] [-L <depth>] [--max-entries <count>] [--all] [--json]
+```
+
+Not in the latest release yet
+
+```
+docbank document tree [path-or-id] --provider <name> [--vault <name-or-id>] [-L <depth>] [--max-entries <count>] [--all] [--json]
 ```
 
 Print the subtree rooted at the path or stable node selector, defaulting to `/`,
@@ -990,6 +1023,12 @@ returned at that boundary.
 docbank document cat <path-or-id>
 ```
 
+Not in the latest release yet
+
+```
+docbank document cat <path-or-id> --provider <name> [--vault <name-or-id>]
+```
+
 Stream the file's stored bytes to stdout. If the target is a directory, the
 command fails with `not a file`.
 
@@ -997,6 +1036,12 @@ command fails with `not a file`.
 
 ```text
 docbank document get <path-or-id> <local-file> [--overwrite] [--progress auto|bar|plain] [--json]
+```
+
+Not in the latest release yet
+
+```
+docbank document get <path-or-id> <local-file> --provider <name> [--vault <name-or-id>] [--overwrite] [--progress auto|bar|plain] [--json]
 ```
 
 Download one current document version to a local file. Docbank writes into an
@@ -1452,6 +1497,15 @@ photos, while output reports the selected node's path.
 ```
 docbank search [<query>...] [--tag <name-or-id>] [--mime-type <type/subtype>] [--under <path-or-id>] [--modified-since <timestamp>] [--modified-before <timestamp>] [--source-present] [--pdf-filter <expression>] [--fuzzy] [--limit <n>] [--agent | --json]
 ```
+
+Not in the latest release yet
+
+```
+docbank search [<query>...] --provider <name> [--vault <name-or-id>] [--mime-type <type/subtype>] [--under <path-or-id>] [--modified-since <timestamp>] [--modified-before <timestamp>] [--source-present] [--pdf-filter <expression>] [--fuzzy] [--limit <n>] [--agent | --json]
+```
+
+A filter given a blank value, such as `--tag ""`, is refused. This also applies
+to `--as-of` and `--version`. Leave the option out to search without it.
 
 Query words are joined into one search. When a processing profile has a query
 embedding binding, plain text search tries hybrid retrieval over the current
@@ -2043,14 +2097,23 @@ docbank provider vaults <name> [--json]
 docbank provider access <name> <vault> [--actions read|upload|read,upload] [--wait <duration>] [--json]
 ```
 
+Not in the latest release yet
+
+```
+docbank provider remove <name>
+```
+
 Connect Docbank to a service that hosts vaults for you and check which vaults
 this computer can open. Connections are saved in `providers.toml` inside your
 user configuration directory, or in `$DOCBANK_CONFIG_HOME` when set.
 
 `configure` reads one JSON connection document from stdin, checks that the
 helper answers for the connection, and saves it without disturbing other
-providers or this installation's ID. `list` shows saved connections, and
-`vaults` asks the named provider's helper which vaults you can open.
+providers or this installation's ID. The document's optional `certificate`
+holds the PEM certificates Docbank accepts from `origin` in place of the ones
+the operating system trusts. `list` shows saved connections, and `vaults` asks
+the named provider's helper which vaults you can open. `remove` deletes one
+saved connection and leaves the service's vaults and approval as they are.
 
 `access` asks the provider's helper to open one vault by ID or exact name,
 renews the credential once, and ends the open without printing the credential.
