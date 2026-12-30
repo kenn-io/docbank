@@ -88,12 +88,14 @@
   let description = $state("");
   let rawQuery = $state(untrack(() => JSON.stringify(initialQuery, null, 2)));
   let terms = $state<HighlightTerm[]>([{ text: "", color: "#ffcc00" }]);
-  let baseline = "";
+  let baseline = $state("");
   let writtenKey = "";
 
   function snapshot(): string {
     return JSON.stringify({ name, description, rawQuery, terms });
   }
+
+  const changed = $derived(snapshot() !== baseline);
 
   // A restored draft keeps the revision it was typed against.
   function storedRevision(): number | undefined {
@@ -465,13 +467,14 @@
             />
           {/if}
           <div class="tool-actions">
-            <Button
-              disabled={pending}
-              onclick={() => {
-                definitionDrafts.discard(editorKey);
-                editorOpen = false;
-              }}>Cancel</Button
-            >
+            {#if changed}<Button
+                disabled={pending}
+                onclick={() => {
+                  definitionDrafts.discard(editorKey);
+                  editorOpen = false;
+                }}>Discard</Button
+              >{/if}
+            <Button disabled={pending} onclick={() => (editorOpen = false)}>Cancel</Button>
             <Button
               tone={selected ? "neutral" : "info"}
               surface={selected ? "outline" : "solid"}

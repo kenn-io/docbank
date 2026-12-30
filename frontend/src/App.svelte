@@ -4990,7 +4990,7 @@
     replaceQueryURL(null);
   }
 
-  // Cancel puts the search box back to the search that is applied.
+  // Discard puts the search box back to the search that is applied.
   function discardQueryDraft(): void {
     if (snapshotActive && !snapshot.state.firstPage) leaveSnapshotMode(true);
     closeQueryDraft();
@@ -5000,7 +5000,7 @@
 
   function closeQueryEditor(): void {
     queryBarOpen = false;
-    // Leaving Advanced keeps a Sort by change, except Document date (no list column); Cancel discards it.
+    // Leaving Advanced keeps a Sort by change, except Document date (no list column); Discard drops it.
     const picked = pickedSort !== null && columnSortField(pickedSort.field) !== undefined;
     keepRunSort();
     if (picked && !activeQuery && !snapshotActive) {
@@ -5559,7 +5559,8 @@
                 openSavedQueries();
               }}
               onclose={closeQueryEditor}
-              oncancel={discardQueryDraft}
+              changed={queryDraftChanged || (snapshotActive && !snapshot.state.firstPage)}
+              ondiscard={discardQueryDraft}
               onauthfailure={handleFailure}
             />
           {/key}

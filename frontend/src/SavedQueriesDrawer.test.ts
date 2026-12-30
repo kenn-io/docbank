@@ -283,7 +283,7 @@ function openCreate(query = parseQuery("{}")) {
   mountSavedQueriesDrawer({ initialQuery: query, createSearch: true });
 }
 
-it("restores typed text per form after reopening, and clears it on save or Cancel", async () => {
+it("restores typed text per form after reopening, and clears it on save or Discard", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, request) => {
     if (request?.method === "POST") {
       const body = JSON.parse(String(request.body));
@@ -320,8 +320,13 @@ it("restores typed text per form after reopening, and clears it on save or Cance
   await screen.findByText("Saved Draft highlights.");
   await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
   expect(name().value).toBe("");
-  await fireEvent.input(name(), { target: { value: "Dropped" } });
+  expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+  await fireEvent.input(name(), { target: { value: "Second thoughts" } });
   await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByLabelText("Definition name")).toBeNull();
+  await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
+  expect(name().value).toBe("Second thoughts");
+  await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
   await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
   expect(name().value).toBe("");
 });

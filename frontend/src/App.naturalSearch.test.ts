@@ -2259,7 +2259,7 @@ it.each(["unrun edit", "failed search"])(
       await fireEvent.click(screen.getByRole("button", { name: "Search" }));
       await screen.findAllByText("query snapshot did not finish within its resource budget");
     }
-    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     await screen.findByText("applied meaning result");
     expect((searchBox() as HTMLInputElement).value).toBe("annual report");
     expect(harness.postBodies).toHaveLength(1);
