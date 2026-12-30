@@ -116,7 +116,7 @@ To see every shortcut, press <kbd>?</kbd> or choose the keyboard button in the
 top bar. Press <kbd>/</kbd> to focus search, <kbd>j</kbd> or <kbd>k</kbd> to
 inspect the next or previous loaded row, <kbd>Space</kbd> to check or uncheck
 the inspected file, <kbd>Enter</kbd> to open the inspected folder, and
-<kbd>Escape</kbd> to clear your page selection. Row navigation stops at the
+<kbd>Escape</kbd> to clear your page or frozen-result selection. Row navigation stops at the
 loaded page boundary and never fetches another page.
 
 In Photos, press <kbd>B</kbd> to add selected photos to the last chosen album,

@@ -274,6 +274,11 @@
     }
   }
 
+  function cancelDelete(): void {
+    deleting = null;
+    failure = "";
+  }
+
   async function remove(): Promise<void> {
     if (!deleting || pending) return;
     pending = true;
@@ -313,7 +318,9 @@
 <DrawerShell
   title="Searches"
   onclose={() => {
-    if (!pending) onclose();
+    if (pending) return;
+    if (deleting) cancelDelete();
+    else onclose();
   }}
   closeOnOverlayClick={!pending}
 >
@@ -341,13 +348,7 @@
       <section aria-label="Delete saved definition" class="tool-section">
         <h3>Delete {deleting.name}?</h3>
         <div class="tool-actions">
-          <Button
-            disabled={pending}
-            onclick={() => {
-              deleting = null;
-              failure = "";
-            }}>Cancel</Button
-          >
+          <Button disabled={pending} onclick={cancelDelete}>Cancel</Button>
           <Button tone="danger" surface="solid" disabled={pending} onclick={() => void remove()}
             >Confirm deletion</Button
           >

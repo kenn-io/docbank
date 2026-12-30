@@ -436,3 +436,24 @@ it("warns that a restored edit replaces a newer version, then saves against the 
   await screen.findByText("Saved Mine.");
   expect(screen.queryByText(/Saving replaces the newer one/)).toBeNull();
 });
+
+it("returns from the delete question to the list on Escape", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    json({ items: [record], total: 1, limit: 100, offset: 0 }),
+  );
+  const onclose = vi.fn();
+  render(SavedQueriesDrawer, {
+    session: "session",
+    initialQuery: parseQuery('{"text":"same"}'),
+    onload: vi.fn(),
+    onclose,
+    onauthfailure: vi.fn(),
+  });
+  await fireEvent.click(await screen.findByRole("button", { name: "Delete Review PDFs" }));
+  expect(screen.getByRole("button", { name: "Confirm deletion" })).toBeTruthy();
+  await fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(screen.queryByRole("button", { name: "Confirm deletion" })).toBeNull();
+  expect(onclose).not.toHaveBeenCalled();
+  await fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(onclose).toHaveBeenCalledOnce();
+});

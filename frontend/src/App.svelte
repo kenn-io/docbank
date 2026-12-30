@@ -2240,7 +2240,11 @@
       } else if (
         isAppShortcutSuppressed(
           event,
-          !webSession || (!docsPage && (loading || searchPending || snapshotActive)),
+          !webSession ||
+            (!docsPage && (loading || searchPending || (snapshotActive && event.key !== "Escape"))),
+          document,
+          // A ticked row keeps focus on its checkbox, and Escape must still clear it.
+          event.key === "Escape" ? ".selection-column, .selection-dock" : undefined,
         )
       ) {
         return;
@@ -2525,7 +2529,8 @@
 
   function clearShortcutSelection(): void {
     clearShortcutFeedback();
-    clearBulkSelection();
+    if (snapshotActive) snapshot.selectVisible(false);
+    else clearBulkSelection();
     shortcutNotice = "Page selection cleared.";
   }
 
@@ -6353,7 +6358,9 @@
                               pendingSelectionRange = event.shiftKey;
                             }}
                             ondblclick={(event) => event.stopPropagation()}
-                            onkeydown={(event) => event.stopPropagation()}
+                            onkeydown={(event) => {
+                              if (event.key !== "Escape") event.stopPropagation();
+                            }}
                           >
                             {#if row.node.kind === "file"}
                               <Checkbox
