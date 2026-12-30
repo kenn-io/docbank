@@ -184,6 +184,7 @@ it.each(["conflict", "auth", "abort", "after item failure"])(
 );
 
 afterEach(() => {
+  localStorage.clear();
   vi.unstubAllGlobals();
   cleanup();
   vi.restoreAllMocks();
@@ -2117,4 +2118,31 @@ it("frees the lock and saves nothing when closed while planning", async () => {
   } finally {
     Reflect.deleteProperty(navigator, "locks");
   }
+});
+
+it("keeps a typed destination when Escape closes the drawer, until the import starts", async () => {
+  const open = () => {
+    const view = render(
+      PhotoImportDrawer,
+      drawerProps(transport({ import_id: "import-1" }, added()), "vault-draft", {
+        onclose: () => view.unmount(),
+      }),
+    );
+    return screen.getByLabelText<HTMLInputElement>("Destination");
+  };
+  const first = open();
+  await enabled();
+  await fireEvent.input(first, { target: { value: "/trips/harbor" } });
+  await fireEvent.keyDown(document.body, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  expect(open().value).toBe("/trips/harbor");
+  await enabled();
+  await chooseFiles([files()[0]]);
+  await fireEvent.click(await screen.findByRole("button", { name: "Add 1 group" }));
+  await screen.findByText("Added: 1");
+  await fireEvent.keyDown(document.body, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  expect(open().value).toBe("/");
 });

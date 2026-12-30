@@ -1,8 +1,13 @@
+<script module lang="ts">
+  import { Drafts, draftKey } from "@kenn-io/kit-ui";
+  const destinationDrafts = new Drafts("docbank-photo-destination");
+</script>
+
 <script lang="ts">
   import UploadChannelNotice from "./UploadChannelNotice.svelte";
   import type { UploadConnectionState } from "./uploadReconnect.js";
   import { reportAction, reportFailure } from "./action-events.js";
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { Button, TextInput, overlayScrollbars } from "@kenn-io/kit-ui";
   import DrawerShell from "./DrawerShell.svelte";
   import "./toolForm.css";
@@ -134,7 +139,9 @@
   });
 
   let picker = $state<LocalFilePicker>();
-  let destination = $state("/");
+  let destination = $state(untrack(() => destinationDrafts.get(draftKey(vaultID, "")) ?? "/"));
+  // An interrupted import has its own destination, apart from the next new import.
+  const destinationKey = () => draftKey(vaultID, recovery?.sourceID ?? "");
   let items = $state<Item[]>([]);
   let selectedFiles: File[] = [];
   let unsupported = $state<{ file: File; reason: string }[]>([]);
@@ -280,7 +287,7 @@
       groups: found?.groups ?? 0,
       pickerKind,
     };
-    destination = saved?.destination ?? "";
+    destination = destinationDrafts.get(destinationKey()) ?? saved?.destination ?? "";
   }
 
   async function runsElsewhere(): Promise<boolean> {
@@ -586,6 +593,7 @@
         elsewhere = true;
         return;
       }
+      destinationDrafts.discard(destinationKey());
       for (const item of items) {
         if (stopping || disabledReason || controller.signal.aborted) break;
         if (item.state !== "ready" && item.state !== "failed") continue;
@@ -759,6 +767,7 @@
           id="photo-destination"
           ariaLabel="Destination"
           bind:value={destination}
+          oninput={(value) => destinationDrafts.set(destinationKey(), value)}
           onchange={() => {
             if (destination !== plannedDestination) void plan();
           }}

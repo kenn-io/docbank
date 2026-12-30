@@ -21,6 +21,7 @@ const namespace = {
 const snapshotID = "22222222-2222-4222-8222-222222222222";
 
 afterEach(() => {
+  localStorage.clear();
   cleanup();
   sessionStorage.clear();
   vi.restoreAllMocks();
@@ -1199,4 +1200,30 @@ it("combines multiple completed numbered redactions in order from Productions wi
     within(selectedList).getByRole("button", { name: "Move ACME000010–ACME000010 up" }),
   );
   expect(within(batchSection).queryByRole("button", { name: "Save cover sheet" })).toBeNull();
+});
+
+const field = (name: string) => screen.findByRole<HTMLInputElement>("textbox", { name });
+
+it("keeps typed settings when Escape closes the drawer, until a range is published", async () => {
+  fakeServer();
+  const first = openDrawer({ onclose: () => first.unmount() });
+  await fireEvent.input(await field("First Bates number"), { target: { value: "41" } });
+  await fireEvent.input(await field("Bates margin points"), { target: { value: "36" } });
+  await fireEvent.click(screen.getByText("New namespace"));
+  await fireEvent.input(await field("Bates prefix"), { target: { value: "HARBOR-" } });
+  await fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  const second = openDrawer();
+  expect((await field("First Bates number")).value).toBe("41");
+  expect((await field("Bates margin points")).value).toBe("36");
+  await fireEvent.click(screen.getByText("New namespace"));
+  expect((await field("Bates prefix")).value).toBe("HARBOR-");
+  await previewAndReserve();
+  await fireEvent.click(await screen.findByRole("button", { name: "Start Bates export" }));
+  await screen.findByText("Stamped PDF ready");
+  second.unmount();
+
+  openDrawer();
+  expect((await field("First Bates number")).value).toBe("");
 });

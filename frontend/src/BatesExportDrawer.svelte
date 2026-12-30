@@ -1,3 +1,8 @@
+<script module lang="ts">
+  import { Drafts } from "@kenn-io/kit-ui";
+  const settingDrafts = new Drafts("docbank-bates-settings");
+</script>
+
 <script lang="ts">
   import { listPackages, readBatesAllocation, type PackageSummary } from "./generated/docbank.js";
   import BatesRecovery from "./BatesRecovery.svelte";
@@ -5,7 +10,7 @@
   import ProductionRecipientPackage from "./ProductionRecipientPackage.svelte";
   import InspectorDetails from "./InspectorDetails.svelte";
   import DrawerShell from "./DrawerShell.svelte";
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { RecipientPackageController } from "./recipientPackageController.svelte.js";
   import { isNumberedRedactionExport } from "./redactionRecipientPackage.js";
 
@@ -278,6 +283,9 @@
           namespaces = nextNamespaces;
           sourceID = nextSources.find(eligible)?.package_id ?? "";
           namespaceID = nextNamespaces[0]?.namespace_id ?? "";
+          baseline = settings();
+          restoreSettings();
+          settingsLoaded = true;
           restore();
         }
       } catch (cause) {
@@ -295,6 +303,63 @@
       if (!signal.aborted && current === session) loading = false;
     }
   }
+
+  // Settings typed before a range is reserved come back when the drawer opens again.
+  let settingsLoaded = $state(false);
+  let baseline = "";
+  let written = false;
+  function settings(): string {
+    return JSON.stringify({
+      sourceID,
+      namespaceID,
+      startAt,
+      position,
+      margin,
+      prefix,
+      suffix,
+      padding,
+    });
+  }
+  function restoreSettings(): void {
+    try {
+      const saved = JSON.parse(settingDrafts.get("create") ?? "null") as unknown;
+      const fields = Object.keys(JSON.parse(baseline) as object);
+      if (!saved || typeof saved !== "object") return;
+      const draft = saved as Record<string, string>;
+      if (!fields.every((field) => typeof draft[field] === "string")) return;
+      ({ prefix, suffix, padding, margin } = draft as Record<
+        "prefix" | "suffix" | "padding" | "margin",
+        string
+      >);
+      position = draft.position as BatesPosition;
+      if (sources.some((item) => item.package_id === draft.sourceID && eligible(item)))
+        sourceID = draft.sourceID!;
+      // A first number belongs to the namespace it was typed for.
+      if (namespaces.some((item) => item.namespace_id === draft.namespaceID)) {
+        namespaceID = draft.namespaceID!;
+        startAt = draft.startAt!;
+      }
+      written = true;
+    } catch {
+      // A damaged draft is ignored.
+    }
+  }
+  $effect(() => {
+    if (mode !== "create" || !settingsLoaded) return;
+    const value = settings();
+    // A reserved range keeps its own settings.
+    if (pending) return;
+    // Reading or writing a draft must not run this again.
+    untrack(() => {
+      if (value !== baseline) {
+        settingDrafts.set("create", value);
+        written = true;
+      } else if (written) {
+        settingDrafts.discard("create");
+        written = false;
+      }
+    });
+  });
 
   function restore(): void {
     const saved = loadPendingBatesReservation();
@@ -357,6 +422,7 @@
         created,
       ];
       namespaceID = created.namespace_id;
+      prefix = suffix = "";
       resetReview();
     });
   }
@@ -411,6 +477,10 @@
     ];
     historyError = "";
     clearPendingBatesReservation();
+    // The published range used these settings, so the next one starts clean.
+    settingDrafts.discard("create");
+    baseline = settings();
+    written = false;
     pending = null;
     restored = false;
     unsaved = false;

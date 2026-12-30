@@ -5,6 +5,7 @@ import { APIError } from "./api-transport.js";
 import LoadFileImportDrawer from "./LoadFileImportDrawer.svelte";
 
 afterEach(() => {
+  localStorage.clear();
   cleanup();
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -322,4 +323,57 @@ it("waits for each status reply and drops the one a new source makes stale", asy
   await vi.advanceTimersByTimeAsync(5000);
   expect(screen.queryByRole("region", { name: "Import report" })).toBeNull();
   expect(read).toHaveBeenCalledTimes(3);
+});
+
+it("keeps typed package details when Escape closes the drawer, until the import starts", async () => {
+  vi.spyOn(loadfile, "uploadPackageZIP").mockResolvedValue({
+    container_id: "source",
+    format: "zip",
+    state: "sealed",
+    sha256: "d".repeat(64),
+    size: 3,
+  });
+  vi.spyOn(loadfile, "preflightPackageZIP").mockResolvedValue(preview);
+  vi.spyOn(loadfile, "startPackageImport").mockResolvedValue({
+    operation_id: "operation",
+    job_id: "job",
+    package_id: "package",
+    preflight_id: "preflight",
+    state: "complete",
+    committed: 2,
+    total: 2,
+    gap_count: 0,
+    gaps: [],
+    created_at: "now",
+    updated_at: "now",
+  });
+  const open = async (file: string) => {
+    const view = render(LoadFileImportDrawer, { ...props, onclose: () => view.unmount() });
+    await fireEvent.change(screen.getByLabelText("Choose load-file ZIP"), {
+      target: { files: [new File(["zip"], file)] },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Upload and preview" }));
+    await screen.findByLabelText("Package name");
+  };
+  const value = (label: string) => screen.getByLabelText<HTMLInputElement>(label).value;
+  const escape = () => fireEvent.keyDown(document.body, { key: "Escape" });
+
+  await open("review.zip");
+  await fireEvent.input(screen.getByLabelText("Package name"), { target: { value: "harbor-01" } });
+  await fireEvent.input(screen.getByLabelText("Sending party"), { target: { value: "Quay LLP" } });
+  await escape();
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  await open("other.zip");
+  expect([value("Package name"), value("Sending party")]).toEqual(["other", ""]);
+  await escape();
+
+  await open("review.zip");
+  expect([value("Package name"), value("Sending party")]).toEqual(["harbor-01", "Quay LLP"]);
+  await fireEvent.click(screen.getByRole("button", { name: "Import package" }));
+  await screen.findByText("Import complete");
+  await escape();
+
+  await open("review.zip");
+  expect([value("Package name"), value("Sending party")]).toEqual(["review", ""]);
 });
