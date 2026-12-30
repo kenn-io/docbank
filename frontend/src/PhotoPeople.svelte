@@ -22,11 +22,13 @@
     session,
     onperson,
     cache,
+    searchPageLimit = 100,
   }: {
     faces: PhotoFaces;
     session: string;
     onperson?: (id: string, name: string) => void;
     cache?: PhotoPreviewCache;
+    searchPageLimit?: number;
   } = $props();
   type Search = {
     face: string;
@@ -172,6 +174,7 @@
       (faces.hiddenAccess?.scope ?? 0) === pending.scope;
     const next = await readNamePage(pending, {
       session,
+      limit: searchPageLimit,
       face: pending.face,
       signal: request.signal,
       run: (read) => (faces.hiddenAccess ? faces.hiddenAccess.run(read) : read()),

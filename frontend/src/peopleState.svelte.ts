@@ -522,6 +522,7 @@ export async function readNamePage(
   options: {
     session: string;
     face?: string;
+    limit?: number;
     signal: AbortSignal;
     run: <T>(request: () => Promise<T>) => Promise<T>;
     failure: (cause: unknown) => string;
@@ -535,7 +536,7 @@ export async function readNamePage(
       return listPeople(
         {
           query: state.query.trim(),
-          limit: 100,
+          limit: options.limit ?? 100,
           recent_first: true,
           ...(options.face && options.face !== "mark" ? { face_id: options.face } : {}),
           ...(state.pendingCursor ? { cursor: state.pendingCursor } : {}),
