@@ -1029,6 +1029,24 @@ func (m Model) updateHelpKeys(msg tea.KeyPressMsg) Model {
 	return m
 }
 
+// clearSearchText empties the open search field. The first Esc clears typed
+// text and the next one closes the field, so it reports whether it used the key.
+func (m *Model) clearSearchText() bool {
+	if m.searchInput.Value() == "" {
+		return false
+	}
+	m.searchInput.SetValue("")
+	return true
+}
+
+// searchEscapeHint names what Esc does next in an open search field.
+func (m Model) searchEscapeHint() string {
+	if m.searchInput.Value() != "" {
+		return "esc clear"
+	}
+	return "esc cancel"
+}
+
 func (m Model) updateSearchInput(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case keyCtrlC:
@@ -1037,6 +1055,9 @@ func (m Model) updateSearchInput(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case keyTab, keyCtrlR:
 		return m.updateNaturalSearchSetting(msg.String())
 	case keyEscape:
+		if m.clearSearchText() {
+			return m, nil
+		}
 		m.searching = false
 		m.searchInput.Blur()
 		return m, nil
@@ -1477,6 +1498,9 @@ func (m Model) updateProcessingKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.quitting = true
 			return m, tea.Quit
 		case keyEscape:
+			if m.clearSearchText() {
+				return m, nil
+			}
 			m.processingSearching = false
 			m.searchInput.Blur()
 			return m, nil

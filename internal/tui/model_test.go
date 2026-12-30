@@ -3102,3 +3102,63 @@ func TestProcessingSearchReportsOutcome(t *testing.T) {
 func (f *fakeBackend) RecordMiss(_ context.Context, receipt api.MissLogRequest) {
 	f.misses = append(f.misses, receipt)
 }
+
+func TestEscapeClearsSearchTextBeforeClosingTheField(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		open   func(*testing.T, *fakeBackend) Model
+		isOpen func(Model) bool
+	}{
+		{
+			name: "vault search",
+			open: func(t *testing.T, backend *fakeBackend) Model {
+				t.Helper()
+				model, _ := updateModel(t, openRoot(t, backend), runeKey('/'))
+				return model
+			},
+			isOpen: func(m Model) bool { return m.searching },
+		},
+		{
+			name: "document search",
+			open: func(t *testing.T, backend *fakeBackend) Model {
+				t.Helper()
+				model := openRoot(t, backend)
+				model.processingOpen, model.processingPlan = true, &backend.plan
+				model, _ = updateModel(t, model, runeKey('/'))
+				return model
+			},
+			isOpen: func(m Model) bool { return m.processingSearching },
+		},
+		{
+			name: "package label lookup",
+			open: func(t *testing.T, backend *fakeBackend) Model {
+				t.Helper()
+				model := openRoot(t, backend)
+				model.packagesOpen = true
+				model.packages = []api.PackageSummary{{PackageID: "11111111-1111-4111-8111-111111111111"}}
+				model, _ = updateModel(t, model, runeKey('l'))
+				return model
+			},
+			isOpen: func(m Model) bool { return m.packageLabelSearching },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := tc.open(t, newFakeBackend())
+			model.width, model.height = 120, 24
+			require.True(t, tc.isOpen(model))
+			for _, letter := range "harbor" {
+				model, _ = updateModel(t, model, runeKey(letter))
+			}
+			require.Equal(t, "harbor", model.searchInput.Value())
+			assert.Contains(t, model.renderFooter(), "esc clear")
+
+			model, _ = updateModel(t, model, key(tea.KeyEscape))
+			assert.True(t, tc.isOpen(model), "the first Esc keeps the field open")
+			assert.Empty(t, model.searchInput.Value())
+			assert.Contains(t, model.renderFooter(), "esc cancel")
+
+			model, _ = updateModel(t, model, key(tea.KeyEscape))
+			assert.False(t, tc.isOpen(model), "the second Esc closes the field")
+		})
+	}
+}

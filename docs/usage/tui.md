@@ -116,7 +116,7 @@ package browser.
 | <kbd>O</kbd> | Inspect storage inventory and backup recovery points |
 | <kbd>K</kbd> | Browse load-file packages, their members, and exact Bates labels |
 | <kbd>←</kbd>, <kbd>Backspace</kbd>, or <kbd>Esc</kbd> | Return to the parent directory or leave search results |
-| <kbd>/</kbd> | Search live names and extracted text |
+| <kbd>/</kbd> | Search live names and extracted text; <kbd>Esc</kbd> clears the typed text, then closes the field |
 | <kbd>s</kbd> | Cycle the sort column: name, size, and modification time |
 | <kbd>v</kbd> | Reverse the current sort direction |
 | <kbd>r</kbd> | Refresh the current directory or search |
