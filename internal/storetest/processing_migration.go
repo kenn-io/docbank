@@ -21,6 +21,9 @@ func SeedCachedPlainText(t *testing.T, s *store.Store, hash, text string) {
 		if err := s.StoreExtractionTx(ctx, tx, result, LegacyMigrationTimestamp); err != nil {
 			return err
 		}
+		if err := s.ReplaceContentFTSTx(ctx, tx, result); err != nil {
+			return err
+		}
 		return peoplestore.FinishTextExtractionTx(ctx, tx, hash)
 	}))
 }

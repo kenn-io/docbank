@@ -184,6 +184,7 @@ it.each(["conflict", "auth", "abort", "after item failure"])(
 );
 
 afterEach(() => {
+  localStorage.clear();
   vi.unstubAllGlobals();
   cleanup();
   vi.restoreAllMocks();
@@ -2117,4 +2118,100 @@ it("frees the lock and saves nothing when closed while planning", async () => {
   } finally {
     Reflect.deleteProperty(navigator, "locks");
   }
+});
+
+it("keeps a typed destination when Escape closes the drawer, until the import starts", async () => {
+  const open = () => {
+    const view = render(
+      PhotoImportDrawer,
+      drawerProps(transport({ import_id: "import-1" }, added()), "vault-draft", {
+        onclose: () => view.unmount(),
+      }),
+    );
+    return screen.getByLabelText<HTMLInputElement>("Destination");
+  };
+  const first = open();
+  await enabled();
+  await fireEvent.input(first, { target: { value: "/trips/harbor" } });
+  await fireEvent.keyDown(document.body, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  expect(open().value).toBe("/trips/harbor");
+  await enabled();
+  await chooseFiles([files()[0]]);
+  await fireEvent.click(await screen.findByRole("button", { name: "Add 1 group" }));
+  await screen.findByText("Added: 1");
+  await fireEvent.keyDown(document.body, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  expect(open().value).toBe("/");
+});
+
+it("restores a typed destination when the vault identity arrives late", async () => {
+  const first = render(PhotoImportDrawer, drawerProps(silentTransport(), "vault-late-draft"));
+  await enabled();
+  await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/trips" } });
+  first.unmount();
+  const view = render(PhotoImportDrawer, drawerProps(silentTransport(), ""));
+  await view.rerender({ vaultID: "vault-late-draft" });
+  await enabled();
+  expect(screen.getByLabelText("Destination")).toHaveProperty("value", "/trips");
+});
+
+it("does not reuse a resumed import's destination for the next import", async () => {
+  const props = drawerProps(transport({ import_id: "import-1" }, added()), "vault-resumed-draft");
+  render(PhotoImportDrawer, props);
+  await enabled();
+  await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/trips" } });
+  await chooseFiles([files()[0]]);
+  await screen.findByRole("button", { name: "Add 1 group" });
+  cleanup();
+
+  render(PhotoImportDrawer, props);
+  await fireEvent.click(await screen.findByRole("button", { name: "Choose the same files…" }));
+  expect(screen.getByLabelText("Destination")).toHaveProperty("value", "/trips");
+  await chooseFiles([files()[0]]);
+  await fireEvent.click(await screen.findByRole("button", { name: /^Add 1/ }));
+  await screen.findByText("Added: 1");
+  cleanup();
+
+  render(PhotoImportDrawer, props);
+  await enabled();
+  expect(screen.getByLabelText("Destination")).toHaveProperty("value", "/");
+});
+
+it("clears a used destination when this browser cannot save progress", async () => {
+  const module = await import("./photoImportStorage.js");
+  const blocked = Promise.reject(new APIError("blocked", 500, "checkpoint_storage"));
+  blocked.catch(() => {});
+  vi.spyOn(module, "photoImportStorage").mockReturnValue({
+    saved: () => blocked,
+    load: () => blocked,
+    replace: () => blocked,
+  });
+  const props = drawerProps(transport({ import_id: "import-1" }, added()), "vault-session-only");
+  render(PhotoImportDrawer, props);
+  await enabled();
+  await screen.findByText("Import progress is not saved in this browser.");
+  await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/trips" } });
+  await chooseFiles([files()[0]]);
+  await screen.findByRole("button", { name: "Add 1 group" });
+  cleanup();
+
+  render(PhotoImportDrawer, props);
+  await enabled();
+  expect(screen.getByLabelText("Destination")).toHaveProperty("value", "/trips");
+  await chooseFiles([files()[0]]);
+  await screen.findByRole("button", { name: "Add 1 group" });
+  // Choosing other files plans the import again.
+  await chooseFiles([files()[1]]);
+  await fireEvent.click(await screen.findByRole("button", { name: "Replace import" }));
+  await waitFor(() => expect(props.channel.planPhotoImport).toHaveBeenCalledTimes(3));
+  await fireEvent.click(await screen.findByRole("button", { name: "Add 1 group" }));
+  await screen.findByText("Added: 1");
+  cleanup();
+
+  render(PhotoImportDrawer, props);
+  await enabled();
+  expect(screen.getByLabelText("Destination")).toHaveProperty("value", "/");
 });

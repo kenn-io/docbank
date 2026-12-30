@@ -338,6 +338,21 @@ type IngestFileOptions struct {
 	DirectoryPlan        *IngestDirectoryPlan
 }
 
+// WithIngestTx marks the run stored only if its row survives the commit.
+func (s *Photos) WithIngestTx(ctx context.Context, run IngestRun, fn func(*sql.Tx) error) error {
+	var stored bool
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		if err := fn(tx); err != nil || run.State == nil || run.Stored() {
+			return err
+		}
+		return tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ingests WHERE id=$1)`, run.ID()).Scan(&stored)
+	})
+	if err == nil && stored {
+		run.State.Stored.Store(true)
+	}
+	return err
+}
+
 func (s *Photos) IngestFileTx(
 	ctx context.Context, tx *sql.Tx, run IngestRun, parentID int64, name, blobHash string,
 	size int64, mimeType, originalPath, originalMtime string, options IngestFileOptions,

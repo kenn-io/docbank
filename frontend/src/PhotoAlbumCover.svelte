@@ -35,13 +35,13 @@
         failed = true;
       }}
     />
-  {:else}<ImageIcon size="28" /><span
-      >{failed || unavailable
+  {:else}<ImageIcon size="28" /><span>
+      {failed || unavailable
         ? "Cover unavailable"
         : album.cover_generation_id
           ? "Loading cover…"
-          : "No cover yet"}</span
-    >{/if}
+          : "No cover yet"}
+    </span>{/if}
 </div>
 
 <style>

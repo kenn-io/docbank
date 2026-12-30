@@ -667,7 +667,7 @@ func versionPruneBlobStatsBatchTx(
 	rows, err := tx.QueryContext(ctx, `
 			SELECT refs.blob_hash, COUNT(*), b.size
 			FROM (
-			`+corestore.BlobReferenceRowsSQL(corestore.BlobRootReferences)+`
+			`+corestore.BlobReferenceRowsSQL(corestore.PruneBlobReferences())+`
 			) refs
 			JOIN blobs b ON b.hash = refs.blob_hash
 			WHERE refs.blob_hash IN (`+corestore.NumberedPlaceholders(len(hashes), 0)+`)

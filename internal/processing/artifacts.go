@@ -34,6 +34,7 @@ type StagedArtifact struct {
 // StagedRendition contains one complete dormant catalog candidate and the
 // exact version-scoped authority that may publish it.
 type StagedRendition struct {
+	Envelope        *document.RenditionEnvelopeV1
 	Rendition       document.RenditionV1
 	RenditionPolicy document.RenditionPolicy
 	Build           processingstore.RenditionBuildRecord
@@ -436,8 +437,23 @@ func validateStagedRenditionGraph(staged StagedRendition, normalizedEvidence []b
 	if err != nil {
 		return fmt.Errorf("rebuilding staged rendition from normalized evidence: %w", err)
 	}
+	if staged.Envelope != nil {
+		expected, err = envelopeForBuild(expected, *staged.Envelope, staged.Build)
+		if err != nil {
+			return err
+		}
+	}
 	if !reflect.DeepEqual(expected, staged.Rendition) {
 		return errors.New("staged rendition does not match deterministic producer output")
 	}
 	return nil
+}
+
+func envelopeForBuild(r document.RenditionV1, envelope document.RenditionEnvelopeV1, build processingstore.RenditionBuildRecord) (document.RenditionV1, error) {
+	envelope.BuildID = build.ID
+	envelope.SourceSHA256 = build.SourceSHA256
+	envelope.RenditionRequestFingerprint = build.RenditionRequestFingerprint
+	envelope.EvidenceLexicalFingerprint = build.EvidenceLexicalFingerprint
+	r, _, err := document.EnvelopeRenditionV1(r, envelope)
+	return r, err
 }

@@ -108,7 +108,7 @@ func (service *Service) EnqueueAuthorized(
 		return Job{}, err
 	}
 	job, waiter, err := service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding,
-		authorization.PriorAuthorization != nil, nil)
+		authorization.PriorAuthorization != nil, false, nil)
 	if err != nil {
 		return Job{}, processingConsentBoundaryError(err)
 	}
@@ -125,7 +125,7 @@ func (service *Service) enqueueRendition(
 	authorization processingstore.ProviderOperationAuthorizationRequest,
 	inputBinding string,
 ) (processingstore.RenditionJob, processingstore.RenditionJobWaiter, error) {
-	return service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding, false, nil)
+	return service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding, false, false, nil)
 }
 
 func (service *Service) enqueuePreparedRendition(
@@ -135,7 +135,7 @@ func (service *Service) enqueuePreparedRendition(
 	profile configuredProfile,
 	authorization processingstore.ProviderOperationAuthorizationRequest,
 	inputBinding string,
-	explicitStart bool,
+	explicitStart, retryUnknown bool,
 	prior *preparedRendition,
 ) (processingstore.RenditionJob, processingstore.RenditionJobWaiter, error) {
 	prepared, err := service.prepareExecutableRendition(ctx, node, version, profile, inputBinding, prior)
@@ -162,7 +162,7 @@ func (service *Service) enqueuePreparedRendition(
 		job, waiter, enqueueErr = service.catalog.EnqueueRenditionJob(ctx, processingstore.RenditionJobRequest{
 			ContentVersionID: version.ID, Profile: profile.record,
 			CapturedArtifactPolicy: prepared.capturedPolicy, ExecutionIdentity: prepared.identity,
-			Authorization: authorization, ExplicitStart: explicitStart,
+			Authorization: authorization, ExplicitStart: explicitStart, RetryUnknownOutcome: retryUnknown,
 		})
 		return enqueueErr
 	})

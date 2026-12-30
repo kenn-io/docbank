@@ -233,6 +233,8 @@ type RenditionJobRequest struct {
 	Authorization          ProviderOperationAuthorizationRequest
 	// ExplicitStart marks a person's request, including text search setup.
 	ExplicitStart bool
+	// RetryUnknownOutcome allows a person to retry an upload whose outcome is unknown.
+	RetryUnknownOutcome bool
 }
 
 // RenditionJob is sanitized durable status for one shared immutable build.
@@ -491,15 +493,14 @@ func (s *Processing) ClaimRenditionJob(
 // ClaimRenditionJob; an ambiguous expired candidate is quarantined and the
 // scan continues without preventing unrelated work from progressing.
 func (s *Processing) ClaimNextRenditionJob(
-	ctx context.Context, owner string, at time.Time, lease time.Duration, servers RenditionServers,
+	ctx context.Context, owner string, at time.Time, lease time.Duration, servers RenditionServers, skipDescriptor string,
 ) (RenditionJobClaim, bool, error) {
 	now := at.UTC().Format(corestore.TimestampLayout)
 	busy, err := s.doclingBusy(ctx, s.DB, now)
 	if err != nil {
 		return RenditionJobClaim{}, false, err
 	}
-	// Waiting recordings are left out here so they can't fill the limit and hide
-	// other jobs, including the transcription they wait for.
+	// Filter before the limit so a backlog of scans or recordings cannot hide other jobs.
 	waiting := ""
 	if slices.ContainsFunc(busy, func(other doclingTranscription) bool { return servers[other.descriptor] }) {
 		waiting = ` AND NOT (phase='queued' AND ` + s.DoclingRecordingSQL() + `)`
@@ -508,7 +509,8 @@ func (s *Processing) ClaimNextRenditionJob(
 		SELECT job_id FROM rendition_jobs
 		WHERE ((state IN ('queued','retry_wait') AND available_at<=$1)
 		   OR (state='running' AND lease_expires_at<=$2))`+waiting+`
-		ORDER BY available_at,job_id LIMIT $3`, now, now, cmp.Or(s.RenditionClaimScanLimit, 64))
+		   AND ($3='' OR `+s.descriptorFingerprintSQL()+`<>$3)
+		ORDER BY available_at,job_id LIMIT $4`, now, now, skipDescriptor, cmp.Or(s.RenditionClaimScanLimit, 64))
 	if err != nil {
 		return RenditionJobClaim{}, false, fmt.Errorf("listing claimable rendition jobs: %w", err)
 	}

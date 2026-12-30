@@ -117,6 +117,25 @@ func (s *Photos) ReplaceContentForIngest(
 	blobHash string, size int64, mimeType, originalPath, originalMtime string,
 	physical ...corestore.BlobPhysical,
 ) (corestore.ContentWriteReceipt, bool, error) {
+	var receipt corestore.ContentWriteReceipt
+	var changed bool
+	err := s.WithIngestTx(ctx, run, func(tx *sql.Tx) error {
+		var err error
+		receipt, changed, err = s.ReplaceContentForIngestTx(ctx, tx, run, nodeID, ifRev,
+			blobHash, size, mimeType, originalPath, originalMtime, physical...)
+		return err
+	})
+	if err != nil {
+		return corestore.ContentWriteReceipt{}, false, err
+	}
+	return receipt, changed, nil
+}
+
+func (s *Photos) ReplaceContentForIngestTx(
+	ctx context.Context, tx *sql.Tx, run IngestRun, nodeID, ifRev int64,
+	blobHash string, size int64, mimeType, originalPath, originalMtime string,
+	physical ...corestore.BlobPhysical,
+) (corestore.ContentWriteReceipt, bool, error) {
 	if size < 0 {
 		return corestore.ContentWriteReceipt{}, false, errors.New("content size must not be negative")
 	}
@@ -145,60 +164,48 @@ func (s *Photos) ReplaceContentForIngest(
 		return corestore.ContentWriteReceipt{}, false, fmt.Errorf("identifying ingest observation: %w", err)
 	}
 	fact.Identity = identity
-	var (
-		receipt corestore.ContentWriteReceipt
-		changed bool
-		stored  bool
-	)
-	err = s.WithStorageTx(ctx, func(tx *sql.Tx) error {
-		prior, err := corestore.NodeByIDTx(ctx, tx, nodeID)
-		if err != nil {
-			return err
-		}
-		sameContent := prior.BlobHash == blobHash && prior.Size == size
-		if sameContent {
-			receipt, err = s.ConfirmContentWithReceiptTx(
-				ctx, tx, prior, ifRev, blobHash, size, prior.MimeType, physical...,
-			)
-		} else {
-			receipt.Node, receipt.Version, err = s.ReplaceContentTx(
-				ctx, tx, prior, ifRev, blobHash, size, mimeType, physical...,
-			)
-			changed = err == nil
-		}
-		if err != nil {
-			return err
-		}
-		if sameContent && run.InitialLabel == nil {
-			match, err := s.latestIngestObservationMatchesTx(ctx, tx, nodeID, run, originalPath, originalMtime, receipt.Node.CurrentVersionID)
-			if err != nil {
-				return err
-			}
-			if match {
-				return nil
-			}
-		}
-		ingestAdded, err := s.EnsureIngestRunForMutationTx(ctx, tx, run)
-		if err != nil {
-			return err
-		}
-		stored = true
-		receipt.Node, err = s.ObserveOperationalIngestTx(
-			ctx, tx, run, receipt.Node, fact, ingestAdded, receipt.Node.CurrentVersionID,
-		)
-		if err != nil {
-			return err
-		}
-		receipt.Physical, err = corestore.AuthorizedPhysicalContentTx(ctx, tx, blobHash)
-		return err
-	})
+	var receipt corestore.ContentWriteReceipt
+	prior, err := corestore.NodeByIDTx(ctx, tx, nodeID)
 	if err != nil {
 		return corestore.ContentWriteReceipt{}, false, err
 	}
-	if stored && run.State != nil {
-		run.State.Stored.Store(true)
+	sameContent := prior.BlobHash == blobHash && prior.Size == size
+	if sameContent {
+		receipt, err = s.ConfirmContentWithReceiptTx(
+			ctx, tx, prior, ifRev, blobHash, size, prior.MimeType, physical...,
+		)
+	} else {
+		receipt.Node, receipt.Version, err = s.ReplaceContentTx(
+			ctx, tx, prior, ifRev, blobHash, size, mimeType, physical...,
+		)
 	}
-	return receipt, changed, nil
+	if err != nil {
+		return corestore.ContentWriteReceipt{}, false, err
+	}
+	if sameContent && run.InitialLabel == nil {
+		match, err := s.latestIngestObservationMatchesTx(ctx, tx, nodeID, run, originalPath, originalMtime, receipt.Node.CurrentVersionID)
+		if err != nil {
+			return corestore.ContentWriteReceipt{}, false, err
+		}
+		if match {
+			return receipt, false, nil
+		}
+	}
+	ingestAdded, err := s.EnsureIngestRunForMutationTx(ctx, tx, run)
+	if err != nil {
+		return corestore.ContentWriteReceipt{}, false, err
+	}
+	receipt.Node, err = s.ObserveOperationalIngestTx(
+		ctx, tx, run, receipt.Node, fact, ingestAdded, receipt.Node.CurrentVersionID,
+	)
+	if err != nil {
+		return corestore.ContentWriteReceipt{}, false, err
+	}
+	receipt.Physical, err = corestore.AuthorizedPhysicalContentTx(ctx, tx, blobHash)
+	if err != nil {
+		return corestore.ContentWriteReceipt{}, false, err
+	}
+	return receipt, !sameContent, nil
 }
 
 // SyncWatchedContent resolves a watched source's stable node and compares the

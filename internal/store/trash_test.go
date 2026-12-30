@@ -523,6 +523,82 @@ func TestVaultEmptyTrashBoundedStore(t *testing.T) {
 	require.ErrorContains(t, err, "maximum trash roots must be positive")
 }
 
+func TestGCReleasesAmbiguousJobAfterLastSourceIsDeleted(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	ctx := t.Context()
+	first := storetest.MustFile(t, s, s.RootID(), "first.pdf", storetest.CatalogSourceHash, 20, "application/pdf")
+	second := storetest.MustFile(t, s, s.RootID(), "second.pdf", storetest.CatalogSourceHash, 20, "application/pdf")
+	request := storetest.RenditionJobTestRequest(first.CurrentVersionID, storetest.CatalogProcessingProfile(t, false))
+	job, waiter := storetest.QueueRendition(t, s, request)
+	claim, now := storetest.ClaimRendition(t, s, job.ID, "worker:trash")
+	storetest.BeginRendition(t, s, claim, waiter.ID, request, now)
+	require.NoError(t, s.MarkRenditionJobOperatorRequired(ctx, claim, now.Add(2*time.Second)))
+
+	remove := func(id int64) {
+		t.Helper()
+		_, _, err := s.Trash(ctx, id, -1)
+		require.NoError(t, err)
+		_, err = s.TrashEmpty(ctx, 0, true)
+		require.NoError(t, err)
+	}
+	remove(first.ID)
+	request.ContentVersionID = second.CurrentVersionID
+	_, _, err := s.EnqueueRenditionJob(ctx, request)
+	require.ErrorIs(t, err, processingstore.ErrRenditionJobOperatorRequired)
+
+	remove(second.ID)
+	_, err = s.RenditionJobByID(ctx, job.ID)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	unreachable, err := s.UnreachableBlobs(ctx)
+	require.NoError(t, err)
+	require.Len(t, unreachable, 1)
+	assert.Equal(t, storetest.CatalogSourceHash, unreachable[0].Hash)
+
+	readded := storetest.MustFile(t, s, s.RootID(), "again.pdf", storetest.CatalogSourceHash, 20, "application/pdf")
+	request.ContentVersionID = readded.CurrentVersionID
+	_, _, err = s.EnqueueRenditionJob(ctx, request)
+	require.NoError(t, err)
+}
+
+func TestCleanupRemovesJobLeftByEarlierRelease(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	ctx := t.Context()
+	file := storetest.MustFile(t, s, s.RootID(), "source.pdf", storetest.CatalogSourceHash, 20, "application/pdf")
+	request := storetest.RenditionJobTestRequest(file.CurrentVersionID, storetest.CatalogProcessingProfile(t, false))
+	job, waiter := storetest.QueueRendition(t, s, request)
+	claim, now := storetest.ClaimRendition(t, s, job.ID, "worker:earlier-release")
+	storetest.BeginRendition(t, s, claim, waiter.ID, request, now)
+	require.NoError(t, s.MarkRenditionJobOperatorRequired(ctx, claim, now.Add(2*time.Second)))
+
+	// Earlier releases deleted the file and kept the job and its roots.
+	for _, statement := range []string{
+		`CREATE TRIGGER keep_job BEFORE DELETE ON rendition_jobs BEGIN SELECT RAISE(IGNORE); END`,
+		`CREATE TRIGGER keep_roots BEFORE DELETE ON current_rendition_roots BEGIN SELECT RAISE(IGNORE); END`,
+	} {
+		_, err := s.DB.ExecContext(ctx, statement)
+		require.NoError(t, err)
+	}
+	_, _, err := s.Trash(ctx, file.ID, -1)
+	require.NoError(t, err)
+	_, err = s.TrashEmpty(ctx, 0, true)
+	require.NoError(t, err)
+	_, err = s.DB.ExecContext(ctx, `DROP TRIGGER keep_job; DROP TRIGGER keep_roots`)
+	require.NoError(t, err)
+	_, err = s.RenditionJobByID(ctx, job.ID)
+	require.NoError(t, err)
+
+	_, err = s.PurgeDerivatives(ctx, processingstore.PurgeRequest{})
+	require.NoError(t, err)
+	_, err = s.RenditionJobByID(ctx, job.ID)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	preview, err := s.UnreachableBlobs(ctx)
+	require.NoError(t, err)
+	require.Len(t, preview, 1)
+	assert.Equal(t, storetest.CatalogSourceHash, preview[0].Hash)
+}
+
 func TestTrashEmptyRemovesRenditionAttachment(t *testing.T) {
 	t.Parallel()
 	s := storetest.New(t)

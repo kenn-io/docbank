@@ -39,6 +39,7 @@ func TestWriteBootstrapKeepsCredentialsOutOfLaunchURL(t *testing.T) {
 	assert.Contains(t, string(raw), "web_session=private%20session")
 	assert.Contains(t, string(raw), "web_upload_secret=proof")
 	assert.Contains(t, string(raw), "location.replace")
+	assert.Contains(t, string(raw), `<meta name="color-scheme" content="light dark">`)
 	assert.NotContains(t, string(raw), `<a href=`)
 }
 

@@ -87,7 +87,7 @@
     oncomplete,
     onauthfailure,
   }: Props = $props();
-  const directories = new Map<string, number>();
+  const directories = new Map<string, Promise<number>>();
   let items = $state<UploadItem[]>([]);
   let running = $state(false);
   let remaining = $state(0);
@@ -101,10 +101,10 @@
   let controller: AbortController | null = null;
   let nextID = 1;
 
-  const pending = $derived(
-    items.filter((item) => ["ready", "failed", "unconfirmed", "cancelled"].includes(item.state))
-      .length,
+  const pendingItems = $derived(
+    items.filter((item) => ["ready", "failed", "unconfirmed", "cancelled"].includes(item.state)),
   );
+  const pending = $derived(pendingItems.length);
   const completed = $derived(
     items.filter((item) => item.state === "added" || item.state === "skipped").length,
   );
@@ -159,6 +159,31 @@
     if (!running) run = start();
   }
 
+  async function uploadSmallFiles(
+    main: UploadTransport,
+    count: number,
+    signal: AbortSignal,
+    work: (channel: UploadTransport) => Promise<void>,
+  ): Promise<void> {
+    const workers = [work(main)];
+    for (let i = 1; i < Math.min(4, count) && main.openAnother; i++) {
+      workers.push(
+        main.openAnother(signal).then(
+          async (extra) => {
+            try {
+              await work(extra);
+            } finally {
+              extra.close();
+            }
+          },
+          // The main connection can finish the queue on its own.
+          () => {},
+        ),
+      );
+    }
+    await Promise.all(workers);
+  }
+
   async function start(): Promise<void> {
     if (pending === 0 || disabledReason || !channel) return;
     const active = new AbortController();
@@ -173,9 +198,34 @@
     let failedCause: unknown;
     let authFailed = false;
 
-    for (const queued of items) {
-      if (!["ready", "failed", "unconfirmed", "cancelled"].includes(queued.state)) continue;
-      if (active.signal.aborted) break;
+    const main = channel;
+    const small: UploadItem[] = [];
+    const serial: UploadItem[] = [];
+    for (const item of pendingItems) {
+      if (!hosted && item.file.size <= 256 * 1024) small.push(item);
+      else serial.push(item);
+    }
+    const queue = small.concat(serial);
+    const opening = new AbortController();
+    const signal = AbortSignal.any([active.signal, opening.signal]);
+    let next = 0;
+
+    function stop(): void {
+      remaining -= queue.length - next;
+      next = queue.length;
+      opening.abort();
+    }
+
+    async function work(channel: UploadTransport, end = small.length): Promise<void> {
+      while (!active.signal.aborted && next < end) {
+        const queued = queue[next++]!;
+        if (next === small.length) opening.abort();
+        await uploadOne(channel, queued);
+        remaining--;
+      }
+    }
+
+    async function uploadOne(channel: UploadTransport, queued: UploadItem): Promise<void> {
       const wasUnconfirmed = queued.state === "unconfirmed";
       let transmissionStarted = false;
       try {
@@ -262,7 +312,7 @@
               error: "Cancelled before upload began.",
             });
           }
-          break;
+          return stop();
         }
         if (cause instanceof APIError && cause.status === 401) {
           updateItem(queued.id, {
@@ -271,7 +321,7 @@
           });
           authFailed = true;
           onauthfailure(cause);
-          break;
+          return stop();
         }
         if (hosted && cause instanceof APIError && cause.code === "upload_undecided") {
           updateItem(queued.id, {
@@ -281,7 +331,7 @@
               "Upload outcome could not be confirmed. Retry this file to verify whether it was added.",
           });
           failedCause ??= cause;
-          break;
+          return stop();
         }
         if (hosted && isHostedVaultWideUploadRefusal(cause) && cause instanceof APIError) {
           updateItem(queued.id, {
@@ -298,7 +348,7 @@
                 : null,
           };
           failedCause ??= cause;
-          break;
+          return stop();
         }
         if (
           hosted &&
@@ -313,7 +363,7 @@
               "Upload outcome could not be confirmed. Retry this file to verify whether it was added.",
           });
           failedCause ??= cause;
-          break;
+          return stop();
         }
         if (wasUnconfirmed || (transmissionStarted && !(cause instanceof APIError))) {
           updateItem(queued.id, {
@@ -324,17 +374,19 @@
                 : "Upload could not be confirmed. Retry this file to check whether it was added.",
           });
           failedCause ??= cause;
-          break;
+          return stop();
         }
         updateItem(queued.id, {
           state: "failed",
           error: cause instanceof Error ? cause.message : String(cause),
         });
         failedCause ??= cause;
-        if (cause instanceof UploadChannelError) break;
+        if (cause instanceof UploadChannelError) return stop();
       }
-      remaining--;
     }
+
+    if (small.length) await uploadSmallFiles(main, small.length, signal, work);
+    if (serial.length) await work(main, queue.length);
 
     if (added) reportAction(session, "document_added");
     if (failedCause) reportFailure(session, "add", failedCause);
@@ -416,7 +468,7 @@
     <Button
       tone="danger"
       surface="soft"
-      label="Cancel current upload"
+      label="Cancel upload"
       disabled={!remaining}
       onclick={cancel}
     >
@@ -458,8 +510,10 @@
               class="hosted-approval-link"
               href={hostedPause.approvalURL}
               target="_blank"
-              rel="noopener noreferrer">Open approval page</a
+              rel="noopener noreferrer"
             >
+              Open approval page
+            </a>
           {/if}
           {#if hostedPause.code === "provider_reconfigured" && onrefreshvaults}
             <Button size="sm" surface="soft" onclick={onrefreshvaults}>Refresh vault list</Button>
@@ -469,16 +523,19 @@
               tone="info"
               disabled={running || Boolean(disabledReason) || !channel}
               onclick={launch}
-              >{hostedPause.code === "approval_required" ? "Check approval" : "Try again"}</Button
             >
+              {hostedPause.code === "approval_required" ? "Check approval" : "Try again"}
+            </Button>
           {/if}
           {#if hostedPause.code === "approval_required"}
             <Button
               size="sm"
               surface="soft"
               disabled={cancelingApproval}
-              onclick={() => void cancelApprovalRequest()}>Cancel upload request</Button
+              onclick={() => void cancelApprovalRequest()}
             >
+              Cancel upload request
+            </Button>
           {/if}
         </div>
       </div>
@@ -491,13 +548,13 @@
     {/if}
     <div class="picker" class:picker-empty={items.length === 0}>
       {#if items.length > 0}
-        <span
-          >{items.length} file{items.length === 1 ? "" : "s"}
-          <span class="tool-muted"
-            >· {completed} complete{#if failures > 0}
-              · {failures} failed{/if}</span
-          ></span
-        >
+        <span>
+          {items.length} file{items.length === 1 ? "" : "s"}
+          <span class="tool-muted">
+            · {completed} complete{#if failures > 0}
+              · {failures} failed{/if}
+          </span>
+        </span>
       {/if}
       <div class="tool-row-actions">
         <LocalFilePicker
@@ -517,11 +574,9 @@
                 <div class="tool-row-main">
                   <strong title={localFilePath(item.file)}>{localFilePath(item.file)}</strong>
                   {#if item.state === "hashing" || item.state === "uploading"}
-                    <span
-                      >{formatBytes(item.progress.processed)} of {formatBytes(
-                        item.progress.total,
-                      )}</span
-                    >
+                    <span>
+                      {formatBytes(item.progress.processed)} of {formatBytes(item.progress.total)}
+                    </span>
                   {:else}
                     <span>{formatBytes(item.file.size)}</span>
                   {/if}

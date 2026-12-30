@@ -36,6 +36,21 @@ import (
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
+func TestDaemonRecoversInterruptedUpgradePublication(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DOCBANK_HOME", dir)
+	daemonservertest.SeedReleasedV090Vault(t, dir)
+	path := (home.Layout{Root: dir}).DBPath()
+	require.NoError(t, store.PrepareReleasedSchemaUpgrade(t.Context(), path))
+
+	// Recreate the gap between moving the source aside and publishing the stage.
+	stage := store.UpgradeStagePath(path, 1)
+	require.NoError(t, os.Rename(path, stage))
+	daemonservertest.Start(t)
+	daemonservertest.Settle(t)
+	daemonservertest.ResolveNode(t, daemonservertest.Client(t), "/hello.txt")
+}
+
 func TestDaemonShutdownDuringReleasedSchemaUpgrade(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("DOCBANK_HOME", dir)

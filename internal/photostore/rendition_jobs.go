@@ -247,8 +247,11 @@ func (s *Photos) EnqueueRenditionJob(
 		}
 		if request.ExplicitStart {
 			if _, err := tx.ExecContext(ctx, processingstore.RequeueRenditionSQL+`,provider_attempts=0
-				WHERE job_id=$2 AND state='failed' AND phase IN ('queued','provider')
-				  AND failure_code IN ('terminal','provider_authentication','unsupported_input','provider_rejected')`, now, jobID); err != nil {
+				WHERE job_id=$2 AND (
+					(state='failed' AND phase IN ('queued','provider')
+					 AND failure_code IN ('terminal','provider_authentication','unsupported_input','provider_rejected'))
+					OR ($3 AND state='operator_required' AND provider_resume_handle IS NULL)
+				)`, now, jobID, request.RetryUnknownOutcome); err != nil {
 				return fmt.Errorf("requeueing failed rendition on request: %w", err)
 			}
 		}

@@ -82,6 +82,70 @@ type releasedStorageSchema struct {
 	InPlace []string
 }
 
+// foldSearchIndexes upgrades schema 53 to 54. FTS5's rebuild command would
+// index the original text instead of folding it as the new triggers do.
+var foldSearchIndexes = []string{
+	"DROP TRIGGER IF EXISTS photo_metadata_fts_insert",
+	"DROP TRIGGER IF EXISTS photo_metadata_fts_delete",
+	"DROP TRIGGER IF EXISTS rendition_lexical_index_insert",
+	"DROP TRIGGER IF EXISTS rendition_lexical_index_delete",
+	"DROP TRIGGER IF EXISTS nodes_fts_insert",
+	"DROP TRIGGER IF EXISTS nodes_fts_delete",
+	"DROP TRIGGER IF EXISTS nodes_fts_update",
+	"DROP TRIGGER IF EXISTS photo_authored_fts_insert",
+	"DROP TRIGGER IF EXISTS photo_authored_fts_update",
+	"DROP TRIGGER IF EXISTS photo_authored_fts_delete",
+	"DROP TRIGGER IF EXISTS photo_suggestion_fts_insert",
+	"DROP TRIGGER IF EXISTS photo_suggestion_fts_update",
+	"DROP TRIGGER IF EXISTS photo_suggestion_fts_delete",
+	"DROP TRIGGER IF EXISTS tag_fts_insert",
+	"DROP TRIGGER IF EXISTS tag_fts_update",
+	"DROP TRIGGER IF EXISTS tag_fts_delete",
+
+	// Conversion clears content_fts but retains extracted_text. Copying from
+	// extracted_text would queue every converted file for conversion again.
+	`CREATE TABLE content_index (row_id INTEGER PRIMARY KEY, blob_hash TEXT NOT NULL, extractor TEXT NOT NULL, text TEXT NOT NULL)`,
+	`INSERT INTO content_index(row_id, blob_hash, extractor, text) SELECT rowid, blob_hash, extractor, text FROM content_fts`,
+	`DROP TABLE content_fts`,
+	`CREATE VIRTUAL TABLE content_fts USING fts5(blob_hash UNINDEXED, extractor UNINDEXED, text, content='content_index', content_rowid='row_id', tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+	`INSERT INTO content_fts(rowid, blob_hash, extractor, text)
+	 SELECT row_id, blob_hash, extractor, docbank_match_text_v1(text) FROM content_index`,
+
+	`DROP TABLE nodes_fts`,
+	`CREATE VIRTUAL TABLE nodes_fts USING fts5(name, content='nodes', content_rowid='id', tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+	`INSERT INTO nodes_fts(rowid, name)
+	 SELECT id, docbank_match_text_v1(name) FROM nodes`,
+
+	`DROP TABLE rendition_lexical_fts`,
+	`CREATE VIRTUAL TABLE rendition_lexical_fts USING fts5(build_id UNINDEXED, segment_id UNINDEXED, text, content='rendition_lexical_index', content_rowid='row_id', tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+	`INSERT INTO rendition_lexical_fts(rowid, build_id, segment_id, text)
+	 SELECT row_id, build_id, segment_id, docbank_match_text_v1(text) FROM rendition_lexical_index`,
+
+	`ALTER TABLE photo_metadata_fts RENAME TO old_photo_metadata_fts`,
+	`CREATE VIRTUAL TABLE photo_metadata_fts USING fts5(generation_id, text, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+	`INSERT INTO photo_metadata_fts(rowid, generation_id, text)
+	 SELECT rowid, generation_id, docbank_match_text_v1(text) FROM old_photo_metadata_fts`,
+	`DROP TABLE old_photo_metadata_fts`,
+
+	`ALTER TABLE photo_authored_fts RENAME TO old_photo_authored_fts`,
+	`CREATE VIRTUAL TABLE photo_authored_fts USING fts5(caption, creator, copyright, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+	`INSERT INTO photo_authored_fts(rowid, caption, creator, copyright)
+	 SELECT rowid, docbank_match_text_v1(caption), docbank_match_text_v1(creator), docbank_match_text_v1(copyright) FROM old_photo_authored_fts`,
+	`DROP TABLE old_photo_authored_fts`,
+
+	`ALTER TABLE photo_suggestion_fts RENAME TO old_photo_suggestion_fts`,
+	`CREATE VIRTUAL TABLE photo_suggestion_fts USING fts5(caption, tags, visible_text, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+	`INSERT INTO photo_suggestion_fts(rowid, caption, tags, visible_text)
+	 SELECT rowid, docbank_match_text_v1(caption), docbank_match_text_v1(tags), docbank_match_text_v1(visible_text) FROM old_photo_suggestion_fts`,
+	`DROP TABLE old_photo_suggestion_fts`,
+
+	`ALTER TABLE tag_fts RENAME TO old_tag_fts`,
+	`CREATE VIRTUAL TABLE tag_fts USING fts5(name, tag_id UNINDEXED, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+	`INSERT INTO tag_fts(rowid, name, tag_id)
+	 SELECT rowid, docbank_match_text_v1(name), tag_id FROM old_tag_fts`,
+	`DROP TABLE old_tag_fts`,
+}
+
 var ReleasedStorageSchemas = []releasedStorageSchema{
 	{
 		Version: 1, release: "v0.9.0", BackupSuffix: V090BackupSuffix,
@@ -175,6 +239,7 @@ var ReleasedStorageSchemas = []releasedStorageSchema{
 	},
 	{
 		Version: 52, release: "v0.22.0", BackupSuffix: ".schema-v52.bak",
+		InPlace: []string{"ALTER TABLE watch_sources ADD COLUMN pending_version_id TEXT"},
 		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
 			return validateReleasedLayout(ctx, db, "v0.22.0", schemaV52Layout)
 		},
@@ -186,6 +251,7 @@ var ReleasedStorageSchemas = []releasedStorageSchema{
 	},
 	{
 		Version: 53, release: "nightly schema v53", BackupSuffix: ".schema-v53.bak",
+		InPlace: foldSearchIndexes,
 		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
 			return validateReleasedLayout(ctx, db, "nightly schema v53", schemaV53Layout)
 		},
@@ -282,7 +348,7 @@ func InspectReleasedSchemaUpgrade(
 		return ReleasedSchemaUpgradeStatus{}, err
 	}
 	info, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
+	if missingUpgradeDatabase(info, err) {
 		interrupted, interruptedErr := inspectInterruptedUpgrade(path)
 		if interruptedErr != nil {
 			return ReleasedSchemaUpgradeStatus{}, fmt.Errorf("recovering interrupted database upgrade: %w", interruptedErr)
@@ -297,9 +363,6 @@ func InspectReleasedSchemaUpgrade(
 	}
 	if !info.Mode().IsRegular() {
 		return ReleasedSchemaUpgradeStatus{}, fmt.Errorf("opening database: %s is not a regular file", path)
-	}
-	if info.Size() == 0 {
-		return ReleasedSchemaUpgradeStatus{}, nil
 	}
 
 	db, err := driver.Open(path, docsqlite.OpenOptions{
@@ -330,9 +393,26 @@ func InspectReleasedSchemaUpgrade(
 
 func WithDevelopmentSchemaRecovery(path string, err error) error {
 	if errors.Is(err, corestore.ErrUnsupportedDevelopmentSchema) {
-		return fmt.Errorf("%w; move the contents of the vault folder \"%s\" aside and keep the moved files, including config.toml. A new vault will be empty and use default settings. Start Docbank again", err, filepath.Dir(path))
+		return fmt.Errorf("%w; %s", err, newVaultSteps(path))
 	}
 	return err
+}
+
+// Blobs belong to one database, so a new vault cannot start beside old blobs.
+func newVaultSteps(path string) string {
+	return fmt.Sprintf("move the contents of the vault folder \"%s\" aside and keep the moved files, including config.toml. A new vault will be empty and use default settings. Start Docbank again", filepath.Dir(path))
+}
+
+func missingDatabaseError(path, backupPath string) error {
+	return fmt.Errorf(
+		"database is missing while released recovery copy %s remains; refusing to resurrect an old vault without upgrade staging; put the missing database back at \"%s\", replacing any empty file there, with its -wal file if it had one. Start Docbank again. To create a new vault instead, %s",
+		backupPath, path, newVaultSteps(path),
+	)
+}
+
+// Vault setup can create an empty placeholder before recovery runs.
+func missingUpgradeDatabase(info os.FileInfo, err error) bool {
+	return errors.Is(err, os.ErrNotExist) || (err == nil && info.Mode().IsRegular() && info.Size() == 0)
 }
 
 func inspectInterruptedUpgrade(path string) (bool, error) {
@@ -368,10 +448,7 @@ func inspectInterruptedUpgrade(path string) (bool, error) {
 		return true, nil
 	}
 	if newestBackupPath != "" {
-		return false, fmt.Errorf(
-			"database is missing while released recovery copy %s remains; refusing to resurrect an old vault without upgrade staging",
-			newestBackupPath,
-		)
+		return false, missingDatabaseError(path, newestBackupPath)
 	}
 	return false, nil
 }
@@ -395,8 +472,9 @@ func PrepareReleasedSchemaUpgrade(
 }
 
 // PrepareReleasedSchemaUpgradeWith recognizes supported released and nightly storage
-// layouts. Additive updates run SQL on a copy. Other updates rebuild from
-// metadata JSONL. Both preserve the original database as a recovery copy.
+// layouts. Docbank applies additions and rebuilds search indexes on a copy
+// when every step supports it. Otherwise it rebuilds from metadata JSONL.
+// Both paths keep the original database for recovery.
 // v0.9.0 is the sole unversioned released layout. Every later layout
 // carries an explicit schema version and adds a source adapter here only when
 // its physical or logical shape differs from the current schema.
@@ -1706,11 +1784,8 @@ func publishReleasedUpgrade(path, stagePath, backupPath string) error {
 }
 
 func recoverInterruptedUpgrade(ctx context.Context, path string, driver docsqlite.Driver) error {
-	_, pathErr := os.Stat(path)
-	if pathErr == nil {
-		return nil
-	}
-	if !errors.Is(pathErr, os.ErrNotExist) {
+	info, pathErr := os.Stat(path)
+	if !missingUpgradeDatabase(info, pathErr) {
 		return pathErr
 	}
 	type interruptedUpgrade struct {
@@ -1749,6 +1824,9 @@ func recoverInterruptedUpgrade(ctx context.Context, path string, driver docsqlit
 		backupPath := interrupted.backup
 		stagePath := interrupted.stage
 		if err := ValidateUpgradeStage(ctx, stagePath, driver); err != nil {
+			if ctx.Err() != nil {
+				return errors.Join(ctx.Err(), err)
+			}
 			if renameErr := RenameUpgradeFile(backupPath, path); renameErr != nil {
 				return errors.Join(err, renameErr)
 			}
@@ -1766,10 +1844,7 @@ func recoverInterruptedUpgrade(ctx context.Context, path string, driver docsqlit
 		return syncUpgradeDirectory(path)
 	}
 	if newestBackupPath != "" {
-		return fmt.Errorf(
-			"database is missing while released recovery copy %s remains; refusing to resurrect an old vault without upgrade staging",
-			newestBackupPath,
-		)
+		return missingDatabaseError(path, newestBackupPath)
 	}
 	return nil
 }

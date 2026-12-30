@@ -61,11 +61,12 @@ var ErrRenditionRuntimeStale = errors.New("rendition runtime is no longer config
 // RenditionRuntimeRegistry resolves immutable descriptor fingerprints without
 // adding provider enumerations or provider-specific state to SQLite.
 type RenditionRuntimeRegistry struct {
-	mu       sync.RWMutex
-	runtimes map[string]RenditionRuntime
-	ready    chan struct{}
-	sealed   bool
-	others   processingstore.RenditionServers // descriptors of the service this one runs beside
+	ScanReader string // Descriptor fingerprint set at startup for a dedicated PDF reader.
+	mu         sync.RWMutex
+	runtimes   map[string]RenditionRuntime
+	ready      chan struct{}
+	sealed     bool
+	others     processingstore.RenditionServers // descriptors of the service this one runs beside
 }
 
 // NewRenditionRuntimeRegistry returns an empty process-local registry.
@@ -226,7 +227,7 @@ type RenditionMutationGate interface {
 
 type renditionWorkerCatalog interface {
 	ClaimNextRenditionJob(ctx context.Context, owner string, at time.Time, lease time.Duration,
-		servers processingstore.RenditionServers) (
+		servers processingstore.RenditionServers, skipDescriptor string) (
 		processingstore.RenditionJobClaim, bool, error)
 	RenditionJobWorkByClaim(ctx context.Context, claim processingstore.RenditionJobClaim, at time.Time) (
 		processingstore.RenditionJobWork, error)
@@ -265,15 +266,16 @@ type targetedRenditionWorkerCatalog interface {
 
 // RenditionWorkerConfig binds the provider-neutral state machine to one vault.
 type RenditionWorkerConfig struct {
-	Catalog       renditionWorkerCatalog
-	Blobs         renditionBlobWriter
-	Runtime       RenditionRuntime
-	Gate          RenditionMutationGate
-	Owner         string
-	LeaseDuration time.Duration
-	IdleDelay     time.Duration
-	Wake          <-chan struct{}
-	Clock         func() time.Time
+	Catalog        renditionWorkerCatalog
+	Blobs          renditionBlobWriter
+	Runtime        RenditionRuntime
+	Gate           RenditionMutationGate
+	Owner          string
+	SkipDescriptor string
+	LeaseDuration  time.Duration
+	IdleDelay      time.Duration
+	Wake           <-chan struct{}
+	Clock          func() time.Time
 	// Logger receives one warning for each conversion that fails for good.
 	Logger *slog.Logger
 }
@@ -281,16 +283,17 @@ type RenditionWorkerConfig struct {
 // RenditionWorker claims, resumes, validates, stages, and publishes shared
 // rendition builds without exposing provider data through status or logs.
 type RenditionWorker struct {
-	catalog       renditionWorkerCatalog
-	blobs         renditionBlobWriter
-	runtime       RenditionRuntime
-	gate          RenditionMutationGate
-	owner         string
-	leaseDuration time.Duration
-	idleDelay     time.Duration
-	wake          <-chan struct{}
-	clock         func() time.Time
-	logger        *slog.Logger
+	catalog        renditionWorkerCatalog
+	blobs          renditionBlobWriter
+	runtime        RenditionRuntime
+	gate           RenditionMutationGate
+	owner          string
+	skipDescriptor string
+	leaseDuration  time.Duration
+	idleDelay      time.Duration
+	wake           <-chan struct{}
+	clock          func() time.Time
+	logger         *slog.Logger
 }
 
 type renditionWorkerFatalError struct{ cause error }
@@ -346,7 +349,7 @@ func NewRenditionWorker(config RenditionWorkerConfig) (*RenditionWorker, error) 
 	return &RenditionWorker{
 		catalog: config.Catalog, blobs: config.Blobs, runtime: config.Runtime,
 		gate:  config.Gate,
-		owner: config.Owner, leaseDuration: config.LeaseDuration,
+		owner: config.Owner, skipDescriptor: config.SkipDescriptor, leaseDuration: config.LeaseDuration,
 		wake: config.Wake, idleDelay: config.IdleDelay, clock: config.Clock, logger: config.Logger,
 	}, nil
 }
@@ -481,7 +484,7 @@ func (worker *RenditionWorker) runOne(ctx context.Context) (
 		return worker.catalogOnce(ctx, func() error {
 			var claimErr error
 			claim, found, claimErr = worker.catalog.ClaimNextRenditionJob(
-				ctx, worker.owner, now, worker.leaseDuration, worker.servers())
+				ctx, worker.owner, now, worker.leaseDuration, worker.servers(), worker.skipDescriptor)
 			return claimErr
 		})
 	})
@@ -532,7 +535,7 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 
 	var execution RenditionExecution
 	var snapshot document.RenditionExecutionSnapshotV1
-	var egressFence *processingstore.ProviderEgressFence
+	var snapshots []document.RenditionExecutionSnapshotV1
 	var durableResume atomic.Bool
 	// A photo description has no side effects, so asking again is always safe and
 	// an unclear outcome retries instead of waiting for an operator.
@@ -568,16 +571,6 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 			EvidencePolicy: evidencePolicy, RenditionPolicy: renditionPolicy,
 		}
 		durableResume.Store(true)
-		if err := worker.mutate(ctx, func() error {
-			return worker.retryCatalog(ctx, func() error {
-				_, fence, beginErr := worker.catalog.BeginRenditionProviderEgress(
-					ctx, claim, work.Waiter.ID, worker.clock().UTC())
-				egressFence = fence
-				return beginErr
-			})
-		}); err != nil {
-			return true, worker.classifyAuthorityError(ctx, claim, err)
-		}
 	} else {
 		var err error
 		prepareWork := renditionProviderRuntimeWork(work)
@@ -627,16 +620,11 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 		// The sealed canonical copy is the sole authorization used for both
 		// the first provider call and any later durable resume.
 		execution.Authorization = snapshot.Authorization
-		if err := worker.mutate(ctx, func() error {
-			return worker.retryCatalog(ctx, func() error {
-				_, fence, beginErr := worker.catalog.BeginRenditionProviderEgress(
-					ctx, claim, work.Waiter.ID, worker.clock().UTC(), snapshot)
-				egressFence = fence
-				return beginErr
-			})
-		}); err != nil {
-			return true, worker.classifyAuthorityError(ctx, claim, err)
-		}
+		snapshots = append(snapshots, snapshot)
+	}
+	egressFence, err := worker.beginEgress(ctx, claim, work, snapshots...)
+	if err != nil {
+		return true, worker.classifyAuthorityError(ctx, claim, err)
 	}
 	defer egressFence.Close()
 	execution.Provider = renditionProviderWithEgressFence(execution.Provider, egressFence)
@@ -763,6 +751,18 @@ func (worker *RenditionWorker) keepLease(
 		})
 		return leaseErr
 	}
+}
+
+func (worker *RenditionWorker) beginEgress(ctx context.Context, claim processingstore.RenditionJobClaim, work processingstore.RenditionJobWork, snapshots ...document.RenditionExecutionSnapshotV1) (*processingstore.ProviderEgressFence, error) {
+	var fence *processingstore.ProviderEgressFence
+	err := worker.mutate(ctx, func() error {
+		return worker.retryCatalog(ctx, func() error {
+			var beginErr error
+			_, fence, beginErr = worker.catalog.BeginRenditionProviderEgress(ctx, claim, work.Waiter.ID, worker.clock().UTC(), snapshots...)
+			return beginErr
+		})
+	})
+	return fence, err
 }
 
 func (worker *RenditionWorker) mutate(ctx context.Context, operation func() error) error {

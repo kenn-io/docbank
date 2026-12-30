@@ -251,8 +251,18 @@ photo descriptions, PDF text extraction, and conversion-worker jobs run again
 when their claim expires. Docling, Mistral OCR, and scanned-page or image
 reading retry at startup only if the daemon stopped during the call and the
 job has made fewer than three provider attempts. After three attempts or if
-the claim expires while the daemon stays up, an operator must act before
-another upload. At startup, the daemon expires
+the claim expires while the daemon stays up, automatic uploads stop.
+If Docbank can't tell whether the provider accepted an upload and has no
+saved task, only an explicit build request starts another upload: select
+**Extract text** or **Transcribe**, press `b` in the TUI's processing view, or
+run `docbank processing build` on the file with `--profile`,
+`--plan-fingerprint` from `docbank processing plan`, and `--consent`. Every
+run of that command counts, including from a script or agent, and the provider
+may process the file again each time. API clients must set
+`retry_unknown_outcome` to `true`. Consent alone, sent through the API, never
+retries the upload.
+MCP `start_processing` doesn't request retries.
+At startup, the daemon expires
 all leftover leases so these checks run at once. It never queues an audio or
 video job for another upload there. A late or stale worker cannot publish
 over newer authority, and rendition attachment changes publish together with
@@ -272,6 +282,17 @@ the job ends as `failed` with no operator step. Earlier attempts that never
 connected count toward that limit. A scan that outlasts its authorization also
 ends as `failed`. A build that a person asks for, unlike a restart or the
 background scan, reopens a failed scanned PDF job with its attempt count cleared.
+
+Scanned PDF authorization lasts 200 minutes per attempt, allowing ten minutes
+for each of 20 pages. A [dedicated scan reader](../configuration.md#read-scanned-pdfs-with-glm-ocr)
+adds a worker. Turning it on in Settings grants automatic discovery separately
+from the permission to build one file. Revoking permission stops automatic discovery
+and prevents publication of the current scan. The reader can finish sending
+pages from that PDF even if the revocation request times out.
+
+The extra worker skips jobs for the dedicated scan reader so it can describe
+photos even when scans fill the queue. GLM-OCR returns plain
+text instead of JSON. Both paths apply the same escaping and 16 KiB page limit.
 
 A scanned page whose reply was filtered, unusable, or cut off on all three tries
 is recorded as a `page_unreadable` omission, and the other pages are kept. The

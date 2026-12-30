@@ -64,3 +64,33 @@ func TestMediaTranscriptCLIRequiresStableVersionFlags(t *testing.T) {
 		require.Equal(t, exitUsage, exit.code)
 	}
 }
+
+func TestMediaImportTextPreflight(t *testing.T) {
+	t.Setenv("DOCBANK_HOME", t.TempDir())
+	text := writeSourceFile(t, "lease.txt", "\xff")
+	for _, flags := range [][]string{{"--provider", "claude"}, {"--file", text}} {
+		_, err := runCLI(t, append([]string{"media", "import-text", "/scan.pdf"}, flags...)...)
+		require.ErrorContains(t, err, "requires --file and --provider")
+	}
+	_, err := runCLI(t, "media", "import-text", "/scan.pdf", "--file", text, "--provider", "claude")
+	require.ErrorContains(t, err, "UTF-8")
+}
+
+func TestImportedTextWindow(t *testing.T) {
+	setupVaultHome(t)
+	scan := writeSourceFile(t, "scan.pdf", "%PDF-1.4 synthetic scan")
+	text := writeSourceFile(t, "lease.txt", "Pet deposit")
+	_, err := runCLI(t, "add", scan, "--dest", "/")
+	require.NoError(t, err)
+	out, err := runCLI(t, "media", "import-text", "/scan.pdf", "--file", text, "--provider", "claude")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "attachment_id")
+	require.Contains(t, out, "version_id")
+	window, err := runCLI(t, "rendition", "window", "/scan.pdf")
+	require.NoError(t, err)
+	require.Contains(t, window, `profile: "supplied.text"`)
+	require.Contains(t, window, "Pet deposit")
+	pinned, err := runCLI(t, "rendition", "window", "/scan.pdf", "--profile", "supplied.text")
+	require.NoError(t, err)
+	require.Equal(t, window, pinned)
+}

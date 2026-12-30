@@ -76,7 +76,7 @@ later are within the
   [Check which package rows survived a stopped import](usage/importing.md#check-which-package-rows-survived-a-stopped-import)).
 - Run local image OCR on PNG, JPEG, and WebP images on smaller GPUs, Apple
   Silicon, or CPUs through `llama.cpp` with `glmocr.LlamaClient` (see
-  [Run GLM-OCR with llama.cpp](document-understanding.md#run-glm-ocr-with-llamacpp)),
+  [Run GLM-OCR with llama.cpp](https://github.com/kenn-io/docbank/blob/v0.22.0/docs/document-understanding.md#run-glm-ocr-with-llamacpp)),
   and build `deploy/glmocr` on `amd64` Linux hosts.
 - Mask individual words in native PDF redaction on Docbank-rendered email PDFs
   that contain bulleted lists or attachment inventories.

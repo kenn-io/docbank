@@ -37,6 +37,7 @@ import (
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/document/pdftext"
 	"go.kenn.io/docbank/document/upload"
+	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/corestore"
@@ -316,7 +317,7 @@ type WatchEmbeddingConsentPlan struct {
 	Scope       string
 }
 
-type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait bool }
+type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait, retryUnknown bool }
 
 type pdfPasswordKey struct{}
 type officeExternalReferencesKey struct{}
@@ -327,6 +328,8 @@ type StartRequest struct {
 	PlanFingerprint string
 	Consent         bool
 	PDFPassword     string `json:"-"`
+	// RetryUnknownOutcome marks a person asking to upload again.
+	RetryUnknownOutcome bool
 
 	AllowOfficeExternalReferences bool
 }
@@ -1124,6 +1127,7 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 				ContentVersionID: version.ID})
 		}
 	}
+	request.runOptions.retryUnknown = request.RetryUnknownOutcome
 	if profile.portable.Rendition != nil && !request.runOptions.directOnly {
 		var renditionRun renditionRun
 		renditionRun, err = service.runRendition(ctx, node, version, request.Selector.Profile, profile, principal, scope, prepared, renditionProgress, request.runOptions)
@@ -1411,15 +1415,14 @@ func (service *Service) profileConsentRequests(profile configuredProfile) []proc
 }
 
 func (service *Service) grantProfileConsent(ctx context.Context, profile configuredProfile, expiresAt *time.Time) error {
-	return service.gate.MutateContext(ctx, func() error {
-		return service.grantProfileConsentUngated(ctx, profile, expiresAt)
-	})
+	return service.grantConsentRequests(ctx, service.profileConsentRequests(profile), expiresAt)
 }
 
-func (service *Service) grantProfileConsentUngated(ctx context.Context, profile configuredProfile, expiresAt *time.Time) error {
-	grants := service.profileConsentGrants(profile, expiresAt)
-	_, err := service.catalog.GrantConsentSet(ctx, grants)
-	return err
+func (service *Service) grantConsentRequests(ctx context.Context, requests []processingstore.ProviderOperationAuthorizationRequest, expiresAt *time.Time) error {
+	return service.gate.MutateContext(ctx, func() error {
+		_, err := service.catalog.GrantConsentSet(ctx, processingConsentGrants(requests, expiresAt))
+		return err
+	})
 }
 
 func (service *Service) profileConsentGrants(profile configuredProfile, expiresAt *time.Time) []processingstore.ProcessingConsentGrantRequest {
@@ -1486,7 +1489,7 @@ func (service *Service) runRendition(ctx context.Context, node corestore.Node, v
 			InputClasses:            []string{string(profileRenditionInput(profile))},
 			RetainedArtifactClasses: retainedRenditionClasses(profile.portable)}, inputBinding,
 		// Explicit setup requests retries; a single build sets no run options.
-		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || options == (processingRunOptions{}) || options.retryUnavailable, prepared)
+		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || options == (processingRunOptions{}) || options.retryUnavailable || options.retryUnknown, options.retryUnknown, prepared)
 	if err != nil {
 		return renditionRun{}, err
 	}
@@ -1511,7 +1514,7 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 		return service.renditionResult(ctx, waiterID)
 	}
 	worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: service.catalog, Blobs: service.blobs,
-		Runtime: service.renditions, Gate: service.gate, Owner: "embedded-rendition-worker", Logger: service.logger,
+		Runtime: service.renditions, Gate: service.gate, Owner: "embedded-rendition-worker-" + uuid.New().String(), Logger: service.logger,
 		LeaseDuration: 5 * time.Minute, IdleDelay: time.Millisecond, Clock: service.clock})
 	if err != nil {
 		return renditionRun{}, err
@@ -3000,7 +3003,11 @@ func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *
 func (execution *providerExecution) openAuthorization(clock func() time.Time) {
 	authorizedAt := clock().UTC()
 	execution.Authorization.AuthorizedAt = authorizedAt.Format(timestampForm)
-	execution.Authorization.ExpiresAt = authorizedAt.Add(10 * time.Minute).Format(timestampForm)
+	lifetime := 10 * time.Minute
+	if execution.Authorization.ProviderID == document.PDFPagesProviderID {
+		lifetime = vision.PDFPageLimit * vision.MaxRequestTimeout
+	}
+	execution.Authorization.ExpiresAt = authorizedAt.Add(lifetime).Format(timestampForm)
 }
 
 // newProviderExecution holds what every input kind's execution shares: the

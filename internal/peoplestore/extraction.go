@@ -478,6 +478,10 @@ func (s *People) RecordExtraction(ctx context.Context, result ExtractionResult) 
 				return FinishTextExtractionTx(ctx, tx, result.BlobHash)
 			}
 		}
+		// Successful plain-text publication clears the legacy index and returns above.
+		if err := s.ReplaceContentFTSTx(ctx, tx, result); err != nil {
+			return err
+		}
 		if storedText != (sql.NullString{String: result.Text, Valid: result.Status == processingstore.ExtractionOK}) {
 			if err := corestore.RecordProcessedTx(ctx, tx, "", result.BlobHash); err != nil {
 				return err
@@ -514,13 +518,6 @@ func (s *People) StoreExtractionTx(ctx context.Context, tx *sql.Tx, result Extra
 			  text=excluded.text,
 			  extracted_at=excluded.extracted_at`+projectionUpdate, args...); err != nil {
 		return fmt.Errorf("recording text extraction: %w", err)
-	}
-	// FTS5 is a SQLite projection. PostgreSQL retains the same text and
-	// rendition authority; its ranked search is qualified separately.
-	if s.PostgresSchema == "" {
-		if err := replaceContentFTSTx(ctx, tx, result.BlobHash, result.Extractor, text); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -593,13 +590,14 @@ func ExtractionResultSuppressedTx(ctx context.Context, tx corestore.MetadataQuer
 	return suppressed, nil
 }
 
-func replaceContentFTSTx(
-	ctx context.Context, tx *sql.Tx, blobHash, extractor string, text any,
-) error {
+func (s *People) ReplaceContentFTSTx(ctx context.Context, tx *sql.Tx, result ExtractionResult) error {
+	if s.PostgresSchema != "" {
+		return nil
+	}
 	var rowID int64
 	if err := tx.QueryRowContext(ctx,
 		`SELECT rowid FROM extracted_text WHERE blob_hash = $1 AND extractor = $2`,
-		blobHash, extractor,
+		result.BlobHash, result.Extractor,
 	).Scan(&rowID); err != nil {
 		return fmt.Errorf("resolving extracted-text row: %w", err)
 	}
@@ -608,12 +606,12 @@ func replaceContentFTSTx(
 	); err != nil {
 		return fmt.Errorf("removing prior content search row: %w", err)
 	}
-	if text == nil {
+	if result.Status != processingstore.ExtractionOK {
 		return nil
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO content_index(row_id,blob_hash,extractor,text) VALUES($1,$2,$3,$4)`,
-		rowID, blobHash, extractor, text,
+		rowID, result.BlobHash, result.Extractor, result.Text,
 	); err != nil {
 		return fmt.Errorf("indexing extracted text: %w", err)
 	}

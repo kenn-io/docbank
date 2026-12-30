@@ -353,6 +353,70 @@ func newLocalTextBackfillFixture(tb testing.TB, renderer document.RenditionProvi
 	return fixture, &LocalTextSetup{Service: service, Selected: "pdf"}
 }
 
+func TestSavedRecipeBackfillRetriesHelperWhileProcessingFiles(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		renderer := newWorkerProvider(t)
+		fixture, setup := newLocalTextBackfillFixture(t, renderer)
+		storeFile(t, fixture.catalog, fixture.blobs, "backfill.pdf", mediatest.PDF(), "application/pdf")
+		var startups atomic.Int64
+		release := make(chan struct{})
+		setup.Startup = func(ctx context.Context, _ bool, _ string) error {
+			if startups.Add(1) == 1 {
+				select {
+				case <-release:
+					return errors.New("helper needs replacement")
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return nil
+		}
+		ctx := t.Context()
+		supervisor := jobs.New(ctx, slog.New(slog.DiscardHandler))
+		defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(ctx))) }()
+		require.NoError(t, supervisor.StartWorker("model:local-text", setup.StartWhenConsented))
+		synctest.Wait()
+		require.Equal(t, int64(1), startups.Load())
+		require.NoError(t, supervisor.StartWorker("embed:local-text", func(ctx context.Context) error {
+			return setup.Backfill(ctx, nil)
+		}))
+		synctest.Wait()
+		require.Equal(t, int64(1), startups.Load())
+		require.Equal(t, 1, renderer.calls, "backfill must render the PDF while helper startup is blocked")
+		close(release)
+		synctest.Wait()
+		require.True(t, setup.SavedStartupFailed())
+		time.Sleep(time.Minute - time.Second)
+		synctest.Wait()
+		require.Equal(t, int64(1), startups.Load())
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.Equal(t, int64(2), startups.Load(), "retry even without a catalog write")
+		require.False(t, setup.SavedStartupFailed())
+	})
+}
+
+func TestSavedRecipeClearsStartupFailureAfterConsentWithdrawal(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+		setup.Startup = func(context.Context, bool, string) error {
+			return errors.New("helper needs replacement")
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- setup.StartWhenConsented(ctx) }()
+		defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
+		synctest.Wait()
+		require.True(t, setup.SavedStartupFailed())
+		mustServiceRevoke(t, setup.Service)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		require.False(t, setup.SavedStartupFailed())
+	})
+}
+
 func TestLocalTextBackfillAfterConsentRenewal(t *testing.T) {
 	t.Parallel()
 	for fail, name := range map[bool]string{false: "helper starts", true: "helper fails to start"} {

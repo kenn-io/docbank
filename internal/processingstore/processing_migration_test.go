@@ -294,6 +294,15 @@ func TestMigrateLegacyPlainTextRejectsCorruptStagedProjection(t *testing.T) {
 	assert.Zero(t, renditionHeads)
 }
 
+func rejectLegacyIndexWrites(t *testing.T, s *store.Store) {
+	t.Helper()
+	storetest.MustExec(t, s.DB, `
+		CREATE TRIGGER reject_legacy_index BEFORE INSERT ON content_index BEGIN
+			SELECT RAISE(ABORT, 'unexpected legacy index write');
+		END
+	`)
+}
+
 // Mutation caught: recording a queued repair only in the fenced legacy cache
 // leaves successful fresh work non-serving until the store is reopened.
 func TestPostCutoverExtractionPublishesRenditionAuthority(t *testing.T) {
@@ -307,6 +316,7 @@ func TestPostCutoverExtractionPublishesRenditionAuthority(t *testing.T) {
 	require.NoError(t, err)
 	_, cursor, err := s.VaultChanges(t.Context(), "", 500)
 	require.NoError(t, err)
+	rejectLegacyIndexWrites(t, s)
 	require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 		BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
 		Status: processingstore.ExtractionOK, Text: "repaired-legacy-authority",
@@ -706,6 +716,7 @@ func TestFirstExtractionPublicationPreservesSearch(t *testing.T) {
 	s := storetest.New(t)
 	storetest.MustFile(t, s, s.RootID(), "older.txt", storetest.FakeHash("71"), 32, "text/plain")
 	storetest.SeedCachedPlainText(t, s, storetest.FakeHash("71"), "orchard")
+	rejectLegacyIndexWrites(t, s)
 	storetest.SeedLegacyMigrationRow(t, s, "new.txt", "72", peoplestore.ExtractionResult{
 		Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "meadow",
 	})
@@ -714,6 +725,10 @@ func TestFirstExtractionPublicationPreservesSearch(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
 	assert.Equal(t, "/older.txt", hits[0].Path)
+	hits, _, err = s.SearchPage(t.Context(), "meadow", 20)
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	assert.Equal(t, "/new.txt", hits[0].Path)
 }
 
 func TestFirstExtractionPublicationRetriesEarlierFailures(t *testing.T) {

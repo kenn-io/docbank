@@ -292,6 +292,29 @@ Run `processing build` again to retry a failed scanned PDF, for example after yo
 fix a rejected token. Restarts and the background scan leave it failed, because
 reading it again can bill you again.
 
+### Supply text for a scan or photo
+
+If another tool has already read a PDF or image in the vault, save its text
+as UTF-8 and name the tool when you import it. You don't need to set up a reader.
+
+Not in the latest release yet
+
+```sh
+docbank media import-text /Leases/scan.pdf --file lease.txt --provider claude
+```
+
+Use up to 1,024 lowercase ASCII letters, digits, periods, underscores, or
+hyphens for the name. The file must contain nonblank text, with no NUL bytes,
+and fit in 1,000,000 bytes. Long runs of backticks or many characters that
+need JSON escaping can exceed the stored text limits even in a smaller file.
+
+Search now finds the current version by phrases such as `pet deposit`.
+Importing again replaces that version's supplied text, even if you name a
+different tool. Search still includes text Docbank read itself. The **Text**
+tab shows the supplied text and the name you gave it.
+
+### Process a supplied recording
+
 For supplied recordings, `media submit` stores the original bytes and caller
 occurrence before processing starts. Get the recording's node ID with
 `docbank document versions show <content-version-id>`, using the
@@ -999,6 +1022,10 @@ scanned pages among the first 20 pages of PDFs, including existing
 PDFs in the vault. This sends those pages as images to the reader and requires
 consent separate from photo descriptions.
 
+You can [use GLM-OCR locally](../configuration.md#read-scanned-pdfs-with-glm-ocr)
+and keep your photo reader. GLM-OCR returns plain text. Each scan has
+up to 200 minutes per attempt.
+
 Docbank skips a scanned page if the reader filters it, answers outside the
 requested format or with more than 16 KiB, or cuts its answer off on all three
 tries. The other pages become searchable. Running `processing build` again reads
@@ -1061,9 +1088,14 @@ restart Docbank. Raising `max_transcript_chars` also
 
 The failure names a rejected API key, a file type the provider doesn't accept,
 or text longer than the profile's `max_document_chars` (audio and video must
-also fit `max_transcript_chars`). Text search setup finishes without a file that fails and lists it. If Docbank can't finish a
-conversion, because the result never arrived or couldn't be saved, it won't
-send that file again. Check the daemon log, then add a re-exported copy.
+also fit `max_transcript_chars`). Text search setup skips files it couldn't convert and lists them.
+If Docbank couldn't finish a conversion, because the result never arrived or
+couldn't be saved, running setup again won't resend the file. Check the daemon
+log, then select **Extract text** or **Transcribe** on it, press `b` in the
+TUI's processing view, or run `docbank processing build` on this file with
+`--profile`, `--plan-fingerprint` from `docbank processing plan`, and
+`--consent`. Docbank uploads the file again only if it has no saved provider
+task, and the provider may then process it twice. If it still isn't converted, add a re-exported copy.
 A rejected API key stops setup instead: correct the key, restart
 Docbank, and run setup again. An unreadable PDF passwords file also stops it.
 
@@ -1375,8 +1407,9 @@ families, and they do not promise a successful
 
 ### Read and continue a text window
 
-`rendition window` reads the current version and picks the one active rendition
-with readable text. If several renditions have text, it lists their names and
+`rendition window` reads the current version. It prefers text you imported for
+a scan or photo. You can also select it with `--profile supplied.text`.
+Without an import, if several renditions have text, it lists their names and
 exits with a usage error; pass `--profile` to choose one. When a profile was
 removed or edited, Docbank identifies its retained rendition by fingerprint, and
 you can pass the listed `--attachment` to select it. Passing `--version` pins

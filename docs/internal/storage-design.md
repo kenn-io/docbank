@@ -187,11 +187,12 @@ Cancellation and failure remove documents without receipts, except those whose
 content was replaced.
 
 Local filesystem imports prepare up to 32 files concurrently through
-the same durable writer. All preparations in a group finish before metadata
-transactions run in input order. Successful preparations share verified creation
-receipts for matching hashes, so an earlier duplicate can restore missing catalog
-authority even when a later input published the bytes first. Failed preparations
-cannot supply these receipts. Directory creation and traversal errors finish
+the same durable writer. After all preparations finish, one transaction
+saves metadata for the prepared files in input order. Successful preparations
+share verified creation receipts for matching hashes, so an earlier duplicate
+can restore missing catalog authority even when a later input published the
+bytes first. Failed preparations cannot supply these receipts.
+Directory creation and traversal errors finish
 earlier pending files first, preserving name conflicts and report order.
 Replacement imports observe each target before reading its source and keep that
 revision as the commit precondition. Before observing a repeated normalized
@@ -261,8 +262,11 @@ after a match. It still examines same-content candidates as their count grows.
 When no origin matches, the next free name in the numeric suffix family receives
 the new node; existing content is preserved.
 
-Each successful file gets its own metadata transaction. Source errors are
-collected and the batch continues, so rerunning after permissions or mount
+If a file fails during the transaction, the importer rolls back the group and
+retries each file separately. If the commit outcome is unknown, the importer
+stops without retrying. Cancellation stops further writes, but a commit already
+in progress can finish.
+The importer collects source errors and continues, so rerunning after permissions or mount
 problems converges without discarding prior progress. The destination directory
 is ID-based once resolved so a concurrent move cannot cause later files to
 recreate an old path.

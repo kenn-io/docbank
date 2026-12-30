@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -99,7 +100,7 @@ func CharacterLimitMessage(characters, limit int) string {
 func (s LocalTextSkipped) Reason() string {
 	switch s.Code {
 	case "operator_required":
-		return "Docbank couldn't finish converting this file and won't send it again; check the daemon log, then add a re-exported copy to convert it"
+		return "Docbank couldn't finish converting this file; to try again, run `docbank processing build` on it with `--profile`, `--plan-fingerprint` from `docbank processing plan`, and `--consent`; the provider may process it twice; if it still isn't converted, check the daemon log and add a re-exported copy"
 	case "provider_task_failed":
 		return "the worker couldn't process this file; check the worker's backend key and make sure Docling is running; if you change the key, restart the worker with the same job storage directory; then run setup again"
 	case "document_chars_exceeded":
@@ -188,7 +189,8 @@ type LocalTextSetup struct {
 	watches map[string]config.WatchConfig
 	// skippedStartup holds InitializeInherited's managed argument while the
 	// helper still waits for consent.
-	skippedStartup *bool
+	skippedStartup     *bool
+	savedStartupFailed atomic.Bool
 }
 
 func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalTextPlan, *Service, error) {
@@ -830,6 +832,44 @@ func (setup *LocalTextSetup) startupEligible(ctx context.Context, managed bool) 
 	return eligible, err
 }
 
+// SavedStartupFailed stays true until the saved recipe's helper starts successfully
+// or its consent is withdrawn.
+func (setup *LocalTextSetup) SavedStartupFailed() bool {
+	return setup.savedStartupFailed.Load()
+}
+
+// StartWhenConsented starts the saved recipe's helper independently of text extraction.
+func (setup *LocalTextSetup) StartWhenConsented(ctx context.Context) error {
+	for {
+		active, err := setup.Service.ProfileConsentActive(ctx, setup.Selected)
+		if err == nil && active {
+			jobs.ReportBusy(ctx, true)
+			err = setup.inheritedStartup(ctx, true)
+			setup.savedStartupFailed.Store(err != nil)
+			if err == nil {
+				jobs.ReportError(ctx, nil)
+				return nil
+			}
+			jobs.ReportErrorSummary(ctx, err, (&LocalTextStartupError{Cause: err}).Summary())
+		} else {
+			setup.reportStartupSkipped(ctx, err)
+		}
+		jobs.ReportBusy(ctx, false)
+		jobs.ReportRetryPending(ctx, err != nil)
+		if err := jobs.Idle(ctx, time.Minute, false); err != nil {
+			return err
+		}
+	}
+}
+
+// A failed consent check keeps the last startup result.
+func (setup *LocalTextSetup) reportStartupSkipped(ctx context.Context, err error) {
+	if err == nil {
+		setup.savedStartupFailed.Store(false)
+	}
+	jobs.ReportError(ctx, err)
+}
+
 // Recheck consent before each retry of a skipped model start.
 func (setup *LocalTextSetup) startedTargets(ctx context.Context, after string, limit int) ([]processingstore.DocumentSummary, error) {
 	for setup.skippedStartup != nil {
@@ -880,7 +920,7 @@ func (setup *LocalTextSetup) InitializeInherited(ctx context.Context, managed bo
 				if err != nil || !consented {
 					return err
 				}
-				err = setup.Service.grantProfileConsentUngated(ctx, setup.Service.profiles[setup.Selected], expiresAt)
+				_, err = setup.Service.catalog.GrantConsentSet(ctx, setup.Service.profileConsentGrants(setup.Service.profiles[setup.Selected], expiresAt))
 				active = err == nil
 			} else if setup.Previous != nil {
 				old := setup.Previous
@@ -917,7 +957,11 @@ func (s *Service) ProfileConsentActive(ctx context.Context, name string) (bool, 
 	if !ok {
 		return false, nil
 	}
-	for _, request := range s.profileConsentRequests(profile) {
+	return s.consentRequestsActive(ctx, s.profileConsentRequests(profile))
+}
+
+func (s *Service) consentRequestsActive(ctx context.Context, requests []processingstore.ProviderOperationAuthorizationRequest) (bool, error) {
+	for _, request := range requests {
 		_, err := s.catalog.AuthorizeProviderOperation(ctx, request)
 		state, err := processingConsentState(err)
 		if err != nil {

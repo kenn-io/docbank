@@ -24,10 +24,10 @@
 >
   {#if retrying || state === "failed"}
     {#if state === "failed"}
-      <span class="message" data-kit-tone="danger"
-        >Docbank couldn't reconnect the upload channel. Run `docbank web` again if reconnecting
-        fails.</span
-      >
+      <span class="message" data-kit-tone="danger">
+        Docbank couldn't reconnect the upload channel. Run `docbank web` again if reconnecting
+        fails.
+      </span>
     {/if}
     <!-- Keep the same button across retries to preserve keyboard focus. -->
     <Button

@@ -131,6 +131,7 @@ type StartProcessingRequest struct {
 	PlanFingerprint               string             `json:"plan_fingerprint" pattern:"^[0-9a-f]{64}$"`
 	Consent                       bool               `json:"consent"`
 	PDFPassword                   string             `json:"pdf_password,omitempty" maxLength:"1024"`
+	RetryUnknownOutcome           bool               `json:"retry_unknown_outcome,omitzero" doc:"A person asks to upload again if an earlier upload's outcome is unknown. The provider may process the file twice."`
 }
 
 type ProcessingConsentGrantRequest struct {

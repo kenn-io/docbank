@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
@@ -396,13 +395,7 @@ func writeSearchReport(cmd *cobra.Command, rep api.SearchReport, tagName, underP
 		}
 		return nil
 	}
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "SELECTOR\tMATCH\tPATH")
-	for _, h := range rep.Hits {
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n",
-			formatNodeSelector(h.Node.ID), h.Match, displayName(h.Path))
-	}
-	if err := w.Flush(); err != nil {
+	if err := termtext.WriteTable(cmd.OutOrStdout(), searchHitRows(rep.Hits)); err != nil {
 		return fmt.Errorf("writing search results: %w", err)
 	}
 	if rep.Truncated {
@@ -419,6 +412,14 @@ func writeSearchReport(cmd *cobra.Command, rep api.SearchReport, tagName, underP
 			rep.Limit, noun, rep.Limit, advice)
 	}
 	return nil
+}
+
+func searchHitRows(hits []api.SearchHit) [][]string {
+	rows := [][]string{{"SELECTOR", "MATCH", "PATH"}}
+	for _, hit := range hits {
+		rows = append(rows, []string{formatNodeSelector(hit.Node.ID), hit.Match, displayName(hit.Path)})
+	}
+	return rows
 }
 
 func documentSearchFlagsChanged(cmd *cobra.Command) bool {
@@ -500,12 +501,11 @@ func writeSimilarSearchReport(cmd *cobra.Command, report api.DocumentSimilarRepo
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "no similar documents among the selected document versions")
 		return nil
 	}
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "RANK\tSCORE\tSELECTOR\tVERSION\tDUPLICATES\tPATH")
+	rows := [][]string{{"RANK", "SCORE", "SELECTOR", "VERSION", "DUPLICATES", "PATH"}}
 	for _, result := range report.Results {
-		_, _ = fmt.Fprintf(w, "%d\t%.6g\tid:%d\t%s\t%d\t%s\n", result.Rank, result.Score, result.NodeID, result.ContentVersionID, result.DuplicateCount, displayName(result.Path))
+		rows = append(rows, []string{strconv.Itoa(result.Rank), fmt.Sprintf("%.6g", result.Score), formatNodeSelector(result.NodeID), result.ContentVersionID, strconv.Itoa(result.DuplicateCount), displayName(result.Path)})
 	}
-	if err := w.Flush(); err != nil {
+	if err := termtext.WriteTable(cmd.OutOrStdout(), rows); err != nil {
 		return fmt.Errorf("writing similar results: %w", err)
 	}
 	if report.Truncated {
@@ -748,12 +748,7 @@ func writeFolderSearchHits(cmd *cobra.Command, folders []api.SearchHit, separate
 	if separate {
 		_, _ = fmt.Fprintln(cmd.OutOrStdout())
 	}
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "SELECTOR\tMATCH\tPATH")
-	for _, hit := range folders {
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n", formatNodeSelector(hit.Node.ID), hit.Match, displayName(hit.Path))
-	}
-	if err := w.Flush(); err != nil {
+	if err := termtext.WriteTable(cmd.OutOrStdout(), searchHitRows(folders)); err != nil {
 		return fmt.Errorf("writing folder search results: %w", err)
 	}
 	return nil

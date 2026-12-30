@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"path/filepath"
+
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/photostore"
 )
@@ -65,4 +68,56 @@ func (s *Store) IngestFileExactPlanned(
 		photostore.IngestFileOptions{Exact: true, DirectoryPlan: &plan}, physical...,
 	)
 	return receipt.Node, resolution, err
+}
+
+type PreparedIngestFile struct {
+	ParentID                              int64
+	DirectoryPlan                         *photostore.IngestDirectoryPlan
+	Replacement                           *corestore.Node // nil for an ordinary add; ID zero requires an absent target.
+	BlobHash                              string
+	Size                                  int64
+	MimeType, OriginalPath, OriginalMtime string
+	Physical                              corestore.BlobPhysical
+}
+
+type IngestedFile struct {
+	Added      bool
+	Resolution photostore.IngestDirectoryResolution
+}
+
+// IngestFiles records the prepared files in order and returns results only after commit.
+func (s *Store) IngestFiles(ctx context.Context, run photostore.IngestRun, files []PreparedIngestFile) ([]IngestedFile, error) {
+	if err := photostore.RequireOperationalIngestRun(run); err != nil {
+		return nil, err
+	}
+	for _, file := range files {
+		if file.DirectoryPlan != nil && run.InitialLabel == nil {
+			return nil, errors.New("planned filesystem ingest requires an initial label")
+		}
+	}
+	results := make([]IngestedFile, len(files))
+	err := s.WithIngestTx(ctx, run, func(tx *sql.Tx) error {
+		for i, file := range files {
+			var err error
+			observed := file.Replacement
+			if observed != nil && observed.ID != 0 {
+				_, results[i].Added, err = s.ReplaceContentForIngestTx(ctx, tx, run, observed.ID, observed.Revision,
+					file.BlobHash, file.Size, file.MimeType, file.OriginalPath, file.OriginalMtime, file.Physical)
+			} else {
+				options := photostore.IngestFileOptions{
+					Exact: observed != nil, ObserveMembership: observed == nil, DirectoryPlan: file.DirectoryPlan,
+				}
+				_, results[i].Added, results[i].Resolution, err = s.IngestFileTx(ctx, tx, run, file.ParentID,
+					filepath.Base(file.OriginalPath), file.BlobHash, file.Size, file.MimeType, file.OriginalPath, file.OriginalMtime, options, file.Physical)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return results, nil
 }

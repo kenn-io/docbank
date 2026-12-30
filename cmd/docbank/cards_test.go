@@ -311,6 +311,15 @@ func TestCardsMatchCLI(t *testing.T) {
 }
 
 func TestCardsApproveRebind(t *testing.T) {
+	t.Run("quote only in PDF text", func(t *testing.T) {
+		c, before := setupApprovalCard(t, "test")
+		_, old := readApprovalCard(t, c, before)
+		text := writeSourceFile(t, "scan.txt", "other wording")
+		mustCLI(t, "media", "import-text", "/source.pdf", "--file", text, "--provider", "reader")
+		mustCLI(t, "cards", "approve", "/answer-cards/card.md", "--rebind", "--yes")
+		_, card := readApprovalCard(t, c, daemonservertest.ResolveNode(t, c, "/answer-cards/card.md"))
+		require.Equal(t, old.Citations[0].RenditionAttachmentID, card.Citations[0].RenditionAttachmentID)
+	})
 	t.Run("current rendition after prune", func(t *testing.T) {
 		c, before := setupApprovalCard(t, "test", "雪 prefix test suffix")
 		_, old := readApprovalCard(t, c, before)

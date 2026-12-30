@@ -206,7 +206,7 @@ func TestEmailDocumentsRealCSVProviderSearchAndConsent(t *testing.T) {
 			require.ErrorIs(t, err, peoplestore.ErrInvalidEmailDocumentRequest)
 		})
 	}
-	_, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "email-probe", time.Now(), time.Minute, nil)
+	_, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "email-probe", time.Now(), time.Minute, nil, "")
 	require.NoError(t, err)
 	require.False(t, queued, "invalid metadata must not leave queued work")
 	job, err := service.EnqueueEmailDocumentProcessing(t.Context(), request)

@@ -40,7 +40,7 @@ function open() {
   const onchange = vi.fn();
   const onclose = vi.fn();
   const onrun = vi.fn();
-  const oncancel = vi.fn();
+  const ondiscard = vi.fn();
   const view = render(QueryBar, {
     session: "session",
     query,
@@ -50,21 +50,26 @@ function open() {
     onsort: vi.fn(),
     onrun,
     onclose,
-    oncancel,
+    changed: true,
+    ondiscard,
     onsave: vi.fn(),
     onauthfailure: vi.fn(),
   });
-  return { ...view, onchange, onrun, onclose, oncancel };
+  return { ...view, onchange, onrun, onclose, ondiscard };
 }
 
-it("offers advanced search in a modal and calls oncancel when Cancel is clicked", async () => {
+it("closes on Cancel as Escape does, and drops the query only on Discard", async () => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(response());
-  const { oncancel } = open();
+  const { onclose, ondiscard } = open();
   expect(screen.getByRole("dialog", { name: "Filters and sort" })).toBeTruthy();
   expect((screen.getByLabelText("Query syntax") as HTMLTextAreaElement).value).toBe(query.text);
   expect(screen.getByRole("combobox", { name: "Sort by: Size" })).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(oncancel).toHaveBeenCalledOnce();
+  await fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  expect(onclose).toHaveBeenCalledTimes(2);
+  expect(ondiscard).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+  expect(ondiscard).toHaveBeenCalledOnce();
 });
 
 it("preserves independent facets and sort while editing the entire expression", async () => {

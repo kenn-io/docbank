@@ -854,6 +854,7 @@ func inspectXML(
 			}
 			if links != nil {
 				if depth == 0 {
+					inherited.sheetData = container.declaredTypes.sheetData(name, value.Name)
 					relationships = path.Base(path.Dir(name)) == "_rels" && strings.HasSuffix(name, ".rels") &&
 						value.Name == (xml.Name{Space: packageRelationships, Local: "Relationships"})
 				}
@@ -1073,7 +1074,7 @@ func inspectXMLAttributes(element xml.StartElement, scope xmlScope, container *z
 					return xmlScope{}, true, nil
 				}
 			}
-		case nonLocatorXMLAttribute(attribute), container != nil && container.links != nil && officeMetadata(part, element.Name, attribute.Name):
+		case nonLocatorXMLAttribute(attribute), container != nil && container.links != nil && officeMetadata(part, scope.sheetData, element.Name, attribute.Name):
 		default:
 			if isExternalXMLURI(value, scope.url, scope.home) {
 				return xmlScope{}, true, nil
@@ -1086,8 +1087,9 @@ func inspectXMLAttributes(element xml.StartElement, scope xmlScope, container *z
 // xmlScope is where references in one element resolve from: the archive
 // directory that containment is measured against, and any xml:base in effect.
 type xmlScope struct {
-	url  *url.URL
-	home string
+	url       *url.URL
+	home      string
+	sheetData bool
 }
 
 // resolveArchiveDir moves an archive directory by a base reference. A rooted

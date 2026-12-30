@@ -281,13 +281,16 @@ For an additive SQLite version bump, set `inPlace` on the previous entry in
 list `ADD COLUMN` statements and drop changed triggers or indexes with
 `IF EXISTS` so the schema can recreate them. Append embedding columns last:
 the layout check compares their order.
+A step may also rebuild a search index from text already in the database.
+Create and fill the new table in the step itself so later changes to
+`schema.sql` cannot change the layout the step writes to.
 
 Keep entries in ascending version order. Docbank runs all applicable statements
 on a copy before applying `schema.sql` once. Each statement must work on every
 older layout taking that path. If a statement needs a table that an earlier
 step only adds through `schema.sql`, reset that earlier entry to `nil`.
 Leave `inPlace` nil for changes that convert or
-remove data. A nil entry forces a JSONL rebuild from that version and all
+remove source data. A nil entry forces a JSONL rebuild from that version and all
 earlier versions.
 
 Every `vaultrecord.CurrentStorageSchemaVersion` needs a record. Its layout hash
@@ -3000,15 +3003,17 @@ The GHCR package must be public so fork pull requests can reuse the image.
 Go jobs restore build and module caches through `.github/actions/go-cache-restore`
 by group: Linux CGO, Linux pure-Go, Linux with the race detector (PostgreSQL jobs), macOS, lint (with the golangci-lint analysis
 cache), and each Windows architecture. Only `main` pushes save, once per group
-per day, from the job that builds the most of that group; pull requests restore
+per day (the lint group: per hour), from the job that builds the most of that group; pull requests restore
 without saving so they cannot evict `main`'s caches from the repository quota.
-Before each daily save, the owning job retains the build and analysis action
-records it used and their referenced outputs, including executable directories.
+Before each save, the owning job retains the build action records it used and
+their referenced outputs, including executable directories. It does not trim the
+golangci-lint cache: a run without changes reads only part of the results that the
+next change needs, and golangci-lint deletes results unused for five days itself.
 Trimming reads Go's v1 action records and rejects unknown record formats.
 The job rebuilds the module cache from restored downloads through a local file
 proxy, dropping stale versions while retaining the current `go.mod` graph,
 modules and tools requested by the job, checksum-database records, and the configured proxy fallback.
-An exact daily cache hit skips this preparation and trimming. Trimming first appears at the next new daily key.
+An exact cache hit skips this preparation and trimming. Trimming first appears at the next new key.
 
 Owner saves keep the `GOMODCACHE` archive path and remove expanded module
 sources with `go clean -modcache`, preserving the `cache` subtree.

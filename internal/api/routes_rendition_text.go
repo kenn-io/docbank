@@ -74,6 +74,7 @@ type renditionTextArtifact struct {
 }
 
 type renditionTextReceipt struct {
+	SuppliedBy       string                 `json:"supplied_by,omitempty"`
 	State            string                 `json:"state" enum:"ready,verified_empty,failed,unprocessed,unconfigured,profile_required,historical_unavailable"`
 	Source           renditionTextSource    `json:"source"`
 	Profile          renditionTextProfile   `json:"profile"`
@@ -258,7 +259,21 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		return renditionTextReceipt{}, err
 	}
 	var selection collectionProfileSelection
-	var scanned string
+	var scanned, suppliedFingerprint string
+	var supplied bool
+	if d.Processing != nil {
+		suppliedFingerprint, err = processing.SuppliedDocumentFingerprint(sourceView.Version.MimeType)
+		if err != nil {
+			return renditionTextReceipt{}, FromStoreError(err)
+		}
+		if !request.ExactRendition && suppliedFingerprint != "" {
+			_, err = d.Store.ActiveRenditionMetadata(ctx, sourceView.Version.ID, suppliedFingerprint)
+			supplied = err == nil
+			if err != nil && !errors.Is(err, corestore.ErrNotFound) {
+				return renditionTextReceipt{}, FromStoreError(err)
+			}
+		}
+	}
 	if request.ExactRendition {
 		if request.Profile != "" || request.Observed == nil || request.Observed.Configuration != "configured" ||
 			request.Observed.ProfileFingerprint == "" || request.Observed.AttachmentID == "" || request.Observed.BuildID == "" {
@@ -266,16 +281,20 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		}
 		selection.Coverage = photostore.CoverageSelection{Configuration: "configured", ProfileFingerprint: request.Observed.ProfileFingerprint}
 	} else {
-		selection, err = selectCollectionProfile(d, request.Profile, true)
-		if err != nil {
-			return renditionTextReceipt{}, err
-		}
-		if d.Processing != nil {
-			request, selection, scanned, err = pdfTextSelection(ctx, d, request, sourceView.Version, selection)
+		if !supplied || request.Profile != "" && request.Profile != processing.SuppliedDocumentProfileName {
+			selection, err = selectCollectionProfile(d, request.Profile, true)
 			if err != nil {
 				return renditionTextReceipt{}, err
 			}
-			request, selection, err = recordingTextSelection(ctx, d, request, selection)
+		}
+		if supplied {
+			request.Observed = nil
+			selection = selection.configured(processing.SuppliedDocumentProfileName, suppliedFingerprint)
+		} else if d.Processing != nil {
+			request, selection, scanned, err = pdfTextSelection(ctx, d, request, sourceView.Version, selection)
+			if err == nil {
+				request, selection, err = recordingTextSelection(ctx, d, request, selection)
+			}
 			if err != nil {
 				return renditionTextReceipt{}, err
 			}
@@ -341,6 +360,12 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		return renditionTextReceipt{}, NewError(http.StatusRequestEntityTooLarge, "rendition_text_too_large",
 			"The verified text rendition exceeds the browser text limit.")
 	}
+	if suppliedFingerprint != "" && profile.Fingerprint == suppliedFingerprint {
+		receipt.SuppliedBy, err = d.Processing.SuppliedDocumentProvider(ctx, view.Rendition.Build)
+		if err != nil {
+			return renditionTextReceipt{}, NewError(http.StatusInternalServerError, "rendition_text_corrupt", "Cannot verify the source of the supplied text.")
+		}
+	}
 	receipt.State = "ready"
 	receipt.Artifact = &renditionTextArtifact{ID: view.Artifact.ID, SHA256: view.Artifact.BlobHash,
 		Size: view.Artifact.Size, MediaType: "text/markdown; charset=utf-8"}
@@ -358,7 +383,39 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 	return receipt, nil
 }
 
-func registerRenditionTextRoutes(api huma.API, d Deps) {
+type SupplyDocumentTextBody struct {
+	Provider string `json:"provider"`
+	Text     string `json:"text"`
+}
+
+type SuppliedDocumentTextReceipt struct {
+	VersionID    string `json:"version_id"`
+	AttachmentID string `json:"attachment_id"`
+}
+
+func registerRenditionTextRoutes(api huma.API, d Deps, g *gate) {
+	huma.Register(api, huma.Operation{OperationID: "supplyDocumentText", Method: http.MethodPut, Path: "/api/v1/versions/{version_id}/text", Summary: "Supply or replace searchable text for a PDF or image", MaxBodyBytes: 4 << 20}, func(ctx context.Context, in *struct {
+		VersionID string `path:"version_id"`
+		Body      SupplyDocumentTextBody
+	}) (*struct{ Body SuppliedDocumentTextReceipt }, error) {
+		if d.Processing == nil {
+			return nil, NewError(http.StatusServiceUnavailable, "processing_unavailable", "Processing is unavailable.")
+		}
+		out := SuppliedDocumentTextReceipt{VersionID: in.VersionID}
+		err := g.mutate(ctx, func() error {
+			var err error
+			out.AttachmentID, err = d.Processing.SupplyDocumentText(ctx, in.VersionID, in.Body.Provider, in.Body.Text)
+			if errors.Is(err, processing.ErrInvalidSuppliedText) {
+				return NewError(http.StatusUnprocessableEntity, "invalid_supplied_text", err.Error())
+			}
+			return FromStoreError(err)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &struct{ Body SuppliedDocumentTextReceipt }{Body: out}, nil
+	})
+
 	huma.Register(api, huma.Operation{OperationID: "resolveRenditionText", Method: http.MethodPost,
 		Path: "/api/v1/renditions/text", Summary: "Resolve exact verified text for one selected document version",
 		MaxBodyBytes: 8192}, func(ctx context.Context, in *struct{ Body renditionTextRequest }) (*struct{ Body renditionTextReceipt }, error) {

@@ -116,7 +116,7 @@ To see every shortcut, press <kbd>?</kbd> or choose the keyboard button in the
 top bar. Press <kbd>/</kbd> to focus search, <kbd>j</kbd> or <kbd>k</kbd> to
 inspect the next or previous loaded row, <kbd>Space</kbd> to check or uncheck
 the inspected file, <kbd>Enter</kbd> to open the inspected folder, and
-<kbd>Escape</kbd> to clear your page selection. Row navigation stops at the
+<kbd>Escape</kbd> to clear your page or frozen-result selection. Row navigation stops at the
 loaded page boundary and never fetches another page.
 
 In Photos, press <kbd>B</kbd> to add selected photos to the last chosen album,
@@ -189,10 +189,10 @@ request.
 Choose **Save…** to open a new definition in **Searches** with the entire draft,
 or **Run** beside a saved search to open its results. From an import in
 **Imports**, **Search this import** starts a draft scoped to that import. You
-can close the modal by pressing **Escape**, clicking outside, or toggling
-**Filter**. Edited drafts stay in the tab with a dot on **Filter**, and
+can close the modal by pressing **Escape**, choosing **Cancel**, clicking
+outside, or toggling **Filter**. Edited drafts stay in the tab with a dot on **Filter**, and
 reopening restores unfinished input too. Valid query edits also update the URL
-fragment. Choose **Cancel** to discard the draft and clear its fragment; closing
+fragment. Choose **Discard** to drop the draft and clear its fragment; closing
 an unchanged new draft leaves no dot.
 
 Validation does not execute a search. Once your draft is valid, **Search**
@@ -567,9 +567,10 @@ embedded client.
 
 Open **Searches → Run report** to create a CSV of search counts for selected
 sources and date ranges. Review any unresolved dates before downloading the CSV
-or evidence ZIP. Closing an unfinished report form keeps the terms you typed
-when you reopen it from the same search (with fresh dates), and clears the
-draft once the report runs or you cancel it. **Recent reports** keeps the latest
+or evidence ZIP. Closing or canceling an unfinished report form keeps the terms,
+processing profile, and timezones you typed when you reopen it from the same
+search (with fresh dates). The draft clears once the report runs or you choose
+**Discard**. **Recent reports** keeps the latest
 100 requests and outcomes, and **Use as draft** runs a request against current
 data without its old date choices. See [Search exports](search-exports.md) for
 the full workflow, count definitions, and expiry limits.
@@ -584,17 +585,17 @@ new searches from **Filter → Save…**. Choose **Rename** to open the editor
 for the name and description fields, where you can expand **Edit as JSON** to
 view the complete definition. Choose **Save changes** to update it or
 **Save as new** to keep a copy. The list paginates in groups of 100. Choose
-**New highlight list** to create reusable highlights. Closing an unfinished
-saved-query or highlight-list form keeps what you typed when you reopen it from
-the same search or saved definition, and clears the draft once you save or
-cancel it. If a restored edit was typed against an older revision of a saved
+**New highlight list** to create reusable highlights. Closing or canceling an
+unfinished saved-query or highlight-list form keeps what you typed when you
+reopen it from the same search or saved definition. The draft clears once you
+save it or choose **Discard**. If a restored edit was typed against an older revision of a saved
 definition, a warning above the save buttons notes that saving replaces the
 newer version.
 
 **Keep query draft** keeps the complete query in the tab and URL fragment. The
 fragment contains query text and filters, so treat copied URLs as private,
 though it does not contain browser-session credentials. Saving a definition
-does not replace the kept draft or change the URL. Choosing **Cancel** in
+does not replace the kept draft or change the URL. Choosing **Discard** in
 **Filters and sort**, locking the tab, or having a session expire or get rejected
 clears the draft and its URL fragment. Drafts do not carry over when you open a
 new session with `docbank web`. Save a named definition before reloading or
@@ -672,6 +673,11 @@ drawer shows the destination path once in its heading.
 3. Select files or a folder from this device, then choose **Upload** in the drawer.
 4. Check each file's result in the upload drawer.
 
+For a local vault, the browser uploads files of 256 KiB or less first, up to
+four at a time. Each uses a separate connection that the daemon proves before
+the browser sends any bytes. Larger files follow one at a time on the main
+connection.
+
 Closing the drawer while an upload runs asks before stopping it. Files already
 uploaded stay in the vault.
 
@@ -682,8 +688,8 @@ Before the upload button becomes available, the daemon proves that channel with
 a random secret issued through the ownership-pinned CLI handoff. File bytes
 never use an ordinary reconnectable browser HTTP request.
 
-The channel is bound to one browser session and one daemon lifetime. If it
-breaks, Docbank retries the connection and verifies a fresh proof before
+Each channel is bound to one browser session and one daemon lifetime. If the
+main channel breaks, Docbank retries the connection and verifies a fresh proof before
 enabling uploads. Choose **Reconnect** if automatic retries fail. An upload
 whose result is unconfirmed is never resent automatically; when you retry one,
 the daemon checks for the stored result before receiving file bytes. The daemon
@@ -693,8 +699,9 @@ when both match. The browser compares that receipt again before reporting
 
 Each file is an independent queue entry: one rejection does not make another
 success ambiguous, and you can retry failed entries. Cancellation can race with
-a daemon commit whose receipt did not reach the browser, so the drawer labels
-that item **Unconfirmed**, refreshes the destination, and asks you to retry.
+a daemon commit whose receipt did not reach the browser. Stopping once can
+mark up to four files **Unconfirmed**. The drawer refreshes the
+destination and asks you to retry those files.
 Uploads are idempotent, so the retry converges on the stored result.
 Name/content collisions keep the ordinary ingest suffix behavior instead of
 overwriting a document. Selecting a local file never changes or removes the
@@ -780,6 +787,9 @@ entries as described in the
 ![A load-file ZIP preview before importing its documents and supplied text](https://docbank.ai/assets/generated/web-load-file-import.png)
 
 ## Process a version and read its text
+
+When you [supply text for a scan or photo](document-processing.md#supply-text-for-a-scan-or-photo),
+the **Text** tab shows it below a line such as **Text supplied by claude**.
 
 A PDF's text layer appears in the **Text** tab without setup. With **Scanned
 PDFs** on, the tab shows the scanned reading alone if it covers every page
@@ -1290,7 +1300,9 @@ load-file import is running. Other changes take effect immediately.
   and [OCR](document-processing.md#ocr).
 - **Watched folders.** Add, edit, or remove local import folders without editing
   `[[watch]]` in `config.toml` by hand, then choose **Restart Docbank** to apply
-  the change. Removing a folder leaves its archived documents in place. A reused
+  the change. **Cancel** keeps unsaved changes for the next time you open that
+folder's form; choose **Discard** to drop them. Removing a folder leaves its
+archived documents in place. A reused
   watch name keeps adding versions to its archived documents, as
   [Watched inboxes](../configuration.md#watched-inboxes) explains. As with
   search by meaning, a host app that embeds Docbank brings its view back after
@@ -1526,7 +1538,11 @@ a future browser session.
 Photo import recovery uses a persistent HttpOnly, SameSite=Strict cookie on
 `docbank.localhost` to locate the saved selection in the same vault after a
 restart. The cookie grants no API access; each checkpoint request still needs
-the current browser session along with a matching Host and Origin. Other
+the current browser session along with a matching Host and Origin.
+
+Another cookie on `docbank.localhost` keeps the theme you pick across restarts.
+It holds only `light`, `dark`, or `system`, and every vault you open in that
+browser at a local daemon address (`*.docbank.localhost`) shares it. Other
 browser data stays with its per-run origin.
 
 The launch page carries the scoped session and its random upload-proof secret

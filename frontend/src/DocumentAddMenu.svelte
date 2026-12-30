@@ -42,15 +42,15 @@
 </script>
 
 <Menu {align}>
-  <MenuTrigger class="document-add-trigger"
-    ><PlusIcon size="14" />Add<ChevronDownIcon size="12" /></MenuTrigger
-  >
+  <MenuTrigger class="document-add-trigger">
+    <PlusIcon size="14" />Add<ChevronDownIcon size="12" />
+  </MenuTrigger>
   <MenuContent ariaLabel="Add documents">
     {#each choices as choice, index}
       {#if index === 2}<MenuSeparator />{/if}
-      <MenuItem disabled={!!disabledReason} onselect={() => onselect(choice.id)}
-        ><span title={disabledReason || undefined}>{choice.label}</span></MenuItem
-      >
+      <MenuItem disabled={!!disabledReason} onselect={() => onselect(choice.id)}>
+        <span title={disabledReason || undefined}>{choice.label}</span>
+      </MenuItem>
     {/each}
   </MenuContent>
 </Menu>

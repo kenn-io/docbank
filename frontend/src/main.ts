@@ -1,12 +1,12 @@
 import { mount } from "svelte";
-import { initTheme } from "@kenn-io/kit-ui";
+import { startTheme } from "./theme.svelte.js";
 import "@kenn-io/kit-ui/theme.css";
 import "@kenn-io/kit-ui/themes.css";
 import "../palette.css";
 import "./app.css";
 import App from "./App.svelte";
 
-initTheme({ storageKey: "docbank-theme" });
+startTheme();
 
 const target = document.getElementById("app");
 if (!target) {
