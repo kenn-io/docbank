@@ -335,6 +335,10 @@ it("keeps failed confirmation visible and closes after cancellation or success",
   await fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
   const dialog = screen.getByRole("dialog", { name: "Move selected photos to trash?" });
   expect(within(dialog).getByText(/^Move 2 selected photos and/)).toBeTruthy();
+  // Enter on the open question must keep the photos.
+  expect(document.activeElement).toBe(
+    within(dialog).getByRole("button", { name: "Keep in Docbank" }),
+  );
   await fireEvent.click(within(dialog).getByRole("button", { name: "Move to trash" }));
   await within(dialog).findByText(/Photo changed/);
   expect(ontrashed).toHaveBeenCalledWith(photos);
