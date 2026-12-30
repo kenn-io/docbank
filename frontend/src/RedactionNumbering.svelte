@@ -3,8 +3,8 @@
   import {
     Button,
     Checkbox,
+    ConfirmDialog,
     Disclosure,
-    Modal,
     SelectDropdown,
     Spinner,
     TextInput,
@@ -388,16 +388,19 @@
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   {/if}
 </section>
-{#if confirm}<Modal title="Keep this numbered PDF?" onclose={() => (confirm = false)}>
-    <p>{title} · {inputs.review.resolved.page_count} pages</p>
-    <p><strong>{labels[0]}–{labels.at(-1)}</strong></p>
-    <p>Pages gain a half-inch footer below the reviewed content.</p>
-    {#snippet footer()}<Button onclick={() => (confirm = false)}>Keep reviewing</Button><Button
-        tone="info"
-        surface="solid"
-        onclick={begin}>Reserve and keep PDF</Button
-      >{/snippet}
-  </Modal>{/if}
+<ConfirmDialog
+  open={confirm}
+  title="Keep this numbered PDF?"
+  tone="info"
+  confirmLabel="Reserve and keep PDF"
+  cancelLabel="Keep reviewing"
+  hint="Pages gain a half-inch footer below the reviewed content."
+  onconfirm={begin}
+  oncancel={() => (confirm = false)}
+>
+  <p>{title} · {inputs.review.resolved.page_count} pages</p>
+  <p><strong>{labels[0]}–{labels.at(-1)}</strong></p>
+</ConfirmDialog>
 
 <style>
   .numbering {

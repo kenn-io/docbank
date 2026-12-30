@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import {
+    ConfirmDialog,
     Disclosure,
     Button,
-    Modal,
     SelectDropdown,
     Spinner,
     Toggle,
@@ -876,51 +876,43 @@
     </div>
   {/if}
 </div>
-{#if dialog === "discard"}<Modal title="Discard redaction?" onclose={() => (dialog = undefined)}
-    ><p>The masks and temporary preview will be removed. The original is unchanged.</p>
-    {#if numberingLocked}<p>
-        Any reserved numbers and retained original remain. Keep the private review files to finish
-        publication through the CLI.
-      </p>{/if}
-    {#snippet footer()}<Button onclick={() => (dialog = undefined)}>Keep reviewing</Button><Button
-        tone="danger"
-        onclick={close}>Discard and close</Button
-      >{/snippet}</Modal
-  >
-{:else if dialog === "download" && preview}<Modal
+<ConfirmDialog
+  open={dialog === "discard"}
+  title="Discard redaction?"
+  message="The masks and temporary preview will be removed. The original is unchanged."
+  hint={numberingLocked
+    ? "Any reserved numbers and retained original remain. Keep the private review files to finish publication through the CLI."
+    : undefined}
+  confirmLabel="Discard and close"
+  cancelLabel="Keep reviewing"
+  onconfirm={close}
+  oncancel={() => (dialog = undefined)}
+/>
+{#if dialog === "download" && preview}<ConfirmDialog
+    open
     title="Download reviewed PDF?"
-    onclose={() => (dialog = undefined)}
-    ><p>{title} · {preview.pages.length} pages · {maskItems.length} masks</p>
-    <p>Downloads this reviewed result. The original is unchanged.</p>
-    {#snippet footer()}<Button onclick={() => (dialog = undefined)}>Keep reviewing</Button><Button
-        tone="info"
-        surface="solid"
-        onclick={() => void download()}>Download ZIP</Button
-      >{/snippet}</Modal
-  >
-{:else if dialog === "replace-masks" && pendingMasks}<Modal
+    message={`${title} · ${preview.pages.length} pages · ${maskItems.length} masks`}
+    hint="Downloads this reviewed result. The original is unchanged."
+    tone="info"
+    confirmLabel="Download ZIP"
+    cancelLabel="Keep reviewing"
+    onconfirm={() => void download()}
+    oncancel={() => (dialog = undefined)}
+  />
+{:else if dialog === "replace-masks" && pendingMasks}{@const masksFromFile =
+    pendingMasks}<ConfirmDialog
+    open
     title="Replace current masks?"
-    onclose={() => {
+    message={`Replaces ${maskItems.length} current ${maskItems.length === 1 ? "mask" : "masks"} with ${masksFromFile.length} from the file.`}
+    tone="info"
+    confirmLabel="Replace masks"
+    cancelLabel="Keep current"
+    onconfirm={() => applyLoadedMasks(masksFromFile)}
+    oncancel={() => {
       dialog = undefined;
       pendingMasks = undefined;
     }}
-    ><p>
-      Replaces {maskItems.length} current {maskItems.length === 1 ? "mask" : "masks"} with {pendingMasks.length}
-      from the file.
-    </p>
-    {#snippet footer()}<Button
-        onclick={() => {
-          dialog = undefined;
-          pendingMasks = undefined;
-        }}>Keep current</Button
-      ><Button
-        tone="info"
-        surface="solid"
-        onclick={() => {
-          if (pendingMasks) applyLoadedMasks(pendingMasks);
-        }}>Replace masks</Button
-      >{/snippet}</Modal
-  >{/if}
+  />{/if}
 
 <style>
   .review-workspace {

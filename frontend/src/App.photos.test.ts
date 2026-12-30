@@ -641,7 +641,7 @@ it.each(["unhide", "trash", "rejects"])(
     } else {
       await fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
       await fireEvent.click(
-        within(screen.getByRole("dialog", { name: "Move selected photos to trash" })).getByRole(
+        within(screen.getByRole("dialog", { name: "Move selected photos to trash?" })).getByRole(
           "button",
           { name: "Move to trash" },
         ),
@@ -1154,7 +1154,7 @@ it.each(["document trash", "delayed photo trash", "restore"])(
       await fireEvent.click(await screen.findByRole("button", { name: "Select Photo 1.jpg" }));
       await fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
       await fireEvent.click(
-        within(screen.getByRole("dialog", { name: "Move selected photos to trash" })).getByRole(
+        within(screen.getByRole("dialog", { name: "Move selected photos to trash?" })).getByRole(
           "button",
           { name: "Move to trash" },
         ),
@@ -1688,7 +1688,7 @@ it.each([false, true])(
     );
     await fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
     await fireEvent.click(
-      within(screen.getByRole("dialog", { name: "Move selected photos to trash" })).getByRole(
+      within(screen.getByRole("dialog", { name: "Move selected photos to trash?" })).getByRole(
         "button",
         { name: "Move to trash" },
       ),
