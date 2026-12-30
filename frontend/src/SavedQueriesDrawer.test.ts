@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/svelte";
 import SavedQueriesDrawer from "./SavedQueriesDrawer.svelte";
+import { drawerPage } from "./drawerNavigation.js";
 import { subscribeSavedQueries } from "./savedQueries.js";
 import { canonicalHighlightSet, parseQuery } from "./query.js";
 import { clearToasts, getToasts } from "./toast.svelte.js";
@@ -437,23 +438,42 @@ it("warns that a restored edit replaces a newer version, then saves against the 
   expect(screen.queryByText(/Saving replaces the newer one/)).toBeNull();
 });
 
-it("returns from the delete question to the list on Escape", async () => {
-  vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    json({ items: [record], total: 1, limit: 100, offset: 0 }),
-  );
-  const onclose = vi.fn();
-  render(SavedQueriesDrawer, {
-    session: "session",
-    initialQuery: parseQuery('{"text":"same"}'),
-    onload: vi.fn(),
-    onclose,
-    onauthfailure: vi.fn(),
-  });
-  await fireEvent.click(await screen.findByRole("button", { name: "Delete Review PDFs" }));
-  expect(screen.getByRole("button", { name: "Confirm deletion" })).toBeTruthy();
-  await fireEvent.keyDown(document.body, { key: "Escape" });
-  expect(screen.queryByRole("button", { name: "Confirm deletion" })).toBeNull();
-  expect(onclose).not.toHaveBeenCalled();
-  await fireEvent.keyDown(document.body, { key: "Escape" });
-  expect(onclose).toHaveBeenCalledOnce();
-});
+it.each([false, true])(
+  "returns from the delete question to the list on Escape (page: %s)",
+  async (page) => {
+    let finish!: (response: Response) => void;
+    vi.spyOn(globalThis, "fetch").mockImplementation((_url, request) =>
+      request?.method === "DELETE"
+        ? new Promise<Response>((resolve) => (finish = resolve))
+        : Promise.resolve(json({ items: [record], total: 1, limit: 100, offset: 0 })),
+    );
+    const onclose = vi.fn();
+    render(SavedQueriesDrawer, {
+      props: {
+        session: "session",
+        initialQuery: parseQuery('{"text":"same"}'),
+        onload: vi.fn(),
+        onclose,
+        onauthfailure: vi.fn(),
+      },
+      context: page ? new Map([[drawerPage, true]]) : undefined,
+    });
+    const escape = () => fireEvent.keyDown(document.body, { key: "Escape" });
+    const ask = async () =>
+      fireEvent.click(await screen.findByRole("button", { name: "Delete Review PDFs" }));
+    const question = () => screen.queryByRole("button", { name: "Confirm deletion" });
+    await ask();
+    await escape();
+    expect(question()).toBeNull();
+    expect(onclose).not.toHaveBeenCalled();
+    await escape();
+    expect(onclose).toHaveBeenCalledTimes(page ? 0 : 1);
+
+    // A running deletion keeps its question, as the disabled Cancel does.
+    await ask();
+    await fireEvent.click(question()!);
+    await escape();
+    expect(question()).toBeTruthy();
+    finish(Response.json({ code: "stale_revision", detail: "stale" }, { status: 412 }));
+  },
+);
