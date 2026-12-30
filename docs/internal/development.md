@@ -281,13 +281,16 @@ For an additive SQLite version bump, set `inPlace` on the previous entry in
 list `ADD COLUMN` statements and drop changed triggers or indexes with
 `IF EXISTS` so the schema can recreate them. Append embedding columns last:
 the layout check compares their order.
+A step may also rebuild a search index from text already in the database.
+Create and fill the new table in the step itself so later changes to
+`schema.sql` cannot change the layout the step writes to.
 
 Keep entries in ascending version order. Docbank runs all applicable statements
 on a copy before applying `schema.sql` once. Each statement must work on every
 older layout taking that path. If a statement needs a table that an earlier
 step only adds through `schema.sql`, reset that earlier entry to `nil`.
 Leave `inPlace` nil for changes that convert or
-remove data. A nil entry forces a JSONL rebuild from that version and all
+remove source data. A nil entry forces a JSONL rebuild from that version and all
 earlier versions.
 
 Every `vaultrecord.CurrentStorageSchemaVersion` needs a record. Its layout hash
