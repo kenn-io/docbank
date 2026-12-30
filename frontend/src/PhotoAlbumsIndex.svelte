@@ -15,6 +15,7 @@
   import { type PhotoAlbums } from "./photoAlbums.svelte.js";
   import type { PhotoPreviewCache } from "./photoPreviewCache.js";
   import PhotoAlbumCover from "./PhotoAlbumCover.svelte";
+  import { clearSavedName, nameDrafts } from "./nameDrafts.js";
   import PhotoAlbumPending from "./PhotoAlbumPending.svelte";
   import { listSavedQueries, subscribeSavedQueries, type SavedQuery } from "./savedQueries.js";
   let {
@@ -91,11 +92,13 @@
   function beginCreate() {
     creating = true;
     createError = "";
-    name = "";
+    name = nameDrafts.get("album") ?? "";
   }
   async function create() {
     if (albums.busy || albums.unconfirmed) return;
-    const album = await albums.create(name);
+    const submitted = name;
+    const album = await albums.create(submitted);
+    if (album) clearSavedName("album", submitted);
     if (!alive || !creating) return;
     if (!album) {
       createError = albums.error;
@@ -194,7 +197,11 @@
         void create();
       }}
     >
-      <TextInput ariaLabel="Album name" bind:value={name} />
+      <TextInput
+        ariaLabel="Album name"
+        bind:value={name}
+        oninput={(value) => nameDrafts.set("album", value)}
+      />
       <div class="modal-actions">
         <Button disabled={albums.busy} onclick={() => (creating = false)}>Cancel</Button><Button
           type="submit"

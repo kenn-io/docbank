@@ -36,6 +36,7 @@
     overlayScrollbars,
     type ShortcutManager,
     isComposingKey,
+    draftKey,
   } from "@kenn-io/kit-ui";
   import StarIcon from "@lucide/svelte/icons/star";
   import InfoIcon from "@lucide/svelte/icons/info";
@@ -70,6 +71,7 @@
   import { maxPhotoExportMembers } from "./exports.js";
   import SelectionDock from "./SelectionDock.svelte";
   import PhotoAlbumPicker from "./PhotoAlbumPicker.svelte";
+  import { clearSavedName, nameDrafts } from "./nameDrafts.js";
   import PhotoAlbumPending from "./PhotoAlbumPending.svelte";
   import { missingAlbum, type PhotoAlbums, type PhotoAlbumItem } from "./photoAlbums.svelte.js";
   import { PhotoCull as CullRun } from "./photoCullState.svelte.js";
@@ -1091,8 +1093,9 @@
     modalError = "";
     modalAlbum = album;
     modal = kind;
-    duplicateName = `${album?.name ?? "Album"} copy`;
+    duplicateName = nameDrafts.get(copyKey()) ?? `${album?.name ?? "Album"} copy`;
   }
+  const copyKey = () => draftKey("copy", modalAlbum?.id ?? "");
   async function confirm() {
     if (
       !albums ||
@@ -1104,10 +1107,12 @@
       return;
     modalError = "";
     const inspected = modalAlbum;
+    const submitted = duplicateName;
     const result =
       modal === "delete"
         ? await albums.delete(inspected)
-        : await albums.duplicate(inspected, duplicateName);
+        : await albums.duplicate(inspected, submitted);
+    if (result && modal !== "delete") clearSavedName(draftKey("copy", inspected.id), submitted);
     if (!alive || !modal) return;
     if (!result) {
       modalError = albums.error;
@@ -1852,6 +1857,7 @@
       </p>{:else}{@render sourceSummary(modalAlbum)}<TextInput
         ariaLabel="Copy name"
         bind:value={duplicateName}
+        oninput={(value) => nameDrafts.set(copyKey(), value)}
       />{/if}
     {#if modalError}<p role="alert">{modalError}</p>{/if}
     {#if modal === "duplicate"}<PhotoAlbumPending
