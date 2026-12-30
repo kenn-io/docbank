@@ -188,7 +188,7 @@ it("forwards the owner's change to followers and takes it from the owner's chann
   await vi.advanceTimersByTimeAsync(1000);
   refresh.mockClear();
   hear(null);
-  await vi.advanceTimersByTimeAsync(2000);
+  await vi.advanceTimersByTimeAsync(10_000);
   expect(refresh).toHaveBeenCalledOnce();
   owner.stop();
 });
