@@ -55,8 +55,10 @@ export function photoFixture(workspace: string, binaryOverride?: string) {
   return { run, seed, dispose };
 }
 
-/** Waits until every image on the page has loaded. */
+/** Waits until every preview has downloaded and every image on the page has loaded. */
 export async function waitForImages(page: Page) {
+  // A preview has no img element until its download ends.
+  await expect(page.getByText(/^Loading (preview|cover…)$/)).toHaveCount(0, { timeout: 60_000 });
   await expect
     .poll(() => page.evaluate(() => [...document.images].every((image) => image.complete)))
     .toBe(true);

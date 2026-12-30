@@ -6,13 +6,16 @@ const rule = {
   create(context) {
     const report = (node, advice) => context.report({ node, message: message + advice });
     const name = (node) => (node?.type === "Identifier" ? node.name : undefined);
+    const timers = (node, source) => {
+      if (/^(node:)?timers(\/promises)?$/.test(source?.value))
+        report(node, "Wait for the state instead.");
+    };
     return {
-      ImportDeclaration(node) {
-        if (/^(node:)?timers\/promises$/.test(node.source.value))
-          report(node, "Wait for the state instead.");
-      },
+      ImportDeclaration: (node) => timers(node, node.source),
+      ImportExpression: (node) => timers(node, node.source),
       CallExpression(node) {
         const { callee } = node;
+        if (name(callee) === "require") return timers(node, node.arguments[0]);
         const member = callee.type === "MemberExpression" ? name(callee.property) : undefined;
         if (member === "waitForTimeout")
           return report(node, "Wait for the state with expect or expect.poll.");

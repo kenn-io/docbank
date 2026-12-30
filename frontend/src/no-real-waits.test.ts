@@ -22,11 +22,7 @@ function rejected(code: string): boolean {
   const file = path.join(folder, "case.ts");
   writeFileSync(file, code);
   try {
-    execFileSync(
-      process.execPath,
-      ["node_modules/oxlint/bin/oxlint", "-c", path.join(folder, ".oxlintrc.json"), file],
-      { stdio: "pipe" },
-    );
+    execFileSync("oxlint", ["-c", path.join(folder, ".oxlintrc.json"), file], { stdio: "pipe" });
     return false;
   } catch (cause) {
     const output = String((cause as { stdout: Buffer }).stdout);
@@ -43,6 +39,9 @@ it.each([
   "await page.waitForTimeout(300);",
   'await page.waitForLoadState("networkidle");',
   'import { setTimeout as wait } from "node:timers/promises";',
+  'import * as timers from "node:timers"; timers.setTimeout(resolve, 100);',
+  'const { setTimeout: wait } = await import("timers/promises");',
+  'const wait = require("node:timers/promises").setTimeout;',
 ])("rejects %s", (code) => expect(rejected(code)).toBe(true));
 
 it.each([
