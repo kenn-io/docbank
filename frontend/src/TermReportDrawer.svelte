@@ -7,6 +7,7 @@
   import { drawerPage } from "./drawerNavigation.js";
   import DrawerShell from "./DrawerShell.svelte";
   import { getContext, untrack } from "svelte";
+  import PhotoCullConfirmation from "./PhotoCullConfirmation.svelte";
 
   import PlusIcon from "@lucide/svelte/icons/plus";
   import XIcon from "@lucide/svelte/icons/x";
@@ -83,10 +84,17 @@
   // Each search the report starts from has its own draft. Typed terms come back; dates stay fresh.
   let key = untrack(() => draftKey("terms", initialExpression));
   const termsKey = () => key;
-  const typed = (terms: Term[]) => terms.map(({ expression, syntax }) => ({ expression, syntax }));
-  function storedTerms(): Term[] | undefined {
+  const typed = ({ terms, profile, timezone, source_timezone }: Request) => ({
+    terms: terms.map(({ expression, syntax }) => ({ expression, syntax })),
+    profile: profile ?? "",
+    timezone,
+    source_timezone: source_timezone ?? "",
+  });
+  function storedDraft(): Partial<Request> {
     try {
       const value = JSON.parse(reportDrafts.get(termsKey()) ?? "null");
+      const text = (field: string): Partial<Request> =>
+        typeof value[field] === "string" ? { [field]: value[field] } : {};
       if (
         value?.v === 1 &&
         Array.isArray(value.terms) &&
@@ -96,29 +104,31 @@
             typeof term?.expression === "string" && typeof term.syntax === "string",
         )
       )
-        return value.terms.map((term: { expression: string; syntax: string }, i: number) => ({
-          ...newTerm(i + 1, term.expression),
-          syntax: term.syntax,
-        }));
+        return {
+          terms: value.terms.map((term: { expression: string; syntax: string }, i: number) => ({
+            ...newTerm(i + 1, term.expression),
+            syntax: term.syntax,
+          })),
+          ...text("profile"),
+          ...text("timezone"),
+          ...text("source_timezone"),
+        };
     } catch {
       // A damaged draft is ignored.
     }
+    return {};
   }
-  let draft = $state<Request>(
-    untrack(() => {
-      const fresh = newDraft();
-      return { ...fresh, terms: storedTerms() ?? fresh.terms };
-    }),
-  );
-  let baseline = untrack(() => JSON.stringify(typed(newDraft().terms)));
+  let draft = $state<Request>(untrack(() => ({ ...newDraft(), ...storedDraft() })));
+  let baseline = $state(untrack(() => JSON.stringify(typed(newDraft()))));
+  const changed = $derived(JSON.stringify(typed(draft)) !== baseline);
   let written = false;
 
   $effect(() => {
     if (!editing) return;
-    const value = JSON.stringify(typed(draft.terms));
+    const value = JSON.stringify(typed(draft));
     untrack(() => {
       if (value !== baseline) {
-        reportDrafts.set(termsKey(), JSON.stringify({ v: 1, terms: typed(draft.terms) }));
+        reportDrafts.set(termsKey(), JSON.stringify({ v: 1, ...typed(draft) }));
         written = true;
       } else if (written) {
         reportDrafts.discard(termsKey());
@@ -367,16 +377,21 @@
     clearSelectionConflict();
     key = draftKey("terms", initialExpression);
     const fresh = newDraft();
-    baseline = JSON.stringify(typed(fresh.terms));
-    draft = { ...fresh, terms: storedTerms() ?? fresh.terms };
+    baseline = JSON.stringify(typed(fresh));
+    draft = { ...fresh, ...storedDraft() };
     editing = true;
     error = "";
     notice = null;
   }
 
-  function cancelDraft(): void {
-    if (written) reportDrafts.discard(termsKey());
+  function discardDraft(): void {
+    reportDrafts.discard(termsKey());
     written = false;
+    if (page) closeDraft();
+    else openDraft();
+  }
+
+  function closeDraft(): void {
     clearSelectionConflict();
     editing = false;
     error = "";
@@ -557,6 +572,28 @@
               }
             : { ...current, [field]: value },
       };
+  }
+
+  let confirmation = $state<PhotoCullConfirmation>();
+  let asking = false;
+  // Date choices belong to the open report, which can't be reopened with them.
+  async function close(): Promise<void> {
+    const typedChoice = Object.values(choices).some(
+      (choice) => choice.reason || choice.reviewed_date || choice.reviewed_timezone,
+    );
+    if (typedChoice) {
+      if (asking) return;
+      asking = true;
+      const leave = await confirmation?.confirm(
+        "Discard date choices?",
+        "Discard choices",
+        "The reasons and dates you typed for this report aren't saved.",
+        "Keep reviewing",
+      );
+      asking = false;
+      if (!leave) return;
+    }
+    onclose();
   }
 
   async function revise(): Promise<void> {
@@ -782,7 +819,8 @@
     </Disclosure>
 
     <div class="tool-actions">
-      {#if page}<Button disabled={busy} onclick={cancelDraft}>Cancel</Button>{/if}
+      {#if changed}<Button disabled={busy} onclick={discardDraft}>Discard</Button>{/if}
+      {#if page}<Button disabled={busy} onclick={closeDraft}>Cancel</Button>{/if}
       <Button tone="info" surface="solid" disabled={busy} onclick={() => void run()}
         >{busy ? "Creating report…" : "Create report"}</Button
       >
@@ -1094,7 +1132,7 @@
   title={page ? "Reports" : "Search term report"}
   level={page ? 2 : 1}
   closeLabel="Close search term report"
-  {onclose}
+  onclose={() => void close()}
 >
   {#snippet actions()}
     {#if page && !editing}<Button size="sm" disabled={busy} onclick={openDraft}>Run report</Button
@@ -1102,6 +1140,8 @@
   {/snippet}
   {@render reportBody()}
 </DrawerShell>
+
+<PhotoCullConfirmation bind:this={confirmation} />
 
 {#snippet spinner()}<Spinner size={14} />{/snippet}
 

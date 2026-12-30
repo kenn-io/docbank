@@ -189,10 +189,10 @@ request.
 Choose **Save…** to open a new definition in **Searches** with the entire draft,
 or **Run** beside a saved search to open its results. From an import in
 **Imports**, **Search this import** starts a draft scoped to that import. You
-can close the modal by pressing **Escape**, clicking outside, or toggling
-**Filter**. Edited drafts stay in the tab with a dot on **Filter**, and
+can close the modal by pressing **Escape**, choosing **Cancel**, clicking
+outside, or toggling **Filter**. Edited drafts stay in the tab with a dot on **Filter**, and
 reopening restores unfinished input too. Valid query edits also update the URL
-fragment. Choose **Cancel** to discard the draft and clear its fragment; closing
+fragment. Choose **Discard** to drop the draft and clear its fragment; closing
 an unchanged new draft leaves no dot.
 
 Validation does not execute a search. Once your draft is valid, **Search**
@@ -567,9 +567,10 @@ embedded client.
 
 Open **Searches → Run report** to create a CSV of search counts for selected
 sources and date ranges. Review any unresolved dates before downloading the CSV
-or evidence ZIP. Closing an unfinished report form keeps the terms you typed
-when you reopen it from the same search (with fresh dates), and clears the
-draft once the report runs or you cancel it. **Recent reports** keeps the latest
+or evidence ZIP. Closing or canceling an unfinished report form keeps the terms,
+processing profile, and timezones you typed when you reopen it from the same
+search (with fresh dates). The draft clears once the report runs or you choose
+**Discard**. **Recent reports** keeps the latest
 100 requests and outcomes, and **Use as draft** runs a request against current
 data without its old date choices. See [Search exports](search-exports.md) for
 the full workflow, count definitions, and expiry limits.
@@ -584,17 +585,17 @@ new searches from **Filter → Save…**. Choose **Rename** to open the editor
 for the name and description fields, where you can expand **Edit as JSON** to
 view the complete definition. Choose **Save changes** to update it or
 **Save as new** to keep a copy. The list paginates in groups of 100. Choose
-**New highlight list** to create reusable highlights. Closing an unfinished
-saved-query or highlight-list form keeps what you typed when you reopen it from
-the same search or saved definition, and clears the draft once you save or
-cancel it. If a restored edit was typed against an older revision of a saved
+**New highlight list** to create reusable highlights. Closing or canceling an
+unfinished saved-query or highlight-list form keeps what you typed when you
+reopen it from the same search or saved definition. The draft clears once you
+save it or choose **Discard**. If a restored edit was typed against an older revision of a saved
 definition, a warning above the save buttons notes that saving replaces the
 newer version.
 
 **Keep query draft** keeps the complete query in the tab and URL fragment. The
 fragment contains query text and filters, so treat copied URLs as private,
 though it does not contain browser-session credentials. Saving a definition
-does not replace the kept draft or change the URL. Choosing **Cancel** in
+does not replace the kept draft or change the URL. Choosing **Discard** in
 **Filters and sort**, locking the tab, or having a session expire or get rejected
 clears the draft and its URL fragment. Drafts do not carry over when you open a
 new session with `docbank web`. Save a named definition before reloading or
@@ -1299,7 +1300,9 @@ load-file import is running. Other changes take effect immediately.
   and [OCR](document-processing.md#ocr).
 - **Watched folders.** Add, edit, or remove local import folders without editing
   `[[watch]]` in `config.toml` by hand, then choose **Restart Docbank** to apply
-  the change. Removing a folder leaves its archived documents in place. A reused
+  the change. **Cancel** keeps unsaved changes for the next time you open that
+folder's form; choose **Discard** to drop them. Removing a folder leaves its
+archived documents in place. A reused
   watch name keeps adding versions to its archived documents, as
   [Watched inboxes](../configuration.md#watched-inboxes) explains. As with
   search by meaning, a host app that embeds Docbank brings its view back after

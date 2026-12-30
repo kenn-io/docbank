@@ -13,6 +13,7 @@ type Handler = (body: Record<string, unknown>, init?: RequestInit) => Response |
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   history.replaceState(null, "", "/");
   Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   vi.unstubAllGlobals();
@@ -1306,4 +1307,34 @@ it("lists Photo descriptions after Search by meaning and opens it from the hash"
     .getAllByRole("button")
     .map((button) => button.textContent?.trim());
   expect(labels.indexOf("Photo descriptions")).toBe(labels.indexOf("Search by meaning") + 1);
+});
+
+it("keeps typed folder settings after Cancel, and drops them on Discard", async () => {
+  let current = { items: [inbox], revision: "one", restart_required: false };
+  serve({ "GET /api/v1/settings/watches": () => Response.json(current) });
+  const source = () => screen.getByLabelText<HTMLInputElement>("Source");
+  const edit = async () => fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  open("watched-folders");
+  await edit();
+  expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+  await fireEvent.input(source(), { target: { value: "/harbor/scans" } });
+  await fireEvent.input(screen.getByLabelText("Glob exclusions"), { target: { value: "*.bak" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await edit();
+  expect(source().value).toBe("/harbor/scans");
+  expect(screen.getByLabelText("Glob exclusions")).toHaveProperty("value", "*.bak");
+  expect(screen.queryByText("Newer version saved")).toBeNull();
+
+  // Another window saves the same folder before this edit returns.
+  cleanup();
+  current = { ...current, items: [{ ...inbox, destination: "/Moved" }], revision: "two" };
+  open("watched-folders");
+  await edit();
+  expect(source().value).toBe("/harbor/scans");
+  expect(screen.getByText("Newer version saved")).toBeTruthy();
+
+  await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+  await edit();
+  expect(source().value).toBe("/imports");
+  expect(screen.queryByText("Newer version saved")).toBeNull();
 });

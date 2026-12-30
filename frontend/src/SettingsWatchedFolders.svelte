@@ -1,10 +1,13 @@
 <script lang="ts" module>
+  import { Drafts, draftKey } from "@kenn-io/kit-ui";
   import type { Tag } from "./generated/docbank.js";
   import type { TagChoices } from "./settingsOptions.js";
 
   function ruleText(rules: string[]): string {
     return rules.filter((rule) => !/[\r\n]/.test(rule)).join("\n");
   }
+
+  const watchDrafts = new Drafts("docbank-watched-folder");
 
   function editedRules(saved: string[], text: string): string[] {
     if (text === ruleText(saved)) return saved;
@@ -14,7 +17,15 @@
 
 <script lang="ts">
   import { onMount, untrack } from "svelte";
-  import { Button, Checkbox, Chip, SettingsSection, Spinner, TextInput } from "@kenn-io/kit-ui";
+  import {
+    Button,
+    Checkbox,
+    Chip,
+    Notice,
+    SettingsSection,
+    Spinner,
+    TextInput,
+  } from "@kenn-io/kit-ui";
   import XIcon from "@lucide/svelte/icons/x";
   import * as api from "./generated/docbank.js";
   import { APIError } from "./api-transport.js";
@@ -50,6 +61,14 @@
   let nameError = $state("");
   let exclusions = $state(ruleText([]));
   let patterns = $state(ruleText([]));
+  let watchKey = "";
+  // The folder as saved when its text was typed. A different one means someone else changed it.
+  let original = "";
+  let baseline = $state("");
+  let written = false;
+  let staleDraft = $state(false);
+  const typed = () => JSON.stringify({ form, exclusions, patterns });
+  const changed = $derived(typed() !== baseline);
   const blank = (): api.WatchSettings => ({
     name: "",
     source: "",
@@ -101,7 +120,46 @@
     exclusions = ruleText(watch.exclude);
     patterns = ruleText(watch.exclude_patterns);
     error = destinationError = nameError = notice = "";
+    watchKey = isNew ? "new" : draftKey("watch", watch.name);
+    original = JSON.stringify(watch);
+    baseline = typed();
+    written = staleDraft = false;
+    restore();
   }
+  function restore() {
+    try {
+      const draft = JSON.parse(watchDrafts.get(watchKey) ?? "null");
+      if (
+        draft?.v !== 1 ||
+        typeof draft.exclusions !== "string" ||
+        typeof draft.patterns !== "string" ||
+        !["name", "source", "destination"].every((key) => typeof draft.form?.[key] === "string") ||
+        !["tags", "exclude", "exclude_patterns"].every((key) => Array.isArray(draft.form[key])) ||
+        typeof draft.form.default_excludes !== "boolean"
+      )
+        return;
+      ({ form, exclusions, patterns } = draft);
+      staleDraft = draft.original !== original;
+      written = true;
+    } catch {
+      // A damaged draft is ignored.
+    }
+  }
+  $effect(() => {
+    if (!form) return;
+    const value = typed();
+    untrack(() => {
+      if (value !== baseline) {
+        // Text typed over an older version stays marked until it is saved.
+        const from = staleDraft ? "" : original;
+        watchDrafts.set(watchKey, JSON.stringify({ ...JSON.parse(value), v: 1, original: from }));
+        written = true;
+      } else if (written) {
+        watchDrafts.discard(watchKey);
+        written = false;
+      }
+    });
+  });
   function destinationFailure(cause: unknown, destination: string): string {
     if (!(cause instanceof APIError) || cause.status !== 422) return "";
     if (!destination.startsWith("/")) return "Destination must start with /";
@@ -132,6 +190,7 @@
         : adding
           ? await api.addSettingsWatch(value, {}, { session })
           : await api.updateSettingsWatch(value, match, { session });
+      watchDrafts.discard(watchKey);
       form = undefined;
     } catch (cause) {
       if (isStale(cause)) {
@@ -261,6 +320,11 @@
           /></SettingsField
         >
         {#if error}<p class="error" role="alert">{error}</p>{/if}
+        {#if staleDraft}<Notice
+            tone="warning"
+            title="Newer version saved"
+            message="This edit was typed against an older version. Saving replaces the newer one."
+          />{/if}
         <div class="actions">
           <Button size="sm" type="submit" tone="info" surface="solid" {busy} disabled={tagPending}
             >Save</Button
@@ -268,6 +332,15 @@
           <Button size="sm" type="button" disabled={busy} onclick={() => (form = undefined)}
             >Cancel</Button
           >
+          {#if changed}<Button
+              size="sm"
+              type="button"
+              disabled={busy}
+              onclick={() => {
+                watchDrafts.discard(watchKey);
+                form = undefined;
+              }}>Discard</Button
+            >{/if}
         </div>
         {#if !adding}<div class="remove">
             <Button
