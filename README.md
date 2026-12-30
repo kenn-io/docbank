@@ -118,6 +118,10 @@ The [setup guide](docs/setup.md) lists the build requirements for each platform.
 For a stock image configured through environment settings and mounted secrets,
 see [Run in a container](docs/usage/containers.md).
 
+Docbank works on its own, and even better with the Kenn app, which is free and
+adds session history, persistent tasks, and background commit review to your
+coding agents. [Join the private beta](https://kenn.io/#waitlist).
+
 ## Start a vault
 
 The first data command creates the vault and starts its daemon:

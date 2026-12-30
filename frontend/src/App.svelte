@@ -182,6 +182,7 @@
   import { rememberSession, takeFragmentSession, type BrowserSession } from "./browser-session.js";
   import { getSignInStatus, signIn, tabSession } from "./web-login.js";
   import { startTelemetryReporting } from "./app-opened.js";
+  import PromoNotice from "./PromoNotice.svelte";
   import { startSessionReporting } from "./session-duration.js";
   import {
     type AuditStatus,
@@ -6759,6 +6760,12 @@
             />
           {/if}
         {/if}
+      {/if}
+      {#if !hostSignsIn}
+        <PromoNotice
+          session={webSession}
+          onreport={(event) => telemetryReporting?.reportVisit({ event, properties: {} })}
+        />
       {/if}
     </div>
     {#if !hostedRoute}

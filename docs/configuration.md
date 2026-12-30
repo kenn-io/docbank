@@ -2208,6 +2208,7 @@ forwarding headers do not change that peer check.
 | `DOCBANK_CONFIG_HOME` | Absolute folder for `providers.toml`, the saved [hosted vault provider](usage/providers.md) connections. Defaults to a `docbank` folder in the user configuration directory. |
 | `DOCBANK_HOME` | Vault location; see [Vault location](#vault-location) above. |
 | `DOCBANK_LOCK_DIR` | Absolute lock-registry directory for an isolated environment whose account home is unwritable. Defaults to the operating-system account home's `.local/state/docbank/target-locks`, independent of `HOME` and XDG settings. If the system has no account for the user ID, as in some containers, Docbank uses `HOME` instead. All processes sharing or restoring overlapping vault trees must use the same directory; stop them before changing this setting. Keep it outside vaults and restore targets. Never delete it while any participating process runs. |
+| `KENN_NO_PROMO` | Set to `1` to never show the one-time [Kenn app notice](#kenn-app-notice). |
 | `DOCBANK_LOG_LEVEL` | Log level (`debug`, `info`, `warn`, `error`) for `docbank daemon run` and `docbank mcp`, foreground or background. Invalid values are ignored and fall back to `info`. |
 
 Nonempty startup overrides take precedence over TOML, while empty variables
@@ -2255,6 +2256,23 @@ Any of these settings turns it off, even after you opt in:
 
 The daemon reads these variables at startup; run `docbank daemon restart` after
 changing them. Development builds never send telemetry.
+
+## Kenn app notice
+
+Docbank mentions the Kenn app private beta once per vault. The notice appears as
+a line on stderr after `docbank daemon start` or `docbank daemon restart`
+succeeds in a terminal, or as a banner in the web app, whichever comes first. The
+banner appears only in your own browser on the vault's computer. People who
+already have the Kenn app never see it: Docbank checks for the `Kenn` folder that
+the app creates in your user config directory. The file `kenn-app-notice-seen` in
+the vault folder records that it was shown.
+
+If you turned on [usage reporting](#usage-reporting), Docbank reports that the
+banner was shown and that its link was clicked, with no other details about the
+notice. Otherwise it reports nothing. The terminal line never reports anything.
+
+To never show it, set `disable_promo = true` at the top of `config.toml` or
+`KENN_NO_PROMO=1` in the environment of the daemon and your shell.
 
 ## Photo map tiles
 
