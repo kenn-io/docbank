@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"path/filepath"
@@ -7,23 +7,26 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
-func TestNewVaultFollowsEmbeddedSchemaChange(t *testing.T) { //nolint:paralleltest // swaps the package-level schemaSQL
-	originalSchema := schemaSQL
-	t.Cleanup(func() { schemaSQL = originalSchema })
+func TestNewVaultFollowsEmbeddedSchemaChange(t *testing.T) { //nolint:paralleltest // swaps the package-level SchemaSQL
+	originalSchema := store.SchemaSQL
+	t.Cleanup(func() { store.SchemaSQL = originalSchema })
 	// The first vault leaves a template of the embedded schema behind.
-	first, err := Open(t.Context(), filepath.Join(t.TempDir(), "docbank.db"))
+	first, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "docbank.db"))
 	require.NoError(t, err)
 	require.NoError(t, first.Close())
 
-	schemaSQL = schemaSQLWithAddedColumn(t, originalSchema, "blobs", "synthetic_template_column")
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "docbank.db"))
+	store.SchemaSQL = schemaSQLWithAddedColumn(t, originalSchema, "blobs", "synthetic_template_column")
+	s, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "docbank.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, s.Close()) }()
-	columns, err := queryTableColumns(t.Context(), s.db, "blobs")
+	columns, err := store.QueryTableColumns(t.Context(), s.DB, "blobs")
 	require.NoError(t, err)
 	assert.Contains(t, columns, "synthetic_template_column")
 }
@@ -33,8 +36,8 @@ func TestOpenBootstrapsVaultCopiedFromSchemaTemplate(t *testing.T) {
 	// Another opener can publish the template and not have bootstrapped it
 	// yet when this open inspects the file.
 	dbPath := filepath.Join(t.TempDir(), "docbank.db")
-	createFromSchemaTemplate(t.Context(), dbPath, DefaultSQLiteDriver())
-	template, err := DefaultSQLiteDriver().Open(dbPath, docsqlite.OpenOptions{
+	store.CreateFromSchemaTemplate(t.Context(), dbPath, corestore.DefaultSQLiteDriver())
+	template, err := corestore.DefaultSQLiteDriver().Open(dbPath, docsqlite.OpenOptions{
 		Access: docsqlite.ReadOnlyImmutable, TransactionMode: docsqlite.Deferred,
 	})
 	require.NoError(t, err)
@@ -46,12 +49,12 @@ func TestOpenBootstrapsVaultCopiedFromSchemaTemplate(t *testing.T) {
 	require.Equal(t, 1, versionColumns, "the template must carry the versioned vault_metadata table")
 	require.Zero(t, identityRows, "the template must not carry a vault identity")
 
-	s, err := Open(t.Context(), dbPath)
+	s, err := store.Open(t.Context(), dbPath)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, s.Close()) }()
-	require.NoError(t, validateUUIDv4(s.VaultID()))
+	require.NoError(t, corestore.ValidateUUIDv4(s.VaultID()))
 	var version int
-	require.NoError(t, s.db.QueryRowContext(t.Context(),
+	require.NoError(t, s.DB.QueryRowContext(t.Context(),
 		`SELECT schema_version FROM vault_metadata WHERE singleton = 1`).Scan(&version))
 	assert.Equal(t, vaultrecord.CurrentStorageSchemaVersion, version)
 }
@@ -60,21 +63,21 @@ func TestOpenRefusesPopulatedVaultWithoutIdentity(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "docbank.db")
-	s, err := Open(ctx, dbPath)
+	s, err := store.Open(ctx, dbPath)
 	require.NoError(t, err)
-	mustDir(t, s, s.RootID(), "kept")
-	mustTag(t, s, "kept-tag")
-	_, err = s.writeDB.ExecContext(ctx, `DELETE FROM vault_metadata`)
+	storetest.MustDir(t, s, s.RootID(), "kept")
+	storetest.MustTag(t, s, "kept-tag")
+	_, err = s.WriteDB.ExecContext(ctx, `DELETE FROM vault_metadata`)
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
 
-	reopened, err := Open(ctx, dbPath)
+	reopened, err := store.Open(ctx, dbPath)
 	if reopened != nil {
 		require.NoError(t, reopened.Close())
 	}
 	require.ErrorContains(t, err, "vault has data but no vault_metadata identity row")
 
-	db, err := DefaultSQLiteDriver().Open(dbPath, docsqlite.OpenOptions{
+	db, err := corestore.DefaultSQLiteDriver().Open(dbPath, docsqlite.OpenOptions{
 		Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred,
 	})
 	require.NoError(t, err)

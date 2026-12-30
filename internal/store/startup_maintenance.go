@@ -12,27 +12,27 @@ import (
 )
 
 type schemaIndexStmt struct {
-	name string
-	sql  string
+	Name string
+	SQL  string
 }
 
-type parsedSchema struct {
+type ParsedSchema struct {
 	criticalGroups   []string
-	nonUniqueIndexes []schemaIndexStmt
+	NonUniqueIndexes []schemaIndexStmt
 }
 
 var parsedSchemaCache struct {
 	mu     sync.Mutex
 	source string
-	parsed parsedSchema
+	parsed ParsedSchema
 }
 
-func currentParsedSchema() parsedSchema {
+func CurrentParsedSchema() ParsedSchema {
 	parsedSchemaCache.mu.Lock()
 	defer parsedSchemaCache.mu.Unlock()
-	if parsedSchemaCache.source != schemaSQL {
-		parsedSchemaCache.parsed = splitSchemaSQL(schemaSQL)
-		parsedSchemaCache.source = schemaSQL
+	if parsedSchemaCache.source != SchemaSQL {
+		parsedSchemaCache.parsed = splitSchemaSQL(SchemaSQL)
+		parsedSchemaCache.source = SchemaSQL
 	}
 	return parsedSchemaCache.parsed
 }
@@ -69,7 +69,7 @@ var synchronousNonUniqueIndexes = map[string]bool{
 // schema DDL. On an existing current-schema database, deferrable non-unique
 // indexes can be built incrementally in the background without blocking daemon
 // startup.
-func splitSchemaSQL(src string) parsedSchema {
+func splitSchemaSQL(src string) ParsedSchema {
 	tokens := lexer.Lex(src)
 	var criticalStmts []string
 	var indexes []schemaIndexStmt
@@ -100,7 +100,7 @@ func splitSchemaSQL(src string) parsedSchema {
 		stmtSQL := strings.TrimSpace(src[startByte:endByte])
 		if stmtSQL != "" {
 			if name, ok := nonUniqueIndexName(src, stmtTokens); ok && !synchronousNonUniqueIndexes[name] {
-				indexes = append(indexes, schemaIndexStmt{name: name, sql: stmtSQL})
+				indexes = append(indexes, schemaIndexStmt{Name: name, SQL: stmtSQL})
 			} else {
 				criticalStmts = append(criticalStmts, stmtSQL)
 			}
@@ -142,9 +142,9 @@ func splitSchemaSQL(src string) parsedSchema {
 		end := min(start+groupSize, len(criticalStmts))
 		groups = append(groups, strings.Join(criticalStmts[start:end], "\n"))
 	}
-	return parsedSchema{
+	return ParsedSchema{
 		criticalGroups:   groups,
-		nonUniqueIndexes: indexes,
+		NonUniqueIndexes: indexes,
 	}
 }
 
@@ -183,8 +183,8 @@ func unquoteSQLiteIdent(raw string) string {
 	return raw
 }
 
-func applyCriticalSchema(ctx context.Context, tx *sql.Tx) error {
-	parsed := currentParsedSchema()
+func ApplyCriticalSchema(ctx context.Context, tx *sql.Tx) error {
+	parsed := CurrentParsedSchema()
 	for _, group := range parsed.criticalGroups {
 		if _, err := tx.ExecContext(ctx, group); err != nil {
 			return err
@@ -194,15 +194,15 @@ func applyCriticalSchema(ctx context.Context, tx *sql.Tx) error {
 }
 
 func (s *Store) missingNonUniqueIndexStmts(ctx context.Context) ([]schemaIndexStmt, error) {
-	if s.postgresSchema != "" {
+	if s.PostgresSchema != "" {
 		return nil, nil
 	}
-	parsed := currentParsedSchema()
-	if len(parsed.nonUniqueIndexes) == 0 {
+	parsed := CurrentParsedSchema()
+	if len(parsed.NonUniqueIndexes) == 0 {
 		return nil, nil
 	}
-	existing := make(map[string]struct{}, len(parsed.nonUniqueIndexes))
-	if err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+	existing := make(map[string]struct{}, len(parsed.NonUniqueIndexes))
+	if err := s.WithReadTx(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='index'`)
 		if err != nil {
 			return fmt.Errorf("reading existing sqlite indexes: %w", err)
@@ -220,8 +220,8 @@ func (s *Store) missingNonUniqueIndexStmts(ctx context.Context) ([]schemaIndexSt
 		return nil, err
 	}
 	var missing []schemaIndexStmt
-	for _, idx := range parsed.nonUniqueIndexes {
-		if _, ok := existing[idx.name]; !ok {
+	for _, idx := range parsed.NonUniqueIndexes {
+		if _, ok := existing[idx.Name]; !ok {
 			missing = append(missing, idx)
 		}
 	}
@@ -237,7 +237,7 @@ func (s *Store) MissingNonUniqueIndexes(ctx context.Context) ([]string, error) {
 	}
 	names := make([]string, 0, len(missing))
 	for _, idx := range missing {
-		names = append(names, idx.name)
+		names = append(names, idx.Name)
 	}
 	return names, nil
 }
@@ -245,10 +245,10 @@ func (s *Store) MissingNonUniqueIndexes(ctx context.Context) ([]string, error) {
 // CleanupStaleUpgradeFiles removes leftover released-schema upgrade staging
 // files beside a current-schema SQLite database.
 func (s *Store) CleanupStaleUpgradeFiles() error {
-	if s.postgresSchema != "" || s.path == "" {
+	if s.PostgresSchema != "" || s.DBPath == "" {
 		return nil
 	}
-	return cleanupStaleUpgradeFiles(s.path)
+	return cleanupStaleUpgradeFiles(s.DBPath)
 }
 
 // EnsureNonUniqueIndexes builds any missing non-unique SQLite indexes from
@@ -270,9 +270,9 @@ func (s *Store) EnsureNonUniqueIndexes(
 			return created, err
 		}
 		if err := mutate(ctx, func() error {
-			return s.withStorageTx(ctx, func(tx *sql.Tx) error {
-				if _, execErr := tx.ExecContext(ctx, idx.sql); execErr != nil {
-					return fmt.Errorf("creating index %s: %w", idx.name, execErr)
+			return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+				if _, execErr := tx.ExecContext(ctx, idx.SQL); execErr != nil {
+					return fmt.Errorf("creating index %s: %w", idx.Name, execErr)
 				}
 				return nil
 			})

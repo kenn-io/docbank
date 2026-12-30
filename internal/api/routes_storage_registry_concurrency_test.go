@@ -11,7 +11,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/config"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestWatchSaveWaitsForCheckout(t *testing.T) { //nolint:paralleltest // shares the process-wide checkout semaphore from a synctest bubble
@@ -24,9 +25,9 @@ func TestWatchSaveWaitsForCheckout(t *testing.T) { //nolint:paralleltest // shar
 			synctest.Test(t, func(t *testing.T) {
 				s := checkoutService(t)
 				asset := checkoutPhoto(t, s, "photo.jpg", "photo")
-				selection := store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}
+				selection := photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}
 				source := t.TempDir()
-				var prepared store.PhotoCheckout
+				var prepared photostore.PhotoCheckout
 				if rebind {
 					checkout, _ := completedCheckout(t, s, selection)
 					var snapshot bytes.Buffer
@@ -36,7 +37,7 @@ func TestWatchSaveWaitsForCheckout(t *testing.T) { //nolint:paralleltest // shar
 					require.NoError(t, s.Store.ImportMetadata(t.Context(), bytes.NewReader(snapshot.Bytes())))
 					source = checkout.Destination
 					var err error
-					prepared, _, err = s.PrepareOperation(t.Context(), checkout.ID, store.StorageOperationKindPhotoCheckoutRebind, source)
+					prepared, _, err = s.PrepareOperation(t.Context(), checkout.ID, processingstore.StorageOperationKindPhotoCheckoutRebind, source)
 					require.NoError(t, err)
 				}
 				s.creationLock = nil

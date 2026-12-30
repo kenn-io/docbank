@@ -202,8 +202,10 @@
           disabled={!folder}
           busy={backingUp}
           busyLabel="Backing up"
-          onclick={() => void backUp()}>Back up now</Button
+          onclick={() => void backUp()}
         >
+          Back up now
+        </Button>
       </SettingsField>
 
       <SettingsField label="Schedule" status={notice} error={scheduleError}>

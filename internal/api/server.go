@@ -22,10 +22,14 @@ import (
 	"go.kenn.io/docbank/document/pagerender"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/hostedvault"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/maintenance"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/reporting"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/telemetry"
@@ -51,8 +55,8 @@ type RepackPageFunc func(
 // Keeping the processor behind this dependency preserves the API package as a
 // transport boundary instead of making processing depend on its own HTTP API.
 type EnsureEmailFunc func(
-	context.Context, *store.Store, *blob.Store, string, store.EmailTarget,
-) (store.EmailMetadataView, error)
+	context.Context, *store.Store, *blob.Store, string, peoplestore.EmailTarget,
+) (photostore.EmailMetadataView, error)
 
 type PublishEmailDocumentsFunc func(context.Context, *store.Store, *blob.Store, document.EmailDocumentPublicationRequest) (document.EmailDocumentPublicationReceipt, error)
 
@@ -66,6 +70,7 @@ type Deps struct {
 	ImageReader           *processing.ImageReaderSetup
 	PDFReader             *processing.ImageReaderSetup
 	ImageReaderSource     ImageReaderSource
+	PDFReaderSource       ImageReaderSource
 	FaceDownloadBytes     func(context.Context) (int64, error)
 	TextDownloadBytes     func(ctx context.Context, models ...string) (int64, error)
 	MissLog               *MissLogService
@@ -159,7 +164,7 @@ type Server struct {
 	webSessions   *webSessionRegistry
 	webDownloads  *webDownloadRegistry
 	hostedStaging *hostedDownloadStaging
-	snapshots     *store.QuerySnapshotService
+	snapshots     *querystore.QuerySnapshotService
 	termReports   *reporting.ReportCache
 	reportBudget  report.Budget
 	requestLog    *requestLogger
@@ -235,9 +240,9 @@ func NewServer(d Deps) *Server {
 	// Middlewares bind at registration, so this precedes every route.
 	humaAPI.UseMiddleware(rejectDeclaredOversizeBodies(humaAPI, d.Logger))
 	masterOwner := randomSnapshotOwner()
-	var snapshots *store.QuerySnapshotService
+	var snapshots *querystore.QuerySnapshotService
 	if d.Store != nil {
-		snapshots = store.NewQuerySnapshotService(d.Store)
+		snapshots = querystore.NewQuerySnapshotService(d.Store.Query)
 	}
 	s := &Server{
 		deps: d, api: humaAPI, auditPreviews: newAuditPreviewRegistry(),
@@ -251,7 +256,7 @@ func NewServer(d Deps) *Server {
 	}
 	if d.Store != nil {
 		s.reportBudget = report.NewBudget(report.DefaultBudgetBytes)
-		s.termReports = reporting.NewReportCache(store.Now, s.reportBudget)
+		s.termReports = reporting.NewReportCache(corestore.Now, s.reportBudget)
 	}
 	g := d.Gate
 	if g == nil {
@@ -333,7 +338,7 @@ func NewServer(d Deps) *Server {
 	registerBatchTagRoutes(humaAPI, d, g)
 	registerSavedQueryRoutes(humaAPI, d, g, s.snapshots)
 	registerQueryCompileRoutes(humaAPI, d)
-	registerRenditionTextRoutes(humaAPI, d)
+	registerRenditionTextRoutes(humaAPI, d, g)
 	registerPageRoutes(humaAPI, d, g)
 	registerExportRoutes(mux, humaAPI, d, g, s.snapshots, s.webDownloads, s.webSessions)
 	registerWorkspaceQueryRoutes(humaAPI, d, s.snapshots)
@@ -391,7 +396,7 @@ func NewServer(d Deps) *Server {
 	queryHandler := photoHiddenMiddleware(http.Handler(mux))
 	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, zone := d.Settings.values(d.Cfg)
-		queryHandler.ServeHTTP(w, r.WithContext(store.WithQueryDefaultTimezone(r.Context(), zone)))
+		queryHandler.ServeHTTP(w, r.WithContext(querystore.WithQueryDefaultTimezone(r.Context(), zone)))
 	})
 	h = authMiddleware(h, d.Cfg.Server.APIKey, s.webSessions, s.masterOwner)
 	h = webHostMiddleware(h, s.webSessions.login)

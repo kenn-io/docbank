@@ -8,7 +8,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
 )
 
 type versionFactsInput struct {
@@ -49,7 +49,7 @@ func registerDocumentFactsRoutes(api huma.API, d Deps) {
 	})
 }
 
-func versionDatesAPI(f store.DocumentDateFacts, disclosure string) VersionDates {
+func versionDatesAPI(f peoplestore.DocumentDateFacts, disclosure string) VersionDates {
 	out := VersionDates{ContentVersionID: f.Version.ID, NodeID: f.Version.NodeID, State: f.State, Claims: []VersionDateClaim{}, Diagnostics: []FactDiagnostic{}}
 	if f.State == "published" {
 		out.DocumentKind = f.View.Events.DocumentKind
@@ -78,7 +78,7 @@ func versionDatesAPI(f store.DocumentDateFacts, disclosure string) VersionDates 
 	return out
 }
 
-func versionPeopleAPI(f store.DocumentPeopleFacts, safe bool) VersionPeople {
+func versionPeopleAPI(f peoplestore.DocumentPeopleFacts, safe bool) VersionPeople {
 	out := VersionPeople{ContentVersionID: f.Version.ID, State: f.State, Edges: []VersionPersonEdge{}, Assertions: []VersionPersonAssertion{}, Unresolved: []VersionUnresolvedName{}}
 	for _, e := range f.Edges {
 		p, ok := f.Persons[e.PersonID]

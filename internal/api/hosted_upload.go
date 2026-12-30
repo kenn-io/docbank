@@ -39,11 +39,11 @@ const (
 	// hostedUploadResponseTimeout bounds how long the daemon waits for upstream
 	// response headers and receipt/error body after transmission completes.
 	// Staying below the browser's 60s response wait returns a structured timeout
-	// error and releases the session upload binding even if the host stalls.
+	// error even if the host stalls.
 	hostedUploadResponseTimeout = 45 * time.Second
 
 	// hostedUploadWriteTimeout bounds terminal WebSocket writes so a dead
-	// browser connection cannot hold the session upload binding indefinitely.
+	// browser connection cannot block the handler indefinitely.
 	hostedUploadWriteTimeout = 10 * time.Second
 
 	// hostedUploadProgressInterval throttles mid-chunk upload_progress frames

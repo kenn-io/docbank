@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/bundle"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestExportInspectionLargePlan(t *testing.T) {
@@ -33,7 +33,7 @@ func TestExportInspectionLargePlan(t *testing.T) {
 	}
 	source, err := f.catalog.CreateExportSource(t.Context(), "master", bundle.SourceRequest{
 		OperationID: uuid.New().String(), Kind: "upload", Total: len(members),
-		MemberHash: store.ExportMemberHash(members),
+		MemberHash: productionstore.ExportMemberHash(members),
 	}, nil)
 	require.NoError(t, err)
 	require.NoError(t, f.catalog.PutExportChunk(t.Context(), "master", source.ID, 0, members[:chunkSize]))

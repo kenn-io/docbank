@@ -26,8 +26,8 @@ import (
 	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/selfupdate"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/version"
 )
 
@@ -206,7 +206,7 @@ func coordinateDaemonUpdate(t *testing.T, explicit, installFails, restartFails b
 			}
 			order = append(order, "start")
 			if restartFails {
-				return fmt.Errorf("move vault aside: %w", store.ErrUnsupportedDevelopmentSchema)
+				return fmt.Errorf("move vault aside: %w", corestore.ErrUnsupportedDevelopmentSchema)
 			}
 			return nil
 		},
@@ -215,7 +215,7 @@ func coordinateDaemonUpdate(t *testing.T, explicit, installFails, restartFails b
 		require.ErrorContains(t, err, "installing")
 		assert.Contains(t, out.String(), "install failed; restarted previous daemon")
 	} else if restartFails {
-		require.ErrorIs(t, err, store.ErrUnsupportedDevelopmentSchema)
+		require.ErrorIs(t, err, corestore.ErrUnsupportedDevelopmentSchema)
 		assert.NotContains(t, err.Error(), "docbank daemon start")
 	} else {
 		require.NoError(t, err, out.String())

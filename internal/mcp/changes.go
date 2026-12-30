@@ -3,8 +3,8 @@ package mcp
 import (
 	"context"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 )
 
 const maxChangeCursorBytes = 128
@@ -17,9 +17,9 @@ type changesInput struct {
 type changesOutput struct {
 	privateCache
 
-	Events     []store.VaultChange `json:"events"`
-	NextCursor string              `json:"next_cursor"`
-	HasMore    bool                `json:"has_more"`
+	Events     []corestore.VaultChange `json:"events"`
+	NextCursor string                  `json:"next_cursor"`
+	HasMore    bool                    `json:"has_more"`
 }
 
 func listChanges(ctx context.Context, lease *daemonLease, raw []byte) (changesOutput, error) {
@@ -32,8 +32,8 @@ func listChanges(ctx context.Context, lease *daemonLease, raw []byte) (changesOu
 		limit = 0
 	}
 	return daemonRead(ctx, lease, func(ctx context.Context, c *daemonconn.Connection) (changesOutput, error) {
-		page := changesOutput{Events: make([]store.VaultChange, 0), privateCache: newPrivateCache()}
-		head, err := c.WatchChanges(ctx, input.Cursor, false, &limit, func(event store.VaultChange) error {
+		page := changesOutput{Events: make([]corestore.VaultChange, 0), privateCache: newPrivateCache()}
+		head, err := c.WatchChanges(ctx, input.Cursor, false, &limit, func(event corestore.VaultChange) error {
 			page.Events = append(page.Events, event)
 			page.NextCursor = event.Cursor
 			return nil

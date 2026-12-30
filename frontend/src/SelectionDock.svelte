@@ -69,11 +69,11 @@
 >
   {#snippet header()}
     <div class="selection-summary">
-      <strong
-        >{allResults && selectedCount > 0
+      <strong>
+        {allResults && selectedCount > 0
           ? `All ${wholeQueryCount.toLocaleString()} photos selected`
-          : `${selectedCount} selected ${context === "photos" ? (selectedCount === 1 ? "photo" : "photos") : context === "snapshot" ? "" : "on this page"}`}</strong
-      >
+          : `${selectedCount} selected ${context === "photos" ? (selectedCount === 1 ? "photo" : "photos") : context === "snapshot" ? "" : "on this page"}`}
+      </strong>
       {#if outsideCount}<span>{outsideCount} outside this view</span>{/if}
       {#if truncated && context !== "photos"}<span>More results exist beyond this page</span>{/if}
     </div>
@@ -85,38 +85,43 @@
       disabled={(context === "photos" && retainOpen && selectedCount === 0) ||
         (visibleSelected && selectedCount === visibleDocumentCount && !allResults)}
       onclick={onselectvisible}
-      >{context === "photos"
+    >
+      {context === "photos"
         ? selectVisible
           ? "Select visible photos"
           : "Select loaded photos"
-        : "Select visible documents"}</Button
-    >
-    <Button size="sm" disabled={context === "photos" && selectedCount === 0} onclick={onclear}
-      >Clear selection</Button
-    >
+        : "Select visible documents"}
+    </Button>
+    <Button size="sm" disabled={context === "photos" && selectedCount === 0} onclick={onclear}>
+      Clear selection
+    </Button>
     {#if context === "photos" && onallresults && !allResults && visibleSelected && wholeQueryCount > 0}<Button
         size="sm"
         tone="info"
-        onclick={onallresults}>Select all {wholeQueryCount.toLocaleString()} photos</Button
-      >{/if}
+        onclick={onallresults}
+      >
+        Select all {wholeQueryCount.toLocaleString()} photos
+      </Button>{/if}
     {#if photoActions}{@render photoActions()}{/if}
     {#if ontags}
-      <Button size="sm" disabled={tagsDisabled || selectedCount === 0} onclick={ontags}
-        >Tag selected…</Button
-      >
+      <Button size="sm" disabled={tagsDisabled || selectedCount === 0} onclick={ontags}>
+        Tag selected…
+      </Button>
     {/if}
-    {#if ontrash}<Button size="sm" tone="danger" disabled={trashDisabled} onclick={ontrash}
-        >Move to trash</Button
-      >{/if}
+    {#if ontrash}<Button size="sm" tone="danger" disabled={trashDisabled} onclick={ontrash}>
+        Move to trash
+      </Button>{/if}
     {#if oncsv}<Button size="sm" onclick={oncsv}>Export page CSV</Button>{/if}
-    {#if onreport && selectedCount > 0}<Button size="sm" onclick={onreport}
-        >Report selected documents</Button
-      >{/if}
+    {#if onreport && selectedCount > 0}<Button size="sm" onclick={onreport}>
+        Report selected documents
+      </Button>{/if}
     {#if onexport}<Button
         size="sm"
         disabled={exportDisabled || selectedCount === 0}
-        onclick={onexport}>Export selection</Button
-      >{/if}
+        onclick={onexport}
+      >
+        Export selection
+      </Button>{/if}
     {#if exportHelp}<span>{exportHelp}</span>{/if}
   </div>
 </BottomDock>

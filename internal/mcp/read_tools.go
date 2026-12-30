@@ -15,8 +15,10 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 var errToolResultTooLarge = errors.New("MCP tool result exceeds the response limit")
@@ -379,7 +381,7 @@ func listDocuments(
 	if err := decodeReadArguments(raw, &input); err != nil {
 		return listDocumentsOutput{}, nil, err
 	}
-	if _, err := store.NormalizeDocumentCatalogQuery(store.DocumentCatalogQuery{PathPrefix: input.PathPrefix}); errors.Is(err, store.ErrInvalidDocumentQuery) {
+	if _, err := querystore.NormalizeDocumentCatalogQuery(querystore.DocumentCatalogQuery{PathPrefix: input.PathPrefix}); errors.Is(err, corestore.ErrInvalidDocumentQuery) {
 		return listDocumentsOutput{}, nil, invalidToolArgumentsError()
 	}
 	type response struct {
@@ -680,12 +682,12 @@ func missLogFiltersFromDocumentSearch(filters *api.DocumentSourceFenceFilters, a
 	if filters != nil {
 		normalized = *filters
 		if normalized.MIMEType != "" {
-			if canonical, err := store.NormalizeSearchMIMEType(normalized.MIMEType); err == nil {
+			if canonical, err := querystore.NormalizeSearchMIMEType(normalized.MIMEType); err == nil {
 				normalized.MIMEType = canonical
 			}
 		}
 		if normalized.ModifiedSince != "" || normalized.ModifiedBefore != "" {
-			if since, before, err := store.NormalizeSearchTimeBounds(normalized.ModifiedSince, normalized.ModifiedBefore); err == nil {
+			if since, before, err := querystore.NormalizeSearchTimeBounds(normalized.ModifiedSince, normalized.ModifiedBefore); err == nil {
 				normalized.ModifiedSince, normalized.ModifiedBefore = since, before
 			}
 		}
@@ -782,7 +784,7 @@ func getDocument(
 		}
 		if node.Kind != "file" || node.TrashedAt != "" || node.Path == "" ||
 			node.CurrentVersionID != input.ContentVersionID {
-			return response{}, store.ErrProcessingSourceFenceStaleVersion
+			return response{}, processingstore.ErrProcessingSourceFenceStaleVersion
 		}
 		page, callErr := c.ListDocuments(ctx, api.DocumentQuery{PathPrefix: node.Path, PageSize: 1})
 		if callErr != nil {
@@ -790,7 +792,7 @@ func getDocument(
 		}
 		if len(page.Items) != 1 || page.Items[0].NodeID != node.ID ||
 			page.Items[0].ContentVersionID != input.ContentVersionID || page.Items[0].Path != node.Path {
-			return response{}, store.ErrProcessingSourceFenceStaleVersion
+			return response{}, processingstore.ErrProcessingSourceFenceStaleVersion
 		}
 		info, callErr := c.API().VaultIdentity(ctx)
 		if callErr != nil {
@@ -856,7 +858,7 @@ func listDocumentVersions(
 			return response{}, callErr
 		}
 		if node.Kind != "file" || node.TrashedAt != "" || node.Path == "" || node.CurrentVersionID == "" {
-			return response{}, store.ErrNotFound
+			return response{}, corestore.ErrNotFound
 		}
 		page, callErr := c.API().ListContentVersions(ctx, &apiclient.ListContentVersionsRequestOptions{PathParams: &apiclient.ListContentVersionsPath{ID: input.NodeID}, Query: &apiclient.ListContentVersionsQuery{Limit: new(int64(input.Limit)), Offset: new(int64(input.Offset))}})
 
@@ -1215,7 +1217,7 @@ func findDocumentsByHash(ctx context.Context, lease *daemonLease, raw []byte) (f
 	}
 	page, err := daemonRead(ctx, lease, func(ctx context.Context, c *daemonconn.Connection) (api.ContentReferencePage, error) {
 		return c.ContentReferences(ctx, input.SHA256, input.Limit, input.Offset,
-			store.ContentReferenceOptions{LiveCurrent: true, Size: input.Size})
+			processingstore.ContentReferenceOptions{LiveCurrent: true, Size: input.Size})
 	})
 	if err != nil {
 		return findDocumentsByHashOutput{}, err

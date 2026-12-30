@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
 )
@@ -80,13 +82,13 @@ func TestEvidenceWindowAuthority(t *testing.T) {
 				require.NoError(t, e)
 				_, err = publisher.PublishRendition(t.Context(), f.stage(t, publicationIDs{"replacement-build", "replacement-attachment"}, "new text", "Replacement evidence"))
 			case "retirement":
-				_, err = f.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{AttachmentIDs: []string{f.request.RenditionAttachmentID}})
+				_, err = f.catalog.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{AttachmentIDs: []string{f.request.RenditionAttachmentID}})
 			case "trash":
-				_, _, err = f.catalog.Trash(t.Context(), node.ID, store.UnconditionalRev)
+				_, _, err = f.catalog.Trash(t.Context(), node.ID, corestore.UnconditionalRev)
 			}
 			require.NoError(t, err)
 			if kind == "pruning" {
-				_, err = f.catalog.PruneContentVersions(t.Context(), node.ID, store.UnconditionalRev, store.VersionPruneSelector{VersionIDs: []string{f.request.ContentVersionID}}, true)
+				_, err = f.catalog.PruneContentVersions(t.Context(), node.ID, corestore.UnconditionalRev, store.VersionPruneSelector{VersionIDs: []string{f.request.ContentVersionID}}, true)
 				require.NoError(t, err)
 			}
 			got, err := f.service.ReadEvidenceWindow(t.Context(), f.request)

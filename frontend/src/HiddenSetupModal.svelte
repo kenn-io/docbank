@@ -98,9 +98,9 @@
   {#if error}<p role="alert">{error}</p>{/if}
   {#snippet footer()}
     <Button disabled={busy} onclick={cancel}>Cancel</Button>
-    <Button tone="info" disabled={busy} onclick={() => void save()}
-      >{busy ? "Saving…" : "Set passcode and hide"}</Button
-    >
+    <Button tone="info" disabled={busy} onclick={() => void save()}>
+      {busy ? "Saving…" : "Set passcode and hide"}
+    </Button>
   {/snippet}
 </Modal>
 

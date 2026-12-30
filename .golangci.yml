@@ -125,9 +125,6 @@ linters:
           enable: [packagesize]
           packagesize:
             max-lines: 100000
-            # Larger packages. Lower a ceiling when a package shrinks; do not raise it.
-            ceilings:
-              - go.kenn.io/docbank/internal/store=228000
           disable: [errtext, nohttpmux, rowserrcheck, sqlcheck, sqlclosecheck, testifyhelper]
           benchtest:
             enabled: true
@@ -258,7 +255,7 @@ linters:
 
       # G101: these packages hold synthetic processing profiles for tests.
       - linters: [gosec]
-        path: internal/(modelruntimetest|daemonservertest)/
+        path: internal/(modelruntimetest|daemonservertest|storetest)/
         text: "G101"
 
       # gosec's taint rules (G7xx) fire nondeterministically between runs, so
@@ -305,4 +302,4 @@ linters:
 
       # Only these packages run their tests in parallel so far.
       - linters: [paralleltest]
-        path-except: (internal/(store|api|processing|maintenance|reporting|geo)/|^docbank/)
+        path-except: (internal/((core|audit|processing|photo|query|people|production)?store|api|processing|maintenance|reporting|geo)/|^docbank/)

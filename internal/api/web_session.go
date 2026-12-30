@@ -9,8 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"go.kenn.io/docbank/internal/hostedvault"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/telemetry"
 	"log/slog"
 	"net/http"
@@ -54,7 +54,6 @@ type webSessionState struct {
 	expiresAt    time.Time
 	expires      *time.Timer
 	uploadSecret [sha256.Size]byte
-	upload       *websocket.Conn
 	ctx          context.Context
 	cancel       context.CancelFunc
 }
@@ -154,19 +153,6 @@ func (r *webSessionRegistry) uploadSecret(token string) ([sha256.Size]byte, bool
 	return state.uploadSecret, ok
 }
 
-func (r *webSessionRegistry) bindUpload(token string, conn *websocket.Conn) bool {
-	digest := sha256.Sum256([]byte(token))
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	state, ok := r.tokens[digest]
-	if r.closing || !ok || state.upload != nil {
-		return false
-	}
-	state.upload = conn
-	r.tokens[digest] = state
-	return true
-}
-
 func (r *webSessionRegistry) trackUpload(conn *websocket.Conn) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -189,17 +175,6 @@ func (r *webSessionRegistry) releaseTrackedUpload(conn *websocket.Conn) {
 	r.uploadGroup.Done()
 }
 
-func (r *webSessionRegistry) releaseUpload(token string, conn *websocket.Conn) {
-	digest := sha256.Sum256([]byte(token))
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	state, ok := r.tokens[digest]
-	if ok && state.upload == conn {
-		state.upload = nil
-		r.tokens[digest] = state
-	}
-}
-
 func (r *webSessionRegistry) revoke(token string) bool {
 	return r.revokeDigest(sha256.Sum256([]byte(token)))
 }
@@ -220,9 +195,6 @@ func (r *webSessionRegistry) revokeDigest(digest [sha256.Size]byte) bool {
 	state.cancel()
 	if state.expires != nil {
 		state.expires.Stop()
-	}
-	if state.upload != nil {
-		_ = state.upload.CloseNow()
 	}
 	if r.onRevoke != nil {
 		defer r.revokeGroup.Done()
@@ -462,7 +434,7 @@ func webSessionRequestAllowed(r *http.Request) bool {
 		return true
 	}
 	if lane, ok := strings.CutPrefix(path, "/api/v1/jobs/lanes/"); ok {
-		return r.URL.RawQuery == "" && store.ControllableLane(lane) && method == http.MethodPut
+		return r.URL.RawQuery == "" && processingstore.ControllableLane(lane) && method == http.MethodPut
 	}
 	if after, ok := strings.CutPrefix(path, "/api/v1/jobs/"); ok {
 		parts := strings.Split(after, "/")

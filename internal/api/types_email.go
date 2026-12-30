@@ -2,7 +2,7 @@ package api
 
 import (
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 const (
@@ -46,7 +46,7 @@ type EmailPartReceipt struct {
 	Size         int64          `json:"size"`
 }
 
-func fromStoreEmailMetadata(view store.EmailMetadataView) EmailMetadata {
+func fromStoreEmailMetadata(view photostore.EmailMetadataView) EmailMetadata {
 	return EmailMetadata{
 		Version:           fromStoreContentVersion(view.Version),
 		GenerationID:      view.Generation.ID,

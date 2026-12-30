@@ -28,7 +28,7 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedlocal"
@@ -421,7 +421,7 @@ func mediaKitBinding(cfg config.Config, recipe *config.ProcessingProfileConfig, 
 	for attempt := 0; attempt <= len(cfg.EmbeddingProfiles)+len(recipe.Embeddings); attempt++ {
 		name := binding + "-kit"
 		if attempt > 0 {
-			name = "kit-" + store.LengthPrefixedSHA256(binding, strconv.Itoa(attempt-1))[:32]
+			name = "kit-" + processingstore.LengthPrefixedSHA256(binding, strconv.Itoa(attempt-1))[:32]
 		}
 		if len(name) > 63 {
 			continue
@@ -440,8 +440,8 @@ func savedLocalTextTarget(server config.LocalTextServer) processing.LocalTextTar
 }
 
 func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTextTarget, direct bool, fallback string) (config.EmbeddingProfileConfig, error) {
-	identity := store.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
-	compatibility := "server/" + store.LengthPrefixedSHA256(target.EmbeddingModel) + "/search/v1"
+	identity := processingstore.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
+	compatibility := "server/" + processingstore.LengthPrefixedSHA256(target.EmbeddingModel) + "/search/v1"
 	input := config.EmbeddingModelInputConfig{Profile: string(document.ModelInputProfileCustom), CompatibilityID: compatibility,
 		Document: config.EmbeddingModelInputEncoderConfig{Mode: "text", Template: "{{content}}"}, Query: config.EmbeddingModelInputEncoderConfig{Mode: "text", Template: "{{content}}"}}
 	if serverModelFamily(target.EmbeddingModel) != "" {
@@ -491,7 +491,7 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	p.Runtime = &config.EmbeddingRuntimeConfig{AdapterContract: modelruntime.OpenAIEmbeddingAdapter, Anonymous: true, MaxRequestBytes: 28 << 20,
 		AllowedCIDRs: []string{"0.0.0.0/0", "::/0"}, ProxyMode: "disabled", ConnectTimeout: config.Duration(10 * time.Second), KeepAlive: config.Duration(30 * time.Second), TLSHandshakeTimeout: config.Duration(10 * time.Second)}
 	if target.EmbeddingAPIKeyFile != "" {
-		p.CredentialBinding = "credential:embedding-server-" + store.LengthPrefixedSHA256(target.EmbeddingAPIKeyFile)[:32]
+		p.CredentialBinding = "credential:embedding-server-" + processingstore.LengthPrefixedSHA256(target.EmbeddingAPIKeyFile)[:32]
 		p.Embedder.APIKey = secretref.Ref{File: target.EmbeddingAPIKeyFile}
 		p.Runtime.Anonymous = false
 	}
@@ -715,9 +715,10 @@ func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfi
 			return status, err
 		}
 	}
+	failedModel, failed := "", setup.SavedStartupFailed()
 	facts := meaningFacts{followed: followed, phase: phase, pending: restartPending}
 	for _, profile := range service.Profiles() {
-		if len(profile.QueryEmbeddingBindings) == 0 {
+		if len(profile.QueryEmbeddingBindings) == 0 || (failed && profile.Name != setup.Selected) {
 			continue
 		}
 		name, err := firstConsentedQueryBinding(ctx, service, profile)
@@ -743,6 +744,11 @@ func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfi
 			continue
 		}
 		binding := profiles[profile.Name].EmbeddingDisclosures[name]
+		if failed {
+			failedModel = binding.Model
+			facts.followed, facts.phase = true, PhaseFailed
+			break
+		}
 		kind, endpoint := textEndpoint(binding.Endpoint)
 		status.Active, status.Provider, status.State, status.Rebuilding = true, kind, "on", rebuilding && !restartPending
 		if startingRebuild {
@@ -784,6 +790,11 @@ func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfi
 	}
 	status.State, status.Reason = meaningState(facts)
 	status.RestartRequired = restartPending || status.State == "awaiting_restart"
+	if failedModel != "" {
+		// The helper directory may be unreadable for the same reason startup failed.
+		status.DownloadBytes, _ = TextDownloadBytes(ctx, failedModel)
+		return status, nil
+	}
 	status.DownloadBytes, err = TextDownloadBytes(ctx, embedlocal.Granite30MModel)
 	return status, err
 }

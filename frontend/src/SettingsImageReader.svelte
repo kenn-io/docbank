@@ -97,15 +97,15 @@
           {#if plan.enabled}
             <Chip size="sm" uppercase={false} dot class="on" tone="success">On</Chip>
           {/if}
-          <span
-            >{plan.manager
+          <span>
+            {plan.manager
               ? `Set in ${plan.manager} · ${plan.provider} · ${plan.model}`
-              : `${plan.provider} · ${plan.model}`}</span
-          >
+              : `${plan.provider} · ${plan.model}`}
+          </span>
           {#if !plan.enabled}
-            <Button size="sm" tone="info" surface="soft" disabled={busy} onclick={turnOn}
-              >Turn on</Button
-            >
+            <Button size="sm" tone="info" surface="soft" disabled={busy} onclick={turnOn}>
+              Turn on
+            </Button>
           {/if}
         </div>
         {#if !plan.enabled}

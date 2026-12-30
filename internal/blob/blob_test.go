@@ -246,6 +246,34 @@ func TestCompressedWriteKeepsIncompressibleObjectRaw(t *testing.T) {
 	assertVerifiedBlob(t, bs, receipt.Hash, content)
 }
 
+func TestCompressedWriteTextWithRepeatedG(t *testing.T) {
+	bs := newTestBlobStoreWithOptions(t, Options{LooseCompression: testLooseCompression()})
+	content := bytes.Repeat([]byte("Go! "), 2048)
+	receipt, err := bs.WriteDetailedContext(t.Context(), bytes.NewReader(content))
+	require.NoError(t, err)
+	assert.Equal(t, packstore.LooseEncodingZstd, receipt.Encoding)
+}
+
+func TestCompressedWriteSkipsVideosAndArchives(t *testing.T) {
+	// Make the bytes compressible so the encoding reveals whether we tried zstd.
+	tail := bytes.Repeat([]byte("a"), 128<<10)
+	archive := append([]byte("PK\x03\x04"), tail...)
+	for name, content := range map[string][]byte{
+		"mp4":          append([]byte("\x00\x00\x00\x18ftypisom"), tail...),
+		"mov":          append([]byte("\x00\x00\x00\x18ftypqt  "), tail...),
+		"zip buffered": archive[:(64<<10)-1],
+		"zip streamed": archive[:64<<10],
+	} {
+		t.Run(name, func(t *testing.T) {
+			bs := newTestBlobStoreWithOptions(t, Options{LooseCompression: testLooseCompression()})
+			receipt, err := bs.WriteDetailedContext(t.Context(), bytes.NewReader(content))
+			require.NoError(t, err)
+			assert.Equal(t, packstore.LooseEncodingRaw, receipt.Encoding)
+			assertVerifiedBlob(t, bs, receipt.Hash, content)
+		})
+	}
+}
+
 func TestLegacyRawLooseObjectRemainsVerifiedReadable(t *testing.T) {
 	bs := newTestBlobStoreWithOptions(t, Options{LooseCompression: testLooseCompression()})
 	content := []byte(strings.Repeat("legacy raw content\n", 256))

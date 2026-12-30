@@ -22,8 +22,8 @@ import (
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/redactiontest"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func TestStartupServerRedactsUpgradeErrorsFromUnauthenticatedCallers(t *testing.T) {
@@ -144,7 +144,7 @@ func TestPublishNumberedPDFUsesPageRuntimeProvider(t *testing.T) {
 	require.NoError(t, err)
 	node, err := s.CreateFile(t.Context(), s.RootID(), "native.pdf", hash, size, "application/pdf")
 	require.NoError(t, err)
-	selection := store.PageBinding{
+	selection := processingstore.PageBinding{
 		NodeID: node.ID, Revision: node.Revision,
 		Source: document.PageSource{VersionID: node.CurrentVersionID, SHA256: hash, Size: size},
 	}

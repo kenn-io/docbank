@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func TestIngestLabelReceiptNamesCommittedRun(t *testing.T) {
@@ -133,7 +133,7 @@ func TestIngestLabelCollisionRollsBackRunAndDocument(t *testing.T) {
 	require.Len(t, conflict.Failed, 1)
 	assert.Contains(t, conflict.Failed[0].Error, "already exists")
 	_, err := s.NodeByPath(t.Context(), "/inbox/conflict.txt")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	afterIngests, afterLabels := ingestAuthorityCounts(t, s)
 	assert.Equal(t, beforeIngests, afterIngests)
 	assert.Equal(t, beforeLabels, afterLabels)
@@ -219,7 +219,7 @@ func TestIngestRejectsInvalidLabelWithoutAuthority(t *testing.T) {
 	assert.Equal(t, beforeIngests, afterIngests)
 	assert.Equal(t, beforeLabels, afterLabels)
 	_, err := s.NodeByPath(t.Context(), "/new")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestIngestStreamRejectsInvalidLabelWithoutAuthority(t *testing.T) {
@@ -245,7 +245,7 @@ func TestIngestStreamRejectsInvalidLabelWithoutAuthority(t *testing.T) {
 	assert.Equal(t, beforeIngests, afterIngests)
 	assert.Equal(t, beforeLabels, afterLabels)
 	_, err := s.NodeByPath(t.Context(), "/new")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestIngestInitialLabelAuditRejectionHasNoReceiptOrAuthority(t *testing.T) {
@@ -268,9 +268,9 @@ func TestIngestInitialLabelAuditRejectionHasNoReceiptOrAuthority(t *testing.T) {
 			assert.Empty(t, report.IngestID)
 			assert.Zero(t, report.Added)
 			require.Len(t, report.Failed, 1)
-			assert.Contains(t, report.Failed[0].Error, store.ErrAuditMutationUnsupported.Error())
+			assert.Contains(t, report.Failed[0].Error, corestore.ErrAuditMutationUnsupported.Error())
 			_, err = s.NodeByPath(t.Context(), "/new")
-			require.ErrorIs(t, err, store.ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			afterIngests, afterLabels := ingestAuthorityCounts(t, s)
 			assert.Equal(t, beforeIngests, afterIngests)
 			assert.Equal(t, beforeLabels, afterLabels)
@@ -305,7 +305,7 @@ func TestIngestLabelCollisionLeavesMissingDestinationAndSourceTreeAbsent(t *test
 			require.Len(t, report.Failed, 1)
 			assert.Contains(t, report.Failed[0].Error, "already exists")
 			_, err = s.NodeByPath(t.Context(), "/new")
-			require.ErrorIs(t, err, store.ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			afterRoot, err := s.NodeByID(t.Context(), s.RootID())
 			require.NoError(t, err)
 			assert.Equal(t, beforeRoot, afterRoot)

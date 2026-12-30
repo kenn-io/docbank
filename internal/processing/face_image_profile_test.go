@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func TestFaceProfileKeepsSourceEligibility(t *testing.T) {
@@ -42,9 +42,9 @@ func checkFaceProfileKeepsSourceEligibility(t *testing.T, open faceEmbeddingFixt
 				require.NoError(t, err)
 				rawVersion = raw.CurrentVersionID
 				asset := mustAssetOf(t, f.catalog, raw.ID)
-				_, err = f.catalog.DetachPhotoFile(ctx, asset.ID, asset.Revision, asset.Files[0].ID, store.PhotoDetachOptions{})
+				_, err = f.catalog.DetachPhotoFile(ctx, asset.ID, asset.Revision, asset.Files[0].ID, photostore.PhotoDetachOptions{})
 				require.NoError(t, err)
-				asset, err = f.catalog.AttachPhotoFile(ctx, f.asset.ID, f.asset.Revision, raw.ID, store.PhotoRoleRAW, nil)
+				asset, err = f.catalog.AttachPhotoFile(ctx, f.asset.ID, f.asset.Revision, raw.ID, photostore.PhotoRoleRAW, nil)
 				require.NoError(t, err)
 				for _, file := range asset.Files {
 					if file.NodeID == f.node.ID {

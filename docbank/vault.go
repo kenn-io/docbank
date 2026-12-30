@@ -24,11 +24,15 @@ import (
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
 	internalconfig "go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/emailmime"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/mailbox"
 	"go.kenn.io/docbank/internal/maintenance"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 	internalprocessing "go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
@@ -61,26 +65,26 @@ var (
 	// limit, cursor, or preview size, is invalid.
 	ErrInvalidArgument = errors.New("docbank invalid argument")
 
-	ErrNotFound                 = store.ErrNotFound
-	ErrExists                   = store.ErrExists
-	ErrNotDirectory             = store.ErrNotDir
-	ErrNotFile                  = store.ErrNotFile
-	ErrStaleRevision            = store.ErrStaleRevision
-	ErrCycle                    = store.ErrCycle
+	ErrNotFound                 = corestore.ErrNotFound
+	ErrExists                   = corestore.ErrExists
+	ErrNotDirectory             = corestore.ErrNotDir
+	ErrNotFile                  = corestore.ErrNotFile
+	ErrStaleRevision            = corestore.ErrStaleRevision
+	ErrCycle                    = corestore.ErrCycle
 	ErrInvalidName              = vaultrecord.ErrInvalidName
-	ErrInvalidBatchMove         = store.ErrInvalidBatchMove
-	ErrNotTrashed               = store.ErrNotTrashed
-	ErrIsRoot                   = store.ErrIsRoot
-	ErrAuditMutationUnsupported = store.ErrAuditMutationUnsupported
+	ErrInvalidBatchMove         = corestore.ErrInvalidBatchMove
+	ErrNotTrashed               = corestore.ErrNotTrashed
+	ErrIsRoot                   = corestore.ErrIsRoot
+	ErrAuditMutationUnsupported = corestore.ErrAuditMutationUnsupported
 	// ErrProvenanceMismatch reports a provenance correction whose predecessor
 	// is missing, belongs to another node, or is already superseded.
-	ErrProvenanceMismatch        = store.ErrProvenanceMismatch
-	ErrEmailPending              = store.ErrEmailPending
-	ErrEmailNotSupported         = store.ErrEmailNotSupported
-	ErrEmailDerivativeSuppressed = store.ErrEmailDerivativeSuppressed
-	ErrEmailCorrupt              = store.ErrEmailCorrupt
-	ErrEmailPartUnavailable      = store.ErrEmailPartUnavailable
-	ErrInvalidEmailPart          = store.ErrInvalidEmailPart
+	ErrProvenanceMismatch        = corestore.ErrProvenanceMismatch
+	ErrEmailPending              = photostore.ErrEmailPending
+	ErrEmailNotSupported         = photostore.ErrEmailNotSupported
+	ErrEmailDerivativeSuppressed = photostore.ErrEmailDerivativeSuppressed
+	ErrEmailCorrupt              = processingstore.ErrEmailCorrupt
+	ErrEmailPartUnavailable      = peoplestore.ErrEmailPartUnavailable
+	ErrInvalidEmailPart          = peoplestore.ErrInvalidEmailPart
 )
 
 const (
@@ -148,9 +152,9 @@ type Vault struct {
 	processingErr     error
 	emailSpoolParent  string
 
-	lifecycle    store.WaitRWMutex
-	mutation     store.WaitRWMutex
-	preservation store.WaitRWMutex
+	lifecycle    corestore.WaitRWMutex
+	mutation     corestore.WaitRWMutex
+	preservation corestore.WaitRWMutex
 	closed       bool
 
 	// testAfterRepairPublication exercises the non-cancelable authority handoff
@@ -184,7 +188,7 @@ func normalizeVaultConfig(
 	}
 	driver := config.SQLite
 	if driver == nil {
-		driver = store.DefaultSQLiteDriver()
+		driver = corestore.DefaultSQLiteDriver()
 	}
 	if err := docsqlite.Validate(driver); err != nil {
 		return Config{}, blob.Options{}, err
@@ -347,7 +351,7 @@ func openVaultWithCatalog(
 	vault := &Vault{
 		vaultRoot: config.Root, root: root, lock: lock, spoolLock: spoolLock, metadata: metadata, blobs: blobs,
 		emailSpoolParent: layout.BlobTmpDir(),
-		lifecycle:        store.NewWaitRWMutex(), mutation: store.NewWaitRWMutex(), preservation: store.NewWaitRWMutex(),
+		lifecycle:        corestore.NewWaitRWMutex(), mutation: corestore.NewWaitRWMutex(), preservation: corestore.NewWaitRWMutex(),
 	}
 	profiles := make(map[string]internalprocessing.ProfileConfig, len(config.Processing.Profiles))
 	for name, profile := range config.Processing.Profiles {
@@ -442,7 +446,7 @@ func openVaultWithCatalog(
 				return nil, 0, err
 			}
 			if container.Format != "zip" || container.State != "sealed" {
-				return nil, 0, store.ErrMailboxConflict
+				return nil, 0, corestore.ErrMailboxConflict
 			}
 			reader, err := packageMailbox.ReaderAt(ctx, container)
 			return reader, container.Size, err
@@ -451,11 +455,11 @@ func openVaultWithCatalog(
 	if err != nil {
 		return nil, err
 	}
-	mediaContinuations := &internalprocessing.Backfill[store.MediaPublicationReceipt]{
+	mediaContinuations := &internalprocessing.Backfill[processingstore.MediaPublicationReceipt]{
 		Name: "media-continuations", Page: 50, IdleDelay: 25 * time.Millisecond,
 		WriteRevision: metadata.WriteRevision,
 		List:          processingService.MediaProcessingTargets,
-		Key:           func(receipt store.MediaPublicationReceipt) string { return receipt.OperationID },
+		Key:           func(receipt processingstore.MediaPublicationReceipt) string { return receipt.OperationID },
 		Process:       processingService.ContinueMediaProcessing,
 	}
 	indexWorker, err := internalprocessing.NewIndexWorker(internalprocessing.IndexWorkerConfig{
@@ -463,7 +467,7 @@ func openVaultWithCatalog(
 		Retryable: func(err error) bool {
 			return !errors.Is(err, packstore.ErrPhysicalCorrupt) && !errors.Is(err, packstore.ErrStoreFenced)
 		},
-		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+		ReadVectorSet: func(ctx context.Context, member processingstore.VectorIndexMember) ([]byte, error) {
 			return metadata.ReadVectorIndexVectorSet(ctx, blobs, member)
 		},
 		Owner: "embedded-vector-index-" + metadata.VaultID(), BuildLease: 30 * time.Minute,
@@ -682,7 +686,7 @@ func (v *Vault) EnsureSourceMetadata(ctx context.Context, versionID string) (Sou
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return SourceMetadata{}, err
 	}
-	_, err = internalprocessing.BackfillSourceMetadataTargets(ctx, v.metadata, v.blobs, v.emailSpoolParent, []store.SourceMetadataTarget{{
+	_, err = internalprocessing.BackfillSourceMetadataTargets(ctx, v.metadata, v.blobs, v.emailSpoolParent, []photostore.SourceMetadataTarget{{
 		SourceSHA256: version.BlobHash,
 		Size:         version.Size,
 	}})
@@ -756,7 +760,7 @@ func (v *Vault) OpenVisualPreview(ctx context.Context, versionID string) (*Visua
 	return v.openVisualPreviewView(ctx, versionID, view)
 }
 
-func (v *Vault) openVisualPreviewView(ctx context.Context, versionID string, view store.VisualPreviewView) (*VisualPreviewContent, error) {
+func (v *Vault) openVisualPreviewView(ctx context.Context, versionID string, view photostore.VisualPreviewView) (*VisualPreviewContent, error) {
 	preview := fromStoreVisualPreview(view)
 	if view.Generation.Preview.State != document.VisualPreviewReady {
 		v.lifecycle.RUnlock()
@@ -875,7 +879,7 @@ func (v *Vault) AppendProvenance(
 	if opts.IfRevision < 0 {
 		return ProvenanceAppendReceipt{}, errors.New("docbank provenance revision must not be negative")
 	}
-	ifRevision := store.UnconditionalRev
+	ifRevision := corestore.UnconditionalRev
 	if opts.IfRevision > 0 {
 		ifRevision = opts.IfRevision
 	}
@@ -886,7 +890,7 @@ func (v *Vault) AppendProvenance(
 	if err := ctx.Err(); err != nil {
 		return ProvenanceAppendReceipt{}, err
 	}
-	result, err := v.metadata.AppendNodeProvenance(ctx, store.ProvenanceAppendInput{
+	result, err := v.metadata.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{
 		NodeID: nodeID, IfRevision: ifRevision, SourceKind: opts.Source.Kind,
 		SourceDescription: opts.Source.Description, OriginalPath: opts.Source.Reference,
 		OriginalMTime: provenanceStringPtr(opts.Source.ModifiedAt), Supersedes: opts.Supersedes,
@@ -1054,7 +1058,7 @@ func storeRevision(opts RevisionOptions) (int64, error) {
 		return 0, errors.New("docbank revision must not be negative")
 	}
 	if opts.IfRevision == 0 {
-		return store.UnconditionalRev, nil
+		return corestore.UnconditionalRev, nil
 	}
 	return opts.IfRevision, nil
 }
@@ -1143,8 +1147,8 @@ func (v *Vault) RepairContent(
 				identity.SHA256, membership.Size, identity.Size)
 		}
 		existing, err := v.metadata.PhysicalContent(ctx, identity.SHA256)
-		if errors.Is(err, store.ErrPhysicalAuthorityMissing) {
-			existing = store.PhysicalContent{LogicalBytes: membership.Size}
+		if errors.Is(err, corestore.ErrPhysicalAuthorityMissing) {
+			existing = corestore.PhysicalContent{LogicalBytes: membership.Size}
 		} else if err != nil {
 			return err
 		}
@@ -1270,7 +1274,7 @@ func (v *Vault) writeHeld(
 			return PutReceipt{}, lookupErr
 		}
 		if existing.IsDir() {
-			return PutReceipt{}, fmt.Errorf("virtual path %q: %w", canonicalPath, store.ErrNotFile)
+			return PutReceipt{}, fmt.Errorf("virtual path %q: %w", canonicalPath, corestore.ErrNotFile)
 		}
 		if existing.Revision != opts.IfRevision {
 			return PutReceipt{}, fmt.Errorf(
@@ -1327,11 +1331,11 @@ func (v *Vault) writeHeld(
 
 		existing, lookupErr := v.metadata.NodeByPath(ctx, canonicalPath)
 		switch {
-		case errors.Is(lookupErr, store.ErrNotFound):
+		case errors.Is(lookupErr, corestore.ErrNotFound):
 			if opts.IfRevision > 0 {
 				return lookupErr
 			}
-			var created store.ContentWriteReceipt
+			var created corestore.ContentWriteReceipt
 			var createErr error
 			if provenance == nil {
 				created, createErr = v.metadata.CreateFileWithReceipt(
@@ -1366,13 +1370,13 @@ func (v *Vault) writeHeld(
 			if immutable {
 				return fmt.Errorf("virtual path %q names a directory: %w", canonicalPath, ErrContentConflict)
 			}
-			return fmt.Errorf("virtual path %q: %w", canonicalPath, store.ErrNotFile)
+			return fmt.Errorf("virtual path %q: %w", canonicalPath, corestore.ErrNotFile)
 		case existing.BlobHash == hash && existing.Size == size && existing.MimeType == opts.MediaType:
 			revision := existing.Revision
 			if opts.IfRevision > 0 {
 				revision = opts.IfRevision
 			}
-			var confirmed store.ContentWriteReceipt
+			var confirmed corestore.ContentWriteReceipt
 			var confirmErr error
 			if provenance == nil {
 				confirmed, confirmErr = v.metadata.ConfirmContentWithReceipt(
@@ -1386,7 +1390,7 @@ func (v *Vault) writeHeld(
 				)
 			}
 			if confirmErr != nil {
-				if errors.Is(confirmErr, store.ErrProvenanceMismatch) {
+				if errors.Is(confirmErr, corestore.ErrProvenanceMismatch) {
 					return fmt.Errorf("virtual path %q has different provenance: %w",
 						canonicalPath, ErrContentConflict)
 				}
@@ -1462,12 +1466,12 @@ func provenanceModifiedAt(source *ProvenanceSource) string {
 	return source.ModifiedAt.UTC().Format(time.RFC3339Nano)
 }
 
-func blobPhysical(receipt blob.WriteReceipt) (store.BlobPhysical, error) {
+func blobPhysical(receipt blob.WriteReceipt) (corestore.BlobPhysical, error) {
 	encoding, err := receipt.EncodingName()
 	if err != nil {
-		return store.BlobPhysical{}, err
+		return corestore.BlobPhysical{}, err
 	}
-	return store.BlobPhysical{
+	return corestore.BlobPhysical{
 		Encoding: encoding, StoredBytes: receipt.StoredSize,
 		PackEligible: receipt.PackEligible, MD5: receipt.MD5, Created: receipt.Created,
 	}, nil
@@ -1523,7 +1527,7 @@ func (v *Vault) OpenContent(ctx context.Context, virtualPath string) (*Content, 
 	}
 	if node.IsDir() {
 		v.lifecycle.RUnlock()
-		return nil, fmt.Errorf("virtual path %q: %w", virtualPath, store.ErrNotFile)
+		return nil, fmt.Errorf("virtual path %q: %w", virtualPath, corestore.ErrNotFile)
 	}
 	reader, size, err := v.blobs.OpenStreamContext(ctx, node.BlobHash)
 	if err != nil {

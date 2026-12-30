@@ -7,6 +7,9 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 	internalprocessing "go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -687,7 +690,7 @@ type ProvenanceFact struct {
 
 const (
 	DefaultProvenanceLimit = 100
-	MaxProvenanceLimit     = store.MaxProvenancePageSize
+	MaxProvenanceLimit     = corestore.MaxProvenancePageSize
 )
 
 // ProvenanceOptions selects one bounded newest-first provenance page.
@@ -922,7 +925,7 @@ type VersionContentRange struct {
 	Reader  io.ReadCloser
 }
 
-func fromStoreNode(node store.Node) Node {
+func fromStoreNode(node corestore.Node) Node {
 	return Node{
 		ID: node.ID, ParentID: node.ParentID, Name: node.Name, Kind: node.Kind,
 		CurrentVersionID: node.CurrentVersionID, BlobHash: node.BlobHash, MD5: node.MD5,
@@ -931,7 +934,7 @@ func fromStoreNode(node store.Node) Node {
 	}
 }
 
-func fromStoreVersion(version store.ContentVersion) ContentVersion {
+func fromStoreVersion(version corestore.ContentVersion) ContentVersion {
 	return ContentVersion{
 		ID: version.ID, NodeID: version.NodeID, BlobHash: version.BlobHash, MD5: version.MD5,
 		Size: version.Size, MediaType: version.MimeType, RecordedAt: version.RecordedAt,
@@ -941,7 +944,7 @@ func fromStoreVersion(version store.ContentVersion) ContentVersion {
 	}
 }
 
-func fromStoreSourceMetadata(view store.SourceMetadataView) SourceMetadata {
+func fromStoreSourceMetadata(view peoplestore.SourceMetadataView) SourceMetadata {
 	attachment := view.Attachment
 	return SourceMetadata{
 		Version:              fromStoreVersion(view.Version),
@@ -959,7 +962,7 @@ func fromStoreSourceMetadata(view store.SourceMetadataView) SourceMetadata {
 	}
 }
 
-func fromStoreVisualPreview(view store.VisualPreviewView) VisualPreview {
+func fromStoreVisualPreview(view photostore.VisualPreviewView) VisualPreview {
 	generation := view.Generation
 	return VisualPreview{
 		Version: fromStoreVersion(view.Version), GenerationID: generation.GenerationID,
@@ -970,7 +973,7 @@ func fromStoreVisualPreview(view store.VisualPreviewView) VisualPreview {
 	}
 }
 
-func fromStoreProvenance(fact store.ProvenanceFact) ProvenanceFact {
+func fromStoreProvenance(fact corestore.ProvenanceFact) ProvenanceFact {
 	return ProvenanceFact{
 		Identity: fact.Identity, NodeID: fact.NodeID, IngestID: fact.IngestID,
 		RecordedAt: fact.IngestStartedAt, SourceKind: fact.SourceKind,
@@ -980,7 +983,7 @@ func fromStoreProvenance(fact store.ProvenanceFact) ProvenanceFact {
 	}
 }
 
-func fromStorePhysical(physical store.PhysicalContent) PhysicalContent {
+func fromStorePhysical(physical corestore.PhysicalContent) PhysicalContent {
 	return PhysicalContent{
 		Kind: physical.Kind, Encoding: physical.Encoding,
 		LogicalBytes: physical.LogicalBytes, StoredBytes: physical.StoredBytes,
@@ -988,7 +991,7 @@ func fromStorePhysical(physical store.PhysicalContent) PhysicalContent {
 	}
 }
 
-func fromStoreLooseBacklog(backlog store.LooseBacklog) LooseBacklog {
+func fromStoreLooseBacklog(backlog corestore.LooseBacklog) LooseBacklog {
 	return LooseBacklog{
 		EligibleObjects: backlog.EligibleObjects, EligibleBytes: backlog.EligibleBytes,
 		EligibleStoredBytes: backlog.EligibleStoredBytes,

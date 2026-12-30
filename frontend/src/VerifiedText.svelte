@@ -323,9 +323,9 @@
           <span class="match-count" aria-live="polite">1 match</span>
         {:else if !find && searchMatches.length > 1}
           <nav class="search-matches" aria-label="Search matches">
-            <span class="match-count" aria-live="polite"
-              >Match {activeMatch + 1} of {searchMatches.length}</span
-            >
+            <span class="match-count" aria-live="polite">
+              Match {activeMatch + 1} of {searchMatches.length}
+            </span>
             <div class="match-arrows">
               <IconButton size="sm" ariaLabel="Previous match" onclick={() => moveMatch(-1)}>
                 <ChevronUpIcon size={14} aria-hidden="true" />
@@ -341,6 +341,11 @@
           </span>
         {/if}
         <div class="toolbar-actions">
+          <span class="verified">
+            <AppTooltip text="Matches the stored SHA-256" focusable align="end">
+              <ShieldCheckIcon size={14} aria-label="Verified" />
+            </AppTooltip>
+          </span>
           <IconButton
             size="sm"
             class="find-toggle"
@@ -350,11 +355,6 @@
           >
             <SearchIcon size={14} aria-hidden="true" />
           </IconButton>
-          <span class="verified"
-            ><AppTooltip text="Matches the stored SHA-256" focusable align="end"
-              ><ShieldCheckIcon size={14} aria-label="Verified" /></AppTooltip
-            ></span
-          >
           {#if alternative && showAlternative}{@render alternative()}{/if}
         </div>
       </div>
@@ -382,11 +382,11 @@
       {/if}
     {:else if !loading && resolution?.state === "verified_empty"}
       <div class="text-controls">
-        <span class="verified"
-          ><AppTooltip text="Matches the stored SHA-256" focusable align="end"
-            ><ShieldCheckIcon size={14} aria-label="Verified" /></AppTooltip
-          ></span
-        >
+        <span class="verified">
+          <AppTooltip text="Matches the stored SHA-256" focusable align="end">
+            <ShieldCheckIcon size={14} aria-label="Verified" />
+          </AppTooltip>
+        </span>
       </div>
     {/if}
   {:else if text || resolution?.state === "verified_empty"}
@@ -428,11 +428,11 @@
           />
         {/if}
       {/if}
-      <span class="verified"
-        ><AppTooltip text="Matches the stored SHA-256" focusable
-          ><ShieldCheckIcon size={14} aria-label="Verified" /></AppTooltip
-        ></span
-      >
+      <span class="verified">
+        <AppTooltip text="Matches the stored SHA-256" focusable>
+          <ShieldCheckIcon size={14} aria-label="Verified" />
+        </AppTooltip>
+      </span>
     </div>
   {/if}
   {#if meaningSkipsPDFs && isPDF && !searchContext}<p class="setup">{meaningSkipsPDFsNote}</p>{/if}
@@ -444,6 +444,11 @@
   {:else if error}
     <p class="notice" role="alert">{error}</p>
   {:else if text}
+    {#if resolution?.state === "ready" && resolution.suppliedBy}
+      <p class={searchContext ? "search-note" : "setup supplied"}>
+        Text supplied by {resolution.suppliedBy}
+      </p>
+    {/if}
     {#if searchContext && !find && !searchMatches.length && !queryHighlightError && !queryHighlightsPending && queryTerms.length}
       <p class="search-note" role="status">
         No literal matches in this text. Result may match metadata or another word form.
@@ -477,9 +482,9 @@
   {:else if resolution?.state === "unconfigured"}
     <p class="setup">
       <span>Text extraction isn't set up.</span>
-      <a href="https://docbank.ai/docs/usage/document-processing/" target="_blank" rel="noreferrer"
-        >Set up</a
-      >
+      <a href="https://docbank.ai/docs/usage/document-processing/" target="_blank" rel="noreferrer">
+        Set up
+      </a>
     </p>
   {:else if resolution?.state === "unprocessed" || resolution?.state === "profile_required"}
     {#if resolution.state === "profile_required"}<p class="setup">
@@ -589,10 +594,16 @@
   .text-controls {
     display: flex;
     align-items: center;
-    gap: var(--space-1);
+    gap: var(--space-3);
     flex-wrap: wrap;
     color: var(--text-muted);
     font-size: var(--font-size-xs);
+  }
+  /* The Find bar takes the row's spare width, so the shield stays beside it. */
+  .text-controls :global(.kit-find-bar) {
+    flex: 1;
+    width: auto;
+    min-width: 0;
   }
   .verified {
     display: flex;
@@ -603,6 +614,10 @@
     margin: 0;
     color: var(--text-muted);
     font-size: var(--font-size-xs);
+  }
+  /* The source line sits closer to the text it describes than to the notes above. */
+  .supplied + .verified-text-frame {
+    margin-top: calc(var(--space-2) - var(--space-5));
   }
   .setup a {
     margin-left: var(--space-1);

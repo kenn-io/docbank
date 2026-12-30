@@ -10,14 +10,15 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // checkoutStateFailed names the terminal failed state, factored out because
 // the literal otherwise recurs often enough in this package to trip goconst.
 const checkoutStateFailed = "failed"
 
-func validatePhotoCheckoutResponse(c store.PhotoCheckout, id string) error {
+func validatePhotoCheckoutResponse(c photostore.PhotoCheckout, id string) error {
 	if !validUUIDv4(c.ID) || id != "" && c.ID != id || c.ByteLimit < 0 || c.Selection.All && c.ByteLimit == 0 || !slices.Contains([]string{"unbound", "queued", "running", "completed", checkoutStateFailed, "cancelled"}, c.State) {
 		return errors.New("invalid photo checkout response identity or state")
 	}
@@ -35,23 +36,23 @@ func validatePhotoCheckoutResponse(c store.PhotoCheckout, id string) error {
 		// (queued or running) always keeps an absolute destination.
 		releasedTerminal := c.RetentionReleased && slices.Contains([]string{"completed", checkoutStateFailed, "cancelled"}, c.State)
 		if c.Destination == "" {
-			if !releasedTerminal && c.LastOperationKind != store.StorageOperationKindPhotoCheckoutRebind {
+			if !releasedTerminal && c.LastOperationKind != processingstore.StorageOperationKindPhotoCheckoutRebind {
 				return errors.New("photo checkout response has invalid local bindings")
 			}
 		} else if !filepath.IsAbs(c.Destination) {
 			return errors.New("photo checkout response has invalid local bindings")
 		}
 	}
-	return store.ValidatePhotoCheckoutSelection(c.Selection)
+	return photostore.ValidatePhotoCheckoutSelection(c.Selection)
 }
 
-func (c *Connection) EstimatePhotoCheckout(ctx context.Context, selection store.PhotoCheckoutSelection) (store.PhotoCheckoutEstimate, error) {
+func (c *Connection) EstimatePhotoCheckout(ctx context.Context, selection photostore.PhotoCheckoutSelection) (photostore.PhotoCheckoutEstimate, error) {
 	out, err := c.API().EstimatePhotoCheckout(ctx, &apiclient.EstimatePhotoCheckoutRequestOptions{Body: &selection})
 	if err != nil {
-		return store.PhotoCheckoutEstimate{}, err
+		return photostore.PhotoCheckoutEstimate{}, err
 	}
 	if out == nil || out.Assets < 0 || out.Files < 0 || out.Bytes < 0 {
-		return store.PhotoCheckoutEstimate{}, errors.New("invalid photo checkout estimate response")
+		return photostore.PhotoCheckoutEstimate{}, errors.New("invalid photo checkout estimate response")
 	}
 	return *out, nil
 }
@@ -67,7 +68,7 @@ func (c *Connection) CreatePhotoCheckout(ctx context.Context, request api.PhotoC
 	if err := validatePhotoCheckoutResponse(out.Checkout, ""); err != nil {
 		return api.PhotoCheckoutCreateResult{}, &responseDecodeError{err: err}
 	}
-	if out.Operation.ID != out.Checkout.OperationID || out.Operation.Kind != store.StorageOperationKindPhotoCheckout || out.Operation.State != out.Checkout.State || !slices.Contains([]string{"queued", "running", "completed", "failed", "cancelled"}, out.Operation.State) {
+	if out.Operation.ID != out.Checkout.OperationID || out.Operation.Kind != processingstore.StorageOperationKindPhotoCheckout || out.Operation.State != out.Checkout.State || !slices.Contains([]string{"queued", "running", "completed", "failed", "cancelled"}, out.Operation.State) {
 		return api.PhotoCheckoutCreateResult{}, &responseDecodeError{err: errors.New("invalid photo checkout creation operation")}
 	}
 	if slices.Contains([]string{"completed", "failed", "cancelled"}, out.Operation.State) && out.Operation.FinishedAt == "" {
@@ -79,7 +80,7 @@ func (c *Connection) CreatePhotoCheckout(ctx context.Context, request api.PhotoC
 	return *out, nil
 }
 
-func (c *Connection) PhotoCheckouts(ctx context.Context) ([]store.PhotoCheckout, error) {
+func (c *Connection) PhotoCheckouts(ctx context.Context) ([]photostore.PhotoCheckout, error) {
 	out, err := c.API().ListPhotoCheckouts(ctx)
 	if err != nil {
 		return nil, err
@@ -141,23 +142,23 @@ func (c *Connection) PhotoCheckoutStatus(ctx context.Context, id, after string, 
 	return *out, nil
 }
 
-func (c *Connection) RetirePhotoCheckout(ctx context.Context, id string) (store.PhotoCheckout, error) {
+func (c *Connection) RetirePhotoCheckout(ctx context.Context, id string) (photostore.PhotoCheckout, error) {
 	parsed, err := uuid.Parse(id)
 	if err != nil {
-		return store.PhotoCheckout{}, fmt.Errorf("parsing checkout ID: %w", err)
+		return photostore.PhotoCheckout{}, fmt.Errorf("parsing checkout ID: %w", err)
 	}
 	out, err := c.API().RetirePhotoCheckout(ctx, &apiclient.RetirePhotoCheckoutRequestOptions{PathParams: &apiclient.RetirePhotoCheckoutPath{ID: parsed}})
 	if err != nil {
-		return store.PhotoCheckout{}, err
+		return photostore.PhotoCheckout{}, err
 	}
 	if out == nil {
-		return store.PhotoCheckout{}, errors.New("missing photo checkout retirement response")
+		return photostore.PhotoCheckout{}, errors.New("missing photo checkout retirement response")
 	}
 	if err := validatePhotoCheckoutResponse(*out, parsed.String()); err != nil {
-		return store.PhotoCheckout{}, err
+		return photostore.PhotoCheckout{}, err
 	}
 	if out.RetiredAt == nil && (!out.RetirementRequested || !slices.Contains([]string{"queued", "running"}, out.LastOperationState)) || out.RetiredAt != nil && !out.RetentionReleased {
-		return store.PhotoCheckout{}, errors.New("photo checkout retirement did not release retention")
+		return photostore.PhotoCheckout{}, errors.New("photo checkout retirement did not release retention")
 	}
 	return *out, nil
 }
@@ -168,7 +169,7 @@ func (c *Connection) ScanPhotoCheckout(ctx context.Context, id string) (api.Phot
 		return api.PhotoCheckoutCreateResult{}, fmt.Errorf("parsing checkout ID: %w", err)
 	}
 	out, err := c.API().ScanPhotoCheckout(ctx, &apiclient.ScanPhotoCheckoutRequestOptions{PathParams: &apiclient.ScanPhotoCheckoutPath{ID: parsed}})
-	return validateCheckoutOperationResponse(out, err, parsed.String(), store.StorageOperationKindPhotoCheckoutScan)
+	return validateCheckoutOperationResponse(out, err, parsed.String(), processingstore.StorageOperationKindPhotoCheckoutScan)
 }
 
 func (c *Connection) RebindPhotoCheckout(ctx context.Context, id, destination string) (api.PhotoCheckoutCreateResult, error) {
@@ -177,7 +178,7 @@ func (c *Connection) RebindPhotoCheckout(ctx context.Context, id, destination st
 		return api.PhotoCheckoutCreateResult{}, fmt.Errorf("parsing checkout ID: %w", err)
 	}
 	out, err := c.API().RebindPhotoCheckout(ctx, &apiclient.RebindPhotoCheckoutRequestOptions{PathParams: &apiclient.RebindPhotoCheckoutPath{ID: parsed}, Body: &api.PhotoCheckoutRebindRequest{Destination: destination}})
-	return validateCheckoutOperationResponse(out, err, parsed.String(), store.StorageOperationKindPhotoCheckoutRebind)
+	return validateCheckoutOperationResponse(out, err, parsed.String(), processingstore.StorageOperationKindPhotoCheckoutRebind)
 }
 
 func validateCheckoutOperationResponse(out *api.PhotoCheckoutCreateResult, err error, id, kind string) (api.PhotoCheckoutCreateResult, error) {
@@ -204,5 +205,5 @@ func (c *Connection) CommitPhotoCheckout(ctx context.Context, id string) (api.Ph
 		return api.PhotoCheckoutCreateResult{}, fmt.Errorf("parsing checkout ID: %w", err)
 	}
 	out, err := c.API().CommitPhotoCheckout(ctx, &apiclient.CommitPhotoCheckoutRequestOptions{PathParams: &apiclient.CommitPhotoCheckoutPath{ID: parsed}})
-	return validateCheckoutOperationResponse(out, err, parsed.String(), store.StorageOperationKindPhotoCheckoutCommit)
+	return validateCheckoutOperationResponse(out, err, parsed.String(), processingstore.StorageOperationKindPhotoCheckoutCommit)
 }

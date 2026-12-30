@@ -11,14 +11,15 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 type collectionProfileSelection struct {
 	Name     string
 	Names    []string
-	Coverage store.CoverageSelection
+	Coverage photostore.CoverageSelection
 }
 
 func selectCollectionProfile(d Deps, name string, builtin bool) (collectionProfileSelection, error) {
@@ -33,7 +34,7 @@ func selectCoverageProfile(d Deps, name string) (collectionProfileSelection, err
 
 func selectProfile(d Deps, name string, builtin, coverage bool) (collectionProfileSelection, error) {
 	cfg := d.Cfg
-	selected := collectionProfileSelection{Names: []string{}, Coverage: store.CoverageSelection{Configuration: "unconfigured"}}
+	selected := collectionProfileSelection{Names: []string{}, Coverage: photostore.CoverageSelection{Configuration: "unconfigured"}}
 	if len(cfg.ProcessingProfiles) > 64 {
 		return selected, NewError(http.StatusServiceUnavailable, "processing_unavailable", "Too many processing profiles to inspect.")
 	}
@@ -45,7 +46,7 @@ func selectProfile(d Deps, name string, builtin, coverage bool) (collectionProfi
 		for _, profile := range d.Processing.Profiles() {
 			if profile.Name == name || name == "" && profile.Name == processing.PDFTextProfileName {
 				selected.Name = profile.Name
-				selected.Coverage = store.CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint}
+				selected.Coverage = photostore.CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint}
 				if len(selected.Names) == 0 {
 					selected.Names = []string{profile.Name}
 				}
@@ -78,7 +79,7 @@ func selectProfile(d Deps, name string, builtin, coverage bool) (collectionProfi
 		return selected, err
 	}
 	selected.Name = name
-	selected.Coverage = store.CoverageSelection{Configuration: "configured", ProfileFingerprint: fingerprint}
+	selected.Coverage = photostore.CoverageSelection{Configuration: "configured", ProfileFingerprint: fingerprint}
 	return selected, nil
 }
 
@@ -108,11 +109,11 @@ func configuredProfileFingerprint(cfg config.Config, name string) (string, error
 
 func collectionQualityError(err error) error {
 	switch {
-	case errors.Is(err, store.ErrInvalidQualityFields), errors.Is(err, store.ErrInvalidCoverageSelection):
+	case errors.Is(err, querystore.ErrInvalidQualityFields), errors.Is(err, photostore.ErrInvalidCoverageSelection):
 		return NewError(http.StatusUnprocessableEntity, "invalid_quality", err.Error())
-	case errors.Is(err, store.ErrQualityTooLarge):
+	case errors.Is(err, querystore.ErrQualityTooLarge):
 		return NewError(http.StatusRequestEntityTooLarge, "quality_too_large", "Collection quality exceeds its bounded census limit.")
-	case errors.Is(err, store.ErrQualityUnavailable), errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, querystore.ErrQualityUnavailable), errors.Is(err, context.DeadlineExceeded):
 		return NewError(http.StatusServiceUnavailable, "quality_unavailable", "Collection quality could not finish within its resource budget.")
 	default:
 		return FromStoreError(err)

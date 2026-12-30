@@ -14,7 +14,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -25,14 +27,14 @@ func TestPendingMailboxJobsRequiresRunningWorker(t *testing.T) {
 		catalog, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "docbank.db"))
 		require.NoError(t, err)
 		defer func() { require.NoError(t, catalog.Close()) }()
-		container := store.MailboxContainerRequest{ID: "source", Owner: "owner", SHA256: strings.Repeat("a", 64), Size: 3, Format: "mbox"}
+		container := productionstore.MailboxContainerRequest{ID: "source", Owner: "owner", SHA256: strings.Repeat("a", 64), Size: 3, Format: "mbox"}
 		_, err = catalog.BeginMailboxContainer(t.Context(), container)
 		require.NoError(t, err)
-		require.NoError(t, catalog.RecordRenditionBlob(t.Context(), container.SHA256, 3, store.BlobPhysical{Encoding: "raw", StoredBytes: 3, PackEligible: true, Created: true}))
-		require.NoError(t, catalog.PutMailboxChunk(t.Context(), container.Owner, container.ID, store.MailboxChunk{Index: 0, SHA256: container.SHA256, Size: 3}))
+		require.NoError(t, catalog.RecordRenditionBlob(t.Context(), container.SHA256, 3, corestore.BlobPhysical{Encoding: "raw", StoredBytes: 3, PackEligible: true, Created: true}))
+		require.NoError(t, catalog.PutMailboxChunk(t.Context(), container.Owner, container.ID, productionstore.MailboxChunk{Index: 0, SHA256: container.SHA256, Size: 3}))
 		_, err = catalog.SealMailboxContainer(t.Context(), container.Owner, container.ID, container.SHA256, 3)
 		require.NoError(t, err)
-		_, err = catalog.BeginMailboxJob(t.Context(), container.Owner, store.MailboxJobRequest{ID: "job", ContainerID: container.ID, ContainerSHA256: container.SHA256, Settings: store.MailboxSettings{DestinationID: catalog.RootID()}})
+		_, err = catalog.BeginMailboxJob(t.Context(), container.Owner, productionstore.MailboxJobRequest{ID: "job", ContainerID: container.ID, ContainerSHA256: container.SHA256, Settings: productionstore.MailboxSettings{DestinationID: catalog.RootID()}})
 		require.NoError(t, err)
 		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
 		defer func() { require.NoError(t, s.Shutdown(context.WithoutCancel(t.Context()))) }()

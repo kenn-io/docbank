@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
@@ -17,7 +18,7 @@ var (
 	// ErrVaultLocked indicates an overlapping vault or restore owns the hierarchy.
 	ErrVaultLocked = home.ErrVaultLocked
 	// ErrVaultNeedsOwner indicates initialization or recovery by an owner is required.
-	ErrVaultNeedsOwner = store.ErrNeedsOwner
+	ErrVaultNeedsOwner = corestore.ErrNeedsOwner
 )
 
 // ContentReaderConfig selects an existing SQLite vault.
@@ -86,7 +87,7 @@ func OpenContentReader(ctx context.Context, config ContentReaderConfig) (_ *Cont
 		}
 		return nil, err
 	}
-	return &ContentReader{vault: &Vault{vaultRoot: normalized.Root, root: root, lock: lock, metadata: metadata, blobs: blobs, lifecycle: store.NewWaitRWMutex()}}, nil
+	return &ContentReader{vault: &Vault{vaultRoot: normalized.Root, root: root, lock: lock, metadata: metadata, blobs: blobs, lifecycle: corestore.NewWaitRWMutex()}}, nil
 }
 
 // ID returns the stable vault identity.

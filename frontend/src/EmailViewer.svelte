@@ -203,8 +203,10 @@
       surface="soft"
       onclick={() => {
         showRaw = !showRaw;
-      }}>{showRaw ? "Hide raw headers" : "Show raw headers"}</Button
+      }}
     >
+      {showRaw ? "Hide raw headers" : "Show raw headers"}
+    </Button>
     {#if showRaw}<div class="pre-frame" bind:this={rawHeadersFrame}>
         <pre
           aria-label="Raw email headers"
@@ -245,9 +247,9 @@
         </ul>
       </Disclosure>{/if}
     {#if frame}
-      <button class="escape" bind:this={escapeButton} type="button" onclick={() => iframe?.focus()}
-        >Enter email body · Escape returns here</button
-      >
+      <button class="escape" bind:this={escapeButton} type="button" onclick={() => iframe?.focus()}>
+        Enter email body · Escape returns here
+      </button>
       {#key frame.nonce}
         <iframe
           bind:this={iframe}

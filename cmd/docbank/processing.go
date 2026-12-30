@@ -4,17 +4,18 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/cmd/docbank/internal/processingplan"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/mcp"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 var (
@@ -176,8 +177,7 @@ func runProcessingProfiles(cmd *cobra.Command, c *daemonconn.Connection, jsonOut
 		}
 		return nil
 	}
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "PROFILE\tRENDITION\tEMBEDDINGS\tFINGERPRINT")
+	rows := [][]string{{"PROFILE", "RENDITION", "EMBEDDINGS", "FINGERPRINT"}}
 	for _, profile := range *profiles {
 		rendition := "-"
 		if profile.Rendition {
@@ -187,10 +187,9 @@ func runProcessingProfiles(cmd *cobra.Command, c *daemonconn.Connection, jsonOut
 		if len(profile.EmbeddingBindings) > 0 {
 			embeddings = strings.Join(profile.EmbeddingBindings, ",")
 		}
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n",
-			profile.Name, rendition, embeddings, profile.Fingerprint)
+		rows = append(rows, []string{profile.Name, rendition, embeddings, profile.Fingerprint})
 	}
-	if err := w.Flush(); err != nil {
+	if err := termtext.WriteTable(cmd.OutOrStdout(), rows); err != nil {
 		return fmt.Errorf("writing processing profiles: %w", err)
 	}
 	return nil
@@ -239,7 +238,7 @@ func runProcessingBuild(cmd *cobra.Command, c *daemonconn.Connection, rawSelecto
 	}
 	stream, err := c.StartProcessingStream(cmd.Context(), api.StartProcessingRequest{
 		AllowOfficeExternalReferences: allowOfficeReferences,
-		Selector:                      selector, PlanFingerprint: fingerprint, Consent: true,
+		Selector:                      selector, PlanFingerprint: fingerprint, Consent: true, RetryUnknownOutcome: true,
 	}, plan.ProfileFingerprint)
 	if err != nil {
 		return err
@@ -299,20 +298,21 @@ func runProcessingStatus(cmd *cobra.Command, c *daemonconn.Connection, jobID str
 }
 
 func writeProcessingStatus(cmd *cobra.Command, status api.ProcessingStatus) error {
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintf(w, "job:\t%s\n", status.JobID)
-	_, _ = fmt.Fprintf(w, "state:\t%s\n", status.State)
-	_, _ = fmt.Fprintf(w, "phase:\t%s\n", status.Phase)
-	_, _ = fmt.Fprintf(w, "embeddings:\t%d/%d complete\n",
-		status.CompletedBindings, len(status.EmbeddingJobIDs))
-	_, _ = fmt.Fprintf(w, "embedding inputs reused:\t%d\nprovider calls:\t%d\n", status.ReusedRows, status.ProviderCalls)
+	rows := [][]string{
+		{"job:", status.JobID},
+		{"state:", status.State},
+		{"phase:", status.Phase},
+		{"embeddings:", fmt.Sprintf("%d/%d complete", status.CompletedBindings, len(status.EmbeddingJobIDs))},
+		{"embedding inputs reused:", strconv.Itoa(status.ReusedRows)},
+		{"provider calls:", strconv.Itoa(status.ProviderCalls)},
+	}
 	if status.FailureCode != "" {
-		_, _ = fmt.Fprintf(w, "failure:\t%s\n", status.FailureCode)
+		rows = append(rows, []string{"failure:", status.FailureCode})
 	}
 	if status.FailureCharacterLimit > 0 {
-		_, _ = fmt.Fprintf(w, "characters:\t%d (limit %d)\n", status.FailureCharacters, status.FailureCharacterLimit)
+		rows = append(rows, []string{"characters:", fmt.Sprintf("%d (limit %d)", status.FailureCharacters, status.FailureCharacterLimit)})
 	}
-	if err := w.Flush(); err != nil {
+	if err := termtext.WriteTable(cmd.OutOrStdout(), rows); err != nil {
 		return fmt.Errorf("writing processing status: %w", err)
 	}
 	return nil
@@ -328,7 +328,7 @@ func resolveProcessingSelector(cmd *cobra.Command, c *daemonconn.Connection, raw
 		return api.ProcessingSelector{}, err
 	}
 	if node.Kind != "file" {
-		return api.ProcessingSelector{}, fmt.Errorf("processing %q: %w", rawSelector, store.ErrNotFile)
+		return api.ProcessingSelector{}, fmt.Errorf("processing %q: %w", rawSelector, corestore.ErrNotFile)
 	}
 	if node.CurrentVersionID == "" {
 		return api.ProcessingSelector{}, errors.New("document has no current content version")

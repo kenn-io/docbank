@@ -11,9 +11,9 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 var backupCmd = &cobra.Command{
@@ -453,10 +454,7 @@ func writeBackupList(w io.Writer, snapshots []api.BackupSnapshot) error {
 		}
 		return nil
 	}
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	if _, err := fmt.Fprintln(tw, "SNAPSHOT\tCREATED\tFILES\tBLOBS\tBLOB BYTES\tBYTES ADDED\tPHOTO ASSETS/FILES/BYTES\tALBUMS/MEMBERS\tHIDDEN/TRASHED\tCHECKOUTS/ENTRIES\tRECEIPTS\tTAG"); err != nil {
-		return fmt.Errorf("writing backup list header: %w", err)
-	}
+	rows := [][]string{{"SNAPSHOT", "CREATED", "FILES", "BLOBS", "BLOB BYTES", "BYTES ADDED", "PHOTO ASSETS/FILES/BYTES", "ALBUMS/MEMBERS", "HIDDEN/TRASHED", "CHECKOUTS/ENTRIES", "RECEIPTS", "TAG"}}
 	var warnings []string
 	var exclusions []string
 	for _, snapshot := range snapshots {
@@ -464,25 +462,31 @@ func writeBackupList(w io.Writer, snapshots []api.BackupSnapshot) error {
 		if tag == "" {
 			tag = "-"
 		}
-		coverage := "unrecorded\t-\t-\t-\t-"
+		coverage := []string{"unrecorded", "-", "-", "-", "-"}
 		if snapshot.CoverageWarning != "" {
-			coverage = "unsupported\t-\t-\t-\t-"
+			coverage[0] = "unsupported"
 			warnings = append(warnings, snapshot.ID+": "+snapshot.CoverageWarning)
 		}
 		if snapshot.Coverage != nil {
 			c := snapshot.Coverage.Included
-			coverage = fmt.Sprintf("%d/%d/%d\t%d/%d\t%d/%d\t%d/%d\t%d", c.PhotoAssets, c.PhotoFiles, c.PhotoBlobBytes, c.Albums, c.AlbumMembers, c.HiddenPhotos, c.TrashedPhotos, c.CheckoutDefinitions, c.CheckoutEntries, c.RetainedReceipts)
+			coverage = []string{
+				fmt.Sprintf("%d/%d/%d", c.PhotoAssets, c.PhotoFiles, c.PhotoBlobBytes),
+				fmt.Sprintf("%d/%d", c.Albums, c.AlbumMembers),
+				fmt.Sprintf("%d/%d", c.HiddenPhotos, c.TrashedPhotos),
+				fmt.Sprintf("%d/%d", c.CheckoutDefinitions, c.CheckoutEntries),
+				strconv.FormatInt(c.RetainedReceipts, 10),
+			}
 			for _, exclusion := range snapshot.Coverage.Excluded {
 				if !slices.Contains(exclusions, exclusion) {
 					exclusions = append(exclusions, exclusion)
 				}
 			}
 		}
-		if _, err := fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%d\t%d\t%s\t%s\n", snapshot.ID, snapshot.CreatedAt, snapshot.Files, snapshot.Blobs, snapshot.BlobBytes, snapshot.BytesAdded, coverage, tag); err != nil {
-			return fmt.Errorf("writing backup list row: %w", err)
-		}
+		row := []string{snapshot.ID, snapshot.CreatedAt, strconv.FormatInt(snapshot.Files, 10), strconv.FormatInt(snapshot.Blobs, 10), strconv.FormatInt(snapshot.BlobBytes, 10), strconv.FormatInt(snapshot.BytesAdded, 10)}
+		row = append(row, coverage...)
+		rows = append(rows, append(row, tag))
 	}
-	if err := tw.Flush(); err != nil {
+	if err := termtext.WriteTable(w, rows); err != nil {
 		return fmt.Errorf("writing backup list: %w", err)
 	}
 	for _, warning := range warnings {

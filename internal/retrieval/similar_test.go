@@ -10,7 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
 
@@ -22,16 +23,16 @@ type similarBackendStub struct {
 	scores     []float64
 }
 
-func (b *similarBackendStub) AcquireSimilarSearchAuthority(ctx context.Context, profile, binding, owner string, at time.Time, duration time.Duration, opts store.SearchOptions, _ store.SimilarSource) (store.SimilarSearchAuthority, error) {
+func (b *similarBackendStub) AcquireSimilarSearchAuthority(ctx context.Context, profile, binding, owner string, at time.Time, duration time.Duration, opts querystore.SearchOptions, _ querystore.SimilarSource) (querystore.SimilarSearchAuthority, error) {
 	authority, err := b.AcquireSemanticSearchAuthority(ctx, profile, binding, owner, at, duration, opts)
-	return store.SimilarSearchAuthority{SemanticSearchAuthority: authority, SourceRows: b.sources}, err
+	return querystore.SimilarSearchAuthority{SemanticSearchAuthority: authority, SourceRows: b.sources}, err
 }
 
-func (b *similarBackendStub) ResolveSimilarCandidates(_ context.Context, _, _ string, _ document.EmbeddingInputKind, _, manifest string, neighbors []vectorindex.Neighbor, _ int, _ store.SearchOptions, _ store.SimilarSource) (store.SimilarSearchResolution, error) {
+func (b *similarBackendStub) ResolveSimilarCandidates(_ context.Context, _, _ string, _ document.EmbeddingInputKind, _, manifest string, neighbors []vectorindex.Neighbor, _ int, _ querystore.SearchOptions, _ querystore.SimilarSource) (querystore.SimilarSearchResolution, error) {
 	for _, neighbor := range neighbors {
 		b.scores = append(b.scores, neighbor.Score)
 	}
-	return store.SimilarSearchResolution{SourceManifestChecksum: manifest, ScopedDocuments: 2, CompleteDocuments: 2}, b.resolveErr
+	return querystore.SimilarSearchResolution{SourceManifestChecksum: manifest, ScopedDocuments: 2, CompleteDocuments: 2}, b.resolveErr
 }
 
 type forbiddenSimilarEncoder struct{ t *testing.T }
@@ -116,14 +117,14 @@ func TestSimilarStoredMetricsNoEncoderAndLeaseCleanup(t *testing.T) {
 			require.ErrorIs(t, err, b.resolveErr)
 			assert.False(t, backend.releasedAt.IsZero(), "resolve failure releases lease")
 			backend.releasedAt = time.Time{}
-			backend.acquireErr = store.ErrSimilarSourceUnavailable
+			backend.acquireErr = querystore.ErrSimilarSourceUnavailable
 			report, err := searcher.Similar(t.Context(), query)
 			require.NoError(t, err)
 			require.NotNil(t, report.MissingCoverage)
 			assert.True(t, backend.releasedAt.IsZero(), "unavailable acquired no lease")
-			backend.acquireErr = store.ErrVectorIndexSourceStale
+			backend.acquireErr = processingstore.ErrVectorIndexSourceStale
 			_, err = searcher.Similar(t.Context(), query)
-			require.ErrorIs(t, err, store.ErrVectorIndexSourceStale)
+			require.ErrorIs(t, err, processingstore.ErrVectorIndexSourceStale)
 		})
 	}
 }

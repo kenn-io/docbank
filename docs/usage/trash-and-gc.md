@@ -171,6 +171,10 @@ if nothing else uses them. A dry run counts such texts, but the bytes they hold
 aren't in the reclaimable total yet. A search page that was already open can
 show an excerpt for up to half an hour, until its cached results expire.
 
+A dry run doesn't count originals left behind by conversion jobs from earlier
+releases, even when it reports nothing to collect, and `docbank vault gc --run`
+removes them.
+
 Preview-first [version pruning](../architecture/editing-and-versions.md#choosing-retention)
 can release a prior version's reference without deleting the current file.
 

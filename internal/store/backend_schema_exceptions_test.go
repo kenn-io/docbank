@@ -1,4 +1,4 @@
-package store
+package store_test
 
 // These exact exceptions describe the current boundary, not permission to omit
 // future objects. The comparison fails when an exception is stale or resolved.

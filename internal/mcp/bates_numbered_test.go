@@ -17,7 +17,7 @@ import (
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestExportBatesFileReportsNumberedRecoveryScope(t *testing.T) {
@@ -41,14 +41,14 @@ func TestExportBatesFileReportsNumberedRecoveryScope(t *testing.T) {
 	require.NoError(t, err)
 	request, err := recipe.PlanRequest(uuid.MustParse(testBatesSnapshotID))
 	require.NoError(t, err)
-	requestSHA, err := store.BatesRequestDigest(request)
+	requestSHA, err := productionstore.BatesRequestDigest(request)
 	require.NoError(t, err)
-	page := store.BatesArtifactPage{Ordinal: 1, OccurrenceID: request.Pages[0].OccurrenceID,
+	page := productionstore.BatesArtifactPage{Ordinal: 1, OccurrenceID: request.Pages[0].OccurrenceID,
 		SourceBlobSHA256: testProfileID, SourcePage: 1, OutputPage: 1, Label: "OUR000041"}
-	artifact := store.BatesArtifact{ArtifactID: testBatesAllocationID, AllocationID: testBatesAllocationID,
+	artifact := productionstore.BatesArtifact{ArtifactID: testBatesAllocationID, AllocationID: testBatesAllocationID,
 		BlobSHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Size: int64(len(data)), MediaType: "application/pdf",
-		PageCount: 1, RecipeSHA256: request.RecipeSHA256, Pages: []store.BatesArtifactPage{page}}
-	manifest, err := store.BatesArtifactManifestSHA(artifact)
+		PageCount: 1, RecipeSHA256: request.RecipeSHA256, Pages: []productionstore.BatesArtifactPage{page}}
+	manifest, err := productionstore.BatesArtifactManifestSHA(artifact)
 	require.NoError(t, err)
 	receipt := api.BatesExport{ArtifactID: artifact.ArtifactID, AllocationID: artifact.AllocationID,
 		BlobSHA256: artifact.BlobSHA256, Size: artifact.Size, MediaType: artifact.MediaType, PageCount: 1,

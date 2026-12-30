@@ -13,8 +13,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/retrieval"
-	"go.kenn.io/docbank/internal/store"
 )
 
 var (
@@ -42,7 +43,7 @@ type Request struct {
 	Limit    int
 	MinScore float64
 	Rerank   *bool
-	Scope    store.SearchOptions
+	Scope    querystore.SearchOptions
 }
 
 type Operation struct {
@@ -51,7 +52,7 @@ type Operation struct {
 	Collection         string
 	GenerationID       string
 	ManifestChecksum   string
-	Scope              store.SearchOptions
+	Scope              querystore.SearchOptions
 	QueryCount         int
 	CandidateLimit     int
 	DisclosedBytes     int
@@ -164,7 +165,7 @@ func (client *Client) Search(ctx context.Context, request Request) (Report, erro
 		return Report{}, fmt.Errorf("revalidate QMD result authority: %w", err)
 	}
 	if len(live) != len(mapped) {
-		return Report{}, store.ErrQMDExportAuthorityStale
+		return Report{}, processingstore.ErrQMDExportAuthorityStale
 	}
 	if err := client.fenceGeneration(before.GenerationID); err != nil {
 		return Report{}, err
@@ -172,7 +173,7 @@ func (client *Client) Search(ctx context.Context, request Request) (Report, erro
 	results := make([]Result, 0, len(mapped))
 	for index := range mapped {
 		if live[index].NodeID != entries[index].NodeID || live[index].ContentVersionID != entries[index].ContentVersionID {
-			return Report{}, store.ErrQMDExportAuthorityStale
+			return Report{}, processingstore.ErrQMDExportAuthorityStale
 		}
 		if !live[index].InScope {
 			continue
@@ -255,7 +256,7 @@ func (client *Client) validateRequest(request Request) (int, error) {
 	return total, nil
 }
 
-func (client *Client) mapResults(items []wireResult, snapshot Receipt) ([]wireResult, []store.QMDExportSource, error) {
+func (client *Client) mapResults(items []wireResult, snapshot Receipt) ([]wireResult, []processingstore.QMDExportSource, error) {
 	if len(items) > client.profile.MaxCandidates {
 		return nil, nil, ErrInvalidResponse
 	}
@@ -265,7 +266,7 @@ func (client *Client) mapResults(items []wireResult, snapshot Receipt) ([]wireRe
 	}
 	seenURI := make(map[string]struct{}, len(items))
 	seenNode := make(map[int64]struct{}, len(items))
-	entries := make([]store.QMDExportSource, 0, len(items))
+	entries := make([]processingstore.QMDExportSource, 0, len(items))
 	mapped := make([]wireResult, 0, len(items))
 	for _, item := range items {
 		entry, exists := manifest[item.File]
@@ -282,7 +283,7 @@ func (client *Client) mapResults(items []wireResult, snapshot Receipt) ([]wireRe
 		}
 		seenNode[entry.NodeID] = struct{}{}
 		mapped = append(mapped, item)
-		entries = append(entries, store.QMDExportSource{VaultUID: entry.VaultUID, NodeID: entry.NodeID,
+		entries = append(entries, processingstore.QMDExportSource{VaultUID: entry.VaultUID, NodeID: entry.NodeID,
 			ContentVersionID: entry.ContentVersionID, ProcessingProfileFingerprint: entry.ProcessingProfileFingerprint,
 			AttachmentID: entry.AttachmentID, BuildID: entry.BuildID, ArtifactID: entry.ArtifactID,
 			BlobSHA256: entry.BlobSHA256, BlobSize: entry.BlobSize,

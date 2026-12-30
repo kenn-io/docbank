@@ -170,6 +170,7 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `POST /people/by-id/{person_id}/merge` · `POST /people/by-id/{person_id}/split` | merge or split person authority under revision and operation fences | Implemented |
 | `POST /versions/{version_id}/download-ticket` | issue a two-minute single-use original download capability for an exact vault, live file node, retained version, hash and size | Implemented |
 | `GET /versions/{version_id}` · `GET /versions/{version_id}/content` | inspect or stream one immutable version by stable UUID | Implemented |
+| `PUT /versions/{version_id}/text` | supply or replace [searchable PDF or image text](../usage/document-processing.md#supply-text-for-a-scan-or-photo) with JSON `{provider, text}` (4 MiB body limit); returns `version_id` and `attachment_id`, 404 for an unknown version, or 422 for invalid input | Implemented |
 | `GET /versions/{version_id}/zip-entries` | page through the ZIP directory for a retained version | Implemented |
 | `GET /versions/{version_id}/zip-entries/content?path=…` | stream and verify one ZIP entry | Implemented |
 | `GET /versions/{version_id}/dates` · `GET /versions/{version_id}/people` | read version dates or people with safe or full disclosure | Implemented |
@@ -369,6 +370,13 @@ external sites or read linked files. Send `allow_office_external_references: tru
 request only for that run. A background worker verifies the approved
 inspection against the queued job's checksum. Later runs still require their
 own approval. Provider consent alone leaves this check in place.
+
+If Docbank can't tell whether the provider accepted an earlier upload and has
+no saved provider task, set `retry_unknown_outcome` to `true` only when a person
+asks to upload again. The provider may process the file twice. This field
+doesn't grant consent, and `consent` alone never retries the upload.
+Without `retry_unknown_outcome`, or if a provider task was saved, the start
+fails with `rendition_operator_required`.
 
 For locked PDFs, the built-in PDF text extractor, Docling, and Mistral start a job that ends `failed` with `failure_code=pdf_password_required` when no configured password opens the PDF. A start request may include `pdf_password` for that run; an incorrect password returns 422 `pdf_password_incorrect` before consent or a job is created. With a conversion worker profile, a job ends `failed` with `failure_code=provider_task_failed` when the worker accepted the file and then reported a retryable failure. The worker keeps the input, and starting the plan again resubmits it under the same request key; see [Recover a failed conversion](../usage/conversion-worker.md#recover-a-failed-conversion).
 If the daemon refuses the configured password file, planning or starting
@@ -1585,9 +1593,12 @@ recoverable-trash, folder-upload directory creation (`POST /api/v1/nodes`,
 directories only), storage, job, configured-backup, verified-download,
 map-tile, and usage-event workflows. They are not general API credentials.
 Browser file bytes travel over the hidden `/api/daemon/web-upload` WebSocket
-instead: the page verifies a challenge proof over the upload secret before
-sending bytes, binds the socket to one session, and verifies a fresh proof when
-replacing it. On an unconfirmed file retry, the daemon checks for an existing
+instead. A browser session can have several sockets. Each socket belongs to
+one session, and the page verifies a fresh challenge proof over the upload
+secret on each connection before sending bytes, including on reconnect.
+While a backup blocks an upload, the daemon sends `waiting` with the request ID
+every 20 seconds to renew the browser’s 60-second response deadline.
+On an unconfirmed file retry, the daemon checks for an existing
 matching upload before receiving bytes. During stored-content verification,
 `verification_progress` messages carry the request ID and the increasing
 `verified_size` read from storage, and each message renews the browser's
@@ -1978,7 +1989,7 @@ people and 40,000 photos, and 50,000 people, 10,000 mail contacts, and
 The assertion index occupies 201.8 MiB on the mail-heavy fixture, and an
 existing vault builds it once on its first open after upgrade. To measure the
 standard cases, run
-`CGO_ENABLED=1 go test -tags fts5 ./internal/store -run '^$' -bench 'BenchmarkPeopleRecentAtVaultScale/(3000|50000)' -benchtime=3x -count=1`.
+`CGO_ENABLED=1 go test -tags fts5 ./internal/peoplestore -run '^$' -bench 'BenchmarkPeopleRecentAtVaultScale/(3000|50000)' -benchtime=3x -count=1`.
 
 Browser rename and merge apply the same visibility rule to the canonical person
 inside the write transaction. A person the browser cannot list, such as a

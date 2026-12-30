@@ -5,13 +5,14 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"text/tabwriter"
+	"strconv"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 const maxReferencesLimit = 1000
@@ -44,7 +45,7 @@ var referencesCmd = &cobra.Command{
 			return err
 		}
 		page, err := c.ContentReferences(
-			cmd.Context(), args[0], referencesLimit, referencesOffset, store.ContentReferenceOptions{},
+			cmd.Context(), args[0], referencesLimit, referencesOffset, processingstore.ContentReferenceOptions{},
 		)
 		if err != nil {
 			return err
@@ -60,8 +61,7 @@ var referencesCmd = &cobra.Command{
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "no document versions found for this content hash on this page")
 			return nil
 		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "VERSION\tNODE SELECTOR\tNODE REV\tCURRENT\tSTATE\tSIZE\tRECORDED\tPATH")
+		rows := [][]string{{"VERSION", "NODE SELECTOR", "NODE REV", "CURRENT", "STATE", "SIZE", "RECORDED", "PATH"}}
 		for _, ref := range page.Items {
 			current := "no"
 			if ref.IsCurrent {
@@ -71,11 +71,9 @@ var referencesCmd = &cobra.Command{
 			if ref.Node.TrashedAt != "" {
 				state, path = "trashed", "-"
 			}
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%d\t%s\t%s\n",
-				ref.Version.ID, formatNodeSelector(ref.Node.ID), ref.Version.NodeRevision, current,
-				state, ref.Version.Size, ref.Version.RecordedAt, path)
+			rows = append(rows, []string{ref.Version.ID, formatNodeSelector(ref.Node.ID), strconv.FormatInt(ref.Version.NodeRevision, 10), current, state, strconv.FormatInt(ref.Version.Size, 10), ref.Version.RecordedAt, displayName(path)})
 		}
-		if err := w.Flush(); err != nil {
+		if err := termtext.WriteTable(cmd.OutOrStdout(), rows); err != nil {
 			return fmt.Errorf("writing content references: %w", err)
 		}
 		if referencesOffset+len(page.Items) < page.Total {

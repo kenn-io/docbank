@@ -8,22 +8,23 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func TestSearchPhotosUnbuiltIndexFallback(t *testing.T) {
 	t.Parallel()
 	x := newImageEmbeddingService(t, newPhotoDescriptionFixture(t))
 	t.Cleanup(x.service.Stop)
-	mustConsent(t, x.f.catalog, store.ProcessingConsentGrantRequest{
+	mustConsent(t, x.f.catalog, processingstore.ProcessingConsentGrantRequest{
 		Principal: x.service.principal, Scope: x.service.scope,
 		ProfileFingerprint:    x.service.profiles["images"].record.Fingerprint,
 		DisclosureFingerprint: x.binding.DisclosureFingerprint,
 		InputClasses:          []string{"query_text"}, RetainedArtifactClasses: []string{},
 	})
 
-	result := mustSearchPhotos(t, x.service, store.PhotoBrowseRequest{Query: query.Query{
+	result := mustSearchPhotos(t, x.service, photostore.PhotoBrowseRequest{Query: query.Query{
 		V: 1, Syntax: "simple", Mode: "semantic", Text: "harbor",
 		Sort: query.Sort{Field: "relevance", Direction: "desc"},
 	}})
@@ -40,7 +41,7 @@ func TestSearchPhotosUnbuiltIndexFallback(t *testing.T) {
 		{"photo", x.f.asset.ID, "semantic", "index_building", "lexical"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			request := store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: tc.mode, Text: "harbor", Filters: query.Filters{AssetIDs: []string{tc.assetID}}, Sort: query.Sort{Field: "relevance", Direction: "desc"}}}
+			request := photostore.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: tc.mode, Text: "harbor", Filters: query.Filters{AssetIDs: []string{tc.assetID}}, Sort: query.Sort{Field: "relevance", Direction: "desc"}}}
 			text, scope, ok := photoSemanticScope(request.Query)
 			require.True(t, ok)
 			result, err := x.service.searchPhotoBinding(t.Context(), request, text, scope, profile, x.binding, x.provider, true, x.f.catalog.PhotoAssetIDsForNodes)
@@ -64,7 +65,7 @@ func TestLocalPhotoSearchDuringRestart(t *testing.T) {
 	x.service.startPhotoSetup = func(context.Context) string { return "" }
 	state := "models_starting"
 	x.service.photoSetupStatus = func() string { return state }
-	request := store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "harbor", Sort: query.Sort{Field: "relevance", Direction: "desc"}}}
+	request := photostore.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "harbor", Sort: query.Sort{Field: "relevance", Direction: "desc"}}}
 	result := mustSearchPhotos(t, x.service, request)
 	require.Equal(t, "semantic", result.ActualMode)
 	require.NotEmpty(t, result.Members)
@@ -93,7 +94,7 @@ func TestLocalPhotoSearchStartsSetup(t *testing.T) {
 	starts := 0
 	service := mustService(t, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newTestOperationGate(), SpoolDirectory: t.TempDir(), Lifecycle: t.Context(), Principal: "synthetic-operator", Scope: "document-processing", Profiles: map[string]ProfileConfig{config.LocalPhotosProfile: {Profile: profile, EmbeddingProviders: map[string]document.EmbeddingProvider{profile.Embeddings[0].Name: provider}, EmbeddingSimilarityFloors: map[string]float64{profile.Embeddings[0].Name: config.LocalPhotosMinSimilarity}}}, StartPhotoSetup: func(context.Context) string { starts++; return "models_downloading" }})
 	t.Cleanup(service.Stop)
-	result := mustSearchPhotos(t, service, store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "dog", Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
+	result := mustSearchPhotos(t, service, photostore.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "dog", Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
 	require.Equal(t, "models_downloading", result.FallbackReason)
 	require.Equal(t, 1, starts)
 }

@@ -6,7 +6,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/emailpdf"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 	"io"
 	"net/http"
 	"reflect"
@@ -125,7 +125,7 @@ func verifiedEmailPDFBytes(ctx context.Context, d Deps, receipt document.EmailPD
 		return nil, err
 	}
 	if size != receipt.Output.PDFSize || size < 1 || size > emailpdf.MaxPDFBytes {
-		return nil, errors.Join(store.ErrEmailCorrupt, r.Close())
+		return nil, errors.Join(processingstore.ErrEmailCorrupt, r.Close())
 	}
 	b, err := io.ReadAll(io.LimitReader(r, size+1))
 	err = errors.Join(err, r.Close())
@@ -133,11 +133,11 @@ func verifiedEmailPDFBytes(ctx context.Context, d Deps, receipt document.EmailPD
 		return nil, err
 	}
 	if int64(len(b)) != size || !r.Verified() {
-		return nil, store.ErrEmailCorrupt
+		return nil, processingstore.ErrEmailCorrupt
 	}
 	pages, err := emailpdf.VerifyPDF(ctx, b)
 	if err != nil || pages != receipt.Output.Pages {
-		return nil, errors.Join(store.ErrEmailCorrupt, err)
+		return nil, errors.Join(processingstore.ErrEmailCorrupt, err)
 	}
 	return b, nil
 }

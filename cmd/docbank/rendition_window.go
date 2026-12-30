@@ -12,8 +12,10 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 type renditionWindowOptions struct {
@@ -28,7 +30,7 @@ func newRenditionWindowCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Example: `  docbank rendition window id:12
   docbank rendition window id:12 --version <version-uuid> --profile <profile>`,
-		Long: `Reads the current version and selects its readable profile by default.
+		Long: `Reads the current version, preferring supplied scan or photo text.
 Prints a continuation command when more text remains.`,
 		Use:   "window <path-or-id>",
 		Short: "Read a bounded slice of a document's derived text",
@@ -36,7 +38,7 @@ Prints a continuation command when more text remains.`,
 	var options renditionWindowOptions
 	var version string
 	cmd.Flags().StringVar(&version, "version", "", "current content-version UUID (default: current version)")
-	cmd.Flags().StringVar(&options.profile, "profile", "", "processing profile (default: unique readable rendition)")
+	cmd.Flags().StringVar(&options.profile, "profile", "", "processing profile (default: supplied text, then the only readable rendition)")
 	cmd.Flags().StringVar(&options.attachment, "attachment", "", "pin an active rendition attachment")
 	cmd.Flags().IntVar(&options.offset, "offset", 0, "unicode character offset (0–2147483647)")
 	cmd.Flags().IntVar(&options.maxChars, "max-chars", 8000, "maximum characters to read (1–16000)")
@@ -49,7 +51,7 @@ Prints a continuation command when more text remains.`,
 			}
 		}
 		if cmd.Flags().Changed("profile") {
-			if err := validateInspectionProfile(options.profile); err != nil {
+			if err := validateInspectionProfile(options.profile, renditionProfilePattern); err != nil {
 				return err
 			}
 		}
@@ -111,6 +113,13 @@ func runRenditionWindow(
 	if profiles == nil {
 		return errors.New("daemon returned an invalid processing profile list")
 	}
+	supplied, err := processing.SuppliedDocumentFingerprint(node.MimeType)
+	if err != nil {
+		return err
+	}
+	if supplied != "" {
+		*profiles = append(*profiles, api.ProcessingProfileSummary{Name: processing.SuppliedDocumentProfileName, Fingerprint: supplied, Rendition: true})
+	}
 	var profile string
 	attachment, build := options.attachment, ""
 	if options.profile == "" && attachment == "" {
@@ -147,7 +156,7 @@ func runRenditionWindow(
 		return errors.New("rendition window does not match the selected build and profile")
 	}
 	if build == "" && profile != "" && window.ProfileFingerprint != profile {
-		return fmt.Errorf("attachment does not belong to profile %q: %w", options.profile, store.ErrNotFound)
+		return fmt.Errorf("attachment does not belong to profile %q: %w", options.profile, corestore.ErrNotFound)
 	}
 	if options.profile == "" {
 		options.profile = windowProfileName(*profiles, window.ProfileFingerprint)
@@ -164,7 +173,7 @@ func windowProfileFingerprint(profiles []api.ProcessingProfileSummary, name stri
 			return profile.Fingerprint, nil
 		}
 	}
-	return "", fmt.Errorf("profile %q is not configured or executable: %w", name, store.ErrNotFound)
+	return "", fmt.Errorf("profile %q is not configured or executable: %w", name, corestore.ErrNotFound)
 }
 
 func windowProfileName(profiles []api.ProcessingProfileSummary, fingerprint string) string {
@@ -201,6 +210,8 @@ func selectWindowProfile(ctx context.Context, c *daemonconn.Connection, node api
 			return selected, errors.New("daemon returned an invalid rendition text receipt")
 		} else if receipt.State != apiclient.Ready {
 			continue
+		} else if receipt.SuppliedBy != nil {
+			return rendition, nil
 		}
 		name := windowProfileName(profiles, fingerprint)
 		if name == fingerprint {
@@ -211,7 +222,7 @@ func selectWindowProfile(ctx context.Context, c *daemonconn.Connection, node api
 		selected = rendition
 	}
 	if len(pins) == 0 {
-		return selected, fmt.Errorf("no readable rendition is currently available for this version: %w", store.ErrNotFound)
+		return selected, fmt.Errorf("no readable rendition is currently available for this version: %w", corestore.ErrNotFound)
 	}
 	if len(pins) > 1 {
 		return selected, usageError(fmt.Errorf("multiple readable profiles; choose %s", strings.Join(pins, "; ")))
@@ -237,7 +248,7 @@ func discoverWindowRendition(ctx context.Context, c *daemonconn.Connection,
 		selected = rendition
 	}
 	if selected.AttachmentID == "" {
-		return selected, fmt.Errorf("no active rendition for the selected profile: %w", store.ErrNotFound)
+		return selected, fmt.Errorf("no active rendition for the selected profile: %w", corestore.ErrNotFound)
 	}
 	return selected, nil
 }
@@ -259,13 +270,13 @@ func windowRenditions(ctx context.Context, c *daemonconn.Connection, node api.No
 }
 
 func checkWindowCatalogBounds(node api.Node) error {
-	if _, err := store.NormalizeDocumentCatalogQuery(store.DocumentCatalogQuery{PathPrefix: node.Path}); err != nil {
+	if _, err := querystore.NormalizeDocumentCatalogQuery(querystore.DocumentCatalogQuery{PathPrefix: node.Path}); err != nil {
 		return fmt.Errorf("rendition discovery exceeds document catalog path limits: %w", err)
 	}
-	if utf8.RuneCountInString(node.Name) > store.MaxDocumentCatalogNameCharacters {
+	if utf8.RuneCountInString(node.Name) > querystore.MaxDocumentCatalogNameCharacters {
 		return fmt.Errorf("rendition discovery exceeds the document catalog filename limit of %d "+
 			"characters; use --attachment if the active attachment is already known",
-			store.MaxDocumentCatalogNameCharacters)
+			querystore.MaxDocumentCatalogNameCharacters)
 	}
 	return nil
 }

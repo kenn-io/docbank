@@ -16,7 +16,7 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 const preparationFileLimit = 16 << 20
@@ -137,28 +137,28 @@ func prepareNativePDF(ctx context.Context, lease *daemonLease, raw []byte, logge
 	return nativePreparationReceipt(input, prepared, saved), nil
 }
 
-func (in prepareNativePDFInput) pageBinding(ctx context.Context, c *daemonconn.Connection) (store.PageBinding, error) {
+func (in prepareNativePDFInput) pageBinding(ctx context.Context, c *daemonconn.Connection) (processingstore.PageBinding, error) {
 	vault, err := c.API().VaultIdentity(ctx)
 	if err != nil {
-		return store.PageBinding{}, err
+		return processingstore.PageBinding{}, err
 	}
 	if !strings.EqualFold(in.VaultID, vault.VaultID) {
-		return store.PageBinding{}, preparationError(preparationChanged)
+		return processingstore.PageBinding{}, preparationError(preparationChanged)
 	}
 	node, err := c.API().GetNode(ctx, &apiclient.GetNodeRequestOptions{PathParams: &apiclient.GetNodePath{ID: in.NodeID}})
 	if err != nil {
-		return store.PageBinding{}, err
+		return processingstore.PageBinding{}, err
 	}
 	version, err := c.API().GetContentVersion(ctx, &apiclient.GetContentVersionRequestOptions{
 		PathParams: &apiclient.GetContentVersionPath{VersionID: in.ContentVersionID},
 	})
 	if err != nil {
-		return store.PageBinding{}, err
+		return processingstore.PageBinding{}, err
 	}
 	if node.Path == "" || !in.Matches(vault.VaultID, in.ContentVersionID, *node, *version) {
-		return store.PageBinding{}, preparationError(preparationChanged)
+		return processingstore.PageBinding{}, preparationError(preparationChanged)
 	}
-	return store.PageBinding{NodeID: node.ID, Revision: node.Revision, Source: document.PageSource{
+	return processingstore.PageBinding{NodeID: node.ID, Revision: node.Revision, Source: document.PageSource{
 		VersionID: version.ID, SHA256: version.BlobHash, Size: version.Size,
 	}}, nil
 }

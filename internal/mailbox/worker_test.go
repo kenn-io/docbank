@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -97,7 +97,7 @@ func TestMailboxWorkerSurvivesCatalogContention(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				// Start the fake clock at the real time the catalog records.
 				time.Sleep(time.Until(now))
-				driver := &contentionDriver{Driver: store.DefaultSQLiteDriver()}
+				driver := &contentionDriver{Driver: corestore.DefaultSQLiteDriver()}
 				f := mailboxFixture(t, driver)
 				r := queuedArchive(t, f, []byte(separator+"Subject: Synthetic\n\nBody\n"), "mbox")
 				ctx, cancel := context.WithCancel(t.Context())

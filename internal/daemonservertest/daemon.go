@@ -17,11 +17,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/daemonserver"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/packagetest"
-	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 	kitdaemon "go.kenn.io/kit/daemon"
 )
@@ -87,7 +87,7 @@ func SeedReleasedV090Vault(t *testing.T, root string) string {
 	require.NoError(t, layout.Ensure())
 	schemaBytes, err := os.ReadFile(filepath.Join("..", "..", "internal", "store", "testdata", "schema-v0.9.0.sql"))
 	require.NoError(t, err)
-	db, err := store.DefaultSQLiteDriver().Open(layout.DBPath(), docsqlite.OpenOptions{
+	db, err := corestore.DefaultSQLiteDriver().Open(layout.DBPath(), docsqlite.OpenOptions{
 		Access: docsqlite.Create, TransactionMode: docsqlite.Immediate,
 	})
 	require.NoError(t, err)

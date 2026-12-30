@@ -64,15 +64,16 @@
       {@const r = report(tile.id)}
       <figure>
         <div class="crop">
-          {#if source}<img src={source.url} alt="" style={style(tile.box)} />{:else}<span
-              >No preview</span
-            >{/if}
+          {#if source}<img src={source.url} alt="" style={style(tile.box)} />{:else}<span>
+              No preview
+            </span>{/if}
         </div>
         <figcaption>
           <div class="head">
             <span class="name" title={tile.label}>{tile.label}</span>
-            {#if r?.grade}<span class="grade" data-kit-tone={gradeTones[r.grade]}>{r.grade}</span
-              >{/if}
+            {#if r?.grade}<span class="grade" data-kit-tone={gradeTones[r.grade]}>
+                {r.grade}
+              </span>{/if}
           </div>
           {#if r}
             <dl>
@@ -100,8 +101,10 @@
       <Button
         size="sm"
         disabled={faces.loading || faces.busy}
-        onclick={() => faces.load(faces.version)}>Retry</Button
-      >{/if}
+        onclick={() => faces.load(faces.version)}
+      >
+        Retry
+      </Button>{/if}
   </section>{/if}
 
 <style>

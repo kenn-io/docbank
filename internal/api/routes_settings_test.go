@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/backup"
 	"go.kenn.io/kit/pack"
@@ -463,7 +464,7 @@ func TestSettingsWatchedFoldersRejectCheckout(t *testing.T) {
 	require.NoError(t, err)
 	asset, err := live.PhotoAssetForNode(t.Context(), node.ID)
 	require.NoError(t, err)
-	checkout, operation, _, err := live.CreatePhotoCheckout(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, source, "", 0)
+	checkout, operation, _, err := live.CreatePhotoCheckout(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, source, "", 0)
 	require.NoError(t, err)
 	require.NoError(t, live.FinishPhotoCheckout(t.Context(), checkout.ID, operation.ID, store.StorageOperationCompleted, "{}", "", time.Now().Add(time.Hour)))
 	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}

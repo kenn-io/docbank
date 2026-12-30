@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestPhotoFaceClientValidatesResponses(t *testing.T) {
@@ -85,7 +85,7 @@ func TestPhotoFaceClientMapsValidationError(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	_, err := New(server.URL, "synthetic-key").PhotoFaces(t.Context(), "11111111-1111-4111-8111-111111111111")
-	require.ErrorIs(t, err, store.ErrInvalidPhotoFace)
+	require.ErrorIs(t, err, processingstore.ErrInvalidPhotoFace)
 	require.EqualError(t, err, "error executing request: invalid photo face")
 }
 

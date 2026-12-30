@@ -14,8 +14,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func browseZIP(t *testing.T, method uint16, names ...string) []byte {
@@ -63,7 +62,7 @@ func TestArchiveDirectoryBounds(t *testing.T) {
 	require.Empty(t, entries)
 	binary.LittleEndian.PutUint32(empty[12:], maxDirectoryBytes+1)
 	_, err = ListArchive(t.Context(), bytes.NewReader(empty), int64(len(empty)))
-	require.ErrorIs(t, err, store.ErrMailboxLimit)
+	require.ErrorIs(t, err, productionstore.ErrMailboxLimit)
 
 	names := make([]string, 1001)
 	for i := range names {
@@ -257,7 +256,7 @@ func TestArchiveDirectoryRejectsUncountedRecords(t *testing.T) {
 			binary.LittleEndian.PutUint16(end[10:], tc.count)
 			binary.LittleEndian.PutUint32(end[12:], tc.length)
 			_, err := ListArchive(t.Context(), bytes.NewReader(raw), int64(len(raw)))
-			require.ErrorIs(t, err, store.ErrMailboxInvalid)
+			require.ErrorIs(t, err, productionstore.ErrMailboxInvalid)
 		})
 	}
 }

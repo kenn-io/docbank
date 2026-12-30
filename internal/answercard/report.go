@@ -12,8 +12,9 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 const (
@@ -61,7 +62,7 @@ func NormalizeRoot(root string) (string, error) {
 	if root == "" {
 		root = "/answer-cards"
 	}
-	normalized, err := store.NormalizeDocumentCatalogQuery(store.DocumentCatalogQuery{PathPrefix: root})
+	normalized, err := querystore.NormalizeDocumentCatalogQuery(querystore.DocumentCatalogQuery{PathPrefix: root})
 	if err != nil {
 		return "", err
 	}
@@ -240,7 +241,7 @@ func latchStale(ctx context.Context, c *daemonconn.Connection, item api.Document
 		return "", err
 	}
 	if err := writeCard(ctx, c, *node, out); err != nil {
-		if code, _ := daemonconn.ProblemCode(err); errors.Is(err, store.ErrStaleRevision) || code == "not_found" {
+		if code, _ := daemonconn.ProblemCode(err); errors.Is(err, corestore.ErrStaleRevision) || code == "not_found" {
 			return "stale_revision", nil
 		}
 		return "", err

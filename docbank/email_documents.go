@@ -4,12 +4,13 @@ import (
 	"context"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
-var ErrEmailDocumentConflict = store.ErrEmailDocumentConflict
-var ErrInvalidEmailDocumentRequest = store.ErrInvalidEmailDocumentRequest
+var ErrEmailDocumentConflict = processingstore.ErrEmailDocumentConflict
+var ErrInvalidEmailDocumentRequest = peoplestore.ErrInvalidEmailDocumentRequest
 
 // RequestEmailDocumentProcessing runs one exact receipt occurrence through its
 // configured provider under explicit consent, waiting for completion.

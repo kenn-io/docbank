@@ -17,6 +17,8 @@ import (
 
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -45,7 +47,7 @@ func TestRecordRestoredLooseContent(t *testing.T) {
 				receipts[1].Size = 21
 				receipts[1].StoredSize = 21
 			}
-			err = recordRestoredLooseContent(t.Context(), databasePath, store.DefaultSQLiteDriver(), receipts)
+			err = recordRestoredLooseContent(t.Context(), databasePath, corestore.DefaultSQLiteDriver(), receipts)
 			if fault == "none" {
 				require.NoError(t, err)
 			} else {
@@ -55,7 +57,7 @@ func TestRecordRestoredLooseContent(t *testing.T) {
 				case "encoding":
 					assert.Contains(t, err.Error(), "encoding")
 				case "missing":
-					require.ErrorIs(t, err, store.ErrNotFound)
+					require.ErrorIs(t, err, corestore.ErrNotFound)
 				case "size":
 					assert.Contains(t, err.Error(), "size")
 				}
@@ -80,7 +82,7 @@ func TestRecordRestoredLooseContent(t *testing.T) {
 func TestClaimRestoreBackendFencesPostClaimPublication(t *testing.T) {
 	namespace := filepath.Join(t.TempDir(), "archive")
 	binding := config.StoreBindingConfig{Kind: "filesystem", Path: namespace}
-	candidate := store.BlobStore{
+	candidate := corestore.BlobStore{
 		ID: "10000000-0000-4000-8000-000000000009", Name: "archive",
 		OwnershipEpoch: "20000000-0000-4000-8000-000000000009",
 	}
@@ -129,7 +131,7 @@ func TestRestoredRenditionVerificationPreservesPreparedHandoff(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, handoff.Prepare(t.Context()))
 	require.NoError(t, verifyRestoredRenditionHeads(
-		t.Context(), target, databasePath, store.DefaultSQLiteDriver(), true,
+		t.Context(), target, databasePath, corestore.DefaultSQLiteDriver(), true,
 	))
 	metadata, err = store.Open(t.Context(), databasePath)
 	require.NoError(t, err)
@@ -141,7 +143,7 @@ func TestRestoredRenditionVerificationPreservesPreparedHandoff(t *testing.T) {
 	pending, err := blob.PrimaryRestoreHandoffPending(filepath.Join(target, "blobs"))
 	require.NoError(t, err)
 	require.True(t, pending, "verification must leave crash recovery authority intact")
-	require.NoError(t, RecoverInterruptedPrimaryHandoff(t.Context(), target, store.DefaultSQLiteDriver()))
+	require.NoError(t, RecoverInterruptedPrimaryHandoff(t.Context(), target, corestore.DefaultSQLiteDriver()))
 }
 
 func TestInterruptedRestoreResetsControlsOnlyAfterPublication(t *testing.T) {
@@ -151,7 +153,7 @@ func TestInterruptedRestoreResetsControlsOnlyAfterPublication(t *testing.T) {
 			path := filepath.Join(target, "docbank.db")
 			metadata, err := store.Open(t.Context(), path)
 			require.NoError(t, err)
-			paused, err := metadata.SetLaneControl(t.Context(), store.LaneControl{Lane: store.VisualPreviewLane, Paused: true, Concurrency: 3}, 1)
+			paused, err := metadata.SetLaneControl(t.Context(), processingstore.LaneControl{Lane: processingstore.VisualPreviewLane, Paused: true, Concurrency: 3}, 1)
 			require.NoError(t, err)
 			physical, err := blob.New(store.NewPackCatalog(metadata), filepath.Join(target, "blobs"))
 			require.NoError(t, err)
@@ -173,7 +175,7 @@ func TestInterruptedRestoreResetsControlsOnlyAfterPublication(t *testing.T) {
 			if published {
 				require.NoError(t, atomicfile.Replace(staged, path))
 			}
-			require.NoError(t, RecoverInterruptedPrimaryHandoff(t.Context(), target, store.DefaultSQLiteDriver()))
+			require.NoError(t, RecoverInterruptedPrimaryHandoff(t.Context(), target, corestore.DefaultSQLiteDriver()))
 			pending, err := blob.PrimaryRestoreHandoffPending(filepath.Join(target, "blobs"))
 			require.NoError(t, err)
 			require.False(t, pending)
@@ -185,10 +187,10 @@ func TestInterruptedRestoreResetsControlsOnlyAfterPublication(t *testing.T) {
 			metadata, err = store.Open(t.Context(), path)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, metadata.Close()) }()
-			current, err := metadata.LaneControl(t.Context(), store.VisualPreviewLane)
+			current, err := metadata.LaneControl(t.Context(), processingstore.VisualPreviewLane)
 			require.NoError(t, err)
 			if published {
-				require.Equal(t, store.LaneControl{Lane: store.VisualPreviewLane, Concurrency: 1, Revision: 1}, current)
+				require.Equal(t, processingstore.LaneControl{Lane: processingstore.VisualPreviewLane, Concurrency: 1, Revision: 1}, current)
 			} else {
 				require.Equal(t, paused, current)
 			}
@@ -418,12 +420,12 @@ func TestApplyRestorePlacementRejectsCaseInsensitiveFilesystemAliasClaim(t *test
 		require.NoError(t, err)
 	}
 
-	first := store.BlobStore{
+	first := corestore.BlobStore{
 		ID:             "10000000-0000-4000-8000-000000000001",
 		Name:           "first",
 		OwnershipEpoch: "20000000-0000-4000-8000-000000000001",
 	}
-	second := store.BlobStore{
+	second := corestore.BlobStore{
 		ID:             "10000000-0000-4000-8000-000000000002",
 		Name:           "second",
 		OwnershipEpoch: "20000000-0000-4000-8000-000000000002",

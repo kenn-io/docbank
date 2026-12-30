@@ -46,8 +46,10 @@ original files or complete retained text instead, use
 6. Once counts are ready, download `search-export.csv` or `search-export.zip`.
 
 If you close an unfinished report form before running it, reopening it from the
-same search restores the terms you typed with fresh dates. The draft clears once
-the report runs or you choose **Cancel**.
+same search restores the terms, processing profile, and timezones you typed with
+fresh dates. The draft clears once the report runs or you choose **Discard**.
+Closing the drawer while you are entering reasons in **Review dates** asks first,
+because those choices are not kept.
 
 The vault automatically keeps the latest 100 requests and their compact
 outcomes (including each report's date range) under **Recent reports**. You can

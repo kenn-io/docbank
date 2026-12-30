@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -31,9 +32,11 @@ import (
 	"go.kenn.io/docbank/document/plaintext"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
@@ -396,7 +399,7 @@ func TestProcessingSourceFenceResolveRouteFailsClosedWithStableSanitizedErrors(t
 	}
 }
 
-func runProcessingForCoverage(t *testing.T, ts *httptest.Server, node store.Node) {
+func runProcessingForCoverage(t *testing.T, ts *httptest.Server, node corestore.Node) {
 	t.Helper()
 	selector := map[string]any{"node_id": node.ID,
 		"content_version_id": node.CurrentVersionID, "profile": "private"}
@@ -1332,7 +1335,7 @@ func configureProcessingTestServiceWithReranker(t *testing.T, reranker retrieval
 	}
 }
 
-func grantProcessingTestConsent(t *testing.T, ts *httptest.Server, node store.Node) {
+func grantProcessingTestConsent(t *testing.T, ts *httptest.Server, node corestore.Node) {
 	t.Helper()
 	selector := map[string]any{"node_id": node.ID, "content_version_id": node.CurrentVersionID, "profile": "private"}
 	plan := doJSON[api.ProcessingPlan](t, ts, http.MethodPost, "/api/v1/processing/plans", nil,
@@ -1795,7 +1798,7 @@ func TestDerivativePurgeReturnsCommittedReceiptWhenCleanupFails(t *testing.T) {
 	assert.Equal(t, "partial", receipt.Outcome)
 	assert.Equal(t, 1, receipt.RemovedAttachments)
 	_, err = catalog.ActiveRenditionByAttachment(t.Context(), job.AttachmentID)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	// Cleanup failure must leave the original readable.
 	response, _ := get(t, ts, "/api/v1/versions/"+node.CurrentVersionID+"/content", nil)
 	require.Equal(t, http.StatusOK, response.StatusCode)
@@ -2096,4 +2099,112 @@ func TestResolveRenditions(t *testing.T) {
 		require.NotNil(t, item.Reference)
 		require.Equal(t, job.AttachmentID, item.Reference.RenditionAttachmentID)
 	}
+}
+
+type uncertainUploadProvider struct {
+	document.RenditionProvider
+
+	calls    atomic.Int32
+	firstErr error
+	uploads  chan chan struct{}
+}
+
+func (p *uncertainUploadProvider) Render(ctx context.Context, upload document.AuthorizedUpload, auth document.RenditionAuthorization) (document.RenditionResult, error) {
+	first := p.calls.Add(1) == 1
+	if p.uploads != nil {
+		release := make(chan struct{})
+		p.uploads <- release
+		<-release
+	}
+	if first {
+		return document.RenditionResult{}, p.firstErr
+	}
+	return p.RenditionProvider.Render(ctx, upload, auth)
+}
+
+func newUncertainUploadProvider(t *testing.T) *uncertainUploadProvider {
+	t.Helper()
+	inner, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
+	require.NoError(t, err)
+	failure, err := document.NewRenditionProviderError(document.RenditionErrorAmbiguousSubmission, 0, errors.New("lost response"))
+	require.NoError(t, err)
+	return &uncertainUploadProvider{RenditionProvider: inner, firstErr: failure}
+}
+
+func TestStartResubmitsUnknownUploadOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
+	provider := newUncertainUploadProvider(t)
+	ts, catalog := newTestServer(t, configureProcessingTestServiceWithProvider(t, provider))
+	node := createFileWithContent(t, ts, catalog, "/source.txt", "synthetic text")
+	selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "private"}
+	plan := doJSON[api.ProcessingPlan](t, ts, http.MethodPost, "/api/v1/processing/plans", nil, api.ProcessingPlanRequest{Selector: selector}, http.StatusOK)
+	request := api.StartProcessingRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true}
+	start := func(status int) string {
+		t.Helper()
+		response, body := do(t, ts, http.MethodPost, "/api/v1/processing/jobs", nil, request)
+		require.Equal(t, status, response.StatusCode, body)
+		return body
+	}
+	require.Contains(t, start(http.StatusOK), "rendition_operator_required")
+	require.Contains(t, start(http.StatusConflict), "rendition_operator_required")
+	require.Equal(t, int32(1), provider.calls.Load())
+	// MCP's start_processing relies on the saved grant and sends no consent.
+	request.Consent = false
+	require.Contains(t, start(http.StatusConflict), "rendition_operator_required")
+	require.Equal(t, int32(1), provider.calls.Load())
+	request.RetryUnknownOutcome = true
+	require.Contains(t, start(http.StatusOK), `"state":"completed"`)
+	assert.Equal(t, int32(2), provider.calls.Load())
+}
+
+func TestDeletedRenditionCannotFailRecreatedJob(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		provider := newUncertainUploadProvider(t)
+		provider.uploads = make(chan chan struct{})
+		var service *processing.Service
+		catalog, _ := newTestAPIServer(t, func(deps *api.Deps) {
+			configureProcessingTestServiceWithProvider(t, provider)(deps)
+			service = deps.Processing
+		})
+		start := func() (string, func() error) {
+			t.Helper()
+			node := createFileWithContent(t, nil, catalog, "/source.txt", "synthetic text")
+			selector := processing.Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "private"}
+			plan, err := service.Plan(ctx, selector)
+			require.NoError(t, err)
+			request := processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true}
+			done := make(chan error, 1)
+			var id string
+			go func() {
+				_, err := service.StartWithProgress(ctx, request, func(job processing.Job) { id = job.RenditionJobID })
+				done <- err
+			}()
+			select {
+			case release := <-provider.uploads:
+				return id, func() error {
+					close(release)
+					return <-done
+				}
+			case err := <-done:
+				t.Fatalf("build ended before upload: %v", err)
+				return "", nil
+			}
+		}
+		id, finishOld := start()
+		_, _, err := catalog.TrashPath(ctx, "/source.txt")
+		require.NoError(t, err)
+		_, err = catalog.TrashEmpty(ctx, 0, true)
+		require.NoError(t, err)
+		_, err = catalog.RenditionJobByID(ctx, id)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
+		newID, finishNew := start()
+		require.Equal(t, id, newID)
+		require.ErrorIs(t, finishOld(), processingstore.ErrRenditionJobFenced)
+		job, err := catalog.RenditionJobByID(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, processingstore.RenditionJobRunning, job.State)
+		require.NoError(t, finishNew())
+	})
 }

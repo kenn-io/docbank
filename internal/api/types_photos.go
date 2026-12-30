@@ -4,7 +4,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -108,11 +108,11 @@ type photoSettingsOutput struct {
 	Body PhotoSettings
 }
 
-func fromStorePhotoFile(file store.PhotoFile) PhotoFile {
+func fromStorePhotoFile(file photostore.PhotoFile) PhotoFile {
 	return PhotoFile{Confirmed: file.Confirmed, Revision: file.Revision, Rating: file.Rating, Flag: file.Flag, Label: file.Label, Caption: file.Caption, Creator: file.Creator, Copyright: file.Copyright, Rotation: file.Rotation, ID: file.ID, AssetID: file.AssetID, NodeID: file.NodeID, Role: file.Role, SidecarOfID: file.SidecarOfID, CreatedAt: file.CreatedAt}
 }
 
-func fromStorePhotoAsset(asset store.PhotoAsset) PhotoAsset {
+func fromStorePhotoAsset(asset photostore.PhotoAsset) PhotoAsset {
 	files := make([]PhotoFile, 0, len(asset.Files))
 	for _, file := range asset.Files {
 		files = append(files, fromStorePhotoFile(file))
@@ -120,7 +120,7 @@ func fromStorePhotoAsset(asset store.PhotoAsset) PhotoAsset {
 	return PhotoAsset{Agreement: asset.Agreement, ID: asset.ID, Kind: asset.Kind, Revision: asset.Revision, HiddenAt: asset.HiddenAt, ExcludedAt: asset.ExcludedAt, DisplayFileID: asset.DisplayFileID, DisplayOverrideFileID: asset.DisplayOverrideFileID, DisplaySource: asset.DisplaySource, CreatedAt: asset.CreatedAt, UpdatedAt: asset.UpdatedAt, Files: files}
 }
 
-func fromStorePhotoSettings(settings store.PhotoSettings) PhotoSettings {
+func fromStorePhotoSettings(settings photostore.PhotoSettings) PhotoSettings {
 	return PhotoSettings{HiddenUnlockLifetimeSeconds: settings.HiddenUnlockLifetimeSeconds, BurstGapSeconds: settings.BurstGapSeconds, Preference: settings.Preference, Revision: settings.Revision, UpdatedAt: settings.UpdatedAt}
 }
 

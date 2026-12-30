@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"go.kenn.io/docbank/internal/peoplestore"
 	internalprocessing "go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
 )
 
 // RebuildDocumentEvents starts or replays a durable rebuild and synchronously
@@ -18,11 +18,11 @@ func (v *Vault) RebuildDocumentEvents(
 	}
 	defer v.lifecycle.RUnlock()
 	gate := embeddedMutationGate{vault: v}
-	var build store.DocumentEventBuild
+	var build peoplestore.DocumentEventBuild
 	err := gate.MutateContext(ctx, func() error {
 		var err error
 		build, err = v.metadata.StartDocumentEventRebuild(
-			ctx, operationID, store.DocumentEventRebuildRequestSHA256,
+			ctx, operationID, peoplestore.DocumentEventRebuildRequestSHA256,
 		)
 		return err
 	})
@@ -68,7 +68,7 @@ func (v *Vault) DocumentEventCoverage(ctx context.Context) (DocumentEventCoverag
 	return fromStoreDocumentEventCoverage(coverage), nil
 }
 
-func fromStoreDocumentEventBuild(build store.DocumentEventBuild) DocumentEventBuild {
+func fromStoreDocumentEventBuild(build peoplestore.DocumentEventBuild) DocumentEventBuild {
 	return DocumentEventBuild{
 		OperationID: build.OperationID, State: build.State,
 		DeriverFingerprint: build.DeriverFingerprint, TargetEpoch: build.TargetEpoch,
@@ -78,7 +78,7 @@ func fromStoreDocumentEventBuild(build store.DocumentEventBuild) DocumentEventBu
 	}
 }
 
-func fromStoreDocumentEventCoverage(coverage store.DocumentEventCoverage) DocumentEventCoverage {
+func fromStoreDocumentEventCoverage(coverage peoplestore.DocumentEventCoverage) DocumentEventCoverage {
 	return DocumentEventCoverage{
 		Selected: coverage.Selected, Indexed: coverage.Indexed, Pending: coverage.Pending,
 		Failed: coverage.Failed, Unavailable: coverage.Unavailable,

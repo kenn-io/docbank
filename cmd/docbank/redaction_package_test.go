@@ -20,7 +20,7 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestRecipientSelection(t *testing.T) {
@@ -58,7 +58,7 @@ func TestRecipientPackageRequiresFullPDFVerification(t *testing.T) {
 		return
 	}
 	f := newRedactionVerifyFixture(t)
-	recipe, err := processing.BuildNumberedRecipe(uuid.New(), store.BatesNamespace{NamespaceID: uuid.New().String(), Prefix: "Q", Padding: 6}, 1, f.review)
+	recipe, err := processing.BuildNumberedRecipe(uuid.New(), productionstore.BatesNamespace{NamespaceID: uuid.New().String(), Prefix: "Q", Padding: 6}, 1, f.review)
 	require.NoError(t, err)
 	presentation, err := recipe.Presentation()
 	require.NoError(t, err)
@@ -118,7 +118,7 @@ func TestRecipientPackageCoverSheet(t *testing.T) {
 		return
 	}
 	f := newRedactionVerifyFixture(t)
-	recipe, err := processing.BuildNumberedRecipe(uuid.New(), store.BatesNamespace{NamespaceID: uuid.New().String(), Prefix: "Q", Padding: 6}, 1, f.review)
+	recipe, err := processing.BuildNumberedRecipe(uuid.New(), productionstore.BatesNamespace{NamespaceID: uuid.New().String(), Prefix: "Q", Padding: 6}, 1, f.review)
 	require.NoError(t, err)
 	presentation, err := recipe.Presentation()
 	require.NoError(t, err)

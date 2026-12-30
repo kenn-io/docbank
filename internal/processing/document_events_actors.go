@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
 )
 
 type metadataActorClaim struct {
@@ -25,7 +25,7 @@ func metadataActorsForField(field document.SourceMetadataFieldV1) ([]metadataAct
 		for index, value := range field.Value.Strings {
 			if len(value) > document.MaxDocumentEventActorClaimBytes {
 				return nil, fmt.Errorf("metadata actor claim exceeds %d bytes: %w",
-					document.MaxDocumentEventActorClaimBytes, store.ErrDocumentEventEvidenceUnavailable)
+					document.MaxDocumentEventActorClaimBytes, peoplestore.ErrDocumentEventEvidenceUnavailable)
 			}
 			key, err := document.ActorKeyV1("name_alias", value)
 			if err != nil {
@@ -44,7 +44,7 @@ func metadataActorsForField(field document.SourceMetadataFieldV1) ([]metadataAct
 	}
 	if len(*field.Value.String) > document.MaxDocumentEventActorClaimBytes {
 		return nil, fmt.Errorf("metadata actor claim exceeds %d bytes: %w",
-			document.MaxDocumentEventActorClaimBytes, store.ErrDocumentEventEvidenceUnavailable)
+			document.MaxDocumentEventActorClaimBytes, peoplestore.ErrDocumentEventEvidenceUnavailable)
 	}
 	for index, address := range metadataAddresses(*field.Value.String) {
 		key, keyErr := document.ActorKeyV1("email", address.Address)

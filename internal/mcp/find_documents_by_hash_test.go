@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestMCPFindDocumentsByHashMediaTypes(t *testing.T) {
@@ -84,7 +84,7 @@ func TestMCPFindDocumentsByHashMediaTypes(t *testing.T) {
 func TestMCPFindDocumentsByHashLargeContinuation(t *testing.T) {
 	f := newNativeExportFixture(t)
 	file := f.addFile(t, "one.txt", "synthetic continuation")
-	page, err := f.connection.ContentReferences(t.Context(), file.SHA256, 1, 0, store.ContentReferenceOptions{LiveCurrent: true})
+	page, err := f.connection.ContentReferences(t.Context(), file.SHA256, 1, 0, processingstore.ContentReferenceOptions{LiveCurrent: true})
 	require.NoError(t, err)
 	var offsets []int
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -24,9 +24,9 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func TestMediaRoutesAreAuthenticatedAndCoverTheTwelveContracts(t *testing.T) {
@@ -651,7 +651,7 @@ func TestMediaHTTPMP3OrdinaryProcessingFreezesRevokedInput(t *testing.T) {
 		api.MediaOccurrenceRevokeBody{OperationID: "00000000-0000-4000-8000-000000000354", Revision: "1"})
 	require.NoError(t, err)
 	_, err = c.Rendition(t.Context(), job.AttachmentID, 1<<20)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestMediaRouteRejectsCursorOwnedByAnotherPrincipal(t *testing.T) {
@@ -843,7 +843,7 @@ func submitTestRecording(t *testing.T, c *daemonconn.Connection, filename, ref s
 
 // processRecordingText imports supplied text for a recording and processes it with consent.
 func processRecordingText(t *testing.T, c *daemonconn.Connection, worker *renditionTestWorker,
-	receipt api.MediaReceipt, version store.ContentVersion, item recordingText,
+	receipt api.MediaReceipt, version corestore.ContentVersion, item recordingText,
 ) api.MediaReceipt {
 	t.Helper()
 	artifact, err := c.ImportMediaArtifact(t.Context(), receipt.SourceID, api.MediaArtifactMetadata{

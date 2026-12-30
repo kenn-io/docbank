@@ -72,9 +72,9 @@
           <div><strong>{reference.name}</strong><span>{reference.path}</span></div>
           {#if reference.nodeID === source.nodeID && reference.versionID === source.versionID}
             <span>Open</span>
-          {:else}<Button size="sm" surface="soft" onclick={() => onopen(reference)}
-              >Open separately</Button
-            >{/if}
+          {:else}<Button size="sm" surface="soft" onclick={() => onopen(reference)}>
+              Open separately
+            </Button>{/if}
         </li>
       {/each}
     </ul>{/if}

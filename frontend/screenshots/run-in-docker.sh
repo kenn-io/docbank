@@ -12,14 +12,19 @@ image=docbank-docs-screenshots
 mkdir -p "$output"
 output="$(cd "$output" && pwd -P)"
 docker build -t "$image" "$script_dir"
+# Run as the caller so every generated file stays removable without root.
+# In a rootless Docker container, the caller is root.
+container_user="$(id -u):$(id -g)"
+case "$(docker info --format '{{.SecurityOptions}}')" in
+*name=rootless*) container_user=0:0 ;;
+esac
 # The daemon looks up the effective user, so give the caller's IDs an account.
 # Keep it in the checkout, which the Docker daemon can always see.
 accounts="$(mktemp -d "$repo_root/.screenshot-accounts.XXXXXX")"
 trap 'rm -rf "$accounts"' EXIT
 printf 'root:x:0:0:root:/root:/bin/sh\ndocbank:x:%s:%s:docbank:/tmp:/bin/bash\n' "$(id -u)" "$(id -g)" >"$accounts/passwd"
 printf 'root:x:0:\ndocbank:x:%s:\n' "$(id -g)" >"$accounts/group"
-# Run as the caller so every generated file stays removable without root.
-docker run --rm --init --user "$(id -u):$(id -g)" -e HOME=/tmp -e DOCBANK_TELEMETRY_ENABLED=0 \
+docker run --rm --init --user "$container_user" -e HOME=/tmp -e DOCBANK_TELEMETRY_ENABLED=0 \
     -v "$accounts/passwd:/etc/passwd:ro" -v "$accounts/group:/etc/group:ro" \
     -v "$repo_root:/src" -v "$output:/out" -w /src "$image" \
     bash -c 'cd frontend && npm ci && cd .. && make docs-screenshots && mkdir -p /out/assets && cp -R .superpowers/screenshots/. /out/assets/'

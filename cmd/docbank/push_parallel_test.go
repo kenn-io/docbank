@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
@@ -139,7 +140,7 @@ func TestPushRecoversIdenticalContentWithoutPhysicalAuthority(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, store.NewPackCatalog(f.store).DeleteIndexEntry(t.Context(), packstore.Hash(seed.BlobHash)))
 	_, err = f.store.PhysicalContent(t.Context(), seed.BlobHash)
-	require.ErrorIs(t, err, store.ErrPhysicalAuthorityMissing)
+	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 	for i := range 8 {
 		require.NoError(t, os.WriteFile(filepath.Join(source, fmt.Sprintf("copy-%d.bin", i)), content, 0o600))
 	}

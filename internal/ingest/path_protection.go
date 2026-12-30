@@ -3,12 +3,11 @@ package ingest
 import (
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/photostore"
 	"io"
 	"os"
 	"slices"
 	"syscall"
-
-	"go.kenn.io/docbank/internal/store"
 )
 
 // CheckoutPathMissing reports paths that cannot exist at their recorded location.
@@ -59,7 +58,7 @@ func (p *PathProtection) Check(paths []string) error {
 }
 
 // PhotoCheckoutProtectsDestination retains admission protection until copies are cleared.
-func PhotoCheckoutProtectsDestination(c store.PhotoCheckout) (bool, error) {
+func PhotoCheckoutProtectsDestination(c photostore.PhotoCheckout) (bool, error) {
 	if c.Destination == "" {
 		return false, nil
 	}

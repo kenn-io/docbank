@@ -19,8 +19,10 @@
     busy={restart.restarting}
     busyLabel="Restarting"
     disabled={restart.started && !restart.timedOut}
-    onclick={() => void restart.restart()}>Restart Docbank</Button
+    onclick={() => void restart.restart()}
   >
+    Restart Docbank
+  </Button>
 {/if}
 {#if restart.timedOut && restart.embedded}
   <p class="error" role="alert">Docbank is taking longer than usual to restart.</p>

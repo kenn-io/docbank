@@ -6,8 +6,8 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
 )
 
 // defaultPhotoStackGroupBodyBytes fits a full Cull run: the request schema's
@@ -121,7 +121,7 @@ func registerPhotoRoutes(api huma.API, d Deps, g *gate) {
 		}
 		var out *photoAssetOutput
 		err = g.mutate(ctx, func() error {
-			asset, callErr := d.Store.DetachPhotoFile(ctx, in.AssetID, revision, in.FileID, store.PhotoDetachOptions{ClearDependentSidecars: in.ClearDependentSidecars})
+			asset, callErr := d.Store.DetachPhotoFile(ctx, in.AssetID, revision, in.FileID, photostore.PhotoDetachOptions{ClearDependentSidecars: in.ClearDependentSidecars})
 			if callErr != nil {
 				return FromStoreError(callErr)
 			}
@@ -260,8 +260,8 @@ func registerPhotoRoutes(api huma.API, d Deps, g *gate) {
 }
 
 // update validates request intent and preserves the legacy empty-body reset.
-func (in SetPhotoSettingsRequest) update(ifMatch string) (int64, store.PhotoSettingsUpdate, error) {
-	update := store.PhotoSettingsUpdate{Preference: in.Preference, ResetPreference: in.ResetPreference, BurstGapSeconds: in.BurstGapSeconds, HiddenUnlockLifetimeSeconds: in.HiddenUnlockLifetimeSeconds, ResetHiddenUnlockLifetime: in.ResetHiddenUnlockLifetime}
+func (in SetPhotoSettingsRequest) update(ifMatch string) (int64, photostore.PhotoSettingsUpdate, error) {
+	update := photostore.PhotoSettingsUpdate{Preference: in.Preference, ResetPreference: in.ResetPreference, BurstGapSeconds: in.BurstGapSeconds, HiddenUnlockLifetimeSeconds: in.HiddenUnlockLifetimeSeconds, ResetHiddenUnlockLifetime: in.ResetHiddenUnlockLifetime}
 	if in.preferenceNull || in.Preference == nil && in.BurstGapSeconds == nil && in.HiddenUnlockLifetimeSeconds == nil && !in.ResetHiddenUnlockLifetime {
 		update.ResetPreference = true
 	}

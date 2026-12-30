@@ -22,8 +22,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 	"golang.org/x/sys/unix"
 )
 
@@ -251,7 +251,7 @@ func TestCLICompletedSearchAndContentActions(t *testing.T) {
 		kind = "dir"
 		defer func() { kind = "file" }()
 		err := execute(false, true, []string{"cat", "id:42"})
-		require.ErrorIs(t, err, store.ErrNotFile)
+		require.ErrorIs(t, err, corestore.ErrNotFile)
 		require.Len(t, events, 1)
 		assert.JSONEq(t, fmt.Sprintf(shown, "open"), <-events)
 	})

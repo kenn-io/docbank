@@ -276,10 +276,10 @@
       {#if notice}<p role="alert" class="tool-error">{notice}</p>{/if}
       <section class="source" aria-label="Export source">
         <strong>{admitted?.label ?? input?.label ?? "No source selected"}</strong>
-        <span class="tool-muted"
-          >{(plan?.total ?? count).toLocaleString()}
-          {photo ? "photo" : "document"}{(plan?.total ?? count) === 1 ? "" : "s"}</span
-        >
+        <span class="tool-muted">
+          {(plan?.total ?? count).toLocaleString()}
+          {photo ? "photo" : "document"}{(plan?.total ?? count) === 1 ? "" : "s"}
+        </span>
       </section>
       {#if count > memberLimit}<p class="tool-error">
           Choose at most {memberLimit.toLocaleString()}
@@ -353,8 +353,10 @@
       {#if !admitted && !photo}
         <Disclosure variant="plain" class="tool-disclosure" bind:open={optionsOpen}>
           {#snippet summary()}<span class="tool-label">Options</span><span
-              class="tool-disclosure-value">{optionSummary}</span
-            >{/snippet}
+              class="tool-disclosure-value"
+            >
+              {optionSummary}
+            </span>{/snippet}
           <div class="tool-grid">
             <div class="tool-field tool-span-2">
               <span class="tool-label">Original files</span>
@@ -464,8 +466,9 @@
                   <Button
                     disabled={busy || count === 0 || count > memberLimit}
                     onclick={() => void findRecipes()}
-                    >{view.recipes ? "Find again" : "Find retained PDF recipes"}</Button
                   >
+                    {view.recipes ? "Find again" : "Find retained PDF recipes"}
+                  </Button>
                 </div>
                 {#if view.recipes && !view.recipes.length}<p class="tool-muted">
                     No retained body PDFs yet. Generate message PDFs, then find again.
@@ -494,20 +497,23 @@
                           onclick={() =>
                             void controller.publicationPage(
                               Math.max(0, view.publications!.after - 50),
-                            )}>Previous attachment sets</Button
-                        >{/if}
+                            )}
+                        >
+                          Previous attachment sets
+                        </Button>{/if}
                       {#if view.publications.next > 0}<Button
                           size="sm"
                           disabled={busy}
                           onclick={() => void controller.publicationPage(view.publications!.next)}
-                          >Next attachment sets</Button
-                        >{/if}
+                        >
+                          Next attachment sets
+                        </Button>{/if}
                     </div>
                   {:else if view.publications}<p class="tool-muted">One set per message.</p>
                   {:else}<div class="inline-control">
-                      <Button disabled={busy} onclick={() => void controller.publicationPage(0)}
-                        >Find attachment sets</Button
-                      >
+                      <Button disabled={busy} onclick={() => void controller.publicationPage(0)}>
+                        Find attachment sets
+                      </Button>
                     </div>{/if}
                   <p class="tool-muted">
                     Only qualified nested-email PDFs become separate attachment PDFs.
@@ -530,25 +536,26 @@
           <p role="alert" class="tool-error">
             {view.error.message}
             {#if photo && !admitted && view.error instanceof APIError && view.error.code === "export_role_unavailable"}
-              <span
-                >{input && "photos" in input && input.photos.asset_ids?.length
+              <span>
+                {input && "photos" in input && input.photos.asset_ids?.length
                   ? "Remove the unavailable photo from your selection and retry."
-                  : "Switch to Export selection and select photos without the unavailable photo."}</span
-              >
+                  : "Switch to Export selection and select photos without the unavailable photo."}
+              </span>
             {/if}
           </p>
-          {#if !admitted}<Button size="sm" onclick={() => controller.resetPreparation()}
-              >Start over</Button
-            >{/if}
+          {#if !admitted}<Button size="sm" onclick={() => controller.resetPreparation()}>
+              Start over
+            </Button>{/if}
         </div>
       {/if}
       {#if !admitted && view.status === "expired"}<p role="status">This export expired.</p>{/if}
 
       {#if !admitted && !paused}
         <div class="tool-actions">
-          {#if view.status === "preparing"}<span class="tool-muted" role="status"
-              ><Spinner size={14} /> {photo ? "Rendering photos…" : "Checking documents…"}</span
-            >{/if}
+          {#if view.status === "preparing"}<span class="tool-muted" role="status">
+              <Spinner size={14} />
+              {photo ? "Rendering photos…" : "Checking documents…"}
+            </span>{/if}
           <Button
             tone="info"
             surface="solid"
@@ -559,8 +566,10 @@
                 ? !validPhotoSettings
                 : [original, text, pages, emailPDF].every((value) => value === "omit") ||
                   (emailPDF !== "omit" && !recipe))}
-            onclick={() => void downloadZIP()}>Download ZIP</Button
+            onclick={() => void downloadZIP()}
           >
+            Download ZIP
+          </Button>
         </div>
       {/if}
 
@@ -580,12 +589,12 @@
                         ? "Export expired"
                         : "Building archive"}
             </h3>
-            {#if admitted.job}<span class="tool-muted"
-                >{admitted.job.completed_roles.toLocaleString()} of {admitted.plan.role_entries.toLocaleString()}
+            {#if admitted.job}<span class="tool-muted">
+                {admitted.job.completed_roles.toLocaleString()} of {admitted.plan.role_entries.toLocaleString()}
                 files · {formatBytes(admitted.job.completed_bytes)} of {formatBytes(
                   admitted.plan.role_bytes,
-                )}</span
-              >{/if}
+                )}
+              </span>{/if}
           </div>
           {#if view.status === "disconnected"}<p class="tool-muted">
               The server keeps working. Reconnect to follow it.
@@ -616,22 +625,28 @@
               </p>{/if}
           {/if}
           <div class="tool-actions">
-            {#if !terminal}<Button onclick={() => void controller.cancel()}>Cancel export</Button
-              ><Button
+            {#if !terminal}<Button onclick={() => void controller.cancel()}>
+                Cancel export
+              </Button><Button
                 disabled={view.status === "starting"}
-                onclick={() => void controller.reconnect()}>Reconnect</Button
-              >{/if}
+                onclick={() => void controller.reconnect()}
+              >
+                Reconnect
+              </Button>{/if}
             {#if terminal}<Button
                 disabled={view.releasing || view.downloading}
-                onclick={() => void prepareAnother()}>New export</Button
-              >{/if}
+                onclick={() => void prepareAnother()}
+              >
+                New export
+              </Button>{/if}
             {#if receipt}<Button
                 tone="info"
                 surface="solid"
                 disabled={view.downloading || view.releasing || view.status === "expired"}
                 onclick={() => void controller.download(basename)}
-                >{view.downloading ? "Verifying…" : "Download ZIP"}</Button
-              >{/if}
+              >
+                {view.downloading ? "Verifying…" : "Download ZIP"}
+              </Button>{/if}
           </div>
         </section>
       {/if}
@@ -641,10 +656,10 @@
           <section class="tool-section" aria-label="Unavailable export outputs">
             <div class="tool-heading">
               <h3>Unavailable outputs</h3>
-              {#if view.problems}<span class="tool-muted"
-                  >{view.problems.after + 1}–{view.problems.after + view.problems.items.length} of
-                  {view.problems.total}</span
-                >{/if}
+              {#if view.problems}<span class="tool-muted">
+                  {view.problems.after + 1}–{view.problems.after + view.problems.items.length} of
+                  {view.problems.total}
+                </span>{/if}
             </div>
             {#if view.problems}
               <ul class="tool-list">
@@ -652,13 +667,13 @@
                   <li>
                     <div class="tool-row-main">
                       <span>{problem.role.replaceAll("_", " ")}: {problem.reason}</span>
-                      <small
-                        ><code
-                          >{problem.node_id}/{problem.version_id}{problem.part_path
+                      <small>
+                        <code>
+                          {problem.node_id}/{problem.version_id}{problem.part_path
                             ? ` · part ${problem.part_path}`
-                            : ""}</code
-                        ></small
-                      >
+                            : ""}
+                        </code>
+                      </small>
                     </div>
                   </li>
                 {/each}
@@ -669,14 +684,16 @@
                       disabled={view.problemsLoading}
                       onclick={() =>
                         void controller.problemPage(Math.max(0, view.problems!.after - 50))}
-                      >Previous unavailable outputs</Button
-                    >{/if}
+                    >
+                      Previous unavailable outputs
+                    </Button>{/if}
                   {#if view.problems.next > 0}<Button
                       size="sm"
                       disabled={view.problemsLoading}
                       onclick={() => void controller.problemPage(view.problems!.next)}
-                      >Next unavailable outputs</Button
-                    >{/if}
+                    >
+                      Next unavailable outputs
+                    </Button>{/if}
                 </div>{/if}
             {:else if view.problemsLoading}<p class="tool-muted" role="status">
                 <Spinner size={14} /> Loading…
@@ -689,8 +706,9 @@
                     size="sm"
                     disabled={view.problemsLoading}
                     onclick={() => void controller.problemPage(0)}
-                    >Retry unavailable output details</Button
                   >
+                    Retry unavailable output details
+                  </Button>
                 {/if}
               </div>
             {/if}
@@ -702,18 +720,21 @@
               tone="info"
               surface="solid"
               disabled={view.status !== "ready"}
-              onclick={() => void continueDownload()}>Download anyway</Button
+              onclick={() => void continueDownload()}
             >
+              Download anyway
+            </Button>
           </div>
         {/if}
         <Disclosure variant="plain" class="tool-disclosure">
           {#snippet summary()}<span class="tool-label">Details</span><span
               class="tool-disclosure-value"
-              >{plan.total.toLocaleString()}
+            >
+              {plan.total.toLocaleString()}
               {plan.photo_render ? "photo" : "document"}{plan.total === 1 ? "" : "s"} · {formatBytes(
                 plan.role_bytes,
-              )}</span
-            >{/snippet}
+              )}
+            </span>{/snippet}
           <div class="tool-section">
             <dl class="tool-stats">
               <div>
@@ -784,15 +805,15 @@
                   <li>
                     <div class="tool-row-main">
                       <strong>{role.role.replaceAll("_", " ")}</strong>
-                      <span
-                        >{role.files} files · {role.collapsed_files ?? 0} shared · {formatBytes(
+                      <span>
+                        {role.files} files · {role.collapsed_files ?? 0} shared · {formatBytes(
                           role.bytes,
-                        )}{role.unavailable_reason ? ` · ${role.unavailable_reason}` : ""}</span
-                      >
+                        )}{role.unavailable_reason ? ` · ${role.unavailable_reason}` : ""}
+                      </span>
                     </div>
-                    <Chip size="xs" tone={role.unavailable_members ? "warning" : "success"}
-                      >{role.available_members} available · {role.unavailable_members} unavailable</Chip
-                    >
+                    <Chip size="xs" tone={role.unavailable_members ? "warning" : "success"}>
+                      {role.available_members} available · {role.unavailable_members} unavailable
+                    </Chip>
                   </li>
                 {/each}
               </ul>

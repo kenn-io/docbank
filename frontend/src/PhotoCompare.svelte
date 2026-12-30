@@ -152,31 +152,41 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="photo-review photo-compare" tabindex="-1" bind:this={content} onkeydown={key}>
       <header>
-        <Button size="sm" onclick={onclose}>Exit compare</Button><strong
-          >Compare {rows.length} photos</strong
-        ><span>Zoom and navigation are linked</span><Button
+        <Button size="sm" onclick={onclose}>Exit compare</Button><strong>
+          Compare {rows.length} photos
+        </strong><span>Zoom and navigation are linked</span><Button
           size="sm"
           disabled={moving || photos.blocking}
-          onclick={() => void move(-1)}>Previous</Button
-        ><Button
+          onclick={() => void move(-1)}
+        >
+          Previous
+        </Button><Button
           size="sm"
           disabled={moving ||
             photos.blocking ||
             (!photos.cursor && selected.some((id) => id === photos.items.at(-1)?.asset_id))}
-          onclick={() => void move(1)}>Next</Button
-        ><Button
+          onclick={() => void move(1)}
+        >
+          Next
+        </Button><Button
           size="sm"
           onclick={() => (photos.compareView = toggleActualPhotoView(photos.compareView))}
-          >1:1 (Z)</Button
-        ><Button
+        >
+          1:1 (Z)
+        </Button><Button
           size="sm"
           onclick={() => {
             regionMode = !regionMode;
             photos.compareView = { ...fittedPhotoView };
-          }}>Manual closeup</Button
-        >{#if photos.compareCrop}<Button size="sm" onclick={() => (photos.compareCrop = undefined)}
-            >Clear closeup</Button
-          >{/if}
+          }}
+        >
+          Manual closeup
+        </Button>{#if photos.compareCrop}<Button
+            size="sm"
+            onclick={() => (photos.compareCrop = undefined)}
+          >
+            Clear closeup
+          </Button>{/if}
       </header>
       {#if regionMode}<p role="status">
           Click or draw on a frame, or focus it and use arrow keys to position a closeup. Press
@@ -187,8 +197,9 @@
             size="sm"
             disabled={moving || photos.blocking}
             onclick={() => void move(retryDirection)}
-            >Retry {retryDirection > 0 ? "next" : "previous"} photo</Button
           >
+            Retry {retryDirection > 0 ? "next" : "previous"} photo
+          </Button>
         </p>{/if}
       {#each errors as error}<p role="alert">{error}</p>{/each}
       {#if unavailable}<p role="status">
@@ -197,8 +208,10 @@
       {#if errors.length || unavailable}<Button
           size="sm"
           disabled={loading}
-          onclick={() => (target = [...target])}>Retry</Button
-        >{/if}
+          onclick={() => (target = [...target])}
+        >
+          Retry
+        </Button>{/if}
       <div class="frames" style={`--columns: ${Math.min(4, rows.length)}`}>
         {#each rows as photo (photo.asset_id)}<section aria-label={photo.name}>
             <h2>{photo.name}</h2>

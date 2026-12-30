@@ -5,64 +5,20 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/auditstore"
 	"io"
 	"math"
-
-	"go.kenn.io/docbank/internal/audit"
-	"go.kenn.io/docbank/internal/audithistory"
 )
-
-// AuditScopeEvidence is one verified scope-chain terminal.
-type AuditScopeEvidence struct {
-	ID         string
-	EntryCount int64
-	ChainHead  string
-}
-
-// AuditEvidence is the stable authority bundle produced after replay.
-type AuditEvidence struct {
-	Enabled                    bool
-	VaultID                    string
-	LineageID                  string
-	OperationSequenceHighWater int64
-	AllocationEntryCount       int64
-	AllocationHead             string
-	Scopes                     []AuditScopeEvidence
-}
-
-// AuditEvidenceProblem explains why current authority does not extend one
-// externally recorded evidence bundle.
-type AuditEvidenceProblem struct {
-	Code    string
-	ScopeID string
-	Message string
-}
-
-// AuditEvidenceCheck is the exact-prefix proof for externally recorded audit
-// evidence. Extends is true exactly when Problems is empty.
-type AuditEvidenceCheck struct {
-	Extends  bool
-	Problems []AuditEvidenceProblem
-}
-
-// AuditVerification is one independently replayed audit snapshot plus the
-// unique blobs whose bytes permanent history requires.
-type AuditVerification struct {
-	Evidence       AuditEvidence
-	EvidenceCheck  *AuditEvidenceCheck
-	ProtectedBlobs []BlobInfo
-	ProtectedBytes int64 // unique raw bytes across ProtectedBlobs
-}
 
 // VerifyAudit independently replays canonical audit history against the
 // current projections and returns externally recordable terminal evidence.
 // Blob bytes are verified by the daemon through physical catalog authority
 // after this metadata snapshot succeeds.
 func (s *Store) VerifyAudit(
-	ctx context.Context, expected *AuditEvidence,
-) (result AuditVerification, err error) {
+	ctx context.Context, expected *auditstore.AuditEvidence,
+) (result auditstore.AuditVerification, err error) {
 	if expected != nil {
-		if err := ValidateAuditEvidence(*expected); err != nil {
+		if err := auditstore.ValidateAuditEvidence(*expected); err != nil {
 			return result, fmt.Errorf("invalid expected audit evidence: %w", err)
 		}
 	}
@@ -74,7 +30,7 @@ func (s *Store) VerifyAudit(
 	if err := snapshot.Export(ctx, io.Discard); err != nil {
 		return result, fmt.Errorf("replaying audit metadata: %w", err)
 	}
-	result.Evidence, err = auditEvidenceSnapshot(ctx, snapshot, s.vaultID)
+	result.Evidence, err = auditEvidenceSnapshot(ctx, snapshot, s.Vault)
 	if err != nil {
 		return result, err
 	}
@@ -85,7 +41,7 @@ func (s *Store) VerifyAudit(
 		}
 		result.EvidenceCheck = &check
 	}
-	result.ProtectedBlobs = []BlobInfo{}
+	result.ProtectedBlobs = []auditstore.BlobInfo{}
 	if !result.Evidence.Enabled {
 		return result, nil
 	}
@@ -111,53 +67,13 @@ func (s *Store) VerifyAudit(
 	return result, nil
 }
 
-// ValidateAuditEvidence rejects evidence that cannot represent a terminal
-// allocation lineage plus a stable, sorted set of scope terminals.
-func ValidateAuditEvidence(evidence AuditEvidence) error {
-	if err := validateUUIDv4(evidence.VaultID); err != nil {
-		return fmt.Errorf("vault ID: %w", err)
-	}
-	if err := validateUUIDv4(evidence.LineageID); err != nil {
-		return fmt.Errorf("lineage ID: %w", err)
-	}
-	if evidence.OperationSequenceHighWater < 1 ||
-		evidence.OperationSequenceHighWater != evidence.AllocationEntryCount {
-		return errors.New("allocation count must equal the positive operation high-water mark")
-	}
-	if _, err := audit.DigestHex(evidence.AllocationHead); err != nil {
-		return fmt.Errorf("allocation head: %w", err)
-	}
-	if len(evidence.Scopes) == 0 || len(evidence.Scopes) > audithistory.MaxAuditEvidenceScopes {
-		return fmt.Errorf("audit evidence must contain between 1 and %d scopes",
-			audithistory.MaxAuditEvidenceScopes)
-	}
-	previousScopeID := ""
-	for index, scope := range evidence.Scopes {
-		if err := validateUUIDv4(scope.ID); err != nil {
-			return fmt.Errorf("scope %d ID: %w", index, err)
-		}
-		if scope.EntryCount < 1 || scope.EntryCount > evidence.AllocationEntryCount {
-			return fmt.Errorf("scope %s entry count must be positive and no greater than allocation count",
-				scope.ID)
-		}
-		if _, err := audit.DigestHex(scope.ChainHead); err != nil {
-			return fmt.Errorf("scope %s chain head: %w", scope.ID, err)
-		}
-		if previousScopeID != "" && scope.ID <= previousScopeID {
-			return errors.New("audit evidence scopes must be uniquely sorted by ID")
-		}
-		previousScopeID = scope.ID
-	}
-	return nil
-}
-
 func checkAuditEvidencePrefix(
-	ctx context.Context, snapshot *MetadataSnapshot, current, expected AuditEvidence,
-) (AuditEvidenceCheck, error) {
-	check := AuditEvidenceCheck{Extends: true, Problems: []AuditEvidenceProblem{}}
+	ctx context.Context, snapshot *MetadataSnapshot, current, expected auditstore.AuditEvidence,
+) (auditstore.AuditEvidenceCheck, error) {
+	check := auditstore.AuditEvidenceCheck{Extends: true, Problems: []auditstore.AuditEvidenceProblem{}}
 	add := func(code, scopeID, message string) {
 		check.Extends = false
-		check.Problems = append(check.Problems, AuditEvidenceProblem{
+		check.Problems = append(check.Problems, auditstore.AuditEvidenceProblem{
 			Code: code, ScopeID: scopeID, Message: message,
 		})
 	}
@@ -186,7 +102,7 @@ func checkAuditEvidencePrefix(
 	} else {
 		digest, err := auditRecordDigestAt(ctx, snapshot, "allocation_entry", "", expected.AllocationEntryCount)
 		if err != nil {
-			return AuditEvidenceCheck{}, err
+			return auditstore.AuditEvidenceCheck{}, err
 		}
 		if digest != expected.AllocationHead {
 			add("allocation_diverged", "", fmt.Sprintf(
@@ -195,7 +111,7 @@ func checkAuditEvidencePrefix(
 			))
 		}
 	}
-	currentScopes := make(map[string]AuditScopeEvidence, len(current.Scopes))
+	currentScopes := make(map[string]auditstore.AuditScopeEvidence, len(current.Scopes))
 	for _, scope := range current.Scopes {
 		currentScopes[scope.ID] = scope
 	}
@@ -217,7 +133,7 @@ func checkAuditEvidencePrefix(
 			ctx, snapshot, "scope_chain_entry", expectedScope.ID, expectedScope.EntryCount,
 		)
 		if err != nil {
-			return AuditEvidenceCheck{}, err
+			return auditstore.AuditEvidenceCheck{}, err
 		}
 		if digest != expectedScope.ChainHead {
 			add("scope_diverged", expectedScope.ID, fmt.Sprintf(
@@ -250,8 +166,8 @@ func auditRecordDigestAt(
 
 func auditEvidenceSnapshot(
 	ctx context.Context, snapshot *MetadataSnapshot, vaultID string,
-) (AuditEvidence, error) {
-	evidence := AuditEvidence{VaultID: vaultID, Scopes: []AuditScopeEvidence{}}
+) (auditstore.AuditEvidence, error) {
+	evidence := auditstore.AuditEvidence{VaultID: vaultID, Scopes: []auditstore.AuditScopeEvidence{}}
 	err := snapshot.QueryRowContext(ctx, `SELECT lineage_id,operation_sequence_high_water,
 		allocation_entry_count,allocation_head FROM audit_authority WHERE singleton=1`).Scan(
 		&evidence.LineageID, &evidence.OperationSequenceHighWater,
@@ -261,24 +177,24 @@ func auditEvidenceSnapshot(
 		return evidence, nil
 	}
 	if err != nil {
-		return AuditEvidence{}, fmt.Errorf("reading verified audit authority: %w", err)
+		return auditstore.AuditEvidence{}, fmt.Errorf("reading verified audit authority: %w", err)
 	}
 	evidence.Enabled = true
 	rows, err := snapshot.QueryContext(ctx,
 		`SELECT scope_id,entry_count,chain_head FROM audit_scopes ORDER BY scope_id`)
 	if err != nil {
-		return AuditEvidence{}, fmt.Errorf("reading verified audit scopes: %w", err)
+		return auditstore.AuditEvidence{}, fmt.Errorf("reading verified audit scopes: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		var scope AuditScopeEvidence
+		var scope auditstore.AuditScopeEvidence
 		if err := rows.Scan(&scope.ID, &scope.EntryCount, &scope.ChainHead); err != nil {
-			return AuditEvidence{}, fmt.Errorf("scanning verified audit scope: %w", err)
+			return auditstore.AuditEvidence{}, fmt.Errorf("scanning verified audit scope: %w", err)
 		}
 		evidence.Scopes = append(evidence.Scopes, scope)
 	}
 	if err := rows.Err(); err != nil {
-		return AuditEvidence{}, fmt.Errorf("reading verified audit scopes: %w", err)
+		return auditstore.AuditEvidence{}, fmt.Errorf("reading verified audit scopes: %w", err)
 	}
 	return evidence, nil
 }

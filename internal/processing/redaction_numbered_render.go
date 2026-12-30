@@ -11,8 +11,9 @@ import (
 
 	"go.kenn.io/docbank/document/pagerender"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pdfproduction"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func (s *Service) prepareRedactionRender(ctx context.Context, op *nativePDFOperation,
@@ -35,14 +36,14 @@ func (s *Service) prepareRedactionRender(ctx context.Context, op *nativePDFOpera
 	}
 	if request.AllocationID != uuid.Nil() {
 		a, err := s.catalog.BatesAllocation(ctx, request.AllocationID.String())
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, corestore.ErrNotFound) {
 			return admitted, pdf, ErrNumberedAllocationNotFound
 		}
 		if err != nil {
 			return admitted, pdf, err
 		}
 		ns, err := s.catalog.BatesNamespace(ctx, a.NamespaceID, "", "", 0)
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, corestore.ErrNotFound) {
 			return admitted, pdf, ErrNumberedNamespaceNotFound
 		}
 		if err != nil {
@@ -81,7 +82,7 @@ func (s *Service) prepareRedactionRender(ctx context.Context, op *nativePDFOpera
 			}
 			return admitted, pdf, nil
 		}
-		if !errors.Is(err, store.ErrNotFound) {
+		if !errors.Is(err, corestore.ErrNotFound) {
 			return admitted, pdf, err
 		}
 	}
@@ -131,7 +132,7 @@ func (s *Service) prepareRedactionRender(ctx context.Context, op *nativePDFOpera
 }
 
 // NumberedArtifactDelivery validates retained authority and derives its portable receipt.
-func NumberedArtifactDelivery(r NumberedReservation, a store.BatesArtifact) (*NumberedDelivery, error) {
+func NumberedArtifactDelivery(r NumberedReservation, a productionstore.BatesArtifact) (*NumberedDelivery, error) {
 	if err := ValidateNumberedReservation(r, nil); err != nil {
 		return nil, err
 	}
@@ -144,7 +145,7 @@ func NumberedArtifactDelivery(r NumberedReservation, a store.BatesArtifact) (*Nu
 		string(recipe) != string(a.RecipeJSON) || !reflect.DeepEqual(a.Pages, r.Pages) {
 		return nil, ErrRedactionPreparationIntegrity
 	}
-	manifest, err := store.BatesArtifactManifestSHA(a)
+	manifest, err := productionstore.BatesArtifactManifestSHA(a)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +173,7 @@ func NumberedArtifactDelivery(r NumberedReservation, a store.BatesArtifact) (*Nu
 	return result, nil
 }
 
-func (s *Service) publishNumberedPDF(ctx context.Context, r NumberedReservation, pdf renderedNativePDF) (artifact store.BatesArtifact, err error) {
+func (s *Service) publishNumberedPDF(ctx context.Context, r NumberedReservation, pdf renderedNativePDF) (artifact productionstore.BatesArtifact, err error) {
 	recipe, err := canonical.Marshal(r.Recipe)
 	if err != nil {
 		return artifact, err
@@ -190,9 +191,9 @@ func (s *Service) publishNumberedPDF(ctx context.Context, r NumberedReservation,
 			if err != nil {
 				return err
 			}
-			artifact, err = s.catalog.PublishBatesArtifact(ctx, store.BatesArtifactPublication{
+			artifact, err = s.catalog.PublishBatesArtifact(ctx, productionstore.BatesArtifactPublication{
 				ArtifactID: r.AllocationID.String(), AllocationID: r.AllocationID.String(), BlobSHA256: written.Hash, Size: written.Size,
-				PageCount: r.Recipe.PageCount, RecipeJSON: recipe, Pages: r.Pages}, store.BlobPhysical{
+				PageCount: r.Recipe.PageCount, RecipeJSON: recipe, Pages: r.Pages}, corestore.BlobPhysical{
 				Encoding: encoding, StoredBytes: written.StoredSize, PackEligible: written.PackEligible, MD5: written.MD5, Created: written.Created})
 			return err
 		})
@@ -201,7 +202,7 @@ func (s *Service) publishNumberedPDF(ctx context.Context, r NumberedReservation,
 }
 
 func (s *Service) stageNumberedArtifact(ctx context.Context, dir string, r NumberedReservation,
-	artifact store.BatesArtifact,
+	artifact productionstore.BatesArtifact,
 ) (result renderedNativePDF, resultErr error) {
 	if _, err := NumberedArtifactDelivery(r, artifact); err != nil {
 		return result, err

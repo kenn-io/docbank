@@ -6,11 +6,12 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
-func registerPhotoSetRoutes(api huma.API, d Deps, g *gate, snapshots *store.QuerySnapshotService) {
+func registerPhotoSetRoutes(api huma.API, d Deps, g *gate, snapshots *querystore.QuerySnapshotService) {
 	recipe, err := processing.VisualPreviewRecipeForSize("grid")
 	if err != nil {
 		panic(err)
@@ -46,7 +47,7 @@ func registerPhotoSetRoutes(api huma.API, d Deps, g *gate, snapshots *store.Quer
 		}{ETag: revisionETag(set.Revision), Body: fromStorePhotoAlbumSummary(set)}, nil
 	})
 	huma.Register(api, huma.Operation{OperationID: "createPhotoAlbum", Method: http.MethodPost, Path: "/api/v1/photos/albums", Summary: "Create an album, optionally from frozen photo results", DefaultStatus: http.StatusCreated}, func(ctx context.Context, in *struct{ Body CreatePhotoAlbumRequest }) (*photoAlbumOutput, error) {
-		var set store.PhotoSet
+		var set photostore.PhotoSet
 		var err error
 		if in.Body.SnapshotID != "" || in.Body.MemberHash != "" {
 			if in.Body.SnapshotID == "" {
@@ -171,7 +172,7 @@ func registerPhotoAlbumMembersRoute(api huma.API, d Deps, g *gate, add bool) {
 		if err != nil {
 			return nil, err
 		}
-		selection := store.PhotoSetSelection{AssetIDs: in.Body.AssetIDs, Coverage: store.CoverageSelection{Configuration: in.Body.Coverage.Configuration, ProfileFingerprint: in.Body.Coverage.ProfileFingerprint}}
+		selection := photostore.PhotoSetSelection{AssetIDs: in.Body.AssetIDs, Coverage: photostore.CoverageSelection{Configuration: in.Body.Coverage.Configuration, ProfileFingerprint: in.Body.Coverage.ProfileFingerprint}}
 		if in.Body.Query != nil {
 			value, err := parseWorkspaceQuery(*in.Body.Query)
 			if err != nil {

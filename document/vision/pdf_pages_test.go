@@ -2,10 +2,14 @@ package vision
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"image/color"
+	"image/jpeg"
 	"io"
 	"net"
 	"net/http"
@@ -36,6 +40,62 @@ func textOnlyPDF(pages []string) []byte {
 	return mediatest.PDFObjects("text only", objects)
 }
 
+func TestPDFPagesGLMOCR(t *testing.T) {
+	scan := func(height int) []byte {
+		photo := mediatest.JPEG(510, height, color.White)
+		points := height * 72 / 60
+		content := fmt.Sprintf("q 612 0 0 %d 0 0 cm /Photo Do Q", points)
+		return mediatest.PDFObjects("60 dpi scan", []string{
+			"<< /Type /Catalog /Pages 2 0 R >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 %d] /Resources << /XObject << /Photo 4 0 R >> >> /Contents 5 0 R >>", points),
+			fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width 510 /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length %d >>\nstream\n%s\nendstream", height, len(photo), photo),
+			fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(content), content),
+		})
+	}
+	for _, tc := range []struct {
+		name, model, reply, want string
+		height                   int
+	}{
+		{"plain", "ggml-org/GLM-OCR-GGUF:Q8_0", "  Invoice 48213\n", "Invoice 48213", 660},
+		{"JSON on the page", "zai-org/GLM-OCR", `{"text":"literal"}`, `{"text":"literal"}`, 840},
+		{"blank", "ggml-org/GLM-OCR-GGUF:Q8_0", "", "", 660},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body request
+				if !assert.NoError(t, json.UnmarshalRead(r.Body, &body)) {
+					return
+				}
+				assert.Equal(t, 4096, body.MaxCompletionTokens)
+				parts := body.Messages[0].Content
+				assert.Equal(t, "Text Recognition:", parts[0].Text)
+				encoded := strings.TrimPrefix(parts[1].ImageURL.URL, "data:image/jpeg;base64,")
+				size, err := jpeg.DecodeConfig(base64.NewDecoder(base64.StdEncoding, strings.NewReader(encoded)))
+				assert.NoError(t, err)
+				assert.GreaterOrEqual(t, size.Width, 1020)
+				assert.GreaterOrEqual(t, size.Height, 2*tc.height)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(mediatest.VisionCompletion(tc.reply))
+			}))
+			defer server.Close()
+			p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: tc.model, TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Minute, MaxResponseBytes: 1 << 20}, nil, server.Client())
+			require.NoError(t, err)
+			upload := mediatest.NewUpload(scan(tc.height), document.AuthorizedUploadMetadata{Filename: "test.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+			result, err := document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+			require.NoError(t, err)
+			if tc.want == "" {
+				require.Empty(t, result.Evidence.Units)
+				require.Len(t, result.Evidence.Omissions, 1)
+				require.Equal(t, "no_readable_text", result.Evidence.Omissions[0].Reason)
+				return
+			}
+			require.Len(t, result.Evidence.Units, 1)
+			require.Equal(t, document.EscapeRenditionText(tc.want), result.Evidence.Units[0].Text)
+		})
+	}
+}
+
 func TestPDFPagesMixed(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
@@ -53,7 +113,7 @@ func TestPDFPagesMixed(t *testing.T) {
 				_, _ = w.Write(mediatest.VisionCompletion(`{"text":"scanned words"}`))
 			}))
 			defer server.Close()
-			p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
+			p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "glm-ocr-lab/Qwen3-VL", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
 			require.NoError(t, err)
 			data := textOnlyPDF(tc.pages)
 			upload := mediatest.NewUpload(data, document.AuthorizedUploadMetadata{Filename: "test.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
@@ -254,7 +314,7 @@ func TestPDFPagesEmptyTranscriptions(t *testing.T) {
 }
 
 // badPageProvider reads a scan whose reader answers page badPage with bad and every other page with its words.
-func badPageProvider(t *testing.T, pages, badPage int, bad http.HandlerFunc) (*Provider, *mediatest.Upload, document.RenditionAuthorization) {
+func badPageProvider(t *testing.T, pages, badPage int, model string, bad http.HandlerFunc) (*Provider, *mediatest.Upload, document.RenditionAuthorization) {
 	t.Helper()
 	data := mediatest.PDFScanPages(pages)
 	image, err := pdfproduction.RenderPDFPage(t.Context(), data, badPage-1, 5000, 1600)
@@ -276,7 +336,7 @@ func badPageProvider(t *testing.T, pages, badPage int, bad http.HandlerFunc) (*P
 		reader.ServeHTTP(recorder, request)
 		return recorder.Result(), nil
 	})
-	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: "http://synthetic.invalid", Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, &http.Client{Transport: transport})
+	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: "http://synthetic.invalid", Model: cmp.Or(model, "synthetic"), TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, &http.Client{Transport: transport})
 	require.NoError(t, err)
 	upload := mediatest.NewUpload(data, document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
 	return p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata())
@@ -288,7 +348,7 @@ func finishedReply(reply, finish string) http.HandlerFunc {
 	}
 }
 
-func refusedReply(code int, body string) http.HandlerFunc {
+func statusReply(code int, body string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(code)
 		_, _ = io.WriteString(w, body)
@@ -298,22 +358,25 @@ func refusedReply(code int, body string) http.HandlerFunc {
 // A bad reply costs only its page, and fails the scan if no page gets a usable one.
 func TestPDFPagesBadReplies(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		bad     http.HandlerFunc
-		alone   document.RenditionErrorCode
-		skipped bool
+		name, model string
+		bad         http.HandlerFunc
+		alone       document.RenditionErrorCode
+		skipped     bool
 	}{
-		{"oversized", finishedReply(`{"text":"`+strings.Repeat("x", (16<<10)+1)+`"}`, "stop"), document.RenditionErrorMalformedEvidence, true},
-		{"plain words", finishedReply(`not JSON`, "stop"), document.RenditionErrorMalformedEvidence, true},
-		{"missing text", finishedReply(`{"other":"value"}`, "stop"), document.RenditionErrorMalformedEvidence, false},
-		{"filtered", finishedReply(`{"text":"words"}`, "content_filter"), document.RenditionErrorPolicyRejected, true},
-		{"refused by filter", refusedReply(http.StatusBadRequest, `{"error":{"code":"content_filter"}}`), document.RenditionErrorPolicyRejected, true},
-		{"refused request", refusedReply(http.StatusBadRequest, ``), document.RenditionErrorPolicyRejected, false},
-		{"cut off", finishedReply(`{"text":"wor`, "length"), document.RenditionErrorMalformedEvidence, true},
+		{"oversized", "", finishedReply(`{"text":"`+strings.Repeat("x", (16<<10)+1)+`"}`, "stop"), document.RenditionErrorMalformedEvidence, true},
+		{"plain words", "", finishedReply(`not JSON`, "stop"), document.RenditionErrorMalformedEvidence, true},
+		{"null content", "", statusReply(http.StatusOK, `{"choices":[{"message":{"content":null},"finish_reason":"stop"}]}`), document.RenditionErrorMalformedEvidence, true},
+		{"GLM-OCR null content", "zai-org/GLM-OCR", statusReply(http.StatusOK, `{"choices":[{"message":{"content":null},"finish_reason":"stop"}]}`), document.RenditionErrorMalformedEvidence, true},
+		{"GLM-OCR missing content", "zai-org/GLM-OCR", statusReply(http.StatusOK, `{"choices":[{"message":{},"finish_reason":"stop"}]}`), document.RenditionErrorMalformedEvidence, true},
+		{"missing text", "", finishedReply(`{"other":"value"}`, "stop"), document.RenditionErrorMalformedEvidence, false},
+		{"filtered", "", finishedReply(`{"text":"words"}`, "content_filter"), document.RenditionErrorPolicyRejected, true},
+		{"refused by filter", "", statusReply(http.StatusBadRequest, `{"error":{"code":"content_filter"}}`), document.RenditionErrorPolicyRejected, true},
+		{"refused request", "", statusReply(http.StatusBadRequest, ``), document.RenditionErrorPolicyRejected, false},
+		{"cut off", "", finishedReply(`{"text":"wor`, "length"), document.RenditionErrorMalformedEvidence, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				p, upload, auth := badPageProvider(t, 1, 1, tc.bad)
+				p, upload, auth := badPageProvider(t, 1, 1, tc.model, tc.bad)
 				_, err := document.RenderRendition(t.Context(), p, upload, auth)
 				var failure *document.RenditionProviderError
 				require.ErrorAs(t, err, &failure)
@@ -321,9 +384,13 @@ func TestPDFPagesBadReplies(t *testing.T) {
 				if !tc.skipped {
 					return
 				}
-				p, upload, auth = badPageProvider(t, 3, 2, tc.bad)
+				p, upload, auth = badPageProvider(t, 3, 2, tc.model, tc.bad)
 				result, err := document.RenderRendition(t.Context(), p, upload, auth)
 				require.NoError(t, err)
+				switch tc.name {
+				case "null content", "GLM-OCR null content", "GLM-OCR missing content":
+					require.Equal(t, int64(3), result.Receipt.Usage.Requests)
+				}
 				require.Equal(t, document.EvidencePartial, result.Evidence.Completeness)
 				require.Len(t, result.Evidence.Units, 2)
 				require.Equal(t, int64(1), result.Evidence.Units[0].Locator.Start)
@@ -340,7 +407,7 @@ func TestPDFPagesBadReplies(t *testing.T) {
 func TestPDFPagesCutOffAfterOutages(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tries := 0
-		p, upload, auth := badPageProvider(t, 2, 2, func(w http.ResponseWriter, r *http.Request) {
+		p, upload, auth := badPageProvider(t, 2, 2, "", func(w http.ResponseWriter, r *http.Request) {
 			if tries++; tries < 3 {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return

@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"database/sql"
@@ -7,35 +7,38 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 )
 
 func TestLooseBacklogUsesIndexedPhysicalState(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
-	created := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC).Format(timestampLayout)
-	err := s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	s := storetest.New(t)
+	created := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC).Format(corestore.TimestampLayout)
+	err := s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		for _, item := range []struct {
 			hash     string
 			size     int64
-			physical BlobPhysical
+			physical corestore.BlobPhysical
 		}{
 			{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 10,
-				BlobPhysical{Encoding: "raw", StoredBytes: 10, PackEligible: true}},
+				corestore.BlobPhysical{Encoding: "raw", StoredBytes: 10, PackEligible: true}},
 			{"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 20,
-				BlobPhysical{Encoding: "zstd", StoredBytes: 9, PackEligible: true}},
+				corestore.BlobPhysical{Encoding: "zstd", StoredBytes: 9, PackEligible: true}},
 			{"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", 67108865,
-				BlobPhysical{Encoding: "zstd", StoredBytes: 1024, PackEligible: false}},
+				corestore.BlobPhysical{Encoding: "zstd", StoredBytes: 1024, PackEligible: false}},
 			{"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", 40,
-				BlobPhysical{Encoding: "raw", StoredBytes: 40, PackEligible: true}},
+				corestore.BlobPhysical{Encoding: "raw", StoredBytes: 40, PackEligible: true}},
 		} {
 			if _, err := tx.ExecContext(t.Context(), `INSERT INTO blobs(hash,size,created_at) VALUES(?,?,?)`,
 				item.hash, item.size, created); err != nil {
 				return err
 			}
-			if err := writeLooseLocationTx(
-				t.Context(), tx, s.primaryStoreID, item.hash, item.physical,
+			if err := corestore.WriteLooseLocationTx(
+				t.Context(), tx, s.PrimaryStoreID, item.hash, item.physical,
 			); err != nil {
 				return err
 			}
@@ -47,7 +50,7 @@ func TestLooseBacklogUsesIndexedPhysicalState(t *testing.T) {
 		"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
 	)
 	require.NoError(t, err)
-	require.NoError(t, NewPackCatalog(s).RecordPack(t.Context(), packstore.PackRecord{
+	require.NoError(t, store.NewPackCatalog(s).RecordPack(t.Context(), packstore.PackRecord{
 		PackID: "01k00000000000000000000000", EntryCount: 1, StoredBytes: 19,
 		CreatedAt: time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC),
 	}, []packstore.Adoption{{Entry: packstore.IndexEntry{
@@ -57,7 +60,7 @@ func TestLooseBacklogUsesIndexedPhysicalState(t *testing.T) {
 
 	backlog, err := s.LooseBacklog(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, LooseBacklog{
+	assert.Equal(t, corestore.LooseBacklog{
 		EligibleObjects:     2,
 		EligibleBytes:       30,
 		EligibleStoredBytes: 19,
@@ -65,7 +68,7 @@ func TestLooseBacklogUsesIndexedPhysicalState(t *testing.T) {
 		CompressedObjects:   1,
 	}, backlog)
 
-	candidates, err := NewPackCatalog(s).ListUnpacked(t.Context())
+	candidates, err := store.NewPackCatalog(s).ListUnpacked(t.Context())
 	require.NoError(t, err)
 	require.Len(t, candidates, 2)
 	assert.Equal(t, packstore.Candidate{
@@ -85,7 +88,7 @@ func TestLooseBacklogUsesIndexedPhysicalState(t *testing.T) {
 // HeldPhysical receipts let an import record bytes the catalog already holds.
 func TestHeldPhysicalReceiptsMatchAuthority(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	const (
 		raw      = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		zstd     = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -93,21 +96,21 @@ func TestHeldPhysicalReceiptsMatchAuthority(t *testing.T) {
 		orphaned = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 		missing  = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 	)
-	created := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC).Format(timestampLayout)
+	created := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC).Format(corestore.TimestampLayout)
 	sizes := map[string]int64{raw: 10, zstd: 20, packed: 40, orphaned: 50}
-	err := s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	err := s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
 		for hash, size := range sizes {
 			if _, err := tx.ExecContext(t.Context(), `INSERT INTO blobs(hash,size,created_at) VALUES(?,?,?)`,
 				hash, size, created); err != nil {
 				return err
 			}
 		}
-		for hash, physical := range map[string]BlobPhysical{
+		for hash, physical := range map[string]corestore.BlobPhysical{
 			raw:    {Encoding: "raw", StoredBytes: 10, PackEligible: true},
 			zstd:   {Encoding: "zstd", StoredBytes: 9, PackEligible: true},
 			packed: {Encoding: "raw", StoredBytes: 40, PackEligible: true},
 		} {
-			if err := writeLooseLocationTx(t.Context(), tx, s.primaryStoreID, hash, physical); err != nil {
+			if err := corestore.WriteLooseLocationTx(t.Context(), tx, s.PrimaryStoreID, hash, physical); err != nil {
 				return err
 			}
 		}
@@ -116,7 +119,7 @@ func TestHeldPhysicalReceiptsMatchAuthority(t *testing.T) {
 	require.NoError(t, err)
 	packedHash, err := packstore.ParseHash(packed)
 	require.NoError(t, err)
-	require.NoError(t, NewPackCatalog(s).RecordPack(t.Context(), packstore.PackRecord{
+	require.NoError(t, store.NewPackCatalog(s).RecordPack(t.Context(), packstore.PackRecord{
 		PackID: "01k00000000000000000000000", EntryCount: 1, StoredBytes: 19,
 		CreatedAt: time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC),
 	}, []packstore.Adoption{{Entry: packstore.IndexEntry{
@@ -124,7 +127,7 @@ func TestHeldPhysicalReceiptsMatchAuthority(t *testing.T) {
 		Offset: pack.MinEntryOffset, StoredLen: 19, RawLen: 40,
 	}}}))
 
-	for hash, want := range map[string]BlobPhysical{
+	for hash, want := range map[string]corestore.BlobPhysical{
 		raw:    {Encoding: "raw", StoredBytes: 10, PackEligible: true},
 		zstd:   {Encoding: "zstd", StoredBytes: 9, PackEligible: true},
 		packed: {Encoding: "raw", StoredBytes: 40, PackEligible: true},
@@ -134,7 +137,7 @@ func TestHeldPhysicalReceiptsMatchAuthority(t *testing.T) {
 		assert.Equal(t, want, held)
 	}
 	_, err = s.HeldPhysical(t.Context(), orphaned)
-	require.ErrorIs(t, err, ErrPhysicalAuthorityMissing)
+	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 	_, err = s.HeldPhysical(t.Context(), missing)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }

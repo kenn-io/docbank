@@ -13,7 +13,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/report"
 )
 
@@ -164,9 +166,9 @@ func TestTermReportDateLimitIdentifiesDocument(t *testing.T) {
 	ts, catalog := newTestServer(t, nil)
 	content := strings.Repeat("Document dated 2024-05-06. ", 257)
 	node := createFileWithContent(t, ts, catalog, "/many-dates.txt", content)
-	require.NoError(t, catalog.RecordExtraction(t.Context(), store.ExtractionResult{
+	require.NoError(t, catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 		BlobHash: node.BlobHash, Extractor: "synthetic-native", ExtractorVersion: 1,
-		Status: store.ExtractionOK, Text: content,
+		Status: processingstore.ExtractionOK, Text: content,
 	}))
 	request := `{"version":1,"all_documents":true,"timezone":"UTC","coverage_mode":"available_only",` +
 		`"terms":[{"number":1,"expression":"alpha","syntax":"simple",` +
@@ -183,9 +185,9 @@ func TestTermReportNativeTextLimitReturnsClientError(t *testing.T) {
 	ts, catalog := newTestServer(t, nil)
 	content := strings.Repeat("x", (16<<20)+1)
 	node := createFileWithContent(t, ts, catalog, "/large-text.txt", content)
-	require.NoError(t, catalog.RecordExtraction(t.Context(), store.ExtractionResult{
+	require.NoError(t, catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 		BlobHash: node.BlobHash, Extractor: "synthetic-native", ExtractorVersion: 1,
-		Status: store.ExtractionOK, Text: content,
+		Status: processingstore.ExtractionOK, Text: content,
 	}))
 	request := `{"version":1,"all_documents":true,"timezone":"UTC","coverage_mode":"available_only",` +
 		`"terms":[{"number":1,"expression":"alpha","syntax":"simple",` +
@@ -419,7 +421,7 @@ func TestRefreshTermReportSelectionRoute(t *testing.T) {
 	response, body := rawJSONRequest(t, ts.URL, http.MethodPost, endpoint, map[string]string{"X-Api-Key": ""}, string(encoded))
 	require.Equal(t, http.StatusUnauthorized, response.StatusCode, body)
 	response, body = do(t, ts, http.MethodPost, endpoint, nil, request)
-	items := decodeReply[[]store.TermReportSelectionItem](t, http.StatusOK, response, body)
+	items := decodeReply[[]querystore.TermReportSelectionItem](t, http.StatusOK, response, body)
 	require.Len(t, items, 1)
 	require.Equal(t, "current", items[0].Status)
 	require.Equal(t, identity, *items[0].Current)

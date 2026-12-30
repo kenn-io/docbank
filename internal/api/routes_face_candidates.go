@@ -5,12 +5,13 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 type FaceCandidatePage struct {
-	Items []store.FaceCandidate `json:"items"`
-	Total int64                 `json:"total"`
+	Items []photostore.FaceCandidate `json:"items"`
+	Total int64                      `json:"total"`
 }
 type FaceCandidateDecisionRequest struct {
 	FaceIDs     []string `json:"face_ids,omitzero" maxItems:"48"`
@@ -47,10 +48,10 @@ func registerFaceCandidateRoutes(api huma.API, d Deps, g *gate) {
 		if err != nil {
 			return nil, err
 		}
-		var result store.PersonMatchCandidate
+		var result photostore.PersonMatchCandidate
 		err = g.mutate(ctx, func() error {
 			var err error
-			result, err = d.Store.DecidePersonCandidate(browserPeopleScope(ctx), d.Blobs, store.CandidateDecision{CandidateID: in.CandidateID, Action: in.Body.Action, PersonID: in.Body.PersonID, DisplayName: in.Body.DisplayName, FaceIDs: in.Body.FaceIDs, ExpectedRevision: revision, FaceOnly: true})
+			result, err = d.Store.DecidePersonCandidate(browserPeopleScope(ctx), d.Blobs, peoplestore.CandidateDecision{CandidateID: in.CandidateID, Action: in.Body.Action, PersonID: in.Body.PersonID, DisplayName: in.Body.DisplayName, FaceIDs: in.Body.FaceIDs, ExpectedRevision: revision, FaceOnly: true})
 			return FromStoreError(err)
 		})
 		if err != nil {
