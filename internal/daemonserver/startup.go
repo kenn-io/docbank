@@ -348,6 +348,10 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			}
 		}
 	}
+	cfg, embeddingsOff, err := turnOffOutdatedPDFText(cfg, logger)
+	if err != nil {
+		return nil, err
+	}
 	processingProfiles, err := modelruntime.ExecutableProcessingProfiles(cfg, embeddingRuntimes)
 	if err != nil {
 		return nil, fmt.Errorf("configuring executable processing profiles: %w", err)
@@ -364,7 +368,8 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 	startupChoice := choice
 	inherited, inheritedServer := false, false
-	if err == nil && choice.Profile == "" && choice.Targets == nil {
+	// A profile that is off for now must not hand its text to another provider.
+	if err == nil && choice.Profile == "" && choice.Targets == nil && !embeddingsOff {
 		choice, err = localmodels.InheritedTextChoice(processingProfiles)
 		if err != nil {
 			logger.Warn("read shared search by meaning choice; indexing remains inactive", "error", err)
@@ -1019,6 +1024,41 @@ func startRenditionWorker(
 }
 
 // watchProfileNames returns the effective routed profiles once, in stable order.
+// turnOffOutdatedPDFText warns about PDF text profiles from an earlier version
+// and removes the watch and media settings that need them, so the rest of the
+// daemon can start. It reports whether such a profile also has embeddings.
+func turnOffOutdatedPDFText(cfg config.Config, logger *slog.Logger) (config.Config, bool, error) {
+	outdated, err := modelruntime.OutdatedPDFTextProfiles(cfg)
+	if err != nil {
+		return cfg, false, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(outdated)) {
+		logger.Warn("PDF text profile is off because this version reads PDFs differently; set its descriptor_fingerprint to the value here and restart",
+			"rendition_profile", name, "descriptor_fingerprint", outdated[name])
+	}
+	embeddings := false
+	off := make(map[string]bool)
+	for name, profile := range cfg.ProcessingProfiles {
+		if _, ok := outdated[profile.Rendition]; ok {
+			off[name] = true
+			embeddings = embeddings || len(profile.Embeddings) != 0
+		}
+	}
+	cfg.Watches = slices.Clone(cfg.Watches)
+	for i := range cfg.Watches {
+		watch := &cfg.Watches[i]
+		if off[watch.Profile] {
+			watch.Profile = ""
+		}
+		watch.Profiles = maps.Clone(watch.Profiles)
+		maps.DeleteFunc(watch.Profiles, func(_, name string) bool { return off[name] })
+	}
+	if off[cfg.SuppliedMediaEmbeddingProfile] {
+		cfg.SuppliedMediaEmbeddingProfile = ""
+	}
+	return cfg, embeddings, nil
+}
+
 func watchProfileNames(watches []config.WatchConfig) []string {
 	names := make(map[string]bool)
 	for _, watch := range watches {

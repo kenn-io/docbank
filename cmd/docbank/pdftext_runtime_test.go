@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/daemonservertest"
@@ -116,6 +118,33 @@ func TestDaemonPDFTextProcessing(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDaemonStartsWithAnOutdatedPDFTextProfile(t *testing.T) {
+	if !packagetest.RunIsolated(t) {
+		return
+	}
+	cfg := modelruntimetest.PDFTextRuntimeConfig(t)
+	cfg.Server.APIKey = "synthetic-pdftext-key"
+	outdated := cfg.RenditionProfiles["pdf"]
+	outdated.DescriptorFingerprint = strings.Repeat("0", 64)
+	cfg.RenditionProfiles["pdf"] = outdated
+	watch := func(name string) config.WatchConfig {
+		return config.WatchConfig{Name: name, Source: t.TempDir(), Destination: "/" + name, CaptureOnChange: true, ScanInterval: config.Duration(time.Minute)}
+	}
+	all, routed := watch("all"), watch("routed")
+	all.Profile, routed.Profiles = "pdf", config.WatchProfiles{"document": "pdf"}
+	cfg.Watches = []config.WatchConfig{all, routed}
+	home := t.TempDir()
+	require.NoError(t, modelruntimetest.WriteDaemonASRConfig(home, cfg))
+	t.Setenv("DOCBANK_HOME", home)
+	daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, home)
+
+	names := mustCLI(t, "processing", "profiles")
+	require.NotRegexp(t, `(?m)^pdf\b`, names)
+	require.Contains(t, names, "private-text")
+	require.Contains(t, names, processing.PDFTextProfileName, "the built-in profile still reads PDFs")
 }
 
 func TestDaemonPDFTextSharesEngineWithRedaction(t *testing.T) {
