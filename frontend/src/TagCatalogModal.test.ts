@@ -232,3 +232,19 @@ it("keeps a typed new tag name after Escape until the tag is created", async () 
   mount();
   expect(field().value).toBe("");
 });
+
+it("keeps a new tag name another tab typed while this one creates a tag", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    Response.json({ ...tax, name: "harbor", revision: 1, assignment_count: 0 }, { status: 201 }),
+  );
+  const field = () => screen.getByRole<HTMLInputElement>("textbox", { name: "New tag name" });
+  const view = mountTagCatalogModal({ catalog: [], onchanged: vi.fn() });
+  await fireEvent.input(field(), { target: { value: "harbor" } });
+  const key = Object.keys(localStorage).find((name) => name.includes("docbank-new-tag"))!;
+  localStorage.setItem(key, "quay");
+  await fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await screen.findByText("Created harbor.");
+  view.unmount();
+  mountTagCatalogModal({ catalog: [], onchanged: vi.fn() });
+  expect(field().value).toBe("quay");
+});

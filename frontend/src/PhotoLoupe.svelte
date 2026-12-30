@@ -232,7 +232,8 @@
       return;
     if (event.key === "Escape") {
       event.preventDefault();
-      onclose();
+      // A held key belongs to the press that already closed something.
+      if (!event.repeat) onclose();
     } else if (event.key === "ArrowLeft" && previous) {
       event.preventDefault();
       move(-1);

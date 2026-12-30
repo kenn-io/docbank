@@ -124,8 +124,10 @@
     failure = "";
     notice = "";
     try {
-      const tag = await createTag(requestSession, newName);
-      newTagDrafts.discard("name");
+      const submitted = newName;
+      const tag = await createTag(requestSession, submitted);
+      // Another tab may have stored a different name.
+      if (newTagDrafts.get("name") === submitted) newTagDrafts.discard("name");
       if (stale(requestSession)) return;
       current = sortTags([...current, tag]);
       currentTotal += 1;
