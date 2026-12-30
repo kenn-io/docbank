@@ -95,6 +95,9 @@ func (v *Vault) GarbageCollect(ctx context.Context, opts GCOptions) (GCReport, e
 		return GCReport{}, err
 	}
 	defer v.lifecycle.RUnlock()
+	if v.blobs.UsesObjects() {
+		return GCReport{}, ErrObjectStorageUnsupported
+	}
 	if err := v.preservation.Lock(ctx); err != nil {
 		return GCReport{}, err
 	}
@@ -140,6 +143,9 @@ func (v *Vault) Repack(ctx context.Context, opts RepackOptions) (RepackReport, e
 		return RepackReport{}, err
 	}
 	defer v.lifecycle.RUnlock()
+	if v.blobs.UsesObjects() {
+		return RepackReport{}, ErrObjectStorageUnsupported
+	}
 	if err := v.preservation.Lock(ctx); err != nil {
 		return RepackReport{}, err
 	}

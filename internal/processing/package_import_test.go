@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"io/fs"
 	"mime"
 	"os"
 	"path/filepath"
@@ -31,6 +32,7 @@ import (
 	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/objectstore/local"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 	"golang.org/x/image/tiff"
@@ -260,6 +262,53 @@ func checkPackageImportWorkerCommitsOneVerifiedRootRecord(t *testing.T, openCata
 	require.NoError(t, err)
 	require.Len(t, custodians, 1)
 	require.Equal(t, "Doe, Jane", custodians[0].RawLabel)
+}
+
+// useObjectStore moves e's content into an object store kept in folder.
+func (e *packageImportTestEnv) useObjectStore(t *testing.T) (stored *blob.Store, folder string) {
+	t.Helper()
+	ctx := t.Context()
+	folder = t.TempDir()
+	catalog := store.NewPackCatalog(e.Catalog)
+	objects, err := local.New(folder)
+	require.NoError(t, err)
+	require.NoError(t, blob.ClaimObjects(ctx, objects, catalog.PrimaryOwnership()))
+	scratch := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(scratch, "tmp"), 0o700))
+	stored, err = blob.NewWithObjects(ctx, catalog, scratch, objects, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, stored.Close()) })
+	pkg, err := e.Catalog.Package(ctx, e.PackageID)
+	require.NoError(t, err)
+	manifest, err := e.Blobs.OpenContext(ctx, pkg.ManifestBlobSHA256)
+	require.NoError(t, err)
+	_, err = stored.WriteDetailedContext(ctx, manifest)
+	require.NoError(t, errors.Join(err, manifest.Close()))
+	e.Blobs = stored
+	return stored, folder
+}
+
+func TestPackageImportWorkerSavesDocumentsInAnObjectStore(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := newPackageImportTestEnv(t, 2, false)
+	stored, _ := env.useObjectStore(t)
+
+	worker, err := NewPackageImportWorker(env.config())
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(ctx)
+	require.NoError(t, err)
+	pkg, err := env.Catalog.Package(ctx, env.PackageID)
+	require.NoError(t, err)
+	require.Equal(t, "complete", pkg.State)
+	require.Equal(t, 2, pkg.MemberCount)
+	for _, want := range env.Contents {
+		reader, err := stored.OpenContext(ctx, packageImportTestHash(want))
+		require.NoError(t, err)
+		got, err := io.ReadAll(reader)
+		require.NoError(t, errors.Join(err, reader.Close()))
+		require.Equal(t, want, got)
+	}
 }
 
 func TestPackageImportDetectsMIMEFromVerifiedBytes(t *testing.T) {
@@ -702,6 +751,30 @@ func TestPackageImportWorkerDetectsChangedBytesInPartialMode(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "failed", job.State)
 	require.Equal(t, "source_changed", job.FailureCode)
+}
+
+func TestPackageImportWorkerPublishesNoChangedBytes(t *testing.T) {
+	t.Parallel()
+	env := newPackageImportTestEnv(t, 1, true)
+	_, folder := env.useObjectStore(t)
+	count := func() (files int) {
+		require.NoError(t, filepath.WalkDir(folder, func(_ string, entry fs.DirEntry, err error) error {
+			if err == nil && entry.Type().IsRegular() {
+				files++
+			}
+			return err
+		}))
+		return files
+	}
+	before := count()
+	require.NoError(t, os.WriteFile(filepath.Join(env.Root, "VOL001", "A.txt"), []byte("changed"), 0o600))
+	worker, err := NewPackageImportWorker(env.config())
+	require.NoError(t, err)
+
+	_, err = worker.ProcessOnce(t.Context())
+
+	require.ErrorIs(t, err, querystore.ErrPackageConflict)
+	assert.Equal(t, before, count(), "an object store cannot give the space back")
 }
 
 func TestPackageImportWorkerTreatsInvalidDestinationsAsTerminal(t *testing.T) {
