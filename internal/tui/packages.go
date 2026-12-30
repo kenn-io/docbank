@@ -63,6 +63,9 @@ func (m Model) updatePackageLabelInput(msg tea.KeyPressMsg) (tea.Model, tea.Cmd)
 		m.quitting = true
 		return m, tea.Quit
 	case keyEscape:
+		if m.clearSearchText() {
+			return m, nil
+		}
 		m.restorePackageLabelInput()
 		return m, nil
 	case keyEnter:
