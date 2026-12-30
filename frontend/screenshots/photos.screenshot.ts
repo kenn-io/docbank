@@ -831,7 +831,12 @@ test("10,000 photos stay windowed, retain previews and selection, and remember d
           await waitForPhotoRequests(page);
         }
         const settled = listings;
-        await page.waitForTimeout(300);
+        // Paging starts from a scroll or resize, which the page handles within two frames.
+        await page.evaluate(
+          () =>
+            new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+        );
+        await waitForPhotoRequests(page);
         expect(listings).toBe(settled);
         if (interrupting) await requestNext();
       } else await requestNext();

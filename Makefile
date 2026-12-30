@@ -234,7 +234,9 @@ lint-ci: $(CUSTOM_GCL) check-install-scripts lint-workflow-retries check-timing-
 	"$(CUSTOM_GCL)" $(LINT_RUN) --allow-serial-runners ./...
 
 # Tests never wait on the real clock, so the timing analyzers allow no suppressions.
+# The analyzers read only Go calls, so check-real-sleeps.sh covers the rest.
 check-timing-suppressions:
+	@scripts/check-real-sleeps.sh
 	@if git grep -nE 'nolint:.*kennlint.*(sleeptest|deadlinetest)' -- '*.go'; then \
 		echo "Do not suppress sleeptest or deadlinetest. See docs/internal/development.md#timing-checks." >&2; \
 		exit 1; \

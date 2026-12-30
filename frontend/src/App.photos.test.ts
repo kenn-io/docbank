@@ -39,6 +39,7 @@ import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import * as snapshots from "./snapshots.js";
 import { HiddenAccess } from "./hiddenAccess.svelte.js";
 import { PhotoPreviewCache } from "./photoPreviewCache.js";
+import { settle } from "./test-settle.js";
 
 const savedImportCheckpoints = vi.hoisted(
   () => new Map<string, import("./photoImportStorage.js").PhotoImportCheckpoint>(),
@@ -2975,7 +2976,7 @@ it("closes the viewer to the grid after refusing a typed photo hash", async () =
   await waitFor(() =>
     expect(screen.queryByRole("dialog", { name: "Photo viewer, Photo 1.jpg" })).toBeNull(),
   );
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await settle();
   expect(screen.queryByRole("dialog", { name: "Photo viewer, Photo 1.jpg" })).toBeNull();
   expect(location.hash).not.toContain("photo=");
 });
