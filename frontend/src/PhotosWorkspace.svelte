@@ -2179,6 +2179,13 @@
     min-width: 0;
     color: var(--text-muted);
   }
+  /* On a phone the field moves to its own line rather than off the screen. */
+  .album-rename :global(.kit-inline-rename) {
+    flex: 0 1 auto;
+  }
+  .album-rename :global(.kit-inline-rename__row) {
+    flex-wrap: wrap;
+  }
   .album-rename :global(.kit-text-input) {
     width: 180px;
   }
