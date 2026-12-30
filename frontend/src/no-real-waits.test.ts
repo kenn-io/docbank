@@ -22,7 +22,10 @@ function rejected(code: string): boolean {
   const file = path.join(folder, "case.ts");
   writeFileSync(file, code);
   try {
-    execFileSync("oxlint", ["-c", path.join(folder, ".oxlintrc.json"), file], { stdio: "pipe" });
+    // npm installs oxlint as a .cmd file on Windows, which needs a shell.
+    const shell = process.platform === "win32";
+    const args = ["-c", path.join(folder, ".oxlintrc.json"), file];
+    execFileSync("oxlint", shell ? args.map((arg) => `"${arg}"`) : args, { stdio: "pipe", shell });
     return false;
   } catch (cause) {
     const output = String((cause as { stdout: Buffer }).stdout);
