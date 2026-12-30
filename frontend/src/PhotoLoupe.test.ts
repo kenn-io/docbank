@@ -888,3 +888,38 @@ it("hides face boxes while a different photo version is displayed", async () => 
   await fireEvent.load(next);
   expect(view.container.querySelectorAll(".face-box")).toHaveLength(0);
 });
+
+it("ignores Escape while a face is saving, as Cancel face does", async () => {
+  const { props } = setup();
+  let finish!: (saved: boolean) => void;
+  vi.spyOn(props.faces, "add").mockImplementation(() => {
+    props.faces.busy = true;
+    return new Promise<boolean>((resolve) => (finish = resolve));
+  });
+  const { container } = render(PhotoLoupe, props);
+  await screen.findByText("Fit preview");
+  const image = container.querySelector<HTMLImageElement>(".photo-viewport img")!;
+  Object.defineProperty(image, "naturalWidth", { value: 1000 });
+  Object.defineProperty(image, "naturalHeight", { value: 800 });
+  await fireEvent.load(image);
+  await fireEvent.click(await screen.findByRole("button", { name: "Add face" }));
+  const placement = screen.getByRole("button", { name: "Position face on Photo 5.jpg" });
+  await fireEvent.click(placement);
+  expect(props.faces.busy).toBe(true);
+  expect(screen.getByRole("button", { name: "Cancel face" })).toHaveProperty("disabled", true);
+  await fireEvent.keyDown(placement, { key: "Escape" });
+  await fireEvent.keyDown(placement.closest(".photo-loupe")!, { key: "Escape" });
+  expect(screen.getByRole("button", { name: "Cancel face" })).toBeTruthy();
+  expect(props.onclose).not.toHaveBeenCalled();
+  props.faces.busy = false;
+  finish(false);
+  await tick();
+  await fireEvent.keyDown(placement, { key: "Escape" });
+  expect(screen.getByRole("button", { name: "Add face" })).toBeTruthy();
+  // Holding the key does not go on to close the viewer.
+  const viewer = container.querySelector(".photo-loupe")!;
+  await fireEvent.keyDown(viewer, { key: "Escape", repeat: true });
+  expect(props.onclose).not.toHaveBeenCalled();
+  await fireEvent.keyDown(viewer, { key: "Escape" });
+  expect(props.onclose).toHaveBeenCalledOnce();
+});

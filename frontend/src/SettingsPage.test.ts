@@ -13,6 +13,7 @@ type Handler = (body: Record<string, unknown>, init?: RequestInit) => Response |
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   history.replaceState(null, "", "/");
   Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   vi.unstubAllGlobals();
@@ -1306,4 +1307,110 @@ it("lists Photo descriptions after Search by meaning and opens it from the hash"
     .getAllByRole("button")
     .map((button) => button.textContent?.trim());
   expect(labels.indexOf("Photo descriptions")).toBe(labels.indexOf("Search by meaning") + 1);
+});
+
+it("keeps typed folder settings after Cancel, and drops them on Discard", async () => {
+  let current = { items: [inbox], revision: "one", restart_required: false };
+  serve({ "GET /api/v1/settings/watches": () => Response.json(current) });
+  const source = () => screen.getByLabelText<HTMLInputElement>("Source");
+  const edit = async () => fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  open("watched-folders");
+  await edit();
+  expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+  await fireEvent.input(source(), { target: { value: "/harbor/scans" } });
+  await fireEvent.input(screen.getByLabelText("Glob exclusions"), { target: { value: "*.bak" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await edit();
+  expect(source().value).toBe("/harbor/scans");
+  expect(screen.getByLabelText("Glob exclusions")).toHaveProperty("value", "*.bak");
+  expect(screen.queryByText("Newer version saved")).toBeNull();
+
+  // Another window saves the same folder before this edit returns.
+  cleanup();
+  current = { ...current, items: [{ ...inbox, destination: "/Moved" }], revision: "two" };
+  open("watched-folders");
+  await edit();
+  expect(source().value).toBe("/harbor/scans");
+  expect(screen.getByText("Newer version saved")).toBeTruthy();
+
+  await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+  await edit();
+  expect(source().value).toBe("/imports");
+  expect(screen.queryByText("Newer version saved")).toBeNull();
+});
+
+it.each([false, true])(
+  "clears a saved folder's draft but keeps newer edits (reopened: %s)",
+  async (reopened) => {
+    let finish!: (response: Response) => void;
+    const saved = { items: [{ ...inbox, source: "/first" }], revision: "two" };
+    let current = { items: [inbox], revision: "one" };
+    serve({
+      "GET /api/v1/settings/watches": () => Response.json({ ...current, restart_required: false }),
+      "PUT /api/v1/settings/watches": () => new Promise<Response>((resolve) => (finish = resolve)),
+    });
+    const source = () => screen.getByLabelText<HTMLInputElement>("Source");
+    const edit = async () => fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    open("watched-folders");
+    await edit();
+    await fireEvent.input(source(), { target: { value: "/first" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    if (reopened) {
+      cleanup();
+      open("watched-folders");
+      await edit();
+      await fireEvent.input(source(), { target: { value: "/second" } });
+      await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    }
+    current = saved;
+    finish(Response.json({ ...saved, restart_required: true }));
+    if (!reopened) await screen.findByRole("button", { name: "Edit" });
+    await tick();
+    cleanup();
+    // A draft left behind by the save would come back over this newer folder.
+    if (!reopened) current = { items: [{ ...inbox, source: "/moved" }], revision: "three" };
+    open("watched-folders");
+    await edit();
+    expect(source().value).toBe(reopened ? "/second" : "/moved");
+    expect(screen.queryByRole("button", { name: "Discard" }) !== null).toBe(reopened);
+  },
+);
+
+it("keeps folder edits another window stored before this one saves", async () => {
+  const saved = { items: [{ ...inbox, source: "/first" }], revision: "two" };
+  let current = { items: [inbox], revision: "one" };
+  serve({
+    "GET /api/v1/settings/watches": () => Response.json({ ...current, restart_required: false }),
+    "PUT /api/v1/settings/watches": () => {
+      current = saved;
+      return Response.json({ ...saved, restart_required: true });
+    },
+  });
+  const source = () => screen.getByLabelText<HTMLInputElement>("Source");
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  await fireEvent.input(source(), { target: { value: "/first" } });
+  const key = Object.keys(localStorage).find((name) => name.includes("docbank-watched-folder"))!;
+  localStorage.setItem(key, localStorage.getItem(key)!.replace("/first", "/second"));
+  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  expect(source().value).toBe("/second");
+});
+
+it("keeps another window's folder edits when this form returns to the saved text", async () => {
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [inbox], revision: "one", restart_required: false }),
+  });
+  const source = () => screen.getByLabelText<HTMLInputElement>("Source");
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  await fireEvent.input(source(), { target: { value: "/first" } });
+  const key = Object.keys(localStorage).find((name) => name.includes("docbank-watched-folder"))!;
+  localStorage.setItem(key, localStorage.getItem(key)!.replace("/first", "/second"));
+  await fireEvent.input(source(), { target: { value: "/imports" } });
+  cleanup();
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  expect(source().value).toBe("/second");
 });

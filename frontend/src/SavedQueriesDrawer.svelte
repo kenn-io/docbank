@@ -14,7 +14,15 @@
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
   import Trash2Icon from "@lucide/svelte/icons/trash-2";
   import XIcon from "@lucide/svelte/icons/x";
-  import { Disclosure, Button, IconButton, Notice, Spinner, TextInput } from "@kenn-io/kit-ui";
+  import {
+    Disclosure,
+    Button,
+    IconButton,
+    Notice,
+    Spinner,
+    TextInput,
+    escapeLayer,
+  } from "@kenn-io/kit-ui";
   import "./toolForm.css";
   import { APIError } from "./api-transport.js";
   import { showToast } from "./toast.svelte.js";
@@ -80,12 +88,14 @@
   let description = $state("");
   let rawQuery = $state(untrack(() => JSON.stringify(initialQuery, null, 2)));
   let terms = $state<HighlightTerm[]>([{ text: "", color: "#ffcc00" }]);
-  let baseline = "";
+  let baseline = $state("");
   let writtenKey = "";
 
   function snapshot(): string {
     return JSON.stringify({ name, description, rawQuery, terms });
   }
+
+  const changed = $derived(snapshot() !== baseline);
 
   // A restored draft keeps the revision it was typed against.
   function storedRevision(): number | undefined {
@@ -274,6 +284,12 @@
     }
   }
 
+  function cancelDelete(): void {
+    if (pending) return;
+    deleting = null;
+    failure = "";
+  }
+
   async function remove(): Promise<void> {
     if (!deleting || pending) return;
     pending = true;
@@ -338,16 +354,14 @@
     {#if notice}<p class="tool-muted" role="status">{notice}</p>{/if}
 
     {#if deleting}
-      <section aria-label="Delete saved definition" class="tool-section">
+      <section
+        aria-label="Delete saved definition"
+        class="tool-section"
+        {@attach (section) => escapeLayer(cancelDelete, section)}
+      >
         <h3>Delete {deleting.name}?</h3>
         <div class="tool-actions">
-          <Button
-            disabled={pending}
-            onclick={() => {
-              deleting = null;
-              failure = "";
-            }}>Cancel</Button
-          >
+          <Button disabled={pending} onclick={cancelDelete}>Cancel</Button>
           <Button tone="danger" surface="solid" disabled={pending} onclick={() => void remove()}
             >Confirm deletion</Button
           >
@@ -453,13 +467,14 @@
             />
           {/if}
           <div class="tool-actions">
-            <Button
-              disabled={pending}
-              onclick={() => {
-                definitionDrafts.discard(editorKey);
-                editorOpen = false;
-              }}>Cancel</Button
-            >
+            {#if changed}<Button
+                disabled={pending}
+                onclick={() => {
+                  definitionDrafts.discard(editorKey);
+                  editorOpen = false;
+                }}>Discard</Button
+              >{/if}
+            <Button disabled={pending} onclick={() => (editorOpen = false)}>Cancel</Button>
             <Button
               tone={selected ? "neutral" : "info"}
               surface={selected ? "outline" : "solid"}

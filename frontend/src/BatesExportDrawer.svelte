@@ -1,3 +1,8 @@
+<script module lang="ts">
+  import { Drafts } from "@kenn-io/kit-ui";
+  const settingDrafts = new Drafts("docbank-bates-settings");
+</script>
+
 <script lang="ts">
   import { listPackages, readBatesAllocation, type PackageSummary } from "./generated/docbank.js";
   import BatesRecovery from "./BatesRecovery.svelte";
@@ -5,7 +10,7 @@
   import ProductionRecipientPackage from "./ProductionRecipientPackage.svelte";
   import InspectorDetails from "./InspectorDetails.svelte";
   import DrawerShell from "./DrawerShell.svelte";
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { RecipientPackageController } from "./recipientPackageController.svelte.js";
   import { isNumberedRedactionExport } from "./redactionRecipientPackage.js";
 
@@ -278,6 +283,9 @@
           namespaces = nextNamespaces;
           sourceID = nextSources.find(eligible)?.package_id ?? "";
           namespaceID = nextNamespaces[0]?.namespace_id ?? "";
+          baseline = settings();
+          restoreSettings();
+          settingsLoaded = true;
           restore();
         }
       } catch (cause) {
@@ -294,6 +302,70 @@
     } finally {
       if (!signal.aborted && current === session) loading = false;
     }
+  }
+
+  // Settings typed before a range is published come back when the drawer opens again.
+  // Each `stored` text is what this drawer stored or restored; another tab can store its own.
+  let settingsLoaded = $state(false);
+  let baseline = "";
+  let storedSettings = "";
+  let storedNamespace = "";
+  const settings = () => JSON.stringify({ sourceID, namespaceID, startAt, position, margin });
+  function draftFields(key: string, fields: string[]): Record<string, string> | undefined {
+    try {
+      const draft = JSON.parse(settingDrafts.get(key) ?? "null") as Record<string, string> | null;
+      if (draft && fields.every((field) => typeof draft[field] === "string")) return draft;
+    } catch {
+      // A damaged draft is ignored.
+    }
+    return undefined;
+  }
+  function restoreSettings(): void {
+    const namespaceDraft = draftFields("namespace", ["prefix", "suffix", "padding"]);
+    if (namespaceDraft) {
+      prefix = namespaceDraft.prefix!;
+      suffix = namespaceDraft.suffix!;
+      padding = namespaceDraft.padding!;
+      storedNamespace = settingDrafts.get("namespace")!;
+    }
+    // A saved reservation has its own settings, so a stored draft is for another range.
+    if (loadPendingBatesReservation()) return;
+    const draft = draftFields("settings", Object.keys(JSON.parse(baseline) as object));
+    if (!draft) return;
+    storedSettings = settingDrafts.get("settings")!;
+    position = draft.position as BatesPosition;
+    margin = draft.margin!;
+    if (sources.some((item) => item.package_id === draft.sourceID && eligible(item)))
+      sourceID = draft.sourceID!;
+    // A first number belongs to the namespace it was typed for.
+    if (namespaces.some((item) => item.namespace_id === draft.namespaceID)) {
+      namespaceID = draft.namespaceID!;
+      startAt = draft.startAt!;
+    }
+  }
+  function store(key: string, value: string, changed: boolean, stored: string): string {
+    if (changed) settingDrafts.set(key, value);
+    else if (stored && settingDrafts.get(key) === stored) settingDrafts.discard(key);
+    return changed ? value : "";
+  }
+  $effect(() => {
+    if (mode !== "create" || !settingsLoaded) return;
+    const value = settings();
+    // A reserved range keeps its own settings.
+    if (pending) return;
+    untrack(() => (storedSettings = store("settings", value, value !== baseline, storedSettings)));
+  });
+  $effect(() => {
+    if (mode !== "create" || !settingsLoaded) return;
+    const value = JSON.stringify({ prefix, suffix, padding });
+    const changed = !!(prefix || suffix || padding !== "6");
+    untrack(() => (storedNamespace = store("namespace", value, changed, storedNamespace)));
+  });
+  // The published range used its first number, so the next one starts at the next available.
+  function clearUsedSettings(): void {
+    startAt = "";
+    baseline = settings();
+    storedSettings = store("settings", "", false, storedSettings);
   }
 
   function restore(): void {
@@ -357,6 +429,8 @@
         created,
       ];
       namespaceID = created.namespace_id;
+      prefix = suffix = "";
+      padding = "6";
       resetReview();
     });
   }
@@ -386,6 +460,7 @@
         recipe: batesRecipe(plan.namespace, plan.start_sequence, position, Number(margin)),
         plan,
       });
+      if (!unsaved) storedSettings = store("settings", "", false, storedSettings);
     }
     const current = pending;
     if (!current) return;
@@ -411,6 +486,7 @@
     ];
     historyError = "";
     clearPendingBatesReservation();
+    clearUsedSettings();
     pending = null;
     restored = false;
     unsaved = false;

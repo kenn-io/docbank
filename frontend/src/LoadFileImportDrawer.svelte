@@ -1,3 +1,9 @@
+<script module lang="ts">
+  import { Drafts } from "@kenn-io/kit-ui";
+  // The page cannot keep the ZIP itself, so its typed details wait for the same file name.
+  const detailDrafts = new Drafts("docbank-load-file");
+</script>
+
 <script lang="ts">
   import UploadChannelNotice from "./UploadChannelNotice.svelte";
   import type { UploadConnectionState } from "./uploadReconnect.js";
@@ -87,6 +93,19 @@
     error = cause instanceof Error ? cause.message : String(cause);
     if (cause instanceof APIError && cause.status === 401) onauthfailure(cause);
   }
+  const details = () => JSON.stringify({ name, party });
+  function keepDetails(): void {
+    if (file) detailDrafts.set(file.name, details());
+  }
+  function restoreDetails(): void {
+    try {
+      const saved = JSON.parse((file && detailDrafts.get(file.name)) ?? "null");
+      if (typeof saved?.name === "string" && typeof saved.party === "string")
+        ({ name, party } = saved);
+    } catch {
+      // A damaged draft is ignored.
+    }
+  }
   function choose(event: Event): void {
     file = (event.currentTarget as HTMLInputElement).files?.[0] ?? null;
     name =
@@ -94,6 +113,8 @@
         .replace(/\.zip$/i, "")
         .replace(/[^A-Za-z0-9._-]+/g, "-")
         .replace(/^-+|-+$/g, "") || "package";
+    party = "";
+    restoreDetails();
     preview = null;
     job = null;
     error = "";
@@ -144,6 +165,7 @@
     busy = true;
     error = "";
     if (!operationID) operationID = randomUUID();
+    const submitted = details();
     try {
       job = await startPackageImport(
         session,
@@ -158,6 +180,8 @@
         },
         controller.signal,
       );
+      // Another tab may have stored other details for this file.
+      if (file && detailDrafts.get(file.name) === submitted) detailDrafts.discard(file.name);
       preview = null;
     } catch (cause) {
       fail(cause);
@@ -306,6 +330,7 @@
               <TextInput
                 id="loadfile-name"
                 bind:value={name}
+                oninput={keepDetails}
                 invalid={!nameAllowed}
                 ariaDescribedby="loadfile-name-hint"
                 block
@@ -316,7 +341,7 @@
             </div>
             <div class="tool-field tool-span-3">
               <label for="loadfile-party">Sending party</label>
-              <TextInput id="loadfile-party" bind:value={party} block />
+              <TextInput id="loadfile-party" bind:value={party} oninput={keepDetails} block />
             </div>
             <div class="checks tool-span-all">
               <Checkbox

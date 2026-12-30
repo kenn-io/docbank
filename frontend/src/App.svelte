@@ -2240,7 +2240,11 @@
       } else if (
         isAppShortcutSuppressed(
           event,
-          !webSession || (!docsPage && (loading || searchPending || snapshotActive)),
+          !webSession ||
+            (!docsPage && (loading || searchPending || (snapshotActive && event.key !== "Escape"))),
+          document,
+          // A ticked row keeps focus on its checkbox, and Escape must still clear it.
+          event.key === "Escape" ? ".selection-column, .selection-dock" : undefined,
         )
       ) {
         return;
@@ -2525,7 +2529,8 @@
 
   function clearShortcutSelection(): void {
     clearShortcutFeedback();
-    clearBulkSelection();
+    if (snapshotActive) snapshot.selectVisible(false);
+    else clearBulkSelection();
     shortcutNotice = "Page selection cleared.";
   }
 
@@ -4985,7 +4990,7 @@
     replaceQueryURL(null);
   }
 
-  // Cancel puts the search box back to the search that is applied.
+  // Discard puts the search box back to the search that is applied.
   function discardQueryDraft(): void {
     if (snapshotActive && !snapshot.state.firstPage) leaveSnapshotMode(true);
     closeQueryDraft();
@@ -4995,7 +5000,7 @@
 
   function closeQueryEditor(): void {
     queryBarOpen = false;
-    // Leaving Advanced keeps a Sort by change, except Document date (no list column); Cancel discards it.
+    // Leaving Advanced keeps a Sort by change, except Document date (no list column); Discard drops it.
     const picked = pickedSort !== null && columnSortField(pickedSort.field) !== undefined;
     keepRunSort();
     if (picked && !activeQuery && !snapshotActive) {
@@ -5554,7 +5559,8 @@
                 openSavedQueries();
               }}
               onclose={closeQueryEditor}
-              oncancel={discardQueryDraft}
+              changed={queryDraftChanged || (snapshotActive && !snapshot.state.firstPage)}
+              ondiscard={discardQueryDraft}
               onauthfailure={handleFailure}
             />
           {/key}
@@ -6353,7 +6359,9 @@
                               pendingSelectionRange = event.shiftKey;
                             }}
                             ondblclick={(event) => event.stopPropagation()}
-                            onkeydown={(event) => event.stopPropagation()}
+                            onkeydown={(event) => {
+                              if (event.key !== "Escape") event.stopPropagation();
+                            }}
                           >
                             {#if row.node.kind === "file"}
                               <Checkbox

@@ -1,8 +1,13 @@
+<script module lang="ts">
+  import { Drafts, draftKey } from "@kenn-io/kit-ui";
+  const destinationDrafts = new Drafts("docbank-photo-destination");
+</script>
+
 <script lang="ts">
   import UploadChannelNotice from "./UploadChannelNotice.svelte";
   import type { UploadConnectionState } from "./uploadReconnect.js";
   import { reportAction, reportFailure } from "./action-events.js";
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { Button, TextInput, overlayScrollbars } from "@kenn-io/kit-ui";
   import DrawerShell from "./DrawerShell.svelte";
   import "./toolForm.css";
@@ -113,6 +118,7 @@
     error = "";
     elsewhere = false;
     if (id) {
+      destination = untrack(() => destinationDrafts.get(draftKey(id, "")) ?? destination);
       void runsElsewhere()
         .then(async (held) => {
           if (held || obsolete || destroyed) return;
@@ -135,6 +141,16 @@
 
   let picker = $state<LocalFilePicker>();
   let destination = $state("/");
+  // An interrupted import has its own destination, apart from the next new import.
+  // Progress this browser cannot save is never offered again, so its draft stays with new imports.
+  const destinationKey = () =>
+    draftKey(vaultID, recovery?.sourceID ?? (sessionOnly ? "" : (checkpoint?.sourceID ?? "")));
+  // The saved progress or the running import has this destination now.
+  function clearDestinationDraft(key: string, used: string): void {
+    if (destinationDrafts.get(key) === used) destinationDrafts.discard(key);
+  }
+  // Planning gives the import a source ID, and with it a new key. This is the key before that.
+  let plannedDraftKey = "";
   let items = $state<Item[]>([]);
   let selectedFiles: File[] = [];
   let unsupported = $state<{ file: File; reason: string }[]>([]);
@@ -280,7 +296,7 @@
       groups: found?.groups ?? 0,
       pickerKind,
     };
-    destination = saved?.destination ?? "";
+    destination = destinationDrafts.get(destinationKey()) ?? saved?.destination ?? "";
   }
 
   async function runsElsewhere(): Promise<boolean> {
@@ -409,6 +425,7 @@
     const previousItems = reconnect ? items : [];
     const planChannel = channel;
     const target = destination;
+    if (!reconnect) plannedDraftKey = destinationKey();
     const currentStorage = storage;
     const expected = checkpoint;
     const active = new AbortController();
@@ -481,6 +498,7 @@
       if (!reconnect && !sessionOnly && !(active.signal.aborted && plan.groups.length)) {
         try {
           await currentStorage.replace(plan.groups.length ? next : undefined, expected);
+          if (plan.groups.length) clearDestinationDraft(plannedDraftKey, target);
         } catch (cause) {
           if (!useSessionOnly(cause)) throw cause;
         }
@@ -586,6 +604,8 @@
         elsewhere = true;
         return;
       }
+      clearDestinationDraft(plannedDraftKey, destination);
+      clearDestinationDraft(destinationKey(), destination);
       for (const item of items) {
         if (stopping || disabledReason || controller.signal.aborted) break;
         if (item.state !== "ready" && item.state !== "failed") continue;
@@ -759,6 +779,7 @@
           id="photo-destination"
           ariaLabel="Destination"
           bind:value={destination}
+          oninput={(value) => destinationDrafts.set(destinationKey(), value)}
           onchange={() => {
             if (destination !== plannedDestination) void plan();
           }}
