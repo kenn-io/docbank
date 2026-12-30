@@ -2056,10 +2056,12 @@ func checkPhotoImportCaptureTime(t *testing.T, open func(*testing.T) *store.Stor
 
 func TestPhotoImportDescription(t *testing.T) {
 	t.Parallel()
-	checkPhotoImportDescription(t, storetest.New)
+	s := checkPhotoImportDescription(t, storetest.New)
+	// Word search in Photos needs SQLite.
+	require.Len(t, storetest.BrowsePhotoPage(t, s, `{"text":"steps"}`).Items, 1)
 }
 
-func checkPhotoImportDescription(t *testing.T, open func(*testing.T) *store.Store) {
+func checkPhotoImportDescription(t *testing.T, open func(*testing.T) *store.Store) *store.Store {
 	t.Helper()
 	s := open(t)
 	run := storetest.MustIngestRun(t, s, "photo-import", "takeout")
@@ -2085,7 +2087,6 @@ func checkPhotoImportDescription(t *testing.T, open func(*testing.T) *store.Stor
 	// Importing again fills a photo that was imported without its description.
 	require.Empty(t, image("").Caption)
 	require.Equal(t, "Harbor at dusk", image("Harbor at dusk").Caption)
-	require.Len(t, storetest.BrowsePhotoPage(t, s, `{"text":"harbor"}`).Items, 1)
 
 	// A caption that someone wrote or cleared stays.
 	caption(image(""), "Mine")
@@ -2095,6 +2096,7 @@ func checkPhotoImportDescription(t *testing.T, open func(*testing.T) *store.Stor
 
 	require.Equal(t, "First steps", ingest("clip.mp4", photostore.PhotoRoleVideo, "video/mp4", "First steps").Caption)
 	storetest.CheckRetentionMetadata(t, s)
+	return s
 }
 
 func TestPhotoImportCaptureTimeLocalDay(t *testing.T) { //nolint:paralleltest // sets time.Local
