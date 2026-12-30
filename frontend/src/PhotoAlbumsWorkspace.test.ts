@@ -183,12 +183,14 @@ it.each(["delete", "duplicate", "rename"] as const)(
       operation === "delete" ? "Delete album" : operation === "rename" ? "Save" : "Duplicate album";
     await fireEvent.click(screen.getByRole("button", { name: label }));
     expect(fetcher.mock.calls[0][1].headers.get("If-Match")).toBe('"1"');
-    if (operation !== "rename") {
-      const cancel = screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
-      expect(cancel.disabled || cancel.ariaDisabled === "true").toBe(true);
-      await fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
-      expect(screen.getByRole("dialog")).toBeTruthy();
-    }
+    const cancel = screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
+    expect(cancel.disabled || cancel.ariaDisabled === "true").toBe(true);
+    await fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    expect(
+      operation === "rename"
+        ? screen.getByRole("textbox", { name: "Album name" })
+        : screen.getByRole("dialog"),
+    ).toBeTruthy();
     finish(albumResponse({ detail: "Album changed", code: "stale_revision" }, 412));
     await screen.findByText("Album changed");
     await screen.findByText(

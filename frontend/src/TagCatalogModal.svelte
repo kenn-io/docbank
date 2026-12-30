@@ -23,11 +23,10 @@
   import {
     Button,
     IconButton,
+    InlineRename,
     Modal,
     Spinner,
     TextInput,
-    escapeLayer,
-    isComposingKey,
     overlayScrollbars,
   } from "@kenn-io/kit-ui";
   import { APIError } from "./api-transport.js";
@@ -58,7 +57,6 @@
   let currentTotal = $state(untrack(() => catalogTotal));
   let newName = $state(newTagDrafts.get("name") ?? "");
   let editingID = $state("");
-  let editName = $state("");
   let deleting = $state<Tag | null>(null);
   let pending = $state(false);
   let failure = $state("");
@@ -66,8 +64,7 @@
   let definitionListFrame = $state<HTMLDivElement>();
   const currentGroups = $derived(groupTags(current));
   const confirming = $derived(deleting !== null && deleting.assignment_count > 0);
-  // The tag whose rename button takes focus when its row is shown again.
-  let refocusID = "";
+  const renameButtons = new Map<string, HTMLButtonElement>();
   let destroyed = false;
   onDestroy(() => {
     destroyed = true;
@@ -94,27 +91,20 @@
 
   function beginRename(tag: Tag): void {
     editingID = tag.id;
-    editName = tag.name;
     deleting = null;
     failure = "";
     notice = "";
   }
 
-  function cancelRename(): void {
+  function closeRename(): void {
     editingID = "";
-    editName = "";
   }
 
-  function dismissRename(): void {
-    if (pending) return;
-    refocusID = editingID;
-    cancelRename();
-  }
-
-  function restoreRenameFocus(button: HTMLButtonElement, tag: Tag): void {
-    if (refocusID !== tag.id) return;
-    refocusID = "";
-    button.focus();
+  function trackRenameButton(button: HTMLButtonElement, id: string): () => void {
+    renameButtons.set(id, button);
+    return () => {
+      if (renameButtons.get(id) === button) renameButtons.delete(id);
+    };
   }
 
   async function create(): Promise<void> {
@@ -141,23 +131,24 @@
     }
   }
 
-  async function saveRename(): Promise<void> {
-    const tag = current.find((item) => item.id === editingID);
-    if (!tag || disabled || pending || editName === "") return;
+  // The catalog reports a failure below the list, so the field gets no message.
+  async function saveRename(tag: Tag, name: string): Promise<false | void> {
+    if (disabled || pending || !name) return false;
     const requestSession = session;
     pending = true;
     failure = "";
     notice = "";
     try {
-      const renamed = await renameTag(requestSession, tag.id, tag.revision, editName);
-      if (stale(requestSession)) return;
+      const renamed = await renameTag(requestSession, tag.id, tag.revision, name);
+      if (stale(requestSession)) return false;
       current = sortTags(current.map((item) => (item.id === renamed.id ? renamed : item)));
-      editingID = "";
-      editName = "";
+      // The new name can move the row to another group, which replaces the field.
+      closeRename();
       notice = `Renamed tag to ${renamed.name}.`;
       onchanged({ kind: "renamed", tag: renamed });
     } catch (cause) {
       if (!stale(requestSession)) reportFailure(cause);
+      return false;
     } finally {
       if (!destroyed) pending = false;
     }
@@ -170,7 +161,7 @@
   // An unused tag deletes at once; a tag in use asks first, naming how many
   // files lose it.
   function requestDelete(tag: Tag): void {
-    cancelRename();
+    closeRename();
     deleting = tag;
     failure = "";
     notice = "";
@@ -262,7 +253,7 @@
             aria-label="Tags"
             {@attach overlayScrollbars({ axis: "y", host: definitionListFrame })}
           >
-            {#each currentGroups as group}
+            {#each currentGroups as group (group.name)}
               {#if group.name}
                 <div class="definition-group-heading">{group.name}</div>
               {/if}
@@ -270,51 +261,49 @@
                 {@const tag = item.tag}
                 <div class="definition-row">
                   {#if editingID === tag.id}
-                    <div class="rename-row" {@attach (row) => escapeLayer(dismissRename, row)}>
-                      <TextInput
-                        bind:value={editName}
-                        block
-                        autofocus
-                        ariaLabel={`Rename ${tag.name}`}
-                        disabled={disabled || pending}
-                        onkeydown={(event) => {
-                          if (isComposingKey(event)) return;
-                          if (event.key === "Enter") {
-                            event.preventDefault();
-                            void saveRename();
-                          }
-                        }}
-                      />
-                      <IconButton
-                        size="sm"
-                        ariaLabel={`Save renamed tag ${tag.name}`}
-                        disabled={disabled || pending || editName === ""}
-                        onclick={() => void saveRename()}
-                      >
-                        {#if pending}<Spinner size={13} />{:else}<CheckIcon size="14" />{/if}
-                      </IconButton>
-                      <IconButton
-                        size="sm"
-                        ariaLabel={`Cancel renaming ${tag.name}`}
-                        disabled={pending}
-                        onclick={dismissRename}
-                      >
-                        <XIcon size="14" />
-                      </IconButton>
-                    </div>
+                    <InlineRename
+                      class="rename-row"
+                      name={tag.name}
+                      size="md"
+                      ariaLabel={`Rename ${tag.name}`}
+                      {disabled}
+                      onsave={(name) => saveRename(tag, name)}
+                      onclose={closeRename}
+                      returnFocus={() => renameButtons.get(tag.id)}
+                    >
+                      {#snippet actions({ name, saving, save, cancel })}
+                        <IconButton
+                          size="sm"
+                          ariaLabel={`Save renamed tag ${tag.name}`}
+                          disabled={disabled || saving || !name.trim()}
+                          onclick={save}
+                        >
+                          {#if saving}<Spinner size={13} />{:else}<CheckIcon size="14" />{/if}
+                        </IconButton>
+                        <IconButton
+                          size="sm"
+                          ariaLabel={`Cancel renaming ${tag.name}`}
+                          disabled={saving}
+                          onclick={cancel}
+                        >
+                          <XIcon size="14" />
+                        </IconButton>
+                      {/snippet}
+                    </InlineRename>
                   {:else}
                     <div class="definition-authority">
                       <TagLabel {tag} size="sm" />
                       <span>{filesLabel(tag.assignment_count)}</span>
                     </div>
                     <div class="definition-actions">
+                      <!-- Focusable while the list reloads, since a saved rename returns focus here. -->
                       <IconButton
                         size="sm"
                         ariaLabel={`Rename tag ${tag.name}`}
                         title={`Rename ${tag.name}`}
-                        disabled={disabled || pending}
+                        ariaDisabled={disabled || pending}
                         onclick={() => beginRename(tag)}
-                        {@attach (button) => restoreRenameFocus(button, tag)}
+                        {@attach (button) => trackRenameButton(button, tag.id)}
                       >
                         <PencilIcon size="14" />
                       </IconButton>
@@ -368,8 +357,7 @@
     gap: var(--space-4);
   }
 
-  .create-row,
-  .rename-row {
+  .create-row {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
@@ -431,9 +419,8 @@
     gap: var(--space-1);
   }
 
-  .rename-row {
+  .definition-row :global(.rename-row) {
     grid-column: 1 / -1;
-    grid-template-columns: minmax(0, 1fr) auto auto;
   }
 
   .notice,

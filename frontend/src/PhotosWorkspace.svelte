@@ -36,7 +36,7 @@
     Setting,
     overlayScrollbars,
     type ShortcutManager,
-    isComposingKey,
+    InlineRename,
     draftKey,
   } from "@kenn-io/kit-ui";
   import StarIcon from "@lucide/svelte/icons/star";
@@ -528,13 +528,11 @@
   let picker = $state<{ focus: () => void; addToTarget: () => Promise<boolean> }>();
   let renaming = $state(false);
   let renameAlbum = $state<PhotoAlbumItem>();
-  let renameError = $state("");
-  let name = $state("");
   let modal = $state<"delete" | "duplicate" | undefined>();
   let modalError = $state("");
   let modalAlbum = $state<PhotoAlbumItem>();
   let duplicateName = $state("");
-  let renameInput = $state<HTMLInputElement>();
+  let toolbar = $state<HTMLElement>();
   const albumSortOptions = [
     { value: "added_time", label: "Added" },
     { value: "capture_time", label: "Captured" },
@@ -1070,24 +1068,19 @@
     if (!albums || !album) return;
     await albums.members(album, photos.scope(), true);
   }
-  async function rename() {
-    if (!albums || !renameAlbum || albums.busy || !name.trim()) return;
+  async function rename(name: string): Promise<string | false | void> {
+    if (!albums || !renameAlbum || albums.busy || !name) return false;
     const inspected = renameAlbum;
-    renameError = "";
-    const result = await albums.update(inspected, { name: name.trim() });
-    if (!alive || !renaming || renameAlbum !== inspected) return;
-    if (result) renaming = false;
-    else {
-      renameError = albums.error;
-      albums.error = "";
-      if (!albums.loadError)
-        renameAlbum = albums.items.find((item) => item.id === inspected.id) ?? inspected;
-    }
+    if (await albums.update(inspected, { name })) return;
+    if (!alive || !renaming || renameAlbum !== inspected) return false;
+    const failure = albums.error;
+    albums.error = "";
+    if (!albums.loadError)
+      renameAlbum = albums.items.find((item) => item.id === inspected.id) ?? inspected;
+    return failure || false;
   }
   function beginRename() {
-    renameError = "";
     renameAlbum = album;
-    name = album?.name ?? "";
     renaming = true;
   }
   function openModal(kind: "delete" | "duplicate") {
@@ -1127,12 +1120,6 @@
       onnavigate(deleting ? "/photos/albums" : `/photos/albums/${result.id}`);
     }
   }
-  $effect(() => {
-    if (renaming && renameInput) {
-      renameInput.focus();
-      renameInput.select();
-    }
-  });
 </script>
 
 {#snippet sourceSummary(source: PhotoAlbumItem)}
@@ -1253,27 +1240,25 @@
                   class="album-back"
                   onclick={() => onnavigate("/photos/albums")}>Albums</button
                 ><span aria-hidden="true">›</span>{/if}
-              {#if renaming && renameAlbum}<form
-                  onsubmit={(event) => {
-                    event.preventDefault();
-                    void rename();
-                  }}
-                >
-                  {@render sourceSummary(renameAlbum)}<TextInput
+              {#if renaming && renameAlbum}<div class="album-rename">
+                  {@render sourceSummary(renameAlbum)}<InlineRename
+                    name={renameAlbum.name}
                     ariaLabel="Album name"
-                    bind:value={name}
-                    bind:inputEl={renameInput}
-                    onkeydown={(event) => {
-                      if (event.key === "Escape" && !isComposingKey(event)) {
-                        event.preventDefault();
-                        renaming = false;
-                      }
-                    }}
-                  /><Button type="submit" size="sm" disabled={albums?.busy || !name.trim()}
-                    >Save</Button
-                  ><Button size="sm" onclick={() => (renaming = false)}>Cancel</Button
-                  >{#if renameError}<span role="alert">{renameError}</span>{/if}
-                </form>
+                    size="md"
+                    onsave={rename}
+                    onclose={() => (renaming = false)}
+                    returnFocus={() =>
+                      toolbar?.querySelector<HTMLElement>('[aria-label="More photo actions"]')}
+                  >
+                    {#snippet actions({ name, saving, save, cancel })}
+                      <Button
+                        size="sm"
+                        disabled={saving || albums?.busy || !name.trim()}
+                        onclick={save}>Save</Button
+                      ><Button size="sm" disabled={saving} onclick={cancel}>Cancel</Button>
+                    {/snippet}
+                  </InlineRename>
+                </div>
               {:else}<h1>
                   {mapMode ? "Photos in view" : albumID ? (album?.name ?? "Album") : title}
                 </h1>{/if}
@@ -1290,7 +1275,7 @@
               {#if cull?.progress}<span role="status">{cull.progress}</span>{/if}
               {#if cull?.error}<span role="alert">{cull.error}</span>{/if}
             </div>
-            <div class="toolbar-actions">
+            <div class="toolbar-actions" bind:this={toolbar}>
               {#if toolbarLead}{@render toolbarLead()}{/if}
               <span title={photoCount}>
                 <span class="photo-count-value">{photoCount}</span>
@@ -2113,7 +2098,7 @@
   .photo-notice a {
     color: var(--accent-blue);
   }
-  form,
+  .album-rename,
   .modal-actions {
     display: flex;
     gap: var(--space-4);
@@ -2186,6 +2171,16 @@
     gap: var(--space-4);
     min-width: 0;
     color: var(--text-muted);
+  }
+  /* On a phone the field moves to its own line rather than off the screen. */
+  .album-rename :global(.kit-inline-rename) {
+    flex: 0 1 auto;
+  }
+  .album-rename :global(.kit-inline-rename__row) {
+    flex-wrap: wrap;
+  }
+  .album-rename :global(.kit-text-input) {
+    width: 180px;
   }
   .photo-crumbs h1 {
     margin: 0;

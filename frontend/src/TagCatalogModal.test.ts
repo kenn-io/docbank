@@ -172,6 +172,11 @@ it("keeps an identity color while a rename moves the tag between groups", async 
   expect(await screen.findByText("archive")).toBeTruthy();
   const afterName = screen.getByText("archive/complete");
   const after = afterName.parentElement as HTMLElement;
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Rename tag archive/complete" }),
+    ),
+  );
   const afterVisual = after.querySelector<HTMLElement>("[aria-hidden='true']");
   expect(afterVisual?.textContent).toBe("complete");
   expect((afterVisual?.firstElementChild as HTMLElement).style.backgroundColor).toBe(
@@ -192,6 +197,54 @@ it("deletes an unused tag in one click without a confirmation", async () => {
   expect(fetchMock).toHaveBeenCalledOnce();
   expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("DELETE");
   expect(onchanged).toHaveBeenCalledWith(expect.objectContaining({ kind: "deleted" }));
+});
+
+it("returns focus after a rename while the catalog reloads", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    Response.json({ ...tax, name: "reviewed", revision: 3 }),
+  );
+  const view = mountTagCatalogModal({
+    catalog: [tax],
+    onchanged: () => void view.rerender({ disabled: true }),
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Rename tag tax" }));
+  const field = screen.getByRole("textbox", { name: "Rename tax" });
+  await fireEvent.input(field, { target: { value: "reviewed" } });
+  await fireEvent.keyDown(field, { key: "Enter" });
+
+  const rename = await screen.findByRole("button", { name: "Rename tag reviewed" });
+  await waitFor(() => expect(document.activeElement).toBe(rename));
+  await fireEvent.click(rename);
+  expect(screen.queryByRole("textbox", { name: "Rename reviewed" })).toBeNull();
+});
+
+it("keeps an unfinished rename when a new tag adds a group above it", async () => {
+  const grouped = { ...tax, name: "z/tax" };
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    Response.json(
+      {
+        ...tax,
+        id: "33333333-3333-4333-8333-333333333333",
+        name: "a/new",
+        revision: 1,
+        assignment_count: 0,
+      },
+      { status: 201 },
+    ),
+  );
+  mountTagCatalogModal({ catalog: [grouped], onchanged: vi.fn() });
+  await fireEvent.click(screen.getByRole("button", { name: "Rename tag z/tax" }));
+  await fireEvent.input(screen.getByRole("textbox", { name: "Rename z/tax" }), {
+    target: { value: "z/unfinished" },
+  });
+  await fireEvent.input(screen.getByRole("textbox", { name: "New tag name" }), {
+    target: { value: "a/new" },
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await screen.findByText("Created a/new.");
+  expect((screen.getByRole("textbox", { name: "Rename z/tax" }) as HTMLInputElement).value).toBe(
+    "z/unfinished",
+  );
 });
 
 const escape = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
