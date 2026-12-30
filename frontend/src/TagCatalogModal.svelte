@@ -22,6 +22,7 @@
     Modal,
     Spinner,
     TextInput,
+    escapeLayer,
     isComposingKey,
     overlayScrollbars,
   } from "@kenn-io/kit-ui";
@@ -61,6 +62,8 @@
   let definitionListFrame = $state<HTMLDivElement>();
   const currentGroups = $derived(groupTags(current));
   const confirming = $derived(deleting !== null && deleting.assignment_count > 0);
+  // The tag whose rename button takes focus when its row is shown again.
+  let refocusID = "";
   let destroyed = false;
   onDestroy(() => {
     destroyed = true;
@@ -94,6 +97,18 @@
   function cancelRename(): void {
     editingID = "";
     editName = "";
+  }
+
+  function dismissRename(): void {
+    if (pending) return;
+    refocusID = editingID;
+    cancelRename();
+  }
+
+  function restoreRenameFocus(button: HTMLButtonElement, tag: Tag): void {
+    if (refocusID !== tag.id) return;
+    refocusID = "";
+    button.focus();
   }
 
   async function create(): Promise<void> {
@@ -245,7 +260,7 @@
                 {@const tag = item.tag}
                 <div class="definition-row">
                   {#if editingID === tag.id}
-                    <div class="rename-row">
+                    <div class="rename-row" {@attach (row) => escapeLayer(dismissRename, row)}>
                       <TextInput
                         bind:value={editName}
                         block
@@ -257,8 +272,6 @@
                           if (event.key === "Enter") {
                             event.preventDefault();
                             void saveRename();
-                          } else if (event.key === "Escape") {
-                            cancelRename();
                           }
                         }}
                       />
@@ -274,7 +287,7 @@
                         size="sm"
                         ariaLabel={`Cancel renaming ${tag.name}`}
                         disabled={pending}
-                        onclick={cancelRename}
+                        onclick={dismissRename}
                       >
                         <XIcon size="14" />
                       </IconButton>
@@ -291,6 +304,7 @@
                         title={`Rename ${tag.name}`}
                         disabled={disabled || pending}
                         onclick={() => beginRename(tag)}
+                        {@attach (button) => restoreRenameFocus(button, tag)}
                       >
                         <PencilIcon size="14" />
                       </IconButton>
