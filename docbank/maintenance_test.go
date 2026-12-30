@@ -20,6 +20,7 @@ import (
 
 	internalblob "go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/maintenance"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/storetest"
 	docsqlite "go.kenn.io/docbank/sqlite"
@@ -1312,7 +1313,7 @@ func TestMaintenanceOversizedObjectBudgetsAreRejected(t *testing.T) {
 // would copy a deleted document into every later backup.
 func TestMaintenanceRemovesDeletedDocumentsText(t *testing.T) {
 	t.Parallel()
-	for _, step := range []string{"empty trash", "garbage collect"} {
+	for _, step := range []string{"empty trash", "garbage collect", "interrupted"} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
 			vault := newMaintenanceVault(t, modernc.Driver{})
@@ -1336,11 +1337,19 @@ func TestMaintenanceRemovesDeletedDocumentsText(t *testing.T) {
 				require.NoError(t, err)
 				return count
 			}
-			if step == "empty trash" {
+			switch step {
+			case "empty trash":
 				_, err = vault.EmptyTrash(t.Context(), TrashEmptyOptions{})
 				require.NoError(t, err)
 				require.Zero(t, unattached())
-			} else {
+			case "interrupted":
+				// The catalog forgot the text, but its files were not deleted yet.
+				_, err = vault.metadata.TrashEmpty(t.Context(), 0, true)
+				require.NoError(t, err)
+				_, err = vault.metadata.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{Operator: true})
+				require.NoError(t, err)
+				require.Zero(t, unattached())
+			case "garbage collect":
 				// An earlier release emptied the trash and left the text behind.
 				_, err = vault.metadata.TrashEmpty(t.Context(), 0, true)
 				require.NoError(t, err)
