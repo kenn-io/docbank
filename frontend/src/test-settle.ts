@@ -14,3 +14,9 @@ export async function settle(release: () => unknown = () => {}, ms = 1000): Prom
     vi.useRealTimers();
   }
 }
+
+/** Resolves after ms on a fake clock, and refuses to wait on the real one. */
+export function fakeDelay(ms: number): Promise<void> {
+  if (!vi.isFakeTimers()) throw new Error("fakeDelay needs vi.useFakeTimers()");
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

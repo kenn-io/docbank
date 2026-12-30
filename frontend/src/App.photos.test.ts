@@ -39,7 +39,7 @@ import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import * as snapshots from "./snapshots.js";
 import { HiddenAccess } from "./hiddenAccess.svelte.js";
 import { PhotoPreviewCache } from "./photoPreviewCache.js";
-import { settle } from "./test-settle.js";
+import { fakeDelay, settle } from "./test-settle.js";
 
 const savedImportCheckpoints = vi.hoisted(
   () => new Map<string, import("./photoImportStorage.js").PhotoImportCheckpoint>(),
@@ -4574,7 +4574,7 @@ it("settles a delayed multi-page suggestion refresh without further events", asy
   }));
   let delayed = false;
   const read = vi.spyOn(api, "listFaceCandidates").mockImplementation(async (query) => {
-    if (delayed) await new Promise((resolve) => setTimeout(resolve, 100));
+    if (delayed) await fakeDelay(100);
     return {
       items: rows.slice(query!.offset!, query!.offset! + query!.limit!),
       total: rows.length,

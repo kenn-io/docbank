@@ -13,17 +13,10 @@ report() {
 }
 
 report "$(git grep --untracked -nE '\bsleep [0-9]|"sleep"|pg_sleep' -- '*_test.go' 'internal/*test/*.go' || true)"
+report "$(git grep --untracked -nE '(^|[;&|({]|\bdo|\bthen|\belse) *sleep ' -- 'scripts/test-*.sh' '*.test.sh' || true)"
 
-scripts=('*.test.ts' '*.test.mjs' '*.node-test.mjs' 'frontend/screenshots/*.ts' 'frontend/screenshots/*.mjs')
-report "$(git grep --untracked -nE 'waitForTimeout\(|timers/promises' -- "${scripts[@]}" || true)"
-
-# A delay on a fake clock takes no time. The callback comes before the delay, so
-# Playwright's test.setTimeout(limit) doesn't match.
-while IFS= read -r file; do
-  if ! grep -qE 'useFakeTimers|mock\.timers\.enable' "$file"; then
-    report "$(grep -nHE 'setTimeout\([A-Za-z_(][^;]*, *[1-9]' "$file")"
-  fi
-done < <(git grep --untracked -lE 'setTimeout\([A-Za-z_(][^;]*, *[1-9]' -- "${scripts[@]}" || true)
+# Lint in frontend/ covers its own scripts. These tests run outside it.
+report "$(git grep --untracked -nE 'timers/promises|setTimeout\([^;]*, *[1-9]' -- 'scripts/*.test.mjs' || true)"
 
 if ((found)); then
   echo "Tests must not wait on the real clock. See docs/internal/development.md#timing-checks." >&2

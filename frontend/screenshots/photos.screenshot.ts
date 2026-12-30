@@ -831,11 +831,6 @@ test("10,000 photos stay windowed, retain previews and selection, and remember d
           await waitForPhotoRequests(page);
         }
         const settled = listings;
-        // Paging starts from a scroll or resize, which the page handles within two frames.
-        await page.evaluate(
-          () =>
-            new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
-        );
         await waitForPhotoRequests(page);
         expect(listings).toBe(settled);
         if (interrupting) await requestNext();
@@ -927,8 +922,7 @@ test("10,000 photos stay windowed, retain previews and selection, and remember d
       .getByRole("navigation", { name: "Timeline" })
       .getByRole("button", { name: /^2022, / })
       .click();
-    expect(await scroll.evaluate((element) => element.scrollTop)).toBeCloseTo(position, 0);
-    release();
+    // 2022 is already loaded, so the jump lands while the refresh is still held.
     await expect
       .poll(() =>
         scroll.evaluate(
@@ -943,6 +937,7 @@ test("10,000 photos stay windowed, retain previews and selection, and remember d
       .toContain("2022");
     const latestPosition = await scroll.evaluate((element) => element.scrollTop);
     expect(latestPosition).not.toBe(position);
+    release();
     await page.getByRole("button", { name: "More photo actions", exact: true }).click();
     await expect(page.getByRole("menuitem", { name: "Refresh previews" })).toBeEnabled({
       timeout: 60_000,
@@ -2173,15 +2168,27 @@ async function openAndRefresh(page: Page, url: string) {
   page.off("request", collect);
 }
 
-const pendingPhotoRequests = new WeakMap<Page, Set<import("@playwright/test").Request>>();
+const photoRequests = new WeakMap<
+  Page,
+  { pending: Set<import("@playwright/test").Request>; started: number }
+>();
+
+function twoFrames(page: Page) {
+  return page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+}
 
 test.beforeEach(({ page }) => {
   const pending = new Set<import("@playwright/test").Request>();
-  pendingPhotoRequests.set(page, pending);
+  const photos = { pending, started: 0 };
+  photoRequests.set(page, photos);
   page.on("request", (request) => {
     // A new document drops the old one's requests, which may never report an end.
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) pending.clear();
-    if (request.url().includes("/api/v1/photos/assets/")) pending.add(request);
+    if (!request.url().includes("/api/v1/photos/assets/")) return;
+    pending.add(request);
+    photos.started++;
   });
   page.on("framenavigated", (frame) => {
     if (frame === page.mainFrame() && frame.url() === "about:blank") pending.clear();
@@ -2191,19 +2198,16 @@ test.beforeEach(({ page }) => {
 });
 
 // The event stream stays open, so Playwright's "networkidle" never arrives. This waits until every
-// photo request has ended and half a second passes without a new one.
+// photo request has ended and the page has drawn twice without starting another.
 async function waitForPhotoRequests(page: Page) {
-  const pending = pendingPhotoRequests.get(page)!;
+  const photos = photoRequests.get(page)!;
   await expect
     .poll(
       async () => {
-        const started = await page
-          .waitForRequest(/\/api\/v1\/photos\/assets\//, { timeout: 500 })
-          .then(
-            () => true,
-            () => false,
-          );
-        return !started && pending.size === 0;
+        const { started } = photos;
+        if (photos.pending.size) return false;
+        await twoFrames(page);
+        return photos.pending.size === 0 && photos.started === started;
       },
       { timeout: 60_000 },
     )

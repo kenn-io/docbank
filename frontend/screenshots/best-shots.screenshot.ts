@@ -36,6 +36,13 @@ test("best shots stay separate from authored flags and settle across refresh", a
       animations: "disabled",
     });
   };
+  // The grid shows Undo while it still loads the stack, and a click does nothing until then.
+  const undoLastEdit = () =>
+    expect(async () => {
+      const undo = page.getByRole("button", { name: "Undo last photo edit", exact: true });
+      if (await undo.isVisible()) await undo.click();
+      await expect(page.getByText("Edit undone", { exact: true })).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 30_000 });
   try {
     if (before)
       await promisify(execFile)(
@@ -76,6 +83,9 @@ test("best shots stay separate from authored flags and settle across refresh", a
     await capture("selected-stack");
     await page.getByRole("button", { name: "Cull", exact: true }).click();
     const cull = page.getByRole("dialog", { name: "Cull photos" });
+    // Cull ignores keys and Undo until it has saved the last edit and regrouped the bursts.
+    const ready = () =>
+      expect(cull.getByRole("button", { name: "Pick", exact: true })).toBeEnabled();
     await expect(cull.locator(".photo-stage img")).toBeVisible();
     // Review the third frame, which carries the synthetic detected face.
     const third = cull.getByRole("button", { name: "Show Synthetic-photo-00003.jpg", exact: true });
@@ -110,11 +120,13 @@ test("best shots stay separate from authored flags and settle across refresh", a
       const accepted = page.waitForResponse(
         (r) => r.url().endsWith("/photos/authored/edit") && r.request().method() === "POST",
       );
+      await ready();
       await page.keyboard.press(key);
       const acceptedBody = await (await accepted).json();
       expect(acceptedBody.after).toHaveLength(1);
       expect(acceptedBody.after[0].values.flag).toBe("reject");
       await expect(cull.getByLabel("Suggested keep").first()).toBeVisible();
+      await ready();
       await cull.getByRole("button", { name: "Undo", exact: true }).click();
       await expect(badge).toHaveAttribute("aria-label", "Suggested keep");
       const dismissed = page.waitForResponse(
@@ -130,6 +142,7 @@ test("best shots stay separate from authored flags and settle across refresh", a
         true,
       );
       await expect(cull.getByRole("button", { name: "Dismiss all", exact: true })).toHaveCount(0);
+      await ready();
       await cull.getByRole("button", { name: "Undo", exact: true }).click();
       await expect(cull.locator(".filmstrip .proposal")).toHaveCount(3);
       await cull.getByRole("button", { name: "Dismiss all", exact: true }).click();
@@ -137,12 +150,12 @@ test("best shots stay separate from authored flags and settle across refresh", a
       const kept = page.waitForResponse(
         (r) => r.url().endsWith("/photos/authored/stack") && r.request().method() === "POST",
       );
-      // Cull ignores keys until the last edit is saved.
-      await expect(cull.getByRole("button", { name: "Undo", exact: true })).toBeEnabled();
+      await ready();
       await page.keyboard.press("Enter");
       const keptBody = await (await kept).json();
       expect(keptBody.after).toHaveLength(1);
       expect(keptBody.after[0].values.flag).toBe("pick");
+      await ready();
       await cull.getByRole("button", { name: "Undo", exact: true }).click();
       await expect(cull.locator(".filmstrip .proposal")).toHaveCount(0);
       await cull.getByRole("button", { name: "Exit cull", exact: true }).click();
@@ -158,7 +171,7 @@ test("best shots stay separate from authored flags and settle across refresh", a
       await expect(
         page.getByRole("button", { name: "Undo last photo edit", exact: true }),
       ).toBeVisible();
-      await page.getByRole("button", { name: "Undo last photo edit", exact: true }).click();
+      await undoLastEdit();
       const finalURL = new URL(await fixture.run("web", "--no-browser"));
       finalURL.pathname = "/photos";
       await page.goto(finalURL.href);
@@ -168,7 +181,7 @@ test("best shots stay separate from authored flags and settle across refresh", a
       await page.getByRole("button", { name: "Dismiss all", exact: true }).click();
       await expect(page.getByRole("button", { name: "Dismiss all", exact: true })).toHaveCount(0);
       await expect(page.locator(".photo-cell .proposal")).toHaveCount(0);
-      await page.getByRole("button", { name: "Undo last photo edit", exact: true }).click();
+      await undoLastEdit();
       await expect(page.locator(".photo-cell .proposal").first()).toBeVisible();
       await page.getByRole("button", { name: "Dismiss all", exact: true }).click();
       await expect(page.locator(".photo-cell .proposal")).toHaveCount(0);

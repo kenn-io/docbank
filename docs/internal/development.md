@@ -2858,12 +2858,12 @@ test releases it. To show that something does not happen, check the condition
 that prevents it, or advance fake time past the deadline inside a bubble.
 
 The analyzers see only Go calls. `scripts/check-real-sleeps.sh`, which `make lint`
-also runs, rejects other real waits in tests: `sleep` in a script that a Go test
-writes, `pg_sleep`, Playwright's `waitForTimeout`, and a JavaScript `setTimeout`
-with a delay in a file that never uses fake timers. In frontend tests, call
-`settle` from `frontend/src/test-settle.ts` before checking that something did
-not happen. In screenshot scripts, wait for the state with `expect` or
-`expect.poll`.
+also runs, rejects `pg_sleep` and shell `sleep` in Go tests and in test scripts.
+In `frontend/`, the `docbank/no-real-waits` lint rule rejects `setTimeout` with a
+delay, Playwright's `waitForTimeout`, and `networkidle`. Before checking that
+something did not happen, call `settle` from `frontend/src/test-settle.ts`. Use
+`fakeDelay` from the same file for a delay on a fake clock. In screenshot
+scripts, wait for the state with `expect` or `expect.poll`.
 
 The analyzers cannot read durations in configuration text, such as an
 `idle_timeout` written to `config.toml` or PostgreSQL's `lock_timeout`. The same rule applies to them. A
