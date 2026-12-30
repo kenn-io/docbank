@@ -709,9 +709,9 @@
 {/snippet}
 
 {#snippet addActions()}
-  {#if running}<Button disabled={stopping || !remaining} onclick={() => (stopping = true)}
-      >{stopping ? "Stopping after this group" : "Stop after this group"}</Button
-    >{/if}
+  {#if running}<Button disabled={stopping || !remaining} onclick={() => (stopping = true)}>
+      {stopping ? "Stopping after this group" : "Stop after this group"}
+    </Button>{/if}
   {#if pending}<Button
       size={recovering ? "sm" : undefined}
       tone="info"
@@ -719,16 +719,18 @@
       disabled={!checkpointReady || running || planning || !!disabledReason}
       onclick={() => {
         if (!running) run = start();
-      }}>Add {pending}{recovering ? " remaining" : ""} group{pending === 1 ? "" : "s"}</Button
-    >{/if}
+      }}
+    >
+      Add {pending}{recovering ? " remaining" : ""} group{pending === 1 ? "" : "s"}
+    </Button>{/if}
 {/snippet}
 
 {#snippet selection()}
   {#if totals.length || unsupported.length}<div class="totals" aria-live="polite">
       {#each totals as state, index}
-        {#if index}<span aria-hidden="true">·</span>{/if}<span
-          >{labels[state]}: {counts[state]}</span
-        >
+        {#if index}<span aria-hidden="true">·</span>{/if}<span>
+          {labels[state]}: {counts[state]}
+        </span>
       {/each}
       {#if unsupported.length}
         {#if totals.length}<span aria-hidden="true">·</span>{/if}
@@ -774,8 +776,8 @@
       <p role="status">An import is running in another tab.</p>
       <p>After the import finishes or stops, reopen Add photos.</p>
     {:else}
-      <label for="photo-destination"
-        >Destination<TextInput
+      <label for="photo-destination">
+        Destination<TextInput
           id="photo-destination"
           ariaLabel="Destination"
           bind:value={destination}
@@ -785,8 +787,8 @@
           }}
           disabled={!checkpointReady || running || planning || started}
           block
-        /></label
-      >
+        />
+      </label>
       {#if recovery}
         <section
           class="tool-section photo-import-recovery-section"
@@ -818,15 +820,18 @@
                   needsDestination ||
                   !!disabledReason}
                 onclick={recover}
-                >Choose the same {recovery.pickerKind === "folder" ? "folder" : "files"}…</Button
               >
+                Choose the same {recovery.pickerKind === "folder" ? "folder" : "files"}…
+              </Button>
             {/if}
             {#if !running}<Button
                 size="sm"
                 surface="soft"
                 disabled={planning}
-                onclick={() => void dismiss()}>Dismiss</Button
-              >{/if}
+                onclick={() => void dismiss()}
+              >
+                Dismiss
+              </Button>{/if}
           </div>
           {#if recovering && running}<p class="tool-muted">
               Keep this tab open until the import finishes.

@@ -194,8 +194,9 @@
       ariaLabel={`${control.paused ? "Resume" : "Pause"} ${lane.title}`}
       disabled={updating.has(lane.lane)}
       onclick={() => void setControl(control, !control.paused, control.concurrency)}
-      >{control.paused ? "Resume" : "Pause"}</Button
     >
+      {control.paused ? "Resume" : "Pause"}
+    </Button>
   {/if}
 {/snippet}
 
@@ -207,8 +208,10 @@
       size="sm"
       ariaLabel={`Cancel ${title} ${member.operation_id}`}
       disabled={cancelling.has(member.operation_id!)}
-      onclick={() => void cancelJob(member)}>Cancel</Button
+      onclick={() => void cancelJob(member)}
     >
+      Cancel
+    </Button>
   {/if}
 {/snippet}
 
@@ -227,9 +230,9 @@
 {/snippet}
 
 {#snippet laneStateText(state: string)}
-  <span class="state" data-state={state} data-kit-tone={state === "Paused" ? "warning" : undefined}
-    >{state}</span
-  >
+  <span class="state" data-state={state} data-kit-tone={state === "Paused" ? "warning" : undefined}>
+    {state}
+  </span>
 {/snippet}
 
 <DrawerShell title="Running now" closeLabel="Close background jobs" {onclose}>
@@ -307,18 +310,18 @@
                         <code>{member.operation_id}</code>
                       {/if}
                       {#if member.total_bytes}
-                        <span
-                          >Verified {formatBytes(member.processed_bytes ?? 0)} of {formatBytes(
+                        <span>
+                          Verified {formatBytes(member.processed_bytes ?? 0)} of {formatBytes(
                             member.total_bytes,
-                          )}</span
-                        >
+                          )}
+                        </span>
                       {/if}
                       {#if member.checkout_results}
-                        <span
-                          >{Object.entries(member.checkout_results)
+                        <span>
+                          {Object.entries(member.checkout_results)
                             .map(([state, count]) => `${count} ${state}`)
-                            .join(", ")}</span
-                        >
+                            .join(", ")}
+                        </span>
                       {/if}
                       {#if lane.members.filter((member) => member.can_cancel).length > 1}
                         {@render cancellation(member, lane.title)}
@@ -334,13 +337,13 @@
       </div>
       {#if lanes.length > 0}
         <Table bare unsorted aria-label="All workers" class="workers">
-          <thead
-            ><tr
-              ><th scope="col">Worker</th><th scope="col">Status</th><th scope="col"
-                ><span class="kit-sr-only">Controls</span></th
-              ></tr
-            ></thead
-          >
+          <thead>
+            <tr>
+              <th scope="col">Worker</th><th scope="col">Status</th><th scope="col">
+                <span class="kit-sr-only">Controls</span>
+              </th>
+            </tr>
+          </thead>
           <tbody>
             {#each lanes as lane (lane.key)}
               {@const processing = lane.members.find((item) => item.processing)?.processing}
@@ -354,8 +357,8 @@
               {@const hasControls =
                 !lane.visible && (lane.control || lane.members.some((member) => member.can_cancel))}
               <tr>
-                <th scope="row"
-                  >{lane.title}
+                <th scope="row">
+                  {lane.title}
                   {#if lane.description}<span class="muted">{lane.description}</span>{/if}
                   {#if processing}
                     {@render processingStatus(processing)}
@@ -371,8 +374,8 @@
                     </p>
                   {/if}
                 </th>
-                <td colspan={hasControls ? 1 : 2}
-                  >{@render laneStateText(laneState(lane))}
+                <td colspan={hasControls ? 1 : 2}>
+                  {@render laneStateText(laneState(lane))}
                   {#if !lane.visible}
                     {#each lane.members.filter((member) => member.error) as member (member.name)}
                       <p class="error">{member.error}</p>

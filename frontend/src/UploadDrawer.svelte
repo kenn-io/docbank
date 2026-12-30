@@ -510,8 +510,10 @@
               class="hosted-approval-link"
               href={hostedPause.approvalURL}
               target="_blank"
-              rel="noopener noreferrer">Open approval page</a
+              rel="noopener noreferrer"
             >
+              Open approval page
+            </a>
           {/if}
           {#if hostedPause.code === "provider_reconfigured" && onrefreshvaults}
             <Button size="sm" surface="soft" onclick={onrefreshvaults}>Refresh vault list</Button>
@@ -521,16 +523,19 @@
               tone="info"
               disabled={running || Boolean(disabledReason) || !channel}
               onclick={launch}
-              >{hostedPause.code === "approval_required" ? "Check approval" : "Try again"}</Button
             >
+              {hostedPause.code === "approval_required" ? "Check approval" : "Try again"}
+            </Button>
           {/if}
           {#if hostedPause.code === "approval_required"}
             <Button
               size="sm"
               surface="soft"
               disabled={cancelingApproval}
-              onclick={() => void cancelApprovalRequest()}>Cancel upload request</Button
+              onclick={() => void cancelApprovalRequest()}
             >
+              Cancel upload request
+            </Button>
           {/if}
         </div>
       </div>
@@ -543,13 +548,13 @@
     {/if}
     <div class="picker" class:picker-empty={items.length === 0}>
       {#if items.length > 0}
-        <span
-          >{items.length} file{items.length === 1 ? "" : "s"}
-          <span class="tool-muted"
-            >· {completed} complete{#if failures > 0}
-              · {failures} failed{/if}</span
-          ></span
-        >
+        <span>
+          {items.length} file{items.length === 1 ? "" : "s"}
+          <span class="tool-muted">
+            · {completed} complete{#if failures > 0}
+              · {failures} failed{/if}
+          </span>
+        </span>
       {/if}
       <div class="tool-row-actions">
         <LocalFilePicker
@@ -569,11 +574,9 @@
                 <div class="tool-row-main">
                   <strong title={localFilePath(item.file)}>{localFilePath(item.file)}</strong>
                   {#if item.state === "hashing" || item.state === "uploading"}
-                    <span
-                      >{formatBytes(item.progress.processed)} of {formatBytes(
-                        item.progress.total,
-                      )}</span
-                    >
+                    <span>
+                      {formatBytes(item.progress.processed)} of {formatBytes(item.progress.total)}
+                    </span>
                   {:else}
                     <span>{formatBytes(item.file.size)}</span>
                   {/if}

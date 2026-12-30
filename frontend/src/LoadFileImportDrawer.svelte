@@ -275,18 +275,19 @@
       {#if error}<p role="alert" class="tool-error">{error}</p>{/if}
       {#if !job}
         <div class="tool-actions">
-          {#if busy}<span class="tool-muted" role="status"
-              ><Spinner size={14} />
+          {#if busy}<span class="tool-muted" role="status">
+              <Spinner size={14} />
               {stage}{#if total}
-                · {formatBytes(processed)} of {formatBytes(total)}{/if}</span
-            >{/if}
+                · {formatBytes(processed)} of {formatBytes(total)}{/if}
+            </span>{/if}
           <Button
             tone="info"
             surface="solid"
             disabled={busy || !file || Boolean(disabledReason)}
             onclick={() => void previewPackage()}
-            >{preview ? "Refresh preview" : "Upload and preview"}</Button
           >
+            {preview ? "Refresh preview" : "Upload and preview"}
+          </Button>
         </div>
       {/if}
     </section>
@@ -296,9 +297,9 @@
       <section class="tool-section" aria-label="Package preview">
         <div class="tool-heading">
           <h3>Package preview</h3>
-          <Chip size="xs" tone={currentPreview.blocking ? "danger" : "success"}
-            >{currentPreview.blocking ? "Blocked" : "Ready"}</Chip
-          >
+          <Chip size="xs" tone={currentPreview.blocking ? "danger" : "success"}>
+            {currentPreview.blocking ? "Blocked" : "Ready"}
+          </Chip>
         </div>
         <dl class="tool-stats">
           <div>
@@ -335,9 +336,9 @@
                 ariaDescribedby="loadfile-name-hint"
                 block
               />
-              <small id="loadfile-name-hint" class={nameAllowed ? "tool-muted" : "tool-error"}
-                >Use only A–Z, a–z, 0–9, period, underscore, or hyphen. No spaces.</small
-              >
+              <small id="loadfile-name-hint" class={nameAllowed ? "tool-muted" : "tool-error"}>
+                Use only A–Z, a–z, 0–9, period, underscore, or hyphen. No spaces.
+              </small>
             </div>
             <div class="tool-field tool-span-3">
               <label for="loadfile-party">Sending party</label>
@@ -363,8 +364,10 @@
               Use at most 128 characters for the name and 64 for the sending party.
             </p>{/if}
           <div class="tool-actions">
-            {#if busy}<span class="tool-muted" role="status"><Spinner size={14} /> {stage}</span
-              >{/if}
+            {#if busy}<span class="tool-muted" role="status">
+                <Spinner size={14} />
+                {stage}
+              </span>{/if}
             <Button
               tone="info"
               surface="solid"
@@ -374,8 +377,10 @@
                 !nameAllowed ||
                 name.length > 128 ||
                 party.length > 64}
-              onclick={() => void start()}>Import package</Button
+              onclick={() => void start()}
             >
+              Import package
+            </Button>
           </div>
         {/if}
       </section>
@@ -390,8 +395,10 @@
               ? "success"
               : currentJob.state === "failed"
                 ? "danger"
-                : "info"}>{currentJob.state}</Chip
+                : "info"}
           >
+            {currentJob.state}
+          </Chip>
         </div>
         <dl class="tool-stats">
           <div>

@@ -449,8 +449,10 @@
               close();
               buttonEl?.focus();
               onmanage?.();
-            }}>Manage tags</button
+            }}
           >
+            Manage tags
+          </button>
         </div>
       {/if}
     </div>

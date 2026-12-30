@@ -292,11 +292,12 @@
       {#if person && onperson && faces.personActive(person.person_id)}<Button
           size="sm"
           onclick={() => onperson?.(person.person_id, faces.personLabel(person.person_id))}
-          >{faces.personLabel(person.person_id)}</Button
-        >{/if}
-      <Button size="sm" disabled={faces.busy || faces.loading} onclick={() => remove(face)}
-        >Remove face</Button
-      >
+        >
+          {faces.personLabel(person.person_id)}
+        </Button>{/if}
+      <Button size="sm" disabled={faces.busy || faces.loading} onclick={() => remove(face)}>
+        Remove face
+      </Button>
     </div>
   {/each}
   {#if faces.ordered.length}
@@ -310,12 +311,13 @@
       {#if onperson && faces.personActive(person.person_id)}<Button
           size="sm"
           onclick={() => onperson?.(person.person_id, faces.personLabel(person.person_id))}
-          >{faces.personLabel(person.person_id)}</Button
         >
+          {faces.personLabel(person.person_id)}
+        </Button>
       {:else}<span>{faces.personLabel(person.person_id)}</span>{/if}
-      <Button size="sm" disabled={faces.busy || faces.loading} onclick={() => clearMark(person)}
-        >Clear whole-photo mark</Button
-      >
+      <Button size="sm" disabled={faces.busy || faces.loading} onclick={() => clearMark(person)}>
+        Clear whole-photo mark
+      </Button>
     </div>
   {/each}
   {#if faces.earlier.length}<h3>Marked on another file or version</h3>{/if}
@@ -329,8 +331,9 @@
         disabled={choosing || faces.busy || faces.loading}
         onclick={() =>
           namesakes.length > 1 ? chooseEarlier(namesakes) : faces.mark(namesakes[0]!.person_id)}
-        >Add whole-photo mark</Button
       >
+        Add whole-photo mark
+      </Button>
     </div>
   {/each}
   <div class="person-row">
@@ -364,8 +367,10 @@
   {#if faces.error}<Button
       size="sm"
       disabled={faces.loading || faces.busy}
-      onclick={() => faces.load(faces.version)}>Retry</Button
-    >{/if}
+      onclick={() => faces.load(faces.version)}
+    >
+      Retry
+    </Button>{/if}
   {#if faces.error}<Notice tone="error" message={faces.error} />{/if}
 </section>
 

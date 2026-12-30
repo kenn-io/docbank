@@ -94,8 +94,10 @@
               aria-label={`${year.key}, ${countLabel(year.count)}`}
               {disabled}
               onclick={() => onselect(newest(year.key))}
-              title={countLabel(year.count)}><span>{year.key}</span></button
+              title={countLabel(year.count)}
             >
+              <span>{year.key}</span>
+            </button>
             {#if open}
               {#each year.months as month (month.key)}
                 <button
@@ -107,8 +109,9 @@
                   {disabled}
                   onclick={() => onselect(month.key)}
                   title={countLabel(month.count)}
-                  ><span>{monthLabel(month.key, { month: "short" })}</span></button
                 >
+                  <span>{monthLabel(month.key, { month: "short" })}</span>
+                </button>
               {/each}
             {/if}
           </section>

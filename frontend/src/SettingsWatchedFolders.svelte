@@ -273,17 +273,19 @@
         </SettingsField>
         <SettingsField label="Tags">
           <div class="tags">
-            {#each form.tags as tag}<span class="assigned-tag"
-                ><TagLabel tag={tagFor(tag)} size="sm" /><button
+            {#each form.tags as tag}<span class="assigned-tag">
+                <TagLabel tag={tagFor(tag)} size="sm" /><button
                   type="button"
                   class="remove-tag"
                   disabled={busy}
                   aria-label={"Remove " + tag}
                   onclick={() => {
                     if (form) form.tags = form.tags.filter((name) => name !== tag);
-                  }}><XIcon size={12} aria-hidden="true" /></button
-                ></span
-              >{/each}
+                  }}
+                >
+                  <XIcon size={12} aria-hidden="true" />
+                </button>
+              </span>{/each}
           </div>
           <div class="tag-add" class:pending={tagPending}>
             <TagPicker
@@ -313,21 +315,19 @@
               <Button size="sm" type="button" onclick={() => void tags.onload()}>Try again</Button>
             </div>{/if}
         </SettingsField>
-        <SettingsField label="Literal exclusions" id="watch-exclude" hint="One path per line."
-          ><textarea id="watch-exclude" bind:value={exclusions} disabled={busy}
-          ></textarea></SettingsField
-        >
-        <SettingsField label="Glob exclusions" id="watch-patterns" hint="One pattern per line."
-          ><textarea id="watch-patterns" bind:value={patterns} disabled={busy}
-          ></textarea></SettingsField
-        >
-        <SettingsField label="Built-in exclusions"
-          ><Checkbox
+        <SettingsField label="Literal exclusions" id="watch-exclude" hint="One path per line.">
+          <textarea id="watch-exclude" bind:value={exclusions} disabled={busy}></textarea>
+        </SettingsField>
+        <SettingsField label="Glob exclusions" id="watch-patterns" hint="One pattern per line.">
+          <textarea id="watch-patterns" bind:value={patterns} disabled={busy}></textarea>
+        </SettingsField>
+        <SettingsField label="Built-in exclusions">
+          <Checkbox
             bind:checked={form.default_excludes}
             disabled={busy}
             label="Exclude partial and conflict files"
-          /></SettingsField
-        >
+          />
+        </SettingsField>
         {#if error}<p class="error" role="alert">{error}</p>{/if}
         {#if staleDraft}<Notice
             tone="warning"
@@ -335,12 +335,12 @@
             message="This edit was typed against an older version. Saving replaces the newer one."
           />{/if}
         <div class="actions">
-          <Button size="sm" type="submit" tone="info" surface="solid" {busy} disabled={tagPending}
-            >Save</Button
-          >
-          <Button size="sm" type="button" disabled={busy} onclick={() => (form = undefined)}
-            >Cancel</Button
-          >
+          <Button size="sm" type="submit" tone="info" surface="solid" {busy} disabled={tagPending}>
+            Save
+          </Button>
+          <Button size="sm" type="button" disabled={busy} onclick={() => (form = undefined)}>
+            Cancel
+          </Button>
           {#if changed}<Button
               size="sm"
               type="button"
@@ -348,8 +348,10 @@
               onclick={() => {
                 watchDrafts.discard(watchKey);
                 form = undefined;
-              }}>Discard</Button
-            >{/if}
+              }}
+            >
+              Discard
+            </Button>{/if}
         </div>
         {#if !adding}<div class="remove">
             <Button
@@ -358,8 +360,10 @@
               tone="danger"
               ariaDescribedby="watch-remove-hint"
               {busy}
-              onclick={() => void save(true)}>Remove folder</Button
+              onclick={() => void save(true)}
             >
+              Remove folder
+            </Button>
             <p class="hint" id="watch-remove-hint">Archived documents stay in Docbank.</p>
           </div>{/if}
       </form>
@@ -378,9 +382,9 @@
               {#each watch.tags as tag}<TagLabel tag={tagFor(tag)} size="sm" />{/each}
             </div>{/if}
           {#if watch.exclude.length || watch.exclude_patterns.length}
-            <span class="secondary"
-              >Exclusions: {[...watch.exclude, ...watch.exclude_patterns].join(", ")}</span
-            >
+            <span class="secondary">
+              Exclusions: {[...watch.exclude, ...watch.exclude_patterns].join(", ")}
+            </span>
           {/if}
         </div>
       {/each}

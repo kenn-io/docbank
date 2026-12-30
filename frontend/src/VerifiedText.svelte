@@ -323,9 +323,9 @@
           <span class="match-count" aria-live="polite">1 match</span>
         {:else if !find && searchMatches.length > 1}
           <nav class="search-matches" aria-label="Search matches">
-            <span class="match-count" aria-live="polite"
-              >Match {activeMatch + 1} of {searchMatches.length}</span
-            >
+            <span class="match-count" aria-live="polite">
+              Match {activeMatch + 1} of {searchMatches.length}
+            </span>
             <div class="match-arrows">
               <IconButton size="sm" ariaLabel="Previous match" onclick={() => moveMatch(-1)}>
                 <ChevronUpIcon size={14} aria-hidden="true" />
@@ -341,11 +341,11 @@
           </span>
         {/if}
         <div class="toolbar-actions">
-          <span class="verified"
-            ><AppTooltip text="Matches the stored SHA-256" focusable align="end"
-              ><ShieldCheckIcon size={14} aria-label="Verified" /></AppTooltip
-            ></span
-          >
+          <span class="verified">
+            <AppTooltip text="Matches the stored SHA-256" focusable align="end">
+              <ShieldCheckIcon size={14} aria-label="Verified" />
+            </AppTooltip>
+          </span>
           <IconButton
             size="sm"
             class="find-toggle"
@@ -382,11 +382,11 @@
       {/if}
     {:else if !loading && resolution?.state === "verified_empty"}
       <div class="text-controls">
-        <span class="verified"
-          ><AppTooltip text="Matches the stored SHA-256" focusable align="end"
-            ><ShieldCheckIcon size={14} aria-label="Verified" /></AppTooltip
-          ></span
-        >
+        <span class="verified">
+          <AppTooltip text="Matches the stored SHA-256" focusable align="end">
+            <ShieldCheckIcon size={14} aria-label="Verified" />
+          </AppTooltip>
+        </span>
       </div>
     {/if}
   {:else if text || resolution?.state === "verified_empty"}
@@ -428,11 +428,11 @@
           />
         {/if}
       {/if}
-      <span class="verified"
-        ><AppTooltip text="Matches the stored SHA-256" focusable
-          ><ShieldCheckIcon size={14} aria-label="Verified" /></AppTooltip
-        ></span
-      >
+      <span class="verified">
+        <AppTooltip text="Matches the stored SHA-256" focusable>
+          <ShieldCheckIcon size={14} aria-label="Verified" />
+        </AppTooltip>
+      </span>
     </div>
   {/if}
   {#if meaningSkipsPDFs && isPDF && !searchContext}<p class="setup">{meaningSkipsPDFsNote}</p>{/if}
@@ -482,9 +482,9 @@
   {:else if resolution?.state === "unconfigured"}
     <p class="setup">
       <span>Text extraction isn't set up.</span>
-      <a href="https://docbank.ai/docs/usage/document-processing/" target="_blank" rel="noreferrer"
-        >Set up</a
-      >
+      <a href="https://docbank.ai/docs/usage/document-processing/" target="_blank" rel="noreferrer">
+        Set up
+      </a>
     </p>
   {:else if resolution?.state === "unprocessed" || resolution?.state === "profile_required"}
     {#if resolution.state === "profile_required"}<p class="setup">

@@ -132,13 +132,15 @@
         </div>
       {:else}
         <Table bare unsorted aria-label="Backup snapshots" class="snapshots">
-          <thead
-            ><tr
-              ><th scope="col">Snapshot</th><th scope="col">Type</th><th scope="col">Content</th><th
-                scope="col">Added</th
-              ><th scope="col"><span class="kit-sr-only">Copy ID</span></th></tr
-            ></thead
-          >
+          <thead>
+            <tr>
+              <th scope="col">Snapshot</th><th scope="col">Type</th><th scope="col">Content</th><th
+                scope="col"
+              >
+                Added
+              </th><th scope="col"><span class="kit-sr-only">Copy ID</span></th>
+            </tr>
+          </thead>
           <tbody aria-live="polite">
             {#each snapshots as snapshot (snapshot.id)}
               <tr>
