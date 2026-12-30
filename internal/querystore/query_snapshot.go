@@ -164,7 +164,7 @@ func DefaultSnapshotMaterializeOptions() SnapshotMaterializeOptions {
 	}
 }
 
-func (options SnapshotMaterializeOptions) withDefaults(facetsOnly bool) SnapshotMaterializeOptions {
+func (options SnapshotMaterializeOptions) withDefaults() SnapshotMaterializeOptions {
 	defaults := DefaultSnapshotMaterializeOptions()
 	if options.MaxRows == 0 {
 		options.MaxRows = defaults.MaxRows
@@ -181,11 +181,10 @@ func (options SnapshotMaterializeOptions) withDefaults(facetsOnly bool) Snapshot
 	if options.PhotoLexicalFallbackCap == 0 {
 		options.PhotoLexicalFallbackCap = defaults.PhotoLexicalFallbackCap
 	}
-	// A timeline has no rows to return early. Let the caller bound the count.
-	if !facetsOnly && options.BuildTimeout == 0 {
+	if options.BuildTimeout == 0 {
 		options.BuildTimeout = defaults.BuildTimeout
 	}
-	if !facetsOnly && options.FacetTimeout == 0 {
+	if options.FacetTimeout == 0 {
 		options.FacetTimeout = defaults.FacetTimeout
 	}
 	if options.Now == nil {
@@ -195,13 +194,6 @@ func (options SnapshotMaterializeOptions) withDefaults(facetsOnly bool) Snapshot
 		options.Charge = defaults.Charge
 	}
 	return options
-}
-
-func snapshotContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	if timeout == 0 {
-		return context.WithCancel(ctx)
-	}
-	return context.WithTimeout(ctx, timeout)
 }
 
 func (s *Query) MaterializeQuerySnapshot(
@@ -217,9 +209,6 @@ func (s *Query) BuildQuerySnapshot(
 	if err != nil {
 		return SnapshotProjection{}, err
 	}
-	options = options.withDefaults(normalized.FacetsOnly)
-	ctx, cancel := snapshotContext(ctx, options.BuildTimeout)
-	defer cancel()
 	projection, _, _, err := s.materializeNormalizedQuerySnapshot(ctx, normalized, options, false)
 	return projection, err
 }
@@ -228,12 +217,20 @@ func (s *Query) materializeNormalizedQuerySnapshot(
 	ctx context.Context, request SnapshotRequest, options SnapshotMaterializeOptions, retainLease bool,
 ) (SnapshotProjection, *LexicalGenerationLease, bool, error) {
 	postgres := s.PostgresSchema != ""
+	timelineBudget := request.FacetsOnly && options.FacetTimeout == 0
+	options = options.withDefaults()
+	if timelineBudget {
+		// Let the timeline count time out before the request so we can report the timeout.
+		options.FacetTimeout = options.BuildTimeout - querySnapshotFacetTimeout
+	}
 	options.PhotoRanking = request.PhotoRanking
 	pageSize, facets := request.PageSize, request.Facets
 	coverage, err := photostore.NormalizeCoverageSelection(request.Coverage)
 	if err != nil {
 		return SnapshotProjection{}, nil, false, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, options.BuildTimeout)
+	defer cancel()
 
 	var projection SnapshotProjection
 	revision, idle := s.WriteStamp()

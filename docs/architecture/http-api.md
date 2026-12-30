@@ -2515,9 +2515,9 @@ the values plus `missing`. Photo sorts are accepted and do not affect the
 counts.
 
 The values array holds up to 250,000 days. The facet returns `available: false`
-with `member_budget_exceeded` when the scope spans more days; it never returns
-incomplete days. Counting has no server time limit and runs until it finishes or
-the caller cancels. It runs on the snapshot service, reserving
+with `member_budget_exceeded` when the scope spans more days, and with
+`time_budget_exceeded` when counting passes its 25-second budget; it
+never returns incomplete days. Counting runs on the snapshot service, reserving
 serialized bytes without cached rows, and has its own two builder slots. A
 third concurrent count returns `429 snapshot_busy`; a full byte budget evicts
 the least recently used cached snapshot, as a snapshot build does, and returns

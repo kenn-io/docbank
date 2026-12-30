@@ -65,7 +65,7 @@ func materializeSnapshotFacets(
 	if len(dimensions) == 0 {
 		return result, nil
 	}
-	facetCtx, cancel := snapshotContext(ctx, options.FacetTimeout)
+	facetCtx, cancel := context.WithTimeout(ctx, options.FacetTimeout)
 	defer cancel()
 	for index, dimension := range dimensions {
 		if dimension == snapshotFacetTextCoverage && coverage.Configuration != "configured" {
