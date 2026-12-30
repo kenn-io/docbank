@@ -17,6 +17,7 @@
   import { MediaQuery } from "svelte/reactivity";
   import {
     Button,
+    ConfirmDialog,
     EmptyState,
     Menu,
     MenuTrigger,
@@ -1843,37 +1844,42 @@
       }}
     />{/if}
 </main>
-{#if modal && modalAlbum && albums}
+{#if modal === "delete" && modalAlbum && albums}
+  <ConfirmDialog
+    open
+    title="Delete album"
+    message={`Delete "${modalAlbum.name}"? Its ${albums.loadError || modalAlbum.included_count === undefined ? "" : `${modalAlbum.included_count.toLocaleString()} `}photos stay in your library.`}
+    error={modalError || undefined}
+    confirmLabel="Delete album"
+    busy={albums.busy}
+    onconfirm={() => void confirm()}
+    oncancel={() => (modal = undefined)}
+  />
+{:else if modal && modalAlbum && albums}
   <Modal
-    title={modal === "delete" ? "Delete album" : "Duplicate album"}
+    title="Duplicate album"
     onclose={() => {
       if (!albums.busy) modal = undefined;
     }}
   >
-    {#if modal === "delete"}<p>
-        Delete "{modalAlbum.name}"? Its {albums.loadError || modalAlbum.included_count === undefined
-          ? ""
-          : `${modalAlbum.included_count.toLocaleString()} `}photos stay in your library.
-      </p>{:else}{@render sourceSummary(modalAlbum)}<TextInput
-        ariaLabel="Copy name"
-        bind:value={duplicateName}
-        oninput={(value) => nameDrafts.set(copyKey(), value)}
-      />{/if}
+    {@render sourceSummary(modalAlbum)}<TextInput
+      ariaLabel="Copy name"
+      bind:value={duplicateName}
+      oninput={(value) => nameDrafts.set(copyKey(), value)}
+    />
     {#if modalError}<p role="alert">{modalError}</p>{/if}
-    {#if modal === "duplicate"}<PhotoAlbumPending
-        {albums}
-        onnavigate={(path) => {
-          modal = undefined;
-          onnavigate(path);
-        }}
-      />{/if}
+    <PhotoAlbumPending
+      {albums}
+      onnavigate={(path) => {
+        modal = undefined;
+        onnavigate(path);
+      }}
+    />
     <div class="modal-actions">
       <Button disabled={albums.busy} onclick={() => (modal = undefined)}>Cancel</Button><Button
-        tone={modal === "delete" ? "danger" : "info"}
-        disabled={albums.busy ||
-          (modal === "duplicate" && (!!albums.unconfirmed || !duplicateName.trim()))}
-        onclick={() => void confirm()}
-        >{modal === "delete" ? "Delete album" : "Duplicate album"}</Button
+        tone="info"
+        disabled={albums.busy || !!albums.unconfirmed || !duplicateName.trim()}
+        onclick={() => void confirm()}>Duplicate album</Button
       >
     </div>
   </Modal>
@@ -1893,40 +1899,27 @@
   />
 {/if}
 
-{#if trashOpen}
-  <Modal
-    title="Move selected photos to trash?"
-    tone="danger"
-    ariaLabel="Move selected photos to trash"
-    onclose={() => {
-      if (!photos.trashing) trashOpen = false;
-    }}
-    closeOnOverlayClick={!photos.trashing}
-  >
-    <p>
-      Move {selectionCount} selected photo{selectionCount === 1 ? "" : "s"} and every RAW, image, video,
-      and sidecar member to recoverable trash. Stored files and album membership stay intact.
-    </p>
-    {#if outsideSelection}<p>
-        {outsideSelection} selected photo{outsideSelection === 1 ? " is" : "s are"} outside this view.
-      </p>{/if}
-    {#if photos.trashError}<p role="alert">
-        {photos.trashError} Failed photos remain selected for retry.
-      </p>{/if}
-    {#snippet footer()}
-      <Button disabled={photos.trashing} onclick={() => (trashOpen = false)}>Keep in Docbank</Button
-      >
-      <Button
-        tone="danger"
-        disabled={photos.trashing || selectionCount === 0}
-        onclick={async () => {
-          const source = photos;
-          if (await source.trashSelected(preserve, () => ontrashed?.(source))) trashOpen = false;
-        }}>{photos.trashing ? "Moving…" : "Move to trash"}</Button
-      >
-    {/snippet}
-  </Modal>
-{/if}
+<ConfirmDialog
+  open={trashOpen}
+  title="Move selected photos to trash?"
+  message={`Move ${selectionCount} selected photo${selectionCount === 1 ? "" : "s"} and every RAW, image, video, and sidecar member to recoverable trash. Stored files and album membership stay intact.`}
+  hint={outsideSelection
+    ? `${outsideSelection} selected photo${outsideSelection === 1 ? " is" : "s are"} outside this view.`
+    : undefined}
+  error={photos.trashError
+    ? `${photos.trashError} Failed photos remain selected for retry.`
+    : undefined}
+  confirmLabel="Move to trash"
+  cancelLabel="Keep in Docbank"
+  busyLabel="Moving…"
+  busy={photos.trashing}
+  confirmDisabled={selectionCount === 0}
+  onconfirm={async () => {
+    const source = photos;
+    if (await source.trashSelected(preserve, () => ontrashed?.(source))) trashOpen = false;
+  }}
+  oncancel={() => (trashOpen = false)}
+/>
 
 <style>
   /* The hint and its link sit where the description would, in its muted style. */

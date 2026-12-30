@@ -333,22 +333,22 @@ it("keeps failed confirmation visible and closes after cancellation or success",
   const ontrashed = vi.fn();
   render(PhotosWorkspace, { photos, cache, ontrashed, photoID: "", onphotochange: vi.fn() });
   await fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
-  const dialog = screen.getByRole("dialog", { name: "Move selected photos to trash" });
+  const dialog = screen.getByRole("dialog", { name: "Move selected photos to trash?" });
   expect(within(dialog).getByText(/^Move 2 selected photos and/)).toBeTruthy();
   await fireEvent.click(within(dialog).getByRole("button", { name: "Move to trash" }));
   await within(dialog).findByText(/Photo changed/);
   expect(ontrashed).toHaveBeenCalledWith(photos);
   await fireEvent.click(await within(dialog).findByRole("button", { name: "Keep in Docbank" }));
-  expect(screen.queryByRole("dialog", { name: "Move selected photos to trash" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Move selected photos to trash?" })).toBeNull();
   await fireEvent.click(await screen.findByRole("button", { name: "Select Photo 3.jpg" }));
   // The reloaded list shows before the failed move finishes; a new move waits for that.
   await waitFor(() => expect(photos.trashing).toBe(false));
   await fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
-  const single = screen.getByRole("dialog", { name: "Move selected photos to trash" });
+  const single = screen.getByRole("dialog", { name: "Move selected photos to trash?" });
   expect(within(single).getByText(/^Move 1 selected photo and/)).toBeTruthy();
   await fireEvent.click(within(single).getByRole("button", { name: "Move to trash" }));
   await waitFor(() =>
-    expect(screen.queryByRole("dialog", { name: "Move selected photos to trash" })).toBeNull(),
+    expect(screen.queryByRole("dialog", { name: "Move selected photos to trash?" })).toBeNull(),
   );
   expect(ontrashed).toHaveBeenCalledTimes(2);
 });
@@ -2287,7 +2287,7 @@ it("discloses offscreen selection and replaces it with the visible photos", asyn
   await tick();
   await screen.findByText("1 outside this view");
   await fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
-  const dialog = screen.getByRole("dialog", { name: "Move selected photos to trash" });
+  const dialog = screen.getByRole("dialog", { name: "Move selected photos to trash?" });
   expect(within(dialog).getByText("1 selected photo is outside this view.")).toBeTruthy();
   await fireEvent.click(within(dialog).getByRole("button", { name: "Keep in Docbank" }));
   const select = screen.getByRole("button", { name: "Select visible photos" });
