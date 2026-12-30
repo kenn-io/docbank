@@ -693,8 +693,7 @@
                       </span>
                     </span>
                     <span class="tool-muted">
-                      {item.pages}
-                      {item.pages === 1 ? "page" : "pages"}
+                      {`${item.pages} ${item.pages === 1 ? "page" : "pages"}`}
                     </span>
                     <span>
                       {item.receipt || item.package?.direction === "produced"
