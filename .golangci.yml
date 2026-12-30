@@ -109,6 +109,10 @@ linters:
   #     contextcheck (flags those lifetimes and every closure passed to a gate)
 
   settings:
+    gomoddirectives:
+      replace-allow-list:
+        - github.com/mattn/go-sqlite3
+
     nolintlint:
       require-specific: true
 
