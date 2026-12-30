@@ -170,6 +170,7 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `POST /people/by-id/{person_id}/merge` · `POST /people/by-id/{person_id}/split` | merge or split person authority under revision and operation fences | Implemented |
 | `POST /versions/{version_id}/download-ticket` | issue a two-minute single-use original download capability for an exact vault, live file node, retained version, hash and size | Implemented |
 | `GET /versions/{version_id}` · `GET /versions/{version_id}/content` | inspect or stream one immutable version by stable UUID | Implemented |
+| `PUT /versions/{version_id}/text` | supply or replace [searchable PDF or image text](../usage/document-processing.md#supply-text-for-a-scan-or-photo) with JSON `{provider, text}` (4 MiB body limit); returns `version_id` and `attachment_id`, 404 for an unknown version, or 422 for invalid input | Implemented |
 | `GET /versions/{version_id}/zip-entries` | page through the ZIP directory for a retained version | Implemented |
 | `GET /versions/{version_id}/zip-entries/content?path=…` | stream and verify one ZIP entry | Implemented |
 | `GET /versions/{version_id}/dates` · `GET /versions/{version_id}/people` | read version dates or people with safe or full disclosure | Implemented |
@@ -195,7 +196,8 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `GET /search/highlights` | return bounded literal highlight terms for a plain-words query using the live search analyzer | Implemented |
 | `GET\|POST\|DELETE /miss-log` · `PUT /miss-log/{id}/label` · `DELETE /miss-log/{id}` | record, list (`Cache-Control: no-store`), label, delete, or purge private empty-search receipts; browser sessions can only `POST /miss-log` (capped at 64 KiB) | Implemented |
 | `GET /processing/profiles` · `POST /processing/plans` | list executable profiles / preview one source version and its provider disclosures | Implemented |
-| `GET /processing/local/status` · `POST /processing/local/lanes` | read search-by-meaning status (`on`, `off`, `awaiting_restart`, `starting`, `failed`, `unreadable`, plus `provider`, `server`, `reason`, `restart_required`, and optional `photo_setup`: `models_starting`, `models_downloading`, or `provider_unavailable`) / report which text and media embedding lanes local setup would move or keep without changing the vault | Implemented |
+| `POST /processing/local/enabled` | turn search by meaning on or off with `{"enabled": true}` or `{"enabled": false}`, keeping the index and any saved provider without granting consent; returns `restart_required: true`, and the change applies at the next restart | Implemented |
+| `GET /processing/local/status` · `POST /processing/local/lanes` | read search-by-meaning status (`on`, `off`, `awaiting_restart`, `starting`, `failed`, `unreadable`, plus `provider`, `server`, `reason` (`consent_withdrawn` or `turned_off`), `restart_required`, and optional `photo_setup`: `models_starting`, `models_downloading`, or `provider_unavailable`) / report which text and media embedding lanes local setup would move or keep without changing the vault | Implemented |
 | `POST /processing/image-reader/plans` · `POST /processing/image-reader/setup` | preview or grant consent for an app-managed image reader for photo descriptions | Implemented |
 | `POST /processing/image-reader/pdf/plans` · `POST /processing/image-reader/pdf/setup` | preview or grant separate vault-wide consent to read scanned PDF pages (first 20 pages) with the active image reader | Implemented |
 | `POST /processing/jobs` · `GET /processing/jobs/{id}` | run a reviewed plan with streamed job identity / read aggregate status | Implemented |
@@ -228,7 +230,7 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `GET /storage` · `POST /storage/pack` · `POST /storage/repack` | inspect usage / pack loose blobs / compact sparse packs | Implemented |
 | `GET /jobs` | inspect daemon-owned background tasks and terminal failures; a `running` job with `busy: false` is waiting for work or its next run (`checking: true` while a watcher waits to open and scan its folder), and clients show it as idle or checking | Implemented |
 | `GET /watches` | inspect effective watched-inbox configuration and runner state | Implemented |
-| `GET\|PUT /settings` · `POST /settings/restart` · `GET\|POST\|PUT\|DELETE /settings/watches` | read or update machine-local settings (backup folder, date-search time zone, photo map provider), restart Docbank after settings changes (an optional `{"open_window": false}` body restarts without opening a browser window; a missing body or field opens one), or manage saved watched folders (backup folder, map provider, watched folders, and restart are loopback-only). `map_provider` is `off`, `geoapify`, `usgs`, or `custom` for a hand-written `[web.map_tiles]`; `PUT` accepts `off`, `geoapify` with `map_key`, or `usgs`. The key and tile address are never returned, and `map_restart_required` reports a saved map that differs from the running one | Implemented |
+| `GET\|PUT /settings` · `POST /settings/restart` · `GET\|POST\|PUT\|DELETE /settings/watches` | read or update machine-local settings (backup folder, date-search time zone, photo map provider), restart Docbank after settings changes (returns `202` with `open_window`, which says whether a browser window will open; `{"open_window": false}` in the request prevents one, and a client on another computer never gets one; with `{"when_idle": true}`, a queued or running export or load-file import returns `409` `work_running` instead), or manage saved watched folders (backup folder, map provider, and watched folders are loopback-only; any authenticated client can restart to apply pending map, folder, or search by meaning changes). `map_provider` is `off`, `geoapify`, `usgs`, or `custom` for a hand-written `[web.map_tiles]`; `PUT` accepts `off`, `geoapify` with `map_key`, or `usgs`. The key and tile address are never returned, and `map_restart_required` reports a saved map that differs from the running one | Implemented |
 | `GET /providers` · `GET /providers/{name}/vaults` · `POST /providers/{name}/vaults/{vault_id}/cancel-upload` | list configured hosted vault providers, discover vaults on demand, or cancel a pending upload-widening approval | Implemented |
 | `GET\|PUT /backup/schedule` | inspect or override the scheduled interval and retention | Implemented |
 | `POST /backup/init` · `POST /backup/claim` · `POST /backup/snapshots` · `POST /backup/snapshots/stream` · `GET /backup/snapshots` | initialize or claim a repository / create with JSON or streamed progress / list snapshots | Implemented |
@@ -327,6 +329,8 @@ the request must come from a loopback peer; other clients get `403`
 check with `401` or `403`, setup returns `422` (`embedding_access_refused`). The
 server may require a different key, or may not allow requests from the daemon
 host. An unavailable server returns `503` (`embedding_runtime_unavailable`).
+Setup returns the same code, with the cause, when the built-in model can't be
+downloaded or started.
 
 `GET /processing/profiles` returns an array of executable profiles with `name`,
 `fingerprint`, `rendition`, and `embedding_bindings`. An empty array means no
@@ -366,6 +370,13 @@ external sites or read linked files. Send `allow_office_external_references: tru
 request only for that run. A background worker verifies the approved
 inspection against the queued job's checksum. Later runs still require their
 own approval. Provider consent alone leaves this check in place.
+
+If Docbank can't tell whether the provider accepted an earlier upload and has
+no saved provider task, set `retry_unknown_outcome` to `true` only when a person
+asks to upload again. The provider may process the file twice. This field
+doesn't grant consent, and `consent` alone never retries the upload.
+Without `retry_unknown_outcome`, or if a provider task was saved, the start
+fails with `rendition_operator_required`.
 
 For locked PDFs, the built-in PDF text extractor, Docling, and Mistral start a job that ends `failed` with `failure_code=pdf_password_required` when no configured password opens the PDF. A start request may include `pdf_password` for that run; an incorrect password returns 422 `pdf_password_incorrect` before consent or a job is created. With a conversion worker profile, a job ends `failed` with `failure_code=provider_task_failed` when the worker accepted the file and then reported a retryable failure. The worker keeps the input, and starting the plan again resubmits it under the same request key; see [Recover a failed conversion](../usage/conversion-worker.md#recover-a-failed-conversion).
 If the daemon refuses the configured password file, planning or starting
@@ -1528,6 +1539,8 @@ The running daemon leaves `POST /api/daemon/shutdown` out of the OpenAPI
 document it serves, though the committed `internal/api/openapi.yaml` includes
 it (operation `shutdownDaemon`). It backs `docbank daemon stop` and is not
 auth-exempt: it requires both the API key and its own shutdown token.
+With `?restart=true`, a daemon that advertises in-place restart in its runtime
+record reopens the vault after shutdown. Without it, the daemon exits.
 `POST /api/daemon/web-session` exchanges that master authority for a random
 daemon-lifetime browser token, an independent upload-proof secret, and the
 fresh loopback origin dedicated to that daemon lifetime.
@@ -1580,9 +1593,12 @@ recoverable-trash, folder-upload directory creation (`POST /api/v1/nodes`,
 directories only), storage, job, configured-backup, verified-download,
 map-tile, and usage-event workflows. They are not general API credentials.
 Browser file bytes travel over the hidden `/api/daemon/web-upload` WebSocket
-instead: the page verifies a challenge proof over the upload secret before
-sending bytes, binds the socket to one session, and verifies a fresh proof when
-replacing it. On an unconfirmed file retry, the daemon checks for an existing
+instead. A browser session can have several sockets. Each socket belongs to
+one session, and the page verifies a fresh challenge proof over the upload
+secret on each connection before sending bytes, including on reconnect.
+While a backup blocks an upload, the daemon sends `waiting` with the request ID
+every 20 seconds to renew the browser’s 60-second response deadline.
+On an unconfirmed file retry, the daemon checks for an existing
 matching upload before receiving bytes. During stored-content verification,
 `verification_progress` messages carry the request ID and the increasing
 `verified_size` read from storage, and each message renews the browser's
@@ -1973,7 +1989,7 @@ people and 40,000 photos, and 50,000 people, 10,000 mail contacts, and
 The assertion index occupies 201.8 MiB on the mail-heavy fixture, and an
 existing vault builds it once on its first open after upgrade. To measure the
 standard cases, run
-`CGO_ENABLED=1 go test -tags fts5 ./internal/store -run '^$' -bench 'BenchmarkPeopleRecentAtVaultScale/(3000|50000)' -benchtime=3x -count=1`.
+`CGO_ENABLED=1 go test -tags fts5 ./internal/peoplestore -run '^$' -bench 'BenchmarkPeopleRecentAtVaultScale/(3000|50000)' -benchtime=3x -count=1`.
 
 Browser rename and merge apply the same visibility rule to the canonical person
 inside the write transaction. A person the browser cannot list, such as a

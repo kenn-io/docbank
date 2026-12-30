@@ -766,7 +766,7 @@ after Docbank starts; requests fail until a valid token is available.
 The endpoint is the app's forwarder on this computer: `http` on `localhost`, in
 `127.0.0.0/8`, or `::1`. The variable holds the app's own access, never the
 provider's key. Docbank leaves the reader out, and logs why, when the environment
-credential is unavailable, a vision rendition profile exists, or a profile or credential
+credential is unavailable, a photo description profile exists, or a profile or credential
 binding named `docbank-image-reader` exists in `config.toml`. Settings, Photo
 descriptions shows the reader and asks once before photos go to it. Consent
 requires the same endpoint, so changing it, including its port, asks for consent
@@ -774,7 +774,7 @@ again. The managing app should keep the forwarder's port fixed across restarts.
 
 Settings also offers Scanned PDFs when an image reader is available. Its consent
 is separate from photo descriptions and includes existing PDFs in the vault.
-Changing the image reader reprocesses every PDF.
+Changing the scan reader asks for consent again and reprocesses every PDF.
 Docbank sends pages with fewer than 20 readable characters or any image among the first 20 pages as images.
 
 A consented explicit build under another provider fingerprint can refresh
@@ -782,6 +782,123 @@ rotation even when the photo already has a description. Pending and accepted
 caption and tag decisions stay settled. After a dismissal, an explicit build
 with a different provider fingerprint can offer replacement text along with the
 new rotation answer.
+
+### Read scanned PDFs with GLM-OCR
+
+Run GLM-OCR locally to keep PDF pages on this computer. You can keep using
+another model for photos, including one supplied by an app that manages Docbank.
+Settings uses the first GLM-OCR PDF processing profile by name with a runtime
+and no embeddings or reranking. Otherwise, Docbank uses the photo reader.
+
+Set `DOCBANK_SCAN_KEY` in the Docbank daemon's
+environment and use the same secret for the server. Save both settings where
+each service can read its key after a restart, including when another app
+starts Docbank.
+
+#### Run Kennembed
+
+Download [Kennembed](https://github.com/kenn-io/kennembed/releases) and set
+`KENNEMBED_API_KEY` in its environment. Without a GPU, give Kennembed four
+CPU cores: create `~/.kenn/embeddings` if needed, write `4` to
+`~/.kenn/embeddings/cpu-cores`, and restart Kennembed if it's running.
+Kennembed reads this shared file even with a separate `--data-dir`.
+
+Give the server its own data directory and a fixed loopback port. Download
+the model first because the 1.4 GB download can outlast the ten-minute
+timeout for one page.
+
+```sh
+kennembed --data-dir "$HOME/.local/share/scan-reader" --resolve-model ggml-org/GLM-OCR-GGUF:Q8_0
+kennembed --data-dir "$HOME/.local/share/scan-reader" --listen 127.0.0.1:18999
+```
+
+At typical page speeds, a 20-page scan takes about 38 minutes on four CPU
+cores, four minutes on an Apple M4, or one minute on an RTX 5050. Dense pages
+can take longer. Docbank renders pages at up to 2,048 pixels on the long
+edge. That doubles a 60 dpi scan up to tabloid size, but larger pages may
+get less than double the resolution.
+
+#### Configure Docbank
+
+Wait for the server to load the model and leave it running.
+In another terminal, compute the two fingerprints for the profile below.
+
+```sh
+docbank processing vision-fingerprints --task compatible-vision.pdf-pages-v1 --model ggml-org/GLM-OCR-GGUF:Q8_0 --trust-boundary operator_network --endpoint http://127.0.0.1:18999 --deployment-fingerprint aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+```
+
+Add this example to `config.toml`, replacing the two placeholder lines with the
+command's output. If you rename the model, keep `glm-ocr` in the part after
+the last slash.
+
+If you previously configured GLM-OCR for PDF pages, Docbank recognizes the
+old fingerprint pair at startup without editing your file. Update both values
+with the command above and turn on **Scanned PDFs** again to let the new
+reader revisit scans that failed or returned only some pages.
+
+```toml
+[credential_bindings.scans]
+environment_variable = "DOCBANK_SCAN_KEY"
+
+[rendition_profiles.scans]
+adapter_contract = "docbank-compatible-pdf-pages/v1"
+model = "ggml-org/GLM-OCR-GGUF:Q8_0"
+descriptor_id = "compatible-vision.pdf-pages-v1"
+descriptor_fingerprint = "<descriptor_fingerprint>"
+disclosure_fingerprint = "<disclosure_fingerprint>"
+deployment_fingerprint = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+authorization_fingerprint = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+upload_options_fingerprint = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+credential_binding = "credential:scans"
+trust_boundary = "operator_network"
+disclose_filename = false
+requested_artifacts = ["structured_evidence"]
+max_document_bytes = 524288000
+max_response_bytes = 1048576
+max_units = 5000
+
+[rendition_profiles.scans.runtime]
+endpoint = "http://127.0.0.1:18999"
+request_timeout = "10m"
+allowed_cidrs = ["127.0.0.0/8"]
+proxy_mode = "disabled"
+connect_timeout = "10s"
+keep_alive = "30s"
+tls_handshake_timeout = "10s"
+
+[retrieval_profiles.scans]
+lexical_limit = 40
+vector_limit = 60
+
+[processing_profiles.scans]
+rendition = "scans"
+retrieval = "scans"
+trust_boundary = "operator_network"
+attachment_policy_fingerprint = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+completeness_fingerprint = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+consent_fingerprint = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+lexical_segmenter_fingerprint = "1111111111111111111111111111111111111111111111111111111111111111"
+normalizer_fingerprint = "2222222222222222222222222222222222222222222222222222222222222222"
+sanitizer_fingerprint = "3333333333333333333333333333333333333333333333333333333333333333"
+max_document_chars = 524288
+max_segment_runes = 2000
+max_unit_runes = 100000
+retain_provider_markdown = false
+retain_sanitized_markdown = true
+retain_typed_artifacts = false
+```
+
+Turning on **Scanned PDFs** sends eligible pages from every PDF in the vault
+to this reader. Running `processing build --consent` for a single file with
+this GLM-OCR profile doesn't turn on automatic scanning.
+New scans can wait behind PDFs already queued, including existing documents
+with images such as letterheads.
+
+On blank or picture-only pages, GLM-OCR may return text that isn't on the page,
+such as a remark about the image. Docbank stores that text as the page's
+searchable text, so the page can appear in unrelated searches.
+
+Run `docbank daemon restart`, then turn on **Scanned PDFs** in Settings if needed.
 
 ### Image and meme understanding
 
@@ -957,7 +1074,9 @@ channels needs more.
 [OCR](usage/document-processing.md#ocr) lists the other image limits.
 
 Set `max_units` to cap the PDF pages, presentation slides, or workbook sheets
-found during local inspection. DOCX and ODT text can reflow when rendered.
+found during local inspection. Files embedded in an Office document, such as a
+chart's workbook, don't add to its count; each must fit the limit on its own.
+DOCX and ODT text can reflow when rendered.
 For these files, the daemon limits expanded bytes with `max_document_bytes`
 and counts XML text characters against the processing profile's
 `max_document_chars`. This count includes headers and footers, even when
@@ -1748,6 +1867,12 @@ provider disclosures, downloads any missing server and model files, and needs
 no confirmation. It starts the shared server, grants consent, saves the
 approved profile and server in version 1 of `local-text.json` beside the
 vault's `config.toml`, and restarts the daemon, leaving your TOML intact.
+
+[Turning off search by meaning](usage/document-processing.md#turn-off-search-by-meaning)
+sets `"off": true` in `local-text.json` and keeps the saved provider there. It
+also turns off providers set in `config.toml` without editing that file. Turning
+search back on removes `off`, and deletes `local-text.json` if it names no
+provider.
 
 If you already have an indexed compatible Nomic profile, setup moves it to
 Kit's shared per-user server with its extractor, chunks, and vectors; otherwise

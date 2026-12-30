@@ -10,7 +10,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 // OriginalDownloadSelection binds a capability to an exact live document selection.
@@ -39,7 +39,7 @@ type originalDownloadSelection struct {
 	VersionID string
 }
 
-func (s originalDownloadSelection) check(ctx context.Context, d Deps) (store.ContentVersionView, error) {
+func (s originalDownloadSelection) check(ctx context.Context, d Deps) (corestore.ContentVersionView, error) {
 	view, err := d.Store.ContentVersionViewByID(ctx, s.NodeID, s.VersionID)
 	if err != nil {
 		return view, FromStoreError(err)

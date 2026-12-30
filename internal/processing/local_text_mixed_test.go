@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestLocalTextMixedRecipeFinishesTerminalPreview(t *testing.T) {
@@ -33,14 +33,14 @@ func TestLocalTextMixedRecipeFinishesTerminalPreview(t *testing.T) {
 	_, err = fixture.catalog.PublishVisualPreviewGeneration(t.Context(), node.CurrentVersionID, canonical, nil)
 	require.NoError(t, err)
 	require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles["mixed"], nil))
-	item := store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}
+	item := processingstore.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}
 	require.NoError(t, setup.process(t.Context(), item))
 	jobs := mustEmbeddingJobs(t, fixture.catalog, node.CurrentVersionID, service.profiles["mixed"].record.Fingerprint)
 	require.Len(t, jobs, 1)
 	require.Equal(t, "completed", jobs[0].State)
 	require.Equal(t, "chunk", jobs[0].BindingID)
 	items := mustTargets(t, setup, 50)
-	require.NotContains(t, items, store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name})
+	require.NotContains(t, items, processingstore.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name})
 }
 
 type localTextImageRenderer struct{ *workerProvider }
@@ -92,7 +92,7 @@ func TestLocalTextSkipsIneligiblePhotoDescription(t *testing.T) {
 	setup := &LocalTextSetup{Service: service, Selected: "vision"}
 	require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles["vision"], nil))
 	node := storeFile(t, f.catalog, f.blobs, "document.pdf", mediatest.PDF(), "application/pdf")
-	item := store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}
+	item := processingstore.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}
 	require.Equal(t, document.RenditionInputDerivedUpload, profileRenditionInput(service.profiles["vision"]))
 	plan := mustPlan(t, service, Selector{Profile: "vision", NodeID: node.ID, ContentVersionID: node.CurrentVersionID})
 	require.NotEmpty(t, plan.RenditionIneligibleReason)

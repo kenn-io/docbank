@@ -15,14 +15,15 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/kit/packstore"
 )
-
-// BlobInfo identifies a recorded blob.
-type BlobInfo struct {
-	Hash string
-	Size int64
-}
 
 // GCLooseRetirement is durable retry authority for one loose physical object
 // whose logical blob membership has already been removed.
@@ -57,49 +58,6 @@ type EmbeddingSetGC struct {
 	GenerationBlobHash string
 }
 
-// CurrentRenditionRootKind identifies the producer retaining an exact current
-// rendition build or lexical generation.
-type CurrentRenditionRootKind string
-
-const (
-	RenditionRootAttachment  CurrentRenditionRootKind = "attachment"
-	RenditionRootHead        CurrentRenditionRootKind = "head"
-	RenditionRootRetention   CurrentRenditionRootKind = "retention"
-	RenditionRootAudit       CurrentRenditionRootKind = "audit"
-	RenditionRootJob         CurrentRenditionRootKind = "job"
-	RenditionRootReaderLease CurrentRenditionRootKind = "reader_lease"
-	RenditionRootWorkerLease CurrentRenditionRootKind = "worker_lease"
-	RenditionRootBackupPin   CurrentRenditionRootKind = "backup_pin"
-)
-
-// CurrentRenditionTargetKind distinguishes immutable catalog builds from
-// rebuildable lexical projection generations.
-type CurrentRenditionTargetKind string
-
-const (
-	RenditionRootBuild               CurrentRenditionTargetKind = "rendition_build"
-	RenditionRootLexicalGeneration   CurrentRenditionTargetKind = "lexical_generation"
-	RenditionRootEmbeddingSet        CurrentRenditionTargetKind = "embedding_set"
-	RenditionRootEmbeddingGeneration CurrentRenditionTargetKind = "embedding_input_generation"
-	RenditionRootEmbeddingVectorSet  CurrentRenditionTargetKind = "embedding_vector_set"
-	RenditionRootEmbeddingPayload    CurrentRenditionTargetKind = "embedding_payload"
-)
-
-// CurrentRenditionRoot is one fenced exact-root grant. Reader and worker
-// leases require ExpiresAt; every other root remains until explicit release.
-type CurrentRenditionRoot struct {
-	ID           string
-	Kind         CurrentRenditionRootKind
-	TargetKind   CurrentRenditionTargetKind
-	TargetID     string
-	FencingToken int64
-	RecordedAt   string
-	ExpiresAt    string
-}
-
-// ErrCurrentRenditionRootFenced reports a stale create, renewal, or release.
-var ErrCurrentRenditionRootFenced = errors.New("current rendition root is fenced")
-
 // DerivativeGCPlan is a deterministic inventory of unreachable rendition
 // builds and lexical generations. Planning never mutates live authority.
 type DerivativeGCPlan struct {
@@ -109,78 +67,25 @@ type DerivativeGCPlan struct {
 	ExpiredRootIDs     []string
 }
 
-// PurgeRequest selects live rendition attachments or exact builds. All is an
-// explicit vault-wide derivative purge; an empty request performs only
-// ordinary unreachable derivative collection.
-type PurgeRequest struct {
-	ContentVersionIDs []string
-	AttachmentIDs     []string
-	BuildIDs          []string
-	All               bool
-	// Operator marks the collection that "vault gc --run" asks for. It leaves
-	// bytes that a running job has written but not yet published, leaves packs
-	// for a repack, and drops index data that a cached search still holds for a
-	// deleted document. Only an otherwise empty request uses it.
-	Operator bool
-}
-
-// IsGC distinguishes ordinary unreachable collection from an explicit purge.
-func (request PurgeRequest) IsGC() bool {
-	return !request.All && len(request.ContentVersionIDs)+len(request.AttachmentIDs)+len(request.BuildIDs) == 0
-}
-
-// PurgeReport is the complete live-vault mutation receipt. Physical derivative
-// blobs remain cataloged for the ordinary location-aware GC pass named by
-// PhysicalDerivativeBlobsPendingGC. Immutable backup repositories are outside
-// this mutation boundary and are never rewritten.
-type PurgeReport struct {
-	RemovedEmailHeads                int
-	RemovedEmailAttachments          int
-	RemovedEmailGenerations          int
-	RemovedEmailPartArtifacts        int
-	RemovedHeads                     int
-	RemovedAttachments               int
-	RemovedBuilds                    int
-	RemovedArtifacts                 int
-	RemovedUnits                     int
-	RemovedLexicalSegments           int
-	RemovedLexicalGenerations        int
-	RemovedLexicalRows               int
-	RemovedLegacyCacheRows           int
-	RemovedEmbeddingHeads            int
-	RemovedEmbeddingSets             int
-	RemovedEmbeddingInputGenerations int
-	RemovedEmbeddingVectorSets       int
-	ExpiredRootsRemoved              int
-	RetainedBuildIDs                 []string
-	RetainedLexicalGenerations       []string
-	PhysicalDerivativeBlobsPendingGC []string
-	ImmutableBackupCopiesUntouched   bool
-}
-
-type purgeAttachment struct {
-	id, contentVersionID, buildID, profileFingerprint, providerOperationID string
-}
-
 // expireSelectedDerivativeRootsTx preserves unrelated lease state during a purge.
-func (s *Store) expireSelectedDerivativeRootsTx(ctx context.Context, tx *sql.Tx, kind CurrentRenditionTargetKind, ids []string, at string) (int, error) {
-	d := metadataJSONDialect{postgres: s.postgresSchema != ""}
+func (s *Store) expireSelectedDerivativeRootsTx(ctx context.Context, tx *sql.Tx, kind processingstore.CurrentRenditionTargetKind, ids []string, at string) (int, error) {
+	d := corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}
 	encoded, err := json.Marshal(ids)
 	if err != nil {
 		return 0, err
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE current_rendition_roots SET active=0,released_at=$1
-		WHERE target_kind=$2 AND target_id IN (SELECT value FROM `+d.arrayValues("$3")+`)
+		WHERE target_kind=$2 AND target_id IN (SELECT value FROM `+d.ArrayValues("$3")+`)
 		AND active=1 AND expires_at IS NOT NULL AND expires_at<=$4`, at, kind, string(encoded), at)
 	if err != nil {
 		return 0, fmt.Errorf("expiring selected derivative roots: %w", err)
 	}
-	return rowsAffectedInt(result)
+	return processingstore.RowsAffectedInt(result)
 }
 
 func renditionAttachmentsForPurgeTx(
 	ctx context.Context, tx *sql.Tx,
-) (_ []purgeAttachment, retErr error) {
+) (_ []processingstore.PurgeAttachment, retErr error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT a.attachment_id,a.content_version_id,a.build_id,a.profile_fingerprint,b.provider_operation_id
 		FROM rendition_attachments a
@@ -194,11 +99,11 @@ func renditionAttachmentsForPurgeTx(
 			retErr = errors.Join(retErr, fmt.Errorf("closing rendition attachment selection: %w", err))
 		}
 	}()
-	var attachments []purgeAttachment
+	var attachments []processingstore.PurgeAttachment
 	for rows.Next() {
-		var attachment purgeAttachment
-		if err := rows.Scan(&attachment.id, &attachment.contentVersionID,
-			&attachment.buildID, &attachment.profileFingerprint, &attachment.providerOperationID); err != nil {
+		var attachment processingstore.PurgeAttachment
+		if err := rows.Scan(&attachment.ID, &attachment.ContentVersionID,
+			&attachment.BuildID, &attachment.ProfileFingerprint, &attachment.ProviderOperationID); err != nil {
 			return nil, fmt.Errorf("scanning rendition attachment for purge: %w", err)
 		}
 		attachments = append(attachments, attachment)
@@ -212,94 +117,71 @@ func renditionAttachmentsForPurgeTx(
 func renditionBuildIDsForPurgeTx(
 	ctx context.Context, tx *sql.Tx,
 ) ([]string, error) {
-	return stringColumnTx(ctx, tx, "rendition builds for purge",
+	return processingstore.StringColumnTx(ctx, tx, "rendition builds for purge",
 		`SELECT build_id FROM rendition_builds ORDER BY build_id`)
-}
-
-func stringColumnTx(
-	ctx context.Context, tx *sql.Tx, subject, query string, args ...any,
-) (_ []string, retErr error) {
-	rows, err := tx.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("querying %s: %w", subject, err)
-	}
-	defer func() {
-		if err := rows.Close(); err != nil {
-			retErr = errors.Join(retErr, fmt.Errorf("closing %s: %w", subject, err))
-		}
-	}()
-	var values []string
-	for rows.Next() {
-		var value string
-		if err := rows.Scan(&value); err != nil {
-			return nil, fmt.Errorf("scanning %s: %w", subject, err)
-		}
-		values = append(values, value)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("querying %s: %w", subject, err)
-	}
-	return values, nil
 }
 
 // PurgeDerivatives revokes selected live attachment authority and atomically
 // collects selected manifests no exact root still needs. Only an empty request
 // also collects unrelated abandoned work and retries earlier physical cleanup.
 func (s *Store) PurgeDerivatives(
-	ctx context.Context, request PurgeRequest,
-) (PurgeReport, error) {
-	d := metadataJSONDialect{postgres: s.postgresSchema != ""}
+	ctx context.Context, request processingstore.PurgeRequest,
+) (peoplestore.PurgeReport, error) {
+	d := corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}
 	if err := validatePurgeRequest(request); err != nil {
-		return PurgeReport{}, err
+		return peoplestore.PurgeReport{}, err
 	}
-	report := PurgeReport{ImmutableBackupCopiesUntouched: true}
+	report := peoplestore.PurgeReport{ImmutableBackupCopiesUntouched: true}
 	collectGarbage := request.IsGC()
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		if err := checkExportPurgeRetained(ctx, tx, request); err != nil {
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		if err := productionstore.CheckExportPurgeRetained(ctx, tx, request); err != nil {
 			return err
 		}
-		auditActive, err := auditAuthorityActiveTx(ctx, tx)
+		auditActive, err := corestore.AuditAuthorityActiveTx(ctx, tx)
 		if err != nil {
 			return err
 		}
-		asOf := nowRFC3339()
+		asOf := corestore.NowRFC3339()
 		var result sql.Result
 		if collectGarbage {
+			if err := s.DeleteOrphanedAmbiguousJobsTx(ctx, tx, []string{}); err != nil {
+				return err
+			}
 			result, err = tx.ExecContext(ctx, `
 			UPDATE current_rendition_roots SET active=0,released_at=$1
 			WHERE active=1 AND expires_at IS NOT NULL AND expires_at<=$2`, asOf, asOf)
 			if err != nil {
 				return fmt.Errorf("removing expired current rendition roots: %w", err)
 			}
-			if report.ExpiredRootsRemoved, err = rowsAffectedInt(result); err != nil {
+			if report.ExpiredRootsRemoved, err = processingstore.RowsAffectedInt(result); err != nil {
 				return fmt.Errorf("counting expired current rendition roots: %w", err)
 			}
 		}
 
-		emailSuppressions, emailPayloads, emailVersions, err := purgeEmailCatalogTx(ctx, tx, request, asOf, &report)
+		emailSuppressions, emailPayloads, emailVersions, err := peoplestore.PurgeEmailCatalogTx(ctx, tx, request, asOf, &report)
 		if err != nil {
 			return err
 		}
-		if _, err := s.invalidateDocumentEventsForVersionsTx(ctx, tx, emailVersions); err != nil {
+		if _, err := s.InvalidateDocumentEventsForVersionsTx(ctx, tx, emailVersions); err != nil {
 			return err
 		}
-		versionSet := stringSet(request.ContentVersionIDs)
-		attachmentSet := stringSet(request.AttachmentIDs)
-		explicitBuilds := stringSet(request.BuildIDs)
-		requestedBuilds := stringSet(request.BuildIDs)
+		versionSet := photostore.StringSet(request.ContentVersionIDs)
+		attachmentSet := photostore.StringSet(request.AttachmentIDs)
+		explicitBuilds := photostore.StringSet(request.BuildIDs)
+		requestedBuilds := photostore.StringSet(request.BuildIDs)
 		rootedEmbeddingAttachments := make(map[string]struct{})
-		embeddingSuppressions, err := s.prepareEmbeddingPurgeTx(ctx, tx, request, asOf)
+		embeddingSuppressions, err := s.PrepareEmbeddingPurgeTx(ctx, tx, request, asOf)
 		if err != nil {
 			return err
 		}
-		embeddingPayloads, err := s.purgeEmbeddingCatalogTx(
+		embeddingPayloads, err := s.PurgeEmbeddingCatalogTx(
 			ctx, tx, versionSet, attachmentSet, explicitBuilds, request.All,
 			asOf, &report, rootedEmbeddingAttachments,
 		)
 		if err != nil {
 			return err
 		}
-		jobPurgeScopes, err := s.purgeRenditionJobWaitersTx(
+		jobPurgeScopes, err := s.PurgeRenditionJobWaitersTx(
 			ctx, tx, versionSet, attachmentSet, explicitBuilds, request.All, asOf)
 		if err != nil {
 			return err
@@ -308,14 +190,14 @@ func (s *Store) PurgeDerivatives(
 		if err != nil {
 			return err
 		}
-		var selected []purgeAttachment
+		var selected []processingstore.PurgeAttachment
 		for _, attachment := range attachments {
-			_, versionSelected := versionSet[attachment.contentVersionID]
-			_, attachmentSelected := attachmentSet[attachment.id]
-			_, buildSelected := explicitBuilds[attachment.buildID]
+			_, versionSelected := versionSet[attachment.ContentVersionID]
+			_, attachmentSelected := attachmentSet[attachment.ID]
+			_, buildSelected := explicitBuilds[attachment.BuildID]
 			if request.All || versionSelected || attachmentSelected || buildSelected {
 				selected = append(selected, attachment)
-				requestedBuilds[attachment.buildID] = struct{}{}
+				requestedBuilds[attachment.BuildID] = struct{}{}
 			}
 		}
 		if request.All {
@@ -332,10 +214,10 @@ func (s *Store) PurgeDerivatives(
 			if err != nil {
 				return err
 			}
-			ids, err := stringColumnTx(ctx, tx, "selected legacy rendition builds", `
+			ids, err := processingstore.StringColumnTx(ctx, tx, "selected legacy rendition builds", `
 				SELECT build_id FROM rendition_builds WHERE provider_operation_id=$1
 				AND source_sha256 IN (SELECT blob_hash FROM content_versions
-				WHERE version_id IN (SELECT value FROM `+d.arrayValues("$2")+`))`, legacyPlainTextProvider, string(versions))
+				WHERE version_id IN (SELECT value FROM `+d.ArrayValues("$2")+`))`, processingstore.LegacyPlainTextProvider, string(versions))
 			if err != nil {
 				return err
 			}
@@ -345,27 +227,27 @@ func (s *Store) PurgeDerivatives(
 		}
 
 		for _, attachment := range selected {
-			result, err := deleteRenditionHeadsTx(ctx, tx, s.postgresSchema != "", `attachment_id=$1`, attachment.id)
+			result, err := processingstore.DeleteRenditionHeadsTx(ctx, tx, s.PostgresSchema != "", `attachment_id=$1`, attachment.ID)
 			if err != nil {
-				return fmt.Errorf("removing rendition head for attachment %s: %w", attachment.id, err)
+				return fmt.Errorf("removing rendition head for attachment %s: %w", attachment.ID, err)
 			}
-			count, err := rowsAffectedInt(result)
+			count, err := processingstore.RowsAffectedInt(result)
 			if err != nil {
 				return err
 			}
 			report.RemovedHeads += count
-			if _, rooted := rootedEmbeddingAttachments[attachment.id]; rooted {
+			if _, rooted := rootedEmbeddingAttachments[attachment.ID]; rooted {
 				continue
 			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM email_body_results WHERE rendition_attachment_id=$1`, attachment.id); err != nil {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM email_body_results WHERE rendition_attachment_id=$1`, attachment.ID); err != nil {
 				return err
 			}
 			result, err = tx.ExecContext(ctx,
-				`DELETE FROM rendition_attachments WHERE attachment_id=$1`, attachment.id)
+				`DELETE FROM rendition_attachments WHERE attachment_id=$1`, attachment.ID)
 			if err != nil {
-				return fmt.Errorf("removing rendition attachment %s: %w", attachment.id, err)
+				return fmt.Errorf("removing rendition attachment %s: %w", attachment.ID, err)
 			}
-			count, err = rowsAffectedInt(result)
+			count, err = processingstore.RowsAffectedInt(result)
 			if err != nil {
 				return err
 			}
@@ -373,7 +255,7 @@ func (s *Store) PurgeDerivatives(
 		}
 
 		if !collectGarbage {
-			count, err := s.expireSelectedDerivativeRootsTx(ctx, tx, RenditionRootBuild, derivativeSortedKeys(requestedBuilds), asOf)
+			count, err := s.expireSelectedDerivativeRootsTx(ctx, tx, processingstore.RenditionRootBuild, processingstore.DerivativeSortedKeys(requestedBuilds), asOf)
 			if err != nil {
 				return err
 			}
@@ -419,23 +301,23 @@ func (s *Store) PurgeDerivatives(
 				logicallyPurgedBuilds[buildID] = struct{}{}
 			}
 		}
-		suppressionChanges, err := installDerivativePurgeSuppressionsTx(
+		suppressionChanges, err := processingstore.InstallDerivativePurgeSuppressionsTx(
 			ctx, tx, logicallyPurgedBuilds, selected, asOf)
 		if err != nil {
 			return err
 		}
-		jobSuppressionChanges, err := installDerivativePurgeSuppressionRecordsTx(
+		jobSuppressionChanges, err := processingstore.InstallDerivativePurgeSuppressionRecordsTx(
 			ctx, tx, jobPurgeScopes)
 		if err != nil {
 			return err
 		}
 		suppressionChanges = append(suppressionChanges, jobSuppressionChanges...)
-		emailChanges, err := installDerivativePurgeSuppressionRecordsTx(ctx, tx, emailSuppressions)
+		emailChanges, err := processingstore.InstallDerivativePurgeSuppressionRecordsTx(ctx, tx, emailSuppressions)
 		if err != nil {
 			return err
 		}
 		suppressionChanges = append(suppressionChanges, emailChanges...)
-		embeddingSuppressionChanges, err := installDerivativePurgeSuppressionRecordsTx(ctx, tx, embeddingSuppressions)
+		embeddingSuppressionChanges, err := processingstore.InstallDerivativePurgeSuppressionRecordsTx(ctx, tx, embeddingSuppressions)
 		if err != nil {
 			return err
 		}
@@ -445,8 +327,8 @@ func (s *Store) PurgeDerivatives(
 			legacyVersionSet[versionID] = struct{}{}
 		}
 		for _, attachment := range selected {
-			if attachment.providerOperationID == legacyPlainTextProvider {
-				legacyVersionSet[attachment.contentVersionID] = struct{}{}
+			if attachment.ProviderOperationID == processingstore.LegacyPlainTextProvider {
+				legacyVersionSet[attachment.ContentVersionID] = struct{}{}
 			}
 		}
 		legacyScopes, legacySources, err := legacyVersionPurgeScopesTx(
@@ -454,7 +336,7 @@ func (s *Store) PurgeDerivatives(
 		if err != nil {
 			return err
 		}
-		legacyChanges, err := installDerivativePurgeSuppressionRecordsTx(ctx, tx, legacyScopes)
+		legacyChanges, err := processingstore.InstallDerivativePurgeSuppressionRecordsTx(ctx, tx, legacyScopes)
 		if err != nil {
 			return err
 		}
@@ -470,7 +352,7 @@ func (s *Store) PurgeDerivatives(
 			).Scan(&sourceHash, &providerOperationID); err != nil {
 				return fmt.Errorf("reading logically purged build %s: %w", buildID, err)
 			}
-			if providerOperationID == legacyPlainTextProvider {
+			if providerOperationID == processingstore.LegacyPlainTextProvider {
 				purgedLegacySources[sourceHash] = struct{}{}
 			}
 		}
@@ -545,7 +427,7 @@ func (s *Store) PurgeDerivatives(
 			if !generation.headed || !generation.targetsExcluded {
 				continue
 			}
-			replacement, err := stageLexicalGenerationExcludingTx(ctx, tx, headExclusions, s.postgresSchema != "")
+			replacement, err := querystore.StageLexicalGenerationExcludingTx(ctx, tx, headExclusions, s.PostgresSchema != "")
 			if err != nil {
 				return fmt.Errorf("staging lexical purge replacement: %w", err)
 			}
@@ -568,17 +450,17 @@ func (s *Store) PurgeDerivatives(
 			generation.headed = false
 		}
 
-		pinned := s.beginLexicalCollection(tx, collectGarbage)
+		pinned := s.BeginLexicalCollection(tx, collectGarbage)
 		read := pinned
 		if request.Operator {
-			read = s.beginLexicalCollection(tx, false)
+			read = s.BeginLexicalCollection(tx, false)
 		}
 		for _, generation := range generations {
 			if !collectGarbage && !generation.targetsExcluded {
 				continue
 			}
 			if !collectGarbage {
-				count, err := s.expireSelectedDerivativeRootsTx(ctx, tx, RenditionRootLexicalGeneration, []string{generation.id}, asOf)
+				count, err := s.expireSelectedDerivativeRootsTx(ctx, tx, processingstore.RenditionRootLexicalGeneration, []string{generation.id}, asOf)
 				if err != nil {
 					return err
 				}
@@ -607,7 +489,7 @@ func (s *Store) PurgeDerivatives(
 			); err != nil {
 				return fmt.Errorf("removing lexical generation %s head: %w", generation.id, err)
 			}
-			removedRows, err := dropLexicalGenerationTx(ctx, tx, generation.id)
+			removedRows, err := querystore.DropLexicalGenerationTx(ctx, tx, generation.id)
 			if err != nil {
 				return err
 			}
@@ -645,7 +527,7 @@ func (s *Store) PurgeDerivatives(
 				return err
 			}
 		}
-		for _, buildID := range derivativeSortedKeys(candidateBuilds) {
+		for _, buildID := range processingstore.DerivativeSortedKeys(candidateBuilds) {
 			var sourceHash, providerOperationID string
 			if err := tx.QueryRowContext(ctx,
 				`SELECT source_sha256,provider_operation_id
@@ -653,10 +535,10 @@ func (s *Store) PurgeDerivatives(
 			).Scan(&sourceHash, &providerOperationID); err != nil {
 				return fmt.Errorf("reading rendition build %s source: %w", buildID, err)
 			}
-			if providerOperationID == legacyPlainTextProvider {
+			if providerOperationID == processingstore.LegacyPlainTextProvider {
 				purgedLegacySources[sourceHash] = struct{}{}
 			}
-			blobHashes, err := stringColumnTx(ctx, tx,
+			blobHashes, err := processingstore.StringColumnTx(ctx, tx,
 				"rendition build "+buildID+" artifact blobs",
 				`SELECT blob_hash FROM rendition_artifacts WHERE build_id=$1 ORDER BY blob_hash`, buildID)
 			if err != nil {
@@ -679,7 +561,7 @@ func (s *Store) PurgeDerivatives(
 				if err != nil {
 					return fmt.Errorf("removing rendition build %s manifest: %w", buildID, err)
 				}
-				count, err := rowsAffectedInt(result)
+				count, err := processingstore.RowsAffectedInt(result)
 				if err != nil {
 					return err
 				}
@@ -690,7 +572,7 @@ func (s *Store) PurgeDerivatives(
 			if err != nil {
 				return fmt.Errorf("removing rendition build %s: %w", buildID, err)
 			}
-			count, err := rowsAffectedInt(result)
+			count, err := processingstore.RowsAffectedInt(result)
 			if err != nil {
 				return err
 			}
@@ -698,14 +580,14 @@ func (s *Store) PurgeDerivatives(
 		}
 
 		for sourceHash := range purgedLegacySources {
-			suppressed, err := legacyTextExtractionSuppressedTx(ctx, tx, sourceHash)
+			suppressed, err := processingstore.LegacyTextExtractionSuppressedTx(ctx, tx, sourceHash)
 			if err != nil {
 				return fmt.Errorf("checking shared legacy purge scope for %s: %w", sourceHash, err)
 			}
 			if !suppressed {
 				continue
 			}
-			if s.postgresSchema == "" {
+			if s.PostgresSchema == "" {
 				if _, err := tx.ExecContext(ctx, `DELETE FROM content_index WHERE row_id IN (
 					SELECT rowid FROM extracted_text WHERE blob_hash=$1
 				)`, sourceHash); err != nil {
@@ -716,7 +598,7 @@ func (s *Store) PurgeDerivatives(
 			if err != nil {
 				return fmt.Errorf("removing legacy cache for %s: %w", sourceHash, err)
 			}
-			count, err := rowsAffectedInt(result)
+			count, err := processingstore.RowsAffectedInt(result)
 			if err != nil {
 				return err
 			}
@@ -731,7 +613,7 @@ func (s *Store) PurgeDerivatives(
 		for hash := range artifactBlobs {
 			var reachable bool
 			if err := tx.QueryRowContext(ctx, `WITH target(hash) AS (SELECT $1)
-				SELECT `+blobReferencedSQL("target.hash", blobRootReferences)+` FROM target`,
+				SELECT `+corestore.BlobReferencedSQL("target.hash", corestore.BlobRootReferences)+` FROM target`,
 				hash).Scan(&reachable); err != nil {
 				return fmt.Errorf("checking purged derivative blob %s reachability: %w", hash, err)
 			}
@@ -744,7 +626,7 @@ func (s *Store) PurgeDerivatives(
 		}
 		if collectGarbage {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM derivative_blob_purge_pending
-			WHERE `+blobReferencedSQL("derivative_blob_purge_pending.blob_hash", blobRootReferences),
+			WHERE `+corestore.BlobReferencedSQL("derivative_blob_purge_pending.blob_hash", corestore.BlobRootReferences),
 			); err != nil {
 				return fmt.Errorf("reconciling derivative blob purge targets: %w", err)
 			}
@@ -772,7 +654,7 @@ func (s *Store) PurgeDerivatives(
 			}
 		} else {
 			// Only the objects made unreachable by this purge belong in its receipt.
-			for _, hash := range derivativeSortedKeys(artifactBlobs) {
+			for _, hash := range processingstore.DerivativeSortedKeys(artifactBlobs) {
 				var pending bool
 				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM derivative_blob_purge_pending WHERE blob_hash=$1)`, hash).Scan(&pending); err != nil {
 					return err
@@ -788,7 +670,7 @@ func (s *Store) PurgeDerivatives(
 		sort.Strings(report.RetainedLexicalGenerations)
 
 		if auditActive && len(suppressionChanges) != 0 {
-			if err := s.persistAuditedGlobalMetadataChanges(
+			if err := s.PersistAuditedGlobalMetadataChanges(
 				ctx, tx, suppressionChanges); err != nil {
 				return err
 			}
@@ -796,7 +678,7 @@ func (s *Store) PurgeDerivatives(
 		return nil
 	})
 	if err != nil {
-		return PurgeReport{}, fmt.Errorf("purging derivatives: %w", err)
+		return peoplestore.PurgeReport{}, fmt.Errorf("purging derivatives: %w", err)
 	}
 	return report, nil
 }
@@ -807,7 +689,7 @@ func legacyVersionPurgeScopesTx(
 	if !all && len(versionSet) == 0 {
 		return nil, map[string]struct{}{}, nil
 	}
-	profile, err := legacyPlainTextProfile()
+	profile, err := processingstore.LegacyPlainTextProfile()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -815,7 +697,7 @@ func legacyVersionPurgeScopesTx(
 		SELECT v.version_id,v.blob_hash,e.extractor,e.extractor_version,e.status,e.text
 		FROM content_versions v
 		LEFT JOIN extracted_text e ON e.blob_hash=v.blob_hash AND e.extractor=$1
-		ORDER BY v.version_id`, legacyPlainTextExtractor)
+		ORDER BY v.version_id`, processingstore.LegacyPlainTextExtractor)
 	if err != nil {
 		return nil, nil, fmt.Errorf("reading legacy versions for derivative purge: %w", err)
 	}
@@ -837,14 +719,14 @@ func legacyVersionPurgeScopesTx(
 		}
 		buildID := legacyPendingPurgeFingerprint(blobHash, versionID, profile.Fingerprint)
 		if extractor.Valid && extractorVersion.Valid && status.Valid &&
-			extractorVersion.Int64 == legacyPlainTextExtractorVersion &&
-			status.String == ExtractionOK && text.Valid && utf8.ValidString(text.String) {
-			buildID = legacyPlainTextBuildFingerprint(
+			extractorVersion.Int64 == processingstore.LegacyPlainTextExtractorVersion &&
+			status.String == processingstore.ExtractionOK && text.Valid && utf8.ValidString(text.String) {
+			buildID = processingstore.LegacyPlainTextBuildFingerprint(
 				blobHash, extractor.String, extractorVersion.Int64, status.String, []byte(text.String))
 		}
 		scope := audithistory.DerivativePurgeSuppression{
 			SourceSHA256: blobHash,
-			ProfileFingerprint: derivativeAttachmentSuppressionScope(
+			ProfileFingerprint: processingstore.DerivativeAttachmentSuppressionScope(
 				versionID, profile.Fingerprint),
 			BuildID: buildID, PurgedAt: purgedAt, Active: true,
 		}
@@ -877,7 +759,7 @@ func legacyPendingPurgeFingerprint(sourceSHA256, versionID, profileFingerprint s
 	return hex.EncodeToString(digest[:])
 }
 
-func validatePurgeRequest(request PurgeRequest) error {
+func validatePurgeRequest(request processingstore.PurgeRequest) error {
 	const maxPurgeIDs = 1000
 	if len(request.ContentVersionIDs) > maxPurgeIDs || len(request.AttachmentIDs) > maxPurgeIDs ||
 		len(request.BuildIDs) > maxPurgeIDs {
@@ -895,7 +777,7 @@ func validatePurgeRequest(request PurgeRequest) error {
 		subject, values := selector.subject, selector.values
 		seen := make(map[string]struct{}, len(values))
 		for _, value := range values {
-			if value == "" || len(value) > maxCatalogIdentifierBytes {
+			if value == "" || len(value) > processingstore.MaxCatalogIdentifierBytes {
 				return fmt.Errorf("derivative purge %s ID is invalid", subject)
 			}
 			if _, duplicate := seen[value]; duplicate {
@@ -907,11 +789,11 @@ func validatePurgeRequest(request PurgeRequest) error {
 	return nil
 }
 
-func (s *Store) purgeEmbeddingCatalogTx(
+func (s *Store) PurgeEmbeddingCatalogTx(
 	ctx context.Context, tx *sql.Tx, versionSet, attachmentSet, buildSet map[string]struct{},
-	all bool, asOf string, report *PurgeReport, rootedAttachments map[string]struct{},
+	all bool, asOf string, report *peoplestore.PurgeReport, rootedAttachments map[string]struct{},
 ) (_ []string, retErr error) {
-	d := metadataJSONDialect{postgres: s.postgresSchema != ""}
+	d := corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}
 	rows, err := tx.QueryContext(ctx, `SELECT s.embedding_set_id,s.content_version_id,
 		s.input_generation_id,s.vector_set_id,v.payload_blob_hash,
 		COALESCE(g.attachment_id,''),COALESCE(a.build_id,'')
@@ -957,7 +839,7 @@ func (s *Store) purgeEmbeddingCatalogTx(
 	if !collectGarbage {
 		vectorIDs = []string{}
 		args := []any{all}
-		for _, ids := range [][]string{derivativeSortedKeys(versionSet), derivativeSortedKeys(attachmentSet), derivativeSortedKeys(buildSet)} {
+		for _, ids := range [][]string{processingstore.DerivativeSortedKeys(versionSet), processingstore.DerivativeSortedKeys(attachmentSet), processingstore.DerivativeSortedKeys(buildSet)} {
 			encoded, err := json.Marshal(ids)
 			if err != nil {
 				return nil, err
@@ -965,12 +847,12 @@ func (s *Store) purgeEmbeddingCatalogTx(
 			args = append(args, string(encoded))
 		}
 		var err error
-		generationIDs, err = stringColumnTx(ctx, tx, "selected embedding purge generations", `
+		generationIDs, err = processingstore.StringColumnTx(ctx, tx, "selected embedding purge generations", `
 			SELECT g.generation_id FROM embedding_input_generations g
 			LEFT JOIN rendition_attachments a ON a.attachment_id=g.attachment_id
-			WHERE $1 OR g.source_version_id IN (SELECT value FROM `+d.arrayValues("$2")+`)
-			OR g.attachment_id IN (SELECT value FROM `+d.arrayValues("$3")+`)
-			OR a.build_id IN (SELECT value FROM `+d.arrayValues("$4")+`) ORDER BY g.generation_id`, args...)
+			WHERE $1 OR g.source_version_id IN (SELECT value FROM `+d.ArrayValues("$2")+`)
+			OR g.attachment_id IN (SELECT value FROM `+d.ArrayValues("$3")+`)
+			OR a.build_id IN (SELECT value FROM `+d.ArrayValues("$4")+`) ORDER BY g.generation_id`, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -984,32 +866,32 @@ func (s *Store) purgeEmbeddingCatalogTx(
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM current_rendition_roots WHERE root_kind=$1 AND root_id IN (
-			SELECT `+storedStringSQL(d.postgres, "job_id")+` FROM embedding_jobs WHERE generation_id IN (SELECT value FROM `+d.arrayValues("$2")+`))`,
-			RenditionRootWorkerLease, string(generations)); err != nil {
+			SELECT `+corestore.StoredStringSQL(d.Postgres, "job_id")+` FROM embedding_jobs WHERE generation_id IN (SELECT value FROM `+d.ArrayValues("$2")+`))`,
+			processingstore.RenditionRootWorkerLease, string(generations)); err != nil {
 			return nil, fmt.Errorf("removing selected embedding worker leases: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM embedding_jobs
-			WHERE generation_id IN (SELECT value FROM `+d.arrayValues("$1")+`)`, string(generations)); err != nil {
+			WHERE generation_id IN (SELECT value FROM `+d.ArrayValues("$1")+`)`, string(generations)); err != nil {
 			return nil, fmt.Errorf("removing selected embedding jobs: %w", err)
 		}
-		roots := map[CurrentRenditionTargetKind][]string{RenditionRootEmbeddingGeneration: generationIDs}
+		roots := map[processingstore.CurrentRenditionTargetKind][]string{processingstore.RenditionRootEmbeddingGeneration: generationIDs}
 		for _, candidate := range catalogSets {
 			if candidate.explicit {
-				roots[RenditionRootEmbeddingSet] = append(roots[RenditionRootEmbeddingSet], candidate.id)
-				roots[RenditionRootEmbeddingVectorSet] = append(roots[RenditionRootEmbeddingVectorSet], candidate.vectorSetID)
-				roots[RenditionRootEmbeddingPayload] = append(roots[RenditionRootEmbeddingPayload], candidate.payload)
+				roots[processingstore.RenditionRootEmbeddingSet] = append(roots[processingstore.RenditionRootEmbeddingSet], candidate.id)
+				roots[processingstore.RenditionRootEmbeddingVectorSet] = append(roots[processingstore.RenditionRootEmbeddingVectorSet], candidate.vectorSetID)
+				roots[processingstore.RenditionRootEmbeddingPayload] = append(roots[processingstore.RenditionRootEmbeddingPayload], candidate.payload)
 			}
 		}
 		if all {
 			// Version deletion can remove sets before their immutable vectors.
-			ids, err := stringColumnTx(ctx, tx, "all embedding purge vectors",
+			ids, err := processingstore.StringColumnTx(ctx, tx, "all embedding purge vectors",
 				`SELECT vector_set_id FROM embedding_vector_sets ORDER BY vector_set_id`)
 			if err != nil {
 				return nil, err
 			}
 			vectorIDs = append(vectorIDs, ids...)
-			roots[RenditionRootEmbeddingVectorSet] = vectorIDs
-			roots[RenditionRootEmbeddingPayload], err = stringColumnTx(ctx, tx, "all embedding purge payloads",
+			roots[processingstore.RenditionRootEmbeddingVectorSet] = vectorIDs
+			roots[processingstore.RenditionRootEmbeddingPayload], err = processingstore.StringColumnTx(ctx, tx, "all embedding purge payloads",
 				`SELECT DISTINCT payload_blob_hash FROM embedding_vector_sets ORDER BY payload_blob_hash`)
 			if err != nil {
 				return nil, err
@@ -1040,11 +922,11 @@ func (s *Store) purgeEmbeddingCatalogTx(
 		}
 		if rooted {
 			if candidate.explicit {
-				result, err := deleteEmbeddingHeadsTx(ctx, tx, s.postgresSchema != "", `embedding_set_id=$1`, candidate.id)
+				result, err := processingstore.DeleteEmbeddingHeadsTx(ctx, tx, s.PostgresSchema != "", `embedding_set_id=$1`, candidate.id)
 				if err != nil {
 					return nil, fmt.Errorf("removing rooted embedding head: %w", err)
 				}
-				count, err := rowsAffectedInt(result)
+				count, err := processingstore.RowsAffectedInt(result)
 				if err != nil {
 					return nil, err
 				}
@@ -1086,11 +968,11 @@ func (s *Store) purgeEmbeddingCatalogTx(
 		if !collectGarbage && !all {
 			vectorIDs = append(vectorIDs, candidate.vectorSetID)
 		}
-		result, err := deleteEmbeddingHeadsTx(ctx, tx, s.postgresSchema != "", `embedding_set_id=$1`, candidate.id)
+		result, err := processingstore.DeleteEmbeddingHeadsTx(ctx, tx, s.PostgresSchema != "", `embedding_set_id=$1`, candidate.id)
 		if err != nil {
 			return nil, fmt.Errorf("removing embedding head: %w", err)
 		}
-		count, err := rowsAffectedInt(result)
+		count, err := processingstore.RowsAffectedInt(result)
 		if err != nil {
 			return nil, err
 		}
@@ -1113,118 +995,33 @@ func (s *Store) purgeEmbeddingCatalogTx(
 		if err != nil {
 			return nil, fmt.Errorf("removing embedding set: %w", err)
 		}
-		count, err = rowsAffectedInt(result)
+		count, err = processingstore.RowsAffectedInt(result)
 		if err != nil {
 			return nil, err
 		}
 		report.RemovedEmbeddingSets += count
 	}
-	collected, err := s.collectOrphanEmbeddingArtifactsTx(ctx, tx, asOf, generationIDs, vectorIDs)
+	collected, err := s.CollectOrphanEmbeddingArtifactsTx(ctx, tx, asOf, generationIDs, vectorIDs)
 	if err != nil {
 		return nil, err
 	}
-	report.RemovedEmbeddingInputGenerations += collected.inputGenerations
-	report.RemovedEmbeddingVectorSets += collected.vectorSets
-	for _, payload := range collected.payloads {
+	report.RemovedEmbeddingInputGenerations += collected.InputGenerations
+	report.RemovedEmbeddingVectorSets += collected.VectorSets
+	for _, payload := range collected.Payloads {
 		payloads[payload] = struct{}{}
 	}
-	return derivativeSortedKeys(payloads), nil
-}
-
-func stringSet(values []string) map[string]struct{} {
-	result := make(map[string]struct{}, len(values))
-	for _, value := range values {
-		result[value] = struct{}{}
-	}
-	return result
-}
-
-func derivativeSortedKeys[V any](values map[string]V) []string {
-	result := make([]string, 0, len(values))
-	for value := range values {
-		result = append(result, value)
-	}
-	sort.Strings(result)
-	return result
-}
-
-func rowsAffectedInt(result sql.Result) (int, error) {
-	count, err := result.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	if count < 0 || count > math.MaxInt {
-		return 0, errors.New("SQLite affected-row count exceeds int")
-	}
-	return int(count), nil
+	return processingstore.DerivativeSortedKeys(payloads), nil
 }
 
 // PutCurrentRenditionRoot creates or renews one exact root. A higher fencing
 // token supersedes prior authority; an equal record is an idempotent replay.
-func (s *Store) PutCurrentRenditionRoot(ctx context.Context, root CurrentRenditionRoot) error {
-	if err := validateCurrentRenditionRoot(root); err != nil {
+func (s *Store) PutCurrentRenditionRoot(ctx context.Context, root processingstore.CurrentRenditionRoot) error {
+	if err := processingstore.ValidateCurrentRenditionRoot(root); err != nil {
 		return err
 	}
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		return putCurrentRenditionRootTx(ctx, tx, root, s.postgresSchema != "")
+	return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		return processingstore.PutCurrentRenditionRootTx(ctx, tx, root, s.PostgresSchema != "")
 	})
-}
-
-func putCurrentRenditionRootTx(
-	ctx context.Context, tx *sql.Tx, root CurrentRenditionRoot, postgres bool,
-) error {
-	var stored CurrentRenditionRoot
-	var storedActive bool
-	err := tx.QueryRowContext(ctx, `
-			SELECT root_id,root_kind,target_kind,target_id,fencing_token,recorded_at,
-			       COALESCE(expires_at,''),active
-			FROM current_rendition_roots WHERE root_id=$1`, storedString(postgres, root.ID),
-	).Scan(&stored.ID, &stored.Kind, &stored.TargetKind, &stored.TargetID,
-		&stored.FencingToken, &stored.RecordedAt, &stored.ExpiresAt, &storedActive)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("reading current rendition root %s: %w", root.ID, err)
-	}
-	if err == nil {
-		if root.FencingToken < stored.FencingToken {
-			return fmt.Errorf("root %s token %d is older than %d: %w", root.ID,
-				root.FencingToken, stored.FencingToken, ErrCurrentRenditionRootFenced)
-		}
-		if root.FencingToken == stored.FencingToken {
-			if !storedActive {
-				return fmt.Errorf("root %s token %d was already released: %w",
-					root.ID, root.FencingToken, ErrCurrentRenditionRootFenced)
-			}
-			if root == stored {
-				return nil
-			}
-			return fmt.Errorf("root %s token %d names different authority: %w",
-				root.ID, root.FencingToken, ErrCurrentRenditionRootFenced)
-		}
-	}
-	if err := requireCurrentRenditionTargetTx(ctx, tx, root); err != nil {
-		return err
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		_, err = tx.ExecContext(ctx, `
-				INSERT INTO current_rendition_roots(
-					root_id,root_kind,target_kind,target_id,fencing_token,recorded_at,expires_at,
-					active,released_at
-				) VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),1,NULL)`, storedString(postgres, root.ID), root.Kind, root.TargetKind,
-			root.TargetID, root.FencingToken, root.RecordedAt, root.ExpiresAt)
-		if err != nil {
-			return fmt.Errorf("recording current rendition root %s: %w", root.ID, err)
-		}
-		return nil
-	}
-	if _, err := tx.ExecContext(ctx, `
-			UPDATE current_rendition_roots
-			SET root_kind=$1,target_kind=$2,target_id=$3,fencing_token=$4,recorded_at=$5,
-			    expires_at=NULLIF($6,''),active=1,released_at=NULL
-			WHERE root_id=$7`, root.Kind, root.TargetKind, root.TargetID,
-		root.FencingToken, root.RecordedAt, root.ExpiresAt, storedString(postgres, root.ID)); err != nil {
-		return fmt.Errorf("renewing current rendition root %s: %w", root.ID, err)
-	}
-	return nil
 }
 
 // ReleaseCurrentRenditionRoot releases only the exact fencing token supplied.
@@ -1232,15 +1029,15 @@ func putCurrentRenditionRootTx(
 func (s *Store) ReleaseCurrentRenditionRoot(
 	ctx context.Context, rootID string, fencingToken int64,
 ) (bool, error) {
-	if rootID == "" || len(rootID) > maxCatalogIdentifierBytes || fencingToken <= 0 {
+	if rootID == "" || len(rootID) > processingstore.MaxCatalogIdentifierBytes || fencingToken <= 0 {
 		return false, errors.New("current rendition root release is invalid")
 	}
 	var released bool
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `
 			UPDATE current_rendition_roots SET active=0,released_at=$1
 			WHERE root_id=$2 AND fencing_token=$3 AND active=1`,
-			nowRFC3339(), storedString(s.postgresSchema != "", rootID), fencingToken)
+			corestore.NowRFC3339(), corestore.StoredString(s.PostgresSchema != "", rootID), fencingToken)
 		if err != nil {
 			return fmt.Errorf("releasing current rendition root %s: %w", rootID, err)
 		}
@@ -1254,100 +1051,16 @@ func (s *Store) ReleaseCurrentRenditionRoot(
 	return released, err
 }
 
-func validateCurrentRenditionRoot(root CurrentRenditionRoot) error {
-	if root.ID == "" || len(root.ID) > maxCatalogIdentifierBytes ||
-		root.TargetID == "" || len(root.TargetID) > maxCatalogIdentifierBytes ||
-		root.FencingToken <= 0 {
-		return errors.New("current rendition root identity and fencing token are required")
-	}
-	switch root.Kind {
-	case RenditionRootAttachment, RenditionRootHead, RenditionRootRetention,
-		RenditionRootAudit, RenditionRootJob, RenditionRootBackupPin:
-		if root.ExpiresAt != "" {
-			return errors.New("non-lease current rendition root must not expire")
-		}
-	case RenditionRootReaderLease, RenditionRootWorkerLease:
-		if root.ExpiresAt == "" {
-			return errors.New("current rendition lease requires an expiry")
-		}
-		if err := validateMetadataTime("current rendition root expires_at", root.ExpiresAt); err != nil {
-			return err
-		}
-	default:
-		return fmt.Errorf("current rendition root kind %q is invalid", root.Kind)
-	}
-	switch root.TargetKind {
-	case RenditionRootBuild, RenditionRootLexicalGeneration, RenditionRootEmbeddingSet,
-		RenditionRootEmbeddingGeneration, RenditionRootEmbeddingVectorSet,
-		RenditionRootEmbeddingPayload:
-	default:
-		return fmt.Errorf("current rendition target kind %q is invalid", root.TargetKind)
-	}
-	if root.Kind == RenditionRootJob && root.TargetKind != RenditionRootBuild &&
-		root.TargetKind != RenditionRootLexicalGeneration {
-		return fmt.Errorf("current rendition job root target kind %q is invalid", root.TargetKind)
-	}
-	return validateMetadataTime("current rendition root recorded_at", root.RecordedAt)
-}
-
-func requireCurrentRenditionTargetTx(
-	ctx context.Context, tx *sql.Tx, root CurrentRenditionRoot,
-) error {
-	var present bool
-	switch root.TargetKind {
-	case RenditionRootBuild:
-		if err := tx.QueryRowContext(ctx,
-			`SELECT EXISTS(SELECT 1 FROM rendition_builds WHERE build_id=$1)`, root.TargetID,
-		).Scan(&present); err != nil {
-			return fmt.Errorf("checking current rendition build root: %w", err)
-		}
-	case RenditionRootLexicalGeneration:
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
-			SELECT 1 FROM rendition_lexical_generations WHERE generation_id=$1
-		)`, root.TargetID).Scan(&present); err != nil {
-			return fmt.Errorf("checking current lexical generation root: %w", err)
-		}
-	case RenditionRootEmbeddingSet:
-		if err := tx.QueryRowContext(ctx,
-			`SELECT EXISTS(SELECT 1 FROM embedding_sets WHERE embedding_set_id=$1)`, root.TargetID,
-		).Scan(&present); err != nil {
-			return fmt.Errorf("checking embedding set root: %w", err)
-		}
-	case RenditionRootEmbeddingGeneration:
-		if err := tx.QueryRowContext(ctx,
-			`SELECT EXISTS(SELECT 1 FROM embedding_input_generations WHERE generation_id=$1)`, root.TargetID,
-		).Scan(&present); err != nil {
-			return fmt.Errorf("checking embedding generation root: %w", err)
-		}
-	case RenditionRootEmbeddingVectorSet:
-		if err := tx.QueryRowContext(ctx,
-			`SELECT EXISTS(SELECT 1 FROM embedding_vector_sets WHERE vector_set_id=$1)`, root.TargetID,
-		).Scan(&present); err != nil {
-			return fmt.Errorf("checking embedding vector-set root: %w", err)
-		}
-	case RenditionRootEmbeddingPayload:
-		if err := tx.QueryRowContext(ctx,
-			`SELECT EXISTS(SELECT 1 FROM embedding_vector_sets WHERE payload_blob_hash=$1)`, root.TargetID,
-		).Scan(&present); err != nil {
-			return fmt.Errorf("checking embedding payload root: %w", err)
-		}
-	}
-	if !present {
-		return fmt.Errorf("current rendition root target %s: %w", root.TargetID, ErrNotFound)
-	}
-	return nil
-}
-
 // UnattachedRenditionBuilds counts extracted texts that no document uses and no
 // running work holds. Unlike DerivativeGCPlan it includes texts that are still
 // in the current search index, which a collection rebuilds without them.
 func (s *Store) UnattachedRenditionBuilds(ctx context.Context) (int, error) {
 	var count int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rendition_builds b
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM rendition_builds b
 		WHERE NOT EXISTS (SELECT 1 FROM rendition_attachments a WHERE a.build_id=b.build_id)
 		  AND NOT EXISTS (SELECT 1 FROM current_rendition_roots r
 			WHERE r.target_kind='rendition_build' AND r.target_id=b.build_id AND r.active=1
-			  AND (r.expires_at IS NULL OR r.expires_at>$1))`, nowRFC3339()).Scan(&count)
+			  AND (r.expires_at IS NULL OR r.expires_at>$1))`, corestore.NowRFC3339()).Scan(&count)
 	if err != nil {
 		return 0, fmt.Errorf("counting unattached rendition builds: %w", err)
 	}
@@ -1356,7 +1069,7 @@ func (s *Store) UnattachedRenditionBuilds(ctx context.Context) (int, error) {
 
 // DerivativeGCPlan returns the complete currently-unrooted derivative set.
 func (s *Store) DerivativeGCPlan(ctx context.Context) (_ DerivativeGCPlan, retErr error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return DerivativeGCPlan{}, fmt.Errorf("starting derivative GC snapshot: %w", err)
 	}
@@ -1371,7 +1084,7 @@ func (s *Store) DerivativeGCPlan(ctx context.Context) (_ DerivativeGCPlan, retEr
 		}
 	}()
 
-	asOf := nowRFC3339()
+	asOf := corestore.NowRFC3339()
 	rows, err := tx.QueryContext(ctx, `
 		SELECT b.build_id,a.blob_hash
 		FROM rendition_builds b
@@ -1427,7 +1140,7 @@ func (s *Store) DerivativeGCPlan(ctx context.Context) (_ DerivativeGCPlan, retEr
 		return DerivativeGCPlan{}, fmt.Errorf("planning lexical generations: %w", err)
 	}
 	defer func() { _ = generationRows.Close() }()
-	pinned := s.pinnedLexicalGenerationIDs()
+	pinned := s.PinnedLexicalGenerationIDs()
 	var rootedGenerationIDs []string
 	for generationRows.Next() {
 		var generationID string
@@ -1449,7 +1162,7 @@ func (s *Store) DerivativeGCPlan(ctx context.Context) (_ DerivativeGCPlan, retEr
 	}
 	rootedBuilds := make(map[string]struct{})
 	for _, generationID := range rootedGenerationIDs {
-		buildIDs, err := stringColumnTx(ctx, tx,
+		buildIDs, err := processingstore.StringColumnTx(ctx, tx,
 			"rooted lexical generation "+generationID, `
 			SELECT build_id FROM rendition_lexical_generation_builds
 			WHERE generation_id=$1 ORDER BY build_id`, generationID)
@@ -1543,7 +1256,7 @@ func (s *Store) DerivativeGCPlan(ctx context.Context) (_ DerivativeGCPlan, retEr
 	active = false
 	return plan, nil
 }
-func pageLimitWithSentinel(limit int) (int, error) {
+func PageLimitWithSentinel(limit int) (int, error) {
 	if limit <= 0 {
 		return 0, errors.New("page limit must be positive")
 	}
@@ -1555,16 +1268,16 @@ func pageLimitWithSentinel(limit int) (int, error) {
 
 // BlobInfo returns logical catalog membership independently of whether a
 // loose or packed representation currently has physical read authority.
-func (s *Store) BlobInfo(ctx context.Context, hash string) (BlobInfo, error) {
-	var info BlobInfo
-	err := s.db.QueryRowContext(ctx,
+func (s *Store) BlobInfo(ctx context.Context, hash string) (auditstore.BlobInfo, error) {
+	var info auditstore.BlobInfo
+	err := s.DB.QueryRowContext(ctx,
 		`SELECT hash, size FROM blobs WHERE hash = $1`, hash,
 	).Scan(&info.Hash, &info.Size)
 	if errors.Is(err, sql.ErrNoRows) {
-		return BlobInfo{}, ErrNotFound
+		return auditstore.BlobInfo{}, corestore.ErrNotFound
 	}
 	if err != nil {
-		return BlobInfo{}, fmt.Errorf("reading blob membership %s: %w", hash, err)
+		return auditstore.BlobInfo{}, fmt.Errorf("reading blob membership %s: %w", hash, err)
 	}
 	return info, nil
 }
@@ -1610,7 +1323,7 @@ type RepackScanPage struct {
 // HasBlob reports whether the metadata catalog grants authority to hash.
 func (s *Store) HasBlob(ctx context.Context, hash string) (bool, error) {
 	var recorded bool
-	if err := s.db.QueryRowContext(ctx,
+	if err := s.DB.QueryRowContext(ctx,
 		`SELECT EXISTS(SELECT 1 FROM blobs WHERE hash = $1)`, hash,
 	).Scan(&recorded); err != nil {
 		return false, fmt.Errorf("checking blob authority for %s: %w", hash, err)
@@ -1624,21 +1337,21 @@ func (s *Store) HasBlob(ctx context.Context, hash string) (bool, error) {
 // remote-only restore can be reclaimed without deleting logical membership.
 func (s *Store) HasPrimaryLooseAuthority(ctx context.Context, hash string) (bool, error) {
 	var recorded bool
-	if err := s.db.QueryRowContext(ctx, `
+	if err := s.DB.QueryRowContext(ctx, `
 		SELECT EXISTS(
 			SELECT 1 FROM blob_locations
 			WHERE blob_hash=$1 AND store_id=$2 AND kind='loose'
-		)`, hash, s.primaryStoreID).Scan(&recorded); err != nil {
+		)`, hash, s.PrimaryStoreID).Scan(&recorded); err != nil {
 		return false, fmt.Errorf("checking primary loose authority for %s: %w", hash, err)
 	}
 	return recorded, nil
 }
 
-func scanBlobInfos(rows *sql.Rows, op string) ([]BlobInfo, error) {
+func scanBlobInfos(rows *sql.Rows, op string) ([]auditstore.BlobInfo, error) {
 	defer func() { _ = rows.Close() }()
-	var out []BlobInfo
+	var out []auditstore.BlobInfo
 	for rows.Next() {
-		var b BlobInfo
+		var b auditstore.BlobInfo
 		if err := rows.Scan(&b.Hash, &b.Size); err != nil {
 			return nil, fmt.Errorf("%s: scanning blob row: %w", op, err)
 		}
@@ -1657,10 +1370,10 @@ func scanBlobInfos(rows *sql.Rows, op string) ([]BlobInfo, error) {
 // concurrent writers (the daemon's maintenance gate does this). With writers
 // running, a concurrent ingest can dedup against a candidate's file between
 // this query and deletion, leaving a live node pointing at a removed blob.
-func (s *Store) UnreachableBlobs(ctx context.Context) ([]BlobInfo, error) {
-	rows, err := s.db.QueryContext(ctx, `
+func (s *Store) UnreachableBlobs(ctx context.Context) ([]auditstore.BlobInfo, error) {
+	rows, err := s.DB.QueryContext(ctx, `
 		SELECT b.hash, b.size FROM blobs b
-		WHERE `+blobUnreferencedSQL("b.hash", blobRootReferences, blobGCHolds)+`
+		WHERE `+corestore.BlobUnreferencedSQL("b.hash", corestore.BlobRootReferences, corestore.BlobGCHolds)+`
 		ORDER BY b.hash`)
 	if err != nil {
 		return nil, fmt.Errorf("finding unreachable blobs: %w", err)
@@ -1672,11 +1385,11 @@ func (s *Store) UnreachableBlobs(ctx context.Context) ([]BlobInfo, error) {
 // live original or rendition authority has reclaimed. The derivative purge
 // path records location-aware retirement metadata before deleting these rows;
 // ordinary garbage collection must not consume them first.
-func (s *Store) UnreachableDerivativePurgeBlobs(ctx context.Context) ([]BlobInfo, error) {
-	rows, err := s.db.QueryContext(ctx, `
+func (s *Store) UnreachableDerivativePurgeBlobs(ctx context.Context) ([]auditstore.BlobInfo, error) {
+	rows, err := s.DB.QueryContext(ctx, `
 		SELECT b.hash, b.size FROM blobs b
 		JOIN derivative_blob_purge_pending p ON p.blob_hash = b.hash
-		WHERE `+blobUnreferencedSQL("b.hash", blobRootReferences)+`
+		WHERE `+corestore.BlobUnreferencedSQL("b.hash", corestore.BlobRootReferences)+`
 		ORDER BY b.hash`)
 	if err != nil {
 		return nil, fmt.Errorf("finding pending derivative purge blobs: %w", err)
@@ -1690,12 +1403,12 @@ func (s *Store) UnreachableDerivativePurgeBlobs(ctx context.Context) ([]BlobInfo
 func (s *Store) UnreachableBlobsPageFrom(
 	ctx context.Context, after *string, limit int,
 ) (GCCandidateScanPage, error) {
-	queryLimit, err := pageLimitWithSentinel(limit)
+	queryLimit, err := PageLimitWithSentinel(limit)
 	if err != nil {
 		return GCCandidateScanPage{}, fmt.Errorf("blob page limit: %w", err)
 	}
-	query, args := unreachableBlobScanQuery(after, queryLimit)
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	query, args := UnreachableBlobScanQuery(after, queryLimit)
+	rows, err := s.DB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return GCCandidateScanPage{}, fmt.Errorf("finding unreachable blobs: %w", err)
 	}
@@ -1746,7 +1459,7 @@ var unreachableBlobsStartPageSQL = `
 		ORDER BY b.hash LIMIT $1
 	)
 	SELECT p.hash, p.loose_stored_size,
-	       ` + blobUnreferencedSQL("p.hash", blobRootReferences, blobGCHolds) + `
+	       ` + corestore.BlobUnreferencedSQL("p.hash", corestore.BlobRootReferences, corestore.BlobGCHolds) + `
 	FROM raw_page p ORDER BY p.hash`
 
 var unreachableBlobsResumePageSQL = `
@@ -1760,10 +1473,10 @@ var unreachableBlobsResumePageSQL = `
 		WHERE b.hash > $1 ORDER BY b.hash LIMIT $2
 	)
 	SELECT p.hash, p.loose_stored_size,
-	       ` + blobUnreferencedSQL("p.hash", blobRootReferences, blobGCHolds) + `
+	       ` + corestore.BlobUnreferencedSQL("p.hash", corestore.BlobRootReferences, corestore.BlobGCHolds) + `
 	FROM raw_page p ORDER BY p.hash`
 
-func unreachableBlobScanQuery(after *string, limit int) (string, []any) {
+func UnreachableBlobScanQuery(after *string, limit int) (string, []any) {
 	if after == nil {
 		return unreachableBlobsStartPageSQL, []any{limit}
 	}
@@ -1771,7 +1484,7 @@ func unreachableBlobScanQuery(after *string, limit int) (string, []any) {
 }
 
 // BlobsPage returns one bounded hash-keyset page of recorded blob identities.
-func (s *Store) BlobsPage(ctx context.Context, after string, limit int) ([]BlobInfo, bool, error) {
+func (s *Store) BlobsPage(ctx context.Context, after string, limit int) ([]auditstore.BlobInfo, bool, error) {
 	return s.blobPage(ctx, `
 		SELECT hash, size FROM blobs WHERE hash > $1 ORDER BY hash LIMIT $2`,
 		after, limit, "listing blobs")
@@ -1791,12 +1504,12 @@ func (s *Store) BlobHashesPage(
 func (s *Store) BlobHashesPageFrom(
 	ctx context.Context, after *string, limit int,
 ) ([]string, bool, error) {
-	queryLimit, err := pageLimitWithSentinel(limit)
+	queryLimit, err := PageLimitWithSentinel(limit)
 	if err != nil {
 		return nil, false, fmt.Errorf("blob hash page limit: %w", err)
 	}
-	query, args := blobHashesPageQuery(after, queryLimit)
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	query, args := BlobHashesPageQuery(after, queryLimit)
+	rows, err := s.DB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, false, fmt.Errorf("listing blob hashes: %w", err)
 	}
@@ -1822,7 +1535,7 @@ func (s *Store) BlobHashesPageFrom(
 const blobHashesStartPageSQL = `SELECT hash FROM blobs ORDER BY hash LIMIT $1`
 const blobHashesResumePageSQL = `SELECT hash FROM blobs WHERE hash > $1 ORDER BY hash LIMIT $2`
 
-func blobHashesPageQuery(after *string, limit int) (string, []any) {
+func BlobHashesPageQuery(after *string, limit int) (string, []any) {
 	if after == nil {
 		return blobHashesStartPageSQL, []any{limit}
 	}
@@ -1831,12 +1544,12 @@ func blobHashesPageQuery(after *string, limit int) (string, []any) {
 
 func (s *Store) blobPage(
 	ctx context.Context, query, after string, limit int, operation string,
-) ([]BlobInfo, bool, error) {
-	queryLimit, err := pageLimitWithSentinel(limit)
+) ([]auditstore.BlobInfo, bool, error) {
+	queryLimit, err := PageLimitWithSentinel(limit)
 	if err != nil {
 		return nil, false, fmt.Errorf("blob page limit: %w", err)
 	}
-	rows, err := s.db.QueryContext(ctx, query, after, queryLimit)
+	rows, err := s.DB.QueryContext(ctx, query, after, queryLimit)
 	if err != nil {
 		return nil, false, fmt.Errorf("%s: %w", operation, err)
 	}
@@ -1875,9 +1588,9 @@ func (s *Store) SparseRepackPage(
 	return result, page.More, nil
 }
 
-func (s *Store) sparseRepackScanPageSQL() string {
+func (s *Store) SparseRepackScanPageSQL() string {
 	table := "blob_packs"
-	if s.postgresSchema == "" {
+	if s.PostgresSchema == "" {
 		table += " INDEXED BY blob_packs_live_scan"
 	}
 	return `
@@ -1903,11 +1616,11 @@ func (s *Store) SparseRepackScanPage(
 	minAge time.Duration,
 	minDeadBytes int64,
 ) (RepackScanPage, error) {
-	queryLimit, err := pageLimitWithSentinel(limit)
+	queryLimit, err := PageLimitWithSentinel(limit)
 	if err != nil {
 		return RepackScanPage{}, fmt.Errorf("repack page limit: %w", err)
 	}
-	rows, err := s.db.QueryContext(ctx, s.sparseRepackScanPageSQL(),
+	rows, err := s.DB.QueryContext(ctx, s.SparseRepackScanPageSQL(),
 		afterHash, afterHash, afterPackID, queryLimit)
 	if err != nil {
 		return RepackScanPage{}, fmt.Errorf("scanning sparse repack candidates: %w", err)
@@ -1924,7 +1637,7 @@ func (s *Store) SparseRepackScanPage(
 			&candidate.Usage.MaxLiveRawLen); err != nil {
 			return RepackScanPage{}, fmt.Errorf("scanning sparse repack candidate: %w", err)
 		}
-		createdAt, err := time.Parse(timestampLayout, created)
+		createdAt, err := time.Parse(corestore.TimestampLayout, created)
 		if err != nil {
 			return RepackScanPage{}, fmt.Errorf("parsing blob pack %s creation time: %w",
 				candidate.Usage.PackID, err)
@@ -1950,12 +1663,12 @@ func (s *Store) SparseRepackScanPage(
 func (s *Store) UnreferencedPackMappingsPage(
 	ctx context.Context, after *string, limit int,
 ) (StringScanPage, error) {
-	queryLimit, err := pageLimitWithSentinel(limit)
+	queryLimit, err := PageLimitWithSentinel(limit)
 	if err != nil {
 		return StringScanPage{}, fmt.Errorf("pack mapping page limit: %w", err)
 	}
-	query, args := unreferencedMappingScanQuery(after, queryLimit)
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	query, args := UnreferencedMappingScanQuery(after, queryLimit)
+	rows, err := s.DB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return StringScanPage{}, fmt.Errorf("listing unreferenced pack mappings: %w", err)
 	}
@@ -2011,7 +1724,7 @@ const unreferencedMappingsResumePageSQL = `
 	       NOT EXISTS (SELECT 1 FROM blobs b WHERE b.hash = p.blob_hash)
 	FROM raw_page p ORDER BY p.blob_hash`
 
-func unreferencedMappingScanQuery(after *string, limit int) (string, []any) {
+func UnreferencedMappingScanQuery(after *string, limit int) (string, []any) {
 	if after == nil {
 		return unreferencedMappingsStartPageSQL, []any{limit}
 	}
@@ -2022,7 +1735,7 @@ func unreferencedMappingScanQuery(after *string, limit int) (string, []any) {
 // mappings. A blob authority restored after selection protects its mapping.
 func (s *Store) DeleteUnreferencedPackMappings(ctx context.Context, hashes []string) (int64, error) {
 	var removed int64
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		for _, hash := range hashes {
 			result, err := tx.ExecContext(ctx, `
 				DELETE FROM blob_pack_entries
@@ -2043,12 +1756,12 @@ func (s *Store) DeleteUnreferencedPackMappings(ctx context.Context, hashes []str
 	return removed, err
 }
 
-// DeadPackUsagePage returns a bounded set of packs with no live mappings.
+// DeadPackUsagePageSQL: DeadPackUsagePage returns a bounded set of packs with no live mappings.
 // Successful repack retirement deletes each returned candidate, so callers can
 // resume this phase without an identity cursor.
-func (s *Store) deadPackUsagePageSQL() string {
+func (s *Store) DeadPackUsagePageSQL() string {
 	table := "blob_packs"
-	if s.postgresSchema == "" {
+	if s.PostgresSchema == "" {
 		table += " INDEXED BY blob_packs_dead_scan"
 	}
 	return `
@@ -2064,11 +1777,11 @@ func (s *Store) deadPackUsagePageSQL() string {
 func (s *Store) DeadPackUsagePage(
 	ctx context.Context, limit int,
 ) ([]packstore.PackUsage, bool, error) {
-	queryLimit, err := pageLimitWithSentinel(limit)
+	queryLimit, err := PageLimitWithSentinel(limit)
 	if err != nil {
 		return nil, false, fmt.Errorf("dead-pack page limit: %w", err)
 	}
-	rows, err := s.db.QueryContext(ctx, s.deadPackUsagePageSQL(), queryLimit)
+	rows, err := s.DB.QueryContext(ctx, s.DeadPackUsagePageSQL(), queryLimit)
 	if err != nil {
 		return nil, false, fmt.Errorf("listing dead packs: %w", err)
 	}
@@ -2082,7 +1795,7 @@ func (s *Store) DeadPackUsagePage(
 			&usage.MaxLiveStoredLen, &usage.MaxLiveRawLen); err != nil {
 			return nil, false, fmt.Errorf("scanning dead pack: %w", err)
 		}
-		createdAt, err := time.Parse(timestampLayout, created)
+		createdAt, err := time.Parse(corestore.TimestampLayout, created)
 		if err != nil {
 			return nil, false, fmt.Errorf("parsing blob pack %s creation time: %w", usage.PackID, err)
 		}
@@ -2125,8 +1838,8 @@ func (s *Store) deleteBlobRows(
 	looseRetirements []GCLooseRetirement,
 	packRetirements []GCPackRetirement,
 ) error {
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		packs, err := s.packSummaryKeysTx(ctx, tx, hashes)
+	return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		packs, err := s.PackSummaryKeysTx(ctx, tx, hashes)
 		if err != nil {
 			return err
 		}
@@ -2161,7 +1874,7 @@ func (s *Store) deleteBlobRows(
 			if _, err := tx.ExecContext(ctx, `DELETE FROM text_extraction_queue WHERE blob_hash = $1`, h); err != nil {
 				return fmt.Errorf("deleting extraction queue row of %s: %w", h, err)
 			}
-			if s.postgresSchema == "" {
+			if s.PostgresSchema == "" {
 				if _, err := tx.ExecContext(ctx, `DELETE FROM content_index WHERE row_id IN (
 				SELECT rowid FROM extracted_text WHERE blob_hash = $1
 			)`, h); err != nil {
@@ -2176,7 +1889,7 @@ func (s *Store) deleteBlobRows(
 				return fmt.Errorf("deleting blob row %s: %w", h, err)
 			}
 		}
-		return s.refreshPackSummariesTx(ctx, tx, packs)
+		return s.RefreshPackSummariesTx(ctx, tx, packs)
 	})
 }
 
@@ -2193,15 +1906,15 @@ func (s *Store) PendingDerivativePackRetirements(
 	if err != nil {
 		return nil, err
 	}
-	d := metadataJSONDialect{postgres: s.postgresSchema != ""}
-	rows, err := s.db.QueryContext(ctx, `
+	d := corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}
+	rows, err := s.DB.QueryContext(ctx, `
 		SELECT p.pack_id,p.entry_count,p.stored_bytes,p.created_at,
 		       p.live_entries,p.live_stored_bytes,p.live_raw_bytes,
 		       p.max_live_stored_len,p.max_live_raw_len
 		FROM derivative_pack_purge_pending r
 		JOIN blob_packs p ON p.store_id=r.store_id AND p.pack_id=r.pack_id
 		WHERE r.store_id=(SELECT store_id FROM blob_stores WHERE role='primary')
-		AND ($1 OR p.pack_id IN (SELECT value FROM `+d.arrayValues("$2")+`))
+		AND ($1 OR p.pack_id IN (SELECT value FROM `+d.ArrayValues("$2")+`))
 		ORDER BY p.created_at,p.pack_id LIMIT $3`, packIDs == nil, string(encoded), limit)
 	if err != nil {
 		return nil, fmt.Errorf("listing derivative pack retirements: %w", err)
@@ -2216,7 +1929,7 @@ func (s *Store) PendingDerivativePackRetirements(
 			&usage.MaxLiveStoredLen, &usage.MaxLiveRawLen); err != nil {
 			return nil, fmt.Errorf("scanning derivative pack retirement: %w", err)
 		}
-		createdAt, err := time.Parse(timestampLayout, created)
+		createdAt, err := time.Parse(corestore.TimestampLayout, created)
 		if err != nil {
 			return nil, fmt.Errorf("parsing derivative pack %s creation time: %w",
 				usage.PackID, err)
@@ -2245,12 +1958,12 @@ func (s *Store) PruneDerivativePackRetirementMappings(
 	if err != nil {
 		return 0, err
 	}
-	d := metadataJSONDialect{postgres: s.postgresSchema != ""}
+	d := corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}
 	var removed int64
-	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err = s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `DELETE FROM blob_pack_entries
-            WHERE store_id=$1 AND pack_id IN (SELECT value FROM `+d.arrayValues("$2")+`)
-            AND NOT EXISTS (SELECT 1 FROM blobs b WHERE b.hash=blob_pack_entries.blob_hash)`, s.primaryStoreID, string(encoded))
+            WHERE store_id=$1 AND pack_id IN (SELECT value FROM `+d.ArrayValues("$2")+`)
+            AND NOT EXISTS (SELECT 1 FROM blobs b WHERE b.hash=blob_pack_entries.blob_hash)`, s.PrimaryStoreID, string(encoded))
 		if err != nil {
 			return fmt.Errorf("pruning derivative pack retirement mappings: %w", err)
 		}
@@ -2270,7 +1983,7 @@ func (s *Store) PendingGCLooseRetirements(
 	if limit <= 0 {
 		return nil, errors.New("GC loose retirement limit must be positive")
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.DB.QueryContext(ctx, `
 		SELECT store_id,blob_hash,loose_encoding
 		FROM gc_loose_retirements
 		ORDER BY store_id,blob_hash,loose_encoding LIMIT $1`, limit)
@@ -2310,7 +2023,7 @@ func (s *Store) PrepareGCLooseRetirement(
 	ctx context.Context, item GCLooseRetirement,
 ) (bool, error) {
 	retire := false
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		var exists, authorized bool
 		if err := tx.QueryRowContext(ctx, `SELECT
 			EXISTS(SELECT 1 FROM gc_loose_retirements
@@ -2321,7 +2034,7 @@ func (s *Store) PrepareGCLooseRetirement(
 			return fmt.Errorf("checking GC loose retirement: %w", err)
 		}
 		if !exists {
-			return fmt.Errorf("GC loose retirement no longer exists: %w", ErrNotFound)
+			return fmt.Errorf("GC loose retirement no longer exists: %w", corestore.ErrNotFound)
 		}
 		if authorized {
 			return completeGCLooseRetirementTx(ctx, tx, item)
@@ -2336,7 +2049,7 @@ func (s *Store) PrepareGCLooseRetirement(
 func (s *Store) CompleteGCLooseRetirement(
 	ctx context.Context, item GCLooseRetirement,
 ) error {
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		return completeGCLooseRetirementTx(ctx, tx, item)
 	})
 }
@@ -2355,14 +2068,14 @@ func completeGCLooseRetirementTx(
 		return fmt.Errorf("reading GC loose retirement completion: %w", err)
 	}
 	if affected != 1 {
-		return fmt.Errorf("GC loose retirement no longer exists: %w", ErrNotFound)
+		return fmt.Errorf("GC loose retirement no longer exists: %w", corestore.ErrNotFound)
 	}
 	return nil
 }
 
 // AllBlobs lists every recorded blob, hash-ordered.
-func (s *Store) AllBlobs(ctx context.Context) ([]BlobInfo, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT hash, size FROM blobs ORDER BY hash`)
+func (s *Store) AllBlobs(ctx context.Context) ([]auditstore.BlobInfo, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT hash, size FROM blobs ORDER BY hash`)
 	if err != nil {
 		return nil, fmt.Errorf("listing blobs: %w", err)
 	}
@@ -2373,7 +2086,7 @@ func (s *Store) AllBlobs(ctx context.Context) ([]BlobInfo, error) {
 // metadata. Integrity verification uses this after separately validating the
 // metadata stream, so one malformed scalar does not suppress the useful report.
 func (s *Store) AllBlobHashes(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT hash FROM blobs ORDER BY hash`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT hash FROM blobs ORDER BY hash`)
 	if err != nil {
 		return nil, fmt.Errorf("listing blob hashes: %w", err)
 	}
@@ -2396,9 +2109,9 @@ func (s *Store) AllBlobHashes(ctx context.Context) ([]string, error) {
 // packed blob. GC uses it to distinguish bytes unlinked immediately from dead
 // immutable-pack space that requires a later repack.
 func (s *Store) PackedBlobStoredBytes(ctx context.Context) (map[string]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.DB.QueryContext(ctx, `
 		SELECT blob_hash, stored_len FROM blob_pack_entries
-		WHERE store_id = $1`, s.primaryStoreID)
+		WHERE store_id = $1`, s.PrimaryStoreID)
 	if err != nil {
 		return nil, fmt.Errorf("listing packed blob sizes: %w", err)
 	}
@@ -2421,10 +2134,10 @@ func (s *Store) PackedBlobStoredBytes(ctx context.Context) (map[string]int64, er
 // PackedBlobStoredByte reports one blob's immutable-pack payload length.
 func (s *Store) PackedBlobStoredByte(ctx context.Context, hash string) (int64, bool, error) {
 	var size int64
-	err := s.db.QueryRowContext(ctx,
+	err := s.DB.QueryRowContext(ctx,
 		`SELECT stored_len FROM blob_pack_entries
 		 WHERE blob_hash = $1 AND store_id = $2`,
-		hash, s.primaryStoreID).Scan(&size)
+		hash, s.PrimaryStoreID).Scan(&size)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}

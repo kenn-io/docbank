@@ -11,49 +11,51 @@ import (
 
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
-func (s PhotoCheckoutService) PrepareOperation(ctx context.Context, id, kind, destination string) (store.PhotoCheckout, store.StorageOperation, error) {
-	var c store.PhotoCheckout
+func (s PhotoCheckoutService) PrepareOperation(ctx context.Context, id, kind, destination string) (photostore.PhotoCheckout, store.StorageOperation, error) {
+	var c photostore.PhotoCheckout
 	var op store.StorageOperation
 	lock := s.creationLockOrDefault()
 	if err := lock.Acquire(ctx, 1); err != nil {
 		return c, op, fmt.Errorf("waiting for checkout creation: %w", err)
 	}
 	defer lock.Release(1)
-	request := store.PhotoCheckoutInspection{CheckoutID: id}
+	request := photostore.PhotoCheckoutInspection{CheckoutID: id}
 	current, err := s.Store.PhotoCheckout(ctx, id)
 	if err != nil {
 		return c, op, err
 	}
 	var root *os.Root
-	if kind == store.StorageOperationKindPhotoCheckoutRebind {
-		if err := store.ValidatePhotoCheckoutRebind(current, ""); err != nil {
+	if kind == processingstore.StorageOperationKindPhotoCheckoutRebind {
+		if err := photostore.ValidatePhotoCheckoutRebind(current, ""); err != nil {
 			return c, op, err
 		}
 		if !filepath.IsAbs(destination) {
-			return c, op, store.ErrInvalidPhotoCheckout
+			return c, op, photostore.ErrInvalidPhotoCheckout
 		}
 		canonical, canonicalErr := filepath.EvalSymlinks(destination)
 		if canonicalErr != nil {
-			return c, op, fmt.Errorf("%w: destination must be an existing folder: %w", store.ErrInvalidPhotoCheckout, canonicalErr)
+			return c, op, fmt.Errorf("%w: destination must be an existing folder: %w", photostore.ErrInvalidPhotoCheckout, canonicalErr)
 		}
 		root, err = os.OpenRoot(canonical)
 		destination = canonical
 	} else {
-		if err := store.ValidatePhotoCheckoutScanOrCommit(current, kind); err != nil {
+		if err := photostore.ValidatePhotoCheckoutScanOrCommit(current, kind); err != nil {
 			return c, op, err
 		}
 		root, err = openCheckoutRoot(current)
 		destination = current.Destination
 	}
 	if err != nil {
-		return c, op, fmt.Errorf("%w: opening destination: %w", store.ErrInvalidPhotoCheckout, err)
+		return c, op, fmt.Errorf("%w: opening destination: %w", photostore.ErrInvalidPhotoCheckout, err)
 	}
 	defer func() { _ = root.Close() }()
 	var proof *ingest.PathProtection
-	if kind == store.StorageOperationKindPhotoCheckoutRebind {
+	if kind == processingstore.StorageOperationKindPhotoCheckoutRebind {
 		proof, err = s.checkRootProtection(ctx, root, destination, id)
 		if err != nil {
 			return c, op, err
@@ -63,7 +65,7 @@ func (s PhotoCheckoutService) PrepareOperation(ctx context.Context, id, kind, de
 		if err != nil {
 			return c, op, err
 		}
-		if err := store.ValidatePhotoCheckoutRebindDestination(current, request.Identity); err != nil {
+		if err := photostore.ValidatePhotoCheckoutRebindDestination(current, request.Identity); err != nil {
 			return c, op, err
 		}
 	}
@@ -73,9 +75,9 @@ func (s PhotoCheckoutService) PrepareOperation(ctx context.Context, id, kind, de
 			return err
 		}
 		if latest.Destination != current.Destination || latest.DestinationIdentity != current.DestinationIdentity {
-			return store.ErrPhotoCheckoutConflict
+			return photostore.ErrPhotoCheckoutConflict
 		}
-		if kind == store.StorageOperationKindPhotoCheckoutRebind {
+		if kind == processingstore.StorageOperationKindPhotoCheckoutRebind {
 			if err := s.recheckRootProtection(ctx, root, destination, id, proof); err != nil {
 				return err
 			}
@@ -86,13 +88,13 @@ func (s PhotoCheckoutService) PrepareOperation(ctx context.Context, id, kind, de
 	return c, op, err
 }
 
-func (s PhotoCheckoutService) StartOperation(ctx context.Context, supervisor *jobs.Supervisor, c store.PhotoCheckout) error {
+func (s PhotoCheckoutService) StartOperation(ctx context.Context, supervisor *jobs.Supervisor, c photostore.PhotoCheckout) error {
 	if supervisor == nil {
 		return errors.New("photo checkout requires a job supervisor")
 	}
 	err := supervisor.Start("storage:"+c.LastOperationID, func(ctx context.Context) error {
 		err := jobs.RetryStorageOperation(ctx, time.Second, func() error {
-			if c.LastOperationKind == store.StorageOperationKindPhotoCheckoutCommit {
+			if c.LastOperationKind == processingstore.StorageOperationKindPhotoCheckoutCommit {
 				return s.RunCommit(ctx, c)
 			}
 			return s.RunInspection(ctx, c)
@@ -110,12 +112,12 @@ func (s PhotoCheckoutService) StartOperation(ctx context.Context, supervisor *jo
 
 // failUnfinished records a permanent worker error that returned before the
 // operation finished, so the checkout does not stay busy until restart.
-func (s PhotoCheckoutService) failUnfinished(ctx context.Context, c store.PhotoCheckout, failure error) error {
+func (s PhotoCheckoutService) failUnfinished(ctx context.Context, c photostore.PhotoCheckout, failure error) error {
 	op, err := s.Store.StorageOperation(ctx, c.LastOperationID)
 	if err != nil {
 		return err
 	}
-	if op.State != store.StorageOperationQueued && op.State != store.StorageOperationRunning {
+	if op.State != photostore.StorageOperationQueued && op.State != photostore.StorageOperationRunning {
 		return nil
 	}
 	receipt := op.ReceiptJSON
@@ -139,7 +141,7 @@ type checkoutProgress struct {
 	filesSinceCheck int
 }
 
-func (s PhotoCheckoutService) verificationProgress(ctx context.Context, c store.PhotoCheckout) (*checkoutProgress, error) {
+func (s PhotoCheckoutService) verificationProgress(ctx context.Context, c photostore.PhotoCheckout) (*checkoutProgress, error) {
 	entries, err := s.Store.PhotoCheckoutEntries(ctx, c.ID)
 	if err != nil {
 		return nil, err
@@ -201,7 +203,7 @@ func (p *checkoutProgress) report(ctx context.Context, s PhotoCheckoutService, i
 	return nil
 }
 
-func (s PhotoCheckoutService) RunInspection(ctx context.Context, c store.PhotoCheckout) error {
+func (s PhotoCheckoutService) RunInspection(ctx context.Context, c photostore.PhotoCheckout) error {
 	if s.ActivityBegin != nil {
 		s.ActivityBegin()
 		if s.ActivityEnd != nil {
@@ -238,8 +240,8 @@ func (s PhotoCheckoutService) RunInspection(ctx context.Context, c store.PhotoCh
 			}
 			return nil
 		}
-		if c.LastOperationKind == store.StorageOperationKindPhotoCheckoutRebind {
-			var request store.PhotoCheckoutInspection
+		if c.LastOperationKind == processingstore.StorageOperationKindPhotoCheckoutRebind {
+			var request photostore.PhotoCheckoutInspection
 			err = json.Unmarshal([]byte(op.RequestJSON), &request)
 			if err == nil {
 				root, openErr := os.OpenRoot(request.Destination)

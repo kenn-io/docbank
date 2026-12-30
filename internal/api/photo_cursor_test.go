@@ -3,7 +3,8 @@ package api
 import (
 	"encoding/json/v2"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -55,7 +56,7 @@ func TestPhotoCursor(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 	service := newDocumentCursorTestService(&now)
-	position := store.PhotoBrowsePosition{Total: 7, Key: "capture.jpg", AssetID: "00000000-0000-4000-8000-000000000001", QueryIdentity: strings.Repeat("a", 64)}
+	position := photostore.PhotoBrowsePosition{Total: 7, Key: "capture.jpg", AssetID: "00000000-0000-4000-8000-000000000001", QueryIdentity: strings.Repeat("a", 64)}
 	cursor, err := service.encodePhotoCursor(position)
 	require.NoError(t, err)
 	decoded, err := service.decodePhotoCursor(cursor)
@@ -63,13 +64,13 @@ func TestPhotoCursor(t *testing.T) {
 	require.Equal(t, position, decoded.Position)
 	for _, invalid := range []string{cursor + "a", strings.Repeat("a", MaxDocumentCursorBytes+1), "bad", cursor + "."} {
 		_, err := service.decodePhotoCursor(invalid)
-		require.ErrorIs(t, err, store.ErrInvalidPhotoCursor)
+		require.ErrorIs(t, err, corestore.ErrInvalidPhotoCursor)
 	}
 	payload, err := json.Marshal(photoCursorPayload{Type: "photo-v1", IssuedAt: now.Unix(), Position: position})
 	require.NoError(t, err)
 	_, err = service.decodePhotoCursor(service.signCursorEnvelope(payload))
-	require.ErrorIs(t, err, store.ErrInvalidPhotoCursor)
+	require.ErrorIs(t, err, corestore.ErrInvalidPhotoCursor)
 	now = now.Add(documentCursorTTL)
 	_, err = service.decodePhotoCursor(cursor)
-	require.ErrorIs(t, err, store.ErrDocumentCursorExpired)
+	require.ErrorIs(t, err, corestore.ErrDocumentCursorExpired)
 }

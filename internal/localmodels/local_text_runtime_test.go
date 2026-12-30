@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,6 +28,7 @@ import (
 	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/embedlocal"
@@ -85,7 +87,7 @@ func TestLocalTextSaveRestartRequired(t *testing.T) {
 
 func TestLocalTextSelectionFormat(t *testing.T) {
 	t.Parallel()
-	for _, data := range []string{`{"version":1`, `{"version":1,"profile":"local-text","server":"invalid"}`, `{"profile":"local-text","server":"local"}`, `{"version":2,"profile":"local-text","server":"local"}`, `{"version":1,"profile":"local-text","server":"local","typo":true}`,
+	for _, data := range []string{`{"version":1,"off":true,"server":"local"}`, `{"version":1`, `{"version":1,"profile":"local-text","server":"invalid"}`, `{"profile":"local-text","server":"local"}`, `{"version":2,"profile":"local-text","server":"local"}`, `{"version":1,"profile":"local-text","server":"local","typo":true}`,
 		`{"version":1,"targets":{}}`,
 		`{"version":1,"targets":null}`,
 		`{"version":1,"targets":[]}`,
@@ -103,10 +105,47 @@ func TestLocalTextSelectionFormat(t *testing.T) {
 		})
 	}
 	root := t.TempDir()
-	require.NoError(t, SaveTextChoice(root, config.LocalTextConfig{Profile: "archive", Server: "local"}))
-	choice, err := ReadTextChoice(root)
+	choice := config.LocalTextConfig{Version: 1, Profile: "archive", Server: "local"}
+	require.NoError(t, SaveTextChoice(root, choice))
+	got, err := ReadTextChoice(root)
 	require.NoError(t, err)
-	require.Equal(t, "archive", choice.Profile)
+	require.Equal(t, choice, got)
+	data, err := os.ReadFile(filepath.Join(root, "local-text.json"))
+	require.NoError(t, err)
+	// Older versions reject the field even when it is false.
+	require.NotContains(t, string(data), `"off"`)
+}
+
+func TestTextSwitch(t *testing.T) {
+	server := config.LocalTextConfig{Version: 1, Targets: map[string]config.LocalTextSelection{"archive": {Target: config.LocalTextServer{Server: "http://server.example/v1", Model: "text-model", Dimensions: 2}}}}
+	for _, tc := range []struct {
+		name  string
+		saved config.LocalTextConfig
+	}{
+		{"saved server", server},
+		{"saved local", config.LocalTextConfig{Version: 1, Profile: config.LocalTextProfile, Server: "local"}},
+		{"no saved provider", config.LocalTextConfig{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if tc.saved.Version != 0 {
+				require.NoError(t, SaveTextChoice(root, tc.saved))
+			}
+			var pending atomic.Bool
+			set := TextSwitch(root, &pending, SaveTextChoice)
+			for _, enabled := range []bool{false, true} {
+				require.NoError(t, set(enabled))
+				require.True(t, pending.Swap(false))
+				got, err := ReadTextChoice(root)
+				require.NoError(t, err)
+				want := tc.saved
+				if !enabled {
+					want.Version, want.Off = 1, true
+				}
+				require.Equal(t, want, got)
+			}
+		})
+	}
 }
 
 func TestLocalTextAutoSendsOnlyToOwnerEndpoint(t *testing.T) {
@@ -189,19 +228,20 @@ func TestLocalTextStatusProvider(t *testing.T) {
 		name, endpoint, provider string
 		server, shown            string
 		pending                  bool
-		moveFirst                bool
+		other                    string
 		inherited                bool
 		startupFailed            bool
 	}{
-		{"off", "", "", "", "", false, false, false, false},
-		{"restart_pending", "", "", "", "", true, false, false, false},
-		{"ollama", "http://127.0.0.1:11434", "ollama", "", "", false, false, false, false},
-		{"configured", "http://127.0.0.1:12345", "configured", "", "", false, false, false, false},
-		{"server_on_ollama_port", "", "configured", "http://127.0.0.1:11434", "127.0.0.1:11434", false, false, false, false},
-		{"server_with_path", "", "configured", "http://embed.example.test:4600/api/v1/servers/alpha", "embed.example.test:4600/api/v1/servers/alpha", false, false, false, false},
-		{"shared_binding_after_move", "http://127.0.0.1:11434", "local", "", "", false, true, false, false},
-		{"inherited_revoked", "", "", "", "", false, false, true, false},
-		{"inherited_startup_failed", "", "", "", "", true, false, true, true},
+		{"off", "", "", "", "", false, "", false, false},
+		{"restart_pending", "", "", "", "", true, "", false, false},
+		{"ollama", "http://127.0.0.1:11434", "ollama", "", "", false, "", false, false},
+		{"configured", "http://127.0.0.1:12345", "configured", "", "", false, "", false, false},
+		{"server_on_ollama_port", "", "configured", "http://127.0.0.1:11434", "127.0.0.1:11434", false, "", false, false},
+		{"server_with_path", "", "configured", "http://embed.example.test:4600/api/v1/servers/alpha", "embed.example.test:4600/api/v1/servers/alpha", false, "", false, false},
+		{"shared_binding_after_move", "http://127.0.0.1:11434", "local", "", "", false, "later", false, false},
+		{"earlier_binding_after_move", "http://127.0.0.1:11434", "ollama", "", "", false, "another", false, false},
+		{"inherited_revoked", "", "", "", "", false, "", true, false},
+		{"inherited_startup_failed", "", "", "", "", true, "", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			layout := home.Layout{Root: t.TempDir()}
@@ -224,11 +264,11 @@ func TestLocalTextStatusProvider(t *testing.T) {
 				cfg, _, err = localTextServerCandidateWithBindings(cfg, processing.LocalTextTarget{EmbeddingServer: tc.server, EmbeddingModel: "text-model", EmbeddingDimensions: 2}, config.LocalTextProfile, nil)
 				require.NoError(t, err)
 			}
-			if tc.moveFirst {
-				cfg.ProcessingProfiles["later"] = cfg.ProcessingProfiles["archive"]
+			if tc.other != "" {
+				cfg.ProcessingProfiles[tc.other] = cfg.ProcessingProfiles["archive"]
 			}
 			profiles := modelruntimetest.RuntimeProfiles(t, cfg)
-			if tc.moveFirst {
+			if tc.other != "" {
 				candidate, err := TextCandidate(cfg, "local", "archive", "")
 				require.NoError(t, err)
 				selectedProfiles := modelruntimetest.RuntimeProfiles(t, candidate)
@@ -248,6 +288,7 @@ func TestLocalTextStatusProvider(t *testing.T) {
 				require.Equal(t, "starting", status.State)
 				service.SetBuilding(false)
 			}
+			var saved *processing.LocalTextSetup
 			if tc.inherited || tc.provider != "" {
 				for _, profile := range service.Profiles() {
 					if len(profile.QueryEmbeddingBindings) == 0 {
@@ -257,7 +298,57 @@ func TestLocalTextStatusProvider(t *testing.T) {
 					active, err := setup.InitializeInherited(t.Context(), false)
 					require.NoError(t, err)
 					require.True(t, active)
+					if tc.other != "" && profile.Name == "archive" {
+						ctx, cancel := context.WithCancel(t.Context())
+						defer cancel()
+						setup.Startup = func(context.Context, bool, string) error {
+							cancel()
+							return errors.New("download failed")
+						}
+						require.ErrorIs(t, setup.StartWhenConsented(ctx), context.Canceled)
+						saved = setup
+						if tc.other == "later" {
+							checkFailed := func(t *testing.T) {
+								t.Helper()
+								status, err := TextStatus(t.Context(), profiles, service, saved, layout.Root, config.LocalTextConfig{Profile: "archive", Server: "local"}, false, true, false, phaseNone)
+								require.NoError(t, err)
+								require.False(t, status.Active)
+								require.Equal(t, "failed", status.State)
+							}
+							checkFailed(t)
+							t.Run("unreadable_helper_directory", func(t *testing.T) {
+								t.Setenv("HOME", "")
+								t.Setenv("USERPROFILE", "")
+								_, err := TextDownloadBytes(t.Context(), embedlocal.TextModel)
+								require.Error(t, err)
+								checkFailed(t)
+							})
+						}
+					}
 				}
+			}
+			if saved != nil {
+				choice := config.LocalTextConfig{Profile: saved.Selected, Server: "local"}
+				status, err := TextStatus(t.Context(), profiles, service, saved, layout.Root, choice, false, true, false, phaseNone)
+				require.NoError(t, err)
+				require.False(t, status.Active)
+				require.Equal(t, "failed", status.State)
+				var approvedModel string
+				saved.Startup = TextStartup(func(ctx context.Context, model string, confirm func(context.Context, int64) (bool, error)) (string, error) {
+					require.NotNil(t, confirm)
+					approved, err := confirm(ctx, 1234)
+					require.NoError(t, err)
+					require.True(t, approved)
+					approvedModel = model
+					return "http://127.0.0.1", nil
+				}, nil)
+				require.NoError(t, saved.StartWhenConsented(t.Context()))
+				require.Equal(t, embedlocal.TextModel, approvedModel)
+				status, err = TextStatus(t.Context(), profiles, service, saved, layout.Root, choice, false, true, false, phaseNone)
+				require.NoError(t, err)
+				require.True(t, status.Active)
+				require.Equal(t, "on", status.State)
+				require.Equal(t, tc.provider, status.Provider)
 			}
 			phase := phaseNone
 			if tc.inherited {
@@ -387,7 +478,9 @@ func TestLocalTextStatusSavedApproval(t *testing.T) {
 		wantRestart           bool
 	}{
 		{"no choice", false, "", false, "off", "", false},
-		{"shared choice", false, "shared", false, "awaiting_restart", "", true},
+		{"configured turned off", true, "off", false, "off", "turned_off", false},
+		{"off without provider", false, "off", false, "off", "", false},
+		{"shared choice", false, "shared", false, "off", "", false},
 		{"configured ignores shared", true, "shared", false, "off", "", false},
 		{"saved overrides shared", false, "saved", false, "off", "", false},
 		{"unreadable shared", false, "bad shared", false, "unreadable", "", false},
@@ -441,6 +534,9 @@ func TestLocalTextStatusSavedApproval(t *testing.T) {
 				return nil, nil, errors.New("invalid target")
 			}
 			switch tc.choice {
+			case "off":
+				startupChoice = config.LocalTextConfig{Version: 1, Off: true}
+				require.NoError(t, SaveTextChoice(layout.Root, startupChoice))
 			case "shared":
 				require.NoError(t, embedlocal.RecordChoice())
 			case "saved":
@@ -547,7 +643,7 @@ func TestTrialLocalTextConsentTargets(t *testing.T) {
 }
 
 func TestRunLocalTextPhase(t *testing.T) {
-	for _, outcome := range []string{"ready", "failed", "declined"} {
+	for _, outcome := range []string{"ready", "failed", "saved failure", "declined", "revoked"} {
 		t.Run(outcome, func(t *testing.T) {
 			layout := home.Layout{Root: t.TempDir()}
 			require.NoError(t, layout.Ensure())
@@ -572,20 +668,29 @@ func TestRunLocalTextPhase(t *testing.T) {
 				defer cancel()
 				release := make(chan struct{})
 				entered := make(chan struct{})
-				setup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile, Startup: func(context.Context, bool, string) error {
-					close(entered)
-					<-release
-					if outcome == "failed" {
+				var starts int
+				setup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile}
+				setup.Startup = func(context.Context, bool, string) error {
+					starts++
+					if starts == 1 {
+						close(entered)
+						<-release
+					}
+					if (outcome == "failed" || outcome == "saved failure" || outcome == "revoked") && starts <= 2 {
 						return errors.New("startup failed")
 					}
 					return nil
-				}}
+				}
 				var phase atomic.Int32
-				phase.Store(int32(PhaseStarting))
+				initial := PhaseStarting
+				saved := outcome == "saved failure"
+				if saved {
+					initial = PhaseReady
+				}
+				phase.Store(int32(initial))
 				done := make(chan error, 1)
-				var restartPending atomic.Bool
 				go func() {
-					done <- RunText(ctx, setup, true, false, true, &phase, &restartPending, slog.New(slog.DiscardHandler))
+					done <- RunText(ctx, setup, true, saved, true, &phase, slog.New(slog.DiscardHandler))
 				}()
 				synctest.Wait()
 				if outcome == "declined" {
@@ -594,14 +699,26 @@ func TestRunLocalTextPhase(t *testing.T) {
 					return
 				}
 				<-entered
-				require.Equal(t, PhaseStarting, InheritedPhase(phase.Load()))
+				require.Equal(t, initial, InheritedPhase(phase.Load()))
 				close(release)
 				synctest.Wait()
-				if outcome == "failed" {
-					require.Error(t, <-done)
-					require.Equal(t, PhaseFailed, InheritedPhase(phase.Load()))
-					require.True(t, restartPending.Load())
+				if outcome == "revoked" {
+					_, err := service.RevokeConsent(ctx)
+					require.NoError(t, err)
+					time.Sleep(time.Minute)
+					require.NoError(t, <-done)
+					require.Equal(t, 1, starts)
 					return
+				}
+				if outcome == "failed" || saved {
+					require.Equal(t, PhaseFailed, InheritedPhase(phase.Load()))
+					time.Sleep(time.Minute)
+					synctest.Wait()
+					require.Equal(t, 2, starts)
+					require.Equal(t, PhaseFailed, InheritedPhase(phase.Load()))
+					time.Sleep(time.Minute)
+					synctest.Wait()
+					require.Equal(t, 3, starts)
 				}
 				require.Equal(t, PhaseReady, InheritedPhase(phase.Load()))
 			})
@@ -675,7 +792,7 @@ func TestLocalTextStatusQueryConsent(t *testing.T) {
 			}
 		}
 		require.NotEmpty(t, disclosure)
-		_, err = catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{Principal: "daemon:operator", Scope: "document-processing", ProfileFingerprint: summary.Fingerprint, DisclosureFingerprint: disclosure, InputClasses: []string{"query_text"}})
+		_, err = catalog.GrantConsent(t.Context(), processingstore.ProcessingConsentGrantRequest{Principal: "daemon:operator", Scope: "document-processing", ProfileFingerprint: summary.Fingerprint, DisclosureFingerprint: disclosure, InputClasses: []string{"query_text"}})
 		require.NoError(t, err)
 		status, err := TextStatus(t.Context(), profiles, service, &processing.LocalTextSetup{Service: service}, layout.Root, config.LocalTextConfig{}, false, true, false, phaseNone)
 		require.NoError(t, err)

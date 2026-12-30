@@ -10,8 +10,10 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 type savedQueryOutput struct {
@@ -72,7 +74,7 @@ func pinSavedQueryTimezone(payload []byte, defaultZone string) ([]byte, error) {
 	return payload, nil
 }
 
-func registerSavedQueryRoutes(api huma.API, d Deps, g *gate, snapshots *store.QuerySnapshotService) {
+func registerSavedQueryRoutes(api huma.API, d Deps, g *gate, snapshots *querystore.QuerySnapshotService) {
 	huma.Register(api, huma.Operation{
 		OperationID: "listSavedQueries", Method: http.MethodGet, Path: "/api/v1/saved-queries",
 		Summary: "List saved query and highlight definitions by name",
@@ -82,11 +84,11 @@ func registerSavedQueryRoutes(api huma.API, d Deps, g *gate, snapshots *store.Qu
 		Limit  int    `query:"limit" default:"100" minimum:"1" maximum:"1000"`
 		Offset int    `query:"offset" default:"0" minimum:"0"`
 	}) (*savedQueryPageOutput, error) {
-		var items []store.SavedQuery
+		var items []querystore.SavedQuery
 		var total int
 		var err error
 		if in.Photos {
-			if in.Kind == store.SavedQueryKindHighlightSet {
+			if in.Kind == querystore.SavedQueryKindHighlightSet {
 				return nil, NewError(http.StatusUnprocessableEntity, "validation", "photo scope requires query definitions")
 			}
 			items, total, err = d.Store.PhotoSavedQueries(ctx, in.Limit, in.Offset)
@@ -114,8 +116,8 @@ func registerSavedQueryRoutes(api huma.API, d Deps, g *gate, snapshots *store.Qu
 	}, func(ctx context.Context, in *struct {
 		Body SavedQueryCreateRequest
 	}) (*savedQueryOutput, error) {
-		if in.Body.Kind == store.SavedQueryKindQuery {
-			payload, err := pinSavedQueryTimezone(in.Body.Payload, store.QueryDefaultZone(ctx))
+		if in.Body.Kind == querystore.SavedQueryKindQuery {
+			payload, err := pinSavedQueryTimezone(in.Body.Payload, querystore.QueryDefaultZone(ctx))
 			if err != nil {
 				if problem := dateQueryError(err); problem != nil {
 					return nil, problem
@@ -174,7 +176,7 @@ func registerSavedQueryRoutes(api huma.API, d Deps, g *gate, snapshots *store.Qu
 			return nil, NewError(http.StatusUnprocessableEntity, "invalid_saved_query",
 				"saved query patch must set name, description, and/or payload")
 		}
-		patch := store.SavedQueryPatch{}
+		patch := querystore.SavedQueryPatch{}
 		if in.Body.Name.Set {
 			patch.Name = &in.Body.Name.Value
 		}
@@ -187,8 +189,8 @@ func registerSavedQueryRoutes(api huma.API, d Deps, g *gate, snapshots *store.Qu
 			if err != nil {
 				return nil, FromStoreError(err)
 			}
-			if saved.Kind == store.SavedQueryKindQuery {
-				zone := store.QueryDefaultZone(ctx)
+			if saved.Kind == querystore.SavedQueryKindQuery {
+				zone := querystore.QueryDefaultZone(ctx)
 				previous, parseErr := query.Parse(saved.Payload)
 				if parseErr != nil {
 					return nil, NewError(http.StatusInternalServerError, "internal", "Could not read saved query")
@@ -246,7 +248,7 @@ func registerSavedQueryRoutes(api huma.API, d Deps, g *gate, snapshots *store.Qu
 }
 
 func registerSavedQueryRunRoute(
-	api huma.API, d Deps, g *gate, snapshots *store.QuerySnapshotService,
+	api huma.API, d Deps, g *gate, snapshots *querystore.QuerySnapshotService,
 ) {
 	huma.Register(api, huma.Operation{
 		OperationID: "runSavedQuery", Method: http.MethodPost,
@@ -259,7 +261,7 @@ func registerSavedQueryRunRoute(
 		Body         SavedQueryRunRequest
 	}) (*struct{ Body SavedQueryRunResult }, error) {
 		ctx = browserRoleSearchScope(ctx)
-		ctx = store.WithSafeDocumentDateSearch(ctx)
+		ctx = querystore.WithSafeDocumentDateSearch(ctx)
 		revision, err := parseIfMatch(in.IfMatch)
 		if err != nil {
 			return nil, err
@@ -278,14 +280,14 @@ func registerSavedQueryRunRoute(
 		if snapshots == nil {
 			return nil, NewError(http.StatusServiceUnavailable, "workspace_unavailable", "workspace query snapshots are unavailable")
 		}
-		request := store.SnapshotRequest{ReplacesSnapshotID: in.Body.ReplacesSnapshotID, Photos: in.Body.Photos, Coverage: coverage, PageSize: in.Body.PageSize, Facets: in.Body.Facets}
+		request := querystore.SnapshotRequest{ReplacesSnapshotID: in.Body.ReplacesSnapshotID, Photos: in.Body.Photos, Coverage: coverage, PageSize: in.Body.PageSize, Facets: in.Body.Facets}
 		if request.Photos {
 			saved, err := d.Store.SavedQueryByID(ctx, in.SavedQueryID)
 			if err != nil {
 				return nil, workspaceQueryError(err)
 			}
 			if saved.Revision != revision {
-				return nil, workspaceQueryError(store.ErrStaleRevision)
+				return nil, workspaceQueryError(corestore.ErrStaleRevision)
 			}
 			value, err := query.Parse(saved.Payload)
 			if err != nil {
@@ -294,7 +296,7 @@ func registerSavedQueryRunRoute(
 			request.Query = value
 			value = photoRankingQuery(value)
 			if value.Mode != query.ModeLexical {
-				request.RankPhotos = func(buildCtx context.Context) (store.PhotoRanking, error) {
+				request.RankPhotos = func(buildCtx context.Context) (photostore.PhotoRanking, error) {
 					return photoQueryRanking(buildCtx, d, photoRankingRequest(value, false, coverage))
 				}
 			}
@@ -312,14 +314,14 @@ func registerSavedQueryRunRoute(
 	})
 }
 
-func savedQueryResult(saved store.SavedQuery) *savedQueryOutput {
+func savedQueryResult(saved querystore.SavedQuery) *savedQueryOutput {
 	return &savedQueryOutput{
 		ETag: strconv.Quote(strconv.FormatInt(saved.Revision, 10)),
 		Body: fromStoreSavedQuery(saved),
 	}
 }
 
-func fromStoreSavedQuery(saved store.SavedQuery) SavedQuery {
+func fromStoreSavedQuery(saved querystore.SavedQuery) SavedQuery {
 	return SavedQuery{
 		ID: saved.ID, Name: saved.Name, Description: saved.Description, Kind: saved.Kind,
 		Payload: SavedQueryPayload(bytes.Clone(saved.Payload)), Fingerprint: saved.Fingerprint,

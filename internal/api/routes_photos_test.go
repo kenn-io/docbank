@@ -16,8 +16,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func TestPhotoRoutesEnforceIfMatch(t *testing.T) {
@@ -159,13 +160,13 @@ func TestTrashEmptyReportsPhotoHeldRoots(t *testing.T) {
 	jpeg := createStoredFile(t, fixture, fixture.RootID(), "capture.jpg", "synthetic jpeg", "image/jpeg")
 	auto, err := fixture.PhotoAssetForNode(t.Context(), jpeg.ID)
 	require.NoError(t, err)
-	_, err = fixture.DetachPhotoFile(t.Context(), auto.ID, auto.Revision, auto.Files[0].ID, store.PhotoDetachOptions{})
+	_, err = fixture.DetachPhotoFile(t.Context(), auto.ID, auto.Revision, auto.Files[0].ID, photostore.PhotoDetachOptions{})
 	require.NoError(t, err)
-	asset, err := fixture.CreatePhotoAsset(t.Context(), raw.ID, store.PhotoRoleRAW, store.PhotoKindPhoto)
+	asset, err := fixture.CreatePhotoAsset(t.Context(), raw.ID, photostore.PhotoRoleRAW, photostore.PhotoKindPhoto)
 	require.NoError(t, err)
-	_, err = fixture.AttachPhotoFile(t.Context(), asset.ID, asset.Revision, jpeg.ID, store.PhotoRoleImage, nil)
+	_, err = fixture.AttachPhotoFile(t.Context(), asset.ID, asset.Revision, jpeg.ID, photostore.PhotoRoleImage, nil)
 	require.NoError(t, err)
-	_, _, err = fixture.Trash(t.Context(), raw.ID, store.UnconditionalRev)
+	_, _, err = fixture.Trash(t.Context(), raw.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 
 	report := doJSON[api.TrashEmptyReport](t, ts, http.MethodPost, "/api/v1/trash/empty", nil, map[string]any{"run": true}, http.StatusOK)
@@ -180,7 +181,7 @@ func TestPhotoStackGroupRouteBoundsExplicitIDs(t *testing.T) {
 	schema := doc.Components.Schemas.Map()["GroupPhotoStacksRequest"]
 	require.NotNil(t, schema)
 	maxIDs := *schema.Properties["asset_ids"].MaxItems
-	require.Equal(t, store.MaxPhotoStackGroupIDs, maxIDs)
+	require.Equal(t, photostore.MaxPhotoStackGroupIDs, maxIDs)
 	ids := func(n int) []string {
 		out := make([]string, n)
 		for i := range out {
@@ -267,7 +268,7 @@ func TestPhotoStackGroupAcceptsSlowBody(t *testing.T) {
 func TestPhotoSettingsAPIPermissionsAndPreconditions(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
-	_, err := s.SetPhotoSettings(t.Context(), 1, store.PhotoSettingsUpdate{Preference: new("image")})
+	_, err := s.SetPhotoSettings(t.Context(), 1, photostore.PhotoSettingsUpdate{Preference: new("image")})
 	require.NoError(t, err)
 	headers := map[string]string{"If-Match": `"2"`}
 	invalid, invalidBody := do(t, ts, http.MethodPut, "/api/v1/photos/settings", headers, map[string]any{"preference": nil, "burst_gap_seconds": 5})

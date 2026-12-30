@@ -28,13 +28,17 @@ import (
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/maintenance"
 	docmcp "go.kenn.io/docbank/internal/mcp"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/recordtime"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/telemetry"
@@ -145,7 +149,37 @@ type Ready struct {
 // Serve runs the daemon until ctx ends or a shutdown request arrives.
 // A non-nil ready runs once the runtime record, listeners, and supervised jobs
 // are in place, just before the HTTP servers start.
-func Serve(ctx context.Context, ready func(Ready)) (retErr error) {
+func Serve(ctx context.Context, ready func(Ready)) error {
+	return RunForeground(ctx, ready, false)
+}
+
+// RunForeground keeps handling termination while the vault and listeners are between runs.
+func RunForeground(ctx context.Context, ready func(Ready), inPlace bool) error {
+	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+	var recPath string
+	defer func() { _ = os.Remove(recPath) }()
+	for ctx.Err() == nil {
+		var restart atomic.Bool
+		shutdown := func(again bool) {
+			if again && inPlace {
+				restart.Store(true)
+			} else {
+				cancel()
+			}
+		}
+		err := serveOnce(ctx, ready, inPlace, &recPath, shutdown)
+		if !restart.Load() {
+			return err
+		}
+		if err != nil {
+			slog.Warn("restarting docbank after an unclean shutdown", "error", err)
+		}
+	}
+	return nil
+}
+
+func serveOnce(ctx context.Context, ready func(Ready), inPlace bool, recPath *string, shutdown func(bool)) (retErr error) {
 	fixedEpoch, err := recordtime.StartFixedEpochFromEnv()
 	if err != nil {
 		return err
@@ -158,15 +192,6 @@ func Serve(ctx context.Context, ready func(Ready)) (retErr error) {
 	if err != nil {
 		return err
 	}
-	// This is deliberately the first cleanup registered after acquiring the
-	// vault. LIFO execution removes the runtime record only after supervised
-	// jobs, storage, the lock, and the held root have all finished cleanup.
-	var recPath string
-	defer func() {
-		if recPath != "" {
-			_ = os.Remove(recPath)
-		}
-	}()
 	defer func() { _ = root.Close() }()
 	defer func() { _ = lock.Release() }()
 	if err := docweb.RemoveBootstrap(layout.Root); err != nil {
@@ -175,7 +200,7 @@ func Serve(ctx context.Context, ready func(Ready)) (retErr error) {
 	defer removeWebBootstrap(layout.Root)
 
 	if err := backupapp.RecoverInterruptedPrimaryHandoff(
-		ctx, layout.Root, store.DefaultSQLiteDriver(),
+		ctx, layout.Root, corestore.DefaultSQLiteDriver(),
 	); err != nil {
 		return err
 	}
@@ -218,7 +243,7 @@ func Serve(ctx context.Context, ready func(Ready)) (retErr error) {
 		defer cancel()
 		retErr = errors.Join(retErr, closeLogger(drainCtx))
 	}()
-	sigCtx, sigCancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	sigCtx, sigCancel := context.WithCancel(ctx)
 	defer sigCancel()
 
 	// Embedded vaults can select this upload directory without owning our root.
@@ -372,6 +397,7 @@ func Serve(ctx context.Context, ready func(Ready)) (retErr error) {
 	var stopOnce sync.Once
 	stopCh := make(chan struct{})
 	stop := func() { stopOnce.Do(func() { close(stopCh) }) }
+	requestStop := func(again bool) { shutdown(again); stop() }
 	startedAt := time.Now()
 
 	registerVault := func(v *daemonVault) {
@@ -391,7 +417,7 @@ func Serve(ctx context.Context, ready func(Ready)) (retErr error) {
 		tracker:           tracker,
 		startedAt:         startedAt,
 		shutdownToken:     shutdownToken,
-		stop:              stop,
+		stop:              requestStop,
 		webURL:            webURL,
 		webLoginEnabled:   webLoginEnabled,
 		apiAddr:           addr,
@@ -429,7 +455,7 @@ func Serve(ctx context.Context, ready func(Ready)) (retErr error) {
 			Logger:          logger,
 			StartedAt:       startedAt,
 			ShutdownToken:   shutdownToken,
-			Shutdown:        stop,
+			Shutdown:        requestStop,
 			Tracker:         tracker,
 			Jobs:            jobSupervisor,
 			WebURL:          webURL,
@@ -499,6 +525,9 @@ func Serve(ctx context.Context, ready func(Ready)) (retErr error) {
 		webAddress = webListener.Addr().String()
 	}
 	record := daemonconn.NewRecord(addr, apiKey, shutdownToken, webAddress)
+	if inPlace {
+		record.Metadata[daemonconn.MetaRestartInPlace] = "true"
+	}
 	if background {
 		record.Metadata[daemonconn.MetaIdleTimeout] = idleTimeout.String()
 		if !persistent && len(reasons) > 0 {
@@ -509,10 +538,11 @@ func Serve(ctx context.Context, ready func(Ready)) (retErr error) {
 	if localListener != nil {
 		record.Metadata["network_address"] = listener.Addr().String()
 	}
-	recPath, err = rtStore.Write(record)
+	path, err := rtStore.Write(record)
 	if err != nil {
 		return fmt.Errorf("writing daemon runtime record: %w", err)
 	}
+	*recPath = path
 	if startDeferredMaintenance != nil {
 		if err := startDeferredMaintenance(); err != nil {
 			return err
@@ -788,19 +818,19 @@ func startProcessingJobs(
 	if err := supervisor.StartWorker("maintenance:auxiliary-checksums", checksums.Run); err != nil {
 		return fmt.Errorf("starting auxiliary checksum backfill: %w", err)
 	}
-	metadata := &processing.Backfill[store.SourceMetadataTarget]{
+	metadata := &processing.Backfill[photostore.SourceMetadataTarget]{
 		Name: "source-metadata", Page: 10, IdleDelay: time.Second,
 		WriteRevision: s.WriteRevision,
-		List: func(ctx context.Context, after string, limit int) ([]store.SourceMetadataTarget, error) {
+		List: func(ctx context.Context, after string, limit int) ([]photostore.SourceMetadataTarget, error) {
 			return s.MissingSourceMetadataTargetsAfter(
 				ctx, processing.SourceMetadataExtractorFingerprint, after, limit)
 		},
-		Key:    func(target store.SourceMetadataTarget) string { return target.SourceSHA256 },
+		Key:    func(target photostore.SourceMetadataTarget) string { return target.SourceSHA256 },
 		Mutate: gate.MutateContext,
 		Logger: logger,
-		Process: func(ctx context.Context, target store.SourceMetadataTarget) error {
+		Process: func(ctx context.Context, target photostore.SourceMetadataTarget) error {
 			_, err := processing.BackfillSourceMetadataTargets(
-				ctx, s, blobs, spoolParent, []store.SourceMetadataTarget{target})
+				ctx, s, blobs, spoolParent, []photostore.SourceMetadataTarget{target})
 			return err
 		},
 	}
@@ -814,17 +844,17 @@ func startProcessingJobs(
 	if err != nil {
 		return err
 	}
-	if err := supervisor.StartWorker(store.VisualPreviewLane, previews.Run); err != nil {
+	if err := supervisor.StartWorker(processingstore.VisualPreviewLane, previews.Run); err != nil {
 		return fmt.Errorf("starting visual preview backfill: %w", err)
 	}
 
-	quality := &processing.Backfill[store.PhotoVisualPreviewTarget]{
+	quality := &processing.Backfill[photostore.PhotoVisualPreviewTarget]{
 		Name: "photo-quality", Page: 10, IdleDelay: time.Second,
 		WriteRevision: s.WriteRevision,
 		List:          s.MissingPhotoQualityTargetsAfter,
-		Key:           func(target store.PhotoVisualPreviewTarget) string { return target.VersionID },
+		Key:           func(target photostore.PhotoVisualPreviewTarget) string { return target.VersionID },
 		Mutate:        gate.MutateContext, Logger: logger,
-		Process: func(ctx context.Context, target store.PhotoVisualPreviewTarget) error {
+		Process: func(ctx context.Context, target photostore.PhotoVisualPreviewTarget) error {
 			return processing.EvaluatePhotoQuality(ctx, s, blobs, target)
 		},
 	}
@@ -839,20 +869,20 @@ func startProcessingJobs(
 	if err != nil {
 		return fmt.Errorf("fingerprinting email body profile: %w", err)
 	}
-	email := &processing.Backfill[store.EmailTarget]{
+	email := &processing.Backfill[peoplestore.EmailTarget]{
 		Name: "email", Page: 10, IdleDelay: time.Second,
 		WriteRevision: s.WriteRevision,
-		List: func(ctx context.Context, after string, limit int) ([]store.EmailTarget, error) {
+		List: func(ctx context.Context, after string, limit int) ([]peoplestore.EmailTarget, error) {
 			return s.MissingEmailTargetsAfter(
 				ctx, emailFingerprint, emailBodyProfileFingerprint, after, limit,
 			)
 		},
-		Key:    func(target store.EmailTarget) string { return target.Version.ID },
+		Key:    func(target peoplestore.EmailTarget) string { return target.Version.ID },
 		Mutate: gate.MutateContext,
 		Logger: logger,
-		Process: func(ctx context.Context, target store.EmailTarget) error {
+		Process: func(ctx context.Context, target peoplestore.EmailTarget) error {
 			_, processErr := processing.BackfillEmailTargets(
-				ctx, s, blobs, spoolParent, []store.EmailTarget{target},
+				ctx, s, blobs, spoolParent, []peoplestore.EmailTarget{target},
 			)
 			return processErr
 		},
@@ -876,11 +906,11 @@ func startProcessingJobs(
 // newPhotoSidecarBackfill processes originals whose live inputs differ from their receipt.
 func newPhotoSidecarBackfill(s *store.Store, blobs *blob.Store, gate *api.OperationGate, logger *slog.Logger) func(context.Context) error {
 	return func(ctx context.Context) error {
-		lane := &processing.Backfill[store.PhotoSidecarTarget]{Name: "photo-sidecars", Page: 10, IdleDelay: time.Second, List: func(ctx context.Context, after string, limit int) ([]store.PhotoSidecarTarget, error) {
+		lane := &processing.Backfill[photostore.PhotoSidecarTarget]{Name: "photo-sidecars", Page: 10, IdleDelay: time.Second, List: func(ctx context.Context, after string, limit int) ([]photostore.PhotoSidecarTarget, error) {
 			attempt, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			return s.PhotoXMPTargetsAfter(attempt, after, limit)
-		}, Key: store.PhotoSidecarTarget.Cursor, Mutate: gate.MutateContext, Logger: logger, Process: func(ctx context.Context, t store.PhotoSidecarTarget) error {
+		}, Key: photostore.PhotoSidecarTarget.Cursor, Mutate: gate.MutateContext, Logger: logger, Process: func(ctx context.Context, t photostore.PhotoSidecarTarget) error {
 			attempt, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			return processing.SyncPhotoXMPBackground(attempt, &ingest.Ingester{Store: s, Blobs: blobs}, t.FileID)
@@ -891,7 +921,7 @@ func newPhotoSidecarBackfill(s *store.Store, blobs *blob.Store, gate *api.Operat
 
 func newVisualPreviewBackfill(
 	s *store.Store, blobs *blob.Store, gate *api.OperationGate, logger *slog.Logger,
-) (*processing.Backfill[store.PhotoVisualPreviewTarget], error) {
+) (*processing.Backfill[photostore.PhotoVisualPreviewTarget], error) {
 	gridRecipe, err := processing.VisualPreviewRecipeForSize("grid")
 	if err != nil {
 		return nil, err
@@ -900,18 +930,18 @@ func newVisualPreviewBackfill(
 	if err != nil {
 		return nil, err
 	}
-	return &processing.Backfill[store.PhotoVisualPreviewTarget]{
+	return &processing.Backfill[photostore.PhotoVisualPreviewTarget]{
 		Name: "visual-previews", Page: 10, IdleDelay: time.Second,
 		WriteRevision: s.WriteRevision,
-		Control: func(ctx context.Context) (store.LaneControl, error) {
-			return s.LaneControl(ctx, store.VisualPreviewLane)
+		Control: func(ctx context.Context) (processingstore.LaneControl, error) {
+			return s.LaneControl(ctx, processingstore.VisualPreviewLane)
 		},
-		List: func(ctx context.Context, after string, limit int) ([]store.PhotoVisualPreviewTarget, error) {
+		List: func(ctx context.Context, after string, limit int) ([]photostore.PhotoVisualPreviewTarget, error) {
 			return s.MissingPhotoVisualPreviewTargetsAfter(ctx, gridFingerprint, after, limit)
 		},
-		Key:    func(target store.PhotoVisualPreviewTarget) string { return target.VersionID },
+		Key:    func(target photostore.PhotoVisualPreviewTarget) string { return target.VersionID },
 		Mutate: gate.MutateContext, Logger: logger,
-		Process: func(ctx context.Context, target store.PhotoVisualPreviewTarget) error {
+		Process: func(ctx context.Context, target photostore.PhotoVisualPreviewTarget) error {
 			eligible, err := s.PhotoVisualPreviewTargetEligible(ctx, target, gridFingerprint)
 			if err != nil || !eligible {
 				return err
@@ -933,7 +963,7 @@ func startRetentionMaintenance(
 			var removed int64
 			if err := gate.MutateContext(ctx, func() error {
 				preflights, preflightErr := s.ExpirePackagePreflights(ctx, "")
-				storage, storageErr := s.PruneExpiredStorageOperations(ctx, store.Now())
+				storage, storageErr := s.PruneExpiredStorageOperations(ctx, corestore.Now())
 				removed = preflights + storage
 				return errors.Join(preflightErr, storageErr)
 			}); err != nil && !errors.Is(err, context.Canceled) {
@@ -963,7 +993,7 @@ var errCheckoutPathOverlap = errors.New("configured path overlaps a checkout")
 // Only affected stores wait; catalog errors still fail startup. Watches check
 // separation when they start. The registry receives an unavailable spec for
 // each pending store so an ordinary ownership refresh cannot attach it.
-func validateConfiguredCheckoutStartup(ctx context.Context, cfg config.Config, stores []store.BlobStore, check func(context.Context, config.StoreBindingConfig) error) ([]blob.StoreSpec, error) {
+func validateConfiguredCheckoutStartup(ctx context.Context, cfg config.Config, stores []corestore.BlobStore, check func(context.Context, config.StoreBindingConfig) error) ([]blob.StoreSpec, error) {
 	pending, err := validateConfiguredCheckouts(ctx, cfg, stores, check)
 	if err != nil {
 		return nil, err
@@ -1011,7 +1041,7 @@ func checkoutValidationPending(ctx context.Context, err error) bool {
 	return ctx.Err() == nil && (pathError || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errCheckoutPathOverlap))
 }
 
-func validateCheckoutPathSnapshot(ctx context.Context, checkouts []store.PhotoCheckout, pathname string) error {
+func validateCheckoutPathSnapshot(ctx context.Context, checkouts []photostore.PhotoCheckout, pathname string) error {
 	id, overlap, err := ingest.CheckoutPathOverlap(ctx, checkouts, pathname)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -1063,7 +1093,7 @@ const (
 	checkoutAbandonGrace   = time.Second
 )
 
-func validateConfiguredCheckouts(ctx context.Context, cfg config.Config, stores []store.BlobStore, check func(context.Context, config.StoreBindingConfig) error) (map[string]error, error) {
+func validateConfiguredCheckouts(ctx context.Context, cfg config.Config, stores []corestore.BlobStore, check func(context.Context, config.StoreBindingConfig) error) (map[string]error, error) {
 	checkCtx, cancel := context.WithTimeout(ctx, checkoutStartupTimeout)
 	defer cancel()
 	type result struct {
@@ -1127,7 +1157,7 @@ func validateConfiguredCheckouts(ctx context.Context, cfg config.Config, stores 
 
 func validateConfiguredWatchStores(
 	ctx context.Context,
-	cfg config.Config, stores []store.BlobStore,
+	cfg config.Config, stores []corestore.BlobStore,
 ) error {
 	for _, item := range stores {
 		if item.Role == "primary" || item.Lifecycle == "detached" ||
@@ -1293,8 +1323,8 @@ func watchImportQueue(watch config.WatchConfig, consent func(context.Context, st
 	}
 }
 
-func watchImportAdmission(watch config.WatchConfig, admit func(context.Context, store.Node, string) error) func(context.Context, store.Node) error {
-	return func(ctx context.Context, node store.Node) error {
+func watchImportAdmission(watch config.WatchConfig, admit func(context.Context, corestore.Node, string) error) func(context.Context, corestore.Node) error {
+	return func(ctx context.Context, node corestore.Node) error {
 		name := watch.ProcessingProfileFor(node.MimeType, node.Name)
 		if name == "" {
 			return nil

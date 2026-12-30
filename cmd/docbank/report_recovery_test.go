@@ -15,7 +15,7 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/modelruntimetest"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/report"
 )
 
@@ -47,7 +47,7 @@ func TestReportCLIDownloadByID(t *testing.T) {
 		"--output", "report.zip", "--overwrite")
 	_, err = verifyReportFile(t.Context(), "report.zip")
 	require.NoError(t, err)
-	page := cliJSON[store.TermReportHistoryPage](t, "search-export", "history", "--json")
+	page := cliJSON[querystore.TermReportHistoryPage](t, "search-export", "history", "--json")
 	require.Equal(t, 1, page.Total)
 	require.Equal(t, summary.ID, page.Items[0].Summary.ID)
 }
@@ -199,7 +199,7 @@ func reportRecoveryArgs(t *testing.T, revise bool) ([]string, string) {
 
 func recordedCLIResult(t *testing.T, parentID string) report.Summary {
 	t.Helper()
-	page := cliJSON[store.TermReportHistoryPage](t, "search-export", "history", "--json")
+	page := cliJSON[querystore.TermReportHistoryPage](t, "search-export", "history", "--json")
 	wantTotal := 1
 	if parentID != "" {
 		wantTotal = 2

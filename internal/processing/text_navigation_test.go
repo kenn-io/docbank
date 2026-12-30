@@ -20,6 +20,7 @@ import (
 	"github.com/yuin/goldmark/v2/util"
 	"go.kenn.io/docbank/document"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
@@ -276,7 +277,7 @@ func TestTextNavigationMutationAfterSnapshot(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 	err = f.Service.gate.MutateContext(ctx, func() error {
-		_, _, err := f.Catalog.Trash(ctx, f.Citation.NodeID, store.UnconditionalRev)
+		_, _, err := f.Catalog.Trash(ctx, f.Citation.NodeID, corestore.UnconditionalRev)
 		return err
 	})
 	require.NoError(t, err, "trash must finish during physical read")

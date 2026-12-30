@@ -8,9 +8,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 
@@ -22,14 +24,32 @@ import (
 	"go.kenn.io/docbank/document/plaintext"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/secretref"
 )
+
+func TestLocalTextEnabledRoute(t *testing.T) {
+	t.Parallel()
+	var disabled atomic.Bool
+	ts, _ := newTestServer(t, func(deps *api.Deps) {
+		deps.LocalText = &processing.LocalTextSetup{Switch: func(enabled bool) error { disabled.Store(!enabled); return nil }}
+	})
+	browser := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+	const path = "/api/v1/processing/local/enabled"
+	response, body := do(t, ts, http.MethodPost, path, browser, struct{}{})
+	require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
+	require.False(t, disabled.Load())
+	response, body = do(t, ts, http.MethodPost, path, browser, api.LocalTextEnabledRequest{Enabled: false})
+	result := decodeReply[api.LocalTextEnabledResult](t, http.StatusOK, response, body)
+	require.True(t, result.RestartRequired)
+	require.True(t, disabled.Load())
+}
 
 func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	var startupFailure, saveFailure atomic.Bool
+	var startupFailure, restartRequired, saveFailure atomic.Bool
 	startupFailure.Store(true)
 	ts, live := newTestServer(t, func(deps *api.Deps) {
 		renderer, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
@@ -45,8 +65,11 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 		setup := &processing.LocalTextSetup{Service: deps.Processing,
 			Startup: func(_ context.Context, _ bool, model string) error {
 				assert.Equal(t, "synthetic-model", model)
+				if restartRequired.Load() {
+					return &embedlocal.RestartRequiredError{PID: 42}
+				}
 				if startupFailure.Load() {
-					return errors.New("synthetic startup failure")
+					return &os.PathError{Op: "write", Path: "private-model-path", Err: syscall.ENOSPC}
 				}
 				return nil
 			},
@@ -69,6 +92,10 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 			assert.Equal(t, "~/api.key", target.EmbeddingAPIKeyFile)
 			service, err := setup.Candidate("local", name)
 			return service, nil, err
+		}
+		deps.TextDownloadBytes = func(_ context.Context, models ...string) (int64, error) {
+			assert.Equal(t, []string{"synthetic-model"}, models)
+			return 274000000, nil
 		}
 		deps.LocalText = setup
 		deps.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
@@ -96,8 +123,7 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	})
 	response, body := do(t, ts, http.MethodPost, "/api/v1/processing/local/plans", nil, api.LocalTextPlanRequest{Server: "local"})
 	plan := decodeReply[api.LocalTextPlan](t, http.StatusOK, response, body)
-	require.NotNil(t, plan.DownloadBytes, "plan must include the current download size")
-	require.Equal(t, int64(295000000), *plan.DownloadBytes)
+	require.Equal(t, new(int64(274000000)), plan.DownloadBytes, "the plan sizes the model it will install")
 	require.Equal(t, "this vault and new imports", plan.Scope)
 	require.NotEmpty(t, plan.VectorEffect)
 	require.Len(t, plan.Flow, 3)
@@ -162,9 +188,15 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	require.Equal(t, http.StatusPreconditionRequired, response.StatusCode, body)
 	request.Consent = true
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
-	require.Equal(t, http.StatusInternalServerError, response.StatusCode, body)
-	require.NotContains(t, body, "synthetic startup failure")
+	require.Equal(t, http.StatusServiceUnavailable, response.StatusCode, body)
+	require.Contains(t, body, "Docbank couldn't download or start the model ("+syscall.ENOSPC.Error()+").")
+	require.NotContains(t, body, "private-model-path")
 	startupFailure.Store(false)
+	restartRequired.Store(true)
+	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
+	require.Equal(t, http.StatusConflict, response.StatusCode, body)
+	require.Contains(t, body, "embedding_restart_required")
+	restartRequired.Store(false)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	t.Run("home key file", func(t *testing.T) {

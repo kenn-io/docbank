@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/modelruntimetest"
+	"go.kenn.io/docbank/internal/processing"
 )
 
 func TestRenditionWindowPreflight(t *testing.T) {
@@ -75,7 +76,7 @@ func windowTestServer(t *testing.T, handle func(http.ResponseWriter, *http.Reque
 		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v1/nodes/42":
-			assert.NoError(t, json.MarshalWrite(w, api.Node{ID: 42, Kind: "file", Name: "notes.pdf", Path: "/notes.pdf", CurrentVersionID: processingTestVersionID, Revision: 1, BlobHash: modelruntimetest.SHA256Hex("source"), Size: 100}))
+			assert.NoError(t, json.MarshalWrite(w, api.Node{ID: 42, Kind: "file", MimeType: "application/pdf", Name: "notes.pdf", Path: "/notes.pdf", CurrentVersionID: processingTestVersionID, Revision: 1, BlobHash: modelruntimetest.SHA256Hex("source"), Size: 100}))
 		case "GET /api/v1/vault":
 			assert.NoError(t, json.MarshalWrite(w, api.VaultIdentity{VaultID: inspectionTestVaultID}))
 		default:
@@ -211,6 +212,15 @@ func TestRenditionWindowOutput(t *testing.T) {
 }
 
 func TestRenditionWindowProfileSelection(t *testing.T) {
+	const imported = processing.SuppliedDocumentProfileName
+	supplied, err := processing.SuppliedDocumentFingerprint("application/pdf")
+	require.NoError(t, err)
+	fingerprint := func(name string) string {
+		if name == imported {
+			return supplied
+		}
+		return modelruntimetest.SHA256Hex(name)
+	}
 	for _, tc := range []struct {
 		name    string
 		states  map[string]string
@@ -219,6 +229,7 @@ func TestRenditionWindowProfileSelection(t *testing.T) {
 		code    int
 		wantErr []string
 	}{
+		{name: "prefer imported text", states: map[string]string{imported: "ready", "zeta": "ready"}, want: imported},
 		{name: "empty skipped", states: map[string]string{"alpha": "verified_empty", "zeta": "ready"}, want: "zeta"},
 		{name: "none", states: map[string]string{"alpha": "verified_empty"}, code: exitNotFound, wantErr: []string{"no readable rendition is currently available"}},
 		{name: "too large", states: map[string]string{"zeta": "rendition_text_too_large"}, want: "zeta"},
@@ -229,12 +240,12 @@ func TestRenditionWindowProfileSelection(t *testing.T) {
 			var profiles []api.ProcessingProfileSummary
 			var renditions []api.DocumentRenditionIdentity
 			var windowCalls int
-			for _, name := range []string{"zeta", "alpha"} {
+			for _, name := range []string{"zeta", "alpha", imported} {
 				if _, ok := tc.states[name]; ok {
-					if name != tc.unnamed {
+					if name != tc.unnamed && name != imported {
 						profiles = append(profiles, api.ProcessingProfileSummary{Name: name, Fingerprint: modelruntimetest.SHA256Hex(name)})
 					}
-					renditions = append(renditions, api.DocumentRenditionIdentity{ProfileFingerprint: modelruntimetest.SHA256Hex(name), AttachmentID: modelruntimetest.SHA256Hex(name + "attachment"), BuildID: modelruntimetest.SHA256Hex(name + "build")})
+					renditions = append(renditions, api.DocumentRenditionIdentity{ProfileFingerprint: fingerprint(name), AttachmentID: modelruntimetest.SHA256Hex(name + "attachment"), BuildID: modelruntimetest.SHA256Hex(name + "build")})
 				}
 			}
 			server := windowTestServer(t, func(w http.ResponseWriter, r *http.Request) bool {
@@ -256,7 +267,7 @@ func TestRenditionWindowProfileSelection(t *testing.T) {
 					assert.NoError(t, json.UnmarshalRead(r.Body, &request))
 					name := ""
 					for candidate := range tc.states {
-						if modelruntimetest.SHA256Hex(candidate) == request.Observed.ProfileFingerprint {
+						if fingerprint(candidate) == request.Observed.ProfileFingerprint {
 							name = candidate
 						}
 					}
@@ -276,6 +287,9 @@ func TestRenditionWindowProfileSelection(t *testing.T) {
 							Profile:      apiclient.RenditionTextProfile{Name: name, Configuration: apiclient.RenditionTextProfileConfigurationConfigured, Fingerprint: request.Observed.ProfileFingerprint},
 							AttachmentID: request.Observed.AttachmentID, BuildID: request.Observed.BuildID,
 						}
+						if name == imported {
+							receipt.SuppliedBy = new("scanner")
+						}
 						if state == "ready" {
 							receipt.Artifact = &apiclient.RenditionTextArtifact{ID: "artifact_" + modelruntimetest.SHA256Hex("artifact"), Sha256: modelruntimetest.SHA256Hex("artifact"), Size: 9, MediaType: "text/markdown; charset=utf-8"}
 						}
@@ -286,7 +300,7 @@ func TestRenditionWindowProfileSelection(t *testing.T) {
 					var request api.RenditionWindowRequest
 					assert.NoError(t, json.UnmarshalRead(r.Body, &request))
 					assert.Equal(t, modelruntimetest.SHA256Hex(tc.want+"attachment"), request.AttachmentID)
-					assert.NoError(t, json.MarshalWrite(w, api.RenditionTextWindow{VaultID: inspectionTestVaultID, NodeID: 42, ContentVersionID: processingTestVersionID, AttachmentID: request.AttachmentID, BuildID: modelruntimetest.SHA256Hex(tc.want + "build"), ProfileFingerprint: modelruntimetest.SHA256Hex(tc.want), Checksum: modelruntimetest.SHA256Hex("artifact"), MediaType: "text/markdown", Text: "page text", ActualEnd: 9, NextOffset: 9, ResponseBytes: 9, EOF: true}))
+					assert.NoError(t, json.MarshalWrite(w, api.RenditionTextWindow{VaultID: inspectionTestVaultID, NodeID: 42, ContentVersionID: processingTestVersionID, AttachmentID: request.AttachmentID, BuildID: modelruntimetest.SHA256Hex(tc.want + "build"), ProfileFingerprint: fingerprint(tc.want), Checksum: modelruntimetest.SHA256Hex("artifact"), MediaType: "text/markdown", Text: "page text", ActualEnd: 9, NextOffset: 9, ResponseBytes: 9, EOF: true}))
 				default:
 					return false
 				}

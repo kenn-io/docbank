@@ -16,7 +16,9 @@ import (
 
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/ingest"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -215,7 +217,7 @@ func previewStorageRegistration(
 	for _, existing := range existingStores {
 		if existing.Name == name {
 			return storageRegistrationPlan{}, FromStoreError(
-				fmt.Errorf("blob store name %q: %w", name, store.ErrExists))
+				fmt.Errorf("blob store name %q: %w", name, corestore.ErrExists))
 		}
 	}
 	candidate, err := d.Store.PrepareSecondaryBlobStore(name, binding.Kind, bindingName)
@@ -254,7 +256,7 @@ func previewStorageRegistration(
 		if _, err := d.Store.BlobStoreBySelector(ctx, string(current.Store)); err == nil {
 			return storageRegistrationPlan{}, NewError(http.StatusConflict,
 				"storage_store_exists", "this namespace is already registered")
-		} else if !errors.Is(err, store.ErrNotFound) {
+		} else if !errors.Is(err, corestore.ErrNotFound) {
 			return storageRegistrationPlan{}, FromStoreError(err)
 		}
 		plan.store.ID = string(current.Store)
@@ -405,7 +407,7 @@ func validateStorageNamespace(
 	ctx context.Context, d Deps,
 	bindingName string,
 	binding config.StoreBindingConfig,
-	stores []store.BlobStore,
+	stores []corestore.BlobStore,
 	separationChecked bool,
 ) error {
 	if binding.Kind == "s3" {
@@ -554,7 +556,7 @@ func storageReportError(step string, err error) error {
 }
 
 type blobStoreSnapshot struct {
-	store       store.BlobStore
+	store       corestore.BlobStore
 	stats       store.BlobStoreStats
 	observation blob.StoreObservation
 	unreadable  int64
@@ -601,7 +603,7 @@ func readBlobStores(
 	return result, nil
 }
 
-func storageObservation(d Deps, item store.BlobStore) blob.StoreObservation {
+func storageObservation(d Deps, item corestore.BlobStore) blob.StoreObservation {
 	if item.Role == "primary" {
 		return blob.StoreObservation{State: blob.StoreOnline}
 	}
@@ -612,7 +614,7 @@ func storageObservation(d Deps, item store.BlobStore) blob.StoreObservation {
 }
 
 func blobStoreAPI(
-	item store.BlobStore,
+	item corestore.BlobStore,
 	stats store.BlobStoreStats,
 	observation blob.StoreObservation,
 	unreadableObjects int64,
@@ -637,7 +639,7 @@ func blobStoreAPI(
 	}
 }
 
-func blobStoreSpec(item store.BlobStore) blob.StoreSpec {
+func blobStoreSpec(item corestore.BlobStore) blob.StoreSpec {
 	return blob.StoreSpec{
 		ID: item.ID, Kind: item.Kind, Role: item.Role, Lifecycle: item.Lifecycle,
 		Binding: item.Binding, OwnershipEpoch: item.OwnershipEpoch,
@@ -693,11 +695,11 @@ func storageProtectionPaths(ctx context.Context, d Deps, binding config.StoreBin
 	return paths, nil
 }
 
-func storageCheckoutProtectsPath(ctx context.Context, checkout store.PhotoCheckout, pathname string) (bool, error) {
+func storageCheckoutProtectsPath(ctx context.Context, checkout photostore.PhotoCheckout, pathname string) (bool, error) {
 	protected, err := ingest.PhotoCheckoutProtectsDestination(checkout)
 	if err == nil {
 		return protected, nil
 	}
-	_, overlap, err := ingest.CheckoutPathOverlap(ctx, []store.PhotoCheckout{checkout}, pathname)
+	_, overlap, err := ingest.CheckoutPathOverlap(ctx, []photostore.PhotoCheckout{checkout}, pathname)
 	return overlap, err
 }

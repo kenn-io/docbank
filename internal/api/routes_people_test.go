@@ -14,7 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func TestPeopleBrowserMergeReceiptOmitsMovedEvidence(t *testing.T) {
@@ -28,7 +29,7 @@ func TestPeopleBrowserMergeReceiptOmitsMovedEvidence(t *testing.T) {
 			require.NoError(t, err)
 			absorbed, err := s.CreatePerson(ctx, "Hidden Absorbed", "operator")
 			require.NoError(t, err)
-			for _, person := range []store.Person{survivor, absorbed} {
+			for _, person := range []photostore.Person{survivor, absorbed} {
 				photo := createStoredFile(t, s, s.RootID(), person.DisplayName+".jpg", person.DisplayName, "image/jpeg")
 				_, err = s.MarkPersonInPhoto(ctx, photo.CurrentVersionID, person.PersonID, "")
 				require.NoError(t, err)
@@ -170,14 +171,14 @@ func TestPeopleRoutesWorkflow(t *testing.T) {
 	require.NotEmpty(t, page.Items[0].DisplayNameFolded)
 	require.Equal(t, "no-store", listedResponse.Header.Get("Cache-Control"))
 	require.Equal(t, "X-Api-Key, Authorization, Cookie, "+api.WebSessionHeader, listedResponse.Header.Get("Vary"))
-	identity, err := fixture.AddPersonIdentity(t.Context(), created.PersonID, renamed.Revision, store.PersonIdentity{
+	identity, err := fixture.AddPersonIdentity(t.Context(), created.PersonID, renamed.Revision, peoplestore.PersonIdentity{
 		Kind: "name_alias", ValueDisplay: "Renamed Ada", Origin: "operator",
 		EvidenceKind: "operator_assertion", EvidenceID: "synthetic-workflow", Confidence: "operator_asserted",
 	})
 	require.NoError(t, err)
 	node := createFileWithContent(t, ts, fixture, "/people-workflow.txt", "synthetic person record")
-	assignment, err := fixture.SetCustodian(t.Context(), store.CustodianRequest{
-		Scope:    store.CustodianScope{Kind: "document", NodeID: node.ID, ContentVersionID: node.CurrentVersionID},
+	assignment, err := fixture.SetCustodian(t.Context(), peoplestore.CustodianRequest{
+		Scope:    peoplestore.CustodianScope{Kind: "document", NodeID: node.ID, ContentVersionID: node.CurrentVersionID},
 		PersonID: created.PersonID, RawLabel: "Renamed Ada", Rank: "primary", Basis: "operator_assigned",
 		SourceRef: "api-workflow", IfMatchRevision: 1,
 	})
@@ -226,7 +227,7 @@ func TestPeopleRoutesWorkflow(t *testing.T) {
 	changedSplitResponse, changedSplitRaw := do(t, ts, http.MethodPost, path+"/split", map[string]string{"If-Match": strconv.Quote("4")}, changedSplitBody)
 	require.Equal(t, http.StatusConflict, changedSplitResponse.StatusCode, changedSplitRaw)
 	require.Equal(t, "person_merge_conflict", decodeProblem(t, changedSplitRaw).Code)
-	custodians, _, err := fixture.Custodians(t.Context(), store.CustodianScope{Kind: "document", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}, false, 1, 0)
+	custodians, _, err := fixture.Custodians(t.Context(), peoplestore.CustodianScope{Kind: "document", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}, false, 1, 0)
 	require.NoError(t, err)
 	require.Len(t, custodians, 1)
 	require.Equal(t, assignment.AssignmentID, custodians[0].AssignmentID)
@@ -272,7 +273,7 @@ func TestPeopleSplitReplayAfterLegacyReceiptRestore(t *testing.T) {
 	t.Parallel()
 	sourceServer, source := newTestServer(t, nil)
 	person := doJSON[api.Person](t, sourceServer, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic restore"}, http.StatusCreated)
-	identity, err := source.AddPersonIdentity(t.Context(), person.PersonID, person.Revision, store.PersonIdentity{
+	identity, err := source.AddPersonIdentity(t.Context(), person.PersonID, person.Revision, peoplestore.PersonIdentity{
 		Kind: "email", ValueDisplay: "restore@example.test", Origin: "operator", EvidenceKind: "operator_assertion",
 		EvidenceID: "legacy-receipt", Confidence: "operator_asserted",
 	})
@@ -345,8 +346,8 @@ func TestPeopleRouteSplitAllowsTwoHundredOneAssignments(t *testing.T) {
 		if index == 0 {
 			rank = "primary"
 		}
-		assignment, setErr := fixture.SetCustodian(t.Context(), store.CustodianRequest{
-			Scope: store.CustodianScope{Kind: "document", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}, PersonID: person.PersonID,
+		assignment, setErr := fixture.SetCustodian(t.Context(), peoplestore.CustodianRequest{
+			Scope: peoplestore.CustodianScope{Kind: "document", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}, PersonID: person.PersonID,
 			RawLabel: fmt.Sprintf("Synthetic assignment %03d", index), Rank: rank, Basis: "operator_assigned",
 			SourceRef: fmt.Sprintf("synthetic-assignment-%03d", index), IfMatchRevision: 1,
 		})
@@ -366,7 +367,7 @@ func TestPeopleRouteSplitAllowsTwoHundredOneAssignments(t *testing.T) {
 	var wire map[string]any
 	require.NoError(t, json.Unmarshal([]byte(raw), &wire))
 	require.IsType(t, []any{}, wire["moved_identity_ids"])
-	items, total, err := fixture.Custodians(t.Context(), store.CustodianScope{}, false, 250, 0)
+	items, total, err := fixture.Custodians(t.Context(), peoplestore.CustodianScope{}, false, 250, 0)
 	require.NoError(t, err)
 	require.EqualValues(t, 201, total)
 	movedIDs := make([]string, 0, len(items))
@@ -382,7 +383,7 @@ func TestPeopleRouteSplitExternalOnlyReturnsEmptyIdentityArray(t *testing.T) {
 	t.Parallel()
 	ts, fixture := newTestServer(t, nil)
 	person := doJSON[api.Person](t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic external source"}, http.StatusCreated)
-	_, err := fixture.LinkExternalIdentity(t.Context(), store.PersonExternalIdentity{
+	_, err := fixture.LinkExternalIdentity(t.Context(), peoplestore.PersonExternalIdentity{
 		PersonID: person.PersonID, System: "msgvault", ArchiveID: "synthetic", UID: "uid-1", UIDKind: "vcard_uid", UIDState: "current",
 	}, person.Revision)
 	require.NoError(t, err)
@@ -404,7 +405,7 @@ func TestPeopleRoutesEnforceIfMatch(t *testing.T) {
 	t.Parallel()
 	ts, fixture := newTestServer(t, nil)
 	survivor := doJSON[api.Person](t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic survivor"}, http.StatusCreated)
-	identity, err := fixture.AddPersonIdentity(t.Context(), survivor.PersonID, survivor.Revision, store.PersonIdentity{
+	identity, err := fixture.AddPersonIdentity(t.Context(), survivor.PersonID, survivor.Revision, peoplestore.PersonIdentity{
 		Kind: "name_alias", ValueDisplay: "Synthetic survivor", Origin: "operator",
 		EvidenceKind: "operator_assertion", EvidenceID: "synthetic-evidence", Confidence: "operator_asserted",
 	})
@@ -439,7 +440,7 @@ func TestPeopleRoutesRefuseAuditedVaultAndKeepReads(t *testing.T) {
 	t.Parallel()
 	ts, fixture := newTestServer(t, nil)
 	person := doJSON[api.Person](t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic audited"}, http.StatusCreated)
-	identity, err := fixture.AddPersonIdentity(t.Context(), person.PersonID, person.Revision, store.PersonIdentity{
+	identity, err := fixture.AddPersonIdentity(t.Context(), person.PersonID, person.Revision, peoplestore.PersonIdentity{
 		Kind: "name_alias", ValueDisplay: "Synthetic audited", Origin: "operator",
 		EvidenceKind: "operator_assertion", EvidenceID: "synthetic-audit", Confidence: "operator_asserted",
 	})

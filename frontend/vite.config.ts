@@ -1,4 +1,5 @@
 import { defineConfig } from "vite-plus";
+import { themeFirstPaint } from "@kenn-io/kit-ui/vite";
 import { verifyEmbedPDFPatch } from "./scripts/patch-embedpdf.mjs";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 
@@ -156,6 +157,7 @@ export default defineConfig({
   },
   plugins: [
     svelte(),
+    themeFirstPaint({ storageKey: "docbank-theme" }),
     { name: "verify-embedpdf", apply: "build", buildStart: () => verifyEmbedPDFPatch() },
   ],
   resolve: {

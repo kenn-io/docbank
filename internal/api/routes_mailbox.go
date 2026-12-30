@@ -11,8 +11,9 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/mailbox"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 const mailboxJSONLimit = 1 << 20
@@ -63,12 +64,12 @@ func readMailboxJSON(w http.ResponseWriter, r *http.Request, out any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, mailboxJSONLimit)
 	b, err := io.ReadAll(r.Body)
 	if err == nil && (len(b) == 0 || strings.TrimSpace(string(b)) == "null") {
-		err = store.ErrMailboxInvalid
+		err = productionstore.ErrMailboxInvalid
 	}
 	if err == nil {
 		err = json.Unmarshal(b, out, json.RejectUnknownMembers(true))
 		if err != nil {
-			err = errors.Join(store.ErrMailboxInvalid, err)
+			err = errors.Join(productionstore.ErrMailboxInvalid, err)
 		}
 	}
 	if err != nil {
@@ -91,18 +92,18 @@ func mailboxError(err error) *Error {
 	status := 422
 	code := "mailbox_invalid"
 	switch {
-	case errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, corestore.ErrNotFound):
 		status = 404
 		code = "not_found"
-	case errors.Is(err, store.ErrStaleRevision):
+	case errors.Is(err, corestore.ErrStaleRevision):
 		status = 412
 		code = "stale_revision"
-	case errors.Is(err, store.ErrMailboxConflict):
+	case errors.Is(err, corestore.ErrMailboxConflict):
 		status = 409
 		code = "mailbox_conflict"
-	case errors.Is(err, store.ErrMailboxLimit):
+	case errors.Is(err, productionstore.ErrMailboxLimit):
 		code = "mailbox_limit"
-	case errors.Is(err, store.ErrMailboxInvalid), errors.Is(err, mailbox.ErrRejected):
+	case errors.Is(err, productionstore.ErrMailboxInvalid), errors.Is(err, mailbox.ErrRejected):
 	default:
 		problem, _ := errors.AsType[*Error](FromStoreError(err))
 		return problem
@@ -118,18 +119,18 @@ func mailboxPage(r *http.Request) (string, int, error) {
 	after := r.URL.Query().Get("after")
 	for k, v := range r.URL.Query() {
 		if len(v) != 1 || (k != "after" && k != "limit") {
-			return "", 0, store.ErrMailboxInvalid
+			return "", 0, productionstore.ErrMailboxInvalid
 		}
 	}
 	if v := r.URL.Query().Get("limit"); v != "" {
 		var err error
 		limit, err = strconv.Atoi(v)
 		if err != nil {
-			return "", 0, store.ErrMailboxInvalid
+			return "", 0, productionstore.ErrMailboxInvalid
 		}
 	}
 	if limit < 1 || limit > 100 || len(after) > 128 {
-		return "", 0, store.ErrMailboxLimit
+		return "", 0, productionstore.ErrMailboxLimit
 	}
 	return after, limit, nil
 }
@@ -140,8 +141,8 @@ func registerMailboxRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate) {
 		if !readMailboxJSON(w, r, &input) {
 			return
 		}
-		request := store.MailboxContainerRequest{ID: input.ID, Owner: mailboxOwner(d), SHA256: input.SHA256, Size: input.Size, Format: input.Format}
-		var c store.MailboxContainer
+		request := productionstore.MailboxContainerRequest{ID: input.ID, Owner: mailboxOwner(d), SHA256: input.SHA256, Size: input.Size, Format: input.Format}
+		var c productionstore.MailboxContainer
 		err := g.mutate(r.Context(), func() error { var err error; c, err = d.Store.BeginMailboxContainer(r.Context(), request); return err })
 		if err != nil {
 			writeMailboxError(w, err)
@@ -168,12 +169,12 @@ func registerMailboxRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate) {
 	mux.HandleFunc("PUT /api/v1/mailbox/containers/{id}/chunks/{index}", func(w http.ResponseWriter, r *http.Request) {
 		index, err := strconv.Atoi(r.PathValue("index"))
 		if err != nil {
-			writeMailboxError(w, store.ErrMailboxInvalid)
+			writeMailboxError(w, productionstore.ErrMailboxInvalid)
 			return
 		}
 		size, err := strconv.ParseInt(r.Header.Get(BlobSizeHeader), 10, 64)
-		if err != nil || size < 1 || size > store.MailboxChunkBytes {
-			writeMailboxError(w, store.ErrMailboxInvalid)
+		if err != nil || size < 1 || size > productionstore.MailboxChunkBytes {
+			writeMailboxError(w, productionstore.ErrMailboxInvalid)
 			return
 		}
 		if limitUploadInactivity(w, r, d.Logger) == nil {
@@ -187,10 +188,10 @@ func registerMailboxRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate) {
 			writeMailboxError(w, err)
 			return
 		}
-		writeJSON(w, 200, store.MailboxChunk{Index: index, SHA256: r.Header.Get(BlobHashHeader), Size: size})
+		writeJSON(w, 200, productionstore.MailboxChunk{Index: index, SHA256: r.Header.Get(BlobHashHeader), Size: size})
 	})
 	mux.HandleFunc("POST /api/v1/mailbox/containers/{id}/seal", func(w http.ResponseWriter, r *http.Request) {
-		var c store.MailboxContainer
+		var c productionstore.MailboxContainer
 		err := g.mutate(r.Context(), func() error {
 			var err error
 			c, err = service.Seal(r.Context(), mailboxOwner(d), r.PathValue("id"))
@@ -229,7 +230,7 @@ func registerMailboxRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate) {
 		if !readMailboxJSON(w, r, &request) {
 			return
 		}
-		var j store.MailboxJob
+		var j productionstore.MailboxJob
 		err := g.mutate(r.Context(), func() error {
 			var err error
 			j, err = d.Store.BeginMailboxJob(r.Context(), mailboxOwner(d), request.storeRequest())
@@ -268,7 +269,7 @@ func registerMailboxRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate) {
 		if after != "" && err == nil {
 			ordinal, err = strconv.ParseInt(after, 10, 64)
 			if err != nil {
-				err = store.ErrMailboxInvalid
+				err = productionstore.ErrMailboxInvalid
 			}
 		}
 		if err != nil {
@@ -296,10 +297,10 @@ func registerMailboxRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate) {
 			return
 		}
 		if input.Request.ID != r.PathValue("id") {
-			writeMailboxError(w, store.ErrMailboxConflict)
+			writeMailboxError(w, corestore.ErrMailboxConflict)
 			return
 		}
-		var j store.MailboxJob
+		var j productionstore.MailboxJob
 		err := g.mutate(r.Context(), func() error {
 			var err error
 			j, err = d.Store.ResumeMailboxJob(r.Context(), mailboxOwner(d), input.Request.storeRequest(), input.Continuation)
@@ -321,7 +322,7 @@ func registerMailboxTransferRoutes(mux *http.ServeMux, d Deps, g *gate, service 
 		if !readMailboxJSON(w, r, &input) {
 			return
 		}
-		a := store.MailboxArchive{ID: input.ID, Owner: mailboxOwner(d), Description: input.Description}
+		a := productionstore.MailboxArchive{ID: input.ID, Owner: mailboxOwner(d), Description: input.Description}
 		err := g.mutate(r.Context(), func() error { return d.Store.RegisterMailboxArchive(r.Context(), a) })
 		if err != nil {
 			writeMailboxError(w, err)
@@ -332,23 +333,23 @@ func registerMailboxTransferRoutes(mux *http.ServeMux, d Deps, g *gate, service 
 	mux.HandleFunc("POST /api/v1/mailbox/transfers", func(w http.ResponseWriter, r *http.Request) {
 		header := r.Header.Get("X-Docbank-Transfer")
 		if len(header) > 32768 {
-			writeMailboxError(w, store.ErrMailboxLimit)
+			writeMailboxError(w, productionstore.ErrMailboxLimit)
 			return
 		}
 		raw, err := base64.RawURLEncoding.DecodeString(header)
-		var request store.MailboxTransferRequest
+		var request productionstore.MailboxTransferRequest
 		if err == nil {
 			err = json.Unmarshal(raw, &request, json.RejectUnknownMembers(true))
 		}
 		if err != nil || request.Size < 1 || request.Size > 128<<20 {
-			writeMailboxError(w, store.ErrMailboxInvalid)
+			writeMailboxError(w, productionstore.ErrMailboxInvalid)
 			return
 		}
 		if limitUploadInactivity(w, r, d.Logger) == nil {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, request.Size)
-		var receipt store.MailboxTransferReceipt
+		var receipt productionstore.MailboxTransferReceipt
 		err = g.mutate(r.Context(), func() error {
 			var err error
 			receipt, err = service.Transfer(r.Context(), mailboxOwner(d), request, r.Body)

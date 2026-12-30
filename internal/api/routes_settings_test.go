@@ -17,12 +17,16 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/backup"
 	"go.kenn.io/kit/pack"
 )
 
@@ -89,22 +93,48 @@ func TestBrowserRestart(t *testing.T) {
 			}
 		})
 	}
-	t.Run("remote", func(t *testing.T) {
-		ts, live := newTestServer(t, nil)
+	t.Run("running export", func(t *testing.T) {
+		t.Parallel()
+		restarts := 0
+		ts, s := newTestServer(t, func(d *api.Deps) {
+			d.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
+				return api.LocalTextStatus{RestartRequired: true}, nil
+			}
+			d.RestartForSettings = func(context.Context, bool) (string, error) { restarts++; return "", nil }
+		})
+		n := createFileWithContent(t, ts, s, "/synthetic.txt", "original")
+		source, err := s.CreateExportSource(t.Context(), "browser", bundle.SourceRequest{OperationID: uuid.NewString(), Kind: "explicit", Members: []bundle.Member{{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}}}, nil)
+		require.NoError(t, err)
+		plan, err := s.CreateExportPlan(t.Context(), "browser", bundle.PlanRequest{OperationID: uuid.NewString(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}}})
+		require.NoError(t, err)
+		_, err = s.QueueExportJob(t.Context(), "browser", bundle.JobRequest{OperationID: uuid.NewString(), PlanID: plan.ID, Fingerprint: plan.Fingerprint})
+		require.NoError(t, err)
+		restart := func(body map[string]any, status int) string {
+			res, reply := do(t, ts, http.MethodPost, "/api/v1/settings/restart", nil, body)
+			require.Equal(t, status, res.StatusCode, reply)
+			return reply
+		}
+		require.Contains(t, restart(map[string]any{"when_idle": true}, http.StatusConflict), `"code":"work_running"`)
+		require.Zero(t, restarts)
+		restart(map[string]any{}, http.StatusAccepted)
+		require.Equal(t, 1, restarts, "a person can still restart")
+	})
+	t.Run("remote text", func(t *testing.T) {
+		var got []bool
+		ts, live := newTestServer(t, func(d *api.Deps) {
+			d.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
+				return api.LocalTextStatus{RestartRequired: true}, nil
+			}
+			d.RestartForSettings = func(_ context.Context, window bool) (string, error) { got = append(got, window); return "", nil }
+		})
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/settings/restart", nil)
 		request.Header.Set("X-Api-Key", testAPIKey)
 		request.RemoteAddr = "192.0.2.47:12345"
-
 		response := httptest.NewRecorder()
 		live.Server.Handler().ServeHTTP(response, request)
-		require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
-		var result struct {
-			Code   string `json:"code"`
-			Detail string `json:"detail"`
-		}
-		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
-		require.Equal(t, "loopback_only", result.Code)
-		require.Equal(t, "Run docbank daemon restart on the computer running Docbank, then sign in again.", result.Detail)
+		require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
+		require.Equal(t, []bool{false}, got)
+		require.Contains(t, response.Body.String(), `"open_window":false`)
 	})
 }
 
@@ -272,6 +302,26 @@ func TestBrowserBackupRejectsStaleFolder(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, res.StatusCode, body)
 }
 
+func TestBrowserBackupAcceptsFolderAfterDriveReconnects(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows removes .. from a path before it follows links")
+	}
+	root := t.TempDir()
+	require.NoError(t, os.Symlink(filepath.Join(root, "drive", "sub"), filepath.Join(root, "link")))
+	// Docbank started without the drive, so it kept the path as written.
+	written := root + "/link/../backups"
+	ts, _ := newTestServer(t, func(d *api.Deps) { d.Cfg.Backup.Repo = written })
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "drive", "sub"), 0o700))
+	_, err := backup.Init(filepath.Join(root, "drive", "backups"))
+	require.NoError(t, err)
+	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+	for folder, status := range map[string]int{written: http.StatusOK, root + "/backups": http.StatusConflict} {
+		res, body := do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", headers, map[string]any{"expected_backup_folder": folder})
+		require.Equal(t, status, res.StatusCode, body)
+	}
+}
+
 func TestSettingsRetriesAfterConfigSaveFails(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
@@ -414,7 +464,7 @@ func TestSettingsWatchedFoldersRejectCheckout(t *testing.T) {
 	require.NoError(t, err)
 	asset, err := live.PhotoAssetForNode(t.Context(), node.ID)
 	require.NoError(t, err)
-	checkout, operation, _, err := live.CreatePhotoCheckout(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, source, "", 0)
+	checkout, operation, _, err := live.CreatePhotoCheckout(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, source, "", 0)
 	require.NoError(t, err)
 	require.NoError(t, live.FinishPhotoCheckout(t.Context(), checkout.ID, operation.ID, store.StorageOperationCompleted, "{}", "", time.Now().Add(time.Hour)))
 	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}

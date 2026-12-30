@@ -22,6 +22,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -55,9 +56,8 @@ it("requires acknowledgement before retrying an album creation after a network f
   await waitFor(() => expect(albums.loading).toBe(false));
   await fireEvent.click(screen.getByRole("button", { name: "Allow another album" }));
   await fireEvent.click(screen.getByRole("button", { name: "New album" }));
-  await fireEvent.input(screen.getByRole("textbox", { name: "Album name" }), {
-    target: { value: "Trip" },
-  });
+  // The album may not exist, so its name is still there for the retry.
+  expect(screen.getByRole("textbox", { name: "Album name" })).toHaveProperty("value", "Trip");
   const before = fetcher.mock.calls.length;
   fetcher.mockResolvedValueOnce(albumResponse(album));
   await fireEvent.click(screen.getByRole("button", { name: "Create album" }));
@@ -183,13 +183,14 @@ it.each(["delete", "duplicate", "rename"] as const)(
       operation === "delete" ? "Delete album" : operation === "rename" ? "Save" : "Duplicate album";
     await fireEvent.click(screen.getByRole("button", { name: label }));
     expect(fetcher.mock.calls[0][1].headers.get("If-Match")).toBe('"1"');
-    if (operation !== "rename") {
-      expect((screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(
-        true,
-      );
-      await fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
-      expect(screen.getByRole("dialog")).toBeTruthy();
-    }
+    const cancel = screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
+    expect(cancel.disabled || cancel.ariaDisabled === "true").toBe(true);
+    await fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    expect(
+      operation === "rename"
+        ? screen.getByRole("textbox", { name: "Album name" })
+        : screen.getByRole("dialog"),
+    ).toBeTruthy();
     finish(albumResponse({ detail: "Album changed", code: "stale_revision" }, 412));
     await screen.findByText("Album changed");
     await screen.findByText(
@@ -633,25 +634,6 @@ it("disables smart-set opening during a Library mutation", async () => {
   albums.dispose();
 });
 
-it("resets the empty index create dialog after cancelled attempts", async () => {
-  const albums = new PhotoAlbums("scoped", vi.fn());
-  render(PhotoAlbumsIndex, {
-    albums,
-    cache: new PhotoPreviewCache("scoped", vi.fn()),
-    onnavigate: vi.fn(),
-  });
-  for (let attempt = 0; attempt < 2; attempt++) {
-    await fireEvent.click(screen.getByRole("button", { name: "New album" }));
-    expect((screen.getByRole("textbox", { name: "Album name" }) as HTMLInputElement).value).toBe(
-      "",
-    );
-    await fireEvent.input(screen.getByRole("textbox", { name: "Album name" }), {
-      target: { value: "Cancelled" },
-    });
-    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  }
-});
-
 it.each([false, true])(
   "disables explicit album changes over 1,000 photos until whole-query selection, map=%s",
   async (mapMode) => {
@@ -787,4 +769,94 @@ it("counts photos once in the Library toolbar", async () => {
       .filter((node) => /^[\d,]+ photos?$/.test(node.textContent ?? "")),
   ).toHaveLength(1);
   expect(screen.queryByText(/loaded$/)).toBeNull();
+});
+
+const escape = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+const nameField = (name: string) => screen.getByRole<HTMLInputElement>("textbox", { name });
+
+it.each(["Escape", "Cancel", "backdrop"])(
+  "keeps a new album's name after %s until the album is created",
+  async (way) => {
+    const fetcher = vi.fn(async (_url: string, init?: RequestInit) =>
+      albumResponse(init?.method === "POST" ? album : []),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    const albums = new PhotoAlbums("scoped", vi.fn());
+    render(PhotoAlbumsIndex, {
+      albums,
+      cache: new PhotoPreviewCache("scoped", vi.fn()),
+      onnavigate: vi.fn(),
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "New album" }));
+    await fireEvent.input(nameField("Album name"), { target: { value: "Harbor walk" } });
+    if (way === "Escape") await escape();
+    else if (way === "Cancel")
+      await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    else {
+      const backdrop = document.querySelector(".kit-modal-overlay")!;
+      await fireEvent.pointerDown(backdrop);
+      await fireEvent.pointerUp(backdrop);
+      await fireEvent.click(backdrop);
+    }
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    await fireEvent.click(screen.getByRole("button", { name: "New album" }));
+    expect(nameField("Album name").value).toBe("Harbor walk");
+    await fireEvent.click(screen.getByRole("button", { name: "Create album" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await fireEvent.click(screen.getByRole("button", { name: "New album" }));
+    expect(nameField("Album name").value).toBe("");
+  },
+);
+
+it("keeps the typed name of an album copy after Escape", async () => {
+  const { albums } = setup(true);
+  const openCopy = async () => {
+    await fireEvent.click(await screen.findByRole("button", { name: "More photo actions" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Duplicate album…" }));
+  };
+  await openCopy();
+  expect(nameField("Copy name").value).toBe(`${album.name} copy`);
+  await fireEvent.input(nameField("Copy name"), { target: { value: "Harbor walk, edited" } });
+  await escape();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await openCopy();
+  expect(nameField("Copy name").value).toBe("Harbor walk, edited");
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => albumResponse({ ...album, name: "Harbor walk, edited" })),
+  );
+  await fireEvent.click(screen.getByRole("button", { name: "Duplicate album" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  albums.items = [album];
+  await openCopy();
+  expect(nameField("Copy name").value).toBe(`${album.name} copy`);
+});
+
+it("keeps a newer name typed while the first one saves", async () => {
+  let finish!: (value: Response) => void;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((_url: string, init?: RequestInit) =>
+      init?.method === "POST"
+        ? new Promise<Response>((resolve) => (finish = resolve))
+        : Promise.resolve(albumResponse([])),
+    ),
+  );
+  const albums = new PhotoAlbums("scoped", vi.fn());
+  render(PhotoAlbumsIndex, {
+    albums,
+    cache: new PhotoPreviewCache("scoped", vi.fn()),
+    onnavigate: vi.fn(),
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "New album" }));
+  await fireEvent.input(nameField("Album name"), { target: { value: "Harbor walk" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Create album" }));
+  await fireEvent.input(nameField("Album name"), { target: { value: "Quay at dusk" } });
+  finish(albumResponse(album));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await fireEvent.click(screen.getByRole("button", { name: "New album" }));
+  expect(nameField("Album name").value).toBe("Quay at dusk");
 });

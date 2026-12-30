@@ -16,14 +16,15 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestSearchDocumentsModeGuidance(t *testing.T) {
 	f := newNativeExportFixture(t)
 	member := f.addFile(t, "refund.txt", "Refunds take five days.")
-	require.NoError(t, f.catalog.RecordExtraction(t.Context(), store.ExtractionResult{BlobHash: member.SHA256, Extractor: "plain-text", ExtractorVersion: 1, Status: store.ExtractionOK, Text: "Refunds take five days."}))
+	require.NoError(t, f.catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{BlobHash: member.SHA256, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "Refunds take five days."}))
 	daemon, _, _ := newProcessingDocumentServer(t, f)
 	output := exportCall(t, daemon, "search_documents", map[string]any{"query": "refund", "filters": map[string]any{}})
 	require.Empty(t, output["profile"])
@@ -31,7 +32,7 @@ func TestSearchDocumentsModeGuidance(t *testing.T) {
 	require.Contains(t, output["skipped_reasons"], "keyword_only_across_profiles")
 	require.Equal(t, "auto", output["requested_mode"])
 	require.Equal(t, "lexical", output["actual_mode"])
-	require.Contains(t, fmt.Sprint(output["skipped_reasons"]), "docbank processing local")
+	require.Contains(t, fmt.Sprint(output["skipped_reasons"]), "Search by meaning is off.")
 	hits, ok := output["results"].([]any)
 	require.True(t, ok)
 	require.Len(t, hits, 1)
@@ -156,8 +157,7 @@ func TestSearchDocumentsRequiresQueryConsent(t *testing.T) {
 	require.Equal(t, "lexical", output["actual_mode"])
 	require.Contains(t, output["skipped_reasons"], "processing_consent_required")
 	require.Contains(t, fmt.Sprint(output["skipped_reasons"]), "prior operator consent")
-	require.Contains(t, fmt.Sprint(output["skipped_reasons"]), "docbank processing plan <path-or-id> --profile <profile>")
-	require.Contains(t, fmt.Sprint(output["skipped_reasons"]), "docbank processing build <path-or-id> --profile <profile> --plan-fingerprint <reviewed-sha256> --consent")
+	require.NotContains(t, fmt.Sprint(output["skipped_reasons"]), "docbank processing")
 	hits, ok := output["results"].([]any)
 	require.True(t, ok)
 	require.Len(t, hits, 1)
@@ -224,18 +224,18 @@ func TestSearchDocumentsValidatesBeforeSemanticGuidance(t *testing.T) {
 		if tc.code != "" {
 			require.Equal(t, tc.code, output["code"])
 			if tc.code == "semantic_unavailable" {
-				require.Contains(t, output["message"], "docbank processing local")
+				require.Contains(t, output["message"], "Search by meaning is off.")
 			}
 		} else {
 			require.Equal(t, "lexical", output["actual_mode"])
-			require.Contains(t, output["skipped_reasons"], "Profile \"images\" has no available search by meaning. Run docbank processing local to add it.")
+			require.Contains(t, output["skipped_reasons"], "Profile \"images\" has no available search by meaning. Search by meaning is off.")
 		}
 	}
 }
 
 func TestSearchFailureGuidanceForMissingPgvector(t *testing.T) {
 	t.Parallel()
-	guidance := searchFailureGuidance("vector_backend_unavailable")
+	guidance := searchFailureGuidance("", "vector_backend_unavailable")
 	require.Contains(t, guidance, "pgvector")
 	require.Contains(t, guidance, "USAGE")
 	require.Contains(t, guidance, "extension schema")
@@ -246,9 +246,9 @@ func TestSearchFailureGuidanceForMissingPgvector(t *testing.T) {
 		tool string
 		err  error
 	}{
-		{"embedded search_documents", "search_documents", store.ErrVectorIndexBackendUnavailable},
+		{"embedded search_documents", "search_documents", processingstore.ErrVectorIndexBackendUnavailable},
 		{"daemon search_documents", "search_documents", &api.Error{Code: "vector_backend_unavailable", Detail: "missing pgvector"}},
-		{"embedded answer_question", "answer_question", store.ErrVectorIndexBackendUnavailable},
+		{"embedded answer_question", "answer_question", processingstore.ErrVectorIndexBackendUnavailable},
 		{"daemon answer_question", "answer_question", &api.Error{Code: "vector_backend_unavailable", Detail: "missing pgvector"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -78,7 +79,7 @@ func TestMixedStoreLifecyclePreservesMembershipAndBytes(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, physical.Close()) })
 
 	type fixture struct {
-		node store.Node
+		node corestore.Node
 		hash string
 		data string
 	}
@@ -168,13 +169,13 @@ func TestMixedStoreLifecyclePreservesMembershipAndBytes(t *testing.T) {
 	assertBlobContent(t, physical, fixtures[2].hash, fixtures[2].data)
 	authority, err := metadata.PhysicalContent(ctx, fixtures[2].hash)
 	require.NoError(t, err)
-	assert.Equal(t, store.PhysicalContent{
+	assert.Equal(t, corestore.PhysicalContent{
 		Kind: "loose", Encoding: "raw", LogicalBytes: int64(len(fixtures[2].data)),
 		StoredBytes: int64(len(fixtures[2].data)), PackEligible: true,
 	}, authority)
 	backlog, err := metadata.LooseBacklog(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, store.LooseBacklog{
+	assert.Equal(t, corestore.LooseBacklog{
 		EligibleObjects: 1, EligibleBytes: int64(len(fixtures[2].data)),
 		EligibleStoredBytes: int64(len(fixtures[2].data)), RawObjects: 1,
 	}, backlog)
@@ -248,7 +249,7 @@ func TestActiveStreamSurvivesRepackRetirementAndStoreClose(t *testing.T) {
 
 	liveContent := bytes.Repeat([]byte("leased packed content "), 8192)
 	var liveHash string
-	var dead []store.Node
+	var dead []corestore.Node
 	require.NoError(t, physical.WithMutation(ctx, func() error {
 		var writeErr error
 		liveHash, _, writeErr = physical.WriteContext(ctx, bytes.NewReader(liveContent))
@@ -341,7 +342,7 @@ func TestDeferredRetirementCommitsAuthorityAndPackReconcilesOrphan(t *testing.T)
 	t.Cleanup(func() { require.NoError(t, physical.Close()) })
 	t.Cleanup(func() { require.NoError(t, catalog.release()) })
 
-	var nodes []store.Node
+	var nodes []corestore.Node
 	require.NoError(t, physical.WithMutation(ctx, func() error {
 		for i, content := range []string{"live after deferred retirement", "dead one", "dead two"} {
 			hash, size, writeErr := physical.WriteContext(ctx, strings.NewReader(content))

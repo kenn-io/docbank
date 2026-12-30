@@ -41,6 +41,8 @@
     {ariaPressed}
     {ariaExpanded}
     {ariaControls}
-    {onclick}>{@render children()}</IconButton
+    {onclick}
   >
+    {@render children()}
+  </IconButton>
 </AppTooltip>

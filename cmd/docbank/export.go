@@ -9,11 +9,12 @@ import (
 	"net/http"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/docbank/cmd/docbank/internal/exportlist"
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 var (
@@ -99,7 +100,7 @@ var exportPreviewCmd = &cobra.Command{
 			MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: role}}, PhotoRender: request.PhotoRender,
 		}}
 		plan, err := connection.API().CreateExportPlan(cmd.Context(), planRequest, withCookie)
-		if request.PhotoRender != nil && cookie == "" && errors.Is(err, store.ErrHiddenLocked) {
+		if request.PhotoRender != nil && cookie == "" && errors.Is(err, photostore.ErrHiddenLocked) {
 			if err := unlock(); err != nil {
 				return err
 			}
@@ -304,7 +305,7 @@ func init() {
 	exportDownloadCmd.Flags().BoolVar(
 		&exportOverwrite, "overwrite", false, "replace an existing destination after verification",
 	)
-	exportCmd.AddCommand(exportPreviewCmd, exportStartCmd, exportStatusCmd,
+	exportCmd.AddCommand(exportPreviewCmd, exportStartCmd, exportlist.NewCommand(&exportJSON), exportStatusCmd,
 		exportCancelCmd, exportDownloadCmd, exportReleaseCmd,
 		newExportShowPlanCommand(), newExportProblemsCommand())
 	rootCmd.AddCommand(exportCmd)

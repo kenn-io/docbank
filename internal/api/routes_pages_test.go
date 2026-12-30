@@ -12,7 +12,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/pagerender"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestPageRuntimeReportsHelperReadiness(t *testing.T) {
@@ -42,7 +42,7 @@ func TestPageAPIRequiresExactSelectionAndConfiguredRuntime(t *testing.T) {
 	require.NoError(t, err)
 	node, err := s.CreateFile(t.Context(), s.RootID(), "synthetic.pdf", hash, size, "application/pdf")
 	require.NoError(t, err)
-	binding := store.PageBinding{NodeID: node.ID, Revision: node.Revision, Source: document.PageSource{VersionID: node.CurrentVersionID, SHA256: hash, Size: size}}
+	binding := processingstore.PageBinding{NodeID: node.ID, Revision: node.Revision, Source: document.PageSource{VersionID: node.CurrentVersionID, SHA256: hash, Size: size}}
 	response, body := do(t, ts, http.MethodPost, "/api/v1/pages/inventory", nil, api.PageSelectionRequest{Selection: binding})
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/pages/jobs", nil, api.PageRenderRequest{OperationID: uuid.NewString(), Selection: binding, Pages: []int{1}, DPI: 144})

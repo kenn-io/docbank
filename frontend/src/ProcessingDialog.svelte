@@ -446,8 +446,10 @@
         No processing profile handles this file type. <a
           href={processingSetupURL}
           target="_blank"
-          rel="noreferrer">Set one up</a
+          rel="noreferrer"
         >
+          Set one up
+        </a>
       </p>
     {:else if plan}
       {#if options.length > 1}
@@ -569,8 +571,10 @@
           size="sm"
           surface="soft"
           disabled={running || loading}
-          onclick={() => void revokeConsent()}>Revoke all processing permissions</Button
+          onclick={() => void revokeConsent()}
         >
+          Revoke all processing permissions
+        </Button>
       </Disclosure>
     {/if}
   </div>
@@ -578,9 +582,9 @@
 
 {#snippet actions()}
   {#if job?.attachment_id && done}
-    <Button size="sm" surface="soft" onclick={() => onrendition(job!.attachment_id!)}
-      >{purpose === "transcribe" ? "Read transcript" : "Read text"}</Button
-    >
+    <Button size="sm" surface="soft" onclick={() => onrendition(job!.attachment_id!)}>
+      {purpose === "transcribe" ? "Read transcript" : "Read text"}
+    </Button>
   {/if}
   {#if plan}
     <Button

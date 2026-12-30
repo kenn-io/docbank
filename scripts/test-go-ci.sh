@@ -7,9 +7,9 @@ set -euo pipefail
 # Linux and macOS. The other packages are dealt out in turn, so a new package
 # always lands in one shard. A renamed package listed here fails its shard.
 # Keep internal/blob in shard 1: CI starts its S3 test service only there.
-hot_1='cmd/docbank internal/pdfproduction docbank internal/blob'
-hot_2='internal/api internal/mcp internal/ingest'
-hot_3='internal/processing internal/store document'
+hot_1='cmd/docbank internal/mcp internal/peoplestore internal/ingest internal/blob'
+hot_2='internal/api internal/photostore internal/pdfproduction docbank document'
+hot_3='internal/processing internal/store internal/querystore internal/processingstore'
 
 # Name the results after the platform and SQLite build so every CI job
 # writes a distinct gotestsum report.

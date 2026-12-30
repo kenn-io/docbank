@@ -15,8 +15,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 type coverageRuntime struct {
@@ -26,7 +29,7 @@ type coverageRuntime struct {
 	mode   string
 }
 
-func (r coverageRuntime) Prepare(ctx context.Context, work store.RenditionJobWork, now time.Time) (RenditionExecution, error) {
+func (r coverageRuntime) Prepare(ctx context.Context, work processingstore.RenditionJobWork, now time.Time) (RenditionExecution, error) {
 	execution, err := (workerRuntime{provider: r.base}).Prepare(ctx, work, now)
 	if err != nil {
 		return RenditionExecution{}, err
@@ -41,7 +44,7 @@ func (r coverageRuntime) Prepare(ctx context.Context, work store.RenditionJobWor
 			return
 		}
 		require.NoError(r.t, err)
-		require.NoError(r.t, store.ValidateRenditionBuildRecord(candidate.Build))
+		require.NoError(r.t, processingstore.ValidateRenditionBuildRecord(candidate.Build))
 	}}
 	return execution, nil
 }
@@ -120,14 +123,14 @@ func TestCollectionCoverageConfiguredPDFWorkerToSearch(t *testing.T) {
 			request.ExecutionIdentity.Authorization.SourceBytes = receipt.Size
 			grantWorkerConsent(t, fixture.catalog, request)
 			mustEnqueueRendition(t, fixture.catalog, request)
-			selection := store.CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint}
+			selection := photostore.CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint}
 			before, err := fixture.catalog.CollectionQuality(t.Context(), run.ID(), selection, nil)
 			require.NoError(t, err)
-			createSnapshot := func() store.SnapshotProjection {
+			createSnapshot := func() querystore.SnapshotProjection {
 				t.Helper()
 				value, err := query.Parse([]byte(`{"text":"renditiononlyneedle"}`))
 				require.NoError(t, err)
-				page, err := fixture.catalog.MaterializeQuerySnapshot(t.Context(), store.SnapshotRequest{
+				page, err := fixture.catalog.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{
 					Query: value, Coverage: selection, PageSize: 50,
 				})
 				require.NoError(t, err)
@@ -148,7 +151,7 @@ func TestCollectionCoverageConfiguredPDFWorkerToSearch(t *testing.T) {
 			require.NoError(t, err)
 			counts := after.Collection.Coverage.Counts
 			require.NotNil(t, counts)
-			expected := map[string]store.CoverageCounts{"complete": {Complete: 1}, "partial": {Partial: 1}, "blank": {Failed: 1}, "failed": {Failed: 1}}
+			expected := map[string]querystore.CoverageCounts{"complete": {Complete: 1}, "partial": {Partial: 1}, "blank": {Failed: 1}, "failed": {Failed: 1}}
 			assert.Equal(t, expected[mode], *counts)
 			hits = mustSearchPage(t, fixture.catalog, "renditiononlyneedle")
 			if mode == "complete" || mode == "partial" {
@@ -173,14 +176,14 @@ func TestCollectionCoverageConfiguredPDFWorkerToSearch(t *testing.T) {
 func proveSnapshotReplacementAndRetainedFailure(
 	t *testing.T,
 	fixture publicationFixture,
-	node store.Node,
-	profile store.ProcessingProfileRecord,
+	node corestore.Node,
+	profile processingstore.ProcessingProfileRecord,
 	provider *workerProvider,
-	createSnapshot func() store.SnapshotProjection,
-	frozen store.SnapshotProjection,
+	createSnapshot func() querystore.SnapshotProjection,
+	frozen querystore.SnapshotProjection,
 ) {
 	t.Helper()
-	replace := func(label string) (store.Node, []byte, blob.WriteReceipt) {
+	replace := func(label string) (corestore.Node, []byte, blob.WriteReceipt) {
 		t.Helper()
 		pdf := fpdf.New("P", "mm", "A4", "")
 		pdf.SetCompression(false)
@@ -197,7 +200,7 @@ func proveSnapshotReplacementAndRetainedFailure(
 		node = updated
 		return updated, source, receipt
 	}
-	runWorker := func(current store.Node, source []byte, receipt blob.WriteReceipt, mode string) {
+	runWorker := func(current corestore.Node, source []byte, receipt blob.WriteReceipt, mode string) {
 		t.Helper()
 		request := workerJobRequest(current.CurrentVersionID, profile, provider.Descriptor())
 		request.ExecutionIdentity.Upload.SHA256 = receipt.Hash

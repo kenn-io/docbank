@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"bytes"
@@ -18,9 +18,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/pack"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
-	"go.kenn.io/docbank/sqlite/modernc"
 )
 
 //go:embed testdata/schema-v0.9.0.sql
@@ -61,27 +65,27 @@ type v3Fixture struct {
 
 func TestOpenCutsOverReleasedV090ThroughJSONL(t *testing.T) {
 	t.Parallel()
-	for _, test := range v090UpgradeDrivers() {
-		t.Run(test.name, func(t *testing.T) {
+	for _, test := range storetest.V090UpgradeDrivers() {
+		t.Run(test.Name, func(t *testing.T) {
 			dbPath := filepath.Join(t.TempDir(), "docbank.db")
-			fixture := createV090Fixture(t, dbPath, test.driver)
+			fixture := createV090Fixture(t, dbPath, test.Driver)
 
-			s, err := Open(t.Context(), dbPath, test.driver)
+			s, err := store.Open(t.Context(), dbPath, test.Driver)
 			require.NoError(t, err)
 			var schemaVersion int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 				SELECT schema_version FROM vault_metadata WHERE singleton = 1`).Scan(&schemaVersion))
 			assert.Equal(t, vaultrecord.CurrentStorageSchemaVersion, schemaVersion)
 			var collectionLabels int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM collection_labels`).Scan(&collectionLabels))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM collection_labels`).Scan(&collectionLabels))
 			assert.Zero(t, collectionLabels, "released metadata predates collection labels")
 			var preflights int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM package_preflights`).Scan(&preflights))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM package_preflights`).Scan(&preflights))
 			assert.Zero(t, preflights)
-			upgraded := exportMetadata(t, s)
+			upgraded := storetest.ExportMetadata(t, s)
 			assertReleasedMetadataWithEmptyLexicalHead(t, fixture.metadata, upgraded)
 			var provenance, bindings, eventState int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT
 				(SELECT COUNT(*) FROM provenance),
 				(SELECT COUNT(*) FROM provenance_version_bindings),
 				(SELECT COUNT(*) FROM document_event_state)`).Scan(
@@ -90,13 +94,13 @@ func TestOpenCutsOverReleasedV090ThroughJSONL(t *testing.T) {
 			assert.Equal(t, 1, provenance, "the released fixture carries creation provenance")
 			assert.Zero(t, bindings, "released provenance must remain explicitly unbound")
 			assert.Zero(t, eventState, "released cutover keeps timeline state lazy")
-			missing, err := s.MissingDocumentEventTargetsAfter(t.Context(), fakeHash("f1"), "", 10)
+			missing, err := s.MissingDocumentEventTargetsAfter(t.Context(), storetest.FakeHash("f1"), "", 10)
 			require.NoError(t, err)
 			assert.Len(t, missing, 2, "both released versions require local timeline derivation")
 
 			loose, err := s.PhysicalContent(t.Context(), fixture.looseHash)
 			require.NoError(t, err)
-			assert.Equal(t, PhysicalContent{
+			assert.Equal(t, corestore.PhysicalContent{
 				Kind: "loose", Encoding: "raw", LogicalBytes: 5, StoredBytes: 5,
 				PackEligible: true,
 			}, loose)
@@ -104,29 +108,29 @@ func TestOpenCutsOverReleasedV090ThroughJSONL(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "packed", packed.Kind)
 			var restoredPackID string
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 				SELECT pack_id FROM blob_pack_entries WHERE blob_hash = ?`,
 				fixture.packedHash).Scan(&restoredPackID))
 			assert.Equal(t, fixture.packID, restoredPackID)
 			var deadLiveEntries int64
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 				SELECT live_entries FROM blob_packs WHERE pack_id = ?`,
 				fixture.deadPackID).Scan(&deadLiveEntries))
 			assert.Zero(t, deadLiveEntries, "dead v0.9.0 pack inventory is preserved")
 			require.NoError(t, s.Close())
 
-			backupPath := dbPath + v090BackupSuffix
-			backup, err := test.driver.Open(backupPath, docsqlite.OpenOptions{
+			backupPath := dbPath + store.V090BackupSuffix
+			backup, err := test.Driver.Open(backupPath, docsqlite.OpenOptions{
 				Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred,
 			})
 			require.NoError(t, err)
-			columns, err := queryTableColumns(t.Context(), backup, "blobs")
+			columns, err := store.QueryTableColumns(t.Context(), backup, "blobs")
 			require.NoError(t, err)
 			assert.Equal(t, []string{"created_at", "hash", "size"}, columns,
 				"the retained recovery database stays in the released schema")
 			require.NoError(t, backup.Close())
 
-			reopened, err := Open(t.Context(), dbPath, test.driver)
+			reopened, err := store.Open(t.Context(), dbPath, test.Driver)
 			require.NoError(t, err)
 			require.NoError(t, reopened.Close())
 		})
@@ -138,27 +142,27 @@ func TestOpenCutsOverReleasedV090ThroughJSONL(t *testing.T) {
 // rendition FTS after publication.
 func TestUpgradeLegacyPlainTextCutsOverServingAuthority(t *testing.T) {
 	t.Parallel()
-	for _, test := range v090UpgradeDrivers() {
-		t.Run(test.name, func(t *testing.T) {
+	for _, test := range storetest.V090UpgradeDrivers() {
+		t.Run(test.Name, func(t *testing.T) {
 			dbPath := filepath.Join(t.TempDir(), "docbank.db")
-			fixture := createV090Fixture(t, dbPath, test.driver)
+			fixture := createV090Fixture(t, dbPath, test.Driver)
 			const legacyText = "heritage-token Cafe\u0301\r\nlegacy line"
 			const legacyVersion = "20000000-0000-4000-8000-000000000001"
 
-			db, err := test.driver.Open(dbPath, docsqlite.OpenOptions{
+			db, err := test.Driver.Open(dbPath, docsqlite.OpenOptions{
 				Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
 			})
 			require.NoError(t, err)
 			result, err := db.ExecContext(t.Context(), `INSERT INTO extracted_text(
 				blob_hash,extractor,extractor_version,status,error,attempts,text,extracted_at
 			) VALUES(?, 'plain-text', 1, 'ok', NULL, 1, ?, ?)`,
-				fixture.looseHash, legacyText, legacyMigrationTimestamp)
+				fixture.looseHash, legacyText, storetest.LegacyMigrationTimestamp)
 			require.NoError(t, err)
 			rowID, err := result.LastInsertId()
 			require.NoError(t, err)
-			mustExec(t, db, `INSERT INTO content_fts(rowid,blob_hash,extractor,text)
+			storetest.MustExec(t, db, `INSERT INTO content_fts(rowid,blob_hash,extractor,text)
 				VALUES(?,?,'plain-text',?)`, rowID, fixture.looseHash, legacyText)
-			mustExec(t, db, `INSERT INTO text_searchable_versions(version_id) VALUES(?)`, legacyVersion)
+			storetest.MustExec(t, db, `INSERT INTO text_searchable_versions(version_id) VALUES(?)`, legacyVersion)
 			var oldTextName string
 			require.NoError(t, db.QueryRowContext(t.Context(), `
 				SELECT n.name FROM content_fts
@@ -170,28 +174,28 @@ func TestUpgradeLegacyPlainTextCutsOverServingAuthority(t *testing.T) {
 			assert.Equal(t, "loose.txt", oldTextName)
 			require.NoError(t, db.Close())
 
-			s, err := Open(t.Context(), dbPath, test.driver)
+			s, err := store.Open(t.Context(), dbPath, test.Driver)
 			require.NoError(t, err)
 			textHits, _, err := s.SearchPage(t.Context(), "heritage-token", 20)
 			require.NoError(t, err)
 			require.Len(t, textHits, 1)
 			assert.Equal(t, "/loose.txt", textHits[0].Path)
-			assert.Equal(t, SearchMatchContent, textHits[0].Match)
+			assert.Equal(t, querystore.SearchMatchContent, textHits[0].Match)
 			nameHits, _, err := s.SearchPage(t.Context(), "loose", 20)
 			require.NoError(t, err)
 			require.Len(t, nameHits, 1)
 			assert.Equal(t, "/loose.txt", nameHits[0].Path)
-			assert.Equal(t, SearchMatchName, nameHits[0].Match)
+			assert.Equal(t, querystore.SearchMatchName, nameHits[0].Match)
 
 			var builds, heads, legacyFTS int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&builds))
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_heads`).Scan(&heads))
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM content_fts`).Scan(&legacyFTS))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&builds))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_heads`).Scan(&heads))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM content_fts`).Scan(&legacyFTS))
 			assert.Equal(t, 1, builds)
 			assert.Equal(t, 1, heads)
 			assert.Zero(t, legacyFTS, "published current database serves only rendition authority")
 			var unitID, text string
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 				SELECT u.evidence_unit_id,l.text FROM rendition_units u
 				JOIN rendition_lexical_segments l USING(build_id)
 			`).Scan(&unitID, &text))
@@ -199,7 +203,7 @@ func TestUpgradeLegacyPlainTextCutsOverServingAuthority(t *testing.T) {
 			assert.Equal(t, []byte(legacyText), []byte(text))
 			require.NoError(t, s.Close())
 
-			backup, err := test.driver.Open(dbPath+v090BackupSuffix, docsqlite.OpenOptions{
+			backup, err := test.Driver.Open(dbPath+store.V090BackupSuffix, docsqlite.OpenOptions{
 				Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred,
 			})
 			require.NoError(t, err)
@@ -216,13 +220,13 @@ func TestUpgradeLegacyPlainTextCutsOverServingAuthority(t *testing.T) {
 
 func TestFreshStoresRecordCurrentStorageSchemaVersion(t *testing.T) {
 	t.Parallel()
-	for _, test := range v090UpgradeDrivers() {
-		t.Run(test.name, func(t *testing.T) {
-			s, err := Open(t.Context(), filepath.Join(t.TempDir(), "docbank.db"), test.driver)
+	for _, test := range storetest.V090UpgradeDrivers() {
+		t.Run(test.Name, func(t *testing.T) {
+			s, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "docbank.db"), test.Driver)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, s.Close()) }()
 			var version int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 				SELECT schema_version FROM vault_metadata WHERE singleton = 1`).Scan(&version))
 			assert.Equal(t, vaultrecord.CurrentStorageSchemaVersion, version)
 		})
@@ -231,15 +235,15 @@ func TestFreshStoresRecordCurrentStorageSchemaVersion(t *testing.T) {
 
 func TestUpgradeReleasedSchemaCreatesEmptySavedQueryRunAuthority(t *testing.T) {
 	t.Parallel()
-	for _, test := range v090UpgradeDrivers() {
-		t.Run(test.name, func(t *testing.T) {
+	for _, test := range storetest.V090UpgradeDrivers() {
+		t.Run(test.Name, func(t *testing.T) {
 			dbPath := filepath.Join(t.TempDir(), "docbank.db")
-			createV090Fixture(t, dbPath, test.driver)
-			s, err := Open(t.Context(), dbPath, test.driver)
+			createV090Fixture(t, dbPath, test.Driver)
+			s, err := store.Open(t.Context(), dbPath, test.Driver)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, s.Close()) }()
 			var count int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM saved_query_runs`).Scan(&count))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM saved_query_runs`).Scan(&count))
 			assert.Zero(t, count)
 		})
 	}
@@ -247,11 +251,11 @@ func TestUpgradeReleasedSchemaCreatesEmptySavedQueryRunAuthority(t *testing.T) {
 
 func TestUpgradeReleasedSchemasCreateEmptyPhotoAuthority(t *testing.T) {
 	t.Parallel()
-	for _, test := range v090UpgradeDrivers() {
-		t.Run(test.name, func(t *testing.T) {
+	for _, test := range storetest.V090UpgradeDrivers() {
+		t.Run(test.Name, func(t *testing.T) {
 			dbPath := filepath.Join(t.TempDir(), "docbank.db")
-			createV090Fixture(t, dbPath, test.driver)
-			s, err := Open(t.Context(), dbPath, test.driver)
+			createV090Fixture(t, dbPath, test.Driver)
+			s, err := store.Open(t.Context(), dbPath, test.Driver)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, s.Close()) }()
 			for _, table := range []string{
@@ -259,7 +263,7 @@ func TestUpgradeReleasedSchemasCreateEmptyPhotoAuthority(t *testing.T) {
 				"photo_technical_metadata", "photo_checkouts", "photo_checkout_entries",
 			} {
 				var count int
-				require.NoError(t, s.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM "+table).Scan(&count), table)
+				require.NoError(t, s.DB.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM "+table).Scan(&count), table)
 				assert.Zero(t, count, table)
 			}
 		})
@@ -269,30 +273,30 @@ func TestUpgradeReleasedSchemasCreateEmptyPhotoAuthority(t *testing.T) {
 func TestDevelopmentSchemaRecoveryMessage(t *testing.T) {
 	t.Parallel()
 	folder := `C:\vault\archive`
-	err := withDevelopmentSchemaRecovery(filepath.Join(folder, "docbank.db"), ErrUnsupportedDevelopmentSchema)
+	err := store.WithDevelopmentSchemaRecovery(filepath.Join(folder, "docbank.db"), corestore.ErrUnsupportedDevelopmentSchema)
 	require.EqualError(t, err, `was never released; move the contents of the vault folder "`+folder+`" aside and keep the moved files, including config.toml. A new vault will be empty and use default settings. Start Docbank again`)
 }
 
 func TestOpenRejectsUnreleasedSchemaWithoutCutover(t *testing.T) {
 	t.Parallel()
-	for _, test := range v090UpgradeDrivers() {
+	for _, test := range storetest.V090UpgradeDrivers() {
 		unreleased := vaultrecord.PhotoBurstStorageSchemaVersion
-		for slices.Contains(releasedStorageSchemaVersions, unreleased) {
+		for slices.Contains(store.ReleasedStorageSchemaVersions, unreleased) {
 			unreleased--
 		}
 		for _, version := range []int{5, unreleased} {
-			t.Run(fmt.Sprintf("%s/v%d", test.name, version), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/v%d", test.Name, version), func(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "docbank.db")
-				s, err := Open(t.Context(), path, test.driver)
+				s, err := store.Open(t.Context(), path, test.Driver)
 				require.NoError(t, err)
-				mustExec(t, s.db, `DROP TABLE provenance_version_bindings`)
-				mustExec(t, s.db, `UPDATE vault_metadata SET schema_version=? WHERE singleton=1`, version)
+				storetest.MustExec(t, s.DB, `DROP TABLE provenance_version_bindings`)
+				storetest.MustExec(t, s.DB, `UPDATE vault_metadata SET schema_version=? WHERE singleton=1`, version)
 				require.NoError(t, s.Close())
-				reopened, err := Open(t.Context(), path, test.driver)
+				reopened, err := store.Open(t.Context(), path, test.Driver)
 				if reopened != nil {
 					require.NoError(t, reopened.Close())
 				}
-				require.ErrorIs(t, err, ErrUnsupportedDevelopmentSchema)
+				require.ErrorIs(t, err, corestore.ErrUnsupportedDevelopmentSchema)
 				require.ErrorContains(t, err, filepath.Dir(path))
 			})
 		}
@@ -306,14 +310,14 @@ func TestOpenRejectsCurrentDatabaseWithoutPhotoXMPInputs(t *testing.T) {
 		{"TABLE", "photo_xmp_unsettled"},
 		{"TABLE", "photo_xmp_unsettled_pending"},
 	} {
-		for _, driver := range v090UpgradeDrivers() {
-			t.Run(object.name+"/"+driver.name, func(t *testing.T) {
+		for _, driver := range storetest.V090UpgradeDrivers() {
+			t.Run(object.name+"/"+driver.Name, func(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "docbank.db")
-				s, err := Open(t.Context(), path, driver.driver)
+				s, err := store.Open(t.Context(), path, driver.Driver)
 				require.NoError(t, err)
-				mustExec(t, s.db, "DROP "+object.kind+" "+object.name)
+				storetest.MustExec(t, s.DB, "DROP "+object.kind+" "+object.name)
 				require.NoError(t, s.Close())
-				reopened, err := Open(t.Context(), path, driver.driver)
+				reopened, err := store.Open(t.Context(), path, driver.Driver)
 				if reopened != nil {
 					require.NoError(t, reopened.Close())
 				}
@@ -336,16 +340,16 @@ func TestOpenRejectsInvalidCurrentSchemaLayout(t *testing.T) {
 		{"DROP TABLE term_report_history", "unexpected term_report_history layout"},
 		{"ALTER TABLE term_report_history DROP COLUMN parent_id", "unexpected term_report_history layout"},
 	}
-	for _, driver := range v090UpgradeDrivers() {
+	for _, driver := range storetest.V090UpgradeDrivers() {
 		for _, test := range tests {
-			t.Run(driver.name+"/"+test.change, func(t *testing.T) {
+			t.Run(driver.Name+"/"+test.change, func(t *testing.T) {
 				dbPath := filepath.Join(t.TempDir(), "docbank.db")
-				s, err := Open(t.Context(), dbPath, driver.driver)
+				s, err := store.Open(t.Context(), dbPath, driver.Driver)
 				require.NoError(t, err)
-				mustExec(t, s.db, test.change)
+				storetest.MustExec(t, s.DB, test.change)
 				require.NoError(t, s.Close())
 
-				reopened, err := Open(t.Context(), dbPath, driver.driver)
+				reopened, err := store.Open(t.Context(), dbPath, driver.Driver)
 				if reopened != nil {
 					require.NoError(t, reopened.Close())
 				}
@@ -364,15 +368,15 @@ func TestOpenRejectsCurrentDatabaseWithoutAttributionTables(t *testing.T) {
 		"document_people_builds", "node_supersessions", "node_effective_windows",
 	}
 	for _, table := range tables {
-		for _, test := range v090UpgradeDrivers() {
-			t.Run(table+"/"+test.name, func(t *testing.T) {
+		for _, test := range storetest.V090UpgradeDrivers() {
+			t.Run(table+"/"+test.Name, func(t *testing.T) {
 				dbPath := filepath.Join(t.TempDir(), "docbank.db")
-				s, err := Open(t.Context(), dbPath, test.driver)
+				s, err := store.Open(t.Context(), dbPath, test.Driver)
 				require.NoError(t, err)
 				if table == "node_supersessions" || table == "node_effective_windows" {
-					old := mustFile(t, s, s.RootID(), "old.txt", fakeHash("a1"), 1, "text/plain")
+					old := storetest.MustFile(t, s, s.RootID(), "old.txt", storetest.FakeHash("a1"), 1, "text/plain")
 					if table == "node_supersessions" {
-						next := mustFile(t, s, s.RootID(), "next.txt", fakeHash("b2"), 1, "text/plain")
+						next := storetest.MustFile(t, s, s.RootID(), "next.txt", storetest.FakeHash("b2"), 1, "text/plain")
 						_, err = s.PutSupersession(t.Context(), next.ID, old.ID, old.Revision, nil)
 						require.NoError(t, err)
 					} else {
@@ -382,14 +386,14 @@ func TestOpenRejectsCurrentDatabaseWithoutAttributionTables(t *testing.T) {
 				}
 				require.NoError(t, s.Close())
 
-				db, err := test.driver.Open(dbPath, docsqlite.OpenOptions{
+				db, err := test.Driver.Open(dbPath, docsqlite.OpenOptions{
 					Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
 				})
 				require.NoError(t, err)
-				mustExec(t, db, "DROP TABLE "+table)
+				storetest.MustExec(t, db, "DROP TABLE "+table)
 				require.NoError(t, db.Close())
 
-				reopened, err := Open(t.Context(), dbPath, test.driver)
+				reopened, err := store.Open(t.Context(), dbPath, test.Driver)
 				if reopened != nil {
 					require.NoError(t, reopened.Close())
 				}
@@ -399,41 +403,41 @@ func TestOpenRejectsCurrentDatabaseWithoutAttributionTables(t *testing.T) {
 	}
 }
 
-func TestOpenAcceptsCurrentSchemaColumnAddedToEmbeddedSchema(t *testing.T) { //nolint:paralleltest // swaps the package-level schemaSQL
-	originalSchema := schemaSQL
-	t.Cleanup(func() { schemaSQL = originalSchema })
+func TestOpenAcceptsCurrentSchemaColumnAddedToEmbeddedSchema(t *testing.T) { //nolint:paralleltest // swaps the package-level SchemaSQL
+	originalSchema := store.SchemaSQL
+	t.Cleanup(func() { store.SchemaSQL = originalSchema })
 
 	// One schema that widens every table covers each table's layout check in a single open.
-	for _, test := range v090UpgradeDrivers() {
-		t.Run(test.name, func(t *testing.T) {
+	for _, test := range storetest.V090UpgradeDrivers() {
+		t.Run(test.Name, func(t *testing.T) {
 			schema := originalSchema
-			for _, table := range currentSchemaTables {
+			for _, table := range store.CurrentSchemaTables {
 				schema = schemaSQLWithAddedColumn(t, schema, table, "synthetic_schema_269")
 			}
-			schemaSQL = schema
+			store.SchemaSQL = schema
 
 			dbPath := filepath.Join(t.TempDir(), "docbank.db")
-			s, err := Open(t.Context(), dbPath, test.driver)
+			s, err := store.Open(t.Context(), dbPath, test.Driver)
 			require.NoError(t, err)
 			require.NoError(t, s.Close())
 
-			reopened, err := Open(t.Context(), dbPath, test.driver)
+			reopened, err := store.Open(t.Context(), dbPath, test.Driver)
 			require.NoError(t, err)
 			require.NoError(t, reopened.Close())
 		})
 	}
 }
 
-func TestCanonicalCurrentSchemaDerivationDoesNotCacheErrors(t *testing.T) { //nolint:paralleltest // swaps the package-level schemaSQL
-	originalSchema := schemaSQL
-	t.Cleanup(func() { schemaSQL = originalSchema })
-	schemaSQL = schemaSQLWithAddedColumn(t, originalSchema, "blobs", "synthetic_derivation_retry_269")
-	driver := &flakySchemaDriver{Driver: DefaultSQLiteDriver()}
+func TestCanonicalCurrentSchemaDerivationDoesNotCacheErrors(t *testing.T) { //nolint:paralleltest // swaps the package-level SchemaSQL
+	originalSchema := store.SchemaSQL
+	t.Cleanup(func() { store.SchemaSQL = originalSchema })
+	store.SchemaSQL = schemaSQLWithAddedColumn(t, originalSchema, "blobs", "synthetic_derivation_retry_269")
+	driver := &flakySchemaDriver{Driver: corestore.DefaultSQLiteDriver()}
 
-	_, err := canonicalCurrentSchemaColumns(t.Context(), driver, "")
+	_, err := store.CanonicalCurrentSchemaColumns(t.Context(), driver, "")
 	require.ErrorContains(t, err, "synthetic derivation failure")
 
-	columns, err := canonicalCurrentSchemaColumns(t.Context(), driver, "")
+	columns, err := store.CanonicalCurrentSchemaColumns(t.Context(), driver, "")
 	require.NoError(t, err)
 	assert.Contains(t, columns["blobs"], "synthetic_derivation_retry_269")
 }
@@ -441,15 +445,15 @@ func TestCanonicalCurrentSchemaDerivationDoesNotCacheErrors(t *testing.T) { //no
 func TestCanonicalCurrentSchemaDerivationSeparatesSameNamedDrivers(t *testing.T) {
 	t.Parallel()
 	const extraColumn = "synthetic_driver_variant_269"
-	base := DefaultSQLiteDriver()
+	base := corestore.DefaultSQLiteDriver()
 	plain := &schemaVariantDriver{Driver: base}
 	variant := &schemaVariantDriver{Driver: base, extraColumn: extraColumn}
 
-	columns, err := canonicalCurrentSchemaColumns(t.Context(), plain, "")
+	columns, err := store.CanonicalCurrentSchemaColumns(t.Context(), plain, "")
 	require.NoError(t, err)
 	assert.NotContains(t, columns["blobs"], extraColumn)
 
-	columns, err = canonicalCurrentSchemaColumns(t.Context(), variant, "")
+	columns, err = store.CanonicalCurrentSchemaColumns(t.Context(), variant, "")
 	require.NoError(t, err)
 	assert.Contains(t, columns["blobs"], extraColumn)
 }
@@ -480,7 +484,7 @@ func (d *schemaVariantDriver) Open(path string, opts docsqlite.OpenOptions) (*sq
 		return db, err
 	}
 	// docsqlite.Driver.Open has no context parameter.
-	if _, err := db.ExecContext(context.Background(), schemaSQL+"\nALTER TABLE blobs ADD COLUMN "+d.extraColumn+" TEXT"); err != nil {
+	if _, err := db.ExecContext(context.Background(), store.SchemaSQL+"\nALTER TABLE blobs ADD COLUMN "+d.extraColumn+" TEXT"); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -520,21 +524,21 @@ func TestOpenRejectsCurrentDatabaseWithForeignColumn(t *testing.T) {
 		{name: "blob_locations", expected: "has an unexpected blob_locations layout"},
 		{name: "email_generations", expected: "has an unexpected email_generations layout"},
 	} {
-		for _, test := range v090UpgradeDrivers() {
-			t.Run(table.name+"/"+test.name, func(t *testing.T) {
+		for _, test := range storetest.V090UpgradeDrivers() {
+			t.Run(table.name+"/"+test.Name, func(t *testing.T) {
 				dbPath := filepath.Join(t.TempDir(), "docbank.db")
-				s, err := Open(t.Context(), dbPath, test.driver)
+				s, err := store.Open(t.Context(), dbPath, test.Driver)
 				require.NoError(t, err)
 				require.NoError(t, s.Close())
 
-				db, err := test.driver.Open(dbPath, docsqlite.OpenOptions{
+				db, err := test.Driver.Open(dbPath, docsqlite.OpenOptions{
 					Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
 				})
 				require.NoError(t, err)
-				mustExec(t, db, `ALTER TABLE `+table.name+` ADD COLUMN synthetic_unexpected_269 TEXT`)
+				storetest.MustExec(t, db, `ALTER TABLE `+table.name+` ADD COLUMN synthetic_unexpected_269 TEXT`)
 				require.NoError(t, db.Close())
 
-				_, err = Open(t.Context(), dbPath, test.driver)
+				_, err = store.Open(t.Context(), dbPath, test.Driver)
 				require.ErrorContains(t, err, table.expected)
 			})
 		}
@@ -552,21 +556,21 @@ func TestOpenRejectsCurrentDatabaseWithMissingExtendedTableColumn(t *testing.T) 
 		{name: "document_people_builds", column: "target_epoch"},
 		{name: "photo_suggestions", column: "rotation"},
 	} {
-		for _, test := range v090UpgradeDrivers() {
-			t.Run(table.name+"/"+test.name, func(t *testing.T) {
+		for _, test := range storetest.V090UpgradeDrivers() {
+			t.Run(table.name+"/"+test.Name, func(t *testing.T) {
 				dbPath := filepath.Join(t.TempDir(), "docbank.db")
-				s, err := Open(t.Context(), dbPath, test.driver)
+				s, err := store.Open(t.Context(), dbPath, test.Driver)
 				require.NoError(t, err)
 				require.NoError(t, s.Close())
 
-				db, err := test.driver.Open(dbPath, docsqlite.OpenOptions{
+				db, err := test.Driver.Open(dbPath, docsqlite.OpenOptions{
 					Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
 				})
 				require.NoError(t, err)
-				mustExec(t, db, `ALTER TABLE `+table.name+` DROP COLUMN `+table.column)
+				storetest.MustExec(t, db, `ALTER TABLE `+table.name+` DROP COLUMN `+table.column)
 				require.NoError(t, db.Close())
 
-				_, err = Open(t.Context(), dbPath, test.driver)
+				_, err = store.Open(t.Context(), dbPath, test.Driver)
 				require.ErrorContains(t, err, "has an unexpected "+table.name+" layout")
 			})
 		}
@@ -582,15 +586,15 @@ func TestOpenCutsOverEveryReleasedSchemaV2LayoutThroughJSONL(t *testing.T) {
 		{name: "v0.10.0"},
 		{name: "v0.10.1-v0.11.0", addition: schemaV0110AdditionSQL},
 	}
-	for _, driver := range v090UpgradeDrivers() {
+	for _, driver := range storetest.V090UpgradeDrivers() {
 		for _, layout := range layouts {
-			t.Run(driver.name+"/"+layout.name, func(t *testing.T) {
+			t.Run(driver.Name+"/"+layout.name, func(t *testing.T) {
 				dbPath := filepath.Join(t.TempDir(), "docbank.db")
-				fixture := createV2Fixture(t, dbPath, driver.driver, layout.addition)
+				fixture := createV2Fixture(t, dbPath, driver.Driver, layout.addition)
 
-				s, err := Open(t.Context(), dbPath, driver.driver)
+				s, err := store.Open(t.Context(), dbPath, driver.Driver)
 				require.NoError(t, err)
-				upgraded := exportMetadata(t, s)
+				upgraded := storetest.ExportMetadata(t, s)
 				assert.Equal(t, fixture.metadata, upgraded,
 					"released logical authority survives byte-for-byte")
 
@@ -599,14 +603,14 @@ func TestOpenCutsOverEveryReleasedSchemaV2LayoutThroughJSONL(t *testing.T) {
 				assert.Equal(t, "filesystem", primary.Kind)
 				assert.Equal(t, "primary", primary.Role)
 				assert.NotEqual(t, "10000000-0000-4000-8000-000000000001", primary.ID)
-				require.NoError(t, validateUUIDv4(primary.ID))
-				require.NoError(t, validateUUIDv4(primary.OwnershipEpoch))
+				require.NoError(t, corestore.ValidateUUIDv4(primary.ID))
+				require.NoError(t, corestore.ValidateUUIDv4(primary.OwnershipEpoch))
 
-				assertPhysicalContent(t, s, fixture.rawHash, PhysicalContent{
+				assertPhysicalContent(t, s, fixture.rawHash, corestore.PhysicalContent{
 					Kind: "loose", Encoding: "raw", LogicalBytes: 5, StoredBytes: 5,
 					PackEligible: true,
 				})
-				assertPhysicalContent(t, s, fixture.zstdHash, PhysicalContent{
+				assertPhysicalContent(t, s, fixture.zstdHash, corestore.PhysicalContent{
 					Kind: "loose", Encoding: "zstd", LogicalBytes: 9, StoredBytes: 6,
 					PackEligible: false,
 				})
@@ -614,24 +618,24 @@ func TestOpenCutsOverEveryReleasedSchemaV2LayoutThroughJSONL(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, "packed", packed.Kind)
 				_, err = s.PhysicalContent(t.Context(), fixture.missingHash)
-				require.ErrorIs(t, err, ErrPhysicalAuthorityMissing)
+				require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 
 				var storeID string
-				require.NoError(t, s.db.QueryRowContext(t.Context(), `
+				require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 					SELECT store_id FROM blob_pack_entries WHERE blob_hash = ?`,
 					fixture.packedHash).Scan(&storeID))
 				assert.Equal(t, primary.ID, storeID)
 				require.NoError(t, s.Close())
 
-				backupPath := dbPath + v2BackupSuffix
-				backup, err := driver.driver.Open(backupPath, docsqlite.OpenOptions{
+				backupPath := dbPath + store.V2BackupSuffix
+				backup, err := driver.Driver.Open(backupPath, docsqlite.OpenOptions{
 					Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred,
 				})
 				require.NoError(t, err)
-				kind, err := classifyDatabaseSchema(t.Context(), driver.driver, backup, "")
+				kind, err := store.ClassifyDatabaseSchema(t.Context(), driver.Driver, backup, "")
 				require.NoError(t, err)
-				assert.Equal(t, 2, kind.version)
-				assert.NotNil(t, kind.source)
+				assert.Equal(t, 2, kind.Version)
+				assert.NotNil(t, kind.Source)
 				require.NoError(t, backup.Close())
 			})
 		}
@@ -640,37 +644,37 @@ func TestOpenCutsOverEveryReleasedSchemaV2LayoutThroughJSONL(t *testing.T) {
 
 func TestOpenCutsOverReleasedSchemaV3ThroughJSONL(t *testing.T) {
 	t.Parallel()
-	for _, test := range v090UpgradeDrivers() {
-		t.Run(test.name, func(t *testing.T) {
+	for _, test := range storetest.V090UpgradeDrivers() {
+		t.Run(test.Name, func(t *testing.T) {
 			dbPath := filepath.Join(t.TempDir(), "docbank.db")
-			fixture := createV3Fixture(t, dbPath, test.driver)
+			fixture := createV3Fixture(t, dbPath, test.Driver)
 
-			s, err := Open(t.Context(), dbPath, test.driver)
+			s, err := store.Open(t.Context(), dbPath, test.Driver)
 			require.NoError(t, err)
 			var schemaVersion int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `
 				SELECT schema_version FROM vault_metadata WHERE singleton=1`).Scan(&schemaVersion))
 			assert.Equal(t, vaultrecord.CurrentStorageSchemaVersion, schemaVersion)
-			upgraded := exportMetadata(t, s)
+			upgraded := storetest.ExportMetadata(t, s)
 			assert.Equal(t, fixture.metadata, upgraded)
 			var stores, locations int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM blob_stores
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM blob_stores
 				WHERE store_id IN (?,?)`, fixture.primaryStoreID, fixture.secondaryStoreID).Scan(&stores))
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM blob_locations
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM blob_locations
 				WHERE blob_hash=? AND store_id IN (?,?)`, fixture.blobHash,
 				fixture.primaryStoreID, fixture.secondaryStoreID).Scan(&locations))
 			assert.Equal(t, 2, stores)
 			assert.Equal(t, 2, locations)
 			require.NoError(t, s.Close())
 
-			backup, err := test.driver.Open(dbPath+v3BackupSuffix, docsqlite.OpenOptions{
+			backup, err := test.Driver.Open(dbPath+store.V3BackupSuffix, docsqlite.OpenOptions{
 				Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred,
 			})
 			require.NoError(t, err)
-			kind, err := classifyDatabaseSchema(t.Context(), test.driver, backup, "")
+			kind, err := store.ClassifyDatabaseSchema(t.Context(), test.Driver, backup, "")
 			require.NoError(t, err)
-			assert.Equal(t, 3, kind.version)
-			assert.NotNil(t, kind.source)
+			assert.Equal(t, 3, kind.Version)
+			assert.NotNil(t, kind.Source)
 			require.NoError(t, backup.Close())
 		})
 	}
@@ -695,7 +699,7 @@ func seedV3Evacuation(t *testing.T, path string, driver docsqlite.Driver, fixtur
 		{`INSERT INTO storage_operations(operation_id,kind,source_store_id,request_version,request_digest,
 			request_json,plan_json,state,cursor,total_objects,completed_objects,created_at,updated_at)
 			VALUES(?,'evacuate',?,1,?,'{}','{}','running',?,2,1,?,?)`,
-			[]any{operationID, fixture.secondaryStoreID, fakeHash("v3-request"), fixture.blobHash, timestamp, timestamp}},
+			[]any{operationID, fixture.secondaryStoreID, storetest.FakeHash("v3-request"), fixture.blobHash, timestamp, timestamp}},
 		{`INSERT INTO storage_operation_stores(operation_id,store_id,role) VALUES(?,?,'source')`,
 			[]any{operationID, fixture.secondaryStoreID}},
 		{`INSERT INTO storage_operation_stores(operation_id,store_id,role) VALUES(?,?,'destination')`,
@@ -703,16 +707,16 @@ func seedV3Evacuation(t *testing.T, path string, driver docsqlite.Driver, fixtur
 		{`INSERT INTO storage_operation_cleanup(operation_id,store_id,loose_hash) VALUES(?,?,?)`,
 			[]any{operationID, fixture.secondaryStoreID, fixture.blobHash}},
 	} {
-		mustExec(t, db, statement.query, statement.args...)
+		storetest.MustExec(t, db, statement.query, statement.args...)
 	}
 	require.NoError(t, db.Close())
 	return operationID
 }
 
-func dumpReleasedStorageOperations(t *testing.T, q metadataQuerier) string {
+func dumpReleasedStorageOperations(t *testing.T, q corestore.MetadataQuerier) string {
 	t.Helper()
 	var out strings.Builder
-	for _, table := range releasedStorageOperationTables {
+	for _, table := range store.ReleasedStorageOperationTables {
 		dumpReleasedTable(t, q, table, &out)
 	}
 	return out.String()
@@ -720,12 +724,12 @@ func dumpReleasedStorageOperations(t *testing.T, q metadataQuerier) string {
 
 func TestUpgradeReleasedSchemaV3KeepsStorageOperations(t *testing.T) {
 	t.Parallel()
-	for _, test := range v090UpgradeDrivers() {
-		t.Run(test.name, func(t *testing.T) {
+	for _, test := range storetest.V090UpgradeDrivers() {
+		t.Run(test.Name, func(t *testing.T) {
 			dbPath := filepath.Join(t.TempDir(), "docbank.db")
-			fixture := createV3Fixture(t, dbPath, test.driver)
-			operationID := seedV3Evacuation(t, dbPath, test.driver, fixture)
-			source, err := test.driver.Open(dbPath, docsqlite.OpenOptions{
+			fixture := createV3Fixture(t, dbPath, test.Driver)
+			operationID := seedV3Evacuation(t, dbPath, test.Driver, fixture)
+			source, err := test.Driver.Open(dbPath, docsqlite.OpenOptions{
 				Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred,
 			})
 			require.NoError(t, err)
@@ -733,10 +737,10 @@ func TestUpgradeReleasedSchemaV3KeepsStorageOperations(t *testing.T) {
 			require.NoError(t, source.Close())
 			require.Equal(t, 4, strings.Count(released, "\n"))
 
-			s, err := Open(t.Context(), dbPath, test.driver)
+			s, err := store.Open(t.Context(), dbPath, test.Driver)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, s.Close()) }()
-			assert.Equal(t, released, dumpReleasedStorageOperations(t, s.db))
+			assert.Equal(t, released, dumpReleasedStorageOperations(t, s.DB))
 			resumable, err := s.ResumableStorageOperations(t.Context())
 			require.NoError(t, err)
 			require.Len(t, resumable, 1)
@@ -748,20 +752,20 @@ func TestUpgradeReleasedSchemaV3KeepsStorageOperations(t *testing.T) {
 
 func TestOpenRejectsChangedReleasedSchemaV3StorageOperations(t *testing.T) {
 	t.Parallel()
-	for _, test := range v090UpgradeDrivers() {
-		t.Run(test.name, func(t *testing.T) {
+	for _, test := range storetest.V090UpgradeDrivers() {
+		t.Run(test.Name, func(t *testing.T) {
 			dbPath := filepath.Join(t.TempDir(), "docbank.db")
-			createV3Fixture(t, dbPath, test.driver)
-			db, err := test.driver.Open(dbPath, docsqlite.OpenOptions{
+			createV3Fixture(t, dbPath, test.Driver)
+			db, err := test.Driver.Open(dbPath, docsqlite.OpenOptions{
 				Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
 			})
 			require.NoError(t, err)
-			mustExec(t, db, `ALTER TABLE storage_operations ADD COLUMN unexpected TEXT`)
+			storetest.MustExec(t, db, `ALTER TABLE storage_operations ADD COLUMN unexpected TEXT`)
 			require.NoError(t, db.Close())
 			before, err := os.ReadFile(dbPath)
 			require.NoError(t, err)
 
-			s, err := Open(t.Context(), dbPath, test.driver)
+			s, err := store.Open(t.Context(), dbPath, test.Driver)
 			if s != nil {
 				require.NoError(t, s.Close())
 			}
@@ -769,7 +773,7 @@ func TestOpenRejectsChangedReleasedSchemaV3StorageOperations(t *testing.T) {
 			after, err := os.ReadFile(dbPath)
 			require.NoError(t, err)
 			assert.Equal(t, before, after, "a refused upgrade leaves the vault unchanged")
-			assert.NoFileExists(t, dbPath+v3BackupSuffix)
+			assert.NoFileExists(t, dbPath+store.V3BackupSuffix)
 		})
 	}
 }
@@ -778,10 +782,10 @@ func TestOpenRejectsChangedReleasedSchemaV3StorageOperations(t *testing.T) {
 // search result through the one-authority cutover in both SQLite modes.
 func TestUpgradeReleasedV014MigratesPlainText(t *testing.T) {
 	t.Parallel()
-	for _, test := range v090UpgradeDrivers() {
-		t.Run(test.name, func(t *testing.T) {
+	for _, test := range storetest.V090UpgradeDrivers() {
+		t.Run(test.Name, func(t *testing.T) {
 			dbPath := filepath.Join(t.TempDir(), "docbank.db")
-			fixture := createV3Fixture(t, dbPath, test.driver)
+			fixture := createV3Fixture(t, dbPath, test.Driver)
 			const (
 				timestamp = "2026-08-16T12:00:00.000000000Z"
 				versionID = "40000000-0000-4000-8000-000000000003"
@@ -789,16 +793,16 @@ func TestUpgradeReleasedV014MigratesPlainText(t *testing.T) {
 				text      = "v014-search-token"
 			)
 
-			db, err := test.driver.Open(dbPath, docsqlite.OpenOptions{
+			db, err := test.Driver.Open(dbPath, docsqlite.OpenOptions{
 				Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
 			})
 			require.NoError(t, err)
 			tx, err := db.BeginTx(t.Context(), nil)
 			require.NoError(t, err)
-			mustExec(t, tx, `INSERT INTO nodes(
+			storetest.MustExec(t, tx, `INSERT INTO nodes(
 				id,parent_id,name,kind,current_version_id,revision,created_at,modified_at
 			) VALUES(2,1,'released.txt','file',?,1,?,?)`, versionID, timestamp, timestamp)
-			mustExec(t, tx, `INSERT INTO content_versions(
+			storetest.MustExec(t, tx, `INSERT INTO content_versions(
 				version_id,node_id,blob_hash,size,mime_type,recorded_at,node_revision,
 				introduced_operation_id,transition_kind
 			) VALUES(?,2,?,17,'text/plain',?,1,?,'content_create')`,
@@ -809,27 +813,27 @@ func TestUpgradeReleasedV014MigratesPlainText(t *testing.T) {
 			require.NoError(t, err)
 			rowID, err := result.LastInsertId()
 			require.NoError(t, err)
-			mustExec(t, tx, `INSERT INTO content_fts(rowid,blob_hash,extractor,text)
+			storetest.MustExec(t, tx, `INSERT INTO content_fts(rowid,blob_hash,extractor,text)
 				VALUES(?,?,'plain-text',?)`, rowID, fixture.blobHash, text)
-			mustExec(t, tx, `INSERT INTO text_searchable_versions(version_id) VALUES(?)`, versionID)
+			storetest.MustExec(t, tx, `INSERT INTO text_searchable_versions(version_id) VALUES(?)`, versionID)
 			require.NoError(t, tx.Commit())
 			require.NoError(t, db.Close())
 
-			s, err := Open(t.Context(), dbPath, test.driver)
+			s, err := store.Open(t.Context(), dbPath, test.Driver)
 			require.NoError(t, err)
 			hits, _, err := s.SearchPage(t.Context(), text, 20)
 			require.NoError(t, err)
 			require.Len(t, hits, 1)
 			assert.Equal(t, "/released.txt", hits[0].Path)
-			assert.Equal(t, SearchMatchContent, hits[0].Match)
+			assert.Equal(t, querystore.SearchMatchContent, hits[0].Match)
 			var heads, legacyFTS int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_heads`).Scan(&heads))
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM content_fts`).Scan(&legacyFTS))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_heads`).Scan(&heads))
+			require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM content_fts`).Scan(&legacyFTS))
 			assert.Equal(t, 1, heads)
 			assert.Zero(t, legacyFTS)
 			require.NoError(t, s.Close())
 
-			backup, err := test.driver.Open(dbPath+v3BackupSuffix, docsqlite.OpenOptions{
+			backup, err := test.Driver.Open(dbPath+store.V3BackupSuffix, docsqlite.OpenOptions{
 				Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred,
 			})
 			require.NoError(t, err)
@@ -855,20 +859,20 @@ func TestUpgradeEveryReleasedSchemaV2LayoutMigratesLegacyPlainText(t *testing.T)
 		{name: "v0.10.0"},
 		{name: "v0.10.1-v0.11.0", addition: schemaV0110AdditionSQL},
 	}
-	for _, driver := range v090UpgradeDrivers() {
+	for _, driver := range storetest.V090UpgradeDrivers() {
 		for _, layout := range layouts {
-			t.Run(driver.name+"/"+layout.name, func(t *testing.T) {
+			t.Run(driver.Name+"/"+layout.name, func(t *testing.T) {
 				dbPath := filepath.Join(t.TempDir(), "docbank.db")
-				fixture := createV2Fixture(t, dbPath, driver.driver, layout.addition)
+				fixture := createV2Fixture(t, dbPath, driver.Driver, layout.addition)
 				const legacyText = "schema-v2-heritage Cafe\u0301\r\nexact bytes"
-				addV2LegacyPlainText(t, dbPath, driver.driver, fixture.rawHash, legacyText)
+				addV2LegacyPlainText(t, dbPath, driver.Driver, fixture.rawHash, legacyText)
 
-				s, err := Open(t.Context(), dbPath, driver.driver)
+				s, err := store.Open(t.Context(), dbPath, driver.Driver)
 				require.NoError(t, err)
 				var builds, heads, legacyFTS int
-				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&builds))
-				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_heads`).Scan(&heads))
-				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM content_fts`).Scan(&legacyFTS))
+				require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_builds`).Scan(&builds))
+				require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_heads`).Scan(&heads))
+				require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM content_fts`).Scan(&legacyFTS))
 				assert.Equal(t, 1, builds)
 				assert.Equal(t, 1, heads)
 				assert.Zero(t, legacyFTS)
@@ -878,7 +882,7 @@ func TestUpgradeEveryReleasedSchemaV2LayoutMigratesLegacyPlainText(t *testing.T)
 				assert.Equal(t, "/raw.txt", hits[0].Path)
 				require.NoError(t, s.Close())
 
-				backup, err := driver.driver.Open(dbPath+v2BackupSuffix, docsqlite.OpenOptions{
+				backup, err := driver.Driver.Open(dbPath+store.V2BackupSuffix, docsqlite.OpenOptions{
 					Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred,
 				})
 				require.NoError(t, err)
@@ -896,22 +900,22 @@ func TestUpgradeEveryReleasedSchemaV2LayoutMigratesLegacyPlainText(t *testing.T)
 
 func TestOpenRejectsDatabaseFromNewerStorageSchema(t *testing.T) {
 	t.Parallel()
-	for _, test := range v090UpgradeDrivers() {
-		t.Run(test.name, func(t *testing.T) {
+	for _, test := range storetest.V090UpgradeDrivers() {
+		t.Run(test.Name, func(t *testing.T) {
 			dbPath := filepath.Join(t.TempDir(), "docbank.db")
-			s, err := Open(t.Context(), dbPath, test.driver)
+			s, err := store.Open(t.Context(), dbPath, test.Driver)
 			require.NoError(t, err)
 			require.NoError(t, s.Close())
 
-			db, err := test.driver.Open(dbPath, docsqlite.OpenOptions{
+			db, err := test.Driver.Open(dbPath, docsqlite.OpenOptions{
 				Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
 			})
 			require.NoError(t, err)
-			mustExec(t, db, `UPDATE vault_metadata SET schema_version = ? WHERE singleton = 1`,
+			storetest.MustExec(t, db, `UPDATE vault_metadata SET schema_version = ? WHERE singleton = 1`,
 				vaultrecord.CurrentStorageSchemaVersion+1)
 			require.NoError(t, db.Close())
 
-			_, err = Open(t.Context(), dbPath, test.driver)
+			_, err = store.Open(t.Context(), dbPath, test.Driver)
 			require.ErrorContains(t, err, "is newer than binary schema")
 		})
 	}
@@ -919,14 +923,14 @@ func TestOpenRejectsDatabaseFromNewerStorageSchema(t *testing.T) {
 
 func TestCurrentSchemaFencesReleasedV090Binary(t *testing.T) {
 	t.Parallel()
-	for _, test := range v090UpgradeDrivers() {
-		t.Run(test.name, func(t *testing.T) {
+	for _, test := range storetest.V090UpgradeDrivers() {
+		t.Run(test.Name, func(t *testing.T) {
 			dbPath := filepath.Join(t.TempDir(), "docbank.db")
-			s, err := Open(t.Context(), dbPath, test.driver)
+			s, err := store.Open(t.Context(), dbPath, test.Driver)
 			require.NoError(t, err)
 			require.NoError(t, s.Close())
 
-			db, err := test.driver.Open(dbPath, docsqlite.OpenOptions{
+			db, err := test.Driver.Open(dbPath, docsqlite.OpenOptions{
 				Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
 			})
 			require.NoError(t, err)
@@ -942,56 +946,77 @@ func TestCurrentSchemaFencesReleasedV090Binary(t *testing.T) {
 
 func TestReleasedRecoveryCopyDoesNotResurrectDeletedVault(t *testing.T) {
 	t.Parallel()
-	driver := DefaultSQLiteDriver()
+	driver := corestore.DefaultSQLiteDriver()
 	dbPath := filepath.Join(t.TempDir(), "docbank.db")
 	createV090Fixture(t, dbPath, driver)
-	s, err := Open(t.Context(), dbPath, driver)
+	s, err := store.Open(t.Context(), dbPath, driver)
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
 	require.NoError(t, os.Remove(dbPath))
 
-	_, err = Open(t.Context(), dbPath, driver)
+	_, err = store.Open(t.Context(), dbPath, driver)
 	require.ErrorContains(t, err, "refusing to resurrect an old vault")
+	_, inspectErr := store.InspectReleasedSchemaUpgrade(t.Context(), dbPath)
+	for _, refusal := range []error{err, inspectErr} {
+		require.ErrorContains(t, refusal, `put the missing database back at "`+dbPath+`"`)
+		require.ErrorContains(t, refusal, `move the contents of the vault folder "`+filepath.Dir(dbPath)+`" aside`)
+	}
 	_, statErr := os.Stat(dbPath)
 	require.ErrorIs(t, statErr, os.ErrNotExist)
-	_, statErr = os.Stat(dbPath + v090BackupSuffix)
+	_, statErr = os.Stat(dbPath + store.V090BackupSuffix)
 	require.NoError(t, statErr)
+}
+
+func TestCanceledUpgradeRecoveryPreservesStageAndBackup(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "docbank.db")
+	createV090Fixture(t, path, corestore.DefaultSQLiteDriver())
+	require.NoError(t, store.PrepareReleasedSchemaUpgrade(t.Context(), path))
+	stage := store.UpgradeStagePath(path, 1)
+	require.NoError(t, os.Rename(path, stage))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, store.PrepareReleasedSchemaUpgrade(ctx, path), context.Canceled)
+	require.NoFileExists(t, path)
+	require.FileExists(t, stage)
+	require.FileExists(t, path+store.V090BackupSuffix)
 }
 
 func TestOpenCompletesInterruptedReleasedCutover(t *testing.T) {
 	t.Parallel()
-	driver := DefaultSQLiteDriver()
+	driver := corestore.DefaultSQLiteDriver()
 	dbPath := filepath.Join(t.TempDir(), "docbank.db")
 	fixture := createV090Fixture(t, dbPath, driver)
-	sourceSchema := releasedStorageSchemas[0]
-	stagePath := upgradeStagePath(dbPath, sourceSchema.version)
-	jsonlPath := upgradeJSONLPath(dbPath, sourceSchema.version)
+	sourceSchema := store.ReleasedStorageSchemas[0]
+	stagePath := store.UpgradeStagePath(dbPath, sourceSchema.Version)
+	jsonlPath := store.UpgradeJSONLPath(dbPath, sourceSchema.Version)
 
-	source, err := openReleasedSource(t.Context(), dbPath, driver, sourceSchema)
+	source, err := store.OpenReleasedSource(t.Context(), dbPath, driver, sourceSchema)
 	require.NoError(t, err)
 	snapshot, err := source.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
 	require.NoError(t, err)
-	require.NoError(t, writeUpgradeJSONL(t.Context(), snapshot, jsonlPath, sourceSchema))
-	target, err := openCurrentStore(t.Context(), stagePath, driver, nil)
+	require.NoError(t, store.WriteUpgradeJSONL(t.Context(), snapshot, jsonlPath, sourceSchema))
+	target, err := store.OpenCurrentStore(t.Context(), stagePath, driver, nil)
 	require.NoError(t, err)
-	require.NoError(t, importUpgradeJSONL(t.Context(), target, jsonlPath, sourceSchema))
-	require.NoError(t, sourceSchema.restoreSourceState(t.Context(), snapshot, target))
+	require.NoError(t, store.ImportUpgradeJSONL(t.Context(), target, jsonlPath, sourceSchema))
+	require.NoError(t, sourceSchema.RestoreSourceState(t.Context(), snapshot, target))
 	require.NoError(t, target.ValidateMetadata(t.Context()))
 	require.NoError(t, target.Checkpoint(t.Context()))
 	require.NoError(t, target.Close())
 	require.NoError(t, snapshot.Rollback())
 	require.NoError(t, source.Close())
 	require.NoError(t, os.Remove(jsonlPath))
-	require.NoError(t, os.Rename(dbPath, dbPath+sourceSchema.backupSuffix))
+	require.NoError(t, os.Rename(dbPath, dbPath+sourceSchema.BackupSuffix))
 
-	recovered, err := Open(t.Context(), dbPath, driver)
+	recovered, err := store.Open(t.Context(), dbPath, driver)
 	require.NoError(t, err)
-	metadata := exportMetadata(t, recovered)
+	metadata := storetest.ExportMetadata(t, recovered)
 	assertReleasedMetadataWithEmptyLexicalHead(t, fixture.metadata, metadata)
 	require.NoError(t, recovered.Close())
 	_, err = os.Stat(stagePath)
 	require.ErrorIs(t, err, os.ErrNotExist)
-	_, err = os.Stat(dbPath + sourceSchema.backupSuffix)
+	_, err = os.Stat(dbPath + sourceSchema.BackupSuffix)
 	require.NoError(t, err)
 }
 
@@ -999,35 +1024,35 @@ func TestOpenCompletesInterruptedReleasedCutover(t *testing.T) {
 // converging its legacy authority can publish a stage that was never cut over.
 func TestInterruptedUpgradeStageMigratesLegacyBeforePublication(t *testing.T) {
 	t.Parallel()
-	for _, test := range v090UpgradeDrivers() {
-		t.Run(test.name, func(t *testing.T) {
+	for _, test := range storetest.V090UpgradeDrivers() {
+		t.Run(test.Name, func(t *testing.T) {
 			dbPath := filepath.Join(t.TempDir(), "docbank.db")
-			fixture := createV090Fixture(t, dbPath, test.driver)
+			fixture := createV090Fixture(t, dbPath, test.Driver)
 			const legacyText = "interrupted-stage-heritage"
-			addV090LegacyPlainText(t, dbPath, test.driver, fixture.looseHash, legacyText)
-			sourceSchema := releasedStorageSchemas[0]
-			stagePath := upgradeStagePath(dbPath, sourceSchema.version)
-			jsonlPath := upgradeJSONLPath(dbPath, sourceSchema.version)
+			addV090LegacyPlainText(t, dbPath, test.Driver, fixture.looseHash, legacyText)
+			sourceSchema := store.ReleasedStorageSchemas[0]
+			stagePath := store.UpgradeStagePath(dbPath, sourceSchema.Version)
+			jsonlPath := store.UpgradeJSONLPath(dbPath, sourceSchema.Version)
 
-			source, err := openReleasedSource(t.Context(), dbPath, test.driver, sourceSchema)
+			source, err := store.OpenReleasedSource(t.Context(), dbPath, test.Driver, sourceSchema)
 			require.NoError(t, err)
 			snapshot, err := source.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
 			require.NoError(t, err)
-			require.NoError(t, writeUpgradeJSONL(t.Context(), snapshot, jsonlPath, sourceSchema))
-			target, err := openCurrentStore(t.Context(), stagePath, test.driver, nil)
+			require.NoError(t, store.WriteUpgradeJSONL(t.Context(), snapshot, jsonlPath, sourceSchema))
+			target, err := store.OpenCurrentStore(t.Context(), stagePath, test.Driver, nil)
 			require.NoError(t, err)
-			require.NoError(t, importUpgradeJSONL(t.Context(), target, jsonlPath, sourceSchema))
-			require.NoError(t, sourceSchema.restoreSourceState(t.Context(), snapshot, target))
+			require.NoError(t, store.ImportUpgradeJSONL(t.Context(), target, jsonlPath, sourceSchema))
+			require.NoError(t, sourceSchema.RestoreSourceState(t.Context(), snapshot, target))
 			require.NoError(t, target.Close())
 			require.NoError(t, snapshot.Rollback())
 			require.NoError(t, source.Close())
 
-			require.NoError(t, validateUpgradeStage(t.Context(), stagePath, test.driver))
-			stage, err := openCurrentStore(t.Context(), stagePath, test.driver, nil)
+			require.NoError(t, store.ValidateUpgradeStage(t.Context(), stagePath, test.Driver))
+			stage, err := store.OpenCurrentStore(t.Context(), stagePath, test.Driver, nil)
 			require.NoError(t, err)
 			var heads, legacyFTS int
-			require.NoError(t, stage.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_heads`).Scan(&heads))
-			require.NoError(t, stage.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM content_fts`).Scan(&legacyFTS))
+			require.NoError(t, stage.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_heads`).Scan(&heads))
+			require.NoError(t, stage.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM content_fts`).Scan(&legacyFTS))
 			assert.Equal(t, 1, heads)
 			assert.Zero(t, legacyFTS)
 			hits, _, err := stage.SearchPage(t.Context(), "interrupted-stage-heritage", 20)
@@ -1038,43 +1063,43 @@ func TestInterruptedUpgradeStageMigratesLegacyBeforePublication(t *testing.T) {
 	}
 }
 
-func TestInvalidStageRestoresSourceBeforeRemovingRecoveryMarker(t *testing.T) { //nolint:paralleltest // swaps the package-level removeInvalidUpgradeStage
-	driver := DefaultSQLiteDriver()
+func TestInvalidStageRestoresSourceBeforeRemovingRecoveryMarker(t *testing.T) { //nolint:paralleltest // swaps the package-level RemoveInvalidUpgradeStage
+	driver := corestore.DefaultSQLiteDriver()
 	dbPath := filepath.Join(t.TempDir(), "docbank.db")
 	createV090Fixture(t, dbPath, driver)
-	sourceSchema := releasedStorageSchemas[0]
-	stagePath := upgradeStagePath(dbPath, sourceSchema.version)
+	sourceSchema := store.ReleasedStorageSchemas[0]
+	stagePath := store.UpgradeStagePath(dbPath, sourceSchema.Version)
 	require.NoError(t, os.WriteFile(stagePath, []byte("not a database"), 0o600))
-	require.NoError(t, os.Rename(dbPath, dbPath+sourceSchema.backupSuffix))
+	require.NoError(t, os.Rename(dbPath, dbPath+sourceSchema.BackupSuffix))
 
-	originalRemove := removeInvalidUpgradeStage
-	t.Cleanup(func() { removeInvalidUpgradeStage = originalRemove })
-	removeInvalidUpgradeStage = func(string) error {
+	originalRemove := store.RemoveInvalidUpgradeStage
+	t.Cleanup(func() { store.RemoveInvalidUpgradeStage = originalRemove })
+	store.RemoveInvalidUpgradeStage = func(string) error {
 		return errors.New("injected invalid-stage cleanup failure")
 	}
-	_, err := Open(t.Context(), dbPath, driver)
+	_, err := store.Open(t.Context(), dbPath, driver)
 	require.ErrorContains(t, err, "injected invalid-stage cleanup failure")
 	_, err = os.Stat(dbPath)
 	require.NoError(t, err, "the released source is authoritative before marker cleanup")
 	_, err = os.Stat(stagePath)
 	require.NoError(t, err, "the failed cleanup leaves its interrupted-upgrade marker")
-	_, err = os.Stat(dbPath + sourceSchema.backupSuffix)
+	_, err = os.Stat(dbPath + sourceSchema.BackupSuffix)
 	require.ErrorIs(t, err, os.ErrNotExist)
 
-	removeInvalidUpgradeStage = originalRemove
-	recovered, err := Open(t.Context(), dbPath, driver)
+	store.RemoveInvalidUpgradeStage = originalRemove
+	recovered, err := store.Open(t.Context(), dbPath, driver)
 	require.NoError(t, err)
 	require.NoError(t, recovered.Close())
 }
 
-func TestV090CutoverPublicationFailureRestoresReleasedDatabase(t *testing.T) { //nolint:paralleltest // swaps the package-level renameUpgradeFile
-	driver := DefaultSQLiteDriver()
+func TestV090CutoverPublicationFailureRestoresReleasedDatabase(t *testing.T) { //nolint:paralleltest // swaps the package-level RenameUpgradeFile
+	driver := corestore.DefaultSQLiteDriver()
 	dbPath := filepath.Join(t.TempDir(), "docbank.db")
 	createV090Fixture(t, dbPath, driver)
-	originalRename := renameUpgradeFile
-	t.Cleanup(func() { renameUpgradeFile = originalRename })
+	originalRename := store.RenameUpgradeFile
+	t.Cleanup(func() { store.RenameUpgradeFile = originalRename })
 	calls := 0
-	renameUpgradeFile = func(oldPath, newPath string) error {
+	store.RenameUpgradeFile = func(oldPath, newPath string) error {
 		calls++
 		if calls == 2 {
 			return errors.New("injected upgraded-database publication failure")
@@ -1082,22 +1107,22 @@ func TestV090CutoverPublicationFailureRestoresReleasedDatabase(t *testing.T) { /
 		return originalRename(oldPath, newPath)
 	}
 
-	_, err := Open(t.Context(), dbPath, driver)
+	_, err := store.Open(t.Context(), dbPath, driver)
 	require.ErrorContains(t, err, "injected upgraded-database publication failure")
 	db, err := driver.Open(dbPath, docsqlite.OpenOptions{
 		Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred,
 	})
 	require.NoError(t, err)
-	kind, err := classifyDatabaseSchema(t.Context(), driver, db, "")
+	kind, err := store.ClassifyDatabaseSchema(t.Context(), driver, db, "")
 	require.NoError(t, err)
-	assert.Equal(t, 1, kind.version, "the released source is restored after publication fails")
-	assert.NotNil(t, kind.source)
+	assert.Equal(t, 1, kind.Version, "the released source is restored after publication fails")
+	assert.NotNil(t, kind.Source)
 	require.NoError(t, db.Close())
-	_, err = os.Stat(dbPath + v090BackupSuffix)
+	_, err = os.Stat(dbPath + store.V090BackupSuffix)
 	require.ErrorIs(t, err, os.ErrNotExist)
 
-	renameUpgradeFile = originalRename
-	s, err := Open(t.Context(), dbPath, driver)
+	store.RenameUpgradeFile = originalRename
+	s, err := store.Open(t.Context(), dbPath, driver)
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
 }
@@ -1108,10 +1133,10 @@ func createV090Fixture(t *testing.T, path string, driver docsqlite.Driver) v090F
 		Access: docsqlite.Create, TransactionMode: docsqlite.Immediate,
 	})
 	require.NoError(t, err)
-	mustExec(t, db, schemaV090SQL)
+	storetest.MustExec(t, db, schemaV090SQL)
 	tx, err := db.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
-	mustExec(t, tx, `PRAGMA defer_foreign_keys = ON`)
+	storetest.MustExec(t, tx, `PRAGMA defer_foreign_keys = ON`)
 	const (
 		timestamp    = "2026-07-19T12:00:00.000000000Z"
 		vaultID      = "10000000-0000-4000-8000-000000000001"
@@ -1126,7 +1151,7 @@ func createV090Fixture(t *testing.T, path string, driver docsqlite.Driver) v090F
 		provenanceAt = "2026-07-19T12:00:00Z"
 	)
 	originalMtime := provenanceAt
-	provenanceID, err := provenanceIdentity(metadataProvenance{
+	provenanceID, err := corestore.ProvenanceIdentity(corestore.MetadataProvenance{
 		Type: vaultrecord.MetadataProvenanceType, NodeID: 2, IngestID: ingestID,
 		OriginalPath: "/synthetic/loose.txt", OriginalMTime: &originalMtime,
 	})
@@ -1173,14 +1198,14 @@ func createV090Fixture(t *testing.T, path string, driver docsqlite.Driver) v090F
 			[]any{danglingHash, deadPackID, pack.MinEntryOffset}},
 	}
 	for _, statement := range statements {
-		mustExec(t, tx, statement.query, statement.args...)
+		storetest.MustExec(t, tx, statement.query, statement.args...)
 	}
 	require.NoError(t, tx.Commit())
 
 	snapshot, err := db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	require.NoError(t, err)
 	var metadata bytes.Buffer
-	require.NoError(t, exportReleasedMetadataSnapshot(t.Context(), snapshot, &metadata, 1))
+	require.NoError(t, store.ExportReleasedMetadataSnapshot(t.Context(), snapshot, &metadata, 1))
 	require.NoError(t, snapshot.Rollback())
 	require.NoError(t, db.Close())
 	return v090Fixture{
@@ -1199,13 +1224,13 @@ func addV090LegacyPlainText(
 	require.NoError(t, err)
 	result, err := db.ExecContext(t.Context(), `INSERT INTO extracted_text(
 		blob_hash,extractor,extractor_version,status,error,attempts,text,extracted_at
-	) VALUES(?,'plain-text',1,'ok',NULL,1,?,?)`, blobHash, text, legacyMigrationTimestamp)
+	) VALUES(?,'plain-text',1,'ok',NULL,1,?,?)`, blobHash, text, storetest.LegacyMigrationTimestamp)
 	require.NoError(t, err)
 	rowID, err := result.LastInsertId()
 	require.NoError(t, err)
-	mustExec(t, db, `INSERT INTO content_fts(rowid,blob_hash,extractor,text)
+	storetest.MustExec(t, db, `INSERT INTO content_fts(rowid,blob_hash,extractor,text)
 		VALUES(?,?,'plain-text',?)`, rowID, blobHash, text)
-	mustExec(t, db, `INSERT INTO text_searchable_versions(version_id)
+	storetest.MustExec(t, db, `INSERT INTO text_searchable_versions(version_id)
 		VALUES('20000000-0000-4000-8000-000000000001')`)
 	require.NoError(t, db.Close())
 }
@@ -1218,13 +1243,13 @@ func createV2Fixture(
 		Access: docsqlite.Create, TransactionMode: docsqlite.Immediate,
 	})
 	require.NoError(t, err)
-	mustExec(t, db, schemaV0100SQL)
+	storetest.MustExec(t, db, schemaV0100SQL)
 	if layoutAddition != "" {
-		mustExec(t, db, layoutAddition)
+		storetest.MustExec(t, db, layoutAddition)
 	}
 	tx, err := db.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
-	mustExec(t, tx, `PRAGMA defer_foreign_keys = ON`)
+	storetest.MustExec(t, tx, `PRAGMA defer_foreign_keys = ON`)
 	const (
 		timestamp   = "2026-07-19T12:00:00.000000000Z"
 		vaultID     = "10000000-0000-4000-8000-000000000001"
@@ -1258,14 +1283,14 @@ func createV2Fixture(
 			[]any{packedHash, packID, pack.MinEntryOffset}},
 	}
 	for _, statement := range statements {
-		mustExec(t, tx, statement.query, statement.args...)
+		storetest.MustExec(t, tx, statement.query, statement.args...)
 	}
 	require.NoError(t, tx.Commit())
 
 	snapshot, err := db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	require.NoError(t, err)
 	var metadata bytes.Buffer
-	require.NoError(t, exportReleasedMetadataSnapshot(t.Context(), snapshot, &metadata, 2))
+	require.NoError(t, store.ExportReleasedMetadataSnapshot(t.Context(), snapshot, &metadata, 2))
 	require.NoError(t, snapshot.Rollback())
 	require.NoError(t, db.Close())
 	return v2Fixture{
@@ -1280,7 +1305,7 @@ func createV3Fixture(t *testing.T, path string, driver docsqlite.Driver) v3Fixtu
 		Access: docsqlite.Create, TransactionMode: docsqlite.Immediate,
 	})
 	require.NoError(t, err)
-	mustExec(t, db, schemaV0140SQL)
+	storetest.MustExec(t, db, schemaV0140SQL)
 	const (
 		timestamp        = "2026-08-16T12:00:00.000000000Z"
 		vaultID          = "10000000-0000-4000-8000-000000000003"
@@ -1290,7 +1315,7 @@ func createV3Fixture(t *testing.T, path string, driver docsqlite.Driver) v3Fixtu
 	)
 	tx, err := db.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
-	mustExec(t, tx, `PRAGMA defer_foreign_keys=ON`)
+	storetest.MustExec(t, tx, `PRAGMA defer_foreign_keys=ON`)
 	statements := []struct {
 		query string
 		args  []any
@@ -1311,13 +1336,13 @@ func createV3Fixture(t *testing.T, path string, driver docsqlite.Driver) v3Fixtu
 			VALUES(?,?,'2','loose','raw',17,0)`, []any{blobHash, secondaryStoreID}},
 	}
 	for _, statement := range statements {
-		mustExec(t, tx, statement.query, statement.args...)
+		storetest.MustExec(t, tx, statement.query, statement.args...)
 	}
 	require.NoError(t, tx.Commit())
 	snapshot, err := db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	require.NoError(t, err)
 	var metadata bytes.Buffer
-	require.NoError(t, exportReleasedMetadataSnapshot(t.Context(), snapshot, &metadata, 3))
+	require.NoError(t, store.ExportReleasedMetadataSnapshot(t.Context(), snapshot, &metadata, 3))
 	require.NoError(t, snapshot.Rollback())
 	require.NoError(t, db.Close())
 	return v3Fixture{
@@ -1341,11 +1366,11 @@ func addV2LegacyPlainText(
 	)
 	tx, err := db.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
-	mustExec(t, tx, `PRAGMA defer_foreign_keys = ON`)
-	mustExec(t, tx, `INSERT INTO nodes(id,parent_id,name,kind,current_version_id,revision,
+	storetest.MustExec(t, tx, `PRAGMA defer_foreign_keys = ON`)
+	storetest.MustExec(t, tx, `INSERT INTO nodes(id,parent_id,name,kind,current_version_id,revision,
 		created_at,modified_at) VALUES(2,1,'raw.txt','file',?,1,?,?)`,
 		versionID, timestamp, timestamp)
-	mustExec(t, tx, `INSERT INTO content_versions(
+	storetest.MustExec(t, tx, `INSERT INTO content_versions(
 		version_id,node_id,blob_hash,size,mime_type,recorded_at,node_revision,
 		introduced_operation_id,transition_kind
 	) VALUES(?,2,?,5,'text/plain',?,1,?,'content_create')`,
@@ -1356,14 +1381,14 @@ func addV2LegacyPlainText(
 	require.NoError(t, err)
 	rowID, err := result.LastInsertId()
 	require.NoError(t, err)
-	mustExec(t, tx, `INSERT INTO content_fts(rowid,blob_hash,extractor,text)
+	storetest.MustExec(t, tx, `INSERT INTO content_fts(rowid,blob_hash,extractor,text)
 		VALUES(?,?,'plain-text',?)`, rowID, blobHash, text)
-	mustExec(t, tx, `INSERT INTO text_searchable_versions(version_id) VALUES(?)`, versionID)
+	storetest.MustExec(t, tx, `INSERT INTO text_searchable_versions(version_id) VALUES(?)`, versionID)
 	require.NoError(t, tx.Commit())
 	require.NoError(t, db.Close())
 }
 
-func assertPhysicalContent(t *testing.T, s *Store, hash string, want PhysicalContent) {
+func assertPhysicalContent(t *testing.T, s *store.Store, hash string, want corestore.PhysicalContent) {
 	t.Helper()
 	got, err := s.PhysicalContent(t.Context(), hash)
 	require.NoError(t, err)
@@ -1373,25 +1398,25 @@ func assertPhysicalContent(t *testing.T, s *Store, hash string, want PhysicalCon
 func assertReleasedMetadataWithEmptyLexicalHead(t *testing.T, released, current []byte) {
 	t.Helper()
 	var retained [][]byte
-	var generations []metadataLexicalGeneration
+	var generations []processingstore.MetadataLexicalGeneration
 	for line := range bytes.SplitSeq(bytes.TrimSpace(current), []byte{'\n'}) {
 		var kind struct {
 			Type string `json:"type"`
 		}
 		require.NoError(t, json.Unmarshal(line, &kind))
-		if kind.Type != metadataLexicalGenerationType {
+		if kind.Type != processingstore.MetadataLexicalGenerationType {
 			retained = append(retained, bytes.Clone(line))
 			continue
 		}
-		var generation metadataLexicalGeneration
+		var generation processingstore.MetadataLexicalGeneration
 		require.NoError(t, json.Unmarshal(line, &generation))
 		generations = append(generations, generation)
 	}
 	require.Len(t, generations, 1)
 	require.NotEmpty(t, generations[0].BuiltAt)
 	generations[0].BuiltAt = ""
-	assert.Equal(t, metadataLexicalGeneration{
-		Type:           metadataLexicalGenerationType,
+	assert.Equal(t, processingstore.MetadataLexicalGeneration{
+		Type:           processingstore.MetadataLexicalGenerationType,
 		GenerationID:   "0d552c0f8d591c15930b04a8a529cb7fe71bc38fdbe44046206c8cf45480e187",
 		SegmentCount:   0,
 		ManifestDigest: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -1404,39 +1429,16 @@ func assertReleasedMetadataWithEmptyLexicalHead(t *testing.T, released, current 
 		"the released logical authority must survive byte-for-byte")
 }
 
-func v090UpgradeDrivers() []struct {
-	name   string
-	driver docsqlite.Driver
-} {
-	drivers := []docsqlite.Driver{DefaultSQLiteDriver(), modernc.Driver{}}
-	seen := make(map[string]bool)
-	result := make([]struct {
-		name   string
-		driver docsqlite.Driver
-	}, 0, len(drivers))
-	for _, driver := range drivers {
-		if seen[driver.Name()] {
-			continue
-		}
-		seen[driver.Name()] = true
-		result = append(result, struct {
-			name   string
-			driver docsqlite.Driver
-		}{name: driver.Name(), driver: driver})
-	}
-	return result
-}
-
 func TestOpenRejectsIncompleteVectorIndexSchema(t *testing.T) {
 	t.Parallel()
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
+	for _, driver := range storetest.V090UpgradeDrivers() {
+		t.Run(driver.Name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "docbank.db")
-			s, err := Open(t.Context(), path, driver.driver)
+			s, err := store.Open(t.Context(), path, driver.Driver)
 			require.NoError(t, err)
-			mustExec(t, s.db, `DROP TABLE vector_index_unavailable_coverage`)
+			storetest.MustExec(t, s.DB, `DROP TABLE vector_index_unavailable_coverage`)
 			require.NoError(t, s.Close())
-			reopened, err := Open(t.Context(), path, driver.driver)
+			reopened, err := store.Open(t.Context(), path, driver.Driver)
 			if reopened != nil {
 				require.NoError(t, reopened.Close())
 			}

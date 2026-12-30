@@ -46,7 +46,7 @@
     duplicates: "Duplicates",
     person_role: "People",
   };
-  // media_family, size, text_coverage, and duplicates have zero missing and other counts by construction because their fixed value lists cover every row in internal/store/query_snapshot_facets.go.
+  // media_family, size, text_coverage, and duplicates have zero missing and other counts by construction because their fixed value lists cover every row in internal/querystore/query_snapshot_facets.go.
   const summary: Partial<
     Record<Facet["dimension"], { missing: string; other?: (count: number) => string }>
   > = {
@@ -421,8 +421,9 @@
                     aria-label={`${label("person_role", value)}, selected`}
                     {disabled}
                     onclick={() => onchange(personQuery(value))}
-                    >{label("person_role", value)}</button
                   >
+                    {label("person_role", value)}
+                  </button>
                 {/each}
               </div>
             {/if}
@@ -442,11 +443,11 @@
                       : `${valueLabel}${roles ? `, ${roles}` : ""}, ${value.count} ${unit}${selected(facet.dimension, value) ? ", selected" : ""}`}
                     onclick={() => apply(facet.dimension, value)}
                   >
-                    {#if roles}<span class="value-text"
-                        ><span>{valueLabel}</span><span class="roles">{roles}</span></span
-                      >{:else}<span>{valueLabel}</span>{/if}{#if !facet.selectedOnly}<strong
-                        >{value.count}</strong
-                      >{/if}
+                    {#if roles}<span class="value-text">
+                        <span>{valueLabel}</span><span class="roles">{roles}</span>
+                      </span>{:else}<span>{valueLabel}</span>{/if}{#if !facet.selectedOnly}<strong>
+                        {value.count}
+                      </strong>{/if}
                   </button>
                 {:else}
                   <span class="informational">{valueLabel} · {value.count} · informational</span>
@@ -465,8 +466,10 @@
                     class:selected={query.filters.no_tags === true}
                     aria-pressed={query.filters.no_tags === true}
                     {disabled}
-                    onclick={toggleMissingTags}>{missing || "No tags"}</button
+                    onclick={toggleMissingTags}
                   >
+                    {missing || "No tags"}
+                  </button>
                 {:else if missing}<span>{missing}</span>{/if}
                 {#if other}<span>{other}</span>{/if}
               </div>

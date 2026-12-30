@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -197,10 +198,10 @@ func IsKeyProofError(err error) bool { return errors.Is(err, errKeyProof) }
 // source identity. content.ParentPath and content.Name place only a new node.
 // Only a matching independently computed receipt is success.
 func (c *Connection) PushUpload(
-	ctx context.Context, source store.PushSource, content store.PushContent, body io.Reader,
+	ctx context.Context, source photostore.PushSource, content store.PushContent, body io.Reader,
 ) (api.PushUploadReceipt, error) {
 	var receipt api.PushUploadReceipt
-	if err := store.ValidatePushSource(source); err != nil {
+	if err := photostore.ValidatePushSource(source); err != nil {
 		return receipt, err
 	}
 	if err := store.ValidatePushDestination(content.ParentPath); err != nil {
@@ -276,7 +277,7 @@ func (r *pushReceiptReader) Read(p []byte) (int, error) {
 // answers in strictly increasing source_ref order; anything else, or an
 // invalid cursor, is an unusable response rather than an empty folder.
 func (c *Connection) PushCursors(ctx context.Context, name string) (map[string]api.PushSourceCursor, error) {
-	if err := store.ValidatePushName(name); err != nil {
+	if err := photostore.ValidatePushName(name); err != nil {
 		return nil, err
 	}
 	cursors := make(map[string]api.PushSourceCursor)
@@ -326,7 +327,7 @@ func (c *Connection) PushCursors(ctx context.Context, name string) (map[string]a
 }
 
 func validPushCursor(cursor api.PushSourceCursor) error {
-	if err := store.ValidatePushRef(cursor.SourceRef); err != nil {
+	if err := photostore.ValidatePushRef(cursor.SourceRef); err != nil {
 		return err
 	}
 	if cursor.NodeID <= 0 || cursor.Size < 0 || !validSHA256Hex(cursor.Hash) {

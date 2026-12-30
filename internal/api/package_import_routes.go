@@ -11,7 +11,10 @@ import (
 
 	"github.com/google/uuid"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/loadfile"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -69,11 +72,11 @@ func AdmitPackageImport(ctx context.Context, d Deps, g PackageMutationGate, owne
 	existing, err := d.Store.PackageImportJob(ctx, owner, request.OperationID)
 	if err == nil {
 		if existing.RequestSHA256 != requestHash {
-			return PackageImportJob{}, store.ErrPackageConflict
+			return PackageImportJob{}, querystore.ErrPackageConflict
 		}
 		return packageImportStatus(ctx, d.Store, existing)
 	}
-	if !errors.Is(err, store.ErrNotFound) {
+	if !errors.Is(err, corestore.ErrNotFound) {
 		return PackageImportJob{}, err
 	}
 	preview, err := d.Store.PackagePreflight(ctx, owner, request.PreflightID)
@@ -88,7 +91,7 @@ func AdmitPackageImport(ctx context.Context, d Deps, g PackageMutationGate, owne
 		return PackageImportJob{}, blockedPreflightError{diagnostics: summary.DiagnosticCount}
 	}
 	if summary.Records < 1 || summary.Records > maxPackageRecords {
-		return PackageImportJob{}, store.ErrPackageConflict
+		return PackageImportJob{}, querystore.ErrPackageConflict
 	}
 	into, err := d.Store.NodeByPath(ctx, request.Into)
 	if err != nil {
@@ -101,17 +104,17 @@ func AdmitPackageImport(ctx context.Context, d Deps, g PackageMutationGate, owne
 	if err := json.Unmarshal([]byte(preview.MappingJSON), &mapping, json.RejectUnknownMembers(true)); err != nil {
 		return PackageImportJob{}, err
 	}
-	volumes := make([]store.PackageVolume, len(summary.Volumes))
+	volumes := make([]productionstore.PackageVolume, len(summary.Volumes))
 	for i, volume := range summary.Volumes {
 		mapped := volume.DeclaredRoot
 		if override, ok := mapping.VolumeRoots[volume.VolumeName]; ok {
 			mapped = override
 		}
-		rootBinding, err := store.PackageVolumeRootBinding(preview.SourceRef, mapped)
+		rootBinding, err := productionstore.PackageVolumeRootBinding(preview.SourceRef, mapped)
 		if err != nil {
 			return PackageImportJob{}, err
 		}
-		volumes[i] = store.PackageVolume{Ordinal: volume.Ordinal, VolumeName: volume.VolumeName,
+		volumes[i] = productionstore.PackageVolume{Ordinal: volume.Ordinal, VolumeName: volume.VolumeName,
 			DeclaredRoot: volume.DeclaredRoot, MappedRoot: mapped, ResolvedRootSHA256: rootBinding}
 	}
 	binding := packageImportBinding{SourceKind: preview.SourceKind, SourceLocator: preview.SourceLocator,
@@ -121,19 +124,19 @@ func AdmitPackageImport(ctx context.Context, d Deps, g PackageMutationGate, owne
 	if err != nil {
 		return PackageImportJob{}, err
 	}
-	var admitted store.PackageImportJob
+	var admitted productionstore.PackageImportJob
 	err = g.MutateContext(ctx, func() error {
 		run, beginErr := d.Store.BeginIngest(ctx, "package:loadfile", preview.SourceRef)
 		if beginErr != nil {
 			return beginErr
 		}
-		pkg := store.PackageRequest{PackageID: uuid.NewString(), Direction: "received", State: "importing",
+		pkg := productionstore.PackageRequest{PackageID: uuid.NewString(), Direction: "received", State: "importing",
 			PackageName: request.Name, PartyLabel: request.Party, IngestID: run.ID(),
 			ProfileSHA256: preview.ProfileSHA256, ProfileJSON: preview.ProfileJSON,
 			MappingSHA256: preview.MappingSHA256, MappingJSON: preview.MappingJSON,
 			ManifestSHA256: preview.ManifestSHA256, ManifestBlobSHA256: preview.ManifestBlobSHA256,
 			Volumes: volumes}
-		admitted, beginErr = d.Store.AdmitPackageImport(ctx, run, pkg, store.PackageImportJobRequest{
+		admitted, beginErr = d.Store.AdmitPackageImport(ctx, run, pkg, productionstore.PackageImportJobRequest{
 			ID: uuid.NewString(), Owner: owner, OperationID: request.OperationID,
 			RequestSHA256: requestHash, PreflightID: preview.PreflightID,
 			PackageID: pkg.PackageID, JobJSON: jobJSON,
@@ -154,7 +157,7 @@ func (e blockedPreflightError) Error() string {
 		"read them with package preflight --json, fix the package, and import a new preflight", e.diagnostics)
 }
 
-func (e blockedPreflightError) Unwrap() error { return store.ErrPackageConflict }
+func (e blockedPreflightError) Unwrap() error { return querystore.ErrPackageConflict }
 
 func validPackageName(name string) bool {
 	if name == "" || len(name) > 128 {
@@ -190,7 +193,7 @@ func handlePackageImportCancel(w http.ResponseWriter, r *http.Request, d Deps, g
 		writeError(w, problem)
 		return
 	}
-	var job store.PackageImportJob
+	var job productionstore.PackageImportJob
 	err := g.MutateContext(r.Context(), func() error {
 		var cancelErr error
 		job, cancelErr = d.Store.CancelPackageImportJob(r.Context(), owner, r.PathValue("operation_id"))
@@ -203,7 +206,7 @@ func handlePackageImportCancel(w http.ResponseWriter, r *http.Request, d Deps, g
 	writePackageImportStatus(r.Context(), w, d.Store, job, http.StatusOK)
 }
 
-func writePackageImportStatus(ctx context.Context, w http.ResponseWriter, catalog *store.Store, job store.PackageImportJob, status int) {
+func writePackageImportStatus(ctx context.Context, w http.ResponseWriter, catalog *store.Store, job productionstore.PackageImportJob, status int) {
 	result, err := packageImportStatus(ctx, catalog, job)
 	if err != nil {
 		writePackageError(w, err)
@@ -212,7 +215,7 @@ func writePackageImportStatus(ctx context.Context, w http.ResponseWriter, catalo
 	writeJSON(w, status, result)
 }
 
-func packageImportStatus(ctx context.Context, catalog *store.Store, job store.PackageImportJob) (PackageImportJob, error) {
+func packageImportStatus(ctx context.Context, catalog *store.Store, job productionstore.PackageImportJob) (PackageImportJob, error) {
 	var binding packageImportBinding
 	if err := json.Unmarshal(job.JobJSON, &binding, json.RejectUnknownMembers(true)); err != nil {
 		return PackageImportJob{}, err
@@ -226,7 +229,7 @@ func packageImportStatus(ctx context.Context, catalog *store.Store, job store.Pa
 		Committed: progress.Committed, Total: binding.Total, GapCount: progress.GapCount, Gaps: progress.Gaps,
 		CreatedAt: job.CreatedAt, UpdatedAt: job.UpdatedAt}
 	switch job.FailureCode {
-	case store.PackageImportSourceChanged:
+	case productionstore.PackageImportSourceChanged:
 		result.FailureCode = job.FailureCode
 		result.FailureHint = "The package source or its accessibility changed after preflight. Check the source, then run a fresh preflight."
 	}

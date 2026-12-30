@@ -11,7 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestPackageWritesAndImportStatusAgainstARealVault(t *testing.T) {
@@ -39,7 +40,7 @@ func TestPackageWritesAndImportStatusAgainstARealVault(t *testing.T) {
 		},
 	}))
 	require.NotEqual(t, true, decodeResult(t, response)["isError"])
-	assignments, _, err := f.catalog.Custodians(t.Context(), store.CustodianScope{Kind: "package", PackageID: job.PackageID}, false, 10, 0)
+	assignments, _, err := f.catalog.Custodians(t.Context(), peoplestore.CustodianScope{Kind: "package", PackageID: job.PackageID}, false, 10, 0)
 	require.NoError(t, err)
 	require.Len(t, assignments, 1)
 	assert.Equal(t, "Synthetic MCP custodian", assignments[0].RawLabel)
@@ -61,7 +62,7 @@ func TestPackageWritesAndImportStatusAgainstARealVault(t *testing.T) {
 
 	claimed, err := f.catalog.ClaimPackageImportJob(t.Context(), "synthetic-worker", time.Minute)
 	require.NoError(t, err)
-	_, err = f.catalog.FinishPackageImportJob(t.Context(), claimed.ID, claimed.Epoch, claimed.Token, "failed", store.PackageImportSourceChanged, "", nil)
+	_, err = f.catalog.FinishPackageImportJob(t.Context(), claimed.ID, claimed.Epoch, claimed.Token, "failed", productionstore.PackageImportSourceChanged, "", nil)
 	require.NoError(t, err)
 	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, f.lease)
 	result := callToolResult(t, server, "get_package_import", map[string]any{"operation_id": job.OperationID})

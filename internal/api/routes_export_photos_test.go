@@ -20,10 +20,10 @@ import (
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
 	"uuid"
 )
 
@@ -174,7 +174,7 @@ func TestPhotoExportUnavailableMemberNamesPhoto(t *testing.T) {
 			r := bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "photo_rendered"}}, PhotoRender: &bundle.PhotoRenderProfile{Format: "jpeg", Quality: 90}}
 			response, body := do(t, ts, http.MethodPost, "/api/v1/exports/plans", nil, r)
 			_, err = s.ExportPlan(t.Context(), "master", r.OperationID)
-			require.ErrorIs(t, err, store.ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			if state == "missing-blob" {
 				require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
 				require.Contains(t, body, "export_role_unavailable")

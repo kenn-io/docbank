@@ -12,7 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 )
@@ -164,7 +164,7 @@ func TestRenditionTextWindowBindsTheCurrentLiveTuple(t *testing.T) {
 				MaxChars: 1}
 			mutate(&request)
 			_, err := service.RenditionTextWindow(t.Context(), request)
-			require.ErrorIs(t, err, store.ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 		})
 	}
 
@@ -174,7 +174,7 @@ func TestRenditionTextWindowBindsTheCurrentLiveTuple(t *testing.T) {
 		VaultUID: fixture.catalog.VaultID(), NodeID: full.NodeID,
 		ContentVersionID: fixture.versionID, AttachmentID: published.AttachmentID, MaxChars: 1,
 	})
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestRenditionTextWindowRejectsInactiveAndSupersededAuthority(t *testing.T) {
@@ -205,7 +205,7 @@ func TestRenditionTextWindowRejectsInactiveAndSupersededAuthority(t *testing.T) 
 			VaultUID: fixture.catalog.VaultID(), NodeID: baseline.NodeID,
 			ContentVersionID: fixture.versionID, AttachmentID: processingHash("inactive-attachment"), MaxChars: 1,
 		})
-		require.ErrorIs(t, err, store.ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 		_, err = service.RenditionTextWindow(t.Context(), RenditionWindowRequest{
 			VaultUID: fixture.catalog.VaultID(), NodeID: baseline.NodeID,
 			ContentVersionID: fixture.versionID, AttachmentID: oldAttachmentID, MaxChars: 1,
@@ -224,7 +224,7 @@ func TestRenditionTextWindowRejectsInactiveAndSupersededAuthority(t *testing.T) 
 			VaultUID: fixture.catalog.VaultID(), NodeID: node.ID,
 			ContentVersionID: fixture.versionID, AttachmentID: attachmentID, MaxChars: 1,
 		})
-		require.ErrorIs(t, err, store.ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 	})
 }
 

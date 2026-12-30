@@ -10,13 +10,14 @@ import (
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/version"
 	"go.kenn.io/kit/backup"
 )
 
 // effectiveBackupConfig overlays the vault's runtime settings on config.toml.
-func effectiveBackupConfig(cfg config.BackupConfig, settings store.PhotoSettings) config.BackupConfig {
+func effectiveBackupConfig(cfg config.BackupConfig, settings photostore.PhotoSettings) config.BackupConfig {
 	if settings.BackupIntervalSeconds != nil {
 		cfg.Interval = config.Duration(time.Duration(*settings.BackupIntervalSeconds) * time.Second)
 	}

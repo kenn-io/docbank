@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -147,7 +148,7 @@ func TestEnsureVisualPreviewForRecipe(t *testing.T) {
 	_, gridFingerprint, err := document.MarshalVisualPreviewRecipeV1(grid)
 	require.NoError(t, err)
 	_, err = catalog.VisualPreviewGenerationByRecipe(t.Context(), node.CurrentVersionID, gridFingerprint)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	for _, size := range []string{"grid", "fit", "large"} {
 		recipe, err := VisualPreviewRecipeForSize(size)
 		require.NoError(t, err)
@@ -174,7 +175,7 @@ func TestEnsureVisualPreviewForRecipe(t *testing.T) {
 	_, fingerprint, err := document.MarshalVisualPreviewRecipeV1(recipe)
 	require.NoError(t, err)
 	_, err = catalog.VisualPreviewGenerationByRecipe(t.Context(), missing.CurrentVersionID, fingerprint)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestEnsureVisualPreviewFailureKeepsAuthorityFreeOutput(t *testing.T) {

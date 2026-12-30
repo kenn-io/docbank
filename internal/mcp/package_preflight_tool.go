@@ -22,7 +22,7 @@ import (
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/loadfile"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 type packagePreflightSource struct {
@@ -114,7 +114,7 @@ func preflightPackageZIP(
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
-	if err != nil || info.Size() < 1 || info.Size() > store.MailboxChunkBytes*store.MailboxMaxChunks {
+	if err != nil || info.Size() < 1 || info.Size() > productionstore.MailboxChunkBytes*productionstore.MailboxMaxChunks {
 		return nil, errors.New("ZIP source is outside the supported container size")
 	}
 	digest := sha256.New()
@@ -136,7 +136,7 @@ func preflightPackageZIP(
 		if declared.ContainerID != containerID || declared.SHA256 != hash || declared.Size != info.Size() {
 			return errors.New("package container response does not bind its declaration")
 		}
-		buffer := make([]byte, store.MailboxChunkBytes)
+		buffer := make([]byte, productionstore.MailboxChunkBytes)
 		for index := 0; ; index++ {
 			read, readErr := io.ReadFull(file, buffer)
 			if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {

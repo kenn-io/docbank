@@ -12,8 +12,11 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/internal/backupapp"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
@@ -86,11 +89,11 @@ func commandExitCode(err error, started bool) int {
 	if errors.Is(err, daemonconn.ErrIntegrity) {
 		return exitIntegrity
 	}
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, corestore.ErrNotFound) {
 		return exitNotFound
 	}
-	if errors.Is(err, store.ErrStaleRevision) ||
-		errors.Is(err, store.ErrAuditPreviewStale) || errors.Is(err, backupapp.ErrRepositoryClaimChanged) {
+	if errors.Is(err, corestore.ErrStaleRevision) ||
+		errors.Is(err, corestore.ErrAuditPreviewStale) || errors.Is(err, backupapp.ErrRepositoryClaimChanged) {
 		return exitStale
 	}
 	if errors.Is(err, backupapp.ErrRepositoryClaimRequired) {
@@ -102,13 +105,13 @@ func commandExitCode(err error, started bool) int {
 		return exitBusy
 	}
 	if errors.Is(err, vaultrecord.ErrInvalidName) || errors.Is(err, vaultrecord.ErrInvalidTag) ||
-		errors.Is(err, store.ErrInvalidPerson) ||
-		errors.Is(err, store.ErrSearchQueryRequired) ||
-		errors.Is(err, store.ErrInvalidBatchMove) ||
-		errors.Is(err, store.ErrInvalidVersionPrune) ||
+		errors.Is(err, photostore.ErrInvalidPerson) ||
+		errors.Is(err, querystore.ErrSearchQueryRequired) ||
+		errors.Is(err, corestore.ErrInvalidBatchMove) ||
+		errors.Is(err, corestore.ErrInvalidVersionPrune) ||
 		errors.Is(err, store.ErrInvalidSupersession) ||
-		errors.Is(err, store.ErrInvalidAuditCursor) || errors.Is(err, vaultrecord.ErrInvalidPhotoAsset) ||
-		errors.Is(err, store.ErrPhotoNodeNotEligible) ||
+		errors.Is(err, corestore.ErrInvalidAuditCursor) || errors.Is(err, vaultrecord.ErrInvalidPhotoAsset) ||
+		errors.Is(err, corestore.ErrPhotoNodeNotEligible) ||
 		errors.Is(err, backupapp.ErrRepositoryOwnerConflict) || missingBackupRepository(err) {
 		return exitUsage
 	}
@@ -143,7 +146,7 @@ func commandErrorHint(cmd *cobra.Command, err error, code int, started bool) str
 	if err == nil {
 		return ""
 	}
-	if errors.Is(err, store.ErrUnsupportedDevelopmentSchema) {
+	if errors.Is(err, corestore.ErrUnsupportedDevelopmentSchema) {
 		return ""
 	}
 	if hinted, ok := errors.AsType[*hintedError](err); ok {
@@ -162,12 +165,12 @@ func commandErrorHint(cmd *cobra.Command, err error, code int, started bool) str
 	case "backup_repository":
 		return `hint: check --repo and repository permissions, or set [backup] repo in $DOCBANK_HOME/config.toml; initialize a new repository with "docbank backup init --repo <dir>"`
 	case "export_capacity":
-		return `hint: use "docbank export status <job-id>" for known jobs; use "docbank export release <job-id>" only for an unneeded finished job you own, or wait for cleanup`
+		return `hint: run "docbank export list" to see your jobs; use "docbank export release <job-id>" only for an unneeded finished job you own, or wait for cleanup`
 	}
 	if errors.Is(err, daemonconn.ErrDaemonConfigInvalid) {
 		return `hint: fix $DOCBANK_HOME/config.toml or its startup environment overrides, then retry; see "docbank daemon start --help"`
 	}
-	if errors.Is(err, store.ErrSearchQueryRequired) {
+	if errors.Is(err, querystore.ErrSearchQueryRequired) {
 		return "hint: " + searchQueryHint
 	}
 	if errors.Is(err, daemonconn.ErrProcessingUnavailable) {
@@ -216,7 +219,7 @@ func commandErrorHint(cmd *cobra.Command, err error, code int, started bool) str
 		}
 		return "hint: check the requested identity; " + help
 	case exitStale:
-		if errors.Is(err, store.ErrAuditPreviewStale) {
+		if errors.Is(err, corestore.ErrAuditPreviewStale) {
 			return `hint: review a fresh audit preview before confirming; see "docbank audit --help"`
 		}
 		return "hint: re-read the affected object and review any fresh preview before retrying with its current revision; " + help

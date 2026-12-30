@@ -14,8 +14,8 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -175,7 +175,7 @@ func TestAuditPreviewEnableAndStatusLifecycle(t *testing.T) {
 	assert.Equal(t, scopeHistory.Total, scopeHistoryNext.Total)
 
 	_, err = c.AuditHistory(t.Context(), "", s.RootID(), 10, "")
-	require.ErrorIs(t, err, store.ErrAuditNotEnrolled)
+	require.ErrorIs(t, err, corestore.ErrAuditNotEnrolled)
 
 	resp, raw := do(t, ts, http.MethodGet, fmt.Sprintf(
 		"/api/v1/audit/history?node_id=%d&limit=10&cursor=bad", inherited.ID,
@@ -193,7 +193,7 @@ func TestAuditPreviewEnableAndStatusLifecycle(t *testing.T) {
 	assert.Equal(t, "invalid_audit_cursor", cursorProblem.Code)
 
 	_, err = c.EnableAudit(t.Context(), preview.PreviewToken, true)
-	require.ErrorIs(t, err, store.ErrAuditPreviewStale)
+	require.ErrorIs(t, err, corestore.ErrAuditPreviewStale)
 	require.NoError(t, s.ValidateMetadata(t.Context()))
 }
 
@@ -233,11 +233,11 @@ func TestAuditAddsASecondDisjointScope(t *testing.T) {
 	nested, err := s.Mkdir(t.Context(), taxes.ID, "Nested")
 	require.NoError(t, err)
 	_, err = c.PreviewAudit(t.Context(), daemonconn.AuditPreviewOptions{NodeID: nested.ID})
-	require.ErrorIs(t, err, store.ErrAuditScopeOverlap)
+	require.ErrorIs(t, err, corestore.ErrAuditScopeOverlap)
 	_, err = c.PreviewAudit(t.Context(), daemonconn.AuditPreviewOptions{NodeID: s.RootID()})
-	require.ErrorIs(t, err, store.ErrAuditScopeOverlap)
+	require.ErrorIs(t, err, corestore.ErrAuditScopeOverlap)
 	_, err = c.PreviewAudit(t.Context(), daemonconn.AuditPreviewOptions{NodeID: taxes.ID})
-	require.ErrorIs(t, err, store.ErrAuditScopeOverlap)
+	require.ErrorIs(t, err, corestore.ErrAuditScopeOverlap)
 	require.NoError(t, s.ValidateMetadata(t.Context()))
 }
 
@@ -259,7 +259,7 @@ func TestAdditionalAuditPreviewBecomesStaleAfterAuditedMutation(t *testing.T) {
 	_, err = s.Mkdir(t.Context(), taxes.ID, "2027")
 	require.NoError(t, err)
 	_, err = c.EnableAudit(t.Context(), second.PreviewToken, true)
-	require.ErrorIs(t, err, store.ErrAuditPreviewStale)
+	require.ErrorIs(t, err, corestore.ErrAuditPreviewStale)
 }
 
 func TestAuditVerifyReturnsStableEvidenceAndChecksProtectedBytes(t *testing.T) {
@@ -389,10 +389,10 @@ func TestAuditEnableRejectsPreviewAfterVaultMutation(t *testing.T) {
 	_, err = s.Mkdir(t.Context(), s.RootID(), "Changed after review")
 	require.NoError(t, err)
 	_, err = c.EnableAudit(t.Context(), preview.PreviewToken, true)
-	require.ErrorIs(t, err, store.ErrAuditPreviewStale)
+	require.ErrorIs(t, err, corestore.ErrAuditPreviewStale)
 
 	_, err = c.EnableAudit(t.Context(), preview.PreviewToken, true)
-	require.ErrorIs(t, err, store.ErrAuditPreviewStale, "failed execution consumes the token")
+	require.ErrorIs(t, err, corestore.ErrAuditPreviewStale, "failed execution consumes the token")
 	status, err := c.AuditStatus(t.Context(), "", 0)
 	require.NoError(t, err)
 	assert.False(t, status.Enabled)
@@ -422,7 +422,7 @@ func TestAuditEnableReportsStaleWhenTargetIsTrashedOrDeleted(t *testing.T) {
 				require.NoError(t, err)
 			}
 			_, err = c.EnableAudit(t.Context(), preview.PreviewToken, true)
-			require.ErrorIs(t, err, store.ErrAuditPreviewStale)
+			require.ErrorIs(t, err, corestore.ErrAuditPreviewStale)
 		})
 	}
 }
@@ -528,5 +528,5 @@ func TestAuditPreviewTokenIsDaemonLocal(t *testing.T) {
 	t.Cleanup(restartServer.Close)
 	restartClient := daemonconn.New(restartServer.URL, testAPIKey)
 	_, err = restartClient.EnableAudit(t.Context(), preview.PreviewToken, true)
-	require.ErrorIs(t, err, store.ErrAuditPreviewStale)
+	require.ErrorIs(t, err, corestore.ErrAuditPreviewStale)
 }

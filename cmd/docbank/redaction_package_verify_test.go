@@ -14,7 +14,7 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestRedactionPackageVerifyOffline(t *testing.T) {
@@ -26,7 +26,7 @@ func TestRedactionPackageVerifyOffline(t *testing.T) {
 	t.Setenv("DOCBANK_HOME", absentHome)
 
 	f := newRedactionVerifyFixture(t)
-	ns := store.BatesNamespace{NamespaceID: uuid.New().String(), Prefix: "VERIFY", Padding: 6}
+	ns := productionstore.BatesNamespace{NamespaceID: uuid.New().String(), Prefix: "VERIFY", Padding: 6}
 
 	buildNumbered := func(start int64, scenario string) (processing.RecipientPackageDocument, []byte, []byte, daemonconn.RecipientPackageInput) {
 		t.Helper()

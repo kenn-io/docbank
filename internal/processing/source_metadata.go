@@ -24,7 +24,7 @@ import (
 	documentmedia "go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/emailmime"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 const (
@@ -114,7 +114,7 @@ func sourceMetadataImplementationID(descriptor string, recipe document.EmailReci
 }
 
 type sourceMetadataCatalog interface {
-	PublishSourceMetadata(ctx context.Context, sourceSHA256, fingerprint string, canonical []byte) (store.SourceMetadataGeneration, error)
+	PublishSourceMetadata(ctx context.Context, sourceSHA256, fingerprint string, canonical []byte) (photostore.SourceMetadataGeneration, error)
 }
 
 type sourceMetadataBlobReader interface {
@@ -126,7 +126,7 @@ type sourceMetadataBlobReader interface {
 // later originals to progress past a corrupt or temporarily unavailable one.
 // Read failures publish no generation and remain eligible for a later backfill;
 // missing metadata does not imply an extraction is currently running.
-func BackfillSourceMetadataTargets(ctx context.Context, catalog sourceMetadataCatalog, blobs sourceMetadataBlobReader, spoolParent string, targets []store.SourceMetadataTarget) (int, error) {
+func BackfillSourceMetadataTargets(ctx context.Context, catalog sourceMetadataCatalog, blobs sourceMetadataBlobReader, spoolParent string, targets []photostore.SourceMetadataTarget) (int, error) {
 	completed := 0
 	var targetErrors error
 	for _, target := range targets {
@@ -155,7 +155,7 @@ func BackfillSourceMetadataTargets(ctx context.Context, catalog sourceMetadataCa
 func withVerifiedSourceTarget[T any](
 	ctx context.Context,
 	blobs sourceMetadataBlobReader,
-	target store.SourceMetadataTarget,
+	target photostore.SourceMetadataTarget,
 	fromBytes func(data []byte) (T, error),
 	fromLarge func(reader io.ReaderAt, size int64) (T, error),
 ) (T, error) {
@@ -196,7 +196,7 @@ func withVerifiedSourceTarget[T any](
 }
 
 func sourceMetadataForTarget(
-	ctx context.Context, blobs sourceMetadataBlobReader, spoolParent string, target store.SourceMetadataTarget,
+	ctx context.Context, blobs sourceMetadataBlobReader, spoolParent string, target photostore.SourceMetadataTarget,
 ) (document.SourceMetadataV1, error) {
 	return withVerifiedSourceTarget(ctx, blobs, target,
 		func(data []byte) (document.SourceMetadataV1, error) {
@@ -214,38 +214,38 @@ func sourceMetadataForTarget(
 // PhotoCaptureIdentityFromReader extracts capture time and camera identity from
 // a bounded photo or RAW reader using the same parser as source-metadata
 // backfill.
-func PhotoCaptureIdentityFromReader(ctx context.Context, reader io.ReaderAt, size int64) (store.PhotoCaptureIdentity, error) {
+func PhotoCaptureIdentityFromReader(ctx context.Context, reader io.ReaderAt, size int64) (photostore.PhotoCaptureIdentity, error) {
 	if err := ctx.Err(); err != nil {
-		return store.PhotoCaptureIdentity{}, err
+		return photostore.PhotoCaptureIdentity{}, err
 	}
 	metadata, err := extractPhotoCaptureMetadata(reader, size)
 	if err != nil {
-		return store.PhotoCaptureIdentity{}, err
+		return photostore.PhotoCaptureIdentity{}, err
 	}
-	return store.PhotoCaptureIdentityFromMetadata(metadata), nil
+	return photostore.PhotoCaptureIdentityFromMetadata(metadata), nil
 }
 
 // PhotoCaptureIdentityFromBlob extracts capture time and camera identity from
 // a verified catalog-authorized blob when photo_technical_metadata is absent
 // or stale.
-func PhotoCaptureIdentityFromBlob(ctx context.Context, blobs sourceMetadataBlobReader, target store.SourceMetadataTarget) (store.PhotoCaptureIdentity, error) {
+func PhotoCaptureIdentityFromBlob(ctx context.Context, blobs sourceMetadataBlobReader, target photostore.SourceMetadataTarget) (photostore.PhotoCaptureIdentity, error) {
 	if err := ctx.Err(); err != nil {
-		return store.PhotoCaptureIdentity{}, err
+		return photostore.PhotoCaptureIdentity{}, err
 	}
 	return withVerifiedSourceTarget(ctx, blobs, target,
-		func(data []byte) (store.PhotoCaptureIdentity, error) {
+		func(data []byte) (photostore.PhotoCaptureIdentity, error) {
 			metadata, err := extractPhotoCaptureMetadata(bytes.NewReader(data), int64(len(data)))
 			if err != nil {
-				return store.PhotoCaptureIdentity{}, err
+				return photostore.PhotoCaptureIdentity{}, err
 			}
-			return store.PhotoCaptureIdentityFromMetadata(metadata), nil
+			return photostore.PhotoCaptureIdentityFromMetadata(metadata), nil
 		},
-		func(reader io.ReaderAt, size int64) (store.PhotoCaptureIdentity, error) {
+		func(reader io.ReaderAt, size int64) (photostore.PhotoCaptureIdentity, error) {
 			metadata, err := extractPhotoCaptureMetadata(reader, size)
 			if err != nil {
-				return store.PhotoCaptureIdentity{}, err
+				return photostore.PhotoCaptureIdentity{}, err
 			}
-			return store.PhotoCaptureIdentityFromMetadata(metadata), nil
+			return photostore.PhotoCaptureIdentityFromMetadata(metadata), nil
 		},
 	)
 }

@@ -899,7 +899,11 @@ it.each(["exact", "absent", "broad", "case"])(
         ),
       );
     } else {
-      await screen.findByRole("option", { name: 'Create person "Alex"' });
+      await screen.findByRole("option", {
+        name: result === "exact" ? "Alex" : 'Create person "Alex"',
+      });
+      if (result === "exact")
+        expect(screen.queryByRole("option", { name: 'Create person "Alex"' })).toBeNull();
       expect(screen.queryByText("People search unavailable")).toBeNull();
       await fireEvent.mouseDown(
         await screen.findByRole("option", {

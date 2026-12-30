@@ -14,8 +14,9 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func exportOwner(ctx context.Context) (string, error) {
@@ -33,7 +34,7 @@ func exportProblem(err error) *Error {
 		return problem
 	}
 	switch {
-	case errors.Is(err, store.ErrPhotoSnapshotExportUnsupported):
+	case errors.Is(err, querystore.ErrPhotoSnapshotExportUnsupported):
 		return NewError(http.StatusUnprocessableEntity, "photo_snapshot_export_unsupported", err.Error())
 	case errors.Is(err, context.DeadlineExceeded):
 		return NewError(http.StatusGatewayTimeout, "export_timeout", "export operation timed out")
@@ -41,11 +42,11 @@ func exportProblem(err error) *Error {
 		return NewError(http.StatusRequestTimeout, "export_canceled", "export request canceled")
 	case errors.Is(err, bundle.ErrRetained):
 		return NewError(409, "export_retained", err.Error())
-	case errors.Is(err, store.ErrExportJobCapacity):
+	case errors.Is(err, productionstore.ErrExportJobCapacity):
 		return NewError(http.StatusConflict, "export_capacity", "No export job slot is available.")
-	case errors.Is(err, bundle.ErrLimit), errors.Is(err, store.ErrQuerySnapshotTooLarge):
+	case errors.Is(err, bundle.ErrLimit), errors.Is(err, querystore.ErrQuerySnapshotTooLarge):
 		return NewError(413, "export_limit", err.Error())
-	case errors.Is(err, bundle.ErrExpired), errors.Is(err, store.ErrSnapshotGone):
+	case errors.Is(err, bundle.ErrExpired), errors.Is(err, querystore.ErrSnapshotGone):
 		return NewError(410, "export_expired", err.Error())
 	case errors.Is(err, bundle.ErrConflict), errors.Is(err, bundle.ErrFenced):
 		return NewError(409, "export_conflict", err.Error())
@@ -60,13 +61,18 @@ func exportProblem(err error) *Error {
 	}
 }
 
+// ExportJobList holds every export job that takes up one of the caller's slots.
+type ExportJobList struct {
+	Items []bundle.Job `json:"items"`
+}
+
 type ExportProgressEvent struct {
 	Delivery       string     `json:"delivery"`
 	RequestedAfter int64      `json:"requested_after"`
 	Job            bundle.Job `json:"job"`
 }
 
-func registerExportRoutes(mux *http.ServeMux, api huma.API, d Deps, g *OperationGate, snapshots *store.QuerySnapshotService, downloads *webDownloadRegistry, sessions *webSessionRegistry) {
+func registerExportRoutes(mux *http.ServeMux, api huma.API, d Deps, g *OperationGate, snapshots *querystore.QuerySnapshotService, downloads *webDownloadRegistry, sessions *webSessionRegistry) {
 	type sourceOutput struct{ Body bundle.Source }
 	huma.Register(api, huma.Operation{OperationID: "createExportSource", Method: http.MethodPost, Path: "/api/v1/exports/sources", Summary: "Freeze exact export membership or begin a chunk upload", MaxBodyBytes: 1 << 20}, func(ctx context.Context, in *struct {
 		Body    bundle.SourceRequest
@@ -103,14 +109,14 @@ func registerExportRoutes(mux *http.ServeMux, api huma.API, d Deps, g *Operation
 				snapshotOwner, _ := workspaceSnapshotOwner(ctx)
 				id, hash := request.SnapshotID, request.MemberHash
 				if request.Kind != "snapshot" {
-					ctx = store.WithSafeDocumentDateSearch(ctx)
-					var page store.SnapshotPage
+					ctx = querystore.WithSafeDocumentDateSearch(ctx)
+					var page querystore.SnapshotPage
 					var err error
 					if request.Kind == "query" && request.Query != nil {
-						page, err = snapshots.Create(ctx, snapshotOwner, store.SnapshotRequest{Query: *request.Query})
+						page, err = snapshots.Create(ctx, snapshotOwner, querystore.SnapshotRequest{Query: *request.Query})
 					} else {
 						// Source resolution already holds the operation gate below.
-						_, page, err = snapshots.RunSaved(ctx, snapshotOwner, request.SavedQueryID, request.SavedQueryRevision, store.SnapshotRequest{}, nil)
+						_, page, err = snapshots.RunSaved(ctx, snapshotOwner, request.SavedQueryID, request.SavedQueryRevision, querystore.SnapshotRequest{}, nil)
 					}
 					if err != nil {
 						return nil, err
@@ -315,7 +321,7 @@ func registerExportRoutes(mux *http.ServeMux, api huma.API, d Deps, g *Operation
 		}
 		err = admit()
 		// Release takes the worker lock before the gate, outside the session lock.
-		if errors.Is(err, store.ErrExportJobsFull) {
+		if errors.Is(err, productionstore.ErrExportJobsFull) {
 			released, e := d.Exports.ReleaseBrowserExports(ctx, "", 1)
 			if e != nil {
 				return nil, exportProblem(e)
@@ -328,6 +334,18 @@ func registerExportRoutes(mux *http.ServeMux, api huma.API, d Deps, g *Operation
 			return nil, exportProblem(err)
 		}
 		return &jobOutput{Body: job}, nil
+	})
+	type jobsOutput struct{ Body ExportJobList }
+	huma.Register(api, huma.Operation{OperationID: "listExportJobs", Method: http.MethodGet, Path: "/api/v1/exports/jobs", Summary: "List the caller's retained export jobs"}, func(ctx context.Context, _ *struct{}) (*jobsOutput, error) {
+		owner, err := exportOwner(ctx)
+		if err != nil {
+			return nil, err
+		}
+		jobs, err := d.Store.ExportJobs(ctx, owner)
+		if err != nil {
+			return nil, exportProblem(err)
+		}
+		return &jobsOutput{Body: ExportJobList{Items: jobs}}, nil
 	})
 	huma.Register(api, huma.Operation{OperationID: "getExportJob", Method: http.MethodGet, Path: "/api/v1/exports/jobs/{id}", Summary: "Read current durable export progress and receipt"}, func(ctx context.Context, in *struct {
 		ID string `path:"id"`

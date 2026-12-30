@@ -348,10 +348,9 @@ trust_boundary = "local_process"
     if (record) {
       baseURL = "http://" + record.address;
       await generated
-        .shutdownDaemon(
-          { "X-Docbank-Daemon-Token": record.metadata.shutdown_token! },
-          { headers: { "X-Api-Key": record.metadata.api_key! } },
-        )
+        .shutdownDaemon({ "X-Docbank-Daemon-Token": record.metadata.shutdown_token! }, undefined, {
+          headers: { "X-Api-Key": record.metadata.api_key! },
+        })
         .catch(() => {});
     }
     globalThis.fetch = originalFetch;

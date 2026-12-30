@@ -11,7 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"go.kenn.io/docbank/internal/config"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func TestWatcherRejectsVaultHiddenBySeparateBindAliases(t *testing.T) {
@@ -91,11 +91,11 @@ func bindMountForTest(t *testing.T, source, target string) {
 // One traversal of the configured tree covers every retired checkout, and a
 // match still names the checkout whose copies the alias exposes.
 func TestCheckoutPathOverlapFindsAliasAmongRetiredCheckouts(t *testing.T) {
-	var checkouts []store.PhotoCheckout
+	var checkouts []photostore.PhotoCheckout
 	for _, id := range []string{"first", "second", "third"} {
 		destination := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(destination, "edited.jpg"), []byte(id), 0o600))
-		checkouts = append(checkouts, store.PhotoCheckout{ID: id, Destination: destination, RetentionReleased: true})
+		checkouts = append(checkouts, photostore.PhotoCheckout{ID: id, Destination: destination, RetentionReleased: true})
 	}
 	watchSource := t.TempDir()
 	alias := filepath.Join(watchSource, "nested", "alias")
@@ -108,5 +108,5 @@ func TestCheckoutPathOverlapFindsAliasAmongRetiredCheckouts(t *testing.T) {
 	require.Equal(t, "second", id)
 	related, err := RelatedCheckouts(t.Context(), checkouts, watchSource)
 	require.NoError(t, err)
-	require.Equal(t, []store.PhotoCheckout{checkouts[1]}, related)
+	require.Equal(t, []photostore.PhotoCheckout{checkouts[1]}, related)
 }

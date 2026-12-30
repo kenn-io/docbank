@@ -1,5 +1,5 @@
 // Package ingest implements the single import pipeline shared by all entry
-// points: hash → durable blob write → one metadata transaction per file.
+// points: hash → durable blob write → metadata commit.
 package ingest
 
 import (
@@ -18,6 +18,8 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
@@ -44,9 +46,9 @@ type Ingester struct {
 }
 
 // PublishPhotoXMP stores a written packet's bytes, then publishes the plan.
-func (ing *Ingester) PublishPhotoXMP(ctx context.Context, plan store.PhotoXMPPlan, data []byte) (imported *store.PhotoAuthoredReceipt, retErr error) {
+func (ing *Ingester) PublishPhotoXMP(ctx context.Context, plan photostore.PhotoXMPPlan, data []byte) (imported *photostore.PhotoAuthoredReceipt, retErr error) {
 	if !plan.Write {
-		return ing.Store.PublishPhotoXMP(ctx, plan, "", 0, store.BlobPhysical{})
+		return ing.Store.PublishPhotoXMP(ctx, plan, "", 0, corestore.BlobPhysical{})
 	}
 	retErr = ing.Blobs.WithMutation(ctx, func() error {
 		var err error
@@ -56,7 +58,7 @@ func (ing *Ingester) PublishPhotoXMP(ctx context.Context, plan store.PhotoXMPPla
 	return imported, retErr
 }
 
-func (ing *Ingester) publishPhotoXMPBytes(ctx context.Context, plan store.PhotoXMPPlan, data []byte) (imported *store.PhotoAuthoredReceipt, retErr error) {
+func (ing *Ingester) publishPhotoXMPBytes(ctx context.Context, plan photostore.PhotoXMPPlan, data []byte) (imported *photostore.PhotoAuthoredReceipt, retErr error) {
 	written, err := ing.Blobs.WriteDetailedContext(ctx, bytes.NewReader(data))
 	if err != nil {
 		return nil, err
@@ -214,29 +216,29 @@ func (r progressReader) Read(buf []byte) (int, error) {
 // file. Node is populated for both a new import and an idempotent retry.
 type UploadResult struct {
 	IngestID     string
-	Node         store.Node
+	Node         corestore.Node
 	Added        bool
 	ComputedHash string
 	ComputedSize int64
-	physical     store.BlobPhysical
+	physical     corestore.BlobPhysical
 }
 
 // ReplacementResult is the independently verified byte identity and the new
 // immutable content authority installed for an existing file.
 type ReplacementResult struct {
-	Node         store.Node
-	Version      store.ContentVersion
+	Node         corestore.Node
+	Version      corestore.ContentVersion
 	ComputedHash string
 	ComputedSize int64
-	physical     store.BlobPhysical
+	physical     corestore.BlobPhysical
 }
 
-func physicalReceipt(receipt blob.WriteReceipt) (store.BlobPhysical, error) {
+func physicalReceipt(receipt blob.WriteReceipt) (corestore.BlobPhysical, error) {
 	encoding, err := receipt.EncodingName()
 	if err != nil {
-		return store.BlobPhysical{}, err
+		return corestore.BlobPhysical{}, err
 	}
-	return store.BlobPhysical{
+	return corestore.BlobPhysical{
 		Encoding: encoding, StoredBytes: receipt.StoredSize,
 		PackEligible: receipt.PackEligible, MD5: receipt.MD5, Created: receipt.Created,
 	}, nil
@@ -256,9 +258,9 @@ func (ing *Ingester) cleanupLoose(ctx context.Context, hash string) error {
 	switch {
 	case err == nil:
 		remove = authority.Kind == "packed"
-	case errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, corestore.ErrNotFound):
 		return nil
-	case errors.Is(err, store.ErrPhysicalAuthorityMissing):
+	case errors.Is(err, corestore.ErrPhysicalAuthorityMissing):
 		// Logical membership exists without readable authority. The new loose
 		// file may be its only recoverable copy, so preserve it for repair.
 		return nil
@@ -290,7 +292,7 @@ func mutationCleanupResult(mutationErr, cleanupErr error) error {
 type PreparedUpload struct {
 	ing           *Ingester
 	parentID      int64
-	directoryPlan *store.IngestDirectoryPlan
+	directoryPlan *photostore.IngestDirectoryPlan
 	push          *store.PushContent
 	name          string
 	mimeType      string
@@ -310,10 +312,10 @@ func (ing *Ingester) PrepareUpload(
 		return nil, err
 	}
 	if parent.TrashedAt != nil {
-		return nil, store.ErrNotFound
+		return nil, corestore.ErrNotFound
 	}
 	if !parent.IsDir() {
-		return nil, store.ErrNotDir
+		return nil, corestore.ErrNotDir
 	}
 	prepared, err := ing.prepareContent(ctx, name, mimeType, r, expectedHash, expectedSize)
 	if err != nil {
@@ -422,7 +424,7 @@ func (p *PreparedUpload) CommitSource(ctx context.Context, kind, description, or
 }
 
 // CommitPush grants source and version authority only after transport verification.
-func (p *PreparedUpload) CommitPush(ctx context.Context, source store.PushSource) (result UploadResult, outcome string, retErr error) {
+func (p *PreparedUpload) CommitPush(ctx context.Context, source photostore.PushSource) (result UploadResult, outcome string, retErr error) {
 	result = p.result
 	defer func() { retErr = mutationCleanupResult(retErr, p.ing.cleanupLoose(ctx, result.ComputedHash)) }()
 	if p.push == nil {
@@ -463,7 +465,7 @@ func (ing *Ingester) ReplaceContent(
 	if err := ing.Store.CheckContentReplacementTarget(ctx, nodeID, ifRev); err != nil {
 		return result, err
 	}
-	written, err := ing.CommitVerifiedContent(ctx, r, expectedHash, expectedSize, func(physical store.BlobPhysical) error {
+	written, err := ing.CommitVerifiedContent(ctx, r, expectedHash, expectedSize, func(physical corestore.BlobPhysical) error {
 		result.physical = physical
 		var err error
 		result.Node, result.Version, err = ing.Store.ReplaceContent(ctx, nodeID, ifRev, expectedHash, expectedSize, mimeType, physical)
@@ -475,7 +477,7 @@ func (ing *Ingester) ReplaceContent(
 
 // CommitVerifiedContent verifies a durable write, runs the authority transaction,
 // and removes loose duplicates of packed content after success or failure.
-func (ing *Ingester) CommitVerifiedContent(ctx context.Context, r io.Reader, expectedHash string, expectedSize int64, commit func(store.BlobPhysical) error) (written blob.WriteReceipt, retErr error) {
+func (ing *Ingester) CommitVerifiedContent(ctx context.Context, r io.Reader, expectedHash string, expectedSize int64, commit func(corestore.BlobPhysical) error) (written blob.WriteReceipt, retErr error) {
 	var err error
 	written, err = ing.Blobs.WriteDetailedContext(ctx, r)
 	if err != nil {
@@ -538,13 +540,13 @@ func (ing *Ingester) AddPathsWithSelection(
 			return rep, fmt.Errorf("resolving destination %q: %w", destPath, err)
 		}
 		dest.id = directory.ID
-		files.run, err = ing.Store.BeginIngest(ctx, "cli", store.DescribeSourceSet(sources))
+		files.run, err = ing.Store.BeginIngest(ctx, "cli", photostore.DescribeSourceSet(sources))
 		if err != nil {
 			return rep, err
 		}
 	} else {
 		files.run, err = ing.Store.BeginIngestWithLabel(
-			ctx, "cli", store.DescribeSourceSet(sources), opts.CollectionLabel,
+			ctx, "cli", photostore.DescribeSourceSet(sources), opts.CollectionLabel,
 		)
 		if err != nil {
 			return rep, err
@@ -680,12 +682,12 @@ func (ing *Ingester) AddPathsWithSelection(
 type ingestDirectory struct {
 	sourcePath string
 	id         int64
-	plan       *store.IngestDirectoryPlan
+	plan       *photostore.IngestDirectoryPlan
 }
 
 type filesystemIngest struct {
 	ing               *Ingester
-	run               store.IngestRun
+	run               photostore.IngestRun
 	destination       *ingestDirectory
 	directories       []*ingestDirectory // Deferred plans, including the destination.
 	admissionRejected bool
@@ -693,7 +695,7 @@ type filesystemIngest struct {
 }
 
 func (files *filesystemIngest) applyResolution(
-	resolution store.IngestDirectoryResolution,
+	resolution photostore.IngestDirectoryResolution,
 ) {
 	for _, directory := range files.directories {
 		*directory.plan = resolution.Rebase(*directory.plan)
@@ -904,7 +906,7 @@ func (files *filesystemIngest) addOne(
 		if flushErr := files.flush(ctx, rep, progress); flushErr != nil {
 			return flushErr
 		}
-		return files.recordOutcome(ctx, rep, sourcePath, false, store.IngestDirectoryResolution{}, err, progress)
+		return files.recordOutcome(ctx, rep, sourcePath, false, photostore.IngestDirectoryResolution{}, err, progress)
 	}
 	file := pendingLocalFile{parent: parent, openPath: openPath, sourcePath: sourcePath}
 	if replace {
@@ -933,7 +935,7 @@ func (files *filesystemIngest) addOne(
 
 func (files *filesystemIngest) recordOutcome(
 	ctx context.Context, rep *Report, sourcePath string,
-	added bool, resolution store.IngestDirectoryResolution, err error,
+	added bool, resolution photostore.IngestDirectoryResolution, err error,
 	progress *progressTracker,
 ) error {
 	if err != nil {
@@ -963,7 +965,7 @@ func (files *filesystemIngest) recordOutcome(
 // observeReplacement captures the target revision before any source reads.
 func (files *filesystemIngest) observeReplacement(
 	ctx context.Context, parent *ingestDirectory, sourcePath, name string,
-) (*store.Node, error) {
+) (*corestore.Node, error) {
 	parentID, resolved := parent.id, true
 	if parent.plan != nil {
 		parentID, resolved = parent.plan.ResolvedID()
@@ -973,67 +975,15 @@ func (files *filesystemIngest) observeReplacement(
 		switch {
 		case err == nil:
 			if node.IsDir() {
-				return nil, fmt.Errorf("destination %s: %w", sourcePath, store.ErrNotFile)
+				return nil, fmt.Errorf("destination %s: %w", sourcePath, corestore.ErrNotFile)
 			}
 			return &node, nil
-		case errors.Is(err, store.ErrNotFound):
+		case errors.Is(err, corestore.ErrNotFound):
 		default:
 			return nil, fmt.Errorf("resolving destination %s: %w", sourcePath, err)
 		}
 	}
-	return &store.Node{Name: name}, nil
-}
-
-func (files *filesystemIngest) recordReplacement(
-	ctx context.Context, parent *ingestDirectory, sourcePath string,
-	content localFileContent, observed *store.Node,
-) (added bool, resolution store.IngestDirectoryResolution, err error) {
-	if observed.ID != 0 {
-		_, added, err = files.ing.Store.ReplaceContentForIngest(
-			ctx, files.run, observed.ID, observed.Revision,
-			content.hash, content.size, content.mimeType, sourcePath, content.mtime,
-			content.physical,
-		)
-		if err != nil {
-			return false, resolution, fmt.Errorf("recording %s: %w", sourcePath, err)
-		}
-		return added, resolution, nil
-	}
-	if parent.plan == nil {
-		_, err = files.ing.Store.IngestFileExact(
-			ctx, files.run, parent.id, filepath.Base(sourcePath), content.hash,
-			content.size, content.mimeType, sourcePath, content.mtime, content.physical,
-		)
-	} else {
-		_, resolution, err = files.ing.Store.IngestFileExactPlanned(
-			ctx, files.run, *parent.plan, filepath.Base(sourcePath), content.hash,
-			content.size, content.mimeType, sourcePath, content.mtime, content.physical,
-		)
-	}
-	if err != nil {
-		return false, resolution, fmt.Errorf("recording %s: %w", sourcePath, err)
-	}
-	return true, resolution, nil
-}
-
-func (files *filesystemIngest) recordPreparedFile(
-	ctx context.Context, parent *ingestDirectory, sourcePath string, content localFileContent,
-) (added bool, resolution store.IngestDirectoryResolution, err error) {
-	if parent.plan == nil {
-		_, added, err = files.ing.Store.IngestFileWithMembership(
-			ctx, files.run, parent.id, filepath.Base(sourcePath), content.hash, content.size,
-			content.mimeType, sourcePath, content.mtime, content.physical,
-		)
-	} else {
-		_, added, resolution, err = files.ing.Store.IngestFileWithMembershipPlanned(
-			ctx, files.run, *parent.plan, filepath.Base(sourcePath), content.hash, content.size,
-			content.mimeType, sourcePath, content.mtime, content.physical,
-		)
-	}
-	if err != nil {
-		return false, resolution, fmt.Errorf("recording %s: %w", sourcePath, err)
-	}
-	return added, resolution, nil
+	return &corestore.Node{Name: name}, nil
 }
 
 func (files *filesystemIngest) finalize(
@@ -1042,7 +992,7 @@ func (files *filesystemIngest) finalize(
 	if files.destination.plan == nil || files.admissionRejected && rep.IngestID == "" {
 		return nil
 	}
-	plans := make([]store.IngestDirectoryPlan, len(files.directories))
+	plans := make([]photostore.IngestDirectoryPlan, len(files.directories))
 	for i, directory := range files.directories {
 		plans[i] = *directory.plan
 	}
@@ -1075,7 +1025,7 @@ type localFileContent struct {
 	size     int64
 	mimeType string
 	mtime    string
-	physical store.BlobPhysical
+	physical corestore.BlobPhysical
 }
 
 type localFileFingerprint struct {

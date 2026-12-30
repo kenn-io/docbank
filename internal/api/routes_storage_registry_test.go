@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -374,7 +375,7 @@ func TestStorageRegistrationRejectsProtectedPathOverlaps(t *testing.T) {
 			require.NoError(t, err)
 			asset, err := live.PhotoAssetForNode(t.Context(), node.ID)
 			require.NoError(t, err)
-			checkout, operation, _, err := live.CreatePhotoCheckout(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
+			checkout, operation, _, err := live.CreatePhotoCheckout(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
 			require.NoError(t, err)
 			require.NoError(t, live.FinishPhotoCheckout(t.Context(), checkout.ID, operation.ID, store.StorageOperationCompleted, "{}", "", time.Now().Add(time.Hour)))
 			resp, body := do(t, ts, http.MethodPost, endpoint, nil, input)
@@ -409,7 +410,7 @@ func TestStorageRegistrationAdmitsReleasedCheckoutDestination(t *testing.T) {
 			require.NoError(t, err)
 			asset, err := live.PhotoAssetForNode(t.Context(), node.ID)
 			require.NoError(t, err)
-			checkout, operation, _, err := live.CreatePhotoCheckout(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
+			checkout, operation, _, err := live.CreatePhotoCheckout(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
 			require.NoError(t, err)
 			require.NoError(t, live.FinishPhotoCheckout(t.Context(), checkout.ID, operation.ID, store.StorageOperationCompleted, "{}", "", time.Now().Add(time.Hour)))
 			_, err = live.RetirePhotoCheckout(t.Context(), checkout.ID)

@@ -8,8 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func TestMediaM4AHTTPPublicationAndReuse(t *testing.T) {
@@ -47,7 +47,7 @@ func TestMediaM4AHTTPPublicationAndReuse(t *testing.T) {
 
 	folder, err := catalog.NodeByPath(t.Context(), "/media")
 	require.NoError(t, err)
-	_, _, err = catalog.Trash(t.Context(), folder.ID, store.UnconditionalRev)
+	_, _, err = catalog.Trash(t.Context(), folder.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	refused = metadata
 	refused.OperationID, refused.Occurrence.Ref = "00000000-0000-4000-8000-000000000804", "third"

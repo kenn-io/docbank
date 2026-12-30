@@ -25,6 +25,18 @@ func TestJobsDisplaysLaneControlState(t *testing.T) {
 	assert.NotContains(t, out.String(), "lane=photo_checkout_commit")
 }
 
+func TestJobsLinesUpWideNames(t *testing.T) {
+	var out bytes.Buffer
+	require.NoError(t, writeJobs(&out, []api.Job{
+		{Name: "写真の取込", Status: "queued"},
+		{Name: "export", Status: "failed", Error: "\x1b[31mfailed\x1b[0m\nretry"},
+	}))
+	require.Equal(t, displayColumn(t, out.String(), "STATUS"), displayColumn(t, out.String(), "queued"))
+	require.Equal(t, displayColumn(t, out.String(), "queued"), displayColumn(t, out.String(), "failed"))
+	require.NotContains(t, out.String(), "\x1b")
+	require.Equal(t, 3, bytes.Count(out.Bytes(), []byte("\n")))
+}
+
 func TestJobsRejectsNonIntegerConcurrencyBeforeConnecting(t *testing.T) {
 	for _, value := range []string{"many", "1.5", "999999999999999999999"} {
 		cmd := jobsControlCommand("concurrency")

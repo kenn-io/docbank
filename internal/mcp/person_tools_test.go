@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -58,7 +59,7 @@ func TestPeopleMCPReads(t *testing.T) {
 	require.NoError(t, err)
 	absorbed, err := catalog.CreatePerson(t.Context(), "Absorbed", "operator")
 	require.NoError(t, err)
-	identity, err := catalog.AddPersonIdentity(t.Context(), absorbed.PersonID, absorbed.Revision, store.PersonIdentity{
+	identity, err := catalog.AddPersonIdentity(t.Context(), absorbed.PersonID, absorbed.Revision, peoplestore.PersonIdentity{
 		Kind: "email", ValueDisplay: "absorbed@example.test", Origin: "operator",
 		EvidenceKind: "operator_assertion", EvidenceID: "mcp-workflow", Confidence: "operator_asserted",
 	})

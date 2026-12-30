@@ -174,16 +174,16 @@
               {:else if state.code === "sign_in_required"}
                 <div class="provider-status provider-action" role="status">
                   <span>Sign in to {provider.name}</span>
-                  <Button size="sm" surface="soft" onclick={() => ondiscover(provider.name, true)}
-                    >Retry</Button
-                  >
+                  <Button size="sm" surface="soft" onclick={() => ondiscover(provider.name, true)}>
+                    Retry
+                  </Button>
                 </div>
               {:else if state.error}
                 <div class="provider-status provider-action" role="alert">
                   <span>{state.error}</span>
-                  <Button size="sm" surface="soft" onclick={() => ondiscover(provider.name, true)}
-                    >Retry</Button
-                  >
+                  <Button size="sm" surface="soft" onclick={() => ondiscover(provider.name, true)}>
+                    Retry
+                  </Button>
                 </div>
               {:else if state.result && !state.result.enabled}
                 <p class="provider-status">Vault storage is off</p>

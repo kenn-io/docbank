@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -77,7 +79,7 @@ func checkPhotoFaceDetectionFlow(t *testing.T, makeFixture photoDescriptionFixtu
 				job := f.enqueueFaceDetection(t, service)
 				f.runWorker(t, service)
 				saved := mustRenditionJob(t, f.catalog, job.ID)
-				require.Equal(t, store.RenditionJobCompleted, saved.State)
+				require.Equal(t, processingstore.RenditionJobCompleted, saved.State)
 				faces, assertions, _, _, err := f.catalog.PhotoFacePeople(ctx, f.node.CurrentVersionID)
 				require.NoError(t, err)
 				require.Empty(t, assertions)
@@ -136,7 +138,7 @@ func checkPhotoFaceDetectionPublicationFailureKeepsWorkerRunning(t *testing.T, m
 			require.NoError(t, err, "one photo must not stop shared processing")
 			require.True(t, processed)
 			saved := mustRenditionJob(t, f.catalog, job.ID)
-			require.Equal(t, store.RenditionJobFailed, saved.State)
+			require.Equal(t, processingstore.RenditionJobFailed, saved.State)
 			if mode != "capacity" {
 				faces, _, _, _, err := f.catalog.PhotoFacePeople(ctx, f.node.CurrentVersionID)
 				require.NoError(t, err)
@@ -152,14 +154,14 @@ type auditingFaceDetectionCatalog struct {
 	enable bool
 }
 
-func (c *auditingFaceDetectionCatalog) PublishPhotoDescription(ctx context.Context, claim store.RenditionJobClaim, result *document.RenditionResult, at time.Time) (store.RenditionJobPublication, error) {
+func (c *auditingFaceDetectionCatalog) PublishPhotoDescription(ctx context.Context, claim processingstore.RenditionJobClaim, result *document.RenditionResult, at time.Time) (processingstore.RenditionJobPublication, error) {
 	if c.enable {
 		plan, err := c.PreviewInitialAudit(ctx, c.RootID(), "cli", nil)
 		if err != nil {
-			return store.RenditionJobPublication{}, err
+			return processingstore.RenditionJobPublication{}, err
 		}
 		if _, err = c.EnableInitialAudit(ctx, plan); err != nil {
-			return store.RenditionJobPublication{}, err
+			return processingstore.RenditionJobPublication{}, err
 		}
 		c.enable = false
 	}
@@ -196,7 +198,7 @@ func checkPhotoFaceDetectionAuditRefusesEgress(t *testing.T, makeFixture photoDe
 				require.Equal(t, callsBefore, calls)
 			} else {
 				_, err = service.Start(ctx, StartRequest{Selector: f.selector("faces"), PlanFingerprint: plan.Fingerprint})
-				require.ErrorIs(t, err, store.ErrAuditMutationUnsupported)
+				require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 				targets := mustPhotoVisionTargets(t, service, nil, document.FaceDetectionProviderID)
 				require.Empty(t, targets)
 				probes, calls := f.counts()
@@ -206,7 +208,7 @@ func checkPhotoFaceDetectionAuditRefusesEgress(t *testing.T, makeFixture photoDe
 	}
 }
 
-func (f *photoDescriptionFixture) enqueueFaceDetection(t *testing.T, service *Service) store.RenditionJob {
+func (f *photoDescriptionFixture) enqueueFaceDetection(t *testing.T, service *Service) processingstore.RenditionJob {
 	t.Helper()
 	ctx := t.Context()
 	f.grant(t, service, "faces")

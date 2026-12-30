@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestSearchUnderPathTransport(t *testing.T) {
@@ -51,13 +51,13 @@ func TestSearchUnderPathValidationBeforeTransport(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, c.Close()) })
 	scope := daemonconn.SearchOptions{UnderPath: "/" + strings.Repeat("é", 8192)}
 	_, err := c.SearchWithOptions(t.Context(), "mercury", 10, scope)
-	require.ErrorIs(t, err, store.ErrInvalidSearchScope)
+	require.ErrorIs(t, err, querystore.ErrInvalidSearchScope)
 	_, err = c.SearchTextCoverage(t.Context(), scope)
-	require.ErrorIs(t, err, store.ErrInvalidSearchScope)
+	require.ErrorIs(t, err, querystore.ErrInvalidSearchScope)
 	_, err = c.ResolveDocumentSourceFence(t.Context(), api.DocumentSourceFenceResolveRequest{
 		Filters: &api.DocumentSourceFenceFilters{UnderPath: scope.UnderPath},
 	})
-	require.ErrorIs(t, err, store.ErrInvalidSearchScope)
+	require.ErrorIs(t, err, querystore.ErrInvalidSearchScope)
 	require.Zero(t, calls.Load())
 }
 

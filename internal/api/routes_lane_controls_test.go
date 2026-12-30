@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -19,11 +21,11 @@ func TestLaneControlRoutesAndReadonlyJobs(t *testing.T) {
 	t.Parallel()
 	supervisor := jobs.New(t.Context(), nil)
 	defer func() { require.NoError(t, supervisor.Shutdown(context.Background())) }()
-	for _, name := range []string{store.VisualPreviewLane, "derive:renditions"} {
+	for _, name := range []string{processingstore.VisualPreviewLane, "derive:renditions"} {
 		require.NoError(t, supervisor.Start(name, func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }))
 	}
 	ts, _ := newTestServer(t, func(d *api.Deps) { d.Jobs = supervisor })
-	path := "/api/v1/jobs/lanes/" + store.VisualPreviewLane
+	path := "/api/v1/jobs/lanes/" + processingstore.VisualPreviewLane
 	resp, body := get(t, ts, path, nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	require.Equal(t, `"1"`, resp.Header.Get("ETag"))
@@ -40,7 +42,7 @@ func TestLaneControlRoutesAndReadonlyJobs(t *testing.T) {
 	require.Len(t, listed.Items, 2)
 	for _, job := range listed.Items {
 		switch job.Name {
-		case store.VisualPreviewLane:
+		case processingstore.VisualPreviewLane:
 			assert.True(t, job.Controllable)
 			assert.True(t, job.Paused)
 			assert.True(t, job.CanSetConcurrency)
@@ -83,32 +85,32 @@ func TestLaneControlRoutesAndReadonlyJobs(t *testing.T) {
 
 func TestStorageJobControlsFollowOperationState(t *testing.T) {
 	t.Parallel()
-	for _, state := range []store.StorageOperationState{
-		store.StorageOperationQueued, store.StorageOperationRunning,
+	for _, state := range []photostore.StorageOperationState{
+		photostore.StorageOperationQueued, photostore.StorageOperationRunning,
 		store.StorageOperationCompleted, store.StorageOperationFailed, store.StorageOperationCancelled,
 	} {
 		t.Run(string(state), func(t *testing.T) {
 			ts, s := newTestServer(t, nil)
-			_, err := s.SetLaneControl(t.Context(), store.LaneControl{Lane: "place", Paused: true, Concurrency: 1}, 1)
+			_, err := s.SetLaneControl(t.Context(), processingstore.LaneControl{Lane: "place", Paused: true, Concurrency: 1}, 1)
 			require.NoError(t, err)
 			operation, err := s.CreateLocalOperation(t.Context(), "place", `{}`)
 			require.NoError(t, err)
-			if state != store.StorageOperationQueued {
+			if state != photostore.StorageOperationQueued {
 				_, err = s.ClaimStorageOperation(t.Context(), operation.ID)
 				require.NoError(t, err)
 			}
-			cancelRequested := state == store.StorageOperationQueued || state == store.StorageOperationCancelled
+			cancelRequested := state == photostore.StorageOperationQueued || state == store.StorageOperationCancelled
 			if cancelRequested {
 				require.NoError(t, s.RequestStorageOperationCancel(t.Context(), operation.ID))
 			}
-			active := state == store.StorageOperationQueued || state == store.StorageOperationRunning
+			active := state == photostore.StorageOperationQueued || state == photostore.StorageOperationRunning
 			if !active {
 				require.NoError(t, s.FinishStorageOperation(t.Context(), operation.ID, state, "{}", "", time.Now().Add(time.Hour)))
 			}
 			listed := getJSON[api.JobList](t, ts, "/api/v1/jobs")
 			require.Len(t, listed.Items, 1)
 			job := listed.Items[0]
-			assert.Equal(t, state == store.StorageOperationRunning, job.Busy)
+			assert.Equal(t, state == photostore.StorageOperationRunning, job.Busy)
 			assert.Equal(t, active, job.Controllable)
 			assert.Equal(t, active, job.CanCancel)
 			assert.Equal(t, cancelRequested, job.CancelRequested)
@@ -128,7 +130,7 @@ func TestJobListSurvivesBrokenLaneControls(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
 	operation, err := s.CreateLocalOperation(
-		t.Context(), store.StorageOperationKindPhotoImport, `{"source_root":"example"}`,
+		t.Context(), processingstore.StorageOperationKindPhotoImport, `{"source_root":"example"}`,
 	)
 	require.NoError(t, err)
 	controls := filepath.Join(filepath.Dir(s.DBPath), "lane-controls.json")
@@ -139,7 +141,7 @@ func TestJobListSurvivesBrokenLaneControls(t *testing.T) {
 	assert.Contains(t, listed.LaneControlsError, "decoding lane controls")
 	require.Len(t, listed.Items, 1)
 	assert.Equal(t, operation.ID, listed.Items[0].OperationID)
-	assert.Equal(t, store.StorageOperationKindPhotoImport, listed.Items[0].Kind)
+	assert.Equal(t, processingstore.StorageOperationKindPhotoImport, listed.Items[0].Kind)
 	assert.False(t, listed.Items[0].Controllable)
 
 	browser := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
@@ -148,7 +150,7 @@ func TestJobListSurvivesBrokenLaneControls(t *testing.T) {
 	assert.Contains(t, body, "lane controls are unavailable")
 	assert.NotContains(t, body, "lane-controls.json")
 
-	lane := "/api/v1/jobs/lanes/" + store.VisualPreviewLane
+	lane := "/api/v1/jobs/lanes/" + processingstore.VisualPreviewLane
 	resp, body = do(t, ts, http.MethodPut, lane, map[string]string{"If-Match": "1"},
 		api.SetLaneControlRequest{Paused: true, Concurrency: 1})
 	require.Equal(t, http.StatusInternalServerError, resp.StatusCode, body)

@@ -22,8 +22,8 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/ingest"
-	"go.kenn.io/docbank/internal/store"
 )
 
 type uploadRequest struct {
@@ -173,7 +173,7 @@ func TestUploadRejectsDeclaredSizeAboveIngestLimit(t *testing.T) {
 	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
 	assert.Contains(t, body, strconv.FormatInt(blob.MaxIngestBytes, 10))
 	_, err := s.NodeByPath(t.Context(), "/too-large.bin")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestUploadRejectsMismatchedEvidenceWithoutAuthority(t *testing.T) {
@@ -209,10 +209,10 @@ func TestUploadRejectsMismatchedEvidenceWithoutAuthority(t *testing.T) {
 			assert.Equal(t, tt.wantStatus, resp.StatusCode, body)
 			assert.Contains(t, body, fmt.Sprintf(`"code":%q`, tt.wantCode))
 			_, err := s.NodeByPath(t.Context(), "/rejected.txt")
-			require.ErrorIs(t, err, store.ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			if in.parentPath != "" {
 				_, err := s.NodeByPath(t.Context(), "/missing")
-				require.ErrorIs(t, err, store.ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 			}
 			blobs, err := s.AllBlobs(t.Context())
 			require.NoError(t, err)
@@ -255,7 +255,7 @@ func TestUploadRejectsTruncatedMultipartAsValidation(t *testing.T) {
 	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, response.String())
 	assert.Contains(t, response.String(), `"code":"validation"`)
 	_, err = s.NodeByPath(t.Context(), "/bad.txt")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	blobs, err := s.AllBlobs(t.Context())
 	require.NoError(t, err)
 	assert.Empty(t, blobs)
@@ -291,6 +291,30 @@ func TestPushUploadIdentityVersionsAndIdempotence(t *testing.T) {
 	assert.Equal(t, "updated", changed.Status)
 	assert.Equal(t, first.Node.ID, changed.Node.ID)
 	assert.NotEqual(t, first.Node.CurrentVersionID, changed.Node.CurrentVersionID)
+}
+
+// A multipart header writes CR and LF as %0D and %0A, and a name may also
+// really contain that text.
+func TestUploadKeepsNamesWithLineBreaks(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, nil)
+	content := []byte("icon")
+	for i, name := range []string{"Icon\r", "two\nlines.txt", "literal%0D"} {
+		in := uploadRequest{name: name, content: content,
+			expectedHash: uploadIdentity(content), expectedSize: int64(len(content))}
+		if i == 0 {
+			in.pushName, in.sourceRef = "laptop", name
+		}
+		resp, body := sendUpload(t, ts.URL, ts.Client(), s.RootID(), in)
+		require.Equal(t, http.StatusCreated, resp.StatusCode, body)
+		_, err := s.NodeByPath(t.Context(), "/"+name)
+		require.NoError(t, err)
+	}
+	resp, body := sendUpload(t, ts.URL, ts.Client(), s.RootID(), uploadRequest{
+		name: "other\r", filename: "other\n", content: content,
+		expectedHash: uploadIdentity(content), expectedSize: int64(len(content)),
+	})
+	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
 }
 
 func TestPushUploadGivesIdenticalSourcesSeparateNodesInOneRun(t *testing.T) {
@@ -378,7 +402,7 @@ func TestPushUploadCreatesItsDestinationOnlyForANewNode(t *testing.T) {
 
 	moved, err := s.MkdirAll(t.Context(), "/moved")
 	require.NoError(t, err)
-	_, _, err = s.Move(t.Context(), created.ID, moved.ID, "notes.txt", store.UnconditionalRev)
+	_, _, err = s.Move(t.Context(), created.ID, moved.ID, "notes.txt", corestore.UnconditionalRev)
 	require.NoError(t, err)
 	archive, err := s.NodeByPath(t.Context(), "/archive")
 	require.NoError(t, err)
@@ -393,7 +417,7 @@ func TestPushUploadCreatesItsDestinationOnlyForANewNode(t *testing.T) {
 	assert.Equal(t, "updated", receipt.Status)
 	assert.Equal(t, created.ID, receipt.Node.ID)
 	_, err = s.NodeByPath(t.Context(), "/archive")
-	require.ErrorIs(t, err, store.ErrNotFound, "a stale destination is neither required nor recreated")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "a stale destination is neither required nor recreated")
 
 	in.parentPath = "relative"
 	in.sourceRef = "other.txt"

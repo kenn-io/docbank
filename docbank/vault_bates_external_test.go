@@ -18,7 +18,8 @@ import (
 	"go.kenn.io/docbank/docbank"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/canonical"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/sqlite"
 )
 
@@ -87,7 +88,7 @@ func TestEmbeddedBatesPlanningAndReservationAPI(t *testing.T) {
 		require.NoError(t, err)
 		frameJSON, frameChecksum, err := document.MarshalPageFrameV1(frame)
 		require.NoError(t, err)
-		db, err := store.DefaultSQLiteDriver().Open(filepath.Join(vaultRoot, "docbank.db"),
+		db, err := corestore.DefaultSQLiteDriver().Open(filepath.Join(vaultRoot, "docbank.db"),
 			sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
 		require.NoError(t, err)
 		_, err = db.ExecContext(t.Context(), `INSERT INTO page_documents(version_id,canonical_json,checksum) VALUES(?,?,?)`,
@@ -101,7 +102,7 @@ func TestEmbeddedBatesPlanningAndReservationAPI(t *testing.T) {
 		var frozenJSON []byte
 		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT canonical_json FROM collection_snapshot_members
 			WHERE snapshot_id=? AND occurrence_id=?`, packages.Items[0].SnapshotID, members.Items[0].OccurrenceID).Scan(&frozenJSON))
-		frozen, err := canonical.Decode[store.CollectionSnapshotMember](frozenJSON)
+		frozen, err := canonical.Decode[querystore.CollectionSnapshotMember](frozenJSON)
 		require.NoError(t, err)
 		frozen.SelectedPDFSHA256, frozen.SourcePageCount, frozen.SelectedSourcePages = source.SHA256, 1, []int{1}
 		frozenJSON, err = canonical.Marshal(frozen)

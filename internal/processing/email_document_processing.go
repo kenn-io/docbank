@@ -7,7 +7,9 @@ import (
 	"fmt"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // EnqueueEmailDocumentProcessing prepares an exact published child with a
@@ -21,7 +23,7 @@ func (service *Service) EnqueueEmailDocumentProcessing(
 	}
 	_, fingerprint, err := document.CanonicalProfile(request.Profile)
 	if err != nil || request.Profile.Rendition == nil {
-		return document.EmailDocumentProcessingReceipt{}, store.ErrInvalidEmailDocumentRequest
+		return document.EmailDocumentProcessingReceipt{}, peoplestore.ErrInvalidEmailDocumentRequest
 	}
 	profileName := ""
 	for name, profile := range service.profiles {
@@ -36,9 +38,9 @@ func (service *Service) EnqueueEmailDocumentProcessing(
 	node, version, profile, err := service.resolve(ctx, Selector{
 		NodeID: child.NodeID, ContentVersionID: child.VersionID, Profile: profileName,
 	})
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, corestore.ErrNotFound) {
 		return document.EmailDocumentProcessingReceipt{}, fmt.Errorf(
-			"%w: operation %s: child is no longer current and live", store.ErrEmailDocumentConflict, request.OperationID)
+			"%w: operation %s: child is no longer current and live", processingstore.ErrEmailDocumentConflict, request.OperationID)
 	}
 	if err != nil {
 		return document.EmailDocumentProcessingReceipt{}, err
@@ -55,7 +57,7 @@ func (service *Service) EnqueueEmailDocumentProcessing(
 	if err != nil || !bytes.Equal(want, got) {
 		return document.EmailDocumentProcessingReceipt{}, fmt.Errorf(
 			"%w: execution identity differs from the exact child and configured provider",
-			store.ErrInvalidEmailDocumentRequest)
+			peoplestore.ErrInvalidEmailDocumentRequest)
 	}
 	request.ExecutionIdentity = prepared.identity
 	var receipt document.EmailDocumentProcessingReceipt

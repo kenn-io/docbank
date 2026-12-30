@@ -302,3 +302,12 @@ func TestProbeRequiresRecognitionOfSyntheticImage(t *testing.T) {
 		})
 	}
 }
+
+func TestPDFScanPolicyFingerprint(t *testing.T) {
+	d, err := Descriptor(document.PDFPagesProviderID, "ggml-org/GLM-OCR-GGUF:Q8_0", document.RenditionTrustOperatorNetwork)
+	require.NoError(t, err)
+	require.NotEqual(t, "b7b904492cf4c2cb928b2ec174e849c57a963966b8041a2fe59b9f088cb08b6c", d.Fingerprint)
+	general, err := Descriptor(document.PDFPagesProviderID, "synthetic", document.RenditionTrustOperatorNetwork)
+	require.NoError(t, err)
+	require.Equal(t, "4688bd1e59c4f514e5d74c3355e66ea8a87be373a878aa4a60890a4ea165454a", general.Fingerprint)
+}

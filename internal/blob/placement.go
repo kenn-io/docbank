@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/kit/packstore"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -81,7 +82,7 @@ func (r PlacementRunner) Start(
 func (r PlacementRunner) Resume(
 	ctx context.Context, supervisor *jobs.Supervisor,
 ) error {
-	if _, err := r.Metadata.PruneExpiredStorageOperations(ctx, store.Now()); err != nil {
+	if _, err := r.Metadata.PruneExpiredStorageOperations(ctx, corestore.Now()); err != nil {
 		return fmt.Errorf("pruning expired storage operations: %w", err)
 	}
 	operations, err := r.Metadata.ResumableStorageOperations(ctx)
@@ -228,7 +229,7 @@ func (r PlacementRunner) Run(ctx context.Context, operationID string) (resultErr
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return ctxErr
 			}
-			if errors.Is(err, store.ErrBlobStoreState) {
+			if errors.Is(err, corestore.ErrBlobStoreState) {
 				return r.deferOperation(ctx, operationID, fmt.Errorf(
 					"finalizing evacuation: %w", err,
 				))
@@ -271,7 +272,7 @@ func (r PlacementRunner) Run(ctx context.Context, operationID string) (resultErr
 				if ctxErr := ctx.Err(); ctxErr != nil {
 					return ctxErr
 				}
-				if errors.Is(err, store.ErrBlobStoreState) {
+				if errors.Is(err, corestore.ErrBlobStoreState) {
 					return r.deferOperation(ctx, operationID, fmt.Errorf(
 						"detaching evacuated store after cleanup: %w", err,
 					))
@@ -292,7 +293,7 @@ func (r PlacementRunner) Run(ctx context.Context, operationID string) (resultErr
 	}
 	return retryStorageOperation(ctx, r.Metadata.FinishStorageOperation(
 		ctx, operationID, store.StorageOperationCompleted, string(encoded), "",
-		store.Now().Add(storageOperationRetention),
+		corestore.Now().Add(storageOperationRetention),
 	))
 }
 
@@ -473,7 +474,7 @@ func (r PlacementRunner) runRecovery(
 	if err := r.commit(ctx, func() error {
 		return r.Metadata.CommitStorageRecovery(
 			context.WithoutCancel(ctx), operation.ID, plan, location,
-			string(encoded), store.Now().Add(storageOperationRetention),
+			string(encoded), corestore.Now().Add(storageOperationRetention),
 		)
 	}); err != nil {
 		if errors.Is(err, store.ErrStorageOperationCancelled) {
@@ -620,7 +621,7 @@ func (r PlacementRunner) placeOne(
 
 	destination, err := r.currentLocation(ctx, item.Hash, request.DestinationStoreID)
 	copied := false
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, corestore.ErrNotFound) {
 		if item.Source.StoreID == "" {
 			return PlacementObjectResult{}, packstore.ErrPhysicalAuthorityMissing
 		}
@@ -841,20 +842,20 @@ func (r PlacementRunner) currentLocation(
 		return packstore.ReadLocation{}, err
 	}
 	if !resolution.Member {
-		return packstore.ReadLocation{}, store.ErrNotFound
+		return packstore.ReadLocation{}, corestore.ErrNotFound
 	}
 	for _, candidate := range resolution.Candidates {
 		if candidate.StoreID == packstore.StoreID(storeID) {
 			return candidate, nil
 		}
 	}
-	return packstore.ReadLocation{}, store.ErrNotFound
+	return packstore.ReadLocation{}, corestore.ErrNotFound
 }
 
 func (r PlacementRunner) fail(ctx context.Context, id string, failure error) error {
 	finishErr := r.Metadata.FinishStorageOperation(
 		context.WithoutCancel(ctx), id, store.StorageOperationFailed, "",
-		failure.Error(), store.Now().Add(storageOperationRetention),
+		failure.Error(), corestore.Now().Add(storageOperationRetention),
 	)
 	if finishErr != nil {
 		return errors.Join(failure, retryStorageOperation(ctx, finishErr))
@@ -871,7 +872,7 @@ func (r PlacementRunner) cancel(
 	}
 	return retryStorageOperation(ctx, r.Metadata.FinishStorageOperation(
 		context.WithoutCancel(ctx), id, store.StorageOperationCancelled,
-		string(encoded), "", store.Now().Add(storageOperationRetention),
+		string(encoded), "", corestore.Now().Add(storageOperationRetention),
 	))
 }
 
@@ -892,6 +893,6 @@ func (r PlacementRunner) cancelRecovery(
 	}
 	return retryStorageOperation(ctx, r.Metadata.FinishStorageOperation(
 		context.WithoutCancel(ctx), operation.ID, store.StorageOperationCancelled,
-		string(encoded), "", store.Now().Add(storageOperationRetention),
+		string(encoded), "", corestore.Now().Add(storageOperationRetention),
 	))
 }

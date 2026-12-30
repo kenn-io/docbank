@@ -512,8 +512,8 @@ does not tell you which one produced the matching text.
 An unknown profile returns `processing_profile_unavailable` along with the
 available names. When no query binding is attempted, `hybrid` and profile-free
 `auto` return lexical results with `actual_mode: lexical` and setup guidance in
-`skipped_reasons`, naming another query-capable profile or recommending
-`docbank processing local` when none exists. An unknown binding returns
+`skipped_reasons`, naming another query-capable profile or saying that search by
+meaning is off when none exists. An unknown binding returns
 `not_found`. Selecting an image binding with `hybrid` returns keyword results
 and names a usable text-query binding when the profile has one; with `semantic`,
 the same selection returns `semantic_unavailable` and names that text-query

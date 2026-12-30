@@ -8,8 +8,10 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/pdfstamp"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -138,7 +140,7 @@ func packageImportOutputSchema() schema {
 	return rootObjectSchema(withPrivateCache(schema{
 		"operation_id": uuidSchema(), schemaJobIDField: uuidSchema(), packageIDField: uuidSchema(),
 		"preflight_id": uuidSchema(), schemaStateField: enumSchema("queued", "running", "complete", "partial", "failed", "cancelled"),
-		"failure_code": enumSchema(store.PackageImportSourceChanged), "failure_hint": stringSchema(128),
+		"failure_code": enumSchema(productionstore.PackageImportSourceChanged), "failure_hint": stringSchema(128),
 		"committed": integerSchema(0, 100_000), schemaTotalField: integerSchema(1, 100_000),
 		"gap_count": integerSchema(0, 100_000), "gaps": arraySchema(stringSchema(4096), 100),
 		schemaCreatedAtField: dateTimeSchema(), "updated_at": dateTimeSchema(),
@@ -608,7 +610,7 @@ func documentSummarySchema() schema {
 		"node_id":                 integerSchema(1, 0), //nolint:goconst // Stable wire field is repeated across tools.
 		"content_version_id":      uuidSchema(),        //nolint:goconst // Stable wire field is repeated across tools.
 		"path":                    schema{"type": "string", "minLength": 1, "maxLength": maxPathCharacters, "pattern": "^/"},
-		"name":                    schema{"type": "string", "minLength": 1, "maxLength": store.MaxDocumentCatalogNameCharacters},
+		"name":                    schema{"type": "string", "minLength": 1, "maxLength": querystore.MaxDocumentCatalogNameCharacters},
 		"media_type":              stringSchema(255),
 		"size":                    integerSchema(0, 0),
 		"modified_at":             dateTimeSchema(),
@@ -627,7 +629,7 @@ func fenceInputProperties() schema {
 			"tag_id":          uuidSchema(),
 			"mime_type":       stringSchema(255),
 			"under_node_id":   integerSchema(1, 0),
-			"under_path":      schema{"type": "string", "minLength": 1, "maxLength": store.MaxSearchUnderPathBytes, "pattern": "^/"},
+			"under_path":      schema{"type": "string", "minLength": 1, "maxLength": querystore.MaxSearchUnderPathBytes, "pattern": "^/"},
 			"modified_since":  dateTimeSchema(),
 			"modified_before": dateTimeSchema(),
 		}),
@@ -812,7 +814,7 @@ func getDocumentSchemas() (schema, schema) {
 		"node_id":            integerSchema(1, 0),
 		"content_version_id": uuidSchema(),
 		"path":               schema{"type": "string", "minLength": 1, "maxLength": maxPathCharacters, "pattern": "^/"},
-		"name":               schema{"type": "string", "minLength": 1, "maxLength": store.MaxDocumentCatalogNameCharacters},
+		"name":               schema{"type": "string", "minLength": 1, "maxLength": querystore.MaxDocumentCatalogNameCharacters},
 		"media_type":         stringSchema(255),
 		"size":               integerSchema(0, 0),
 		"modified_at":        dateTimeSchema(),
@@ -900,7 +902,7 @@ func getProcessingPlanSchemas() (schema, schema) {
 		"selector":            objectSchema(processingSelectorProperties(), "node_id", "content_version_id", "profile"),
 		"profile_fingerprint": sha256Schema(),
 		// One hop per consent grant the plan can require.
-		"flow": arraySchema(flowHop, store.MaxProcessingConsentGrants),
+		"flow": arraySchema(flowHop, processingstore.MaxProcessingConsentGrants),
 		"disclosed_classes": schema{
 			"type": "array", "items": stringSchema(128), "maxItems": 129, "uniqueItems": true,
 		},

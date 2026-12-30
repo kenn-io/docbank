@@ -12,6 +12,8 @@ import (
 	"sync"
 
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -37,8 +39,8 @@ func (s *Service) UploadChunk(ctx context.Context, owner, id string, index int, 
 	if err != nil {
 		return err
 	}
-	if index < 0 || index >= store.MailboxMaxChunks || int64(index)*store.MailboxChunkBytes >= c.Size || size != min(store.MailboxChunkBytes, c.Size-int64(index)*store.MailboxChunkBytes) {
-		return store.ErrMailboxInvalid
+	if index < 0 || index >= productionstore.MailboxMaxChunks || int64(index)*productionstore.MailboxChunkBytes >= c.Size || size != min(productionstore.MailboxChunkBytes, c.Size-int64(index)*productionstore.MailboxChunkBytes) {
+		return productionstore.ErrMailboxInvalid
 	}
 	return s.Blobs.WithMutation(ctx, func() error {
 		wr, err := s.Blobs.WriteDetailedContext(ctx, io.LimitReader(r, size+1))
@@ -50,44 +52,44 @@ func (s *Service) UploadChunk(ctx context.Context, owner, id string, index int, 
 			return err
 		}
 		// Failed declarations remain collectible; accepted chunks hold their bytes.
-		if err = s.Store.RecordBlob(ctx, wr.Hash, wr.Size, store.BlobPhysical{Encoding: enc, StoredBytes: wr.StoredSize, PackEligible: wr.PackEligible, Created: wr.Created}); err != nil {
+		if err = s.Store.RecordBlob(ctx, wr.Hash, wr.Size, corestore.BlobPhysical{Encoding: enc, StoredBytes: wr.StoredSize, PackEligible: wr.PackEligible, Created: wr.Created}); err != nil {
 			return err
 		}
 		if wr.Hash != hash || wr.Size != size {
-			return store.ErrMailboxConflict
+			return corestore.ErrMailboxConflict
 		}
-		return s.Store.PutMailboxChunk(ctx, owner, id, store.MailboxChunk{Index: index, SHA256: hash, Size: size})
+		return s.Store.PutMailboxChunk(ctx, owner, id, productionstore.MailboxChunk{Index: index, SHA256: hash, Size: size})
 	})
 }
-func (s *Service) Seal(ctx context.Context, owner, id string) (store.MailboxContainer, error) {
-	var result store.MailboxContainer
+func (s *Service) Seal(ctx context.Context, owner, id string) (productionstore.MailboxContainer, error) {
+	var result productionstore.MailboxContainer
 	err := s.Blobs.WithMutation(ctx, func() error {
 		c, err := s.Store.MailboxContainer(ctx, owner, id)
 		if err != nil {
 			return err
 		}
-		if len(c.Chunks) != int((c.Size+store.MailboxChunkBytes-1)/store.MailboxChunkBytes) {
-			return store.ErrMailboxInvalid
+		if len(c.Chunks) != int((c.Size+productionstore.MailboxChunkBytes-1)/productionstore.MailboxChunkBytes) {
+			return productionstore.ErrMailboxInvalid
 		}
 		h := sha256.New()
 		var total int64
 		for i, ch := range c.Chunks {
-			if ch.Index != i || ch.Size != min(store.MailboxChunkBytes, c.Size-total) {
-				return store.ErrMailboxInvalid
+			if ch.Index != i || ch.Size != min(productionstore.MailboxChunkBytes, c.Size-total) {
+				return productionstore.ErrMailboxInvalid
 			}
 			r, size, err := s.Blobs.OpenStreamContext(ctx, ch.SHA256)
 			if err != nil {
 				return err
 			}
 			if size != ch.Size {
-				return errors.Join(store.ErrMailboxConflict, r.Close())
+				return errors.Join(corestore.ErrMailboxConflict, r.Close())
 			}
 			n, readErr := io.Copy(h, io.LimitReader(r, ch.Size+1))
 			if err = errors.Join(readErr, r.Close()); err != nil {
 				return err
 			}
 			if n != ch.Size {
-				return store.ErrMailboxConflict
+				return corestore.ErrMailboxConflict
 			}
 			total += n
 		}
@@ -102,19 +104,19 @@ func (s *Service) Seal(ctx context.Context, owner, id string) (store.MailboxCont
 type ChunkReaderAt struct {
 	ctx       context.Context
 	service   *Service
-	container store.MailboxContainer
+	container productionstore.MailboxContainer
 	mu        sync.Mutex
 	index     int
 	cache     []byte
 }
 
-func (s *Service) ReaderAt(ctx context.Context, c store.MailboxContainer) (*ChunkReaderAt, error) {
+func (s *Service) ReaderAt(ctx context.Context, c productionstore.MailboxContainer) (*ChunkReaderAt, error) {
 	authoritative, err := s.Store.MailboxContainer(ctx, c.Owner, c.ID)
 	if err != nil {
 		return nil, err
 	}
 	if authoritative.State != "sealed" || authoritative.SHA256 != c.SHA256 || authoritative.Size != c.Size || authoritative.ManifestSHA256 != c.ManifestSHA256 {
-		return nil, store.ErrMailboxConflict
+		return nil, corestore.ErrMailboxConflict
 	}
 	return &ChunkReaderAt{ctx: ctx, service: s, container: authoritative, index: -1}, nil
 }
@@ -122,7 +124,7 @@ func (r *ChunkReaderAt) ReadAt(p []byte, offset int64) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if offset < 0 {
-		return 0, store.ErrMailboxInvalid
+		return 0, productionstore.ErrMailboxInvalid
 	}
 	if len(p) == 0 {
 		return 0, nil
@@ -135,7 +137,7 @@ func (r *ChunkReaderAt) ReadAt(p []byte, offset int64) (int, error) {
 		if offset >= r.container.Size {
 			return written, io.EOF
 		}
-		index := int(offset / store.MailboxChunkBytes)
+		index := int(offset / productionstore.MailboxChunkBytes)
 		if index != r.index {
 			ch := r.container.Chunks[index]
 			r.cache = nil
@@ -145,23 +147,23 @@ func (r *ChunkReaderAt) ReadAt(p []byte, offset int64) (int, error) {
 				return written, err
 			}
 			if size != ch.Size {
-				return written, errors.Join(store.ErrMailboxConflict, source.Close())
+				return written, errors.Join(corestore.ErrMailboxConflict, source.Close())
 			}
 			b, readErr := io.ReadAll(io.LimitReader(source, ch.Size+1))
 			if err = errors.Join(readErr, source.Close()); err != nil {
 				return written, err
 			}
 			if int64(len(b)) != ch.Size {
-				return written, store.ErrMailboxConflict
+				return written, corestore.ErrMailboxConflict
 			}
 			sum := sha256.Sum256(b)
 			if hex.EncodeToString(sum[:]) != ch.SHA256 {
-				return written, store.ErrMailboxConflict
+				return written, corestore.ErrMailboxConflict
 			}
 			r.cache = b
 			r.index = index
 		}
-		n := copy(p, r.cache[offset%store.MailboxChunkBytes:])
+		n := copy(p, r.cache[offset%productionstore.MailboxChunkBytes:])
 		written += n
 		offset += int64(n)
 		p = p[n:]

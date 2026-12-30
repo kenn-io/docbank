@@ -9,8 +9,10 @@ import (
 
 	"go.kenn.io/docbank/document/pagerender"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pdfproduction"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func (s *Service) ReserveNumberedPDF(ctx context.Context, r NumberedReservationRequest,
@@ -28,7 +30,7 @@ func (s *Service) ReserveNumberedPDF(ctx context.Context, r NumberedReservationR
 		return result, err
 	}
 	ns, err := s.catalog.BatesNamespace(ctx, r.NamespaceID.String(), "", "", 0)
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, corestore.ErrNotFound) {
 		return result, ErrNumberedNamespaceNotFound
 	}
 	if err != nil {
@@ -46,7 +48,7 @@ func (s *Service) ReserveNumberedPDF(ctx context.Context, r NumberedReservationR
 	if err == nil {
 		return s.numberedReservation(ctx, recipe, prior)
 	}
-	if !errors.Is(err, store.ErrNotFound) {
+	if !errors.Is(err, corestore.ErrNotFound) {
 		return result, err
 	}
 	if review.Recipe != pdfproduction.QualifiedRecipe() {
@@ -74,7 +76,7 @@ func (s *Service) ReserveNumberedPDF(ctx context.Context, r NumberedReservationR
 		return result, err
 	}
 	request.SnapshotID, request.OperationID = snapshot.SnapshotID, uuid.New().String()
-	var allocation store.BatesAllocation
+	var allocation productionstore.BatesAllocation
 	err = s.gate.MutateContext(op.ctx, func() error {
 		var err error
 		allocation, err = s.catalog.ReserveSnapshotBatesRange(op.ctx, snapshot, request)
@@ -86,27 +88,27 @@ func (s *Service) ReserveNumberedPDF(ctx context.Context, r NumberedReservationR
 	return s.numberedReservation(op.ctx, recipe, allocation)
 }
 
-func (r NumberedRecipe) snapshot(id uuid.UUID) (store.SnapshotSealRequest, error) {
+func (r NumberedRecipe) snapshot(id uuid.UUID) (productionstore.SnapshotSealRequest, error) {
 	source := r.Selection.Source
 	occurrence, err := r.occurrence()
 	if err != nil {
-		return store.SnapshotSealRequest{}, err
+		return productionstore.SnapshotSealRequest{}, err
 	}
 	pages := make([]int, r.PageCount)
 	for i := range pages {
 		pages[i] = i + 1
 	}
-	return store.SnapshotSealRequest{SnapshotID: id.String(), Members: []store.CollectionSnapshotMember{{
+	return productionstore.SnapshotSealRequest{SnapshotID: id.String(), Members: []querystore.CollectionSnapshotMember{{
 		Ordinal: 1, OccurrenceID: occurrence, NodeID: r.Selection.NodeID, ContentVersionID: source.VersionID,
 		BlobSHA256: source.SHA256, Size: source.Size, FamilyID: occurrence, FamilyOrder: 1, DisplayName: "original.pdf",
 		FrozenFieldsJSON: "{}", DocumentKind: "other", SelectedSourcePages: pages, SelectedPDFSHA256: source.SHA256, SourcePageCount: r.PageCount,
-		Representations: []store.CollectionSnapshotRepresentation{{OccurrenceID: occurrence, Role: "native", Status: "available", TextAuthority: "none",
+		Representations: []querystore.CollectionSnapshotRepresentation{{OccurrenceID: occurrence, Role: "native", Status: "available", TextAuthority: "none",
 			ContentVersionID: source.VersionID, BlobSHA256: source.SHA256, MediaType: "application/pdf", Size: source.Size, VerifiedPageCount: r.PageCount}},
 	}}}, nil
 }
 
 func (s *Service) numberedReservation(ctx context.Context, recipe NumberedRecipe,
-	a store.BatesAllocation,
+	a productionstore.BatesAllocation,
 ) (NumberedReservation, error) {
 	allocation, pages, err := s.catalog.BatesPublicationPlan(ctx, a.AllocationID)
 	if err != nil {

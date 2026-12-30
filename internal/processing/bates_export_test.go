@@ -18,8 +18,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/packagetest"
 	"go.kenn.io/docbank/internal/pdfstamp"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/sqlite"
 	"go.kenn.io/kit/packstore"
@@ -44,7 +47,7 @@ func TestBatesExportPublishesSelectedPagesBeforeCommittingAllocation(t *testing.
 	batesPutPageDocument(t, dbPath, childNode.CurrentVersionID, written.Hash, written.Size, 8)
 	occurrence := strings.Repeat("a", 32)
 	childOccurrence := strings.Repeat("b", 32)
-	snapshot, err := catalog.SealCollectionSnapshot(ctx, store.SnapshotSealRequest{SnapshotID: uuid.NewString(), Members: []store.CollectionSnapshotMember{
+	snapshot, err := catalog.SealCollectionSnapshot(ctx, productionstore.SnapshotSealRequest{SnapshotID: uuid.NewString(), Members: []querystore.CollectionSnapshotMember{
 		{Ordinal: 1, OccurrenceID: occurrence, NodeID: node.ID, ContentVersionID: node.CurrentVersionID,
 			BlobSHA256: written.Hash, Size: written.Size, FamilyID: occurrence, FamilyOrder: 1,
 			DisplayName: node.Name, FrozenFieldsJSON: "{}", DocumentKind: "other",
@@ -60,9 +63,9 @@ func TestBatesExportPublishesSelectedPagesBeforeCommittingAllocation(t *testing.
 	recipe := batesExportRecipe(namespace, 41)
 	recipeSHA, err := recipe.SHA256()
 	require.NoError(t, err)
-	allocation, err := catalog.ReserveBatesRange(ctx, store.BatesPlanRequest{
+	allocation, err := catalog.ReserveBatesRange(ctx, productionstore.BatesPlanRequest{
 		OperationID: uuid.NewString(), NamespaceID: namespace.NamespaceID, SnapshotID: snapshot.SnapshotID,
-		RecipeSHA256: recipeSHA, StartAt: 41, Pages: []store.BatesPageInput{
+		RecipeSHA256: recipeSHA, StartAt: 41, Pages: []productionstore.BatesPageInput{
 			{OccurrenceID: occurrence, UnstampedSHA256: written.Hash, SourcePage: 3, VerifiedPageCount: 8},
 			{OccurrenceID: occurrence, UnstampedSHA256: written.Hash, SourcePage: 6, VerifiedPageCount: 8},
 			{OccurrenceID: childOccurrence, UnstampedSHA256: written.Hash, SourcePage: 8, VerifiedPageCount: 8},
@@ -74,7 +77,7 @@ func TestBatesExportPublishesSelectedPagesBeforeCommittingAllocation(t *testing.
 	require.NoError(t, err)
 	require.Equal(t, "verified", artifact.State)
 	require.Equal(t, 3, artifact.PageCount)
-	require.Equal(t, []store.BatesArtifactPage{
+	require.Equal(t, []productionstore.BatesArtifactPage{
 		{Ordinal: 1, OccurrenceID: occurrence, SourceBlobSHA256: written.Hash, SourcePage: 3, OutputPage: 1, Label: "OUR000041"},
 		{Ordinal: 2, OccurrenceID: occurrence, SourceBlobSHA256: written.Hash, SourcePage: 6, OutputPage: 2, Label: "OUR000042"},
 		{Ordinal: 3, OccurrenceID: childOccurrence, SourceBlobSHA256: written.Hash, SourcePage: 8, OutputPage: 3, Label: "OUR000043"},
@@ -110,9 +113,9 @@ func TestBatesExportPublishesSelectedPagesBeforeCommittingAllocation(t *testing.
 	secondRecipe := batesExportRecipe(namespace, 44)
 	secondRecipeSHA, err := secondRecipe.SHA256()
 	require.NoError(t, err)
-	secondAllocation, err := catalog.ReserveBatesRange(ctx, store.BatesPlanRequest{
+	secondAllocation, err := catalog.ReserveBatesRange(ctx, productionstore.BatesPlanRequest{
 		OperationID: uuid.NewString(), NamespaceID: namespace.NamespaceID, SnapshotID: snapshot.SnapshotID,
-		RecipeSHA256: secondRecipeSHA, StartAt: 44, Pages: []store.BatesPageInput{
+		RecipeSHA256: secondRecipeSHA, StartAt: 44, Pages: []productionstore.BatesPageInput{
 			{OccurrenceID: occurrence, UnstampedSHA256: written.Hash, SourcePage: 3, VerifiedPageCount: 8},
 			{OccurrenceID: occurrence, UnstampedSHA256: written.Hash, SourcePage: 6, VerifiedPageCount: 8},
 			{OccurrenceID: childOccurrence, UnstampedSHA256: written.Hash, SourcePage: 8, VerifiedPageCount: 8},
@@ -122,7 +125,7 @@ func TestBatesExportPublishesSelectedPagesBeforeCommittingAllocation(t *testing.
 	secondArtifact, err := PublishBatesExport(ctx, catalog, blobs, secondAllocation.AllocationID, secondRecipe)
 	require.NoError(t, err)
 
-	db, err := store.DefaultSQLiteDriver().Open(dbPath, sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
+	db, err := corestore.DefaultSQLiteDriver().Open(dbPath, sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `DROP TRIGGER bates_artifacts_immutable_update`)
 	require.NoError(t, err)
@@ -166,7 +169,7 @@ func TestBatesExportPublishesSelectedPagesBeforeCommittingAllocation(t *testing.
 func TestConcurrentBatesExportRetriesConvergeOnOneArtifact(t *testing.T) {
 	t.Parallel()
 	env := newBatesExportFixture(t)
-	var artifacts [2]store.BatesArtifact
+	var artifacts [2]productionstore.BatesArtifact
 	var errs [2]error
 	start := make(chan struct{})
 	var wait sync.WaitGroup
@@ -209,7 +212,7 @@ type batesExportFixtureValue struct {
 	recipe       pdfstamp.Recipe
 }
 
-func newBatesSourceFixture(t *testing.T, name string, source []byte, pageCount int, selected []int) (*store.Store, *blob.Store, store.BatesPlanRequest) {
+func newBatesSourceFixture(t *testing.T, name string, source []byte, pageCount int, selected []int) (*store.Store, *blob.Store, productionstore.BatesPlanRequest) {
 	t.Helper()
 	ctx := t.Context()
 	vault := t.TempDir()
@@ -223,16 +226,16 @@ func newBatesSourceFixture(t *testing.T, name string, source []byte, pageCount i
 		"application/pdf", processingBlobPhysical(t, written))
 	batesPutPageDocument(t, dbPath, node.CurrentVersionID, written.Hash, written.Size, pageCount)
 	occurrence := strings.Repeat("e", 32)
-	snapshot, err := catalog.SealCollectionSnapshot(ctx, store.SnapshotSealRequest{SnapshotID: uuid.NewString(), Members: []store.CollectionSnapshotMember{{
+	snapshot, err := catalog.SealCollectionSnapshot(ctx, productionstore.SnapshotSealRequest{SnapshotID: uuid.NewString(), Members: []querystore.CollectionSnapshotMember{{
 		Ordinal: 1, OccurrenceID: occurrence, NodeID: node.ID, ContentVersionID: node.CurrentVersionID,
 		BlobSHA256: written.Hash, Size: written.Size, FamilyID: occurrence, FamilyOrder: 1,
 		DisplayName: node.Name, FrozenFieldsJSON: "{}", DocumentKind: "other",
 		SelectedSourcePages: selected, SelectedPDFSHA256: written.Hash, SourcePageCount: pageCount,
 	}}})
 	require.NoError(t, err)
-	plan := store.BatesPlanRequest{SnapshotID: snapshot.SnapshotID}
+	plan := productionstore.BatesPlanRequest{SnapshotID: snapshot.SnapshotID}
 	for _, page := range selected {
-		plan.Pages = append(plan.Pages, store.BatesPageInput{OccurrenceID: occurrence, UnstampedSHA256: written.Hash, SourcePage: page, VerifiedPageCount: pageCount})
+		plan.Pages = append(plan.Pages, productionstore.BatesPageInput{OccurrenceID: occurrence, UnstampedSHA256: written.Hash, SourcePage: page, VerifiedPageCount: pageCount})
 	}
 	return catalog, blobs, plan
 }
@@ -271,7 +274,7 @@ func batesEightPagePDF(t *testing.T) []byte {
 
 func batesPutPageDocument(t *testing.T, dbPath, versionID, hash string, size int64, pages int) {
 	t.Helper()
-	db, err := store.DefaultSQLiteDriver().Open(dbPath, sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
+	db, err := corestore.DefaultSQLiteDriver().Open(dbPath, sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	source := document.PageSource{VersionID: versionID, SHA256: hash, Size: size}
@@ -292,7 +295,7 @@ func batesPutPageDocument(t *testing.T, dbPath, versionID, hash string, size int
 	}
 }
 
-func batesExportRecipe(namespace store.BatesNamespace, start int) pdfstamp.Recipe {
+func batesExportRecipe(namespace productionstore.BatesNamespace, start int) pdfstamp.Recipe {
 	return pdfstamp.Recipe{Contract: pdfstamp.RecipeContractV1, NamespaceID: namespace.NamespaceID,
 		Prefix: namespace.Prefix, Suffix: namespace.Suffix, Padding: namespace.Padding, StartAt: start,
 		Position: "bottom-right", MarginPoints: 24, FontName: "Helvetica", FontSizePoints: 9,
@@ -308,9 +311,9 @@ func TestBatesExportRejectsRestamp(t *testing.T) {
 
 	_, err := PublishBatesExport(t.Context(), env.catalog, env.blobs, env.allocationID, restamp)
 
-	require.ErrorIs(t, err, store.ErrInvalidBatesRequest)
+	require.ErrorIs(t, err, productionstore.ErrInvalidBatesRequest)
 	_, err = env.catalog.BatesArtifact(t.Context(), env.allocationID)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
@@ -318,7 +321,7 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 	env := newBatesExportFixture(t)
 	_, pages, err := env.catalog.BatesPublicationPlan(t.Context(), env.allocationID)
 	require.NoError(t, err)
-	inputs := []store.BatesPageInput{{OccurrenceID: pages[0].OccurrenceID, UnstampedSHA256: pages[0].SourceBlobSHA256,
+	inputs := []productionstore.BatesPageInput{{OccurrenceID: pages[0].OccurrenceID, UnstampedSHA256: pages[0].SourceBlobSHA256,
 		SourcePage: pages[0].SourcePage}}
 	_, err = inspectBatesSources(t.Context(), env.blobs, inputs)
 	require.NoError(t, err)
@@ -329,7 +332,7 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 		written := mustWriteBlob(t, env.blobs, bytes.NewReader(data))
 		mustFile(t, env.catalog, env.catalog.RootID(), fmt.Sprintf("source-%d.pdf", i),
 			written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-		inputs = append(inputs, store.BatesPageInput{UnstampedSHA256: written.Hash, SourcePage: 1})
+		inputs = append(inputs, productionstore.BatesPageInput{UnstampedSHA256: written.Hash, SourcePage: 1})
 	}
 	_, err = inspectBatesSources(t.Context(), env.blobs, inputs)
 	require.NoError(t, err)
@@ -342,7 +345,7 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 	written := mustWriteBlob(t, env.blobs, bytes.NewReader(source.Bytes()))
 	mustFile(t, env.catalog, env.catalog.RootID(), "annotated.pdf", written.Hash, written.Size,
 		"application/pdf", processingBlobPhysical(t, written))
-	inputs = append(inputs, store.BatesPageInput{UnstampedSHA256: written.Hash, SourcePage: 1})
+	inputs = append(inputs, productionstore.BatesPageInput{UnstampedSHA256: written.Hash, SourcePage: 1})
 
 	failed, err := inspectBatesSources(t.Context(), env.blobs, inputs)
 
@@ -352,7 +355,7 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 	require.ErrorContains(t, err, "flatten annotations")
 
 	// The missing blob fails on open while the annotated PDF needs a worker.
-	_, err = inspectBatesSources(t.Context(), env.blobs, []store.BatesPageInput{
+	_, err = inspectBatesSources(t.Context(), env.blobs, []productionstore.BatesPageInput{
 		{UnstampedSHA256: written.Hash, SourcePage: 1},
 		{UnstampedSHA256: strings.Repeat("0", 64), SourcePage: 1},
 	})
@@ -364,7 +367,7 @@ func TestCheckBatesSourcesPreservesInspectionFailure(t *testing.T) {
 	ctx := t.Context()
 	catalog, blobs, plan := newBatesSourceFixture(t, "invalid.pdf", []byte("invalid PDF"), 1, []int{1})
 	err := CheckBatesSources(ctx, blobs, catalog, plan)
-	require.ErrorIs(t, err, store.ErrBatesSourceUnstampable)
+	require.ErrorIs(t, err, productionstore.ErrBatesSourceUnstampable)
 	require.EqualError(t, err, `Cannot Bates-stamp "invalid.pdf": Docbank couldn't check this PDF. Try again; if it fails again, replace it with a freshly saved copy, keep the same filename, and import the package again under a new package name.`)
 }
 
@@ -385,7 +388,7 @@ func TestCheckBatesSourcesGivesUpOnStalledStorage(t *testing.T) {
 		defer func() { require.NoError(t, blobs.Close()) }()
 		start := time.Now()
 
-		_, err := inspectBatesSources(t.Context(), blobs, []store.BatesPageInput{{UnstampedSHA256: strings.Repeat("0", 64), SourcePage: 1}})
+		_, err := inspectBatesSources(t.Context(), blobs, []productionstore.BatesPageInput{{UnstampedSHA256: strings.Repeat("0", 64), SourcePage: 1}})
 
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.Equal(t, batesWorkerTimeout, time.Since(start))

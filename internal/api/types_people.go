@@ -1,6 +1,9 @@
 package api
 
-import "go.kenn.io/docbank/internal/store"
+import (
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+)
 
 type Person struct {
 	PersonID               string `json:"person_id" format:"uuid"`
@@ -132,25 +135,25 @@ type personSplitOutput struct {
 	Body PersonSplitReceipt
 }
 
-func fromStorePerson(value store.Person, reachedThrough string) Person {
+func fromStorePerson(value photostore.Person, reachedThrough string) Person {
 	return Person{PersonID: value.PersonID, DisplayName: value.DisplayName, Origin: value.Origin, State: value.State,
 		Revision: value.Revision, CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt, ReachedThroughPersonID: reachedThrough}
 }
 
-func fromStorePersonIdentity(value store.PersonIdentity) PersonIdentity {
+func fromStorePersonIdentity(value peoplestore.PersonIdentity) PersonIdentity {
 	return PersonIdentity{IdentityID: value.IdentityID, Kind: value.Kind, ValueDisplay: value.ValueDisplay,
 		ValueNormalized: value.ValueNormalized, ScopeKind: value.ScopeKind, ScopeValue: value.ScopeValue,
 		Normalization: value.Normalization, Origin: value.Origin, EvidenceKind: value.EvidenceKind,
 		EvidenceID: value.EvidenceID, Confidence: value.Confidence, RecordedAt: value.RecordedAt}
 }
 
-func fromStorePersonExternalIdentity(value store.PersonExternalIdentity) PersonExternalIdentity {
+func fromStorePersonExternalIdentity(value peoplestore.PersonExternalIdentity) PersonExternalIdentity {
 	return PersonExternalIdentity{System: value.System, ArchiveID: value.ArchiveID, UID: value.UID, UIDKind: value.UIDKind,
 		UIDState: value.UIDState, LastSeenRevision: value.LastSeenRevision, DisplayNameSnapshot: value.DisplayNameSnapshot,
 		LinkedAt: value.LinkedAt, UpdatedAt: value.UpdatedAt}
 }
 
-func fromStorePersonDetail(value store.PersonDetail) PersonDetail {
+func fromStorePersonDetail(value peoplestore.PersonDetail) PersonDetail {
 	out := PersonDetail{AssertionsNextCursor: value.AssertionsNextCursor, AssertionsTruncated: value.AssertionsTruncated, KeyFaceID: value.KeyFaceID, Assertions: make([]PhotoPersonAssertion, 0, len(value.Assertions)), Person: fromStorePerson(value.Person, value.ReachedThrough), Identities: make([]PersonIdentity, 0, len(value.Identities)), ExternalIdentities: make([]PersonExternalIdentity, 0, len(value.External))}
 	for _, a := range value.Assertions {
 		out.Assertions = append(out.Assertions, photoAssertion(a))
@@ -164,7 +167,7 @@ func fromStorePersonDetail(value store.PersonDetail) PersonDetail {
 	return out
 }
 
-func fromStorePersonMergeReceipt(value store.PersonMergeReceipt) PersonMergeReceipt {
+func fromStorePersonMergeReceipt(value peoplestore.PersonMergeReceipt) PersonMergeReceipt {
 	return PersonMergeReceipt{MergeID: value.MergeID, OperationID: value.OperationID, SurvivorPersonID: value.SurvivorPersonID,
 		AbsorbedPersonID: value.AbsorbedPersonID, AbsorbedDisplayName: value.AbsorbedDisplayName,
 		SurvivorRevisionBefore: value.SurvivorRevisionBefore, SurvivorRevisionAfter: value.SurvivorRevisionAfter,
@@ -174,7 +177,7 @@ func fromStorePersonMergeReceipt(value store.PersonMergeReceipt) PersonMergeRece
 			ExternalUIDs: len(value.Moved.ExternalUIDs), CustodianAssignments: len(value.Moved.AssignmentIDs)}}
 }
 
-func fromStorePersonSplitReceipt(value store.PersonSplitReceipt) PersonSplitReceipt {
+func fromStorePersonSplitReceipt(value peoplestore.PersonSplitReceipt) PersonSplitReceipt {
 	return PersonSplitReceipt{OperationID: value.OperationID, SourcePersonID: value.SourcePersonID, NewPersonID: value.NewPersonID, SourceRevisionAfter: value.SourceRevisionAfter,
 		MovedAssertionIDs: append([]string(nil), value.MovedAssertionIDs...), MovedIdentityIDs: append([]string{}, value.MovedIdentityIDs...), CreatedAt: value.CreatedAt}
 }

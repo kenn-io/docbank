@@ -14,6 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -47,14 +50,14 @@ func TestWatchRenameIncompleteInventoryKeepsAcceptedEvidence(t *testing.T) {
 	}
 	complete := mustScanWithHints(t, watcher, root, watchScanHints{Reconcile: true})
 	assert.False(t, complete)
-	fence, fenceErr := ing.Store.ResolveProcessingSourceFence(t.Context(), store.ProcessingSourceFenceRequest{Filters: &store.SearchOptions{SourcePresent: true}})
+	fence, fenceErr := ing.Store.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{Filters: &querystore.SearchOptions{SourcePresent: true}})
 	require.NoError(t, fenceErr)
 	require.Len(t, fence.ContentVersionIDs, 2, "incomplete scans cannot mark missing cursors")
 	assert.NotNil(t, watcher.observations["draft.md"].accepted)
 	cursors := mustPushCursors(t, ing.Store)
 	assert.Equal(t, "draft.md", cursors[0].Ref)
 	_, err := ing.Store.NodeByPath(t.Context(), "/archive/notes/final.md")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	require.NoError(t, os.Remove(filepath.Join(source, "unstable")))
 	require.NoError(t, os.Rename(filepath.Join(source, "detached"), filepath.Join(source, "unstable")))
 	require.NoError(t, watcher.scan(t.Context(), root))
@@ -80,7 +83,7 @@ func TestWatchRenameRecheckFailureDefersDestination(t *testing.T) {
 	require.NoError(t, watcher.scan(t.Context(), root))
 	assert.NotNil(t, watcher.observations["draft.md"].accepted)
 	_, err := ing.Store.NodeByPath(t.Context(), "/archive/notes/final.md")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	require.NoError(t, os.Remove(filepath.Join(source, "notes", "final.md")))
 	require.NoError(t, os.Rename(moved, filepath.Join(source, "notes", "final.md")))
 	require.NoError(t, watcher.scan(t.Context(), root))
@@ -141,7 +144,7 @@ func TestWatchRenameAdmissionRechecksIdentityAndOldPath(t *testing.T) {
 			}
 			assert.True(t, found, "accepted document must keep its original source reference")
 			_, err := ing.Store.NodeByPath(t.Context(), "/archive/notes/final.md")
-			require.ErrorIs(t, err, store.ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 		})
 	}
 }
@@ -197,7 +200,7 @@ func TestWatchRenameTrashedDocumentResumesAfterRestore(t *testing.T) {
 	require.NoError(t, scanWatcherAt(ctx, watcher, root, now))
 	mustNodeAt(t, ing.Store, "/archive/new.md")
 	_, err = ing.Store.NodeByPath(ctx, "/archive/renamed.md")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	restored, _, err := ing.Store.Restore(ctx, original.ID, trashed.Revision)
 	require.NoError(t, err)
@@ -340,7 +343,7 @@ func TestWatchIncompletePassHonorsDirtyHintAndKeepsSubscription(t *testing.T) {
 func TestWatchRenameOntoPushSource(t *testing.T) {
 	watcher, root, ing, _, _ := promptRenameFixture(t, runTestMutation)
 	sibling := mustNodeAt(t, ing.Store, "/archive/unstable/other.md")
-	push := store.PushSource{Name: "notes", Ref: "notes/final.md"}
+	push := photostore.PushSource{Name: "notes", Ref: "notes/final.md"}
 	_, _, err := ing.Store.AcceptPush(t.Context(), push, store.PushContent{
 		RunID: "32874149-2180-41fc-a926-49de41656b51", ParentPath: "/archive/notes", Name: "final.md",
 		Hash: sibling.BlobHash, Size: 5, MIMEType: "text/markdown",
@@ -375,7 +378,7 @@ func TestWatchRenameCollisionWithRollbackFailure(t *testing.T) {
 	rollback := errors.New("rollback failed")
 	watcher.mutate = func(_ context.Context, fn func() error) error {
 		err := fn()
-		if errors.Is(err, store.ErrExists) {
+		if errors.Is(err, corestore.ErrExists) {
 			return errors.Join(err, rollback)
 		}
 		return err
@@ -585,7 +588,7 @@ func TestWatchIncompletePassDefersOnlyPossibleRenames(t *testing.T) {
 	_, err := ing.Store.NodeByPath(t.Context(), "/archive/fresh.md")
 	require.NoError(t, err, "an unrelated new file imports during an incomplete pass")
 	_, err = ing.Store.NodeByPath(t.Context(), "/archive/notes/final.md")
-	require.ErrorIs(t, err, store.ErrNotFound, "a possible rename waits for a complete pass")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "a possible rename waits for a complete pass")
 
 	held = false
 	requireScanComplete(t, checkedScan(watcher.scanWithHints(t.Context(), root, watchScanHints{Reconcile: true})))
@@ -621,7 +624,7 @@ func TestWatchHeldNewFileDoesNotStallSiblings(t *testing.T) {
 	}
 	mustNodeAt(t, ing.Store, "/archive/report.txt")
 	_, err := ing.Store.NodeByPath(t.Context(), "/archive/held.pst")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestWatchIncompletePassRestartsSettlingForUnseenFiles(t *testing.T) {
@@ -655,7 +658,7 @@ func TestWatchIncompletePassRestartsSettlingForUnseenFiles(t *testing.T) {
 	// The settle window started before the folder left has expired.
 	scan(11 * time.Second)
 	_, err := ing.Store.NodeByPath(t.Context(), "/archive/pending/draft.md")
-	require.ErrorIs(t, err, store.ErrNotFound, "time unseen must not count toward settling")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "time unseen must not count toward settling")
 	scan(21 * time.Second)
 	mustNodeAt(t, ing.Store, "/archive/pending/draft.md")
 }

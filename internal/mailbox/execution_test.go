@@ -13,19 +13,19 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
-func queuedArchive(t *testing.T, f *Service, raw []byte, format string) store.MailboxJobRequest {
+func queuedArchive(t *testing.T, f *Service, raw []byte, format string) productionstore.MailboxJobRequest {
 	t.Helper()
 	ctx := t.Context()
-	c := store.MailboxContainerRequest{ID: "source", Owner: "one", SHA256: hashBytes(raw), Size: int64(len(raw)), Format: format}
+	c := productionstore.MailboxContainerRequest{ID: "source", Owner: "one", SHA256: hashBytes(raw), Size: int64(len(raw)), Format: format}
 	_, err := f.Store.BeginMailboxContainer(ctx, c)
 	require.NoError(t, err)
 	require.NoError(t, f.UploadChunk(ctx, c.Owner, c.ID, 0, c.SHA256, c.Size, bytes.NewReader(raw)))
 	_, err = f.Seal(ctx, c.Owner, c.ID)
 	require.NoError(t, err)
-	r := store.MailboxJobRequest{ID: "job", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: store.MailboxSettings{DestinationID: f.Store.RootID()}}
+	r := productionstore.MailboxJobRequest{ID: "job", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: productionstore.MailboxSettings{DestinationID: f.Store.RootID()}}
 	_, err = f.Store.BeginMailboxJob(ctx, c.Owner, r)
 	require.NoError(t, err)
 	return r

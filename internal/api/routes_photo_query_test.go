@@ -15,8 +15,11 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/kit/packstore"
@@ -144,7 +147,7 @@ func TestPhotoBrowsePageSizeLimits(t *testing.T) {
 func TestPhotoBrowseRouteContract(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
-	var qualityNode store.Node
+	var qualityNode corestore.Node
 	for _, name := range []string{"a.jpg", "b.jpg", "c.mp4"} {
 		mime := "image/jpeg"
 		if strings.HasSuffix(name, "mp4") {
@@ -173,9 +176,9 @@ func TestPhotoBrowseRouteContract(t *testing.T) {
 	}
 	asset, err := s.PhotoAssetForNode(t.Context(), qualityNode.ID)
 	require.NoError(t, err)
-	prepared, err := s.PreparePhotoAuthored(t.Context(), store.PhotoSetSelection{AssetIDs: []string{asset.ID}})
+	prepared, err := s.PreparePhotoAuthored(t.Context(), photostore.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.NoError(t, err)
-	_, err = s.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: apiEditTargets(prepared.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Rotation: new(90), Rating: new(4), Flag: new("pick")}})
+	_, err = s.EditPhotoAuthoredBatch(t.Context(), photostore.PhotoAuthoredBatch{Targets: apiEditTargets(prepared.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Rotation: new(90), Rating: new(4), Flag: new("pick")}})
 	require.NoError(t, err)
 	response, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: api.QueryPayload(`{"filters":{"kinds":["photo"]}}`), PageSize: 1})
 	page := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, response, body)
@@ -238,7 +241,7 @@ func TestPhotoBrowseRouteContract(t *testing.T) {
 	require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
 	require.Equal(t, "invalid_photo_cursor", decodeProblem(t, body).Code)
 	request := api.PhotoBrowseRequest{Query: api.QueryPayload(`{"filters":{"kinds":["photo"]},"sort":{"field":"name","direction":"asc"}}`)}
-	require.NoError(t, s.PublishPhotoQualitySignals(t.Context(), store.PhotoVisualPreviewTarget{VersionID: qualityNode.CurrentVersionID, SourceSHA256: qualityNode.BlobHash, Size: 10, MediaType: "image/jpeg"}, document.PhotoQualitySignals{Blur: 1}, ""))
+	require.NoError(t, s.PublishPhotoQualitySignals(t.Context(), photostore.PhotoVisualPreviewTarget{VersionID: qualityNode.CurrentVersionID, SourceSHA256: qualityNode.BlobHash, Size: 10, MediaType: "image/jpeg"}, document.PhotoQualitySignals{Blur: 1}, ""))
 	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, request)
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	require.NoError(t, json.Unmarshal([]byte(body), &page))
@@ -277,7 +280,7 @@ func TestPhotoBrowseRouteContract(t *testing.T) {
 	require.NoError(t, err)
 	_, inputs, err := s.PhotoQualityFaces(t.Context(), unmeasurable.CurrentVersionID)
 	require.NoError(t, err)
-	require.NoError(t, s.PublishPhotoQualityUnavailable(t.Context(), store.PhotoVisualPreviewTarget{VersionID: unmeasurable.CurrentVersionID, SourceSHA256: unmeasurable.BlobHash, Size: 10, MediaType: "image/jpeg"}, inputs, document.PhotoFaceReport{FaceID: face.FaceID, Prominence: .25}))
+	require.NoError(t, s.PublishPhotoQualityUnavailable(t.Context(), photostore.PhotoVisualPreviewTarget{VersionID: unmeasurable.CurrentVersionID, SourceSHA256: unmeasurable.BlobHash, Size: 10, MediaType: "image/jpeg"}, inputs, document.PhotoFaceReport{FaceID: face.FaceID, Prominence: .25}))
 	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, request)
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	require.NoError(t, json.Unmarshal([]byte(body), &page))
@@ -458,7 +461,7 @@ func TestPhotoBrowserSessionRevocation(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, response.StatusCode, body)
 }
 
-func publishTestPhotoPreview(t *testing.T, s *testStore, node store.Node) (store.VisualPreviewGeneration, []byte, string) {
+func publishTestPhotoPreview(t *testing.T, s *testStore, node corestore.Node) (processingstore.VisualPreviewGeneration, []byte, string) {
 	t.Helper()
 	var buffer bytes.Buffer
 	require.NoError(t, jpeg.Encode(&buffer, image.NewRGBA(image.Rect(0, 0, 4, 3)), nil))
@@ -471,7 +474,7 @@ func publishTestPhotoPreview(t *testing.T, s *testStore, node store.Node) (store
 	require.NoError(t, err)
 	canonical, _, err := document.MarshalVisualPreviewV1(document.VisualPreviewV1{ContractVersion: document.VisualPreviewContractV1, SourceSHA256: node.BlobHash, Recipe: recipe, State: document.VisualPreviewReady, Output: &document.VisualPreviewOutputV1{BlobSHA256: receipt.Hash, Size: receipt.Size, MediaType: "image/jpeg", Width: 4, Height: 3}})
 	require.NoError(t, err)
-	generation, err := s.PublishVisualPreviewGeneration(t.Context(), node.CurrentVersionID, canonical, &store.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize, Created: receipt.Created, PackEligible: receipt.PackEligible})
+	generation, err := s.PublishVisualPreviewGeneration(t.Context(), node.CurrentVersionID, canonical, &corestore.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize, Created: receipt.Created, PackEligible: receipt.PackEligible})
 	require.NoError(t, err)
 	return generation, data, receipt.Hash
 }
@@ -653,7 +656,7 @@ func TestPhotoBrowseRowsCarryFileModifiedTime(t *testing.T) {
 	require.Equal(t, new("2024-03-05T10:00:00Z"), compact.MapItems[0].FileModifiedTime)
 }
 
-func pairedSourcePhotoPreviewFixture(t *testing.T) (*httptest.Server, *testStore, store.Node, store.PhotoAsset) {
+func pairedSourcePhotoPreviewFixture(t *testing.T) (*httptest.Server, *testStore, corestore.Node, photostore.PhotoAsset) {
 	t.Helper()
 	ctx := t.Context()
 	ts, s := newTestServer(t, nil)
@@ -670,9 +673,9 @@ func pairedSourcePhotoPreviewFixture(t *testing.T) (*httptest.Server, *testStore
 	require.NoError(t, err)
 	singleton, err := s.PhotoAssetForNode(ctx, source.ID)
 	require.NoError(t, err)
-	_, err = s.DetachPhotoFile(ctx, singleton.ID, singleton.Revision, singleton.Files[0].ID, store.PhotoDetachOptions{})
+	_, err = s.DetachPhotoFile(ctx, singleton.ID, singleton.Revision, singleton.Files[0].ID, photostore.PhotoDetachOptions{})
 	require.NoError(t, err)
-	asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, source.ID, store.PhotoRoleRAW, nil)
+	asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, source.ID, photostore.PhotoRoleRAW, nil)
 	require.NoError(t, err)
 	var displayFile string
 	for _, file := range asset.Files {
@@ -784,7 +787,7 @@ func TestLookupPhotoFlags(t *testing.T) {
 				return
 			}
 			result := decodeReply[api.PhotoFlagsResponse](t, http.StatusOK, response, body)
-			require.Equal(t, []store.PhotoFlagRow{{AssetID: liveID, Flag: ""}}, result.Items)
+			require.Equal(t, []photostore.PhotoFlagRow{{AssetID: liveID, Flag: ""}}, result.Items)
 		})
 	}
 }
@@ -850,7 +853,7 @@ func photoImageHTTPProfilesFixture(t *testing.T, providers map[string]document.E
 	spaces, err := catalog.ListVectorIndexSpaces(t.Context())
 	require.NoError(t, err)
 	// The fixture calls Rebuild directly; IdleDelay only paces Run, which never starts here.
-	indexer, err := processing.NewIndexWorker(processing.IndexWorkerConfig{Catalog: catalog.Store, Owner: "syntax-images", BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Minute, Mutate: api.NewOperationGate().MutateContext, ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+	indexer, err := processing.NewIndexWorker(processing.IndexWorkerConfig{Catalog: catalog.Store, Owner: "syntax-images", BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Minute, Mutate: api.NewOperationGate().MutateContext, ReadVectorSet: func(ctx context.Context, member processingstore.VectorIndexMember) ([]byte, error) {
 		reader, err := catalog.Blobs.OpenContext(ctx, member.PayloadBlobHash)
 		if err != nil {
 			return nil, err

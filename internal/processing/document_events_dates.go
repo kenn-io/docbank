@@ -10,8 +10,8 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/emailmime"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
 )
 
 var (
@@ -289,7 +289,7 @@ func rfc3339Event(value string) (document.DocumentEventV1, error) {
 	event, err := metadataTimestampEvent(stamp)
 	if err != nil {
 		// Retained authority accepts RFC3339 dates outside the index's civil range.
-		return document.DocumentEventV1{}, errors.Join(store.ErrDocumentEventEvidenceUnavailable, err)
+		return document.DocumentEventV1{}, errors.Join(peoplestore.ErrDocumentEventEvidenceUnavailable, err)
 	}
 	return event, nil
 }

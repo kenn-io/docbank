@@ -9,8 +9,8 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 )
 
 const nodeIDSelectorPrefix = "id:"
@@ -51,7 +51,7 @@ func (s nodeSelector) resolve(ctx context.Context, c *daemonconn.Connection) (ap
 	}
 	if n.TrashedAt != "" {
 		return api.Node{}, withHint(
-			fmt.Errorf("resolving %q: node is trashed: %w", s.raw, store.ErrNotFound),
+			fmt.Errorf("resolving %q: node is trashed: %w", s.raw, corestore.ErrNotFound),
 			`list restorable nodes with "docbank trash list"`)
 	}
 	return n, nil
@@ -71,7 +71,7 @@ func (s nodeSelector) resolveIncludingTrash(
 	}
 	if err != nil {
 		err = fmt.Errorf("resolving %q: %w", s.raw, err)
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, corestore.ErrNotFound) {
 			hint := `list paths with "docbank document tree" or find by name with "docbank search <name>"`
 			if s.isID() {
 				hint = missingNodeIDHint

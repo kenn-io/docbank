@@ -29,9 +29,9 @@
         <span class="message">{toast.message}</span>
         {#if toast.action}
           {@const action = toast.action}
-          <Button size="sm" surface="soft" onclick={() => void act(toast.id, action.run)}
-            >{action.label}</Button
-          >
+          <Button size="sm" surface="soft" onclick={() => void act(toast.id, action.run)}>
+            {action.label}
+          </Button>
         {/if}
         <IconButton size="sm" ariaLabel="Dismiss" onclick={() => dismissToast(toast.id)}>
           <XIcon size="14" aria-hidden="true" />

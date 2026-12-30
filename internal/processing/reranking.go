@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -27,7 +28,7 @@ func (authorizer *rerankingAuthorizer) AuthorizeReranking(
 		operation.InputClass != retrieval.ProviderInputQueryAndExcerpt {
 		return nil, errors.New("reranking authorization is unavailable")
 	}
-	request := store.ProviderOperationAuthorizationRequest{
+	request := processingstore.ProviderOperationAuthorizationRequest{
 		Principal:             authorizer.principal,
 		Scope:                 authorizer.scope,
 		ProfileFingerprint:    authorizer.profileFingerprint,
