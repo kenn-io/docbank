@@ -246,6 +246,10 @@ var backendSuites = []storetest.BackendSuite{
 			t.Helper()
 			checkImportMediaInputArtifactRejectsChangedImmutableAuthority(t, storetest.NewPostgresQueryStore)
 		}},
+		{Name: "RecordingTrashTakesItsText", SQLite: func(t *testing.T) { t.Helper(); checkRecordingTrashTakesItsText(t, storetest.New) }, Postgres: func(t *testing.T) {
+			t.Helper()
+			checkRecordingTrashTakesItsText(t, storetest.NewPostgresQueryStore)
+		}},
 		{Name: "SuppliedInputSelectorsFilterKind", SQLite: func(t *testing.T) { t.Helper(); checkSuppliedInputSelectorsFilterKind(t, storetest.New) }, Postgres: func(t *testing.T) {
 			t.Helper()
 			checkSuppliedInputSelectorsFilterKind(t, storetest.NewPostgresQueryStore)

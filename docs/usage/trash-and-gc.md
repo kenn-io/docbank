@@ -57,6 +57,18 @@ directory trashed *before* its parent keeps its own trash entry. Restoring the
 parent leaves separately trashed items in trash unless photo-group recovery
 includes them.
 
+Trashing a recording also trashes the transcripts and captions you imported for
+it, so its words leave folders and search. Restoring the recording brings them
+back, except any you trashed yourself beforehand. A file that another live
+recording uses stays until you trash that recording too, and a file you have
+edited stays because it is now your own document. The same files go to the trash
+when you revoke the recording's last occurrence with
+`docbank media occurrences revoke`. In a vault with audited history, files
+outside the recording's audited folder stay where they are.
+
+Transcripts of recordings that were trashed with version 0.22.0 or earlier are
+still in the vault. Restore such a recording and trash it again to move them.
+
 In Photos, **Trash rejected photos** in the **⋯** menu moves a reviewed batch
 of fully rejected photos and their sidecars to recoverable trash. **Move to
 trash** and `docbank photos assets trash <asset-id>` move all asset members

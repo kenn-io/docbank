@@ -2483,6 +2483,8 @@ call by its operation ID, which helps recover after a lost reply.
 
 You cannot permanently delete a retained recording. `document remove` moves it to
 the trash, and [`trash empty` keeps it there](usage/trash-and-gc.md#what-emptying-trash-keeps).
+Its imported transcripts and captions
+[go to the trash with it](usage/trash-and-gc.md#stage-1-trash-document-remove-document-restore-trash-list).
 
 `media submit` accepts bounded WAV, MP3, and M4A files. It verifies the
 declared size and SHA-256 computed by the CLI, retains the original bytes, and

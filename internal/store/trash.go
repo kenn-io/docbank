@@ -51,7 +51,7 @@ func (s *Store) Trash(ctx context.Context, id, ifRev int64) (corestore.Node, str
 		if origPath, err = corestore.PathOf(ctx, tx, id); err != nil {
 			return err
 		}
-		if err := s.TrashNodeTx(ctx, tx, n, corestore.NowRFC3339()); err != nil {
+		if err := s.TrashNodeTx(ctx, tx, n, corestore.NowRFC3339(), false); err != nil {
 			return err
 		}
 		trashed, err = corestore.NodeByIDTx(ctx, tx, id)
@@ -104,7 +104,7 @@ func (s *Store) TrashPathRevision(
 		if origPath, err = corestore.PathOf(ctx, tx, n.ID); err != nil {
 			return err
 		}
-		if err := s.TrashNodeTx(ctx, tx, n, corestore.NowRFC3339()); err != nil {
+		if err := s.TrashNodeTx(ctx, tx, n, corestore.NowRFC3339(), false); err != nil {
 			return err
 		}
 		trashed, err = corestore.NodeByIDTx(ctx, tx, n.ID)
@@ -114,12 +114,6 @@ func (s *Store) TrashPathRevision(
 		return corestore.Node{}, "", err
 	}
 	return trashed, origPath, nil
-}
-
-// TrashNodeTx trashes a live node n (pre-checked by the caller) and its live
-// subtree within the caller's transaction.
-func (s *Store) TrashNodeTx(ctx context.Context, tx *sql.Tx, n corestore.Node, now string) error {
-	return s.TrashSubtreeTx(ctx, tx, n, now, false)
 }
 
 // Restore returns a trash root or photo member to its original location (or the tree root if

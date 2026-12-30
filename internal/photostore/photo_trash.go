@@ -60,7 +60,7 @@ func (s *Photos) trashPhotoAssetTx(
 		if audited {
 			_, _, err = s.TrashAuditedTx(ctx, tx, n, n.Revision, true)
 		} else {
-			err = s.TrashSubtreeTx(ctx, tx, n, now, true)
+			err = s.TrashNodeTx(ctx, tx, n, now, true)
 		}
 		if err != nil {
 			err = fmt.Errorf("photo %s, file %q: %w", asset.ID, n.Name, err)
@@ -170,7 +170,29 @@ func photoTrashGroupTx(ctx context.Context, tx *sql.Tx, root corestore.Node) (ph
 	return group, nil
 }
 
+// restoreRootTx restores one trash root and the imported text that was trashed
+// with the recordings in it.
 func restoreRootTx(ctx context.Context, s *Photos, tx *sql.Tx, node corestore.Node, active bool) (corestore.Node, error) {
+	if node.TrashedAt == nil {
+		return corestore.Node{}, fmt.Errorf("node %d: %w", node.ID, corestore.ErrNotTrashed)
+	}
+	texts, err := trashedRecordingTextTx(ctx, tx, *node.TrashedAt)
+	if err != nil {
+		return corestore.Node{}, err
+	}
+	restored, err := restoreSubtreeTx(ctx, s, tx, node, active)
+	if err != nil {
+		return corestore.Node{}, err
+	}
+	for _, text := range texts {
+		if _, err := restoreSubtreeTx(ctx, s, tx, text, active); err != nil {
+			return corestore.Node{}, fmt.Errorf("restoring recording text %q: %w", text.Name, err)
+		}
+	}
+	return restored, nil
+}
+
+func restoreSubtreeTx(ctx context.Context, s *Photos, tx *sql.Tx, node corestore.Node, active bool) (corestore.Node, error) {
 	if active {
 		return s.restoreAuditedTx(ctx, tx, node, node.Revision)
 	}
