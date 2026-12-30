@@ -40,6 +40,9 @@ import * as snapshots from "./snapshots.js";
 import { HiddenAccess } from "./hiddenAccess.svelte.js";
 import { PhotoPreviewCache } from "./photoPreviewCache.js";
 
+// These stubs answer every request, which would show the notice and its Dismiss button.
+vi.mock("./PromoNotice.svelte", () => ({ default: () => {} }));
+
 const savedImportCheckpoints = vi.hoisted(
   () => new Map<string, import("./photoImportStorage.js").PhotoImportCheckpoint>(),
 );
