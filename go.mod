@@ -2,6 +2,10 @@ module go.kenn.io/docbank
 
 go 1.27.5
 
+// Keep the v1.14.55 foreign key fix without slowing bulk writes.
+// Remove it when https://github.com/mattn/go-sqlite3/pull/1520 ships.
+replace github.com/mattn/go-sqlite3 => github.com/rodboev/go-sqlite3 v1.14.56-0.20261230102239-06725bbe2d81
+
 require (
 	charm.land/bubbles/v2 v2.2.1
 	charm.land/bubbletea/v2 v2.1.1

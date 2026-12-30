@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-22
+last_edited: 2026-12-30
 title: Embed in Go
 description: Run Docbank vaults inside a Go application with SQLite or PostgreSQL metadata.
 ---
@@ -1558,6 +1558,12 @@ CGO adapter explicitly. Docbank selects the adapter when opening the vault, and 
 transaction operations run directly on that driver's `database/sql` pool.
 Standalone backup and restore paths use the same adapter boundary rather than
 silently switching SQLite implementations.
+
+If you use the CGO adapter, copy the `github.com/mattn/go-sqlite3` `replace`
+line from Docbank's `go.mod` into your own. The line overrides every go-sqlite3
+version your build requires, including newer ones. Without it, you get stock
+v1.14.55, whose writes are slow with foreign keys on. Remove it once a
+go-sqlite3 release includes https://github.com/mattn/go-sqlite3/pull/1520.
 
 Docbank's adapters register their own `database/sql` drivers. Connection hooks
 your application registers with `modernc.org/sqlite`, such as with its
