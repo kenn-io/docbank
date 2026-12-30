@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/term"
 )
 
 // isolate hides the host's opt-out, CI marker and installed applications. It
@@ -112,6 +113,10 @@ func TestIsTerminalLooksThroughWriterWrappers(t *testing.T) {
 		t.Skip("no pseudo-terminal on this system")
 	}
 	t.Cleanup(func() { _ = tty.Close() })
+	// On macOS this end of a pseudo-terminal is not a terminal itself.
+	if !term.IsTerminal(int(tty.Fd())) {
+		t.Skip("/dev/ptmx is not a terminal on this system")
+	}
 	assert.True(t, isTerminal(wrappedFile{tty}))
 	assert.False(t, isTerminal(&bytes.Buffer{}))
 }
