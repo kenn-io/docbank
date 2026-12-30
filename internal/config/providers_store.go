@@ -2,6 +2,8 @@ package config
 
 import (
 	"bytes"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -32,6 +34,33 @@ type HostedProvider struct {
 	MountPrefix   string   `toml:"mount_prefix" json:"mount_prefix"`
 	BrowserOrigin string   `toml:"browser_origin" json:"browser_origin"`
 	Helper        []string `toml:"helper" json:"helper"`
+	// Certificate is PEM text of the certificates Docbank accepts from Origin,
+	// in place of the ones the operating system trusts. Empty uses the system's.
+	Certificate string `toml:"certificate,omitempty" json:"certificate,omitempty"`
+	// Label is what the web application calls the service. Empty uses its name.
+	Label string `toml:"label,omitempty" json:"label,omitempty"`
+}
+
+// TrustedCertificates returns the only certificates Docbank accepts from the
+// provider's origin, or nil when it accepts the ones the system trusts.
+func (p HostedProvider) TrustedCertificates() (*x509.CertPool, error) {
+	if p.Certificate == "" {
+		return nil, nil //nolint:nilnil // A nil pool is how crypto/tls names the system's.
+	}
+	pool := x509.NewCertPool()
+	for rest := []byte(p.Certificate); len(bytes.TrimSpace(rest)) > 0; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil || block.Type != "CERTIFICATE" {
+			return nil, errors.New("certificate must hold only PEM certificates")
+		}
+		certificate, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("certificate: %w", err)
+		}
+		pool.AddCert(certificate)
+	}
+	return pool, nil
 }
 
 // HostedProvidersFile is the saved configuration. InstallationID identifies this Docbank
@@ -141,6 +170,14 @@ func ValidateHostedProvider(name string, p HostedProvider) error {
 	}
 	if err := provider.ValidateOrigin(p.BrowserOrigin); err != nil {
 		return fmt.Errorf("browser %w", err)
+	}
+	if _, err := p.TrustedCertificates(); err != nil {
+		return err
+	}
+	if p.Label != "" {
+		if err := provider.ValidateLabel(p.Label); err != nil {
+			return err
+		}
 	}
 	return provider.ValidateHelper(p.Helper)
 }

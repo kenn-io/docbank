@@ -496,10 +496,7 @@
 >
   <div class="tool-body">
     {#if hosted}
-      <p class="hosted-upload-note">
-        Uploading to <strong>{hosted.name}</strong> may ask you to approve upload access at
-        <strong>{hosted.provider}</strong>, which refreshes this computer's approval for this vault.
-      </p>
+      <p class="hosted-upload-note"><strong>{hosted.name}</strong> on {hosted.service}</p>
     {/if}
     {#if hostedPause}
       <div class="hosted-upload-pause" role="alert">

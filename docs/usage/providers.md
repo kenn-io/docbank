@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-02
+last_edited: 2026-12-28
 title: Hosted vault providers
 description: Connect Docbank to a service that hosts vaults for you, and see which vaults you can open.
 ---
@@ -66,7 +66,13 @@ Opening the switcher asks each configured provider's helper for your vaults on
 demand. Docbank runs no provider helpers at startup. Each provider section
 includes a refresh button to reload its vault list. Selecting a hosted vault
 navigates to `/vaults/<provider>/<vault ID>`, under `base_path` when
-configured. Choosing **This computer** returns to your local vault.
+configured. Choosing **This computer** returns to your local vault. The vault
+switcher shows each provider's `label` (or `name`) as the heading of its
+vaults, with its host, such as `vaults.example.org`, below it. The host also
+appears beside the folder path and under the open vault's name. When a
+provider's `origin` is on this computer (`127.0.0.1`, `[::1]`, or `localhost`),
+the switcher shows no host, and the `label` (or `name`) appears beside the
+folder path and under the open vault's name instead.
 
 If the provider requires approval for this computer, Docbank shows an approval
 screen with an **Open approval page** link and a **Check approval** button.
@@ -216,12 +222,51 @@ service's setup command normally sends it.
   path. `mount_prefix` is the absolute path where the service serves vaults.
 - `helper` is the helper's absolute path followed by its arguments. Docbank
   runs it directly, without a shell.
+- `certificate` (optional) is PEM text with one or more certificates, for a
+  service whose certificate this computer does not trust, such as one that runs
+  on this computer or on a private network. Write line breaks in JSON as `\n`.
+  The text may hold only certificates; Docbank refuses a document that also
+  holds a private key.
+- `label` (optional) is what the web application calls the service, such as
+  `Studio documents`. Without it, the web application uses `name`. Commands
+  always use `name`. The text is at most 1024 bytes, without control characters
+  or leading or trailing spaces. `docbank provider list --json` includes
+  `label` for a connection that has one.
+
+When `certificate` is set, Docbank accepts only that certificate (or one signed
+by it) from the connection's `origin`, instead of the certificates the operating
+system trusts. The certificate must still name the address in `origin` and must
+not be expired. If another program answers at that address with a different
+certificate, Docbank sends it nothing: no credential and no document. The
+request fails with `vault_unreachable`. Other connections are not affected. The
+field applies only to `origin`; your browser opens the approval page at
+`browser_origin` and decides for itself whether to trust that page's
+certificate. `docbank provider list --json` includes `certificate` for a
+connection that has one. Older Docbank releases refuse a `providers.toml` that
+has a `certificate` or `label`, and no provider connection works in them until
+those fields are removed.
 
 Docbank asks the helper for your vaults before it saves anything. When the
 helper refuses or fails, the saved connections stay as they were. If another
 setup replaces this installation's ID while the helper answers, Docbank saves
 nothing and asks you to run the setup again. Configuring a name again replaces
 that connection and keeps the others.
+
+## Remove a connection
+
+Not in the latest release yet
+
+```sh
+docbank provider remove work
+```
+
+`provider remove` deletes the saved connection, so Docbank stops listing and
+opening that provider's vaults. Other connections and this installation's ID
+stay. The service keeps the vaults, their documents, and this computer's
+approval; to end the approval, revoke it at the service.
+
+The command prints `Removed provider work`. An unknown name is a usage error
+(exit code 2) that lists the saved names.
 
 ## Where connections are saved
 

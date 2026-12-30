@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-22
+last_edited: 2026-12-28
 title: CLI reference
 description: Every docbank command, with its flags, output formats, and error behavior.
 ---
@@ -2057,14 +2057,23 @@ docbank provider vaults <name> [--json]
 docbank provider access <name> <vault> [--actions read|upload|read,upload] [--wait <duration>] [--json]
 ```
 
+Not in the latest release yet
+
+```
+docbank provider remove <name>
+```
+
 Connect Docbank to a service that hosts vaults for you and check which vaults
 this computer can open. Connections are saved in `providers.toml` inside your
 user configuration directory, or in `$DOCBANK_CONFIG_HOME` when set.
 
 `configure` reads one JSON connection document from stdin, checks that the
 helper answers for the connection, and saves it without disturbing other
-providers or this installation's ID. `list` shows saved connections, and
-`vaults` asks the named provider's helper which vaults you can open.
+providers or this installation's ID. The document's optional `certificate`
+holds the PEM certificates Docbank accepts from `origin` in place of the ones
+the operating system trusts. `list` shows saved connections, and `vaults` asks
+the named provider's helper which vaults you can open. `remove` deletes one
+saved connection and leaves the service's vaults and approval as they are.
 
 `access` asks the provider's helper to open one vault by ID or exact name,
 renews the credential once, and ends the open without printing the credential.
