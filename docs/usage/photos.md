@@ -18,6 +18,8 @@ Each asset can hold up to 256 files across four roles: `raw`, `image`, `video`, 
 
 Open photo views update automatically whenever another tab, the CLI, an import, or a background worker changes your library. Your selection, scroll position, and metadata draft stay in place. If a photo becomes unavailable, it drops its cached image and shows that it is no longer available. If a photo changes while you have a draft open for it, Docbank refuses **Apply** until you choose **Reload metadata**.
 
+While Docbank is importing or processing photos, changes can take 10 seconds or more to appear, longer in a library that's slow to load.
+
 The daemon accepts up to 128 simultaneous photo event streams. When all slots are full, additional streams retry automatically and wait up to 30 seconds between attempts. In browsers that support Web Locks, tabs share a single stream per origin.
 
 ## Add photos in the web app
