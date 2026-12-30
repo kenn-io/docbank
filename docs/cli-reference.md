@@ -73,7 +73,11 @@ tree in your shell, regenerate installed completion scripts with
 ## Vault selection and execution
 
 Vault commands use `~/.docbank` unless `DOCBANK_HOME` selects another location.
-See [Configuration](configuration.md). Virtual paths are absolute, separated by
+See [Configuration](configuration.md). `document list`, `document tree`,
+`document stat`, `document cat`, `document get`, and `search` can also read a
+hosted vault with `--provider` and `--vault`; see
+[Read a hosted vault from the command line](usage/providers.md#read-a-hosted-vault-from-the-command-line).
+Virtual paths are absolute, separated by
 `/`, and case-sensitive. Errors go to stderr and return a nonzero exit code.
 Parsing errors, such as unknown commands or flags, wrong argument counts, or
 missing required flags, include usage or a help command. An unknown child of a
@@ -692,6 +696,12 @@ errors also fail the command. Matching never writes lifecycle fields.
 docbank document stat <path-or-id> [--json]
 ```
 
+Not in the latest release yet
+
+```
+docbank document stat <path-or-id> --provider <name> [--vault <name-or-id>] [--json]
+```
+
 Inspect one document or directory. Human output shows its stable `id:N`
 selector, live or trashed state, quoted live path and name, kind, revision, and
 timestamps. For files, it also shows the current immutable version ID, SHA-256
@@ -961,6 +971,12 @@ returns the complete directory node.
 docbank document list [path-or-id] [--json]
 ```
 
+Not in the latest release yet
+
+```
+docbank document list [path-or-id] --provider <name> [--vault <name-or-id>] [--json]
+```
+
 List a virtual directory, defaulting to `/`. Columns are `SELECTOR`, `KIND`
 for `dir` or `file`, `SIZE` in bytes with 0 for directories, `MODIFIED` in UTC
 RFC 3339 at second precision, and `NAME`. The command fails with
@@ -974,6 +990,12 @@ JSON preserves full-precision timestamps.
 
 ```
 docbank document tree [path-or-id] [-L <depth>] [--max-entries <count>] [--all] [--json]
+```
+
+Not in the latest release yet
+
+```
+docbank document tree [path-or-id] --provider <name> [--vault <name-or-id>] [-L <depth>] [--max-entries <count>] [--all] [--json]
 ```
 
 Print the subtree rooted at the path or stable node selector, defaulting to `/`,
@@ -1001,6 +1023,12 @@ returned at that boundary.
 docbank document cat <path-or-id>
 ```
 
+Not in the latest release yet
+
+```
+docbank document cat <path-or-id> --provider <name> [--vault <name-or-id>]
+```
+
 Stream the file's stored bytes to stdout. If the target is a directory, the
 command fails with `not a file`.
 
@@ -1008,6 +1036,12 @@ command fails with `not a file`.
 
 ```text
 docbank document get <path-or-id> <local-file> [--overwrite] [--progress auto|bar|plain] [--json]
+```
+
+Not in the latest release yet
+
+```
+docbank document get <path-or-id> <local-file> --provider <name> [--vault <name-or-id>] [--overwrite] [--progress auto|bar|plain] [--json]
 ```
 
 Download one current document version to a local file. Docbank writes into an
@@ -1462,6 +1496,12 @@ photos, while output reports the selected node's path.
 
 ```
 docbank search [<query>...] [--tag <name-or-id>] [--mime-type <type/subtype>] [--under <path-or-id>] [--modified-since <timestamp>] [--modified-before <timestamp>] [--source-present] [--pdf-filter <expression>] [--fuzzy] [--limit <n>] [--agent | --json]
+```
+
+Not in the latest release yet
+
+```
+docbank search [<query>...] --provider <name> [--vault <name-or-id>] [--mime-type <type/subtype>] [--under <path-or-id>] [--modified-since <timestamp>] [--modified-before <timestamp>] [--source-present] [--pdf-filter <expression>] [--fuzzy] [--limit <n>] [--agent | --json]
 ```
 
 A filter given a blank value, such as `--tag ""`, is refused. This also applies

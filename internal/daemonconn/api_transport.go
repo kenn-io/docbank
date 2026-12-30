@@ -31,14 +31,29 @@ const (
 	maxHostedAPIErrorBytes    = 16 << 10
 )
 
-// HostedAPI uses the same generated operations against one hosted vault, which
-// the daemon serves below /hosted/<provider>/<vault ID> with its own credential.
-func (c *Connection) HostedAPI(provider string, vault uuid.UUID) (*apiclient.Client, error) {
+// HostedVault returns a connection whose vault requests go to one hosted vault,
+// which the daemon serves below /hosted/<provider>/<vault ID> with its own
+// credential. The hosting service answers only the requests it supports.
+func (c *Connection) HostedVault(provider string, vault uuid.UUID) (*Connection, error) {
 	prefix, err := hostedPrefix(provider, vault)
 	if err != nil {
 		return nil, err
 	}
-	return apiclient.NewClient(apiTransport{connection: c, prefix: prefix}), nil
+	hosted := *c
+	hosted.prefix = prefix
+	return &hosted, nil
+}
+
+// Hosted reports whether c reads a hosted vault instead of this computer's.
+func (c *Connection) Hosted() bool { return c.prefix != "" }
+
+// HostedAPI is the generated client of HostedVault.
+func (c *Connection) HostedAPI(provider string, vault uuid.UUID) (*apiclient.Client, error) {
+	hosted, err := c.HostedVault(provider, vault)
+	if err != nil {
+		return nil, err
+	}
+	return hosted.API(), nil
 }
 
 func hostedPrefix(provider string, vault uuid.UUID) (string, error) {
@@ -69,13 +84,11 @@ type apiTransport struct {
 	connection *Connection
 	response   **http.Response
 	errorLimit int64
-	// prefix addresses a hosted vault below the daemon's base URL.
-	prefix string
 }
 
 func (t apiTransport) OwnsResponseBody() bool { return t.response != nil }
 
-func (t apiTransport) GetBaseURL() string { return t.connection.base + t.prefix }
+func (t apiTransport) GetBaseURL() string { return t.connection.base + t.connection.prefix }
 
 type bodylessOptions struct{ runtime.RequestOptions }
 
@@ -133,7 +146,7 @@ func (t apiTransport) ExecuteRequest(ctx context.Context, req *http.Request, ope
 		defer func() { _ = resp.Body.Close() }()
 		limit := t.errorLimit
 		if limit == 0 {
-			if t.prefix != "" {
+			if t.connection.Hosted() {
 				limit = maxHostedAPIErrorBytes
 			} else {
 				limit = maxErrorResponseBytes
@@ -150,7 +163,7 @@ func (t apiTransport) ExecuteRequest(ctx context.Context, req *http.Request, ope
 	if notModified {
 		return result, nil
 	}
-	if t.prefix != "" {
+	if t.connection.Hosted() {
 		result.Content, err = io.ReadAll(io.LimitReader(resp.Body, maxHostedAPIResponseBytes+1))
 		if err == nil && int64(len(result.Content)) > maxHostedAPIResponseBytes {
 			return nil, &responseDecodeError{err: fmt.Errorf("hosted vault response exceeds %d bytes", maxHostedAPIResponseBytes)}

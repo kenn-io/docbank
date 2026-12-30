@@ -59,6 +59,9 @@ type Connection struct {
 	base string
 	key  string
 	hc   *http.Client
+	// prefix addresses one hosted vault below the daemon's base URL. It is
+	// empty for the vault on this computer.
+	prefix string
 
 	// pinned is set only on ownership-proven connections. A transfer
 	// connection repeats the proof against this record.
@@ -780,13 +783,11 @@ func (c *Connection) VersionContentRange(ctx context.Context, id string, start, 
 func (c *Connection) HostedVersionContentRange(
 	ctx context.Context, providerName string, vault uuid.UUID, id string, start, end int64,
 ) (*ContentStream, error) {
-	prefix, err := hostedPrefix(providerName, vault)
+	hosted, err := c.HostedVault(providerName, vault)
 	if err != nil {
 		return nil, err
 	}
-	return versionContentRange(ctx, func(response **http.Response) *apiclient.Client {
-		return apiclient.NewClient(apiTransport{connection: c, response: response, prefix: prefix})
-	}, maxHostedAPIErrorBytes, id, start, end)
+	return versionContentRange(ctx, hosted.apiWithResponse, maxHostedAPIErrorBytes, id, start, end)
 }
 
 func versionContentRange(

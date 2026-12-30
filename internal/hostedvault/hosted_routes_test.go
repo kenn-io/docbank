@@ -34,6 +34,7 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/hostedvault"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/store"
@@ -403,6 +404,42 @@ func (f *hostedBrowserFixture) dialHostedUpload(baseURL, token string, cookies [
 	require.NoError(f.t, wsjson.Read(f.t.Context(), conn, &auth))
 	require.Equal(f.t, "authenticated", auth["type"])
 	return conn
+}
+
+// The command line reads a hosted vault through a connection to it. The same
+// reads through the daemon's own connection stay with the vault on this computer.
+func TestHostedVaultConnectionReadsThatVault(t *testing.T) {
+	t.Parallel()
+	f := newHostedBrowserFixture(t, nil)
+	file := f.addHostedFile("/cases/terms.txt", "Every invoice is paid within thirty days.\n", "text/plain")
+	local := daemonconn.New(f.apiTS.URL, f.apiKey)
+	hosted, err := local.HostedVault("work", f.vaultID)
+	require.NoError(t, err)
+	assert.True(t, hosted.Hosted())
+	assert.False(t, local.Hosted())
+
+	kids, err := hosted.Children(t.Context(), *file.ParentID)
+	require.NoError(t, err)
+	require.Len(t, kids, 1)
+	assert.Equal(t, "terms.txt", kids[0].Name)
+	found, err := hosted.Search(t.Context(), "terms", 10)
+	require.NoError(t, err)
+	require.Len(t, found.Hits, 1)
+	assert.Equal(t, "/cases/terms.txt", found.Hits[0].Path)
+	content, err := hosted.VersionContent(t.Context(), kids[0].CurrentVersionID)
+	require.NoError(t, err)
+	var text strings.Builder
+	_, err = content.CopyVerified(&text)
+	require.NoError(t, err)
+	require.NoError(t, content.Close())
+	assert.Equal(t, "Every invoice is paid within thirty days.\n", text.String())
+
+	none, err := local.Search(t.Context(), "terms", 10)
+	require.NoError(t, err)
+	assert.Empty(t, none.Hits)
+	// The service answers only the requests it supports.
+	_, err = hosted.NodeTags(t.Context(), kids[0].ID, 10, 0)
+	require.ErrorContains(t, err, "404")
 }
 
 func TestHostedBrowserAdmissionMatrix(t *testing.T) {

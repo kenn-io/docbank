@@ -118,6 +118,39 @@ server or container cannot open hosted vaults, and the daemon refuses those
 requests with `hosted_browser_disabled`. See [Use a hosted vault](#use-a-hosted-vault)
 for the complete list of daemon refusal codes.
 
+## Read a hosted vault from the command line
+
+Not in the latest release yet
+
+```sh
+docbank search invoice --provider work --vault "Studio documents"
+docbank document get /inbox/invoice.pdf ./invoice.pdf --provider work --vault "Studio documents"
+```
+
+Add `--provider <name>` and `--vault <name-or-id>` to read a hosted vault
+instead of the vault on this computer. Six commands accept them:
+`docbank document list`, `docbank document tree`, `docbank document stat`,
+`docbank document cat`, `docbank document get`, and `docbank search`.
+Commands that change a vault, such as `docbank document add`, still use only
+the vault on this computer.
+
+- `--provider` is a name from `docbank provider list`.
+- `--vault` is the vault's exact name or its ID from
+  `docbank provider vaults <name>`. You can leave `--vault` out when the
+  provider hosts one vault; when it hosts several, the error lists them.
+  Passing `--vault` without `--provider` is a usage error.
+- A path or `id:N` belongs to the vault it came from, so pass the same
+  `--provider` and `--vault` to later commands.
+- When the provider needs your approval, the command fails and its hint gives
+  the page where you approve. Approve there, then run the command again. With
+  `--json`, the hint is in `error.hint`.
+
+A hosted search looks at names and text. It refuses `--tag`, `--mode`,
+`--profile`, `--binding`, `--source-version`, `--explain`, `--rerank`,
+`--similar-to`, `--version`, and `--as-of`, which need the vault on this
+computer. Other filters work. A hosted search that finds nothing is not added
+to this computer's private miss log.
+
 ## Use a hosted vault
 
 The running Docbank daemon serves a hosted vault on its own API at

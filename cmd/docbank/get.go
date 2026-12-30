@@ -32,6 +32,8 @@ type getReceipt struct {
 	Output    string `json:"output"`
 }
 
+var getVault vaultFlags
+
 var getCmd = &cobra.Command{
 	Example: `  docbank document get id:12 ./invoice.pdf
   docbank document get /cases/acme/invoice.pdf ./invoice.pdf --overwrite --json`,
@@ -64,7 +66,7 @@ func runGet(cmd *cobra.Command, rawSelector, rawOutput string) (retErr error) {
 			return err
 		}
 	}
-	c, err := daemonconn.Ensure(cmd.Context())
+	c, err := getVault.connect(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -267,5 +269,6 @@ func init() {
 		"print JSON to stdout (progress suppressed)")
 	getCmd.Flags().StringVar(&getProgress, "progress", "auto",
 		"progress output mode: auto, bar, or plain (suppressed by --json)")
+	getVault.register(getCmd)
 	registerGroupedCommand(documentCmd, getCmd, "get")
 }
