@@ -338,16 +338,19 @@
       size="sm"
       disabled={pending}
       label="New highlight list"
-      onclick={() => fresh("highlight_set")}><PlusIcon size="14" aria-hidden="true" /></Button
+      onclick={() => fresh("highlight_set")}
     >
+      <PlusIcon size="14" aria-hidden="true" />
+    </Button>
     <IconButton
       size="sm"
       ariaLabel="Refresh searches"
       title="Refresh"
       disabled={pending || loading}
       onclick={() => void refreshDefinitionViews(session).catch(() => {})}
-      ><RefreshCwIcon size="14" aria-hidden="true" /></IconButton
     >
+      <RefreshCwIcon size="14" aria-hidden="true" />
+    </IconButton>
   {/snippet}
   <div class="tool-body">
     {#if failure}<p class="tool-error" role="alert">{failure}</p>{/if}
@@ -362,9 +365,9 @@
         <h3>Delete {deleting.name}?</h3>
         <div class="tool-actions">
           <Button disabled={pending} onclick={cancelDelete}>Cancel</Button>
-          <Button tone="danger" surface="solid" disabled={pending} onclick={() => void remove()}
-            >Confirm deletion</Button
-          >
+          <Button tone="danger" surface="solid" disabled={pending} onclick={() => void remove()}>
+            Confirm deletion
+          </Button>
         </div>
       </section>
     {:else}
@@ -410,9 +413,9 @@
                     maxlength="131072"
                     spellcheck="false"></textarea>
                   <div class="tool-actions tool-actions--start">
-                    <Button size="sm" disabled={pending} onclick={keepDraft}
-                      >Keep query draft</Button
-                    >
+                    <Button size="sm" disabled={pending} onclick={keepDraft}>
+                      Keep query draft
+                    </Button>
                   </div>
                 </div>
               </Disclosure>
@@ -433,17 +436,19 @@
                       disabled={pending}
                       block
                     />
-                    <span
-                      >{#if terms.length > 1}<IconButton
+                    <span>
+                      {#if terms.length > 1}<IconButton
                           size="sm"
                           ariaLabel={`Remove term ${index + 1}`}
                           title="Remove term"
                           disabled={pending}
                           onclick={() => {
                             terms = terms.filter((_, i) => i !== index);
-                          }}><XIcon size="14" aria-hidden="true" /></IconButton
-                        >{/if}</span
-                    >
+                          }}
+                        >
+                          <XIcon size="14" aria-hidden="true" />
+                        </IconButton>{/if}
+                    </span>
                   </div>
                 {/each}
                 <div class="tool-actions tool-actions--start">
@@ -453,8 +458,10 @@
                     label="Add term"
                     onclick={() => {
                       terms = [...terms, { text: "", color: "#ffcc00" }];
-                    }}><PlusIcon size="14" aria-hidden="true" /></Button
+                    }}
                   >
+                    <PlusIcon size="14" aria-hidden="true" />
+                  </Button>
                 </div>
               </div>
             {/if}
@@ -472,21 +479,27 @@
                 onclick={() => {
                   definitionDrafts.discard(editorKey);
                   editorOpen = false;
-                }}>Discard</Button
-              >{/if}
+                }}
+              >
+                Discard
+              </Button>{/if}
             <Button disabled={pending} onclick={() => (editorOpen = false)}>Cancel</Button>
             <Button
               tone={selected ? "neutral" : "info"}
               surface={selected ? "outline" : "solid"}
               disabled={pending || receiptFailed || !name}
-              onclick={() => void save(true)}>Save as new</Button
+              onclick={() => void save(true)}
             >
+              Save as new
+            </Button>
             {#if selected}<Button
                 tone="info"
                 surface="solid"
                 disabled={pending || receiptFailed || !name}
-                onclick={() => void save(false)}>Save changes</Button
-              >{/if}
+                onclick={() => void save(false)}
+              >
+                Save changes
+              </Button>{/if}
           </div>
         </section>{/if}
 
@@ -498,11 +511,11 @@
               <li>
                 <div class="tool-row-main">
                   <strong>{item.name}</strong>
-                  {#if item.description || item.kind === "highlight_set"}<span
-                      >{[item.kind === "highlight_set" ? "Highlight list" : "", item.description]
+                  {#if item.description || item.kind === "highlight_set"}<span>
+                      {[item.kind === "highlight_set" ? "Highlight list" : "", item.description]
                         .filter(Boolean)
-                        .join(" · ")}</span
-                    >{/if}
+                        .join(" · ")}
+                    </span>{/if}
                 </div>
                 <div class="tool-row-actions">
                   {#if item.kind === "query" && onopenquery}<Button
@@ -510,15 +523,18 @@
                       disabled={pending}
                       ariaLabel={`Run ${item.name}`}
                       onclick={() => item.kind === "query" && onopenquery?.(item.payload)}
-                      >Run</Button
-                    >{/if}
+                    >
+                      Run
+                    </Button>{/if}
                   <IconButton
                     size="sm"
                     disabled={pending}
                     onclick={() => edit(item)}
                     title="Rename"
-                    ariaLabel={`Rename ${item.name}`}><PencilIcon size="14" /></IconButton
+                    ariaLabel={`Rename ${item.name}`}
                   >
+                    <PencilIcon size="14" />
+                  </IconButton>
                   <IconButton
                     size="sm"
                     disabled={pending}
@@ -528,8 +544,10 @@
                       notice = "";
                     }}
                     title="Delete"
-                    ariaLabel={`Delete ${item.name}`}><Trash2Icon size="14" /></IconButton
+                    ariaLabel={`Delete ${item.name}`}
                   >
+                    <Trash2Icon size="14" />
+                  </IconButton>
                 </div>
               </li>
             {/each}
@@ -542,13 +560,17 @@
             <Button
               size="sm"
               disabled={pending || loading || offset === 0}
-              onclick={() => void refresh(Math.max(0, offset - 100))}>Previous</Button
+              onclick={() => void refresh(Math.max(0, offset - 100))}
             >
+              Previous
+            </Button>
             <Button
               size="sm"
               disabled={pending || loading || offset + 100 >= total}
-              onclick={() => void refresh(offset + 100)}>Next</Button
+              onclick={() => void refresh(offset + 100)}
             >
+              Next
+            </Button>
           </div>{/if}
       </section>
     {/if}

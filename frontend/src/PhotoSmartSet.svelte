@@ -213,39 +213,42 @@
     <PhotoSearchStatus status={frozen.snapshot} total={frozen.run.total} />
     <div class="frozen-summary" role="status">
       <strong>Frozen results</strong>
-      <span
-        >{frozen.run.total.toLocaleString()}
+      <span>
+        {frozen.run.total.toLocaleString()}
         {frozen.run.total === 1 ? "photo" : "photos"} · Expires {new Date(
           frozen.run.expires_at,
-        ).toLocaleTimeString()}</span
-      >
+        ).toLocaleTimeString()}
+      </span>
     </div>
-    <Button size="sm" disabled={busy || photos.blocking} onclick={() => void freeze()}
-      >{busy ? "Freezing…" : "Freeze again"}</Button
-    >
-    <Button size="sm" tone="info" disabled={busy || albums.busy} onclick={() => open("album")}
-      >Save as album</Button
-    >
-    <Button size="sm" disabled={busy || albums.busy} onclick={() => photos.clearFrozen()}
-      >Discard</Button
-    >
+    <Button size="sm" disabled={busy || photos.blocking} onclick={() => void freeze()}>
+      {busy ? "Freezing…" : "Freeze again"}
+    </Button>
+    <Button size="sm" tone="info" disabled={busy || albums.busy} onclick={() => open("album")}>
+      Save as album
+    </Button>
+    <Button size="sm" disabled={busy || albums.busy} onclick={() => photos.clearFrozen()}>
+      Discard
+    </Button>
   {:else if photos.frozenExpired && !dialog}
     <span role="alert">Frozen results expired.</span>
-    {#if saved}<Button size="sm" disabled={busy || photos.blocking} onclick={() => void freeze()}
-        >Refresh results</Button
-      >{/if}
+    {#if saved}<Button size="sm" disabled={busy || photos.blocking} onclick={() => void freeze()}>
+        Refresh results
+      </Button>{/if}
   {:else if saved}
     <span class="smart-set-summary">
       <strong class="smart-set-name">{saved.name}</strong>
       <span class="smart-set-kind">Smart set</span>
     </span>
-    <Button size="sm" disabled={busy || photos.blocking} onclick={() => void freeze()}
-      >{busy ? "Freezing…" : "Freeze results"}</Button
-    >
+    <Button size="sm" disabled={busy || photos.blocking} onclick={() => void freeze()}>
+      {busy ? "Freezing…" : "Freeze results"}
+    </Button>
   {:else}
-    {#if photos.smartSet}<span class="smart-set-name" title={`Changes from ${photos.smartSet.name}`}
-        >Changes from {photos.smartSet.name}</span
-      >{/if}
+    {#if photos.smartSet}<span
+        class="smart-set-name"
+        title={`Changes from ${photos.smartSet.name}`}
+      >
+        Changes from {photos.smartSet.name}
+      </span>{/if}
     <Button
       size="sm"
       tone="info"
@@ -253,8 +256,10 @@
       onclick={() => {
         error = "";
         open("smart");
-      }}>{photos.smartSet ? "Save as new search" : "Save search"}</Button
+      }}
     >
+      {photos.smartSet ? "Save as new search" : "Save search"}
+    </Button>
   {/if}
   {#if error && !dialog}<p class="smart-error" role="alert">{error}</p>{/if}
 </div>
@@ -283,8 +288,9 @@
       {#if dialog === "album" && !frozen}<Button
           disabled={busy || !saved}
           onclick={() => void freeze()}
-          >{photos.frozenExpired ? "Refresh results" : "Freeze again"}</Button
-        >{/if}
+        >
+          {photos.frozenExpired ? "Refresh results" : "Freeze again"}
+        </Button>{/if}
       {#if dialog === "album"}<PhotoAlbumPending
           {albums}
           onnavigate={(path) => {
@@ -297,8 +303,10 @@
           type="submit"
           disabled={busy ||
             !name.trim() ||
-            (dialog === "album" && (!frozen || albums.busy || !!albums.unconfirmed))}>Save</Button
+            (dialog === "album" && (!frozen || albums.busy || !!albums.unconfirmed))}
         >
+          Save
+        </Button>
       </div>
     </form>
   </Modal>
