@@ -29,7 +29,7 @@ func TestEmbeddingExecutableSpacesSecondQueryCancellation(t *testing.T) {
 	ready := make(chan struct{})
 	close(ready)
 	called := false
-	reader := store.New(&corestore.Core{DB: sql.OpenDB(storetest.PhotoSearchBeginConnector{Db: s.DB, Start: func() {}, Release: ready, Query: func(query string) {
+	reader := store.New(&corestore.Core{DB: sql.OpenDB(storetest.PhotoSearchBeginConnector{Db: s.DB, Start: func() {}, Release: ready, Query: func(_ context.Context, query string) {
 		if strings.Contains(query, "FROM embedding_vector_spaces") {
 			called = true
 			cancel()

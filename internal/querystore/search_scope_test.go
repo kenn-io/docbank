@@ -1,6 +1,7 @@
 package querystore_test
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json/v2"
 	"strconv"
@@ -180,7 +181,7 @@ func TestFencedLexicalSearchPlansAvoidAttachmentFenceLoop(t *testing.T) {
 					readDB := s.DB
 					release := make(chan struct{})
 					close(release)
-					s.DB = sql.OpenDB(storetest.PhotoSearchBeginConnector{Db: readDB, Start: func() {}, Release: release, Query: func(query string) {
+					s.DB = sql.OpenDB(storetest.PhotoSearchBeginConnector{Db: readDB, Start: func() {}, Release: release, Query: func(_ context.Context, query string) {
 						if strings.Contains(query, "WITH name_matches AS") || strings.Contains(query, "content_fts MATCH") || strings.Contains(query, "rendition_lexical_fts MATCH") {
 							queries = append(queries, query)
 						}
@@ -298,7 +299,7 @@ func scopedSearchQueryPlans(t *testing.T, s *store.Store, scopeID int64, generat
 		readDB := s.DB
 		release := make(chan struct{})
 		close(release)
-		s.DB = sql.OpenDB(storetest.PhotoSearchBeginConnector{Db: readDB, Start: func() {}, Release: release, Query: func(query string) {
+		s.DB = sql.OpenDB(storetest.PhotoSearchBeginConnector{Db: readDB, Start: func() {}, Release: release, Query: func(_ context.Context, query string) {
 			if strings.Contains(query, "WITH name_matches AS") || strings.Contains(query, "content_fts MATCH") || strings.Contains(query, "rendition_lexical_fts MATCH") {
 				queries = append(queries, query)
 			}

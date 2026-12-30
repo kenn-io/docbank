@@ -2,6 +2,7 @@ package processingstore_test
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -674,7 +675,7 @@ func countVectorSourceCaptures(t *testing.T, s *store.Store) *atomic.Int64 {
 	release := make(chan struct{})
 	close(release)
 	readDB := s.DB
-	s.DB = sql.OpenDB(storetest.PhotoSearchBeginConnector{Db: readDB, Start: func() {}, Release: release, Query: func(query string) {
+	s.DB = sql.OpenDB(storetest.PhotoSearchBeginConnector{Db: readDB, Start: func() {}, Release: release, Query: func(_ context.Context, query string) {
 		if strings.Contains(query, "JOIN embedding_vector_sets") {
 			captures.Add(1)
 		}
