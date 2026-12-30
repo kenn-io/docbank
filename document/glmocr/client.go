@@ -151,7 +151,7 @@ func (c *Client) Process(ctx context.Context, source ocr.Source) (ocr.Result, er
 		}
 		return ocr.Result{}, errors.New("GLM-OCR client is nil")
 	}
-	content, err := readSource(ctx, source, c.policy.values.MaxDocumentBytes, acceptedMediaTypes)
+	content, err := readSource(ctx, source, c.policy.values.MaxDocumentBytes)
 	if err != nil {
 		return ocr.Result{}, err
 	}
@@ -210,7 +210,7 @@ func (t transport) process(ctx context.Context, endpoint string, payload []byte,
 	}
 }
 
-func readSource(ctx context.Context, source ocr.Source, maxBytes int64, accepted map[string]string) (_ []byte, err error) {
+func readSource(ctx context.Context, source ocr.Source, maxBytes int64) (_ []byte, err error) {
 	if source.Content == nil {
 		return nil, &ocr.ProviderError{Kind: ocr.ErrorInvalidInput, Cause: errors.New("OCR source content is required")}
 	}
@@ -226,7 +226,7 @@ func readSource(ctx context.Context, source ocr.Source, maxBytes int64, accepted
 	if source.Size > maxBytes {
 		return nil, &ocr.ProviderError{Kind: ocr.ErrorInvalidInput, Cause: errors.New("GLM-OCR source exceeds policy byte limit")}
 	}
-	if _, ok := accepted[source.MediaType]; !ok {
+	if _, ok := acceptedMediaTypes[source.MediaType]; !ok {
 		return nil, &ocr.ProviderError{Kind: ocr.ErrorInvalidInput, Cause: fmt.Errorf("GLM-OCR media type %q is unsupported", source.MediaType)}
 	}
 	if err := ctx.Err(); err != nil {

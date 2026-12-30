@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestTUIPackageViewsReplaceNextPageAndRefreshFirst(t *testing.T) {
@@ -37,8 +37,8 @@ func TestTUIPackageViewsReplaceNextPageAndRefreshFirst(t *testing.T) {
 					Items: []api.PackageMember{{Ordinal: 251, DisplayName: "second-item"}}}}
 			case "labels":
 				first = packageLabelLoadedMsg{label: "EXT000001", page: api.PackageLabelCandidatePage{
-					Items: []store.PackageLabelRow{{Label: "EXT000001", LabelSet: "first-item"}}, NextCursor: "next-label"}}
-				backend.packageLabels = api.PackageLabelCandidatePage{Items: []store.PackageLabelRow{{Label: "EXT000001", LabelSet: "second-item"}}}
+					Items: []productionstore.PackageLabelRow{{Label: "EXT000001", LabelSet: "first-item"}}, NextCursor: "next-label"}}
+				backend.packageLabels = api.PackageLabelCandidatePage{Items: []productionstore.PackageLabelRow{{Label: "EXT000001", LabelSet: "second-item"}}}
 			}
 			model, _ = updateModel(t, model, first)
 			model, cmd := updateModel(t, model, key('n'))
@@ -82,7 +82,7 @@ func TestTUIPackageViewsReplaceNextPageAndRefreshFirst(t *testing.T) {
 					page: api.PackageMemberPage{Items: []api.PackageMember{{DisplayName: "stale-item"}}}}
 			case "labels":
 				stale = packageLabelLoadedMsg{requestID: model.packagesRequestID - 1, label: "EXT000001",
-					page: api.PackageLabelCandidatePage{Items: []store.PackageLabelRow{{LabelSet: "stale-item"}}}}
+					page: api.PackageLabelCandidatePage{Items: []productionstore.PackageLabelRow{{LabelSet: "stale-item"}}}}
 			}
 			model, _ = updateModel(t, model, stale)
 			assert.Contains(t, model.View().Content, "first-item")
@@ -95,9 +95,9 @@ func TestTUIPackageLabelsScrollWithoutChangingSelectedPackage(t *testing.T) {
 	model := newTestModel(t, newFakeBackend())
 	model.width, model.height, model.packagesOpen = 120, 20, true
 	model.packages = []api.PackageSummary{{PackageName: "selected"}, {PackageName: "other"}}
-	var matches []store.PackageLabelRow
+	var matches []productionstore.PackageLabelRow
 	for i := range 30 {
-		matches = append(matches, store.PackageLabelRow{Label: "EXT000001", LabelSet: fmt.Sprintf("set-%03d", i+1)})
+		matches = append(matches, productionstore.PackageLabelRow{Label: "EXT000001", LabelSet: fmt.Sprintf("set-%03d", i+1)})
 	}
 	model, _ = updateModel(t, model, packageLabelLoadedMsg{label: "EXT000001", page: api.PackageLabelCandidatePage{Items: matches, NextCursor: "more"}})
 	assert.Contains(t, model.View().Content, "set-001")
@@ -115,7 +115,7 @@ func TestTUIPackageLabelsScrollWithoutChangingSelectedPackage(t *testing.T) {
 
 func TestTUIPackageLabelReplyCannotReopenClosedLookup(t *testing.T) {
 	backend := newFakeBackend()
-	backend.packageLabels = api.PackageLabelCandidatePage{Items: []store.PackageLabelRow{{Label: "EXT000001"}}, NextCursor: "more"}
+	backend.packageLabels = api.PackageLabelCandidatePage{Items: []productionstore.PackageLabelRow{{Label: "EXT000001"}}, NextCursor: "more"}
 	model := newTestModel(t, backend)
 	model.packagesOpen = true
 	model.packages = []api.PackageSummary{{PackageID: "11111111-1111-4111-8111-111111111111"}}
@@ -134,7 +134,7 @@ func TestTUIPackageLabelReplyCannotReopenClosedLookup(t *testing.T) {
 
 func TestTUIPackagesLabelLookupStaysScopedToSelectedPackage(t *testing.T) {
 	backend := newFakeBackend()
-	backend.packageLabels = api.PackageLabelCandidatePage{Items: []store.PackageLabelRow{{
+	backend.packageLabels = api.PackageLabelCandidatePage{Items: []productionstore.PackageLabelRow{{
 		PackageID: "11111111-1111-4111-8111-111111111111", Label: "EXT000001",
 		LabelSet: "received", Provenance: "received", PageState: "unknown",
 	}}}
@@ -168,7 +168,7 @@ func TestTUIPackageLabelMatchKeepsPageOnScreen(t *testing.T) {
 	require.NoError(t, err)
 	model.width, model.height, model.packagesOpen = 80, 24, true
 	model.packageLabel = "ACME000002"
-	model.packageLabelMatches = []store.PackageLabelRow{{Label: "ACME000002",
+	model.packageLabelMatches = []productionstore.PackageLabelRow{{Label: "ACME000002",
 		LabelSet: "11111111-1111-4111-8111-111111111111", Provenance: "assigned", PageState: "verified", PageNumber: 2}}
 
 	assert.Regexp(t, `"11111111-1111-\S*… +assigned +2 *\n`, ansi.Strip(model.renderPackages(4)))
@@ -243,7 +243,7 @@ func TestTUIPackageViewsEscapeDisplayText(t *testing.T) {
 					Ordinal: 1, DisplayName: hostile, DocumentKind: "file"}}
 			case "label", "label set":
 				model.packageLabel = "EXT000001"
-				model.packageLabelMatches = []store.PackageLabelRow{{Label: "EXT000001", LabelSet: "received", Provenance: "received"}}
+				model.packageLabelMatches = []productionstore.PackageLabelRow{{Label: "EXT000001", LabelSet: "received", Provenance: "received"}}
 				if field == "label" {
 					model.packageLabelMatches[0].Label = hostile
 				} else {
@@ -281,7 +281,7 @@ func TestTUIPackageTablesLineUpWideNames(t *testing.T) {
 	assert.Equal(t, column(view, "image"), column(view, "email"))
 
 	model.packageMembersOpen, model.packageLabel = false, "EXT"
-	model.packageLabelMatches = []store.PackageLabelRow{
+	model.packageLabelMatches = []productionstore.PackageLabelRow{
 		{Label: "請求書", LabelSet: "証拠", Provenance: "alpha"},
 		{Label: "EXT", LabelSet: "set", Provenance: "bravo"},
 	}

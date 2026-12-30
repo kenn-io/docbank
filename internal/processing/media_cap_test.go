@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document/media/mediatest"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // capCloudRejectedURLs keep the generic URL identity because their scheme,
@@ -83,7 +83,7 @@ func TestCapCloudAcquireRetainsUnsupportedReference(t *testing.T) {
 	changed := request
 	changed.Acquire = false
 	_, err := service.SubmitRemoteRecording(t.Context(), changed)
-	require.ErrorIs(t, err, store.ErrMediaOperationConflict)
+	require.ErrorIs(t, err, processingstore.ErrMediaOperationConflict)
 
 	var metadata bytes.Buffer
 	require.NoError(t, fixture.catalog.ExportMetadata(t.Context(), &metadata))

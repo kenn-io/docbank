@@ -19,8 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func watcherFinalPair(t *testing.T) (*Watcher, *watchRoot, *Ingester, string, int64) {
@@ -142,7 +142,7 @@ func TestWatchKnownLeafSymlinkAllowsSiblingAndKeepsArchive(t *testing.T) {
 	requireWatchArchivedSource(t, ing, savedNode.ID, "saved.md", "first")
 	requireSiblingVersions(t, ing, siblingID, 2)
 	_, err := ing.Store.NodeByPath(t.Context(), "/archive/outside.md")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestWatchPermanentNativeObservationErrorSurfaces(t *testing.T) {
@@ -427,7 +427,7 @@ func TestWatchIncompleteRunnerRecoveryPreservesNotificationError(t *testing.T) {
 			watcher, root, _, source, _ := watcherFinalPair(t)
 			require.NoError(t, os.WriteFile(filepath.Join(source, "a.md"), []byte("changed first"), 0o600))
 			fail := true
-			watcher.AfterImport = func(context.Context, store.Node) error {
+			watcher.AfterImport = func(context.Context, corestore.Node) error {
 				if fail {
 					return errors.New("admission failure")
 				}
@@ -537,7 +537,7 @@ func FuzzWatchLeafOccupancyPreservesArchiveAndSibling(f *testing.F) {
 		original := mustNodeAt(t, ing.Store, "/archive/a.md")
 		kept, err := ing.Store.MkdirAll(t.Context(), "/kept")
 		require.NoError(t, err)
-		_, _, err = ing.Store.Move(t.Context(), original.ID, kept.ID, "a.md", store.UnconditionalRev)
+		_, _, err = ing.Store.Move(t.Context(), original.ID, kept.ID, "a.md", corestore.UnconditionalRev)
 		require.NoError(t, err)
 		require.NoError(t, os.Rename(filepath.Join(source, "a.md"), filepath.Join(source, "moved.md")))
 		// Bound bytes and directory entries only when materializing input.
@@ -594,7 +594,7 @@ func TestWatchStructuralBlockRestartsHiddenSettling(t *testing.T) {
 	// The settle window started before the subtree was hidden has expired.
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(11*time.Second)))
 	_, err := ing.Store.NodeByPath(t.Context(), "/archive/sub/draft.md")
-	require.ErrorIs(t, err, store.ErrNotFound, "time hidden behind a symlink must not count toward settling")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "time hidden behind a symlink must not count toward settling")
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(21*time.Second)))
 	mustNodeAt(t, ing.Store, "/archive/sub/draft.md")
 }

@@ -229,6 +229,7 @@ export interface HostedUploadTarget {
 }
 
 export interface UploadTransport {
+  openAnother?(signal: AbortSignal): Promise<UploadTransport & { close(): void }>;
   uploadFile(
     parentID: number,
     file: File,
@@ -295,7 +296,13 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
     private readonly onfailure: () => void = () => {},
   ) {}
 
-  async connect(): Promise<void> {
+  async openAnother(signal: AbortSignal): Promise<VerifiedUploadChannel> {
+    const channel = new VerifiedUploadChannel(this.session, this.socketFactory);
+    await channel.connect(signal);
+    return channel;
+  }
+
+  async connect(signal?: AbortSignal): Promise<void> {
     if (this.socket || this.unusable) {
       throw new Error("The verified upload channel is unavailable. Run `docbank web` again.");
     }
@@ -306,7 +313,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
     socket.addEventListener("message", (event) => this.receive(event));
     socket.addEventListener("close", () => this.fail());
     socket.addEventListener("error", () => this.fail());
-    await this.waitForOpen(socket);
+    await this.waitForOpen(socket, signal);
     const nonceBytes = crypto.getRandomValues(new Uint8Array(32));
     const nonce = base64URL(nonceBytes);
     socket.send(
@@ -316,7 +323,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
         nonce,
       }),
     );
-    const authenticated = await this.nextMessage(undefined, uploadHandshakeTimeoutMs);
+    const authenticated = await this.nextMessage(signal, uploadHandshakeTimeoutMs);
     const proof = expectedProof(this.session.uploadSecret, this.session.token, nonce);
     if (authenticated.type !== "authenticated" || authenticated.proof !== proof) {
       this.retire(false);
@@ -370,8 +377,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
         expected_size: file.size,
         check_existing: effectiveCheckExisting,
       });
-      let ready = await this.nextMessage(signal, uploadResponseTimeoutMs);
-      this.requireMessage(ready, requestID);
+      let ready = await this.nextUploadResponse(signal, requestID);
       let verifiedSize = 0;
       while (effectiveCheckExisting && ready.type === "verification_progress") {
         if (
@@ -382,8 +388,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
           throw this.protocolError();
         }
         verifiedSize = ready.verified_size!;
-        ready = await this.nextMessage(signal, uploadResponseTimeoutMs);
-        this.requireMessage(ready, requestID);
+        ready = await this.nextUploadResponse(signal, requestID);
       }
       this.throwProblem(ready);
       if (
@@ -717,6 +722,14 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
     }
   }
 
+  private async nextUploadResponse(signal: AbortSignal, requestID: string): Promise<UploadMessage> {
+    for (;;) {
+      const message = await this.nextMessage(signal);
+      this.requireMessage(message, requestID);
+      if (message.type !== "waiting") return message;
+    }
+  }
+
   private async transmit(
     requestID: string,
     data: Blob,
@@ -934,10 +947,11 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
     }
   }
 
-  private waitForOpen(socket: WebSocket): Promise<void> {
+  private waitForOpen(socket: WebSocket, signal?: AbortSignal): Promise<void> {
     return new Promise((resolve, reject) => {
       const cleanup = (): void => {
         window.clearTimeout(timer);
+        signal?.removeEventListener("abort", aborted);
         socket.removeEventListener("open", opened);
         socket.removeEventListener("error", failed);
         socket.removeEventListener("close", failed);
@@ -951,7 +965,13 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
         this.fail();
         reject(this.channelError());
       };
+      const aborted = (): void => {
+        cleanup();
+        this.close();
+        reject(abortError());
+      };
       const timer = window.setTimeout(failed, uploadHandshakeTimeoutMs);
+      signal?.addEventListener("abort", aborted, { once: true });
       socket.addEventListener("open", opened, { once: true });
       socket.addEventListener("error", failed, { once: true });
       socket.addEventListener("close", failed, { once: true });

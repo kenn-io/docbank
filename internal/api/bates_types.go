@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"go.kenn.io/docbank/internal/pdfstamp"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -74,35 +75,35 @@ type BatesReserveRequest struct {
 
 // BindBatesReservation derives a store reservation from the recipe and
 // requires the recipe's label format to match its namespace exactly.
-func BindBatesReservation(ctx context.Context, s *store.Store, r BatesReserveRequest) (store.BatesPlanRequest, error) {
-	if len(r.Pages) > store.MaxBatesExportPages {
-		return store.BatesPlanRequest{}, store.ErrBatesPageLimit
+func BindBatesReservation(ctx context.Context, s *store.Store, r BatesReserveRequest) (productionstore.BatesPlanRequest, error) {
+	if len(r.Pages) > productionstore.MaxBatesExportPages {
+		return productionstore.BatesPlanRequest{}, productionstore.ErrBatesPageLimit
 	}
 	recipe := r.Recipe.Normalized()
 	if err := recipe.Validate(); err != nil {
-		return store.BatesPlanRequest{}, fmt.Errorf("%w: %w", store.ErrInvalidBatesRequest, err)
+		return productionstore.BatesPlanRequest{}, fmt.Errorf("%w: %w", productionstore.ErrInvalidBatesRequest, err)
 	}
 	if recipe.Restamp {
-		return store.BatesPlanRequest{}, fmt.Errorf("%w: Bates exports cannot restamp source PDFs", store.ErrInvalidBatesRequest)
+		return productionstore.BatesPlanRequest{}, fmt.Errorf("%w: Bates exports cannot restamp source PDFs", productionstore.ErrInvalidBatesRequest)
 	}
 	digest, err := recipe.SHA256()
 	if err != nil {
-		return store.BatesPlanRequest{}, fmt.Errorf("%w: %w", store.ErrInvalidBatesRequest, err)
+		return productionstore.BatesPlanRequest{}, fmt.Errorf("%w: %w", productionstore.ErrInvalidBatesRequest, err)
 	}
 	namespace, err := s.BatesNamespace(ctx, recipe.NamespaceID, "", "", 0)
 	if err != nil {
-		return store.BatesPlanRequest{}, err
+		return productionstore.BatesPlanRequest{}, err
 	}
 	if namespace.Prefix != recipe.Prefix || namespace.Suffix != recipe.Suffix || namespace.Padding != recipe.Padding {
-		return store.BatesPlanRequest{}, fmt.Errorf("%w: recipe prefix, suffix, or padding differs from namespace %s",
-			store.ErrInvalidBatesRequest, namespace.NamespaceID)
+		return productionstore.BatesPlanRequest{}, fmt.Errorf("%w: recipe prefix, suffix, or padding differs from namespace %s",
+			productionstore.ErrInvalidBatesRequest, namespace.NamespaceID)
 	}
-	request := store.BatesPlanRequest{OperationID: r.OperationID, NamespaceID: namespace.NamespaceID,
+	request := productionstore.BatesPlanRequest{OperationID: r.OperationID, NamespaceID: namespace.NamespaceID,
 		SnapshotID: r.SnapshotID, RecipeSHA256: digest, StartAt: int64(recipe.StartAt), Pages: BatesPagesStore(r.Pages)}
 	if len(request.Pages) == 0 {
 		request.Pages, err = s.SnapshotBatesPages(ctx, r.SnapshotID)
 		if err != nil {
-			return store.BatesPlanRequest{}, err
+			return productionstore.BatesPlanRequest{}, err
 		}
 	}
 	return request, nil
@@ -131,11 +132,11 @@ type BatesAllocation struct {
 	CommittedAt   string           `json:"committed_at,omitzero"`
 }
 
-func batesNamespaceDTO(value store.BatesNamespace) BatesNamespace {
+func batesNamespaceDTO(value productionstore.BatesNamespace) BatesNamespace {
 	return BatesNamespace{value.NamespaceID, value.Prefix, value.Suffix, value.Padding, value.CreatedAt}
 }
 
-func batesLabelsDTO(values []store.BatesPageLabel) []BatesPageLabel {
+func batesLabelsDTO(values []productionstore.BatesPageLabel) []BatesPageLabel {
 	result := make([]BatesPageLabel, len(values))
 	for i, value := range values {
 		result[i] = BatesPageLabel{value.Ordinal, value.OccurrenceID, value.SourcePage, value.OutputPage, value.Label}
@@ -145,24 +146,24 @@ func batesLabelsDTO(values []store.BatesPageLabel) []BatesPageLabel {
 
 // BatesPagesStore converts caller-supplied page inputs; nil stays nil so the
 // store reads the sealed page order instead.
-func BatesPagesStore(values []BatesPageInput) []store.BatesPageInput {
+func BatesPagesStore(values []BatesPageInput) []productionstore.BatesPageInput {
 	if len(values) == 0 {
 		return nil
 	}
-	pages := make([]store.BatesPageInput, len(values))
+	pages := make([]productionstore.BatesPageInput, len(values))
 	for i, page := range values {
-		pages[i] = store.BatesPageInput{OccurrenceID: page.OccurrenceID, UnstampedSHA256: page.UnstampedSHA256,
+		pages[i] = productionstore.BatesPageInput{OccurrenceID: page.OccurrenceID, UnstampedSHA256: page.UnstampedSHA256,
 			SourcePage: page.SourcePage, VerifiedPageCount: page.VerifiedPageCount}
 	}
 	return pages
 }
 
-func batesPlanRequestStore(value BatesPlanRequest) store.BatesPlanRequest {
-	return store.BatesPlanRequest{NamespaceID: value.NamespaceID, SnapshotID: value.SnapshotID,
+func batesPlanRequestStore(value BatesPlanRequest) productionstore.BatesPlanRequest {
+	return productionstore.BatesPlanRequest{NamespaceID: value.NamespaceID, SnapshotID: value.SnapshotID,
 		StartAt: value.StartAt, Pages: BatesPagesStore(value.Pages)}
 }
 
-func batesAllocationDTO(value store.BatesAllocation) BatesAllocation {
+func batesAllocationDTO(value productionstore.BatesAllocation) BatesAllocation {
 	return BatesAllocation{RequestSHA256: value.RequestSHA256, AllocationID: value.AllocationID, NamespaceID: value.NamespaceID,
 		SnapshotID: value.SnapshotID, RecipeSHA256: value.RecipeSHA256, State: value.State,
 		StartSequence: value.StartSequence, EndSequence: value.EndSequence, Labels: batesLabelsDTO(value.Labels),
@@ -175,7 +176,7 @@ type BatesExportRequest struct {
 }
 
 // BatesArtifactPage uses the durable page receipt as its wire contract.
-type BatesArtifactPage = store.BatesArtifactPage
+type BatesArtifactPage = productionstore.BatesArtifactPage
 
 type BatesExport struct {
 	Recipe         jsontext.Value      `json:"recipe,omitzero"`
@@ -244,7 +245,7 @@ type BatesDownloadTicket struct {
 	Size         int64  `json:"size"`
 }
 
-func batesExportDTO(value store.BatesArtifact) BatesExport {
+func batesExportDTO(value productionstore.BatesArtifact) BatesExport {
 	pages := make([]BatesArtifactPage, len(value.Pages))
 	copy(pages, value.Pages)
 	return BatesExport{ArtifactID: value.ArtifactID, AllocationID: value.AllocationID,

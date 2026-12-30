@@ -19,8 +19,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -173,16 +176,16 @@ func TestExportLoadFilePackagePublishesIndependentlyVerifiedArchive(t *testing.T
 	require.NoError(t, err)
 	encoding, err := written.EncodingName()
 	require.NoError(t, err)
-	physical := store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize,
+	physical := corestore.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize,
 		PackEligible: written.PackEligible, MD5: written.MD5, Created: written.Created}
 	node, err := catalog.CreateFile(ctx, catalog.RootID(), "synthetic.txt", written.Hash, written.Size, "text/plain", physical)
 	require.NoError(t, err)
 	occurrence := strings.Repeat("a", 32)
-	snapshot, err := catalog.SealCollectionSnapshot(ctx, store.SnapshotSealRequest{SnapshotID: uuid.NewString(),
-		Members: []store.CollectionSnapshotMember{{Ordinal: 1, OccurrenceID: occurrence, NodeID: node.ID,
+	snapshot, err := catalog.SealCollectionSnapshot(ctx, productionstore.SnapshotSealRequest{SnapshotID: uuid.NewString(),
+		Members: []querystore.CollectionSnapshotMember{{Ordinal: 1, OccurrenceID: occurrence, NodeID: node.ID,
 			ContentVersionID: node.CurrentVersionID, BlobSHA256: written.Hash, Size: written.Size,
 			FamilyID: occurrence, FamilyOrder: 1, DisplayName: node.Name, FrozenFieldsJSON: "{}", DocumentKind: "file",
-			Representations: []store.CollectionSnapshotRepresentation{{OccurrenceID: occurrence, Role: "native",
+			Representations: []querystore.CollectionSnapshotRepresentation{{OccurrenceID: occurrence, Role: "native",
 				Ordinal: 1, BlobSHA256: written.Hash, Size: written.Size, MediaType: "text/plain", Status: "available",
 				TextAuthority: "none"}}}}})
 	require.NoError(t, err)

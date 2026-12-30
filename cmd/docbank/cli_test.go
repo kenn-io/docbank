@@ -31,10 +31,10 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/daemonserver"
 	"go.kenn.io/docbank/internal/daemonservertest"
-	"go.kenn.io/docbank/internal/store"
 	kitdaemon "go.kenn.io/kit/daemon"
 )
 
@@ -293,7 +293,7 @@ func TestAddReplaceVersionsExactDestination(t *testing.T) {
 	assert.Equal(t, before.Revision+2, after.Revision)
 	_, err = c.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/inbox/notes (2).txt"}})
 
-	assert.ErrorIs(t, err, store.ErrNotFound)
+	assert.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestAddReplaceRejectsPreflightBeforeEnsure(t *testing.T) {
@@ -537,7 +537,7 @@ func TestAuditEnableIsPreviewFirstAndReportsProtection(t *testing.T) {
 
 	_, err = runCLI(t, "audit", "enable", "--run", "--token", preview.PreviewToken,
 		"--acknowledge-permanent-retention")
-	require.ErrorIs(t, err, store.ErrAuditPreviewStale)
+	require.ErrorIs(t, err, corestore.ErrAuditPreviewStale)
 }
 
 func TestPutReplacesContentAndRetainsHistory(t *testing.T) {
@@ -1297,7 +1297,7 @@ func TestMvOntoSelfFails(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = runCLI(t, "mv", "/inbox/a.txt", "/inbox/a.txt")
-	require.ErrorIs(t, err, store.ErrExists)
+	require.ErrorIs(t, err, corestore.ErrExists)
 }
 
 func TestRmRestoreRoundTrip(t *testing.T) {
@@ -1548,7 +1548,7 @@ func TestTreeRejectsFileWithoutOutput(t *testing.T) {
 	require.NoError(t, err)
 
 	out, err := runCLI(t, "tree", "/inbox/a.txt")
-	require.ErrorIs(t, err, store.ErrNotDir)
+	require.ErrorIs(t, err, corestore.ErrNotDir)
 	assert.Empty(t, out, "tree must not emit partial output before failing")
 }
 
@@ -2103,7 +2103,7 @@ func TestAddDestDoesNotLeakAcrossValidationFailure(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, "a.txt")
 	_, err = runCLI(t, "ls", "/leaked")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestGcReclaimsUntrackedBlobFiles(t *testing.T) {

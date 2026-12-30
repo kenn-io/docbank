@@ -15,9 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonservertest"
-
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func TestPhotosCLIEnrollsAddedImage(t *testing.T) {
@@ -68,7 +68,7 @@ func TestPhotosCLIWorkflow(t *testing.T) {
 	excluded := cliJSON[api.PhotoAsset](t, "photos", "assets", "exclude", asset.ID, "--revision", strconv.FormatInt(asset.Revision, 10))
 	assert.NotNil(t, excluded.ExcludedAt)
 	_, err = runCLI(t, "photos", "assets", "exclude", asset.ID, "--excluded=false", "--revision", strconv.FormatInt(asset.Revision, 10))
-	require.ErrorIs(t, err, store.ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	assert.Equal(t, exitStale, commandExitCode(err, true))
 	promoted := cliJSON[api.PhotoAsset](t, "photos", "assets", "promote", "/inbox/workflow-image.jpeg")
 	assert.Equal(t, asset.ID, promoted.ID)
@@ -76,7 +76,7 @@ func TestPhotosCLIWorkflow(t *testing.T) {
 }
 
 func TestWithPhotoRevisionRetriesOnceOnlyWhenInferred(t *testing.T) {
-	stale := fmt.Errorf("asset moved on: %w", store.ErrStaleRevision)
+	stale := fmt.Errorf("asset moved on: %w", corestore.ErrStaleRevision)
 	run := func(args []string, failures int) (reads int, writes []int64, err error) {
 		cmd := &cobra.Command{RunE: func(cmd *cobra.Command, _ []string) error {
 			current := func() (*int64, error) {
@@ -105,12 +105,12 @@ func TestWithPhotoRevisionRetriesOnceOnlyWhenInferred(t *testing.T) {
 	assert.Equal(t, []int64{11, 12}, writes)
 
 	reads, writes, err = run(nil, 2)
-	require.ErrorIs(t, err, store.ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	assert.Equal(t, 2, reads)
 	assert.Equal(t, []int64{11, 12}, writes)
 
 	reads, writes, err = run([]string{"--revision", "7"}, 1)
-	require.ErrorIs(t, err, store.ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	assert.Zero(t, reads)
 	assert.Equal(t, []int64{7}, writes)
 }
@@ -153,11 +153,11 @@ func TestPhotoImportAmbiguitiesReachJobsShow(t *testing.T) {
 	require.Equal(t, "completed", completed.State)
 	receiptJSON, err := json.Marshal(completed.Receipt)
 	require.NoError(t, err)
-	var receipt store.PhotoImportReceipt
+	var receipt photostore.PhotoImportReceipt
 	require.NoError(t, json.Unmarshal(receiptJSON, &receipt))
 	assert.Equal(t, int64(1), receipt.Ambiguous)
 	require.Len(t, receipt.Ambiguities, 1)
-	assert.Equal(t, store.PhotoImportMultipleRAW, receipt.Ambiguities[0].Reason)
+	assert.Equal(t, photostore.PhotoImportMultipleRAW, receipt.Ambiguities[0].Reason)
 	assert.Len(t, receipt.Ambiguities[0].Files, 3)
 }
 

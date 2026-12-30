@@ -150,9 +150,9 @@
                 {#if fact.original_mtime}<div>
                     <dt>Source modified</dt>
                     <dd>
-                      <time datetime={fact.original_mtime} title={fact.original_mtime}
-                        >{formatDate(fact.original_mtime)}</time
-                      >
+                      <time datetime={fact.original_mtime} title={fact.original_mtime}>
+                        {formatDate(fact.original_mtime)}
+                      </time>
                     </dd>
                   </div>{/if}
                 {#if fact.supersedes}<div>

@@ -11,8 +11,10 @@ import (
 
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -32,7 +34,7 @@ func TestEmailStoreArchivePhysicalPortabilityAndMaintenance(t *testing.T) {
 		target := filepath.Join(t.TempDir(), "restored")
 		_, err = backupapp.Restore(t.Context(), repo, "test", backup.RestoreOptions{TargetDir: target, Jobs: 2})
 		require.NoError(t, err)
-		restored, err := store.OpenForRestore(t.Context(), filepath.Join(target, "docbank.db"), store.DefaultSQLiteDriver())
+		restored, err := store.OpenForRestore(t.Context(), filepath.Join(target, "docbank.db"), corestore.DefaultSQLiteDriver())
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, restored.Close()) })
 		bs, err := blob.New(store.NewPackCatalog(restored), filepath.Join(target, "blobs"))
@@ -59,7 +61,7 @@ func TestEmailStoreArchivePhysicalPortabilityAndMaintenance(t *testing.T) {
 		body := f.Email.Evidence.Inventory.Parts[0].BodyUTF8
 		_, err = f.Catalog.CreateFile(t.Context(), f.Catalog.RootID(), "independent-body.txt", body.SHA256, body.Size, "text/plain")
 		require.NoError(t, err)
-		report, err := maintenance.PurgeDerivatives(t.Context(), f.Catalog, f.Blobs, store.PurgeRequest{All: true})
+		report, err := maintenance.PurgeDerivatives(t.Context(), f.Catalog, f.Blobs, processingstore.PurgeRequest{All: true})
 		require.NoError(t, err)
 		require.Equal(t, 1, report.Purge.RemovedEmailGenerations)
 		require.Equal(t, len(f.Email.Generation.Artifacts), report.Purge.RemovedEmailPartArtifacts)

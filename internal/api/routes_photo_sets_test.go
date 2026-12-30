@@ -8,7 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestPhotoAlbumRoutesAndClient(t *testing.T) {
@@ -26,7 +27,7 @@ func TestPhotoAlbumRoutesAndClient(t *testing.T) {
 	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
 	require.Equal(t, "invalid_photo_album", decodeProblem(t, body).Code)
 	_, err = c.CreatePhotoAlbum(ctx, "   ")
-	require.ErrorIs(t, err, store.ErrInvalidPhotoAlbum)
+	require.ErrorIs(t, err, photostore.ErrInvalidPhotoAlbum)
 	path := "/api/v1/photos/albums/" + album.ID
 	resp, body = do(t, ts, http.MethodPut, path, nil, map[string]string{"name": "Trip"})
 	require.Equal(t, http.StatusPreconditionRequired, resp.StatusCode, body)
@@ -63,7 +64,7 @@ func TestPhotoAlbumRoutesAndClient(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, album.DeletedAt)
 
-	saved, err := vault.CreateSavedQuery(ctx, "Frozen search", "", store.SavedQueryKindQuery,
+	saved, err := vault.CreateSavedQuery(ctx, "Frozen search", "", querystore.SavedQueryKindQuery,
 		[]byte(`{"filters":{"kinds":["photo","video"]},"sort":{"field":"name","direction":"asc"}}`))
 	require.NoError(t, err)
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/saved-queries/"+saved.ID+"/runs",

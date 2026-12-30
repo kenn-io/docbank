@@ -18,10 +18,10 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/ingest"
-	"go.kenn.io/docbank/internal/store"
 )
 
 const putProgressByteInterval = 4 << 20
@@ -103,7 +103,7 @@ var putCmd = &cobra.Command{
 			return err
 		}
 		if target.Kind != "file" {
-			return fmt.Errorf("%q: %w", args[1], store.ErrNotFile)
+			return fmt.Errorf("%q: %w", args[1], corestore.ErrNotFile)
 		}
 
 		uploadReader := newPutProgressReader(cmd.Context(), source, size, "upload", renderer, putJSON)

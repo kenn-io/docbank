@@ -3,18 +3,13 @@ package store
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"uuid"
 
 	"go.kenn.io/kit/packstore"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store/pgschema"
-)
-
-var (
-	ErrPostgresPrimaryBound   = errors.New("postgres catalog already has bound primary storage")
-	ErrPostgresPrimaryUnbound = errors.New("postgres catalog has no bound primary storage")
 )
 
 // InitializePostgresPrimary installs a fresh storage binding or verifies the
@@ -26,10 +21,10 @@ func InitializePostgresPrimary(
 	if _, err := pgschema.Install(ctx, db, cfg); err != nil {
 		return uuid.Nil(), err
 	}
-	s := &Store{db: db, writeDB: db, postgresSchema: cfg.Schema}
+	s := New(&corestore.Core{DB: db, WriteDB: db, PostgresSchema: cfg.Schema})
 	var id uuid.UUID
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		if err := selectPostgresStorageSchema(ctx, tx, cfg.Schema); err != nil {
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		if err := corestore.SelectPostgresStorageSchema(ctx, tx, cfg.Schema); err != nil {
 			return err
 		}
 		var bound bool
@@ -46,14 +41,14 @@ func InitializePostgresPrimary(
 				Store: packstore.StoreID(storeID), Epoch: epoch,
 			})
 		case bound:
-			return ErrPostgresPrimaryBound
+			return corestore.ErrPostgresPrimaryBound
 		case existing:
-			return ErrPostgresPrimaryUnbound
+			return corestore.ErrPostgresPrimaryUnbound
 		}
-		if err := requirePristineMetadataTarget(ctx, tx, true); err != nil {
+		if err := RequirePristineMetadataTarget(ctx, tx, true); err != nil {
 			return err
 		}
-		ownership, err := bindPostgresPrimaryTx(ctx, tx)
+		ownership, err := corestore.BindPostgresPrimaryTx(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -63,26 +58,4 @@ func InitializePostgresPrimary(
 		return uuid.Nil(), err
 	}
 	return id, nil
-}
-
-func bindPostgresPrimaryTx(ctx context.Context, tx *sql.Tx) (packstore.Ownership, error) {
-	// A failed commit can leave files on disk. Only this attempt's epoch
-	// becomes authoritative when the catalog commits.
-	epoch, err := newUUIDv4()
-	if err != nil {
-		return packstore.Ownership{}, err
-	}
-	var vaultID, storeID string
-	if err := tx.QueryRowContext(ctx, `UPDATE vault_metadata SET primary_storage_bound=TRUE
-		WHERE singleton=1 RETURNING vault_uid`).Scan(&vaultID); err != nil {
-		return packstore.Ownership{}, fmt.Errorf("binding postgres primary storage: %w", err)
-	}
-	if err := tx.QueryRowContext(ctx, `UPDATE blob_stores SET ownership_epoch=$1
-		WHERE role='primary' RETURNING store_id`, epoch).Scan(&storeID); err != nil {
-		return packstore.Ownership{}, fmt.Errorf("assigning postgres primary storage epoch: %w", err)
-	}
-	return packstore.Ownership{
-		Format: packstore.OwnershipFormatV1, Vault: vaultID,
-		Store: packstore.StoreID(storeID), Epoch: epoch,
-	}, nil
 }

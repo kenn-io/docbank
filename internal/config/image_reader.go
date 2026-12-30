@@ -116,6 +116,27 @@ func withEntry[V any](m map[string]V, key string, value V) map[string]V {
 	return out
 }
 
+// Upgrade only an exact pair of pins from the JSON reader, in memory. A
+// different endpoint or deployment must still fail the normal binding check.
+func resolveScanReader(profile RenditionProfileConfig) RenditionProfileConfig {
+	if profile.DescriptorID != document.PDFPagesProviderID || !vision.IsGLMOCR(profile.Model) {
+		return profile
+	}
+	trust := document.RenditionTrustBoundary(profile.TrustBoundary)
+	previous, err := vision.PreviousPDFDescriptor(profile.Model, trust)
+	if err != nil || previous.Fingerprint != profile.DescriptorFingerprint ||
+		vision.DisclosureFingerprint(previous, profile.Runtime.Endpoint, profile.DeploymentFingerprint) != profile.DisclosureFingerprint {
+		return profile
+	}
+	current, err := vision.Descriptor(profile.DescriptorID, profile.Model, trust)
+	if err != nil {
+		return profile
+	}
+	profile.DescriptorFingerprint = current.Fingerprint
+	profile.DisclosureFingerprint = vision.DisclosureFingerprint(current, profile.Runtime.Endpoint, profile.DeploymentFingerprint)
+	return profile
+}
+
 // WithPDFReader derives a separate scanned PDF profile from a photo reader.
 func (c Config) WithPDFReader(photoProfile string) (Config, error) {
 	name := photoProfile + "-pdf-pages"

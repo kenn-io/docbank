@@ -20,31 +20,31 @@ import (
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/pdfstamp"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestNumberedDownloadVerificationScope(t *testing.T) {
 	prep := redactionClientPreparation(t)
 	review, err := processing.BuildRedactionReview(prep, redactionClientMasks(prep), 1, pdfproduction.QualifiedRecipe())
 	require.NoError(t, err)
-	ns := store.BatesNamespace{NamespaceID: uuid.New().String(), Prefix: "Q", Padding: 6}
+	ns := productionstore.BatesNamespace{NamespaceID: uuid.New().String(), Prefix: "Q", Padding: 6}
 	recipe, err := processing.BuildNumberedRecipe(uuid.New(), ns, 1, review)
 	require.NoError(t, err)
 	encoded, err := canonical.Marshal(recipe)
 	require.NoError(t, err)
 	request, err := recipe.PlanRequest(uuid.New())
 	require.NoError(t, err)
-	requestSHA, err := store.BatesRequestDigest(request)
+	requestSHA, err := productionstore.BatesRequestDigest(request)
 	require.NoError(t, err)
 	id := uuid.New().String()
 	// Reduced recovery trusts recorded bytes; it deliberately does not claim to
 	// parse them. A full review must never silently select that narrower scope.
 	data := []byte("synthetic recorded bytes without PDF structure")
-	page := store.BatesArtifactPage{Ordinal: 1, OccurrenceID: request.Pages[0].OccurrenceID,
+	page := productionstore.BatesArtifactPage{Ordinal: 1, OccurrenceID: request.Pages[0].OccurrenceID,
 		SourceBlobSHA256: prep.Selection.Source.SHA256, SourcePage: 1, OutputPage: 1, Label: "Q000001"}
-	artifact := store.BatesArtifact{ArtifactID: id, AllocationID: id, BlobSHA256: fmt.Sprintf("%x", sha256.Sum256(data)),
-		Size: int64(len(data)), MediaType: "application/pdf", RecipeSHA256: request.RecipeSHA256, PageCount: 1, Pages: []store.BatesArtifactPage{page}}
-	manifest, err := store.BatesArtifactManifestSHA(artifact)
+	artifact := productionstore.BatesArtifact{ArtifactID: id, AllocationID: id, BlobSHA256: fmt.Sprintf("%x", sha256.Sum256(data)),
+		Size: int64(len(data)), MediaType: "application/pdf", RecipeSHA256: request.RecipeSHA256, PageCount: 1, Pages: []productionstore.BatesArtifactPage{page}}
+	manifest, err := productionstore.BatesArtifactManifestSHA(artifact)
 	require.NoError(t, err)
 	receipt := api.BatesExport{ArtifactID: id, AllocationID: id, BlobSHA256: artifact.BlobSHA256,
 		Size: artifact.Size, MediaType: artifact.MediaType, RecipeSHA256: artifact.RecipeSHA256,
@@ -92,7 +92,7 @@ func TestBatesRecordedRecipeAfterUpgrade(t *testing.T) {
 	prep := redactionClientPreparation(t)
 	review, err := processing.BuildRedactionReview(prep, redactionClientMasks(prep), 1, pdfproduction.QualifiedRecipe())
 	require.NoError(t, err)
-	ns := store.BatesNamespace{NamespaceID: uuid.New().String(), Prefix: "Q", Padding: 6}
+	ns := productionstore.BatesNamespace{NamespaceID: uuid.New().String(), Prefix: "Q", Padding: 6}
 	numbered, err := processing.BuildNumberedRecipe(uuid.New(), ns, 1, review)
 	require.NoError(t, err)
 	numbered.Renderer.RendererSHA256 = strings.Repeat("a", 64)
@@ -115,15 +115,15 @@ func TestBatesRecordedRecipeAfterUpgrade(t *testing.T) {
 			request, err := numbered.PlanRequest(uuid.New())
 			require.NoError(t, err)
 			request.RecipeSHA256 = fmt.Sprintf("%x", sha256.Sum256(encoded))
-			requestSHA, err := store.BatesRequestDigest(request)
+			requestSHA, err := productionstore.BatesRequestDigest(request)
 			require.NoError(t, err)
 			id := uuid.New().String()
 			data := []byte("recorded bytes from another qualified engine")
-			page := store.BatesArtifactPage{Ordinal: 1, OccurrenceID: request.Pages[0].OccurrenceID,
+			page := productionstore.BatesArtifactPage{Ordinal: 1, OccurrenceID: request.Pages[0].OccurrenceID,
 				SourceBlobSHA256: prep.Selection.Source.SHA256, SourcePage: 1, OutputPage: 1, Label: "Q000001"}
-			artifact := store.BatesArtifact{ArtifactID: id, AllocationID: id, BlobSHA256: fmt.Sprintf("%x", sha256.Sum256(data)),
-				Size: int64(len(data)), MediaType: "application/pdf", RecipeSHA256: request.RecipeSHA256, PageCount: 1, Pages: []store.BatesArtifactPage{page}}
-			manifest, err := store.BatesArtifactManifestSHA(artifact)
+			artifact := productionstore.BatesArtifact{ArtifactID: id, AllocationID: id, BlobSHA256: fmt.Sprintf("%x", sha256.Sum256(data)),
+				Size: int64(len(data)), MediaType: "application/pdf", RecipeSHA256: request.RecipeSHA256, PageCount: 1, Pages: []productionstore.BatesArtifactPage{page}}
+			manifest, err := productionstore.BatesArtifactManifestSHA(artifact)
 			require.NoError(t, err)
 			receipt := api.BatesExport{ArtifactID: id, AllocationID: id, BlobSHA256: artifact.BlobSHA256,
 				Size: artifact.Size, MediaType: artifact.MediaType, RecipeSHA256: artifact.RecipeSHA256,

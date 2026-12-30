@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/modelruntimetest"
@@ -106,7 +107,7 @@ func processMistralOCRSource(t *testing.T, cfg config.Config, filename string, s
 	require.NoError(t, err)
 	encoding, err := written.EncodingName()
 	require.NoError(t, err)
-	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), filename, written.Hash, written.Size, "application/pdf", store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
+	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), filename, written.Hash, written.Size, "application/pdf", corestore.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
 	require.NoError(t, err)
 	service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Gate: api.NewOperationGate(), Profiles: profiles, SpoolDirectory: t.TempDir(), Lifecycle: t.Context()})
 	require.NoError(t, err)

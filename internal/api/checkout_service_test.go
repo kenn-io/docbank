@@ -21,6 +21,8 @@ import (
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/filepublish"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/sqlite"
 	"go.kenn.io/kit/packstore"
@@ -44,7 +46,7 @@ func checkoutServiceWithStore(t *testing.T, vault string, catalog *store.Store) 
 	return PhotoCheckoutService{Store: catalog, Blobs: blobs, VaultRoot: vault, Config: config.Default(), creationLock: semaphore.NewWeighted(1)}
 }
 
-func checkoutPhoto(t *testing.T, s PhotoCheckoutService, name, content string) store.PhotoAsset {
+func checkoutPhoto(t *testing.T, s PhotoCheckoutService, name, content string) photostore.PhotoAsset {
 	t.Helper()
 	hash, size, err := s.Blobs.WriteContext(t.Context(), strings.NewReader(content))
 	require.NoError(t, err)
@@ -84,7 +86,7 @@ func TestPrepareCancelledWhileWaitingForCreation(t *testing.T) {
 		cancel()
 		returned := make(chan error, 1)
 		go func() {
-			_, _, _, _, err := (PhotoCheckoutService{creationLock: lock}).Prepare(ctx, store.PhotoCheckoutSelection{}, "", 0)
+			_, _, _, _, err := (PhotoCheckoutService{creationLock: lock}).Prepare(ctx, photostore.PhotoCheckoutSelection{}, "", 0)
 			returned <- err
 		}()
 		// A Prepare that ignored cancellation would park on the semaphore and
@@ -100,7 +102,7 @@ func TestCheckoutAllowsUnrelatedDestinationAfterReservedAncestorBecomesFile(t *t
 	parent := filepath.Join(t.TempDir(), "parent")
 	reserved := filepath.Join(parent, "reserved")
 	require.NoError(t, os.MkdirAll(reserved, 0o700))
-	reservation, _, _, held, err := s.Prepare(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}, reserved, 0)
+	reservation, _, _, held, err := s.Prepare(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}, reserved, 0)
 	require.NoError(t, err)
 	require.NotEmpty(t, reservation.ID)
 	require.NoError(t, held.Close())
@@ -108,7 +110,7 @@ func TestCheckoutAllowsUnrelatedDestinationAfterReservedAncestorBecomesFile(t *t
 	require.NoError(t, os.Remove(parent))
 	require.NoError(t, os.WriteFile(parent, []byte("replacement"), 0o600))
 	destination := t.TempDir()
-	checkout, _, _, root, err := s.Prepare(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}, destination, 0)
+	checkout, _, _, root, err := s.Prepare(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}, destination, 0)
 	require.NoError(t, err)
 	require.NotEmpty(t, checkout.ID)
 	require.NoError(t, root.Close())
@@ -169,13 +171,13 @@ func TestCheckoutRejectsStartupCleanupDirectoryAlias(t *testing.T) {
 	}
 }
 
-func assertStartupCleanupCheckoutRejected(t *testing.T, s PhotoCheckoutService, a store.PhotoAsset, destination string) {
+func assertStartupCleanupCheckoutRejected(t *testing.T, s PhotoCheckoutService, a photostore.PhotoAsset, destination string) {
 	t.Helper()
-	checkout, _, _, root, err := s.Prepare(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}, destination, 0)
+	checkout, _, _, root, err := s.Prepare(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}, destination, 0)
 	if root != nil {
 		require.NoError(t, root.Close())
 	}
-	require.ErrorIs(t, err, store.ErrInvalidPhotoCheckout)
+	require.ErrorIs(t, err, photostore.ErrInvalidPhotoCheckout)
 	require.Empty(t, checkout.ID)
 	require.ErrorContains(t, err, "destination overlaps a vault, storage root, watched folder, or checkout")
 	checkouts, err := s.Store.ListPhotoCheckouts(t.Context())
@@ -187,7 +189,7 @@ func TestCheckoutDestinationSafety(t *testing.T) {
 	t.Parallel()
 	s := checkoutService(t)
 	a := checkoutPhoto(t, s, "photo.jpg", "bytes")
-	selection := store.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}
+	selection := photostore.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}
 	storageRoot, watchRoot := t.TempDir(), t.TempDir()
 	s.Config.StoreBindings = map[string]config.StoreBindingConfig{"archive": {Kind: "filesystem", Path: storageRoot}}
 	s.Config.Watches = []config.WatchConfig{{Source: watchRoot}}
@@ -197,7 +199,7 @@ func TestCheckoutDestinationSafety(t *testing.T) {
 		if root != nil {
 			require.NoError(t, root.Close())
 		}
-		require.ErrorIs(t, err, store.ErrInvalidPhotoCheckout)
+		require.ErrorIs(t, err, photostore.ErrInvalidPhotoCheckout)
 		require.Empty(t, checkout.ID)
 	}
 	for _, base := range []string{s.VaultRoot, storageRoot, watchRoot} {
@@ -254,7 +256,7 @@ func TestCheckoutDestinationSafety(t *testing.T) {
 			err = s.Run(t.Context(), c, root)
 			status, statusErr := s.Store.PhotoCheckoutStatus(t.Context(), c.ID, "", 100)
 			require.NoError(t, statusErr)
-			require.ErrorIs(t, err, store.ErrInvalidPhotoCheckout)
+			require.ErrorIs(t, err, photostore.ErrInvalidPhotoCheckout)
 			require.Equal(t, "failed", status.Checkout.State)
 			require.Zero(t, status.PublishedFiles)
 			content, err := os.ReadFile(filepath.Join(c.Destination, "keep"))
@@ -265,16 +267,16 @@ func TestCheckoutDestinationSafety(t *testing.T) {
 	t.Run("rebind rechecks reservation", func(t *testing.T) {
 		s := checkoutService(t)
 		asset := checkoutPhoto(t, s, "photo.jpg", "original")
-		c, op, _, initialRoot, err := s.Prepare(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, t.TempDir(), 10000)
+		c, op, _, initialRoot, err := s.Prepare(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, t.TempDir(), 10000)
 		require.NoError(t, err)
 		require.NoError(t, initialRoot.Close())
 		require.NoError(t, s.Store.ClaimPhotoCheckout(t.Context(), c.ID, op.ID))
 		require.NoError(t, s.Store.FinishPhotoCheckout(t.Context(), c.ID, c.OperationID, store.StorageOperationFailed, "{}", "interrupted", time.Now().Add(time.Hour)))
-		_, _, _, root, err := s.Prepare(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, c.Destination, 10000)
+		_, _, _, root, err := s.Prepare(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, c.Destination, 10000)
 		require.NoError(t, err)
 		require.NoError(t, root.Close())
-		_, _, err = s.PrepareOperation(t.Context(), c.ID, store.StorageOperationKindPhotoCheckoutRebind, c.Destination)
-		require.ErrorIs(t, err, store.ErrInvalidPhotoCheckout)
+		_, _, err = s.PrepareOperation(t.Context(), c.ID, processingstore.StorageOperationKindPhotoCheckoutRebind, c.Destination)
+		require.ErrorIs(t, err, photostore.ErrInvalidPhotoCheckout)
 		require.ErrorContains(t, err, "destination overlaps")
 	})
 }
@@ -288,7 +290,7 @@ func checkCheckoutRetiredCopiesProtectDestinationUntilCleared(t *testing.T, open
 	t.Helper()
 	s := open(t)
 	a := checkoutPhoto(t, s, "photo.jpg", "bytes")
-	selection := store.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}
+	selection := photostore.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}
 	destination := t.TempDir()
 	c, _, _, root, err := s.Prepare(t.Context(), selection, destination, 0)
 	require.NoError(t, err)
@@ -307,7 +309,7 @@ func checkCheckoutRetiredCopiesProtectDestinationUntilCleared(t *testing.T, open
 	if root != nil {
 		require.NoError(t, root.Close())
 	}
-	require.ErrorIs(t, err, store.ErrInvalidPhotoCheckout)
+	require.ErrorIs(t, err, photostore.ErrInvalidPhotoCheckout)
 	require.Empty(t, created.ID)
 
 	children, err := os.ReadDir(destination)
@@ -337,14 +339,14 @@ func checkCheckoutRunRejectsReplacedQueuedDestination(t *testing.T, open func(*t
 	destination, replacement := filepath.Join(parent, "checkout"), filepath.Join(parent, "replacement")
 	require.NoError(t, os.Mkdir(destination, 0o700))
 	require.NoError(t, os.Mkdir(replacement, 0o700))
-	c, op, _, root, err := s.Prepare(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}, destination, 0)
+	c, op, _, root, err := s.Prepare(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}, destination, 0)
 	require.NoError(t, err)
 	require.NoError(t, root.Close())
 	require.NoError(t, os.Rename(destination, filepath.Join(parent, "original")))
 	require.NoError(t, os.Rename(replacement, destination))
 
 	err = s.Run(t.Context(), c, nil)
-	require.ErrorIs(t, err, store.ErrInvalidPhotoCheckout)
+	require.ErrorIs(t, err, photostore.ErrInvalidPhotoCheckout)
 	require.ErrorContains(t, err, "destination identity changed")
 	files, err := os.ReadDir(destination)
 	require.NoError(t, err)
@@ -361,7 +363,7 @@ func TestCheckoutStartFailurePersistsFailureAndClosesRoot(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := checkoutService(t)
 			a := checkoutPhoto(t, s, "photo.jpg", "bytes")
-			c, op, _, root, err := s.Prepare(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}, t.TempDir(), 0)
+			c, op, _, root, err := s.Prepare(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}, t.TempDir(), 0)
 			require.NoError(t, err)
 			var supervisor *jobs.Supervisor
 			if name == "stopped supervisor" {
@@ -409,7 +411,7 @@ func TestCheckoutResumeReconcilesStartedWorkInSupervisor(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s := checkoutService(t)
 				a := checkoutPhoto(t, s, "photo.jpg", "photo bytes")
-				c, op, _, root, err := s.Prepare(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}, t.TempDir(), 0)
+				c, op, _, root, err := s.Prepare(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}, t.TempDir(), 0)
 				require.NoError(t, err)
 				entries, err := s.Store.PhotoCheckoutEntries(t.Context(), c.ID)
 				require.NoError(t, err)
@@ -531,7 +533,7 @@ func TestCheckoutResumeReconcilesStartedWorkInSupervisor(t *testing.T) {
 	}
 }
 
-func recordCheckoutPublication(t *testing.T, s PhotoCheckoutService, entry store.PhotoCheckoutEntry, publication string) {
+func recordCheckoutPublication(t *testing.T, s PhotoCheckoutService, entry photostore.PhotoCheckoutEntry, publication string) {
 	t.Helper()
 	if publication == "published" {
 		require.NoError(t, s.Store.PublishPhotoCheckoutEntry(t.Context(), entry, func() (bool, error) { return true, nil }))
@@ -555,7 +557,7 @@ func TestCheckoutRecoveryFinishesReplacedDirectories(t *testing.T) {
 				parent := filepath.Join(t.TempDir(), "parent")
 				destination := filepath.Join(parent, "checkout")
 				require.NoError(t, os.MkdirAll(destination, 0o700))
-				c, op, _, root, err := s.Prepare(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}, destination, 0)
+				c, op, _, root, err := s.Prepare(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}, destination, 0)
 				require.NoError(t, err)
 				require.NoError(t, s.Store.ClaimPhotoCheckout(t.Context(), c.ID, op.ID))
 				entries, err := s.Store.PhotoCheckoutEntries(t.Context(), c.ID)
@@ -602,20 +604,20 @@ func TestCheckoutRunOutcomes(t *testing.T) {
 			source := t.TempDir()
 			run, err := s.Store.BeginIngest(t.Context(), "photo-import", source)
 			require.NoError(t, err)
-			var members []store.PhotoImportMember
+			var members []photostore.PhotoImportMember
 			for _, member := range []struct{ name, role, mediaType string }{
-				{"IMG.ARW", store.PhotoRoleRAW, "image/x-sony-arw"},
-				{"IMG.JPG", store.PhotoRoleImage, "image/jpeg"},
-				{"IMG.ARW.XMP", store.PhotoRoleSidecar, "application/rdf+xml"},
+				{"IMG.ARW", photostore.PhotoRoleRAW, "image/x-sony-arw"},
+				{"IMG.JPG", photostore.PhotoRoleImage, "image/jpeg"},
+				{"IMG.ARW.XMP", photostore.PhotoRoleSidecar, "application/rdf+xml"},
 			} {
 				hash, size, err := s.Blobs.WriteContext(t.Context(), strings.NewReader(member.name))
 				require.NoError(t, err)
-				members = append(members, store.PhotoImportMember{Name: member.name, Role: member.role, MediaType: member.mediaType, BlobHash: hash, Size: size, OriginalPath: filepath.Join(source, member.name)})
+				members = append(members, photostore.PhotoImportMember{Name: member.name, Role: member.role, MediaType: member.mediaType, BlobHash: hash, Size: size, OriginalPath: filepath.Join(source, member.name)})
 			}
-			group, err := s.Store.IngestPhotoGroup(t.Context(), run, store.PhotoImportGroup{DestinationID: s.Store.RootID(), Members: members})
+			group, err := s.Store.IngestPhotoGroup(t.Context(), run, photostore.PhotoImportGroup{DestinationID: s.Store.RootID(), Members: members})
 			require.NoError(t, err)
 			ctx := t.Context()
-			c, op, _, root, err := s.Prepare(ctx, store.PhotoCheckoutSelection{All: true}, t.TempDir(), 100)
+			c, op, _, root, err := s.Prepare(ctx, photostore.PhotoCheckoutSelection{All: true}, t.TempDir(), 100)
 			require.NoError(t, err)
 			defer func() { _ = root.Close() }()
 			entries, err := s.Store.PhotoCheckoutEntries(ctx, c.ID)
@@ -700,7 +702,7 @@ func TestCheckoutRunOutcomes(t *testing.T) {
 		t.Parallel()
 		s := checkoutService(t)
 		asset := checkoutPhoto(t, s, "photo.jpg", "photo bytes")
-		checkout, op, _, root, err := s.Prepare(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, t.TempDir(), 0)
+		checkout, op, _, root, err := s.Prepare(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, t.TempDir(), 0)
 		require.NoError(t, err)
 		defer func() { require.NoError(t, root.Close()) }()
 		entries, err := s.Store.PhotoCheckoutEntries(t.Context(), checkout.ID)
@@ -711,11 +713,11 @@ func TestCheckoutRunOutcomes(t *testing.T) {
 		_, err = db.ExecContext(t.Context(), `CREATE TRIGGER fail_checkout_publication BEFORE UPDATE OF published ON photo_checkout_entries WHEN NEW.published=1 BEGIN SELECT RAISE(ABORT,'synthetic publication-record failure'); END`)
 		require.NoError(t, err)
 		err = s.Run(t.Context(), checkout, root)
-		require.ErrorIs(t, err, store.ErrPhotoCheckoutPublicationUnrecorded)
+		require.ErrorIs(t, err, photostore.ErrPhotoCheckoutPublicationUnrecorded)
 		require.ErrorContains(t, err, "synthetic publication-record failure")
 		operation, err := s.Store.StorageOperation(t.Context(), op.ID)
 		require.NoError(t, err)
-		require.Equal(t, store.StorageOperationRunning, operation.State)
+		require.Equal(t, photostore.StorageOperationRunning, operation.State)
 		require.Nil(t, operation.FinishedAt)
 		require.Equal(t, entries[0].FileID, operation.Cursor)
 		status, err := s.Store.PhotoCheckoutStatus(t.Context(), checkout.ID, "", 100)
@@ -731,7 +733,7 @@ func TestCheckoutRunOutcomes(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			s := checkoutService(t)
 			asset := checkoutPhoto(t, s, "photo.jpg", "verified bytes")
-			checkout, op, _, root, err := s.Prepare(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, t.TempDir(), 0)
+			checkout, op, _, root, err := s.Prepare(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, t.TempDir(), 0)
 			require.NoError(t, err)
 			defer func() { _ = root.Close() }()
 			ctx := t.Context()
@@ -781,7 +783,7 @@ func TestCheckoutRunOutcomes(t *testing.T) {
 			for _, name := range names {
 				checkoutPhoto(t, s, name, name)
 			}
-			c, op, _, root, err := s.Prepare(t.Context(), store.PhotoCheckoutSelection{All: true}, t.TempDir(), 100)
+			c, op, _, root, err := s.Prepare(t.Context(), photostore.PhotoCheckoutSelection{All: true}, t.TempDir(), 100)
 			require.NoError(t, err)
 			defer func() { _ = root.Close() }()
 			entries, err := s.Store.PhotoCheckoutEntries(t.Context(), c.ID)
@@ -853,7 +855,7 @@ func TestCheckoutRunOutcomes(t *testing.T) {
 			}
 			switch failure {
 			case "source excluded":
-				require.ErrorIs(t, runErr, store.ErrPhotoCheckoutSourceUnavailable)
+				require.ErrorIs(t, runErr, photostore.ErrPhotoCheckoutSourceUnavailable)
 			case "verification failure":
 				require.True(t, interrupted)
 				require.ErrorIs(t, runErr, packstore.ErrContentMismatch)
@@ -885,7 +887,7 @@ func TestCheckoutRunOutcomes(t *testing.T) {
 				return
 			}
 			if failure == "daemon shutdown" {
-				require.Equal(t, store.StorageOperationRunning, finished.State)
+				require.Equal(t, photostore.StorageOperationRunning, finished.State)
 				return
 			}
 			require.Equal(t, store.StorageOperationFailed, finished.State)
@@ -907,13 +909,13 @@ func TestCheckoutRunOutcomes(t *testing.T) {
 
 func TestCheckoutRechecksProtectedRootSnapshot(t *testing.T) {
 	t.Parallel()
-	for _, state := range []store.StorageOperationState{"created", store.StorageOperationFailed, store.StorageOperationCancelled} {
+	for _, state := range []photostore.StorageOperationState{"created", store.StorageOperationFailed, store.StorageOperationCancelled} {
 		t.Run(string(state), func(t *testing.T) {
 			s := checkoutService(t)
 			a := checkoutPhoto(t, s, "photo.jpg", "source")
-			selection := store.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}
+			selection := photostore.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}
 			destination := t.TempDir()
-			var other store.PhotoCheckout
+			var other photostore.PhotoCheckout
 			var op store.StorageOperation
 			if state != "created" {
 				var err error
@@ -934,15 +936,15 @@ func TestCheckoutRechecksProtectedRootSnapshot(t *testing.T) {
 			}
 			_, _, _, root, err := s.Prepare(t.Context(), selection, t.TempDir(), 0)
 			require.ErrorContains(t, err, "protected roots changed")
-			require.ErrorIs(t, err, store.ErrPhotoCheckoutConflict)
+			require.ErrorIs(t, err, photostore.ErrPhotoCheckoutConflict)
 			require.Nil(t, root)
 		})
 	}
-	for _, kind := range []string{store.StorageOperationKindPhotoCheckoutScan, store.StorageOperationKindPhotoCheckoutCommit} {
+	for _, kind := range []string{processingstore.StorageOperationKindPhotoCheckoutScan, processingstore.StorageOperationKindPhotoCheckoutCommit} {
 		t.Run(kind+" admission allows unrelated creation", func(t *testing.T) {
 			s := checkoutService(t)
 			a := checkoutPhoto(t, s, "photo.jpg", "source")
-			selection := store.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}
+			selection := photostore.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}
 			c, _ := completedCheckout(t, s, selection)
 			other := t.TempDir()
 			changed := false
@@ -957,7 +959,7 @@ func TestCheckoutRechecksProtectedRootSnapshot(t *testing.T) {
 			prepared, op, err := s.PrepareOperation(t.Context(), c.ID, kind, "")
 			require.True(t, changed)
 			require.NoError(t, err)
-			require.Equal(t, store.StorageOperationQueued, op.State)
+			require.Equal(t, photostore.StorageOperationQueued, op.State)
 			require.Equal(t, op.ID, prepared.LastOperationID)
 			require.Equal(t, c.Destination, prepared.Destination)
 			require.True(t, prepared.DestinationReserved)
@@ -967,7 +969,7 @@ func TestCheckoutRechecksProtectedRootSnapshot(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			s := checkoutService(t)
 			a := checkoutPhoto(t, s, "photo.jpg", "source")
-			selection := store.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}
+			selection := photostore.PhotoCheckoutSelection{AssetIDs: []string{a.ID}}
 			c, _ := completedCheckout(t, s, selection)
 			var snapshot bytes.Buffer
 			require.NoError(t, s.Store.ExportMetadata(t.Context(), &snapshot))
@@ -975,7 +977,7 @@ func TestCheckoutRechecksProtectedRootSnapshot(t *testing.T) {
 			require.NoError(t, s.Store.ImportMetadata(t.Context(), bytes.NewReader(snapshot.Bytes())))
 			if stage == "rebind hashing" {
 				var err error
-				c, _, err = s.PrepareOperation(t.Context(), c.ID, store.StorageOperationKindPhotoCheckoutRebind, c.Destination)
+				c, _, err = s.PrepareOperation(t.Context(), c.ID, processingstore.StorageOperationKindPhotoCheckoutRebind, c.Destination)
 				require.NoError(t, err)
 			}
 			other := t.TempDir()
@@ -993,7 +995,7 @@ func TestCheckoutRechecksProtectedRootSnapshot(t *testing.T) {
 			var err error
 			switch stage {
 			case "rebind admission":
-				_, _, err = s.PrepareOperation(t.Context(), c.ID, store.StorageOperationKindPhotoCheckoutRebind, c.Destination)
+				_, _, err = s.PrepareOperation(t.Context(), c.ID, processingstore.StorageOperationKindPhotoCheckoutRebind, c.Destination)
 			case "rebind hashing":
 				err = s.RunInspection(t.Context(), c)
 			}
@@ -1014,7 +1016,7 @@ func TestCheckoutUnreadableRetiredFolderAllowsUnrelatedOperations(t *testing.T) 
 	}
 	s := checkoutService(t)
 	asset := checkoutPhoto(t, s, "photo.jpg", "source")
-	selection := store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}
+	selection := photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}
 	retired, _ := completedCheckout(t, s, selection)
 	active, _ := completedCheckout(t, s, selection)
 	_, err := s.Store.RetirePhotoCheckout(t.Context(), retired.ID)
@@ -1035,7 +1037,7 @@ func TestCheckoutUnreadableRetiredFolderAllowsUnrelatedOperations(t *testing.T) 
 		require.Equal(t, "clean", result.Entries[0].WorkingState)
 	})
 	t.Run("unrelated commit", func(t *testing.T) {
-		_, _, err := s.PrepareOperation(t.Context(), active.ID, store.StorageOperationKindPhotoCheckoutCommit, "")
+		_, _, err := s.PrepareOperation(t.Context(), active.ID, processingstore.StorageOperationKindPhotoCheckoutCommit, "")
 		require.NoError(t, err)
 	})
 }
@@ -1063,7 +1065,7 @@ func TestCheckoutSeparationAvoidsRepeatedAndObjectTreeWalks(t *testing.T) {
 			if tree != "watch" {
 				require.NoError(t, os.Chmod(child, 0o000))
 			}
-			checkout, _, _, root, err := s.Prepare(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, t.TempDir(), 0)
+			checkout, _, _, root, err := s.Prepare(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, t.TempDir(), 0)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, root.Close()) }()
 			require.NoError(t, os.Chmod(child, 0o000))
@@ -1081,15 +1083,15 @@ func TestCheckoutVerificationTraversalStaysOutsideMutation(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("requires Unix directory permissions")
 	}
-	for _, kind := range []string{store.StorageOperationKindPhotoCheckoutScan, store.StorageOperationKindPhotoCheckoutCommit, store.StorageOperationKindPhotoCheckoutRebind} {
+	for _, kind := range []string{processingstore.StorageOperationKindPhotoCheckoutScan, processingstore.StorageOperationKindPhotoCheckoutCommit, processingstore.StorageOperationKindPhotoCheckoutRebind} {
 		for _, unreadableAtPrepare := range []bool{false, true} {
-			if unreadableAtPrepare && kind == store.StorageOperationKindPhotoCheckoutRebind {
+			if unreadableAtPrepare && kind == processingstore.StorageOperationKindPhotoCheckoutRebind {
 				continue
 			}
 			t.Run(fmt.Sprintf("%s/unreadable-at-prepare=%t", kind, unreadableAtPrepare), func(t *testing.T) {
 				s := checkoutService(t)
 				asset := checkoutPhoto(t, s, "photo.jpg", "source")
-				c, _ := completedCheckout(t, s, store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}})
+				c, _ := completedCheckout(t, s, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}})
 				protected := t.TempDir()
 				child := filepath.Join(protected, "unreadable")
 				require.NoError(t, os.Mkdir(child, 0700))
@@ -1117,16 +1119,16 @@ func TestCheckoutVerificationTraversalStaysOutsideMutation(t *testing.T) {
 					return fn()
 				}
 				destination := ""
-				if kind == store.StorageOperationKindPhotoCheckoutRebind {
+				if kind == processingstore.StorageOperationKindPhotoCheckoutRebind {
 					destination = c.Destination
 				}
 				prepared, op, err := s.PrepareOperation(t.Context(), c.ID, kind, destination)
 				require.NoError(t, err)
-				require.Equal(t, store.StorageOperationQueued, op.State)
+				require.Equal(t, photostore.StorageOperationQueued, op.State)
 				require.Equal(t, op.ID, prepared.LastOperationID)
 				require.NoError(t, os.Chmod(child, 0700))
 				operationID = prepared.LastOperationID
-				if kind == store.StorageOperationKindPhotoCheckoutCommit {
+				if kind == processingstore.StorageOperationKindPhotoCheckoutCommit {
 					require.NoError(t, s.RunCommit(t.Context(), prepared))
 				} else {
 					require.NoError(t, s.RunInspection(t.Context(), prepared))

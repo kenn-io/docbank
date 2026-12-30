@@ -17,8 +17,9 @@ import (
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 const (
@@ -516,7 +517,7 @@ type Model struct {
 	packageMembersNextAfter  int
 	packageLabelSearching    bool
 	packageLabel             string
-	packageLabelMatches      []store.PackageLabelRow
+	packageLabelMatches      []productionstore.PackageLabelRow
 	packageLabelErr          error
 	packageLabelNextCursor   string
 	packageLabelCursor       int
@@ -1028,6 +1029,24 @@ func (m Model) updateHelpKeys(msg tea.KeyPressMsg) Model {
 	return m
 }
 
+// clearSearchText empties the open search field. The first Esc clears typed
+// text and the next one closes the field, so it reports whether it used the key.
+func (m *Model) clearSearchText() bool {
+	if m.searchInput.Value() == "" {
+		return false
+	}
+	m.searchInput.SetValue("")
+	return true
+}
+
+// searchEscapeHint names what Esc does next in an open search field.
+func (m Model) searchEscapeHint() string {
+	if m.searchInput.Value() != "" {
+		return "esc clear"
+	}
+	return "esc cancel"
+}
+
 func (m Model) updateSearchInput(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case keyCtrlC:
@@ -1036,6 +1055,9 @@ func (m Model) updateSearchInput(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case keyTab, keyCtrlR:
 		return m.updateNaturalSearchSetting(msg.String())
 	case keyEscape:
+		if m.clearSearchText() {
+			return m, nil
+		}
 		m.searching = false
 		m.searchInput.Blur()
 		return m, nil
@@ -1476,6 +1498,9 @@ func (m Model) updateProcessingKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.quitting = true
 			return m, tea.Quit
 		case keyEscape:
+			if m.clearSearchText() {
+				return m, nil
+			}
 			m.processingSearching = false
 			m.searchInput.Blur()
 			return m, nil
@@ -1972,7 +1997,7 @@ func (m Model) startProcessingWithContext(
 	backend := m.backend
 	return func() tea.Msg {
 		stream, err := backend.StartProcessingStream(ctx, api.StartProcessingRequest{
-			Selector: plan.Selector, PlanFingerprint: plan.Fingerprint, Consent: consent,
+			Selector: plan.Selector, PlanFingerprint: plan.Fingerprint, Consent: consent, RetryUnknownOutcome: true,
 		}, plan.ProfileFingerprint)
 		if err != nil {
 			return processingStartedMsg{requestID: requestID, streamID: streamID, err: err}
@@ -2663,7 +2688,7 @@ func (m Model) applyHistory(msg historyLoadedMsg) (tea.Model, tea.Cmd) {
 	}
 	m.loading = false
 	if msg.err != nil {
-		if errors.Is(msg.err, store.ErrAuditNotEnrolled) {
+		if errors.Is(msg.err, corestore.ErrAuditNotEnrolled) {
 			m.err = errors.New("this node is not protected by permanent audit history")
 		} else {
 			m.err = msg.err

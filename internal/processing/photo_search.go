@@ -11,23 +11,32 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/retrieval"
-	"go.kenn.io/docbank/internal/store"
 )
 
 type photoAssetLookup func(context.Context, []int64, bool) (map[int64]string, error)
 
 // SearchPhotos selects asset ranks for the existing owner-bound snapshot path.
-func (service *Service) SearchPhotos(ctx context.Context, request store.PhotoBrowseRequest) (store.PhotoRanking, error) {
+func (service *Service) SearchPhotos(ctx context.Context, request photostore.PhotoBrowseRequest) (photostore.PhotoRanking, error) {
 	return service.searchPhotosWithAssetLookup(ctx, request, service.catalog.PhotoAssetIDsForNodes)
 }
 
-func (service *Service) searchPhotosWithAssetLookup(ctx context.Context, request store.PhotoBrowseRequest, lookup photoAssetLookup) (store.PhotoRanking, error) {
-	result := store.PhotoRanking{RequestedMode: request.Query.Mode, ActualMode: query.ModeLexical}
-	fallback := func(reason string) (store.PhotoRanking, error) { result.FallbackReason = reason; return result, nil }
+func (service *Service) searchPhotosWithAssetLookup(ctx context.Context, request photostore.PhotoBrowseRequest, lookup photoAssetLookup) (photostore.PhotoRanking, error) {
+	result := photostore.PhotoRanking{RequestedMode: request.Query.Mode, ActualMode: query.ModeLexical}
+	fallback := func(reason string) (photostore.PhotoRanking, error) {
+		result.FallbackReason = reason
+		return result, nil
+	}
 	if request.Query.Mode == query.ModeLexical {
 		return result, nil
+	}
+	if service.meaningOff {
+		return fallback("provider_unavailable")
 	}
 	semanticText, scope, supported := photoSemanticScope(request.Query)
 	if !supported {
@@ -72,9 +81,12 @@ func (service *Service) searchPhotosWithAssetLookup(ctx context.Context, request
 	return fallback(reason)
 }
 
-func (service *Service) searchPhotoBinding(ctx context.Context, request store.PhotoBrowseRequest, semanticText string, scope query.Query, profile configuredProfile, binding document.EmbeddingBindingV1, provider document.EmbeddingProvider, local bool, lookup photoAssetLookup) (store.PhotoRanking, error) {
-	result := store.PhotoRanking{RequestedMode: request.Query.Mode, ActualMode: query.ModeLexical}
-	fallback := func(reason string) (store.PhotoRanking, error) { result.FallbackReason = reason; return result, nil }
+func (service *Service) searchPhotoBinding(ctx context.Context, request photostore.PhotoBrowseRequest, semanticText string, scope query.Query, profile configuredProfile, binding document.EmbeddingBindingV1, provider document.EmbeddingProvider, local bool, lookup photoAssetLookup) (photostore.PhotoRanking, error) {
+	result := photostore.PhotoRanking{RequestedMode: request.Query.Mode, ActualMode: query.ModeLexical}
+	fallback := func(reason string) (photostore.PhotoRanking, error) {
+		result.FallbackReason = reason
+		return result, nil
+	}
 	available, err := service.catalog.VectorIndexAvailable(ctx)
 	if err != nil {
 		return result, err
@@ -82,7 +94,7 @@ func (service *Service) searchPhotoBinding(ctx context.Context, request store.Ph
 	if !available {
 		return fallback("index_unavailable")
 	}
-	_, fence, err := service.catalog.BeginProviderEgress(ctx, store.ProviderOperationAuthorizationRequest{Principal: service.principal, Scope: service.scope, ProfileFingerprint: profile.record.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"query_text"}, RetainedArtifactClasses: []string{}})
+	_, fence, err := service.catalog.BeginProviderEgress(ctx, processingstore.ProviderOperationAuthorizationRequest{Principal: service.principal, Scope: service.scope, ProfileFingerprint: profile.record.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"query_text"}, RetainedArtifactClasses: []string{}})
 	if err != nil {
 		if isEmbeddingConsentFailure(err) {
 			return fallback("consent_required")
@@ -100,15 +112,15 @@ func (service *Service) searchPhotoBinding(ctx context.Context, request store.Ph
 	semanticRequest.Query = scope
 	semanticRequest.Query.Filters.CollapseDuplicates = false
 	floor := profile.embeddingSimilarityFloors[binding.Name]
-	report, err := searcher.Search(ctx, retrieval.Query{Text: semanticText, Mode: retrieval.Mode(request.Query.Mode), Limit: 1000, LexicalLimit: 1000, VectorLimit: 1000, MinVectorScore: &floor, ProcessingProfileFingerprint: profile.record.Fingerprint, BindingID: binding.Name, Authorization: authorization, Scope: store.SearchOptions{PhotoScope: &semanticRequest, PhotoLexicalQuery: &request.Query, VectorSpaceID: profile.vectorSpaces[binding.Name], EmbeddingDescriptor: &descriptor}})
+	report, err := searcher.Search(ctx, retrieval.Query{Text: semanticText, Mode: retrieval.Mode(request.Query.Mode), Limit: 1000, LexicalLimit: 1000, VectorLimit: 1000, MinVectorScore: &floor, ProcessingProfileFingerprint: profile.record.Fingerprint, BindingID: binding.Name, Authorization: authorization, Scope: querystore.SearchOptions{PhotoScope: &semanticRequest, PhotoLexicalQuery: &request.Query, VectorSpaceID: profile.vectorSpaces[binding.Name], EmbeddingDescriptor: &descriptor}})
 	fence.Close()
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
 			return result, err
 		}
-		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrVectorIndexUnavailable) || errors.Is(err, store.ErrVectorIndexBackendUnavailable) || errors.Is(err, store.ErrVectorIndexSourceStale) {
+		if errors.Is(err, corestore.ErrNotFound) || errors.Is(err, processingstore.ErrVectorIndexUnavailable) || errors.Is(err, processingstore.ErrVectorIndexBackendUnavailable) || errors.Is(err, processingstore.ErrVectorIndexSourceStale) {
 			if local {
-				count, countErr := service.catalog.PhotoSearchScopeCount(ctx, store.SearchOptions{PhotoScope: &semanticRequest})
+				count, countErr := service.catalog.PhotoSearchScopeCount(ctx, querystore.SearchOptions{PhotoScope: &semanticRequest})
 				if countErr != nil {
 					return result, countErr
 				}
@@ -141,7 +153,7 @@ func (service *Service) searchPhotoBinding(ctx context.Context, request store.Ph
 	return result, nil
 }
 
-func photoRankingMembers(ctx context.Context, report retrieval.Report, collapseDuplicates bool, lookup photoAssetLookup) ([]store.SnapshotMember, error) {
+func photoRankingMembers(ctx context.Context, report retrieval.Report, collapseDuplicates bool, lookup photoAssetLookup) ([]photostore.SnapshotMember, error) {
 	nodeIDs := make([]int64, len(report.Results))
 	for i, hit := range report.Results {
 		nodeIDs[i] = hit.Document.NodeID
@@ -150,13 +162,13 @@ func photoRankingMembers(ctx context.Context, report retrieval.Report, collapseD
 	if err != nil {
 		return nil, err
 	}
-	members := make([]store.SnapshotMember, 0, len(report.Results))
+	members := make([]photostore.SnapshotMember, 0, len(report.Results))
 	for _, hit := range report.Results {
 		assetID, found := assetIDs[hit.Document.NodeID]
 		if !found {
 			continue
 		}
-		members = append(members, store.SnapshotMember{AssetID: assetID, NodeID: hit.Document.NodeID, ContentVersionID: hit.Document.ContentVersionID})
+		members = append(members, photostore.SnapshotMember{AssetID: assetID, NodeID: hit.Document.NodeID, ContentVersionID: hit.Document.ContentVersionID})
 	}
 	return members, nil
 }

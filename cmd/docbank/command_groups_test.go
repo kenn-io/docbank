@@ -14,7 +14,7 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/report"
 )
 
@@ -194,8 +194,8 @@ func TestCommandGroupsReportGuidanceMatchesInvokedSpelling(t *testing.T) {
 		ObservedAt: observed, ExpiresAt: observed.Add(time.Hour), Terms: request.Terms}
 	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/search-exports" {
-			assert.NoError(t, json.MarshalWrite(w, store.TermReportHistoryPage{
-				Total: 2, Items: []store.TermReportHistory{{Summary: summary}},
+			assert.NoError(t, json.MarshalWrite(w, querystore.TermReportHistoryPage{
+				Total: 2, Items: []querystore.TermReportHistory{{Summary: summary}},
 			}))
 			return
 		}

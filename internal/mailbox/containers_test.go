@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/emailmime"
 	"go.kenn.io/docbank/internal/maintenance"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"io"
@@ -46,7 +49,7 @@ func checkContainerVerifiesPayloadBeforeSealAndRandomAccess(t *testing.T, f *Ser
 	t.Helper()
 	ctx := t.Context()
 	raw := []byte("synthetic mailbox source")
-	req := store.MailboxContainerRequest{ID: "container", Owner: "one", SHA256: hashBytes(raw), Size: int64(len(raw)), Format: "mbox"}
+	req := productionstore.MailboxContainerRequest{ID: "container", Owner: "one", SHA256: hashBytes(raw), Size: int64(len(raw)), Format: "mbox"}
 	_, err := f.Store.BeginMailboxContainer(ctx, req)
 	require.NoError(t, err)
 	err = f.UploadChunk(ctx, "one", req.ID, 0, req.SHA256, req.Size, bytes.NewReader([]byte("wrong")))
@@ -81,7 +84,7 @@ func TestAbandonedMailboxChunksAreCollected(t *testing.T) {
 				f := mailboxFixture(t)
 				ctx := t.Context()
 				raw := []byte("synthetic abandoned chunk")
-				c := store.MailboxContainerRequest{ID: "container", Owner: "one", SHA256: hashBytes(raw), Size: int64(len(raw)), Format: "mbox"}
+				c := productionstore.MailboxContainerRequest{ID: "container", Owner: "one", SHA256: hashBytes(raw), Size: int64(len(raw)), Format: "mbox"}
 				_, err := f.Store.BeginMailboxContainer(ctx, c)
 				require.NoError(t, err)
 				declared := c.SHA256
@@ -90,7 +93,7 @@ func TestAbandonedMailboxChunksAreCollected(t *testing.T) {
 				}
 				err = f.UploadChunk(ctx, c.Owner, c.ID, 0, declared, c.Size, bytes.NewReader(raw))
 				if mode == "mismatch" {
-					require.ErrorIs(t, err, store.ErrMailboxConflict)
+					require.ErrorIs(t, err, corestore.ErrMailboxConflict)
 				} else {
 					require.NoError(t, err)
 					if mode == "abort" {
@@ -120,7 +123,7 @@ func TestAbortedMailboxUploadPreservesSharedBlob(t *testing.T) {
 			f := mailboxFixture(t)
 			ctx := t.Context()
 			raw := []byte("synthetic shared chunk")
-			c := store.MailboxContainerRequest{ID: "retained", Owner: "one", SHA256: hashBytes(raw), Size: int64(len(raw)), Format: "mbox"}
+			c := productionstore.MailboxContainerRequest{ID: "retained", Owner: "one", SHA256: hashBytes(raw), Size: int64(len(raw)), Format: "mbox"}
 			if retainedBy == "upload" {
 				_, err := f.Store.BeginMailboxContainer(ctx, c)
 				require.NoError(t, err)
@@ -135,7 +138,7 @@ func TestAbortedMailboxUploadPreservesSharedBlob(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					return f.Store.RecordRenditionBlob(ctx, written.Hash, written.Size, store.BlobPhysical{
+					return f.Store.RecordRenditionBlob(ctx, written.Hash, written.Size, corestore.BlobPhysical{
 						Encoding: encoding, StoredBytes: written.StoredSize, PackEligible: written.PackEligible, Created: written.Created,
 					})
 				}))
@@ -171,15 +174,15 @@ func TestStageMessageStoresAllBatches(t *testing.T) {
 	}
 	msg.WriteString("--m--\r\n")
 	raw := msg.Bytes()
-	request := store.MailboxTransferRequest{SHA256: hashBytes(raw), Size: int64(len(raw))}
+	request := productionstore.MailboxTransferRequest{SHA256: hashBytes(raw), Size: int64(len(raw))}
 	decoded, err := emailmime.Decode(ctx, request.SHA256, request.Size, bytes.NewReader(raw), f.Spool)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, decoded.Close()) }()
 	hashes := map[string]bool{request.SHA256: true}
-	var parts []store.EmailPartArtifactRecord
+	var parts []photostore.EmailPartArtifactRecord
 	for _, a := range decoded.Artifacts() {
 		hashes[a.Reference.SHA256] = true
-		parts = append(parts, store.EmailPartArtifactRecord{PartPath: a.PartPath, Role: string(a.Reference.Role), BlobSHA256: a.Reference.SHA256, Size: a.Reference.Size})
+		parts = append(parts, photostore.EmailPartArtifactRecord{PartPath: a.PartPath, Role: string(a.Reference.Role), BlobSHA256: a.Reference.SHA256, Size: a.Reference.Size})
 	}
 	require.Greater(t, len(hashes), 8)
 	require.NoError(t, f.Blobs.WithMutation(ctx, func() error {
@@ -195,12 +198,12 @@ func TestStageMessageRecordsSiblingAfterWriteFailure(t *testing.T) {
 	f := mailboxFixture(t)
 	ctx := t.Context()
 	raw := []byte("Subject: Synthetic failure\r\n\r\nBody.\r\n")
-	request := store.MailboxTransferRequest{SHA256: hashBytes(raw), Size: int64(len(raw))}
+	request := productionstore.MailboxTransferRequest{SHA256: hashBytes(raw), Size: int64(len(raw))}
 	decoded, err := emailmime.Decode(ctx, request.SHA256, request.Size, bytes.NewReader(raw), f.Spool)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, decoded.Close()) }()
 	a := decoded.Artifacts()[0]
-	parts := []store.EmailPartArtifactRecord{
+	parts := []photostore.EmailPartArtifactRecord{
 		{PartPath: a.PartPath, Role: "missing", BlobSHA256: hashBytes([]byte("missing"))},
 		{PartPath: a.PartPath, Role: string(a.Reference.Role), BlobSHA256: a.Reference.SHA256, Size: a.Reference.Size},
 	}
@@ -222,11 +225,11 @@ func checkFailedMailboxTransferIsCollected(t *testing.T, f *Service) {
 	// Repeated attachments must remain collectible after staging.
 	const attachment = "--m\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=sample.bin\r\n\r\nRepeated bytes.\r\n"
 	raw := []byte("Subject: Synthetic failure\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n" + strings.Repeat(attachment, 10) + "--m--\r\n")
-	_, err := f.Transfer(ctx, "one", store.MailboxTransferRequest{
+	_, err := f.Transfer(ctx, "one", productionstore.MailboxTransferRequest{
 		ArchiveID: "unregistered", Reference: "message-1", SHA256: hashBytes(raw), Size: int64(len(raw)),
 		Settings: "synthetic", DestinationID: f.Store.RootID(), Name: "message.eml",
 	}, bytes.NewReader(raw))
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	require.NoError(t, f.Blobs.WithMaintenance(ctx, func() error {
 		_, err := maintenance.GarbageCollect(ctx, f.Store, f.Blobs, maintenance.GCOptions{})
 		return err

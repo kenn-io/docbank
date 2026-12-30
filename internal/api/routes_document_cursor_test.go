@@ -2,7 +2,8 @@ package api
 
 import (
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/querystore"
 	"testing"
 	"time"
 )
@@ -11,15 +12,15 @@ func newDocumentCursorTestService(now *time.Time) *documentQueryService {
 	return newDocumentQueryService(Deps{DocumentCursorKey: []byte("0123456789abcdef0123456789abcdef"),
 		DocumentCursorNow: func() time.Time { return *now }})
 }
-func documentCursorTestQuery() store.DocumentCatalogQuery {
-	return store.DocumentCatalogQuery{PathPrefix: "/", Sort: store.DocumentCatalogSortPath,
-		Direction: store.DocumentCatalogDirectionAscending, PageSize: 50}
+func documentCursorTestQuery() querystore.DocumentCatalogQuery {
+	return querystore.DocumentCatalogQuery{PathPrefix: "/", Sort: querystore.DocumentCatalogSortPath,
+		Direction: querystore.DocumentCatalogDirectionAscending, PageSize: 50}
 }
 
 func documentCursorTestRequest() documentCursorRequest {
-	return documentCursorRequest{position: store.DocumentCatalogPosition{
+	return documentCursorRequest{position: querystore.DocumentCatalogPosition{
 		Value: "/boundary.txt", Path: "/boundary.txt", NodeID: 1,
-	}, traversal: store.DocumentCatalogTraversalNext}
+	}, traversal: querystore.DocumentCatalogTraversalNext}
 }
 
 func TestDocumentCursorPagingHasNoProcessWideCapacity(t *testing.T) {
@@ -60,5 +61,5 @@ func TestDocumentCursorIsSelfContained(t *testing.T) {
 	require.Equal(t, request.traversal, traversal)
 	now = now.Add(-time.Second)
 	_, _, err = second.decodeCursor(cursors[0], query)
-	require.ErrorIs(t, err, store.ErrInvalidDocumentCursor)
+	require.ErrorIs(t, err, corestore.ErrInvalidDocumentCursor)
 }

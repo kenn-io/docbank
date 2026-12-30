@@ -11,8 +11,8 @@ import (
 
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func TestMediaArtifactImportReusesImmutableInputBeforeCreatingNodes(t *testing.T) {
@@ -103,7 +103,7 @@ func TestMediaArtifactImportRejectsUnreadableCaptions(t *testing.T) {
 			require.Equal(t, "validation", code)
 			require.ErrorContains(t, err, test.want)
 			_, err = catalog.NodeByPath(t.Context(), "/media-input")
-			require.ErrorIs(t, err, store.ErrNotFound, "a refused caption must not be retained")
+			require.ErrorIs(t, err, corestore.ErrNotFound, "a refused caption must not be retained")
 		})
 	}
 }

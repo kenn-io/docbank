@@ -24,6 +24,7 @@ import (
 
 	clientruntime "github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
 	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/selfupdate"
 	"golang.org/x/mod/semver"
@@ -31,7 +32,6 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/home"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/version"
 )
 
@@ -87,7 +87,7 @@ func WriteDaemonStartProblem(w io.Writer, err error) error {
 		code = daemonStartProblemVaultLocked
 	case errors.Is(err, ErrDaemonConfigInvalid):
 		code = daemonStartProblemConfigInvalid
-	case errors.Is(err, store.ErrUnsupportedDevelopmentSchema):
+	case errors.Is(err, corestore.ErrUnsupportedDevelopmentSchema):
 		code = daemonStartProblemDevelopmentSchema
 	case isAddressInUse(err):
 		code = daemonStartProblemPortInUse
@@ -585,7 +585,9 @@ func ensureDaemonWithOptions(
 // Restart serializes stop and start with automatic launches. A persistent request
 // or the stopped daemon's explicit intent keeps the replacement running.
 func Restart(ctx context.Context, root string, persistent bool) (kitdaemon.RuntimeRecord, bool, error) {
-	return restart(ctx, root, persistent, Stop, Start)
+	return restart(ctx, root, persistent, func(ctx context.Context, root string) (*kitdaemon.RuntimeRecord, error) {
+		return stop(ctx, root, true)
+	}, Start)
 }
 
 func restart(ctx context.Context, root string, persistent bool,
@@ -598,6 +600,10 @@ func restart(ctx context.Context, root string, persistent bool,
 			return err
 		}
 		wasRunning = stopped != nil
+		if wasRunning && stopped.Metadata[MetaRestartInPlace] == "true" {
+			rec, err = waitForRestart(ctx, root, *stopped)
+			return err
+		}
 		rec, err = startFn(ctx, root, persistent || (stopped != nil && Explicit(*stopped)))
 		return err
 	})
@@ -705,7 +711,7 @@ func daemonStartFailure(output *os.File, summary string) error {
 	}
 	detail, cause := parseDaemonStartOutput(string(data))
 	message := summary
-	if errors.Is(cause, store.ErrUnsupportedDevelopmentSchema) && detail != "" {
+	if errors.Is(cause, corestore.ErrUnsupportedDevelopmentSchema) && detail != "" {
 		message = strings.TrimPrefix(detail, "error: ")
 	} else if errors.Is(cause, ErrDaemonConfigInvalid) {
 		if start := strings.Index(detail, ErrDaemonConfigInvalid.Error()+":"); start >= 0 {
@@ -731,7 +737,7 @@ func parseDaemonStartOutput(output string) (string, error) {
 		case daemonStartProblemPrefix + daemonStartProblemConfigInvalid:
 			cause = ErrDaemonConfigInvalid
 		case daemonStartProblemPrefix + daemonStartProblemDevelopmentSchema:
-			cause = store.ErrUnsupportedDevelopmentSchema
+			cause = corestore.ErrUnsupportedDevelopmentSchema
 		case daemonStartProblemPrefix + daemonStartProblemPortInUse:
 			cause = ErrDaemonPortInUse
 		case daemonStartProblemPrefix + daemonStartProblemDatabaseDamaged:
@@ -873,6 +879,10 @@ func proveOwnershipWithClient(
 // nil when no daemon was running. A pingless owner's record carries no explicit
 // intent for a replacement.
 func Stop(ctx context.Context, root string) (*kitdaemon.RuntimeRecord, error) {
+	return stop(ctx, root, false)
+}
+
+func stop(ctx context.Context, root string, restarting bool) (*kitdaemon.RuntimeRecord, error) {
 	root, err := home.CanonicalRoot(root)
 	if err != nil {
 		return nil, err
@@ -891,6 +901,15 @@ func Stop(ctx context.Context, root string) (*kitdaemon.RuntimeRecord, error) {
 	if err != nil || !ok {
 		return nil, err
 	}
+	if restarting && rec.Version == version.Version && rec.Metadata[metaProtocolVersion] == daemonProtocolVersion && rec.Metadata[MetaRestartInPlace] == "true" {
+		if c, proofErr := NewProvenClientFor(ctx, rec); proofErr == nil {
+			defer func() { _ = c.Close() }()
+			if c.Shutdown(ctx, rec.Metadata[metaShutdownToken], true) == nil {
+				return &rec, nil
+			}
+		}
+	}
+	delete(rec.Metadata, MetaRestartInPlace)
 	return &rec, stopFn(ctx, rec)
 }
 
@@ -905,7 +924,7 @@ func stopRecord(ctx context.Context, rec kitdaemon.RuntimeRecord) error {
 		// A transport failure can mean another caller already closed the listener,
 		// so preserve the drain budget. A completed HTTP rejection proves this
 		// request did not initiate shutdown and uses the process-signal fallback.
-		shutdownErr := c.Shutdown(ctx, token)
+		shutdownErr := c.Shutdown(ctx, token, false)
 		if _, rejected := ResponseStatus(shutdownErr); rejected {
 			return signalStopRecord(ctx, rec)
 		}
@@ -1022,4 +1041,25 @@ func waitDead(
 		}
 	}
 	return !kitdaemon.ProcessAlive(rec.PID), nil
+}
+
+func waitForRestart(ctx context.Context, root string, old kitdaemon.RuntimeRecord) (kitdaemon.RuntimeRecord, error) {
+	ctx, cancel := context.WithTimeout(ctx, GracefulExitTimeout+time.Minute)
+	defer cancel()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return kitdaemon.RuntimeRecord{}, fmt.Errorf("wait for daemon restart: %w", ctx.Err())
+		case <-ticker.C:
+			if err := verifyRecordProcess(old); err != nil {
+				return kitdaemon.RuntimeRecord{}, fmt.Errorf("daemon exited during restart: %w", err)
+			}
+			rec, _, ok, err := Find(ctx, root)
+			if err == nil && ok && rec.PID == old.PID && rec.Metadata[metaShutdownToken] != old.Metadata[metaShutdownToken] {
+				return rec, nil
+			}
+		}
+	}
 }

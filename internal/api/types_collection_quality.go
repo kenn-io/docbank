@@ -2,7 +2,7 @@ package api
 
 import (
 	"github.com/danielgtaylor/huma/v2"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 	"reflect"
 )
 
@@ -71,7 +71,7 @@ type CollectionQuality struct {
 	Spikes             []QualitySpike           `json:"spikes" maxItems:"7"`
 }
 
-func fromStoreCoverage(value store.ProcessingCoverage, selected collectionProfileSelection) ProcessingCoverage {
+func fromStoreCoverage(value querystore.ProcessingCoverage, selected collectionProfileSelection) ProcessingCoverage {
 	out := ProcessingCoverage{Configuration: value.Configuration, ProfileFingerprint: value.ProfileFingerprint, GenerationID: value.GenerationID, Profiles: []string{}}
 	if out.Configuration == "" {
 		out.Configuration = "unconfigured"
@@ -85,7 +85,7 @@ func fromStoreCoverage(value store.ProcessingCoverage, selected collectionProfil
 	return out
 }
 
-func fromStoreCollectionQuality(value store.CollectionQuality, selected collectionProfileSelection) CollectionQuality {
+func fromStoreCollectionQuality(value querystore.CollectionQuality, selected collectionProfileSelection) CollectionQuality {
 	out := CollectionQuality{Collection: CollectionQualitySummary{Collection: fromStoreCollection(value.Collection.Collection), Coverage: fromStoreCoverage(value.Collection.Coverage, selected)}, SourceFingerprint: value.SourceFingerprint,
 		Dimensions: []QualityDimension{}, ZeroBytes: value.ZeroBytes, Mismatches: value.Mismatches, DuplicateDocuments: value.DuplicateDocuments, Spikes: []QualitySpike{}}
 	for _, dimension := range value.Dimensions {

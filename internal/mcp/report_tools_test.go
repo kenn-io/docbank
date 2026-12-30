@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/reporting"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/report"
@@ -194,9 +196,9 @@ func TestMCPReportDateWireBudget(t *testing.T) {
 				strings.Repeat("\"\\\t", 90), j%2+1, strings.Repeat("\"\\\t", 90))
 		}
 		member := f.addFile(t, fmt.Sprintf("evidence-%d.txt", i), content.String())
-		require.NoError(t, f.catalog.RecordExtraction(t.Context(), store.ExtractionResult{
+		require.NoError(t, f.catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 			BlobHash: member.SHA256, Extractor: "synthetic-native", ExtractorVersion: 1,
-			Status: store.ExtractionOK, Text: content.String(),
+			Status: processingstore.ExtractionOK, Text: content.String(),
 		}))
 		identities = append(identities, report.Identity{NodeID: member.NodeID, VersionID: member.VersionID, SHA256: member.SHA256})
 	}

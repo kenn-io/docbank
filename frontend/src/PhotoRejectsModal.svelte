@@ -78,16 +78,17 @@
   {#snippet footer()}
     <Button disabled={photos.trashing} onclick={onclose}>Keep in Docbank</Button>
     {#if !photos.rejects && !photos.rejectsLoading}<Button
-        onclick={() => void photos.previewRejects(photos.rejectsSelected)}>Preview again</Button
-      >{/if}
+        onclick={() => void photos.previewRejects(photos.rejectsSelected)}
+      >
+        Preview again
+      </Button>{/if}
     <Button
       tone="danger"
       disabled={photos.trashing || photos.rejectsLoading || !photos.rejects?.targets.length}
       onclick={() => void onmove()}
-      >{photos.trashing
-        ? "Moving…"
-        : `Move ${photos.rejects?.targets.length ?? 0} to trash`}</Button
     >
+      {photos.trashing ? "Moving…" : `Move ${photos.rejects?.targets.length ?? 0} to trash`}
+    </Button>
   {/snippet}
 </Modal>
 

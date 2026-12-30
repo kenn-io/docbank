@@ -15,8 +15,9 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/mailbox"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 type ZIPEntryPage struct {
@@ -45,8 +46,8 @@ func newZIPDirectories(blobs *blob.Store) *zipDirectories {
 
 // Callers must resolve the requested version before consulting the cache.
 // A directory contains no open handles and cannot authorize a content read.
-func (z *zipDirectories) list(ctx context.Context, v store.ContentVersion) ([]mailbox.ArchiveEntry, *Error) {
-	if v.Size > store.MailboxContainerBytes {
+func (z *zipDirectories) list(ctx context.Context, v corestore.ContentVersion) ([]mailbox.ArchiveEntry, *Error) {
+	if v.Size > productionstore.MailboxContainerBytes {
 		return nil, NewError(http.StatusRequestEntityTooLarge, "zip_limit", "ZIP archives are limited to 256 GiB")
 	}
 	if entries, ok := z.cache.Get(v.BlobHash); ok {
@@ -80,7 +81,7 @@ func (z *zipDirectories) list(ctx context.Context, v store.ContentVersion) ([]ma
 	}
 }
 
-func (z *zipDirectories) load(ctx context.Context, v store.ContentVersion) ([]mailbox.ArchiveEntry, error) {
+func (z *zipDirectories) load(ctx context.Context, v corestore.ContentVersion) ([]mailbox.ArchiveEntry, error) {
 	if entries, ok := z.cache.Get(v.BlobHash); ok {
 		return entries, nil
 	}
@@ -96,7 +97,7 @@ func (z *zipDirectories) load(ctx context.Context, v store.ContentVersion) ([]ma
 		return nil, err
 	}
 	entries, err := mailbox.ListArchive(ctx, &blob.SeekReaderAt{Seeker: source}, size)
-	if errors.Is(err, store.ErrMailboxLimit) {
+	if errors.Is(err, productionstore.ErrMailboxLimit) {
 		return nil, NewError(http.StatusRequestEntityTooLarge, "zip_limit", "ZIP directory exceeds the 8 MiB limit")
 	}
 	if err != nil {
@@ -106,7 +107,7 @@ func (z *zipDirectories) load(ctx context.Context, v store.ContentVersion) ([]ma
 	return entries, nil
 }
 
-func (z *zipDirectories) find(ctx context.Context, v store.ContentVersion, path string) (mailbox.ArchiveEntry, *Error) {
+func (z *zipDirectories) find(ctx context.Context, v corestore.ContentVersion, path string) (mailbox.ArchiveEntry, *Error) {
 	entries, problem := z.list(ctx, v)
 	if problem != nil {
 		return mailbox.ArchiveEntry{}, problem

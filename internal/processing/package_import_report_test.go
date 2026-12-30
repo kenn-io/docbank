@@ -13,7 +13,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/loadfile"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/reporting"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/report"
@@ -49,7 +52,7 @@ func importReportRecordsDated(t *testing.T, open openPackageImportCatalog, dates
 	require.Equal(t, "complete", mustPackage(t, env).State)
 	for i, content := range env.Contents {
 		for _, data := range [][]byte{content, []byte("Synthetic supplied text " + string(rune('A'+i)) + "\n")} {
-			require.NoError(t, env.Catalog.RecordExtraction(t.Context(), store.ExtractionResult{BlobHash: packageImportTestHash(data), Extractor: "plain-text", ExtractorVersion: 1, Status: store.ExtractionOK, Text: string(data)}))
+			require.NoError(t, env.Catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{BlobHash: packageImportTestHash(data), Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: string(data)}))
 		}
 	}
 	_, err = env.Catalog.MigrateLegacyPlainText(t.Context())
@@ -232,7 +235,7 @@ func checkPackageReportFamily(t *testing.T, env *packageImportTestEnv, parents i
 	require.NoError(t, err)
 	nodes, err := env.Catalog.Children(ctx, dirs[0].ID)
 	require.NoError(t, err)
-	files := make(map[string]store.Node)
+	files := make(map[string]corestore.Node)
 	for _, n := range nodes {
 		files[n.CurrentVersionID] = n
 	}

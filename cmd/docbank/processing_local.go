@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/cmd/docbank/internal/processingplan"
@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 func newProcessingLocalCommand() *cobra.Command {
@@ -61,7 +62,7 @@ func newProcessingLocalCommand() *cobra.Command {
 			plan, err := c.API().PlanLocalText(cmd.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &request})
 			if err != nil {
 				if strings.Contains(err.Error(), processing.ErrNothingToMove.Error()) {
-					return withHint(err, "after that setup, run this command again")
+					return withHint(err, "then run this command again")
 				}
 				return err
 			}
@@ -166,23 +167,33 @@ func applyLocalText(ctx context.Context, plan api.LocalTextPlan) (result *api.Lo
 }
 
 func writeLocalTextPlan(cmd *cobra.Command, p api.LocalTextPlan) error {
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
+	var rows [][]string
 	if p.Target != nil {
 		names := make([]string, 0, len(p.Profiles))
 		for _, profile := range p.Profiles {
 			names = append(names, profile.Name)
 		}
-		_, _ = fmt.Fprintf(w, "profiles:\t%s\n", strings.Join(names, ", "))
-		_, _ = fmt.Fprintf(w, "server:\t%s\nmodel:\t%s\ndimensions:\t%d\n", p.Target.EmbeddingServer, p.Target.EmbeddingModel, p.Target.EmbeddingDimensions)
+		rows = append(rows,
+			[]string{"profiles:", strings.Join(names, ", ")},
+			[]string{"server:", p.Target.EmbeddingServer},
+			[]string{"model:", p.Target.EmbeddingModel},
+			[]string{"dimensions:", strconv.Itoa(p.Target.EmbeddingDimensions)},
+		)
 	} else {
-		_, _ = fmt.Fprintf(w, "profile:\t%s\nserver:\t%s\n", p.Profile, p.Server)
+		rows = append(rows,
+			[]string{"profile:", p.Profile},
+			[]string{"server:", p.Server},
+		)
 	}
-	_, _ = fmt.Fprintf(w, "index:\t%s\nscope:\t%s\n", p.VectorEffect, p.Scope)
-	_, _ = fmt.Fprintf(w, "retained:\t%s\n", strings.Join(p.RetainedClasses, ", "))
+	rows = append(rows,
+		[]string{"index:", p.VectorEffect},
+		[]string{"scope:", p.Scope},
+		[]string{"retained:", strings.Join(p.RetainedClasses, ", ")},
+	)
 	for _, reason := range p.Retained {
-		_, _ = fmt.Fprintf(w, "kept:\t%s\n", reason)
+		rows = append(rows, []string{"kept:", reason})
 	}
-	if err := w.Flush(); err != nil {
+	if err := termtext.WriteTable(cmd.OutOrStdout(), rows); err != nil {
 		return fmt.Errorf("write local text plan: %w", err)
 	}
 	return processingplan.WriteFlow(cmd.OutOrStdout(), p.Flow)

@@ -7,8 +7,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/retrieval"
-	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -41,20 +42,20 @@ func mediaSearchSelectorWorkload(tb testing.TB, distinct bool) (mediaStateFixtur
 	generation, err := f.catalog.ActiveLexicalGeneration(tb.Context())
 	require.NoError(tb, err)
 	request := SearchRequest{Query: "Synthetic worker output", Mode: "lexical", Profile: "speech", Limit: 100, Fence: SourceFence{VaultUID: f.catalog.VaultID()}}
-	attachments := make([]store.RenditionAttachmentRecord, 0, 4096)
+	attachments := make([]processingstore.RenditionAttachmentRecord, 0, 4096)
 	for i := range 4096 {
 		label := fmt.Sprintf("cost-%04d", i)
 		node := mustFile(tb, f.catalog, f.catalog.RootID(), label+".wav", f.version.BlobHash, f.version.Size, "audio/wav")
 		identity := processingSHA256([]byte(label))
-		sourceID, err := store.MediaSourceKey("remote_recording", f.catalog.VaultID(), "synthetic", "cost", label)
+		sourceID, err := processingstore.MediaSourceKey("remote_recording", f.catalog.VaultID(), "synthetic", "cost", label)
 		require.NoError(tb, err)
 		operationID, occurrenceID, sourceVersionID := uuid.New().String(), uuid.New().String(), uuid.New().String()
-		_, err = f.catalog.RetainMediaReference(tb.Context(), store.MediaReferencePublicationRequest{
-			Operation: store.MediaOperation{ID: operationID, Principal: f.service.principal, Verb: "submit_remote_recording", RequestSHA256: identity, SourceID: sourceID},
+		_, err = f.catalog.RetainMediaReference(tb.Context(), processingstore.MediaReferencePublicationRequest{
+			Operation: processingstore.MediaOperation{ID: operationID, Principal: f.service.principal, Verb: "submit_remote_recording", RequestSHA256: identity, SourceID: sourceID},
 			Provider:  "synthetic", OriginScope: "cost", IdentitySHA256: identity,
-			Occurrence: store.MediaOccurrenceInput{ID: occurrenceID, SourceID: sourceID, Principal: f.service.principal, Ref: label, Revision: "1", Filename: label + ".wav", MessageJSON: "{}"}})
+			Occurrence: processingstore.MediaOccurrenceInput{ID: occurrenceID, SourceID: sourceID, Principal: f.service.principal, Ref: label, Revision: "1", Filename: label + ".wav", MessageJSON: "{}"}})
 		require.NoError(tb, err)
-		require.NoError(tb, f.catalog.PublishMediaSourceVersion(tb.Context(), store.MediaSourceVersionInput{ID: sourceVersionID, SourceID: sourceID,
+		require.NoError(tb, f.catalog.PublishMediaSourceVersion(tb.Context(), processingstore.MediaSourceVersionInput{ID: sourceVersionID, SourceID: sourceID,
 			ContentVersionID: node.CurrentVersionID, CaptureJSON: "{}", Revision: 1, BindOccurrenceIDs: []string{occurrenceID}}))
 		attachment := active.Attachment
 		if distinct {
@@ -64,12 +65,12 @@ func mediaSearchSelectorWorkload(tb testing.TB, distinct bool) (mediaStateFixtur
 			require.NoError(tb, f.catalog.StageRenditionBuild(tb.Context(), build))
 			attachment.BuildID = build.ID
 		}
-		attachment.ID = store.RenditionAttachmentID(identity, node.CurrentVersionID, attachment.Profile.Fingerprint)
+		attachment.ID = processingstore.RenditionAttachmentID(identity, node.CurrentVersionID, attachment.Profile.Fingerprint)
 		attachment.ContentVersionID = node.CurrentVersionID
 		attachments = append(attachments, attachment)
 		operationID = uuid.New().String()
-		_, err = f.catalog.QueueMediaRetry(tb.Context(), store.MediaOperation{ID: operationID, Principal: f.service.principal, Verb: "retry_media", RequestSHA256: identity, SourceID: sourceID},
-			store.MediaPublicationReceipt{VaultUID: f.catalog.VaultID(), SourceID: sourceID, SourceVersionID: sourceVersionID, ContentVersionID: node.CurrentVersionID,
+		_, err = f.catalog.QueueMediaRetry(tb.Context(), processingstore.MediaOperation{ID: operationID, Principal: f.service.principal, Verb: "retry_media", RequestSHA256: identity, SourceID: sourceID},
+			processingstore.MediaPublicationReceipt{VaultUID: f.catalog.VaultID(), SourceID: sourceID, SourceVersionID: sourceVersionID, ContentVersionID: node.CurrentVersionID,
 				OccurrenceID: occurrenceID, OperationID: operationID, JobID: retained.JobID, OperationState: "queued", CoverageState: "pending", ProcessingNodeID: node.ID,
 				ProcessingProfile: "speech", ProcessingProfileFingerprint: attachment.Profile.Fingerprint})
 		require.NoError(tb, err)
@@ -84,7 +85,7 @@ func mediaSearchSelectorWorkload(tb testing.TB, distinct bool) (mediaStateFixtur
 		require.NoError(tb, err)
 	}
 	// Seed validated fixture heads together, then validate the complete generation once.
-	db, err := store.DefaultSQLiteDriver().Open(f.databasePath, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
+	db, err := corestore.DefaultSQLiteDriver().Open(f.databasePath, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
 	require.NoError(tb, err)
 	defer func() { require.NoError(tb, db.Close()) }()
 	tx, err := db.BeginTx(tb.Context(), nil)
@@ -98,6 +99,6 @@ func mediaSearchSelectorWorkload(tb testing.TB, distinct bool) (mediaStateFixtur
 	}
 	require.NoError(tb, tx.Commit())
 	a := attachments[len(attachments)-1]
-	require.NoError(tb, f.catalog.PublishRenditionAndLexicalHeads(tb.Context(), a, store.RenditionHeadRecord{ContentVersionID: a.ContentVersionID, ProcessingProfileFingerprint: a.Profile.Fingerprint, AttachmentID: a.ID, PublishedAt: a.AttachedAt}, generation.ID))
+	require.NoError(tb, f.catalog.PublishRenditionAndLexicalHeads(tb.Context(), a, corestore.RenditionHeadRecord{ContentVersionID: a.ContentVersionID, ProcessingProfileFingerprint: a.Profile.Fingerprint, AttachmentID: a.ID, PublishedAt: a.AttachedAt}, generation.ID))
 	return f, request
 }

@@ -1,6 +1,6 @@
 package api
 
-import "go.kenn.io/docbank/internal/store"
+import "go.kenn.io/docbank/internal/photostore"
 
 type PhotoAlbum struct {
 	ID           string  `json:"id" format:"uuid"`
@@ -54,9 +54,9 @@ type photoAlbumOutput struct {
 	Body PhotoAlbum
 }
 
-func fromStorePhotoAlbum(v store.PhotoSet) PhotoAlbum {
+func fromStorePhotoAlbum(v photostore.PhotoSet) PhotoAlbum {
 	return PhotoAlbum{ID: v.ID, Name: v.Name, Starred: v.Starred, Revision: v.Revision, CoverAssetID: v.CoverAssetID, CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt, DeletedAt: v.DeletedAt}
 }
-func fromStorePhotoAlbumSummary(v store.PhotoSetSummary) PhotoAlbumSummary {
+func fromStorePhotoAlbumSummary(v photostore.PhotoSetSummary) PhotoAlbumSummary {
 	return PhotoAlbumSummary{PhotoAlbum: fromStorePhotoAlbum(v.PhotoSet), MemberCount: v.MemberCount, IncludedCount: v.IncludedCount, EffectiveCoverAssetID: v.EffectiveCoverAssetID, CoverGenerationID: v.CoverGenerationID, CoverRotation: v.CoverRotation}
 }

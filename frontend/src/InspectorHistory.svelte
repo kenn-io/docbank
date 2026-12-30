@@ -114,14 +114,14 @@
       {#each entries as entry (entry.id)}
         <li>
           <div class="entry-heading">
-            <AppTooltip text={new Date(entry.date).toLocaleString()}
-              ><time datetime={entry.date}
-                >{new Date(entry.date).toLocaleDateString(undefined, {
+            <AppTooltip text={new Date(entry.date).toLocaleString()}>
+              <time datetime={entry.date}>
+                {new Date(entry.date).toLocaleDateString(undefined, {
                   month: "short",
                   day: "numeric",
-                })}</time
-              ></AppTooltip
-            >
+                })}
+              </time>
+            </AppTooltip>
             <span aria-hidden="true">·</span>
             <span>{entry.label}</span>
           </div>

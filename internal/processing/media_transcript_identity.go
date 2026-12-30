@@ -8,7 +8,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/mediatranscript"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 var errUnknownTranscriptContract = errors.New("saved transcript contract is unsupported")
@@ -48,7 +48,7 @@ func transcriptSpeechState(evidence document.NormalizedEvidenceV1, truncated boo
 
 // Read metadata only from the verified retained artifact. Legacy/supplied text
 // can have another artifact contract and keeps its existing read behavior.
-func (service *Service) mediaTranscriptArtifactIdentity(ctx context.Context, build store.RenditionBuildRecord, transcript *MediaTranscriptEvidence) error {
+func (service *Service) mediaTranscriptArtifactIdentity(ctx context.Context, build processingstore.RenditionBuildRecord, transcript *MediaTranscriptEvidence) error {
 	for _, artifact := range build.Artifacts {
 		if artifact.Role != string(document.EvidenceArtifactTranscript) {
 			continue

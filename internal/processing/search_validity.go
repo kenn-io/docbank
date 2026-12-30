@@ -6,13 +6,13 @@ import (
 	"slices"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/retrieval"
-	"go.kenn.io/docbank/internal/store"
 )
 
 // applyValidity drops candidates that left the search scope while reranking
 // waited, as retrieval does, and orders the rest with out-of-force matches last.
-func (service *Service) applyValidity(ctx context.Context, report *retrieval.Report, scope store.SearchOptions, asOf string) error {
+func (service *Service) applyValidity(ctx context.Context, report *retrieval.Report, scope querystore.SearchOptions, asOf string) error {
 	results := report.Results
 	ids := make([]int64, len(results))
 	for i, r := range results {

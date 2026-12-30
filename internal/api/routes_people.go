@@ -5,8 +5,8 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
-
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func registerPeopleRoutes(api huma.API, d Deps, g *gate) {
@@ -35,7 +35,7 @@ func registerPeopleRoutes(api huma.API, d Deps, g *gate) {
 		AssertionCursor string `query:"assertion_cursor" format:"uuid"`
 		AssertionLimit  int    `query:"assertion_limit" default:"1000" minimum:"1" maximum:"1000"`
 	}) (*personDetailOutput, error) {
-		person, err := d.Store.PersonDetailPage(ctx, in.PersonID, store.PersonAssertionPage{After: in.AssertionCursor, Limit: in.AssertionLimit})
+		person, err := d.Store.PersonDetailPage(ctx, in.PersonID, photostore.PersonAssertionPage{After: in.AssertionCursor, Limit: in.AssertionLimit})
 		if err != nil {
 			return nil, FromStoreError(err)
 		}
@@ -109,7 +109,7 @@ func registerPeopleRoutes(api huma.API, d Deps, g *gate) {
 				return FromStoreError(callErr)
 			}
 			if browserSessionRequest(ctx) {
-				receipt.Moved = store.PersonMergeMoved{}
+				receipt.Moved = peoplestore.PersonMergeMoved{}
 				receipt.AbsorbedDisplayName = ""
 			}
 			out = &personMergeOutput{ETag: revisionETag(receipt.SurvivorRevisionAfter), Body: fromStorePersonMergeReceipt(receipt)}
@@ -132,11 +132,11 @@ func registerPeopleRoutes(api huma.API, d Deps, g *gate) {
 		}
 		var out *personSplitOutput
 		err = g.mutate(ctx, func() error {
-			external := make([]store.PersonExternalUID, len(in.Body.ExternalIdentities))
+			external := make([]peoplestore.PersonExternalUID, len(in.Body.ExternalIdentities))
 			for index, identity := range in.Body.ExternalIdentities {
-				external[index] = store.PersonExternalUID{System: identity.System, ArchiveID: identity.ArchiveID, UID: identity.UID}
+				external[index] = peoplestore.PersonExternalUID{System: identity.System, ArchiveID: identity.ArchiveID, UID: identity.UID}
 			}
-			receipt, callErr := d.Store.SplitPerson(ctx, store.PersonSplitRequest{PersonID: in.PersonID, OperationID: in.Body.OperationID,
+			receipt, callErr := d.Store.SplitPerson(ctx, peoplestore.PersonSplitRequest{PersonID: in.PersonID, OperationID: in.Body.OperationID,
 				DisplayName: in.Body.DisplayName, Revision: revision, AssertionIDs: in.Body.AssertionIDs, IdentityIDs: in.Body.IdentityIDs, AssignmentIDs: in.Body.AssignmentIDs, External: external})
 			if callErr != nil {
 				return FromStoreError(callErr)
@@ -152,7 +152,7 @@ func registerPeopleRoutes(api huma.API, d Deps, g *gate) {
 // browserPeopleScope limits browser writes to people the browser can list.
 func browserPeopleScope(ctx context.Context) context.Context {
 	if browserSessionRequest(ctx) {
-		return store.WithVisiblePeopleOnly(ctx)
+		return peoplestore.WithVisiblePeopleOnly(ctx)
 	}
 	return ctx
 }

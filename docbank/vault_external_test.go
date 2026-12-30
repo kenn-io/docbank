@@ -31,7 +31,7 @@ import (
 	"go.kenn.io/docbank/document/mediatranscript"
 	"go.kenn.io/docbank/document/plaintext"
 	"go.kenn.io/docbank/document/suppliedtranscript"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -476,7 +476,7 @@ func TestEmbeddedProcessingRequiresOwnRenditionPublication(t *testing.T) {
 						require.NoError(t, err)
 						requests[i] = docbank.StartProcessingRequest{PlanRequest: request, PlanFingerprint: plan.Fingerprint, Consent: true}
 					}
-					db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
+					db, err := corestore.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
 					require.NoError(t, err)
 					t.Cleanup(func() { require.NoError(t, db.Close()) })
 					ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -655,7 +655,7 @@ func TestEmbeddedProcessingCancelsRenditionBackoff(t *testing.T) {
 		plan, err := vault.PlanProcessing(t.Context(), request)
 		require.NoError(t, err)
 		// Observe the committed retry state before canceling, without timing the provider.
-		db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), docsqlite.OpenOptions{
+		db, err := corestore.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), docsqlite.OpenOptions{
 			Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, db.Close()) })
@@ -759,7 +759,7 @@ func TestEmbeddedProcessingRunsDirectEmbeddingsAndSemanticSearch(t *testing.T) {
 		require.Equal(t, docbank.DocumentSearchSemantic, report.ActualMode)
 		require.Len(t, report.Results, 1)
 		require.Equal(t, receipt.Version.ID, report.Results[0].ContentVersionID)
-		db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
+		db, err := corestore.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
 		require.NoError(t, err)
 		defer func() { require.NoError(t, db.Close()) }()
 		_, err = db.ExecContext(t.Context(), `DELETE FROM vector_index_heads`)
@@ -936,7 +936,7 @@ func TestEmbeddedProcessingRejectsSourceChangesDuringEmbedding(t *testing.T) {
 				require.NoError(t, err)
 				release()
 				<-done
-				db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
+				db, err := corestore.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
 				require.NoError(t, err)
 				defer func() { require.NoError(t, db.Close()) }()
 				var state string
@@ -976,7 +976,7 @@ func TestEmbeddedProcessingUsesEachBindingClassifier(t *testing.T) {
 		}
 		root := t.TempDir()
 		vault := docbank.OpenTestVault(t, docbank.Config{Root: root, Processing: docbank.ProcessingOptions{Profiles: profiles}})
-		db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"),
+		db, err := corestore.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"),
 			docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, db.Close()) })
@@ -1464,7 +1464,7 @@ func TestEmbeddedMediaEmbeddingContinuationSeparatesReplacementConsentAcrossRest
 		require.NoError(t, vault.Close())
 		vault, err = docbank.New(t.Context(), config)
 		require.NoError(t, err)
-		db, err := store.DefaultSQLiteDriver().Open(filepath.Join(config.Root, "docbank.db"),
+		db, err := corestore.DefaultSQLiteDriver().Open(filepath.Join(config.Root, "docbank.db"),
 			docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
 		require.NoError(t, err)
 		var unauthorizedEmbeddingState, unauthorizedEmbeddingFailure string
@@ -1551,7 +1551,7 @@ func TestEmbeddedMediaEmbeddingContinuationSeparatesReplacementConsentAcrossRest
 			require.Equal(collect, "succeeded", replayed.OperationState)
 		}, 10*time.Second, 20*time.Millisecond)
 		require.NoError(t, vault.Close())
-		db, err = store.DefaultSQLiteDriver().Open(filepath.Join(config.Root, "docbank.db"),
+		db, err = corestore.DefaultSQLiteDriver().Open(filepath.Join(config.Root, "docbank.db"),
 			docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
 		require.NoError(t, err)
 		defer func() { require.NoError(t, db.Close()) }()
@@ -1785,7 +1785,7 @@ func TestEmbeddedMediaEmbeddingContinuationCompletesAcrossRestart(t *testing.T) 
 		}, 10*time.Second, 20*time.Millisecond)
 		embedder.failure = nil
 		require.NoError(t, vault.Close())
-		db, err := store.DefaultSQLiteDriver().Open(filepath.Join(config.Root, "docbank.db"),
+		db, err := corestore.DefaultSQLiteDriver().Open(filepath.Join(config.Root, "docbank.db"),
 			docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
 		require.NoError(t, err)
 		_, err = db.ExecContext(t.Context(), `UPDATE embedding_jobs
@@ -2728,7 +2728,7 @@ func TestEmbeddedProcessingWaitsForBackupFreeze(t *testing.T) {
 				request := docbank.ProcessingPlanRequest{Selector: docbank.ProcessingSelector{NodeID: receipt.Node.ID, ContentVersionID: receipt.Version.ID, Profile: "test"}}
 				plan, err := vault.PlanProcessing(t.Context(), request)
 				require.NoError(t, err)
-				db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
+				db, err := corestore.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
 				require.NoError(t, err)
 				t.Cleanup(func() { require.NoError(t, db.Close()) })
 				repository, err := docbank.InitBackupRepository(filepath.Join(t.TempDir(), "backup"))

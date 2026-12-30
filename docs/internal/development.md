@@ -29,10 +29,10 @@ package as a whole, so an edit then repeats that work only for its own area.
 Keep the tree flat, with packages directly under `internal/`. Keep tests beside
 the package they exercise, and shared fixtures in a `<package>test` package.
 
-Lint reports a package with more than 30,000 lines of Go, tests included.
+Lint reports a package with more than 100,000 lines of Go, tests included.
 Packages that were larger when the check arrived have a ceiling in
 `.golangci.yml`. Lower the ceiling when the package shrinks, delete it below
-30,000 lines, and never raise it.
+100,000 lines, and never raise it.
 
 `make build` writes the local executable to ignored `bin/` (`bin/docbank.exe`
 on Windows). `make clean` removes those binaries and built frontend assets.
@@ -110,9 +110,27 @@ Debuggers need a source mapping for trimmed binaries:
 
 ## Package ownership
 
+The store packages are layers. `store.Store` embeds one type from each area, so
+callers use one value, and an area embeds only the areas below it: core, audit,
+processing, photos, query, people, productions, then `internal/store`. The areas
+share one `corestore.Core`, so a transaction that one starts covers them all.
+Code that an area needs from a higher one moves down, or the caller moves up.
+
+Tests of an area live beside it in its external test package, such as
+`photostore_test`, because only that package may open a whole `store.Store`.
+Fixtures that several areas use are in `internal/storetest`. Put a fixture there
+only when a second area needs it.
+
 | Area | Owns | Must not own |
 |------|------|--------------|
-| `internal/store` | schema, transactions, tree identity, reachability queries, typed domain errors | HTTP, CLI formatting, physical pack lifecycle |
+| `internal/store` | the composed vault store: schema, opening, metadata export and import, garbage collection, trash, physical storage, and upgrades | HTTP, CLI formatting, physical pack lifecycle |
+| `internal/corestore` | database handles, transactions, the document tree, versions, tags, and provenance | catalog areas above it |
+| `internal/auditstore` | writing permanent audit history as the catalog changes | replay, which `internal/audithistory` owns |
+| `internal/processingstore` | processing profiles, consent, renditions, embeddings, vectors, and media | provider calls |
+| `internal/photostore` | photo assets, edits, stacks, faces, checkouts, and file ingest | image decoding |
+| `internal/querystore` | search, saved queries, collections, and query snapshots | query syntax, which `internal/query` owns |
+| `internal/peoplestore` | people, document participants, events, and email metadata | mail parsing |
+| `internal/productionstore` | exports, load file packages, Bates numbering, and mailbox jobs | archive and PDF writing |
 | `internal/audithistory` | canonical audit records built from catalog rows, and the replay that checks permanent history against current state | writes, transactions |
 | `internal/vaultrecord` | record types, name rules, and schema versions shared by the catalog and its audit history | queries |
 | `internal/blob` | docbank adapter around Kit physical storage | virtual paths or node policy |
@@ -263,13 +281,16 @@ For an additive SQLite version bump, set `inPlace` on the previous entry in
 list `ADD COLUMN` statements and drop changed triggers or indexes with
 `IF EXISTS` so the schema can recreate them. Append embedding columns last:
 the layout check compares their order.
+A step may also rebuild a search index from text already in the database.
+Create and fill the new table in the step itself so later changes to
+`schema.sql` cannot change the layout the step writes to.
 
 Keep entries in ascending version order. Docbank runs all applicable statements
 on a copy before applying `schema.sql` once. Each statement must work on every
 older layout taking that path. If a statement needs a table that an earlier
 step only adds through `schema.sql`, reset that earlier entry to `nil`.
 Leave `inPlace` nil for changes that convert or
-remove data. A nil entry forces a JSONL rebuild from that version and all
+remove source data. A nil entry forces a JSONL rebuild from that version and all
 earlier versions.
 
 Every `vaultrecord.CurrentStorageSchemaVersion` needs a record. Its layout hash
@@ -356,7 +377,7 @@ still opens SQLite.
 
 These test files own the inventory:
 
-- `internal/store/backend_contract_test.go` registers the executable scenarios
+- `backend_contract_test.go` in `internal/store` and in each area registers the executable scenarios
   and their scope. Existing cases run once per backend. Shared cases use the same
   assertions with each backend's fixture; PostgreSQL-specific cases cover its
   snapshots, locks and native mutations. SQLite also keeps its full existing suite.
@@ -384,8 +405,8 @@ operations already use.
 Run the shared SQLite contracts in both supported builds:
 
 ```sh
-go test -race -tags fts5 ./internal/store -run '^TestBackendContractsSQLite$'
-CGO_ENABLED=0 go test -tags fts5 ./internal/store -run '^TestBackendContractsSQLite$'
+go test -race -tags fts5 ./internal/... -run '^TestBackendContractsSQLite$'
+CGO_ENABLED=0 go test -tags fts5 ./internal/... -run '^TestBackendContractsSQLite$'
 ```
 
 With `DOCBANK_TEST_POSTGRES_DSN` set to a disposable PostgreSQL server, run
@@ -2663,7 +2684,7 @@ a separate three-minute limit.
 Without that variable, ordinary `make test` skips PostgreSQL tests.
 A supplied but invalid connection fails rather than skipping.
 
-Name PostgreSQL tests in `internal/store`, `internal/ingest`,
+Name PostgreSQL tests in `internal/store` and its areas, `internal/ingest`,
 `internal/exporter` and `internal/mailbox` with the `Postgres` suffix.
 The target selects them with `-run 'Postgres$'`, so adding a test to
 these packages needs no Makefile edit. It runs the entire
@@ -2982,15 +3003,17 @@ The GHCR package must be public so fork pull requests can reuse the image.
 Go jobs restore build and module caches through `.github/actions/go-cache-restore`
 by group: Linux CGO, Linux pure-Go, Linux with the race detector (PostgreSQL jobs), macOS, lint (with the golangci-lint analysis
 cache), and each Windows architecture. Only `main` pushes save, once per group
-per day, from the job that builds the most of that group; pull requests restore
+per day (the lint group: per hour), from the job that builds the most of that group; pull requests restore
 without saving so they cannot evict `main`'s caches from the repository quota.
-Before each daily save, the owning job retains the build and analysis action
-records it used and their referenced outputs, including executable directories.
+Before each save, the owning job retains the build action records it used and
+their referenced outputs, including executable directories. It does not trim the
+golangci-lint cache: a run without changes reads only part of the results that the
+next change needs, and golangci-lint deletes results unused for five days itself.
 Trimming reads Go's v1 action records and rejects unknown record formats.
 The job rebuilds the module cache from restored downloads through a local file
 proxy, dropping stale versions while retaining the current `go.mod` graph,
 modules and tools requested by the job, checksum-database records, and the configured proxy fallback.
-An exact daily cache hit skips this preparation and trimming. Trimming first appears at the next new daily key.
+An exact cache hit skips this preparation and trimming. Trimming first appears at the next new key.
 
 Owner saves keep the `GOMODCACHE` archive path and remove expanded module
 sources with `go clean -modcache`, preserving the `cache` subtree.

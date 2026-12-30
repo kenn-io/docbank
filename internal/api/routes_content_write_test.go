@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func sendContentReplacement(
@@ -94,13 +94,13 @@ func TestContentReplacementRejectsMismatchWithoutChangingAuthority(t *testing.T)
 	t.Parallel()
 	tests := []struct {
 		name         string
-		revision     func(store.Node) int64
+		revision     func(corestore.Node) int64
 		expectedHash func([]byte) string
 		expectedSize func([]byte) int64
 		wantStatus   int
 		wantCode     string
 	}{
-		{name: "stale revision", revision: func(n store.Node) int64 { return n.Revision + 1 },
+		{name: "stale revision", revision: func(n corestore.Node) int64 { return n.Revision + 1 },
 			wantStatus: http.StatusPreconditionFailed, wantCode: "stale_revision"},
 		{name: "digest mismatch", expectedHash: func([]byte) string { return uploadIdentity([]byte("other")) },
 			wantStatus: http.StatusUnprocessableEntity, wantCode: "digest_mismatch"},

@@ -36,19 +36,21 @@
       onclick={() => {
         confirming = false;
         ondiscard();
-      }}>Discard</Button
+      }}
     >
-    <Button size="sm" surface="soft" disabled={busy} onclick={() => (confirming = false)}
-      >Keep</Button
-    >
+      Discard
+    </Button>
+    <Button size="sm" surface="soft" disabled={busy} onclick={() => (confirming = false)}>
+      Keep
+    </Button>
   {:else}
     <span>{message}</span>
     {#if action !== "unreadable"}
       <Button size="sm" tone="info" disabled={busy} onclick={onresume}>Resume</Button>
     {/if}
-    <Button size="sm" surface="soft" disabled={busy} onclick={() => (confirming = true)}
-      >Discard…</Button
-    >
+    <Button size="sm" surface="soft" disabled={busy} onclick={() => (confirming = true)}>
+      Discard…
+    </Button>
   {/if}
   {#if error}<span class="error" data-kit-tone="danger" role="alert">{error}</span>{/if}
 </div>

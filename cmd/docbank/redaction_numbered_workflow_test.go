@@ -27,11 +27,14 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/mcp"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/redactiontest"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -136,7 +139,7 @@ func TestNumberedNativePDFCLI(t *testing.T) {
 		stop()
 		catalog, err := store.Open(t.Context(), filepath.Join(root, "docbank.db"))
 		require.NoError(t, err)
-		ns := store.BatesNamespace{NamespaceID: namespace.NamespaceID, Prefix: "QUAL", Padding: 6}
+		ns := productionstore.BatesNamespace{NamespaceID: namespace.NamespaceID, Prefix: "QUAL", Padding: 6}
 		recipe, err := processing.BuildNumberedRecipe(
 			uuid.MustParse(catalog.VaultID()), ns, 1, historical)
 		require.NoError(t, err)
@@ -144,17 +147,17 @@ func TestNumberedNativePDFCLI(t *testing.T) {
 		require.NoError(t, err)
 		request.OperationID = uuid.New().String()
 		_, err = catalog.ReplaySnapshotBatesRange(t.Context(), request)
-		require.ErrorIs(t, err, store.ErrNotFound, "refused reservation must not retain numbers")
+		require.ErrorIs(t, err, corestore.ErrNotFound, "refused reservation must not retain numbers")
 		source := f.prep.Selection.Source
 		occurrence := request.Pages[0].OccurrenceID
-		snapshot := store.SnapshotSealRequest{SnapshotID: request.SnapshotID,
-			Members: []store.CollectionSnapshotMember{{
+		snapshot := productionstore.SnapshotSealRequest{SnapshotID: request.SnapshotID,
+			Members: []querystore.CollectionSnapshotMember{{
 				Ordinal: 1, OccurrenceID: occurrence, NodeID: f.prep.Selection.NodeID,
 				ContentVersionID: source.VersionID, BlobSHA256: source.SHA256, Size: source.Size,
 				FamilyID: occurrence, FamilyOrder: 1, DisplayName: "original.pdf",
 				FrozenFieldsJSON: "{}", DocumentKind: "other", SelectedSourcePages: []int{1, 2},
 				SelectedPDFSHA256: source.SHA256, SourcePageCount: 2,
-				Representations: []store.CollectionSnapshotRepresentation{{
+				Representations: []querystore.CollectionSnapshotRepresentation{{
 					OccurrenceID: occurrence, Role: "native", Status: "available", TextAuthority: "none",
 					ContentVersionID: source.VersionID, BlobSHA256: source.SHA256,
 					MediaType: "application/pdf", Size: source.Size, VerifiedPageCount: 2,

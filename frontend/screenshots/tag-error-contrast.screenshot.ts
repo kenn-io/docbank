@@ -68,3 +68,44 @@ test("keeps tag errors readable in both themes", async ({ page }) => {
     await fixture.dispose();
   }
 });
+
+test("Escape cancels a tag rename before it closes the tag catalog", async ({ page }) => {
+  await mkdir(path.join(repository, ".superpowers"), { recursive: true });
+  const workspace = await fixedTempDir(path.join(repository, ".superpowers", "tag-escape-"));
+  const fixture = photoFixture(workspace);
+  try {
+    const source = path.join(workspace, "synthetic.txt");
+    await writeFile(source, "Synthetic document\n");
+    await fixture.run("add", source, "--dest", "/");
+    await page.goto(await fixture.run("web", "--no-browser"));
+    await page.getByRole("combobox", { name: /^Browse or filter by tag:/ }).click();
+    await page.getByRole("button", { name: "Manage tags", exact: true }).click();
+    const catalog = page.getByRole("dialog", { name: "Manage tag definitions" });
+    await catalog.getByRole("textbox", { name: "New tag name" }).fill("reviewed");
+    await catalog.getByRole("button", { name: "Create" }).click();
+    const rename = catalog.getByRole("button", { name: "Rename tag reviewed" });
+    const field = catalog.getByRole("textbox", { name: "Rename reviewed" });
+
+    await rename.click();
+    await expect(field).toBeFocused();
+    await field.fill("unsaved");
+    await page.keyboard.press("Escape");
+    await expect(field).toBeHidden();
+    await expect(catalog).toBeVisible();
+    await expect(rename).toBeFocused();
+
+    // The buttons beside the field belong to the same rename.
+    await rename.click();
+    await expect(field).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(catalog.getByRole("button", { name: "Save renamed tag reviewed" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(field).toBeHidden();
+    await expect(rename).toBeFocused();
+
+    await page.keyboard.press("Escape");
+    await expect(catalog).toBeHidden();
+  } finally {
+    await fixture.dispose();
+  }
+});

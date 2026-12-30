@@ -80,7 +80,7 @@ func LocalTextDiscoveryHandler(model string) http.Handler {
 	mux.Handle("GET /api/ping", kitdaemon.NewPingHandler(kitdaemon.PingHandlerOptions{Service: embedlocal.Service, Version: embedlocal.Version}))
 	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.MarshalWrite(w, map[string]any{"models": []string{embedlocal.TextModel, model}})
+		_ = json.MarshalWrite(w, map[string]any{"models": []string{embedlocal.TextModel, model}}) //nolint:errchkjson // the status is already sent, so a failed body write has nowhere to go
 	})
 	return mux
 }

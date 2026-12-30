@@ -7,11 +7,12 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
-func registerWorkspaceQueryRoutes(api huma.API, d Deps, service *store.QuerySnapshotService) {
+func registerWorkspaceQueryRoutes(api huma.API, d Deps, service *querystore.QuerySnapshotService) {
 	huma.Register(api, huma.Operation{
 		OperationID: "createWorkspaceQuery", Method: http.MethodPost,
 		Path: "/api/v1/workspace/queries", Summary: "Create an exact bounded query snapshot",
@@ -23,7 +24,7 @@ func registerWorkspaceQueryRoutes(api huma.API, d Deps, service *store.QuerySnap
 				return nil, NewError(http.StatusForbidden, "forbidden", "full disclosure requires an API key")
 			}
 		} else {
-			ctx = store.WithSafeDocumentDateSearch(ctx)
+			ctx = querystore.WithSafeDocumentDateSearch(ctx)
 		}
 		owner, ok := workspaceSnapshotOwner(ctx)
 		if !ok {
@@ -40,7 +41,7 @@ func registerWorkspaceQueryRoutes(api huma.API, d Deps, service *store.QuerySnap
 		if service == nil {
 			return nil, NewError(http.StatusServiceUnavailable, "workspace_unavailable", "workspace query snapshots are unavailable")
 		}
-		page, err := service.Create(ctx, owner, store.SnapshotRequest{
+		page, err := service.Create(ctx, owner, querystore.SnapshotRequest{
 			Photos: in.Body.Photos, Query: value, Coverage: coverage, PageSize: in.Body.PageSize, Facets: in.Body.Facets,
 		})
 		if err != nil {
@@ -80,9 +81,9 @@ func registerWorkspaceQueryRoutes(api huma.API, d Deps, service *store.QuerySnap
 	})
 }
 
-func workspaceQueryCoverage(d Deps, photos bool, profile string) (store.CoverageSelection, error) {
+func workspaceQueryCoverage(d Deps, photos bool, profile string) (photostore.CoverageSelection, error) {
 	if photos && profile == "" {
-		return store.CoverageSelection{Configuration: "unconfigured"}, nil
+		return photostore.CoverageSelection{Configuration: "unconfigured"}, nil
 	}
 	selection, err := selectCollectionProfile(d, profile, true)
 	return selection.Coverage, err
@@ -122,25 +123,25 @@ func workspaceQueryError(err error) error {
 		return queryExpressionError(positioned)
 	}
 	switch {
-	case errors.Is(err, store.ErrInvalidSnapshotRequest):
+	case errors.Is(err, querystore.ErrInvalidSnapshotRequest):
 		return NewError(http.StatusUnprocessableEntity, "validation", err.Error())
-	case errors.Is(err, store.ErrSnapshotGone):
+	case errors.Is(err, querystore.ErrSnapshotGone):
 		return NewError(http.StatusGone, "snapshot_gone", "query snapshot is missing, expired, or revoked")
-	case errors.Is(err, store.ErrSnapshotMemberHash):
+	case errors.Is(err, querystore.ErrSnapshotMemberHash):
 		return NewError(http.StatusBadRequest, "snapshot_member_hash", "query snapshot member hash does not match")
-	case errors.Is(err, store.ErrPhotoSnapshotMemberNotInLibrary):
+	case errors.Is(err, photostore.ErrPhotoSnapshotMemberNotInLibrary):
 		return NewError(http.StatusPreconditionFailed, "photo_snapshot_member_not_in_library", "a frozen photo is no longer in Library")
-	case errors.Is(err, store.ErrSnapshotCursor):
+	case errors.Is(err, querystore.ErrSnapshotCursor):
 		return NewError(http.StatusBadRequest, "invalid_cursor", "query snapshot cursor is invalid")
-	case errors.Is(err, store.ErrSnapshotAdmission):
+	case errors.Is(err, querystore.ErrSnapshotAdmission):
 		return NewError(http.StatusTooManyRequests, "snapshot_capacity", "query snapshot cache capacity is unavailable")
-	case errors.Is(err, store.ErrSnapshotBusy):
+	case errors.Is(err, querystore.ErrSnapshotBusy):
 		return NewError(http.StatusTooManyRequests, "snapshot_busy", "query snapshot builders are busy")
-	case errors.Is(err, store.ErrQuerySnapshotTooLarge):
+	case errors.Is(err, querystore.ErrQuerySnapshotTooLarge):
 		return NewError(http.StatusRequestEntityTooLarge, "snapshot_too_large", "query snapshot exceeds its bounded size")
-	case errors.Is(err, store.ErrInvalidCoverageSelection):
+	case errors.Is(err, photostore.ErrInvalidCoverageSelection):
 		return NewError(http.StatusUnprocessableEntity, "invalid_profile", err.Error())
-	case errors.Is(err, store.ErrInvalidSavedQueryRun):
+	case errors.Is(err, querystore.ErrInvalidSavedQueryRun):
 		return NewError(http.StatusUnprocessableEntity, "invalid_saved_query_run", err.Error())
 	case errors.Is(err, context.DeadlineExceeded):
 		return NewError(http.StatusServiceUnavailable, "snapshot_unavailable", "query snapshot did not finish within its resource budget")

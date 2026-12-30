@@ -8,9 +8,10 @@ import (
 	"strconv"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/reporting"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/report"
 )
 
@@ -49,13 +50,13 @@ func termReportError(err error) *Error {
 		return NewError(http.StatusConflict, "date_review_required", "Review the report dates before downloading counts.")
 	case errors.Is(err, context.DeadlineExceeded):
 		return NewError(http.StatusServiceUnavailable, "report_timeout", "The report did not finish within its time limit.")
-	case errors.Is(err, store.ErrInvalidCoverageSelection):
+	case errors.Is(err, photostore.ErrInvalidCoverageSelection):
 		return NewError(http.StatusUnprocessableEntity, "invalid_profile", "Select a configured processing profile.")
-	case errors.Is(err, store.ErrReportSelectionChanged):
+	case errors.Is(err, querystore.ErrReportSelectionChanged):
 		return NewError(http.StatusConflict, "report_selection_changed", "Selected documents changed. Compare the selection before choosing current versions.")
 	case errors.Is(err, report.ErrInvalidSelection):
 		return NewError(http.StatusUnprocessableEntity, "invalid_report_request", err.Error())
-	case errors.Is(err, store.ErrUnknownReportCollection):
+	case errors.Is(err, querystore.ErrUnknownReportCollection):
 		return NewError(http.StatusUnprocessableEntity, "invalid_report_scope", "Select an existing collection.")
 	default:
 		if problem, ok := errors.AsType[*Error](FromStoreError(err)); ok {
@@ -94,7 +95,7 @@ func registerTermReportRoutes(api huma.API, d Deps, gate *OperationGate, cache *
 	huma.Register(api, huma.Operation{OperationID: "refreshTermReportSelection", Method: http.MethodPost,
 		Path: "/api/v1/search-exports/selection", Summary: "Compare selected document versions",
 		MaxBodyBytes: 8 << 20}, func(ctx context.Context, in *struct{ Body report.SelectedDocuments }) (*struct {
-		Body []store.TermReportSelectionItem
+		Body []querystore.TermReportSelectionItem
 	}, error) {
 		if _, err := termReportOwner(ctx); err != nil {
 			return nil, err
@@ -104,7 +105,7 @@ func registerTermReportRoutes(api huma.API, d Deps, gate *OperationGate, cache *
 			return nil, termReportError(err)
 		}
 		return &struct {
-			Body []store.TermReportSelectionItem
+			Body []querystore.TermReportSelectionItem
 		}{Body: items}, nil
 	})
 	huma.Register(api, huma.Operation{OperationID: "createTermReport", Method: http.MethodPost,
@@ -122,14 +123,14 @@ func registerTermReportRoutes(api huma.API, d Deps, gate *OperationGate, cache *
 			}
 			return nil, NewError(http.StatusUnprocessableEntity, "invalid_report_request", err.Error())
 		}
-		ctx = store.WithSafeDocumentDateSearch(ctx)
-		ctx = store.WithQueryDefaultTimezone(ctx, request.Timezone)
+		ctx = querystore.WithSafeDocumentDateSearch(ctx)
+		ctx = querystore.WithQueryDefaultTimezone(ctx, request.Timezone)
 		summary, err := cache.Create(ctx, owner, serviceFor(request.Profile), request)
 		if err != nil {
 			return nil, termReportError(err)
 		}
 		if err := gate.MutateContext(ctx, func() error {
-			return d.Store.SaveTermReportHistory(ctx, store.TermReportHistory{Request: request, Summary: summary})
+			return d.Store.SaveTermReportHistory(ctx, querystore.TermReportHistory{Request: request, Summary: summary})
 		}); err != nil {
 			cache.Drop(owner, summary.ID)
 			return nil, FromStoreError(err)
@@ -141,7 +142,9 @@ func registerTermReportRoutes(api huma.API, d Deps, gate *OperationGate, cache *
 		func(ctx context.Context, in *struct {
 			Offset int `query:"offset" minimum:"0" maximum:"100"`
 			Limit  int `query:"limit" minimum:"0" maximum:"50"`
-		}) (*struct{ Body store.TermReportHistoryPage }, error) {
+		}) (*struct {
+			Body querystore.TermReportHistoryPage
+		}, error) {
 			if _, err := termReportOwner(ctx); err != nil {
 				return nil, err
 			}
@@ -153,7 +156,9 @@ func registerTermReportRoutes(api huma.API, d Deps, gate *OperationGate, cache *
 			if err != nil {
 				return nil, FromStoreError(err)
 			}
-			return &struct{ Body store.TermReportHistoryPage }{Body: page}, nil
+			return &struct {
+				Body querystore.TermReportHistoryPage
+			}{Body: page}, nil
 		})
 	huma.Register(api, huma.Operation{OperationID: "getTermReport", Method: http.MethodGet,
 		Path: "/api/v1/search-exports/{id}", Summary: "Read a frozen export summary"},
@@ -229,7 +234,7 @@ func registerTermReportRoutes(api huma.API, d Deps, gate *OperationGate, cache *
 		}
 		request.DateChoices = nil
 		if err := gate.MutateContext(ctx, func() error {
-			return d.Store.SaveTermReportHistory(ctx, store.TermReportHistory{Request: request, Summary: summary})
+			return d.Store.SaveTermReportHistory(ctx, querystore.TermReportHistory{Request: request, Summary: summary})
 		}); err != nil {
 			cache.Drop(owner, summary.ID)
 			return nil, FromStoreError(err)

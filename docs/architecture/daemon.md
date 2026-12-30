@@ -64,7 +64,10 @@ The other lifecycle commands control that process:
   caller cancels.
 - `docbank daemon stop` asks the running daemon to shut down.
 - `docbank daemon restart` stops the daemon, tolerating it not already running,
-  and starts it again.
+  and starts it again. When a foreground `daemon run` matches the CLI version,
+  the CLI requests a restart through the shutdown endpoint. The daemon closes
+  and reopens the vault in the same process. The CLI waits for a new shutdown token.
+  A stop request or termination signal ends the process even between runs.
 - `docbank daemon status` reports whether the daemon is running; its JSON output also reports search by meaning as `on`, `off`, `awaiting_restart`, `starting`, `failed`, or `unreadable`.
 
 During graceful shutdown, the daemon:
@@ -144,7 +147,8 @@ safe against stale state:
   and the running daemon is newer, they leave it running and exit with an
   error naming both versions. Otherwise they stop the daemon and start a
   matching one under the launch lock. `daemon restart` replaces the running
-  daemon whatever its version. The exclusive vault lock guarantees at most one
+  daemon whatever its version, except that a daemon restarting in place runs its
+  own installed binary again. The exclusive vault lock guarantees at most one
   daemon per vault, and a successful start runs the invoking binary's version.
 
 A launch lock serializes racing starters. It lives outside `$DOCBANK_HOME`,

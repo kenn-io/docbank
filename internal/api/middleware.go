@@ -275,7 +275,7 @@ func writeError(w http.ResponseWriter, e *Error) {
 	w.WriteHeader(e.Status)
 	// Status and headers are already committed; there is nothing left to do
 	// if encoding this fixed-shape struct somehow fails.
-	_ = json.MarshalWrite(w, e)
+	_ = json.MarshalWrite(w, e) //nolint:errchkjson // the status is already sent, so a failed body write has nowhere to go
 }
 
 // authMiddleware requires key on every non-exempt route. There is no

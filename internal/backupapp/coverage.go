@@ -3,8 +3,7 @@ package backupapp
 import (
 	"context"
 	"fmt"
-
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 // BackupCoverage is the versioned logical inventory proved before restore publication.
@@ -59,6 +58,6 @@ func computeCoverage(ctx context.Context, q rowQuerier) (*BackupCoverage, error)
 	return c, nil
 }
 
-var storePhotoBytesQuery = store.BackupBlobAuthorityCTE() + `SELECT COALESCE(SUM(b.size),0) FROM blobs b JOIN backup_authorized_blobs a ON a.hash=b.hash WHERE b.hash IN (
+var storePhotoBytesQuery = corestore.BackupBlobAuthorityCTE() + `SELECT COALESCE(SUM(b.size),0) FROM blobs b JOIN backup_authorized_blobs a ON a.hash=b.hash WHERE b.hash IN (
  SELECT v.blob_hash FROM content_versions v JOIN photo_files f ON f.node_id=v.node_id
  UNION SELECT blob_hash FROM photo_checkout_entries)`

@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -26,7 +27,7 @@ func TestWatchSourcePresenceDeleteRecreateAndRestart(t *testing.T) {
 	node := mustNodeAt(t, ing.Store, "/archive/draft.md")
 	count := func(want int) {
 		t.Helper()
-		fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), store.ProcessingSourceFenceRequest{Filters: &store.SearchOptions{SourcePresent: true}})
+		fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{Filters: &querystore.SearchOptions{SourcePresent: true}})
 		require.NoError(t, err)
 		require.Len(t, fence.ContentVersionIDs, want)
 	}
@@ -88,7 +89,7 @@ func TestWatchSourcePresenceSkippedEvidence(t *testing.T) {
 					w.sourceMount++
 				}
 				require.NoError(t, w.scan(t.Context(), root))
-				fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), store.ProcessingSourceFenceRequest{Filters: &store.SearchOptions{SourcePresent: true}})
+				fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{Filters: &querystore.SearchOptions{SourcePresent: true}})
 				require.NoError(t, err)
 				want := 1
 				if marked {
@@ -116,7 +117,7 @@ func TestWatchSourcePresenceDeletedExcludedLeafStaysUnchangedAfterRestart(t *tes
 			cfg.Exclude = []string{"draft.md"}
 			restarted := mustWatcher(t, ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 			require.NoError(t, restarted.scan(t.Context(), openWatcherRoot(t, restarted)))
-			fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), store.ProcessingSourceFenceRequest{Filters: &store.SearchOptions{SourcePresent: true}})
+			fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{Filters: &querystore.SearchOptions{SourcePresent: true}})
 			require.NoError(t, err)
 			want := 1
 			if initiallyMarked {
@@ -145,7 +146,7 @@ func TestWatchSourcePresenceForeignMountDirectoryStaysUnchangedAfterRestart(t *t
 			root := openWatcherRoot(t, restarted)
 			restarted.sourceMount++ // Treat the replacement directory as a mount boundary.
 			require.NoError(t, restarted.scan(t.Context(), root))
-			fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), store.ProcessingSourceFenceRequest{Filters: &store.SearchOptions{SourcePresent: true}})
+			fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{Filters: &querystore.SearchOptions{SourcePresent: true}})
 			require.NoError(t, err)
 			want := 1
 			if initiallyMarked {
@@ -182,7 +183,7 @@ func TestWatchSourcePresenceDeletedDirectory(t *testing.T) {
 				root = openWatcherRoot(t, w)
 			}
 			require.NoError(t, w.scan(t.Context(), root))
-			fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), store.ProcessingSourceFenceRequest{Filters: &store.SearchOptions{SourcePresent: true}})
+			fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{Filters: &querystore.SearchOptions{SourcePresent: true}})
 			require.NoError(t, err)
 			require.Len(t, fence.ContentVersionIDs, tc.want)
 		})

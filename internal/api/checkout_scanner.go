@@ -12,9 +12,11 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/filepublish"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/ingest"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 	"golang.org/x/text/unicode/norm"
 )
@@ -41,7 +43,7 @@ func verifyRootIdentity(root *os.Root, want string) error {
 		return err
 	}
 	if identity == "" || identity != want {
-		return fmt.Errorf("%w: destination identity changed; rebind the verified folder", store.ErrInvalidPhotoCheckout)
+		return fmt.Errorf("%w: destination identity changed; rebind the verified folder", photostore.ErrInvalidPhotoCheckout)
 	}
 	return nil
 }
@@ -62,9 +64,9 @@ func (s PhotoCheckoutService) settlement() time.Duration {
 	return 2 * time.Second
 }
 
-func openCheckoutRoot(c store.PhotoCheckout) (*os.Root, error) {
+func openCheckoutRoot(c photostore.PhotoCheckout) (*os.Root, error) {
 	if c.Destination == "" || c.RetiredAt != nil || c.State == "unbound" {
-		return nil, fmt.Errorf("%w: checkout is retired or unbound", store.ErrInvalidPhotoCheckout)
+		return nil, fmt.Errorf("%w: checkout is retired or unbound", photostore.ErrInvalidPhotoCheckout)
 	}
 	root, err := os.OpenRoot(c.Destination)
 	if err != nil {
@@ -85,29 +87,29 @@ type scanHooks struct {
 	finalize func(context.Context) error
 }
 
-func lookupTrackedEntry(tracked, normalized map[string]store.PhotoCheckoutEntry, ref string, lstat func(string) (os.FileInfo, error), readDir func(string) ([]os.DirEntry, error)) (store.PhotoCheckoutEntry, bool) {
+func lookupTrackedEntry(tracked, normalized map[string]photostore.PhotoCheckoutEntry, ref string, lstat func(string) (os.FileInfo, error), readDir func(string) ([]os.DirEntry, error)) (photostore.PhotoCheckoutEntry, bool) {
 	if entry, ok := tracked[ref]; ok {
 		return entry, true
 	}
 	entry := normalized[norm.NFC.String(ref)]
 	if entry.Path == "" {
-		return store.PhotoCheckoutEntry{}, false
+		return photostore.PhotoCheckoutEntry{}, false
 	}
 	want, err := lstat(filepath.FromSlash(entry.Path))
 	if err != nil {
-		return store.PhotoCheckoutEntry{}, false
+		return photostore.PhotoCheckoutEntry{}, false
 	}
 	actual, err := lstat(filepath.FromSlash(ref))
 	if err != nil || !os.SameFile(want, actual) {
-		return store.PhotoCheckoutEntry{}, false
+		return photostore.PhotoCheckoutEntry{}, false
 	}
 	listing, err := readDir(filepath.ToSlash(filepath.Dir(filepath.FromSlash(ref))))
 	if err != nil {
-		return store.PhotoCheckoutEntry{}, false
+		return photostore.PhotoCheckoutEntry{}, false
 	}
 	for _, child := range listing {
 		if child.Name() == filepath.Base(filepath.FromSlash(entry.Path)) {
-			return store.PhotoCheckoutEntry{}, false
+			return photostore.PhotoCheckoutEntry{}, false
 		}
 	}
 	return entry, true
@@ -124,7 +126,7 @@ func isMacCompanion(ref string, lstat func(string) (os.FileInfo, error)) bool {
 	return err == nil
 }
 
-func (s PhotoCheckoutService) scanWorking(ctx context.Context, c store.PhotoCheckout, process func(context.Context, ingest.FolderFile, store.PhotoCheckoutEntry) error, save func([]store.PhotoCheckoutObservation) error, hooks scanHooks) (CheckoutScanResult, error) {
+func (s PhotoCheckoutService) scanWorking(ctx context.Context, c photostore.PhotoCheckout, process func(context.Context, ingest.FolderFile, photostore.PhotoCheckoutEntry) error, save func([]photostore.PhotoCheckoutObservation) error, hooks scanHooks) (CheckoutScanResult, error) {
 	result := CheckoutScanResult{Results: make(map[string]int64), Paths: []CheckoutScanPath{}, Untracked: []string{}}
 	root := hooks.root
 	if root == nil {
@@ -139,23 +141,23 @@ func (s PhotoCheckoutService) scanWorking(ctx context.Context, c store.PhotoChec
 	if err != nil {
 		return result, err
 	}
-	tracked := make(map[string]store.PhotoCheckoutEntry, len(entries))
-	normalized := make(map[string]store.PhotoCheckoutEntry, len(entries))
-	resolved := make(map[string]store.PhotoCheckoutEntry, len(entries))
+	tracked := make(map[string]photostore.PhotoCheckoutEntry, len(entries))
+	normalized := make(map[string]photostore.PhotoCheckoutEntry, len(entries))
+	resolved := make(map[string]photostore.PhotoCheckoutEntry, len(entries))
 	seen := make(map[string]bool, len(entries))
 	for _, entry := range entries {
 		if prior, exists := tracked[entry.Path]; exists {
-			return result, fmt.Errorf("%w: checkout path %q is shared by files %s and %s", store.ErrInvalidPhotoCheckout, entry.Path, prior.FileID, entry.FileID)
+			return result, fmt.Errorf("%w: checkout path %q is shared by files %s and %s", photostore.ErrInvalidPhotoCheckout, entry.Path, prior.FileID, entry.FileID)
 		}
 		tracked[entry.Path] = entry
 		key := norm.NFC.String(entry.Path)
 		if _, exists := normalized[key]; exists {
-			normalized[key] = store.PhotoCheckoutEntry{} // Ambiguous spellings never alias.
+			normalized[key] = photostore.PhotoCheckoutEntry{} // Ambiguous spellings never alias.
 		} else {
 			normalized[key] = entry
 		}
 	}
-	var observations []store.PhotoCheckoutObservation
+	var observations []photostore.PhotoCheckoutObservation
 	observationByID := make(map[string]int, len(entries))
 	scanner, err := ingest.NewFolderScanner(config.WatchConfig{Name: "photo-checkout", Source: c.Destination, Destination: "/", SettleTime: config.Duration(s.settlement()), ScanInterval: config.Duration(time.Second)}, func(ctx context.Context, file ingest.FolderFile) error {
 		ref := filepath.ToSlash(file.Ref)
@@ -179,7 +181,7 @@ func (s PhotoCheckoutService) scanWorking(ctx context.Context, c store.PhotoChec
 			return err
 		}
 		mtime := file.Info.ModTime().UTC().Format(time.RFC3339Nano)
-		now := store.Now().UTC()
+		now := corestore.Now().UTC()
 		since := now
 		if entry.ObservedIdentity == identity && entry.ObservedHash == hash && entry.ObservedSize == file.Info.Size() && entry.ObservedMtime == mtime {
 			if prior, err := time.Parse(time.RFC3339Nano, entry.ObservedSince); err == nil {
@@ -196,14 +198,14 @@ func (s PhotoCheckoutService) scanWorking(ctx context.Context, c store.PhotoChec
 		} else if now.Sub(since) >= s.settlement() {
 			state = "edited"
 		}
-		observation := store.PhotoCheckoutObservation{FileID: entry.FileID, Identity: identity, Hash: hash, Size: file.Info.Size(), Mtime: mtime, Since: since.Format(time.RFC3339Nano), State: state}
+		observation := photostore.PhotoCheckoutObservation{FileID: entry.FileID, Identity: identity, Hash: hash, Size: file.Info.Size(), Mtime: mtime, Since: since.Format(time.RFC3339Nano), State: state}
 		observationIndex := len(observations)
 		observations = append(observations, observation)
 		observationByID[entry.FileID] = observationIndex
 		if process != nil && state == "edited" {
 			entry.ObservedIdentity, entry.ObservedHash, entry.ObservedSize, entry.ObservedMtime = identity, hash, file.Info.Size(), mtime
 			if err := process(ctx, file, entry); err != nil {
-				if errors.Is(err, store.ErrStaleRevision) {
+				if errors.Is(err, corestore.ErrStaleRevision) {
 					observations[observationIndex].State = "conflict"
 				} else {
 					return err
@@ -254,7 +256,7 @@ func (s PhotoCheckoutService) scanWorking(ctx context.Context, c store.PhotoChec
 			return nil
 		}
 		seen[entry.Path] = true
-		pending := store.PhotoCheckoutObservation{FileID: entry.FileID, Since: store.Now().UTC().Format(time.RFC3339Nano), State: "pending"}
+		pending := photostore.PhotoCheckoutObservation{FileID: entry.FileID, Since: corestore.Now().UTC().Format(time.RFC3339Nano), State: "pending"}
 		if i, ok := observationByID[entry.FileID]; ok {
 			observations[i] = pending
 		} else {
@@ -290,7 +292,7 @@ func (s PhotoCheckoutService) scanWorking(ctx context.Context, c store.PhotoChec
 			}
 			// A case-only rename can still resolve through the recorded spelling.
 			// Unmatched regular files remain untracked; the recorded path is missing.
-			observations = append(observations, store.PhotoCheckoutObservation{FileID: entry.FileID, State: "missing"})
+			observations = append(observations, photostore.PhotoCheckoutObservation{FileID: entry.FileID, State: "missing"})
 		}
 	}
 	if ctx.Err() != nil {
@@ -305,7 +307,7 @@ func (s PhotoCheckoutService) scanWorking(ctx context.Context, c store.PhotoChec
 		}
 	}
 	if save == nil {
-		save = func(observations []store.PhotoCheckoutObservation) error {
+		save = func(observations []photostore.PhotoCheckoutObservation) error {
 			return s.mutateCheckout(ctx, func() error {
 				return s.Store.ObservePhotoCheckoutEntries(ctx, c.ID, c.DestinationIdentity, observations)
 			})
@@ -333,7 +335,7 @@ func (s PhotoCheckoutService) rebind(ctx context.Context, id, destination, opera
 	}
 	c.Destination, c.DestinationIdentity, c.State = destination, identity, "completed"
 	hooks.root = root
-	return s.scanWorking(ctx, c, nil, func(observations []store.PhotoCheckoutObservation) error {
+	return s.scanWorking(ctx, c, nil, func(observations []photostore.PhotoCheckoutObservation) error {
 		present := false
 		for _, o := range observations {
 			if o.Identity != "" {
@@ -343,7 +345,7 @@ func (s PhotoCheckoutService) rebind(ctx context.Context, id, destination, opera
 			}
 		}
 		if !present {
-			return fmt.Errorf("%w: folder contains no tracked regular files", store.ErrInvalidPhotoCheckout)
+			return fmt.Errorf("%w: folder contains no tracked regular files", photostore.ErrInvalidPhotoCheckout)
 		}
 		lock := s.creationLockOrDefault()
 		if err := lock.Acquire(ctx, 1); err != nil {
@@ -357,7 +359,7 @@ func (s PhotoCheckoutService) rebind(ctx context.Context, id, destination, opera
 		if err != nil {
 			return err
 		}
-		if err := store.ValidatePhotoCheckoutRebindDestination(checked, identity); err != nil {
+		if err := photostore.ValidatePhotoCheckoutRebindDestination(checked, identity); err != nil {
 			return err
 		}
 		return s.mutateCheckout(ctx, func() error {
@@ -366,7 +368,7 @@ func (s PhotoCheckoutService) rebind(ctx context.Context, id, destination, opera
 				return err
 			}
 			if latest.Destination != checked.Destination || latest.DestinationIdentity != checked.DestinationIdentity {
-				return store.ErrPhotoCheckoutConflict
+				return photostore.ErrPhotoCheckoutConflict
 			}
 			if err := s.recheckRootProtection(ctx, root, destination, id, proof); err != nil {
 				return err

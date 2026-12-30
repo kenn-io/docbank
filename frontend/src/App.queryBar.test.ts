@@ -583,12 +583,12 @@ it("keeps an Advanced order run from the search box, unless a column is clicked 
   expect(sortOf(/Modified/)).toBe("descending");
 });
 
-it("keeps the old order after a cancelled Sort by change and a later search", async () => {
+it("keeps the old order after a discarded Sort by change and a later search", async () => {
   startWithFolder();
   await screen.findByRole("cell", { name: "Reports" });
   await advanced();
   await chooseModifiedDescending();
-  await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
   await advanced();
   await changeFilter();
   await searchInDialog();
@@ -783,3 +783,20 @@ it.each([
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   },
 );
+
+it("keeps an unfinished filter when Cancel closes the dialog", async () => {
+  startWithFolder();
+  await screen.findByRole("cell", { name: "Reports" });
+  await advanced();
+  await fireEvent.input(screen.getByLabelText("Filters JSON"), {
+    target: { value: '{"size_min":' },
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog", { name: "Filters and sort" })).toBeNull();
+  await advanced();
+  expect(screen.getByLabelText("Filters JSON")).toHaveProperty("value", '{"size_min":');
+  await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+  await advanced();
+  expect(screen.getByLabelText("Filters JSON")).toHaveProperty("value", "{}");
+  expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+});

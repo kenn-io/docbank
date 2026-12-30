@@ -10,8 +10,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/packstore"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
 
@@ -30,7 +32,7 @@ func TestFromMaintenanceErrorPreservesCommittedRetirementBoundary(t *testing.T) 
 func TestFromStoreErrorMapsUnsupportedAuditMutation(t *testing.T) {
 	t.Parallel()
 	mapped := &Error{}
-	ok := errors.As(FromStoreError(store.ErrAuditMutationUnsupported), &mapped)
+	ok := errors.As(FromStoreError(corestore.ErrAuditMutationUnsupported), &mapped)
 	require.True(t, ok)
 	assert.Equal(t, http.StatusConflict, mapped.Status)
 	assert.Equal(t, "audit_mutation_unsupported", mapped.Code)
@@ -39,7 +41,7 @@ func TestFromStoreErrorMapsUnsupportedAuditMutation(t *testing.T) {
 func TestFromStoreErrorMapsCustodianConflict(t *testing.T) {
 	t.Parallel()
 	mapped := &Error{}
-	require.ErrorAs(t, FromStoreError(store.ErrCustodianConflict), &mapped)
+	require.ErrorAs(t, FromStoreError(peoplestore.ErrCustodianConflict), &mapped)
 	assert.Equal(t, http.StatusConflict, mapped.Status)
 	assert.Equal(t, "custodian_conflict", mapped.Code)
 }
@@ -51,12 +53,12 @@ func TestFromStoreErrorMappings(t *testing.T) {
 		status int
 		code   string
 	}{
-		{store.ErrPersonMergeConflict, http.StatusConflict, "person_merge_conflict"},
-		{store.ErrPhotoCheckoutConflict, http.StatusConflict, "photo_checkout_conflict"},
-		{store.ErrPersonMergeTooLarge, http.StatusUnprocessableEntity, "person_merge_too_large"},
-		{store.ErrPersonRetired, http.StatusConflict, "person_retired"},
-		{store.ErrPhotoEditReceiptLimit, http.StatusUnprocessableEntity, "photo_edit_receipt_limit"},
-		{store.ErrInvalidPhotoSuggestionResponse, http.StatusUnprocessableEntity, "invalid_photo_suggestion_response"},
+		{peoplestore.ErrPersonMergeConflict, http.StatusConflict, "person_merge_conflict"},
+		{photostore.ErrPhotoCheckoutConflict, http.StatusConflict, "photo_checkout_conflict"},
+		{peoplestore.ErrPersonMergeTooLarge, http.StatusUnprocessableEntity, "person_merge_too_large"},
+		{photostore.ErrPersonRetired, http.StatusConflict, "person_retired"},
+		{photostore.ErrPhotoEditReceiptLimit, http.StatusUnprocessableEntity, "photo_edit_receipt_limit"},
+		{photostore.ErrInvalidPhotoSuggestionResponse, http.StatusUnprocessableEntity, "invalid_photo_suggestion_response"},
 	} {
 		t.Run(test.code, func(t *testing.T) {
 			mapped := &Error{}

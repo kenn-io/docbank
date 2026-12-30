@@ -14,26 +14,30 @@
 </script>
 
 <Menu align="end">
-  <MenuTrigger ariaLabel="Export"
-    ><DownloadIcon size="14" aria-hidden="true" /><span class="export-label"
-      ><span class="export-label-text">Export</span></span
-    ><ChevronDownIcon size="14" aria-hidden="true" /></MenuTrigger
-  >
+  <MenuTrigger ariaLabel="Export">
+    <DownloadIcon size="14" aria-hidden="true" /><span class="export-label">
+      <span class="export-label-text">Export</span>
+    </span><ChevronDownIcon size="14" aria-hidden="true" />
+  </MenuTrigger>
   <MenuContent ariaLabel="Export">
     <div class="export-options">
       <MenuItem disabled={downloadDisabled} onselect={ondownload}>
         <Tooltip
           class="export-help"
           text="Download documents and their metadata in a ZIP file."
-          align="end">Download files…</Tooltip
+          align="end"
         >
+          Download files…
+        </Tooltip>
       </MenuItem>
       <MenuItem onselect={onbates}>
         <Tooltip
           class="export-help"
           text="Stamp sequential page numbers on PDFs for a legal production."
-          align="end">Bates-numbered PDFs…</Tooltip
+          align="end"
         >
+          Bates-numbered PDFs…
+        </Tooltip>
       </MenuItem>
     </div>
   </MenuContent>

@@ -39,7 +39,7 @@ func runProcess(args []string, stdout, stderr io.Writer) int {
 			payload := struct {
 				Error cliProcessError `json:"error"`
 			}{cliProcessError{Message: message, Code: exitCodeName(code), Exit: code, Hint: hint}}
-			_ = json.MarshalEncode(jsontext.NewEncoder(stderr, jsontext.AllowInvalidUTF8(true)), payload)
+			_ = json.MarshalEncode(jsontext.NewEncoder(stderr, jsontext.AllowInvalidUTF8(true)), payload) //nolint:errchkjson // strings and an int always encode, and a failed stderr write has nowhere to go
 		} else {
 			_, _ = fmt.Fprintln(stderr, "error:", message)
 			if hint != "" {

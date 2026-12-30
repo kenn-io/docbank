@@ -18,7 +18,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 type failingDeadlineWriter struct {
@@ -111,12 +111,12 @@ func TestUploadInactivityRoutes(t *testing.T) {
 							format = "zip"
 							path = "/api/v1/packages/containers/synthetic/chunks/0"
 						}
-						_, err := catalog.BeginMailboxContainer(t.Context(), store.MailboxContainerRequest{ID: "synthetic", Owner: "vault:" + catalog.VaultID(), SHA256: hash, Size: int64(len(raw)), Format: format})
+						_, err := catalog.BeginMailboxContainer(t.Context(), productionstore.MailboxContainerRequest{ID: "synthetic", Owner: "vault:" + catalog.VaultID(), SHA256: hash, Size: int64(len(raw)), Format: format})
 						require.NoError(t, err)
 					case "transfer":
 						method, path = http.MethodPost, "/api/v1/mailbox/transfers"
-						require.NoError(t, catalog.RegisterMailboxArchive(t.Context(), store.MailboxArchive{ID: "synthetic", Owner: "vault:" + catalog.VaultID(), Description: "Synthetic"}))
-						declaration, err := json.Marshal(store.MailboxTransferRequest{ArchiveID: "synthetic", Reference: "one", SHA256: hash, Size: int64(len(raw)), Settings: "synthetic", DestinationID: catalog.RootID(), Name: "one.eml"})
+						require.NoError(t, catalog.RegisterMailboxArchive(t.Context(), productionstore.MailboxArchive{ID: "synthetic", Owner: "vault:" + catalog.VaultID(), Description: "Synthetic"}))
+						declaration, err := json.Marshal(productionstore.MailboxTransferRequest{ArchiveID: "synthetic", Reference: "one", SHA256: hash, Size: int64(len(raw)), Settings: "synthetic", DestinationID: catalog.RootID(), Name: "one.eml"})
 						require.NoError(t, err)
 						headers.Set("X-Docbank-Transfer", base64.RawURLEncoding.EncodeToString(declaration))
 					}

@@ -4,7 +4,35 @@ import type {
   SelectionPlugin,
 } from "@embedpdf/svelte-pdf-viewer";
 import { PdfErrorCode, type PdfTask } from "@embedpdf/models";
+import type { PageLetter } from "./pdfLetterPositions.js";
 import { textSelectionLimits, type TextSelection } from "./pdfTextSelection.js";
+
+// Reads where the browser draws each letter of a page.
+export async function readPageLetters(
+  registry: PluginRegistry,
+  pageIndex: number,
+): Promise<PageLetter[]> {
+  const doc = registry
+      .getPlugin<DocumentManagerPlugin>("document-manager")!
+      .provides()
+      .getActiveDocument()!,
+    engine = registry.getEngine();
+  const { runs } = await engine.getPageGeometry(doc, doc.pages[pageIndex]!).toPromise();
+  const count = runs.reduce((n, r) => Math.max(n, r.charStart + r.glyphs.length), 0);
+  if (!count) return [];
+  const [text = ""] = await engine
+    .getTextSlices(doc, [{ pageIndex, charIndex: 0, charCount: count }])
+    .toPromise();
+  const chars = Array.from(text);
+  return runs.flatMap((run) =>
+    run.glyphs.flatMap(({ x, y, width, height, flags }, i) => {
+      // The flags mark spaces and characters without a shape.
+      if (flags) return [];
+      const char = chars.length === count ? chars[run.charStart + i] : undefined;
+      return [{ char, x, y, width, height }];
+    }),
+  );
+}
 
 // SDK character indexes are used only for SDK reads, never for the native map.
 export async function readTextSelection(

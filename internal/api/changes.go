@@ -10,24 +10,24 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 // ChangeEvent uses the same change/result/error framing as mailbox streams.
 type ChangeEvent struct {
-	Type   string             `json:"type"`
-	Change *store.VaultChange `json:"change,omitempty"`
-	Error  *Error             `json:"error,omitempty"`
-	Cursor string             `json:"cursor,omitempty"`
+	Type   string                 `json:"type"`
+	Change *corestore.VaultChange `json:"change,omitempty"`
+	Error  *Error                 `json:"error,omitempty"`
+	Cursor string                 `json:"cursor,omitempty"`
 }
 
 func changeProblem(err error, head string) *Error {
-	if errors.Is(err, store.ErrChangeCursorExpired) {
+	if errors.Is(err, corestore.ErrChangeCursorExpired) {
 		problem := NewError(410, "changes_cursor_expired", "Rescan the vault, then resume from the supplied cursor.")
 		problem.Cursor = head
 		return problem
 	}
-	if errors.Is(err, store.ErrInvalidChangeCursor) {
+	if errors.Is(err, corestore.ErrInvalidChangeCursor) {
 		return NewError(400, "validation", err.Error())
 	}
 	return NewError(500, "internal", err.Error())

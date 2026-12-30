@@ -5,7 +5,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestPackageSuppliedTextPublishesExactVersionAndSearchableEvidence(t *testing.T) {
@@ -33,7 +33,7 @@ func TestPackageSuppliedTextPublishesExactVersionAndSearchableEvidence(t *testin
 			hits := mustSearchPage(t, f.catalog, "quenchwood")
 			require.Len(t, hits, 1)
 			require.Equal(t, source.ID, hits[0].Node.CurrentVersionID)
-			require.Equal(t, store.SearchMatchContent, hits[0].Match)
+			require.Equal(t, querystore.SearchMatchContent, hits[0].Match)
 
 			// The sender's text remains a separate immutable content version.
 			separate := mustVersion(t, f.catalog, textVersion.ID)

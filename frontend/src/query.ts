@@ -966,14 +966,12 @@ class StrictJSONScanner {
     if (character === "f") return this.literal("false");
     if (character === "n") {
       this.literal("null");
-      if (
-        !(
-          this.allowFilterNull &&
-          path.length === 2 &&
-          path[0] === "filters" &&
-          optionalFilterFields.has(path[1])
-        )
-      ) {
+      if (!(
+        this.allowFilterNull &&
+        path.length === 2 &&
+        path[0] === "filters" &&
+        optionalFilterFields.has(path[1])
+      )) {
         throw new Error("null is allowed only for optional query filters");
       }
       return;

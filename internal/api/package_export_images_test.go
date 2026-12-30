@@ -15,7 +15,7 @@ import (
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 	"golang.org/x/image/tiff"
 )
 
@@ -78,10 +78,10 @@ func TestPackageExportPreservesPageImageFormats(t *testing.T) {
 					fresh, freshCatalog := newPackageTestServer(t)
 					_, members := importExportFixture(t, fresh, freshCatalog, extracted, verified.Receipt.Profile.ID, mapping)
 					require.Len(t, members, 1)
-					native := slices.IndexFunc(members[0].Representations, func(rep store.CollectionSnapshotRepresentation) bool { return rep.Role == "native" })
+					native := slices.IndexFunc(members[0].Representations, func(rep querystore.CollectionSnapshotRepresentation) bool { return rep.Role == "native" })
 					require.NotEqual(t, -1, native)
 					require.Equal(t, "omitted", members[0].Representations[native].Status)
-					page := slices.IndexFunc(members[0].Representations, func(rep store.CollectionSnapshotRepresentation) bool { return rep.Role == "page_image" })
+					page := slices.IndexFunc(members[0].Representations, func(rep querystore.CollectionSnapshotRepresentation) bool { return rep.Role == "page_image" })
 					require.NotEqual(t, -1, page)
 					require.Equal(t, "image/"+format.name, members[0].Representations[page].MediaType)
 				})

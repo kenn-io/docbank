@@ -19,8 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
-
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // A PDF export must bind the retained receipt, never the current node head or
@@ -60,7 +60,7 @@ func checkExportEmailPDFPinsRetainedReceiptAndArchive(t *testing.T, newFixture f
 	worker := mustRenditionWorker(t, RenditionWorkerConfig{Catalog: f.catalog, Blobs: f.blobs, Runtime: runtime, Gate: newTestOperationGate(), Owner: "synthetic-export", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
 	mustRunRendition(t, worker)
 	status := mustRenditionJob(t, f.catalog, job.ID)
-	require.Equal(t, store.RenditionJobCompleted, status.State)
+	require.Equal(t, processingstore.RenditionJobCompleted, status.State)
 	retained, err := f.catalog.EmailPDFReceipt(t.Context(), target.Version.ID, request.Profile.Fingerprint)
 	require.NoError(t, err)
 	// Failed admission is atomic, so retry can freeze the now-retained PDF.
@@ -111,7 +111,7 @@ func checkExportEmailPDFPinsRetainedReceiptAndArchive(t *testing.T, newFixture f
 	}
 
 	replacement := mustWriteBlob(t, f.blobs, strings.NewReader("Subject: Changed\r\n\r\nDifferent body"))
-	mustReplace(t, f.catalog, target.Version.NodeID, store.UnconditionalRev, replacement.Hash, replacement.Size, "message/rfc822", processingBlobPhysical(t, replacement))
+	mustReplace(t, f.catalog, target.Version.NodeID, corestore.UnconditionalRev, replacement.Hash, replacement.Size, "message/rfc822", processingBlobPhysical(t, replacement))
 	again := mustExportPlan(t, f.catalog, planRequest)
 	require.Equal(t, plan, again)
 	archive, err := os.Create(filepath.Join(t.TempDir(), "export.zip"))
@@ -226,7 +226,7 @@ func checkExportEmailPDFRecipeAcrossDistinctMessages(t *testing.T, newFixture fu
 		worker := mustRenditionWorker(t, RenditionWorkerConfig{Catalog: f.catalog, Blobs: f.blobs, Runtime: runtime, Gate: newTestOperationGate(), Owner: "synthetic-batch", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
 		mustRunRendition(t, worker)
 		status := mustRenditionJob(t, f.catalog, job.ID)
-		require.Equal(t, store.RenditionJobCompleted, status.State)
+		require.Equal(t, processingstore.RenditionJobCompleted, status.State)
 		members = append(members, bundle.Member{NodeID: target.Version.NodeID, VersionID: target.Version.ID, SHA256: target.Version.BlobHash, Size: target.Version.Size})
 		profiles = append(profiles, request.Profile.Fingerprint)
 	}

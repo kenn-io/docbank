@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func registerPackageContainerOpenAPI(api huma.API) {
@@ -18,7 +18,7 @@ func registerPackageContainerOpenAPI(api huma.API) {
 	}{
 		{http.MethodPost, "/containers", "beginPackageContainer", "Declare an immutable ZIP package", "201", reflect.TypeFor[packageContainerInput](), reflect.TypeFor[PackageContainer]()},
 		{http.MethodGet, "/containers/{id}", "getPackageContainer", "Read an owned ZIP package", "200", nil, reflect.TypeFor[PackageContainer]()},
-		{http.MethodPut, "/containers/{id}/chunks/{index}", "uploadPackageChunk", "Verify and retain one declared ZIP chunk", "200", nil, reflect.TypeFor[store.MailboxChunk]()},
+		{http.MethodPut, "/containers/{id}/chunks/{index}", "uploadPackageChunk", "Verify and retain one declared ZIP chunk", "200", nil, reflect.TypeFor[productionstore.MailboxChunk]()},
 		{http.MethodPost, "/containers/{id}/seal", "sealPackageContainer", "Verify the full ZIP digest and seal", "200", nil, reflect.TypeFor[PackageContainer]()},
 		{http.MethodDelete, "/containers/{id}", "abortPackageContainer", "Abort an incomplete ZIP upload", "204", nil, nil},
 	} {

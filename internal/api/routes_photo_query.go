@@ -18,13 +18,16 @@ import (
 	"github.com/danielgtaylor/huma/v2/conditional"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
-func photoQueryRanking(ctx context.Context, d Deps, request store.PhotoBrowseRequest) (store.PhotoRanking, error) {
-	ranking := store.PhotoRanking{RequestedMode: request.Query.Mode, ActualMode: query.ModeLexical, FallbackReason: "provider_unavailable"}
+func photoQueryRanking(ctx context.Context, d Deps, request photostore.PhotoBrowseRequest) (photostore.PhotoRanking, error) {
+	ranking := photostore.PhotoRanking{RequestedMode: request.Query.Mode, ActualMode: query.ModeLexical, FallbackReason: "provider_unavailable"}
 	if request.Hidden {
 		ranking.FallbackReason = "hidden_photos"
 	} else if d.Processing != nil {
@@ -38,10 +41,10 @@ type LookupPhotoFlagsRequest struct {
 }
 
 type PhotoFlagsResponse struct {
-	Items []store.PhotoFlagRow `json:"items"`
+	Items []photostore.PhotoFlagRow `json:"items"`
 }
 
-func registerPhotoQueryRoutes(api huma.API, d Deps, service *documentQueryService, gate *OperationGate, snapshots *store.QuerySnapshotService) {
+func registerPhotoQueryRoutes(api huma.API, d Deps, service *documentQueryService, gate *OperationGate, snapshots *querystore.QuerySnapshotService) {
 	huma.Register(api, huma.Operation{
 		OperationID: "lookupPhotoFlags", Method: http.MethodPost, Path: "/api/v1/photos/assets/flags",
 		Summary: "Read current flags for visible photo assets", MaxBodyBytes: 1 << 20,
@@ -70,8 +73,8 @@ func registerPhotoQueryRoutes(api huma.API, d Deps, service *documentQueryServic
 		Summary:      "Browse matching photo assets",
 		MaxBodyBytes: query.MaxInputBytes + (64 << 10),
 	}, func(ctx context.Context, in *struct{ Body PhotoBrowseRequest }) (*struct{ Body PhotoBrowsePage }, error) {
-		if in.Body.Projection != "map" && in.Body.PageSize > store.MaxDocumentCatalogPageSize {
-			return nil, NewError(http.StatusUnprocessableEntity, "invalid_photo_query", fmt.Sprintf("page_size must be at most %d without projection map", store.MaxDocumentCatalogPageSize))
+		if in.Body.Projection != "map" && in.Body.PageSize > querystore.MaxDocumentCatalogPageSize {
+			return nil, NewError(http.StatusUnprocessableEntity, "invalid_photo_query", fmt.Sprintf("page_size must be at most %d without projection map", querystore.MaxDocumentCatalogPageSize))
 		}
 		value, err := parseWorkspaceQuery(in.Body.Query)
 		if err != nil {
@@ -79,43 +82,43 @@ func registerPhotoQueryRoutes(api huma.API, d Deps, service *documentQueryServic
 		}
 		metadataSort := value.Sort
 		value = photoRankingQuery(value)
-		request := photoRankingRequest(value, in.Body.Hidden, store.CoverageSelection{Configuration: in.Body.Coverage.Configuration, ProfileFingerprint: in.Body.Coverage.ProfileFingerprint})
+		request := photoRankingRequest(value, in.Body.Hidden, photostore.CoverageSelection{Configuration: in.Body.Coverage.Configuration, ProfileFingerprint: in.Body.Coverage.ProfileFingerprint})
 		request.Stacks = in.Body.Stacks && in.Body.Projection != "map"
 		request.PageSize, request.Recipes, request.Facets = in.Body.PageSize, recipes, in.Body.Facets
-		var boundary *store.PhotoBrowsePosition
+		var boundary *photostore.PhotoBrowsePosition
 		frozen := value.Mode != query.ModeLexical || in.Body.SnapshotID != ""
-		var ranking store.PhotoRanking
+		var ranking photostore.PhotoRanking
 		if in.Body.JumpMonth != "" && (in.Body.Cursor != "" || in.Body.SnapshotID != "" || in.Body.Projection != "") {
-			return nil, FromStoreError(fmt.Errorf("%w: jump_month can't be combined with cursor, snapshot_id, or projection", store.ErrInvalidPhotoQuery))
+			return nil, FromStoreError(fmt.Errorf("%w: jump_month can't be combined with cursor, snapshot_id, or projection", corestore.ErrInvalidPhotoQuery))
 		}
 		if in.Body.Cursor != "" && in.Body.SnapshotID == "" {
 			if value.Mode != query.ModeLexical && !request.Hidden {
-				return nil, FromStoreError(store.ErrInvalidPhotoCursor)
+				return nil, FromStoreError(corestore.ErrInvalidPhotoCursor)
 			}
 			cursor, cursorErr := service.decodePhotoCursor(in.Body.Cursor)
 			if cursorErr != nil {
 				return nil, FromStoreError(cursorErr)
 			}
 			boundary = &cursor.Position
-			ranking = store.PhotoRanking{RequestedMode: value.Mode, ActualMode: query.ModeLexical}
+			ranking = photostore.PhotoRanking{RequestedMode: value.Mode, ActualMode: query.ModeLexical}
 			request.Query.Mode = query.ModeLexical
 			frozen = false
 		}
 		if value.Mode != query.ModeLexical && in.Body.SnapshotID == "" && request.Hidden {
-			ranking = store.PhotoRanking{RequestedMode: value.Mode, ActualMode: query.ModeLexical, FallbackReason: "hidden_photos"}
+			ranking = photostore.PhotoRanking{RequestedMode: value.Mode, ActualMode: query.ModeLexical, FallbackReason: "hidden_photos"}
 			request.Query.Mode = query.ModeLexical
 			request.Query.Sort = metadataSort
 			frozen = false
 		}
 		if in.Body.JumpMonth != "" && frozen {
-			return nil, FromStoreError(fmt.Errorf("%w: jump_month needs a lexical query", store.ErrInvalidPhotoQuery))
+			return nil, FromStoreError(fmt.Errorf("%w: jump_month needs a lexical query", corestore.ErrInvalidPhotoQuery))
 		}
 		request.JumpMonth = in.Body.JumpMonth
 		if in.Body.Projection == "map" {
 			request.Recipes = map[string]string{"grid": recipes["grid"]}
 		}
-		var page store.PhotoBrowsePage
-		var snapshot store.SnapshotPage
+		var page photostore.PhotoBrowsePage
+		var snapshot querystore.SnapshotPage
 		if frozen {
 			owner, ok := workspaceSnapshotOwner(ctx)
 			if !ok {
@@ -125,9 +128,9 @@ func registerPhotoQueryRoutes(api huma.API, d Deps, service *documentQueryServic
 				return nil, NewError(http.StatusServiceUnavailable, "workspace_unavailable", "workspace query snapshots are unavailable")
 			}
 			if in.Body.SnapshotID != "" {
-				snapshot, err = snapshots.PhotoPage(ctx, owner, in.Body.SnapshotID, in.Body.Cursor, store.SnapshotRequest{PhotoHidden: request.Hidden, Photos: true, Query: value, Coverage: request.Coverage, PageSize: min(request.PageSize, 250), PhotoProjection: in.Body.Projection})
+				snapshot, err = snapshots.PhotoPage(ctx, owner, in.Body.SnapshotID, in.Body.Cursor, querystore.SnapshotRequest{PhotoHidden: request.Hidden, Photos: true, Query: value, Coverage: request.Coverage, PageSize: min(request.PageSize, 250), PhotoProjection: in.Body.Projection})
 			} else {
-				snapshot, err = snapshots.Create(ctx, owner, store.SnapshotRequest{PhotoProjection: in.Body.Projection, Photos: true, Query: value, Coverage: request.Coverage, PageSize: min(request.PageSize, 250), RankPhotos: func(buildCtx context.Context) (store.PhotoRanking, error) {
+				snapshot, err = snapshots.Create(ctx, owner, querystore.SnapshotRequest{PhotoProjection: in.Body.Projection, Photos: true, Query: value, Coverage: request.Coverage, PageSize: min(request.PageSize, 250), RankPhotos: func(buildCtx context.Context) (photostore.PhotoRanking, error) {
 					return photoQueryRanking(buildCtx, d, request)
 				}})
 			}
@@ -236,16 +239,16 @@ func registerPhotoQueryRoutes(api huma.API, d Deps, service *documentQueryServic
 		if err != nil {
 			return nil, err
 		}
-		var view store.VisualPreviewView
+		var view photostore.VisualPreviewView
 		err = gate.MutateContext(ctx, func() error {
-			page, err := d.Store.ListPhotoAssets(ctx, store.PhotoBrowseRequest{
+			page, err := d.Store.ListPhotoAssets(ctx, photostore.PhotoBrowseRequest{
 				Query: query.Query{V: 1, Syntax: "advanced", Mode: query.ModeLexical, Filters: query.Filters{AssetIDs: []string{in.AssetID}}, Sort: query.Sort{Field: "capture_time", Direction: "desc"}}, PageSize: 1, Hidden: in.Body.Hidden,
 			}, nil)
 			if err != nil {
 				return err
 			}
 			if len(page.Items) != 1 {
-				return store.ErrNotFound
+				return corestore.ErrNotFound
 			}
 			if in.Body.FaceID != "" {
 				if err := d.Store.FacePhotoPreviewSource(ctx, in.AssetID, in.Body.ContentVersionID, in.Body.FaceID); err != nil {
@@ -320,7 +323,7 @@ func registerPhotoQueryRoutes(api huma.API, d Deps, service *documentQueryServic
 		}
 		output := view.Generation.Preview.Output
 		if view.Generation.Preview.State != document.VisualPreviewReady || output == nil {
-			return nil, FromStoreError(store.ErrNotFound)
+			return nil, FromStoreError(corestore.ErrNotFound)
 		}
 		if output.Size <= 0 || output.Size > webPreviewImageMaxBytes || output.MediaType != "image/jpeg" {
 			return nil, NewError(http.StatusInternalServerError, "photo_preview_corrupt", "The photo preview has invalid output metadata.")
@@ -381,24 +384,24 @@ func photoRankingQuery(value query.Query) query.Query {
 	return value
 }
 
-func photoRankingRequest(value query.Query, hidden bool, coverage store.CoverageSelection) store.PhotoBrowseRequest {
-	return store.PhotoBrowseRequest{Query: value, Hidden: hidden, Coverage: coverage, SourceMetadataFingerprint: processing.SourceMetadataExtractorFingerprint}
+func photoRankingRequest(value query.Query, hidden bool, coverage photostore.CoverageSelection) photostore.PhotoBrowseRequest {
+	return photostore.PhotoBrowseRequest{Query: value, Hidden: hidden, Coverage: coverage, SourceMetadataFingerprint: processing.SourceMetadataExtractorFingerprint}
 }
 
 type photoCursorPayload struct {
-	Type     string                    `json:"type"`
-	IssuedAt int64                     `json:"iat"`
-	Position store.PhotoBrowsePosition `json:"position"`
+	Type     string                         `json:"type"`
+	IssuedAt int64                          `json:"iat"`
+	Position photostore.PhotoBrowsePosition `json:"position"`
 }
 
-func (service *documentQueryService) encodePhotoCursor(position store.PhotoBrowsePosition) (string, error) {
+func (service *documentQueryService) encodePhotoCursor(position photostore.PhotoBrowsePosition) (string, error) {
 	payload, err := json.Marshal(photoCursorPayload{Type: "photo-v2", IssuedAt: service.now().Unix(), Position: position})
 	if err != nil {
 		return "", fmt.Errorf("encode photo cursor: %w", err)
 	}
 	cursor := service.signCursorEnvelope(payload)
 	if len(cursor) > MaxDocumentCursorBytes {
-		return "", store.ErrInvalidPhotoCursor
+		return "", corestore.ErrInvalidPhotoCursor
 	}
 	return cursor, nil
 }
@@ -406,33 +409,33 @@ func (service *documentQueryService) encodePhotoCursor(position store.PhotoBrows
 func (service *documentQueryService) decodePhotoCursor(raw string) (photoCursorPayload, error) {
 	payload, err := service.verifyCursorEnvelope(raw)
 	if err != nil {
-		return photoCursorPayload{}, fmt.Errorf("%w: %w", store.ErrInvalidPhotoCursor, err)
+		return photoCursorPayload{}, fmt.Errorf("%w: %w", corestore.ErrInvalidPhotoCursor, err)
 	}
 	var cursor photoCursorPayload
 	if err := json.Unmarshal(payload, &cursor, json.RejectUnknownMembers(true)); err != nil {
-		return photoCursorPayload{}, store.ErrInvalidPhotoCursor
+		return photoCursorPayload{}, corestore.ErrInvalidPhotoCursor
 	}
 	position := cursor.Position
 	if cursor.Type != "photo-v2" || query.ValidateTextOperand("asset", position.AssetID) != nil ||
-		len(position.Key) > store.MaxPhotoSortKeyBytes || len(position.QueryIdentity) != 64 ||
+		len(position.Key) > photostore.MaxPhotoSortKeyBytes || len(position.QueryIdentity) != 64 ||
 		position.Missing && position.Key != "" || position.Total < 0 {
-		return photoCursorPayload{}, store.ErrInvalidPhotoCursor
+		return photoCursorPayload{}, corestore.ErrInvalidPhotoCursor
 	}
 	if _, err := hex.DecodeString(position.QueryIdentity); err != nil {
-		return photoCursorPayload{}, store.ErrInvalidPhotoCursor
+		return photoCursorPayload{}, corestore.ErrInvalidPhotoCursor
 	}
 	now := service.now()
 	issued := time.Unix(cursor.IssuedAt, 0)
 	if now.Before(issued) {
-		return photoCursorPayload{}, store.ErrInvalidPhotoCursor
+		return photoCursorPayload{}, corestore.ErrInvalidPhotoCursor
 	}
 	if !now.Before(issued.Add(documentCursorTTL)) {
-		return photoCursorPayload{}, store.ErrDocumentCursorExpired
+		return photoCursorPayload{}, corestore.ErrDocumentCursorExpired
 	}
 	return cursor, nil
 }
 
-func photoQualityWire(row store.PhotoBrowseRow) *PhotoQuality {
+func photoQualityWire(row photostore.PhotoBrowseRow) *PhotoQuality {
 	if row.Kind != "photo" {
 		return nil
 	}
@@ -446,7 +449,7 @@ func photoQualityWire(row store.PhotoBrowseRow) *PhotoQuality {
 	return q
 }
 
-func photoPreviewSlot(assetID, state string, generation *store.VisualPreviewGeneration) PhotoPreviewSlot {
+func photoPreviewSlot(assetID, state string, generation *processingstore.VisualPreviewGeneration) PhotoPreviewSlot {
 	slot := PhotoPreviewSlot{State: state}
 	if generation == nil {
 		return slot

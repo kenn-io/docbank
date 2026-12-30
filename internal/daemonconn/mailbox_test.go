@@ -16,8 +16,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestMailboxTypedClientUploadPreviewAndDurableJob(t *testing.T) {
@@ -27,7 +28,7 @@ func TestMailboxTypedClientUploadPreviewAndDurableJob(t *testing.T) {
 	sum := sha256.Sum256(raw)
 	hash := hex.EncodeToString(sum[:])
 	const id = "mail/2024 %41?#"
-	req := store.MailboxContainerRequest{ID: id, SHA256: hash, Size: int64(len(raw)), Format: "mbox"}
+	req := productionstore.MailboxContainerRequest{ID: id, SHA256: hash, Size: int64(len(raw)), Format: "mbox"}
 	_, err := c.BeginMailboxContainer(ctx, req)
 	require.NoError(t, err)
 	declared, err := c.MailboxContainer(ctx, id)
@@ -40,7 +41,7 @@ func TestMailboxTypedClientUploadPreviewAndDurableJob(t *testing.T) {
 	preview, err := c.PreviewMailbox(ctx, req.ID, "mboxrd")
 	require.NoError(t, err)
 	require.Len(t, preview.Samples, 1)
-	request := store.MailboxJobRequest{ID: "client-job", ContainerID: req.ID, ContainerSHA256: hash, Settings: store.MailboxSettings{DestinationID: s.RootID()}}
+	request := productionstore.MailboxJobRequest{ID: "client-job", ContainerID: req.ID, ContainerSHA256: hash, Settings: productionstore.MailboxSettings{DestinationID: s.RootID()}}
 	job, err := c.BeginMailboxJob(ctx, request)
 	require.NoError(t, err)
 	require.Equal(t, "queued", job.State)
@@ -48,8 +49,8 @@ func TestMailboxTypedClientUploadPreviewAndDurableJob(t *testing.T) {
 	got, err := c.MailboxJob(ctx, job.ID)
 	require.NoError(t, err)
 	require.Equal(t, "canceled", got.State)
-	var events []store.MailboxJob
-	require.NoError(t, c.WatchMailboxJob(ctx, job.ID, func(j store.MailboxJob) error { events = append(events, j); return nil }))
+	var events []productionstore.MailboxJob
+	require.NoError(t, c.WatchMailboxJob(ctx, job.ID, func(j productionstore.MailboxJob) error { events = append(events, j); return nil }))
 	require.Len(t, events, 1)
 	require.Equal(t, "canceled", events[0].State)
 }
@@ -58,11 +59,11 @@ func TestMailboxClientReadsFullBoundedJobPage(t *testing.T) {
 	c, s := newClient(t, serverKey)
 	ctx := t.Context()
 	owner := "vault:" + s.VaultID()
-	request := store.MailboxContainerRequest{ID: "source", Owner: owner, SHA256: strings.Repeat("a", 64), Size: 1, Format: "mbox"}
+	request := productionstore.MailboxContainerRequest{ID: "source", Owner: owner, SHA256: strings.Repeat("a", 64), Size: 1, Format: "mbox"}
 	_, err := s.BeginMailboxContainer(ctx, request)
 	require.NoError(t, err)
-	require.NoError(t, s.RecordRenditionBlob(ctx, request.SHA256, 1, store.BlobPhysical{Encoding: "raw", StoredBytes: 1, PackEligible: true, Created: true}))
-	require.NoError(t, s.PutMailboxChunk(ctx, owner, request.ID, store.MailboxChunk{Index: 0, SHA256: request.SHA256, Size: 1}))
+	require.NoError(t, s.RecordRenditionBlob(ctx, request.SHA256, 1, corestore.BlobPhysical{Encoding: "raw", StoredBytes: 1, PackEligible: true, Created: true}))
+	require.NoError(t, s.PutMailboxChunk(ctx, owner, request.ID, productionstore.MailboxChunk{Index: 0, SHA256: request.SHA256, Size: 1}))
 	_, err = s.SealMailboxContainer(ctx, owner, request.ID, request.SHA256, 1)
 	require.NoError(t, err)
 	tag, err := s.CreateTag(ctx, "Synthetic mailbox label")
@@ -73,7 +74,7 @@ func TestMailboxClientReadsFullBoundedJobPage(t *testing.T) {
 	}
 	for i := range 80 {
 		id := fmt.Sprintf("job-%03d", i)
-		_, err = s.BeginMailboxJob(ctx, owner, store.MailboxJobRequest{ID: id, ContainerID: request.ID, ContainerSHA256: request.SHA256, Settings: store.MailboxSettings{DestinationID: s.RootID(), LabelTags: mapping}})
+		_, err = s.BeginMailboxJob(ctx, owner, productionstore.MailboxJobRequest{ID: id, ContainerID: request.ID, ContainerSHA256: request.SHA256, Settings: productionstore.MailboxSettings{DestinationID: s.RootID(), LabelTags: mapping}})
 		require.NoError(t, err)
 		require.NoError(t, s.CancelMailboxJob(ctx, owner, id))
 	}
@@ -85,10 +86,10 @@ func TestMailboxClientReadsFullBoundedJobPage(t *testing.T) {
 func TestMailboxClientStreamsEMLWithDurableReceipt(t *testing.T) {
 	c, s := newClient(t, serverKey)
 	ctx := t.Context()
-	require.NoError(t, c.RegisterMailboxArchive(ctx, store.MailboxArchive{ID: "synthetic-archive", Description: "Synthetic exported EML"}))
+	require.NoError(t, c.RegisterMailboxArchive(ctx, productionstore.MailboxArchive{ID: "synthetic-archive", Description: "Synthetic exported EML"}))
 	raw := []byte("Subject: Synthetic transfer\r\nContent-Type: text/plain\r\n\r\nTransferred body\r\n")
 	sum := sha256.Sum256(raw)
-	request := store.MailboxTransferRequest{
+	request := productionstore.MailboxTransferRequest{
 		ArchiveID: "synthetic-archive", Reference: "message-1", SHA256: hex.EncodeToString(sum[:]),
 		Size: int64(len(raw)), Settings: "docbank-eml-transfer/v1", DestinationID: s.RootID(), Name: "message.eml",
 	}
@@ -126,14 +127,14 @@ func TestMailboxUploadReusesMatchingChunks(t *testing.T) {
 	const hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 	for _, tc := range []struct {
 		name         string
-		chunks       []store.MailboxChunk
+		chunks       []productionstore.MailboxChunk
 		wantUploads  int
 		wantConflict bool
 	}{
 		{name: "missing", wantUploads: 1},
-		{name: "saved", chunks: []store.MailboxChunk{{Index: 0, SHA256: hash, Size: 3}}},
-		{name: "different hash", chunks: []store.MailboxChunk{{Index: 0, SHA256: strings.Repeat("a", 64), Size: 3}}, wantConflict: true},
-		{name: "different size", chunks: []store.MailboxChunk{{Index: 0, SHA256: hash, Size: 2}}, wantConflict: true},
+		{name: "saved", chunks: []productionstore.MailboxChunk{{Index: 0, SHA256: hash, Size: 3}}},
+		{name: "different hash", chunks: []productionstore.MailboxChunk{{Index: 0, SHA256: strings.Repeat("a", 64), Size: 3}}, wantConflict: true},
+		{name: "different size", chunks: []productionstore.MailboxChunk{{Index: 0, SHA256: hash, Size: 2}}, wantConflict: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var uploads atomic.Int32
@@ -144,13 +145,13 @@ func TestMailboxUploadReusesMatchingChunks(t *testing.T) {
 					t.Errorf("unexpected upload %s: %q, %v", r.URL.Path, body, err)
 				}
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.MarshalWrite(w, store.MailboxChunk{Index: 0, SHA256: hash, Size: 3})
+				_ = json.MarshalWrite(w, productionstore.MailboxChunk{Index: 0, SHA256: hash, Size: 3})
 			}))
 			defer server.Close()
-			container := store.MailboxContainer{ID: "source", SHA256: hash, Size: 3, Format: "mbox", State: "uploading", Chunks: tc.chunks}
+			container := productionstore.MailboxContainer{ID: "source", SHA256: hash, Size: 3, Format: "mbox", State: "uploading", Chunks: tc.chunks}
 			err := daemonconn.New(server.URL, "test-key").UploadMailboxChunks(t.Context(), strings.NewReader("abc"), container, io.Discard)
 			if tc.wantConflict {
-				require.ErrorIs(t, err, store.ErrMailboxConflict)
+				require.ErrorIs(t, err, corestore.ErrMailboxConflict)
 			} else {
 				require.NoError(t, err)
 			}
@@ -201,14 +202,14 @@ func TestMailboxRepeatRefusesByEarlierJobState(t *testing.T) {
 		{state: "canceled"},
 	} {
 		t.Run(fmt.Sprintf("%s imported=%d", tc.state, tc.imported), func(t *testing.T) {
-			job := store.MailboxJob{ID: "earlier", ContainerSHA256: hash, Settings: store.MailboxSettings{Dialect: "mboxrd", DestinationID: 1}, State: tc.state, Imported: tc.imported}
+			job := productionstore.MailboxJob{ID: "earlier", ContainerSHA256: hash, Settings: productionstore.MailboxSettings{Dialect: "mboxrd", DestinationID: 1}, State: tc.state, Imported: tc.imported}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if strings.HasSuffix(r.URL.Path, "/earlier") {
 					_ = json.MarshalWrite(w, job)
 					return
 				}
-				_ = json.MarshalWrite(w, []store.MailboxJob{job})
+				_ = json.MarshalWrite(w, []productionstore.MailboxJob{job})
 			}))
 			defer server.Close()
 			c := daemonconn.New(server.URL, "test-key")

@@ -11,7 +11,7 @@ import (
 	"go.kenn.io/docbank/document/redaction"
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/pdfproduction"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 const MaxRedactionPreparationBytes int64 = 15 << 20
@@ -26,14 +26,14 @@ var (
 )
 
 type RedactionPreparationRequest struct {
-	Selection store.PageBinding `json:"selection"`
+	Selection processingstore.PageBinding `json:"selection"`
 }
 
 type RedactionPreparation struct {
 	pdfproduction.NativePreparation
 
-	Contract  string            `json:"contract"`
-	Selection store.PageBinding `json:"selection"`
+	Contract  string                      `json:"contract"`
+	Selection processingstore.PageBinding `json:"selection"`
 }
 
 func ValidateRedactionPreparationRequest(request RedactionPreparationRequest) error {

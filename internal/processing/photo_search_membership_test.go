@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func TestSearchPhotosDropsHitRemovedBeforeAssetLookup(t *testing.T) {
@@ -27,7 +27,7 @@ func TestSearchPhotosDropsHitRemovedBeforeAssetLookup(t *testing.T) {
 		removed = true
 		return f.catalog.PhotoAssetIDsForNodes(ctx, nodeIDs, collapseDuplicates)
 	}
-	ranked, err := x.service.searchPhotosWithAssetLookup(t.Context(), store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "hybrid", Text: "sunset", Sort: query.Sort{Field: "relevance", Direction: "desc"}}}, lookup)
+	ranked, err := x.service.searchPhotosWithAssetLookup(t.Context(), photostore.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "hybrid", Text: "sunset", Sort: query.Sort{Field: "relevance", Direction: "desc"}}}, lookup)
 	require.True(t, removed)
 	require.NoError(t, err)
 	require.Empty(t, ranked.FallbackReason)

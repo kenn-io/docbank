@@ -2,15 +2,15 @@ package api
 
 import (
 	"context"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 	"net/http"
 	"time"
 )
 
 type MailboxEvent struct {
-	Type  string            `json:"type"`
-	Job   *store.MailboxJob `json:"job,omitempty"`
-	Error string            `json:"error,omitempty"`
+	Type  string                      `json:"type"`
+	Job   *productionstore.MailboxJob `json:"job,omitempty"`
+	Error string                      `json:"error,omitempty"`
 }
 
 const mailboxProgressEvent = "progress"

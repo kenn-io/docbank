@@ -34,8 +34,10 @@
           uppercase={false}
           interactive
           ariaLabel="Protected, open Audit history"
-          onclick={onhistory}>Protected</Chip
-        >{/if}
+          onclick={onhistory}
+        >
+          Protected
+        </Chip>{/if}
     </div>
     <p>
       {fileTypeLabel(kind, mime)}{#if kind !== "dir" && size !== undefined}{" · "}{formatBytes(

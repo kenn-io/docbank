@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 	"io"
 	"path/filepath"
@@ -136,7 +137,7 @@ func TestVaultMailboxTransferAllowsConcurrentWrite(t *testing.T) {
 			v.mutation.Unlock()
 			require.ErrorIs(t, err, context.Canceled)
 			_, err = v.metadata.MailboxTransfer(ctx, "vault:"+v.metadata.VaultID(), request.ArchiveID, request.Reference)
-			require.ErrorIs(t, err, store.ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			_, err = v.TransferEML(ctx, request, bytes.NewReader(raw))
 			require.NoError(t, err)
 		}()

@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -28,7 +29,7 @@ func TestScreenshotImportCheckpoint(t *testing.T) {
 			name := fmt.Sprintf("photo-%d.JPG", i)
 			require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte(name), 0o600))
 		}
-		op, err := ing.Store.CreateLocalOperation(t.Context(), store.StorageOperationKindPhotoImport, fmt.Sprintf(`{"source_root":%q,"destination":"/photos"}`, root))
+		op, err := ing.Store.CreateLocalOperation(t.Context(), processingstore.StorageOperationKindPhotoImport, fmt.Sprintf(`{"source_root":%q,"destination":"/photos"}`, root))
 		require.NoError(t, err)
 		runner := PhotoImportRunner{Ingester: ing}
 		ctx, cancel := context.WithCancel(t.Context())

@@ -598,3 +598,17 @@ it("keeps the snapshot selection when a report adopts a changed version", async 
   ).toBe(true);
   expect(snapshotRequests).toBe(1);
 });
+
+it("clears ticked frozen results with Escape and keeps the results open", async () => {
+  const [first] = await pages();
+  serveSnapshot(first);
+  await openSnapshot();
+  const row = screen.getByRole<HTMLInputElement>("checkbox", {
+    name: "Select /records/report-1.pdf",
+  });
+  await fireEvent.click(row);
+  expect(screen.getByText("1 selected")).toBeTruthy();
+  await fireEvent.keyDown(row, { key: "Escape" });
+  expect(row.checked).toBe(false);
+  expect(screen.getByRole("region", { name: "Frozen query results" })).toBeTruthy();
+});

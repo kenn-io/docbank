@@ -11,8 +11,9 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/mediatranscript"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/retrieval"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func TestMediaTranscriptRequiresCanonicalContentVersionID(t *testing.T) {
@@ -34,21 +35,21 @@ func TestMediaTranscriptRequiresCanonicalContentVersionID(t *testing.T) {
 	}
 	_, err = service.MediaTranscript(t.Context(), MediaTranscriptRequest{
 		SourceID: "source", SourceVersionID: "version", ContentVersionID: "00000000-0000-4000-8000-000000000001"})
-	require.ErrorIs(t, err, store.ErrNotFound, "a canonical UUIDv4 passes validation and reaches the lookup")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "a canonical UUIDv4 passes validation and reaches the lookup")
 }
 
 func TestMediaTranscriptUsesCoverageProfileDuringRetry(t *testing.T) {
 	t.Parallel()
-	coverage := store.MediaPublicationReceipt{OperationState: "succeeded",
+	coverage := processingstore.MediaPublicationReceipt{OperationState: "succeeded",
 		ProcessingProfile: "generated-media", ProcessingProfileFingerprint: "generated-fingerprint",
 	}
-	processing := store.MediaPublicationReceipt{OperationState: "queued",
+	processing := processingstore.MediaPublicationReceipt{OperationState: "queued",
 		ProcessingProfile: SuppliedCaptionProfileName, ProcessingProfileFingerprint: "supplied-fingerprint",
 	}
 	profile := func() string {
 		t.Helper()
 		service := &Service{}
-		_, receipt, err := service.mediaProcessingAttempts(t.Context(), []store.MediaPublicationReceipt{processing, coverage})
+		_, receipt, err := service.mediaProcessingAttempts(t.Context(), []processingstore.MediaPublicationReceipt{processing, coverage})
 		require.NoError(t, err)
 		return service.mediaTranscriptProfileFromReceipt(receipt)
 	}
@@ -276,13 +277,13 @@ func checkMediaTranscriptSharedRecordingKeepsForeignCaptionOut(t *testing.T, ope
 	runLoomRenditionJob(t, f.captions, queuedA.JobID)
 
 	occurrenceB, sourceVersionB := "occurrence\\shared-b", "source-version\x00shared-b"
-	_, err := f.fixture.catalog.RecordMediaOccurrence(t.Context(), store.MediaOperation{
+	_, err := f.fixture.catalog.RecordMediaOccurrence(t.Context(), processingstore.MediaOperation{
 		ID: uuid.New().String(), Principal: f.base.principal, Verb: "declare_occurrence",
 		RequestSHA256: processingSHA256([]byte(occurrenceB)), SourceID: f.remote.SourceID,
-	}, store.MediaOccurrenceInput{ID: occurrenceB, SourceID: f.remote.SourceID, Principal: f.base.principal,
+	}, processingstore.MediaOccurrenceInput{ID: occurrenceB, SourceID: f.remote.SourceID, Principal: f.base.principal,
 		Ref: occurrenceB, Revision: "1", Filename: "call.mp4", MessageJSON: "{}"})
 	require.NoError(t, err)
-	require.NoError(t, f.fixture.catalog.PublishMediaSourceVersion(t.Context(), store.MediaSourceVersionInput{
+	require.NoError(t, f.fixture.catalog.PublishMediaSourceVersion(t.Context(), processingstore.MediaSourceVersionInput{
 		ID: sourceVersionB, SourceID: f.remote.SourceID, Revision: 2, ExpectedHeadRevision: 1,
 		ContentVersionID: f.videoReceipt.ContentVersionID, CaptureJSON: "{}",
 		BindOccurrenceIDs: []string{occurrenceB},
@@ -307,7 +308,7 @@ func checkMediaTranscriptSharedRecordingKeepsForeignCaptionOut(t *testing.T, ope
 	_, err = f.captions.RevokeMediaOccurrence(t.Context(), uuid.New().String(), occurrenceB, "1")
 	require.NoError(t, err)
 	_, err = f.captions.MediaTranscript(t.Context(), requestB)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestMediaTranscriptSpeechCompleteness(t *testing.T) {
@@ -362,7 +363,7 @@ func TestMediaTranscriptArtifactContract(t *testing.T) {
 			blob, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(tc.raw))
 			require.NoError(t, err)
 			require.NoError(t, f.catalog.RecordRenditionBlob(t.Context(), blob.Hash, blob.Size, processingBlobPhysical(t, blob)))
-			build := store.RenditionBuildRecord{Artifacts: []store.RenditionArtifactRecord{{Role: string(document.EvidenceArtifactTranscript), BlobHash: blob.Hash, Checksum: blob.Hash, Size: blob.Size, State: store.RenditionArtifactVerified}}}
+			build := processingstore.RenditionBuildRecord{Artifacts: []processingstore.RenditionArtifactRecord{{Role: string(document.EvidenceArtifactTranscript), BlobHash: blob.Hash, Checksum: blob.Hash, Size: blob.Size, State: processingstore.RenditionArtifactVerified}}}
 			result := MediaTranscriptEvidence{Origin: tc.origin, SpeechState: "complete"}
 			err = service.mediaTranscriptArtifactIdentity(t.Context(), build, &result)
 			if !tc.valid {
@@ -398,10 +399,10 @@ func TestMediaRenditionReadPreservesOriginalInputBinding(t *testing.T) {
 	}
 	require.NoError(t, read())
 	sourceID := processingHash("another retained source")
-	_, err = f.fixture.catalog.RetainSuppliedMedia(t.Context(), store.MediaPublicationRequest{
-		Operation: store.MediaOperation{ID: uuid.New().String(), Principal: f.base.principal, Verb: "submit_supplied_media", SourceID: sourceID, RequestSHA256: processingHash("another retention")},
+	_, err = f.fixture.catalog.RetainSuppliedMedia(t.Context(), processingstore.MediaPublicationRequest{
+		Operation: processingstore.MediaOperation{ID: uuid.New().String(), Principal: f.base.principal, Verb: "submit_supplied_media", SourceID: sourceID, RequestSHA256: processingHash("another retention")},
 		SourceID:  sourceID, ContentVersion: version, CaptureJSON: "{}",
-		Occurrence: store.MediaOccurrenceInput{SourceID: sourceID, Principal: f.base.principal, Ref: "another retention", Revision: "1", Filename: "call.mp4", MessageJSON: "{}"},
+		Occurrence: processingstore.MediaOccurrenceInput{SourceID: sourceID, Principal: f.base.principal, Ref: "another retention", Revision: "1", Filename: "call.mp4", MessageJSON: "{}"},
 	})
 	require.NoError(t, err)
 	latestSource, _, err := f.fixture.catalog.MediaSourceBindingForContentVersion(t.Context(), f.base.principal, version.ID)
@@ -419,7 +420,7 @@ func TestMediaRenditionReadPreservesOriginalInputBinding(t *testing.T) {
 	visible, err := f.fixture.catalog.ContentVersionVisible(t.Context(), version.ID, f.base.principal)
 	require.NoError(t, err)
 	require.True(t, visible, "the other source still grants access to the file")
-	require.ErrorIs(t, read(), store.ErrNotFound)
+	require.ErrorIs(t, read(), corestore.ErrNotFound)
 	_, err = f.captions.RenditionByAttachment(t.Context(), active.Attachment.ID, 0)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }

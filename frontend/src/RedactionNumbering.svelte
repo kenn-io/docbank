@@ -3,8 +3,8 @@
   import {
     Button,
     Checkbox,
+    ConfirmDialog,
     Disclosure,
-    Modal,
     SelectDropdown,
     Spinner,
     TextInput,
@@ -257,15 +257,17 @@
         {#if onproductions}<IconAction
             size="sm"
             ariaLabel="Open Productions"
-            onclick={onproductions}><ExternalLinkIcon size={16} aria-hidden="true" /></IconAction
-          >{/if}
+            onclick={onproductions}
+          >
+            <ExternalLinkIcon size={16} aria-hidden="true" />
+          </IconAction>{/if}
       </div>
       <p class="muted">Kept in Productions</p>
       <div class="delivery-actions">
         <span class="muted">Download</span>
-        <Button size="sm" ariaLabel="Download numbered PDF" onclick={() => void download()}
-          >PDF</Button
-        >
+        <Button size="sm" ariaLabel="Download numbered PDF" onclick={() => void download()}>
+          PDF
+        </Button>
         {#if packageController && frozen}<RecipientPackageAction
             controller={packageController}
             inputs={frozen}
@@ -278,8 +280,8 @@
     {:else if frozen}
       <h3>Keep a numbered PDF</h3>
       <p>
-        <strong
-          >{numberedLabels(
+        <strong>
+          {numberedLabels(
             frozen.namespace,
             frozen.start,
             frozen.review.resolved.page_count,
@@ -287,8 +289,8 @@
             frozen.namespace,
             frozen.start,
             frozen.review.resolved.page_count,
-          ).at(-1)}</strong
-        >
+          ).at(-1)}
+        </strong>
       </p>
       {#if busy}<p role="status">
           <Spinner size={16} />{phase === "reserving"
@@ -296,9 +298,9 @@
             : "Rendering and keeping PDF…"}
         </p>
         <Button onclick={cancel}>Cancel request</Button>
-      {:else}<Button onclick={() => void run()}
-          >{reservation ? "Retry publication" : "Retry reservation"}</Button
-        >{/if}
+      {:else}<Button onclick={() => void run()}>
+          {reservation ? "Retry publication" : "Retry reservation"}
+        </Button>{/if}
       {#if reservation}<p class="muted">Allocation: {reservation.allocation_id}</p>{/if}
     {:else}
       <h3>Keep a numbered PDF</h3>
@@ -382,22 +384,27 @@
         tone="info"
         surface="solid"
         disabled={loading || !cursorReady || !hasRoom || belowNext || !consent || !labels.length}
-        onclick={() => (confirm = true)}>Review numbering</Button
+        onclick={() => (confirm = true)}
       >
+        Review numbering
+      </Button>
     {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   {/if}
 </section>
-{#if confirm}<Modal title="Keep this numbered PDF?" onclose={() => (confirm = false)}>
-    <p>{title} · {inputs.review.resolved.page_count} pages</p>
-    <p><strong>{labels[0]}–{labels.at(-1)}</strong></p>
-    <p>Pages gain a half-inch footer below the reviewed content.</p>
-    {#snippet footer()}<Button onclick={() => (confirm = false)}>Keep reviewing</Button><Button
-        tone="info"
-        surface="solid"
-        onclick={begin}>Reserve and keep PDF</Button
-      >{/snippet}
-  </Modal>{/if}
+<ConfirmDialog
+  open={confirm}
+  title="Keep this numbered PDF?"
+  tone="info"
+  confirmLabel="Reserve and keep PDF"
+  cancelLabel="Keep reviewing"
+  hint="Pages gain a half-inch footer below the reviewed content."
+  onconfirm={begin}
+  oncancel={() => (confirm = false)}
+>
+  <p>{title} · {inputs.review.resolved.page_count} pages</p>
+  <p><strong>{labels[0]}–{labels.at(-1)}</strong></p>
+</ConfirmDialog>
 
 <style>
   .numbering {

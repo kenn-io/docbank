@@ -11,8 +11,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 )
 
 var treeJSON bool
@@ -92,7 +92,7 @@ var treeCmd = &cobra.Command{
 			return err
 		}
 		if root.Kind != "dir" {
-			return fmt.Errorf("%s: %w", raw, store.ErrNotDir)
+			return fmt.Errorf("%s: %w", raw, corestore.ErrNotDir)
 		}
 		walker := treeWalker{
 			daemonconn: c, maxDepth: treeDepth, maxEntries: treeMaxEntries,

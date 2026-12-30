@@ -22,8 +22,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 	doctui "go.kenn.io/docbank/internal/tui"
 )
 
@@ -219,7 +219,7 @@ func TestTUIBackendDoesNotRetryDaemonProblemResponses(t *testing.T) {
 		return daemonconn.New(server.URL, ""), nil
 	}}
 	_, err := backend.Node(t.Context(), 42)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	assert.Equal(t, int32(1), acquires.Load())
 }
 

@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/emailpdf"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -74,7 +75,7 @@ func RunEmailPDFRealBackupFixture(t *testing.T, export func(string, *store.Store
 	worker := mustRenditionWorker(t, RenditionWorkerConfig{Catalog: f.catalog, Blobs: f.blobs, Runtime: r, Gate: newTestOperationGate(), Owner: "synthetic-pdf-proof", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
 	mustRunRendition(t, worker)
 	status := mustRenditionJob(t, f.catalog, job.ID)
-	require.Equal(t, store.RenditionJobCompleted, status.State, "%+v", status)
+	require.Equal(t, processingstore.RenditionJobCompleted, status.State, "%+v", status)
 	receipt, err := f.catalog.EmailPDFReceipt(t.Context(), target.Version.ID, request.Profile.Fingerprint)
 	require.NoError(t, err)
 	stream, _, err := f.blobs.OpenStreamContext(t.Context(), receipt.Output.PDFSHA256)
