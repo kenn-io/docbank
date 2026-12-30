@@ -1065,7 +1065,9 @@ func storeRevision(opts RevisionOptions) (int64, error) {
 
 // EmptyTrash previews or hard-deletes one finite batch of eligible trash
 // roots. Subtrees cascade with their selected root; candidate and deletion
-// counts therefore describe roots, not every descendant row.
+// counts therefore describe roots, not every descendant row. The batch
+// that reports no More also removes the text extracted from deleted documents,
+// so later backups leave it out.
 func (v *Vault) EmptyTrash(
 	ctx context.Context, opts TrashEmptyOptions,
 ) (TrashEmptyReport, error) {
@@ -1098,13 +1100,19 @@ func (v *Vault) EmptyTrash(
 	if err != nil {
 		return TrashEmptyReport{}, err
 	}
-	return TrashEmptyReport{
+	report := TrashEmptyReport{
 		Candidates: result.Candidates,
 		Held:       result.Held,
 		Deleted:    result.Deleted,
 		More:       result.More,
 		DryRun:     opts.DryRun,
-	}, nil
+	}
+	// Removing text rebuilds the search index, so batches share one removal.
+	if !opts.DryRun && !result.More {
+		// The deletion stands even when this fails; the next pass tries again.
+		_, err = maintenance.CollectUnattachedText(ctx, v.metadata, v.blobs)
+	}
+	return report, err
 }
 
 // RepairContent replaces the physical bytes for one existing content identity

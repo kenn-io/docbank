@@ -1,6 +1,7 @@
 package docbank
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	internalblob "go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"go.kenn.io/docbank/sqlite/modernc"
 )
@@ -1304,4 +1306,57 @@ func TestMaintenanceOversizedObjectBudgetsAreRejected(t *testing.T) {
 	require.Error(t, err)
 	_, err = vault.Repack(t.Context(), RepackOptions{Budget: oversized})
 	require.Error(t, err)
+}
+
+// Extracted text names its document's bytes, so an embedded vault that kept it
+// would copy a deleted document into every later backup.
+func TestMaintenanceRemovesDeletedDocumentsText(t *testing.T) {
+	t.Parallel()
+	for _, step := range []string{"empty trash", "garbage collect"} {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+			vault := newMaintenanceVault(t, modernc.Driver{})
+			created, err := vault.Put(t.Context(), "/scan.pdf",
+				bytes.NewReader(storetest.CatalogBlobContents[storetest.CatalogSourceHash]), PutOptions{})
+			require.NoError(t, err)
+			for _, hash := range []string{storetest.CatalogEvidenceBlobHash, storetest.CatalogMarkdownBlobHash} {
+				content := storetest.CatalogBlobContents[hash]
+				_, _, err := vault.blobs.WriteContext(t.Context(), bytes.NewReader(content))
+				require.NoError(t, err)
+			}
+			storetest.SeedRenditionCatalogArtifactBlobs(t, vault.metadata)
+			storetest.PublishCatalogHead(t, vault.metadata, created.Node.CurrentVersionID,
+				storetest.CatalogProcessingProfile(t, false), storetest.TestSHA256([]byte("first index")))
+			_, err = vault.TrashPath(t.Context(), "/scan.pdf", RevisionOptions{})
+			require.NoError(t, err)
+
+			unattached := func() int {
+				t.Helper()
+				count, err := vault.metadata.UnattachedRenditionBuilds(t.Context())
+				require.NoError(t, err)
+				return count
+			}
+			if step == "empty trash" {
+				_, err = vault.EmptyTrash(t.Context(), TrashEmptyOptions{})
+				require.NoError(t, err)
+				require.Zero(t, unattached())
+			} else {
+				// An earlier release emptied the trash and left the text behind.
+				_, err = vault.metadata.TrashEmpty(t.Context(), 0, true)
+				require.NoError(t, err)
+				require.Equal(t, 1, unattached())
+				_, err = vault.GarbageCollect(t.Context(), GCOptions{DryRun: true})
+				require.NoError(t, err)
+				require.Equal(t, 1, unattached(), "a dry run removes nothing")
+			}
+			_, err = vault.GarbageCollect(t.Context(), GCOptions{})
+			require.NoError(t, err)
+			require.Zero(t, unattached())
+			for hash := range storetest.CatalogBlobContents {
+				found, err := vault.metadata.HasBlob(t.Context(), hash)
+				require.NoError(t, err)
+				require.False(t, found, hash)
+			}
+		})
+	}
 }

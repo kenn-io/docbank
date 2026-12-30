@@ -91,6 +91,11 @@ permanently deletes the selected tree entries, while the document bytes stay on
 disk and may still be referenced by another node or version. Only content with
 no remaining reference becomes a GC candidate.
 
+Text that Docbank extracted from the deleted documents is removed right away,
+unless another document still uses it. Backups you make afterward contain
+neither the deleted documents nor their text, even before you run GC. Backups
+you made earlier keep both.
+
 Trash previews and deletion serialize with mutations through the maintenance
 gate. Large photo cleanups keep other writes waiting or returning busy for
 longer, including during a dry run.
@@ -165,10 +170,10 @@ blob remains *reachable*, and GC keeps it, while any of these reference it:
 - a trashed node (trash is always restorable in full), or
 - a retained prior version of an edited document.
 
-Text extracted from a document goes with it. After you permanently delete the
-document, `vault gc --run` removes the text first, and then the document's bytes
-if nothing else uses them. A dry run counts such texts, but the bytes they hold
-aren't in the reclaimable total yet. A search page that was already open can
+Text extracted from a document goes with it. Emptying the trash removes it, and
+`vault gc --run` removes any that other changes or earlier versions left behind,
+and then the document's bytes if nothing else uses them. A dry run counts such
+texts, but the bytes they hold aren't in the reclaimable total yet. A search page that was already open can
 show an excerpt for up to half an hour, until its cached results expire.
 
 A dry run doesn't count originals left behind by conversion jobs from earlier
@@ -214,7 +219,9 @@ selection thresholds.
 Embedded applications own the same lifecycle, but they schedule finite passes
 instead of asking the daemon to drain a full operation. `EmptyTrash` uses
 `MaxRoots` as a batch target and finishes complete photo groups even when they
-exceed it, with zero selecting `DefaultTrashEmptyMaxRoots`. `GarbageCollect`,
+exceed it, with zero selecting `DefaultTrashEmptyMaxRoots`. The batch that
+reports no `More` also removes the deleted documents' extracted text, so finish
+every batch before you make a backup. `GarbageCollect`,
 `Verify`, and `Repack` accept a `WorkBudget`. Zero `MaxObjects` selects the
 finite `DefaultMaintenanceMaxObjects`, and explicit `MaxObjects` values above
 `MaxMaintenanceObjects` are rejected. A positive `MaxBytes` acts as a soft
@@ -228,8 +235,8 @@ cursors keep the mapping, dead-pack, or sparse-pack phase even when that phase
 has no blob-hash position, so continuation does not restart completed mapping
 work.
 
-Embedded GC considers only a bounded set of unreachable catalog rows and does
-not scan loose directories for untracked files. Embedded Verify re-hashes only
+Embedded GC first removes extracted text that no document uses. It then
+considers only a bounded set of unreachable catalog rows and does not scan loose directories for untracked files. Embedded Verify re-hashes only
 a bounded blob page and does not validate the whole metadata catalog. The
 daemon commands above still perform full orphan reconciliation and
 whole-catalog verification.

@@ -289,6 +289,13 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 			if err != nil {
 				return FromStoreError(err)
 			}
+			if in.Body.Run {
+				// Text left for garbage collection would carry the deleted
+				// document into every backup until then.
+				if _, err := maintenance.CollectUnattachedText(ctx, d.Store, d.Blobs); err != nil {
+					return FromStoreError(err)
+				}
+			}
 			out.Body = TrashEmptyReport{
 				CandidateRoots: rep.Candidates,
 				RetainedRoots:  rep.Retained,

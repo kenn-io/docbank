@@ -402,6 +402,23 @@ func PurgeDerivatives(
 	return report, nil
 }
 
+// CollectUnattachedText removes the extracted text that no document uses, so
+// that neither it nor its document's bytes reach another backup. A vault
+// without such text costs one count.
+func CollectUnattachedText(
+	ctx context.Context, metadata *store.Store, blobs *blob.Store,
+) (GCReport, error) {
+	count, err := metadata.UnattachedRenditionBuilds(ctx)
+	if err != nil || count == 0 {
+		return GCReport{}, err
+	}
+	report, err := PurgeDerivatives(ctx, metadata, blobs, processingstore.PurgeRequest{Operator: true})
+	if err != nil {
+		return GCReport{}, fmt.Errorf("removing text of deleted documents: %w", err)
+	}
+	return report.Physical, nil
+}
+
 func retireDerivativePurgePacks(
 	ctx context.Context, metadata *store.Store, blobs *blob.Store, selectedPackIDs []string,
 ) (RepackReport, error) {
