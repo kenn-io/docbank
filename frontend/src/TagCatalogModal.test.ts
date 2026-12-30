@@ -171,6 +171,11 @@ it("keeps an identity color while a rename moves the tag between groups", async 
   expect(await screen.findByText("archive")).toBeTruthy();
   const afterName = screen.getByText("archive/complete");
   const after = afterName.parentElement as HTMLElement;
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Rename tag archive/complete" }),
+    ),
+  );
   const afterVisual = after.querySelector<HTMLElement>("[aria-hidden='true']");
   expect(afterVisual?.textContent).toBe("complete");
   expect((afterVisual?.firstElementChild as HTMLElement).style.backgroundColor).toBe(
