@@ -2202,6 +2202,11 @@ it("clears a used destination when this browser cannot save progress", async () 
   await enabled();
   expect(screen.getByLabelText("Destination")).toHaveProperty("value", "/trips");
   await chooseFiles([files()[0]]);
+  await screen.findByRole("button", { name: "Add 1 group" });
+  // Choosing other files plans the import again.
+  await chooseFiles([files()[1]]);
+  await fireEvent.click(await screen.findByRole("button", { name: "Replace import" }));
+  await waitFor(() => expect(props.channel.planPhotoImport).toHaveBeenCalledTimes(3));
   await fireEvent.click(await screen.findByRole("button", { name: "Add 1 group" }));
   await screen.findByText("Added: 1");
   cleanup();

@@ -142,7 +142,9 @@
   let picker = $state<LocalFilePicker>();
   let destination = $state("/");
   // An interrupted import has its own destination, apart from the next new import.
-  const destinationKey = () => draftKey(vaultID, recovery?.sourceID ?? checkpoint?.sourceID ?? "");
+  // Progress this browser cannot save is never offered again, so its draft stays with new imports.
+  const destinationKey = () =>
+    draftKey(vaultID, recovery?.sourceID ?? (sessionOnly ? "" : (checkpoint?.sourceID ?? "")));
   // The saved progress or the running import has this destination now.
   function clearDestinationDraft(key: string, used: string): void {
     if (destinationDrafts.get(key) === used) destinationDrafts.discard(key);

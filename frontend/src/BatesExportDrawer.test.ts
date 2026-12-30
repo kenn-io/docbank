@@ -1287,3 +1287,22 @@ it("starts the next range clean after two exports, and keeps unfinished namespac
   await waitFor(async () => expect((await field("Bates prefix")).value).toBe("QUAY-"));
   expect((await field("First Bates number")).value).toBe("");
 });
+
+it("keeps settings another tab stored while a reservation waited to resume", async () => {
+  fakeServer();
+  const first = openDrawer();
+  await fireEvent.input(await field("Bates margin points"), { target: { value: "36" } });
+  const key = Object.keys(localStorage).find((name) => name.includes("docbank-bates-settings"))!;
+  const draft = JSON.parse(localStorage.getItem(key)!) as Record<string, string>;
+  await previewAndReserve();
+  await screen.findByText("Range reserved");
+  first.unmount();
+  localStorage.setItem(key, JSON.stringify({ ...draft, margin: "48" }));
+
+  const second = openDrawer();
+  await fireEvent.click(await screen.findByRole("button", { name: "Resume Bates export" }));
+  await screen.findByText("Stamped PDF ready");
+  second.unmount();
+  openDrawer();
+  await waitFor(async () => expect((await field("Bates margin points")).value).toBe("48"));
+});

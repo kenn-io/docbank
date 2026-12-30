@@ -328,6 +328,8 @@
       padding = namespaceDraft.padding!;
       storedNamespace = settingDrafts.get("namespace")!;
     }
+    // A saved reservation has its own settings, so a stored draft is for another range.
+    if (loadPendingBatesReservation()) return;
     const draft = draftFields("settings", Object.keys(JSON.parse(baseline) as object));
     if (!draft) return;
     storedSettings = settingDrafts.get("settings")!;
@@ -458,6 +460,7 @@
         recipe: batesRecipe(plan.namespace, plan.start_sequence, position, Number(margin)),
         plan,
       });
+      if (!unsaved) storedSettings = store("settings", "", false, storedSettings);
     }
     const current = pending;
     if (!current) return;
