@@ -20,8 +20,9 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/providerhttp"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/retrieval"
-	"go.kenn.io/docbank/internal/store"
 )
 
 const (
@@ -46,9 +47,9 @@ type Authorizer interface {
 }
 
 type Authority interface {
-	NormalizeSearchOptions(ctx context.Context, scope store.SearchOptions) (store.SearchOptions, error)
-	RevalidateQMDExportCandidates(ctx context.Context, candidates []store.QMDExportSource,
-		scope store.SearchOptions) ([]store.QMDExportLiveCandidate, error)
+	NormalizeSearchOptions(ctx context.Context, scope querystore.SearchOptions) (querystore.SearchOptions, error)
+	RevalidateQMDExportCandidates(ctx context.Context, candidates []processingstore.QMDExportSource,
+		scope querystore.SearchOptions) ([]processingstore.QMDExportLiveCandidate, error)
 }
 
 type Profile struct {

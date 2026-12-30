@@ -19,7 +19,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestEmailPDFUnavailableDoesNotQueueOrFabricateOutput(t *testing.T) {
@@ -144,7 +144,7 @@ func TestEmailPDFMetadataDoesNotReadPDFBytes(t *testing.T) {
 			t.Run("reused_job", func(t *testing.T) {
 				reused := doJSON[document.EmailPDFJob](t, ts, http.MethodPost, "/api/v1/email-pdfs", nil, request, http.StatusOK)
 				require.Equal(t, job.JobID, reused.JobID)
-				require.Equal(t, string(store.RenditionJobCompleted), reused.State)
+				require.Equal(t, string(processingstore.RenditionJobCompleted), reused.State)
 				require.Equal(t, &receipt, reused.Receipt)
 			})
 		})

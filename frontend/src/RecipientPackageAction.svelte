@@ -15,8 +15,10 @@
 
 {#if active && controller.phase === "cleanup-failed"}<Button
     size="sm"
-    onclick={() => void controller.release()}>Release recipient ZIP</Button
+    onclick={() => void controller.release()}
   >
+    Release recipient ZIP
+  </Button>
 {:else}<Button
     size="sm"
     busy={building || (active && controller.phase === "releasing")}
@@ -29,11 +31,15 @@
 {#if building}<Button
     size="sm"
     ariaLabel="Cancel recipient ZIP"
-    onclick={() => void controller.cancel()}>Cancel</Button
-  >{:else if active && controller.coverSheet && controller.phase === "idle"}<Button
+    onclick={() => void controller.cancel()}
+  >
+    Cancel
+  </Button>{:else if active && controller.coverSheet && controller.phase === "idle"}<Button
     size="sm"
-    onclick={() => controller.saveCoverSheet()}>Save cover sheet</Button
-  >{/if}
+    onclick={() => controller.saveCoverSheet()}
+  >
+    Save cover sheet
+  </Button>{/if}
 {#if active}
   {#if building}<p class="status" role="status">Checking the PDF…</p>
   {:else if controller.message}<p class="status" role="status">{controller.message}</p>{/if}

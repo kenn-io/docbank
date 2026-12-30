@@ -14,8 +14,9 @@ import (
 
 	"go.kenn.io/docbank/document/redaction"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pdfproduction"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 // BuildRecipientPackage packages existing numbered deliveries in order; it never
@@ -163,7 +164,7 @@ func (s *stagedRecipientPDF) Close() error {
 
 type recipientPackageInputs struct {
 	reservation NumberedReservation
-	artifact    store.BatesArtifact
+	artifact    productionstore.BatesArtifact
 	review      RedactionReview
 	text        []byte
 }
@@ -173,14 +174,14 @@ func (s *Service) admitRecipientPackage(ctx context.Context, requests []Redactio
 	documents := make([]RecipientPackageDocument, len(requests))
 	for i, request := range requests {
 		a, err := s.catalog.BatesAllocation(ctx, request.AllocationID.String())
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, corestore.ErrNotFound) {
 			return nil, nil, ErrNumberedAllocationNotFound
 		}
 		if err != nil {
 			return nil, nil, err
 		}
 		artifact, err := s.catalog.BatesArtifact(ctx, a.AllocationID)
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, corestore.ErrNotFound) {
 			return nil, nil, ErrRecipientPackageNotPublished
 		}
 		if err != nil {

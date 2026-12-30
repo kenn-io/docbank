@@ -17,7 +17,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -55,11 +56,11 @@ func TestSearchSkipsUnavailableMediaEvidence(t *testing.T) {
 			broken.NodeID = 9
 			broken.ContentVersionID = "unavailable-version"
 			broken.InputKind = document.EmbeddingInputRenditionChunk
-			broken.MediaEvidence = store.SearchMediaEvidence{BuildID: "build", GenerationBlobHash: "missing",
+			broken.MediaEvidence = querystore.SearchMediaEvidence{BuildID: "build", GenerationBlobHash: "missing",
 				GenerationEncodedSize: 100, GenerationChecksum: "checksum", EvidenceFingerprint: "evidence",
 				EvidenceEncodedSize: 100, InputCount: 1}
-			backend.semanticPages = []store.SemanticSearchResolution{
-				{Candidates: []store.SemanticSearchCandidate{broken}, Truncated: true, NextNeighbor: test.next},
+			backend.semanticPages = []querystore.SemanticSearchResolution{
+				{Candidates: []querystore.SemanticSearchCandidate{broken}, Truncated: true, NextNeighbor: test.next},
 				{Candidates: backend.semantic, NextNeighbor: 1},
 			}
 			report := mustSearch(t, searcher, Query{Text: "query", Mode: ModeSemantic, Limit: 1,
@@ -81,27 +82,27 @@ func TestSearchSkipsUnavailableMediaEvidence(t *testing.T) {
 		broken.ContentVersionID = "unavailable-version"
 		broken.InputKind = document.EmbeddingInputRenditionChunk
 		broken.EmbeddingSetID = "broken-membership"
-		broken.MediaEvidence = store.SearchMediaEvidence{BuildID: "build", GenerationBlobHash: "missing",
+		broken.MediaEvidence = querystore.SearchMediaEvidence{BuildID: "build", GenerationBlobHash: "missing",
 			GenerationEncodedSize: 100, GenerationChecksum: "checksum", EvidenceFingerprint: "evidence",
 			EvidenceEncodedSize: 100, InputCount: 1}
 		healthy := backend.semantic[0]
 		healthy.InputKind = document.EmbeddingInputRenditionChunk
 		healthy.EmbeddingSetID = "healthy-membership"
-		healthy.MediaEvidence = store.SearchMediaEvidence{BuildID: "healthy-build", GenerationBlobHash: "healthy-generation",
+		healthy.MediaEvidence = querystore.SearchMediaEvidence{BuildID: "healthy-build", GenerationBlobHash: "healthy-generation",
 			GenerationEncodedSize: 100, GenerationChecksum: "healthy-checksum", EvidenceFingerprint: "healthy-evidence",
 			EvidenceEncodedSize: 100, InputCount: 1}
 		backend.semantic[0] = healthy
-		searcher.mediaEvidence = &MediaEvidenceResolver{blobs: missingMediaBlobs{}, cache: map[store.SearchMediaEvidence]map[string]mediaEvidenceInput{
+		searcher.mediaEvidence = &MediaEvidenceResolver{blobs: missingMediaBlobs{}, cache: map[querystore.SearchMediaEvidence]map[string]mediaEvidenceInput{
 			healthy.MediaEvidence: {healthy.InputID: {excerpt: "healthy evidence"}},
 		}}
-		backend.semanticPages = []store.SemanticSearchResolution{
-			{Candidates: []store.SemanticSearchCandidate{broken}, Truncated: true, NextNeighbor: 0},
-			{Candidates: []store.SemanticSearchCandidate{healthy}},
+		backend.semanticPages = []querystore.SemanticSearchResolution{
+			{Candidates: []querystore.SemanticSearchCandidate{broken}, Truncated: true, NextNeighbor: 0},
+			{Candidates: []querystore.SemanticSearchCandidate{healthy}},
 		}
 
 		report := mustSearch(t, searcher, Query{Text: "query", Mode: ModeSemantic, Limit: 1, VectorLimit: 1,
 			ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
-			Scope: store.SearchOptions{SelectedBuilds: []store.SearchSelectedBuild{
+			Scope: querystore.SearchOptions{SelectedBuilds: []querystore.SearchSelectedBuild{
 				{ContentVersionID: broken.ContentVersionID, BuildID: broken.MediaEvidence.BuildID},
 				{ContentVersionID: healthy.ContentVersionID, BuildID: healthy.MediaEvidence.BuildID},
 			}},
@@ -122,8 +123,8 @@ func TestLexicalTimingDoesNotNeedArtifactReadsOrRevalidation(t *testing.T) {
 	searcher, backend := stageSearcher(t, func(config *SearcherConfig) {
 		config.MediaEvidence = NewMediaEvidenceResolver(missingMediaBlobs{})
 	})
-	backend.hits = []store.ExplainedLexicalCandidate{{
-		Node: store.Node{ID: 1, CurrentVersionID: "version-1"}, EvidenceKind: "rendition_segment",
+	backend.hits = []querystore.ExplainedLexicalCandidate{{
+		Node: corestore.Node{ID: 1, CurrentVersionID: "version-1"}, EvidenceKind: "rendition_segment",
 		Locator: document.EvidenceLocatorV1{Kind: document.EvidenceLocatorSegment,
 			IndexOrigin: document.EvidenceIndexOriginZero, Start: 0, End: 1000},
 	}}
@@ -173,7 +174,7 @@ func TestMediaEvidenceReusesVerifiedGenerationAcrossLookups(t *testing.T) {
 	evidenceBytes, evidenceHash, err := document.MarshalNormalizedEvidenceV1(evidence)
 	require.NoError(t, err)
 	digest := sha256.Sum256(generationBytes)
-	artifacts := store.SearchMediaEvidence{BuildID: "synthetic-build",
+	artifacts := querystore.SearchMediaEvidence{BuildID: "synthetic-build",
 		GenerationBlobHash: hex.EncodeToString(digest[:]), GenerationEncodedSize: int64(len(generationBytes)),
 		GenerationChecksum: generation.Checksum, EvidenceFingerprint: evidenceHash,
 		EvidenceEncodedSize: int64(len(evidenceBytes)), InputCount: len(generation.Inputs)}
@@ -247,7 +248,7 @@ func TestSearcherReranksFullRenditionAndCapsPublicExcerpt(t *testing.T) {
 	evidenceBytes, evidenceHash, err := document.MarshalNormalizedEvidenceV1(evidence)
 	require.NoError(t, err)
 	digest := sha256.Sum256(generationBytes)
-	artifacts := store.SearchMediaEvidence{BuildID: "synthetic-build",
+	artifacts := querystore.SearchMediaEvidence{BuildID: "synthetic-build",
 		GenerationBlobHash: hex.EncodeToString(digest[:]), GenerationEncodedSize: int64(len(generationBytes)),
 		GenerationChecksum: generation.Checksum, EvidenceFingerprint: evidenceHash,
 		EvidenceEncodedSize: int64(len(evidenceBytes)), InputCount: len(generation.Inputs)}

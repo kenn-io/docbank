@@ -6,6 +6,9 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"net/http"
 	"strings"
 	"testing"
@@ -16,22 +19,21 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/pdfstamp"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/sqlite"
 )
 
-func seedBatesSnapshot(t *testing.T, s *testStore) (store.CollectionSnapshot, []api.BatesPageInput) {
+func seedBatesSnapshot(t *testing.T, s *testStore) (productionstore.CollectionSnapshot, []api.BatesPageInput) {
 	t.Helper()
 	return seedBatesSnapshotWith(t, s, batesTestPDF, [2]string{"A.pdf", "B.pdf"})
 }
 
 func seedBatesSnapshotWith(t *testing.T, s *testStore, pdfWithPages func(*testing.T, int) []byte, paths [2]string,
-) (store.CollectionSnapshot, []api.BatesPageInput) {
+) (productionstore.CollectionSnapshot, []api.BatesPageInput) {
 	t.Helper()
-	db, err := store.DefaultSQLiteDriver().Open(s.DBPath, sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
+	db, err := corestore.DefaultSQLiteDriver().Open(s.DBPath, sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	var members []store.CollectionSnapshotMember
+	var members []querystore.CollectionSnapshotMember
 	var pages []api.BatesPageInput
 	for i, count := range []int{2, 1} {
 		name := []string{"A.pdf", "B.pdf"}[i]
@@ -58,7 +60,7 @@ func seedBatesSnapshotWith(t *testing.T, s *testStore, pdfWithPages func(*testin
 				source.VersionID, frame.Page, frameJSON, frameChecksum)
 			require.NoError(t, err)
 		}
-		member := store.CollectionSnapshotMember{Ordinal: i + 1, OccurrenceID: strings.Repeat([]string{"c", "d"}[i], 32),
+		member := querystore.CollectionSnapshotMember{Ordinal: i + 1, OccurrenceID: strings.Repeat([]string{"c", "d"}[i], 32),
 			NodeID: node.ID, ContentVersionID: node.CurrentVersionID, BlobSHA256: node.BlobHash, Size: size,
 			FamilyID: strings.Repeat("c", 32), FamilyOrder: i + 1, DisplayName: paths[i],
 			FrozenFieldsJSON: "{}", DocumentKind: "other", SourcePageCount: count, SelectedPDFSHA256: node.BlobHash}
@@ -70,7 +72,7 @@ func seedBatesSnapshotWith(t *testing.T, s *testStore, pdfWithPages func(*testin
 			pages = append(pages, api.BatesPageInput{OccurrenceID: member.OccurrenceID, UnstampedSHA256: node.BlobHash, SourcePage: p, VerifiedPageCount: count})
 		}
 	}
-	snapshot, err := s.SealCollectionSnapshot(t.Context(), store.SnapshotSealRequest{SnapshotID: uuid.NewString(), Members: members})
+	snapshot, err := s.SealCollectionSnapshot(t.Context(), productionstore.SnapshotSealRequest{SnapshotID: uuid.NewString(), Members: members})
 	require.NoError(t, err)
 	return snapshot, pages
 }
@@ -317,10 +319,10 @@ func TestBatesReadRecordedStampEngine(t *testing.T) {
 	recipe.EngineIdentity.Version = "v0.15.0"
 	encoded, err := canonical.Marshal(recipe)
 	require.NoError(t, err)
-	request := store.BatesPlanRequest{NamespaceID: ns.NamespaceID, SnapshotID: snapshot.SnapshotID,
+	request := productionstore.BatesPlanRequest{NamespaceID: ns.NamespaceID, SnapshotID: snapshot.SnapshotID,
 		OperationID: uuid.NewString(), StartAt: 1, RecipeSHA256: fmt.Sprintf("%x", sha256.Sum256(encoded))}
 	for _, p := range inputs {
-		request.Pages = append(request.Pages, store.BatesPageInput{
+		request.Pages = append(request.Pages, productionstore.BatesPageInput{
 			OccurrenceID: p.OccurrenceID, UnstampedSHA256: p.UnstampedSHA256, SourcePage: p.SourcePage, VerifiedPageCount: p.VerifiedPageCount})
 	}
 	allocation, err := s.ReserveBatesRange(t.Context(), request)
@@ -332,9 +334,9 @@ func TestBatesReadRecordedStampEngine(t *testing.T) {
 	require.NoError(t, err)
 	encoding, err := written.EncodingName()
 	require.NoError(t, err)
-	_, err = s.PublishBatesArtifact(t.Context(), store.BatesArtifactPublication{
+	_, err = s.PublishBatesArtifact(t.Context(), productionstore.BatesArtifactPublication{
 		ArtifactID: allocation.AllocationID, AllocationID: allocation.AllocationID, BlobSHA256: written.Hash, Size: written.Size,
-		PageCount: len(pages), RecipeJSON: encoded, Pages: pages}, store.BlobPhysical{Encoding: encoding,
+		PageCount: len(pages), RecipeJSON: encoded, Pages: pages}, corestore.BlobPhysical{Encoding: encoding,
 		StoredBytes: written.StoredSize, PackEligible: written.PackEligible, MD5: written.MD5, Created: written.Created})
 	require.NoError(t, err)
 	response := srv.get(t, "/api/v1/bates/exports/"+allocation.AllocationID)

@@ -9,8 +9,7 @@ import (
 	"uuid"
 
 	"github.com/stretchr/testify/require"
-
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // TestMediaAcquisitionPlanRejectsTamperingAndDifferentKey catches unsigned
@@ -106,7 +105,7 @@ func checkMediaAcquisitionPlanBindsCurrentPolicyPrincipalIncarnationAndExpiry(t 
 	future := now.Add(time.Hour)
 	_, err = service.GrantMediaAcquisition(t.Context(),
 		"00000000-0000-4000-8000-000000000201", plan.PlanToken, &future)
-	require.ErrorIs(t, err, store.ErrMediaOperationConflict)
+	require.ErrorIs(t, err, processingstore.ErrMediaOperationConflict)
 	_, err = service.GrantMediaAcquisition(t.Context(),
 		"00000000-0000-4000-8000-000000000205", plan.PlanToken, nil)
 	require.ErrorIs(t, err, ErrMediaPlanExpired)
@@ -202,7 +201,7 @@ func checkRemoteRecordingReplaysBeforeOriginAdmission(t *testing.T, open publica
 				changed.Processing = &MediaProcessingRequest{Profile: "speech"}
 			}
 			_, err := withoutOrigins.SubmitRemoteRecording(t.Context(), changed)
-			require.ErrorIs(t, err, store.ErrMediaOperationConflict)
+			require.ErrorIs(t, err, processingstore.ErrMediaOperationConflict)
 		})
 	}
 	other := newService("operator:other", nil)

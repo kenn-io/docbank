@@ -21,8 +21,9 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestFindConflictsReportsDifferingFigures(t *testing.T) {
@@ -38,9 +39,9 @@ func TestFindConflictsReportsDifferingFigures(t *testing.T) {
 		text := file.sentence
 		member := f.addFile(t, file.name, text)
 		if file.sentence != "" {
-			require.NoError(t, f.catalog.RecordExtraction(t.Context(), store.ExtractionResult{
+			require.NoError(t, f.catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 				BlobHash: member.SHA256, Extractor: "plain-text", ExtractorVersion: 1,
-				Status: store.ExtractionOK, Text: text,
+				Status: processingstore.ExtractionOK, Text: text,
 			}))
 		}
 		identities = append(identities, api.DocumentIdentity{NodeID: member.NodeID, ContentVersionID: member.VersionID, Path: "/" + file.name})
@@ -132,10 +133,10 @@ func TestFindConflictsReadsEmailRendition(t *testing.T) {
 	require.NoError(t, err)
 	spool, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
-	_, err = processing.EnsureEmailTarget(t.Context(), f.catalog, f.blobs, spool, store.EmailTarget{Version: version})
+	_, err = processing.EnsureEmailTarget(t.Context(), f.catalog, f.blobs, spool, peoplestore.EmailTarget{Version: version})
 	require.NoError(t, err)
 	member := f.addFile(t, "policy.txt", "The cooling period is 15 days.")
-	require.NoError(t, f.catalog.RecordExtraction(t.Context(), store.ExtractionResult{BlobHash: member.SHA256, Extractor: "plain-text", ExtractorVersion: 1, Status: store.ExtractionOK, Text: "The cooling period is 15 days."}))
+	require.NoError(t, f.catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{BlobHash: member.SHA256, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "The cooling period is 15 days."}))
 	daemon, _, profile := newProcessingDocumentServer(t, f)
 	out := exportCall(t, daemon, "find_conflicts", map[string]any{"query": "cooling period", "profile": profile, "filters": map[string]any{}})
 	require.Equal(t, "CONFLICTING", out["status"])
@@ -165,10 +166,10 @@ func TestFindConflictsSkipsRepeatedRenditionExcerpt(t *testing.T) {
 	require.NoError(t, err)
 	spool, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
-	_, err = processing.EnsureEmailTarget(t.Context(), f.catalog, f.blobs, spool, store.EmailTarget{Version: version})
+	_, err = processing.EnsureEmailTarget(t.Context(), f.catalog, f.blobs, spool, peoplestore.EmailTarget{Version: version})
 	require.NoError(t, err)
 	member := f.addFile(t, "policy.txt", "The cooling period is 15 days.")
-	require.NoError(t, f.catalog.RecordExtraction(t.Context(), store.ExtractionResult{BlobHash: member.SHA256, Extractor: "plain-text", ExtractorVersion: 1, Status: store.ExtractionOK, Text: "The cooling period is 15 days."}))
+	require.NoError(t, f.catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{BlobHash: member.SHA256, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "The cooling period is 15 days."}))
 	daemon, _, profile := newProcessingDocumentServer(t, f)
 	search, err := daemonRead(t.Context(), daemon.daemon, func(ctx context.Context, c *daemonconn.Connection) (documentSearchResponse, error) {
 		return runDocumentSearch(ctx, daemonDocumentClient{c}, searchDocumentsInput{Query: "cooling period", Profile: profile, Mode: "lexical", Filters: &api.DocumentSourceFenceFilters{}}, true, nil)

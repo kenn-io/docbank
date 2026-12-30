@@ -21,7 +21,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/vision"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestImageUnderstandingPublishesEmbedsAndSearchesSourceVersion(t *testing.T) {
@@ -59,7 +59,7 @@ func TestImageUnderstandingPublishesEmbedsAndSearchesSourceVersion(t *testing.T)
 	version := mustVersion(t, fixture.catalog, node.CurrentVersionID)
 	prepared, err := service.prepareRendition(t.Context(), node, version, service.profiles["images"])
 	require.NoError(t, err)
-	work := store.RenditionJobWork{Profile: service.profiles["images"].record, Job: store.RenditionJob{SourceSHA256: node.BlobHash}, Waiter: store.RenditionJobWaiter{ContentVersionID: node.CurrentVersionID}, ExecutionIdentity: prepared.identity}
+	work := processingstore.RenditionJobWork{Profile: service.profiles["images"].record, Job: processingstore.RenditionJob{SourceSHA256: node.BlobHash}, Waiter: processingstore.RenditionJobWaiter{ContentVersionID: node.CurrentVersionID}, ExecutionIdentity: prepared.identity}
 	execution, err := service.renditions.Prepare(t.Context(), renditionProviderRuntimeWork(work), service.clock())
 	require.NoError(t, err)
 	snapshot, err := document.SealRenditionExecutionAt(service.clock(), execution.Provider, execution.Upload, execution.Authorization, execution.EvidencePolicy, execution.RenditionPolicy)
@@ -186,10 +186,10 @@ func TestImageUnderstandingInvalidRepliesStopAfterAllowedAttempts(t *testing.T) 
 		current := mustRenditionJob(t, fixture.catalog, job.ID)
 		assert.Equal(t, attempt+1, current.ProviderAttempts)
 		if attempt < 2 {
-			assert.Equal(t, store.RenditionJobRetryWait, current.State)
+			assert.Equal(t, processingstore.RenditionJobRetryWait, current.State)
 		} else {
-			assert.Equal(t, store.RenditionJobFailed, current.State)
-			assert.Equal(t, store.RenditionFailureTerminal, current.FailureCode)
+			assert.Equal(t, processingstore.RenditionJobFailed, current.State)
+			assert.Equal(t, processingstore.RenditionFailureTerminal, current.FailureCode)
 		}
 		retrySkew.Add(int64(time.Minute))
 	}

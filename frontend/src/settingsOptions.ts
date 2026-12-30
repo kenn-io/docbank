@@ -1,6 +1,11 @@
 import type { SelectDropdownOption } from "@kenn-io/kit-ui";
 import { APIError } from "./api-transport.js";
-import type { LocalTextSkipped, LocalTextStatus, Tag } from "./generated/docbank.js";
+import type {
+  LocalTextSkipped,
+  LocalTextStatus,
+  ProcessingFlowHop,
+  Tag,
+} from "./generated/docbank.js";
 
 export const settingsSections = [
   "backups",
@@ -26,10 +31,34 @@ export type SearchByMeaningSetup = {
   reading: boolean;
   readError: string;
   pending: boolean;
+  turningOff?: boolean;
   error: string;
   /** Files the last Turn on finished without converting. */
   skipped?: LocalTextSkipped[];
 };
+
+/** Said beside every Turn on, since setup ends with a restart that other browsers notice. */
+export const setupRestarts = "Turning it on restarts Docbank";
+
+/** Said beside Turn off, for the same reason. */
+export const turnOffRestarts = "Turning it off restarts Docbank";
+
+/** The services a setup plan can send files or searches to, apart from Docbank's own server. */
+export function outsideServices(flow: ProcessingFlowHop[]): string[] {
+  const outside = flow.filter(
+    (hop) =>
+      hop.trust_boundary !== "local_process" &&
+      !hop.runtime_disclosure.endpoint.startsWith("managed:"),
+  );
+  return [
+    ...new Set(
+      outside.map(
+        ({ runtime_disclosure: { ultimate_processor, endpoint } }) =>
+          `${ultimate_processor} (${endpoint})`,
+      ),
+    ),
+  ];
+}
 
 /** Keeps a value set elsewhere, such as in config.toml, selectable. */
 export function withCurrent(

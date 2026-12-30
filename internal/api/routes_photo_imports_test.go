@@ -17,8 +17,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -48,7 +51,7 @@ func TestPhotoImportRoutes(t *testing.T) {
 		var started api.StorageOperation
 		require.NoError(t, json.UnmarshalRead(response.Body, &started))
 		require.NotEmpty(t, started.ID)
-		assert.Equal(t, store.StorageOperationKindPhotoImport, started.Kind)
+		assert.Equal(t, processingstore.StorageOperationKindPhotoImport, started.Kind)
 		assert.Equal(t, "queued", started.State)
 
 		// The import runs as a supervisor job that first waits for the source
@@ -65,7 +68,7 @@ func TestPhotoImportRoutes(t *testing.T) {
 		assert.Equal(t, int64(1), latest.CompletedObjects)
 		receiptJSON, receiptErr := json.Marshal(latest.Receipt)
 		require.NoError(t, receiptErr)
-		var receipt store.PhotoImportReceipt
+		var receipt photostore.PhotoImportReceipt
 		require.NoError(t, json.Unmarshal(receiptJSON, &receipt))
 		assert.Equal(t, int64(1), receipt.Added)
 
@@ -85,7 +88,7 @@ func TestPhotoImportRoutes(t *testing.T) {
 func TestPhotoImportCancelThroughJobs(t *testing.T) {
 	t.Parallel()
 	ts, catalog := newTestServer(t, nil)
-	operation, err := catalog.CreateLocalOperation(t.Context(), store.StorageOperationKindPhotoImport,
+	operation, err := catalog.CreateLocalOperation(t.Context(), processingstore.StorageOperationKindPhotoImport,
 		`{"source_root":"/private/camera","destination":"/photos"}`)
 	require.NoError(t, err)
 	response, body := do(t, ts, http.MethodPost, "/api/v1/jobs/"+operation.ID+"/cancel", nil, nil)
@@ -103,7 +106,7 @@ func TestPhotoImportCancelThroughJobs(t *testing.T) {
 	assert.Equal(t, api.Job{Name: "storage:" + operation.ID, Lane: "photo_import", Status: "queued",
 		Controllable: true, Concurrency: 1, ControlRevision: 1,
 		StartedAt: operation.CreatedAt.Format(time.RFC3339Nano), OperationID: operation.ID,
-		Kind: store.StorageOperationKindPhotoImport, CanCancel: true, CancelRequested: true}, jobs.Items[0])
+		Kind: processingstore.StorageOperationKindPhotoImport, CanCancel: true, CancelRequested: true}, jobs.Items[0])
 	assert.NotContains(t, body, "private")
 
 	require.NoError(t, catalog.FinishStorageOperation(t.Context(), operation.ID, store.StorageOperationCancelled, "{}", "", time.Time{}))
@@ -115,21 +118,21 @@ func TestPhotoImportJobsReceiptRedactsBrowserSession(t *testing.T) {
 	t.Parallel()
 	ts, catalog := newTestServer(t, nil)
 	source := filepath.Join(t.TempDir(), "camera")
-	request, err := json.Marshal(store.PhotoImportRequest{SourceRoot: source, Destination: "/photos"})
+	request, err := json.Marshal(photostore.PhotoImportRequest{SourceRoot: source, Destination: "/photos"})
 	require.NoError(t, err)
-	receipt, err := json.Marshal(store.PhotoImportReceipt{Ambiguous: 1, Ambiguities: []store.PhotoImportAmbiguity{{
-		Reason: store.PhotoImportMultipleRAW, Files: []store.PhotoImportAmbiguousFile{{
-			SourcePath: filepath.Join(source, "private.ARW"), NodeID: 7, Role: store.PhotoRoleRAW,
+	receipt, err := json.Marshal(photostore.PhotoImportReceipt{Ambiguous: 1, Ambiguities: []photostore.PhotoImportAmbiguity{{
+		Reason: photostore.PhotoImportMultipleRAW, Files: []photostore.PhotoImportAmbiguousFile{{
+			SourcePath: filepath.Join(source, "private.ARW"), NodeID: 7, Role: photostore.PhotoRoleRAW,
 			AssetID: "00000000-0000-4000-8000-000000000001",
 		}},
 	}}})
 	require.NoError(t, err)
-	running, err := catalog.CreateLocalOperation(t.Context(), store.StorageOperationKindPhotoImport, string(request))
+	running, err := catalog.CreateLocalOperation(t.Context(), processingstore.StorageOperationKindPhotoImport, string(request))
 	require.NoError(t, err)
 	_, err = catalog.ClaimStorageOperation(t.Context(), running.ID)
 	require.NoError(t, err)
 	require.NoError(t, catalog.AdvanceStorageOperation(t.Context(), running.ID, "", 0, 0, 0, string(receipt)))
-	failed, err := catalog.CreateLocalOperation(t.Context(), store.StorageOperationKindPhotoImport, string(request))
+	failed, err := catalog.CreateLocalOperation(t.Context(), processingstore.StorageOperationKindPhotoImport, string(request))
 	require.NoError(t, err)
 	_, err = catalog.ClaimStorageOperation(t.Context(), failed.ID)
 	require.NoError(t, err)
@@ -141,7 +144,7 @@ func TestPhotoImportJobsReceiptRedactsBrowserSession(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(body), &operator))
 	receiptJSON, err := json.Marshal(operator.Receipt)
 	require.NoError(t, err)
-	var operatorReceipt store.PhotoImportReceipt
+	var operatorReceipt photostore.PhotoImportReceipt
 	require.NoError(t, json.Unmarshal(receiptJSON, &operatorReceipt))
 	require.Len(t, operatorReceipt.Ambiguities, 1)
 	assert.Equal(t, int64(7), operatorReceipt.Ambiguities[0].Files[0].NodeID)
@@ -181,9 +184,9 @@ func TestPhotoImportGate(t *testing.T) {
 	runner := api.NewPhotoImportRunner(api.Deps{Store: catalog.Store, Blobs: catalog.Blobs, Gate: gate})
 	require.NotNil(t, runner.Options.Mutate)
 	mutate := runner.Options.Mutate
-	request, err := json.Marshal(store.PhotoImportRequest{SourceRoot: root, Destination: "/photos"})
+	request, err := json.Marshal(photostore.PhotoImportRequest{SourceRoot: root, Destination: "/photos"})
 	require.NoError(t, err)
-	operation, err := catalog.CreateLocalOperation(t.Context(), store.StorageOperationKindPhotoImport, string(request))
+	operation, err := catalog.CreateLocalOperation(t.Context(), processingstore.StorageOperationKindPhotoImport, string(request))
 	require.NoError(t, err)
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -227,11 +230,11 @@ func TestPhotoImportGate(t *testing.T) {
 	require.ErrorIs(t, runErr, context.Canceled)
 	require.NoError(t, <-maintenanceDone)
 	_, err = catalog.NodeByPath(t.Context(), "/photos/IMG.ARW")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	groupReady := make(chan struct{})
 	continueGroup := make(chan struct{})
-	operation, err = catalog.CreateLocalOperation(t.Context(), store.StorageOperationKindPhotoImport, string(request))
+	operation, err = catalog.CreateLocalOperation(t.Context(), processingstore.StorageOperationKindPhotoImport, string(request))
 	require.NoError(t, err)
 	completed := make(chan error, 1)
 	calls := 0
@@ -263,7 +266,7 @@ func TestPhotoImportGate(t *testing.T) {
 	require.NoError(t, finishedErr)
 	finished, err := catalog.StorageOperation(t.Context(), operation.ID)
 	require.NoError(t, err)
-	var receipt store.PhotoImportReceipt
+	var receipt photostore.PhotoImportReceipt
 	require.NoError(t, json.Unmarshal([]byte(finished.ReceiptJSON), &receipt))
 	assert.Equal(t, int64(1), receipt.Added)
 	var after bytes.Buffer
@@ -364,17 +367,17 @@ func TestPhotoImportReusedMemoryCardEndToEnd(t *testing.T) {
 	runner := api.NewPhotoImportRunner(api.Deps{Store: catalog.Store, Blobs: catalog.Blobs})
 	runner.Options.SettleInterval = 0
 
-	runImport := func() store.PhotoImportReceipt {
+	runImport := func() photostore.PhotoImportReceipt {
 		t.Helper()
-		request, err := json.Marshal(store.PhotoImportRequest{SourceRoot: card, Destination: "/photos"})
+		request, err := json.Marshal(photostore.PhotoImportRequest{SourceRoot: card, Destination: "/photos"})
 		require.NoError(t, err)
-		op, err := catalog.CreateLocalOperation(ctx, store.StorageOperationKindPhotoImport, string(request))
+		op, err := catalog.CreateLocalOperation(ctx, processingstore.StorageOperationKindPhotoImport, string(request))
 		require.NoError(t, err)
 		require.NoError(t, runner.Run(ctx, op.ID))
 		finished, err := catalog.StorageOperation(ctx, op.ID)
 		require.NoError(t, err)
 		require.Equal(t, store.StorageOperationCompleted, finished.State, finished.Error)
-		var receipt store.PhotoImportReceipt
+		var receipt photostore.PhotoImportReceipt
 		require.NoError(t, json.Unmarshal([]byte(finished.ReceiptJSON), &receipt))
 		return receipt
 	}
@@ -468,7 +471,7 @@ func TestPhotoImportReusedMemoryCardEndToEnd(t *testing.T) {
 
 	expression, err := query.Parse([]byte(`{}`))
 	require.NoError(t, err)
-	page, err := catalog.ListPhotoAssets(ctx, store.PhotoBrowseRequest{Query: expression, PageSize: 10}, nil)
+	page, err := catalog.ListPhotoAssets(ctx, photostore.PhotoBrowseRequest{Query: expression, PageSize: 10}, nil)
 	require.NoError(t, err)
 	assert.Len(t, page.Items, 3)
 }

@@ -12,6 +12,9 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -101,8 +104,8 @@ func TestPhotoQualityPreviewPipeline(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 	source := mediatest.JPEG(32, 24, color.White)
 	node := storeFile(t, catalog, blobs, "photo.jpg", source, "image/jpeg")
-	target := store.PhotoVisualPreviewTarget{VersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash, Size: node.Size, MediaType: "image/jpeg"}
-	require.ErrorIs(t, EvaluatePhotoQuality(t.Context(), catalog, blobs, target), store.ErrNotFound)
+	target := photostore.PhotoVisualPreviewTarget{VersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash, Size: node.Size, MediaType: "image/jpeg"}
+	require.ErrorIs(t, EvaluatePhotoQuality(t.Context(), catalog, blobs, target), corestore.ErrNotFound)
 	recipe, _ := VisualPreviewRecipeForSize("grid")
 	_, err := EnsureVisualPreview(t.Context(), catalog, blobs, node.CurrentVersionID, recipe)
 	require.NoError(t, err)
@@ -143,7 +146,7 @@ func TestPhotoQualityUndecodablePreviewIsUnavailable(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, EvaluatePhotoQuality(t.Context(), catalog, blobs, targets[0]))
 
-	page, err := catalog.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "advanced", Mode: "lexical", Sort: query.Sort{Field: "name", Direction: "asc"}}}, nil)
+	page, err := catalog.ListPhotoAssets(t.Context(), photostore.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "advanced", Mode: "lexical", Sort: query.Sort{Field: "name", Direction: "asc"}}}, nil)
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
 	require.True(t, page.Items[0].QualityUnavailable)
@@ -172,7 +175,7 @@ func TestPhotoFaceCropReports(t *testing.T) {
 			source.SetRGBA(x, y, color.RGBA{v, v, v, 255})
 		}
 	}
-	face := store.PhotoFace{Box: document.FaceBox{X: 0, Y: 0, Width: 0.5, Height: 1}}
+	face := processingstore.PhotoFace{Box: document.FaceBox{X: 0, Y: 0, Width: 0.5, Height: 1}}
 	var report, dark, tiny document.PhotoFaceReport
 	measurePhotoFace(source, face, &report)
 	require.NotNil(t, report.Sharpness)

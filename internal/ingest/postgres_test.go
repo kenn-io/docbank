@@ -23,6 +23,10 @@ func postgresStagingFixture(t *testing.T, options blob.Options) ingesterTestFixt
 	return ingesterFixtureWithStore(t, s, dir, options)
 }
 
+func TestAddReplaceStaleBatchMemberPostgres(t *testing.T) {
+	checkAddReplaceStaleBatchMember(t, postgresIngesterFixture)
+}
+
 func TestFilesystemImportPostgres(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
@@ -30,6 +34,7 @@ func TestFilesystemImportPostgres(t *testing.T) {
 		check func(*testing.T, ingesterFixtureFactory)
 	}{
 		{"AddSingleFile", checkAddSingleFile},
+		{"AddAuditedBatch", checkAddAuditedBatch},
 		{"AddDirectoryPreservesStructure", checkAddDirectoryPreservesStructure},
 		{"AddRerunConverges", checkAddRerunConverges},
 		{"AddReplaceVersionsDestinationWithoutSuffix", checkAddReplaceVersionsDestinationWithoutSuffix},

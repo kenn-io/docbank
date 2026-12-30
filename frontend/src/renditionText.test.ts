@@ -295,6 +295,16 @@ it("shows the producer's image understanding text exactly as transcribed", async
   ).resolves.toBe(expected);
 });
 
+it("unfences supplied scan text without interpreting its markup", async () => {
+  const text = "Pet deposit\n<non-refundable> **$250**";
+  await expect(
+    readArtifact(
+      renditionArtifact("```\n" + text + "\n```", "degraded_provenance"),
+      "supplied-text.in-process-v1",
+    ),
+  ).resolves.toBe(text);
+});
+
 it("shows saved text as the document wrote it and leaves its code alone", async () => {
   const fence = '```py\nre.compile(r"\\d+\\.\\d+")\n\\\\server\\share\n```';
   const span = "`find . -name \\*.go`";
@@ -418,4 +428,20 @@ it("interleaves verified PDF sections and keeps only typed text on shared pages"
   fetch.mockResolvedValueOnce(first()).mockResolvedValueOnce(new Response(scan, { headers }));
   await expect(read()).resolves.toBe("Start\n\n---\n\ncontinued\n\n---\n\nFooter\n");
   expect(lost).toHaveBeenCalledTimes(3);
+});
+
+it("keeps the saved attachment for a configured reader named supplied-text", async () => {
+  const name = "supplied-text";
+  const profile = {
+    name,
+    configuration: "configured",
+    fingerprint: observation.profileFingerprint,
+  };
+  vi.spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json(receipt({ profile })))
+    .mockResolvedValueOnce(Response.json(receipt({ profile, attachment_id: "1".repeat(64) })));
+  const resolve = () =>
+    resolveRenditionText("session", source, 9, name, observation, new AbortController().signal);
+  await expect(resolve()).resolves.toMatchObject({ state: "ready" });
+  await expect(resolve()).rejects.toThrow("rendition identities do not match");
 });

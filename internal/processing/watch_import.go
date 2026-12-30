@@ -9,7 +9,8 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/config"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 var ErrWatchEmbeddingsUnavailable = errors.New("profile has no watch-routed rendition chunk embeddings")
@@ -28,11 +29,11 @@ func (service *Service) RenditionConsentState(ctx context.Context, name string) 
 // AdmitImportedRendition queues the exact imported version as automatic work.
 // Missing consent and unsupported sources leave the committed import alone.
 // The watch embedding lane handles text chunks after the rendition publishes.
-func (service *Service) AdmitImportedRendition(ctx context.Context, node store.Node, name string) (err error) {
+func (service *Service) AdmitImportedRendition(ctx context.Context, node corestore.Node, name string) (err error) {
 	defer func() {
 		state, consentErr := processingConsentState(err)
 		if consentErr == nil && state != "active" || errors.Is(err, ErrSourceIneligible) ||
-			errors.Is(err, store.ErrRenditionJobStaleAuthority) || errors.Is(err, store.ErrNotFound) {
+			errors.Is(err, processingstore.ErrRenditionJobStaleAuthority) || errors.Is(err, corestore.ErrNotFound) {
 			err = nil
 		}
 	}()
@@ -56,7 +57,7 @@ func (service *Service) AdmitImportedRendition(ctx context.Context, node store.N
 // the separate watch embedding consent.
 func (service *Service) WatchEmbeddings(name string, watches []config.WatchConfig, coveredByLocalText bool) *LocalTextSetup {
 	profile := service.profiles[name]
-	if profile.portable.Rendition == nil || !slices.ContainsFunc(profile.portable.Embeddings, isChunkEmbedding) {
+	if service.meaningOff || profile.portable.Rendition == nil || !slices.ContainsFunc(profile.portable.Embeddings, isChunkEmbedding) {
 		return nil
 	}
 	routed := make(map[string]config.WatchConfig)
@@ -83,25 +84,25 @@ func (service *Service) canGrantWatchEmbeddingConsent(profile configuredProfile)
 }
 
 func watchEmbeddingConsentFingerprint(planFingerprint string) string {
-	return store.LengthPrefixedSHA256("docbank/watch-embedding-consent-plan/v1", planFingerprint)
+	return processingstore.LengthPrefixedSHA256("docbank/watch-embedding-consent-plan/v1", planFingerprint)
 }
 
 func embeddingConsentRequest(profile configuredProfile, binding document.EmbeddingBindingV1,
 	principal, scope string, watch bool,
-) store.ProviderOperationAuthorizationRequest {
+) processingstore.ProviderOperationAuthorizationRequest {
 	inputClass := string(binding.InputKind)
 	if watch {
-		inputClass = store.WatchRenditionChunkInputClass
+		inputClass = processingstore.WatchRenditionChunkInputClass
 	}
-	return store.ProviderOperationAuthorizationRequest{
+	return processingstore.ProviderOperationAuthorizationRequest{
 		Principal: principal, Scope: scope, ProfileFingerprint: profile.record.Fingerprint,
 		DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{inputClass},
 		RetainedArtifactClasses: []string{"embedding_vector_set"},
 	}
 }
 
-func (service *Service) watchEmbeddingConsentRequests(profile configuredProfile) []store.ProviderOperationAuthorizationRequest {
-	var requests []store.ProviderOperationAuthorizationRequest
+func (service *Service) watchEmbeddingConsentRequests(profile configuredProfile) []processingstore.ProviderOperationAuthorizationRequest {
+	var requests []processingstore.ProviderOperationAuthorizationRequest
 	for _, binding := range profile.portable.Embeddings {
 		if isChunkEmbedding(binding) {
 			requests = append(requests, embeddingConsentRequest(profile, binding, service.principal, service.scope, true))
@@ -120,7 +121,7 @@ func (service *Service) grantWatchEmbeddingConsent(ctx context.Context, profile 
 func (service *Service) authorizeWatchEmbeddings(ctx context.Context, profile configuredProfile) (string, error) {
 	var grantID string
 	for _, request := range service.watchEmbeddingConsentRequests(profile) {
-		var admitted store.ProviderOperationAuthorization
+		var admitted processingstore.ProviderOperationAuthorization
 		var err error
 		if grantID == "" {
 			admitted, err = service.catalog.AuthorizeProviderOperation(ctx, request)

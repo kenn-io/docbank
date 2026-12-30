@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/backup"
 	"go.kenn.io/kit/packstore"
@@ -15,7 +16,7 @@ import (
 // The must helpers are setup steps that tests share. Each one fails the test when
 // its step fails. Call the operation directly when its error is what is checked.
 
-func mustNodeAt(tb testing.TB, target *store.Store, path string) store.Node {
+func mustNodeAt(tb testing.TB, target *store.Store, path string) corestore.Node {
 	tb.Helper()
 	result, err := target.NodeByPath(tb.Context(), path)
 	require.NoError(tb, err)
@@ -60,7 +61,7 @@ func newBackupRepo(tb testing.TB) *backup.Repo {
 // openRestored opens the database a restore published under target.
 func openRestored(tb testing.TB, target string) *store.Store {
 	tb.Helper()
-	restored, err := store.OpenForRestore(tb.Context(), filepath.Join(target, "docbank.db"), store.DefaultSQLiteDriver())
+	restored, err := store.OpenForRestore(tb.Context(), filepath.Join(target, "docbank.db"), corestore.DefaultSQLiteDriver())
 	require.NoError(tb, err)
 	tb.Cleanup(func() { require.NoError(tb, restored.Close()) })
 	return restored

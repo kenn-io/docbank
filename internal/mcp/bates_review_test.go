@@ -33,7 +33,7 @@ import (
 	"go.kenn.io/docbank/internal/filepublish"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 type reviewedBatesFixture struct {
@@ -56,7 +56,7 @@ func reviewedBatesInputs(t *testing.T, writer string) reviewedBatesFixture {
 	recipe.WriterVersion = writer
 	review, err := processing.BuildRedactionReview(preparation, masks, preparation.Selection.Revision, recipe)
 	require.NoError(t, err)
-	namespace := store.BatesNamespace{NamespaceID: testBatesNamespaceID, Prefix: "OUR", Padding: 6}
+	namespace := productionstore.BatesNamespace{NamespaceID: testBatesNamespaceID, Prefix: "OUR", Padding: 6}
 	numbered, err := processing.BuildNumberedRecipe(uuid.New(), namespace, 41, review)
 	require.NoError(t, err)
 	paths := map[string]string{"destination_path": filepath.Join(dir, "delivery.pdf")}
@@ -72,14 +72,14 @@ func reviewedBatesInputs(t *testing.T, writer string) reviewedBatesFixture {
 	require.NoError(t, err)
 	request, err := numbered.PlanRequest(uuid.MustParse(testBatesSnapshotID))
 	require.NoError(t, err)
-	requestSHA, err := store.BatesRequestDigest(request)
+	requestSHA, err := productionstore.BatesRequestDigest(request)
 	require.NoError(t, err)
-	page := store.BatesArtifactPage{Ordinal: 1, OccurrenceID: request.Pages[0].OccurrenceID, SourceBlobSHA256: preparation.Selection.Source.SHA256, SourcePage: 1, OutputPage: 1, Label: "OUR000041"}
+	page := productionstore.BatesArtifactPage{Ordinal: 1, OccurrenceID: request.Pages[0].OccurrenceID, SourceBlobSHA256: preparation.Selection.Source.SHA256, SourcePage: 1, OutputPage: 1, Label: "OUR000041"}
 	receipt := api.BatesExport{
 		ArtifactID: testBatesAllocationID, AllocationID: testBatesAllocationID,
 		MediaType: "application/pdf", PageCount: 1, State: "verified",
 		RecipeSHA256: request.RecipeSHA256, Recipe: encoded,
-		Pages: []store.BatesArtifactPage{page}, CreatedAt: "2026-10-01T00:00:00Z",
+		Pages: []productionstore.BatesArtifactPage{page}, CreatedAt: "2026-10-01T00:00:00Z",
 		Namespace: &api.BatesNamespace{NamespaceID: testBatesNamespaceID, Prefix: "OUR",
 			Padding: 6, CreatedAt: "2026-10-01T00:00:00Z"},
 		Allocation: &api.BatesAllocation{
@@ -98,7 +98,7 @@ func (f *reviewedBatesFixture) bindPDF(t *testing.T, data []byte) {
 	t.Helper()
 	f.receipt.Size = int64(len(data))
 	f.receipt.BlobSHA256 = fmt.Sprintf("%x", sha256.Sum256(data))
-	manifest, err := store.BatesArtifactManifestSHA(store.BatesArtifact{
+	manifest, err := productionstore.BatesArtifactManifestSHA(productionstore.BatesArtifact{
 		ArtifactID: f.receipt.ArtifactID, AllocationID: f.receipt.AllocationID,
 		BlobSHA256: f.receipt.BlobSHA256, Size: f.receipt.Size, MediaType: f.receipt.MediaType,
 		PageCount: 1, RecipeSHA256: f.receipt.RecipeSHA256, Pages: f.receipt.Pages,

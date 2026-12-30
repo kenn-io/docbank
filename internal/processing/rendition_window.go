@@ -13,7 +13,7 @@ import (
 	"uuid"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/kit/pack"
 )
 
@@ -112,7 +112,7 @@ func (service *Service) RenditionTextWindow(
 }
 
 func (service *Service) readRenditionTextWindow(ctx context.Context, request RenditionWindowRequest, expected *EvidenceWindowRequest) (RenditionTextWindow, error) {
-	unavailable := store.ErrNotFound
+	unavailable := corestore.ErrNotFound
 	if expected != nil {
 		unavailable = ErrEvidenceUnavailable
 	}
@@ -133,7 +133,7 @@ func (service *Service) readRenditionTextWindow(ctx context.Context, request Ren
 	}
 	node, view, err := service.catalog.CurrentRenditionByAttachment(ctx, request.NodeID, request.ContentVersionID, contentHash, request.AttachmentID)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, corestore.ErrNotFound) {
 			return RenditionTextWindow{}, unavailable
 		}
 		return RenditionTextWindow{}, err
@@ -142,7 +142,7 @@ func (service *Service) readRenditionTextWindow(ctx context.Context, request Ren
 		return RenditionTextWindow{}, unavailable
 	}
 	if err := service.checkRenditionInput(ctx, request.ContentVersionID, view.Build.ID); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, corestore.ErrNotFound) {
 			return RenditionTextWindow{}, unavailable
 		}
 		return RenditionTextWindow{}, err

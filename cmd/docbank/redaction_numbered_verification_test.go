@@ -17,7 +17,7 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestNumberedDownloadMaskVerification(t *testing.T) {
@@ -25,7 +25,7 @@ func TestNumberedDownloadMaskVerification(t *testing.T) {
 		return
 	}
 	f := newRedactionVerifyFixture(t)
-	ns := store.BatesNamespace{NamespaceID: uuid.New().String(), Prefix: "Q", Padding: 6}
+	ns := productionstore.BatesNamespace{NamespaceID: uuid.New().String(), Prefix: "Q", Padding: 6}
 	recipe, err := processing.BuildNumberedRecipe(uuid.New(), ns, 1, f.review)
 	require.NoError(t, err)
 	presentation, err := recipe.Presentation()
@@ -70,7 +70,7 @@ func TestNumberedArchiveVisibleNumberVerification(t *testing.T) {
 		return
 	}
 	f := newRedactionVerifyFixture(t)
-	ns := store.BatesNamespace{NamespaceID: uuid.New().String(), Prefix: "Q", Padding: 6}
+	ns := productionstore.BatesNamespace{NamespaceID: uuid.New().String(), Prefix: "Q", Padding: 6}
 	recipe, err := processing.BuildNumberedRecipe(uuid.New(), ns, 1, f.review)
 	require.NoError(t, err)
 	presentation, err := recipe.Presentation()
@@ -85,7 +85,7 @@ func TestNumberedArchiveVisibleNumberVerification(t *testing.T) {
 				Recipe: recipe, RecipeSHA256: export.RecipeSHA256, AllocationID: uuid.MustParse(export.AllocationID),
 				SnapshotID: uuid.MustParse(export.Allocation.SnapshotID), RequestSHA256: export.Allocation.RequestSHA256,
 				State: "committed", Pages: export.Pages}
-			delivery, err := processing.NumberedArtifactDelivery(r, store.BatesArtifact{
+			delivery, err := processing.NumberedArtifactDelivery(r, productionstore.BatesArtifact{
 				ArtifactID: export.ArtifactID, AllocationID: export.AllocationID, BlobSHA256: export.BlobSHA256,
 				Size: export.Size, PageCount: 1, MediaType: "application/pdf", RecipeJSON: export.Recipe,
 				RecipeSHA256: export.RecipeSHA256, ManifestSHA256: export.ManifestSHA256, Pages: export.Pages})
@@ -128,15 +128,15 @@ func numberedDownloadReceipt(t *testing.T, recipe processing.NumberedRecipe, dat
 	require.NoError(t, err)
 	request, err := recipe.PlanRequest(uuid.New())
 	require.NoError(t, err)
-	requestSHA, err := store.BatesRequestDigest(request)
+	requestSHA, err := productionstore.BatesRequestDigest(request)
 	require.NoError(t, err)
 	id := uuid.New().String()
 	digest := redactionFixtureDigest(data)
-	artifact := store.BatesArtifact{ArtifactID: id, AllocationID: id, BlobSHA256: digest.SHA256,
+	artifact := productionstore.BatesArtifact{ArtifactID: id, AllocationID: id, BlobSHA256: digest.SHA256,
 		Size: digest.Size, MediaType: "application/pdf", PageCount: 1, RecipeSHA256: request.RecipeSHA256,
-		Pages: []store.BatesArtifactPage{{Ordinal: 1, OccurrenceID: request.Pages[0].OccurrenceID,
+		Pages: []productionstore.BatesArtifactPage{{Ordinal: 1, OccurrenceID: request.Pages[0].OccurrenceID,
 			SourceBlobSHA256: recipe.Selection.Source.SHA256, SourcePage: 1, OutputPage: 1, Label: "Q000001"}}}
-	manifest, err := store.BatesArtifactManifestSHA(artifact)
+	manifest, err := productionstore.BatesArtifactManifestSHA(artifact)
 	require.NoError(t, err)
 	return api.BatesExport{ArtifactID: id, AllocationID: id, BlobSHA256: digest.SHA256,
 		Size: digest.Size, MediaType: artifact.MediaType, PageCount: 1, RecipeSHA256: request.RecipeSHA256,

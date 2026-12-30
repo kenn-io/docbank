@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"bytes"
@@ -7,6 +7,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 )
 
 func TestPushPreviousCursor(t *testing.T) {
@@ -15,22 +19,22 @@ func TestPushPreviousCursor(t *testing.T) {
 		name, previous, upload, outcome string
 		stale                           bool
 	}{
-		{"absent", PushSourceAbsent, fakeHash("c3"), "", true},
-		{"current", "current", fakeHash("a1"), "updated", false},
-		{"same bytes", PushSourceAbsent, fakeHash("b2"), "skipped", false},
-		{"old client", "", fakeHash("a1"), "updated", false},
-		{"purged", "initial", fakeHash("c3"), "", true},
-		{"bytes returned", "initial", fakeHash("c3"), "", true},
-		{"watch token", "initial", fakeHash("c3"), "", true},
+		{"absent", store.PushSourceAbsent, storetest.FakeHash("c3"), "", true},
+		{"current", "current", storetest.FakeHash("a1"), "updated", false},
+		{"same bytes", store.PushSourceAbsent, storetest.FakeHash("b2"), "skipped", false},
+		{"old client", "", storetest.FakeHash("a1"), "updated", false},
+		{"purged", "initial", storetest.FakeHash("c3"), "", true},
+		{"bytes returned", "initial", storetest.FakeHash("c3"), "", true},
+		{"watch token", "initial", storetest.FakeHash("c3"), "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := newTestStore(t)
-			source := PushSource{Name: "laptop", Ref: "file.txt"}
-			content := PushContent{RunID: testRunID(t), ParentPath: "/", Name: "file.txt", Hash: fakeHash("b2"), Size: 3, MIMEType: "text/plain"}
-			var original Node
+			s := storetest.New(t)
+			source := photostore.PushSource{Name: "laptop", Ref: "file.txt"}
+			content := store.PushContent{RunID: storetest.TestRunID(t), ParentPath: "/", Name: "file.txt", Hash: storetest.FakeHash("b2"), Size: 3, MIMEType: "text/plain"}
+			var original corestore.Node
 			var err error
 			if tc.name == "watch token" {
-				run := mustIngestRun(t, s, "watch", source.Name)
+				run := storetest.MustIngestRun(t, s, "watch", source.Name)
 				original, err = s.IngestFileExact(t.Context(), run, s.RootID(), content.Name, content.Hash, content.Size, content.MIMEType, source.Ref, "")
 				require.NoError(t, err)
 			} else {
@@ -43,29 +47,29 @@ func TestPushPreviousCursor(t *testing.T) {
 			}
 			switch tc.name {
 			case "purged":
-				mustTrash(t, s, original.ID, original.Revision)
+				storetest.MustTrash(t, s, original.ID, original.Revision)
 				_, err = s.TrashEmpty(t.Context(), 0, true)
 				require.NoError(t, err)
 			case "bytes returned", "watch token":
-				for _, hash := range []string{fakeHash("a1"), fakeHash("b2")} {
-					content.RunID, content.Hash, content.PreviousCursor = testRunID(t), hash, requirePushCursor(t, s, source).Token
+				for _, hash := range []string{storetest.FakeHash("a1"), storetest.FakeHash("b2")} {
+					content.RunID, content.Hash, content.PreviousCursor = storetest.TestRunID(t), hash, requirePushCursor(t, s, source).Token
 					original, _, err = s.AcceptPush(t.Context(), source, content)
 					require.NoError(t, err)
 				}
 			}
-			content.RunID, content.Hash, content.PreviousCursor = testRunID(t), tc.upload, tc.previous
+			content.RunID, content.Hash, content.PreviousCursor = storetest.TestRunID(t), tc.upload, tc.previous
 			node, outcome, err := s.AcceptPush(t.Context(), source, content)
 			if tc.stale {
 				require.Error(t, err)
-				require.ErrorIs(t, err, ErrStaleRevision)
+				require.ErrorIs(t, err, corestore.ErrStaleRevision)
 				if tc.name == "purged" {
 					_, err = s.NodeByID(t.Context(), original.ID)
-					require.ErrorIs(t, err, ErrNotFound)
+					require.ErrorIs(t, err, corestore.ErrNotFound)
 					_, found := findPushCursor(t, s, source)
 					assert.False(t, found)
 				} else {
-					assert.Equal(t, original.CurrentVersionID, requireNodeByID(t, s, original.ID).CurrentVersionID)
-					assert.Equal(t, fakeHash("b2"), requirePushCursor(t, s, source).Hash)
+					assert.Equal(t, original.CurrentVersionID, storetest.RequireNodeByID(t, s, original.ID).CurrentVersionID)
+					assert.Equal(t, storetest.FakeHash("b2"), requirePushCursor(t, s, source).Hash)
 				}
 				return
 			}
@@ -78,25 +82,25 @@ func TestPushPreviousCursor(t *testing.T) {
 
 func TestPushPreservesIndependentEditAndPortableCursor(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
-	source := PushSource{Name: "laptop", Ref: "notes.txt"}
-	first, outcome, err := s.AcceptPush(ctx, source, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "notes.txt", Hash: fakeHash("a1"), Size: 3, MIMEType: "text/plain"})
+	source := photostore.PushSource{Name: "laptop", Ref: "notes.txt"}
+	first, outcome, err := s.AcceptPush(ctx, source, store.PushContent{RunID: storetest.TestRunID(t), ParentPath: "/", Name: "notes.txt", Hash: storetest.FakeHash("a1"), Size: 3, MIMEType: "text/plain"})
 	require.NoError(t, err)
 	require.Equal(t, "added", outcome)
-	edited, _ := mustReplace(t, s, first.ID, first.Revision, fakeHash("b2"), 4, "text/plain")
-	same, outcome, err := s.AcceptPush(ctx, source, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "notes.txt", Hash: fakeHash("a1"), Size: 3, MIMEType: "text/plain"})
+	edited, _ := storetest.MustReplace(t, s, first.ID, first.Revision, storetest.FakeHash("b2"), 4, "text/plain")
+	same, outcome, err := s.AcceptPush(ctx, source, store.PushContent{RunID: storetest.TestRunID(t), ParentPath: "/", Name: "notes.txt", Hash: storetest.FakeHash("a1"), Size: 3, MIMEType: "text/plain"})
 	require.NoError(t, err)
 	assert.Equal(t, "skipped", outcome)
 	assert.Equal(t, edited.CurrentVersionID, same.CurrentVersionID)
 	assert.Equal(t, edited.Revision, same.Revision)
-	snapshot := exportMetadata(t, s)
-	restored := restoreMetadata(t, snapshot)
+	snapshot := storetest.ExportMetadata(t, s)
+	restored := storetest.RestoreMetadata(t, snapshot)
 	require.NoError(t, restored.ValidateMetadata(ctx))
 	state := requirePushCursor(t, restored, source)
-	assert.Equal(t, fakeHash("a1"), state.Hash)
-	assert.Equal(t, edited.CurrentVersionID, requireNodeByID(t, restored, state.NodeID).CurrentVersionID)
-	changed, outcome, err := restored.AcceptPush(ctx, source, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "notes.txt", Hash: fakeHash("c3"), Size: 5, MIMEType: "text/plain"})
+	assert.Equal(t, storetest.FakeHash("a1"), state.Hash)
+	assert.Equal(t, edited.CurrentVersionID, storetest.RequireNodeByID(t, restored, state.NodeID).CurrentVersionID)
+	changed, outcome, err := restored.AcceptPush(ctx, source, store.PushContent{RunID: storetest.TestRunID(t), ParentPath: "/", Name: "notes.txt", Hash: storetest.FakeHash("c3"), Size: 5, MIMEType: "text/plain"})
 	require.NoError(t, err)
 	assert.Equal(t, "updated", outcome)
 	assert.Equal(t, first.ID, changed.ID)
@@ -105,31 +109,31 @@ func TestPushPreservesIndependentEditAndPortableCursor(t *testing.T) {
 
 func TestPushPreservesAcceptedCursorAfterPruningBoundVersion(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
-	source := PushSource{Name: "laptop", Ref: "notes.txt"}
-	firstHash := fakeHash("f001")
-	acceptedHash := fakeHash("f002")
-	manualHash := fakeHash("f003")
+	source := photostore.PushSource{Name: "laptop", Ref: "notes.txt"}
+	firstHash := storetest.FakeHash("f001")
+	acceptedHash := storetest.FakeHash("f002")
+	manualHash := storetest.FakeHash("f003")
 
-	_, _, err := s.AcceptPush(ctx, source, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "notes.txt", Hash: firstHash, Size: 5, MIMEType: "text/plain"})
+	_, _, err := s.AcceptPush(ctx, source, store.PushContent{RunID: storetest.TestRunID(t), ParentPath: "/", Name: "notes.txt", Hash: firstHash, Size: 5, MIMEType: "text/plain"})
 	require.NoError(t, err)
-	node, _, err := s.AcceptPush(ctx, source, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "notes.txt", Hash: acceptedHash, Size: 6, MIMEType: "text/plain"})
+	node, _, err := s.AcceptPush(ctx, source, store.PushContent{RunID: storetest.TestRunID(t), ParentPath: "/", Name: "notes.txt", Hash: acceptedHash, Size: 6, MIMEType: "text/plain"})
 	require.NoError(t, err)
 	acceptedVersion := node.CurrentVersionID
-	node, _ = mustReplace(t, s, node.ID, node.Revision, manualHash, 7, "text/plain")
+	node, _ = storetest.MustReplace(t, s, node.ID, node.Revision, manualHash, 7, "text/plain")
 
 	_, err = s.PruneContentVersions(ctx, node.ID, node.Revision,
-		VersionPruneSelector{VersionIDs: []string{acceptedVersion}}, true)
+		store.VersionPruneSelector{VersionIDs: []string{acceptedVersion}}, true)
 	require.NoError(t, err)
 	_, err = s.ContentVersionByID(ctx, acceptedVersion)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	state := requirePushCursor(t, s, source)
 	assert.Equal(t, acceptedHash, state.Hash, "source cursor survives pruning its bound content version")
-	assert.Equal(t, manualHash, requireNodeByID(t, s, state.NodeID).BlobHash)
+	assert.Equal(t, manualHash, storetest.RequireNodeByID(t, s, state.NodeID).BlobHash)
 
-	unchanged, outcome, err := s.AcceptPush(ctx, source, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "notes.txt", Hash: acceptedHash, Size: 6, MIMEType: "text/plain"})
+	unchanged, outcome, err := s.AcceptPush(ctx, source, store.PushContent{RunID: storetest.TestRunID(t), ParentPath: "/", Name: "notes.txt", Hash: acceptedHash, Size: 6, MIMEType: "text/plain"})
 	require.NoError(t, err)
 	assert.Equal(t, "skipped", outcome)
 	assert.Equal(t, manualHash, unchanged.BlobHash, "unchanged source bytes must preserve a later manual edit")
@@ -138,107 +142,107 @@ func TestPushPreservesAcceptedCursorAfterPruningBoundVersion(t *testing.T) {
 
 func TestPushRollsBackCollisionAndKeepsMonotonicObservation(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
-	source := PushSource{Name: "laptop", Ref: "file.txt"}
-	_, _, err := s.AcceptPush(ctx, source, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "file.txt", Hash: fakeHash("a1"), Size: 3, MIMEType: "text/plain"})
+	source := photostore.PushSource{Name: "laptop", Ref: "file.txt"}
+	_, _, err := s.AcceptPush(ctx, source, store.PushContent{RunID: storetest.TestRunID(t), ParentPath: "/", Name: "file.txt", Hash: storetest.FakeHash("a1"), Size: 3, MIMEType: "text/plain"})
 	require.NoError(t, err)
 	other := source
 	other.Name = "other"
-	_, _, err = s.AcceptPush(ctx, other, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "file.txt", Hash: fakeHash("b2"), Size: 4, MIMEType: "text/plain"})
-	require.ErrorIs(t, err, ErrExists)
+	_, _, err = s.AcceptPush(ctx, other, store.PushContent{RunID: storetest.TestRunID(t), ParentPath: "/", Name: "file.txt", Hash: storetest.FakeHash("b2"), Size: 4, MIMEType: "text/plain"})
+	require.ErrorIs(t, err, corestore.ErrExists)
 	_, found := findPushCursor(t, s, other)
 	assert.False(t, found, "a refused source has no cursor")
-	future := time.Now().Add(time.Hour).UTC().Format(timestampLayout)
+	future := time.Now().Add(time.Hour).UTC().Format(corestore.TimestampLayout)
 	source.Ref = "future.txt"
-	run := mustIngestRun(t, s, "push", source.Name)
-	run.record.StartedAt = future
-	first, err := s.IngestFileExact(ctx, run, s.RootID(), "future.txt", fakeHash("a1"), 3, "text/plain", source.Ref, "")
+	run := storetest.MustIngestRun(t, s, "push", source.Name)
+	run.Record.StartedAt = future
+	first, err := s.IngestFileExact(ctx, run, s.RootID(), "future.txt", storetest.FakeHash("a1"), 3, "text/plain", source.Ref, "")
 	require.NoError(t, err)
-	changed, _, err := s.AcceptPush(ctx, source, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "file.txt", Hash: fakeHash("c3"), Size: 5, MIMEType: "text/plain"})
+	changed, _, err := s.AcceptPush(ctx, source, store.PushContent{RunID: storetest.TestRunID(t), ParentPath: "/", Name: "file.txt", Hash: storetest.FakeHash("c3"), Size: 5, MIMEType: "text/plain"})
 	require.NoError(t, err)
 	require.Equal(t, first.ID, changed.ID)
 	state := requirePushCursor(t, s, source)
 	var acceptedAt string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT accepted_at FROM push_sources WHERE push_name=? AND source_ref=?`,
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT accepted_at FROM push_sources WHERE push_name=? AND source_ref=?`,
 		source.Name, source.Ref).Scan(&acceptedAt))
 	assert.Greater(t, acceptedAt, future)
-	assert.Equal(t, fakeHash("c3"), state.Hash)
+	assert.Equal(t, storetest.FakeHash("c3"), state.Hash)
 }
 
 func TestPushTakesOverRestoredWatchCursorAndPreservesIndependentEdit(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
-	seedInitialAuditAuthority(t, s, s.RootID())
+	s := storetest.New(t)
+	storetest.SeedInitialAuditAuthority(t, s, s.RootID())
 	ctx := t.Context()
-	run := mustIngestRun(t, s, "watch", "laptop")
-	node, err := s.IngestFileExact(ctx, run, s.RootID(), "notes.txt", fakeHash("a1"), 3, "text/plain", "nested/notes.txt", "")
+	run := storetest.MustIngestRun(t, s, "watch", "laptop")
+	node, err := s.IngestFileExact(ctx, run, s.RootID(), "notes.txt", storetest.FakeHash("a1"), 3, "text/plain", "nested/notes.txt", "")
 	require.NoError(t, err)
-	watched, _, _, err := s.SyncWatchedContent(ctx, "laptop", "nested/notes.txt", fakeHash("b2"), 4, "text/plain", false)
+	watched, _, _, err := s.SyncWatchedContent(ctx, "laptop", "nested/notes.txt", storetest.FakeHash("b2"), 4, "text/plain", false)
 	require.NoError(t, err)
-	edited, _ := mustReplace(t, s, watched.ID, watched.Revision, fakeHash("c3"), 5, "text/plain")
+	edited, _ := storetest.MustReplace(t, s, watched.ID, watched.Revision, storetest.FakeHash("c3"), 5, "text/plain")
 	var snapshot bytes.Buffer
 	require.NoError(t, s.ExportMetadata(ctx, &snapshot))
-	restored := restoreMetadata(t, snapshot.Bytes())
-	source := PushSource{Name: "laptop", Ref: "nested/notes.txt"}
+	restored := storetest.RestoreMetadata(t, snapshot.Bytes())
+	source := photostore.PushSource{Name: "laptop", Ref: "nested/notes.txt"}
 	state := requirePushCursor(t, restored, source)
-	assert.Equal(t, fakeHash("b2"), state.Hash, "take over the watch's last accepted bytes, not the current head")
-	assert.Equal(t, edited.CurrentVersionID, requireNodeByID(t, restored, state.NodeID).CurrentVersionID)
-	same, outcome, err := restored.AcceptPush(ctx, source, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "notes.txt", Hash: fakeHash("b2"), Size: 4, MIMEType: "text/plain"})
+	assert.Equal(t, storetest.FakeHash("b2"), state.Hash, "take over the watch's last accepted bytes, not the current head")
+	assert.Equal(t, edited.CurrentVersionID, storetest.RequireNodeByID(t, restored, state.NodeID).CurrentVersionID)
+	same, outcome, err := restored.AcceptPush(ctx, source, store.PushContent{RunID: storetest.TestRunID(t), ParentPath: "/", Name: "notes.txt", Hash: storetest.FakeHash("b2"), Size: 4, MIMEType: "text/plain"})
 	require.NoError(t, err)
 	assert.Equal(t, "skipped", outcome)
 	assert.Equal(t, edited.Revision, same.Revision)
-	changed, outcome, err := restored.AcceptPush(ctx, source, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "notes.txt", Hash: fakeHash("d4"), Size: 6, MIMEType: "text/plain"})
+	changed, outcome, err := restored.AcceptPush(ctx, source, store.PushContent{RunID: storetest.TestRunID(t), ParentPath: "/", Name: "notes.txt", Hash: storetest.FakeHash("d4"), Size: 6, MIMEType: "text/plain"})
 	require.NoError(t, err)
 	assert.Equal(t, "updated", outcome)
 	assert.Equal(t, node.ID, changed.ID)
 	snapshot.Reset()
 	require.NoError(t, restored.ExportMetadata(ctx, &snapshot))
-	after := restoreMetadata(t, snapshot.Bytes())
+	after := storetest.RestoreMetadata(t, snapshot.Bytes())
 	require.NoError(t, after.ValidateMetadata(ctx))
 	state = requirePushCursor(t, after, source)
-	assert.Equal(t, fakeHash("d4"), state.Hash, "push observations take precedence over the old watch cursor")
+	assert.Equal(t, storetest.FakeHash("d4"), state.Hash, "push observations take precedence over the old watch cursor")
 	assert.Equal(t, node.ID, state.NodeID)
 }
 
 func TestPushWatchTakeoverRefusesTrash(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
-	run := mustIngestRun(t, s, "watch", "laptop")
-	node, err := s.IngestFileExact(t.Context(), run, s.RootID(), "file.txt", fakeHash("a1"), 3, "text/plain", "file.txt", "")
+	s := storetest.New(t)
+	run := storetest.MustIngestRun(t, s, "watch", "laptop")
+	node, err := s.IngestFileExact(t.Context(), run, s.RootID(), "file.txt", storetest.FakeHash("a1"), 3, "text/plain", "file.txt", "")
 	require.NoError(t, err)
-	mustTrash(t, s, node.ID, node.Revision)
-	source := PushSource{Name: "laptop", Ref: "file.txt"}
+	storetest.MustTrash(t, s, node.ID, node.Revision)
+	source := photostore.PushSource{Name: "laptop", Ref: "file.txt"}
 	assert.True(t, requirePushCursor(t, s, source).Trashed)
-	_, _, err = s.AcceptPush(t.Context(), source, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "file.txt", Hash: fakeHash("b2"), Size: 4, MIMEType: "text/plain"})
-	require.ErrorIs(t, err, ErrPushSourceTrashed)
+	_, _, err = s.AcceptPush(t.Context(), source, store.PushContent{RunID: storetest.TestRunID(t), ParentPath: "/", Name: "file.txt", Hash: storetest.FakeHash("b2"), Size: 4, MIMEType: "text/plain"})
+	require.ErrorIs(t, err, corestore.ErrPushSourceTrashed)
 }
 
 func TestPushMappedTrashIsAnErrorAndNotAnUnknownSource(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
-	source := PushSource{Name: "laptop", Ref: "file.txt"}
-	node, _, err := s.AcceptPush(t.Context(), source, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "file.txt", Hash: fakeHash("a1"), Size: 3, MIMEType: "text/plain"})
+	s := storetest.New(t)
+	source := photostore.PushSource{Name: "laptop", Ref: "file.txt"}
+	node, _, err := s.AcceptPush(t.Context(), source, store.PushContent{RunID: storetest.TestRunID(t), ParentPath: "/", Name: "file.txt", Hash: storetest.FakeHash("a1"), Size: 3, MIMEType: "text/plain"})
 	require.NoError(t, err)
-	mustTrash(t, s, node.ID, node.Revision)
+	storetest.MustTrash(t, s, node.ID, node.Revision)
 	assert.True(t, requirePushCursor(t, s, source).Trashed)
-	_, _, err = s.AcceptPush(t.Context(), source, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "file.txt", Hash: fakeHash("b2"), Size: 4, MIMEType: "text/plain"})
-	require.ErrorIs(t, err, ErrPushSourceTrashed)
+	_, _, err = s.AcceptPush(t.Context(), source, store.PushContent{RunID: storetest.TestRunID(t), ParentPath: "/", Name: "file.txt", Hash: storetest.FakeHash("b2"), Size: 4, MIMEType: "text/plain"})
+	require.ErrorIs(t, err, corestore.ErrPushSourceTrashed)
 }
 
 func TestPushConcurrentRetriesResolveOneNode(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
-	source := PushSource{Name: "laptop", Ref: "file.txt"}
+	s := storetest.New(t)
+	source := photostore.PushSource{Name: "laptop", Ref: "file.txt"}
 	type result struct {
-		node Node
+		node corestore.Node
 		err  error
 	}
 	outcomes := make(chan result, 8)
-	runID := testRunID(t)
+	runID := storetest.TestRunID(t)
 	for range 8 {
 		go func() {
-			node, _, err := s.AcceptPush(t.Context(), source, PushContent{RunID: runID, ParentPath: "/", Name: "file.txt", Hash: fakeHash("a1"), Size: 3, MIMEType: "text/plain"})
+			node, _, err := s.AcceptPush(t.Context(), source, store.PushContent{RunID: runID, ParentPath: "/", Name: "file.txt", Hash: storetest.FakeHash("a1"), Size: 3, MIMEType: "text/plain"})
 			outcomes <- result{node: node, err: err}
 		}()
 	}
@@ -257,135 +261,122 @@ func TestPushConcurrentRetriesResolveOneNode(t *testing.T) {
 
 func TestPushCreatesDestinationWithNewNodeOnly(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
-	source := PushSource{Name: "laptop", Ref: "a/b/notes.txt"}
-	node, outcome, err := s.AcceptPush(ctx, source, PushContent{RunID: testRunID(t), ParentPath: "/archive/a/b", Name: "notes.txt", Hash: fakeHash("a1"), Size: 3, MIMEType: "text/plain"})
+	source := photostore.PushSource{Name: "laptop", Ref: "a/b/notes.txt"}
+	node, outcome, err := s.AcceptPush(ctx, source, store.PushContent{RunID: storetest.TestRunID(t), ParentPath: "/archive/a/b", Name: "notes.txt", Hash: storetest.FakeHash("a1"), Size: 3, MIMEType: "text/plain"})
 	require.NoError(t, err)
 	assert.Equal(t, "added", outcome)
-	resolved := mustNodeAt(t, s, "/archive/a/b/notes.txt")
+	resolved := storetest.MustNodeAt(t, s, "/archive/a/b/notes.txt")
 	assert.Equal(t, node.ID, resolved.ID)
 
-	moved := mustDir(t, s, s.RootID(), "moved")
-	node = mustMove(t, s, node.ID, moved.ID, "renamed.txt", node.Revision)
-	oldParent := mustNodeAt(t, s, "/archive/a/b")
-	mustTrash(t, s, oldParent.ID, oldParent.Revision)
-	changed, outcome, err := s.AcceptPush(ctx, source, PushContent{RunID: testRunID(t), ParentPath: "/archive/a/b", Name: "notes.txt", Hash: fakeHash("b2"), Size: 4, MIMEType: "text/plain"})
+	moved := storetest.MustDir(t, s, s.RootID(), "moved")
+	node = storetest.MustMove(t, s, node.ID, moved.ID, "renamed.txt", node.Revision)
+	oldParent := storetest.MustNodeAt(t, s, "/archive/a/b")
+	storetest.MustTrash(t, s, oldParent.ID, oldParent.Revision)
+	changed, outcome, err := s.AcceptPush(ctx, source, store.PushContent{RunID: storetest.TestRunID(t), ParentPath: "/archive/a/b", Name: "notes.txt", Hash: storetest.FakeHash("b2"), Size: 4, MIMEType: "text/plain"})
 	require.NoError(t, err, "an existing source ignores its stale destination")
 	assert.Equal(t, "updated", outcome)
 	assert.Equal(t, node.ID, changed.ID)
 	require.NotNil(t, changed.ParentID)
 	assert.Equal(t, moved.ID, *changed.ParentID)
 
-	_, _, err = s.AcceptPush(ctx, source, PushContent{RunID: testRunID(t), ParentPath: "relative", Name: "notes.txt", Hash: fakeHash("b2"), Size: 4, MIMEType: "text/plain"})
+	_, _, err = s.AcceptPush(ctx, source, store.PushContent{RunID: storetest.TestRunID(t), ParentPath: "relative", Name: "notes.txt", Hash: storetest.FakeHash("b2"), Size: 4, MIMEType: "text/plain"})
 	require.ErrorContains(t, err, "absolute virtual path")
 }
 
-func testRunID(t *testing.T) string {
+func findPushCursor(t *testing.T, s *store.Store, source photostore.PushSource) (store.PushCursor, bool) {
 	t.Helper()
-	id, err := newUUIDv4()
-	require.NoError(t, err)
-	return id
-}
-
-func findPushCursor(t *testing.T, s *Store, source PushSource) (PushCursor, bool) {
-	t.Helper()
-	cursors, err := s.PushCursors(t.Context(), source.Name, "", MaxPushCursorPage)
+	cursors, err := s.PushCursors(t.Context(), source.Name, "", store.MaxPushCursorPage)
 	require.NoError(t, err)
 	for _, cursor := range cursors {
 		if cursor.Ref == source.Ref {
 			return cursor, true
 		}
 	}
-	return PushCursor{}, false
+	return store.PushCursor{}, false
 }
 
-func requirePushCursor(t *testing.T, s *Store, source PushSource) PushCursor {
+func requirePushCursor(t *testing.T, s *store.Store, source photostore.PushSource) store.PushCursor {
 	t.Helper()
 	cursor, found := findPushCursor(t, s, source)
 	require.True(t, found, "no cursor for %s/%s", source.Name, source.Ref)
 	return cursor
 }
 
-func requireNodeByID(t *testing.T, s *Store, id int64) Node {
-	t.Helper()
-	node := mustNode(t, s, id)
-	return node
-}
-
 func TestPushIdenticalSourcesGetSeparateDocuments(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
-	run := mustIngestRun(t, s, "cli", "unrelated import")
-	template, err := s.IngestFileExact(ctx, run, s.RootID(), "template.txt", fakeHash("a1"), 3, "text/plain", "template.txt", "")
+	run := storetest.MustIngestRun(t, s, "cli", "unrelated import")
+	template, err := s.IngestFileExact(ctx, run, s.RootID(), "template.txt", storetest.FakeHash("a1"), 3, "text/plain", "template.txt", "")
 	require.NoError(t, err)
-	runID := testRunID(t)
-	first := PushSource{Name: "laptop", Ref: "a/contract.txt"}
-	firstNode, outcome, err := s.AcceptPush(ctx, first, PushContent{RunID: runID, ParentPath: "/laptop/a", Name: "contract.txt", Hash: fakeHash("a1"), Size: 3, MIMEType: "text/plain"})
+	runID := storetest.TestRunID(t)
+	first := photostore.PushSource{Name: "laptop", Ref: "a/contract.txt"}
+	firstNode, outcome, err := s.AcceptPush(ctx, first, store.PushContent{RunID: runID, ParentPath: "/laptop/a", Name: "contract.txt", Hash: storetest.FakeHash("a1"), Size: 3, MIMEType: "text/plain"})
 	require.NoError(t, err)
 	assert.Equal(t, "added", outcome)
-	second := PushSource{Name: "laptop", Ref: "b/contract.txt"}
-	secondNode, outcome, err := s.AcceptPush(ctx, second, PushContent{RunID: runID, ParentPath: "/laptop/b", Name: "contract.txt", Hash: fakeHash("a1"), Size: 3, MIMEType: "text/plain"})
+	second := photostore.PushSource{Name: "laptop", Ref: "b/contract.txt"}
+	secondNode, outcome, err := s.AcceptPush(ctx, second, store.PushContent{RunID: runID, ParentPath: "/laptop/b", Name: "contract.txt", Hash: storetest.FakeHash("a1"), Size: 3, MIMEType: "text/plain"})
 	require.NoError(t, err)
 	assert.Equal(t, "added", outcome)
 	assert.NotEqual(t, firstNode.ID, secondNode.ID)
 	assert.NotEqual(t, template.ID, firstNode.ID)
 
-	_, _, err = s.AcceptPush(ctx, first, PushContent{RunID: testRunID(t), ParentPath: "/laptop/a", Name: "contract.txt", Hash: fakeHash("b2"), Size: 4, MIMEType: "text/plain"})
+	_, _, err = s.AcceptPush(ctx, first, store.PushContent{RunID: storetest.TestRunID(t), ParentPath: "/laptop/a", Name: "contract.txt", Hash: storetest.FakeHash("b2"), Size: 4, MIMEType: "text/plain"})
 	require.NoError(t, err)
-	assert.Equal(t, fakeHash("a1"), requireNodeByID(t, s, secondNode.ID).BlobHash, "an edit to one source never versions another")
-	assert.Equal(t, template.CurrentVersionID, requireNodeByID(t, s, template.ID).CurrentVersionID)
+	assert.Equal(t, storetest.FakeHash("a1"), storetest.RequireNodeByID(t, s, secondNode.ID).BlobHash, "an edit to one source never versions another")
+	assert.Equal(t, template.CurrentVersionID, storetest.RequireNodeByID(t, s, template.ID).CurrentVersionID)
 	require.NoError(t, s.ValidateMetadata(ctx))
 }
 
 func TestPushRunGroupsOneScanIntoOneCollection(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
-	runID := testRunID(t)
+	runID := storetest.TestRunID(t)
 	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
-		source := PushSource{Name: "laptop", Ref: name}
-		_, _, err := s.AcceptPush(ctx, source, PushContent{RunID: runID, ParentPath: "/archive", Name: name, Hash: fakeHash(name[:1] + "1"), Size: 3, MIMEType: "text/plain"})
+		source := photostore.PushSource{Name: "laptop", Ref: name}
+		_, _, err := s.AcceptPush(ctx, source, store.PushContent{RunID: runID, ParentPath: "/archive", Name: name, Hash: storetest.FakeHash(name[:1] + "1"), Size: 3, MIMEType: "text/plain"})
 		require.NoError(t, err)
 	}
 	_, total, err := s.Collections(ctx, 100, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 1, total, "one scan is one collection")
 
-	source := PushSource{Name: "laptop", Ref: "a.txt"}
-	_, outcome, err := s.AcceptPush(ctx, source, PushContent{RunID: runID, ParentPath: "/archive", Name: "a.txt", Hash: fakeHash("a2"), Size: 4, MIMEType: "text/plain"})
+	source := photostore.PushSource{Name: "laptop", Ref: "a.txt"}
+	_, outcome, err := s.AcceptPush(ctx, source, store.PushContent{RunID: runID, ParentPath: "/archive", Name: "a.txt", Hash: storetest.FakeHash("a2"), Size: 4, MIMEType: "text/plain"})
 	require.NoError(t, err, "a second observation in one run gets its own ordered run")
 	assert.Equal(t, "updated", outcome)
 	require.NoError(t, s.ValidateMetadata(ctx))
-	snapshot := exportMetadata(t, s)
-	restored := restoreMetadata(t, snapshot)
+	snapshot := storetest.ExportMetadata(t, s)
+	restored := storetest.RestoreMetadata(t, snapshot)
 	require.NoError(t, restored.ValidateMetadata(ctx))
 
-	other := PushSource{Name: "desktop", Ref: "d.txt"}
-	_, _, err = s.AcceptPush(ctx, other, PushContent{RunID: runID, ParentPath: "/desktop", Name: "d.txt", Hash: fakeHash("d1"), Size: 3, MIMEType: "text/plain"})
-	require.ErrorIs(t, err, ErrExists, "a run belongs to one push name")
-	_, _, err = s.AcceptPush(ctx, other, PushContent{RunID: "not-a-uuid", ParentPath: "/desktop", Name: "d.txt", Hash: fakeHash("d1"), Size: 3, MIMEType: "text/plain"})
+	other := photostore.PushSource{Name: "desktop", Ref: "d.txt"}
+	_, _, err = s.AcceptPush(ctx, other, store.PushContent{RunID: runID, ParentPath: "/desktop", Name: "d.txt", Hash: storetest.FakeHash("d1"), Size: 3, MIMEType: "text/plain"})
+	require.ErrorIs(t, err, corestore.ErrExists, "a run belongs to one push name")
+	_, _, err = s.AcceptPush(ctx, other, store.PushContent{RunID: "not-a-uuid", ParentPath: "/desktop", Name: "d.txt", Hash: storetest.FakeHash("d1"), Size: 3, MIMEType: "text/plain"})
 	require.ErrorContains(t, err, "push run ID")
 }
 
 func TestPushCursorsPageInReferenceOrderAndIncludeAdoptedWatchCursors(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
-	run := mustIngestRun(t, s, "watch", "laptop")
-	watched, err := s.IngestFileExact(ctx, run, s.RootID(), "b.txt", fakeHash("b1"), 3, "text/plain", "b.txt", "")
+	run := storetest.MustIngestRun(t, s, "watch", "laptop")
+	watched, err := s.IngestFileExact(ctx, run, s.RootID(), "b.txt", storetest.FakeHash("b1"), 3, "text/plain", "b.txt", "")
 	require.NoError(t, err)
-	_, err = s.IngestFileExact(ctx, run, s.RootID(), "c.txt", fakeHash("c1"), 3, "text/plain", "c.txt", "")
+	_, err = s.IngestFileExact(ctx, run, s.RootID(), "c.txt", storetest.FakeHash("c1"), 3, "text/plain", "c.txt", "")
 	require.NoError(t, err)
-	runID := testRunID(t)
+	runID := storetest.TestRunID(t)
 	for _, name := range []string{"a.txt", "d.txt"} {
-		_, _, err := s.AcceptPush(ctx, PushSource{Name: "laptop", Ref: name}, PushContent{RunID: runID, ParentPath: "/archive", Name: name, Hash: fakeHash(name[:1] + "1"), Size: 3, MIMEType: "text/plain"})
+		_, _, err := s.AcceptPush(ctx, photostore.PushSource{Name: "laptop", Ref: name}, store.PushContent{RunID: runID, ParentPath: "/archive", Name: name, Hash: storetest.FakeHash(name[:1] + "1"), Size: 3, MIMEType: "text/plain"})
 		require.NoError(t, err)
 	}
-	_, _, err = s.AcceptPush(ctx, PushSource{Name: "laptop", Ref: "c.txt"}, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "c.txt", Hash: fakeHash("c2"), Size: 4, MIMEType: "text/plain"})
+	_, _, err = s.AcceptPush(ctx, photostore.PushSource{Name: "laptop", Ref: "c.txt"}, store.PushContent{RunID: storetest.TestRunID(t), ParentPath: "/", Name: "c.txt", Hash: storetest.FakeHash("c2"), Size: 4, MIMEType: "text/plain"})
 	require.NoError(t, err)
-	mustTrash(t, s, watched.ID, watched.Revision)
+	storetest.MustTrash(t, s, watched.ID, watched.Revision)
 
 	var refs, hashes []string
 	var trashed []bool
@@ -402,10 +393,10 @@ func TestPushCursorsPageInReferenceOrderAndIncludeAdoptedWatchCursors(t *testing
 		after = page[len(page)-1].Ref
 	}
 	assert.Equal(t, []string{"a.txt", "b.txt", "c.txt", "d.txt"}, refs)
-	assert.Equal(t, []string{fakeHash("a1"), fakeHash("b1"), fakeHash("c2"), fakeHash("d1")}, hashes,
+	assert.Equal(t, []string{storetest.FakeHash("a1"), storetest.FakeHash("b1"), storetest.FakeHash("c2"), storetest.FakeHash("d1")}, hashes,
 		"a push observation takes precedence over the watch cursor it adopted")
 	assert.Equal(t, []bool{false, true, false, false}, trashed)
-	_, err = s.PushCursors(ctx, "laptop", "", MaxPushCursorPage+1)
+	_, err = s.PushCursors(ctx, "laptop", "", store.MaxPushCursorPage+1)
 	require.Error(t, err)
 	empty, err := s.PushCursors(ctx, "nobody", "", 10)
 	require.NoError(t, err)
@@ -414,21 +405,21 @@ func TestPushCursorsPageInReferenceOrderAndIncludeAdoptedWatchCursors(t *testing
 
 func TestPushAuditReplaysASharedRunAndAnUpdate(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
-	seedInitialAuditAuthority(t, s, s.RootID())
+	s := storetest.New(t)
+	storetest.SeedInitialAuditAuthority(t, s, s.RootID())
 	ctx := t.Context()
-	runID := testRunID(t)
+	runID := storetest.TestRunID(t)
 	for name, seed := range map[string]string{"first.txt": "a1", "second.txt": "b1"} {
-		_, _, err := s.AcceptPush(ctx, PushSource{Name: "laptop", Ref: name}, PushContent{RunID: runID, ParentPath: "/archive", Name: name, Hash: fakeHash(seed), Size: 3, MIMEType: "text/plain"})
+		_, _, err := s.AcceptPush(ctx, photostore.PushSource{Name: "laptop", Ref: name}, store.PushContent{RunID: runID, ParentPath: "/archive", Name: name, Hash: storetest.FakeHash(seed), Size: 3, MIMEType: "text/plain"})
 		require.NoError(t, err)
 	}
-	source := PushSource{Name: "laptop", Ref: "second.txt"}
-	_, outcome, err := s.AcceptPush(ctx, source, PushContent{RunID: testRunID(t), ParentPath: "/archive", Name: "second.txt", Hash: fakeHash("b2"), Size: 4, MIMEType: "text/plain"})
+	source := photostore.PushSource{Name: "laptop", Ref: "second.txt"}
+	_, outcome, err := s.AcceptPush(ctx, source, store.PushContent{RunID: storetest.TestRunID(t), ParentPath: "/archive", Name: "second.txt", Hash: storetest.FakeHash("b2"), Size: 4, MIMEType: "text/plain"})
 	require.NoError(t, err)
 	assert.Equal(t, "updated", outcome)
 	require.NoError(t, s.ValidateMetadata(ctx))
-	snapshot := exportMetadata(t, s)
-	restored := restoreMetadata(t, snapshot)
+	snapshot := storetest.ExportMetadata(t, s)
+	restored := storetest.RestoreMetadata(t, snapshot)
 	require.NoError(t, restored.ValidateMetadata(ctx))
-	assert.Equal(t, fakeHash("b2"), requirePushCursor(t, restored, source).Hash)
+	assert.Equal(t, storetest.FakeHash("b2"), requirePushCursor(t, restored, source).Hash)
 }

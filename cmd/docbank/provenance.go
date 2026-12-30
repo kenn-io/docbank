@@ -6,13 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 var (
@@ -28,9 +28,9 @@ var provenanceCmd = &cobra.Command{
 	Short:   "Show where a document came from",
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if provenanceLimit < 1 || provenanceLimit > store.MaxProvenancePageSize {
+		if provenanceLimit < 1 || provenanceLimit > corestore.MaxProvenancePageSize {
 			return usageError(fmt.Errorf(
-				"--limit must be between 1 and %d", store.MaxProvenancePageSize,
+				"--limit must be between 1 and %d", corestore.MaxProvenancePageSize,
 			))
 		}
 		if provenanceOffset < 0 {
@@ -68,53 +68,56 @@ func writeProvenanceJSON(cmd *cobra.Command, page api.ProvenancePage) error {
 }
 
 func writeProvenance(cmd *cobra.Command, page api.ProvenancePage) error {
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintf(w, "Node:\t%s\n", formatNodeSelector(page.Node.ID))
+	rows := [][]string{{"Node:", formatNodeSelector(page.Node.ID)}}
 	if page.Node.Path == "" {
-		_, _ = fmt.Fprintln(w, "State:\ttrashed")
+		rows = append(rows, []string{"State:", "trashed"})
 	} else {
-		_, _ = fmt.Fprintf(w, "Path:\t%s\n", strconv.Quote(page.Node.Path))
+		rows = append(rows, []string{"Path:", strconv.Quote(page.Node.Path)})
 	}
 	if page.Total == 0 {
-		_, _ = fmt.Fprintln(w, "Provenance:\tnone recorded")
+		rows = append(rows, []string{"Provenance:", "none recorded"})
 	} else if len(page.Items) == 0 {
-		_, _ = fmt.Fprintf(w, "Provenance:\tno facts at offset %d (%d total)\n",
-			page.Offset, page.Total)
+		rows = append(rows, []string{"Provenance:", fmt.Sprintf("no facts at offset %d (%d total)", page.Offset, page.Total)})
 	} else {
 		for i, fact := range page.Items {
 			if i > 0 {
-				_, _ = fmt.Fprintln(w)
+				rows = append(rows, nil)
 			}
 			state := "superseded"
 			if fact.Active {
 				state = "active"
 			}
-			_, _ = fmt.Fprintf(w, "Provenance:\t%s\n", fact.Identity)
-			_, _ = fmt.Fprintf(w, "Status:\t%s\n", state)
-			_, _ = fmt.Fprintf(w, "Ingest:\t%s at %s\n", fact.IngestID, fact.IngestStartedAt)
+			rows = append(rows,
+				[]string{"Provenance:", fact.Identity},
+				[]string{"Status:", state},
+				[]string{"Ingest:", fmt.Sprintf("%s at %s", fact.IngestID, fact.IngestStartedAt)},
+			)
 			if fact.URLFetch == nil {
-				_, _ = fmt.Fprintf(w, "Source:\t%s / %s\n",
-					strconv.Quote(fact.SourceKind), strconv.Quote(fact.SourceDescription))
+				rows = append(rows, []string{"Source:", fmt.Sprintf("%s / %s", strconv.Quote(fact.SourceKind), strconv.Quote(fact.SourceDescription))})
 			}
-			_, _ = fmt.Fprintf(w, "Original path:\t%s\n", strconv.Quote(fact.OriginalPath))
+			rows = append(rows, []string{"Original path:", strconv.Quote(fact.OriginalPath)})
 			if f := fact.URLFetch; f != nil {
-				_, _ = fmt.Fprintf(w, "Requested URL:\t%s\nFinal URL:\t%s\nFetch time:\t%s\n", strconv.Quote(f.RequestedURL), strconv.Quote(f.FinalURL), strconv.Quote(f.FetchedAt))
+				rows = append(rows,
+					[]string{"Requested URL:", strconv.Quote(f.RequestedURL)},
+					[]string{"Final URL:", strconv.Quote(f.FinalURL)},
+					[]string{"Fetch time:", strconv.Quote(f.FetchedAt)},
+				)
 				if len(f.ETag) > 0 {
-					_, _ = fmt.Fprintf(w, "ETag:\t%s\n", strconv.Quote(string(f.ETag)))
+					rows = append(rows, []string{"ETag:", strconv.Quote(string(f.ETag))})
 				}
 				if len(f.LastModified) > 0 {
-					_, _ = fmt.Fprintf(w, "Last-Modified:\t%s\n", strconv.Quote(string(f.LastModified)))
+					rows = append(rows, []string{"Last-Modified:", strconv.Quote(string(f.LastModified))})
 				}
 			}
 			if fact.OriginalMTime != nil {
-				_, _ = fmt.Fprintf(w, "Original modified:\t%s\n", *fact.OriginalMTime)
+				rows = append(rows, []string{"Original modified:", *fact.OriginalMTime})
 			}
 			if fact.Supersedes != nil {
-				_, _ = fmt.Fprintf(w, "Supersedes:\t%s\n", *fact.Supersedes)
+				rows = append(rows, []string{"Supersedes:", *fact.Supersedes})
 			}
 		}
 	}
-	if err := w.Flush(); err != nil {
+	if err := termtext.WriteTable(cmd.OutOrStdout(), rows); err != nil {
 		return fmt.Errorf("writing provenance: %w", err)
 	}
 	if page.Offset+len(page.Items) < page.Total {

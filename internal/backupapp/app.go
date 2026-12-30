@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/kit/backup"
 	"go.kenn.io/kit/packstore"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -43,16 +44,16 @@ type rowQuerier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-var authorizedContentRowsQuery = store.BackupBlobAuthorityCTE() + `
+var authorizedContentRowsQuery = corestore.BackupBlobAuthorityCTE() + `
 SELECT b.hash,b.size FROM blobs b
 JOIN backup_authorized_blobs a ON a.hash=b.hash
 ORDER BY b.hash`
 
-var authorizedContentStatsQuery = store.BackupBlobAuthorityCTE() + `
+var authorizedContentStatsQuery = corestore.BackupBlobAuthorityCTE() + `
 SELECT COUNT(*),COALESCE(SUM(b.size),0) FROM blobs b
 JOIN backup_authorized_blobs a ON a.hash=b.hash`
 
-var authorizedExtractedTextStatsQuery = store.BackupBlobAuthorityCTE() + `
+var authorizedExtractedTextStatsQuery = corestore.BackupBlobAuthorityCTE() + `
 SELECT COUNT(*) FROM extracted_text e
 JOIN backup_authorized_blobs a ON a.hash=e.blob_hash`
 

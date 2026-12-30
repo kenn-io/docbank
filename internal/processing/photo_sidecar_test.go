@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
@@ -129,23 +131,23 @@ func photoSidecarExtractionCases() []photoSidecarExtractionCase {
 	}
 }
 
-func photoSidecarFixture(t *testing.T, packet []byte) (*store.Store, *blob.Store, store.Node) {
+func photoSidecarFixture(t *testing.T, packet []byte) (*store.Store, *blob.Store, corestore.Node) {
 	t.Helper()
 	ctx := t.Context()
 	e := newXMPStore(t)
 	catalog, blobs := e.catalog, e.blobs
-	create := func(name string, data []byte, mime string) store.Node {
+	create := func(name string, data []byte, mime string) corestore.Node {
 		receipt := mustWriteBlob(t, blobs, bytes.NewReader(data))
 		encoding, err := receipt.EncodingName()
 		require.NoError(t, err)
-		node := mustFile(t, catalog, catalog.RootID(), name, receipt.Hash, receipt.Size, mime, store.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize, PackEligible: receipt.PackEligible, Created: receipt.Created})
+		node := mustFile(t, catalog, catalog.RootID(), name, receipt.Hash, receipt.Size, mime, corestore.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize, PackEligible: receipt.PackEligible, Created: receipt.Created})
 		return node
 	}
 	photo := create("photo.jpg", []byte("synthetic photo"), "image/jpeg")
 	sidecar := create("photo.xmp", packet, "application/rdf+xml")
 	asset := mustAssetOf(t, catalog, photo.ID)
 	targetID := asset.Files[0].ID
-	_, err := catalog.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecar.ID, store.PhotoRoleSidecar, &targetID)
+	_, err := catalog.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecar.ID, photostore.PhotoRoleSidecar, &targetID)
 	require.NoError(t, err)
 	return catalog, blobs, sidecar
 }

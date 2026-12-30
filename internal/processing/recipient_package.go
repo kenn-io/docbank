@@ -15,7 +15,7 @@ import (
 
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/loadfile"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 const (
@@ -91,8 +91,8 @@ func ValidateRecipientDocuments(documents []RecipientPackageDocument) error {
 			}
 		}
 		for _, label := range d.Labels {
-			if len(label) > store.MaxPackageLabelBytes {
-				return fmt.Errorf("%w: allocation %s label exceeds the recipient's %d-byte limit", ErrRecipientPackageInvalid, d.AllocationID, store.MaxPackageLabelBytes)
+			if len(label) > productionstore.MaxPackageLabelBytes {
+				return fmt.Errorf("%w: allocation %s label exceeds the recipient's %d-byte limit", ErrRecipientPackageInvalid, d.AllocationID, productionstore.MaxPackageLabelBytes)
 			}
 			if len(label) == 0 || !utf8.ValidString(label) || strings.ContainsAny(label, ",\r\n") || labels[label] {
 				return fmt.Errorf("%w: allocation %s label %q cannot be preserved in OPT", ErrRecipientPackageInvalid, d.AllocationID, label)

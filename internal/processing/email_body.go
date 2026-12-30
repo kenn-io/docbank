@@ -12,7 +12,10 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/kit/htmltext"
 )
 
@@ -166,19 +169,19 @@ type emailRenditionCatalog struct {
 	attachmentID, partPath, recipe string
 }
 
-func (c emailRenditionCatalog) StageRenditionBuild(ctx context.Context, record store.RenditionBuildRecord) error {
+func (c emailRenditionCatalog) StageRenditionBuild(ctx context.Context, record processingstore.RenditionBuildRecord) error {
 	return c.StageEmailBodyBuild(ctx, record)
 }
 
-func (c emailRenditionCatalog) PublishRendition(ctx context.Context, attachment store.RenditionAttachmentRecord, head store.RenditionHeadRecord) (store.LexicalGeneration, error) {
+func (c emailRenditionCatalog) PublishRendition(ctx context.Context, attachment processingstore.RenditionAttachmentRecord, head corestore.RenditionHeadRecord) (processingstore.LexicalGeneration, error) {
 	return c.PublishEmailBody(ctx,
-		store.EmailBodyPublication{EmailAttachmentID: c.attachmentID,
+		peoplestore.EmailBodyPublication{EmailAttachmentID: c.attachmentID,
 			PartPath:              c.partPath,
 			BodyRecipeFingerprint: c.recipe,
 			RenditionAttachment:   attachment,
 			RenditionHead:         head})
 }
-func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlobs, view store.EmailMetadataView) error {
+func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlobs, view photostore.EmailMetadataView) error {
 	recipe, err := EmailBodyRecipeFingerprint(view.Evidence.Recipe)
 	if err != nil {
 		return err
@@ -244,7 +247,7 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 	if _, err = catalog.MigrateLegacyPlainText(ctx); err != nil {
 		return err
 	}
-	path, _, _ := store.EmailBodyAuthority(view.Evidence)
+	path, _, _ := photostore.EmailBodyAuthority(view.Evidence)
 	adapter := emailRenditionCatalog{emailCatalog: catalog, attachmentID: view.Attachment.ID, partPath: path, recipe: recipe}
 	publisher, err := NewArtifactPublisher(adapter, blobs)
 	if err != nil {
@@ -371,7 +374,7 @@ func readEmailBodyText(ctx context.Context, blobs emailBlobs, selected document.
 	return emailBodyText(ctx, selected.Kind, body)
 }
 
-func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailMetadataView, header, text string) (StagedRendition, error) {
+func stageEmailBody(ctx context.Context, catalog emailCatalog, view photostore.EmailMetadataView, header, text string) (StagedRendition, error) {
 	profile, err := document.EmailBodyProfileV1(view.Evidence.Recipe)
 	if err != nil {
 		return StagedRendition{}, err
@@ -418,7 +421,7 @@ func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailM
 	if err != nil {
 		return StagedRendition{}, err
 	}
-	partPath, bodySHA256, bodySize := store.EmailBodyAuthority(view.Evidence)
+	partPath, bodySHA256, bodySize := photostore.EmailBodyAuthority(view.Evidence)
 	receipt := document.EmailBodyReceiptV1{ContractVersion: document.EmailBodyReceiptContractV1,
 		SourceSHA256:          view.Version.BlobHash,
 		SourceSize:            view.Version.Size,
@@ -448,7 +451,7 @@ func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailM
 		return StagedRendition{}, err
 	}
 	policy := jsontext.Value(`{"roles":[{"max_count":1,"min_count":1,"role":"normalized_evidence"},{"max_count":1,"min_count":1,"role":"sanitized_markdown"}],"version":1}`)
-	build := store.RenditionBuildRecord{ID: buildID,
+	build := processingstore.RenditionBuildRecord{ID: buildID,
 		VaultID:                           catalog.VaultID(),
 		SourceSHA256:                      view.Version.BlobHash,
 		RenditionRequestFingerprint:       fp.RenditionRequest,
@@ -462,7 +465,7 @@ func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailM
 		RenditionChecksum:                 rendition.Checksum,
 		MarkdownChecksum:                  rendition.MarkdownChecksum,
 		Completeness:                      rendition.Completeness,
-		CompletedAt:                       store.Now().UTC().Format(emailObservationTimeLayout),
+		CompletedAt:                       corestore.Now().UTC().Format(emailObservationTimeLayout),
 		DeclaredArtifactCount:             2}
 	var payloads []StagedArtifact
 	for _, a := range []struct {
@@ -472,20 +475,20 @@ func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailM
 		checksum := renditionBytesSHA256(a.data)
 		id := renditionArtifactID(buildID, a.role, 0, checksum)
 		build.Artifacts = append(build.Artifacts,
-			store.RenditionArtifactRecord{ID: id,
+			processingstore.RenditionArtifactRecord{ID: id,
 				Role:     a.role,
 				BlobHash: checksum,
 				Checksum: checksum,
 				Size:     int64(len(a.data)),
-				State:    store.RenditionArtifactVerified})
+				State:    processingstore.RenditionArtifactVerified})
 		payloads = append(payloads, StagedArtifact{ID: id, Payload: bytes.NewReader(a.data)})
 	}
 	for _, u := range rendition.Units {
-		build.Units = append(build.Units, store.RenditionUnitRecord{ID: u.ID, EvidenceUnitID: u.EvidenceUnitID, Order: u.Order, Checksum: u.Checksum, HeadingPath: u.HeadingPath, Locator: u.Locator})
+		build.Units = append(build.Units, processingstore.RenditionUnitRecord{ID: u.ID, EvidenceUnitID: u.EvidenceUnitID, Order: u.Order, Checksum: u.Checksum, HeadingPath: u.HeadingPath, Locator: u.Locator})
 	}
 	for _, s := range rendition.LexicalSegments {
 		build.LexicalSegments = append(build.LexicalSegments,
-			store.RenditionLexicalSegmentRecord{ID: s.ID,
+			processingstore.RenditionLexicalSegmentRecord{ID: s.ID,
 				UnitID:    s.UnitID,
 				Order:     s.Order,
 				CharStart: s.CharStart,
@@ -499,10 +502,10 @@ func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailM
 	stored, err := catalog.RenditionBuild(ctx, buildID)
 	if err == nil {
 		build.CompletedAt = stored.CompletedAt
-	} else if !errors.Is(err, store.ErrNotFound) {
+	} else if !errors.Is(err, corestore.ErrNotFound) {
 		return StagedRendition{}, err
 	}
-	record := store.ProcessingProfileRecord{Fingerprint: fp.Profile,
+	record := processingstore.ProcessingProfileRecord{Fingerprint: fp.Profile,
 		CanonicalProfile:               canonical,
 		RenditionRequestFingerprint:    fp.RenditionRequest,
 		EvidenceLexicalFingerprint:     fp.EvidenceLexical,
@@ -511,17 +514,17 @@ func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailM
 		ConsentFingerprint:             profile.RetentionDisclosure.ConsentFingerprint,
 		RenditionDisclosureFingerprint: profile.Rendition.DisclosureFingerprint,
 		TrustBoundary:                  profile.RetentionDisclosure.TrustBoundary}
-	attachment := store.RenditionAttachmentRecord{ID: store.RenditionAttachmentID(buildID, view.Version.ID, fp.Profile),
+	attachment := processingstore.RenditionAttachmentRecord{ID: processingstore.RenditionAttachmentID(buildID, view.Version.ID, fp.Profile),
 		VaultID:          catalog.VaultID(),
 		ContentVersionID: view.Version.ID,
 		BuildID:          buildID,
 		Profile:          record,
-		AttachedAt:       store.Now().UTC().Format(emailObservationTimeLayout)}
+		AttachedAt:       corestore.Now().UTC().Format(emailObservationTimeLayout)}
 	return StagedRendition{Rendition: rendition,
 			RenditionPolicy: rp,
 			Build:           build,
 			Attachment:      attachment,
-			Head: store.RenditionHeadRecord{ContentVersionID: attachment.ContentVersionID,
+			Head: corestore.RenditionHeadRecord{ContentVersionID: attachment.ContentVersionID,
 				ProcessingProfileFingerprint: fp.Profile,
 				AttachmentID:                 attachment.ID,
 				PublishedAt:                  attachment.AttachedAt},

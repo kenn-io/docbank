@@ -13,8 +13,10 @@ import (
 
 	"go.kenn.io/kit/packstore"
 
+	"go.kenn.io/docbank/internal/auditstore"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
@@ -406,7 +408,7 @@ func applyRestorePlacement(
 				if err != nil {
 					return
 				}
-				var info store.BlobInfo
+				var info auditstore.BlobInfo
 				info, err = metadata.BlobInfo(ctx, hashText)
 				if err != nil {
 					return
@@ -560,7 +562,7 @@ func moveRestoredBlob(
 func claimRestoreBackend(
 	ctx context.Context,
 	vaultID string,
-	candidate store.BlobStore,
+	candidate corestore.BlobStore,
 	binding config.StoreBindingConfig,
 	takeover bool,
 	claimedNamespaces map[packstore.Ownership]string,

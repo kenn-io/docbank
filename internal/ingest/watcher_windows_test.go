@@ -16,7 +16,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"go.kenn.io/docbank/internal/config"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func TestOpenWatchLeafRetriesDirectoryReplacement(t *testing.T) {
@@ -102,7 +102,7 @@ func TestWatcherRetriesExclusivelyOpenedFile(t *testing.T) {
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0))
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(time.Second)))
 	_, err = ing.Store.NodeByPath(t.Context(), "/inbox/document.txt")
-	require.ErrorIs(t, err, store.ErrNotFound,
+	require.ErrorIs(t, err, corestore.ErrNotFound,
 		"an exclusively held file must remain unprocessed instead of stopping the watcher")
 	assert.Empty(t, watcher.observations,
 		"a failed locked-file read must restart the settle window")

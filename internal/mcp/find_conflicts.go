@@ -11,7 +11,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 var findConflictsTool = toolDefinition{
@@ -127,7 +127,7 @@ func sourceText(ctx context.Context, c *daemonconn.Connection, hit api.DocumentS
 			return string(body)
 		}
 	}
-	if !store.SupportsTextExtractionMIME(summary.MediaType) {
+	if !processingstore.SupportsTextExtractionMIME(summary.MediaType) {
 		return ""
 	}
 	stream, err := c.VersionContent(ctx, hit.ContentVersionID)

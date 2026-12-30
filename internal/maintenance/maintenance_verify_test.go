@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -66,7 +67,7 @@ func TestVerifyReportsDamagedRedundantLocation(t *testing.T) {
 	require.NoError(t, err)
 	file := mustFile(t, metadata, metadata.RootID(), "document.txt",
 		written.Hash, written.Size,
-		store.BlobPhysical{
+		corestore.BlobPhysical{
 			Encoding: encoding, StoredBytes: written.StoredSize,
 			PackEligible: written.PackEligible, Created: written.Created,
 		},

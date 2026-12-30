@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/backup"
@@ -39,7 +40,7 @@ func TestPackageSuppliedTextSearchSurvivesBackupRestore(t *testing.T) {
 		target := filepath.Join(t.TempDir(), "restored")
 		_, err = backupapp.Restore(t.Context(), repository, "package-supplied-text", backup.RestoreOptions{TargetDir: target, Jobs: 1})
 		require.NoError(t, err)
-		restored, err := store.OpenForRestore(t.Context(), filepath.Join(target, "docbank.db"), store.DefaultSQLiteDriver())
+		restored, err := store.OpenForRestore(t.Context(), filepath.Join(target, "docbank.db"), corestore.DefaultSQLiteDriver())
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, restored.Close()) })
 		hits, _, err := restored.SearchPage(t.Context(), "quenchwood", 10)
@@ -49,14 +50,14 @@ func TestPackageSuppliedTextSearchSurvivesBackupRestore(t *testing.T) {
 	})
 }
 
-func createPackageTestFile(t *testing.T, catalog *store.Store, blobs *blob.Store, name, mediaType string, content []byte) store.ContentVersion {
+func createPackageTestFile(t *testing.T, catalog *store.Store, blobs *blob.Store, name, mediaType string, content []byte) corestore.ContentVersion {
 	t.Helper()
 	receipt, err := blobs.WriteDetailedContext(t.Context(), bytes.NewReader(content))
 	require.NoError(t, err)
 	encoding, err := receipt.EncodingName()
 	require.NoError(t, err)
 	node, err := catalog.CreateFileWithReceipt(t.Context(), catalog.RootID(), name,
-		receipt.Hash, receipt.Size, mediaType, store.BlobPhysical{
+		receipt.Hash, receipt.Size, mediaType, corestore.BlobPhysical{
 			Encoding: encoding, StoredBytes: receipt.StoredSize, PackEligible: receipt.PackEligible,
 			MD5: receipt.MD5, Created: receipt.Created,
 		})

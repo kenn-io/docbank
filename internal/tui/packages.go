@@ -63,6 +63,9 @@ func (m Model) updatePackageLabelInput(msg tea.KeyPressMsg) (tea.Model, tea.Cmd)
 		m.quitting = true
 		return m, tea.Quit
 	case keyEscape:
+		if m.clearSearchText() {
+			return m, nil
+		}
 		m.restorePackageLabelInput()
 		return m, nil
 	case keyEnter:
@@ -379,6 +382,13 @@ func (m Model) renderPackagesFooter() string {
 	}
 	if m.packageHasNextPage() {
 		hints = append(hints, hint{text: "n next page", priority: 95})
+	}
+	if m.packageLabelSearching {
+		hints = []hint{
+			{text: "enter look up", priority: 100},
+			{text: m.searchEscapeHint(), priority: 90},
+			{text: "ctrl+c quit", priority: 50},
+		}
 	}
 	position := ""
 	if m.packageLabel != "" {

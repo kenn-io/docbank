@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
@@ -42,7 +43,7 @@ func TestMCPOriginalContentTransfersOnlyWindow(t *testing.T) {
 			} else {
 				require.Equal(t, "raw", encoding)
 			}
-			selected, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "window.bin", receipt.Hash, receipt.Size, "text/plain", store.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize, PackEligible: receipt.PackEligible, Created: receipt.Created, MD5: receipt.MD5})
+			selected, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "window.bin", receipt.Hash, receipt.Size, "text/plain", corestore.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize, PackEligible: receipt.PackEligible, Created: receipt.Created, MD5: receipt.MD5})
 			require.NoError(t, err)
 			if storage == "packed" {
 				result, err := f.blobs.Maintainer().Pack(t.Context(), packstore.PackOptions{})

@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/kit/atomicfile"
 
+	"go.kenn.io/docbank/internal/corestore"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -40,30 +41,30 @@ var schemaTemplate struct {
 	built  *builtSchema
 }
 
-// defaultSchemaTemplate returns the template for the current schemaSQL. A
+// defaultSchemaTemplate returns the template for the current SchemaSQL. A
 // failed build is not kept, so the next open tries again.
 func defaultSchemaTemplate(ctx context.Context, scratchDir string) (*builtSchema, error) {
 	schemaTemplate.mu.Lock()
 	defer schemaTemplate.mu.Unlock()
-	if schemaTemplate.built == nil || schemaTemplate.schema != schemaSQL {
-		built, err := buildCurrentSchema(ctx, DefaultSQLiteDriver(), scratchDir, true)
+	if schemaTemplate.built == nil || schemaTemplate.schema != SchemaSQL {
+		built, err := buildCurrentSchema(ctx, corestore.DefaultSQLiteDriver(), scratchDir, true)
 		if err != nil {
 			return nil, err
 		}
-		schemaTemplate.schema, schemaTemplate.built = schemaSQL, &built
+		schemaTemplate.schema, schemaTemplate.built = SchemaSQL, &built
 	}
 	return schemaTemplate.built, nil
 }
 
-// createFromSchemaTemplate writes the schema template to path when no file
+// CreateFromSchemaTemplate writes the schema template to path when no file
 // exists there, so bootstrap finds every schema object in place. Another
 // opener that creates path first wins, and this open uses its database.
 //
 // The template only saves time. When it cannot be built or written, SQLite
 // creates the database and bootstrap applies the schema in its transaction,
 // which reports a schema error and rolls back what it applied.
-func createFromSchemaTemplate(ctx context.Context, path string, driver docsqlite.Driver) {
-	if driver != DefaultSQLiteDriver() {
+func CreateFromSchemaTemplate(ctx context.Context, path string, driver docsqlite.Driver) {
+	if driver != corestore.DefaultSQLiteDriver() {
 		return
 	}
 	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {

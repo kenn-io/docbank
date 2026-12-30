@@ -5,19 +5,8 @@ import (
 	"fmt"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
 )
-
-// Audit history cannot yet record or replay document validity declarations.
-func requireNoValidityDeclarations(ctx context.Context, q metadataQuerier) error {
-	var present bool
-	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM node_supersessions) OR EXISTS(SELECT 1 FROM node_effective_windows)`).Scan(&present); err != nil {
-		return fmt.Errorf("checking document validity declarations: %w", err)
-	}
-	if present {
-		return fmt.Errorf("document validity declarations cannot coexist with audit authority: %w", ErrAuditMutationUnsupported)
-	}
-	return nil
-}
 
 type metadataSupersession struct {
 	Type          string `json:"type"`
@@ -33,16 +22,16 @@ type metadataEffectiveWindow struct {
 	To     *string `json:"effective_to" db:"effective_to"`
 }
 
-var supersessionMetadata = newMetadataTable(metadataTable[metadataSupersession]{record: metadataSupersession{Type: "node_supersession"}, table: "node_supersessions", suffix: "ORDER BY predecessor_node_id, successor_node_id", validate: func(v metadataSupersession) error {
+var supersessionMetadata = corestore.NewMetadataTable(corestore.MetadataTable[metadataSupersession]{Record: metadataSupersession{Type: "node_supersession"}, Table: "node_supersessions", Suffix: "ORDER BY predecessor_node_id, successor_node_id", Validate: func(v metadataSupersession) error {
 	if v.SuccessorID <= 0 || v.PredecessorID <= 0 {
 		return ErrInvalidSupersession
 	}
 	if err := validSupersessionNote(v.Note); err != nil {
 		return err
 	}
-	return validateMetadataTime("supersession recorded_at", v.RecordedAt)
+	return corestore.CheckMetadataTime("supersession recorded_at", v.RecordedAt)
 }})
-var effectiveWindowMetadata = newMetadataTable(metadataTable[metadataEffectiveWindow]{record: metadataEffectiveWindow{Type: "node_effective_window"}, table: "node_effective_windows", suffix: "ORDER BY node_id", validate: func(v metadataEffectiveWindow) error {
+var effectiveWindowMetadata = corestore.NewMetadataTable(corestore.MetadataTable[metadataEffectiveWindow]{Record: metadataEffectiveWindow{Type: "node_effective_window"}, Table: "node_effective_windows", Suffix: "ORDER BY node_id", Validate: func(v metadataEffectiveWindow) error {
 	if v.NodeID <= 0 {
 		return ErrInvalidSupersession
 	}
@@ -65,9 +54,9 @@ var effectiveWindowMetadata = newMetadataTable(metadataTable[metadataEffectiveWi
 	return document.ValidateEffectiveWindow(w)
 }})
 
-func validateSupersessionMetadata(ctx context.Context, q metadataQuerier) error {
-	for _, codec := range []metadataRecordCodec{supersessionMetadata, effectiveWindowMetadata} {
-		if err := codec.validateRows(ctx, q); err != nil {
+func validateSupersessionMetadata(ctx context.Context, q corestore.MetadataQuerier) error {
+	for _, codec := range []corestore.MetadataRecordCodec{supersessionMetadata, effectiveWindowMetadata} {
+		if err := codec.ValidateRows(ctx, q); err != nil {
 			return err
 		}
 	}

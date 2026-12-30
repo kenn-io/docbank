@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/backup"
@@ -33,7 +34,7 @@ func TestEmailPDFRetainedReceiptReuseAndPhysicalBackup(t *testing.T) {
 					destination := filepath.Join(t.TempDir(), "restored")
 					_, err = backupapp.Restore(t.Context(), repository, "email-pdf", backup.RestoreOptions{TargetDir: destination, Jobs: 2})
 					require.NoError(t, err)
-					restored, err := store.OpenForRestore(t.Context(), filepath.Join(destination, "docbank.db"), store.DefaultSQLiteDriver())
+					restored, err := store.OpenForRestore(t.Context(), filepath.Join(destination, "docbank.db"), corestore.DefaultSQLiteDriver())
 					require.NoError(t, err)
 					t.Cleanup(func() { require.NoError(t, restored.Close()) })
 					bs, err := blob.New(store.NewPackCatalog(restored), filepath.Join(destination, "blobs"))

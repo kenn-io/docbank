@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -37,7 +38,7 @@ type resourceFixture struct {
 	root     string
 	metadata *store.Store
 	blobs    *blob.Store
-	nodes    []store.Node
+	nodes    []corestore.Node
 	closed   bool
 }
 

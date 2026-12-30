@@ -9,14 +9,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/config"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func TestWatchImportAdmissionRoutes(t *testing.T) {
 	var got []string
 	sentinel := errors.New("admission failed")
 	ctx := t.Context()
-	admission := watchImportAdmission(config.WatchConfig{Profiles: map[string]string{"audio_video": "asr"}}, func(callCtx context.Context, node store.Node, profile string) error {
+	admission := watchImportAdmission(config.WatchConfig{Profiles: map[string]string{"audio_video": "asr"}}, func(callCtx context.Context, node corestore.Node, profile string) error {
 		require.Equal(t, ctx, callCtx)
 		got = append(got, profile+":"+node.Name)
 		if node.Name == "failed.wav" {
@@ -24,11 +24,11 @@ func TestWatchImportAdmissionRoutes(t *testing.T) {
 		}
 		return nil
 	})
-	for _, node := range []store.Node{{Name: "memo.wav", MimeType: "audio/wav"}, {Name: "notes.txt", MimeType: "text/plain"}} {
+	for _, node := range []corestore.Node{{Name: "memo.wav", MimeType: "audio/wav"}, {Name: "notes.txt", MimeType: "text/plain"}} {
 		require.NoError(t, admission(ctx, node))
 	}
 	require.Equal(t, []string{"asr:memo.wav"}, got)
-	require.ErrorIs(t, admission(ctx, store.Node{Name: "failed.wav", MimeType: "audio/wav"}), sentinel)
+	require.ErrorIs(t, admission(ctx, corestore.Node{Name: "failed.wav", MimeType: "audio/wav"}), sentinel)
 }
 
 func TestWatchImportQueueRequiresRoutedConsent(t *testing.T) {

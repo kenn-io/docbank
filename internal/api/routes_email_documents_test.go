@@ -9,7 +9,9 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	"io"
 	"net/http"
@@ -35,7 +37,7 @@ func TestTrashEmptyReportsEmailRetentionWithoutBlockingOtherRoots(t *testing.T) 
 	require.NoError(t, err)
 	discard := createFileWithContent(t, ts, s, "/synthetic-discard.txt", "Discard")
 	for _, id := range []int64{version.NodeID, discard.ID} {
-		_, _, err = s.Trash(t.Context(), id, store.UnconditionalRev)
+		_, _, err = s.Trash(t.Context(), id, corestore.UnconditionalRev)
 		require.NoError(t, err)
 	}
 	response, body = do(t, ts, http.MethodPost, "/api/v1/trash/empty", nil, map[string]bool{"run": true})
@@ -46,7 +48,7 @@ func TestTrashEmptyReportsEmailRetentionWithoutBlockingOtherRoots(t *testing.T) 
 	_, err = s.NodeByID(t.Context(), version.NodeID)
 	require.NoError(t, err)
 	_, err = s.NodeByID(t.Context(), discard.ID)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestEmailDocumentsAndConsentRequireMasterAPIKey(t *testing.T) {
@@ -103,9 +105,9 @@ func TestEmailDocumentConsentErrorStatuses(t *testing.T) {
 		cause  error
 		status int
 	}{
-		{"processing_consent_required", store.ErrProcessingConsentRequired, http.StatusPreconditionRequired},
-		{"processing_consent_expired", store.ErrProcessingConsentExpired, http.StatusPreconditionFailed},
-		{"processing_consent_revoked", store.ErrProcessingConsentRevoked, http.StatusPreconditionFailed},
+		{"processing_consent_required", processingstore.ErrProcessingConsentRequired, http.StatusPreconditionRequired},
+		{"processing_consent_expired", processingstore.ErrProcessingConsentExpired, http.StatusPreconditionFailed},
+		{"processing_consent_revoked", processingstore.ErrProcessingConsentRevoked, http.StatusPreconditionFailed},
 	} {
 		t.Run(test.code, func(t *testing.T) {
 			ts, _ := newTestServer(t, func(d *api.Deps) {
@@ -155,7 +157,7 @@ func TestEmailDocumentProcessingRejectsInvalidJob(t *testing.T) {
 
 	request.Profile = processingTestProfile(provider.Descriptor())
 	_, _, err = s.ReplaceContent(t.Context(), receipt.Relations[0].Child.NodeID,
-		store.UnconditionalRev, testHash("changed child"), int64(len("changed child")), "text/plain")
+		corestore.UnconditionalRev, testHash("changed child"), int64(len("changed child")), "text/plain")
 	require.NoError(t, err)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/email-document-processing", nil, request)
 	require.Equal(t, http.StatusConflict, response.StatusCode, body)

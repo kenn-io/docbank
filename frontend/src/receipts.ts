@@ -67,6 +67,7 @@ export async function startProcessing(
       selector,
       plan_fingerprint: planFingerprint,
       consent,
+      retry_unknown_outcome: true,
       pdf_password: pdfPassword || undefined,
       allow_office_external_references: allowOfficeExternalReferences || undefined,
     },

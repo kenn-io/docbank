@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/store"
@@ -54,7 +55,7 @@ func newPDFReportFixture(t *testing.T) *pdfReportFixture {
 		encoding, err := receipt.EncodingName()
 		require.NoError(t, err)
 		written, err := catalog.CreateFileWithReceipt(t.Context(), catalog.RootID(), source.name,
-			digest, int64(len(content)), "application/pdf", store.BlobPhysical{
+			digest, int64(len(content)), "application/pdf", corestore.BlobPhysical{
 				Encoding: encoding, StoredBytes: receipt.StoredSize, PackEligible: receipt.PackEligible,
 				MD5: receipt.MD5, Created: receipt.Created,
 			})

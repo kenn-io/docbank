@@ -7,7 +7,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 const missLogCacheControlNoStore = "no-store"
@@ -99,7 +99,7 @@ func registerMissLogRoutes(api huma.API, d Deps) {
 				return nil, NewError(http.StatusUnprocessableEntity, "invalid_miss_label", "missing verdict requires expected_node_id")
 			}
 			view, err := d.Store.NodeViewByID(ctx, *in.Body.ExpectedNodeID)
-			if errors.Is(err, store.ErrNotFound) || err == nil && (view.Path == "" || view.Node.IsDir() || view.Node.CurrentVersionID == "") {
+			if errors.Is(err, corestore.ErrNotFound) || err == nil && (view.Path == "" || view.Node.IsDir() || view.Node.CurrentVersionID == "") {
 				return nil, NewError(http.StatusUnprocessableEntity, "expected_document_unavailable", "expected document must be a live file in this vault")
 			}
 			if err != nil {

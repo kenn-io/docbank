@@ -11,7 +11,11 @@ inputs:
     required: false
     default: ""
   save-owner:
-    description: This job owns the group's daily main cache save
+    description: This job owns the group's main cache save
+    default: "false"
+  hourly:
+    description: Let main save the group once an hour instead of once a day
+    required: false
     default: "false"
 runs:
   using: composite
@@ -42,12 +46,13 @@ runs:
       shell: bash
       env:
         GROUP: ${{ inputs.group }}
+        PERIOD: ${{ inputs.hourly == 'true' && '%Y-%m-%dT%H' || '%Y-%m-%d' }}
         EXTRA_PATH: ${{ inputs.extra-path }}
         GO_SUM: ${{ hashFiles('go.sum') }}
       run: |
-        # One key per group and day: main refreshes it daily instead of freezing on go.sum.
+        # One key per group and day, or hour: main refreshes it instead of freezing on go.sum.
         {
-          echo "GO_CACHE_KEY=go-${GROUP}-${GO_SUM}-$(date -u +%Y-%m-%d)"
+          echo "GO_CACHE_KEY=go-${GROUP}-${GO_SUM}-$(date -u "+$PERIOD")"
           echo "GO_CACHE_PREFIX=go-${GROUP}-${GO_SUM}-"
           echo "GO_CACHE_GROUP_PREFIX=go-${GROUP}-"
           echo "GO_CACHE_PATHS<<EOF"
@@ -71,14 +76,12 @@ runs:
       shell: bash
       run: echo "GO_CACHE_HIT=${{ steps.restore.outputs.cache-hit }}" >> "$GITHUB_ENV"
 
-    - name: Track cache use for the daily save
+    - name: Track cache use for the save
       if: >-
         inputs.save-owner == 'true'
         && github.event_name == 'push' && github.ref == 'refs/heads/main'
         && steps.restore.outputs.cache-hit != 'true'
       shell: bash
-      env:
-        EXTRA_PATH: ${{ inputs.extra-path }}
       run: |
         modcache=$(go env GOMODCACHE | tr '\\' '/')
         if [ -d "$modcache" ]; then
@@ -92,8 +95,9 @@ runs:
           proxy=$(node -e 'console.log(require("node:url").pathToFileURL(process.argv[1]).href)' "${modcache}.restored/cache/download")
           echo "GOPROXY=$proxy|$(go env GOPROXY)" >> "$GITHUB_ENV"
         fi
+        # Not the linter's cache: a run without changes reads only part of the results
+        # that the next change needs. golangci-lint deletes old ones itself.
         paths=$(go env GOCACHE | tr '\\' '/')
-        if [ -n "$EXTRA_PATH" ]; then paths+=$'\n'"${EXTRA_PATH/#\~/$HOME}"; fi
         {
           echo 'GO_CACHE_TRIM_PATHS<<EOF'
           echo "$paths"

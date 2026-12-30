@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -65,6 +66,12 @@ func loadSavedForRestart(root string) (config.Config, error) {
 	return saved, nil
 }
 
+type settingsRestartOutput struct {
+	Body struct {
+		OpenWindow bool `json:"open_window"`
+	}
+}
+
 func registerSettingsRoutes(api huma.API, d Deps) {
 	registerSettingsWatches(api, d)
 	huma.Register(api, huma.Operation{OperationID: "restartForSettings", Method: http.MethodPost, Path: "/api/v1/settings/restart", Summary: "Restart Docbank after changing search by meaning, watched folders, or the photo map", DefaultStatus: http.StatusAccepted}, func(ctx context.Context, in *struct {
@@ -72,12 +79,11 @@ func registerSettingsRoutes(api huma.API, d Deps) {
 			// OpenWindow false restarts without opening a browser window, for a
 			// host app that embeds Docbank and brings its own view back.
 			OpenWindow *bool `json:"open_window,omitzero"`
+			WhenIdle   bool  `json:"when_idle,omitzero" doc:"Return 409 work_running instead of restarting while an export or load-file import is queued or running"`
 		} `required:"false"`
 	},
-	) (*struct{}, error) {
-		if err := requireLoopbackPeer(ctx, "Run docbank daemon restart on the computer running Docbank, then sign in again."); err != nil {
-			return nil, err
-		}
+	) (*settingsRestartOutput, error) {
+		local := isLoopbackContext(ctx)
 		saved, err := loadSavedForRestart(d.VaultRoot)
 		if err != nil {
 			return nil, err
@@ -98,12 +104,23 @@ func registerSettingsRoutes(api huma.API, d Deps) {
 		if d.RestartForSettings == nil {
 			return nil, processingUnavailable()
 		}
-		openWindow := in.Body == nil || in.Body.OpenWindow == nil || *in.Body.OpenWindow
+		if in.Body != nil && in.Body.WhenIdle {
+			running, err := d.Store.UnfinishedPackageWork(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("checking for running imports and exports: %w", err)
+			}
+			if running {
+				return nil, NewError(http.StatusConflict, "work_running", "An import or export is running, and restarting now would cancel it. Restart Docbank when it finishes.")
+			}
+		}
+		openWindow := local && (in.Body == nil || in.Body.OpenWindow == nil || *in.Body.OpenWindow)
 		_, err = d.RestartForSettings(ctx, openWindow)
 		if err != nil {
 			return nil, NewError(http.StatusBadGateway, "restart_launch_failed", err.Error())
 		}
-		return &struct{}{}, nil
+		out := &settingsRestartOutput{}
+		out.Body.OpenWindow = openWindow
+		return out, nil
 	})
 	type output struct{ Body windowSettings }
 	read := func() *output {

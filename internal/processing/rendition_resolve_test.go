@@ -13,7 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -158,11 +159,11 @@ func TestResolveRenditionsSharedPDF(t *testing.T) {
 		build, err := f.catalog.RenditionBuild(ctx, first.BuildID)
 		require.NoError(t, err)
 		build.Warnings = []string{"degraded_provenance", strings.Repeat("x", 1100), strings.Repeat("y", 1100)}
-		require.NoError(t, store.ValidateRenditionBuildRecord(build))
+		require.NoError(t, processingstore.ValidateRenditionBuildRecord(build))
 		warnings, err := json.Marshal(build.Warnings)
 		require.NoError(t, err)
 		require.Greater(t, len(warnings), 2048)
-		db, err := store.DefaultSQLiteDriver().Open(f.databasePath, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
+		db, err := corestore.DefaultSQLiteDriver().Open(f.databasePath, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
 		require.NoError(t, err)
 		defer func() { require.NoError(t, db.Close()) }()
 		// Seed stored provider warnings without changing immutable production writes.
@@ -205,19 +206,19 @@ func TestResolveRenditionsVisibility(t *testing.T) {
 		if err == nil {
 			_ = result.Reader.Close()
 		}
-		require.ErrorIs(t, err, store.ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 	})
 	t.Run("attachment", func(t *testing.T) {
 		result, err := s.RenditionByAttachment(ctx, ref.RenditionAttachmentID, 0)
 		if err == nil {
 			_ = result.Reader.Close()
 		}
-		require.ErrorIs(t, err, store.ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 	})
 	_, err = s.RenditionTextWindow(ctx, RenditionWindowRequest{VaultUID: ref.VaultUID, NodeID: ref.NodeID, ContentVersionID: ref.ContentVersionID, AttachmentID: ref.RenditionAttachmentID})
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = s.RenditionTextWindow(ctx, RenditionWindowRequest{VaultUID: ref.VaultUID, NodeID: ref.NodeID, ContentVersionID: ref.ContentVersionID, AttachmentID: ref.RenditionAttachmentID})
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	page, err = s.ResolveRenditions(ctx, q)
 	require.NoError(t, err)
 	require.Empty(t, page.Items)

@@ -277,8 +277,10 @@
               busy={saving}
               busyLabel="Saving"
               disabled={!canSaveMap}
-              onclick={() => void saveMap()}>Save</Button
+              onclick={() => void saveMap()}
             >
+              Save
+            </Button>
           {/if}
         </div>
         {#if mapProvider === "geoapify"}
@@ -304,17 +306,24 @@
                 type="submit"
                 busy={saving}
                 busyLabel="Saving"
-                disabled={!canSaveMap}>Save</Button
+                disabled={!canSaveMap}
               >
+                Save
+              </Button>
             </form>
           </div>
           <p class="key-note">
-            {#if map.map_provider === "geoapify"}<span>Key saved</span><span aria-hidden="true"
-                >·</span
-              >{/if}
-            <a class="link" href="https://myprojects.geoapify.com/" target="_blank" rel="noreferrer"
-              >Get a key</a
+            {#if map.map_provider === "geoapify"}<span>Key saved</span><span aria-hidden="true">
+                ·
+              </span>{/if}
+            <a
+              class="link"
+              href="https://myprojects.geoapify.com/"
+              target="_blank"
+              rel="noreferrer"
             >
+              Get a key
+            </a>
           </p>
         {/if}
       </SettingsField>

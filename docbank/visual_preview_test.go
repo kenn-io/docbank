@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/media/mediatest"
 	internalblob "go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
 )
@@ -142,7 +143,7 @@ func TestVaultEnsureVisualPreviewReusesOutputAfterPrimaryPlacement(t *testing.T)
 		Metadata: vault.metadata, Blobs: vault.blobs,
 	}).Run(t.Context(), operation.ID))
 	_, err = vault.metadata.PhysicalContent(t.Context(), preview.Output.BlobSHA256)
-	require.ErrorIs(t, err, store.ErrPhysicalAuthorityMissing)
+	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 
 	retry, err := vault.EnsureVisualPreview(t.Context(), created.Version.ID)
 	require.NoError(t, err)

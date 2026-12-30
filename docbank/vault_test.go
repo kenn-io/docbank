@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	internalprocessing "go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
@@ -234,7 +235,7 @@ func TestVaultEnsureSourceMetadataProcessesExactVersion(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, metadata, retry)
 	_, err = vault.metadata.ContentVersionPhotoMetadata(t.Context(), first.Version.ID)
-	require.ErrorIs(t, err, store.ErrNotFound, "a calendar has no photo facts and gets no projection row")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "a calendar has no photo facts and gets no projection row")
 }
 
 func TestVaultEnsureSourceMetadataRefreshesOldExtractorGeneration(t *testing.T) {
@@ -639,6 +640,43 @@ func TestLeasedLimitedReaderShortRead(t *testing.T) {
 	require.Equal(t, 1, releases)
 }
 
+func TestNewRecoversInterruptedUpgradePublication(t *testing.T) {
+	t.Parallel()
+	cfg := Config{Root: t.TempDir()}
+	vault, err := New(t.Context(), cfg)
+	require.NoError(t, err)
+	id := vault.ID()
+	require.NoError(t, vault.Close())
+
+	path := filepath.Join(cfg.Root, "docbank.db")
+	stage := store.UpgradeStagePath(path, 1)
+	require.NoError(t, os.Rename(path, stage))
+	require.NoError(t, os.WriteFile(path+store.V090BackupSuffix, []byte("recovery copy"), 0o600))
+
+	recovered := OpenTestVault(t, cfg)
+	require.Equal(t, id, recovered.ID())
+	require.NoFileExists(t, stage)
+	require.FileExists(t, path+store.V090BackupSuffix)
+}
+
+func TestNewRefusesMissingDatabaseWithOnlyUpgradeBackup(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	path := filepath.Join(root, "docbank.db")
+	backup := path + store.V090BackupSuffix
+	require.NoError(t, os.WriteFile(backup, []byte("recovery copy"), 0o600))
+
+	vault, err := New(t.Context(), Config{Root: root})
+	if vault != nil {
+		require.NoError(t, vault.Close())
+	}
+	require.ErrorContains(t, err, "without upgrade staging")
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Zero(t, info.Size())
+	require.FileExists(t, backup)
+}
+
 func TestNewRecoversInterruptedRestoreBeforeOpeningMetadata(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -754,7 +792,7 @@ func testEmbeddedAppendProvenanceAdapterBranches(t *testing.T, driver docsqlite.
 		IfRevision: created.Node.Revision,
 		Source:     ProvenanceSource{Kind: "agent", Description: "late", Reference: "opaque://stale"},
 	})
-	require.ErrorIs(t, err, store.ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 
 	// A correction supersedes the active fact and keeps it addressable.
 	second, err := vault.AppendProvenance(t.Context(), created.Node.ID, ProvenanceAppendOptions{
@@ -1499,9 +1537,9 @@ func TestVaultRepairRestoresMissingPhysicalAuthority(t *testing.T) {
 	require.NoError(t, store.NewPackCatalog(vault.metadata).DeleteIndexEntry(t.Context(), hash))
 
 	_, err = vault.metadata.PhysicalContent(t.Context(), created.Computed.SHA256)
-	require.ErrorIs(t, err, store.ErrPhysicalAuthorityMissing)
+	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 	_, err = vault.OpenContent(t.Context(), "/document.txt")
-	require.ErrorIs(t, err, store.ErrPhysicalAuthorityMissing)
+	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 
 	repaired, err := vault.RepairContent(
 		t.Context(), created.Computed, bytes.NewReader(content),

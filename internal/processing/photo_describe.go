@@ -19,7 +19,11 @@ import (
 	"go.kenn.io/docbank/document/upload"
 	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -53,7 +57,7 @@ func photoDiscoveryScope(profile configuredProfile) string {
 	return ""
 }
 
-func (service *Service) inspectPlannedRendition(ctx context.Context, node store.Node, version store.ContentVersion, profile configuredProfile) (media.CapabilityRecord, error) {
+func (service *Service) inspectPlannedRendition(ctx context.Context, node corestore.Node, version corestore.ContentVersion, profile configuredProfile) (media.CapabilityRecord, error) {
 	if profileRenditionInput(profile) == document.RenditionInputDerivedUpload {
 		return service.planPhotoDescription(ctx, version, profile)
 	}
@@ -61,7 +65,7 @@ func (service *Service) inspectPlannedRendition(ctx context.Context, node store.
 }
 
 // planPhotoDescription checks the preview bytes a start would upload.
-func (service *Service) planPhotoDescription(ctx context.Context, version store.ContentVersion, profile configuredProfile) (media.CapabilityRecord, error) {
+func (service *Service) planPhotoDescription(ctx context.Context, version corestore.ContentVersion, profile configuredProfile) (media.CapabilityRecord, error) {
 	_, capability, err := photoDescriptionInput(ctx, service.catalog, service.blobs, version, profile)
 	if errors.Is(err, ErrSourceIneligible) {
 		return capability, nil
@@ -70,13 +74,13 @@ func (service *Service) planPhotoDescription(ctx context.Context, version store.
 }
 
 // photoDescriptionPreview distinguishes preview readiness from missing source authority.
-func photoDescriptionPreview(ctx context.Context, catalog *store.Store, versionID string) (store.VisualPreviewView, media.CapabilityReason, error) {
+func photoDescriptionPreview(ctx context.Context, catalog *store.Store, versionID string) (photostore.VisualPreviewView, media.CapabilityReason, error) {
 	fingerprints, err := document.CurrentPhotoQualityFingerprints()
 	if err != nil {
-		return store.VisualPreviewView{}, "", err
+		return photostore.VisualPreviewView{}, "", err
 	}
 	view, err := catalog.ContentVersionVisualPreviewByRecipe(ctx, versionID, fingerprints.GridRecipe)
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, corestore.ErrNotFound) {
 		return view, "preview_missing", nil
 	}
 	if err != nil {
@@ -90,7 +94,7 @@ func photoDescriptionPreview(ctx context.Context, catalog *store.Store, versionI
 
 // photoDescriptionBinding names the job a request admits: this version and this
 // verified preview, whether the request is automatic or explicit.
-func (service *Service) photoDescriptionBinding(ctx context.Context, version store.ContentVersion) (string, error) {
+func (service *Service) photoDescriptionBinding(ctx context.Context, version corestore.ContentVersion) (string, error) {
 	view, reason, err := photoDescriptionPreview(ctx, service.catalog, version.ID)
 	if err != nil {
 		return "", err
@@ -98,17 +102,17 @@ func (service *Service) photoDescriptionBinding(ctx context.Context, version sto
 	if reason != "" {
 		return "", fmt.Errorf("%w: %s", ErrSourceIneligible, reason)
 	}
-	return store.PhotoDescriptionInputBinding(version.ID, view.Generation.Checksum), nil
+	return processingstore.PhotoDescriptionInputBinding(version.ID, view.Generation.Checksum), nil
 }
 
 // photoDescriptionInput returns the copy of the verified grid preview that a
 // provider receives, with the capability record that binds it.
-func photoDescriptionInput(ctx context.Context, catalog *store.Store, blobs *blob.Store, version store.ContentVersion, profile configuredProfile) ([]byte, media.CapabilityRecord, error) {
+func photoDescriptionInput(ctx context.Context, catalog *store.Store, blobs *blob.Store, version corestore.ContentVersion, profile configuredProfile) ([]byte, media.CapabilityRecord, error) {
 	stripped, _, reason, err := strippedPhotoPreview(ctx, catalog, blobs, version.ID)
 	if err != nil {
 		return nil, media.CapabilityRecord{Reason: reason}, err
 	}
-	policy := inspectionPolicy("preview.jpg", store.ContentVersion{Size: int64(len(stripped)), MimeType: "image/jpeg"}, profile)
+	policy := inspectionPolicy("preview.jpg", corestore.ContentVersion{Size: int64(len(stripped)), MimeType: "image/jpeg"}, profile)
 	digest := sha256.Sum256(stripped)
 	policy.InputKind, policy.MaxPixels = document.RenditionInputDerivedUpload, 1024*1024
 	policy.ExpectedBytes, policy.ExpectedSHA256 = int64(len(stripped)), hex.EncodeToString(digest[:])
@@ -141,7 +145,7 @@ func stripPhotoPreview(ctx context.Context, raw []byte) ([]byte, error) {
 	return encodeVisualPreviewJPEG(decoded)
 }
 
-func preparePhotoDescription(ctx context.Context, catalog *store.Store, blobs *blob.Store, version store.ContentVersion, profile configuredProfile, spool string, clock func() time.Time, withUpload bool) (providerExecution, error) {
+func preparePhotoDescription(ctx context.Context, catalog *store.Store, blobs *blob.Store, version corestore.ContentVersion, profile configuredProfile, spool string, clock func() time.Time, withUpload bool) (providerExecution, error) {
 	data, capability, err := photoDescriptionInput(ctx, catalog, blobs, version, profile)
 	if err != nil {
 		return providerExecution{}, err
@@ -243,7 +247,7 @@ func (service *Service) admitPhotoDescription(ctx context.Context, value photoDe
 // photoDescriptionTarget is one photo to describe with the profile that was ready when it was listed.
 type photoDescriptionTarget struct {
 	profile string
-	version store.ContentVersion
+	version corestore.ContentVersion
 }
 
 // photoDescriptionTargets lists photos once fewer than workers requests wait,
@@ -362,8 +366,8 @@ func (service *Service) photoDescriptionProfiles(ctx context.Context, logger *sl
 			if _, logged := service.visionNotReady.LoadOrStore(name, true); !logged && logger != nil {
 				logger.Warn("photo vision task is paused: the provider did not pass its probe", "task", photoVisionTaskName(task), "profile", name, "error", err)
 			}
-		case errors.Is(err, store.ErrProcessingConsentRequired), errors.Is(err, store.ErrProcessingConsentExpired),
-			errors.Is(err, store.ErrProcessingConsentRevoked), errors.Is(err, store.ErrAuditMutationUnsupported):
+		case errors.Is(err, processingstore.ErrProcessingConsentRequired), errors.Is(err, processingstore.ErrProcessingConsentExpired),
+			errors.Is(err, processingstore.ErrProcessingConsentRevoked), errors.Is(err, corestore.ErrAuditMutationUnsupported):
 		default:
 			return nil, err
 		}
@@ -404,7 +408,7 @@ func verifiedPhotoPreview(ctx context.Context, blobs *blob.Store, output *docume
 		return nil, err
 	}
 	if size != output.Size {
-		return nil, errors.Join(store.ErrPackageConflict, source.Close())
+		return nil, errors.Join(querystore.ErrPackageConflict, source.Close())
 	}
 	raw, err := io.ReadAll(io.LimitReader(source, output.Size+1))
 	err = errors.Join(err, source.Verify(), source.Close())

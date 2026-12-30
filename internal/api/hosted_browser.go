@@ -17,8 +17,8 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/hostedvault"
-	"go.kenn.io/docbank/internal/store"
 )
 
 const (
@@ -279,7 +279,7 @@ func parseHostedBrowserGet(
 			return hostedBrowserRoute{}, false
 		}
 		query, ok := parseBoundedPageQuery(rawQuery, 5000, map[string][]string{
-			"sort":      {store.ChildSortName, store.ChildSortType, store.ChildSortSize, store.ChildSortModified},
+			"sort":      {corestore.ChildSortName, corestore.ChildSortType, corestore.ChildSortSize, corestore.ChildSortModified},
 			"direction": {"asc", "desc"},
 		})
 		if !ok {
@@ -713,7 +713,7 @@ func writeHostedRefusal(w http.ResponseWriter, refused *hostedvault.RefusalError
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(refused.Status)
-	_ = json.MarshalWrite(w, hostedProblem{
+	_ = json.MarshalWrite(w, hostedProblem{ //nolint:errchkjson // the status is already sent, so a failed body write has nowhere to go
 		Title:         http.StatusText(refused.Status),
 		Status:        refused.Status,
 		Code:          refused.Code,
@@ -747,5 +747,5 @@ func writeHostedJSON(w http.ResponseWriter, etag string, v any) {
 		w.Header().Set("ETag", etag)
 	}
 	w.WriteHeader(http.StatusOK)
-	_ = json.MarshalWrite(w, v)
+	_ = json.MarshalWrite(w, v) //nolint:errchkjson // the status is already sent, so a failed body write has nowhere to go
 }

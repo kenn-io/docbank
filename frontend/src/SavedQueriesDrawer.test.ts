@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/svelte";
 import SavedQueriesDrawer from "./SavedQueriesDrawer.svelte";
+import { drawerPage } from "./drawerNavigation.js";
 import { subscribeSavedQueries } from "./savedQueries.js";
 import { canonicalHighlightSet, parseQuery } from "./query.js";
 import { clearToasts, getToasts } from "./toast.svelte.js";
@@ -282,7 +283,7 @@ function openCreate(query = parseQuery("{}")) {
   mountSavedQueriesDrawer({ initialQuery: query, createSearch: true });
 }
 
-it("restores typed text per form after reopening, and clears it on save or Cancel", async () => {
+it("restores typed text per form after reopening, and clears it on save or Discard", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, request) => {
     if (request?.method === "POST") {
       const body = JSON.parse(String(request.body));
@@ -319,8 +320,13 @@ it("restores typed text per form after reopening, and clears it on save or Cance
   await screen.findByText("Saved Draft highlights.");
   await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
   expect(name().value).toBe("");
-  await fireEvent.input(name(), { target: { value: "Dropped" } });
+  expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+  await fireEvent.input(name(), { target: { value: "Second thoughts" } });
   await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByLabelText("Definition name")).toBeNull();
+  await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
+  expect(name().value).toBe("Second thoughts");
+  await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
   await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
   expect(name().value).toBe("");
 });
@@ -436,3 +442,43 @@ it("warns that a restored edit replaces a newer version, then saves against the 
   await screen.findByText("Saved Mine.");
   expect(screen.queryByText(/Saving replaces the newer one/)).toBeNull();
 });
+
+it.each([false, true])(
+  "returns from the delete question to the list on Escape (page: %s)",
+  async (page) => {
+    let finish!: (response: Response) => void;
+    vi.spyOn(globalThis, "fetch").mockImplementation((_url, request) =>
+      request?.method === "DELETE"
+        ? new Promise<Response>((resolve) => (finish = resolve))
+        : Promise.resolve(json({ items: [record], total: 1, limit: 100, offset: 0 })),
+    );
+    const onclose = vi.fn();
+    render(SavedQueriesDrawer, {
+      props: {
+        session: "session",
+        initialQuery: parseQuery('{"text":"same"}'),
+        onload: vi.fn(),
+        onclose,
+        onauthfailure: vi.fn(),
+      },
+      context: page ? new Map([[drawerPage, true]]) : undefined,
+    });
+    const escape = () => fireEvent.keyDown(document.body, { key: "Escape" });
+    const ask = async () =>
+      fireEvent.click(await screen.findByRole("button", { name: "Delete Review PDFs" }));
+    const question = () => screen.queryByRole("button", { name: "Confirm deletion" });
+    await ask();
+    await escape();
+    expect(question()).toBeNull();
+    expect(onclose).not.toHaveBeenCalled();
+    await escape();
+    expect(onclose).toHaveBeenCalledTimes(page ? 0 : 1);
+
+    // A running deletion keeps its question, as the disabled Cancel does.
+    await ask();
+    await fireEvent.click(question()!);
+    await escape();
+    expect(question()).toBeTruthy();
+    finish(Response.json({ code: "stale_revision", detail: "stale" }, { status: 412 }));
+  },
+);

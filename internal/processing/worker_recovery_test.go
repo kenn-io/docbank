@@ -9,12 +9,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/docling"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 type retryExpiryRuntime struct{ provider *workerProvider }
 
-func (r retryExpiryRuntime) Prepare(ctx context.Context, work store.RenditionJobWork, now time.Time) (RenditionExecution, error) {
+func (r retryExpiryRuntime) Prepare(ctx context.Context, work processingstore.RenditionJobWork, now time.Time) (RenditionExecution, error) {
 	execution, err := workerRuntime(r).Prepare(ctx, work, now)
 	if r.provider.calls == 0 {
 		execution.Authorization.ExpiresAt = now.Add(time.Second).Format("2006-01-02T15:04:05.000000000Z")
@@ -60,11 +60,11 @@ func TestWorkerRetriesExpiredAuthorization(t *testing.T) {
 		require.True(t, first.processed)
 		provider.renderStarted, provider.renderRelease, provider.renderErr = nil, nil, nil
 		current := mustRenditionJob(t, fixture.catalog, job.ID)
-		require.Equal(t, store.RenditionJobRetryWait, current.State)
+		require.Equal(t, processingstore.RenditionJobRetryWait, current.State)
 		time.Sleep(31 * time.Second)
 		processed := mustRunRendition(t, worker)
 		require.True(t, processed)
 		current = mustRenditionJob(t, fixture.catalog, job.ID)
-		require.Equal(t, store.RenditionJobCompleted, current.State)
+		require.Equal(t, processingstore.RenditionJobCompleted, current.State)
 	})
 }

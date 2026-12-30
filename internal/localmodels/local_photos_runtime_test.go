@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/embedlocal"
 )
@@ -158,14 +159,14 @@ func TestLocalPhotosRequireConsentedTextProvider(t *testing.T) {
 	_, fingerprints, err := document.CanonicalProfile(profile.Profile)
 	require.NoError(t, err)
 	binding := profile.Profile.Embeddings[0]
-	_, err = catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{Principal: "daemon:operator", Scope: "document-processing", ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"query_text"}})
+	_, err = catalog.GrantConsent(t.Context(), processingstore.ProcessingConsentGrantRequest{Principal: "daemon:operator", Scope: "document-processing", ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"query_text"}})
 	require.NoError(t, err)
 	active, expiry, err = HasConsentedTextQuery(t.Context(), catalog, profiles)
 	require.NoError(t, err)
 	require.True(t, active)
 	require.Nil(t, expiry)
 	expiresAt := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
-	_, err = catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{Principal: "daemon:operator", Scope: "document-processing", ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"query_text"}, ExpiresAt: &expiresAt})
+	_, err = catalog.GrantConsent(t.Context(), processingstore.ProcessingConsentGrantRequest{Principal: "daemon:operator", Scope: "document-processing", ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"query_text"}, ExpiresAt: &expiresAt})
 	require.NoError(t, err)
 	active, expiry, err = HasConsentedTextQuery(t.Context(), catalog, profiles)
 	require.NoError(t, err)
@@ -203,7 +204,7 @@ func TestConsentedTextQueryUsesLongestConsent(t *testing.T) {
 	grant := func(profile processing.ProfileConfig, expiry *time.Time) {
 		_, fingerprints, err := document.CanonicalProfile(profile.Profile)
 		require.NoError(t, err)
-		_, err = catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{Principal: "daemon:operator", Scope: "document-processing", ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: profile.Profile.Embeddings[0].DisclosureFingerprint, InputClasses: []string{"query_text"}, ExpiresAt: expiry})
+		_, err = catalog.GrantConsent(t.Context(), processingstore.ProcessingConsentGrantRequest{Principal: "daemon:operator", Scope: "document-processing", ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: profile.Profile.Embeddings[0].DisclosureFingerprint, InputClasses: []string{"query_text"}, ExpiresAt: expiry})
 		require.NoError(t, err)
 	}
 	grant(first, &expires)

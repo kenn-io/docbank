@@ -65,6 +65,7 @@ func WriteBootstrap(root, authenticatedURL string) (string, error) {
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
   <title>Opening Docbank</title>

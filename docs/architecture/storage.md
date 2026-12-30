@@ -184,12 +184,15 @@ with `ErrAuditMutationUnsupported`. Remove declarations before enrolling.
 
 v0.9.0 is the first storage compatibility boundary. Every newer database stores
 an explicit, monotonically increasing storage-schema version. When every step
-from your version supports an additive upgrade, Docbank checkpoints the
-database and updates a copy in one transaction. It checks the new layout,
-checkpoints the copy, and publishes it with the original kept as a recovery
-copy. This preserves computed results such as the vector search index.
+from your version supports updating a copy, Docbank checkpoints the database
+and updates a copy in one transaction. For example, upgrading from v0.22.0
+adds a column and rebuilds search indexes from text already in the database.
+Docbank checks the new layout, checkpoints the copy, and publishes it.
+It keeps the original for recovery and preserves computed results such as
+the vector search index.
 
-If any step requires a rebuild, Docbank upgrades directly to the current layout:
+If any step requires a full database rebuild, Docbank upgrades directly to
+the current layout:
 
 1. Checkpoint and read the released database without modifying its schema.
 2. Export and validate deterministic metadata-v1 JSONL.

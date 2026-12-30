@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/daemonservertest"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/report"
 )
@@ -63,9 +64,9 @@ func TestReportCLIInspection(t *testing.T) {
 	output = mustCLI(t, "search-export", "show", summary.ID)
 	require.Contains(t, output, summary.ID)
 	require.Contains(t, output, "documents in date ranges:")
-	history := cliJSON[store.TermReportHistoryPage](t, "search-export", "history", "--limit", "1", "--json")
+	history := cliJSON[querystore.TermReportHistoryPage](t, "search-export", "history", "--limit", "1", "--json")
 	require.Equal(t, 1, history.Total)
-	require.Equal(t, []store.TermReportHistory{{Request: request, Summary: summary}}, history.Items)
+	require.Equal(t, []querystore.TermReportHistory{{Request: request, Summary: summary}}, history.Items)
 	output = mustCLI(t, "search-export", "history", "--offset", "100", "--json")
 	require.NoError(t, json.Unmarshal([]byte(output), &history))
 	require.Empty(t, history.Items)
@@ -81,7 +82,7 @@ func TestReportCLIHistoryAfterRestart(t *testing.T) {
 	stop()
 	daemonservertest.Start(t)
 	daemonservertest.WaitFor(t, vault)
-	page := cliJSON[store.TermReportHistoryPage](t, "search-export", "history", "--json")
+	page := cliJSON[querystore.TermReportHistoryPage](t, "search-export", "history", "--json")
 	require.Len(t, page.Items, 1)
 	require.Equal(t, summary.ID, page.Items[0].Summary.ID)
 	_, err := runCLI(t, "search-export", "show", summary.ID)
@@ -143,7 +144,7 @@ func TestReportHistoryShortPageOutput(t *testing.T) {
 	}
 	observed := time.Date(2026, 9, 20, 15, 0, 0, 0, time.UTC)
 	for _, id := range []string{strings.Repeat("b", 48), strings.Repeat("c", 48)} {
-		require.NoError(t, catalog.SaveTermReportHistory(t.Context(), store.TermReportHistory{
+		require.NoError(t, catalog.SaveTermReportHistory(t.Context(), querystore.TermReportHistory{
 			Request: request, Summary: report.Summary{ID: id, State: report.StateComplete,
 				ObservedAt: observed, ExpiresAt: observed.Add(30 * time.Minute), Terms: request.Terms},
 		}))
@@ -160,7 +161,7 @@ func TestReportHistoryShortPageOutput(t *testing.T) {
 	require.Contains(t, output.String(), "does not retain downloadable artifacts")
 	require.Contains(t, output.String(), "1 returned · 2 recorded runs total")
 	output.Reset()
-	require.NoError(t, writeReportHistory(&output, store.TermReportHistoryPage{Total: 2}, 100, "docbank search-export"))
+	require.NoError(t, writeReportHistory(&output, querystore.TermReportHistoryPage{Total: 2}, 100, "docbank search-export"))
 	require.Contains(t, output.String(), "0 returned")
 	require.NotContains(t, output.String(), "Next page")
 }

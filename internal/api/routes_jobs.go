@@ -11,8 +11,10 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/telemetry"
 )
 
@@ -33,7 +35,7 @@ func observableJob(snapshot jobs.Snapshot) Job {
 
 func registerJobRoutes(api huma.API, d Deps) {
 	applyControl := func(
-		job *Job, controls map[string]store.LaneControl, lane string, active bool,
+		job *Job, controls map[string]processingstore.LaneControl, lane string, active bool,
 	) {
 		if !active {
 			return
@@ -43,7 +45,7 @@ func registerJobRoutes(api huma.API, d Deps) {
 			return
 		}
 		job.Controllable = true
-		job.CanSetConcurrency = store.LaneConcurrencyAdjustable(lane)
+		job.CanSetConcurrency = processingstore.LaneConcurrencyAdjustable(lane)
 		job.Paused, job.Concurrency = control.Paused, control.Concurrency
 		job.ControlRevision = control.Revision
 	}
@@ -51,11 +53,11 @@ func registerJobRoutes(api huma.API, d Deps) {
 		ETag string `header:"ETag"`
 		Body LaneControl
 	}
-	controlResult := func(control store.LaneControl) *controlOutput {
+	controlResult := func(control processingstore.LaneControl) *controlOutput {
 		return &controlOutput{ETag: revisionETag(control.Revision), Body: LaneControl{
 			Lane: control.Lane, Paused: control.Paused, Concurrency: control.Concurrency,
 			Revision:          control.Revision,
-			CanSetConcurrency: store.LaneConcurrencyAdjustable(control.Lane),
+			CanSetConcurrency: processingstore.LaneConcurrencyAdjustable(control.Lane),
 		}}
 	}
 	type output struct {
@@ -68,7 +70,7 @@ func registerJobRoutes(api huma.API, d Deps) {
 		out := &output{Body: JobList{Items: []Job{}, Lanes: []LaneControl{}}}
 		redactErrors := browserSessionRequest(ctx)
 		operationNames := make(map[string]struct{})
-		var controls map[string]store.LaneControl
+		var controls map[string]processingstore.LaneControl
 		if d.Store != nil {
 			var err error
 			controls, err = d.Store.LaneControls(ctx)
@@ -94,8 +96,8 @@ func registerJobRoutes(api huma.API, d Deps) {
 					errorDetail = "storage operation failed; inspect with the Docbank CLI for details"
 				}
 				job := Job{
-					Busy: operation.State == store.StorageOperationRunning,
-					Lane: store.StorageOperationLane(operation.Kind),
+					Busy: operation.State == photostore.StorageOperationRunning,
+					Lane: processingstore.StorageOperationLane(operation.Kind),
 					Name: name, Status: string(operation.State),
 					StartedAt:  operation.CreatedAt.Format(time.RFC3339Nano),
 					FinishedAt: storageOperationAPI(operation).FinishedAt,
@@ -112,13 +114,13 @@ func registerJobRoutes(api huma.API, d Deps) {
 				if strings.HasPrefix(operation.Kind, "photo_checkout_") {
 					if err := json.Unmarshal([]byte(operation.ReceiptJSON), &progress); err == nil {
 						job.ProcessedBytes, job.TotalBytes = progress.HashedBytes, progress.TotalBytes
-						if operation.State != store.StorageOperationQueued && operation.State != store.StorageOperationRunning {
+						if operation.State != photostore.StorageOperationQueued && operation.State != photostore.StorageOperationRunning {
 							job.CheckoutResults = progress.Results
 						}
 					}
 				}
-				job.CanCancel = operation.State == store.StorageOperationQueued ||
-					operation.State == store.StorageOperationRunning
+				job.CanCancel = operation.State == photostore.StorageOperationQueued ||
+					operation.State == photostore.StorageOperationRunning
 				applyControl(&job, controls, job.Lane, job.CanCancel)
 				out.Body.Items = append(out.Body.Items, job)
 			}
@@ -161,14 +163,14 @@ func registerJobRoutes(api huma.API, d Deps) {
 	})
 
 	controlError := func(ctx context.Context, err error) error {
-		if errors.Is(err, store.ErrLaneControl) {
+		if errors.Is(err, processingstore.ErrLaneControl) {
 			return NewError(http.StatusBadRequest, "validation",
 				"lane is read-only or concurrency is unsupported")
 		}
-		if browserSessionRequest(ctx) && !errors.Is(err, store.ErrStaleRevision) {
+		if browserSessionRequest(ctx) && !errors.Is(err, corestore.ErrStaleRevision) {
 			return NewError(http.StatusInternalServerError, "internal", "lane control failed; inspect with the Docbank CLI for details")
 		}
-		if errors.Is(err, store.ErrLaneControlsFile) {
+		if errors.Is(err, processingstore.ErrLaneControlsFile) {
 			// Browser sessions return above, so only daemon callers see the file path.
 			return NewError(http.StatusInternalServerError, "lane_controls_unreadable",
 				err.Error()+"; repair or remove lane-controls.json")
@@ -200,7 +202,7 @@ func registerJobRoutes(api huma.API, d Deps) {
 		if err != nil {
 			return nil, err
 		}
-		control, err := d.Store.SetLaneControl(ctx, store.LaneControl{
+		control, err := d.Store.SetLaneControl(ctx, processingstore.LaneControl{
 			Lane: in.Lane, Paused: in.Body.Paused, Concurrency: in.Body.Concurrency,
 		}, revision)
 		if err != nil {
@@ -232,10 +234,10 @@ func registerJobRoutes(api huma.API, d Deps) {
 		OperationID string `path:"operation_id"`
 	}) (*operationOutput, error) {
 		if err := d.Store.RequestStorageOperationCancel(ctx, in.OperationID); err != nil {
-			if errors.Is(err, store.ErrNotFound) {
+			if errors.Is(err, corestore.ErrNotFound) {
 				return nil, FromStoreError(err)
 			}
-			if errors.Is(err, store.ErrStorageOperationTerminal) {
+			if errors.Is(err, corestore.ErrStorageOperationTerminal) {
 				return nil, NewError(
 					http.StatusConflict, "storage_operation_terminal", err.Error(),
 				)

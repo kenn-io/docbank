@@ -377,9 +377,11 @@
     </div>
   {:else if workspace && remaining && workspaceVisible}
     {#snippet lockControls()}
-      <span id="hidden-controls" tabindex="-1"
-        >Locks in {Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, "0")}</span
-      ><Button size="sm" disabled={actionPending} onclick={() => void action("lock")}>Lock</Button>
+      <span id="hidden-controls" tabindex="-1">
+        Locks in {Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, "0")}
+      </span><Button size="sm" disabled={actionPending} onclick={() => void action("lock")}>
+        Lock
+      </Button>
     {/snippet}
     {#each [workspace] as current (current)}<PhotosWorkspace
         {onperson}
@@ -442,9 +444,9 @@
           }}
         />
         <div class="form-actions">
-          <Button type="submit" tone="info" disabled={busy} ariaDescribedby={lockoutDescription}
-            >{hiddenState.configured ? "Unlock" : "Set passcode"}</Button
-          >
+          <Button type="submit" tone="info" disabled={busy} ariaDescribedby={lockoutDescription}>
+            {hiddenState.configured ? "Unlock" : "Set passcode"}
+          </Button>
         </div>
       </form>
       {#if busy}<Spinner />{/if}
@@ -492,13 +494,17 @@
                 tone="danger"
                 disabled={busy}
                 ariaDescribedby={lockoutDescription}
-                onclick={() => void action("disable")}>Disable Hidden</Button
-              ><Button
+                onclick={() => void action("disable")}
+              >
+                Disable Hidden
+              </Button><Button
                 type="submit"
                 tone="info"
                 disabled={busy}
-                ariaDescribedby={lockoutDescription}>Change passcode</Button
+                ariaDescribedby={lockoutDescription}
               >
+                Change passcode
+              </Button>
             </div>
             <p class="disable-consequence">
               Disabling Hidden returns every hidden photo to Library.

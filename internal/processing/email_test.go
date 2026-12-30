@@ -16,6 +16,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
 )
@@ -52,15 +56,15 @@ func emailPipelineFixtureWithStore(t *testing.T, root string, catalog *store.Sto
 	require.NoError(t, os.Mkdir(spool, 0700))
 	return emailPipelineFixture{catalog, blobs, spool}
 }
-func (f emailPipelineFixture) add(t *testing.T, name, source, mime string) store.EmailTarget {
+func (f emailPipelineFixture) add(t *testing.T, name, source, mime string) peoplestore.EmailTarget {
 	t.Helper()
 	receipt, err := f.blobs.WriteDetailedContext(t.Context(), strings.NewReader(source))
 	require.NoError(t, err)
 	node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), name, receipt.Hash, receipt.Size, mime, processingBlobPhysical(t, receipt))
 	require.NoError(t, err)
 	view, err := f.catalog.EmailMetadata(t.Context(), node.CurrentVersionID)
-	require.True(t, errors.Is(err, store.ErrEmailPending) || errors.Is(err, store.ErrEmailNotSupported))
-	return store.EmailTarget{Version: view.Version}
+	require.True(t, errors.Is(err, photostore.ErrEmailPending) || errors.Is(err, photostore.ErrEmailNotSupported))
+	return peoplestore.EmailTarget{Version: view.Version}
 }
 func (f emailPipelineFixture) emptySpool(t *testing.T) {
 	t.Helper()
@@ -166,7 +170,7 @@ func TestEmailPipelineChosenBodySearchAndQMD(t *testing.T) {
 	require.Equal(t, processingHash(chosenHTML), receipt.BodySHA256)
 	require.Equal(t, int64(len(chosenHTML)), receipt.BodySize)
 	require.Equal(t, sources[0].MarkdownChecksum, receipt.MarkdownChecksum)
-	require.Equal(t, store.RenditionAttachmentID(active.Build.ID, target.Version.ID, sources[0].ProcessingProfileFingerprint), active.Attachment.ID)
+	require.Equal(t, processingstore.RenditionAttachmentID(active.Build.ID, target.Version.ID, sources[0].ProcessingProfileFingerprint), active.Attachment.ID)
 	original, _, err := f.blobs.OpenStreamContext(t.Context(), target.Version.BlobHash)
 	require.NoError(t, err)
 	originalBytes, err := io.ReadAll(original)
@@ -250,25 +254,25 @@ func TestEmailPipelineExcludesAmbiguousAttachments(t *testing.T) {
 type emailFaultCatalog struct {
 	*store.Store
 
-	inventory func(context.Context, store.EmailPublication) (store.EmailMetadataView, error)
-	body      func(context.Context, store.EmailBodyPublication) (store.LexicalGeneration, error)
-	stage     func(context.Context, store.RenditionBuildRecord) error
-	buildRead func(context.Context, string) (store.RenditionBuildRecord, error)
+	inventory func(context.Context, peoplestore.EmailPublication) (photostore.EmailMetadataView, error)
+	body      func(context.Context, peoplestore.EmailBodyPublication) (processingstore.LexicalGeneration, error)
+	stage     func(context.Context, processingstore.RenditionBuildRecord) error
+	buildRead func(context.Context, string) (processingstore.RenditionBuildRecord, error)
 }
 
-func (f emailFaultCatalog) PublishEmailGeneration(ctx context.Context, p store.EmailPublication) (store.EmailMetadataView, error) {
+func (f emailFaultCatalog) PublishEmailGeneration(ctx context.Context, p peoplestore.EmailPublication) (photostore.EmailMetadataView, error) {
 	if f.inventory != nil {
 		return f.inventory(ctx, p)
 	}
 	return f.Store.PublishEmailGeneration(ctx, p)
 }
-func (f emailFaultCatalog) PublishEmailBody(ctx context.Context, p store.EmailBodyPublication) (store.LexicalGeneration, error) {
+func (f emailFaultCatalog) PublishEmailBody(ctx context.Context, p peoplestore.EmailBodyPublication) (processingstore.LexicalGeneration, error) {
 	if f.body != nil {
 		return f.body(ctx, p)
 	}
 	return f.Store.PublishEmailBody(ctx, p)
 }
-func (f emailFaultCatalog) StageEmailBodyBuild(ctx context.Context, b store.RenditionBuildRecord) error {
+func (f emailFaultCatalog) StageEmailBodyBuild(ctx context.Context, b processingstore.RenditionBuildRecord) error {
 	if f.stage != nil {
 		return f.stage(ctx, b)
 	}
@@ -334,7 +338,7 @@ func TestEmailPipelineFailureBoundariesAndRetry(t *testing.T) {
 					return f.blobs.WriteDetailedContext(ctx, io.MultiReader(r, strings.NewReader("synthetic extra bytes")))
 				}
 			case "inventory references":
-				catalog.inventory = func(ctx context.Context, p store.EmailPublication) (store.EmailMetadataView, error) {
+				catalog.inventory = func(ctx context.Context, p peoplestore.EmailPublication) (photostore.EmailMetadataView, error) {
 					p.Artifacts = p.Artifacts[:len(p.Artifacts)-1]
 					return f.catalog.PublishEmailGeneration(ctx, p)
 				}
@@ -346,12 +350,12 @@ func TestEmailPipelineFailureBoundariesAndRetry(t *testing.T) {
 					return f.blobs.WriteDetailedContext(ctx, r)
 				}
 			case "inventory publication":
-				catalog.inventory = func(context.Context, store.EmailPublication) (store.EmailMetadataView, error) {
-					return store.EmailMetadataView{}, injected
+				catalog.inventory = func(context.Context, peoplestore.EmailPublication) (photostore.EmailMetadataView, error) {
+					return photostore.EmailMetadataView{}, injected
 				}
 			case "body publication":
-				catalog.body = func(context.Context, store.EmailBodyPublication) (store.LexicalGeneration, error) {
-					return store.LexicalGeneration{}, injected
+				catalog.body = func(context.Context, peoplestore.EmailBodyPublication) (processingstore.LexicalGeneration, error) {
+					return processingstore.LexicalGeneration{}, injected
 				}
 			case "body bytes":
 				blobs.open = func(ctx context.Context, hash string) (packstore.VerifiedReadCloser, int64, error) {
@@ -379,7 +383,7 @@ func TestEmailPipelineFailureBoundariesAndRetry(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, "pending", view.BodySearch.State)
 			} else {
-				require.ErrorIs(t, err, store.ErrEmailPending)
+				require.ErrorIs(t, err, photostore.ErrEmailPending)
 				require.Empty(t, view.Generation.ID)
 			}
 			hits, _, err := f.catalog.SearchPage(t.Context(), "outerhtmlmarker", 10)
@@ -456,7 +460,7 @@ func TestEmailPipelineOversizedCatalogRefusalDoesNotReadSource(t *testing.T) {
 	blobs := emailFaultBlobs{Store: f.blobs, open: func(context.Context, string) (packstore.VerifiedReadCloser, int64, error) {
 		return nil, 0, errors.New("over-limit source must not open")
 	}}
-	view, err := ensureEmailTarget(t.Context(), f.catalog, blobs, f.spool, store.EmailTarget{Version: version})
+	view, err := ensureEmailTarget(t.Context(), f.catalog, blobs, f.spool, peoplestore.EmailTarget{Version: version})
 	require.NoError(t, err)
 	require.Equal(t, document.EmailOutcome("unavailable"), view.Evidence.Outcome)
 	require.Equal(t, document.EmailVerification("catalog_only"), view.Evidence.Source.Verification)
@@ -488,10 +492,10 @@ func TestEmailPipelineEqualBytesReuseAndDistinctAttachments(t *testing.T) {
 	require.Equal(t, one.BodySearch.RenditionBuildID, two.BodySearch.RenditionBuildID)
 	require.NotEqual(t, *one.BodySearch.RenditionAttachmentID, *two.BodySearch.RenditionAttachmentID)
 	require.Equal(t, "application/octet-stream", two.Version.MimeType)
-	_, err = f.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{ContentVersionIDs: []string{first.Version.ID}})
+	_, err = f.catalog.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{ContentVersionIDs: []string{first.Version.ID}})
 	require.NoError(t, err)
 	_, err = EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, first)
-	require.ErrorIs(t, err, store.ErrEmailDerivativeSuppressed)
+	require.ErrorIs(t, err, photostore.ErrEmailDerivativeSuppressed)
 	remaining, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, second)
 	require.NoError(t, err)
 	require.Equal(t, "available", remaining.BodySearch.State)
@@ -505,20 +509,20 @@ func TestEmailPipelineBackfillJoinsFailuresAndProgresses(t *testing.T) {
 	two := f.add(t, "two.eml", emailPipelineSource, "message/rfc822")
 	three := f.add(t, "three.eml", emailPipelineSource, "message/rfc822")
 	firstErr, secondErr := errors.New("synthetic first"), errors.New("synthetic second")
-	catalog := emailFaultCatalog{Store: f.catalog, body: func(ctx context.Context, p store.EmailBodyPublication) (store.LexicalGeneration, error) {
+	catalog := emailFaultCatalog{Store: f.catalog, body: func(ctx context.Context, p peoplestore.EmailBodyPublication) (processingstore.LexicalGeneration, error) {
 		switch p.RenditionAttachment.ContentVersionID {
 		case one.Version.ID:
-			return store.LexicalGeneration{}, firstErr
+			return processingstore.LexicalGeneration{}, firstErr
 		case two.Version.ID:
-			return store.LexicalGeneration{}, secondErr
+			return processingstore.LexicalGeneration{}, secondErr
 		}
 		return f.catalog.PublishEmailBody(ctx, p)
 	}}
-	count, err := backfillEmailTargets(t.Context(), catalog, f.blobs, f.spool, []store.EmailTarget{one, two, three})
+	count, err := backfillEmailTargets(t.Context(), catalog, f.blobs, f.spool, []peoplestore.EmailTarget{one, two, three})
 	require.Equal(t, 1, count)
 	require.ErrorIs(t, err, firstErr)
 	require.ErrorIs(t, err, secondErr)
-	for _, target := range []store.EmailTarget{one, two} {
+	for _, target := range []peoplestore.EmailTarget{one, two} {
 		view, err := f.catalog.EmailMetadata(t.Context(), target.Version.ID)
 		require.NoError(t, err)
 		require.Equal(t, "pending", view.BodySearch.State)
@@ -526,7 +530,7 @@ func TestEmailPipelineBackfillJoinsFailuresAndProgresses(t *testing.T) {
 	view, err := f.catalog.EmailMetadata(t.Context(), three.Version.ID)
 	require.NoError(t, err)
 	require.Equal(t, "available", view.BodySearch.State)
-	count, err = BackfillEmailTargets(t.Context(), f.catalog, f.blobs, f.spool, []store.EmailTarget{one, two, three})
+	count, err = BackfillEmailTargets(t.Context(), f.catalog, f.blobs, f.spool, []peoplestore.EmailTarget{one, two, three})
 	require.NoError(t, err)
 	require.Equal(t, 3, count)
 	f.emptySpool(t)
@@ -536,7 +540,7 @@ func TestEmailPipelinePreservesLegacyAndUnrelatedHeads(t *testing.T) {
 	t.Parallel()
 	f := newEmailPipelineFixture(t)
 	legacy := f.add(t, "old.txt", "legacypreservedmarker", "text/plain")
-	require.NoError(t, f.catalog.RecordExtraction(t.Context(), store.ExtractionResult{BlobHash: legacy.Version.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: store.ExtractionOK, Text: "legacypreservedmarker"}))
+	require.NoError(t, f.catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{BlobHash: legacy.Version.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "legacypreservedmarker"}))
 	target := f.add(t, "message.eml", emailPipelineSource, "message/rfc822")
 	_, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
 	require.NoError(t, err)
@@ -564,7 +568,7 @@ func TestEmailPipelinePreservesLegacyAndUnrelatedHeads(t *testing.T) {
 	evidence.Failure = &document.EmailFailureV1{Code: "source_unsupported", Operation: "source", Detail: "Synthetic next decoder refusal."}
 	canonical, _, err := document.MarshalEmailV1(evidence)
 	require.NoError(t, err)
-	next, err := f.catalog.PublishEmailGeneration(t.Context(), store.EmailPublication{ContentVersionID: target.Version.ID, CanonicalJSON: canonical, Artifacts: []store.EmailPartArtifactRecord{}})
+	next, err := f.catalog.PublishEmailGeneration(t.Context(), peoplestore.EmailPublication{ContentVersionID: target.Version.ID, CanonicalJSON: canonical, Artifacts: []photostore.EmailPartArtifactRecord{}})
 	require.NoError(t, err)
 	require.Equal(t, "unavailable", next.BodySearch.State)
 	hits, _, err = f.catalog.SearchPage(t.Context(), "outerhtmlmarker", 10)
@@ -581,7 +585,7 @@ func TestEmailPipelinePreservesLegacyAndUnrelatedHeads(t *testing.T) {
 		require.NotEqual(t, *old.BodySearch.RenditionAttachmentID, source.AttachmentID)
 	}
 	// Re-selecting retained evidence must restore search through the ordinary worker.
-	reselected, err := f.catalog.PublishEmailGeneration(t.Context(), store.EmailPublication{
+	reselected, err := f.catalog.PublishEmailGeneration(t.Context(), peoplestore.EmailPublication{
 		ContentVersionID: target.Version.ID, CanonicalJSON: old.Generation.CanonicalJSON,
 		Artifacts: old.Generation.Artifacts,
 	})
@@ -623,23 +627,23 @@ func TestEmailPipelineSuppressionRaces(t *testing.T) {
 			pause := func() { close(entered); <-resume }
 			switch phase {
 			case "inventory":
-				catalog.inventory = func(ctx context.Context, p store.EmailPublication) (store.EmailMetadataView, error) {
+				catalog.inventory = func(ctx context.Context, p peoplestore.EmailPublication) (photostore.EmailMetadataView, error) {
 					pause()
 					return f.catalog.PublishEmailGeneration(ctx, p)
 				}
 			case "body staging fence":
-				catalog.stage = func(ctx context.Context, b store.RenditionBuildRecord) error {
+				catalog.stage = func(ctx context.Context, b processingstore.RenditionBuildRecord) error {
 					pause()
 					return f.catalog.StageEmailBodyBuild(ctx, b)
 				}
 			default:
-				catalog.body = func(ctx context.Context, p store.EmailBodyPublication) (store.LexicalGeneration, error) {
+				catalog.body = func(ctx context.Context, p peoplestore.EmailBodyPublication) (processingstore.LexicalGeneration, error) {
 					pause()
 					return f.catalog.PublishEmailBody(ctx, p)
 				}
 			}
 			type outcome struct {
-				view store.EmailMetadataView
+				view photostore.EmailMetadataView
 				err  error
 			}
 			done := make(chan outcome, 1)
@@ -654,20 +658,20 @@ func TestEmailPipelineSuppressionRaces(t *testing.T) {
 				t.Fatalf("email pipeline returned before the selected fence: %v", premature.err)
 			}
 			if phase == "inventory" || phase == "body inventory purge" {
-				_, err := f.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{ContentVersionIDs: []string{target.Version.ID}})
+				_, err := f.catalog.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{ContentVersionIDs: []string{target.Version.ID}})
 				require.NoError(t, err)
 			} else {
 				// A competing writer completes, then the user purges that actual body
 				// before the paused producer reaches either staging or the final fence.
 				view, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
 				require.NoError(t, err)
-				_, err = f.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{AttachmentIDs: []string{*view.BodySearch.RenditionAttachmentID}})
+				_, err = f.catalog.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{AttachmentIDs: []string{*view.BodySearch.RenditionAttachmentID}})
 				require.NoError(t, err)
 			}
 			release()
 			result := <-done
 			if phase == "inventory" || phase == "body inventory purge" {
-				require.ErrorIs(t, result.err, store.ErrEmailDerivativeSuppressed)
+				require.ErrorIs(t, result.err, photostore.ErrEmailDerivativeSuppressed)
 			} else {
 				require.NoError(t, result.err)
 				require.Equal(t, "unavailable", result.view.BodySearch.State)
@@ -690,7 +694,7 @@ func TestEmailPipelineSuppressionRaces(t *testing.T) {
 	}
 }
 
-func publishOldEmailGeneration(t *testing.T, f emailPipelineFixture) (store.EmailTarget, store.EmailMetadataView) {
+func publishOldEmailGeneration(t *testing.T, f emailPipelineFixture) (peoplestore.EmailTarget, photostore.EmailMetadataView) {
 	t.Helper()
 	target := f.add(t, "message.eml", "From: Zelda <z@example.test>\r\nSubject: marmot\r\n\r\nbill", "message/rfc822")
 	current, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
@@ -699,7 +703,7 @@ func publishOldEmailGeneration(t *testing.T, f emailPipelineFixture) (store.Emai
 	evidence.Recipe.ImplementationRevision = 4
 	canonical, _, err := document.MarshalEmailV1(evidence)
 	require.NoError(t, err)
-	old, err := f.catalog.PublishEmailGeneration(t.Context(), store.EmailPublication{ContentVersionID: target.Version.ID, CanonicalJSON: canonical, Artifacts: current.Generation.Artifacts})
+	old, err := f.catalog.PublishEmailGeneration(t.Context(), peoplestore.EmailPublication{ContentVersionID: target.Version.ID, CanonicalJSON: canonical, Artifacts: current.Generation.Artifacts})
 	require.NoError(t, err)
 	old.Evidence.Inventory.Messages[0].Fields.From = nil
 	old.Evidence.Inventory.Messages[0].Fields.Subject = nil
@@ -731,7 +735,7 @@ func TestEmailBackfillAddsHeadersToOldGeneration(t *testing.T) {
 	_, fingerprints, err := document.CanonicalProfile(oldProfile)
 	require.NoError(t, err)
 	_, err = f.catalog.ActiveRendition(t.Context(), target.Version.ID, fingerprints.Profile)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	for _, term := range []string{"Zelda", "marmot"} {
 		hits, _, err = f.catalog.SearchPage(t.Context(), term, 10)
 		require.NoError(t, err)
@@ -746,12 +750,12 @@ func TestEmailPipelineStaleProjectionRebuilds(t *testing.T) {
 	target := f.add(t, "message.eml", emailPipelineSource, "message/rfc822")
 	later := f.add(t, "later.eml", "Content-Type: text/plain\r\n\r\nlaterprojectionmarker", "message/rfc822")
 	first := true
-	catalog := emailFaultCatalog{Store: f.catalog, body: func(ctx context.Context, p store.EmailBodyPublication) (store.LexicalGeneration, error) {
+	catalog := emailFaultCatalog{Store: f.catalog, body: func(ctx context.Context, p peoplestore.EmailBodyPublication) (processingstore.LexicalGeneration, error) {
 		if first {
 			first = false
 			_, err := EnsureEmailTarget(ctx, f.catalog, f.blobs, f.spool, later)
 			if err != nil {
-				return store.LexicalGeneration{}, err
+				return processingstore.LexicalGeneration{}, err
 			}
 		}
 		return f.catalog.PublishEmailBody(ctx, p)
@@ -789,7 +793,7 @@ func TestEmailPipelineFullBodyTailIsSearchable(t *testing.T) {
 	f.emptySpool(t)
 }
 
-func (f emailFaultCatalog) RenditionBuild(ctx context.Context, id string) (store.RenditionBuildRecord, error) {
+func (f emailFaultCatalog) RenditionBuild(ctx context.Context, id string) (processingstore.RenditionBuildRecord, error) {
 	if f.buildRead != nil {
 		return f.buildRead(ctx, id)
 	}
@@ -801,19 +805,19 @@ func TestEmailPipelineBodyObservationsAndStagedRetry(t *testing.T) {
 	target := f.add(t, "message.eml", emailPipelineSource, "message/rfc822")
 	injected := errors.New("synthetic staged body failure")
 	var inventoryObserved time.Time
-	var staged store.RenditionBuildRecord
+	var staged processingstore.RenditionBuildRecord
 	catalog := emailFaultCatalog{Store: f.catalog,
-		inventory: func(ctx context.Context, p store.EmailPublication) (store.EmailMetadataView, error) {
+		inventory: func(ctx context.Context, p peoplestore.EmailPublication) (photostore.EmailMetadataView, error) {
 			view, err := f.catalog.PublishEmailGeneration(ctx, p)
 			inventoryObserved = time.Now().UTC()
 			return view, err
 		},
-		stage: func(ctx context.Context, b store.RenditionBuildRecord) error {
+		stage: func(ctx context.Context, b processingstore.RenditionBuildRecord) error {
 			staged = b
 			return f.catalog.StageEmailBodyBuild(ctx, b)
 		},
-		body: func(context.Context, store.EmailBodyPublication) (store.LexicalGeneration, error) {
-			return store.LexicalGeneration{}, injected
+		body: func(context.Context, peoplestore.EmailBodyPublication) (processingstore.LexicalGeneration, error) {
+			return processingstore.LexicalGeneration{}, injected
 		},
 	}
 	view, err := ensureEmailTarget(t.Context(), catalog, f.blobs, f.spool, target)
@@ -824,7 +828,7 @@ func TestEmailPipelineBodyObservationsAndStagedRetry(t *testing.T) {
 	completed, err := time.Parse(time.RFC3339Nano, first.CompletedAt)
 	require.NoError(t, err)
 	require.False(t, completed.Before(inventoryObserved), "body completion must follow inventory publication")
-	mismatch := emailFaultCatalog{Store: f.catalog, stage: func(ctx context.Context, b store.RenditionBuildRecord) error {
+	mismatch := emailFaultCatalog{Store: f.catalog, stage: func(ctx context.Context, b processingstore.RenditionBuildRecord) error {
 		require.Equal(t, first.CompletedAt, b.CompletedAt)
 		b.AuthorizationChecksum = processingHash("synthetic mismatched declaration")
 		return f.catalog.StageEmailBodyBuild(ctx, b)
@@ -872,14 +876,14 @@ func TestEmailPipelineConcurrentFirstBuildInsertionReusesCompletion(t *testing.T
 		f := newEmailPipelineFixture(t)
 		target := f.add(t, "message.eml", emailPipelineSource, "message/rfc822")
 		injected := errors.New("synthetic competing staged-only producer")
-		var first store.RenditionBuildRecord
-		competing := emailFaultCatalog{Store: f.catalog, body: func(context.Context, store.EmailBodyPublication) (store.LexicalGeneration, error) {
-			return store.LexicalGeneration{}, injected
+		var first processingstore.RenditionBuildRecord
+		competing := emailFaultCatalog{Store: f.catalog, body: func(context.Context, peoplestore.EmailBodyPublication) (processingstore.LexicalGeneration, error) {
+			return processingstore.LexicalGeneration{}, injected
 		}}
-		catalog := emailFaultCatalog{Store: f.catalog, buildRead: func(ctx context.Context, id string) (store.RenditionBuildRecord, error) {
+		catalog := emailFaultCatalog{Store: f.catalog, buildRead: func(ctx context.Context, id string) (processingstore.RenditionBuildRecord, error) {
 			// Hold the actual absent read result across the competing first insertion.
 			absent, err := f.catalog.RenditionBuild(ctx, id)
-			require.ErrorIs(t, err, store.ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			// Distinct completion times force the conflict without relying on clock resolution.
 			time.Sleep(time.Nanosecond)
 			_, competingErr := ensureEmailTarget(ctx, competing, f.blobs, f.spool, target)

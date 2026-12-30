@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/store"
 )
 
 type watchObjectKey struct {
@@ -229,7 +229,7 @@ func (w *Watcher) rebindCandidates(ctx context.Context, root *watchRoot, invento
 		if _, stale := deferred[candidate.newRef]; stale {
 			continue
 		}
-		if errors.Is(err, store.ErrNotFound) || (errors.Is(err, store.ErrExists) && onlyHeldWatchErrors(err)) {
+		if errors.Is(err, corestore.ErrNotFound) || (errors.Is(err, corestore.ErrExists) && onlyHeldWatchErrors(err)) {
 			// Import the new path normally if emptying the trash removed the old
 			// binding, or if the new path already has its own document.
 			continue

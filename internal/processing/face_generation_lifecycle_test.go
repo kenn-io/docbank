@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/media/mediatest"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func TestFaceWorkerAbandonsDisappearedSource(t *testing.T) {
@@ -49,10 +49,10 @@ func checkFaceWorkerAbandonsDisappearedSource(t *testing.T, open faceEmbeddingFi
 					_, err = x.f.catalog.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, true)
 					require.NoError(t, err)
 				case "trashed":
-					mustTrash(t, x.f.catalog, x.f.node.ID, store.UnconditionalRev)
+					mustTrash(t, x.f.catalog, x.f.node.ID, corestore.UnconditionalRev)
 				case "replaced":
 					written := mustWriteBlob(t, x.f.blobs, bytes.NewReader(mediatest.JPEG(800, 600, color.White)))
-					mustReplace(t, x.f.catalog, x.f.node.ID, store.UnconditionalRev, written.Hash, written.Size, "image/jpeg", processingBlobPhysical(t, written))
+					mustReplace(t, x.f.catalog, x.f.node.ID, corestore.UnconditionalRev, written.Hash, written.Size, "image/jpeg", processingBlobPhysical(t, written))
 				}
 			}
 			expectedCalls := 1

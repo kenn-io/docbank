@@ -5,7 +5,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 // BatchTagTarget binds an explicit selected identity to its observed revision.
@@ -58,10 +58,10 @@ func registerBatchTagRoutes(api huma.API, d Deps, g *gate) {
 		OperationID: "changeBatchTags", Method: http.MethodPost, Path: "/api/v1/batch/tags",
 		Summary: "Assign or remove one tag across an atomic selected set", MaxBodyBytes: 1 << 20,
 	}, func(ctx context.Context, in *struct{ Body BatchTagRequest }) (*struct{ Body BatchTagReceipt }, error) {
-		var receipt store.BatchTagReceiptV1
+		var receipt corestore.BatchTagReceiptV1
 		err := g.mutate(ctx, func() error {
 			var err error
-			receipt, err = d.Store.BatchTags(ctx, store.BatchTagRequest{
+			receipt, err = d.Store.BatchTags(ctx, corestore.BatchTagRequest{
 				OperationID: in.Body.OperationID, TagID: in.Body.TagID, Assign: in.Body.Assign,
 				Nodes: batchTagStoreTargets(in.Body.Nodes),
 			})
@@ -104,10 +104,10 @@ func registerBatchTagRoutes(api huma.API, d Deps, g *gate) {
 	})
 }
 
-func batchTagStoreTargets(nodes []BatchTagTarget) []store.BatchTagTarget {
-	targets := make([]store.BatchTagTarget, len(nodes))
+func batchTagStoreTargets(nodes []BatchTagTarget) []corestore.BatchTagTarget {
+	targets := make([]corestore.BatchTagTarget, len(nodes))
 	for i, node := range nodes {
-		targets[i] = store.BatchTagTarget{NodeID: node.NodeID, Revision: node.Revision}
+		targets[i] = corestore.BatchTagTarget{NodeID: node.NodeID, Revision: node.Revision}
 	}
 	return targets
 }

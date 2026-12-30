@@ -5,6 +5,7 @@ services:
     build:
       context: .
     image: docbank-glmocr:ef1d6a22b4e8
+    user: ${GLMOCR_USER:?set GLMOCR_USER to the uid:gid that owns GLMOCR_MODEL_ROOT}
     command:
       - python3
       - -m
@@ -34,9 +35,12 @@ services:
     environment:
       FLASHINFER_WORKSPACE_DIR: /root/.cache/flashinfer
       HF_HUB_OFFLINE: "1"
+      HOME: /root
       TRANSFORMERS_OFFLINE: "1"
       TRITON_CACHE_AUTOTUNING: "1"
       TRITON_CACHE_DIR: /root/.cache/triton
+      # PyTorch looks up a user name, and GLMOCR_USER may have no account here.
+      USER: glmocr
       VLLM_CACHE_ROOT: /root/.cache/vllm
       VLLM_NO_USAGE_STATS: "1"
       VLLM_WORKER_MULTIPROC_METHOD: spawn
@@ -59,12 +63,14 @@ services:
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=1g
       # Triton compiles GPU kernels here and must load its generated shared object.
-      - /root/.cache:rw,exec,nosuid,size=4g
+      # The cache paths are part of the pinned deployment, so they stay in /root.
+      - /root:rw,exec,nosuid,size=4g,mode=1777
     volumes:
       - ${GLMOCR_MODEL_ROOT:?set GLMOCR_MODEL_ROOT}/glm-ocr:/models/glm-ocr:ro
 
   api:
     image: docbank-glmocr:ef1d6a22b4e8
+    user: ${GLMOCR_USER:?set GLMOCR_USER to the uid:gid that owns GLMOCR_MODEL_ROOT}
     command:
       - gunicorn
       - --bind
@@ -82,7 +88,9 @@ services:
     environment:
       GLMOCR_CONFIG: /etc/glmocr/config.yaml
       HF_HUB_OFFLINE: "1"
+      HOME: /root
       TRANSFORMERS_OFFLINE: "1"
+      USER: glmocr
     gpus: all
     healthcheck:
       test:
@@ -103,7 +111,7 @@ services:
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=2g
       # PP-DocLayoutV3 also JIT-compiles GPU kernels.
-      - /root/.cache:rw,exec,nosuid,size=1g
+      - /root:rw,exec,nosuid,size=1g,mode=1777
     volumes:
       - ./config.yaml:/etc/glmocr/config.yaml:ro
       - ${GLMOCR_MODEL_ROOT:?set GLMOCR_MODEL_ROOT}/glm-ocr:/models/glm-ocr:ro

@@ -15,6 +15,12 @@ import (
 	"fmt"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 	"io"
 	"math"
@@ -417,85 +423,85 @@ func (c *Connection) Close() error {
 // codeToTypedErr preserves server problem codes that have a stable local
 // sentinel for callers using errors.Is.
 var codeToTypedErr = map[string]error{
-	"rendition_failed":                store.ErrRenditionJobTerminal,
-	"pdf_password_required":           fmt.Errorf("%w; no configured PDF password opens this PDF; add its password to media.pdf_passwords_file and build again", store.ErrRenditionJobTerminal),
-	"provider_task_failed":            fmt.Errorf("%w; the conversion worker kept the file; correct the worker's backend key or restore Docling. If you change the key, restart the worker with the same job storage directory. Then build again", store.ErrRenditionJobTerminal),
-	"provider_authentication":         fmt.Errorf("%w; the conversion provider rejected the API key; correct the key, restart Docbank, then build again", store.ErrRenditionJobTerminal),
-	"unsupported_input":               fmt.Errorf("%w; the conversion provider does not accept this file type; convert the file, then build again", store.ErrRenditionJobTerminal),
-	"provider_rejected":               fmt.Errorf("%w; the conversion provider refused this file; check the provider's size and page limits, then build again", store.ErrRenditionJobTerminal),
-	"rendition_operator_required":     store.ErrRenditionJobOperatorRequired,
-	"search_query_required":           store.ErrSearchQueryRequired,
-	"not_found":                       store.ErrNotFound,
-	"exists":                          store.ErrExists,
-	"push_source_trashed":             store.ErrPushSourceTrashed,
-	"cycle":                           store.ErrCycle,
-	"stale_revision":                  store.ErrStaleRevision,
-	"redaction_selection_changed":     store.ErrStaleRevision,
+	"rendition_failed":                processingstore.ErrRenditionJobTerminal,
+	"pdf_password_required":           fmt.Errorf("%w; no configured PDF password opens this PDF; add its password to media.pdf_passwords_file and build again", processingstore.ErrRenditionJobTerminal),
+	"provider_task_failed":            fmt.Errorf("%w; the conversion worker kept the file; correct the worker's backend key or restore Docling. If you change the key, restart the worker with the same job storage directory. Then build again", processingstore.ErrRenditionJobTerminal),
+	"provider_authentication":         fmt.Errorf("%w; the conversion provider rejected the API key; correct the key, restart Docbank, then build again", processingstore.ErrRenditionJobTerminal),
+	"unsupported_input":               fmt.Errorf("%w; the conversion provider does not accept this file type; convert the file, then build again", processingstore.ErrRenditionJobTerminal),
+	"provider_rejected":               fmt.Errorf("%w; the conversion provider refused this file; check the provider's size and page limits, then build again", processingstore.ErrRenditionJobTerminal),
+	"rendition_operator_required":     processingstore.ErrRenditionJobOperatorRequired,
+	"search_query_required":           querystore.ErrSearchQueryRequired,
+	"not_found":                       corestore.ErrNotFound,
+	"exists":                          corestore.ErrExists,
+	"push_source_trashed":             corestore.ErrPushSourceTrashed,
+	"cycle":                           corestore.ErrCycle,
+	"stale_revision":                  corestore.ErrStaleRevision,
+	"redaction_selection_changed":     corestore.ErrStaleRevision,
 	"redaction_preparation_integrity": ErrIntegrity,
-	"invalid_person":                  store.ErrInvalidPerson,
-	"person_retired":                  store.ErrPersonRetired,
-	"person_merge_conflict":           store.ErrPersonMergeConflict,
-	"person_merge_too_large":          store.ErrPersonMergeTooLarge,
-	"not_dir":                         store.ErrNotDir,
-	"not_file":                        store.ErrNotFile,
-	"provenance_mismatch":             store.ErrProvenanceMismatch,
-	"invalid_provenance_time":         store.ErrInvalidProvenanceTime,
+	"invalid_person":                  photostore.ErrInvalidPerson,
+	"person_retired":                  photostore.ErrPersonRetired,
+	"person_merge_conflict":           peoplestore.ErrPersonMergeConflict,
+	"person_merge_too_large":          peoplestore.ErrPersonMergeTooLarge,
+	"not_dir":                         corestore.ErrNotDir,
+	"not_file":                        corestore.ErrNotFile,
+	"provenance_mismatch":             corestore.ErrProvenanceMismatch,
+	"invalid_provenance_time":         corestore.ErrInvalidProvenanceTime,
 	"invalid_name":                    vaultrecord.ErrInvalidName,
 	"invalid_tag":                     vaultrecord.ErrInvalidTag,
-	"invalid_saved_query":             store.ErrInvalidSavedQuery,
-	"invalid_batch_move":              store.ErrInvalidBatchMove,
-	"not_trashed":                     store.ErrNotTrashed,
-	"is_root":                         store.ErrIsRoot,
-	"version_node_mismatch":           store.ErrVersionNodeMismatch,
-	"version_already_current":         store.ErrVersionAlreadyCurrent,
-	"invalid_version_prune":           store.ErrInvalidVersionPrune,
+	"invalid_saved_query":             querystore.ErrInvalidSavedQuery,
+	"invalid_batch_move":              corestore.ErrInvalidBatchMove,
+	"not_trashed":                     corestore.ErrNotTrashed,
+	"is_root":                         corestore.ErrIsRoot,
+	"version_node_mismatch":           corestore.ErrVersionNodeMismatch,
+	"version_already_current":         corestore.ErrVersionAlreadyCurrent,
+	"invalid_version_prune":           corestore.ErrInvalidVersionPrune,
 	"invalid_supersession":            store.ErrInvalidSupersession,
-	"invalid_photo_face":              store.ErrInvalidPhotoFace,
-	"photo_face_limit":                store.ErrPhotoFaceLimit,
+	"invalid_photo_face":              processingstore.ErrInvalidPhotoFace,
+	"photo_face_limit":                photostore.ErrPhotoFaceLimit,
 	"invalid_photo_asset":             vaultrecord.ErrInvalidPhotoAsset,
-	"invalid_photo_album":             store.ErrInvalidPhotoAlbum,
-	"photo_node_not_eligible":         store.ErrPhotoNodeNotEligible,
-	"photo_node_owned":                store.ErrPhotoNodeOwned,
-	"hidden_locked":                   fmt.Errorf("%w; retry the photo command and enter the Hidden passcode", store.ErrHiddenLocked),
-	"hidden_not_configured":           store.ErrHiddenNotConfigured,
-	"hidden_passcode":                 fmt.Errorf("%w; retry with the correct passcode", store.ErrHiddenPasscode),
-	"hidden_configured":               store.ErrHiddenConfigured,
-	"invalid_hidden_passcode":         store.ErrInvalidHiddenPasscode,
-	"audit_already_enabled":           store.ErrAuditAlreadyEnabled,
-	"audit_scope_overlap":             store.ErrAuditScopeOverlap,
+	"invalid_photo_album":             photostore.ErrInvalidPhotoAlbum,
+	"photo_node_not_eligible":         corestore.ErrPhotoNodeNotEligible,
+	"photo_node_owned":                corestore.ErrPhotoNodeOwned,
+	"hidden_locked":                   fmt.Errorf("%w; retry the photo command and enter the Hidden passcode", photostore.ErrHiddenLocked),
+	"hidden_not_configured":           photostore.ErrHiddenNotConfigured,
+	"hidden_passcode":                 fmt.Errorf("%w; retry with the correct passcode", photostore.ErrHiddenPasscode),
+	"hidden_configured":               photostore.ErrHiddenConfigured,
+	"invalid_hidden_passcode":         photostore.ErrInvalidHiddenPasscode,
+	"audit_already_enabled":           corestore.ErrAuditAlreadyEnabled,
+	"audit_scope_overlap":             corestore.ErrAuditScopeOverlap,
 	"audit_scope_limit":               vaultrecord.ErrAuditScopeLimit,
-	"audit_preview_stale":             store.ErrAuditPreviewStale,
-	"audit_not_enrolled":              store.ErrAuditNotEnrolled,
-	"audit_mutation_unsupported":      store.ErrAuditMutationUnsupported,
-	"invalid_audit_cursor":            store.ErrInvalidAuditCursor,
-	"invalid_document_query":          store.ErrInvalidDocumentQuery,
-	"invalid_document_cursor":         store.ErrInvalidDocumentCursor,
-	"cursor_expired":                  store.ErrDocumentCursorExpired,
+	"audit_preview_stale":             corestore.ErrAuditPreviewStale,
+	"audit_not_enrolled":              corestore.ErrAuditNotEnrolled,
+	"audit_mutation_unsupported":      corestore.ErrAuditMutationUnsupported,
+	"invalid_audit_cursor":            corestore.ErrInvalidAuditCursor,
+	"invalid_document_query":          corestore.ErrInvalidDocumentQuery,
+	"invalid_document_cursor":         corestore.ErrInvalidDocumentCursor,
+	"cursor_expired":                  corestore.ErrDocumentCursorExpired,
 	"backup_locked":                   backup.ErrRepoLocked,
 	"backup_restore_target_active":    home.ErrVaultLocked,
 	"pack_retirement_deferred":        packstore.ErrPackRetirementDeferred,
 	"maintenance_busy":                ErrMaintenanceBusy,
 	"processing_unavailable":          ErrProcessingUnavailable,
 	"processing_plan_changed":         ErrProcessingPlanChanged,
-	"processing_consent_required":     fmt.Errorf("%w: %w", ErrProcessingConsent, store.ErrProcessingConsentRequired),
-	"processing_consent_expired":      fmt.Errorf("%w: %w", ErrProcessingConsent, store.ErrProcessingConsentExpired),
-	"processing_consent_revoked":      fmt.Errorf("%w: %w", ErrProcessingConsent, store.ErrProcessingConsentRevoked),
+	"processing_consent_required":     fmt.Errorf("%w: %w", ErrProcessingConsent, processingstore.ErrProcessingConsentRequired),
+	"processing_consent_expired":      fmt.Errorf("%w: %w", ErrProcessingConsent, processingstore.ErrProcessingConsentExpired),
+	"processing_consent_revoked":      fmt.Errorf("%w: %w", ErrProcessingConsent, processingstore.ErrProcessingConsentRevoked),
 	"derivative_purge_plan_changed":   ErrProcessingPlanChanged,
-	"email_document_conflict":         store.ErrEmailDocumentConflict,
-	"email_pending":                   store.ErrEmailPending,
-	"email_not_supported":             store.ErrEmailNotSupported,
-	"email_derivative_suppressed":     store.ErrEmailDerivativeSuppressed,
-	"email_corrupt":                   store.ErrEmailCorrupt,
-	"email_part_unavailable":          store.ErrEmailPartUnavailable,
-	"invalid_email_part":              store.ErrInvalidEmailPart,
-	"snapshot_gone":                   store.ErrSnapshotGone,
-	"invalid_cursor":                  store.ErrSnapshotCursor,
-	"snapshot_capacity":               store.ErrSnapshotAdmission,
-	"snapshot_busy":                   store.ErrSnapshotBusy,
-	"snapshot_too_large":              store.ErrQuerySnapshotTooLarge,
-	"invalid_saved_query_run":         store.ErrInvalidSavedQueryRun,
+	"email_document_conflict":         processingstore.ErrEmailDocumentConflict,
+	"email_pending":                   photostore.ErrEmailPending,
+	"email_not_supported":             photostore.ErrEmailNotSupported,
+	"email_derivative_suppressed":     photostore.ErrEmailDerivativeSuppressed,
+	"email_corrupt":                   processingstore.ErrEmailCorrupt,
+	"email_part_unavailable":          peoplestore.ErrEmailPartUnavailable,
+	"invalid_email_part":              peoplestore.ErrInvalidEmailPart,
+	"snapshot_gone":                   querystore.ErrSnapshotGone,
+	"invalid_cursor":                  querystore.ErrSnapshotCursor,
+	"snapshot_capacity":               querystore.ErrSnapshotAdmission,
+	"snapshot_busy":                   querystore.ErrSnapshotBusy,
+	"snapshot_too_large":              querystore.ErrQuerySnapshotTooLarge,
+	"invalid_saved_query_run":         querystore.ErrInvalidSavedQueryRun,
 
-	"backup_snapshot_not_found":        store.ErrNotFound,
+	"backup_snapshot_not_found":        corestore.ErrNotFound,
 	"backup_repository_owner_conflict": backupapp.ErrRepositoryOwnerConflict,
 	"backup_repository_claim_required": backupapp.ErrRepositoryClaimRequired,
 	"backup_claim_changed":             backupapp.ErrRepositoryClaimChanged,
@@ -534,7 +540,7 @@ func decodeErrorLimit(resp *http.Response, limit int64) error {
 			problem.approvalURL = approval.ApprovalURL
 		}
 	}
-	if lockout, ok := errors.AsType[*store.HiddenLockoutError](cause); ok {
+	if lockout, ok := errors.AsType[*photostore.HiddenLockoutError](cause); ok {
 		retryAfter := resp.Header.Get("Retry-After")
 		if seconds, err := strconv.ParseUint(retryAfter, 10, 31); err == nil {
 			lockout.Until = time.Now().Add(time.Duration(seconds) * time.Second)
@@ -559,7 +565,7 @@ func apiProblemError(e api.Error) error {
 		cause = &SourceFenceScopeTooLargeError{ObservedScopeCount: e.ObservedScopeCount, detail: e.Detail}
 		observedScopeCount = e.ObservedScopeCount
 	} else if e.Code == "hidden_lockout" {
-		cause = &store.HiddenLockoutError{}
+		cause = &photostore.HiddenLockoutError{}
 	} else if target, ok := codeToTypedErr[e.Code]; ok {
 		if (strings.HasPrefix(e.Code, "hidden_") || e.Code == "invalid_hidden_passcode") &&
 			(e.Detail == "" || target.Error() == e.Detail || strings.HasPrefix(target.Error(), e.Detail+"; ")) {
@@ -659,8 +665,8 @@ func (c *Connection) Provenance(
 	if nodeID < 1 {
 		return page, errors.New("provenance node ID must be positive")
 	}
-	if limit < 1 || limit > store.MaxProvenancePageSize {
-		return page, fmt.Errorf("provenance limit must be between 1 and %d", store.MaxProvenancePageSize)
+	if limit < 1 || limit > corestore.MaxProvenancePageSize {
+		return page, fmt.Errorf("provenance limit must be between 1 and %d", corestore.MaxProvenancePageSize)
 	}
 	if offset < 0 {
 		return page, errors.New("provenance offset must not be negative")
@@ -993,7 +999,7 @@ func validVersionPruneVersion(version api.ContentVersion) bool {
 // ContentReferences returns one bounded page of logical version references to
 // canonical SHA-256 content. It never infers authority from physical files.
 func (c *Connection) ContentReferences(
-	ctx context.Context, hash string, limit, offset int, filter store.ContentReferenceOptions,
+	ctx context.Context, hash string, limit, offset int, filter processingstore.ContentReferenceOptions,
 ) (api.ContentReferencePage, error) {
 	var page api.ContentReferencePage
 	if !validSHA256Hex(hash) {
@@ -1016,7 +1022,7 @@ func (c *Connection) ContentReferences(
 	return page, nil
 }
 
-func validateContentReferencePage(page api.ContentReferencePage, hash string, limit, offset int, filter store.ContentReferenceOptions) error {
+func validateContentReferencePage(page api.ContentReferencePage, hash string, limit, offset int, filter processingstore.ContentReferenceOptions) error {
 	if page.Limit != limit || page.Offset != offset || page.Total < 0 ||
 		len(page.Items) > limit ||
 		(len(page.Items) == 0 && offset < page.Total) ||
@@ -1115,7 +1121,7 @@ func (c *Connection) Search(ctx context.Context, query string, limit int) (api.S
 
 // SearchTextCoverage reads recoverable text gaps after an empty search.
 func (c *Connection) SearchTextCoverage(ctx context.Context, opts SearchOptions) (api.SearchTextCoverage, error) {
-	if err := store.ValidateSearchDirectoryScope(opts.UnderNodeID, opts.UnderPath); err != nil {
+	if err := querystore.ValidateSearchDirectoryScope(opts.UnderNodeID, opts.UnderPath); err != nil {
 		return api.SearchTextCoverage{}, err
 	}
 	params := apiclient.SearchTextCoverageQuery{PdfFilter: &opts.PDFFilter, SourcePresent: &opts.SourcePresent,
@@ -1141,14 +1147,14 @@ func (c *Connection) SearchWithOptions(
 	if opts.TagID != "" && !validUUIDv4(opts.TagID) {
 		return out, errors.New("search tag ID must be a canonical UUIDv4")
 	}
-	mimeType, err := store.NormalizeSearchMIMEType(opts.MIMEType)
+	mimeType, err := querystore.NormalizeSearchMIMEType(opts.MIMEType)
 	if err != nil {
 		return out, err
 	}
-	if err := store.ValidateSearchDirectoryScope(opts.UnderNodeID, opts.UnderPath); err != nil {
+	if err := querystore.ValidateSearchDirectoryScope(opts.UnderNodeID, opts.UnderPath); err != nil {
 		return out, err
 	}
-	modifiedSince, modifiedBefore, err := store.NormalizeSearchTimeBounds(
+	modifiedSince, modifiedBefore, err := querystore.NormalizeSearchTimeBounds(
 		opts.ModifiedSince, opts.ModifiedBefore,
 	)
 	if err != nil {
@@ -1210,12 +1216,12 @@ func validFuzzyReceipt(r *api.FuzzyReceipt) bool {
 		return false
 	}
 	switch r.Status {
-	case store.FuzzyStatusComplete:
+	case querystore.FuzzyStatusComplete:
 		return len(r.Reasons) == 0
-	case store.FuzzyStatusNotRun:
-		return len(r.Reasons) == 1 && (r.Reasons[0] == store.FuzzyReasonResultLimit ||
-			r.Reasons[0] == store.FuzzyReasonQueryIneligible)
-	case store.FuzzyStatusLimited:
+	case querystore.FuzzyStatusNotRun:
+		return len(r.Reasons) == 1 && (r.Reasons[0] == querystore.FuzzyReasonResultLimit ||
+			r.Reasons[0] == querystore.FuzzyReasonQueryIneligible)
+	case querystore.FuzzyStatusLimited:
 		if len(r.Reasons) == 0 {
 			return false
 		}
@@ -1224,8 +1230,8 @@ func validFuzzyReceipt(r *api.FuzzyReceipt) bool {
 				return false
 			}
 			switch reason {
-			case store.FuzzyReasonCandidateLimit, store.FuzzyReasonTimeBudget,
-				store.FuzzyReasonNameLimit, store.FuzzyReasonPathLimit:
+			case querystore.FuzzyReasonCandidateLimit, querystore.FuzzyReasonTimeBudget,
+				querystore.FuzzyReasonNameLimit, querystore.FuzzyReasonPathLimit:
 			default:
 				return false
 			}
@@ -1394,7 +1400,7 @@ func (c *Connection) AuditHistory(
 		return page, errors.New("audit history limit must be between 1 and 500")
 	}
 	if nodeID != 0 {
-		if err := store.ValidateAuditHistoryCursor(cursor, nodeID); err != nil {
+		if err := auditstore.ValidateAuditHistoryCursor(cursor, nodeID); err != nil {
 			return page, err
 		}
 	}
@@ -1470,7 +1476,7 @@ func (c *Connection) AuditScopeHistory(
 	if limit < 1 || limit > 500 {
 		return page, errors.New("audit scope history limit must be between 1 and 500")
 	}
-	if err := store.ValidateAuditScopeHistoryCursor(cursor, scopeID); err != nil {
+	if err := auditstore.ValidateAuditScopeHistoryCursor(cursor, scopeID); err != nil {
 		return page, err
 	}
 	params := apiclient.AuditScopeHistoryQuery{}
@@ -1495,10 +1501,10 @@ func validateAuditEventPage(page api.AuditEventPage, requestedNodeID int64, limi
 		len(page.Items) > limit || (page.Node.TrashedAt == "") != strings.HasPrefix(page.Path, "/") {
 		return errors.New("audit history response has inconsistent node or pagination")
 	}
-	if err := store.ValidateAuditHistoryCursor(cursor, page.Node.ID); err != nil {
+	if err := auditstore.ValidateAuditHistoryCursor(cursor, page.Node.ID); err != nil {
 		return err
 	}
-	if err := store.ValidateAuditHistoryCursor(page.NextCursor, page.Node.ID); err != nil {
+	if err := auditstore.ValidateAuditHistoryCursor(page.NextCursor, page.Node.ID); err != nil {
 		return err
 	}
 	if page.NextCursor != "" && len(page.Items) != limit {
@@ -1525,10 +1531,10 @@ func validateAuditScopeEventPage(
 	if err := validateAuditScopeStatus(page.Scope); err != nil {
 		return fmt.Errorf("audit scope history response: %w", err)
 	}
-	if err := store.ValidateAuditScopeHistoryCursor(cursor, scopeID); err != nil {
+	if err := auditstore.ValidateAuditScopeHistoryCursor(cursor, scopeID); err != nil {
 		return err
 	}
-	if err := store.ValidateAuditScopeHistoryCursor(page.NextCursor, scopeID); err != nil {
+	if err := auditstore.ValidateAuditScopeHistoryCursor(page.NextCursor, scopeID); err != nil {
 		return err
 	}
 	if page.NextCursor != "" && len(page.Items) != limit {
@@ -1566,10 +1572,10 @@ func validateAuditEvent(event api.AuditEvent, nodeID int64) error {
 		if event.OldPath == nil || event.NewPath == nil {
 			return errors.New("path event lacks old and new path states")
 		}
-		if err := store.ValidateAuditPathState(event.OldPath.Path, event.OldPath.State); err != nil {
+		if err := auditstore.ValidateAuditPathState(event.OldPath.Path, event.OldPath.State); err != nil {
 			return fmt.Errorf("invalid old path state: %w", err)
 		}
-		if err := store.ValidateAuditPathState(event.NewPath.Path, event.NewPath.State); err != nil {
+		if err := auditstore.ValidateAuditPathState(event.NewPath.Path, event.NewPath.State); err != nil {
 			return fmt.Errorf("invalid new path state: %w", err)
 		}
 	} else if event.OldPath != nil || event.NewPath != nil {
@@ -1967,8 +1973,8 @@ func (c *Connection) SavedQueries(
 	ctx context.Context, kind string, limit, offset int,
 ) (api.SavedQueryPage, error) {
 	var page api.SavedQueryPage
-	if kind != "" && kind != store.SavedQueryKindQuery &&
-		kind != store.SavedQueryKindHighlightSet {
+	if kind != "" && kind != querystore.SavedQueryKindQuery &&
+		kind != querystore.SavedQueryKindHighlightSet {
 		return page, errors.New("saved query kind is unknown")
 	}
 	if limit < 1 || limit > 1000 || offset < 0 {
@@ -2152,7 +2158,7 @@ func validateSavedQueryRecord(saved api.SavedQuery) error {
 	var canonical []byte
 	var fingerprint string
 	switch saved.Kind {
-	case store.SavedQueryKindQuery:
+	case querystore.SavedQueryKindQuery:
 		value, parseErr := query.Parse(saved.Payload)
 		if parseErr != nil {
 			return fmt.Errorf("saved query response payload: %w", parseErr)
@@ -2161,7 +2167,7 @@ func validateSavedQueryRecord(saved api.SavedQuery) error {
 		if err == nil {
 			fingerprint, err = query.Fingerprint(value)
 		}
-	case store.SavedQueryKindHighlightSet:
+	case querystore.SavedQueryKindHighlightSet:
 		value, parseErr := query.ParseHighlightSet(saved.Payload)
 		if parseErr != nil {
 			return fmt.Errorf("saved highlight response payload: %w", parseErr)
@@ -2247,7 +2253,7 @@ func (c *Connection) TagByName(ctx context.Context, name string) (api.Tag, error
 // CreateTag defines a tag with a server-allocated stable ID.
 func (c *Connection) CreateTag(ctx context.Context, name string) (api.Tag, error) {
 	var tag api.Tag
-	normalized, err := store.NormalizeNewTagName(name)
+	normalized, err := corestore.NormalizeNewTagName(name)
 	if err != nil {
 		return tag, err
 	}
@@ -2279,7 +2285,7 @@ func (c *Connection) RenameTag(ctx context.Context, id string, revision int64, n
 	if revision < 1 {
 		return tag, errors.New("tag revision must be positive")
 	}
-	normalized, err := store.NormalizeNewTagName(name)
+	normalized, err := corestore.NormalizeNewTagName(name)
 	if err != nil {
 		return tag, err
 	}
@@ -2570,7 +2576,7 @@ func validateProvenancePage(page api.ProvenancePage, nodeID int64, limit, offset
 		(page.Node.TrashedAt != "" && page.Node.Path != "") {
 		return errors.New("provenance response has inconsistent node authority")
 	}
-	if limit < 1 || limit > store.MaxProvenancePageSize || offset < 0 ||
+	if limit < 1 || limit > corestore.MaxProvenancePageSize || offset < 0 ||
 		page.Limit != limit || page.Offset != offset || page.Total < 0 || len(page.Items) > limit ||
 		(len(page.Items) == 0 && offset < page.Total) ||
 		(len(page.Items) > 0 && offset+len(page.Items) > page.Total) {
@@ -3217,26 +3223,26 @@ func (c *Connection) BatchMove(
 	var report api.BatchMoveReport
 	if len(moves) == 0 || len(moves) > store.MaxBatchMoves {
 		return report, fmt.Errorf("batch move requires 1-%d items: %w",
-			store.MaxBatchMoves, store.ErrInvalidBatchMove)
+			store.MaxBatchMoves, corestore.ErrInvalidBatchMove)
 	}
 	for index, move := range moves {
 		byPath, byID := move.SourcePath != "", move.NodeID != 0
 		if byPath == byID {
 			return report, fmt.Errorf("batch move item %d source must use exactly one of path or node ID: %w",
-				index, store.ErrInvalidBatchMove)
+				index, corestore.ErrInvalidBatchMove)
 		}
 		if byPath {
 			if !utf8.ValidString(move.SourcePath) || !strings.HasPrefix(move.SourcePath, "/") || move.Revision != 0 {
 				return report, fmt.Errorf("batch move item %d has an invalid path source: %w",
-					index, store.ErrInvalidBatchMove)
+					index, corestore.ErrInvalidBatchMove)
 			}
 		} else if move.NodeID < 1 || move.Revision < 1 {
 			return report, fmt.Errorf("batch move item %d requires a positive node ID and revision: %w",
-				index, store.ErrInvalidBatchMove)
+				index, corestore.ErrInvalidBatchMove)
 		}
 		if !utf8.ValidString(move.DestinationPath) || !strings.HasPrefix(move.DestinationPath, "/") {
 			return report, fmt.Errorf("batch move item %d destination must be an absolute UTF-8 path: %w",
-				index, store.ErrInvalidBatchMove)
+				index, corestore.ErrInvalidBatchMove)
 		}
 	}
 	apiResponse, err := c.API().BatchMove(ctx, &apiclient.BatchMoveRequestOptions{Body: &api.BatchMoveRequest{Moves: moves}})
@@ -3616,9 +3622,13 @@ func backupRestoreRequest(opts BackupRestoreOptions) apiclient.BackupRestoreRequ
 	return apiclient.BackupRestoreRequest{Repo: new(opts.Repo), Target: opts.Target, SnapshotID: new(opts.SnapshotID), Overwrite: new(opts.Overwrite), Jobs: new(int64(opts.Jobs)), ForceUnlock: new(opts.ForceUnlock), StoreMap: new(opts.StoreMap)}
 }
 
-func (c *Connection) Shutdown(ctx context.Context, token string) error {
+func (c *Connection) Shutdown(ctx context.Context, token string, restart bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	_, err := c.API().ShutdownDaemon(ctx, &apiclient.ShutdownDaemonRequestOptions{Header: &apiclient.ShutdownDaemonHeaders{XDocbankDaemonToken: token}})
+	opts := &apiclient.ShutdownDaemonRequestOptions{Header: &apiclient.ShutdownDaemonHeaders{XDocbankDaemonToken: token}}
+	if restart {
+		opts.Query = &apiclient.ShutdownDaemonQuery{Restart: &restart}
+	}
+	_, err := c.API().ShutdownDaemon(ctx, opts)
 	return err
 }

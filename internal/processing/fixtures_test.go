@@ -14,6 +14,12 @@ import (
 	"go.kenn.io/docbank/document/redaction"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/sqlite"
@@ -44,7 +50,7 @@ func mustScanOnce(tb testing.TB, target *EmbeddingWorker) int {
 	return result
 }
 
-func mustRebuild(tb testing.TB, target *IndexWorker, vectorSpaceID string) store.VectorIndexGenerationRecord {
+func mustRebuild(tb testing.TB, target *IndexWorker, vectorSpaceID string) processingstore.VectorIndexGenerationRecord {
 	tb.Helper()
 	result, err := target.Rebuild(tb.Context(), vectorSpaceID)
 	require.NoError(tb, err)
@@ -52,7 +58,7 @@ func mustRebuild(tb testing.TB, target *IndexWorker, vectorSpaceID string) store
 }
 
 // mustTargets returns the first page of targets.
-func mustTargets(tb testing.TB, target *LocalTextSetup, limit int) []store.DocumentSummary {
+func mustTargets(tb testing.TB, target *LocalTextSetup, limit int) []processingstore.DocumentSummary {
 	tb.Helper()
 	result, err := target.targets(tb.Context(), "", limit)
 	require.NoError(tb, err)
@@ -80,7 +86,7 @@ func mustImportRecordingArtifact(tb testing.TB, target *Service, request MediaAr
 }
 
 // mustMediaTargets returns the first ten media targets.
-func mustMediaTargets(tb testing.TB, target *Service) []store.MediaPublicationReceipt {
+func mustMediaTargets(tb testing.TB, target *Service) []processingstore.MediaPublicationReceipt {
 	tb.Helper()
 	result, err := target.MediaProcessingTargets(tb.Context(), "", 10)
 	require.NoError(tb, err)
@@ -128,7 +134,7 @@ func mustSearch(tb testing.TB, target *Service, request SearchRequest) retrieval
 	return result
 }
 
-func mustSearchPhotos(tb testing.TB, target *Service, request store.PhotoBrowseRequest) store.PhotoRanking {
+func mustSearchPhotos(tb testing.TB, target *Service, request photostore.PhotoBrowseRequest) photostore.PhotoRanking {
 	tb.Helper()
 	result, err := target.SearchPhotos(tb.Context(), request)
 	require.NoError(tb, err)
@@ -171,7 +177,7 @@ func mustPhotoVisionTargets(tb testing.TB, target *Service, logger *slog.Logger,
 	return result
 }
 
-func mustActiveRendition(tb testing.TB, target *store.Store, contentVersionID string, processingProfileFingerprint string) store.RenditionView {
+func mustActiveRendition(tb testing.TB, target *store.Store, contentVersionID string, processingProfileFingerprint string) processingstore.RenditionView {
 	tb.Helper()
 	result, err := target.ActiveRendition(tb.Context(), contentVersionID, processingProfileFingerprint)
 	require.NoError(tb, err)
@@ -179,14 +185,14 @@ func mustActiveRendition(tb testing.TB, target *store.Store, contentVersionID st
 }
 
 // mustClaimEmbedding claims work under a one-minute lease.
-func mustClaimEmbedding(tb testing.TB, target *store.Store, jobID string, owner string, at time.Time, fingerprints []string) (store.EmbeddingJobClaim, store.EmbeddingJobWork, bool) {
+func mustClaimEmbedding(tb testing.TB, target *store.Store, jobID string, owner string, at time.Time, fingerprints []string) (processingstore.EmbeddingJobClaim, processingstore.EmbeddingJobWork, bool) {
 	tb.Helper()
 	result1, result2, result3, err := target.ClaimEmbeddingWork(tb.Context(), jobID, owner, at, time.Minute, fingerprints)
 	require.NoError(tb, err)
 	return result1, result2, result3
 }
 
-func mustVersion(tb testing.TB, target *store.Store, id string) store.ContentVersion {
+func mustVersion(tb testing.TB, target *store.Store, id string) corestore.ContentVersion {
 	tb.Helper()
 	result, err := target.ContentVersionByID(tb.Context(), id)
 	require.NoError(tb, err)
@@ -201,69 +207,69 @@ func mustExportPlan(tb testing.TB, target *store.Store, r bundle.PlanRequest) bu
 	return result
 }
 
-func mustFile(tb testing.TB, target *store.Store, parentID int64, name string, blobHash string, size int64, mimeType string, physical ...store.BlobPhysical) store.Node {
+func mustFile(tb testing.TB, target *store.Store, parentID int64, name string, blobHash string, size int64, mimeType string, physical ...corestore.BlobPhysical) corestore.Node {
 	tb.Helper()
 	result, err := target.CreateFile(tb.Context(), parentID, name, blobHash, size, mimeType, physical...)
 	require.NoError(tb, err)
 	return result
 }
 
-func mustEmbeddingJob(tb testing.TB, target *store.Store, id string) store.EmbeddingJobStatus {
+func mustEmbeddingJob(tb testing.TB, target *store.Store, id string) processingstore.EmbeddingJobStatus {
 	tb.Helper()
 	result, err := target.EmbeddingJobByID(tb.Context(), id)
 	require.NoError(tb, err)
 	return result
 }
 
-func mustEmbeddingJobs(tb testing.TB, target *store.Store, versionID string, profileFingerprint string) []store.EmbeddingJobStatus {
+func mustEmbeddingJobs(tb testing.TB, target *store.Store, versionID string, profileFingerprint string) []processingstore.EmbeddingJobStatus {
 	tb.Helper()
 	result, err := target.EmbeddingJobsForVersionProfile(tb.Context(), versionID, profileFingerprint)
 	require.NoError(tb, err)
 	return result
 }
 
-func mustEnqueueEmbedding(tb testing.TB, target *store.Store, request store.EmbeddingJobRequest) store.EmbeddingJob {
+func mustEnqueueEmbedding(tb testing.TB, target *store.Store, request processingstore.EmbeddingJobRequest) processingstore.EmbeddingJob {
 	tb.Helper()
 	result, err := target.EnqueueEmbeddingJob(tb.Context(), request)
 	require.NoError(tb, err)
 	return result
 }
 
-func mustEnqueueRendition(tb testing.TB, target *store.Store, request store.RenditionJobRequest) (store.RenditionJob, store.RenditionJobWaiter) {
+func mustEnqueueRendition(tb testing.TB, target *store.Store, request processingstore.RenditionJobRequest) (processingstore.RenditionJob, processingstore.RenditionJobWaiter) {
 	tb.Helper()
 	result1, result2, err := target.EnqueueRenditionJob(tb.Context(), request)
 	require.NoError(tb, err)
 	return result1, result2
 }
 
-func mustConsent(tb testing.TB, target *store.Store, request store.ProcessingConsentGrantRequest) {
+func mustConsent(tb testing.TB, target *store.Store, request processingstore.ProcessingConsentGrantRequest) {
 	tb.Helper()
 	_, err := target.GrantConsent(tb.Context(), request)
 	require.NoError(tb, err)
 }
 
-func mustNode(tb testing.TB, target *store.Store, id int64) store.Node {
+func mustNode(tb testing.TB, target *store.Store, id int64) corestore.Node {
 	tb.Helper()
 	result, err := target.NodeByID(tb.Context(), id)
 	require.NoError(tb, err)
 	return result
 }
 
-func mustAssetOf(tb testing.TB, target *store.Store, nodeID int64) store.PhotoAsset {
+func mustAssetOf(tb testing.TB, target *store.Store, nodeID int64) photostore.PhotoAsset {
 	tb.Helper()
 	result, err := target.PhotoAssetForNode(tb.Context(), nodeID)
 	require.NoError(tb, err)
 	return result
 }
 
-func mustRenditionJob(tb testing.TB, target *store.Store, id string) store.RenditionJob {
+func mustRenditionJob(tb testing.TB, target *store.Store, id string) processingstore.RenditionJob {
 	tb.Helper()
 	result, err := target.RenditionJobByID(tb.Context(), id)
 	require.NoError(tb, err)
 	return result
 }
 
-func mustReplace(tb testing.TB, target *store.Store, nodeID int64, ifRev int64, blobHash string, size int64, mimeType string, physical ...store.BlobPhysical) (store.Node, store.ContentVersion) {
+func mustReplace(tb testing.TB, target *store.Store, nodeID int64, ifRev int64, blobHash string, size int64, mimeType string, physical ...corestore.BlobPhysical) (corestore.Node, corestore.ContentVersion) {
 	tb.Helper()
 	result1, result2, err := target.ReplaceContent(tb.Context(), nodeID, ifRev, blobHash, size, mimeType, physical...)
 	require.NoError(tb, err)
@@ -271,14 +277,14 @@ func mustReplace(tb testing.TB, target *store.Store, nodeID int64, ifRev int64, 
 }
 
 // mustSearchPage returns the first ten hits.
-func mustSearchPage(tb testing.TB, target *store.Store, query string) []store.SearchHit {
+func mustSearchPage(tb testing.TB, target *store.Store, query string) []querystore.SearchHit {
 	tb.Helper()
 	result, _, err := target.SearchPage(tb.Context(), query, 10)
 	require.NoError(tb, err)
 	return result
 }
 
-func mustTrash(tb testing.TB, target *store.Store, id int64, ifRev int64) store.Node {
+func mustTrash(tb testing.TB, target *store.Store, id int64, ifRev int64) corestore.Node {
 	tb.Helper()
 	result, _, err := target.Trash(tb.Context(), id, ifRev)
 	require.NoError(tb, err)
@@ -334,7 +340,7 @@ func mustDocumentEvents(tb testing.TB, input DocumentEventInput) document.Docume
 	return result
 }
 
-func mustEmailTarget(tb testing.TB, catalog *store.Store, blobs *blob.Store, spoolParent string, targetValue store.EmailTarget) store.EmailMetadataView {
+func mustEmailTarget(tb testing.TB, catalog *store.Store, blobs *blob.Store, spoolParent string, targetValue peoplestore.EmailTarget) photostore.EmailMetadataView {
 	tb.Helper()
 	result, err := EnsureEmailTarget(tb.Context(), catalog, blobs, spoolParent, targetValue)
 	require.NoError(tb, err)
@@ -412,7 +418,7 @@ func mustPhotoSourcePackets(tb testing.TB, data []byte) photoPackets {
 	return result
 }
 
-func mustPhotoExport(tb testing.TB, data []byte, input store.PhotoExportInput, profile bundle.PhotoRenderProfile) ([]byte, bundle.PhotoRenderReceipt) {
+func mustPhotoExport(tb testing.TB, data []byte, input productionstore.PhotoExportInput, profile bundle.PhotoRenderProfile) ([]byte, bundle.PhotoRenderReceipt) {
 	tb.Helper()
 	result1, result2, err := renderPhotoExport(tb.Context(), data, input, profile)
 	require.NoError(tb, err)
@@ -427,7 +433,7 @@ func mustOpenStore(tb testing.TB, path string, drivers ...sqlite.Driver) *store.
 }
 
 // storeFile writes content to the blob store and catalogs it under the root.
-func storeFile(tb testing.TB, catalog *store.Store, blobs *blob.Store, name string, content []byte, mimeType string) store.Node {
+func storeFile(tb testing.TB, catalog *store.Store, blobs *blob.Store, name string, content []byte, mimeType string) corestore.Node {
 	tb.Helper()
 	written := mustWriteBlob(tb, blobs, bytes.NewReader(content))
 	return mustFile(tb, catalog, catalog.RootID(), name, written.Hash, written.Size, mimeType, processingBlobPhysical(tb, written))

@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -90,7 +91,7 @@ func checkExifCapturePhotoProjection(t *testing.T, catalog *store.Store) {
 		asset := mustAssetOf(t, catalog, node.ID)
 		ids = append(ids, asset.ID)
 	}
-	page, err := catalog.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: query.Query{V: 1, Mode: "lexical", Syntax: "advanced", Filters: query.Filters{AssetIDs: ids}, Sort: query.Sort{Field: "capture_time", Direction: "asc"}}}, nil)
+	page, err := catalog.ListPhotoAssets(t.Context(), photostore.PhotoBrowseRequest{Query: query.Query{V: 1, Mode: "lexical", Syntax: "advanced", Filters: query.Filters{AssetIDs: ids}, Sort: query.Sort{Field: "capture_time", Direction: "asc"}}}, nil)
 	require.NoError(t, err)
 	require.Len(t, page.Items, 3)
 	for i, want := range []string{ids[2], ids[1], ids[0]} {

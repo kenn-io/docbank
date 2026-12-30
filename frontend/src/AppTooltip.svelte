@@ -20,6 +20,6 @@
   } = $props();
 </script>
 
-<Tooltip {text} {side} {align} {focusable} openDelayMs={TOOLTIP_DELAY_MS}
-  >{@render children()}</Tooltip
->
+<Tooltip {text} {side} {align} {focusable} openDelayMs={TOOLTIP_DELAY_MS}>
+  {@render children()}
+</Tooltip>

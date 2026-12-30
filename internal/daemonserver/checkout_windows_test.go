@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 	"golang.org/x/sys/windows"
 )
@@ -37,7 +38,7 @@ func TestConfiguredWatchStoresAllowUnavailableSecondaryDrive(t *testing.T) {
 	cfg.StoreBindings = map[string]config.StoreBindingConfig{
 		"archive": {Kind: "filesystem", Path: filepath.Join(unavailableRoot, "archive")},
 	}
-	stores := []store.BlobStore{{
+	stores := []corestore.BlobStore{{
 		ID:   "10000000-0000-4000-8000-000000000001",
 		Name: "archive", Kind: "filesystem", Role: "secondary",
 		Lifecycle: "active", Binding: "archive",
@@ -63,7 +64,7 @@ func TestConfiguredCheckoutStartupDefersInaccessibleDestination(t *testing.T) {
 	cfg := config.Default()
 	cfg.Watches = []config.WatchConfig{{Name: "inbox", Source: t.TempDir()}}
 	cfg.StoreBindings = map[string]config.StoreBindingConfig{"archive": {Kind: "filesystem", Path: t.TempDir()}}
-	stores := []store.BlobStore{{Name: "archive", Kind: "filesystem", Role: "secondary", Lifecycle: "active", Binding: "archive"}}
+	stores := []corestore.BlobStore{{Name: "archive", Kind: "filesystem", Role: "secondary", Lifecycle: "active", Binding: "archive"}}
 	check := func(ctx context.Context, binding config.StoreBindingConfig) error {
 		return validateCheckoutBinding(ctx, catalog, binding)
 	}

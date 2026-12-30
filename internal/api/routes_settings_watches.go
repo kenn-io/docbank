@@ -32,7 +32,7 @@ func watchSettingsResult(cfg, running config.Config) savedWatches {
 	for _, w := range cfg.Watches {
 		out.Items = append(out.Items, config.EditableWatch(w))
 	}
-	encoded, _ := json.Marshal(out.Items)
+	encoded, _ := json.Marshal(out.Items) //nolint:errchkjson // TOML text is always UTF-8
 	out.Revision = fmt.Sprintf("%x", sha256.Sum256(encoded))
 	normalize := func(w config.WatchConfig) config.WatchConfig {
 		if len(w.Tags) == 0 {

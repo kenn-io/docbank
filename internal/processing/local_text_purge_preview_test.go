@@ -5,7 +5,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/media/mediatest"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestLocalTextPurgePreviewTracksSelectedProfile(t *testing.T) {
@@ -14,13 +15,13 @@ func TestLocalTextPurgePreviewTracksSelectedProfile(t *testing.T) {
 	fixture, original := newLocalTextBackfillFixture(t, renderer)
 	source := original.Service
 	unused := mustVersion(t, fixture.catalog, fixture.versionID)
-	mustTrash(t, fixture.catalog, unused.NodeID, store.UnconditionalRev)
+	mustTrash(t, fixture.catalog, unused.NodeID, corestore.UnconditionalRev)
 	node := storeFile(t, fixture.catalog, fixture.blobs, "purged.pdf", mediatest.PDF(), "application/pdf")
 	selector := Selector{Profile: "pdf", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
 	process := mustPlan(t, source, selector)
 	mustStart(t, source, StartRequest{Selector: selector, PlanFingerprint: process.Fingerprint, Consent: true})
 	require.Equal(t, 1, renderer.calls)
-	_, err := fixture.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{ContentVersionIDs: []string{node.CurrentVersionID}})
+	_, err := fixture.catalog.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{ContentVersionIDs: []string{node.CurrentVersionID}})
 	require.NoError(t, err)
 	current := source.profiles["pdf"]
 	var selected string
@@ -35,7 +36,7 @@ func TestLocalTextPurgePreviewTracksSelectedProfile(t *testing.T) {
 	require.Equal(t, 2, renderer.calls, "the moved profile has its own purge scope")
 	setup.Service, err = setup.Candidate("local", "pdf")
 	require.NoError(t, err)
-	_, err = fixture.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{ContentVersionIDs: []string{node.CurrentVersionID}})
+	_, err = fixture.catalog.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{ContentVersionIDs: []string{node.CurrentVersionID}})
 	require.NoError(t, err)
 	plan, err = setup.Plan(t.Context(), "local")
 	require.NoError(t, err)

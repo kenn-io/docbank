@@ -8,7 +8,10 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/backupapp"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/ingest"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
@@ -128,6 +131,7 @@ type StartProcessingRequest struct {
 	PlanFingerprint               string             `json:"plan_fingerprint" pattern:"^[0-9a-f]{64}$"`
 	Consent                       bool               `json:"consent"`
 	PDFPassword                   string             `json:"pdf_password,omitempty" maxLength:"1024"`
+	RetryUnknownOutcome           bool               `json:"retry_unknown_outcome,omitzero" doc:"A person asks to upload again if an earlier upload's outcome is unknown. The provider may process the file twice."`
 }
 
 type ProcessingConsentGrantRequest struct {
@@ -582,12 +586,12 @@ type ContentVersion struct {
 // SourceMetadata is durable local evidence extracted from verified original
 // bytes, plus attachment facts joined only for the requested node/version.
 type SourceMetadata struct {
-	ContractVersion      string                              `json:"contract_version"`
-	ExtractorFingerprint string                              `json:"extractor_fingerprint" pattern:"^[0-9a-f]{64}$"`
-	Checksum             string                              `json:"checksum" pattern:"^[0-9a-f]{64}$"`
-	Fields               []document.SourceMetadataFieldV1    `json:"fields"`
-	Warnings             []document.SourceMetadataWarningV1  `json:"warnings"`
-	Attachment           store.SourceMetadataAttachmentFacts `json:"attachment"`
+	ContractVersion      string                                    `json:"contract_version"`
+	ExtractorFingerprint string                                    `json:"extractor_fingerprint" pattern:"^[0-9a-f]{64}$"`
+	Checksum             string                                    `json:"checksum" pattern:"^[0-9a-f]{64}$"`
+	Fields               []document.SourceMetadataFieldV1          `json:"fields"`
+	Warnings             []document.SourceMetadataWarningV1        `json:"warnings"`
+	Attachment           peoplestore.SourceMetadataAttachmentFacts `json:"attachment"`
 }
 
 // FormatCoverageResponse is the flat transport shape shared by HTTP clients.
@@ -1562,7 +1566,7 @@ type BackupRestoreEvent struct {
 	Error    *Error               `json:"error,omitempty"`
 }
 
-func fromStoreNode(n store.Node) Node {
+func fromStoreNode(n corestore.Node) Node {
 	out := Node{
 		ID: n.ID, ParentID: n.ParentID, Name: n.Name, Kind: n.Kind,
 		CurrentVersionID: n.CurrentVersionID, BlobHash: n.BlobHash, MD5: n.MD5,
@@ -1575,7 +1579,7 @@ func fromStoreNode(n store.Node) Node {
 	return out
 }
 
-func fromStoreContentVersion(v store.ContentVersion) ContentVersion {
+func fromStoreContentVersion(v corestore.ContentVersion) ContentVersion {
 	return ContentVersion{
 		ID: v.ID, NodeID: v.NodeID, BlobHash: v.BlobHash, MD5: v.MD5, Size: v.Size,
 		MimeType: v.MimeType, RecordedAt: v.RecordedAt, NodeRevision: v.NodeRevision,
@@ -1584,7 +1588,7 @@ func fromStoreContentVersion(v store.ContentVersion) ContentVersion {
 	}
 }
 
-func fromStoreSourceMetadata(view store.SourceMetadataView, redactSensitive bool) *SourceMetadata {
+func fromStoreSourceMetadata(view peoplestore.SourceMetadataView, redactSensitive bool) *SourceMetadata {
 	fields := view.Metadata.Fields
 	if redactSensitive {
 		fields = make([]document.SourceMetadataFieldV1, 0, len(view.Metadata.Fields))
@@ -1600,7 +1604,7 @@ func fromStoreSourceMetadata(view store.SourceMetadataView, redactSensitive bool
 		Warnings: view.Metadata.Warnings, Attachment: view.Attachment}
 }
 
-func fromStoreProvenanceFact(fact store.ProvenanceFact) ProvenanceFact {
+func fromStoreProvenanceFact(fact corestore.ProvenanceFact) ProvenanceFact {
 	return ProvenanceFact{
 		URLFetch: ingest.ParseURLFetch(fact.SourceKind, fact.SourceDescription),
 		Identity: fact.Identity, NodeID: fact.NodeID, IngestID: fact.IngestID,
@@ -1610,7 +1614,7 @@ func fromStoreProvenanceFact(fact store.ProvenanceFact) ProvenanceFact {
 	}
 }
 
-func fromStoreProvenanceAppend(result store.ProvenanceAppendResult) ProvenanceAppendReceipt {
+func fromStoreProvenanceAppend(result corestore.ProvenanceAppendResult) ProvenanceAppendReceipt {
 	return ProvenanceAppendReceipt{
 		Node: fromStoreNode(result.Node), Path: result.Path,
 		Fact: fromStoreProvenanceFact(result.Fact),
@@ -1648,7 +1652,7 @@ func fromStoreVersionPruneResult(result store.VersionPruneResult) VersionPruneRe
 	return report
 }
 
-func fromStoreContentReference(ref store.ContentReference) ContentReference {
+func fromStoreContentReference(ref processingstore.ContentReference) ContentReference {
 	return ContentReference{
 		Version: fromStoreContentVersion(ref.Version), Node: fromStoreNode(ref.Node),
 		Path: ref.Path, IsCurrent: ref.IsCurrent,

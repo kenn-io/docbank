@@ -13,8 +13,10 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/maintenance"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -34,7 +36,7 @@ func (in *trashListInput) Resolve(ctx huma.Context) []error {
 	if in.AfterTrashedAt == "" || in.AfterID == 0 || in.Limit == 0 || q.Has("offset") {
 		return []error{NewError(http.StatusUnprocessableEntity, "validation", "invalid trash cursor")}
 	}
-	if store.ValidateMetadataTime("trash cursor", in.AfterTrashedAt) != nil {
+	if corestore.ValidateMetadataTime("trash cursor", in.AfterTrashedAt) != nil {
 		return []error{NewError(http.StatusUnprocessableEntity, "validation", "invalid trash cursor time")}
 	}
 	return nil
@@ -566,7 +568,7 @@ func collectUnattachedTexts(ctx context.Context, d Deps, run bool) (int, mainten
 		}
 		return count, maintenance.GCReport{}, nil
 	}
-	report, err := maintenance.PurgeDerivatives(ctx, d.Store, d.Blobs, store.PurgeRequest{Operator: true})
+	report, err := maintenance.PurgeDerivatives(ctx, d.Store, d.Blobs, processingstore.PurgeRequest{Operator: true})
 	if err != nil {
 		return 0, maintenance.GCReport{}, FromStoreError(err)
 	}
@@ -616,7 +618,7 @@ func runGC(ctx context.Context, d Deps, run bool) (GCReport, error) {
 		}
 		physical, physicalErr := d.Store.PhysicalContent(ctx, hash)
 		if physicalErr != nil &&
-			!errors.Is(physicalErr, store.ErrPhysicalAuthorityMissing) {
+			!errors.Is(physicalErr, corestore.ErrPhysicalAuthorityMissing) {
 			return GCReport{}, FromStoreError(physicalErr)
 		}
 		if physicalErr != nil || physical.Kind != "loose" {

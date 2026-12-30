@@ -33,6 +33,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/hostedvault"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/store"
@@ -307,7 +308,7 @@ func newHostedBrowserFixture(t *testing.T, mutate func(*api.Deps)) *hostedBrowse
 	return f
 }
 
-func (f *hostedBrowserFixture) addHostedFile(path, content, mimeType string) store.Node {
+func (f *hostedBrowserFixture) addHostedFile(path, content, mimeType string) corestore.Node {
 	f.t.Helper()
 	ctx := f.t.Context()
 	raw := []byte(content)
@@ -1190,7 +1191,7 @@ func TestHostedWebUploadLifecycleAndIsolation(t *testing.T) {
 	f.mu.Unlock()
 
 	_, err = f.hostedStore.NodeByPath(t.Context(), "/aborted.txt")
-	assert.ErrorIs(t, err, store.ErrNotFound)
+	assert.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 type needleWatchBody struct {

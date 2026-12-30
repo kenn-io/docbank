@@ -255,39 +255,45 @@
     />
   {/if}
   {#if extraActions}{@render extraActions()}{/if}
-  {#if canRedact && source && session && onauthfailure}<AppTooltip text={redactionDisabled}
-      ><Button
+  {#if canRedact && source && session && onauthfailure}<AppTooltip text={redactionDisabled}>
+      <Button
         size="sm"
         disabled={!!redactionDisabled}
-        onclick={() => (redacting = { source, revision: authorizationRevision })}>Redact PDF</Button
-      ></AppTooltip
-    >{/if}
+        onclick={() => (redacting = { source, revision: authorizationRevision })}
+      >
+        Redact PDF
+      </Button>
+    </AppTooltip>{/if}
   {#if onopen}<Button size="sm" tone="info" surface="solid" onclick={onopen}>Open</Button>{/if}
   {#if onprocess && profiles.length > 0}<AppTooltip
       text={actionsDisabled ? "Refresh this view first" : ""}
-      ><Button size="sm" surface="soft" disabled={actionsDisabled} onclick={onprocess}
-        >{canExtract ? "Extract text" : "Index for search"}</Button
-      ></AppTooltip
-    >{/if}
+    >
+      <Button size="sm" surface="soft" disabled={actionsDisabled} onclick={onprocess}>
+        {canExtract ? "Extract text" : "Index for search"}
+      </Button>
+    </AppTooltip>{/if}
   {#if !hosted && kind === "dir" && node && !protectedItem}<Menu align="end">
-      <AppTooltip text="Folder actions"
-        ><MenuTrigger ariaLabel="Document actions" title=""><EllipsisIcon size={16} /></MenuTrigger
-        ></AppTooltip
-      >
+      <AppTooltip text="Folder actions">
+        <MenuTrigger ariaLabel="Document actions" title=""><EllipsisIcon size={16} /></MenuTrigger>
+      </AppTooltip>
       <MenuContent ariaLabel="Document actions">
         <MenuItem onselect={() => (protect = true)}>Protect permanently…</MenuItem>
         {#if ontrash}<MenuItem
             tone="danger"
             disabled={actionsDisabled || trashing}
-            onselect={ontrash}>Move to trash</MenuItem
-          >{/if}
+            onselect={ontrash}
+          >
+            Move to trash
+          </MenuItem>{/if}
       </MenuContent>
     </Menu>{:else if ontrash}<IconAction
       ariaLabel="Move to trash"
       tip={actionsDisabled ? "Refresh this view first" : "Move to trash"}
       disabled={actionsDisabled || trashing}
-      onclick={ontrash}><Trash2Icon size={16} aria-hidden="true" /></IconAction
-    >{/if}
+      onclick={ontrash}
+    >
+      <Trash2Icon size={16} aria-hidden="true" />
+    </IconAction>{/if}
 {/snippet}
 
 <section
@@ -325,8 +331,9 @@
         <section class="tags-row" aria-label="Saved tags">
           <span>Saved tags</span>
           <div class="tag-values">
-            {#each snapshot.tags as tag (tag.id)}<Chip size="sm" uppercase={false}>{tag.name}</Chip
-              >{:else}<span class="muted">None</span>{/each}
+            {#each snapshot.tags as tag (tag.id)}<Chip size="sm" uppercase={false}>
+                {tag.name}
+              </Chip>{:else}<span class="muted">None</span>{/each}
           </div>
         </section>
         {#if overlay}<section class="tags-row" aria-label="Tag changes">
@@ -336,8 +343,9 @@
                   size="sm"
                   tone={assignment.assign ? "success" : "muted"}
                   uppercase={false}
-                  >{assignment.assign ? "Added" : "Removed"}: {assignment.label}</Chip
-                >{/each}
+                >
+                  {assignment.assign ? "Added" : "Removed"}: {assignment.label}
+                </Chip>{/each}
             </div>
           </section>{/if}
       {:else}
@@ -400,9 +408,9 @@
   <div class="tags-row">
     <span>Tags</span>
     <div class="tag-values">
-      {#if tagsLoading}<Spinner size={13} />{:else if tagsError}<span role="status"
-          >{tagsError}</span
-        >{:else if tags.length}
+      {#if tagsLoading}<Spinner size={13} />{:else if tagsError}<span role="status">
+          {tagsError}
+        </span>{:else if tags.length}
         <ChipStack
           items={tags}
           key={(tag) => tag.id}
@@ -418,17 +426,21 @@
                   class="remove-tag"
                   aria-label={`Remove tag ${tag.name}`}
                   disabled={tagsDisabled}
-                  onclick={() => onremovetag?.(tag)}><XIcon size={12} aria-hidden="true" /></button
-                >{/if}
+                  onclick={() => onremovetag?.(tag)}
+                >
+                  <XIcon size={12} aria-hidden="true" />
+                </button>{/if}
             </span>
           {/snippet}
         </ChipStack>
       {/if}
-      {#if ontags}<AppTooltip text={tagsDisabled ? tagsDisabledReason : ""}
-          ><Button size="sm" surface="soft" disabled={tagsDisabled} onclick={ontags}
-            >{tags.length ? "Manage" : "Add tag"}</Button
-          ></AppTooltip
-        >{:else if !tagsLoading && !tagsError && !tags.length}<span class="muted">None</span>{/if}
+      {#if ontags}<AppTooltip text={tagsDisabled ? tagsDisabledReason : ""}>
+          <Button size="sm" surface="soft" disabled={tagsDisabled} onclick={ontags}>
+            {tags.length ? "Manage" : "Add tag"}
+          </Button>
+        </AppTooltip>{:else if !tagsLoading && !tagsError && !tags.length}<span class="muted">
+          None
+        </span>{/if}
     </div>
   </div>
 {/snippet}
@@ -444,9 +456,9 @@
     <p>
       Everywhere, including protected folders, you can't import, hide, or unhide photos, add or
       change albums, people, photo files, or saved searches, or change or reset the Hidden passcode.
-      <a href="https://docbank.ai/docs/usage/audited-history/" target="_blank" rel="noreferrer"
-        >Full list</a
-      >
+      <a href="https://docbank.ai/docs/usage/audited-history/" target="_blank" rel="noreferrer">
+        Full list
+      </a>
     </p>
     {#snippet footer()}<Button onclick={() => (protect = false)}>Close</Button>{/snippet}
   </Modal>

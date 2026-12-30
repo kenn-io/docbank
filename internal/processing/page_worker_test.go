@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -75,7 +76,7 @@ func TestRealPageWorkerPublishesVerifiedImagesAndResumesExactJobs(t *testing.T) 
 		require.NoError(t, err)
 		node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "synthetic.pdf", hash, size, "application/pdf")
 		require.NoError(t, err)
-		request := store.PageJobRequest{NodeID: node.ID, Revision: node.Revision, Source: document.PageSource{VersionID: node.CurrentVersionID, SHA256: hash, Size: size}, Pages: []int{1}, DPI: 144, RuntimeFingerprint: engine.Fingerprint()}
+		request := processingstore.PageJobRequest{NodeID: node.ID, Revision: node.Revision, Source: document.PageSource{VersionID: node.CurrentVersionID, SHA256: hash, Size: size}, Pages: []int{1}, DPI: 144, RuntimeFingerprint: engine.Fingerprint()}
 		job, err := catalog.QueuePageJob(t.Context(), uuid.New().String(), request)
 		require.NoError(t, err)
 		gate := api.NewOperationGate()

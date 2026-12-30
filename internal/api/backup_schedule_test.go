@@ -19,7 +19,9 @@ import (
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/sqlite"
 	"go.kenn.io/kit/backup"
@@ -450,7 +452,7 @@ func restoredDeps(t *testing.T, repo *backup.Repo, d Deps) Deps {
 	target := filepath.Join(t.TempDir(), "restored")
 	_, err := backupapp.Restore(t.Context(), repo, "test", backup.RestoreOptions{TargetDir: target})
 	require.NoError(t, err)
-	metadata, err := store.OpenForRestore(t.Context(), filepath.Join(target, "docbank.db"), store.DefaultSQLiteDriver())
+	metadata, err := store.OpenForRestore(t.Context(), filepath.Join(target, "docbank.db"), corestore.DefaultSQLiteDriver())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, metadata.Close()) })
 	blobs, err := blob.New(store.NewPackCatalog(metadata), filepath.Join(target, "blobs"))
@@ -560,7 +562,7 @@ func testBackupScheduleRuntimeRetentionOverride(t *testing.T) {
 		require.NoError(t, StartBackupSchedule(t.Context(), d))
 		synctest.Wait()
 		time.Sleep(23 * time.Hour)
-		_, err = d.Store.SetPhotoSettings(t.Context(), 1, store.PhotoSettingsUpdate{BackupKeepLast: new(2)})
+		_, err = d.Store.SetPhotoSettings(t.Context(), 1, photostore.PhotoSettingsUpdate{BackupKeepLast: new(2)})
 		require.NoError(t, err)
 		d.BackupScheduleWake <- struct{}{}
 		synctest.Wait()
@@ -589,7 +591,7 @@ func testBackupScheduleRuntimeIntervalOverrides(t *testing.T) {
 		require.NoError(t, StartBackupSchedule(t.Context(), d))
 		require.Empty(t, d.Jobs.Snapshot())
 		time.Sleep(time.Second)
-		_, err = d.Store.SetPhotoSettings(t.Context(), 1, store.PhotoSettingsUpdate{BackupIntervalSeconds: new(int64(3600)), BackupKeepLast: new(1)})
+		_, err = d.Store.SetPhotoSettings(t.Context(), 1, photostore.PhotoSettingsUpdate{BackupIntervalSeconds: new(int64(3600)), BackupKeepLast: new(1)})
 		require.NoError(t, err)
 		d.BackupScheduleWake <- struct{}{}
 		require.NoError(t, StartBackupSchedule(t.Context(), d))
@@ -600,7 +602,7 @@ func testBackupScheduleRuntimeIntervalOverrides(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, points, 1)
 		time.Sleep(30 * time.Minute)
-		_, err = d.Store.SetPhotoSettings(t.Context(), 2, store.PhotoSettingsUpdate{BackupIntervalSeconds: new(int64(7200))})
+		_, err = d.Store.SetPhotoSettings(t.Context(), 2, photostore.PhotoSettingsUpdate{BackupIntervalSeconds: new(int64(7200))})
 		require.NoError(t, err)
 		d.BackupScheduleWake <- struct{}{}
 		time.Sleep(time.Hour)
@@ -614,7 +616,7 @@ func testBackupScheduleRuntimeIntervalOverrides(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, points, 1)
 		require.NotEqual(t, unchanged, points)
-		_, err = d.Store.SetPhotoSettings(t.Context(), 3, store.PhotoSettingsUpdate{ResetBackupInterval: true})
+		_, err = d.Store.SetPhotoSettings(t.Context(), 3, photostore.PhotoSettingsUpdate{ResetBackupInterval: true})
 		require.NoError(t, err)
 		d.BackupScheduleWake <- struct{}{}
 		synctest.Wait()
@@ -626,7 +628,7 @@ func testBackupScheduleRuntimeIntervalOverrides(t *testing.T) {
 		unchanged, err = repo.ListSnapshots()
 		require.NoError(t, err)
 		require.Equal(t, points, unchanged)
-		_, err = d.Store.SetPhotoSettings(t.Context(), 4, store.PhotoSettingsUpdate{BackupIntervalSeconds: new(int64(7200))})
+		_, err = d.Store.SetPhotoSettings(t.Context(), 4, photostore.PhotoSettingsUpdate{BackupIntervalSeconds: new(int64(7200))})
 		require.NoError(t, err)
 		d.BackupScheduleWake <- struct{}{}
 		synctest.Wait()
@@ -643,7 +645,7 @@ func TestBackupScheduleInvalidEffectiveConfig(t *testing.T) {
 		d.Tracker = NewActivityTracker()
 		d.Cfg.Backup.Interval, d.Cfg.Backup.KeepLast = 0, 0
 		// Metadata restore validates overrides independently of this daemon's config.
-		_, err := d.Store.SetPhotoSettings(t.Context(), 1, store.PhotoSettingsUpdate{BackupIntervalSeconds: new(int64(3600))})
+		_, err := d.Store.SetPhotoSettings(t.Context(), 1, photostore.PhotoSettingsUpdate{BackupIntervalSeconds: new(int64(3600))})
 		require.NoError(t, err)
 		repo, err := backup.Init(d.Cfg.Backup.Repo)
 		require.NoError(t, err)
@@ -657,7 +659,7 @@ func TestBackupScheduleInvalidEffectiveConfig(t *testing.T) {
 		points, err := repo.ListSnapshots()
 		require.NoError(t, err)
 		require.Empty(t, points, "invalid retention must prevent capture")
-		_, err = d.Store.SetPhotoSettings(t.Context(), 2, store.PhotoSettingsUpdate{BackupKeepLast: new(1)})
+		_, err = d.Store.SetPhotoSettings(t.Context(), 2, photostore.PhotoSettingsUpdate{BackupKeepLast: new(1)})
 		require.NoError(t, err)
 		time.Sleep(time.Minute)
 		synctest.Wait()
@@ -686,7 +688,7 @@ func TestBackupScheduleSettingsReadRetry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			warmPackEncoders()
 			synctest.Test(t, func(t *testing.T) {
-				driver := &backupReadContentionDriver{Driver: store.DefaultSQLiteDriver()}
+				driver := &backupReadContentionDriver{Driver: corestore.DefaultSQLiteDriver()}
 				d := scheduledDeps(t, driver)
 				// The interval comes only from the stored override, which a failed read cannot supply.
 				d.Cfg.Backup.Interval = 0
@@ -700,7 +702,7 @@ func TestBackupScheduleSettingsReadRetry(t *testing.T) {
 					intervalSeconds = 24 * 60 * 60
 					d.Cfg.Backup.KeepLast = 2
 				}
-				_, err = d.Store.SetPhotoSettings(t.Context(), 1, store.PhotoSettingsUpdate{BackupIntervalSeconds: &intervalSeconds})
+				_, err = d.Store.SetPhotoSettings(t.Context(), 1, photostore.PhotoSettingsUpdate{BackupIntervalSeconds: &intervalSeconds})
 				require.NoError(t, err)
 				if tc.futureSnapshot {
 					seedFutureScheduledSnapshot(t, &d, repo)
@@ -791,7 +793,7 @@ func TestBackupScheduleUnusableOverrideLetsDaemonIdle(t *testing.T) {
 		d := scheduledDeps(t)
 		d.Cfg.Backup = config.BackupConfig{}
 		d.Tracker = NewActivityTracker()
-		_, err := d.Store.SetPhotoSettings(t.Context(), 1, store.PhotoSettingsUpdate{BackupIntervalSeconds: new(int64(3600)), BackupKeepLast: new(1)})
+		_, err := d.Store.SetPhotoSettings(t.Context(), 1, photostore.PhotoSettingsUpdate{BackupIntervalSeconds: new(int64(3600)), BackupKeepLast: new(1)})
 		require.NoError(t, err)
 		d.Jobs = jobs.New(t.Context(), d.Logger)
 		defer func() { require.NoError(t, d.Jobs.Shutdown(t.Context())) }()
@@ -833,7 +835,7 @@ func TestBackupScheduleIntervalChangeKeepsCleanupFailure(t *testing.T) {
 		cleanup := d.Jobs.Snapshot()[0].Error
 		require.Contains(t, cleanup, "forgetting scheduled backups")
 
-		_, err = d.Store.SetPhotoSettings(t.Context(), 1, store.PhotoSettingsUpdate{BackupIntervalSeconds: new(int64(24 * 60 * 60))})
+		_, err = d.Store.SetPhotoSettings(t.Context(), 1, photostore.PhotoSettingsUpdate{BackupIntervalSeconds: new(int64(24 * 60 * 60))})
 		require.NoError(t, err)
 		d.BackupScheduleWake <- struct{}{}
 		synctest.Wait()
@@ -850,7 +852,7 @@ func TestBackupScheduleReadRecoveryKeepsCleanupFailure(t *testing.T) {
 	t.Parallel()
 	warmPackEncoders()
 	synctest.Test(t, func(t *testing.T) {
-		driver := &backupReadContentionDriver{Driver: store.DefaultSQLiteDriver()}
+		driver := &backupReadContentionDriver{Driver: corestore.DefaultSQLiteDriver()}
 		d := scheduledDeps(t, driver)
 		repo, err := backup.Init(d.Cfg.Backup.Repo)
 		require.NoError(t, err)

@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
@@ -185,7 +186,7 @@ func TestIngestRoutesCarryIncludeAndExcludeSelection(t *testing.T) {
 				assert.Equal(t, int64(1), report.Files)
 				assert.Equal(t, int64(2), report.Excluded)
 				_, err := s.NodeByPath(t.Context(), "/inbox")
-				require.ErrorIs(t, err, store.ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 				return
 			}
 			if route == "/api/v1/ingest/stream" {
@@ -275,7 +276,7 @@ func TestIngestRoutesRejectInvalidJSONTextBeforeDecoding(t *testing.T) {
 					assert.Equal(t, http.StatusBadRequest, resp.StatusCode, string(body))
 					assert.Contains(t, string(body), `"code":"validation"`)
 					_, lookupErr := s.NodeByPath(t.Context(), "/inbox/"+replacementName)
-					require.ErrorIs(t, lookupErr, store.ErrNotFound,
+					require.ErrorIs(t, lookupErr, corestore.ErrNotFound,
 						"malformed text must not retarget the replacement-character source")
 				})
 			}
@@ -317,7 +318,7 @@ func TestIngestRoutesAcceptPairedSurrogatePath(t *testing.T) {
 				require.NoError(t, json.Unmarshal(responseBody, &report))
 				assert.Equal(t, int64(1), report.Files)
 				_, err = s.NodeByPath(t.Context(), "/inbox/"+sourceName)
-				require.ErrorIs(t, err, store.ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 				return
 			}
 			if route == "/api/v1/ingest/stream" {
@@ -664,7 +665,7 @@ func TestStoragePackHonorsBudgetAndConverges(t *testing.T) {
 func TestStorageRepackReclaimsSparsePack(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
-	files := []store.Node{
+	files := []corestore.Node{
 		createFileWithContent(t, ts, s, "/one.txt", "one"),
 		createFileWithContent(t, ts, s, "/two.txt", "two"),
 		createFileWithContent(t, ts, s, "/three.txt", "three"),
@@ -874,7 +875,7 @@ func TestGCRunResumesAfterLeftoverRetirementDrain(t *testing.T) {
 	ts, s := newTestServer(t, nil)
 	first := createFileWithContent(t, ts, s, "/leftover.txt", "leftover retirement bytes")
 	second := createFileWithContent(t, ts, s, "/candidate.txt", "still a gc candidate")
-	for _, file := range []store.Node{first, second} {
+	for _, file := range []corestore.Node{first, second} {
 		_, etag := etagOf(t, ts, file.ID)
 		resp, body := do(t, ts, http.MethodPost,
 			fmt.Sprintf("/api/v1/nodes/%d/trash", file.ID),
@@ -951,7 +952,7 @@ func checkGCRemovesDeletedDocument(t *testing.T, packed bool) {
 	staged, size, err := s.Blobs.WriteContext(t.Context(), strings.NewReader("staged by a running job"))
 	require.NoError(t, err)
 	require.NoError(t, s.RecordRenditionBlob(t.Context(), staged, size,
-		store.BlobPhysical{Encoding: "raw", StoredBytes: size, Created: true}))
+		corestore.BlobPhysical{Encoding: "raw", StoredBytes: size, Created: true}))
 
 	packs := func() []packstore.PackRecord {
 		t.Helper()
@@ -1286,4 +1287,34 @@ func TestMaintenanceGateReportsBusyToMutations(t *testing.T) {
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/nodes", nil,
 		map[string]any{"parent_id": s.RootID(), "name": "after-maintenance", "kind": "dir"})
 	assert.Equal(t, http.StatusCreated, resp.StatusCode, body)
+}
+
+func TestGCRemovesSourceHeldByEarlierRelease(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	ts, s := newTestServer(t, configureProcessingTestServiceWithProvider(t, newUncertainUploadProvider(t)))
+	node := createFileWithContent(t, ts, s, "/source.txt", "lost upload")
+	selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "private"}
+	plan := doJSON[api.ProcessingPlan](t, ts, http.MethodPost, "/api/v1/processing/plans", nil, api.ProcessingPlanRequest{Selector: selector}, http.StatusOK)
+	request := api.StartProcessingRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true}
+	resp, body := do(t, ts, http.MethodPost, "/api/v1/processing/jobs", nil, request)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	require.Contains(t, body, "rendition_operator_required")
+
+	// Earlier releases deleted the document but kept the job and its roots.
+	db, err := s.SQLiteDriver().Open(s.DBPath, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, db.Close()) }()
+	_, err = db.ExecContext(ctx, `CREATE TRIGGER keep_job BEFORE DELETE ON rendition_jobs BEGIN SELECT RAISE(IGNORE); END;
+		CREATE TRIGGER keep_roots BEFORE DELETE ON current_rendition_roots BEGIN SELECT RAISE(IGNORE); END`)
+	require.NoError(t, err)
+	_, _, err = s.Trash(ctx, node.ID, -1)
+	require.NoError(t, err)
+	_, err = s.TrashEmpty(ctx, 0, true)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `DROP TRIGGER keep_job; DROP TRIGGER keep_roots`)
+	require.NoError(t, err)
+
+	run := doJSON[api.GCReport](t, ts, http.MethodPost, "/api/v1/gc", nil, map[string]bool{"run": true}, http.StatusOK)
+	require.Equal(t, 1, run.RemovedBlobs)
 }

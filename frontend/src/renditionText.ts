@@ -36,6 +36,7 @@ interface Reading {
 export interface ReadyRenditionText extends Reading {
   state: "ready";
   profile: { name: string; configuration: "configured"; fingerprint: string };
+  suppliedBy?: string;
   scanned?: Reading;
   pagesWithoutText?: number[];
   pageCoverage?: "unavailable";
@@ -77,7 +78,7 @@ const imageUnderstandingProvider = "compatible-vision.understand-v1";
 const punctuationEscape = /\\([!-/:-@[-`{-~])/;
 // One forward pass: a section fenced as F\nText\nF, F longer than any
 // backtick run in Text, yields Text unread; labels outside unescape punctuation.
-const imageUnderstanding = new RegExp(
+const literalBlocks = new RegExp(
   `${/^(`{3,})\n([\s\S]*?)\n\1$/.source}|${punctuationEscape.source}`,
   "gm",
 );
@@ -131,7 +132,9 @@ function pinnedObservation(
   observed: RenditionObservation | undefined,
   profileName: string,
   substituted: boolean,
+  supplied: boolean,
 ): RenditionObservation | undefined {
+  if (supplied) return undefined;
   const recorded = observed?.attachmentID || observed?.buildID;
   return !recorded && (substituted || suppliedProfiles.has(profileName)) ? undefined : observed;
 }
@@ -187,7 +190,7 @@ export async function resolveRenditionText(
   exactKeys(
     raw,
     ["state", "source", "profile", "generation_id", "attachment_id", "build_id"],
-    ["$schema", "artifact", "scanned", "pages_without_text", "page_coverage"],
+    ["$schema", "artifact", "supplied_by", "scanned", "pages_without_text", "page_coverage"],
     "receipt",
   );
   if (raw.$schema !== undefined && string(raw.$schema, "receipt.$schema").length === 0) {
@@ -228,10 +231,15 @@ export async function resolveRenditionText(
     parseMediaType(source.mimeType) === "application/pdf" &&
     configuration === "configured" &&
     fingerprint !== observed?.profileFingerprint;
-  const pinned = pinnedObservation(observed, name, substituted);
+  const suppliedBy =
+    raw.supplied_by === undefined ? undefined : string(raw.supplied_by, "supplied_by");
+  const pinned = pinnedObservation(observed, name, substituted, suppliedBy !== undefined);
   if (
     !configurations.has(configuration) ||
-    (profileName && name !== profileName && !suppliedProfiles.has(name)) ||
+    (profileName &&
+      name !== profileName &&
+      suppliedBy === undefined &&
+      !suppliedProfiles.has(name)) ||
     (fingerprint !== "" && !sha.test(fingerprint)) ||
     changedProfile(pinned, configuration, fingerprint)
   ) {
@@ -280,7 +288,14 @@ export async function resolveRenditionText(
     };
   }
   const details = { generationID, attachmentID, buildID, pagesWithoutText, pageCoverage };
-  return { state, profile: { name, configuration, fingerprint }, ...details, artifact, scanned };
+  return {
+    state,
+    profile: { name, configuration, fingerprint },
+    ...details,
+    artifact,
+    scanned,
+    suppliedBy,
+  };
 }
 
 function parseArtifact(raw: Record<string, unknown>, mixed: boolean) {
@@ -403,21 +418,23 @@ async function readSections(
   const pages = ready.artifact.pages;
   const sections = pages ? parsed.markdown.replace(/\n$/, "").split(separator) : [parsed.markdown];
   if (pages && pages.length !== sections.length) malformed("PDF page count mismatch");
-  const image = headers.get("X-Docbank-Rendition-Provider-ID") === imageUnderstandingProvider;
+  const provider = headers.get("X-Docbank-Rendition-Provider-ID");
+  const fenced =
+    provider === imageUnderstandingProvider || provider === "supplied-text.in-process-v1";
   return sections.map((section, i) => ({
     page: pages?.[i] ?? 1,
-    text: unescapeText(section, image),
+    text: unescapeText(section, fenced),
   }));
 }
 
-function unescapeText(markdown: string, image: boolean) {
-  if (!image)
+function unescapeText(markdown: string, fenced: boolean) {
+  if (!fenced)
     return markdown.replace(
       codeOrEscape,
       (match, _ticks: string | undefined, punctuation: string | undefined) => punctuation ?? match,
     );
   return markdown.replace(
-    imageUnderstanding,
+    literalBlocks,
     (_match, fence: string | undefined, text: string, punctuation: string) =>
       fence === undefined ? punctuation : text,
   );

@@ -181,7 +181,7 @@ export function characterLimitSentence(characters: number, limit: number): strin
 
 export const conversionFailures: Record<string, { what: string; remedy: string }> = {
   operator_required: {
-    what: "Docbank couldn't finish converting this file and won't send it again. Check the daemon log, then add a re-exported copy to convert it.",
+    what: "Docbank couldn't finish converting this file. To try again, select the file, then Extract text. The provider may process it twice. If it still isn't converted, check the daemon log and add a re-exported copy.",
     remedy: "",
   },
   pdf_password_required: {

@@ -12,7 +12,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/pdftext"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 //nolint:paralleltest // Qualified PDFium accounts for process-wide RSS.
@@ -36,7 +36,7 @@ func TestPDFTextOmissionOnlyCompletesWithoutEmbeddingRequests(t *testing.T) {
 	require.NoError(t, err)
 	node, _ = mustReplace(t, fixture.catalog, node.ID, node.Revision, receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
 	setup := &LocalTextSetup{Service: service, Selected: "pdf"}
-	err = setup.process(t.Context(), store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name})
+	err = setup.process(t.Context(), processingstore.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name})
 	require.NoError(t, err)
 	require.Empty(t, setup.skips, "PDF rendering must publish rather than skip the source")
 	require.Zero(t, calls.Load())
@@ -55,7 +55,7 @@ func TestPDFTextOmissionOnlyCompletesWithoutEmbeddingRequests(t *testing.T) {
 	// The same configured embedder still receives readable page text.
 	receipt = mustWriteBlob(t, fixture.blobs, bytes.NewReader(mediatest.PDFTextPages([]string{"synthetic readable text"}, false)))
 	node, _ = mustReplace(t, fixture.catalog, node.ID, node.Revision, receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
-	err = setup.process(t.Context(), store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name})
+	err = setup.process(t.Context(), processingstore.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name})
 	require.NoError(t, err)
 	require.Positive(t, calls.Load())
 }

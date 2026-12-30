@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -50,7 +50,7 @@ func TestVectorIndexRetryPolicyClassifiesStoreFailures(t *testing.T) {
 }
 
 func TestVectorIndexTransientErrorClassifiesStoreFailures(t *testing.T) {
-	transient := vectorIndexTransientError(store.DefaultSQLiteDriver().IsBusy)
+	transient := vectorIndexTransientError(corestore.DefaultSQLiteDriver().IsBusy)
 	for _, testCase := range []struct {
 		name  string
 		cause error

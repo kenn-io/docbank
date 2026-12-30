@@ -6,7 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 type searchHint struct {
@@ -82,7 +82,7 @@ func emptySearchHints(query string, coverage api.SearchTextCoverage, lexical, sc
 		}
 		hints = append(hints, searchHint{Code: "indexing_pending", Message: fmt.Sprintf("%d %s %s still being indexed; search again later", coverage.Pending, noun, verb)})
 	}
-	terms := store.SearchRequiredTerms(query)
+	terms := querystore.SearchRequiredTerms(query)
 	if lexical && !fuzzy && len(terms) > 1 {
 		scope := ""
 		if scoped {

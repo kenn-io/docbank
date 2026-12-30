@@ -10,7 +10,9 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/pagerender"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -76,9 +78,9 @@ func (w *PageWorker) RunOne(ctx context.Context) (bool, error) {
 	case <-ctx.Done():
 		return false, ctx.Err()
 	}
-	var claim store.PageJobClaim
+	var claim processingstore.PageJobClaim
 	err := w.retryCatalogMutation(ctx, func() error { var err error; claim, err = w.catalog.ClaimPageJob(ctx); return err })
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, corestore.ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
@@ -93,9 +95,9 @@ func (w *PageWorker) RunOne(ctx context.Context) (bool, error) {
 	if ctx.Err() != nil {
 		return true, ctx.Err()
 	}
-	state, failure := store.PageJobCompleted, ""
+	state, failure := processingstore.PageJobCompleted, ""
 	if err != nil {
-		state = store.PageJobFailed
+		state = processingstore.PageJobFailed
 		switch {
 		case errors.Is(err, pagerender.ErrUnavailable):
 			failure = "unavailable"
@@ -103,24 +105,24 @@ func (w *PageWorker) RunOne(ctx context.Context) (bool, error) {
 			failure = "unsupported"
 		case errors.Is(err, pagerender.ErrInvalidOutput):
 			failure = "invalid_output"
-		case errors.Is(err, store.ErrPageFenced), errors.Is(err, store.ErrNotFound):
+		case errors.Is(err, processingstore.ErrPageFenced), errors.Is(err, corestore.ErrNotFound):
 			failure = "stale_source"
 		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 			failure = "interrupted"
-		case errors.Is(err, store.ErrPageLimit):
+		case errors.Is(err, processingstore.ErrPageLimit):
 			failure = "limit"
 		default:
 			failure = "storage"
 		}
 	}
 	finishErr := w.retryCatalogMutation(ctx, func() error { return w.catalog.FinishPageJob(ctx, claim, state, failure) })
-	if errors.Is(finishErr, store.ErrPageFenced) {
+	if errors.Is(finishErr, processingstore.ErrPageFenced) {
 		return true, nil
 	}
 	return true, finishErr
 }
 
-func (w *PageWorker) process(ctx context.Context, claim store.PageJobClaim) error {
+func (w *PageWorker) process(ctx context.Context, claim processingstore.PageJobClaim) error {
 	request := claim.Job.Request
 	if request.RuntimeFingerprint != w.runtime.Fingerprint() {
 		return pagerender.ErrUnavailable
@@ -190,14 +192,14 @@ func (w *PageWorker) process(ctx context.Context, claim store.PageJobClaim) erro
 		if err == nil {
 			total += existing.Image.Size
 			if total > document.MaxPageJobBytes {
-				return store.ErrPageLimit
+				return processingstore.ErrPageLimit
 			}
 			if err := w.gate.MutateContext(ctx, func() error { return w.catalog.PublishPageImage(ctx, claim, existing.Image, recipe, nil) }); err != nil {
 				return err
 			}
 			continue
 		}
-		if !errors.Is(err, store.ErrNotFound) {
+		if !errors.Is(err, corestore.ErrNotFound) {
 			return err
 		}
 		receipt, output, err := w.runtime.Render(ctx, source, frame, recipe)
@@ -207,7 +209,7 @@ func (w *PageWorker) process(ctx context.Context, claim store.PageJobClaim) erro
 		total += receipt.Size
 		if total > document.MaxPageJobBytes {
 			clear(output)
-			return store.ErrPageLimit
+			return processingstore.ErrPageLimit
 		}
 		err = w.gate.MutateContext(ctx, func() error {
 			return w.blobs.WithMutation(ctx, func() error {
@@ -222,7 +224,7 @@ func (w *PageWorker) process(ctx context.Context, claim store.PageJobClaim) erro
 				if err != nil {
 					return err
 				}
-				authority := store.BlobPhysical{Encoding: encoding, StoredBytes: physical.StoredSize, PackEligible: physical.PackEligible, Created: physical.Created}
+				authority := corestore.BlobPhysical{Encoding: encoding, StoredBytes: physical.StoredSize, PackEligible: physical.PackEligible, Created: physical.Created}
 				if physical.Hash != receipt.SHA256 || physical.Size != receipt.Size {
 					return pagerender.ErrInvalidOutput
 				}

@@ -26,7 +26,10 @@ import (
 	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/recordtime"
@@ -89,7 +92,7 @@ func main() {
 			if pairedPerson == "" {
 				pairedPerson = person.PersonID
 			}
-			_, err = s.AddPersonIdentity(ctx, person.PersonID, person.Revision, store.PersonIdentity{
+			_, err = s.AddPersonIdentity(ctx, person.PersonID, person.Revision, peoplestore.PersonIdentity{
 				Kind: "email", ValueDisplay: email, Origin: "operator", EvidenceKind: "operator_assertion",
 				EvidenceID: "synthetic-chooser", Confidence: "operator_asserted",
 			})
@@ -122,7 +125,7 @@ func main() {
 		hash      string
 		size      int64
 		canonical []byte
-		physical  store.BlobPhysical
+		physical  corestore.BlobPhysical
 		metadata  []byte
 		published bool
 	}
@@ -180,7 +183,7 @@ func main() {
 		check(err)
 		canonical, _, err := document.MarshalVisualPreviewV1(product.Preview)
 		check(err)
-		samples[index] = sample{source: encoded.Bytes(), hash: hash, size: size, canonical: canonical, physical: store.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize}}
+		samples[index] = sample{source: encoded.Bytes(), hash: hash, size: size, canonical: canonical, physical: corestore.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize}}
 		date := fmt.Sprintf("2022-06-15T%02d:00:00", index%10)
 		if *bursts {
 			date = fmt.Sprintf("2022-06-15T12:%02d:%02d", (index/3*10)/60, (index/3*10)%60+index%3*2)
@@ -231,7 +234,7 @@ func main() {
 		}
 		samples[index].metadata = metadata
 	}
-	var run store.IngestRun
+	var run photostore.IngestRun
 	if *bursts {
 		run, err = s.BeginIngest(ctx, "cli", "synthetic photos")
 		check(err)
@@ -260,7 +263,7 @@ func main() {
 		}
 		item := samples[sampleIndex]
 		name := fmt.Sprintf("Synthetic-photo-%05d.jpg", index+1)
-		var node store.Node
+		var node corestore.Node
 		if *bursts {
 			node, err = s.IngestFileExact(ctx, run, s.RootID(), name, item.hash, item.size, "image/jpeg", "/synthetic/shots/"+name, "")
 		} else {
@@ -276,7 +279,7 @@ func main() {
 			if *currentMetadata && (!*staleBurstMember || sampleIndex != 1) {
 				_, err = s.PublishSourceMetadata(ctx, item.hash, processing.SourceMetadataExtractorFingerprint, item.metadata)
 			} else {
-				_, err = processing.BackfillSourceMetadataTargets(ctx, s, blobs, layout.Root, []store.SourceMetadataTarget{{SourceSHA256: item.hash, Size: item.size}})
+				_, err = processing.BackfillSourceMetadataTargets(ctx, s, blobs, layout.Root, []photostore.SourceMetadataTarget{{SourceSHA256: item.hash, Size: item.size}})
 				check(err)
 				stale := sha256.Sum256([]byte("synthetic photo fixture"))
 				_, err = s.PublishSourceMetadata(ctx, item.hash, hex.EncodeToString(stale[:]), item.metadata)
@@ -293,7 +296,7 @@ func main() {
 			seedFaceGrades(ctx, s, blobs, layout.BlobsDir(), node)
 		}
 		if *bestShots {
-			check(processing.EvaluatePhotoQuality(ctx, s, blobs, store.PhotoVisualPreviewTarget{VersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash, Size: node.Size, MediaType: node.MimeType}))
+			check(processing.EvaluatePhotoQuality(ctx, s, blobs, photostore.PhotoVisualPreviewTarget{VersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash, Size: node.Size, MediaType: node.MimeType}))
 		}
 		if *suggestions && (index == 0 || index == 2 || index == 9) {
 			value := document.PhotoDescription{Caption: "A calm harbor under a blue sky.", Tags: []string{"coast", "harbor"}, VisibleText: "QUAYSIDE", Rotation: new(270)}
@@ -318,10 +321,10 @@ func main() {
 			if *namesakes && index == 1 {
 				singleton, err := s.PhotoAssetForNode(ctx, raw.ID)
 				check(err)
-				_, err = s.DetachPhotoFile(ctx, singleton.ID, singleton.Revision, singleton.Files[0].ID, store.PhotoDetachOptions{})
+				_, err = s.DetachPhotoFile(ctx, singleton.ID, singleton.Revision, singleton.Files[0].ID, photostore.PhotoDetachOptions{})
 				check(err)
 			}
-			asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, raw.ID, store.PhotoRoleRAW, nil)
+			asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, raw.ID, photostore.PhotoRoleRAW, nil)
 			check(err)
 			if *namesakes && index == 1 {
 				_, _, err = s.CreatePhotoFace(ctx, raw.CurrentVersionID, "00000000-0000-4000-8000-000000000001", document.FaceBox{X: .15, Y: .3, Width: .2, Height: .2}, pairedPerson)
@@ -373,7 +376,7 @@ func main() {
 	check(err)
 	scope, err := query.Parse([]byte(`{"filters":{"cameras":["Canon EOS R6"]}}`))
 	check(err)
-	_, err = s.ChangePhotoSetMembers(ctx, album.ID, album.Revision, true, store.PhotoSetSelection{Query: &scope})
+	_, err = s.ChangePhotoSetMembers(ctx, album.ID, album.Revision, true, photostore.PhotoSetSelection{Query: &scope})
 	check(err)
 	if *rejects {
 		if count < 4 {
@@ -384,9 +387,9 @@ func main() {
 	if *rotateCover || *faceSearch {
 		first, err := s.PhotoAssetByID(ctx, firstAssetID)
 		check(err)
-		prepared, err := s.PreparePhotoAuthored(ctx, store.PhotoSetSelection{AssetIDs: []string{first.ID}})
+		prepared, err := s.PreparePhotoAuthored(ctx, photostore.PhotoSetSelection{AssetIDs: []string{first.ID}})
 		check(err)
-		_, err = s.EditPhotoAuthoredBatch(ctx, store.PhotoAuthoredBatch{Targets: editTargets(prepared.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Rotation: new(90)}})
+		_, err = s.EditPhotoAuthoredBatch(ctx, photostore.PhotoAuthoredBatch{Targets: editTargets(prepared.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Rotation: new(90)}})
 		check(err)
 		if *rotateCover {
 			cover := &first.ID
@@ -403,24 +406,24 @@ func main() {
 func seedRejects(ctx context.Context, s *store.Store) {
 	value, err := query.Parse([]byte(`{"sort":{"field":"name","direction":"asc"}}`))
 	check(err)
-	page, err := s.ListPhotoAssets(ctx, store.PhotoBrowseRequest{Query: value}, nil)
+	page, err := s.ListPhotoAssets(ctx, photostore.PhotoBrowseRequest{Query: value}, nil)
 	check(err)
 	var ids []string
 	for _, row := range page.Items[:3] {
 		ids = append(ids, row.AssetID)
 	}
-	prepared, err := s.PreparePhotoAuthored(ctx, store.PhotoSetSelection{AssetIDs: ids})
+	prepared, err := s.PreparePhotoAuthored(ctx, photostore.PhotoSetSelection{AssetIDs: ids})
 	check(err)
-	_, err = s.EditPhotoAuthoredBatch(ctx, store.PhotoAuthoredBatch{Targets: editTargets(prepared.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("reject")}})
+	_, err = s.EditPhotoAuthoredBatch(ctx, photostore.PhotoAuthoredBatch{Targets: editTargets(prepared.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("reject")}})
 	check(err)
 	member, err := s.PhotoAssetByID(ctx, page.Items[3].AssetID)
 	check(err)
-	_, err = s.DetachPhotoFile(ctx, member.ID, member.Revision, member.Files[0].ID, store.PhotoDetachOptions{})
+	_, err = s.DetachPhotoFile(ctx, member.ID, member.Revision, member.Files[0].ID, photostore.PhotoDetachOptions{})
 	check(err)
 	asset, err := s.PhotoAssetByID(ctx, page.Items[2].AssetID)
 	check(err)
 	displayFileID := asset.DisplayFileID
-	asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, member.Files[0].NodeID, store.PhotoRoleImage, nil)
+	asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, member.Files[0].NodeID, photostore.PhotoRoleImage, nil)
 	check(err)
 	_, err = s.SetPhotoDisplay(ctx, asset.ID, asset.Revision, displayFileID)
 	check(err)
@@ -430,26 +433,26 @@ func seedRejects(ctx context.Context, s *store.Store) {
 	check(err)
 }
 
-func editTargets(prepared []store.PhotoPreparedTarget) []store.PhotoAuthoredEditTarget {
-	targets := make([]store.PhotoAuthoredEditTarget, len(prepared))
+func editTargets(prepared []photostore.PhotoPreparedTarget) []photostore.PhotoAuthoredEditTarget {
+	targets := make([]photostore.PhotoAuthoredEditTarget, len(prepared))
 	for i, target := range prepared {
-		targets[i] = store.PhotoAuthoredEditTarget{PhotoAuthoredTargetRevision: target.PhotoAuthoredTargetRevision}
+		targets[i] = photostore.PhotoAuthoredEditTarget{PhotoAuthoredTargetRevision: target.PhotoAuthoredTargetRevision}
 	}
 	return targets
 }
 
 // seedSuggestion exercises the same worker and publication path as a configured vision provider.
-func seedSuggestion(ctx context.Context, s *store.Store, blobs *blob.Store, spool string, node store.Node, value document.PhotoDescription) {
+func seedSuggestion(ctx context.Context, s *store.Store, blobs *blob.Store, spool string, node corestore.Node, value document.PhotoDescription) {
 	seedVisionResult(ctx, s, blobs, spool, node, value, vision.ProviderID)
 }
 
-func seedDetectedFaces(ctx context.Context, s *store.Store, blobs *blob.Store, spool string, node store.Node) {
+func seedDetectedFaces(ctx context.Context, s *store.Store, blobs *blob.Store, spool string, node corestore.Node) {
 	seedVisionResult(ctx, s, blobs, spool, node, document.FaceDetection{Faces: []document.FaceObservation{{Box: document.FaceBox{X: .25, Y: .2, Width: .2, Height: .3}, Roll: new(0.0), Facing: new(.9), EyesOpen: new(true), Smile: new(false)}}}, document.FaceDetectionProviderID)
 }
 
 // seedFaceGrades publishes measured face reports directly, because the
 // synthetic previews are too flat to measure as anything but red.
-func seedFaceGrades(ctx context.Context, s *store.Store, blobs *blob.Store, spool string, node store.Node) {
+func seedFaceGrades(ctx context.Context, s *store.Store, blobs *blob.Store, spool string, node corestore.Node) {
 	face := document.FaceObservation{Box: document.FaceBox{X: .1, Y: .2, Width: .2, Height: .3}, Facing: new(.9), EyesOpen: new(true), Smile: new(false)}
 	second := face
 	second.Box.X = .4
@@ -467,11 +470,11 @@ func seedFaceGrades(ctx context.Context, s *store.Store, blobs *blob.Store, spoo
 		sharpness := []float64{.9, .38, .1}[i]
 		reports[i] = document.PhotoFaceReport{FaceID: f.FaceID, Prominence: f.Box.Width * f.Box.Height, Sharpness: &sharpness, Light: new(.9), Facing: f.Facing, EyesOpen: f.EyesOpen, Smile: f.Smile}
 	}
-	target := store.PhotoVisualPreviewTarget{VersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash, Size: node.Size, MediaType: node.MimeType}
+	target := photostore.PhotoVisualPreviewTarget{VersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash, Size: node.Size, MediaType: node.MimeType}
 	check(s.PublishPhotoQualitySignals(ctx, target, document.PhotoQualitySignals{FaceReports: reports, Framing: .5}, inputs))
 }
 
-func seedVisionResult(ctx context.Context, s *store.Store, blobs *blob.Store, spool string, node store.Node, value any, task string) {
+func seedVisionResult(ctx context.Context, s *store.Store, blobs *blob.Store, spool string, node corestore.Node, value any, task string) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		check(err)
@@ -515,9 +518,9 @@ func seedVisionResult(ctx context.Context, s *store.Store, blobs *blob.Store, sp
 	check(err)
 	asset, err := s.PhotoAssetForNode(ctx, node.ID)
 	check(err)
-	prepared, err := s.PreparePhotoAuthored(ctx, store.PhotoSetSelection{AssetIDs: []string{asset.ID}})
+	prepared, err := s.PreparePhotoAuthored(ctx, photostore.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	check(err)
-	if description, ok := value.(document.PhotoDescription); ok && (len(prepared.Suggestions) == 0 || !slices.ContainsFunc(prepared.Suggestions, func(s store.PhotoSuggestion) bool { return s.Value.Caption == description.Caption })) {
+	if description, ok := value.(document.PhotoDescription); ok && (len(prepared.Suggestions) == 0 || !slices.ContainsFunc(prepared.Suggestions, func(s photostore.PhotoSuggestion) bool { return s.Value.Caption == description.Caption })) {
 		panic("photo description did not publish the suggestion")
 	}
 }

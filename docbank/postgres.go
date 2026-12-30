@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/kit/backup"
 
 	"go.kenn.io/docbank/internal/backupapp"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/store/pgschema"
@@ -26,9 +27,9 @@ type PostgresCatalog struct {
 
 var (
 	// ErrPostgresPrimaryBound means the catalog already owns another root.
-	ErrPostgresPrimaryBound = store.ErrPostgresPrimaryBound
+	ErrPostgresPrimaryBound = corestore.ErrPostgresPrimaryBound
 	// ErrPostgresPrimaryUnbound means the catalog has no committed storage root.
-	ErrPostgresPrimaryUnbound = store.ErrPostgresPrimaryUnbound
+	ErrPostgresPrimaryUnbound = corestore.ErrPostgresPrimaryUnbound
 )
 
 func (c PostgresCatalog) schemaConfig() pgschema.Config {
@@ -124,7 +125,7 @@ func (r *BackupRepository) RestorePostgres(
 	}
 	driver := opts.SQLite
 	if driver == nil {
-		driver = store.DefaultSQLiteDriver()
+		driver = corestore.DefaultSQLiteDriver()
 	}
 	result, err := backupapp.RestorePostgres(ctx, r.repo, version.Version, driver,
 		backupapp.PostgresRestoreTarget{Owner: owner, Runtime: runtime, Schema: catalog.schemaConfig()},

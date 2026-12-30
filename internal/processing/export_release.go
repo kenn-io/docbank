@@ -8,7 +8,8 @@ import (
 	"path/filepath"
 
 	"go.kenn.io/docbank/document/bundle"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 // Release retires a finished job without interrupting a ticket or download.
@@ -56,9 +57,9 @@ func (w *ExportWorker) ReleaseBrowserExports(ctx context.Context, owner string, 
 }
 
 // releaseIfFree releases a job unless it is in use, gone, or its ZIP cannot be deleted.
-func (w *ExportWorker) releaseIfFree(ctx context.Context, job store.BrowserExportJob) (bool, error) {
+func (w *ExportWorker) releaseIfFree(ctx context.Context, job productionstore.BrowserExportJob) (bool, error) {
 	err := w.Release(ctx, job.Owner, job.ID)
-	if errors.Is(err, bundle.ErrRetained) || errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, bundle.ErrRetained) || errors.Is(err, corestore.ErrNotFound) {
 		return false, nil
 	}
 	if _, ok := errors.AsType[*os.PathError](err); ok {

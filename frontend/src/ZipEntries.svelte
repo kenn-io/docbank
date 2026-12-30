@@ -137,17 +137,21 @@
           size="sm"
           surface="soft"
           disabled={offset === 0}
-          onclick={() => go(offset - pageSize)}>Previous</Button
+          onclick={() => go(offset - pageSize)}
         >
-        <span aria-live="polite"
-          >Entries {offset + 1}–{offset + page.items.length} of {page.total}</span
-        >
+          Previous
+        </Button>
+        <span aria-live="polite">
+          Entries {offset + 1}–{offset + page.items.length} of {page.total}
+        </span>
         <Button
           size="sm"
           surface="soft"
           disabled={offset + pageSize >= page.total}
-          onclick={() => go(offset + pageSize)}>Next</Button
+          onclick={() => go(offset + pageSize)}
         >
+          Next
+        </Button>
       </nav>
     {/if}
     <ul class="entries" aria-label="Archive entries">
@@ -158,9 +162,9 @@
           {#if reason}
             <div class="entry" title={entry.path}>
               <span class="path">{entry.path}</span>
-              <span class="reason"
-                >{entry.directory ? reason : `${reason} · ${formatBytes(entry.size)}`}</span
-              >
+              <span class="reason">
+                {entry.directory ? reason : `${reason} · ${formatBytes(entry.size)}`}
+              </span>
               <span class="date">{modified}</span>
             </div>
           {:else}
