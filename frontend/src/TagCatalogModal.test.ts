@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/sv
 import TagCatalogModal from "./TagCatalogModal.svelte";
 
 afterEach(() => {
+  localStorage.clear();
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -191,4 +192,59 @@ it("deletes an unused tag in one click without a confirmation", async () => {
   expect(fetchMock).toHaveBeenCalledOnce();
   expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("DELETE");
   expect(onchanged).toHaveBeenCalledWith(expect.objectContaining({ kind: "deleted" }));
+});
+
+const escape = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+it("returns from the delete question to the catalog on Escape", async () => {
+  const onclose = vi.fn();
+  mountTagCatalogModal({ catalog: [tax], onchanged: vi.fn(), onclose });
+  await fireEvent.click(screen.getByRole("button", { name: "Delete tag tax" }));
+  expect(screen.getByRole("dialog", { name: "Delete tag tax" })).toBeTruthy();
+  await escape();
+  expect(screen.getByRole("dialog", { name: "Manage tag definitions" })).toBeTruthy();
+  expect(onclose).not.toHaveBeenCalled();
+  await escape();
+  expect(onclose).toHaveBeenCalledOnce();
+});
+
+it("keeps a typed new tag name after Escape until the tag is created", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    Response.json({ ...tax, name: "harbor", revision: 1, assignment_count: 0 }, { status: 201 }),
+  );
+  const field = () => screen.getByRole<HTMLInputElement>("textbox", { name: "New tag name" });
+  const mount = () => {
+    const view = mountTagCatalogModal({
+      catalog: [],
+      onchanged: vi.fn(),
+      onclose: () => view.unmount(),
+    });
+  };
+  mount();
+  await fireEvent.input(field(), { target: { value: "harbor" } });
+  await escape();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  mount();
+  expect(field().value).toBe("harbor");
+  await fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await screen.findByText("Created harbor.");
+  await escape();
+  mount();
+  expect(field().value).toBe("");
+});
+
+it("keeps a new tag name another tab typed while this one creates a tag", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    Response.json({ ...tax, name: "harbor", revision: 1, assignment_count: 0 }, { status: 201 }),
+  );
+  const field = () => screen.getByRole<HTMLInputElement>("textbox", { name: "New tag name" });
+  const view = mountTagCatalogModal({ catalog: [], onchanged: vi.fn() });
+  await fireEvent.input(field(), { target: { value: "harbor" } });
+  const key = Object.keys(localStorage).find((name) => name.includes("docbank-new-tag"))!;
+  localStorage.setItem(key, "quay");
+  await fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await screen.findByText("Created harbor.");
+  view.unmount();
+  mountTagCatalogModal({ catalog: [], onchanged: vi.fn() });
+  expect(field().value).toBe("quay");
 });

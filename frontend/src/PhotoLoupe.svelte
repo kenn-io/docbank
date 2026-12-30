@@ -207,11 +207,15 @@
     onmove(direction);
   }
   let imageReady = $state(false);
+  // While a face is saving, Escape waits as the Cancel face button does.
+  function cancelFace() {
+    if (!faces.busy) addingFace = false;
+  }
   function key(event: KeyboardEvent) {
     if (event.key === "Escape" && addingFace && !isComposingKey(event)) {
       event.preventDefault();
       event.stopPropagation();
-      addingFace = false;
+      cancelFace();
       return;
     }
     if (
@@ -228,7 +232,8 @@
       return;
     if (event.key === "Escape") {
       event.preventDefault();
-      onclose();
+      // A held key belongs to the press that already closed something.
+      if (!event.repeat) onclose();
     } else if (event.key === "ArrowLeft" && previous) {
       event.preventDefault();
       move(-1);
@@ -362,7 +367,7 @@
                   if (saved) addingFace = false;
                 })
             : undefined}
-          oncancelregion={() => (addingFace = false)}
+          oncancelregion={cancelFace}
           onregion={(region) => {
             if (!imageReady) return;
             void faces.add(drawnPhotoFace(region, photo?.rotation ?? 0)).then((saved) => {

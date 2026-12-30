@@ -237,11 +237,11 @@
     }
   }
 
-  function onInput(value: string): void {
+  function onInput(value: string, show = true): void {
     query = value;
     failure = "";
     highlightedIndex = 0;
-    open = true;
+    open = show;
     void tick().then(positionList);
   }
 
@@ -257,9 +257,13 @@
       if (open && option) void select(option);
       else void show();
     } else if (event.key === "Escape") {
-      if (open) {
+      // The list closes first, then the typed text clears, and only then the dialog around it.
+      if (open || query) {
+        event.preventDefault();
         event.stopPropagation();
-        close();
+        if (event.repeat) return;
+        if (open) close();
+        else onInput("", false);
       }
     } else if (event.key === "Tab") close();
   }
@@ -372,7 +376,7 @@
       placeholder="Tag name"
       disabled={trulyDisabled}
       block
-      oninput={onInput}
+      oninput={(value) => onInput(value)}
       onkeydown={onInputKeydown}
     />
   {:else}

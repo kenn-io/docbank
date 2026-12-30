@@ -14,7 +14,15 @@
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
   import Trash2Icon from "@lucide/svelte/icons/trash-2";
   import XIcon from "@lucide/svelte/icons/x";
-  import { Disclosure, Button, IconButton, Notice, Spinner, TextInput } from "@kenn-io/kit-ui";
+  import {
+    Disclosure,
+    Button,
+    IconButton,
+    Notice,
+    Spinner,
+    TextInput,
+    escapeLayer,
+  } from "@kenn-io/kit-ui";
   import "./toolForm.css";
   import { APIError } from "./api-transport.js";
   import { showToast } from "./toast.svelte.js";
@@ -274,6 +282,12 @@
     }
   }
 
+  function cancelDelete(): void {
+    if (pending) return;
+    deleting = null;
+    failure = "";
+  }
+
   async function remove(): Promise<void> {
     if (!deleting || pending) return;
     pending = true;
@@ -338,16 +352,14 @@
     {#if notice}<p class="tool-muted" role="status">{notice}</p>{/if}
 
     {#if deleting}
-      <section aria-label="Delete saved definition" class="tool-section">
+      <section
+        aria-label="Delete saved definition"
+        class="tool-section"
+        {@attach (section) => escapeLayer(cancelDelete, section)}
+      >
         <h3>Delete {deleting.name}?</h3>
         <div class="tool-actions">
-          <Button
-            disabled={pending}
-            onclick={() => {
-              deleting = null;
-              failure = "";
-            }}>Cancel</Button
-          >
+          <Button disabled={pending} onclick={cancelDelete}>Cancel</Button>
           <Button tone="danger" surface="solid" disabled={pending} onclick={() => void remove()}
             >Confirm deletion</Button
           >

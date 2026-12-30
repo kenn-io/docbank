@@ -1,4 +1,6 @@
 <script module lang="ts">
+  import { Drafts } from "@kenn-io/kit-ui";
+
   export type TagDefinitionChange =
     | { kind: "created"; tag: import("./generated/docbank.js").Tag }
     | { kind: "renamed"; tag: import("./generated/docbank.js").Tag }
@@ -7,6 +9,8 @@
         tag: import("./generated/docbank.js").Tag;
         removedAssignments: number;
       };
+
+  const newTagDrafts = new Drafts("docbank-new-tag");
 </script>
 
 <script lang="ts">
@@ -52,7 +56,7 @@
 
   let current = $state(untrack(() => sortTags(catalog)));
   let currentTotal = $state(untrack(() => catalogTotal));
-  let newName = $state("");
+  let newName = $state(newTagDrafts.get("name") ?? "");
   let editingID = $state("");
   let editName = $state("");
   let deleting = $state<Tag | null>(null);
@@ -75,7 +79,9 @@
   }
 
   function close(): void {
-    if (!pending) onclose();
+    if (pending) return;
+    if (confirming) deleting = null;
+    else onclose();
   }
 
   function reportFailure(cause: unknown): void {
@@ -118,7 +124,10 @@
     failure = "";
     notice = "";
     try {
-      const tag = await createTag(requestSession, newName);
+      const submitted = newName;
+      const tag = await createTag(requestSession, submitted);
+      // Another tab may have stored a different name.
+      if (newTagDrafts.get("name") === submitted) newTagDrafts.discard("name");
       if (stale(requestSession)) return;
       current = sortTags([...current, tag]);
       currentTotal += 1;
@@ -225,6 +234,7 @@
       >
         <TextInput
           bind:value={newName}
+          oninput={(value) => newTagDrafts.set("name", value)}
           block
           ariaLabel="New tag name"
           placeholder="New tag name"
@@ -335,7 +345,7 @@
   {/if}
   {#snippet footer()}
     {#if confirming}
-      <Button surface="soft" disabled={pending} onclick={() => (deleting = null)}>Keep tag</Button>
+      <Button surface="soft" disabled={pending} onclick={close}>Keep tag</Button>
       <Button
         tone="danger"
         surface="solid"
