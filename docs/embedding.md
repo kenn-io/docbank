@@ -91,9 +91,9 @@ development build, restore a portable backup into a fresh numbered catalog.
 
 ### Keep content in an object store
 
-By default a PostgreSQL vault keeps document bytes in its local vault
-directory. An application can keep them in an object store instead, for example
-when its local disk does not outlive a container.
+By default, a PostgreSQL vault keeps document bytes in its local vault
+directory. You can store them in an object store instead, for example when a
+local disk does not outlive a container.
 
 To set up and open a vault with object storage:
 
@@ -103,10 +103,10 @@ To set up and open a vault with object storage:
 3. Call `OpenPostgresObjects(ctx, config, catalog, runtime, objects)` to open
    it.
 
-`objects` is an `ObjectStore`. Kit's `go.kenn.io/kit/objectstore/gcs` (Google
-Cloud Storage), `objectstore/s3` (Amazon S3), and `objectstore/local` packages
-provide one. The application opens the store and supplies its credentials.
-Docbank reads no cloud settings.
+The `objects` argument takes an `ObjectStore`, which Kit provides in
+`go.kenn.io/kit/objectstore/gcs` (Google Cloud Storage), `objectstore/s3`
+(Amazon S3), and `objectstore/local`. Your application opens the store and
+supplies credentials for the store; Docbank does not read cloud settings.
 
 ```go
 objects, err := gcs.New(ctx, gcs.Config{
@@ -127,40 +127,42 @@ defer vault.Close()
 
 Give each vault its own empty prefix. Docbank writes one ownership object there
 and refuses a prefix that holds anything else or belongs to another catalog. If
-initialization was interrupted after claiming the prefix, a retry returns
-`ErrPostgresPrimaryUnbound`. Use a fresh prefix.
+initialization is interrupted after claiming the prefix, a retry returns
+`ErrPostgresPrimaryUnbound`; use a fresh prefix instead.
 
-`Config.Root` is then a private local directory for work in progress. It holds
-nothing durable, is created if missing, and can be new on every start.
+With object storage, `Config.Root` serves as a private local directory for work
+in progress. It holds nothing durable, Docbank creates it if it is missing, and
+you can start with a new directory every time.
 
-One process owns a vault at a time, through a PostgreSQL session lock.
-`OpenPostgresObjects` waits for the current owner to close until its context
-ends. The runtime connection must reach PostgreSQL directly or through a pooler
-in session mode. If the lock's connection drops, operations that already
-started may finish, and later ones return `ErrOwnershipLost`. Close the vault
-and open it again.
+A PostgreSQL session lock limits each vault to one owning process at a time,
+and your runtime connection must reach PostgreSQL directly or through a pooler
+in session mode. While another process owns the vault, `OpenPostgresObjects`
+waits for that owner to close until `ctx` ends. If the lock's connection
+drops, operations that already started may finish, while later ones return
+`ErrOwnershipLost`. When that happens, close the vault and open it again.
 
-Docbank never replaces or deletes an object. The credentials need permission to
-create, read, and list objects. They do not need permission to delete them. On
-Amazon S3, create permission includes `s3:AbortMultipartUpload`.
+Docbank never replaces or deletes objects in the store. Your credentials need
+permission to create, read, and list objects, and they do not need permission
+to delete them. On Amazon S3, create permission includes
+`s3:AbortMultipartUpload`.
 
-Docbank publishes content after it checks the declared size and checksum. For an
-HTTP upload, it publishes after `CommitUpload` allows the upload. A refused
-write stores nothing. If a write fails after Docbank publishes the content, for
-example because the database connection drops, the object stays and nothing
-refers to it. Storing the same content again uses it.
+Docbank publishes content to the object store only after checking the declared
+size and checksum, and for an HTTP upload, after `CommitUpload` allows the
+upload. A refused write stores nothing. If a write fails after publication, for
+example because the database connection drops, the object stays in the store
+with nothing referring to it, and storing the same content again reuses it.
 
-The object store holds only document content. Everything else, such as folders,
+The object store holds only document content; everything else, such as folders,
 names, and search, comes from PostgreSQL. Adding a new document takes one
-upload to the store, and opening a document takes one download. An HTTP request
-for a byte range fetches only that range. HTTP uploads to one vault can run at
-the same time, while calls to `Create` and `Put` on one vault still run one
-after another.
+upload to the store, opening a document takes one download, and an HTTP request
+for a byte range fetches only that range. Within one vault, HTTP uploads can
+run at the same time, while calls to `Create` and `Put` still run one after
+another.
 
 `Pack`, `Repack`, `GarbageCollect`, `RepairContent`, and loose compression need
-local files. Those methods return `ErrObjectStorageUnsupported`, and opening
-with loose compression enabled fails. `CreateBackup` works. `RestorePostgres`
-restores into a local vault directory.
+local files: those four methods return `ErrObjectStorageUnsupported`, and
+opening the vault fails if you enable loose compression. `CreateBackup` works,
+and `RestorePostgres` restores into a local vault directory.
 
 ## Run native MCP reads
 
