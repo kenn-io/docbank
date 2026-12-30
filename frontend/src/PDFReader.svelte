@@ -76,5 +76,7 @@
   role="status"
   aria-label="Mask cursor"
   aria-live="polite"
-  aria-atomic="true">{position}</span
+  aria-atomic="true"
 >
+  {position}
+</span>

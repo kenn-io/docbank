@@ -260,9 +260,9 @@
     <div class="query-bar">
       {#if showExpression}
         <div class="field">
-          <label for="query-expression"
-            >{draft.syntax === "advanced" ? "Query syntax" : "Plain words"}</label
-          >
+          <label for="query-expression">
+            {draft.syntax === "advanced" ? "Query syntax" : "Plain words"}
+          </label>
           <textarea
             id="query-expression"
             bind:this={expression}
@@ -401,8 +401,10 @@
         tone="info"
         surface="solid"
         disabled={schemaError !== "" || profileError !== "" || executionError !== ""}
-        onclick={run}>Search</Button
+        onclick={run}
       >
+        Search
+      </Button>
     {/snippet}
   </Modal>
 {/if}

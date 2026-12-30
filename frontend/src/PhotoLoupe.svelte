@@ -260,16 +260,16 @@
   <header class="loupe-toolbar">
     <IconAction ariaLabel="Close photo viewer" onclick={onclose}><X size={18} /></IconAction>
     <div class="caption">
-      <strong>{photo?.name ?? "Photo"}</strong>{#if index >= 0}<span
-          >{index + 1} of {photos.total.toLocaleString()}</span
-        >{/if}
+      <strong>{photo?.name ?? "Photo"}</strong>{#if index >= 0}<span>
+          {index + 1} of {photos.total.toLocaleString()}
+        </span>{/if}
     </div>
     <div class="mobile-navigation">
-      <IconAction ariaLabel="Previous photo" disabled={!previous} onclick={() => move(-1)}
-        ><ChevronLeft size={18} /></IconAction
-      ><IconAction ariaLabel="Next photo" disabled={!next} onclick={() => move(1)}
-        ><ChevronRight size={18} /></IconAction
-      >
+      <IconAction ariaLabel="Previous photo" disabled={!previous} onclick={() => move(-1)}>
+        <ChevronLeft size={18} />
+      </IconAction><IconAction ariaLabel="Next photo" disabled={!next} onclick={() => move(1)}>
+        <ChevronRight size={18} />
+      </IconAction>
     </div>
     <Button
       size="sm"
@@ -286,24 +286,30 @@
             addFaceButton = event.currentTarget as HTMLButtonElement;
             addingFace = !addingFace;
           }
-        }}>{addingFace ? "Cancel face" : "Add face"}</Button
-      >{/if}
+        }}
+      >
+        {addingFace ? "Cancel face" : "Add face"}
+      </Button>{/if}
     {#if faces.pending}<Button
         size="sm"
         disabled={faces.busy || faces.loading}
         onclick={() =>
           void faces.retryAdd().then((saved) => {
             if (saved) addingFace = false;
-          })}>Retry face</Button
-      >{/if}
-    <IconAction ariaLabel="Reset zoom" onclick={() => image?.reset()}
-      ><RotateCcw size={18} /></IconAction
-    >
+          })}
+      >
+        Retry face
+      </Button>{/if}
+    <IconAction ariaLabel="Reset zoom" onclick={() => image?.reset()}>
+      <RotateCcw size={18} />
+    </IconAction>
     <IconAction
       ariaLabel="Metadata"
       ariaPressed={metadataOpen}
-      onclick={() => (metadataOpen = !metadataOpen)}><Info size={18} /></IconAction
+      onclick={() => (metadataOpen = !metadataOpen)}
     >
+      <Info size={18} />
+    </IconAction>
   </header>
   {#if addingFace}<span>Arrow keys to position. Enter to save. Escape to cancel.</span>{/if}
   {#if (items.length || canLoadMore) && photos.error}<div class="loupe-error" role="alert">
@@ -313,24 +319,32 @@
         onclick={() => {
           dialog?.focus({ preventScroll: true });
           onretry();
-        }}>Retry navigation</Button
+        }}
       >
+        Retry navigation
+      </Button>
     </div>{/if}
   {#if note || error || loader.failure}<div class="loupe-error" role="alert">
-      {#if note}<span>{note}</span>{/if}{#if error}<span>{error}</span
-        >{/if}{#if loader.failure}<span>{loader.failure.message}</span
-        >{/if}{#if note || error || loader.failure?.action === "reload"}<Button
+      {#if note}<span>{note}</span>{/if}{#if error}<span>
+          {error}
+        </span>{/if}{#if loader.failure}<span>
+          {loader.failure.message}
+        </span>{/if}{#if note || error || loader.failure?.action === "reload"}<Button
           size="sm"
           disabled={reloading}
           onclick={() => {
             dialog?.focus({ preventScroll: true });
             onreload?.();
-          }}>Reload photo</Button
-        >{/if}{#if (loader.failure?.action === "fit" || loader.failure?.action === "large") && photo}<Button
+          }}
+        >
+          Reload photo
+        </Button>{/if}{#if (loader.failure?.action === "fit" || loader.failure?.action === "large") && photo}<Button
           size="sm"
           disabled={loader.retrying || reloading}
-          onclick={retry}>Retry preview</Button
-        >{/if}
+          onclick={retry}
+        >
+          Retry preview
+        </Button>{/if}
     </div>{/if}
   {#if faces.error}<Notice tone="error" message={faces.error} />{/if}
   {#if editor?.error}<Notice tone="error" message={editor.error} />{/if}
@@ -344,9 +358,9 @@
   <div class="loupe-body">
     <div class="stage">
       <div class="edge previous">
-        <IconAction ariaLabel="Previous photo" disabled={!previous} onclick={() => move(-1)}
-          ><ChevronLeft size={24} /></IconAction
-        >
+        <IconAction ariaLabel="Previous photo" disabled={!previous} onclick={() => move(-1)}>
+          <ChevronLeft size={24} />
+        </IconAction>
       </div>
       {#key identity}<PhotoLoupeImage
           {view}
@@ -382,15 +396,15 @@
           onmove={move}
         />{/key}
       <div class="edge next">
-        <IconAction ariaLabel="Next photo" disabled={!next} onclick={() => move(1)}
-          ><ChevronRight size={24} /></IconAction
-        >
+        <IconAction ariaLabel="Next photo" disabled={!next} onclick={() => move(1)}>
+          <ChevronRight size={24} />
+        </IconAction>
       </div>
-      {#if loader.quality}<span class="quality" aria-live="polite"
-          >{loader.quality === "original"
+      {#if loader.quality}<span class="quality" aria-live="polite">
+          {loader.quality === "original"
             ? "Original"
-            : `${loader.quality[0]!.toUpperCase()}${loader.quality.slice(1)} preview`}</span
-        >{/if}
+            : `${loader.quality[0]!.toUpperCase()}${loader.quality.slice(1)} preview`}
+        </span>{/if}
     </div>
     {#if metadataOpen}<PanelResizer
         name="photos"

@@ -119,20 +119,20 @@
       />
     {/if}
     {#each selected as receipt (receipt.attachment_id)}
-      <Button class="retained" size="sm" disabled={busy} onclick={() => void download(receipt)}
-        ><span
-          >Download retained PDF <span class="separator">·</span>
-          <span class="facts"
-            >{renderable ? "" : `${receipt.binding.recipe.paper} · `}{receipt.output
-              .pages}&nbsp;pages&nbsp;·&nbsp;{receipt.profile_fingerprint.slice(0, 8)}</span
-          ></span
-        ></Button
-      >
+      <Button class="retained" size="sm" disabled={busy} onclick={() => void download(receipt)}>
+        <span>
+          Download retained PDF <span class="separator">·</span>
+          <span class="facts">
+            {renderable ? "" : `${receipt.binding.recipe.paper} · `}{receipt.output
+              .pages}&nbsp;pages&nbsp;·&nbsp;{receipt.profile_fingerprint.slice(0, 8)}
+          </span>
+        </span>
+      </Button>
     {/each}
     {#if renderable}
-      <Button size="sm" disabled={busy} onclick={() => void render()}
-        >Render PDF with configured recipe</Button
-      >
+      <Button size="sm" disabled={busy} onclick={() => void render()}>
+        Render PDF with configured recipe
+      </Button>
     {/if}
     <p role="status">{message || checkError}</p>
     {#if checkError}

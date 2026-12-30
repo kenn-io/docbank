@@ -22,9 +22,9 @@
 </script>
 
 <div class="field" role={id ? undefined : "group"} aria-labelledby={id ? undefined : labelID}>
-  {#if id}<label class="label" for={id}>{label}</label>{:else}<span class="label" id={labelID}
-      >{label}</span
-    >{/if}
+  {#if id}<label class="label" for={id}>{label}</label>{:else}<span class="label" id={labelID}>
+      {label}
+    </span>{/if}
   <div class="control">
     {@render children()}
     {#if hint}<p class="hint" id={id ? `${id}-hint` : undefined}>{hint}</p>{/if}

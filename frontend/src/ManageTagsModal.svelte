@@ -122,11 +122,11 @@
             <div class="assigned-tag">
               <div>
                 <TagLabel {tag} size="sm" />
-                <small
-                  >{tag.assignment_count.toLocaleString()} file{tag.assignment_count === 1
+                <small>
+                  {tag.assignment_count.toLocaleString()} file{tag.assignment_count === 1
                     ? ""
-                    : "s"}</small
-                >
+                    : "s"}
+                </small>
               </div>
               <IconButton
                 size="sm"

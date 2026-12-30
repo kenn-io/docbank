@@ -125,8 +125,10 @@
               disabled={smartDisabled}
               onclick={() => {
                 if (!smartDisabled) onopensmart?.(saved);
-              }}>{saved.name}</Button
+              }}
             >
+              {saved.name}
+            </Button>
           </li>{/each}
       </ul>{/if}
     {#if smartError}<p role="alert">
@@ -134,8 +136,10 @@
       </p>{/if}
     {#if smartOffset < smartTotal}<Button
         disabled={smartLoading}
-        onclick={() => void loadSmartSets()}>Load more smart sets</Button
-      >{/if}
+        onclick={() => void loadSmartSets()}
+      >
+        Load more smart sets
+      </Button>{/if}
   </section>
   {#if !creating}<PhotoAlbumPending {albums} {onnavigate} />{/if}
   {#if albums.error}<div class="album-error" role="alert">{albums.error}</div>{/if}
@@ -145,9 +149,9 @@
   {#if albums.loading && !albums.items.length}<div class="album-loading" role="status">
       <Spinner />Loading albums…
     </div>
-  {:else if !albums.items.length && !albums.loadError}<EmptyState title="No albums yet"
-      >{#snippet icon()}<ImageIcon size="24" />{/snippet}</EmptyState
-    >
+  {:else if !albums.items.length && !albums.loadError}<EmptyState title="No albums yet">
+      {#snippet icon()}<ImageIcon size="24" />{/snippet}
+    </EmptyState>
   {:else}
     <ul class="album-grid">
       {#each albums.items as album (album.id)}
@@ -163,11 +167,11 @@
             }}
           >
             <div class="album-caption">
-              <strong title={album.name}>{album.name}</strong><span
-                >{albums.loadError || album.included_count === undefined
+              <strong title={album.name}>{album.name}</strong><span>
+                {albums.loadError || album.included_count === undefined
                   ? "Count unavailable"
-                  : `${album.included_count.toLocaleString()} ${album.included_count === 1 ? "photo" : "photos"}`}</span
-              >
+                  : `${album.included_count.toLocaleString()} ${album.included_count === 1 ? "photo" : "photos"}`}
+              </span>
             </div>
           </a>
           <button
@@ -177,8 +181,9 @@
             aria-pressed={album.starred}
             disabled={albums.busy}
             onclick={() => void albums.update(album, { starred: !album.starred })}
-            ><StarIcon size="18" fill={album.starred ? "currentColor" : "none"} /></button
           >
+            <StarIcon size="18" fill={album.starred ? "currentColor" : "none"} />
+          </button>
         </li>
       {/each}
     </ul>
@@ -206,8 +211,10 @@
         <Button disabled={albums.busy} onclick={() => (creating = false)}>Cancel</Button><Button
           type="submit"
           tone="info"
-          disabled={albums.busy || !!albums.unconfirmed || !name.trim()}>Create album</Button
+          disabled={albums.busy || !!albums.unconfirmed || !name.trim()}
         >
+          Create album
+        </Button>
       </div>
     </form>
     <PhotoAlbumPending
