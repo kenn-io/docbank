@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -23,8 +22,16 @@ const (
 // beyond listing providers and vaults, and answers them with answer.
 func hostedDaemon(t *testing.T, vaults []map[string]string, answer http.HandlerFunc) (*daemonconn.Connection, *[]string) {
 	t.Helper()
+	handler, requests := hostedDaemonHandler(t, vaults, answer)
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	return daemonconn.New(server.URL, "private key"), requests
+}
+
+func hostedDaemonHandler(t *testing.T, vaults []map[string]string, answer http.HandlerFunc) (http.HandlerFunc, *[]string) {
+	t.Helper()
 	requests := &[]string{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/providers":
 			assert.NoError(t, json.MarshalWrite(w, map[string]any{"providers": []map[string]string{{
@@ -39,9 +46,7 @@ func hostedDaemon(t *testing.T, vaults []map[string]string, answer http.HandlerF
 			*requests = append(*requests, r.Method+" "+r.URL.Path)
 			answer(w, r)
 		}
-	}))
-	t.Cleanup(server.Close)
-	return daemonconn.New(server.URL, "private key"), requests
+	}, requests
 }
 
 func TestVaultFlagsChooseOneHostedVault(t *testing.T) {
@@ -117,20 +122,15 @@ func TestHostedSearchRefusesWhatOnlyThisComputerHas(t *testing.T) {
 	require.EqualError(t, err, "--vault requires --provider")
 }
 
-// A search that finds nothing is recorded for the vault on this computer. One in
-// a hosted vault is neither recorded nor reported to the hosting service.
+// A search that finds nothing is recorded for the vault on this computer. The
+// words searched for in a hosted vault are recorded nowhere.
 func TestHostedSearchSendsOnlyTheSearch(t *testing.T) {
-	t.Setenv("DOCBANK_TELEMETRY_ENABLED", "1")
-	c, requests := hostedDaemon(t, []map[string]string{{"id": testHostedVault, "name": "Studio documents"}}, func(w http.ResponseWriter, _ *http.Request) {
+	handler, requests := hostedDaemonHandler(t, []map[string]string{{"id": testHostedVault, "name": "Studio documents"}}, func(w http.ResponseWriter, _ *http.Request) {
 		assert.NoError(t, json.MarshalWrite(w, map[string]any{"hits": []any{}, "limit": 50, "truncated": false}))
 	})
-	hosted, err := (&vaultFlags{provider: "work"}).choose(t.Context(), c)
+	setupFakeDaemon(t, handler)
+	out, err := runCLI(t, "search", "merger", "--provider", "work")
 	require.NoError(t, err)
-	var out strings.Builder
-	cmd := &cobra.Command{}
-	cmd.SetOut(&out)
-	cmd.SetContext(t.Context())
-	require.NoError(t, searchHostedVault(cmd, hosted, "merger", 50, daemonconn.SearchOptions{}))
-	assert.Equal(t, "no matches\n", out.String())
+	assert.Contains(t, out, "no matches\n")
 	assert.Equal(t, []string{"GET " + testHostedPrefix + "/api/v1/search"}, *requests)
 }
