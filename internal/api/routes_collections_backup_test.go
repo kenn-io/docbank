@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
@@ -23,7 +24,7 @@ import (
 )
 
 func collectionBackupDrivers() []docsqlite.Driver {
-	drivers := []docsqlite.Driver{store.DefaultSQLiteDriver(), modernc.Driver{}}
+	drivers := []docsqlite.Driver{corestore.DefaultSQLiteDriver(), modernc.Driver{}}
 	seen := make(map[string]bool)
 	unique := make([]docsqlite.Driver, 0, len(drivers))
 	for _, driver := range drivers {

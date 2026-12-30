@@ -154,3 +154,7 @@ func TestWorkerCommandRejectsListenerConflicts(t *testing.T) {
 		require.ErrorContains(t, err, test.want)
 	}
 }
+
+func TestWorkerCommandHelpSucceeds(t *testing.T) {
+	require.NoError(t, run(t.Context(), []string{"--help"}, workerCommandEnvironment, io.Discard))
+}

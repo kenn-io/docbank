@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/daemonservertest"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -79,19 +81,19 @@ func TestDocumentFactsCommands(t *testing.T) {
 	require.NoError(t, err)
 	person, err := catalog.CreatePerson(t.Context(), "Synthetic Author", "operator")
 	require.NoError(t, err)
-	_, err = catalog.AssertDocumentPerson(t.Context(), store.PersonDocumentAssertion{ContentVersionID: f.nodes["notes.txt"].CurrentVersionID, PersonID: person.PersonID, Role: "author", Action: "assert", Revision: 1})
+	_, err = catalog.AssertDocumentPerson(t.Context(), photostore.PersonDocumentAssertion{ContentVersionID: f.nodes["notes.txt"].CurrentVersionID, PersonID: person.PersonID, Role: "author", Action: "assert", Revision: 1})
 	require.NoError(t, err)
 	blind, err := catalog.CreatePerson(t.Context(), "Synthetic Blind Recipient", "operator")
 	require.NoError(t, err)
-	_, err = catalog.AssertDocumentPerson(t.Context(), store.PersonDocumentAssertion{ContentVersionID: f.nodes["notes.txt"].CurrentVersionID, PersonID: blind.PersonID, Role: "blind_copy", Action: "assert", Revision: 1})
+	_, err = catalog.AssertDocumentPerson(t.Context(), photostore.PersonDocumentAssertion{ContentVersionID: f.nodes["notes.txt"].CurrentVersionID, PersonID: blind.PersonID, Role: "blind_copy", Action: "assert", Revision: 1})
 	require.NoError(t, err)
 	_, err = catalog.Mkdir(t.Context(), catalog.RootID(), "empty")
 	require.NoError(t, err)
 	require.NoError(t, catalog.Close())
 	t.Setenv("DOCBANK_HOME", f.root)
-	stop := startServe(t)
+	stop := daemonservertest.Start(t)
 	t.Cleanup(stop)
-	waitForDaemon(t, f.root)
+	daemonservertest.WaitFor(t, f.root)
 	table, err := runCLI(t, "document", "people", "/notes.txt")
 	require.NoError(t, err)
 	require.Contains(t, table, "Synthetic Author")

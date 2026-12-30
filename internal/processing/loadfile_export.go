@@ -22,6 +22,9 @@ import (
 	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/pdfstamp"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -163,19 +166,19 @@ func WriteLoadFileExport(ctx context.Context, catalog *store.Store, blobs *blob.
 ) (LoadFileExportResult, error) {
 	var result LoadFileExportResult
 	if catalog == nil || blobs == nil || destination == nil || request.SnapshotID == "" || request.ProfileID == "" {
-		return result, store.ErrPackageConflict
+		return result, querystore.ErrPackageConflict
 	}
 	snapshot, err := catalog.CollectionSnapshot(ctx, request.SnapshotID)
 	if err != nil {
 		return result, err
 	}
-	if snapshot.MemberCount < 1 || snapshot.MemberCount > store.MaxSnapshotMembers {
-		return result, store.ErrPackageConflict
+	if snapshot.MemberCount < 1 || snapshot.MemberCount > productionstore.MaxSnapshotMembers {
+		return result, querystore.ErrPackageConflict
 	}
 	if request.SourcePackageID != "" {
 		pkg, err := catalog.Package(ctx, request.SourcePackageID)
 		if err != nil || pkg.SnapshotID != request.SnapshotID || pkg.State != "complete" && pkg.State != "partial" {
-			return result, store.ErrPackageConflict
+			return result, querystore.ErrPackageConflict
 		}
 	}
 	members, err := loadAllSnapshotMembers(ctx, catalog, request.SnapshotID, snapshot.MemberCount)
@@ -206,7 +209,7 @@ func WriteLoadFileExport(ctx context.Context, catalog *store.Store, blobs *blob.
 	for _, member := range members {
 		familyIDs[member.OccurrenceID] = documentIDs[member.FamilyID]
 		if familyIDs[member.OccurrenceID] == "" {
-			return result, store.ErrPackageConflict
+			return result, querystore.ErrPackageConflict
 		}
 	}
 	loadFileName := loadFileExportVolume + "/DATA.DAT"
@@ -289,7 +292,7 @@ func WriteLoadFileExport(ctx context.Context, catalog *store.Store, blobs *blob.
 	for index, member := range members {
 		docID, parentID := documentIDs[member.OccurrenceID], documentIDs[member.ParentOccurrenceID]
 		if seenIDs[docID] {
-			return result, fmt.Errorf("%w: duplicate exported document identity %q", store.ErrPackageConflict, docID)
+			return result, fmt.Errorf("%w: duplicate exported document identity %q", querystore.ErrPackageConflict, docID)
 		}
 		seenIDs[docID] = true
 		record := &manifest.Records[index]
@@ -352,15 +355,15 @@ func WriteLoadFileExport(ctx context.Context, catalog *store.Store, blobs *blob.
 	return LoadFileExportResult{Receipt: receipt, Manifest: manifest, Crosswalk: crosswalk}, nil
 }
 
-func loadAllSnapshotMembers(ctx context.Context, catalog *store.Store, snapshotID string, count int) ([]store.CollectionSnapshotMember, error) {
-	members := make([]store.CollectionSnapshotMember, 0, count)
+func loadAllSnapshotMembers(ctx context.Context, catalog *store.Store, snapshotID string, count int) ([]querystore.CollectionSnapshotMember, error) {
+	members := make([]querystore.CollectionSnapshotMember, 0, count)
 	for after := 0; len(members) < count; {
 		page, err := catalog.SnapshotMembers(ctx, snapshotID, after, min(250, count-len(members)))
 		if err != nil {
 			return nil, err
 		}
 		if len(page) == 0 {
-			return nil, store.ErrPackageConflict
+			return nil, querystore.ErrPackageConflict
 		}
 		members = append(members, page...)
 		after = page[len(page)-1].Ordinal
@@ -393,7 +396,7 @@ func loadFileOutputContract(exportProfile loadfile.ExportProfile) (loadfile.Prof
 }
 
 func loadExportLabels(ctx context.Context, catalog *store.Store, packageID string,
-	member store.CollectionSnapshotMember,
+	member querystore.CollectionSnapshotMember,
 ) ([]LoadFileExportLabel, error) {
 	if packageID == "" {
 		return []LoadFileExportLabel{}, nil
@@ -405,7 +408,7 @@ func loadExportLabels(ctx context.Context, catalog *store.Store, packageID strin
 	result := make([]LoadFileExportLabel, len(labels))
 	for index, label := range labels {
 		if label.ContentVersionID != member.ContentVersionID {
-			return nil, store.ErrPackageConflict
+			return nil, querystore.ErrPackageConflict
 		}
 		result[index] = LoadFileExportLabel{Provenance: label.Provenance, LabelSet: label.LabelSet,
 			Label: label.Label, Endpoint: label.Endpoint, PageNumber: label.PageNumber}
@@ -416,18 +419,18 @@ func loadExportLabels(ctx context.Context, catalog *store.Store, packageID strin
 func loadExportCustodians(
 	ctx context.Context,
 	catalog *store.Store,
-	snapshot store.CollectionSnapshot,
+	snapshot productionstore.CollectionSnapshot,
 	packageID string,
-	member store.CollectionSnapshotMember,
+	member querystore.CollectionSnapshotMember,
 ) (*LoadFileExportCustodian, []LoadFileExportCustodian, []string, error) {
-	levels := make([][]store.CustodianAssignment, 0, 3+len(snapshot.SourceCollectionIDs))
-	load := func(scope store.CustodianScope) ([]store.CustodianAssignment, error) {
+	levels := make([][]peoplestore.CustodianAssignment, 0, 3+len(snapshot.SourceCollectionIDs))
+	load := func(scope peoplestore.CustodianScope) ([]peoplestore.CustodianAssignment, error) {
 		claims, total, err := catalog.Custodians(ctx, scope, false, 250, 0)
 		if err != nil {
 			return nil, err
 		}
 		if total != int64(len(claims)) {
-			return nil, store.ErrPackageConflict
+			return nil, querystore.ErrPackageConflict
 		}
 		return claims, nil
 	}
@@ -436,29 +439,29 @@ func loadExportCustodians(
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		claims, err := load(store.CustodianScope{Kind: "package", PackageID: packageID,
+		claims, err := load(peoplestore.CustodianScope{Kind: "package", PackageID: packageID,
 			PackageRecordID: record.RowID, HasPackageRecordID: true})
 		if err != nil {
 			return nil, nil, nil, err
 		}
 		levels = append(levels, claims)
-		claims, err = load(store.CustodianScope{Kind: "package", PackageID: packageID,
+		claims, err = load(peoplestore.CustodianScope{Kind: "package", PackageID: packageID,
 			HasPackageRecordID: true})
 		if err != nil {
 			return nil, nil, nil, err
 		}
 		levels = append(levels, claims)
 	}
-	documentClaims, err := load(store.CustodianScope{Kind: "document", NodeID: member.NodeID,
+	documentClaims, err := load(peoplestore.CustodianScope{Kind: "document", NodeID: member.NodeID,
 		ContentVersionID: member.ContentVersionID})
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	levels = append(levels, slices.DeleteFunc(documentClaims, func(claim store.CustodianAssignment) bool {
+	levels = append(levels, slices.DeleteFunc(documentClaims, func(claim peoplestore.CustodianAssignment) bool {
 		return claim.Basis != "operator_assigned"
 	}))
 	for _, sourceID := range member.SourceCollectionIDs {
-		claims, err := load(store.CustodianScope{Kind: "collection", IngestID: sourceID})
+		claims, err := load(peoplestore.CustodianScope{Kind: "collection", IngestID: sourceID})
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -468,7 +471,7 @@ func loadExportCustodians(
 	all := make([]LoadFileExportCustodian, 0)
 	seen := make(map[string]bool)
 	for _, level := range levels {
-		levelPrimaries := make([]store.CustodianAssignment, 0, 1)
+		levelPrimaries := make([]peoplestore.CustodianAssignment, 0, 1)
 		for _, claim := range level {
 			if claim.Rank == "primary" {
 				levelPrimaries = append(levelPrimaries, claim)
@@ -480,7 +483,7 @@ func loadExportCustodians(
 			all = append(all, exportCustodian(claim))
 		}
 		if len(levelPrimaries) > 1 {
-			return nil, nil, nil, store.ErrPackageConflict
+			return nil, nil, nil, querystore.ErrPackageConflict
 		}
 		if primary == nil && len(levelPrimaries) == 1 {
 			value := exportCustodian(levelPrimaries[0])
@@ -496,13 +499,13 @@ func loadExportCustodians(
 	return primary, all, omitted, nil
 }
 
-func exportCustodian(value store.CustodianAssignment) LoadFileExportCustodian {
+func exportCustodian(value peoplestore.CustodianAssignment) LoadFileExportCustodian {
 	return LoadFileExportCustodian{AssignmentID: value.AssignmentID, ScopeKind: value.ScopeKind,
 		RawLabel: value.RawLabel, Rank: value.Rank, Basis: value.Basis, SourceRef: value.SourceRef}
 }
 
 func buildLoadFileRecord(ctx context.Context, catalog *store.Store, blobs *blob.Store, exportProfile loadfile.ExportProfile,
-	profile loadfile.Profile, member store.CollectionSnapshotMember, crosswalk LoadFileExportMember,
+	profile loadfile.Profile, member querystore.CollectionSnapshotMember, crosswalk LoadFileExportMember,
 	labels []LoadFileExportLabel, loadFileName string, bates batesLoadFileMember,
 ) (loadfile.Record, []LoadFileExportRole, []loadfile.FileRef, []loadfile.ImageRef, []loadFileArchiveEntry, error) {
 	values := make([]string, len(profile.Columns))
@@ -527,10 +530,17 @@ func buildLoadFileRecord(ctx context.Context, catalog *store.Store, blobs *blob.
 	if partialPages && slices.Contains(exportProfile.RequiredRoles, "native") {
 		return loadfile.Record{}, nil, nil, nil, nil, fmt.Errorf("%w: profile %s requires a whole native file; document %s selects only part of it", loadfile.ErrUnrepresentable, exportProfile.ID, crosswalk.DocumentID)
 	}
+	rep := firstRepresentation(available["native"])
+	// Package import lists a native role for every record, sent or not. Without
+	// one, the record's own file is a page image, PDF or text, not a native.
+	noNative := rep == nil && slices.ContainsFunc(member.Representations,
+		func(r querystore.CollectionSnapshotRepresentation) bool { return r.Role == "native" })
+	if noNative && slices.Contains(exportProfile.RequiredRoles, "native") {
+		return loadfile.Record{}, nil, nil, nil, nil, fmt.Errorf("%w: native: the imported package has no native file for %s; use an image or PDF export profile", loadfile.ErrPackageIncomplete, member.DisplayName)
+	}
 	// A whole native file would disclose pages outside a partial selection.
-	if slices.Contains(exportProfile.RequiredRoles, "native") ||
-		(slices.Contains(exportProfile.OptionalRoles, "native") && !partialPages) {
-		rep := firstRepresentation(available["native"])
+	if !noNative && (slices.Contains(exportProfile.RequiredRoles, "native") ||
+		(slices.Contains(exportProfile.OptionalRoles, "native") && !partialPages)) {
 		versionID, hash, size := member.ContentVersionID, member.BlobSHA256, member.Size
 		extension := safeExportExtension(member.DisplayName, ".bin")
 		if rep != nil {
@@ -684,7 +694,7 @@ func applyLoadFileExportLabels(values []string, labels []LoadFileExportLabel) {
 }
 
 func loadBatesPackageMembers(ctx context.Context, catalog *store.Store, blobs *blob.Store,
-	request LoadFileExportRequest, members []store.CollectionSnapshotMember,
+	request LoadFileExportRequest, members []querystore.CollectionSnapshotMember,
 ) (map[string]batesLoadFileMember, *LoadFileExportArtifact, loadFileArchiveEntry, error) {
 	result := make(map[string]batesLoadFileMember)
 	if request.BatesAllocationID == "" {
@@ -695,7 +705,7 @@ func loadBatesPackageMembers(ctx context.Context, catalog *store.Store, blobs *b
 	}
 	allocation, err := catalog.BatesAllocation(ctx, request.BatesAllocationID)
 	if err != nil || allocation.SnapshotID != request.SnapshotID || allocation.State != "committed" {
-		return nil, nil, loadFileArchiveEntry{}, store.ErrPackageConflict
+		return nil, nil, loadFileArchiveEntry{}, querystore.ErrPackageConflict
 	}
 	artifact, err := catalog.BatesArtifact(ctx, request.BatesAllocationID)
 	if err != nil {
@@ -731,17 +741,17 @@ func loadBatesPackageMembers(ctx context.Context, catalog *store.Store, blobs *b
 	for _, member := range members {
 		memberSet[member.OccurrenceID] = true
 	}
-	grouped := make(map[string][]store.BatesArtifactPage, len(members))
+	grouped := make(map[string][]productionstore.BatesArtifactPage, len(members))
 	for _, page := range artifact.Pages {
 		if !memberSet[page.OccurrenceID] {
-			return nil, nil, loadFileArchiveEntry{}, store.ErrPackageConflict
+			return nil, nil, loadFileArchiveEntry{}, querystore.ErrPackageConflict
 		}
 		grouped[page.OccurrenceID] = append(grouped[page.OccurrenceID], page)
 	}
 	for _, member := range members {
 		pages := grouped[member.OccurrenceID]
 		if len(pages) == 0 {
-			return nil, nil, loadFileArchiveEntry{}, store.ErrPackageConflict
+			return nil, nil, loadFileArchiveEntry{}, querystore.ErrPackageConflict
 		}
 		labels := make([]LoadFileExportLabel, 0, len(pages)+2)
 		for _, page := range pages {
@@ -775,15 +785,15 @@ func loadBatesPackageMembers(ctx context.Context, catalog *store.Store, blobs *b
 	return result, combined, combinedEntry, nil
 }
 
-func availableRepresentations(member store.CollectionSnapshotMember) map[string][]store.CollectionSnapshotRepresentation {
-	result := make(map[string][]store.CollectionSnapshotRepresentation)
+func availableRepresentations(member querystore.CollectionSnapshotMember) map[string][]querystore.CollectionSnapshotRepresentation {
+	result := make(map[string][]querystore.CollectionSnapshotRepresentation)
 	for _, rep := range member.Representations {
 		if rep.Status == packageStateAvailable {
 			result[rep.Role] = append(result[rep.Role], rep)
 		}
 	}
 	for role := range result {
-		slices.SortFunc(result[role], func(left, right store.CollectionSnapshotRepresentation) int {
+		slices.SortFunc(result[role], func(left, right querystore.CollectionSnapshotRepresentation) int {
 			if left.PageNumber != right.PageNumber {
 				return left.PageNumber - right.PageNumber
 			}
@@ -793,37 +803,37 @@ func availableRepresentations(member store.CollectionSnapshotMember) map[string]
 	return result
 }
 
-func firstRepresentation(values []store.CollectionSnapshotRepresentation) *store.CollectionSnapshotRepresentation {
+func firstRepresentation(values []querystore.CollectionSnapshotRepresentation) *querystore.CollectionSnapshotRepresentation {
 	if len(values) == 0 {
 		return nil
 	}
 	return &values[0]
 }
 
-func selectedPDFRepresentation(member store.CollectionSnapshotMember, values []store.CollectionSnapshotRepresentation) *store.CollectionSnapshotRepresentation {
+func selectedPDFRepresentation(member querystore.CollectionSnapshotMember, values []querystore.CollectionSnapshotRepresentation) *querystore.CollectionSnapshotRepresentation {
 	if member.SelectedSourcePages != nil {
 		// Snapshot sealing binds this full-source PDF to the member's version,
 		// size and page count. Representations cannot substitute another source.
-		return &store.CollectionSnapshotRepresentation{BlobSHA256: member.SelectedPDFSHA256, Size: member.Size,
+		return &querystore.CollectionSnapshotRepresentation{BlobSHA256: member.SelectedPDFSHA256, Size: member.Size,
 			VerifiedPageCount: member.SourcePageCount}
 	}
 	if len(values) > 0 {
 		return &values[0]
 	}
 	if member.DocumentKind == "pdf" {
-		return &store.CollectionSnapshotRepresentation{BlobSHA256: member.BlobSHA256, Size: member.Size,
+		return &querystore.CollectionSnapshotRepresentation{BlobSHA256: member.BlobSHA256, Size: member.Size,
 			VerifiedPageCount: member.SourcePageCount}
 	}
 	return nil
 }
 
-func selectedPageRepresentations(member store.CollectionSnapshotMember, values []store.CollectionSnapshotRepresentation) ([]store.CollectionSnapshotRepresentation, error) {
+func selectedPageRepresentations(member querystore.CollectionSnapshotMember, values []querystore.CollectionSnapshotRepresentation) ([]querystore.CollectionSnapshotRepresentation, error) {
 	if member.SelectedSourcePages == nil {
 		return values, nil
 	}
-	selected := make([]store.CollectionSnapshotRepresentation, 0, len(member.SelectedSourcePages))
+	selected := make([]querystore.CollectionSnapshotRepresentation, 0, len(member.SelectedSourcePages))
 	for _, page := range member.SelectedSourcePages {
-		index := slices.IndexFunc(values, func(value store.CollectionSnapshotRepresentation) bool { return value.PageNumber == page })
+		index := slices.IndexFunc(values, func(value querystore.CollectionSnapshotRepresentation) bool { return value.PageNumber == page })
 		if index < 0 {
 			return nil, loadfile.ErrPackageIncomplete
 		}
@@ -832,11 +842,11 @@ func selectedPageRepresentations(member store.CollectionSnapshotMember, values [
 	return selected, nil
 }
 
-func selectedTextBytes(ctx context.Context, blobs *blob.Store, member store.CollectionSnapshotMember,
-	available map[string][]store.CollectionSnapshotRepresentation, allowedRoles []string,
+func selectedTextBytes(ctx context.Context, blobs *blob.Store, member querystore.CollectionSnapshotMember,
+	available map[string][]querystore.CollectionSnapshotRepresentation, allowedRoles []string,
 ) ([]byte, string, error) {
 	var role string
-	var values []store.CollectionSnapshotRepresentation
+	var values []querystore.CollectionSnapshotRepresentation
 	for _, candidate := range []string{"supplied_text", "rendition_text"} {
 		if slices.Contains(allowedRoles, candidate) && len(available[candidate]) > 0 {
 			role, values = candidate, available[candidate]
@@ -847,16 +857,16 @@ func selectedTextBytes(ctx context.Context, blobs *blob.Store, member store.Coll
 		return nil, "", nil
 	}
 	if member.SelectedSourcePages != nil && len(member.SelectedSourcePages) < member.SourcePageCount {
-		selected := make([]store.CollectionSnapshotRepresentation, 0, len(member.SelectedSourcePages))
+		selected := make([]querystore.CollectionSnapshotRepresentation, 0, len(member.SelectedSourcePages))
 		for _, page := range member.SelectedSourcePages {
-			index := slices.IndexFunc(values, func(value store.CollectionSnapshotRepresentation) bool { return value.PageNumber == page })
+			index := slices.IndexFunc(values, func(value querystore.CollectionSnapshotRepresentation) bool { return value.PageNumber == page })
 			if index < 0 {
 				return nil, "", nil
 			}
 			selected = append(selected, values[index])
 		}
 		values = selected
-	} else if whole := slices.IndexFunc(values, func(value store.CollectionSnapshotRepresentation) bool { return value.PageNumber == 0 }); whole >= 0 {
+	} else if whole := slices.IndexFunc(values, func(value querystore.CollectionSnapshotRepresentation) bool { return value.PageNumber == 0 }); whole >= 0 {
 		values = values[whole : whole+1]
 	}
 	output := bytes.NewBuffer([]byte{})
@@ -886,7 +896,7 @@ func readExportBlob(ctx context.Context, blobs *blob.Store, hash string, size, r
 	}
 	if actual != size {
 		_ = stream.Close()
-		return nil, store.ErrPackageConflict
+		return nil, querystore.ErrPackageConflict
 	}
 	data, readErr := io.ReadAll(io.LimitReader(stream, size+1))
 	closeErr := stream.Close()
@@ -894,7 +904,7 @@ func readExportBlob(ctx context.Context, blobs *blob.Store, hash string, size, r
 		return nil, err
 	}
 	if int64(len(data)) != size || !stream.Verified() {
-		return nil, store.ErrPackageConflict
+		return nil, querystore.ErrPackageConflict
 	}
 	return data, nil
 }
@@ -994,7 +1004,7 @@ func writeLoadFileArchiveEntry(ctx context.Context, archive *zip.Writer, blobs *
 	}
 	if size != entry.size {
 		_ = stream.Close()
-		return store.ErrPackageConflict
+		return querystore.ErrPackageConflict
 	}
 	written, copyErr := io.Copy(output, &contextReader{ctx: ctx, reader: stream})
 	closeErr := stream.Close()
@@ -1002,7 +1012,7 @@ func writeLoadFileArchiveEntry(ctx context.Context, archive *zip.Writer, blobs *
 		return err
 	}
 	if written != entry.size || !stream.Verified() {
-		return store.ErrPackageConflict
+		return querystore.ErrPackageConflict
 	}
 	return nil
 }
@@ -1048,7 +1058,7 @@ func VerifyLoadFileExport(ctx context.Context, source io.ReaderAt, size int64) (
 	}
 	receipt, err := canonical.Decode[LoadFileExportReceipt](receiptBytes)
 	if err != nil || receipt.Contract != loadFileExportContract || receipt.ArchiveSHA256 != "" || receipt.Size != 0 ||
-		receipt.RecordCount < 1 || receipt.RecordCount > store.MaxSnapshotMembers {
+		receipt.RecordCount < 1 || receipt.RecordCount > productionstore.MaxSnapshotMembers {
 		return result, loadfile.ErrMalformedInput
 	}
 	profileSHA, err := receipt.Profile.SHA256()
@@ -1122,7 +1132,7 @@ func VerifyLoadFileExport(ctx context.Context, source io.ReaderAt, size int64) (
 			return result, err
 		}
 		if written != ref.Size || hex.EncodeToString(digest.Sum(nil)) != ref.SHA256 {
-			return result, fmt.Errorf("verify exported artifact %s/%s: %w", ref.Volume, ref.RelPath, store.ErrPackageConflict)
+			return result, fmt.Errorf("verify exported artifact %s/%s: %w", ref.Volume, ref.RelPath, querystore.ErrPackageConflict)
 		}
 	}
 	loadFileEntry := entries[receipt.LoadFile]
@@ -1148,7 +1158,7 @@ func VerifyLoadFileExport(ctx context.Context, source io.ReaderAt, size int64) (
 	}
 	loadfile.NormalizeFileReferences(records, manifest.Volumes)
 	if err := compareExportRecords(records, manifest.Records); err != nil || len(records) != receipt.RecordCount {
-		return result, fmt.Errorf("verify exported load-file rows: %w", errors.Join(store.ErrPackageConflict, err))
+		return result, fmt.Errorf("verify exported load-file rows: %w", errors.Join(querystore.ErrPackageConflict, err))
 	}
 	if err := verifyLoadFileCustodianCrosswalk(manifest, crosswalk); err != nil {
 		return result, err
@@ -1284,7 +1294,7 @@ func verifyLoadFileBatesArtifacts(
 	}
 	combinedBytes, err := readZIPEntry(entries[combined.RelPath], 512<<20)
 	if err != nil || int64(len(combinedBytes)) != combined.Size || sha256HexBytes(combinedBytes) != combined.SHA256 {
-		return errors.Join(err, store.ErrPackageConflict)
+		return errors.Join(err, querystore.ErrPackageConflict)
 	}
 	combinedPages := make([]LoadFileExportBatesPage, 0, combined.Pages)
 	for memberIndex, member := range crosswalk.Members {
@@ -1299,7 +1309,7 @@ func verifyLoadFileBatesArtifacts(
 		role := member.Roles[roleIndex]
 		derivativeBytes, err := readZIPEntry(entries[loadFileExportVolume+"/"+role.RelPath], 512<<20)
 		if err != nil || int64(len(derivativeBytes)) != role.Size || sha256HexBytes(derivativeBytes) != role.SHA256 {
-			return errors.Join(err, store.ErrPackageConflict)
+			return errors.Join(err, querystore.ErrPackageConflict)
 		}
 		derivativePages := slices.Clone(member.BatesPages)
 		slices.SortFunc(derivativePages, func(left, right LoadFileExportBatesPage) int {
@@ -1319,7 +1329,7 @@ func verifyLoadFileBatesArtifacts(
 		}
 		verified, err := pdfstamp.VerifyStamped(ctx, derivativeBytes, labels)
 		if err != nil || verified.SHA256 != role.SHA256 || verified.PageCount != len(labels) {
-			return errors.Join(err, store.ErrPackageConflict)
+			return errors.Join(err, querystore.ErrPackageConflict)
 		}
 	}
 	if len(combinedPages) != combined.Pages {
@@ -1337,7 +1347,7 @@ func verifyLoadFileBatesArtifacts(
 	}
 	verified, err := pdfstamp.VerifyStamped(ctx, combinedBytes, labels)
 	if err != nil || verified.SHA256 != combined.SHA256 || verified.PageCount != combined.Pages {
-		return errors.Join(err, store.ErrPackageConflict)
+		return errors.Join(err, querystore.ErrPackageConflict)
 	}
 	return nil
 }

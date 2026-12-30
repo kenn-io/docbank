@@ -22,11 +22,12 @@ import (
 	"go.kenn.io/docbank/document/pagerender"
 	"go.kenn.io/docbank/document/redaction"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/mcp"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/redactiontest"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/sqlite"
 )
 
@@ -57,14 +58,14 @@ func TestNativePDFRedactionCLI(t *testing.T) {
 	var config bytes.Buffer
 	require.NoError(t, toml.NewEncoder(&config).Encode(map[string]any{"page_runtime": redactiontest.PageProfile(t)}))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), config.Bytes(), 0600))
-	stop := startServe(t)
-	waitForDaemon(t, root)
+	stop := daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, root)
 	t.Run("review retained version", qualifyNativeRedactionCLI)
 	t.Run("pages spans and gaps", qualifyNativeRedactionPages)
 	t.Run("ordered gap", qualifyNativeRedactionOrderedGap)
 	stop()
 	assertRedactionLeavesNoJobs(t, root)
-	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"),
+	db, err := corestore.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"),
 		sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
@@ -356,7 +357,7 @@ func assertRedactionLeavesNoJobs(t *testing.T, root string) {
 	} else {
 		require.ErrorIs(t, err, os.ErrNotExist)
 	}
-	db, err := store.DefaultSQLiteDriver().Open(path, sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
+	db, err := corestore.DefaultSQLiteDriver().Open(path, sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
 	var count int

@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"io"
 	"math"
 	"mime"
@@ -24,7 +26,6 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
 )
 
 var (
@@ -107,15 +108,15 @@ func validateDocumentSourceFenceRequest(
 	if filters.TagID != "" && !validUUIDv4(filters.TagID) {
 		return api.DocumentSourceFenceResolveRequest{}, errors.New("tag ID is invalid")
 	}
-	if err := store.ValidateSearchDirectoryScope(filters.UnderNodeID, filters.UnderPath); err != nil {
+	if err := querystore.ValidateSearchDirectoryScope(filters.UnderNodeID, filters.UnderPath); err != nil {
 		return api.DocumentSourceFenceResolveRequest{}, err
 	}
 	var err error
-	filters.MIMEType, err = store.NormalizeSearchMIMEType(filters.MIMEType)
+	filters.MIMEType, err = querystore.NormalizeSearchMIMEType(filters.MIMEType)
 	if err != nil {
 		return api.DocumentSourceFenceResolveRequest{}, err
 	}
-	filters.ModifiedSince, filters.ModifiedBefore, err = store.NormalizeSearchTimeBounds(
+	filters.ModifiedSince, filters.ModifiedBefore, err = querystore.NormalizeSearchTimeBounds(
 		filters.ModifiedSince, filters.ModifiedBefore)
 	if err != nil {
 		return api.DocumentSourceFenceResolveRequest{}, err
@@ -303,6 +304,10 @@ func (stream *ProcessingEventStream) Next() (api.ProcessingJobEvent, error) {
 	switch event.Status.State {
 	case "failed", "abandoned", "operator_required":
 		cause := codeToTypedErr[event.Status.FailureCode]
+		if event.Status.FailureCharacterLimit > 0 {
+			cause = fmt.Errorf("%w; %s; then plan and build again",
+				processingstore.ErrRenditionJobTerminal, processing.CharacterLimitMessage(event.Status.FailureCharacters, event.Status.FailureCharacterLimit))
+		}
 		if cause == nil {
 			cause = fmt.Errorf("document processing %s: %s", event.Status.State, event.Status.FailureCode)
 		}

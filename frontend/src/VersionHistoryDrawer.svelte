@@ -172,8 +172,9 @@
   <div class="versions">
     <p class="summary">
       <span class="path">{path}</span>
-      {#if page && error === null}<span>{page.total} version{page.total === 1 ? "" : "s"}</span
-        >{/if}
+      {#if page && error === null}<span>
+          {page.total} version{page.total === 1 ? "" : "s"}
+        </span>{/if}
       {#if node.trashed_at}<Chip size="xs" tone="warning">Trash</Chip>{/if}
     </p>
     {#if node.trashed_at}
@@ -206,9 +207,9 @@
             <div class="row">
               <div class="what">
                 <strong>{label(version.transition_kind)}</strong>
-                <span class="meta"
-                  >{formatDate(version.recorded_at)} · {formatBytes(version.size)}</span
-                >
+                <span class="meta">
+                  {formatDate(version.recorded_at)} · {formatBytes(version.size)}
+                </span>
               </div>
               {#if version.id === page.items[0]?.id}
                 <Chip size="xs" tone="success" uppercase={false}>Current</Chip>

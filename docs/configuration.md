@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-14
+last_edited: 2026-12-24
 title: Configuration
 description: Vault location, data layout, config.toml, and environment variables.
 ---
@@ -36,6 +36,9 @@ All data defaults to `~/.docbank/`. To use another location, set the
 ```bash
 export DOCBANK_HOME=/Volumes/Archive/docbank
 ```
+
+On macOS, a vault cannot be on a drive formatted as exFAT. Use a drive formatted
+as APFS or Mac OS Extended.
 
 After you select a vault, run `docbank vault info` to inspect its canonical path
 and vault ID. This is useful when one machine holds several independent Docbank
@@ -259,10 +262,11 @@ exclude_patterns = ["*.swp"]
   `Host`, the returned URL uses the validated backend origin instead.
 - **`[backup] repo`.** The default snapshot repository used when a backup
   command or API request omits `repo`. A `~/...` path expands against the daemon
-  user's home directory, and a relative path resolves beneath `$DOCBANK_HOME`.
+  user's home directory, and a relative path resolves beneath `$DOCBANK_HOME`,
+  so write an absolute or `~/...` path for a repository.
   **Settings → Backups** in the web app saves this key and applies it without a
-  restart; it refuses a folder inside the vault. Keep the repository outside
-  the live vault.
+  restart. Keep the repository
+  [outside the vault](usage/backup.md#repository-placement).
 - **`[backup] zstd_level`.** The repository compression level. Setting `0` uses
   Kit's default; other values must be between `1` and `19`.
 - **`[backup] interval`.** Schedules captures at this interval. Setting `"0"`
@@ -533,8 +537,9 @@ DOCX, DOC, ODT, and RTF. Keys use search `media_family` values: `email`,
 `source_code`, `web`, `calendar`, `archive`, `cad`, `unknown`. Each value names
 a profile with an original-file rendition. Only the matching family's rendition
 is queued, and unmapped families get baseline extraction only. The Docbank
-Docling document adapter accepts PDF, PPTX, XLSX, plain text, Markdown, PNG, and
-JPEG; other files in those families are ineligible. Docbank's Docling ASR v1
+Docling document adapter accepts PDF, DOCX, PPTX, XLSX, plain text, Markdown,
+PNG, and JPEG. The OpenDocument descriptor adds ODT and ODS. The Impress
+descriptor also includes ODP. Docbank's Docling ASR v1
 adapter accepts MP3 and WAV, v2 adds M4A, v3 adds MP4 sound tracks, and v4 adds
 QuickTime (`.mov`) movies; other files in `audio_video` remain ineligible. Photo descriptions and image embeddings continue to use vault-wide
 consent, independently of watches.
@@ -762,7 +767,7 @@ after Docbank starts; requests fail until a valid token is available.
 The endpoint is the app's forwarder on this computer: `http` on `localhost`, in
 `127.0.0.0/8`, or `::1`. The variable holds the app's own access, never the
 provider's key. Docbank leaves the reader out, and logs why, when the environment
-credential is unavailable, a vision rendition profile exists, or a profile or credential
+credential is unavailable, a photo description profile exists, or a profile or credential
 binding named `docbank-image-reader` exists in `config.toml`. Settings, Photo
 descriptions shows the reader and asks once before photos go to it. Consent
 requires the same endpoint, so changing it, including its port, asks for consent
@@ -770,7 +775,7 @@ again. The managing app should keep the forwarder's port fixed across restarts.
 
 Settings also offers Scanned PDFs when an image reader is available. Its consent
 is separate from photo descriptions and includes existing PDFs in the vault.
-Changing the image reader reprocesses every PDF.
+Changing the scan reader asks for consent again and reprocesses every PDF.
 Docbank sends pages with fewer than 20 readable characters or any image among the first 20 pages as images.
 
 A consented explicit build under another provider fingerprint can refresh
@@ -778,6 +783,123 @@ rotation even when the photo already has a description. Pending and accepted
 caption and tag decisions stay settled. After a dismissal, an explicit build
 with a different provider fingerprint can offer replacement text along with the
 new rotation answer.
+
+### Read scanned PDFs with GLM-OCR
+
+Run GLM-OCR locally to keep PDF pages on this computer. You can keep using
+another model for photos, including one supplied by an app that manages Docbank.
+Settings uses the first GLM-OCR PDF processing profile by name with a runtime
+and no embeddings or reranking. Otherwise, Docbank uses the photo reader.
+
+Set `DOCBANK_SCAN_KEY` in the Docbank daemon's
+environment and use the same secret for the server. Save both settings where
+each service can read its key after a restart, including when another app
+starts Docbank.
+
+#### Run Kennembed
+
+Download [Kennembed](https://github.com/kenn-io/kennembed/releases) and set
+`KENNEMBED_API_KEY` in its environment. Without a GPU, give Kennembed four
+CPU cores: create `~/.kenn/embeddings` if needed, write `4` to
+`~/.kenn/embeddings/cpu-cores`, and restart Kennembed if it's running.
+Kennembed reads this shared file even with a separate `--data-dir`.
+
+Give the server its own data directory and a fixed loopback port. Download
+the model first because the 1.4 GB download can outlast the ten-minute
+timeout for one page.
+
+```sh
+kennembed --data-dir "$HOME/.local/share/scan-reader" --resolve-model ggml-org/GLM-OCR-GGUF:Q8_0
+kennembed --data-dir "$HOME/.local/share/scan-reader" --listen 127.0.0.1:18999
+```
+
+At typical page speeds, a 20-page scan takes about 38 minutes on four CPU
+cores, four minutes on an Apple M4, or one minute on an RTX 5050. Dense pages
+can take longer. Docbank renders pages at up to 2,048 pixels on the long
+edge. That doubles a 60 dpi scan up to tabloid size, but larger pages may
+get less than double the resolution.
+
+#### Configure Docbank
+
+Wait for the server to load the model and leave it running.
+In another terminal, compute the two fingerprints for the profile below.
+
+```sh
+docbank processing vision-fingerprints --task compatible-vision.pdf-pages-v1 --model ggml-org/GLM-OCR-GGUF:Q8_0 --trust-boundary operator_network --endpoint http://127.0.0.1:18999 --deployment-fingerprint aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+```
+
+Add this example to `config.toml`, replacing the two placeholder lines with the
+command's output. If you rename the model, keep `glm-ocr` in the part after
+the last slash.
+
+If you previously configured GLM-OCR for PDF pages, Docbank recognizes the
+old fingerprint pair at startup without editing your file. Update both values
+with the command above and turn on **Scanned PDFs** again to let the new
+reader revisit scans that failed or returned only some pages.
+
+```toml
+[credential_bindings.scans]
+environment_variable = "DOCBANK_SCAN_KEY"
+
+[rendition_profiles.scans]
+adapter_contract = "docbank-compatible-pdf-pages/v1"
+model = "ggml-org/GLM-OCR-GGUF:Q8_0"
+descriptor_id = "compatible-vision.pdf-pages-v1"
+descriptor_fingerprint = "<descriptor_fingerprint>"
+disclosure_fingerprint = "<disclosure_fingerprint>"
+deployment_fingerprint = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+authorization_fingerprint = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+upload_options_fingerprint = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+credential_binding = "credential:scans"
+trust_boundary = "operator_network"
+disclose_filename = false
+requested_artifacts = ["structured_evidence"]
+max_document_bytes = 524288000
+max_response_bytes = 1048576
+max_units = 5000
+
+[rendition_profiles.scans.runtime]
+endpoint = "http://127.0.0.1:18999"
+request_timeout = "10m"
+allowed_cidrs = ["127.0.0.0/8"]
+proxy_mode = "disabled"
+connect_timeout = "10s"
+keep_alive = "30s"
+tls_handshake_timeout = "10s"
+
+[retrieval_profiles.scans]
+lexical_limit = 40
+vector_limit = 60
+
+[processing_profiles.scans]
+rendition = "scans"
+retrieval = "scans"
+trust_boundary = "operator_network"
+attachment_policy_fingerprint = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+completeness_fingerprint = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+consent_fingerprint = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+lexical_segmenter_fingerprint = "1111111111111111111111111111111111111111111111111111111111111111"
+normalizer_fingerprint = "2222222222222222222222222222222222222222222222222222222222222222"
+sanitizer_fingerprint = "3333333333333333333333333333333333333333333333333333333333333333"
+max_document_chars = 524288
+max_segment_runes = 2000
+max_unit_runes = 100000
+retain_provider_markdown = false
+retain_sanitized_markdown = true
+retain_typed_artifacts = false
+```
+
+Turning on **Scanned PDFs** sends eligible pages from every PDF in the vault
+to this reader. Running `processing build --consent` for a single file with
+this GLM-OCR profile doesn't turn on automatic scanning.
+New scans can wait behind PDFs already queued, including existing documents
+with images such as letterheads.
+
+On blank or picture-only pages, GLM-OCR may return text that isn't on the page,
+such as a remark about the image. Docbank stores that text as the page's
+searchable text, so the page can appear in unrelated searches.
+
+Run `docbank daemon restart`, then turn on **Scanned PDFs** in Settings if needed.
 
 ### Image and meme understanding
 
@@ -915,7 +1037,7 @@ see [Run a bounded conversion worker](usage/conversion-worker.md). Its
 `docbank-worker-document/v1` and `docbank-worker-asr/v1` profiles use a
 stable-key protocol that is separate from a native Docling endpoint.
 
-The daemon can send an original PDF, PPTX, XLSX, plain text, Markdown, PNG, or
+The daemon can send an original PDF, DOCX, PPTX, XLSX, plain text, Markdown, PNG, or
 JPEG to your Docling Serve deployment and retain searchable Markdown. Add a
 rendition profile with `adapter_contract = "docbank-docling-document/v1"`,
 `descriptor_id = "docling.serve-v1"`, and
@@ -953,29 +1075,46 @@ channels needs more.
 [OCR](usage/document-processing.md#ocr) lists the other image limits.
 
 Set `max_units` to cap the PDF pages, presentation slides, or workbook sheets
-found during local inspection; the daemon rejects any source above that limit
-before upload. The `provider_markdown` artifact role is required for bounded
+found during local inspection. Files embedded in an Office document, such as a
+chart's workbook, don't add to its count; each must fit the limit on its own.
+DOCX and ODT text can reflow when rendered.
+For these files, the daemon limits expanded bytes with `max_document_bytes`
+and counts XML text characters against the processing profile's
+`max_document_chars`. This count includes headers and footers, even when
+they are stored separately from the body. It does not rely on a saved page count.
+The `provider_markdown` artifact role is required for bounded
 provider text, and `structured_evidence` is optional for retained PDF page
 JSON. Document conversion has no transcript limit; omit `max_transcript_chars`.
 Request, total, poll, and transport timeouts use the ASR bounds below.
 
-The document adapter and trust boundary fix the descriptor. In Go, you can
-obtain it with `docling.DocumentDescriptor(boundary)`. The document policy
+In Go, obtain the standard document descriptor with `docling.DocumentDescriptor(boundary)`. The document policy
 fingerprint is the SHA-256 of the UTF-8 contract string
 `docbank-docling-document/v1`. The descriptor declares Markdown and structured
 results, the structured evidence artifact role, and original-file capabilities
 for PDF, DOCX, PPTX, XLSX, plain text, Markdown, PNG, and JPEG, and its
-fingerprint includes those capabilities and the trust boundary. DOCX remains
-ineligible because the current local inspector cannot bound it. HTML, TIFF,
+fingerprint includes those capabilities and the trust boundary. HTML, TIFF,
 legacy Office formats, audio, and video are outside this daemon document
 profile. Docling's own format support cannot override local inspection.
 
-Set `descriptor_fingerprint` to the value for your trust boundary:
+If your Docling deployment can convert LibreOffice Writer (ODT) and Calc
+(ODS) files, use `docling.OpenDocumentDescriptor(boundary)` to add both
+formats. If it also converts Impress (ODP), use `docling.ImpressDescriptor(boundary)`
+instead. Docbank counts slides in the presentation body of `content.xml`
+before upload. The same [per-run approval for linked resources](usage/document-processing.md)
+applies to all three formats.
 
-| Trust boundary | Descriptor fingerprint |
-| --- | --- |
-| `operator_network` | `21bcb9a189ebd0c285637a3d0b7bb1f29310080b997a0c043ae5dce05c908b4f` |
-| `hosted_provider` | `f5603a0b0cf6ea91a65a141323a025eb205bfb3278f2baffa46e893ebdff0357` |
+Select the matching `descriptor_fingerprint` below and recalculate
+`disclosure_fingerprint` when you change descriptors. Existing profiles keep
+their current formats and fingerprints.
+
+| Formats | Trust boundary | Descriptor fingerprint |
+| --- | --- | --- |
+| Standard | `operator_network` | `21bcb9a189ebd0c285637a3d0b7bb1f29310080b997a0c043ae5dce05c908b4f` |
+| Standard | `hosted_provider` | `f5603a0b0cf6ea91a65a141323a025eb205bfb3278f2baffa46e893ebdff0357` |
+| With ODT and ODS | `operator_network` | `7819019bc53eb3133389203a8dcfb38818f5ec19d85c0af22b5c69ea9961ea21` |
+| With ODT and ODS | `hosted_provider` | `d002dbec478b08025125959b206ac8703af302b9de8429f04dd12cf47ffe456a` |
+| With ODT, ODS, and ODP | `operator_network` | `c11189e11f072f47fc2b8175ba11aadcb48b91d9d66a1195c932606dbee57039` |
+| With ODT, ODS, and ODP | `hosted_provider` | `c3e75fd5dc040e119290914803fdfe824dcfde07c9349df5a89a86c4af1c8a42` |
 
 `disclosure_fingerprint` uses the same NUL-separated formula and Python command
 as ASR below, substituting the document adapter contract and descriptor. In Go,
@@ -1007,7 +1146,10 @@ provenance can be mapped. Its description or classification stays an omission.
 
 Other formats use bounded Markdown with explicitly degraded provenance. The
 existing upload authorization, sanitization, publication, and lexical indexing
-checks still apply, and original bytes remain unchanged. After you change the
+checks still apply, and original bytes remain unchanged. A document whose text is
+longer than the processing profile's `max_document_chars` fails with
+`document_chars_exceeded`; the job reports both character counts. Raise the
+limit, restart Docbank, and build again. After you change the
 descriptor, queued work fails with `stale_authority`; plan and grant consent
 for the changed profile before retrying.
 
@@ -1078,8 +1220,8 @@ daemon pins `standard` retention, `default-opt-out` training, the EU region,
 `max_units` accepts 3 to 5,000, subject to manifest authority, while document
 and response limits are 500 MiB and 512 MiB.
 
-The probe prints both fingerprints, and startup reports the expected
-`descriptor_fingerprint` if it drifts. You can also compute
+The probe prints both fingerprints, and startup reports the expected values if
+they drift. You can also compute
 `disclosure_fingerprint` with the
 [Python disclosure command](#supplied-audio-transcription) or Go's
 `mistral.DisclosureFingerprint`. After a model re-pin, re-probe and recompute
@@ -1142,7 +1284,7 @@ consent_fingerprint = "777777777777777777777777777777777777777777777777777777777
 lexical_segmenter_fingerprint = "8888888888888888888888888888888888888888888888888888888888888888"
 normalizer_fingerprint = "9999999999999999999999999999999999999999999999999999999999999999"
 sanitizer_fingerprint = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-max_document_chars = 100000
+max_document_chars = 4000000
 max_segment_runes = 2000
 max_unit_runes = 100000
 retain_provider_markdown = true
@@ -1181,11 +1323,15 @@ and
 [ALAC/M4A](https://github.com/kenn-io/docbank/blob/main/document/docling/testdata/asr-m4a-alac-qualification.json)
 speech.
 
-The adapter requests `from_formats=audio`, JSON output, and in-body results; it
-accepts only timed tracks in document schema 1.10.0. It does not select or claim
+The adapter requests `from_formats=audio`, JSON output, and in-body results. It
+accepts only timed tracks in document schema 1.10.0, 1.11.0, 1.12.0, or 1.13.0,
+and refuses cues without times or with no duration. Accepting a newer schema
+leaves profile fingerprints and consent unchanged. It does not select or claim
 a particular model. The M4A path inspects audio-only AAC/ALAC containers.
 Transcript artifacts from a v2 profile omit `provider_version` because the
-response does not identify the deployment's installed version.
+response does not identify the deployment's installed version. A v1 profile also
+omits it for schema 1.11.0 or later, which the qualified 1.32.0 release does not
+return.
 
 Use `adapter_contract = "docbank-docling-asr/v3"` to add original MP4 video
 with an AAC or ALAC sound track. This contract also accepts every v2 audio
@@ -1294,6 +1440,18 @@ or language. Without it, normalized evidence remains readable but
 consumers require that artifact identity. A runtime with no selecting profile
 remains staged and cannot execute.
 
+A transcript longer than `max_transcript_chars` fails with
+`document_chars_exceeded`. To raise the limit:
+
+1. Raise `max_transcript_chars`, and `max_document_chars` if the transcript is
+   longer than that too.
+2. Run `docbank daemon restart`. It fails, names the rendition profile, and
+   prints its new `descriptor_fingerprint` and `disclosure_fingerprint`.
+3. Copy both into that profile and run `docbank daemon restart` again. Each
+   restart names one profile, so if you raised the limit on several, repeat
+   until the daemon starts.
+4. Plan the recording again, grant consent, and transcribe it.
+
 After a restart, queued work whose descriptor is no longer configured fails
 with `stale_authority`. Plan the work and grant consent for the changed profile
 before retrying it.
@@ -1304,8 +1462,8 @@ changes; the daemon rejects a mismatched binding before starting provider work.
 To find the descriptor fingerprint, set `descriptor_id` to `docling.serve-v1`
 and use 64 zeroes as a placeholder `descriptor_fingerprint`. Configure a
 selecting processing profile and start the daemon. Startup reports the expected
-fingerprint; copy it into the rendition profile before calculating the
-disclosure fingerprint below. Go applications can call
+descriptor and disclosure fingerprints; copy both into the rendition profile.
+Go applications can call
 `docling.ASRDisclosureFingerprint` for v1,
 `docling.ASRM4ADisclosureFingerprint` for v2,
 `docling.ASRVideoDisclosureFingerprint` for v3, or
@@ -1711,6 +1869,12 @@ no confirmation. It starts the shared server, grants consent, saves the
 approved profile and server in version 1 of `local-text.json` beside the
 vault's `config.toml`, and restarts the daemon, leaving your TOML intact.
 
+[Turning off search by meaning](usage/document-processing.md#turn-off-search-by-meaning)
+sets `"off": true` in `local-text.json` and keeps the saved provider there. It
+also turns off providers set in `config.toml` without editing that file. Turning
+search back on removes `off`, and deletes `local-text.json` if it names no
+provider.
+
 If you already have an indexed compatible Nomic profile, setup moves it to
 Kit's shared per-user server with its extractor, chunks, and vectors; otherwise
 it builds a separate `local-text` index with Granite 30M and the plaintext
@@ -2043,7 +2207,7 @@ forwarding headers do not change that peer check.
 | `DOCBANK_MCP_HTTP_PUBLIC_ORIGIN` | Override `[mcp.http] public_origin`. |
 | `DOCBANK_CONFIG_HOME` | Absolute folder for `providers.toml`, the saved [hosted vault provider](usage/providers.md) connections. Defaults to a `docbank` folder in the user configuration directory. |
 | `DOCBANK_HOME` | Vault location; see [Vault location](#vault-location) above. |
-| `DOCBANK_LOCK_DIR` | Absolute lock-registry directory for an isolated environment whose account home is unwritable. Defaults to the operating-system account home's `.local/state/docbank/target-locks`, independent of `HOME` and XDG settings. All processes sharing or restoring overlapping vault trees must use the same directory; stop them before changing this setting. Keep it outside vaults and restore targets. Never delete it while any participating process runs. |
+| `DOCBANK_LOCK_DIR` | Absolute lock-registry directory for an isolated environment whose account home is unwritable. Defaults to the operating-system account home's `.local/state/docbank/target-locks`, independent of `HOME` and XDG settings. If the system has no account for the user ID, as in some containers, Docbank uses `HOME` instead. All processes sharing or restoring overlapping vault trees must use the same directory; stop them before changing this setting. Keep it outside vaults and restore targets. Never delete it while any participating process runs. |
 | `DOCBANK_LOG_LEVEL` | Log level (`debug`, `info`, `warn`, `error`) for `docbank daemon run` and `docbank mcp`, foreground or background. Invalid values are ignored and fall back to `info`. |
 
 Nonempty startup overrides take precedence over TOML, while empty variables

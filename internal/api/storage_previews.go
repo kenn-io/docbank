@@ -12,7 +12,7 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/internal/config"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 const storagePreviewTTL = 10 * time.Minute
@@ -22,7 +22,7 @@ var errStoragePreviewUnavailable = errors.New(
 )
 
 type storageRegistrationPlan struct {
-	store        store.BlobStore
+	store        corestore.BlobStore
 	binding      config.StoreBindingConfig
 	expected     *packstore.Ownership
 	markerAction string
@@ -53,10 +53,10 @@ func (r *storagePreviewRegistry) issue(
 		return "", time.Time{}, fmt.Errorf("generate storage preview secret: %w", err)
 	}
 	key := sha256.Sum256(secret[:])
-	expiresAt := store.Now().Add(storagePreviewTTL)
+	expiresAt := corestore.Now().Add(storagePreviewTTL)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.removeExpiredLocked(store.Now())
+	r.removeExpiredLocked(corestore.Now())
 	if len(r.entries) >= 64 {
 		var oldest [sha256.Size]byte
 		var oldestTime time.Time
@@ -79,7 +79,7 @@ func (r *storagePreviewRegistry) take(token string) (storageRegistrationPlan, er
 	key := sha256.Sum256(secret)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.removeExpiredLocked(store.Now())
+	r.removeExpiredLocked(corestore.Now())
 	entry, ok := r.entries[key]
 	if !ok {
 		return storageRegistrationPlan{}, errStoragePreviewUnavailable

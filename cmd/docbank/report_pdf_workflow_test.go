@@ -18,7 +18,9 @@ import (
 
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/daemonservertest"
+	"go.kenn.io/docbank/internal/modelruntimetest"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/report"
 )
 
@@ -182,7 +184,7 @@ func exportReportOriginals(t *testing.T, originals []reportOriginal) (string, bu
 	jobID := uuid.New().String()
 	mustCLI(t, "export", "start", plan.ID, "--fingerprint", plan.Fingerprint,
 		"--operation-id", jobID, "--json")
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	job := cliJSON[bundle.Job](t, "export", "status", jobID, "--json")
 	require.Equal(t, "completed", job.State, job.Failure)
 	path := filepath.Join(t.TempDir(), "originals.zip")
@@ -230,7 +232,7 @@ func assertOriginalArchive(
 		require.NoError(t, err)
 		require.NoError(t, stream.Close())
 		require.Equal(t, original.bytes, actual)
-		require.Equal(t, original.member.SHA256, sha256HexBytes(actual))
+		require.Equal(t, original.member.SHA256, modelruntimetest.SHA256HexBytes(actual))
 		require.Equal(t, original.member.Size, int64(len(actual)))
 	}
 	var names []string
@@ -240,8 +242,8 @@ func assertOriginalArchive(
 	require.ElementsMatch(t, wantNames, names)
 }
 
-func reportHistory(t *testing.T) store.TermReportHistoryPage {
+func reportHistory(t *testing.T) querystore.TermReportHistoryPage {
 	t.Helper()
-	history := cliJSON[store.TermReportHistoryPage](t, "search-export", "history", "--json")
+	history := cliJSON[querystore.TermReportHistoryPage](t, "search-export", "history", "--json")
 	return history
 }

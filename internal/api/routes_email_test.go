@@ -17,7 +17,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func TestEmailPendingAndIneligible(t *testing.T) {
@@ -156,8 +156,7 @@ func TestEmailMalformedMIMEPublishesRetrievableEvidence(t *testing.T) {
 				assert.Equal(t, "1", inventory.Messages[0].RelatedGroups[0].RootPath)
 			} else if tc.code != "" {
 				diagnostics := slices.Concat(inventory.Parts[0].Diagnostics, inventory.Parts[0].Media.Diagnostics)
-				require.NotEmpty(t, diagnostics)
-				assert.Equal(t, tc.code, diagnostics[0].Code)
+				assert.True(t, slices.ContainsFunc(diagnostics, func(d document.EmailDiagnosticV1) bool { return d.Code == tc.code }), diagnostics)
 			}
 			response, body = get(t, ts, path+"/generations/"+metadata.GenerationID+"/parts/1/raw_headers", nil)
 			require.Equal(t, http.StatusOK, response.StatusCode, body)
@@ -283,7 +282,7 @@ func TestEmailBrowserSessionReadsRetainedMetadataWithoutDecoding(t *testing.T) {
 	}
 }
 
-func createEmailVersion(t *testing.T, s *testStore, name, raw string) store.ContentVersion {
+func createEmailVersion(t *testing.T, s *testStore, name, raw string) corestore.ContentVersion {
 	t.Helper()
 	hash, size, err := s.Blobs.WriteContext(t.Context(), strings.NewReader(raw))
 	require.NoError(t, err)

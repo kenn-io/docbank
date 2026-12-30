@@ -5,7 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -67,7 +67,7 @@ func (service *Service) ResolveRenditions(ctx context.Context, q ResolveRenditio
 	if !ok || profile.hasFaces() || profile.portable.Rendition == nil || profileRenditionInput(profile) != document.RenditionInputOriginalFile {
 		return page, ErrProfileNotConfigured
 	}
-	rows, more, err := service.catalog.CompatibleRenditions(ctx, store.CompatibleRenditionsQuery{NodeID: q.NodeID, VersionID: q.ContentVersionID, SHA256: q.SHA256, Size: q.Size, Limit: q.Limit, AfterNodeID: q.AfterNodeID}, service.principal, profile.record)
+	rows, more, err := service.catalog.CompatibleRenditions(ctx, processingstore.CompatibleRenditionsQuery{NodeID: q.NodeID, VersionID: q.ContentVersionID, SHA256: q.SHA256, Size: q.Size, Limit: q.Limit, AfterNodeID: q.AfterNodeID}, service.principal, profile.record)
 	if err != nil {
 		return page, err
 	}
@@ -98,7 +98,7 @@ func resolutionWarnings(warnings []string) []string {
 	const marker = "warnings_truncated"
 	size := len(`[]`) + len(`,"warnings_truncated"`)
 	for i, warning := range warnings {
-		encoded, _ := json.Marshal(warning)
+		encoded, _ := json.Marshal(warning) //nolint:errchkjson // only the length counts here
 		size += len(encoded) + 1
 		if size > maxWarningsBytes {
 			return append(append([]string{}, warnings[:i]...), marker)

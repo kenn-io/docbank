@@ -9,6 +9,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -42,7 +45,7 @@ func TestRerankingOnlyRevalidatesCurrentCandidates(t *testing.T) {
 				Reranking: RerankingConfig{Enabled: true, Profile: RerankingProfile{ID: "reranking", MaxCandidates: 10},
 					Provider: provider, Authorizer: &stageAuthorizer{}, Deadline: time.Second, FailurePolicy: ProviderFailureFailClosed}})
 			report := mustSearch(t, searcher, Query{Text: "needle", Mode: ModeLexical,
-				Scope: store.SearchOptions{UnderNodeID: ancestor.ID}})
+				Scope: querystore.SearchOptions{UnderNodeID: ancestor.ID}})
 			if change == "unchanged" || change == "ancestor moved" {
 				require.Len(t, report.Results, 1)
 				require.Len(t, provider.candidates, 1)
@@ -68,8 +71,8 @@ type changingSearchBackend struct {
 }
 
 func (backend *changingSearchBackend) SearchExplainedLexicalCandidates(ctx context.Context, query string, limit int,
-	options store.SearchOptions, contentFirst bool,
-) ([]store.ExplainedLexicalCandidate, bool, error) {
+	options querystore.SearchOptions, contentFirst bool,
+) ([]querystore.ExplainedLexicalCandidate, bool, error) {
 	candidates, truncated, err := backend.Store.SearchExplainedLexicalCandidates(ctx, query, limit, options, contentFirst)
 	if err == nil {
 		backend.afterSearch()
@@ -111,7 +114,7 @@ func TestExpansionValidatesScopeBeforeAuthorizationAndProvider(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
 	file, err := catalog.CreateFile(t.Context(), catalog.RootID(), "needle.txt", strings.Repeat("a", 64), 1, "text/plain")
 	require.NoError(t, err)
-	for _, scope := range []store.SearchOptions{
+	for _, scope := range []querystore.SearchOptions{
 		{TagID: "missing-tag"},
 		{MIMEType: "text/*"},
 		{MIMEType: "text/plain; charset=utf-8"},
@@ -138,12 +141,12 @@ func TestExpansionValidatesScopeBeforeAuthorizationAndProvider(t *testing.T) {
 		Expansion: ExpansionConfig{Enabled: true, Profile: ExpansionProfile{ID: "expansion", MaxVariants: 1},
 			Provider: provider, Authorizer: authorizer, Deadline: time.Second, FailurePolicy: ProviderFailureFailClosed}})
 	report := mustSearch(t, searcher, Query{Text: "needle", Mode: ModeLexical,
-		Scope: store.SearchOptions{MIMEType: "Text/Plain", UnderNodeID: catalog.RootID(),
+		Scope: querystore.SearchOptions{MIMEType: "Text/Plain", UnderNodeID: catalog.RootID(),
 			ModifiedSince: "2026-01-01T01:00:00+01:00"}})
 	require.Len(t, report.Results, 1)
 	assert.Equal(t, 1, provider.calls)
 	require.Len(t, authorizer.operations, 1)
-	assert.Equal(t, store.SearchOptions{MIMEType: "text/plain", UnderNodeID: catalog.RootID(),
+	assert.Equal(t, querystore.SearchOptions{MIMEType: "text/plain", UnderNodeID: catalog.RootID(),
 		ModifiedSince: "2026-01-01T00:00:00.000000000Z"}, authorizer.operations[0].Scope)
 }
 
@@ -155,7 +158,7 @@ func TestSearchContentFirstModes(t *testing.T) {
 	require.NoError(t, err)
 	content, err := catalog.CreateFile(t.Context(), catalog.RootID(), "notes.txt", strings.Repeat("b", 64), 1, "text/plain")
 	require.NoError(t, err)
-	require.NoError(t, catalog.RecordExtraction(t.Context(), store.ExtractionResult{BlobHash: content.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: store.ExtractionOK, Text: "mercury retained evidence"}))
+	require.NoError(t, catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{BlobHash: content.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "mercury retained evidence"}))
 	for _, mode := range []Mode{ModeAuto, ModeLexical, ModeHybrid, ModeSemantic} {
 		t.Run(string(mode), func(t *testing.T) {
 			_, stub, provider, descriptor := retrievalSearcherFixture(t, true, 2)
@@ -167,7 +170,7 @@ func TestSearchContentFirstModes(t *testing.T) {
 			stub.semantic[0].Path = "/notes.txt"
 			backend := &contentFirstSearchBackend{retrievalBackendStub: stub, catalog: catalog}
 			searcher := mustSearcher(t, SearcherConfig{Backend: backend, Encoders: &retrievalResolver{provider: provider}, Owner: "content-first-test", LeaseDuration: time.Minute})
-			query := Query{Text: "mercury", Mode: mode, Limit: 2, Scope: store.SearchOptions{ContentVersionIDs: []string{name.CurrentVersionID, content.CurrentVersionID}}, ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required", Authorization: retrievalAuthorization(descriptor)}
+			query := Query{Text: "mercury", Mode: mode, Limit: 2, Scope: querystore.SearchOptions{ContentVersionIDs: []string{name.CurrentVersionID, content.CurrentVersionID}}, ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required", Authorization: retrievalAuthorization(descriptor)}
 			control := mustSearch(t, searcher, query)
 			calls := provider.calls
 			query.ContentFirst = true
@@ -200,12 +203,12 @@ type contentFirstSearchBackend struct {
 	catalog *store.Store
 }
 
-func (backend *contentFirstSearchBackend) SearchExplainedLexicalCandidates(ctx context.Context, query string, limit int, options store.SearchOptions, contentFirst bool) ([]store.ExplainedLexicalCandidate, bool, error) {
+func (backend *contentFirstSearchBackend) SearchExplainedLexicalCandidates(ctx context.Context, query string, limit int, options querystore.SearchOptions, contentFirst bool) ([]querystore.ExplainedLexicalCandidate, bool, error) {
 	hits, truncated, err := backend.catalog.SearchExplainedLexicalCandidates(ctx, query, limit, options, contentFirst)
 	backend.lexical = hits
 	return hits, truncated, err
 }
 
-func (backend *contentFirstSearchBackend) NormalizeSearchOptions(ctx context.Context, options store.SearchOptions) (store.SearchOptions, error) {
+func (backend *contentFirstSearchBackend) NormalizeSearchOptions(ctx context.Context, options querystore.SearchOptions) (querystore.SearchOptions, error) {
 	return backend.catalog.NormalizeSearchOptions(ctx, options)
 }

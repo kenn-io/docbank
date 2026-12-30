@@ -995,6 +995,10 @@ raw loose content. Enabling compression does not migrate or rewrite existing
 objects. `RepairContent` preserves an existing loose object's raw or zstd
 encoding and applies this policy only when trusted bytes replace a packed or
 missing physical copy. The zero value writes new loose content as raw.
+New files stay raw regardless of either threshold if Docbank detects
+`video/*` or `application/zip` from the header.
+ZIP files detected as other formats, such as Word documents, still follow the thresholds, as do
+repairs of packed or missing copies, videos and ZIPs included.
 [Backup restore](usage/backup.md#where-does-restored-content-go) applies its own
 managed packing and compression policy, independently of these write options.
 Mixed raw, zstd, and packed content all stay readable through the same verified
@@ -1305,6 +1309,8 @@ To include your application's catalog in the same backup:
 3. Keep the file unchanged until `CreateBackup` returns.
 
 `RecordAs` sets the file's relative location beneath the restored vault root.
+No two files can share a name, ignoring case, and one name can't be another's
+folder, such as `app` and `app/b`.
 Coordinate your application's own writes during `Prepare`; Docbank's freeze
 pauses Docbank mutations, not changes to an unrelated application database. Do
 not call vault mutations from `Prepare` while that lock is held.

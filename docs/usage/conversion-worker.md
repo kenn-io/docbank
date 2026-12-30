@@ -96,9 +96,9 @@ profile; keep plain text and Markdown on a local one, and prefer a supplied
 transcript when one is available. The worker converts whole files. PDF page
 ranges remain a native Docling feature; see
 [Convert PDF page ranges with Docling](../document-understanding.md#convert-pdf-page-ranges-with-docling).
-The audio adapter expects the qualified Docling Serve `1.32.0` response with
-document schema `1.10.0`. Qualify a later version with synthetic WAV and MP3
-before you use it.
+The audio adapter is qualified against Docling Serve `1.32.0` and accepts
+document schema `1.10.0` through `1.13.0`. Qualify a later Docling Serve with
+synthetic WAV and MP3 before you use it.
 
 Worker profiles refuse a PDF that needs a configured password before any
 network access. The decrypted bytes are not guaranteed to be identical on a
@@ -156,7 +156,7 @@ whether or not conversion or embedding has finished.
 ### Recover a failed conversion
 
 When the worker has accepted a file but then reports a retryable failure, the
-web app shows "Failed: the worker couldn't process this file." and
+web app shows "Failed: The worker couldn't process this file." and
 `docbank processing build` ends with `provider_task_failed`. The worker keeps
 the file, so you can fix the cause and run the conversion again:
 

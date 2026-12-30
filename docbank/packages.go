@@ -8,7 +8,8 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/loadfile"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 // PackagePreflightRequest describes a load-file source to validate. The
@@ -362,7 +363,7 @@ func packagePageLimit(limit int) (int, error) {
 	return limit, nil
 }
 
-func packageFromStore(row store.Package) Package {
+func packageFromStore(row productionstore.Package) Package {
 	volumes := make([]PackageVolume, 0, len(row.Volumes))
 	for _, volume := range row.Volumes {
 		volumes = append(volumes, PackageVolume{Ordinal: volume.Ordinal, VolumeName: volume.VolumeName,
@@ -378,7 +379,7 @@ func packageFromStore(row store.Package) Package {
 		Volumes: volumes, DocumentCount: row.MemberCount, PageCount: row.PageCount}
 }
 
-func packageMemberFromStore(row store.CollectionSnapshotMember) PackageMember {
+func packageMemberFromStore(row querystore.CollectionSnapshotMember) PackageMember {
 	representations := make([]PackageRepresentation, 0, len(row.Representations))
 	for _, item := range row.Representations {
 		representations = append(representations, PackageRepresentation{Role: item.Role, Status: item.Status,

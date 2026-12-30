@@ -14,7 +14,9 @@ import (
 
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pdfstamp"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -23,43 +25,43 @@ const batesWorkerTimeout = 2 * time.Minute
 
 // PublishBatesExport runs bounded Bates PDF transformations and publishes the
 // verified artifact. Exact retries reuse the immutable artifact.
-func PublishBatesExport(ctx context.Context, catalog *store.Store, blobs *blob.Store, allocationID string, recipe pdfstamp.Recipe) (store.BatesArtifact, error) {
+func PublishBatesExport(ctx context.Context, catalog *store.Store, blobs *blob.Store, allocationID string, recipe pdfstamp.Recipe) (productionstore.BatesArtifact, error) {
 	recipe = recipe.Normalized()
 	if catalog == nil || blobs == nil {
-		return store.BatesArtifact{}, errors.New("Bates export requires catalog and blob storage") //nolint:staticcheck // Bates is a proper name.
+		return productionstore.BatesArtifact{}, errors.New("Bates export requires catalog and blob storage") //nolint:staticcheck // Bates is a proper name.
 	}
 	// Restamping would overwrite watermarks already in the sealed source, so
 	// the output would no longer show the source as it was produced.
 	if recipe.Restamp {
-		return store.BatesArtifact{}, fmt.Errorf("%w: Bates exports cannot restamp source PDFs", store.ErrInvalidBatesRequest)
+		return productionstore.BatesArtifact{}, fmt.Errorf("%w: Bates exports cannot restamp source PDFs", productionstore.ErrInvalidBatesRequest)
 	}
 	if existing, err := catalog.BatesArtifact(ctx, allocationID); err == nil {
 		digest, digestErr := recipe.SHA256()
 		if digestErr != nil || digest != existing.RecipeSHA256 {
-			return store.BatesArtifact{}, store.ErrBatesReservationConflict
+			return productionstore.BatesArtifact{}, productionstore.ErrBatesReservationConflict
 		}
 		return existing, nil
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return store.BatesArtifact{}, err
+	} else if !errors.Is(err, corestore.ErrNotFound) {
+		return productionstore.BatesArtifact{}, err
 	}
 	allocation, pages, err := catalog.BatesPublicationPlan(ctx, allocationID)
 	if err != nil {
-		return store.BatesArtifact{}, err
+		return productionstore.BatesArtifact{}, err
 	}
 	recipeSHA, err := recipe.SHA256()
 	if err != nil || recipeSHA != allocation.RecipeSHA256 || recipe.NamespaceID != allocation.NamespaceID ||
 		int64(recipe.StartAt) != allocation.StartSequence {
-		return store.BatesArtifact{}, store.ErrBatesReservationConflict
+		return productionstore.BatesArtifact{}, productionstore.ErrBatesReservationConflict
 	}
 	output, result, err := stampBatesPages(ctx, blobs, allocation, pages, recipe)
 	if err != nil {
-		return store.BatesArtifact{}, err
+		return productionstore.BatesArtifact{}, err
 	}
 	recipeJSON, err := canonical.Marshal(recipe)
 	if err != nil {
-		return store.BatesArtifact{}, fmt.Errorf("encode Bates recipe: %w", err)
+		return productionstore.BatesArtifact{}, fmt.Errorf("encode Bates recipe: %w", err)
 	}
-	var artifact store.BatesArtifact
+	var artifact productionstore.BatesArtifact
 	err = blobs.WithMutation(ctx, func() error {
 		written, writeErr := blobs.WriteDetailedContext(ctx, bytes.NewReader(output))
 		if writeErr != nil {
@@ -72,10 +74,10 @@ func PublishBatesExport(ctx context.Context, catalog *store.Store, blobs *blob.S
 		if encodeErr != nil {
 			return encodeErr
 		}
-		artifact, writeErr = catalog.PublishBatesArtifact(ctx, store.BatesArtifactPublication{
+		artifact, writeErr = catalog.PublishBatesArtifact(ctx, productionstore.BatesArtifactPublication{
 			ArtifactID: allocationID, AllocationID: allocationID, BlobSHA256: written.Hash,
 			Size: written.Size, PageCount: result.PageCount, RecipeJSON: recipeJSON, Pages: pages,
-		}, store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize, PackEligible: written.PackEligible,
+		}, corestore.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize, PackEligible: written.PackEligible,
 			MD5: written.MD5, Created: written.Created})
 		return writeErr
 	})
@@ -85,8 +87,8 @@ func PublishBatesExport(ctx context.Context, catalog *store.Store, blobs *blob.S
 // stampBatesPages stamps each consecutive same-source group in its own
 // supervised worker call, then combines the groups. It fails as soon as the
 // retained groups exceed the stamped-output limit.
-func stampBatesPages(ctx context.Context, blobs *blob.Store, allocation store.BatesAllocation,
-	pages []store.BatesArtifactPage, recipe pdfstamp.Recipe,
+func stampBatesPages(ctx context.Context, blobs *blob.Store, allocation productionstore.BatesAllocation,
+	pages []productionstore.BatesArtifactPage, recipe pdfstamp.Recipe,
 ) ([]byte, pdfstamp.Result, error) {
 	var groups [][]byte
 	var total int64
@@ -126,7 +128,7 @@ func stampBatesPages(ctx context.Context, blobs *blob.Store, allocation store.Ba
 		return nil, pdfstamp.Result{}, err
 	}
 	if result.PageCount != len(pages) {
-		return nil, pdfstamp.Result{}, store.ErrBatesPageCountMismatch
+		return nil, pdfstamp.Result{}, productionstore.ErrBatesPageCountMismatch
 	}
 	return output.Bytes(), result, nil
 }
@@ -146,7 +148,7 @@ func stampBatesGroup(ctx context.Context, blobs *blob.Store, sourceSHA256 string
 		return nil, err
 	}
 	if result.PageCount != len(labels) {
-		return nil, store.ErrBatesPageCountMismatch
+		return nil, productionstore.ErrBatesPageCountMismatch
 	}
 	return stamped.Bytes(), nil
 }
@@ -155,9 +157,9 @@ func stampBatesGroup(ctx context.Context, blobs *blob.Store, sourceSHA256 string
 // sealed source before a range is reserved. A tagged, annotated, or already
 // watermarked PDF is refused here instead of after its numbers are consumed.
 // Sealed sources are content-addressed, so the result stays valid.
-func CheckBatesSources(ctx context.Context, blobs *blob.Store, catalog *store.Store, request store.BatesPlanRequest) error {
+func CheckBatesSources(ctx context.Context, blobs *blob.Store, catalog *store.Store, request productionstore.BatesPlanRequest) error {
 	page, err := inspectBatesSources(ctx, blobs, request.Pages)
-	if !errors.Is(err, store.ErrBatesSourceUnstampable) {
+	if !errors.Is(err, productionstore.ErrBatesSourceUnstampable) {
 		return err
 	}
 	name, lookupErr := catalog.BatesSourceName(ctx, request.SnapshotID, page)
@@ -168,7 +170,7 @@ func CheckBatesSources(ctx context.Context, blobs *blob.Store, catalog *store.St
 	return &BatesRefusalError{Name: name, Source: refusal}
 }
 
-func inspectBatesSources(ctx context.Context, blobs *blob.Store, pages []store.BatesPageInput) (store.BatesPageInput, error) {
+func inspectBatesSources(ctx context.Context, blobs *blob.Store, pages []productionstore.BatesPageInput) (productionstore.BatesPageInput, error) {
 	groupCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	var group sync.WaitGroup
@@ -198,7 +200,7 @@ func inspectBatesSources(ctx context.Context, blobs *blob.Store, pages []store.B
 			return page, results[i]
 		}
 	}
-	return store.BatesPageInput{}, ctx.Err()
+	return productionstore.BatesPageInput{}, ctx.Err()
 }
 
 type BatesRefusalError struct {
@@ -206,7 +208,7 @@ type BatesRefusalError struct {
 	Source *pdfstamp.SourceRefusalError
 }
 
-func (r *BatesRefusalError) Unwrap() error { return store.ErrBatesSourceUnstampable }
+func (r *BatesRefusalError) Unwrap() error { return productionstore.ErrBatesSourceUnstampable }
 
 func (r *BatesRefusalError) Error() string {
 	prefix := fmt.Sprintf("Cannot Bates-stamp %q: ", r.Name)
@@ -241,10 +243,10 @@ func checkBatesSource(ctx context.Context, blobs *blob.Store, sourceSHA256 strin
 		return ctx.Err()
 	}
 	if _, ok := errors.AsType[*pdfstamp.SourceRefusalError](err); ok {
-		return errors.Join(store.ErrBatesSourceUnstampable, err)
+		return errors.Join(productionstore.ErrBatesSourceUnstampable, err)
 	}
 	slog.WarnContext(ctx, "Bates PDF inspection failed", "source", sourceSHA256, "error", err)
-	return store.ErrBatesSourceUnstampable
+	return productionstore.ErrBatesSourceUnstampable
 }
 
 // readVerifiedBatesSource reads a sealed source PDF through the hash-checking
@@ -274,22 +276,22 @@ func readVerifiedBatesSource(ctx context.Context, blobs *blob.Store, sourceSHA25
 // re-hashes them against the catalog digest and size. The supervised worker
 // verified the PDF's pages and labels before publication, so the daemon does
 // not parse the PDF again here.
-func ReadBatesExport(ctx context.Context, catalog *store.Store, blobs *blob.Store, allocationID string) ([]byte, store.BatesArtifact, error) {
+func ReadBatesExport(ctx context.Context, catalog *store.Store, blobs *blob.Store, allocationID string) ([]byte, productionstore.BatesArtifact, error) {
 	artifact, err := catalog.BatesArtifact(ctx, allocationID)
 	if err != nil {
-		return nil, store.BatesArtifact{}, err
+		return nil, productionstore.BatesArtifact{}, err
 	}
 	reader, size, err := blobs.OpenStreamContext(ctx, artifact.BlobSHA256)
 	if err != nil {
-		return nil, store.BatesArtifact{}, err
+		return nil, productionstore.BatesArtifact{}, err
 	}
 	if size != artifact.Size {
-		return nil, store.BatesArtifact{}, errors.Join(errors.New("Bates artifact size differs from catalog"), reader.Close()) //nolint:staticcheck // Bates is a proper name.
+		return nil, productionstore.BatesArtifact{}, errors.Join(errors.New("Bates artifact size differs from catalog"), reader.Close()) //nolint:staticcheck // Bates is a proper name.
 	}
 	data, readErr := io.ReadAll(io.LimitReader(reader, size+1))
 	closeErr := reader.Close()
 	if err := errors.Join(readErr, closeErr); err != nil || int64(len(data)) != size || !reader.Verified() {
-		return nil, store.BatesArtifact{}, errors.Join(err, errors.New("Bates artifact bytes failed verification")) //nolint:staticcheck // Bates is a proper name.
+		return nil, productionstore.BatesArtifact{}, errors.Join(err, errors.New("Bates artifact bytes failed verification")) //nolint:staticcheck // Bates is a proper name.
 	}
 	return data, artifact, nil
 }

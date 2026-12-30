@@ -18,8 +18,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/kit/mcptoolname"
 	"go.kenn.io/kit/mcptoolschema"
 )
@@ -43,8 +45,8 @@ func TestToolSchemas(t *testing.T) {
 // Budgets fit the current catalog exactly; a larger catalog needs a reviewed
 // raise.
 const (
-	defaultToolCatalogBudget  = 177_083
-	allWriteToolCatalogBudget = 275_274
+	defaultToolCatalogBudget  = 177_385
+	allWriteToolCatalogBudget = 275_576
 )
 
 func listCatalogThroughClient(t *testing.T, server *Server) *sdkmcp.ListToolsResult {
@@ -518,22 +520,22 @@ func TestExpectedDomainErrorsAreBoundedToolResults(t *testing.T) {
 		redaction string
 		message   string
 	}{
-		{name: "not found", err: store.ErrNotFound, code: "not_found"},
+		{name: "not found", err: corestore.ErrNotFound, code: "not_found"},
 		{name: "unknown query reference", err: daemonProblem("unknown_query_reference"), code: "unknown_query_reference", message: "Correct the report request, query, profile, or scope."},
-		{name: "not directory", err: fmt.Errorf("private scope detail: %w", store.ErrNotDir),
+		{name: "not directory", err: fmt.Errorf("private scope detail: %w", corestore.ErrNotDir),
 			code: "not_dir", redaction: "private scope detail", message: "The requested node is not a directory."},
 		{name: "daemon not directory", err: daemonProblem("not_dir"), code: "not_dir", message: "The requested node is not a directory."},
-		{name: "stale version", err: store.ErrProcessingSourceFenceStaleVersion, code: "stale_version"},
+		{name: "stale version", err: processingstore.ErrProcessingSourceFenceStaleVersion, code: "stale_version"},
 		{name: "consent", err: daemonconn.ErrProcessingConsent, code: "consent_required"},
-		{name: "cursor", err: store.ErrDocumentCursorExpired, code: "cursor_expired", message: "The cursor expired; restart the listing from the first page."},
+		{name: "cursor", err: corestore.ErrDocumentCursorExpired, code: "cursor_expired", message: "The cursor expired; restart the listing from the first page."},
 		{name: "daemon unavailable", err: fmt.Errorf("private daemon detail: %w", errDaemonUnavailable),
 			code: "daemon_unavailable", redaction: "private daemon detail"},
-		{name: "invalid cursor", err: fmt.Errorf("private cursor detail: %w", store.ErrInvalidDocumentCursor),
+		{name: "invalid cursor", err: fmt.Errorf("private cursor detail: %w", corestore.ErrInvalidDocumentCursor),
 			code: "invalid_document_cursor", redaction: "private cursor detail"},
 		{name: "scope", err: &daemonconn.SourceFenceScopeTooLargeError{ObservedScopeCount: 4097}, code: "scope_too_large"},
-		{name: "Bates reservation conflict", err: store.ErrBatesReservationConflict, code: "bates_reservation_conflict"},
-		{name: "Bates page mismatch", err: store.ErrBatesPageCountMismatch, code: "bates_page_count_mismatch"},
-		{name: "Bates overflow", err: store.ErrBatesOverflow, code: "bates_overflow"},
+		{name: "Bates reservation conflict", err: productionstore.ErrBatesReservationConflict, code: "bates_reservation_conflict"},
+		{name: "Bates page mismatch", err: productionstore.ErrBatesPageCountMismatch, code: "bates_page_count_mismatch"},
+		{name: "Bates overflow", err: productionstore.ErrBatesOverflow, code: "bates_overflow"},
 		{name: "stale revision", err: daemonProblem("stale_revision"), code: "stale_revision"},
 		{name: "audit mutation", err: daemonProblem("audit_mutation_unsupported"), code: "audit_mutation_unsupported"},
 	}

@@ -14,6 +14,9 @@ import (
 	"go.kenn.io/docbank/document/plaintext"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/modelruntimetest"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/sqlite"
 )
@@ -21,15 +24,15 @@ import (
 type documentInspectionFixture struct {
 	root        string
 	config      config.Config
-	nodes       map[string]store.Node
-	attachments map[string]store.RenditionAttachmentRecord
+	nodes       map[string]corestore.Node
+	attachments map[string]processingstore.RenditionAttachmentRecord
 }
 
 func newDocumentInspectionFixture(t *testing.T) *documentInspectionFixture {
 	t.Helper()
 	provider, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: plaintext.MaxDocumentBytes})
 	require.NoError(t, err)
-	cfg := plaintextProcessingConfig(provider.Descriptor().Fingerprint)
+	cfg := modelruntimetest.PlaintextProcessingConfig(provider.Descriptor().Fingerprint)
 	cfg.ProcessingProfiles["archive"] = cfg.ProcessingProfiles["private-text"]
 	delete(cfg.ProcessingProfiles, "private-text")
 	other := cfg.ProcessingProfiles["archive"]
@@ -40,7 +43,7 @@ func newDocumentInspectionFixture(t *testing.T) *documentInspectionFixture {
 	cfg.RetrievalProfiles["local"] = portable.config.RetrievalProfiles["local"]
 	cfg.ProcessingProfiles["portable"] = portable.config.ProcessingProfiles["archive"]
 	f := &documentInspectionFixture{root: t.TempDir(), config: cfg,
-		nodes: map[string]store.Node{}, attachments: map[string]store.RenditionAttachmentRecord{}}
+		nodes: map[string]corestore.Node{}, attachments: map[string]processingstore.RenditionAttachmentRecord{}}
 	catalog, err := store.Open(t.Context(), filepath.Join(f.root, "docbank.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, catalog.Close()) }()
@@ -54,7 +57,7 @@ func newDocumentInspectionFixture(t *testing.T) *documentInspectionFixture {
 		encoding, err := receipt.EncodingName()
 		require.NoError(t, err)
 		written, err := catalog.CreateFileWithReceipt(t.Context(), catalog.RootID(), name,
-			receipt.Hash, int64(len(content)), "text/plain", store.BlobPhysical{Encoding: encoding,
+			receipt.Hash, int64(len(content)), "text/plain", corestore.BlobPhysical{Encoding: encoding,
 				StoredBytes: receipt.StoredSize, PackEligible: receipt.PackEligible,
 				MD5: receipt.MD5, Created: receipt.Created})
 		require.NoError(t, err)
@@ -81,8 +84,8 @@ func newDocumentInspectionFixture(t *testing.T) *documentInspectionFixture {
 }
 
 func (f *documentInspectionFixture) publish(t *testing.T, catalog *store.Store,
-	blobs *blob.Store, node store.Node, name, text string,
-) store.RenditionAttachmentRecord {
+	blobs *blob.Store, node corestore.Node, name, text string,
+) processingstore.RenditionAttachmentRecord {
 	t.Helper()
 	resolved, err := f.config.ProcessingProfile(name)
 	require.NoError(t, err)
@@ -106,7 +109,7 @@ func (f *documentInspectionFixture) assertNoProcessingJobs(t *testing.T) {
 func assertNoProcessingJobs(t *testing.T, root, message string) {
 	t.Helper()
 	// Call only while the synthetic vault's daemon and setup store are closed.
-	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"),
+	db, err := corestore.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"),
 		sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()

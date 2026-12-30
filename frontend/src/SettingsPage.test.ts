@@ -13,6 +13,7 @@ type Handler = (body: Record<string, unknown>, init?: RequestInit) => Response |
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   history.replaceState(null, "", "/");
   Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   vi.unstubAllGlobals();
@@ -97,6 +98,7 @@ function open(
     onauthfailure,
     onreadsearchbymeaning: vi.fn(() => vi.fn()),
     onturnonsearchbymeaning: vi.fn(),
+    onturnoffsearchbymeaning: vi.fn(),
   };
   render(SettingsPage, props);
   return props;
@@ -108,13 +110,14 @@ async function choose(group: string, option: string) {
   await fireEvent.click(await screen.findByRole("option", { name: option }));
 }
 
-const offLine = "Downloads 290 MB once, shared by all Kenn apps";
+const offLine = "Downloads 290 MB once, shared by all Kenn apps. Turning it on restarts Docbank";
 
 it.each<
   [
     string,
     Partial<SearchByMeaningSetup>,
     string,
+    boolean,
     boolean,
     ((props: ReturnType<typeof open>) => Promise<void>)?,
   ]
@@ -124,6 +127,7 @@ it.each<
     { status: localOff },
     offLine,
     true,
+    false,
     async (props) => {
       await fireEvent.click(screen.getByRole("button", { name: "Turn on" }));
       expect(props.onturnonsearchbymeaning).toHaveBeenCalledOnce();
@@ -132,16 +136,49 @@ it.each<
   [
     "off with the server downloaded",
     { status: { ...localOff, download_bytes: 0 } },
-    "Already on this computer",
+    "Already on this computer. Turning it on restarts Docbank",
     true,
+    false,
   ],
-  ["off after a failed setup", { status: localOff, error: "Download failed" }, offLine, true],
-  ["status reading", { status: localOff, reading: true }, "Reading search status…", false],
-  ["turning on", { status: localOff, pending: true }, "Turning on", false],
+  [
+    "off after a failed setup",
+    { status: localOff, error: "Download failed" },
+    offLine,
+    true,
+    false,
+  ],
+  [
+    "off after a failed setup of a chosen provider",
+    { status: { ...localOff, state: "failed", download_bytes: 0 } },
+    "Setup failed",
+    true,
+    true,
+    async () => {
+      expect(screen.getByText("Turning it on restarts Docbank")).toBeTruthy();
+    },
+  ],
+  [
+    "turned off with a configured provider",
+    {
+      status: {
+        ...localOff,
+        state: "off",
+        reason: "turned_off",
+        provider: "configured",
+        download_bytes: 0,
+      },
+    },
+    "No download needed. Turning it on restarts Docbank",
+    true,
+    false,
+  ],
+  ["status reading", { status: localOff, reading: true }, "Reading search status…", false, false],
+  ["turning on", { status: localOff, pending: true }, "Turning on", false, false],
   [
     "restart required",
     { status: restartPending },
     "Restart required",
+    false,
     false,
     async () => {
       const row = screen.getByText("Restart required").closest(".row");
@@ -156,12 +193,34 @@ it.each<
     { status: { ...localOff, active: true, provider: "local", download_bytes: 0 } },
     "On",
     false,
+    true,
+    async (props) => {
+      expect(screen.getByText("Turning it off restarts Docbank")).toBeTruthy();
+      await fireEvent.click(screen.getByRole("button", { name: "Turn off" }));
+      expect(props.onturnoffsearchbymeaning).toHaveBeenCalledOnce();
+    },
+  ],
+  [
+    "turning off",
+    {
+      status: { ...localOff, active: true, provider: "local", download_bytes: 0 },
+      turningOff: true,
+    },
+    "On",
+    false,
+    true,
+    async () => {
+      expect(screen.getByRole("button", { name: "Turn off" }).getAttribute("aria-busy")).toBe(
+        "true",
+      );
+    },
   ],
   [
     "on Ollama",
     { status: { ...localOff, active: true, provider: "ollama", download_bytes: 0 } },
     "On · Ollama",
     false,
+    true,
   ],
   [
     "on a server",
@@ -176,21 +235,24 @@ it.each<
     },
     "On · embed.example.test:4600",
     false,
+    true,
   ],
   [
     "as rebuilding",
     { status: { ...localOff, active: true, provider: "local", rebuilding: true } },
     "Rebuilding",
     false,
+    true,
     async () => {
       expect(screen.getByText("Keyword search works meanwhile")).toBeTruthy();
       expect(screen.queryByText("On")).toBeNull();
     },
   ],
-])("shows Search by meaning %s", async (_name, setup, text, turnOn, check) => {
+])("shows Search by meaning %s", async (_name, setup, text, turnOn, turnOff, check) => {
   const props = open("search-by-meaning", setup);
   expect(await screen.findByText(text)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Turn on" }) !== null).toBe(turnOn);
+  expect(screen.queryByRole("button", { name: "Turn off" }) !== null).toBe(turnOff);
   expect(screen.queryByRole("button", { name: "Restart Docbank" }) !== null).toBe(
     !!setup.status?.restart_required,
   );
@@ -225,59 +287,55 @@ it.each([
       expect(screen.queryByText(/daemon restart/)).toBeNull();
       vi.useFakeTimers();
       await fireEvent.click(restart);
-      await tick();
+      await vi.advanceTimersByTimeAsync(0);
       expect(screen.getByText("Continuing in a new window")).toBeTruthy();
-      expect(restart.hasAttribute("disabled")).toBe(true);
+      expect(screen.getByText("Restarting")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull();
       await vi.advanceTimersByTimeAsync(15_000);
       await tick();
       expect(screen.queryByText("Continuing in a new window")).toBeNull();
-      expect(screen.getByRole("alert").textContent).toBe(
+      expect(screen.getByRole("status").textContent?.trim()).toBe(
         "If a new window didn't open, run docbank web.",
       );
-      expect(restart.hasAttribute("disabled")).toBe(false);
+      expect(screen.getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
     },
-    () => new Response(null, { status: 202 }),
+    () => Response.json({ open_window: true }, { status: 202 }),
   ],
   [
     "no restart needed after a restart starts",
     async (props: ReturnType<typeof open>, restart: HTMLElement) => {
       vi.useFakeTimers();
       await fireEvent.click(restart);
-      await tick();
+      await vi.advanceTimersByTimeAsync(0);
       await props.restart.restart();
       await vi.advanceTimersByTimeAsync(15_000);
       await tick();
       expect(screen.queryByText("Continuing in a new window")).toBeNull();
       expect(screen.queryByRole("alert")).toBeNull();
-      expect(restart.hasAttribute("disabled")).toBe(false);
+      expect(screen.getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
     },
     (() => {
       let calls = 0;
       return () =>
         ++calls === 1
-          ? new Response(null, { status: 202 })
+          ? Response.json({ open_window: true }, { status: 202 })
           : Response.json({ code: "restart_not_required", detail: "No restart." }, { status: 409 });
     })(),
   ],
   [
-    "remote",
+    "no window",
     async (_props: ReturnType<typeof open>, restart: HTMLElement) => {
+      vi.useFakeTimers();
       await fireEvent.click(restart);
-      const code = await screen.findByText("docbank daemon restart", { selector: "code" });
-      expect(code.closest("[role=status]")?.textContent).toBe(
-        "Run docbank daemon restart on the computer running Docbank, then sign in again.",
+      await vi.advanceTimersByTimeAsync(0);
+      expect(screen.getByText("Reload this page and sign in again.")).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(15_000);
+      await tick();
+      expect(screen.getByRole("status").textContent?.trim()).toBe(
+        "If Docbank isn't back yet, wait a moment, then reload this page.",
       );
-      expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull();
-      expect(screen.queryByRole("alert")).toBeNull();
     },
-    () =>
-      Response.json(
-        {
-          code: "loopback_only",
-          detail: "Run docbank daemon restart on the computer running Docbank, then sign in again.",
-        },
-        { status: 403 },
-      ),
+    () => Response.json({ open_window: false }, { status: 202 }),
   ],
   [
     "launch failure",
@@ -308,15 +366,18 @@ it.each([
   const fetch = serve({
     "GET /api/v1/settings/watches": () =>
       Response.json({ items: [], revision: "empty", restart_required: true }),
-    "POST /api/v1/settings/restart": () => new Response(null, { status: 202 }),
+    "POST /api/v1/settings/restart": () => Response.json({ open_window: false }, { status: 202 }),
   });
   open(section, setup);
   const restart = await screen.findByRole("button", { name: "Restart Docbank" });
   vi.useFakeTimers();
   await fireEvent.click(restart);
-  await tick();
+  await vi.advanceTimersByTimeAsync(0);
   expect(screen.getByRole("status").textContent?.trim()).toBe("Docbank is restarting");
-  expect(restart.hasAttribute("disabled")).toBe(true);
+  if (section === "search-by-meaning") {
+    expect(screen.getByText("Restarting")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull();
+  } else expect(restart.hasAttribute("disabled")).toBe(true);
   await vi.advanceTimersByTimeAsync(15_000);
   await tick();
   expect(screen.getByRole("alert").textContent).toBe(
@@ -427,7 +488,10 @@ it("names the configured folder beside Back up now while another is being typed"
   expect((await screen.findByText(/^Backed up /)).textContent).toMatch(/ to \/srv\/a$/);
 });
 
-it("discards an in-flight backup result after the folder changes", async () => {
+it.each([
+  ["result", 200, { id: "snap", created_at: "2026-12-01T15:00:00Z" }],
+  ["error", 500, { detail: "Repository unavailable" }],
+])("discards an in-flight backup %s after the folder changes", async (_kind, status, body) => {
   let finish: (response: Response) => void = () => {};
   serve({
     "GET /api/v1/settings": () =>
@@ -440,7 +504,6 @@ it("discards an in-flight backup result after the folder changes", async () => {
   open();
   await screen.findByRole("button", { name: "Back up now" });
   await fireEvent.click(screen.getByRole("button", { name: "Back up now" }));
-  const snapshot = () => Response.json({ id: "snap", created_at: "2026-12-01T15:00:00Z" });
   async function setFolder(value: string) {
     await fireEvent.input(screen.getByLabelText("Folder"), {
       target: { value },
@@ -449,9 +512,11 @@ it("discards an in-flight backup result after the folder changes", async () => {
     await screen.findByText("Ready for backups");
   }
   await setFolder("/srv/b");
-  finish(snapshot());
+  finish(Response.json(body, { status }));
+  // The button drops its busy label once the answer has been handled.
   await screen.findByRole("button", { name: "Back up now" });
   expect(screen.queryByText(/^Backed up /)).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("keeps Set up folder enabled for a configured folder and shows the server's error", async () => {
@@ -1121,6 +1186,8 @@ it.each(["save", "remove"])("keeps the form open during a pending %s", async (ac
     screen.getByRole("button", { name: action === "save" ? "Save" : "Remove folder" }),
   );
   expect(screen.getByRole("button", { name: "Cancel" })).toHaveProperty("disabled", true);
+  for (const label of ["Source", "Destination", "Literal exclusions", "Glob exclusions"])
+    expect(screen.getByLabelText(label), label).toHaveProperty("disabled", true);
   finish(
     Response.json({
       items: action === "save" ? [folder] : [],
@@ -1207,27 +1274,22 @@ it.each([
 it.each([
   ["inbox", nameDetail("Old Name")],
   ["My Documents", sourceDetail("archive", "relative")],
-  ["My Documents", nameDetail("My Documents"), "Other Name"],
-])(
-  "shows the server's own error, off Name, when saving name %s",
-  async (name, detail, retyped?) => {
-    let finish!: (response: Response) => void;
-    serve({
-      "GET /api/v1/settings/watches": noWatches,
-      "POST /api/v1/settings/watches": () => new Promise<Response>((resolve) => (finish = resolve)),
-    });
-    open("watched-folders");
-    await addWatch(name);
-    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    const field = screen.getByLabelText("Name");
-    if (retyped) await fireEvent.input(field, { target: { value: retyped } });
-    finish(Response.json({ detail }, { status: 422 }));
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toBe(detail);
-    expect(field.closest(".field")?.contains(alert)).toBe(false);
-    expect(field.getAttribute("aria-invalid")).not.toBe("true");
-  },
-);
+])("shows the server's own error, off Name, when saving name %s", async (name, detail) => {
+  let finish!: (response: Response) => void;
+  serve({
+    "GET /api/v1/settings/watches": noWatches,
+    "POST /api/v1/settings/watches": () => new Promise<Response>((resolve) => (finish = resolve)),
+  });
+  open("watched-folders");
+  await addWatch(name);
+  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  const field = screen.getByLabelText("Name");
+  finish(Response.json({ detail }, { status: 422 }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toBe(detail);
+  expect(field.closest(".field")?.contains(alert)).toBe(false);
+  expect(field.getAttribute("aria-invalid")).not.toBe("true");
+});
 
 it("lists Photo descriptions after Search by meaning and opens it from the hash", async () => {
   serve({
@@ -1245,4 +1307,110 @@ it("lists Photo descriptions after Search by meaning and opens it from the hash"
     .getAllByRole("button")
     .map((button) => button.textContent?.trim());
   expect(labels.indexOf("Photo descriptions")).toBe(labels.indexOf("Search by meaning") + 1);
+});
+
+it("keeps typed folder settings after Cancel, and drops them on Discard", async () => {
+  let current = { items: [inbox], revision: "one", restart_required: false };
+  serve({ "GET /api/v1/settings/watches": () => Response.json(current) });
+  const source = () => screen.getByLabelText<HTMLInputElement>("Source");
+  const edit = async () => fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  open("watched-folders");
+  await edit();
+  expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+  await fireEvent.input(source(), { target: { value: "/harbor/scans" } });
+  await fireEvent.input(screen.getByLabelText("Glob exclusions"), { target: { value: "*.bak" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await edit();
+  expect(source().value).toBe("/harbor/scans");
+  expect(screen.getByLabelText("Glob exclusions")).toHaveProperty("value", "*.bak");
+  expect(screen.queryByText("Newer version saved")).toBeNull();
+
+  // Another window saves the same folder before this edit returns.
+  cleanup();
+  current = { ...current, items: [{ ...inbox, destination: "/Moved" }], revision: "two" };
+  open("watched-folders");
+  await edit();
+  expect(source().value).toBe("/harbor/scans");
+  expect(screen.getByText("Newer version saved")).toBeTruthy();
+
+  await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+  await edit();
+  expect(source().value).toBe("/imports");
+  expect(screen.queryByText("Newer version saved")).toBeNull();
+});
+
+it.each([false, true])(
+  "clears a saved folder's draft but keeps newer edits (reopened: %s)",
+  async (reopened) => {
+    let finish!: (response: Response) => void;
+    const saved = { items: [{ ...inbox, source: "/first" }], revision: "two" };
+    let current = { items: [inbox], revision: "one" };
+    serve({
+      "GET /api/v1/settings/watches": () => Response.json({ ...current, restart_required: false }),
+      "PUT /api/v1/settings/watches": () => new Promise<Response>((resolve) => (finish = resolve)),
+    });
+    const source = () => screen.getByLabelText<HTMLInputElement>("Source");
+    const edit = async () => fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    open("watched-folders");
+    await edit();
+    await fireEvent.input(source(), { target: { value: "/first" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    if (reopened) {
+      cleanup();
+      open("watched-folders");
+      await edit();
+      await fireEvent.input(source(), { target: { value: "/second" } });
+      await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    }
+    current = saved;
+    finish(Response.json({ ...saved, restart_required: true }));
+    if (!reopened) await screen.findByRole("button", { name: "Edit" });
+    await tick();
+    cleanup();
+    // A draft left behind by the save would come back over this newer folder.
+    if (!reopened) current = { items: [{ ...inbox, source: "/moved" }], revision: "three" };
+    open("watched-folders");
+    await edit();
+    expect(source().value).toBe(reopened ? "/second" : "/moved");
+    expect(screen.queryByRole("button", { name: "Discard" }) !== null).toBe(reopened);
+  },
+);
+
+it("keeps folder edits another window stored before this one saves", async () => {
+  const saved = { items: [{ ...inbox, source: "/first" }], revision: "two" };
+  let current = { items: [inbox], revision: "one" };
+  serve({
+    "GET /api/v1/settings/watches": () => Response.json({ ...current, restart_required: false }),
+    "PUT /api/v1/settings/watches": () => {
+      current = saved;
+      return Response.json({ ...saved, restart_required: true });
+    },
+  });
+  const source = () => screen.getByLabelText<HTMLInputElement>("Source");
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  await fireEvent.input(source(), { target: { value: "/first" } });
+  const key = Object.keys(localStorage).find((name) => name.includes("docbank-watched-folder"))!;
+  localStorage.setItem(key, localStorage.getItem(key)!.replace("/first", "/second"));
+  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  expect(source().value).toBe("/second");
+});
+
+it("keeps another window's folder edits when this form returns to the saved text", async () => {
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [inbox], revision: "one", restart_required: false }),
+  });
+  const source = () => screen.getByLabelText<HTMLInputElement>("Source");
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  await fireEvent.input(source(), { target: { value: "/first" } });
+  const key = Object.keys(localStorage).find((name) => name.includes("docbank-watched-folder"))!;
+  localStorage.setItem(key, localStorage.getItem(key)!.replace("/first", "/second"));
+  await fireEvent.input(source(), { target: { value: "/imports" } });
+  cleanup();
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  expect(source().value).toBe("/second");
 });

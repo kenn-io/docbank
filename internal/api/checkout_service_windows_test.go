@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/filepublish"
 	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 	"golang.org/x/sys/windows"
 )
 
@@ -34,7 +34,7 @@ func TestCheckoutRecoveryRetriesInaccessiblePaths(t *testing.T) {
 				s := checkoutService(t)
 				ctx := t.Context()
 				asset := checkoutPhoto(t, s, "photo.jpg", "verified bytes")
-				checkout, op, _, root, err := s.Prepare(ctx, store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, t.TempDir(), 0)
+				checkout, op, _, root, err := s.Prepare(ctx, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, t.TempDir(), 0)
 				require.NoError(t, err)
 				require.NoError(t, s.Store.ClaimPhotoCheckout(ctx, checkout.ID, op.ID))
 				entries, err := s.Store.PhotoCheckoutEntries(ctx, checkout.ID)
@@ -71,11 +71,11 @@ func TestCheckoutRecoveryRetriesInaccessiblePaths(t *testing.T) {
 				advanceUntil(t, func() bool {
 					operation, err := s.Store.StorageOperation(ctx, op.ID)
 					require.NoError(t, err)
-					return operation.State == store.StorageOperationQueued && operation.Error != ""
+					return operation.State == photostore.StorageOperationQueued && operation.Error != ""
 				})
 				operation, err := s.Store.StorageOperation(ctx, op.ID)
 				require.NoError(t, err)
-				require.Equal(t, store.StorageOperationQueued, operation.State)
+				require.Equal(t, photostore.StorageOperationQueued, operation.State)
 				require.Nil(t, operation.FinishedAt)
 				if test.cancel {
 					require.NoError(t, s.Store.RequestStorageOperationCancel(ctx, op.ID))
@@ -95,7 +95,7 @@ func TestCheckoutRecoveryRetriesInaccessiblePaths(t *testing.T) {
 				if test.cancel {
 					wantState = "cancelled"
 				}
-				require.Equal(t, store.StorageOperationState(wantState), operation.State)
+				require.Equal(t, photostore.StorageOperationState(wantState), operation.State)
 				if test.stage && !test.cancel {
 					_, err := os.Stat(lockedPath)
 					require.ErrorIs(t, err, os.ErrNotExist)

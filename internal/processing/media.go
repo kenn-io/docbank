@@ -20,7 +20,8 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/internal/canonical"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // MediaTimestamp preserves a caller's civil/source timestamp claim without
@@ -72,6 +73,16 @@ type MediaReceipt struct {
 
 var ErrMediaCredentialScope = errors.New("media credential binding is not scoped to the recognized origin")
 
+// ErrMediaFileRefused reports supplied bytes that inspection did not accept.
+var ErrMediaFileRefused = errors.New("media file refused")
+
+func refusedMediaFile(reason media.CapabilityReason) error {
+	if reason == media.CapabilityReasonMalformed {
+		return fmt.Errorf("%w: it is damaged, cut off, or not a supported recording (%s)", ErrMediaFileRefused, reason)
+	}
+	return fmt.Errorf("%w: %s", ErrMediaFileRefused, reason)
+}
+
 // SubmitRemoteRecording retains one sanitized reference and occurrence. The
 // manual original import path can later bind bytes to that occurrence.
 func (service *Service) SubmitRemoteRecording(
@@ -87,12 +98,12 @@ func (service *Service) SubmitRemoteRecording(
 	if err != nil {
 		return MediaReceipt{}, err
 	}
-	operation := store.MediaOperation{ID: request.OperationID, Principal: service.principal,
+	operation := processingstore.MediaOperation{ID: request.OperationID, Principal: service.principal,
 		Verb: "submit_remote_recording", RequestSHA256: requestSHA}
 	if replay, replayErr := service.catalog.MediaOperationReceipt(ctx, operation); replayErr == nil {
-		stored, decodeErr := canonical.Decode[store.MediaPublicationReceipt]([]byte(replay))
+		stored, decodeErr := canonical.Decode[processingstore.MediaPublicationReceipt]([]byte(replay))
 		return mediaReceiptFromStore(stored), decodeErr
-	} else if !errors.Is(replayErr, store.ErrNotFound) {
+	} else if !errors.Is(replayErr, corestore.ErrNotFound) {
 		return MediaReceipt{}, replayErr
 	}
 	if request.Processing != nil {
@@ -143,7 +154,7 @@ func (service *Service) SubmitRemoteRecording(
 	} else {
 		provider, originScope = policy.Provider, policy.OriginID
 	}
-	sourceID, err := store.MediaSourceKey("remote_recording", service.catalog.VaultID(),
+	sourceID, err := processingstore.MediaSourceKey("remote_recording", service.catalog.VaultID(),
 		provider, originScope, sourceKey)
 	if err != nil {
 		return MediaReceipt{}, err
@@ -154,13 +165,13 @@ func (service *Service) SubmitRemoteRecording(
 		return MediaReceipt{}, err
 	}
 	occurrenceID := mediaOccurrenceID(service.principal, request.Occurrence.Ref, request.Occurrence.Revision)
-	var stored store.MediaPublicationReceipt
+	var stored processingstore.MediaPublicationReceipt
 	err = service.mediaMutation(ctx, func() error {
 		var retainErr error
-		stored, retainErr = service.catalog.RetainMediaReference(ctx, store.MediaReferencePublicationRequest{
+		stored, retainErr = service.catalog.RetainMediaReference(ctx, processingstore.MediaReferencePublicationRequest{
 			Operation: operation,
 			Provider:  provider, OriginScope: originScope, IdentitySHA256: sourceID, Outcome: outcome,
-			Occurrence: store.MediaOccurrenceInput{ID: occurrenceID, SourceID: sourceID,
+			Occurrence: processingstore.MediaOccurrenceInput{ID: occurrenceID, SourceID: sourceID,
 				Principal: service.principal, Ref: request.Occurrence.Ref, Revision: request.Occurrence.Revision,
 				Filename: request.Occurrence.Filename, PersonRef: request.Occurrence.PersonRef,
 				SpeakerLabel: request.Occurrence.SpeakerLabel, MessageJSON: string(message)},
@@ -336,24 +347,24 @@ func (service *Service) SubmitSuppliedMedia(
 		return MediaReceipt{}, fmt.Errorf("encoding supplied media request: %w", err)
 	}
 	requestDigest := sha256.Sum256(requestIdentity)
-	sourceID, err := store.MediaSourceKey("supplied_media", service.catalog.VaultID(), "", "", request.SHA256)
+	sourceID, err := processingstore.MediaSourceKey("supplied_media", service.catalog.VaultID(), "", "", request.SHA256)
 	if err != nil {
 		return MediaReceipt{}, err
 	}
-	operation := store.MediaOperation{ID: request.OperationID, Principal: service.principal,
+	operation := processingstore.MediaOperation{ID: request.OperationID, Principal: service.principal,
 		Verb: "submit_supplied_media", RequestSHA256: hex.EncodeToString(requestDigest[:]), SourceID: sourceID}
 	if replay, replayErr := service.catalog.MediaOperationReceipt(ctx, operation); replayErr == nil {
-		stored, decodeErr := canonical.Decode[store.MediaPublicationReceipt]([]byte(replay))
+		stored, decodeErr := canonical.Decode[processingstore.MediaPublicationReceipt]([]byte(replay))
 		if decodeErr == nil {
 			stored, decodeErr = service.mediaOperationState(ctx, stored)
 		}
 		return mediaReceiptFromStore(stored), decodeErr
-	} else if !errors.Is(replayErr, store.ErrNotFound) {
+	} else if !errors.Is(replayErr, corestore.ErrNotFound) {
 		return MediaReceipt{}, replayErr
 	}
 
 	var processingProfile configuredProfile
-	var processingAuthorization store.ProviderOperationAuthorizationRequest
+	var processingAuthorization processingstore.ProviderOperationAuthorizationRequest
 	if mediaProcessingRequested(request.Processing) {
 		processingProfile, err = service.mediaProcessingProfile(request.Processing.Profile)
 		if err != nil {
@@ -381,7 +392,7 @@ func (service *Service) SubmitSuppliedMedia(
 		processingPrincipal, processingScope = service.principal, service.scope
 		processingFingerprint = processingProfile.record.Fingerprint
 	}
-	publication := store.MediaPublicationRequest{
+	publication := processingstore.MediaPublicationRequest{
 		Operation: operation,
 		SourceID:  sourceID, CaptureJSON: string(messageJSON),
 		ProcessingProfile:   selectedProcessingProfile(request.Processing),
@@ -389,12 +400,12 @@ func (service *Service) SubmitSuppliedMedia(
 		ProcessingPrincipal: processingPrincipal, ProcessingScope: processingScope,
 		ProcessingProfileFingerprint: processingFingerprint,
 		ProcessingAuthorization:      processingAuthorization,
-		Occurrence: store.MediaOccurrenceInput{SourceID: sourceID, Principal: service.principal,
+		Occurrence: processingstore.MediaOccurrenceInput{SourceID: sourceID, Principal: service.principal,
 			Ref: request.Occurrence.Ref, Revision: request.Occurrence.Revision, Filename: filename,
 			PersonRef: request.Occurrence.PersonRef, SpeakerLabel: request.Occurrence.SpeakerLabel,
 			MessageJSON: string(messageJSON)},
 	}
-	var stored store.MediaPublicationReceipt
+	var stored processingstore.MediaPublicationReceipt
 	if request.ExistingContentVersionID != "" {
 		version, err := service.catalog.ContentVersionByID(ctx, request.ExistingContentVersionID)
 		if err != nil {
@@ -402,7 +413,7 @@ func (service *Service) SubmitSuppliedMedia(
 		}
 		if version.BlobHash != request.SHA256 || version.Size != request.ByteLength ||
 			!mediaTypeMatches(request.MediaType, version.MimeType) {
-			return MediaReceipt{}, store.ErrMediaSourceConflict
+			return MediaReceipt{}, processingstore.ErrMediaSourceConflict
 		}
 		reader, _, readErr := service.blobs.OpenStreamContext(ctx, version.BlobHash)
 		if readErr != nil {
@@ -414,12 +425,12 @@ func (service *Service) SubmitSuppliedMedia(
 			return MediaReceipt{}, err
 		}
 	} else {
-		var reuse *store.ContentVersion
+		var reuse *corestore.ContentVersion
 		retained, retainedErr := service.catalog.SuppliedMediaContentVersion(
 			ctx, sourceID, request.SHA256, request.ByteLength)
 		if retainedErr == nil {
 			reuse = &retained
-		} else if !errors.Is(retainedErr, store.ErrNotFound) {
+		} else if !errors.Is(retainedErr, corestore.ErrNotFound) {
 			return MediaReceipt{}, retainedErr
 		}
 		stored, err = service.stageAndRetainMedia(ctx, request, publication, reuse)
@@ -434,7 +445,7 @@ func (service *Service) SubmitSuppliedMedia(
 	return mediaReceiptFromStore(stored), err
 }
 
-func mediaReceiptFromStore(stored store.MediaPublicationReceipt) MediaReceipt {
+func mediaReceiptFromStore(stored processingstore.MediaPublicationReceipt) MediaReceipt {
 	result := MediaReceipt{VaultUID: stored.VaultUID, SourceID: stored.SourceID,
 		SourceVersionID: stored.SourceVersionID, ContentVersionID: stored.ContentVersionID,
 		OccurrenceID: stored.OccurrenceID, OperationID: stored.OperationID,
@@ -462,39 +473,39 @@ func selectedProcessingInputID(request *MediaProcessingRequest) string {
 // Loose bytes written before a failed catalog commit remain untracked and can
 // be reclaimed by the existing daemon GC, as with other interrupted ingests.
 func (service *Service) stageAndRetainMedia(
-	ctx context.Context, request SuppliedMediaRequest, publication store.MediaPublicationRequest,
-	reuse *store.ContentVersion,
-) (store.MediaPublicationReceipt, error) {
+	ctx context.Context, request SuppliedMediaRequest, publication processingstore.MediaPublicationRequest,
+	reuse *corestore.ContentVersion,
+) (processingstore.MediaPublicationReceipt, error) {
 	staged, owned, err := service.mediaStagedContent(
 		ctx, request.Content, request.ByteLength, service.mediaMaxBytes, request.SHA256)
 	if err != nil {
-		return store.MediaPublicationReceipt{}, err
+		return processingstore.MediaPublicationReceipt{}, err
 	}
 	if owned {
 		defer func() { _ = staged.Close() }()
 	}
 	record, err := media.InspectCapability(ctx, staged, mediaInspectionPolicy(request, service.mediaMaxBytes))
 	if err != nil {
-		return store.MediaPublicationReceipt{}, err
+		return processingstore.MediaPublicationReceipt{}, err
 	}
 	if !record.Eligible || (record.Format != "wav" && record.Format != "mp3" && record.Format != "m4a") {
-		return store.MediaPublicationReceipt{}, fmt.Errorf("unqualified_codec: %s", record.Reason)
+		return processingstore.MediaPublicationReceipt{}, refusedMediaFile(record.Reason)
 	}
 	if reuse != nil {
 		if reuse.BlobHash != request.SHA256 || reuse.Size != request.ByteLength ||
 			!mediaTypeMatches(request.MediaType, reuse.MimeType) || !mediaTypeMatches(reuse.MimeType, record.MediaType) {
-			return store.MediaPublicationReceipt{}, store.ErrMediaSourceConflict
+			return processingstore.MediaPublicationReceipt{}, processingstore.ErrMediaSourceConflict
 		}
 		publication.ContentVersion = *reuse
 	} else {
-		publication.ContentVersion = store.ContentVersion{BlobHash: request.SHA256,
+		publication.ContentVersion = corestore.ContentVersion{BlobHash: request.SHA256,
 			Size: request.ByteLength, MimeType: record.MediaType}
 		publication.VirtualPath = path.Join("/media", request.SHA256[:2], request.SHA256+"."+record.Format)
 		if err := staged.rewind(); err != nil {
-			return store.MediaPublicationReceipt{}, err
+			return processingstore.MediaPublicationReceipt{}, err
 		}
 	}
-	var stored store.MediaPublicationReceipt
+	var stored processingstore.MediaPublicationReceipt
 	err = service.mediaMutation(ctx, func() error {
 		return service.blobs.WithMutation(ctx, func() error {
 			if reuse == nil {
@@ -509,7 +520,7 @@ func (service *Service) stageAndRetainMedia(
 				if err != nil {
 					return err
 				}
-				publication.Physical = store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize,
+				publication.Physical = corestore.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize,
 					PackEligible: written.PackEligible, MD5: written.MD5, Created: written.Created}
 			}
 			var err error

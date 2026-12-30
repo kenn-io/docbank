@@ -15,35 +15,50 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	"golang.org/x/text/unicode/norm"
 )
 
 type PhotoImportCandidate struct {
 	Path string
-	Kind store.PhotoSourceKind
+	Kind photostore.PhotoSourceKind
 	// CaptureTime is this picture's date from its Google Takeout .json file.
 	CaptureTime string
+	dateFiles   []string
+	scanned     localFileFingerprint
 }
 
 type PhotoImportGroup struct {
 	Members []PhotoImportCandidate
 }
 
+// PhotoCaptureIdentityExtractor reads capture time and camera metadata when a
+// changed file appears at an existing source path.
+type PhotoCaptureIdentityExtractor struct {
+	Fingerprint string
+	FromReader  func(ctx context.Context, reader io.ReaderAt, size int64) (photostore.PhotoCaptureIdentity, error)
+	FromBlob    func(ctx context.Context, target photostore.SourceMetadataTarget) (photostore.PhotoCaptureIdentity, error)
+}
+
 type PhotoImportOptions struct {
-	SettleInterval time.Duration
-	Mutate         func(context.Context, func() error) error
-	ActivityBegin  func()
-	ActivityEnd    func()
+	SettleInterval  time.Duration
+	Mutate          func(context.Context, func() error) error
+	ActivityBegin   func()
+	ActivityEnd     func()
+	CaptureIdentity PhotoCaptureIdentityExtractor
 	// Cancelled reports operator cancellation during preparation and group admission.
 	Cancelled func(context.Context) (bool, error)
 	// Admit waits at preparation and group boundaries outside mutation gates.
 	Admit func(context.Context) (bool, error)
 	// Progress runs once with done=0 after discovery and after every group.
-	Progress func(ctx context.Context, done, total int, receipt store.PhotoImportReceipt) error
+	Progress func(ctx context.Context, done, total int, receipt photostore.PhotoImportReceipt) error
 }
 
 // DefaultPhotoImportSettleInterval is how long every discovered file must stay
@@ -53,7 +68,7 @@ const DefaultPhotoImportSettleInterval = time.Second
 const photoImportRetention = 30 * 24 * time.Hour
 
 type PhotoImportReport struct {
-	Receipt   store.PhotoImportReceipt
+	Receipt   photostore.PhotoImportReceipt
 	Total     int
 	Cancelled bool
 	Errors    []FileError
@@ -65,7 +80,7 @@ type PhotoImportReport struct {
 func GroupPhotoCandidates(candidates []PhotoImportCandidate) []PhotoImportGroup {
 	grouped := make(map[string]*PhotoImportGroup)
 	for _, candidate := range candidates {
-		key := store.PhotoImportGroupKey(candidate.Path, candidate.Kind)
+		key := photostore.PhotoImportGroupKey(candidate.Path, candidate.Kind)
 		group := grouped[key]
 		if group == nil {
 			group = &PhotoImportGroup{}
@@ -113,9 +128,9 @@ func splitByCaptureTime(members []PhotoImportCandidate) []PhotoImportGroup {
 		name := norm.NFC.String(filepath.Base(member.Path))
 		claim(byName, name, index)
 		claim(byFolded, strings.ToLower(name), index)
-		source := store.ClassifyPhotoSource(member.Path)
+		source := photostore.ClassifyPhotoSource(member.Path)
 		rank := 1
-		if source.Kind == store.PhotoSourceRAW {
+		if source.Kind == photostore.PhotoSourceRAW {
 			rank = 3
 		} else if source.MediaType == "image/jpeg" {
 			rank = 2
@@ -151,12 +166,15 @@ func splitByCaptureTime(members []PhotoImportCandidate) []PhotoImportGroup {
 
 func (report *PhotoImportReport) addFailure(path string, err error) {
 	report.Receipt.Failed++
-	report.Errors = append(report.Errors, FileError{Path: path, Err: err})
+	report.Errors = append(report.Errors, FileError{Path: reportPath(path), Err: err})
 }
+
+var errUnimportableName = errors.New("name is not valid UTF-8; rename it and import again")
 
 // discoverPhotoCandidatesChecked returns the supported camera files under
 // root, with their Takeout date files, and how many other regular files it
-// skipped.
+// skipped. A hidden folder, such as the .Trashes that macOS leaves on a memory
+// card, counts once and isn't read.
 func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, check func() error) ([]PhotoImportCandidate, int64, error) {
 	if root == "" {
 		return nil, 0, errors.New("photo import root is empty")
@@ -177,7 +195,7 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 	}
 	var candidates []PhotoImportCandidate
 	var unsupported int64
-	photos, jsonDates := []string(nil), map[string]string{}
+	var photos, others []string
 	err = filepath.WalkDir(absRoot, func(path string, entry fs.DirEntry, walkErr error) error {
 		if err := check(); err != nil {
 			return err
@@ -189,33 +207,65 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 			report.addFailure(path, errors.Unwrap(walkErr))
 			return fs.SkipDir
 		}
+		hidden := path != absRoot && strings.HasPrefix(entry.Name(), ".")
 		if entry.IsDir() {
+			if hidden {
+				unsupported++
+				return filepath.SkipDir
+			}
+			if path != absRoot && !utf8.ValidString(path) {
+				report.addFailure(path, errUnimportableName)
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if entry.Type()&fs.ModeSymlink != 0 || !entry.Type().IsRegular() {
 			return nil
 		}
-		source := store.ClassifyPhotoSource(entry.Name())
-		if source.Kind == store.PhotoSourceUnsupported {
+		source := photostore.ClassifyPhotoSource(entry.Name())
+		if hidden || source.Kind == photostore.PhotoSourceUnsupported {
 			unsupported++
-			keepTakeoutDate(jsonDates, path)
+			others = append(others, path)
 			return nil
 		}
-		if source.Kind != store.PhotoSourceSidecar {
+		if !utf8.ValidString(path) {
+			report.addFailure(path, errUnimportableName)
+			return nil
+		}
+		if source.Kind != photostore.PhotoSourceSidecar {
 			photos = append(photos, path)
 		}
-		candidates = append(candidates, PhotoImportCandidate{Path: path, Kind: source.Kind})
+		scanned, _ := observeScannedPhoto(path)
+		candidates = append(candidates, PhotoImportCandidate{Path: path, Kind: source.Kind, scanned: scanned})
 		return nil
 	})
 	if err != nil {
 		return nil, 0, fmt.Errorf("discover photo import sources: %w", err)
 	}
+	jsonDates, matched := map[string]string{}, map[string]bool{}
+	for _, file := range others {
+		if err := check(); err != nil {
+			return nil, 0, err
+		}
+		keepTakeoutDate(jsonDates, file)
+	}
 	dates := TakeoutDateFiles(photos, slices.Collect(maps.Keys(jsonDates)))
 	for i := range candidates {
-		candidates[i].CaptureTime = jsonDates[cmp.Or(dates[candidates[i].Path]...)]
+		candidates[i].dateFiles = dates[candidates[i].Path]
+		for _, file := range candidates[i].dateFiles {
+			if date := jsonDates[file]; date != "" {
+				candidates[i].CaptureTime = cmp.Or(candidates[i].CaptureTime, date)
+				matched[file] = true
+			}
+		}
 	}
-	unsupported -= int64(len(dates))
+	report.Receipt.DateFiles = int64(len(matched))
+	unsupported -= report.Receipt.DateFiles
 	return candidates, unsupported, nil
+}
+
+func observeScannedPhoto(path string) (localFileFingerprint, error) {
+	return observeLocalFileFingerprintWith(func() (*os.File, error) { return blob.OpenNoFollow(path) }, true)
 }
 
 type photoImportObservation struct {
@@ -277,16 +327,16 @@ func observePhotoImportSourceChecked(path string, check func() error) (observati
 	return observation, nil
 }
 
-func (ing *Ingester) readPhotoImportMember(ctx context.Context, candidate PhotoImportCandidate, observation photoImportObservation) (store.PhotoImportMember, error) {
+func (ing *Ingester) readPhotoImportMember(ctx context.Context, candidate PhotoImportCandidate, observation photoImportObservation) (photostore.PhotoImportMember, error) {
 	content, err := ing.readLocalFile(ctx, candidate.Path, candidate.Path, nil, &observation.fingerprint)
 	if err != nil {
-		return store.PhotoImportMember{}, photoSourceGone(candidate.Path, err)
+		return photostore.PhotoImportMember{}, photoSourceGone(candidate.Path, err)
 	}
 	if content.hash != observation.hash || content.size != observation.fingerprint.size {
-		return store.PhotoImportMember{}, errors.Join(ErrSourceChanged, ing.cleanupLoose(ctx, content.hash))
+		return photostore.PhotoImportMember{}, errors.Join(ErrSourceChanged, ing.cleanupLoose(ctx, content.hash))
 	}
-	source := store.ClassifyPhotoSource(candidate.Path)
-	return store.PhotoImportMember{
+	source := photostore.ClassifyPhotoSource(candidate.Path)
+	return photostore.PhotoImportMember{
 		Name: filepath.Base(candidate.Path), Role: source.Role,
 		BlobHash: content.hash, Size: content.size, MediaType: source.MediaType,
 		OriginalPath: candidate.Path, OriginalMtime: content.mtime, Physical: content.physical,
@@ -382,8 +432,8 @@ func (ing *Ingester) ImportPhotoDirectory(ctx context.Context, root, destination
 	if destination == "" {
 		destination = "/"
 	}
-	var dest store.Node
-	var run store.IngestRun
+	var dest corestore.Node
+	var run photostore.IngestRun
 	err = mutate(func() error {
 		if err := check(true, false); err != nil {
 			return err
@@ -450,7 +500,7 @@ func (ing *Ingester) ImportPhotoDirectory(ctx context.Context, root, destination
 		if err := admit(); err != nil {
 			return report, err
 		}
-		result, groupErr := ing.importPhotoGroup(ctx, run, dest.ID, group, observations, observeErrors, mutate, func() error {
+		result, groupErr := ing.importPhotoGroup(ctx, run, dest.ID, group, observations, observeErrors, mutate, opts.CaptureIdentity, func() error {
 			return check(true, false)
 		})
 		switch {
@@ -481,22 +531,22 @@ func (ing *Ingester) ImportPhotoDirectory(ctx context.Context, root, destination
 }
 
 func (ing *Ingester) importPhotoGroup(
-	ctx context.Context, run store.IngestRun, destinationID int64, group PhotoImportGroup,
+	ctx context.Context, run photostore.IngestRun, destinationID int64, group PhotoImportGroup,
 	observations map[string]photoImportObservation, observeErrors map[string]error, mutate func(func() error) error,
-	checkAdmission func() error,
-) (store.PhotoImportResult, error) {
+	capture PhotoCaptureIdentityExtractor, checkAdmission func() error,
+) (photostore.PhotoImportResult, error) {
 	for _, candidate := range group.Members {
 		if err := observeErrors[candidate.Path]; err != nil {
-			return store.PhotoImportResult{}, photoSourceGone(candidate.Path, err)
+			return photostore.PhotoImportResult{}, photoSourceGone(candidate.Path, err)
 		}
 	}
-	var result store.PhotoImportResult
+	var result photostore.PhotoImportResult
 	err := mutate(func() error {
 		return ing.Blobs.WithMutation(ctx, func() (retErr error) {
 			if err := checkAdmission(); err != nil {
 				return err
 			}
-			members := make([]store.PhotoImportMember, 0, len(group.Members))
+			members := make([]photostore.PhotoImportMember, 0, len(group.Members))
 			defer func() {
 				for _, member := range members {
 					retErr = mutationCleanupResult(retErr, ing.cleanupLoose(ctx, member.BlobHash))
@@ -509,6 +559,14 @@ func (ing *Ingester) importPhotoGroup(
 				}
 				members = append(members, member)
 			}
+			var captureIdentities map[string]photostore.PhotoCaptureIdentity
+			if capture.FromReader != nil {
+				var err error
+				captureIdentities, err = ing.resolvePhotoCaptureIdentities(ctx, group, members, observations, capture)
+				if err != nil {
+					return err
+				}
+			}
 			for i, candidate := range group.Members {
 				fresh, err := observePhotoImportSource(ctx, candidate.Path)
 				if err != nil {
@@ -518,15 +576,96 @@ func (ing *Ingester) importPhotoGroup(
 				if !fresh.fingerprint.matches(initial.fingerprint) || fresh.hash != initial.hash || fresh.hash != members[i].BlobHash || fresh.fingerprint.size != members[i].Size {
 					return ErrSourceChanged
 				}
+				if candidate.CaptureTime != "" {
+					if current, err := observeScannedPhoto(candidate.Path); err != nil || !current.matches(candidate.scanned) || currentTakeoutDate(candidate.dateFiles) != candidate.CaptureTime {
+						return ErrSourceChanged
+					}
+				}
 			}
 			var err error
-			result, err = ing.Store.IngestPhotoGroup(ctx, run, store.PhotoImportGroup{
-				DestinationID: destinationID, Members: members,
+			result, err = ing.Store.IngestPhotoGroup(ctx, run, photostore.PhotoImportGroup{
+				DestinationID:     destinationID,
+				Members:           members,
+				CaptureIdentities: captureIdentities,
 			})
 			return err
 		})
 	})
 	return result, err
+}
+
+func (ing *Ingester) resolvePhotoCaptureIdentities(
+	ctx context.Context, group PhotoImportGroup, members []photostore.PhotoImportMember,
+	observations map[string]photoImportObservation, capture PhotoCaptureIdentityExtractor,
+) (identities map[string]photostore.PhotoCaptureIdentity, err error) {
+	candidates, err := ing.Store.PhotoImportChangedSourceCandidates(ctx, members, capture.Fingerprint)
+	if err != nil {
+		return nil, err
+	}
+	if len(candidates.Incoming) == 0 && len(candidates.Prior) == 0 {
+		return identities, nil
+	}
+	identities = make(map[string]photostore.PhotoCaptureIdentity, len(candidates.Incoming)+len(candidates.Prior))
+	for _, index := range candidates.Incoming {
+		hash := members[index].BlobHash
+		if _, exists := identities[hash]; exists {
+			continue
+		}
+		path := group.Members[index].Path
+		id, err := readLocalPhotoCaptureIdentity(ctx, path, observations[path], capture.FromReader)
+		if err != nil {
+			return nil, err
+		}
+		identities[hash] = id
+	}
+	if capture.FromBlob != nil {
+		for _, prior := range candidates.Prior {
+			if _, exists := identities[prior.SourceSHA256]; exists {
+				continue
+			}
+			id, err := capture.FromBlob(ctx, prior)
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				// Never replace a photo that can't be read now; the import adds a new one.
+				identities[prior.SourceSHA256] = photostore.PhotoCaptureIdentity{Unreadable: true}
+				continue
+			}
+			identities[prior.SourceSHA256] = id
+		}
+	}
+	return identities, nil
+}
+
+func readLocalPhotoCaptureIdentity(
+	ctx context.Context, path string, observation photoImportObservation,
+	fromReader func(context.Context, io.ReaderAt, int64) (photostore.PhotoCaptureIdentity, error),
+) (id photostore.PhotoCaptureIdentity, retErr error) {
+	f, err := blob.OpenNoFollow(path)
+	if err != nil {
+		return id, photoSourceGone(path, err)
+	}
+	defer func() { retErr = errors.Join(retErr, f.Close()) }()
+	before, err := f.Stat()
+	if err != nil {
+		return id, err
+	}
+	if !before.Mode().IsRegular() || !observation.fingerprint.matches(fingerprintFileInfo(before)) {
+		return id, ErrSourceChanged
+	}
+	id, readErr := fromReader(ctx, f, observation.fingerprint.size)
+	after, statErr := f.Stat()
+	if statErr == nil && !observation.fingerprint.matches(fingerprintFileInfo(after)) {
+		return photostore.PhotoCaptureIdentity{}, ErrSourceChanged
+	}
+	if readErr != nil {
+		return photostore.PhotoCaptureIdentity{}, readErr
+	}
+	if statErr != nil {
+		return photostore.PhotoCaptureIdentity{}, statErr
+	}
+	return id, nil
 }
 
 // admitOutsideActivity releases idle-tracking activity while Admit may wait
@@ -577,7 +716,7 @@ func (r PhotoImportRunner) Resume(ctx context.Context, supervisor *jobs.Supervis
 		return err
 	}
 	for _, operation := range operations {
-		if operation.Kind != store.StorageOperationKindPhotoImport {
+		if operation.Kind != processingstore.StorageOperationKindPhotoImport {
 			continue
 		}
 		if err := r.Start(supervisor, operation.ID); err != nil && !errors.Is(err, jobs.ErrDuplicate) {
@@ -602,7 +741,7 @@ func (r PhotoImportRunner) Run(ctx context.Context, operationID string) error {
 	}
 	if cancelled || operation.CancelRequested {
 		finishErr := metadata.FinishStorageOperation(context.WithoutCancel(ctx), operationID,
-			store.StorageOperationCancelled, operation.ReceiptJSON, "", store.Now().Add(photoImportRetention))
+			store.StorageOperationCancelled, operation.ReceiptJSON, "", corestore.Now().Add(photoImportRetention))
 		return finishErr
 	}
 	opts := r.Options
@@ -617,7 +756,7 @@ func (r PhotoImportRunner) Run(ctx context.Context, operationID string) error {
 		current, err := metadata.StorageOperation(ctx, operationID)
 		return current.CancelRequested, err
 	}
-	opts.Progress = func(ctx context.Context, done, total int, receipt store.PhotoImportReceipt) error {
+	opts.Progress = func(ctx context.Context, done, total int, receipt photostore.PhotoImportReceipt) error {
 		if done == 0 {
 			return metadata.SetStorageOperationTotal(ctx, operationID, int64(total))
 		}
@@ -632,7 +771,7 @@ func (r PhotoImportRunner) Run(ctx context.Context, operationID string) error {
 		}
 		return err
 	}
-	var request store.PhotoImportRequest
+	var request photostore.PhotoImportRequest
 	var report PhotoImportReport
 	// A resumed pass recounts every group, so clear the interrupted pass's count and receipt together.
 	importErr := metadata.AdvanceStorageOperation(ctx, operationID, "", 0, 0, 0, "{}")
@@ -677,7 +816,7 @@ func (r PhotoImportRunner) Run(ctx context.Context, operationID string) error {
 		return errors.Join(importErr, err)
 	}
 	finishErr := metadata.FinishStorageOperation(context.WithoutCancel(ctx), operationID, state,
-		string(encoded), failure, store.Now().Add(photoImportRetention))
+		string(encoded), failure, corestore.Now().Add(photoImportRetention))
 	return errors.Join(importErr, finishErr)
 }
 
@@ -687,8 +826,8 @@ func (r PhotoImportRunner) Run(ctx context.Context, operationID string) error {
 // time, empty when the browser didn't report one. CaptureTimes aligns too and
 // holds the date from each member's Takeout .json file, or "".
 type PhotoGroupCommit struct {
-	Run          store.IngestRun
-	Destination  *store.IngestDirectoryPlan
+	Run          photostore.IngestRun
+	Destination  *photostore.IngestDirectoryPlan
 	Paths        []string
 	Mtimes       []string
 	CaptureTimes []string
@@ -699,20 +838,20 @@ type PhotoGroupCommit struct {
 // transaction, and the result covers them all.
 func (ing *Ingester) CommitPhotoGroup(
 	ctx context.Context, commit PhotoGroupCommit, prepared []*PreparedUpload,
-) (result store.PhotoImportResult, retErr error) {
+) (result photostore.PhotoImportResult, retErr error) {
 	defer func() {
 		for _, member := range prepared {
 			retErr = mutationCleanupResult(retErr, member.Discard(ctx))
 		}
 	}()
 	candidates := make([]PhotoImportCandidate, len(prepared))
-	byPath := make(map[string]store.PhotoImportMember, len(prepared))
+	byPath := make(map[string]photostore.PhotoImportMember, len(prepared))
 	for i, upload := range prepared {
 		physical, err := upload.publish(ctx)
 		if err != nil {
 			return result, err
 		}
-		member := store.PhotoImportMember{
+		member := photostore.PhotoImportMember{
 			Name:          upload.name,
 			BlobHash:      upload.result.ComputedHash,
 			Size:          upload.result.ComputedSize,
@@ -728,11 +867,11 @@ func (ing *Ingester) CommitPhotoGroup(
 	}
 	// The browser planned this group before it had the dates.
 	for _, group := range splitByCaptureTime(candidates) {
-		split := make([]store.PhotoImportMember, len(group.Members))
+		split := make([]photostore.PhotoImportMember, len(group.Members))
 		for i, candidate := range group.Members {
 			split[i] = byPath[candidate.Path]
 		}
-		saved, err := ing.Store.IngestPhotoGroup(ctx, commit.Run, store.PhotoImportGroup{
+		saved, err := ing.Store.IngestPhotoGroup(ctx, commit.Run, photostore.PhotoImportGroup{
 			DestinationPlan: commit.Destination, Members: split, CreateOnly: true,
 		})
 		if err != nil {
@@ -751,7 +890,7 @@ func (ing *Ingester) CommitPhotoGroup(
 	}
 	// An ambiguous group names no photo, split or not.
 	if result.Ambiguity != nil {
-		result.Asset = store.PhotoAsset{}
+		result.Asset = photostore.PhotoAsset{}
 	}
 	result.Skipped = !result.Added
 	return result, nil

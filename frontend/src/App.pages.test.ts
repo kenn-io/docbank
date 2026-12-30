@@ -390,7 +390,7 @@ it("offers tags from every page and new tags when adding a watched folder", asyn
   await search("Projects");
   await fireEvent.click(await screen.findByRole("option", { name: "Create “Projects”" }));
   expect(await screen.findByRole("button", { name: "Remove Projects" })).toBeTruthy();
-  await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
   await fireEvent.click(screen.getByRole("button", { name: "Add folder" }));
   await search("Projects");
   expect(await screen.findByRole("option", { name: "Projects (0)" })).toBeTruthy();

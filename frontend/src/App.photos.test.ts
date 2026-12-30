@@ -641,7 +641,7 @@ it.each(["unhide", "trash", "rejects"])(
     } else {
       await fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
       await fireEvent.click(
-        within(screen.getByRole("dialog", { name: "Move selected photos to trash" })).getByRole(
+        within(screen.getByRole("dialog", { name: "Move selected photos to trash?" })).getByRole(
           "button",
           { name: "Move to trash" },
         ),
@@ -1154,7 +1154,7 @@ it.each(["document trash", "delayed photo trash", "restore"])(
       await fireEvent.click(await screen.findByRole("button", { name: "Select Photo 1.jpg" }));
       await fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
       await fireEvent.click(
-        within(screen.getByRole("dialog", { name: "Move selected photos to trash" })).getByRole(
+        within(screen.getByRole("dialog", { name: "Move selected photos to trash?" })).getByRole(
           "button",
           { name: "Move to trash" },
         ),
@@ -1688,7 +1688,7 @@ it.each([false, true])(
     );
     await fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
     await fireEvent.click(
-      within(screen.getByRole("dialog", { name: "Move selected photos to trash" })).getByRole(
+      within(screen.getByRole("dialog", { name: "Move selected photos to trash?" })).getByRole(
         "button",
         { name: "Move to trash" },
       ),
@@ -2818,6 +2818,46 @@ it("passes a registered Photos shortcut into the help dialog", async () => {
   expect(within(help).getByText("Add selected photos to album")).toBeTruthy();
 });
 
+it("waits for a photo caption draft before restarting after search setup", async () => {
+  visit("/");
+  let finishSetup!: (response: Response) => void;
+  const apply = vi.fn(() => new Promise<Response>((resolve) => (finishSetup = resolve)));
+  const restart = vi.fn(() => Response.json({ open_window: true }, { status: 202 }));
+  const plan = { fingerprint: "f".repeat(64), server: "local", flow: [], download_bytes: 100 };
+  serveLibrary({
+    route: (url) => {
+      if (url.startsWith("/api/v1/path?")) return Response.json(root);
+      if (url.endsWith("/processing/local/status"))
+        return Response.json({
+          active: false,
+          provider: "",
+          download_bytes: 100,
+          restart_required: false,
+        });
+      if (url.endsWith("/processing/local/plans")) return Response.json(plan);
+      if (url.endsWith("/processing/local/setup")) return apply();
+      if (url.endsWith("/settings/restart")) return restart();
+    },
+  });
+  render(App);
+  await fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  const settings = await screen.findByRole("main", { name: "Settings" });
+  await fireEvent.click(within(settings).getByRole("button", { name: "Search by meaning" }));
+  await fireEvent.click(await within(settings).findByRole("button", { name: "Turn on" }));
+  await waitFor(() => expect(apply).toHaveBeenCalled());
+  await fireEvent.click(screen.getByRole("button", { name: "Documents" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Photos" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Open Photo 1.jpg" }));
+  const caption = await screen.findByRole("textbox", { name: "Caption" });
+  await waitFor(() => expect(caption.hasAttribute("disabled")).toBe(false));
+  await fireEvent.input(caption, { target: { value: "Draft caption" } });
+  finishSetup(Response.json(plan));
+  await act(() => new Promise((resolve) => setTimeout(resolve)));
+  expect(restart).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getByRole("button", { name: "Clear edits" }));
+  await waitFor(() => expect(restart).toHaveBeenCalledTimes(1));
+});
+
 it("refuses draft navigation until Clear edits releases it", async () => {
   visit("/", { height: 400 });
   vi.stubGlobal("navigation", undefined);
@@ -3337,7 +3377,8 @@ it("discards shared photo Undo when signing into a replacement web session", asy
 });
 
 // Opens Metadata over a vault with more keywords than one catalog page, loads the second page,
-// and opens the keyword list. `hold` makes the next first-page read wait until `release` is called.
+// and opens the keyword list. `hold` makes the next first-page read wait until `release` is called,
+// and later reads report the last keyword in use.
 async function openKeywordsPastFirstPage() {
   visit("/photos", { height: 200 });
   stubPhotoTimeline();
@@ -3352,18 +3393,21 @@ async function openKeywordsPastFirstPage() {
   const hold = { active: false, release: undefined as (() => void) | undefined };
   const fetcher = serveLibrary({
     route: async (url: string) => {
-      if (url === "/api/v1/tags?limit=1000&offset=0") {
+      if (url === "/api/v1/tags?limit=2&offset=0") {
         if (hold.active)
           await new Promise<void>((resolve) => {
             hold.release = resolve;
           });
         return Response.json({ items: catalog, total: 3 });
       }
-      if (url === "/api/v1/tags?limit=1000&offset=2")
-        return Response.json({ items: [last], total: 3 });
+      if (url === "/api/v1/tags?limit=2&offset=2")
+        return Response.json({
+          items: [hold.active ? { ...last, revision: 2, assignment_count: 7 } : last],
+          total: 3,
+        });
     },
   });
-  render(App);
+  render(App, { tagPageSize: 2 });
   await fireEvent.click(await screen.findByRole("checkbox", { name: "Select photo Photo 1.jpg" }));
   await fireEvent.click(screen.getByRole("button", { name: "Metadata" }));
   const inspector = await screen.findByRole("region", { name: "Photo metadata" });
@@ -3373,7 +3417,7 @@ async function openKeywordsPastFirstPage() {
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Load more keywords" })).toBeNull(),
   );
-  expect(fetcher.mock.calls.some(([url]) => url === "/api/v1/tags?limit=1000&offset=2")).toBe(true);
+  expect(fetcher.mock.calls.some(([url]) => url === "/api/v1/tags?limit=2&offset=2")).toBe(true);
   const picker = within(inspector).getByRole("combobox", { name: "Keyword" });
   await fireEvent.input(picker, { target: { value: "Beyond the first page" } });
   expect(
@@ -3403,8 +3447,16 @@ it("keeps the open keyword list and every loaded page through a live pass", asyn
   expect(picker.getAttribute("aria-expanded")).toBe("true");
   hold.release!();
   await act(() => pass);
+  // The pass does not wait for the keyword read, so wait for the count that only it can bring.
+  await waitFor(() =>
+    expect(
+      within(within(inspector).getByRole("option", { name: /Beyond the first page/ })).getByText(
+        "7",
+        { exact: true },
+      ),
+    ).toBeTruthy(),
+  );
   expect(picker.getAttribute("aria-expanded")).toBe("true");
-  expect(within(inspector).getByRole("option", { name: /Beyond the first page/ })).toBeTruthy();
 });
 
 it("guards a Hidden draft while a status failure conceals its workspace", async () => {

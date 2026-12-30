@@ -21,9 +21,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestListDocumentsPathPrefixOverStdio(t *testing.T) {
@@ -32,7 +33,7 @@ func TestListDocumentsPathPrefixOverStdio(t *testing.T) {
 		requests.Add(1)
 		switch r.URL.Path {
 		case "/api/v1/documents":
-			query, err := store.NormalizeDocumentCatalogQuery(store.DocumentCatalogQuery{PathPrefix: r.URL.Query().Get("path_prefix")})
+			query, err := querystore.NormalizeDocumentCatalogQuery(querystore.DocumentCatalogQuery{PathPrefix: r.URL.Query().Get("path_prefix")})
 			if !assert.NoError(t, err) {
 				http.Error(w, "invalid query", http.StatusUnprocessableEntity)
 				return
@@ -212,6 +213,8 @@ func TestNineReadToolHandlersReturnBoundedPrivateStructuredResults(t *testing.T)
 			t.Helper()
 			assert.EqualValues(t, 3, output["reused_rows"])
 			assert.EqualValues(t, 2, output["provider_calls"])
+			assert.EqualValues(t, 131_900, output["failure_characters"])
+			assert.EqualValues(t, 100_000, output["failure_character_limit"])
 		}},
 		{name: "get_processing_coverage", arguments: map[string]any{"profile": "local", "vault_id": testVaultID,
 			"content_version_ids": []string{testVersionID}}, check: func(t *testing.T, output map[string]any, _ *sdkmcp.CallToolResult) {
@@ -477,7 +480,7 @@ func TestDaemonAcquisitionErrorsReachMCPClients(t *testing.T) {
 			"The local Docbank daemon is unavailable. Run docbank daemon status, then retry."},
 		{"damaged database", fmt.Errorf("open /synthetic/path: %w", daemonconn.ErrDaemonDatabaseDamaged), "daemon_unavailable",
 			"Docbank can't start because its database is damaged. Run docbank daemon status to find the log."},
-		{"development schema", fmt.Errorf("open /synthetic/path: %w", store.ErrUnsupportedDevelopmentSchema), "daemon_unavailable",
+		{"development schema", fmt.Errorf("open /synthetic/path: %w", corestore.ErrUnsupportedDevelopmentSchema), "daemon_unavailable",
 			"Docbank can't open this vault because an unreleased development build created it. Move the contents of the vault folder aside, keeping the moved files including config.toml, then start Docbank again; the new vault will be empty with default settings. Run docbank daemon status to find the log."},
 		{"port in use", fmt.Errorf("serve /synthetic/path: %w", daemonconn.ErrDaemonPortInUse), "daemon_unavailable",
 			"Docbank can't start because a port it needs is already in use. Run docbank daemon status to find the log."},
@@ -1022,8 +1025,9 @@ func newReadToolDaemon(t *testing.T) *httptest.Server {
 				ConsentState: "active", BackupConsequence: "derivatives are backed up"})
 		case "/api/v1/processing/jobs/" + strings.Repeat("e", 64):
 			writeDaemonJSON(t, response, api.ProcessingStatus{JobID: strings.Repeat("e", 64),
-				State: "completed", Phase: "embedding", EmbeddingJobIDs: []string{}, CompletedBindings: 0,
-				ReusedRows: 3, ProviderCalls: 2})
+				State: "failed", Phase: "queued", FailureCode: "document_chars_exceeded",
+				FailureCharacters: 131_900, FailureCharacterLimit: 100_000,
+				EmbeddingJobIDs: []string{}, CompletedBindings: 0, ReusedRows: 3, ProviderCalls: 2})
 		case "/api/v1/coverage":
 			writeDaemonJSON(t, response, api.CoverageReport{VaultUID: testVaultID,
 				ProfileFingerprint: testProfileID, State: "complete",

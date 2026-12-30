@@ -100,21 +100,15 @@ func hostedUploadTestRequest(requestID, name string, payload []byte) hostedWebUp
 	}
 }
 
-// hostedUpload runs streamHostedWebUpload behind a bubble WebSocket, bound to a
-// browser session as the upload route binds it. done carries its keep-open result.
+// hostedUpload runs streamHostedWebUpload behind a bubble WebSocket.
+// done carries its keep-open result.
 type hostedUpload struct {
-	conn     *websocket.Conn
-	done     chan bool
-	sessions *webSessionRegistry
-	token    string
+	conn *websocket.Conn
+	done chan bool
 }
 
 func startHostedUpload(t *testing.T, svc stubHostedUploadService, req hostedWebUploadRequest) hostedUpload {
 	t.Helper()
-	sessions := newWebSessionRegistry(nil)
-	t.Cleanup(func() { _ = sessions.closeAll(context.Background()) })
-	token, _, err := sessions.issue()
-	require.NoError(t, err)
 	done := make(chan bool, 1)
 	conn := dialBubbleWebSocket(t, func(w http.ResponseWriter, r *http.Request) {
 		srvConn, acceptErr := websocket.Accept(w, r, nil)
@@ -123,14 +117,9 @@ func startHostedUpload(t *testing.T, svc stubHostedUploadService, req hostedWebU
 			return
 		}
 		defer func() { _ = srvConn.CloseNow() }()
-		if !sessions.bindUpload(token, srvConn) {
-			done <- false
-			return
-		}
-		defer sessions.releaseUpload(token, srvConn)
 		done <- streamHostedWebUpload(r.Context(), srvConn, svc, req)
 	})
-	return hostedUpload{conn: conn, done: done, sessions: sessions, token: token}
+	return hostedUpload{conn: conn, done: done}
 }
 
 func (u hostedUpload) send(t *testing.T, chunk []byte) {
@@ -160,13 +149,6 @@ func (u hostedUpload) requireReceipt(t *testing.T, requestID string) []int64 {
 	require.NotNil(t, resp.Receipt)
 	assert.Equal(t, "added", resp.Receipt.Status)
 	return progress
-}
-
-func (u hostedUpload) requireBindingReleased(t *testing.T, message string) {
-	t.Helper()
-	replacement := new(websocket.Conn)
-	assert.True(t, u.sessions.bindUpload(u.token, replacement), message)
-	u.sessions.releaseUpload(u.token, replacement)
 }
 
 // stalledUpstream reads prefix bytes of the request, then stops consuming without
@@ -254,10 +236,12 @@ func TestHostedWebUploadAllowsLongStreamingPastResponseTimeout(t *testing.T) {
 func TestHostedWebUploadResponseTimeoutCancelsStalledUpstream(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		stallBody bool
+		name        string
+		stallBody   bool
+		browserGone bool
 	}{
-		{name: "before_headers", stallBody: false},
+		{name: "before_headers"},
+		{name: "browser_gone", browserGone: true},
 		{name: "mid_receipt_body", stallBody: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -265,37 +249,38 @@ func TestHostedWebUploadResponseTimeoutCancelsStalledUpstream(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				payload := []byte("payload-" + tc.name)
 				req := hostedUploadTestRequest("req-"+tc.name, tc.name+".txt", payload)
-				bodyReceived := make(chan struct{}, 1)
-				upstreamCanceled := make(chan struct{}, 1)
-
-				svc := stubHostedUploadService{
-					do: func(ctx context.Context, hreq hostedvault.Request) (*http.Response, error) {
-						_, readErr := io.Copy(io.Discard, hreq.Body)
-						if readErr != nil {
-							return nil, readErr
+				svc, bodyReceived, upstreamCanceled := stalledUpstream(-1)
+				if tc.stallBody {
+					svc.do = func(ctx context.Context, hreq hostedvault.Request) (*http.Response, error) {
+						if _, err := io.Copy(io.Discard, hreq.Body); err != nil {
+							return nil, err
 						}
 						bodyReceived <- struct{}{}
-						if tc.stallBody {
-							return &http.Response{
-								StatusCode: http.StatusCreated,
-								Header:     http.Header{"Content-Type": {"application/json"}},
-								Body: &stallingReceiptBody{
-									ctx:    ctx,
-									prefix: []byte(`{"status":"add`),
-									done:   upstreamCanceled,
-								},
-							}, nil
-						}
-						<-ctx.Done()
-						upstreamCanceled <- struct{}{}
-						return nil, ctx.Err()
-					},
+						return &http.Response{
+							StatusCode: http.StatusCreated,
+							Header:     http.Header{"Content-Type": {"application/json"}},
+							Body: &stallingReceiptBody{
+								ctx:    ctx,
+								prefix: []byte(`{"status":"add`),
+								done:   upstreamCanceled,
+							},
+						}, nil
+					}
 				}
 
 				upload := startHostedUpload(t, svc, req)
 				upload.send(t, payload)
 				upload.sendControl(t, "end", req.requestID)
 				<-bodyReceived
+				if tc.browserGone {
+					// Disconnect during the response wait, after the final progress write.
+					var progress webUploadMessage
+					require.NoError(t, wsjson.Read(t.Context(), upload.conn, &progress))
+					require.NoError(t, upload.conn.CloseNow())
+					<-upstreamCanceled
+					assert.False(t, <-upload.done)
+					return
+				}
 				synctest.Wait()
 
 				// Upstream remains active up to the response timeout boundary.
@@ -318,45 +303,7 @@ func TestHostedWebUploadResponseTimeoutCancelsStalledUpstream(t *testing.T) {
 	}
 }
 
-func TestHostedWebUploadResponseTimeoutReleasesSessionBindingAfterDisconnect(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		payload := []byte("disconnect-after-end")
-		req := hostedUploadTestRequest("req-disconnect", "dropped.txt", payload)
-		svc, bodyReceived, upstreamCanceled := stalledUpstream(-1)
-		upload := startHostedUpload(t, svc, req)
-
-		upload.send(t, payload)
-		upload.sendControl(t, "end", req.requestID)
-		<-bodyReceived
-		// Drain the final upload_progress frame before disconnecting so the
-		// disconnect simulates a browser timeout during the stalled upstream
-		// response wait rather than racing the progress write itself.
-		var progressMsg webUploadMessage
-		require.NoError(t, wsjson.Read(t.Context(), upload.conn, &progressMsg))
-		assert.Equal(t, "upload_progress", progressMsg.Type)
-		assert.Equal(t, req.requestID, progressMsg.RequestID)
-		assert.Equal(t, req.expectedSize, progressMsg.VerifiedSize)
-		// Simulate the browser timing out and disconnecting while the host is stalled.
-		require.NoError(t, upload.conn.CloseNow())
-		synctest.Wait()
-
-		// While still within the response timeout, the session binding stays busy.
-		time.Sleep(hostedUploadResponseTimeout - time.Nanosecond)
-		synctest.Wait()
-		assert.False(t, upload.sessions.bindUpload(upload.token, new(websocket.Conn)))
-
-		// Once hostedUploadResponseTimeout elapses, the handler cancels the stalled
-		// upstream request, exits with keepOpen=false, and releases bindUpload.
-		time.Sleep(time.Nanosecond)
-		synctest.Wait()
-		<-upstreamCanceled
-		assert.False(t, <-upload.done)
-		upload.requireBindingReleased(t, "session upload binding must be released for reconnect")
-	})
-}
-
-func TestHostedWebUploadStalledUpstreamWriteTimesOutAndReleasesBinding(t *testing.T) {
+func TestHostedWebUploadStalledUpstreamWriteTimesOut(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		// Payload spans multiple chunks so the browser does not send "end" while
@@ -383,14 +330,13 @@ func TestHostedWebUploadStalledUpstreamWriteTimesOutAndReleasesBinding(t *testin
 		}
 
 		// Crossing the boundary cancels the upstream write, sends 504 timeout,
-		// closes the socket (no end frame), and releases bindUpload.
+		// closes the socket (no end frame).
 		time.Sleep(time.Nanosecond)
 		synctest.Wait()
 		<-upstreamCanceled
 
 		upload.requireError(t, req.requestID, http.StatusGatewayTimeout, "timeout")
 		assert.False(t, <-upload.done)
-		upload.requireBindingReleased(t, "session upload binding must be released after write stall timeout")
 	})
 }
 
@@ -461,7 +407,6 @@ func TestHostedWebUploadBrowserDisconnectAndCancelUnblockStalledUpstreamImmediat
 					synctest.Wait()
 					<-upstreamCanceled
 					assert.False(t, <-upload.done)
-					upload.requireBindingReleased(t, "disconnect during stalled write must release bindUpload immediately")
 					return
 				}
 
@@ -512,7 +457,6 @@ func TestHostedWebUploadQueuedChunksCancelAndDisconnectUnderBackpressure(t *test
 						<-upstreamCanceled
 						assert.Zero(t, time.Since(actionStart), "disconnect must cancel queued upload immediately without waiting for upstream or watchdog")
 						assert.False(t, <-upload.done)
-						upload.requireBindingReleased(t, "session upload binding must be released immediately on disconnect")
 						return
 					}
 
@@ -582,6 +526,5 @@ func TestHostedWebUploadWindowOverflowFailsImmediatelyWithoutBlockingReader(t *t
 
 		upload.requireError(t, req.requestID, http.StatusUnprocessableEntity, "validation")
 		assert.False(t, <-upload.done)
-		upload.requireBindingReleased(t, "session upload binding must be released after protocol overflow")
 	})
 }

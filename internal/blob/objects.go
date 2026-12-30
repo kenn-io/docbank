@@ -169,6 +169,20 @@ func (p *objectPrimary) check(ctx context.Context, hash packstore.Hash, size int
 	return nil
 }
 
+// CheckObjectSize reports content whose object is missing or has another size.
+// Reading stops at the recorded size, so it does not notice bytes after it.
+// Content on the local disk needs no check: reading it covers the whole file.
+func (s *Store) CheckObjectSize(ctx context.Context, hash string, size int64) error {
+	if s.objects == nil {
+		return nil
+	}
+	parsed, err := packstore.ParseHash(hash)
+	if err != nil {
+		return fmt.Errorf("blob hash %q: %w", hash, ErrInvalidHash)
+	}
+	return s.objects.check(ctx, parsed, size)
+}
+
 // OpenObjectRange opens length bytes at offset of catalog-authorized content
 // straight from the object store. It does not check them against the content's
 // hash, which covers the whole content. It reports false when the vault has no

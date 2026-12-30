@@ -14,7 +14,7 @@ import (
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/pdfstamp"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 const NumberedPDFContract = "native-pdf-numbered/v1"
@@ -59,14 +59,14 @@ type NumberedReservationRequest struct {
 }
 
 type NumberedReservation struct {
-	Contract      string                    `json:"contract"`
-	Recipe        NumberedRecipe            `json:"recipe"`
-	RecipeSHA256  string                    `json:"recipe_sha256"`
-	AllocationID  uuid.UUID                 `json:"allocation_id"`
-	SnapshotID    uuid.UUID                 `json:"snapshot_id"`
-	RequestSHA256 string                    `json:"request_sha256"`
-	State         string                    `json:"state"`
-	Pages         []store.BatesArtifactPage `json:"pages"`
+	Contract      string                              `json:"contract"`
+	Recipe        NumberedRecipe                      `json:"recipe"`
+	RecipeSHA256  string                              `json:"recipe_sha256"`
+	AllocationID  uuid.UUID                           `json:"allocation_id"`
+	SnapshotID    uuid.UUID                           `json:"snapshot_id"`
+	RequestSHA256 string                              `json:"request_sha256"`
+	State         string                              `json:"state"`
+	Pages         []productionstore.BatesArtifactPage `json:"pages"`
 }
 
 type NumberedDelivery struct {
@@ -76,7 +76,7 @@ type NumberedDelivery struct {
 	EndorsementsSHA256     []string            `json:"endorsements_sha256"`
 }
 
-func BuildNumberedRecipe(vault uuid.UUID, namespace store.BatesNamespace, start int64,
+func BuildNumberedRecipe(vault uuid.UUID, namespace productionstore.BatesNamespace, start int64,
 	review RedactionReview,
 ) (NumberedRecipe, error) {
 	id, err := uuid.Parse(namespace.NamespaceID)
@@ -137,7 +137,7 @@ func ValidateNumberedRecipe(r NumberedRecipe) error {
 		maxNumber *= 10
 	}
 	if n.Start > maxNumber-int64(r.PageCount) {
-		return store.ErrBatesOverflow
+		return productionstore.ErrBatesOverflow
 	}
 	f := r.Footer
 	if f.StripHeight <= 0 || f.StripHeight > document.MaxPageInteger || f.InsetX < 0 || f.InsetX > document.MaxPageInteger/2 ||
@@ -197,7 +197,7 @@ func (r NumberedRecipe) MatchReview(review RedactionReview) error {
 	if err := r.Qualify(); err != nil {
 		return err
 	}
-	expected, err := BuildNumberedRecipe(r.VaultUID, store.BatesNamespace{NamespaceID: r.Namespace.ID.String(),
+	expected, err := BuildNumberedRecipe(r.VaultUID, productionstore.BatesNamespace{NamespaceID: r.Namespace.ID.String(),
 		Prefix: r.Namespace.Prefix, Suffix: r.Namespace.Suffix, Padding: r.Namespace.Padding}, r.Namespace.Start, review)
 	if err != nil {
 		return err
@@ -220,18 +220,18 @@ func (r NumberedRecipe) occurrence() (string, error) {
 	return sha256HexBytes(data)[:32], nil
 }
 
-func (r NumberedRecipe) PlanRequest(snapshot uuid.UUID) (store.BatesPlanRequest, error) {
+func (r NumberedRecipe) PlanRequest(snapshot uuid.UUID) (productionstore.BatesPlanRequest, error) {
 	digest, err := r.SHA256()
 	if err != nil {
-		return store.BatesPlanRequest{}, err
+		return productionstore.BatesPlanRequest{}, err
 	}
 	occurrence, err := r.occurrence()
 	if err != nil {
-		return store.BatesPlanRequest{}, err
+		return productionstore.BatesPlanRequest{}, err
 	}
-	result := store.BatesPlanRequest{NamespaceID: r.Namespace.ID.String(), SnapshotID: snapshot.String(), RecipeSHA256: digest, StartAt: r.Namespace.Start}
+	result := productionstore.BatesPlanRequest{NamespaceID: r.Namespace.ID.String(), SnapshotID: snapshot.String(), RecipeSHA256: digest, StartAt: r.Namespace.Start}
 	for i := range r.PageCount {
-		result.Pages = append(result.Pages, store.BatesPageInput{
+		result.Pages = append(result.Pages, productionstore.BatesPageInput{
 			OccurrenceID: occurrence, UnstampedSHA256: r.Selection.Source.SHA256, SourcePage: i + 1, VerifiedPageCount: r.PageCount})
 	}
 	return result, nil
@@ -254,7 +254,7 @@ func ValidateNumberedReservation(r NumberedReservation, review *RedactionReview)
 	if err != nil {
 		return err
 	}
-	digest, err := store.BatesRequestDigest(request)
+	digest, err := productionstore.BatesRequestDigest(request)
 	if err != nil {
 		return err
 	}
@@ -266,7 +266,7 @@ func ValidateNumberedReservation(r NumberedReservation, review *RedactionReview)
 		return err
 	}
 	for i, label := range r.Recipe.Labels() {
-		p := store.BatesArtifactPage{Ordinal: i + 1, OccurrenceID: occurrence, SourceBlobSHA256: r.Recipe.Selection.Source.SHA256, SourcePage: i + 1, OutputPage: i + 1, Label: label}
+		p := productionstore.BatesArtifactPage{Ordinal: i + 1, OccurrenceID: occurrence, SourceBlobSHA256: r.Recipe.Selection.Source.SHA256, SourcePage: i + 1, OutputPage: i + 1, Label: label}
 		if r.Pages[i] != p {
 			return ErrRedactionPreparationIntegrity
 		}
@@ -276,7 +276,7 @@ func ValidateNumberedReservation(r NumberedReservation, review *RedactionReview)
 
 // CheckBatesArtifact binds retained bytes and labels to their checked recipe.
 // A non-nil reservation selects numbered delivery; nil selects ordinary stamping.
-func CheckBatesArtifact(artifact store.BatesArtifact, a store.BatesAllocation, ns store.BatesNamespace) (*NumberedReservation, error) {
+func CheckBatesArtifact(artifact productionstore.BatesArtifact, a productionstore.BatesAllocation, ns productionstore.BatesNamespace) (*NumberedReservation, error) {
 	if artifact.State != "verified" || artifact.MediaType != "application/pdf" || artifact.Size < 1 || artifact.Size > 512<<20 ||
 		artifact.ArtifactID != artifact.AllocationID || a.AllocationID != artifact.AllocationID || a.State != "committed" ||
 		a.NamespaceID != ns.NamespaceID || a.RecipeSHA256 != artifact.RecipeSHA256 || len(a.Labels) != artifact.PageCount || len(artifact.Pages) != artifact.PageCount ||
@@ -289,7 +289,7 @@ func CheckBatesArtifact(artifact store.BatesArtifact, a store.BatesAllocation, n
 	if err := json.Unmarshal(artifact.RecipeJSON, &contract); err != nil {
 		return nil, err
 	}
-	manifest, err := store.BatesArtifactManifestSHA(artifact)
+	manifest, err := productionstore.BatesArtifactManifestSHA(artifact)
 	if err != nil || manifest != artifact.ManifestSHA256 {
 		return nil, ErrRedactionPreparationIntegrity
 	}
@@ -376,7 +376,7 @@ func RedactionReceiptPresentation(receipt RedactionReceipt, review RedactionRevi
 	if err != nil {
 		return nil, err
 	}
-	artifact := store.BatesArtifact{ArtifactID: r.AllocationID.String(), AllocationID: r.AllocationID.String(),
+	artifact := productionstore.BatesArtifact{ArtifactID: r.AllocationID.String(), AllocationID: r.AllocationID.String(),
 		BlobSHA256: receipt.PDF.SHA256, Size: receipt.PDF.Size, MediaType: "application/pdf", PageCount: r.Recipe.PageCount,
 		RecipeJSON: encoded, RecipeSHA256: r.RecipeSHA256, ManifestSHA256: n.ArtifactManifestSHA256, Pages: r.Pages}
 	expected, err := NumberedArtifactDelivery(r, artifact)

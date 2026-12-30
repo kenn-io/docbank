@@ -27,10 +27,14 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/mcp"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/redactiontest"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -73,8 +77,8 @@ func TestNumberedNativePDFCLI(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), out.Bytes(), 0600))
 	}
 	writeConfig()
-	stop := startServe(t)
-	waitForDaemon(t, root)
+	stop := daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, root)
 	mustCLI(t, "backup", "init")
 	pdf := fpdf.New("P", "pt", "Letter", "")
 	pdf.SetFont("Helvetica", "", 12)
@@ -135,7 +139,7 @@ func TestNumberedNativePDFCLI(t *testing.T) {
 		stop()
 		catalog, err := store.Open(t.Context(), filepath.Join(root, "docbank.db"))
 		require.NoError(t, err)
-		ns := store.BatesNamespace{NamespaceID: namespace.NamespaceID, Prefix: "QUAL", Padding: 6}
+		ns := productionstore.BatesNamespace{NamespaceID: namespace.NamespaceID, Prefix: "QUAL", Padding: 6}
 		recipe, err := processing.BuildNumberedRecipe(
 			uuid.MustParse(catalog.VaultID()), ns, 1, historical)
 		require.NoError(t, err)
@@ -143,17 +147,17 @@ func TestNumberedNativePDFCLI(t *testing.T) {
 		require.NoError(t, err)
 		request.OperationID = uuid.New().String()
 		_, err = catalog.ReplaySnapshotBatesRange(t.Context(), request)
-		require.ErrorIs(t, err, store.ErrNotFound, "refused reservation must not retain numbers")
+		require.ErrorIs(t, err, corestore.ErrNotFound, "refused reservation must not retain numbers")
 		source := f.prep.Selection.Source
 		occurrence := request.Pages[0].OccurrenceID
-		snapshot := store.SnapshotSealRequest{SnapshotID: request.SnapshotID,
-			Members: []store.CollectionSnapshotMember{{
+		snapshot := productionstore.SnapshotSealRequest{SnapshotID: request.SnapshotID,
+			Members: []querystore.CollectionSnapshotMember{{
 				Ordinal: 1, OccurrenceID: occurrence, NodeID: f.prep.Selection.NodeID,
 				ContentVersionID: source.VersionID, BlobSHA256: source.SHA256, Size: source.Size,
 				FamilyID: occurrence, FamilyOrder: 1, DisplayName: "original.pdf",
 				FrozenFieldsJSON: "{}", DocumentKind: "other", SelectedSourcePages: []int{1, 2},
 				SelectedPDFSHA256: source.SHA256, SourcePageCount: 2,
-				Representations: []store.CollectionSnapshotRepresentation{{
+				Representations: []querystore.CollectionSnapshotRepresentation{{
 					OccurrenceID: occurrence, Role: "native", Status: "available", TextAuthority: "none",
 					ContentVersionID: source.VersionID, BlobSHA256: source.SHA256,
 					MediaType: "application/pdf", Size: source.Size, VerifiedPageCount: 2,
@@ -162,8 +166,8 @@ func TestNumberedNativePDFCLI(t *testing.T) {
 		_, err = catalog.ReserveSnapshotBatesRange(t.Context(), snapshot, request)
 		require.NoError(t, err)
 		require.NoError(t, catalog.Close())
-		stop = startServe(t)
-		waitForDaemon(t, root)
+		stop = daemonservertest.Start(t)
+		daemonservertest.WaitFor(t, root)
 	}
 	reservation := cliJSON[processing.NumberedReservation](t, reserve...)
 	require.Equal(t, []string{"QUAL000001", "QUAL000002"}, []string{reservation.Pages[0].Label, reservation.Pages[1].Label})
@@ -176,8 +180,8 @@ func TestNumberedNativePDFCLI(t *testing.T) {
 	afterMetadata := cliJSON[processing.NumberedReservation](t, reserve...)
 	require.Equal(t, reservation, afterMetadata)
 	stop()
-	stop = startServe(t)
-	waitForDaemon(t, root)
+	stop = daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, root)
 	for _, args := range [][]string{{"rm", "/reviewed/renamed.pdf"}, {"trash", "empty", "--run"}, {"gc", "--run"}} {
 		mustCLI(t, args...)
 	}
@@ -192,7 +196,7 @@ func TestNumberedNativePDFCLI(t *testing.T) {
 	publicationArgs := map[string]any{"allocation_id": reservation.AllocationID.String(),
 		"review_sha256": selected.SHA256, "preparation_path": f.preparation,
 		"masks_path": f.masks, "review_path": f.review}
-	runtimeRecord := waitForDaemon(t, root)
+	runtimeRecord := daemonservertest.WaitFor(t, root)
 	publicationTarget, err := url.Parse("http://" + runtimeRecord.Address)
 	require.NoError(t, err)
 	var posts atomic.Int32
@@ -263,8 +267,8 @@ func TestNumberedNativePDFCLI(t *testing.T) {
 	assertNumberedOriginalRetained(t, root, f.prep, source.Bytes())
 	delete(configuration, "page_runtime")
 	writeConfig()
-	stop = startServe(t)
-	waitForDaemon(t, root)
+	stop = daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, root)
 	mustCLI(t, reserve...)
 	render = append(render, "--overwrite")
 	repeated := cliJSON[processing.RedactionArchive](t, render...)
@@ -300,8 +304,8 @@ func TestNumberedNativePDFCLI(t *testing.T) {
 	stop()
 	assertRedactionLeavesNoJobs(t, root)
 	t.Setenv("DOCBANK_HOME", target)
-	stop = startServe(t)
-	waitForDaemon(t, target)
+	stop = daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, target)
 	recoverNumberedPDF(t, reservation, files["redacted.pdf"])
 	stop()
 	assertNumberedOriginalRetained(t, target, f.prep, source.Bytes())
@@ -315,7 +319,7 @@ func TestNumberedNativePDFCLI(t *testing.T) {
 
 func recoverNumberedPDF(t *testing.T, r processing.NumberedReservation, expected []byte) {
 	t.Helper()
-	c := daemonClient(t)
+	c := daemonservertest.Client(t)
 	defer func() { require.NoError(t, c.Close()) }()
 	label := "QUAL000002"
 	page, err := c.API().FindBatesExports(t.Context(), &apiclient.FindBatesExportsRequestOptions{

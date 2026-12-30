@@ -7,7 +7,8 @@ import (
 	"slices"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 var ErrMediaProcessingUnsupported = errors.New("media processing is unsupported")
@@ -74,7 +75,7 @@ func (service *Service) EnqueueAuthorized(
 	selector Selector,
 	source mediaSourceBinding,
 	planFingerprint string,
-	authorization store.ProviderOperationAuthorizationRequest,
+	authorization processingstore.ProviderOperationAuthorizationRequest,
 	suppliedInputID string,
 ) (Job, error) {
 	node, version, _, err := service.resolve(ctx, selector)
@@ -106,7 +107,8 @@ func (service *Service) EnqueueAuthorized(
 	if err != nil {
 		return Job{}, err
 	}
-	job, waiter, err := service.enqueueRendition(ctx, node, version, profile, authorization, inputBinding)
+	job, waiter, err := service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding,
+		authorization.PriorAuthorization != nil, false, nil)
 	if err != nil {
 		return Job{}, processingConsentBoundaryError(err)
 	}
@@ -117,28 +119,28 @@ func (service *Service) EnqueueAuthorized(
 
 func (service *Service) enqueueRendition(
 	ctx context.Context,
-	node store.Node,
-	version store.ContentVersion,
+	node corestore.Node,
+	version corestore.ContentVersion,
 	profile configuredProfile,
-	authorization store.ProviderOperationAuthorizationRequest,
+	authorization processingstore.ProviderOperationAuthorizationRequest,
 	inputBinding string,
-) (store.RenditionJob, store.RenditionJobWaiter, error) {
-	return service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding, false, nil)
+) (processingstore.RenditionJob, processingstore.RenditionJobWaiter, error) {
+	return service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding, false, false, nil)
 }
 
 func (service *Service) enqueuePreparedRendition(
 	ctx context.Context,
-	node store.Node,
-	version store.ContentVersion,
+	node corestore.Node,
+	version corestore.ContentVersion,
 	profile configuredProfile,
-	authorization store.ProviderOperationAuthorizationRequest,
+	authorization processingstore.ProviderOperationAuthorizationRequest,
 	inputBinding string,
-	explicitStart bool,
+	explicitStart, retryUnknown bool,
 	prior *preparedRendition,
-) (store.RenditionJob, store.RenditionJobWaiter, error) {
+) (processingstore.RenditionJob, processingstore.RenditionJobWaiter, error) {
 	prepared, err := service.prepareExecutableRendition(ctx, node, version, profile, inputBinding, prior)
 	if err != nil {
-		return store.RenditionJob{}, store.RenditionJobWaiter{}, err
+		return processingstore.RenditionJob{}, processingstore.RenditionJobWaiter{}, err
 	}
 	if explicitStart && profile.portable.Rendition.AdapterContract == document.PDFPagesAdapterContract {
 		builds, err := service.catalog.PDFTextCandidates(ctx, []string{version.ID}, profile.record.Fingerprint)
@@ -147,20 +149,20 @@ func (service *Service) enqueuePreparedRendition(
 			pages, err = service.pdfOmittedPages(ctx, id, "page_unreadable")
 		}
 		if err != nil {
-			return store.RenditionJob{}, store.RenditionJobWaiter{}, err
+			return processingstore.RenditionJob{}, processingstore.RenditionJobWaiter{}, err
 		}
 		if len(pages) > 0 {
 			prepared.identity.Upload.Rereads = builds[version.ID]
 		}
 	}
-	var job store.RenditionJob
-	var waiter store.RenditionJobWaiter
+	var job processingstore.RenditionJob
+	var waiter processingstore.RenditionJobWaiter
 	err = service.gate.MutateContext(ctx, func() error {
 		var enqueueErr error
-		job, waiter, enqueueErr = service.catalog.EnqueueRenditionJob(ctx, store.RenditionJobRequest{
+		job, waiter, enqueueErr = service.catalog.EnqueueRenditionJob(ctx, processingstore.RenditionJobRequest{
 			ContentVersionID: version.ID, Profile: profile.record,
 			CapturedArtifactPolicy: prepared.capturedPolicy, ExecutionIdentity: prepared.identity,
-			Authorization: authorization, ExplicitStart: explicitStart,
+			Authorization: authorization, ExplicitStart: explicitStart, RetryUnknownOutcome: retryUnknown,
 		})
 		return enqueueErr
 	})
@@ -170,8 +172,8 @@ func (service *Service) enqueuePreparedRendition(
 // stillConverting reports another profile's unfinished conversion as the
 // provider not being ready, which callers retry.
 func stillConverting(err error) error {
-	if errors.Is(err, store.ErrRenditionJobUnfinished) {
-		return runtimeUnavailable(store.ErrRenditionJobUnfinished)
+	if errors.Is(err, processingstore.ErrRenditionJobUnfinished) {
+		return runtimeUnavailable(processingstore.ErrRenditionJobUnfinished)
 	}
 	return err
 }
@@ -187,9 +189,9 @@ func (service *Service) resolveMediaInputBinding(
 		return "", nil
 	}
 	if source.sourceID == "" {
-		return "", store.ErrNotFound
+		return "", corestore.ErrNotFound
 	}
-	var input store.SuppliedTranscriptInput
+	var input processingstore.SuppliedTranscriptInput
 	var err error
 	if source.sourceVersionID != "" {
 		input, err = service.catalog.SuppliedTranscriptForSourceVersion(
@@ -207,8 +209,8 @@ func (service *Service) resolveMediaInputBinding(
 // completeMediaAdmission binds the rendition job for a processing receipt
 // whose admission committed without one. Other receipts return unchanged.
 func (service *Service) completeMediaAdmission(
-	ctx context.Context, stored store.MediaPublicationReceipt,
-) (store.MediaPublicationReceipt, error) {
+	ctx context.Context, stored processingstore.MediaPublicationReceipt,
+) (processingstore.MediaPublicationReceipt, error) {
 	if stored.ProcessingProfile == "" || stored.JobID != "" || stored.OperationState != "queued" {
 		return stored, nil
 	}
@@ -217,12 +219,12 @@ func (service *Service) completeMediaAdmission(
 	source := mediaSourceBinding{sourceID: stored.SourceID, sourceVersionID: stored.SourceVersionID}
 	plan, err := service.Plan(ctx, selector)
 	if err != nil {
-		return store.MediaPublicationReceipt{}, errors.Join(err, service.failMediaProcessing(ctx, stored, err))
+		return processingstore.MediaPublicationReceipt{}, errors.Join(err, service.failMediaProcessing(ctx, stored, err))
 	}
 	job, err := service.EnqueueAuthorized(ctx, selector, source, plan.Fingerprint,
 		stored.ProcessingAuthorization, stored.SuppliedInputID)
 	if err != nil {
-		return store.MediaPublicationReceipt{}, errors.Join(err, service.failMediaProcessing(ctx, stored, err))
+		return processingstore.MediaPublicationReceipt{}, errors.Join(err, service.failMediaProcessing(ctx, stored, err))
 	}
 	return service.recordMediaProcessingJob(ctx, stored, job.ID)
 }
@@ -233,50 +235,49 @@ func (service *Service) completeMediaAdmission(
 // recorded once by the backfill, and a receipt without a job reports what
 // admission stored.
 func (service *Service) mediaOperationState(
-	ctx context.Context, stored store.MediaPublicationReceipt,
-) (store.MediaPublicationReceipt, error) {
+	ctx context.Context, stored processingstore.MediaPublicationReceipt,
+) (processingstore.MediaPublicationReceipt, error) {
 	if stored.ProcessingProfile == "" || stored.JobID == "" || stored.OperationState != "queued" {
 		return stored, nil
 	}
 	derived := stored
-	derived.OperationState, derived.CoverageState = store.MediaOperationFailed, "unavailable"
+	derived.OperationState, derived.CoverageState = processingstore.MediaOperationFailed, "unavailable"
 	status, err := service.Status(ctx, stored.JobID)
 	switch {
-	case errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, corestore.ErrNotFound):
 		// Purge and version delete remove waiters; in-flight work then fails.
 		return derived, nil
 	case err != nil:
-		return store.MediaPublicationReceipt{}, err
+		return processingstore.MediaPublicationReceipt{}, err
 	}
-	switch status.State {
-	case statusFailed, statusAbandoned, string(store.RenditionJobOperatorRequired):
-		// The backfill can reopen an abandoned or authorization-failed embedding
-		// job, so it records embedding outcomes.
-		if status.Phase == "embedding" {
-			derived.OperationState, derived.CoverageState = "running", "pending"
-		}
-		return derived, nil
-	case statusCompleted, statusPartial:
+	switch {
+	case status.State == statusCompleted || status.State == statusPartial || (service.meaningOff && status.Phase == phaseEmbedding):
 		// The backfill fails a receipt whose profile changed after admission.
 		profile, ok := service.profiles[stored.ProcessingProfile]
 		if !ok || profile.record.Fingerprint != stored.ProcessingProfileFingerprint {
 			return derived, nil
 		}
-		// Embedding profiles finish when the backfill records it, after it rebuilds the index.
-		if len(profile.portable.Embeddings) == 0 {
+		// While search is off, report the transcript without finishing the stored receipt.
+		if len(profile.portable.Embeddings) == 0 || service.meaningOff {
 			derived.OperationState, derived.CoverageState = "succeeded", "transcribed"
 			return derived, nil
 		}
 		derived.OperationState, derived.CoverageState = "running", "pending"
 		return derived, nil
+	case status.State == statusFailed || status.State == statusAbandoned || status.State == string(processingstore.RenditionJobOperatorRequired):
+		// Backfill records embedding outcomes because it can reopen abandoned or authorization-failed jobs.
+		if status.Phase == phaseEmbedding {
+			derived.OperationState, derived.CoverageState = "running", "pending"
+		}
+		return derived, nil
 	}
 	current, err := service.admittedByCurrentIncarnation(ctx, stored.JobID)
 	if err != nil {
-		return store.MediaPublicationReceipt{}, err
+		return processingstore.MediaPublicationReceipt{}, err
 	}
 	if current {
 		derived.OperationState, derived.CoverageState = "running", "pending"
-		if status.Phase == string(store.RenditionPhaseQueued) {
+		if status.Phase == string(processingstore.RenditionPhaseQueued) {
 			derived.OperationState = "queued"
 		}
 	}
@@ -301,13 +302,30 @@ func (service *Service) admittedByCurrentIncarnation(ctx context.Context, jobID 
 // MediaProcessingTargets lists this principal's queued processing receipts.
 func (service *Service) MediaProcessingTargets(
 	ctx context.Context, after string, limit int,
-) ([]store.MediaPublicationReceipt, error) {
-	return service.catalog.MediaProcessingContinuations(ctx, service.principal, after, limit)
+) ([]processingstore.MediaPublicationReceipt, error) {
+	for {
+		page, err := service.catalog.MediaProcessingContinuations(ctx, service.principal, after, limit)
+		if err != nil || !service.meaningOff || len(page) == 0 {
+			return page, err
+		}
+		after = page[len(page)-1].OperationID
+		// Leave transcribed recordings queued for Turn on, even across a full page.
+		page = slices.DeleteFunc(page, func(receipt processingstore.MediaPublicationReceipt) bool {
+			if receipt.JobID == "" || len(service.profiles[receipt.ProcessingProfile].portable.Embeddings) == 0 {
+				return false
+			}
+			state, err := service.mediaOperationState(ctx, receipt)
+			return err == nil && state.OperationState == "succeeded"
+		})
+		if len(page) != 0 {
+			return page, nil
+		}
+	}
 }
 
 // ContinueMediaProcessing finishes interrupted admission, runs the embeddings a
 // completed media rendition needs, and records the terminal outcome.
-func (service *Service) ContinueMediaProcessing(ctx context.Context, continuation store.MediaPublicationReceipt) error {
+func (service *Service) ContinueMediaProcessing(ctx context.Context, continuation processingstore.MediaPublicationReceipt) error {
 	profile, err := service.mediaProcessingProfile(continuation.ProcessingProfile)
 	if err != nil {
 		return service.failMediaProcessing(ctx, continuation, err)
@@ -341,7 +359,7 @@ func (service *Service) ContinueMediaProcessing(ctx context.Context, continuatio
 		return service.failMediaProcessing(ctx, continuation, err)
 	}
 	switch {
-	case status.State == "retry_wait" && status.FailureCode == string(store.EmbeddingFailureProviderUnavailable):
+	case status.State == "retry_wait" && status.FailureCode == string(processingstore.EmbeddingFailureProviderUnavailable):
 		if _, err := service.runEmbeddings(ctx, version, profile, continuation.ProcessingPrincipal,
 			continuation.ProcessingScope, continuation.ProcessingAuthorization.PriorAuthorization.GrantID,
 			nil, processingRunOptions{missingOnly: true}); err != nil {
@@ -351,8 +369,11 @@ func (service *Service) ContinueMediaProcessing(ctx context.Context, continuatio
 			return service.failMediaProcessing(ctx, continuation, err)
 		}
 		return errEmbeddingProviderWaiting
-	case status.State == statusCompleted || status.Phase == "embedding":
+	case status.State == statusCompleted || status.Phase == phaseEmbedding:
 		if len(profile.portable.Embeddings) != 0 {
+			if service.meaningOff {
+				return errEmbeddingProviderWaiting
+			}
 			if _, runErr := service.runEmbeddings(ctx, version, profile,
 				continuation.ProcessingPrincipal, continuation.ProcessingScope,
 				continuation.ProcessingAuthorization.PriorAuthorization.GrantID, nil, processingRunOptions{}); runErr != nil {
@@ -380,7 +401,7 @@ func (service *Service) ContinueMediaProcessing(ctx context.Context, continuatio
 			return updateErr
 		})
 	case status.State == statusFailed || status.State == statusAbandoned ||
-		status.State == string(store.RenditionJobOperatorRequired):
+		status.State == string(processingstore.RenditionJobOperatorRequired):
 		return service.failMediaProcessing(ctx, continuation, ErrRenditionFailed)
 	default:
 		current, err := service.admittedByCurrentIncarnation(ctx, continuation.JobID)
@@ -394,7 +415,7 @@ func (service *Service) ContinueMediaProcessing(ctx context.Context, continuatio
 	}
 }
 
-func sameMediaAuthorization(got, want store.ProviderOperationAuthorizationRequest) bool {
+func sameMediaAuthorization(got, want processingstore.ProviderOperationAuthorizationRequest) bool {
 	return got.Principal == want.Principal && got.Scope == want.Scope &&
 		got.ProfileFingerprint == want.ProfileFingerprint &&
 		got.DisclosureFingerprint == want.DisclosureFingerprint &&
@@ -403,10 +424,10 @@ func sameMediaAuthorization(got, want store.ProviderOperationAuthorizationReques
 }
 
 func (service *Service) recordMediaProcessingJob(
-	ctx context.Context, receipt store.MediaPublicationReceipt, jobID string,
-) (store.MediaPublicationReceipt, error) {
+	ctx context.Context, receipt processingstore.MediaPublicationReceipt, jobID string,
+) (processingstore.MediaPublicationReceipt, error) {
 	ctx = context.WithoutCancel(ctx)
-	var stored store.MediaPublicationReceipt
+	var stored processingstore.MediaPublicationReceipt
 	err := service.mediaMutation(ctx, func() error {
 		var err error
 		stored, err = service.catalog.SetMediaProcessingJob(ctx, receipt.OperationID, receipt.ProcessingPrincipal, jobID)
@@ -416,12 +437,12 @@ func (service *Service) recordMediaProcessingJob(
 }
 
 func (service *Service) mediaProcessingRetryable(err error) bool {
-	return service.catalog.RenditionJobErrorRetryable(err) || errors.Is(err, store.ErrRenditionJobUnfinished) ||
+	return service.catalog.RenditionJobErrorRetryable(err) || errors.Is(err, processingstore.ErrRenditionJobUnfinished) ||
 		errors.Is(err, ErrEmbeddingPersistence) || errors.Is(err, ErrEmbeddingAuthorizationHeld)
 }
 
 func (service *Service) failMediaProcessing(
-	ctx context.Context, continuation store.MediaPublicationReceipt, cause error,
+	ctx context.Context, continuation processingstore.MediaPublicationReceipt, cause error,
 ) error {
 	if err := ctx.Err(); err != nil {
 		return err

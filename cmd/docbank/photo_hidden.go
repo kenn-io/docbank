@@ -11,7 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 	"golang.org/x/term"
 )
 
@@ -56,7 +56,7 @@ func readNewPhotoPasscode(cmd *cobra.Command, input *bufio.Reader, prompt string
 
 func withPhotoHidden[T any](cmd *cobra.Command, connection *daemonconn.Connection, run func(string) (T, error)) (T, error) {
 	result, err := run("")
-	if !errors.Is(err, store.ErrHiddenLocked) {
+	if !errors.Is(err, photostore.ErrHiddenLocked) {
 		return result, err
 	}
 	passcode, err := readPhotoPasscode(cmd, bufio.NewReaderSize(cmd.InOrStdin(), 2048), "Passcode")
@@ -64,7 +64,7 @@ func withPhotoHidden[T any](cmd *cobra.Command, connection *daemonconn.Connectio
 		return result, err
 	}
 	if passcode == "" {
-		return result, fmt.Errorf("%w: no passcode supplied", store.ErrHiddenLocked)
+		return result, fmt.Errorf("%w: no passcode supplied", photostore.ErrHiddenLocked)
 	}
 	_, cookie, err := connection.PhotoHidden(cmd.Context(), "unlock", passcode, "")
 	if err != nil {

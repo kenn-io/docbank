@@ -1,3 +1,9 @@
+<script module lang="ts">
+  import { Drafts } from "@kenn-io/kit-ui";
+  // The page cannot keep the ZIP itself, so its typed details wait for the same file name.
+  const detailDrafts = new Drafts("docbank-load-file");
+</script>
+
 <script lang="ts">
   import UploadChannelNotice from "./UploadChannelNotice.svelte";
   import type { UploadConnectionState } from "./uploadReconnect.js";
@@ -54,21 +60,51 @@
     stage = $state(""),
     processed = $state(0),
     total = $state(0);
+  const nameAllowed = $derived(/^[A-Za-z0-9._-]*$/.test(name));
   let containerID = "",
     operationID = "";
   let sourceSealed = false;
   let preview = $state<PackagePreflight | null>(null),
     job = $state<PackageImportJob | null>(null);
-  let controller = new AbortController(),
-    poll: ReturnType<typeof setInterval> | undefined;
-  onDestroy(() => {
-    controller.abort();
-    if (poll) clearInterval(poll);
+  let controller = new AbortController();
+  onDestroy(() => controller.abort());
+  const runningID = $derived(
+    job && ["queued", "running"].includes(job.state) ? job.operation_id : "",
+  );
+  $effect(() => {
+    const id = runningID;
+    if (!id) return;
+    // Retired with the import it watches, so a late reply cannot replace a newer view.
+    const retired = new AbortController();
+    let waiting = false;
+    const timer = setInterval(async () => {
+      if (waiting) return;
+      waiting = true;
+      await refresh(id, retired.signal);
+      waiting = false;
+    }, 1000);
+    return () => {
+      retired.abort();
+      clearInterval(timer);
+    };
   });
   function fail(cause: unknown): void {
     if (cause instanceof DOMException && cause.name === "AbortError") return;
     error = cause instanceof Error ? cause.message : String(cause);
     if (cause instanceof APIError && cause.status === 401) onauthfailure(cause);
+  }
+  const details = () => JSON.stringify({ name, party });
+  function keepDetails(): void {
+    if (file) detailDrafts.set(file.name, details());
+  }
+  function restoreDetails(): void {
+    try {
+      const saved = JSON.parse((file && detailDrafts.get(file.name)) ?? "null");
+      if (typeof saved?.name === "string" && typeof saved.party === "string")
+        ({ name, party } = saved);
+    } catch {
+      // A damaged draft is ignored.
+    }
   }
   function choose(event: Event): void {
     file = (event.currentTarget as HTMLInputElement).files?.[0] ?? null;
@@ -77,6 +113,8 @@
         .replace(/\.zip$/i, "")
         .replace(/[^A-Za-z0-9._-]+/g, "-")
         .replace(/^-+|-+$/g, "") || "package";
+    party = "";
+    restoreDetails();
     preview = null;
     job = null;
     error = "";
@@ -127,6 +165,7 @@
     busy = true;
     error = "";
     if (!operationID) operationID = randomUUID();
+    const submitted = details();
     try {
       job = await startPackageImport(
         session,
@@ -141,28 +180,22 @@
         },
         controller.signal,
       );
+      // Another tab may have stored other details for this file.
+      if (file && detailDrafts.get(file.name) === submitted) detailDrafts.discard(file.name);
       preview = null;
-      poll = setInterval(() => void refresh(), 1000);
     } catch (cause) {
       fail(cause);
     } finally {
       busy = false;
     }
   }
-  async function refresh(): Promise<void> {
-    if (!operationID || controller.signal.aborted) return;
+  async function refresh(id: string, signal: AbortSignal): Promise<void> {
     try {
-      const previous = job?.state;
-      job = await readPackageImport(session, operationID, controller.signal);
-      if (!["queued", "running"].includes(job.state)) {
-        if (poll) clearInterval(poll);
-        poll = undefined;
-        if (
-          ["complete", "partial"].includes(job.state) &&
-          ["queued", "running"].includes(previous ?? "")
-        )
-          await oncomplete();
-      }
+      const latest = await readPackageImport(session, id, signal);
+      if (signal.aborted) return;
+      job = latest;
+      error = "";
+      if (["complete", "partial"].includes(latest.state)) await oncomplete();
     } catch (cause) {
       fail(cause);
     }
@@ -242,18 +275,19 @@
       {#if error}<p role="alert" class="tool-error">{error}</p>{/if}
       {#if !job}
         <div class="tool-actions">
-          {#if busy}<span class="tool-muted" role="status"
-              ><Spinner size={14} />
+          {#if busy}<span class="tool-muted" role="status">
+              <Spinner size={14} />
               {stage}{#if total}
-                · {formatBytes(processed)} of {formatBytes(total)}{/if}</span
-            >{/if}
+                · {formatBytes(processed)} of {formatBytes(total)}{/if}
+            </span>{/if}
           <Button
             tone="info"
             surface="solid"
             disabled={busy || !file || Boolean(disabledReason)}
             onclick={() => void previewPackage()}
-            >{preview ? "Refresh preview" : "Upload and preview"}</Button
           >
+            {preview ? "Refresh preview" : "Upload and preview"}
+          </Button>
         </div>
       {/if}
     </section>
@@ -263,9 +297,9 @@
       <section class="tool-section" aria-label="Package preview">
         <div class="tool-heading">
           <h3>Package preview</h3>
-          <Chip size="xs" tone={currentPreview.blocking ? "danger" : "success"}
-            >{currentPreview.blocking ? "Blocked" : "Ready"}</Chip
-          >
+          <Chip size="xs" tone={currentPreview.blocking ? "danger" : "success"}>
+            {currentPreview.blocking ? "Blocked" : "Ready"}
+          </Chip>
         </div>
         <dl class="tool-stats">
           <div>
@@ -294,11 +328,21 @@
           <div class="tool-grid">
             <div class="tool-field tool-span-3">
               <label for="loadfile-name">Package name</label>
-              <TextInput id="loadfile-name" bind:value={name} block />
+              <TextInput
+                id="loadfile-name"
+                bind:value={name}
+                oninput={keepDetails}
+                invalid={!nameAllowed}
+                ariaDescribedby="loadfile-name-hint"
+                block
+              />
+              <small id="loadfile-name-hint" class={nameAllowed ? "tool-muted" : "tool-error"}>
+                Use only A–Z, a–z, 0–9, period, underscore, or hyphen. No spaces.
+              </small>
             </div>
             <div class="tool-field tool-span-3">
               <label for="loadfile-party">Sending party</label>
-              <TextInput id="loadfile-party" bind:value={party} block />
+              <TextInput id="loadfile-party" bind:value={party} oninput={keepDetails} block />
             </div>
             <div class="checks tool-span-all">
               <Checkbox
@@ -320,18 +364,23 @@
               Use at most 128 characters for the name and 64 for the sending party.
             </p>{/if}
           <div class="tool-actions">
-            {#if busy}<span class="tool-muted" role="status"><Spinner size={14} /> {stage}</span
-              >{/if}
+            {#if busy}<span class="tool-muted" role="status">
+                <Spinner size={14} />
+                {stage}
+              </span>{/if}
             <Button
               tone="info"
               surface="solid"
               disabled={busy ||
                 currentPreview.blocking ||
                 !name ||
+                !nameAllowed ||
                 name.length > 128 ||
                 party.length > 64}
-              onclick={() => void start()}>Import package</Button
+              onclick={() => void start()}
             >
+              Import package
+            </Button>
           </div>
         {/if}
       </section>
@@ -346,8 +395,10 @@
               ? "success"
               : currentJob.state === "failed"
                 ? "danger"
-                : "info"}>{currentJob.state}</Chip
+                : "info"}
           >
+            {currentJob.state}
+          </Chip>
         </div>
         <dl class="tool-stats">
           <div>

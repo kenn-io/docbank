@@ -14,7 +14,7 @@ import (
 
 type LocalTextStatus struct {
 	State    string `json:"state,omitempty" enum:"on,off,awaiting_restart,starting,failed,unreadable"`
-	Reason   string `json:"reason,omitempty" enum:",consent_withdrawn"`
+	Reason   string `json:"reason,omitempty" enum:",consent_withdrawn,turned_off"`
 	Active   bool   `json:"active"`
 	Provider string `json:"provider" enum:",local,ollama,configured"`
 	// Server is the host and path of the embedding server a configured provider uses.
@@ -24,6 +24,14 @@ type LocalTextStatus struct {
 	// Rebuilding reports an unfinished built-in index, so searches use keywords.
 	Rebuilding bool   `json:"rebuilding,omitempty"`
 	PhotoSetup string `json:"photo_setup,omitempty" enum:",models_starting,models_downloading,provider_unavailable"`
+}
+
+type LocalTextEnabledRequest struct {
+	Enabled bool `json:"enabled"`
+}
+
+type LocalTextEnabledResult struct {
+	RestartRequired bool `json:"restart_required"`
 }
 
 type LocalTextPlanRequest struct {
@@ -66,28 +74,17 @@ type LocalTextPlan struct {
 	Target   *processing.LocalTextTarget       `json:"target,omitempty"`
 }
 
+// LocalTextResult is the approved plan and the files setup could not convert.
+type LocalTextResult struct {
+	LocalTextPlan
+
+	Skipped []processing.LocalTextSkipped `json:"skipped,omitempty"`
+}
+
 func fromLocalTextPlan(p processing.LocalTextPlan) LocalTextPlan {
 	return LocalTextPlan{Fingerprint: p.Fingerprint, VaultUID: p.VaultUID, Profile: p.Profile, Server: p.Server,
 		ProfileFingerprint: p.ProfileFingerprint, Models: p.Models, VectorEffect: p.VectorEffect,
 		Retained: p.Retained, Target: p.Target, Profiles: p.Profiles, RetainedClasses: p.RetainedClasses, Scope: p.Scope, Managed: p.Managed, Flow: fromProcessingPlan(processing.Plan{Flow: p.Flow}).Flow}
-}
-
-// localTextPlanWithSize reports the download size the status read shows, so the
-// plan a user consents to carries the size they saw.
-func localTextPlanWithSize(ctx context.Context, d Deps, target processing.LocalTextTarget) (LocalTextPlan, error) {
-	plan, err := d.LocalText.PlanTarget(ctx, target)
-	if err != nil {
-		return LocalTextPlan{}, err
-	}
-	body := fromLocalTextPlan(plan)
-	if d.LocalTextStatus != nil {
-		status, err := d.LocalTextStatus(ctx)
-		if err != nil {
-			return LocalTextPlan{}, err
-		}
-		body.DownloadBytes = &status.DownloadBytes
-	}
-	return body, nil
 }
 
 func localTextTarget(ctx context.Context, server, endpoint, model string, dimensions int, keyFile string) (processing.LocalTextTarget, error) {
@@ -123,6 +120,19 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 			}
 			return &statusOutput{Body: status}, nil
 		})
+	type enabledInput struct{ Body LocalTextEnabledRequest }
+	type enabledOutput struct{ Body LocalTextEnabledResult }
+	huma.Register(api, huma.Operation{OperationID: "setLocalTextEnabled", Method: http.MethodPost,
+		Path: "/api/v1/processing/local/enabled", Summary: "Turn search by meaning on or off at the next restart, keeping its provider and index"},
+		func(_ context.Context, input *enabledInput) (*enabledOutput, error) {
+			if d.LocalText == nil || d.LocalText.Switch == nil {
+				return nil, processingUnavailable()
+			}
+			if err := d.LocalText.SetEnabled(input.Body.Enabled); err != nil {
+				return nil, NewError(http.StatusInternalServerError, "processing_failed", "Docbank couldn't read or save local-text.json, which it keeps beside config.toml.")
+			}
+			return &enabledOutput{Body: LocalTextEnabledResult{RestartRequired: true}}, nil
+		})
 	type planInput struct{ Body LocalTextPlanRequest }
 	type output struct{ Body LocalTextPlan }
 	huma.Register(api, huma.Operation{OperationID: "planLocalText", Method: http.MethodPost,
@@ -138,11 +148,20 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 			if err != nil {
 				return nil, err
 			}
-			plan, err := localTextPlanWithSize(ctx, d, target)
+			plan, err := d.LocalText.PlanTarget(ctx, target)
 			if err != nil {
 				return nil, fromProcessingError(err)
 			}
-			return &output{Body: plan}, nil
+			body := fromLocalTextPlan(plan)
+			// A kept index can need another model than the one the status read sizes.
+			if plan.Target == nil && d.TextDownloadBytes != nil {
+				bytes, err := d.TextDownloadBytes(ctx, plan.Models...)
+				if err != nil {
+					return nil, fromProcessingError(err)
+				}
+				body.DownloadBytes = &bytes
+			}
+			return &output{Body: body}, nil
 		})
 	type lanesOutput struct {
 		Body struct {
@@ -170,9 +189,10 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 			return out, nil
 		})
 	type applyInput struct{ Body LocalTextApplyRequest }
+	type applyOutput struct{ Body LocalTextResult }
 	huma.Register(api, huma.Operation{OperationID: "applyLocalText", Method: http.MethodPost,
 		Path: "/api/v1/processing/local/setup", Summary: "Approve vault-wide and ongoing text indexing"},
-		func(ctx context.Context, input *applyInput) (*output, error) {
+		func(ctx context.Context, input *applyInput) (*applyOutput, error) {
 			if browserSessionRequest(ctx) && input.Body.EmbeddingServer != "" {
 				return nil, NewError(http.StatusForbidden, "web_session_read_only", "Browser sessions cannot select an embedding server.")
 			}
@@ -190,6 +210,6 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 			if err != nil {
 				return nil, fromProcessingError(err)
 			}
-			return &output{Body: fromLocalTextPlan(plan)}, nil
+			return &applyOutput{Body: LocalTextResult{LocalTextPlan: fromLocalTextPlan(plan), Skipped: plan.Skipped}}, nil
 		})
 }

@@ -14,6 +14,9 @@ import (
 // DateRuleV1 identifies the deterministic v1 date-selection policy.
 const DateRuleV1 = "report-date/v1"
 
+// roleStarted marks the one event start that dates a calendar file.
+const roleStarted = "started"
+
 var numericDatePattern = regexp.MustCompile(`^([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})$`)
 
 var (
@@ -189,6 +192,9 @@ func automaticDateTier(kind string, candidate DateCandidate) int {
 				return 0
 			}
 		default:
+			if kind == "calendar" && candidate.Role == roleStarted {
+				return 0
+			}
 			if candidate.Role == "authored" {
 				return 5
 			}

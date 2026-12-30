@@ -7,8 +7,7 @@ import (
 	"strconv"
 
 	"github.com/danielgtaylor/huma/v2"
-
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 type provenancePageOutput struct{ Body ProvenancePage }
@@ -62,7 +61,7 @@ func registerProvenanceRoutes(api huma.API, d Deps, g *gate) {
 		}
 		var result *provenanceAppendOutput
 		err = g.mutate(ctx, func() error {
-			appended, appendErr := d.Store.AppendNodeProvenance(ctx, store.ProvenanceAppendInput{
+			appended, appendErr := d.Store.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{
 				NodeID: in.ID, IfRevision: revision, SourceKind: in.Body.SourceKind,
 				SourceDescription: in.Body.SourceDescription, OriginalPath: in.Body.OriginalPath,
 				OriginalMTime: in.Body.OriginalMTime, Supersedes: in.Body.Supersedes,

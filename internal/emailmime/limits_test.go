@@ -184,3 +184,12 @@ func TestDiagnosticsStopBeforeAppendPastLimit(t *testing.T) {
 func bufioReader(value string) *bufio.Reader {
 	return bufio.NewReaderSize(strings.NewReader(value), multipartPeekBufferSize)
 }
+
+func TestUnusedBoundaryAtDepthLimit(t *testing.T) {
+	depth := Recipe().Limits.Depth
+	raw := strings.Repeat("Content-Type: message/rfc822\r\n\r\n", depth-1) + "Content-Type: multipart/mixed; boundary=b\r\n\r\nbody"
+	inventory := decodeFixture(t, raw).Evidence.Inventory
+	require.NotNil(t, inventory.Termination)
+	require.Equal(t, document.EmailDiagnosticBoundaryUnclosed, inventory.Termination.Code)
+	require.Equal(t, &inventory.Parts[depth-1].Path, inventory.Termination.Path)
+}

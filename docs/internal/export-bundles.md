@@ -11,7 +11,7 @@ results. This page explains implementation boundaries and their rationale.
 | Component | Responsibility |
 | --- | --- |
 | `document/bundle` | Wire types, limits, archive structure, and independent verification |
-| `internal/store/export_*` | Frozen sources and plans, admission, ownership, replay, and retention |
+| `internal/productionstore/export_*` | Frozen sources and plans, admission, ownership, replay, and retention |
 | `internal/exporter` | Worker claims, private archives, leases, cleanup, and explicit release |
 | `internal/api/routes_exports.go` | Authenticated operations and domain-error mapping |
 | `internal/daemonconn` | Job-bound ticket download and archive verification |

@@ -6,20 +6,21 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
 
 type SimilarBackend interface {
-	AcquireSimilarSearchAuthority(ctx context.Context, profile, binding, owner string, at time.Time, duration time.Duration, scope store.SearchOptions, source store.SimilarSource) (store.SimilarSearchAuthority, error)
-	ResolveSimilarCandidates(ctx context.Context, profile, binding string, kind document.EmbeddingInputKind, space, manifest string, neighbors []vectorindex.Neighbor, limit int, scope store.SearchOptions, source store.SimilarSource) (store.SimilarSearchResolution, error)
+	AcquireSimilarSearchAuthority(ctx context.Context, profile, binding, owner string, at time.Time, duration time.Duration, scope querystore.SearchOptions, source querystore.SimilarSource) (querystore.SimilarSearchAuthority, error)
+	ResolveSimilarCandidates(ctx context.Context, profile, binding string, kind document.EmbeddingInputKind, space, manifest string, neighbors []vectorindex.Neighbor, limit int, scope querystore.SearchOptions, source querystore.SimilarSource) (querystore.SimilarSearchResolution, error)
 	ReleaseVectorIndexGeneration(ctx context.Context, leaseID string, token int64, at time.Time) error
 }
 
 type SimilarQuery struct {
 	Source                                  DocumentIdentity
 	Limit                                   int
-	Scope                                   store.SearchOptions
+	Scope                                   querystore.SearchOptions
 	ProcessingProfileFingerprint, BindingID string
 }
 
@@ -56,11 +57,11 @@ func (searcher *Searcher) Similar(ctx context.Context, query SimilarQuery) (_ Si
 	if query.Limit < 1 || query.Limit > MaxCandidateLimit {
 		return SimilarReport{}, errors.New("similar search limit is invalid")
 	}
-	source := store.SimilarSource{NodeID: query.Source.NodeID, ContentVersionID: query.Source.ContentVersionID}
+	source := querystore.SimilarSource{NodeID: query.Source.NodeID, ContentVersionID: query.Source.ContentVersionID}
 	report := SimilarReport{Source: query.Source, BindingID: query.BindingID, Coverage: Coverage{State: CoverageUnknown}, Results: []SimilarResult{}}
 	authority, err := backend.AcquireSimilarSearchAuthority(ctx, query.ProcessingProfileFingerprint, query.BindingID,
 		searcher.owner, searcher.clock().UTC(), searcher.leaseDuration, query.Scope, source)
-	if errors.Is(err, store.ErrSimilarSourceUnavailable) {
+	if errors.Is(err, querystore.ErrSimilarSourceUnavailable) {
 		report.MissingCoverage = &MissingCoverage{Kind: "embedding", BindingID: query.BindingID,
 			ProfileFingerprint: query.ProcessingProfileFingerprint, ContentVersionID: source.ContentVersionID}
 		return report, nil
@@ -108,7 +109,7 @@ func (searcher *Searcher) Similar(ctx context.Context, query SimilarQuery) (_ Si
 		return SimilarReport{}, err
 	}
 	if resolution.SourceManifestChecksum != stored.SourceManifestChecksum {
-		return SimilarReport{}, store.ErrVectorIndexSourceStale
+		return SimilarReport{}, processingstore.ErrVectorIndexSourceStale
 	}
 	report.Coverage = Coverage{BindingRequired: authority.BindingRequired, ScopedDocuments: resolution.ScopedDocuments, CompleteDocuments: resolution.CompleteDocuments, State: CoverageComplete}
 	if resolution.ScopedDocuments != resolution.CompleteDocuments {

@@ -15,16 +15,17 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
-
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/daemonservertest"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func TestPhotosCLIEnrollsAddedImage(t *testing.T) {
 	_ = setupVaultHome(t)
 	source := writeSourceFile(t, "synthetic-image.jpeg", string(mediatest.JPEG(2, 2, color.White)))
 	mustCLI(t, "add", source, "--dest", "/inbox")
-	c := daemonClient(t)
-	node := resolveNode(t, c, "/inbox/synthetic-image.jpeg")
+	c := daemonservertest.Client(t)
+	node := daemonservertest.ResolveNode(t, c, "/inbox/synthetic-image.jpeg")
 	assetFromNode, err := c.PhotoAssetForNode(t.Context(), node.ID)
 	require.NoError(t, err)
 	for _, selector := range []string{assetFromNode.ID, "id:" + strconv.FormatInt(node.ID, 10), "/inbox/synthetic-image.jpeg"} {
@@ -49,8 +50,8 @@ func TestPhotosCLIWorkflow(t *testing.T) {
 	_ = setupVaultHome(t)
 	source := writeSourceFile(t, "workflow-image.jpeg", string(mediatest.JPEG(2, 2, color.White)))
 	mustCLI(t, "add", source, "--dest", "/inbox")
-	c := daemonClient(t)
-	node := resolveNode(t, c, "/inbox/workflow-image.jpeg")
+	c := daemonservertest.Client(t)
+	node := daemonservertest.ResolveNode(t, c, "/inbox/workflow-image.jpeg")
 	asset, err := c.PhotoAssetForNode(t.Context(), node.ID)
 	require.NoError(t, err)
 
@@ -67,7 +68,7 @@ func TestPhotosCLIWorkflow(t *testing.T) {
 	excluded := cliJSON[api.PhotoAsset](t, "photos", "assets", "exclude", asset.ID, "--revision", strconv.FormatInt(asset.Revision, 10))
 	assert.NotNil(t, excluded.ExcludedAt)
 	_, err = runCLI(t, "photos", "assets", "exclude", asset.ID, "--excluded=false", "--revision", strconv.FormatInt(asset.Revision, 10))
-	require.ErrorIs(t, err, store.ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	assert.Equal(t, exitStale, commandExitCode(err, true))
 	promoted := cliJSON[api.PhotoAsset](t, "photos", "assets", "promote", "/inbox/workflow-image.jpeg")
 	assert.Equal(t, asset.ID, promoted.ID)
@@ -75,7 +76,7 @@ func TestPhotosCLIWorkflow(t *testing.T) {
 }
 
 func TestWithPhotoRevisionRetriesOnceOnlyWhenInferred(t *testing.T) {
-	stale := fmt.Errorf("asset moved on: %w", store.ErrStaleRevision)
+	stale := fmt.Errorf("asset moved on: %w", corestore.ErrStaleRevision)
 	run := func(args []string, failures int) (reads int, writes []int64, err error) {
 		cmd := &cobra.Command{RunE: func(cmd *cobra.Command, _ []string) error {
 			current := func() (*int64, error) {
@@ -104,12 +105,12 @@ func TestWithPhotoRevisionRetriesOnceOnlyWhenInferred(t *testing.T) {
 	assert.Equal(t, []int64{11, 12}, writes)
 
 	reads, writes, err = run(nil, 2)
-	require.ErrorIs(t, err, store.ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	assert.Equal(t, 2, reads)
 	assert.Equal(t, []int64{11, 12}, writes)
 
 	reads, writes, err = run([]string{"--revision", "7"}, 1)
-	require.ErrorIs(t, err, store.ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	assert.Zero(t, reads)
 	assert.Equal(t, []int64{7}, writes)
 }
@@ -147,16 +148,16 @@ func TestPhotoImportAmbiguitiesReachJobsShow(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(source, name), []byte(body), 0o600))
 	}
 	accepted := cliJSON[api.StorageOperation](t, "photos", "import", source, "/photos", "--json")
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	completed := cliJSON[api.StorageOperation](t, "jobs", "show", accepted.ID, "--json")
 	require.Equal(t, "completed", completed.State)
 	receiptJSON, err := json.Marshal(completed.Receipt)
 	require.NoError(t, err)
-	var receipt store.PhotoImportReceipt
+	var receipt photostore.PhotoImportReceipt
 	require.NoError(t, json.Unmarshal(receiptJSON, &receipt))
 	assert.Equal(t, int64(1), receipt.Ambiguous)
 	require.Len(t, receipt.Ambiguities, 1)
-	assert.Equal(t, store.PhotoImportMultipleRAW, receipt.Ambiguities[0].Reason)
+	assert.Equal(t, photostore.PhotoImportMultipleRAW, receipt.Ambiguities[0].Reason)
 	assert.Len(t, receipt.Ambiguities[0].Files, 3)
 }
 
@@ -213,7 +214,7 @@ func TestPhotosCLIHiddenUnlockLifetime(t *testing.T) {
 func TestBackupScheduleCLIOverrides(t *testing.T) {
 	setupSettingsHome(t)
 	mustCLI(t, "photos", "settings", "set", "image")
-	client := daemonClient(t)
+	client := daemonservertest.Client(t)
 	for _, step := range []struct {
 		args              []string
 		interval          *int64

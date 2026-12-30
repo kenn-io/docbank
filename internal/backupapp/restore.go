@@ -17,7 +17,9 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -88,7 +90,7 @@ func newPackedRestoreTarget() *packedRestoreTarget {
 func Restore(
 	ctx context.Context, repo *backup.Repo, version string, opts backup.RestoreOptions,
 ) (*backup.RestoreResult, error) {
-	return RestoreWithDriver(ctx, repo, version, store.DefaultSQLiteDriver(), opts)
+	return RestoreWithDriver(ctx, repo, version, corestore.DefaultSQLiteDriver(), opts)
 }
 
 // RestoreWithDriver restores through one SQLite adapter for metadata import,
@@ -116,7 +118,8 @@ func RestoreWithPlacement(
 	opts backup.RestoreOptions,
 	placement RestorePlacementOptions,
 ) (*backup.RestoreResult, error) {
-	return restoreWithPlacement(ctx, repo, version, driver, opts, placement, nil)
+	result, err := restoreWithPlacement(ctx, repo, version, driver, opts, placement, nil)
+	return result, blob.ExplainDriveFormat(err)
 }
 
 func restoreWithPlacement(
@@ -258,7 +261,7 @@ func restoreWithPlacement(
 		}
 	} else if primaryHandoff != nil {
 		if err := primaryHandoff.Commit(context.WithoutCancel(ctx), func(replaced bool) error {
-			return store.FinishRestoreLaneControls(opts.TargetDir, replaced)
+			return processingstore.FinishRestoreLaneControls(opts.TargetDir, replaced)
 		}); err != nil {
 			restoreErr = fmt.Errorf("backupapp: completing primary restore handoff: %w", err)
 		}
@@ -326,7 +329,7 @@ func verifyRestoredRenditionHeads(
 	return rebuildRestoredProjections(ctx, metadata, physical)
 }
 
-func rebuildRestoredProjections(ctx context.Context, metadata *store.Store, physical store.RenditionBlobReader) error {
+func rebuildRestoredProjections(ctx context.Context, metadata *store.Store, physical processingstore.RenditionBlobReader) error {
 	if err := processing.RebuildDocumentEvents(ctx, metadata); err != nil {
 		return fmt.Errorf("backupapp: rebuilding restored timeline index: %w", err)
 	}
@@ -342,12 +345,12 @@ func rebuildRestoredProjections(ctx context.Context, metadata *store.Store, phys
 	return nil
 }
 
-func rebuildRestoredVectorIndexes(ctx context.Context, metadata *store.Store, reader store.RenditionBlobReader) (processing.IndexRestoreReport, error) {
+func rebuildRestoredVectorIndexes(ctx context.Context, metadata *store.Store, reader processingstore.RenditionBlobReader) (processing.IndexRestoreReport, error) {
 	worker, err := processing.NewIndexWorker(processing.IndexWorkerConfig{
 		// The unpublished restore target is exclusively owned by this operation.
 		Mutate:  func(_ context.Context, fn func() error) error { return fn() },
 		Catalog: metadata, Owner: "restore-vector-index-worker",
-		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+		ReadVectorSet: func(ctx context.Context, member processingstore.VectorIndexMember) ([]byte, error) {
 			return metadata.ReadVectorIndexVectorSet(ctx, reader, member)
 		},
 		BuildLease: 30 * time.Minute, ReaderLease: 5 * time.Minute, IdleDelay: time.Second,
@@ -385,7 +388,7 @@ func RecoverInterruptedPrimaryHandoff(
 	}
 	if err := blob.RecoverPrimaryRestoreHandoff(
 		ctx, blobsDir, published, &databaseDigest, func(replaced bool) error {
-			return store.FinishRestoreLaneControls(target, replaced)
+			return processingstore.FinishRestoreLaneControls(target, replaced)
 		},
 	); err != nil {
 		return errors.Join(

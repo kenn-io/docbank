@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/hostedvault"
 )
 
@@ -277,7 +278,10 @@ func parseHostedBrowserGet(
 		if !isCanonicalPositiveInt64(sub[1]) {
 			return hostedBrowserRoute{}, false
 		}
-		query, ok := parseBoundedPageQuery(rawQuery, 5000)
+		query, ok := parseBoundedPageQuery(rawQuery, 5000, map[string][]string{
+			"sort":      {corestore.ChildSortName, corestore.ChildSortType, corestore.ChildSortSize, corestore.ChildSortModified},
+			"direction": {"asc", "desc"},
+		})
 		if !ok {
 			return hostedBrowserRoute{}, false
 		}
@@ -290,7 +294,7 @@ func parseHostedBrowserGet(
 		if !isCanonicalPositiveInt64(sub[1]) {
 			return hostedBrowserRoute{}, false
 		}
-		query, ok := parseBoundedPageQuery(rawQuery, 1000)
+		query, ok := parseBoundedPageQuery(rawQuery, 1000, nil)
 		if !ok {
 			return hostedBrowserRoute{}, false
 		}
@@ -331,7 +335,9 @@ func parseHostedBrowserGet(
 	return hostedBrowserRoute{}, false
 }
 
-func parseBoundedPageQuery(rawQuery string, maxLimit int) (string, bool) {
+// parseBoundedPageQuery accepts limit, offset, and each parameter named in
+// choices with one of its listed values.
+func parseBoundedPageQuery(rawQuery string, maxLimit int, choices map[string][]string) (string, bool) {
 	if rawQuery == "" {
 		return "", true
 	}
@@ -358,7 +364,10 @@ func parseBoundedPageQuery(rawQuery string, maxLimit int) (string, bool) {
 			}
 			clean.Set("offset", strconv.Itoa(offset))
 		default:
-			return "", false
+			if !slices.Contains(choices[key], entries[0]) {
+				return "", false
+			}
+			clean.Set(key, entries[0])
 		}
 	}
 	return clean.Encode(), true
@@ -704,7 +713,7 @@ func writeHostedRefusal(w http.ResponseWriter, refused *hostedvault.RefusalError
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(refused.Status)
-	_ = json.MarshalWrite(w, hostedProblem{
+	_ = json.MarshalWrite(w, hostedProblem{ //nolint:errchkjson // the status is already sent, so a failed body write has nowhere to go
 		Title:         http.StatusText(refused.Status),
 		Status:        refused.Status,
 		Code:          refused.Code,
@@ -738,5 +747,5 @@ func writeHostedJSON(w http.ResponseWriter, etag string, v any) {
 		w.Header().Set("ETag", etag)
 	}
 	w.WriteHeader(http.StatusOK)
-	_ = json.MarshalWrite(w, v)
+	_ = json.MarshalWrite(w, v) //nolint:errchkjson // the status is already sent, so a failed body write has nowhere to go
 }

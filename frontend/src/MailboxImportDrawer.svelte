@@ -55,6 +55,7 @@
     dialect = $state("mboxrd"),
     busy = $state(false),
     error = $state(""),
+    refreshError = $state(""),
     stage = $state("");
   let processed = $state(0),
     total = $state(0),
@@ -91,9 +92,12 @@
     controller?.abort();
     lifecycle.abort();
   });
-  function fail(cause: unknown): void {
+  // A failed status read is cleared by the next good one; errors from actions stay.
+  function fail(cause: unknown, fromRefresh = false): void {
     if (cause instanceof DOMException && cause.name === "AbortError") return;
-    error = cause instanceof Error ? cause.message : String(cause);
+    const message = cause instanceof Error ? cause.message : String(cause);
+    if (fromRefresh) refreshError = message;
+    else error = message;
     if (cause instanceof APIError && cause.status === 401) onauthfailure(cause);
   }
   async function refreshJobs(): Promise<void> {
@@ -121,8 +125,9 @@
         if (["running", "queued"].includes(previous) && !["running", "queued"].includes(job.state))
           await oncomplete();
       } else if (!file && prior.length) job = prior[0];
+      refreshError = "";
     } catch (cause) {
-      fail(cause);
+      fail(cause, true);
     } finally {
       refreshing = false;
     }
@@ -169,6 +174,7 @@
     jobID = "";
     job = null;
     error = "";
+    refreshError = "";
   }
   async function upload(): Promise<void> {
     if (!file || busy || disabledReason) return;
@@ -361,23 +367,26 @@
           />
         </div>
       </div>
-      {#if error}<p role="alert" class="tool-error">{shownError}</p>{/if}
+      {#if error || refreshError}<p role="alert" class="tool-error">
+          {shownError || refreshError}
+        </p>{/if}
       {#if busy}
         <progress aria-label="Mailbox source upload" value={processed} max={total || 1}></progress>
       {/if}
       {#if !job && !(preview && container)}
         <div class="tool-actions">
-          {#if busy}<span class="tool-muted" aria-live="polite"
-              ><Spinner size={14} />
-              {stage} · {formatBytes(processed)} of {formatBytes(total)}</span
-            ><Button onclick={() => void cancel()}>Cancel upload</Button>{/if}
+          {#if busy}<span class="tool-muted" aria-live="polite">
+              <Spinner size={14} />
+              {stage} · {formatBytes(processed)} of {formatBytes(total)}
+            </span><Button onclick={() => void cancel()}>Cancel upload</Button>{/if}
           <Button
             tone="info"
             surface="solid"
             disabled={busy || !file || Boolean(disabledReason)}
             onclick={() => void upload()}
-            >{container ? "Refresh preview" : "Upload and preview"}</Button
           >
+            {container ? "Refresh preview" : "Upload and preview"}
+          </Button>
         </div>
       {/if}
     </section>
@@ -385,21 +394,21 @@
       <section class="tool-section" aria-label="Import preview">
         <div class="tool-heading">
           <h3>Source verified</h3>
-          <span class="tool-muted"
-            >{preview.entry_count}
-            {preview.entry_count === 1 ? "mailbox file" : "mailbox files"} · {preview.dialect}</span
-          >
+          <span class="tool-muted">
+            {preview.entry_count}
+            {preview.entry_count === 1 ? "mailbox file" : "mailbox files"} · {preview.dialect}
+          </span>
         </div>
         {#if preview.samples.some((sample) => sample.rejection)}<p class="tool-error">
             Some messages exceed the import limits and will be reported as rejected.
           </p>{/if}
         <div class="tool-actions">
-          <Button disabled={busy || Boolean(disabledReason)} onclick={() => void upload()}
-            >Refresh preview</Button
-          >
-          <Button tone="info" surface="solid" disabled={busy} onclick={() => void start()}
-            >Import messages</Button
-          >
+          <Button disabled={busy || Boolean(disabledReason)} onclick={() => void upload()}>
+            Refresh preview
+          </Button>
+          <Button tone="info" surface="solid" disabled={busy} onclick={() => void start()}>
+            Import messages
+          </Button>
         </div>
       </section>
     {/if}
@@ -410,8 +419,9 @@
           <Chip
             size="xs"
             tone={job.state === "complete" ? "success" : job.state === "failed" ? "danger" : "info"}
-            >{job.state}</Chip
           >
+            {job.state}
+          </Chip>
         </div>
         <dl class="tool-stats" aria-live="polite">
           <div>
@@ -435,23 +445,28 @@
         {#if job.reason}<p>{job.reason}</p>{/if}
         <p class="tool-muted">Import {job.id}</p>
         <div class="tool-actions">
-          {#if ["queued", "running"].includes(job.state)}<Button onclick={() => void cancel()}
-              >Cancel import</Button
-            >{/if}
+          {#if ["queued", "running"].includes(job.state)}<Button onclick={() => void cancel()}>
+              Cancel import
+            </Button>{/if}
           {#if job.state === "complete" && job.imported > 0 && onexport}<Button
               onclick={() => onexport?.(job!.collection_id, job!.imported)}
-              >Export these messages</Button
-            >{/if}
+            >
+              Export these messages
+            </Button>{/if}
           {#if job.state === "partial" && !job.scanned_tail}<Button
               tone="info"
               surface="solid"
-              onclick={() => void resume(true)}>Continue import</Button
-            >{/if}
+              onclick={() => void resume(true)}
+            >
+              Continue import
+            </Button>{/if}
           {#if ["failed", "canceled"].includes(job.state) && !job.scanned_tail}<Button
               tone="info"
               surface="solid"
-              onclick={() => void resume(false)}>Resume import</Button
-            >{/if}
+              onclick={() => void resume(false)}
+            >
+              Resume import
+            </Button>{/if}
         </div>
       </section>
     {/if}
@@ -474,8 +489,10 @@
                   size="sm"
                   ariaLabel={`Discard upload ${source}, ${size}, started ${formatDate(item.created_at)}`}
                   disabled={Boolean(disabledReason)}
-                  onclick={() => void discard(item)}>Discard</Button
+                  onclick={() => void discard(item)}
                 >
+                  Discard
+                </Button>
               </div>
             </li>
           {/each}
@@ -496,8 +513,10 @@
                   disabled={job?.id === item.id}
                   onclick={() => {
                     job = item;
-                  }}>Show</Button
+                  }}
                 >
+                  Show
+                </Button>
               </div>
             </li>
           {/each}

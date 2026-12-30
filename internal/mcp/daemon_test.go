@@ -21,8 +21,10 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestDaemonLeaseEnsuresInitialClientOnce(t *testing.T) {
@@ -573,7 +575,7 @@ func TestDaemonReadNeverRetriesAfterResponse(t *testing.T) {
 				facts, ok := daemonProblemFacts(err)
 				assert.True(t, ok)
 				assert.Equal(t, "not_found", facts.Code)
-				assert.ErrorIs(t, err, store.ErrNotFound)
+				assert.ErrorIs(t, err, corestore.ErrNotFound)
 			},
 		},
 		{
@@ -634,15 +636,15 @@ func TestDaemonBoundaryCopiesSafeProblemFactsWithoutRawCause(t *testing.T) {
 		mapped       error
 		wantObserved int
 	}{
-		{name: "mapped domain error", code: "not_found", mapped: store.ErrNotFound},
-		{name: "local invalid search scope", localCause: fmt.Errorf("synthetic-secret /private/vault private-document: %w", store.ErrInvalidSearchScope),
-			code: "validation", mapped: store.ErrInvalidSearchScope},
-		{name: "local stale version", localCause: fmt.Errorf("synthetic-secret /private/vault private-document: %w", store.ErrProcessingSourceFenceStaleVersion),
-			code: "stale_version", mapped: store.ErrProcessingSourceFenceStaleVersion},
+		{name: "mapped domain error", code: "not_found", mapped: corestore.ErrNotFound},
+		{name: "local invalid search scope", localCause: fmt.Errorf("synthetic-secret /private/vault private-document: %w", querystore.ErrInvalidSearchScope),
+			code: "validation", mapped: querystore.ErrInvalidSearchScope},
+		{name: "local stale version", localCause: fmt.Errorf("synthetic-secret /private/vault private-document: %w", processingstore.ErrProcessingSourceFenceStaleVersion),
+			code: "stale_version", mapped: processingstore.ErrProcessingSourceFenceStaleVersion},
 		{name: "local stale original", localCause: fmt.Errorf("synthetic-secret /private/vault private-document: %w", errOriginalSelectionStale),
 			code: "download_selection_stale"},
 		{name: "local original on another node", localCause: fmt.Errorf("synthetic-secret /private/vault private-document: %w", errOriginalVersionNotFound),
-			code: "not_found", mapped: store.ErrNotFound},
+			code: "not_found", mapped: corestore.ErrNotFound},
 		{name: "unknown problem", code: "synthetic_unknown"},
 		{name: "scope overflow", code: "scope_too_large", observed: 4097, wantObserved: 4097},
 		{name: "one-byte code", code: "a"},

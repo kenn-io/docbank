@@ -264,8 +264,9 @@
                       value={selectedEvent.resulting_current_version_id}
                       label="resulting version ID"
                       wrap
-                    />{:else}<code>{optional(selectedEvent.resulting_current_version_id)}</code
-                    >{/if}
+                    />{:else}<code>
+                      {optional(selectedEvent.resulting_current_version_id)}
+                    </code>{/if}
                 </dd>
               </div>
             {/if}

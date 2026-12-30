@@ -16,6 +16,8 @@ if (typeof window !== "undefined") {
     unobserve() {}
     disconnect() {}
   };
+  // jsdom has no animations. The photo map's clusters use them to move markers.
+  Object.assign(Element.prototype, { animate() {}, getAnimations: () => [] });
   beforeEach(() => {
     if (!("scrollIntoView" in Element.prototype))
       Object.assign(Element.prototype, { scrollIntoView() {} });

@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -17,7 +19,7 @@ func TestDocumentFactsToolsRejectAmbiguousSelection(t *testing.T) {
 		for _, args := range []map[string]any{{}, {"node_id": 1, "content_version_id": "00000000-0000-4000-8000-000000000000"}} {
 			wireErr := decodeWireError(t, callToolWire(t, name, args))
 			require.EqualValues(t, jsonrpc.CodeInvalidParams, wireErr.Code)
-			require.Equal(t, "invalid tool arguments", wireErr.Message)
+			require.Equal(t, "invalid tool arguments: "+name+" needs either node_id or content_version_id, not both", wireErr.Message)
 		}
 	}
 }
@@ -28,7 +30,7 @@ func TestDocumentFactsPagesRejectChangedFacts(t *testing.T) {
 	for i := range 101 {
 		person, err := f.catalog.CreatePerson(t.Context(), fmt.Sprintf("Person %03d", i), "operator")
 		require.NoError(t, err)
-		_, err = f.catalog.AssertDocumentPerson(t.Context(), store.PersonDocumentAssertion{ContentVersionID: file.VersionID, PersonID: person.PersonID, Role: "custodian", Action: "assert", Revision: 1})
+		_, err = f.catalog.AssertDocumentPerson(t.Context(), photostore.PersonDocumentAssertion{ContentVersionID: file.VersionID, PersonID: person.PersonID, Role: "custodian", Action: "assert", Revision: 1})
 		require.NoError(t, err)
 	}
 	server := newSearchProcessingServer(t, f, nil)
@@ -44,7 +46,7 @@ func TestDocumentFactsPagesRejectChangedFacts(t *testing.T) {
 	require.Equal(t, "stale_facts", exportCall(t, server, "get_document_people", map[string]any{"node_id": file.NodeID, "offset": p["next_offset"]})["code"])
 	person, err := f.catalog.CreatePerson(t.Context(), "Earlier Author", "operator")
 	require.NoError(t, err)
-	_, err = f.catalog.AssertDocumentPerson(t.Context(), store.PersonDocumentAssertion{ContentVersionID: file.VersionID, PersonID: person.PersonID, Role: "author", Action: "assert", Revision: 1})
+	_, err = f.catalog.AssertDocumentPerson(t.Context(), photostore.PersonDocumentAssertion{ContentVersionID: file.VersionID, PersonID: person.PersonID, Role: "author", Action: "assert", Revision: 1})
 	require.NoError(t, err)
 	require.Equal(t, "stale_facts", continuePage(p)["code"])
 	p = page()
@@ -63,11 +65,11 @@ func TestDocumentFactsToolsUseSafeDisclosure(t *testing.T) {
 	publicDate := publishDocumentFactsTestDates(t, f.catalog, file.VersionID)
 	person, err := f.catalog.CreatePerson(t.Context(), "Bcc Person", "operator")
 	require.NoError(t, err)
-	_, err = f.catalog.AssertDocumentPerson(t.Context(), store.PersonDocumentAssertion{ContentVersionID: file.VersionID, PersonID: person.PersonID, Role: "blind_copy", Action: "assert", Revision: 1})
+	_, err = f.catalog.AssertDocumentPerson(t.Context(), photostore.PersonDocumentAssertion{ContentVersionID: file.VersionID, PersonID: person.PersonID, Role: "blind_copy", Action: "assert", Revision: 1})
 	require.NoError(t, err)
 	author, err := f.catalog.CreatePerson(t.Context(), "Visible Author", "operator")
 	require.NoError(t, err)
-	_, err = f.catalog.AssertDocumentPerson(t.Context(), store.PersonDocumentAssertion{ContentVersionID: file.VersionID, PersonID: author.PersonID, Role: "author", Action: "assert", Revision: 1})
+	_, err = f.catalog.AssertDocumentPerson(t.Context(), photostore.PersonDocumentAssertion{ContentVersionID: file.VersionID, PersonID: author.PersonID, Role: "author", Action: "assert", Revision: 1})
 	require.NoError(t, err)
 	directory, err := f.catalog.Mkdir(t.Context(), f.catalog.RootID(), "empty")
 	require.NoError(t, err)
@@ -107,7 +109,7 @@ func TestDocumentFactsToolsUseSafeDisclosure(t *testing.T) {
 func publishDocumentFactsTestDates(t *testing.T, catalog *store.Store, versionID string) string {
 	t.Helper()
 	ctx := t.Context()
-	fingerprint := store.DocumentEventsDeriverFingerprint
+	fingerprint := querystore.DocumentEventsDeriverFingerprint
 	targets, err := catalog.MissingDocumentEventTargetsAfter(ctx, fingerprint, "", 1)
 	require.NoError(t, err)
 	require.Len(t, targets, 1)

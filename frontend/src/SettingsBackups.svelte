@@ -28,7 +28,7 @@
   let folderSaved = $state(false);
   let backingUp = $state(false);
   let backupError = $state("");
-  let backup = $state({ folder: "", at: "" });
+  let backup = $state({ folder: "", at: "", warning: "" });
   let scheduleSaving = $state(false);
   let scheduleError = $state("");
   let keepError = $state("");
@@ -96,10 +96,11 @@
   async function backUp(): Promise<void> {
     backingUp = true;
     backupError = "";
-    backup = { folder: folder ?? "", at: "" };
+    backup = { folder: folder ?? "", at: "", warning: "" };
     try {
       const snapshot = await createBackupSnapshot({ expected_backup_folder: folder }, { session });
       backup.at = formatDate(snapshot.created_at);
+      backup.warning = snapshot.repository_warning ?? "";
     } catch (cause) {
       backupError = failure(cause);
     } finally {
@@ -194,16 +195,18 @@
             ? `Backs up to ${folder}`
             : `Backs up to ${folder} until you set up the new folder`}
         status={backup.folder === folder && backup.at
-          ? `Backed up ${backup.at} to ${backup.folder}`
+          ? `Backed up ${backup.at} to ${backup.folder}${backup.warning ? `. Warning: ${backup.warning}` : ""}`
           : ""}
-        error={backupError}
+        error={backup.folder === folder ? backupError : ""}
       >
         <Button
           disabled={!folder}
           busy={backingUp}
           busyLabel="Backing up"
-          onclick={() => void backUp()}>Back up now</Button
+          onclick={() => void backUp()}
         >
+          Back up now
+        </Button>
       </SettingsField>
 
       <SettingsField label="Schedule" status={notice} error={scheduleError}>

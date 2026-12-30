@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"context"
@@ -9,7 +9,63 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/pgstoretest"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 )
+
+// BenchmarkRestoreFolder restores a trashed folder of synthetic files.
+// The PostgreSQL runs need DOCBANK_TEST_POSTGRES_DSN.
+func BenchmarkRestoreFolder(b *testing.B) {
+	sizes := []int{2500, 10000, 20000}
+	b.Run("sqlite", func(b *testing.B) {
+		for _, files := range sizes {
+			b.Run(fmt.Sprintf("files=%d", files), func(b *testing.B) {
+				benchmarkRestoreFolder(b, storetest.New(b), files)
+			})
+		}
+	})
+	b.Run("postgres", func(b *testing.B) {
+		for _, files := range sizes {
+			b.Run(fmt.Sprintf("files=%d", files), func(b *testing.B) {
+				_, cfg, login := pgstoretest.NewDatabase(b)
+				benchmarkRestoreFolder(b, storetest.OpenPostgresStore(b, cfg.SchemaOwner, login), files)
+			})
+		}
+	})
+}
+
+func benchmarkRestoreFolder(b *testing.B, s *store.Store, files int) {
+	b.Helper()
+	ctx := b.Context()
+	folder := storetest.MustDir(b, s, s.RootID(), "folder")
+	require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		for i := range files {
+			if _, _, err := s.CreateFileTx(ctx, tx, folder.ID,
+				fmt.Sprintf("file-%05d.txt", i),
+				fmt.Sprintf("%064x", i+1), 128, "text/plain"); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	b.ReportAllocs()
+	for b.Loop() {
+		b.StopTimer()
+		if _, _, err := s.Trash(ctx, folder.ID, corestore.UnconditionalRev); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+		restored, _, err := s.Restore(ctx, folder.ID, corestore.UnconditionalRev)
+		if err != nil || restored.TrashedAt != nil {
+			b.Fatalf("restored=%+v err=%v", restored, err)
+		}
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*files), "ns/file")
+}
 
 // BenchmarkTrashEmptyVaultSize grows the vault with 10% of its folders trashed.
 // Synthetic catalog creation is excluded from the timer.
@@ -17,12 +73,12 @@ func BenchmarkTrashEmptyVaultSize(b *testing.B) {
 	for _, nodes := range []int{1000, 4000, 16000} {
 		b.Run(fmt.Sprintf("nodes=%d", nodes), func(b *testing.B) {
 			ctx := b.Context()
-			s := newTestStore(b)
+			s := storetest.New(b)
 			const stamp = "2026-01-01T00:00:00Z"
 			trashed := nodes / 10
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 				for i := range nodes - trashed {
-					if _, err := s.mkdirTx(ctx, tx, s.RootID(), fmt.Sprintf("live-%05d", i), stamp); err != nil {
+					if _, err := s.MkdirTx(ctx, tx, s.RootID(), fmt.Sprintf("live-%05d", i), stamp); err != nil {
 						return err
 					}
 				}
@@ -31,13 +87,13 @@ func BenchmarkTrashEmptyVaultSize(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				b.StopTimer()
-				require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+				require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 					for i := range trashed {
-						node, err := s.mkdirTx(ctx, tx, s.RootID(), fmt.Sprintf("trash-%05d", i), stamp)
+						node, err := s.MkdirTx(ctx, tx, s.RootID(), fmt.Sprintf("trash-%05d", i), stamp)
 						if err != nil {
 							return err
 						}
-						if err := s.trashNodeTx(ctx, tx, node, stamp); err != nil {
+						if err := s.TrashNodeTx(ctx, tx, node, stamp); err != nil {
 							return err
 						}
 					}
@@ -60,27 +116,27 @@ func BenchmarkTrashedRootsPage(b *testing.B) {
 	for _, groups := range []int{10, 1000, 10000} {
 		for _, members := range []int{1, 3} {
 			b.Run(fmt.Sprintf("groups=%d/members=%d", groups, members), func(b *testing.B) {
-				s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
+				s, err := store.Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
 				require.NoError(b, err)
 				b.Cleanup(func() { require.NoError(b, s.Close()) })
 				ctx := b.Context()
 				const stamp = "2026-01-01T00:00:00Z"
 				representatives := make([]int64, 0, groups)
-				require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+				require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 					for group := range groups {
-						var asset PhotoAsset
+						var asset photostore.PhotoAsset
 						ext, mediaType := "bin", "application/octet-stream"
 						if members > 1 {
 							ext, mediaType = "jpg", "image/jpeg"
 						}
 						for member := range members {
-							node, _, err := s.createFileTx(ctx, tx, s.RootID(),
+							node, _, err := s.CreateFileTx(ctx, tx, s.RootID(),
 								fmt.Sprintf("file-%05d-%d.%s", group, member, ext),
 								fmt.Sprintf("%064x", group*members+member+1), 128, mediaType)
 							if err != nil {
 								return err
 							}
-							if err := s.trashNodeTx(ctx, tx, node, stamp); err != nil {
+							if err := s.TrashNodeTx(ctx, tx, node, stamp); err != nil {
 								return err
 							}
 							if member == 0 {
@@ -90,10 +146,10 @@ func BenchmarkTrashedRootsPage(b *testing.B) {
 								continue
 							}
 							if member == 0 {
-								asset, err = s.insertPhotoAssetTx(ctx, tx, node.ID, PhotoRoleImage, PhotoKindPhoto)
+								asset, err = s.InsertPhotoAssetTx(ctx, tx, node.ID, photostore.PhotoRoleImage, photostore.PhotoKindPhoto)
 							} else {
-								err = s.insertPhotoFileTx(ctx, tx, PhotoFile{
-									AssetID: asset.ID, NodeID: node.ID, Role: PhotoRoleImage, CreatedAt: stamp,
+								err = s.InsertPhotoFileTx(ctx, tx, photostore.PhotoFile{
+									AssetID: asset.ID, NodeID: node.ID, Role: photostore.PhotoRoleImage, CreatedAt: stamp,
 								})
 							}
 							if err != nil {
@@ -139,22 +195,22 @@ func BenchmarkTrashedRootsPage(b *testing.B) {
 func BenchmarkRestoreNameCollision(b *testing.B) {
 	for _, conflicts := range []int{0, 1, 10, 1000, 10000} {
 		b.Run(fmt.Sprintf("conflicts=%d", conflicts), func(b *testing.B) {
-			s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
+			s, err := store.Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
 			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
-			require.NoError(b, s.withStorageTx(b.Context(), func(tx *sql.Tx) error {
+			require.NoError(b, s.WithStorageTx(b.Context(), func(tx *sql.Tx) error {
 				for i := range conflicts {
 					name := "report.pdf"
 					if i > 0 {
 						name = fmt.Sprintf("report (%d).pdf", i+1)
 					}
-					if _, err := s.mkdirTx(b.Context(), tx, s.RootID(), name, "2026-01-01T00:00:00Z"); err != nil {
+					if _, err := s.MkdirTx(b.Context(), tx, s.RootID(), name, "2026-01-01T00:00:00Z"); err != nil {
 						return err
 					}
 				}
 				return nil
 			}))
-			tx, err := s.writeDB.BeginTx(b.Context(), nil)
+			tx, err := s.WriteDB.BeginTx(b.Context(), nil)
 			require.NoError(b, err)
 			defer func() { require.NoError(b, tx.Rollback()) }()
 			want := "report.pdf"
@@ -163,7 +219,7 @@ func BenchmarkRestoreNameCollision(b *testing.B) {
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				name, err := nextFreeNameTx(b.Context(), tx, s.RootID(), "report.pdf")
+				name, err := auditstore.NextFreeNameTx(b.Context(), tx, s.RootID(), "report.pdf")
 				if err != nil || name != want {
 					b.Fatalf("name=%q, want %q, err=%v", name, want, err)
 				}
@@ -180,10 +236,10 @@ func BenchmarkVersionDeletionLinkedRecords(b *testing.B) {
 	for _, documents := range []int{5000, 50000} {
 		b.Run(fmt.Sprintf("documents=%d", documents), func(b *testing.B) {
 			ctx := b.Context()
-			s := newTestStore(b)
-			seed := mustFile(b, s, s.RootID(), "seed.txt", fakeHash("a1"), 1, "text/plain")
-			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-				if err := bulkBenchmarkFileVersionsTx(ctx, tx, seed, seed.ID, documents); err != nil {
+			s := storetest.New(b)
+			seed := storetest.MustFile(b, s, s.RootID(), "seed.txt", storetest.FakeHash("a1"), 1, "text/plain")
+			require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+				if err := storetest.BulkBenchmarkFileVersionsTx(ctx, tx, seed, seed.ID, documents); err != nil {
 					return err
 				}
 				return seedBenchmarkLinkedRecordsTx(ctx, tx, seed)
@@ -191,13 +247,13 @@ func BenchmarkVersionDeletionLinkedRecords(b *testing.B) {
 			b.Run("trash-empty", func(b *testing.B) {
 				for b.Loop() {
 					b.StopTimer()
-					require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+					require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 						for i := range removed {
-							node, _, err := s.createFileTx(ctx, tx, s.RootID(), fmt.Sprintf("trash-%d.txt", i), fakeHash("b2"), 1, "text/plain")
+							node, _, err := s.CreateFileTx(ctx, tx, s.RootID(), fmt.Sprintf("trash-%d.txt", i), storetest.FakeHash("b2"), 1, "text/plain")
 							if err != nil {
 								return err
 							}
-							if err := s.trashNodeTx(ctx, tx, node, nowRFC3339()); err != nil {
+							if err := s.TrashNodeTx(ctx, tx, node, corestore.NowRFC3339()); err != nil {
 								return err
 							}
 						}
@@ -211,16 +267,16 @@ func BenchmarkVersionDeletionLinkedRecords(b *testing.B) {
 				}
 			})
 			b.Run("prune", func(b *testing.B) {
-				node := mustFile(b, s, s.RootID(), "history.txt", fakeHash("c3"), 1, "text/plain")
+				node := storetest.MustFile(b, s, s.RootID(), "history.txt", storetest.FakeHash("c3"), 1, "text/plain")
 				for b.Loop() {
 					b.StopTimer()
 					old := make([]string, removed)
 					for i := range old {
 						old[i] = node.CurrentVersionID
-						node, _ = mustReplace(b, s, node.ID, node.Revision, fakeHash(fmt.Sprintf("%02x", i+1)), 1, "text/plain")
+						node, _ = storetest.MustReplace(b, s, node.ID, node.Revision, storetest.FakeHash(fmt.Sprintf("%02x", i+1)), 1, "text/plain")
 					}
 					b.StartTimer()
-					result, err := s.PruneContentVersions(ctx, node.ID, node.Revision, VersionPruneSelector{VersionIDs: old}, true)
+					result, err := s.PruneContentVersions(ctx, node.ID, node.Revision, store.VersionPruneSelector{VersionIDs: old}, true)
 					if err != nil || result.DeletedVersions != removed {
 						b.Fatalf("deleted=%d, want %d, err=%v", result.DeletedVersions, removed, err)
 					}
@@ -234,7 +290,7 @@ func BenchmarkVersionDeletionLinkedRecords(b *testing.B) {
 // seedBenchmarkLinkedRecordsTx gives every document except the seed six package
 // labels, one import receipt, two people, and one custodian, and gives every
 // tenth document a media input and a page job.
-func seedBenchmarkLinkedRecordsTx(ctx context.Context, tx *sql.Tx, seed Node) error {
+func seedBenchmarkLinkedRecordsTx(ctx context.Context, tx *sql.Tx, seed corestore.Node) error {
 	const stamp = "2026-01-01T00:00:00Z"
 	const documents = ` FROM content_versions v WHERE v.node_id>$1`
 	for _, statement := range []string{

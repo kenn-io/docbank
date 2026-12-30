@@ -7,8 +7,9 @@ import (
 	"io"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 	internalprocessing "go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
 )
 
 // EmailBodySearch describes whether the chosen outer email body is serving
@@ -77,7 +78,7 @@ func (v *Vault) EnsureEmailMetadata(ctx context.Context, versionID string) (Emai
 		return EmailMetadata{}, err
 	}
 	view, err := internalprocessing.EnsureEmailTarget(
-		ctx, v.metadata, v.blobs, v.emailSpoolParent, store.EmailTarget{Version: version},
+		ctx, v.metadata, v.blobs, v.emailSpoolParent, peoplestore.EmailTarget{Version: version},
 	)
 	return fromStoreEmailMetadata(view), err
 }
@@ -129,7 +130,7 @@ func (v *Vault) OpenEmailPart(
 		fromStoreEmailPartReceipt(receipt), nil
 }
 
-func fromStoreEmailMetadata(view store.EmailMetadataView) EmailMetadata {
+func fromStoreEmailMetadata(view photostore.EmailMetadataView) EmailMetadata {
 	return EmailMetadata{
 		Version:           fromStoreVersion(view.Version),
 		GenerationID:      view.Generation.ID,
@@ -147,7 +148,7 @@ func fromStoreEmailMetadata(view store.EmailMetadataView) EmailMetadata {
 	}
 }
 
-func fromStoreEmailPartReceipt(receipt store.EmailPartReceipt) EmailPartReceipt {
+func fromStoreEmailPartReceipt(receipt peoplestore.EmailPartReceipt) EmailPartReceipt {
 	return EmailPartReceipt{
 		Version: fromStoreVersion(receipt.Version), GenerationID: receipt.GenerationID,
 		AttachmentID: receipt.AttachmentID, PartPath: receipt.PartPath, Role: receipt.Role,

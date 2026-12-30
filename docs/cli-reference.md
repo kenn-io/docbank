@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-22
+last_edited: 2026-12-28
 title: CLI reference
 description: Every docbank command, with its flags, output formats, and error behavior.
 ---
@@ -73,7 +73,11 @@ tree in your shell, regenerate installed completion scripts with
 ## Vault selection and execution
 
 Vault commands use `~/.docbank` unless `DOCBANK_HOME` selects another location.
-See [Configuration](configuration.md). Virtual paths are absolute, separated by
+See [Configuration](configuration.md). `document list`, `document tree`,
+`document stat`, `document cat`, `document get`, and `search` can also read a
+hosted vault with `--provider` and `--vault`; see
+[Read a hosted vault from the command line](usage/providers.md#read-a-hosted-vault-from-the-command-line).
+Virtual paths are absolute, separated by
 `/`, and case-sensitive. Errors go to stderr and return a nonzero exit code.
 Parsing errors, such as unknown commands or flags, wrong argument counts, or
 missing required flags, include usage or a help command. An unknown child of a
@@ -183,6 +187,10 @@ docbank package members <package-id> [--after-ordinal N] [--limit 100] [--json]
 docbank package record <package-id> <row-id> [--json]
 ```
 
+You cannot permanently delete an imported package's documents. `document remove`
+moves them to the trash, and
+[`trash empty` keeps them there](usage/trash-and-gc.md#what-emptying-trash-keeps).
+
 Import a review production as one auditable package. `preflight` validates a
 directory holding the DAT or CSV load file, an optional OPT or LFP page map,
 and the referenced original documents, images, and supplied text. It reports
@@ -242,7 +250,8 @@ file bytes remain subject to ordinary garbage collection.
 If you reuse the same preflight and import options with `--operation-id`, a
 retry returns the original job. Use `list`, `show`, `members`, and `record` to
 browse retained packages and their immutable rows, with page limits of 50, 100,
-or 250.
+or 250. A blank `list --direction` is refused. Leave it out to list both
+directions.
 
 `export` builds a ZIP from a sealed package snapshot. Choose its layout with
 `--profile`:
@@ -253,6 +262,11 @@ or 250.
 | `export-dat-opt-images-v1` | DAT and OPT | Page images |
 | `export-csv-natives-v1` | CSV | Native file |
 | `export-dat-lfp-images-v1` | DAT and LFP | Page images |
+
+A page image, PDF, or supplied text never stands in for a native file. When an
+imported record has none, `export-csv-natives-v1` fails with
+`package_incomplete` and names the record, so choose a profile it can meet. The
+other profiles leave `NATIVE` empty.
 
 ```text
 docbank package receipts <package-id> [--after-row-id ID] [--limit 50|100|250] [--json]
@@ -280,6 +294,9 @@ Find every scoped occurrence or page that carries one exact Bates label. A
 label is only unique inside its package and label set, so scope the lookup
 with `--package` when senders reuse numbering. Received labels come from the
 sender's load file, while assigned labels come from Docbank's own productions.
+
+A blank `--package`, `--label-set`, or `--provenance` is refused. Leave the
+option out to search every value.
 
 For numbers Docbank stamped, the label set is the namespace ID shown by
 `docbank bates namespaces`. Numbers reserved with `docbank redaction reserve`
@@ -335,7 +352,7 @@ row for each of the seven capability keys. Use `--family` to limit returned
 format rows (an unknown family is refused with the valid names), or use
 `--format` or `--extension` to attach an exact lookup and return only the
 matching classified row. You cannot combine `--format` and
-`--extension`.
+`--extension`. A blank `--family`, `--format`, or `--extension` is refused.
 
 `--json` emits the flat `format-coverage/v1` response with `contract_version`,
 `formats`, `pending`, `generated_by`, and an optional `lookup`. Both a
@@ -631,13 +648,14 @@ Source checks are not an atomic snapshot. A stale card stays stale until it is
 approved again after its citations are updated.
 
 Use `--rebind` after a source update or revert to find each saved `quote` in
-the source's current rendition. The command chooses the active rendition with
-the lowest profile fingerprint, then attachment ID and build ID. It scans the
+the source's active renditions. The command tries them in ascending order by
+profile fingerprint, attachment ID, and build ID. It tries the next rendition
+only if the quote is missing from the current one. It scans the
 complete rendition in windows of up to 16,000 Unicode code points and requires
 exactly one occurrence, including overlapping occurrences and window boundaries.
-Each citation scan is limited to 1,048,576 code points and 4 MiB of UTF-8 text.
+Each rendition scan is limited to 1,048,576 code points and 4 MiB of UTF-8 text.
 The rendition identity and full checksum must remain consistent throughout the
-scan. An empty, missing or ambiguous quote, an unavailable rendition, or a scan
+scan. An empty or ambiguous quote, a quote missing from all renditions, an unavailable rendition, or a scan
 over the limit requires manual citation editing. Rebound citations and quotations
 are shown for approval and saved together only after the ordinary source and
 card revision checks pass. A refusal leaves the card unchanged.
@@ -651,7 +669,10 @@ docbank cards match <question...> [--root /answer-cards] [--limit 3] [--json]
 Finds approved answers whose question or alternate phrasing matches the query.
 The limit is 1–10. Matching uses Unicode-normalized token overlap, a fixed
 stopword list, and a minimum Dice score of 0.75. Numeric expressions must agree,
-including decimal and date order. Empty searchable token sets never match.
+including decimal and date order. A question and a phrasing also don't match if
+only one has a negation such as "not" or "can't", or if a name in one is missing
+from the other. A name is any capitalized word after the first. Negations are
+recognized in English only. Empty searchable token sets never match.
 Each phrasing is scored separately; the highest score wins. Ties use the number
 of phrasings above the threshold, then the card path.
 
@@ -673,6 +694,12 @@ errors also fail the command. Matching never writes lifecycle fields.
 
 ```
 docbank document stat <path-or-id> [--json]
+```
+
+Not in the latest release yet
+
+```
+docbank document stat <path-or-id> --provider <name> [--vault <name-or-id>] [--json]
 ```
 
 Inspect one document or directory. Human output shows its stable `id:N`
@@ -897,6 +924,8 @@ least one date. The CLI keeps the current value of any omitted end. To reopen
 one end, use `--clear` and then set the date for the other end. `--clear` cannot
 be combined with either date flag.
 
+A blank `--as-of` is refused. Leave it out to use today.
+
 Plain `validity` output includes each link's nonempty note after its node ID.
 `validity --json` prints the full validity response.
 See [Document validity](usage/organizing.md#document-validity).
@@ -942,6 +971,12 @@ returns the complete directory node.
 docbank document list [path-or-id] [--json]
 ```
 
+Not in the latest release yet
+
+```
+docbank document list [path-or-id] --provider <name> [--vault <name-or-id>] [--json]
+```
+
 List a virtual directory, defaulting to `/`. Columns are `SELECTOR`, `KIND`
 for `dir` or `file`, `SIZE` in bytes with 0 for directories, `MODIFIED` in UTC
 RFC 3339 at second precision, and `NAME`. The command fails with
@@ -955,6 +990,12 @@ JSON preserves full-precision timestamps.
 
 ```
 docbank document tree [path-or-id] [-L <depth>] [--max-entries <count>] [--all] [--json]
+```
+
+Not in the latest release yet
+
+```
+docbank document tree [path-or-id] --provider <name> [--vault <name-or-id>] [-L <depth>] [--max-entries <count>] [--all] [--json]
 ```
 
 Print the subtree rooted at the path or stable node selector, defaulting to `/`,
@@ -982,6 +1023,12 @@ returned at that boundary.
 docbank document cat <path-or-id>
 ```
 
+Not in the latest release yet
+
+```
+docbank document cat <path-or-id> --provider <name> [--vault <name-or-id>]
+```
+
 Stream the file's stored bytes to stdout. If the target is a directory, the
 command fails with `not a file`.
 
@@ -989,6 +1036,12 @@ command fails with `not a file`.
 
 ```text
 docbank document get <path-or-id> <local-file> [--overwrite] [--progress auto|bar|plain] [--json]
+```
+
+Not in the latest release yet
+
+```
+docbank document get <path-or-id> <local-file> --provider <name> [--vault <name-or-id>] [--overwrite] [--progress auto|bar|plain] [--json]
 ```
 
 Download one current document version to a local file. Docbank writes into an
@@ -1151,7 +1204,8 @@ Age previews report their evaluated cutoff. Because wall-clock aging does not
 advance a node revision, a later `--older-than ... --run` can also select
 versions that crossed the same age boundary after the preview. To execute the
 exact previewed set, pass its candidate IDs back through repeated `--version`
-flags. Explicit-ID requests accept at most 1,000 IDs; when applying a larger
+flags. The text preview lists the first 100 candidate IDs; `--json` lists all of
+them. Explicit-ID requests accept at most 1,000 IDs; when applying a larger
 exact set, re-read the node revision between batches.
 
 Pruning removes version records without reclaiming disk space. Human and JSON
@@ -1444,6 +1498,15 @@ photos, while output reports the selected node's path.
 docbank search [<query>...] [--tag <name-or-id>] [--mime-type <type/subtype>] [--under <path-or-id>] [--modified-since <timestamp>] [--modified-before <timestamp>] [--source-present] [--pdf-filter <expression>] [--fuzzy] [--limit <n>] [--agent | --json]
 ```
 
+Not in the latest release yet
+
+```
+docbank search [<query>...] --provider <name> [--vault <name-or-id>] [--mime-type <type/subtype>] [--under <path-or-id>] [--modified-since <timestamp>] [--modified-before <timestamp>] [--source-present] [--pdf-filter <expression>] [--fuzzy] [--limit <n>] [--agent | --json]
+```
+
+A filter given a blank value, such as `--tag ""`, is refused. This also applies
+to `--as-of` and `--version`. Leave the option out to search without it.
+
 Query words are joined into one search. When a processing profile has a query
 embedding binding, plain text search tries hybrid retrieval over the current
 versions of all live files, then appends folder name matches from ordinary
@@ -1633,6 +1696,7 @@ through the daemon.
 | `start <plan-id> --fingerprint <sha256> --operation-id <job-id>` | Admit a job without waiting for completion. |
 | `show-plan <plan-id>` | Read the retained header, fingerprint, role policies, and admission deadline. |
 | `problems <plan-id> [--after N]` | Read one page of up to 50 frozen unavailable outputs. |
+| `list` | List your retained jobs with their state and expiry. API-key clients share one list. |
 | `status <job-id>` | Read the current job state once. |
 | `cancel <job-id>` | Request cancellation of active work. |
 | `download <job-id> <local-file> [--overwrite]` | Verify a completed ZIP before saving it locally; `<local-file>` must include a filename (paths ending in a separator, `.`, or `..` are rejected even with `--overwrite`). |
@@ -1681,7 +1745,8 @@ docbank processing status <job-id> [--json]
 `vision-fingerprints` prints the descriptor and disclosure fingerprints for a
 vision profile. It runs locally without a daemon or provider credential.
 `--task` defaults to `compatible-vision.describe-v1`; use
-`compatible-vision.detect-faces-v1` for automatic face detection or
+`compatible-vision.pdf-pages-v1` for [scanned PDFs](configuration.md#read-scanned-pdfs-with-glm-ocr),
+`compatible-vision.detect-faces-v1` for automatic face detection, or
 `compatible-vision.understand-v1` for searchable image interpretations. See
 [Photo descriptions](configuration.md#photo-descriptions) and
 [Automatic face detection](configuration.md#automatic-face-detection).
@@ -1759,6 +1824,13 @@ emits the job record, and `--ndjson` emits a job event followed by a terminal
 status event; these two output flags are mutually exclusive. A failed required
 operation exits nonzero and includes an accepted job ID when available, which
 you should keep after an interrupted response.
+
+Not in the latest release yet
+
+When the plan reports `office_external_reference`, add
+`--allow-office-external-references` to `build` to approve linked resources
+for this run only. The converter may contact external sites or read linked
+files. You still need `--consent`.
 
 `consent-watch-embeddings` grants permission to embed text chunks from
 published renditions of files routed to the profile by a watch. Use the watch
@@ -1844,9 +1916,9 @@ SHA-256, and `--max-bytes` accepts 1 to 67,108,864 with a default of
 exit nonzero. The output includes the
 [Markdown envelope and body-relative navigation](architecture/document-derivatives.md#sanitized-markdown-contract).
 
-`window` reads bounded Markdown from the current version. It selects the one
-active rendition with readable text, or asks you to choose when several have
-text, and you can pin the selection with `--version`, `--profile`, and
+`window` reads bounded Markdown from the current version. It prefers supplied scan or photo text.
+Otherwise, it asks you to choose when several renditions have text.
+You can pin the selection with `--version`, `--profile`, and
 `--attachment`. A rendition whose profile is no longer configured is identified
 by fingerprint. `window` prints a pinned continuation command and does not
 verify the complete artifact. See
@@ -2025,14 +2097,23 @@ docbank provider vaults <name> [--json]
 docbank provider access <name> <vault> [--actions read|upload|read,upload] [--wait <duration>] [--json]
 ```
 
+Not in the latest release yet
+
+```
+docbank provider remove <name>
+```
+
 Connect Docbank to a service that hosts vaults for you and check which vaults
 this computer can open. Connections are saved in `providers.toml` inside your
 user configuration directory, or in `$DOCBANK_CONFIG_HOME` when set.
 
 `configure` reads one JSON connection document from stdin, checks that the
 helper answers for the connection, and saves it without disturbing other
-providers or this installation's ID. `list` shows saved connections, and
-`vaults` asks the named provider's helper which vaults you can open.
+providers or this installation's ID. The document's optional `certificate`
+holds the PEM certificates Docbank accepts from `origin` in place of the ones
+the operating system trusts. `list` shows saved connections, and `vaults` asks
+the named provider's helper which vaults you can open. `remove` deletes one
+saved connection and leaves the service's vaults and approval as they are.
 
 `access` asks the provider's helper to open one vault by ID or exact name,
 renews the credential once, and ends the open without printing the credential.
@@ -2312,7 +2393,7 @@ docbank daemon stop
 | `daemon run` | Run in the foreground until signaled or stopped; log to stderr |
 | `daemon start` | Reuse a compatible daemon unchanged, or start detached until stopped; write JSON logs to `$DOCBANK_HOME/logs/` |
 | `daemon status` | Report pid, address, version, and uptime without starting a daemon; `--ready` checks whether the vault is serving |
-| `daemon restart` | Stop a running daemon, then start it; also works when none is running |
+| `daemon restart` | Stop a running daemon, then start it; also works when none is running. In a [container](usage/containers.md#restart-docbank), restart the daemon without stopping the container |
 | `daemon stop` | Stop gracefully, or print `no daemon running`; never start a daemon |
 
 `status --ready` prints `ready` and exits 0 when the full vault handler serves requests. It prints `vault upgrading` and exits 5 during an upgrade, or `daemon not running` or `not ready` and exits 1 otherwise. It doesn't start a daemon or check database health.
@@ -2335,7 +2416,7 @@ schedule also sets `idle_timeout` to `"0s"`. If the CLI can’t determine idle e
 because the backup schedule is unavailable, it omits `idle_timeout`. Foreground daemons
 report `explicit_start: false` without `idle_timeout`. Depending on the prior
 state, `restart` prints `restarted: ...` or `started (was not running): ...`.
-For a running daemon, `search_by_meaning` reports `state` as `on`, `off`, `awaiting_restart`, `starting`, `failed`, or `unreadable`; an `on` state includes its provider, an `off` state may include `reason: "consent_withdrawn"`, `restart_required` is included when a restart is needed, and `photo_setup` reports `models_starting`, `models_downloading`, or `provider_unavailable` while local photo search is setting up (human-readable `daemon status` prints a matching status line). If a damaged runtime record leaves daemon ownership uncertain, the command returns an error rather than reporting that the daemon is stopped.
+For a running daemon, `search_by_meaning` reports `state` as `on`, `off`, `awaiting_restart`, `starting`, `failed`, or `unreadable`; an `on` state includes its provider, an `off` state may include `reason: "consent_withdrawn"` or `reason: "turned_off"`, `restart_required` is included when a restart is needed, and `photo_setup` reports `models_starting`, `models_downloading`, or `provider_unavailable` while local photo search is setting up (human-readable `daemon status` prints a matching status line). If a damaged runtime record leaves daemon ownership uncertain, the command returns an error rather than reporting that the daemon is stopped.
 
 Data commands start a daemon automatically when needed. Use `daemon start` for
 explicit control, such as inspecting logs before sending data commands. It
@@ -2400,6 +2481,18 @@ configured watched inboxes add `watch:<name>` tasks. See
 
 ## docbank media
 
+Supply searchable text for the current version of a PDF or image:
+
+Not in the latest release yet
+
+```sh
+docbank media import-text /Leases/scan.pdf --file lease.txt --provider claude
+```
+
+Use a vault path or `id:N`. Both flags are required. The command prints
+`version_id` and `attachment_id`. See [Supply text for a scan or photo](usage/document-processing.md#supply-text-for-a-scan-or-photo)
+for file limits and replacement behavior.
+
 ```
 docbank media submit --file CALL.wav --operation-id UUID \
   --occurrence-ref REF --revision REV
@@ -2437,11 +2530,17 @@ later acquisition owner exists.
 `media operation` prints the saved receipt of a `media submit --reference-file`
 call by its operation ID, which helps recover after a lost reply.
 
+You cannot permanently delete a retained recording. `document remove` moves it to
+the trash, and [`trash empty` keeps it there](usage/trash-and-gc.md#what-emptying-trash-keeps).
+
 `media submit` accepts bounded WAV, MP3, and M4A files. It verifies the
 declared size and SHA-256 computed by the CLI, retains the original bytes, and
 records the caller occurrence separately. Submitting the same bytes again
 reuses one source version while keeping each occurrence independently
-revocable. An empty processing profile means retention only.
+revocable. If that recording is in the trash, `media submit` refuses and names
+the `document restore` command; it does not restore the recording itself. A
+damaged or unsupported file is refused with the reason. An empty processing
+profile means retention only.
 
 M4A uses `.m4a` and `audio/mp4`; the HTTP and embedded APIs also accept
 `audio/x-m4a` and store the canonical `audio/mp4` type. The MP4 container must
@@ -2470,7 +2569,9 @@ a caption or transcript. Pass
 fixed upload table maps `.mp4` to `video/mp4` and `.srt` to
 `application/x-subrip`. The receipt returns the input ID; when more than one
 transcript exists for the recording, pass that value with
-`media retry --supplied-input-id INPUT_ID`. The selected input stays fixed for
+`media retry --supplied-input-id INPUT_ID`. The import refuses a SubRip file
+that is not UTF-8 or has a broken caption, and names the problem and the
+caption's position in the file. The selected input stays fixed for
 the job, and importing another transcript does not change work already queued.
 Artifact imports retain inputs only; run `media retry` after importing to
 request processing. Retry selects the caller's newest visible occurrence for
@@ -2485,7 +2586,18 @@ used by search and export, while `supplied-captions` retains timed
 and hybrid search are not configured for supplied captions. `media retry`
 queues work only when the exact processing consent is still valid, then returns
 without waiting for the provider, and the daemon resumes queued work after a
-restart. In `media status`, `operation_id`, `operation_state`, `job_id`, and
+restart. To grant that consent, get the recording's node ID with
+`docbank document versions show <content-version-id>`, using the
+`content_version_id` from `media status`. Run
+`docbank processing plan id:<node-id> --profile <profile>`, then
+`docbank processing build` with its `--plan-fingerprint` and `--consent`, and
+last `media retry` with a new `--operation-id`. The retry uses the finished
+build; without it, `media status` keeps saying `unprocessed`. A build always
+takes the newest transcript or caption file. To process an older one with
+`--supplied-input-id`, grant the plan's fingerprint through
+[`POST /api/v1/processing/consent/grants`](architecture/http-api.md#processing-consent)
+instead of building, and then run `media retry` with that ID. In
+`media status`, `operation_id`, `operation_state`, `job_id`, and
 `supplied_input_id` describe the newest processing attempt. Its
 `operation_state` is `queued` while the recording waits to be sent to the
 provider, `running` from when Docbank starts sending it, and then `succeeded`

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -192,6 +193,25 @@ func TestObjectVaultReportsDamagedContentPostgres(t *testing.T) {
 	require.NoError(t, err)
 	hash := created.Computed.SHA256
 	path := filepath.Join(v.dir, "objects", hash[:2], hash)
+	node, err := vault.Stat(t.Context(), "/notes.txt")
+	require.NoError(t, err)
+	service, err := vault.NewHTTPService(HTTPServiceOptions{Capabilities: []HTTPCapability{HTTPRead}})
+	require.NoError(t, err)
+	verifyFile := func() string {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/verify", node.ID), nil)
+		request.Header.Set("If-Match", strconv.Quote(strconv.FormatInt(node.Revision, 10)))
+		response := httptest.NewRecorder()
+		service.ServeHTTP(deadlineRecorder{response}, request)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var report struct {
+			Verified bool   `json:"verified"`
+			Problem  string `json:"problem"`
+		}
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &report))
+		require.Equal(t, report.Problem == "", report.Verified)
+		return report.Problem
+	}
+	require.Empty(t, verifyFile())
 	for name, damage := range map[string]func() error{
 		"changed":  func() error { return os.WriteFile(path, []byte("other document"), 0o600) },
 		"cut off":  func() error { return os.WriteFile(path, []byte("first"), 0o600) },
@@ -199,6 +219,11 @@ func TestObjectVaultReportsDamagedContentPostgres(t *testing.T) {
 		"missing":  func() error { return os.Remove(path) },
 	} {
 		require.NoError(t, damage(), name)
+		problem := "corrupt"
+		if name == "missing" {
+			problem = name
+		}
+		require.Equal(t, problem, verifyFile(), name)
 		report, err := vault.Verify(t.Context(), VerifyOptions{})
 		require.NoError(t, err, name)
 		require.Len(t, report.Problems, 1, name)

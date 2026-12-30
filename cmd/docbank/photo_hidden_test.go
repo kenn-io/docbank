@@ -17,6 +17,8 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -100,7 +102,7 @@ func TestPhotoHiddenInvocationUnlock(t *testing.T) {
 				return connection.ExcludePhotoAsset(ctx, asset.ID, asset.Revision, true, cookie)
 			})
 			if passcode == "" || passcode == "\n" {
-				require.ErrorIs(t, err, store.ErrHiddenLocked)
+				require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 				require.EqualError(t, err, "hidden photos are locked: no passcode supplied")
 				require.Zero(t, unlocks)
 				require.Equal(t, 1, writes)
@@ -108,7 +110,7 @@ func TestPhotoHiddenInvocationUnlock(t *testing.T) {
 			}
 			require.Equal(t, 1, unlocks, "operation error: %v", err)
 			if passcode == "wrong-passcode" {
-				require.ErrorIs(t, err, store.ErrHiddenPasscode)
+				require.ErrorIs(t, err, photostore.ErrHiddenPasscode)
 				require.EqualError(t, err, "error executing request: incorrect hidden photos passcode; retry with the correct passcode")
 				require.Equal(t, 1, writes)
 				return
@@ -118,7 +120,7 @@ func TestPhotoHiddenInvocationUnlock(t *testing.T) {
 			require.NotNil(t, result.HiddenAt)
 			require.NotNil(t, result.ExcludedAt)
 			_, err = connection.PhotoAsset(ctx, asset.ID)
-			require.ErrorIs(t, err, store.ErrHiddenLocked)
+			require.ErrorIs(t, err, photostore.ErrHiddenLocked)
 		})
 	}
 }
@@ -130,9 +132,9 @@ func TestPhotoHiddenCLIUnhideBySelector(t *testing.T) {
 	out := mustCLI(t, "photos", "assets", "inspect", "/inbox/synthetic-hidden.jpeg")
 	asset := decodeJSON[api.PhotoAsset](t, out)
 	_, err := runCLI(t, "photos", "assets", "hide", asset.ID)
-	require.ErrorIs(t, err, store.ErrHiddenNotConfigured)
+	require.ErrorIs(t, err, photostore.ErrHiddenNotConfigured)
 	require.EqualError(t, err, "error executing request: configure a hidden photos passcode first")
-	connection := daemonClient(t)
+	connection := daemonservertest.Client(t)
 	_, _, err = connection.PhotoHidden(t.Context(), "setup", "synthetic-passcode", "")
 	require.NoError(t, err)
 	unhide, _, err := rootCmd.Find([]string{"photos", "assets", "unhide"})

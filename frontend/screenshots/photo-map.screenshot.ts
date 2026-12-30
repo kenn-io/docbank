@@ -321,6 +321,9 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
       map.panBy([map.getSize().x / 2 - 8, 0], { animate: false });
     });
     await expect(page.locator(".leaflet-cluster-anim")).toHaveCount(0);
+    // Pressing an open cluster closes it.
+    await page.locator(".photo-map-cluster").filter({ hasText: /^2$/ }).press("Space");
+    await expect(page.locator('.photo-map-dot[title="Synthetic-photo-00009.jpg"]')).toHaveCount(0);
     await page.locator(".photo-map-cluster").filter({ hasText: /^2$/ }).press("Space");
     await expandedOverlap();
     await expect(page.getByText("2 photos", { exact: true })).toBeVisible();
@@ -331,7 +334,6 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
         { animate: false },
       ),
     );
-    await page.locator(".photo-map-cluster").filter({ hasText: /^2$/ }).press("Space");
     await expandedOverlap();
     await screenshot(page, {
       path: path.join(output!, "photo-map-overlap-1440-dark.png"),

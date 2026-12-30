@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/kit/packstore"
 )
 
-type metadataProvenanceVersionBinding struct {
+type MetadataProvenanceVersionBinding struct {
 	Type               string `json:"type"`
 	ProvenanceIdentity string `json:"provenance_identity" db:"provenance_identity"`
 	ContentVersionID   string `json:"content_version_id" db:"content_version_id"`
@@ -16,31 +18,31 @@ type metadataProvenanceVersionBinding struct {
 	BasisRef           string `json:"basis_ref" db:"basis_ref"`
 }
 
-var provenanceVersionBindingMetadata = newMetadataTable(metadataTable[metadataProvenanceVersionBinding]{
-	record: metadataProvenanceVersionBinding{Type: metadataProvenanceVersionBindingType},
-	table:  "provenance_version_bindings", suffix: "ORDER BY provenance_identity,content_version_id",
-	validate: validateProvenanceVersionBindingRecord, checkExport: true})
+var provenanceVersionBindingMetadata = corestore.NewMetadataTable(corestore.MetadataTable[MetadataProvenanceVersionBinding]{
+	Record: MetadataProvenanceVersionBinding{Type: vaultrecord.MetadataProvenanceVersionBindingType},
+	Table:  "provenance_version_bindings", Suffix: "ORDER BY provenance_identity,content_version_id",
+	Validate: validateProvenanceVersionBindingRecord, CheckExport: true})
 
-func validateProvenanceVersionBindingRecord(record metadataProvenanceVersionBinding) error {
-	if record.Type != metadataProvenanceVersionBindingType {
+func validateProvenanceVersionBindingRecord(record MetadataProvenanceVersionBinding) error {
+	if record.Type != vaultrecord.MetadataProvenanceVersionBindingType {
 		return errors.New("invalid provenance version binding record")
 	}
 	if _, err := packstore.ParseHash(record.ProvenanceIdentity); err != nil {
 		return fmt.Errorf("invalid provenance binding identity: %w", err)
 	}
-	if err := validateUUIDv4(record.ContentVersionID); err != nil {
+	if err := corestore.ValidateUUIDv4(record.ContentVersionID); err != nil {
 		return fmt.Errorf("invalid provenance binding content version ID: %w", err)
 	}
-	if err := validateMetadataTime("provenance binding observed_at", record.ObservedAt); err != nil {
+	if err := corestore.CheckMetadataTime("provenance binding observed_at", record.ObservedAt); err != nil {
 		return err
 	}
-	if record.BasisRef != provenanceVersionBindingBasis {
+	if record.BasisRef != vaultrecord.ProvenanceVersionBindingBasis {
 		return fmt.Errorf("invalid provenance binding basis %q", record.BasisRef)
 	}
 	return nil
 }
 
-func validateProvenanceVersionBindingRelations(ctx context.Context, tx metadataQuerier) error {
+func validateProvenanceVersionBindingRelations(ctx context.Context, tx corestore.MetadataQuerier) error {
 	var invalid bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
 		SELECT 1 FROM provenance_version_bindings b

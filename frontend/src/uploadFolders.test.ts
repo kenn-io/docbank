@@ -46,7 +46,7 @@ it.each([
         path: `${rootPath === "/" ? "" : rootPath}/Reports`,
       });
     });
-    const directories = new Map<string, number>();
+    const directories = new Map<string, Promise<number>>();
     const oncreate = vi.fn();
     const parent = uploadParent(
       file,
@@ -61,7 +61,7 @@ it.each([
       expect(directories.size).toBe(0);
     } else {
       expect(await parent).toBe(7);
-      expect(directories.get("Reports")).toBe(7);
+      expect(await directories.get("Reports")).toBe(7);
     }
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(oncreate).not.toHaveBeenCalled();
@@ -77,7 +77,7 @@ it("creates nested folders under the selected root and reuses them for later fil
     created.push(body);
     return Response.json({ id: body.name === "Reports" ? 11 : 12, ...body });
   });
-  const directories = new Map<string, number>();
+  const directories = new Map<string, Promise<number>>();
   const oncreate = vi.fn();
   for (const name of ["first.txt", "second.txt", "first.txt"]) {
     const file = new File(["a"], name);
@@ -98,4 +98,30 @@ it("creates nested folders under the selected root and reuses them for later fil
     { parent_id: 11, name: "2026", kind: "dir" },
   ]);
   expect(oncreate).toHaveBeenCalledTimes(2);
+});
+
+it("shares each pending folder and retries a failed creation", async () => {
+  const directories = new Map<string, Promise<number>>();
+  const signal = new AbortController().signal;
+  const parent = (name: string) => {
+    const file = new File(["a"], name);
+    Object.defineProperty(file, "webkitRelativePath", { value: `Reports/2026/${name}` });
+    return uploadParent(file, { id: 3, path: "/" }, directories, "session", signal, vi.fn());
+  };
+  let created!: (response: Response) => void;
+  const first = new Promise<Response>((resolve) => {
+    created = resolve;
+  });
+  const fetchSpy = vi
+    .spyOn(globalThis, "fetch")
+    .mockReturnValueOnce(first)
+    .mockResolvedValueOnce(Response.json({ code: "unavailable" }, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ id: 12 }));
+  const siblings = Promise.allSettled([parent("a.txt"), parent("b.txt")]);
+  expect(fetchSpy).toHaveBeenCalledOnce();
+  created(Response.json({ id: 11 }));
+  expect((await siblings).map((result) => result.status)).toEqual(["rejected", "rejected"]);
+  expect(fetchSpy).toHaveBeenCalledTimes(2);
+  expect(await parent("a.txt")).toBe(12);
+  expect(fetchSpy).toHaveBeenCalledTimes(3);
 });

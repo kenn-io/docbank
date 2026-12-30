@@ -5,6 +5,7 @@ import { APIError } from "./api-transport.js";
 import LoadFileImportDrawer from "./LoadFileImportDrawer.svelte";
 
 afterEach(() => {
+  localStorage.clear();
   cleanup();
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -65,6 +66,17 @@ it("requires a successful review before starting the durable import", async () =
   expect(screen.queryByRole("button", { name: "Import package" })).toBeNull();
   await fireEvent.click(screen.getByRole("button", { name: "Upload and preview" }));
   expect(await screen.findByText("2")).toBeTruthy();
+  const name = screen.getByLabelText("Package name");
+  for (const [value, refused] of [
+    ["March delivery", true],
+    ["F\u00e9vrier", true],
+    ["March-delivery_1.2", false],
+  ] as const) {
+    await fireEvent.input(name, { target: { value } });
+    expect(
+      (screen.getByRole("button", { name: "Import package" }) as HTMLButtonElement).disabled,
+    ).toBe(refused);
+  }
   await fireEvent.click(screen.getByRole("button", { name: "Import package" }));
   expect(start).toHaveBeenCalledWith(
     "session",
@@ -252,4 +264,158 @@ it("retries preflight with corrected settings and uploads again when the ZIP cha
     "windows-1252",
     expect.any(AbortSignal),
   );
+});
+
+it("waits for each status reply and drops the one a new source makes stale", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(loadfile, "uploadPackageZIP").mockResolvedValue({
+    container_id: "source",
+    format: "zip",
+    state: "sealed",
+    sha256: "d".repeat(64),
+    size: 3,
+  });
+  vi.spyOn(loadfile, "preflightPackageZIP").mockResolvedValue(preview);
+  const running = {
+    operation_id: "operation",
+    job_id: "job",
+    package_id: "package",
+    preflight_id: "preflight",
+    state: "running",
+    committed: 0,
+    total: 2,
+    gap_count: 0,
+    gaps: [],
+    created_at: "now",
+    updated_at: "now",
+  };
+  vi.spyOn(loadfile, "startPackageImport").mockResolvedValue(running);
+  const replies: {
+    resolve: (job: typeof running) => void;
+    reject: (cause: Error) => void;
+  }[] = [];
+  const read = vi
+    .spyOn(loadfile, "readPackageImport")
+    .mockImplementation(
+      () => new Promise<typeof running>((resolve, reject) => replies.push({ resolve, reject })),
+    );
+  render(LoadFileImportDrawer, props);
+  const choose = (file: string) =>
+    fireEvent.change(screen.getByLabelText("Choose load-file ZIP"), {
+      target: { files: [new File(["zip"], file)] },
+    });
+  await choose("review.zip");
+  await fireEvent.click(screen.getByRole("button", { name: "Upload and preview" }));
+  await vi.advanceTimersByTimeAsync(0);
+  await fireEvent.click(screen.getByRole("button", { name: "Import package" }));
+  await vi.advanceTimersByTimeAsync(1000);
+  replies[0].reject(new Error("Status read failed"));
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("alert").textContent).toBe("Status read failed");
+  replies[1].resolve(running);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(read).toHaveBeenCalledTimes(3);
+
+  await choose("second.zip");
+  replies[2].resolve({ ...running, state: "complete" });
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(screen.queryByRole("region", { name: "Import report" })).toBeNull();
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
+it("keeps typed package details when Escape closes the drawer, until the import starts", async () => {
+  vi.spyOn(loadfile, "uploadPackageZIP").mockResolvedValue({
+    container_id: "source",
+    format: "zip",
+    state: "sealed",
+    sha256: "d".repeat(64),
+    size: 3,
+  });
+  vi.spyOn(loadfile, "preflightPackageZIP").mockResolvedValue(preview);
+  vi.spyOn(loadfile, "startPackageImport").mockResolvedValue({
+    operation_id: "operation",
+    job_id: "job",
+    package_id: "package",
+    preflight_id: "preflight",
+    state: "complete",
+    committed: 2,
+    total: 2,
+    gap_count: 0,
+    gaps: [],
+    created_at: "now",
+    updated_at: "now",
+  });
+  const open = async (file: string) => {
+    const view = render(LoadFileImportDrawer, { ...props, onclose: () => view.unmount() });
+    await fireEvent.change(screen.getByLabelText("Choose load-file ZIP"), {
+      target: { files: [new File(["zip"], file)] },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Upload and preview" }));
+    await screen.findByLabelText("Package name");
+  };
+  const value = (label: string) => screen.getByLabelText<HTMLInputElement>(label).value;
+  const escape = () => fireEvent.keyDown(document.body, { key: "Escape" });
+
+  await open("review.zip");
+  await fireEvent.input(screen.getByLabelText("Package name"), { target: { value: "harbor-01" } });
+  await fireEvent.input(screen.getByLabelText("Sending party"), { target: { value: "Quay LLP" } });
+  await escape();
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  await open("other.zip");
+  expect([value("Package name"), value("Sending party")]).toEqual(["other", ""]);
+  await escape();
+
+  await open("review.zip");
+  expect([value("Package name"), value("Sending party")]).toEqual(["harbor-01", "Quay LLP"]);
+  await fireEvent.click(screen.getByRole("button", { name: "Import package" }));
+  await screen.findByText("Import complete");
+  await escape();
+
+  await open("review.zip");
+  expect([value("Package name"), value("Sending party")]).toEqual(["review", ""]);
+});
+
+it("keeps details another tab typed for the same file", async () => {
+  vi.spyOn(loadfile, "uploadPackageZIP").mockResolvedValue({
+    container_id: "source",
+    format: "zip",
+    state: "sealed",
+    sha256: "d".repeat(64),
+    size: 3,
+  });
+  vi.spyOn(loadfile, "preflightPackageZIP").mockResolvedValue(preview);
+  vi.spyOn(loadfile, "startPackageImport").mockResolvedValue({
+    operation_id: "operation",
+    job_id: "job",
+    package_id: "package",
+    preflight_id: "preflight",
+    state: "complete",
+    committed: 2,
+    total: 2,
+    gap_count: 0,
+    gaps: [],
+    created_at: "now",
+    updated_at: "now",
+  });
+  const choose = async () => {
+    const view = render(LoadFileImportDrawer, props);
+    await fireEvent.change(screen.getByLabelText("Choose load-file ZIP"), {
+      target: { files: [new File(["zip"], "review.zip")] },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Upload and preview" }));
+    await screen.findByLabelText("Package name");
+    return view;
+  };
+  const view = await choose();
+  await fireEvent.input(screen.getByLabelText("Sending party"), { target: { value: "Quay LLP" } });
+  const key = Object.keys(localStorage).find((name) => name.includes("docbank-load-file"))!;
+  localStorage.setItem(key, localStorage.getItem(key)!.replace("Quay LLP", "Harbor LLP"));
+  await fireEvent.click(screen.getByRole("button", { name: "Import package" }));
+  await screen.findByText("Import complete");
+  view.unmount();
+  await choose();
+  expect(screen.getByLabelText("Sending party")).toHaveProperty("value", "Harbor LLP");
 });

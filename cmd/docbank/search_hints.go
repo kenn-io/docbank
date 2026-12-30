@@ -6,7 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 type searchHint struct {
@@ -61,6 +61,20 @@ func emptySearchHints(query string, coverage api.SearchTextCoverage, lexical, sc
 				coverage.NoText, noun, strings.Join(families, ", "), verb, names),
 		})
 	}
+	if coverage.TextTooLarge > 0 {
+		noun, verb, names := "text files", "are", "their names"
+		if coverage.TextTooLarge == 1 {
+			noun, verb, names = "text file", "is", "its name"
+		}
+		hints = append(hints, searchHint{Code: "text_too_large", Message: fmt.Sprintf("%d %s %s too large to index (over 16 MiB), so only %s can match; split a file to search its text", coverage.TextTooLarge, noun, verb, names)})
+	}
+	if coverage.TextUnreadable > 0 {
+		noun, names := "text files", "their names"
+		if coverage.TextUnreadable == 1 {
+			noun, names = "text file", "its name"
+		}
+		hints = append(hints, searchHint{Code: "text_unreadable", Message: fmt.Sprintf("%d %s could not be read as text, so only %s can match; add a copy saved as plain UTF-8 text", coverage.TextUnreadable, noun, names)})
+	}
 	if coverage.Pending > 0 {
 		noun, verb := "files", "are"
 		if coverage.Pending == 1 {
@@ -68,7 +82,7 @@ func emptySearchHints(query string, coverage api.SearchTextCoverage, lexical, sc
 		}
 		hints = append(hints, searchHint{Code: "indexing_pending", Message: fmt.Sprintf("%d %s %s still being indexed; search again later", coverage.Pending, noun, verb)})
 	}
-	terms := store.SearchRequiredTerms(query)
+	terms := querystore.SearchRequiredTerms(query)
 	if lexical && !fuzzy && len(terms) > 1 {
 		scope := ""
 		if scoped {

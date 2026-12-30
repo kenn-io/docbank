@@ -349,6 +349,9 @@ func TestEnsureDiscoveryRejectsProtocolMismatch(t *testing.T) {
 	rec.Metadata[metaProtocolVersion] = "146" // Before moves refused a missing folder.
 	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons that rename on a trailing slash must be replaced")
 	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 146 daemons")
+	rec.Metadata[metaProtocolVersion] = "149" // Before the export job list.
+	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons without the export job list must be replaced")
+	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 149 daemons")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion
 	assert.True(t, discoverOptions(true).Accept(rec, info), "the current protocol must be accepted")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion + "-other"
@@ -491,7 +494,7 @@ func TestEnsureLeavesNewerDaemonRunning(t *testing.T) {
 	}
 }
 
-func daemonTestServer(t *testing.T, rec kitdaemon.RuntimeRecord, daemonVersion string, vault http.HandlerFunc) *httptest.Server {
+func daemonTestServer(t *testing.T, rec kitdaemon.RuntimeRecord, daemonVersion string, handle http.HandlerFunc) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -500,14 +503,12 @@ func daemonTestServer(t *testing.T, rec kitdaemon.RuntimeRecord, daemonVersion s
 			_ = json.MarshalWrite(w, kitdaemon.PingInfo{OK: true, Service: Service, Version: daemonVersion, PID: rec.PID})
 		case config.DaemonChallengePath:
 			_, _ = w.Write(challengeResponse(t, r, rec.Metadata[metaShutdownToken]))
-		case "/api/v1/vault":
-			if vault == nil {
+		default:
+			if handle == nil {
 				http.NotFound(w, r)
 				return
 			}
-			vault(w, r)
-		default:
-			http.NotFound(w, r)
+			handle(w, r)
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -598,6 +599,10 @@ func TestEnsureWebWaitsForVaultUpgrade(t *testing.T) {
 	var probes atomic.Int32
 	rec := NewRecord("", "key", "token", "")
 	server := daemonTestServer(t, rec, version.Version, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/vault" {
+			http.NotFound(w, r)
+			return
+		}
 		if probe := probes.Add(1); probe <= 3 {
 			code := api.ProblemVaultUpgrading
 			if probe == 1 {
@@ -1101,6 +1106,54 @@ func TestWaitDeadWaitsOutItsBudgetForALiveProcess(t *testing.T) {
 		assert.True(t, dead)
 		assert.Zero(t, time.Since(started), "an exited process ends the wait at once")
 	})
+}
+
+func TestRestartChangesVersion(t *testing.T) {
+	testRestartReplacesDaemon(t, "different", daemonProtocolVersion)
+}
+
+func TestRestartChangesProtocol(t *testing.T) {
+	testRestartReplacesDaemon(t, version.Version, "148")
+}
+
+func testRestartReplacesDaemon(t *testing.T, daemonVersion, protocol string) {
+	t.Helper()
+	root, rec := startUnresponsiveRuntime(t)
+	rec.Version = daemonVersion
+	rec.Metadata[metaProtocolVersion] = protocol
+	rec.Metadata[MetaRestartInPlace] = "true"
+	server := daemonTestServer(t, rec, rec.Version, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/daemon/shutdown" {
+			http.NotFound(w, r)
+			return
+		}
+		assert.False(t, r.URL.Query().Has("restart"), "an incompatible daemon must shut down without restarting in place")
+		w.WriteHeader(http.StatusAccepted)
+		process, err := os.FindProcess(rec.PID)
+		if assert.NoError(t, err) {
+			assert.NoError(t, process.Kill())
+		}
+	})
+	rec.Address = strings.TrimPrefix(server.URL, "http://")
+	_, err := RuntimeStore(root).Write(rec)
+	require.NoError(t, err)
+	started := false
+	_, running, err := restart(t.Context(), root, false, func(ctx context.Context, root string) (*kitdaemon.RuntimeRecord, error) { return stop(ctx, root, true) }, func(context.Context, string, bool) (kitdaemon.RuntimeRecord, error) {
+		started = true
+		require.False(t, kitdaemon.ProcessAlive(rec.PID))
+		return kitdaemon.RuntimeRecord{}, nil
+	})
+	require.NoError(t, err)
+	require.True(t, running && started)
+}
+
+func TestRestartDetectsExit(t *testing.T) {
+	root, rec := startUnresponsiveRuntime(t)
+	require.NoError(t, signalStopRecord(t.Context(), rec))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	_, err := waitForRestart(ctx, root, rec)
+	require.ErrorContains(t, err, "daemon exited during restart")
 }
 
 func TestRestartPreservesLifetime(t *testing.T) {

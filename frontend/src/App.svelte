@@ -2,11 +2,17 @@
   import { webURL, webPath } from "./web-path.js";
   import VaultDrawer from "./VaultDrawer.svelte";
   import ToolPage from "./ToolPage.svelte";
+  import SkippedFiles from "./SkippedFiles.svelte";
   import SettingsPage from "./SettingsPage.svelte";
   import RestartDocbank from "./RestartDocbank.svelte";
   import { DocbankRestart } from "./docbankRestart.svelte.js";
   import { provideSettingsNavigation } from "./settingsNavigation.js";
-  import { settingsSectionFromHash, type SearchByMeaningSetup } from "./settingsOptions.js";
+  import {
+    outsideServices,
+    settingsSectionFromHash,
+    setupRestarts,
+    type SearchByMeaningSetup,
+  } from "./settingsOptions.js";
   import ExportMenu from "./ExportMenu.svelte";
   import { reportAction, reportFailure, reportSearch } from "./action-events.js";
   import PhotoSearch from "./PhotoSearch.svelte";
@@ -137,6 +143,7 @@
   import Toasts from "./Toasts.svelte";
   import { clearToasts, showToast } from "./toast.svelte.js";
   import { moveToTrash, parentPath, undoTrash } from "./trashActions.js";
+  import PhotoCullConfirmation from "./PhotoCullConfirmation.svelte";
   import PhotoImportDrawer from "./PhotoImportDrawer.svelte";
   import DocumentAddMenu, { type AddChoice } from "./DocumentAddMenu.svelte";
   import EmptyVaultState from "./EmptyVaultState.svelte";
@@ -152,6 +159,7 @@
   import VaultSwitcher from "./VaultSwitcher.svelte";
   import HostedVaultWorkspace from "./HostedVaultWorkspace.svelte";
   import {
+    serviceName,
     discoverProviderVaults,
     hostedVaultKey,
     hostedVaultRoutePath,
@@ -189,6 +197,7 @@
   import {
     columnSortField,
     orderRows,
+    folderOrder,
     readSavedSort,
     reconcileSearchView,
     saveSort,
@@ -326,7 +335,10 @@
   };
   const systemPanelKinds: Panel["kind"][] = ["jobs", "backups", "storage"];
 
-  let { folderPageSize = 1000 }: { folderPageSize?: number } = $props();
+  let {
+    folderPageSize = 1000,
+    tagPageSize = 1000,
+  }: { folderPageSize?: number; tagPageSize?: number } = $props();
   let webSession = $state("");
   let hostedRoute = $state<HostedVaultRoute | null>(parseHostedVaultRoute(webPath()));
   let hostedProviders = $state<ProviderSummary[]>([]);
@@ -367,6 +379,7 @@
         discoveredVault?.name ||
         hostedVaultNames[`${hostedRoute.provider}:${hostedRoute.vaultID}`] ||
         hostedRoute.provider,
+      service: activeHostedProvider ? serviceName(activeHostedProvider) : hostedRoute.provider,
       origin: providerMatches ? activeHostedProvider.origin : "",
       browserOrigin: providerMatches ? activeHostedProvider.browser_origin : "",
     };
@@ -388,7 +401,7 @@
       if (disc.result && !disc.result.enabled) {
         return {
           code: "storage_disabled",
-          detail: `Vault storage is off on ${hostedRoute.provider}.`,
+          detail: `Vault storage is off on ${activeHostedTarget?.service ?? hostedRoute.provider}.`,
         };
       }
       if (disc.code === "sign_in_required" || disc.code === "access_denied") {
@@ -802,8 +815,9 @@
     nodeVersionHash = location.hash;
     if (!isPhotoPath(webPath())) docsPage = pageAt(webPath());
   }
+  const photoDraftDirty = $derived(photoMode && retainedPhotoEditor()?.dirty);
   function guardUnload(event: BeforeUnloadEvent) {
-    if (!transferRunning() && (!photoMode || !retainedPhotoEditor()?.dirty)) return;
+    if (!transferRunning() && !photoDraftDirty) return;
     event.preventDefault();
     event.returnValue = "";
   }
@@ -1528,6 +1542,8 @@
   // The page error that predates the reader's latest step, which that step's result replaces.
   let readerStaleError = $state<unknown>();
   let loading = $state(false);
+  // The load in progress rereads the list on screen.
+  let reloading = $state(false);
   let searchPending = $state(false);
   // The search to run again: the pending one, else the one shown. The box may hold an unsent draft.
   const submittedQuery = $derived(searchPending ? submittedSearchQuery : activeQuery);
@@ -1548,6 +1564,8 @@
     error: "",
   });
   let localTextRead: AbortController | undefined;
+  let restartOwed = $state(false);
+  let setupConfirmation = $state<PhotoCullConfirmation>();
   // One restart serves the search hint and Settings, so a restart started in one is disabled in the other.
   const restart = new DocbankRestart(
     (globalThis as { __KENN_EMBEDDED_KENN_LINKS__?: unknown }).__KENN_EMBEDDED_KENN_LINKS__ ===
@@ -1634,12 +1652,16 @@
   const liveSearchContext = $derived(!snapshotActive && activeQuery !== "");
   const tagBrowse = $derived(activeTagID !== "" && activeQuery === "");
   const panelScreen = $derived(activePanel ? panelScreens[activePanel.kind] : null);
+  const importDrawerOpen = $derived(
+    activePanel !== null &&
+      ["photoImport", "upload", "mailbox", "loadFile"].includes(activePanel.kind),
+  );
   // Upload drawers show their own channel notice, so the page banner would repeat it.
   const uploadBannerVisible = $derived(
     (uploadConnectionState === "failed" ||
       uploadConnectionState === "manual" ||
       uploadConnectionState === "fatal") &&
-      !(activePanel && ["photoImport", "upload", "mailbox", "loadFile"].includes(activePanel.kind)),
+      !importDrawerOpen,
   );
   const visibleScreen = $derived<generated.TelemetryEventPropertiesScreen>(
     shortcutHelpOpen
@@ -1896,20 +1918,31 @@
   }
 
   async function updateFolderList(folder: Node, options: { session: string }): Promise<() => void> {
-    const { page, kept } = await folderPage(folder.id, options);
+    const { page, kept, checked, params } = await folderPage(folder.id, options);
     return () => {
       const path = page.directory.path!;
       if (page.directory.revision !== folder.revision || path !== folder.path)
         directory = page.directory;
-      const items = kept ? [kept, ...page.items.slice(0, folderPageSize - 1)] : page.items;
+      // After a new order is chosen the whole page shows, and the selection follows it.
+      const reordered = listedOrder !== JSON.stringify(params);
+      const follows =
+        reordered || rows.findIndex((row) => row.node.id === checked) >= folderPageSize;
+      const items = !kept
+        ? page.items
+        : follows
+          ? [...page.items, kept]
+          : [kept, ...page.items.slice(0, folderPageSize - 1)];
       const nextRows = folderRows(path, items);
       if (page.total > page.items.length) {
         // A document opened from a collection is listed after the first page, so it stays.
-        const paged = new Set(page.items.map((item) => item.id));
-        nextRows.push(...rows.slice(folderPageSize).filter((row) => !paged.has(row.node.id)));
+        // A file that only followed a new order goes once another one is selected.
+        const placed = new Set([checked, followedOrder, ...page.items.map((item) => item.id)]);
+        nextRows.push(...rows.slice(folderPageSize).filter((row) => !placed.has(row.node.id)));
       }
+      if (reordered || followedOrder !== checked) followedOrder = reordered ? kept?.id : undefined;
       updateRows(nextRows, undefined);
       truncated = page.total > rows.length;
+      noteFolderOrder(params);
     };
   }
 
@@ -1927,21 +1960,32 @@
   }
 
   // New entries can push the selected document off the first page, so it is read by ID and
-  // stays listed while it is still in the folder or tag. A folder already keeps rows listed
-  // after the first page.
+  // stays listed while it is still in the folder or tag.
   async function folderPage(folderID: number, options: { session: string }) {
-    const page = await generated.listChildren(
-      folderID,
-      { limit: folderPageSize, offset: 0 },
-      options,
-    );
+    const params = folderPageParams();
+    const page = await generated.listChildren(folderID, params, options);
     const row = selected;
     let kept: Node | undefined;
-    if (row && page.total > page.items.length && rows.indexOf(row) < folderPageSize) {
+    if (row && page.total > page.items.length) {
       const node = await readUnlisted(row.node.id, page.items, options);
       if (node?.parent_id === folderID) kept = node;
     }
-    return { page, kept };
+    return { page, kept, checked: row?.node.id, params };
+  }
+
+  // The order that the listed folder was read in. A cut list holds the first entries of that
+  // order only, so choosing another order while it was being read needs one more read.
+  let listedOrder = "";
+  let followedOrder: number | undefined;
+  function noteFolderOrder(params: ReturnType<typeof folderPageParams>): void {
+    listedOrder = JSON.stringify(params);
+    if (truncated && listedOrder !== JSON.stringify(folderPageParams())) returns += 1;
+  }
+
+  // A folder list shows the kept order, so that is the order it is read in.
+  function folderPageParams() {
+    const order = folderOrder(keptSort?.field ?? "name", keptSort?.direction ?? "asc");
+    return { limit: folderPageSize, offset: 0, ...order };
   }
 
   async function tagPage(tagID: string, options: { session: string }) {
@@ -1972,17 +2016,30 @@
   }
 
   // Unchanged rows keep their objects, so the preview and details do not reload.
-  function updateRows(nextRows: Row[], replacementID: number | undefined): void {
+  // Rows with search evidence or validity are always replaced, so neither goes stale.
+  function reuseRows(nextRows: Row[]): Row[] {
     const listed = new Map(rows.map((row) => [row.node.id, row]));
+    return nextRows.map((row) => {
+      const old = listed.get(row.node.id);
+      return old &&
+        old.node.revision === row.node.revision &&
+        old.path === row.path &&
+        old.match === row.match &&
+        old.excerpt === row.excerpt &&
+        old.naturalMode === row.naturalMode &&
+        !old.evidence &&
+        !row.evidence &&
+        !old.validity &&
+        !row.validity
+        ? old
+        : row;
+    });
+  }
+
+  function updateRows(nextRows: Row[], replacementID: number | undefined): void {
     const previous = selected;
     const wasEmpty = rows.length === 0;
-    replaceRows(
-      nextRows.map((row) => {
-        const old = listed.get(row.node.id);
-        return old && old.node.revision === row.node.revision && old.path === row.path ? old : row;
-      }),
-      true,
-    );
+    replaceRows(reuseRows(nextRows), true);
     const current = selected;
     if (previous && !current) selectNode(replacementID);
     else if (wasEmpty && rows.length > 0) selectNode(rows[0]!.node.id);
@@ -2208,7 +2265,11 @@
       } else if (
         isAppShortcutSuppressed(
           event,
-          !webSession || (!docsPage && (loading || searchPending || snapshotActive)),
+          !webSession ||
+            (!docsPage && (loading || searchPending || (snapshotActive && event.key !== "Escape"))),
+          document,
+          // A ticked row keeps focus on its checkbox, and Escape must still clear it.
+          event.key === "Escape" ? ".selection-column, .selection-dock" : undefined,
         )
       ) {
         return;
@@ -2493,7 +2554,8 @@
 
   function clearShortcutSelection(): void {
     clearShortcutFeedback();
-    clearBulkSelection();
+    if (snapshotActive) snapshot.selectVisible(false);
+    else clearBulkSelection();
     shortcutNotice = "Page selection cleared.";
   }
 
@@ -2624,6 +2686,8 @@
   }
 
   function resetLocalSessionUI(): void {
+    restartOwed = false;
+    setupConfirmation?.dismiss();
     rememberSession(null);
     cancelReader();
     clearToasts();
@@ -2775,25 +2839,17 @@
       });
   }
 
-  // Clicking Turn on is the consent, so the reviewed plan is applied without another prompt.
-  async function turnOnLocalText(): Promise<void> {
+  // Turn on and Turn off each save a choice that the next start applies.
+  async function saveLocalText(
+    save: (session: string) => Promise<boolean>,
+    onfailure?: () => void,
+  ): Promise<void> {
     const session = webSession;
-    const shown = localText.status?.download_bytes;
-    localText.pending = true;
     localText.error = "";
+    localText.skipped = [];
     let error = "";
     try {
-      const plan = await generated.planLocalText({ server: "auto" }, { session });
-      // A plan whose download size differs from the one on screen isn't consented to: show the new size and stop.
-      if (session === webSession && (plan.download_bytes ?? 0) !== shown) {
-        localText.pending = false;
-        if (localText.status) localText.status.download_bytes = plan.download_bytes ?? 0;
-        return;
-      }
-      await generated.applyLocalText(
-        { server: "auto", plan_fingerprint: plan.fingerprint, consent: true },
-        { session },
-      );
+      if (!(await save(session))) return;
     } catch (cause) {
       if (session !== webSession) return;
       if (cause instanceof APIError && cause.status === 401) return handleFailure(cause);
@@ -2801,11 +2857,76 @@
     }
     if (session !== webSession) return;
     localText.pending = false;
+    localText.turningOff = false;
     localText.error = error;
-    // Saving always leaves a restart pending, so a failed re-read still shows the restart step.
-    if (!error && localText.status) localText.status.restart_required = true;
-    readLocalTextStatus();
+    if (error) return onfailure?.();
+    // Saving always leaves a restart pending. A read still in flight predates the save, and
+    // another would reach Docbank as it shuts down.
+    localTextRead?.abort();
+    localText.reading = false;
+    localText.readError = "";
+    if (localText.status) localText.status.restart_required = true;
+    restartOwed = true;
   }
+
+  // Clicking Turn on is the consent to the download on screen and to processing on this
+  // computer. A larger download, or a service the profile already sends files to, needs another.
+  async function turnOnLocalText(): Promise<void> {
+    const shown = localText.status?.download_bytes ?? 0;
+    localText.pending = true;
+    await saveLocalText(async (session) => {
+      if (localText.status?.reason === "turned_off") {
+        await generated.setLocalTextEnabled({ enabled: true }, { session });
+        return true;
+      }
+      const plan = await generated.planLocalText({ server: "auto" }, { session });
+      if (session !== webSession) return false;
+      const bytes = plan.download_bytes ?? 0;
+      if (bytes > shown) {
+        localText.pending = false;
+        if (localText.status) localText.status.download_bytes = bytes;
+        return false;
+      }
+      const services = outsideServices(plan.flow);
+      if (services.length) {
+        const approved = await setupConfirmation?.confirm(
+          "Let Docbank use these services?",
+          "Turn on",
+          `This vault's setup also uses ${services.join(" and ")}. ` +
+            "Docbank can send your files and searches there.",
+        );
+        if (session !== webSession) return false;
+        if (!approved) {
+          localText.pending = false;
+          return false;
+        }
+      }
+      const applied = await generated.applyLocalText(
+        { server: "auto", plan_fingerprint: plan.fingerprint, consent: true },
+        { session },
+      );
+      if (session === webSession) localText.skipped = applied.skipped ?? [];
+      return true;
+    }, readLocalTextStatus);
+  }
+
+  async function turnOffLocalText(): Promise<void> {
+    localText.turningOff = true;
+    // Search is still on after a failure, so reading the status again would clear the error.
+    await saveLocalText(async (session) => {
+      await generated.setLocalTextEnabled({ enabled: false }, { session });
+      return true;
+    });
+  }
+
+  // Hosted vaults manage their own upload drawer, so wait until the local vault is back.
+  $effect(() => {
+    if (!restartOwed || importDrawerOpen || photoDraftDirty || hostedRoute !== null) return;
+    restartOwed = false;
+    untrack(() => {
+      if (!restart.underway) void restart.restart(true);
+    });
+  });
 
   // The hint needs the download size, and only Settings reads the status otherwise.
   // Each search reads again; Turn on stays hidden until that read lands.
@@ -2852,6 +2973,13 @@
     return items.map((item) => ({ node: item.node, path: item.path! }));
   }
 
+  // A row the user picked while a reload was pending, if the reload still lists it.
+  function newerSelection(selectedAtStart: number | undefined, nextRows: Row[]) {
+    return selectedID !== selectedAtStart && nextRows.some((row) => row.node.id === selectedID)
+      ? selectedID
+      : undefined;
+  }
+
   async function loadDirectory(
     nodeID: number,
     remember: boolean,
@@ -2860,6 +2988,7 @@
   ): Promise<void> {
     invalidateTagHotkeyMutation();
     leaveSnapshotMode();
+    const selectedAtStart = selectedID;
     naturalProfileDefaultPending = null;
     submittedSearchQuery = "";
     const refreshing = !remember && directory?.id === nodeID && !activeQuery && !activeTagID;
@@ -2868,15 +2997,13 @@
     searchPending = false;
     naturalSearchNote = "";
     naturalRerankPending = false;
+    reloading = refreshing;
     loading = true;
     error = "";
     loadFailure = null;
     try {
-      const page = await generated.listChildren(
-        nodeID,
-        { limit: folderPageSize, offset: 0 },
-        { session: webSession },
-      );
+      const params = folderPageParams();
+      const page = await generated.listChildren(nodeID, params, { session: webSession });
       if (request !== generation) return;
       if (preferredRow && !page.items.some((item) => item.id === preferredSelectedID)) {
         const current = await generated.resolvePath(
@@ -2926,14 +3053,15 @@
       ) {
         nextRows.push(preferredRow);
       }
-      replaceRows(nextRows, refreshing);
+      replaceRows(refreshing ? reuseRows(nextRows) : nextRows, refreshing);
       applyKeptSort(false);
       selectNode(
-        rows.some((row) => row.node.id === preferredSelectedID)
-          ? preferredSelectedID
-          : preferredSelectedID === undefined
-            ? sortedRows[0]?.node.id
-            : undefined,
+        (refreshing ? newerSelection(selectedAtStart, rows) : undefined) ??
+          (rows.some((row) => row.node.id === preferredSelectedID)
+            ? preferredSelectedID
+            : preferredSelectedID === undefined
+              ? sortedRows[0]?.node.id
+              : undefined),
       );
       activeQuery = "";
       activeSearchProfileName = "";
@@ -2942,6 +3070,7 @@
       taggedTotal = 0;
       taggedTrashed = 0;
       truncated = page.total > rows.length;
+      noteFolderOrder(params);
     } catch (cause) {
       if (request === generation) {
         if (cause instanceof APIError && cause.status === 404) {
@@ -2974,9 +3103,11 @@
     preferredSelectedID = selectedID,
     submitted = false,
     requestedSort?: Query["sort"],
+    showSpinner = submitted,
   ): Promise<{ type: string; empty: boolean; receipt: generated.MissLogRequest } | undefined> {
     invalidateTagHotkeyMutation();
     leaveSnapshotMode();
+    const selectedAtStart = selectedID;
     const query = queryText.trim();
     if (!query) {
       submittedSearchQuery = "";
@@ -3001,6 +3132,7 @@
     const profile = naturalProfile;
     let accepted = false;
     searchPending = true;
+    reloading = refreshing && !showSpinner;
     loading = true;
     error = "";
     loadFailure = null;
@@ -3008,7 +3140,8 @@
     const retry = () => {
       naturalSearchMode = mode;
       naturalRerank = rerank;
-      void runSearch(query, preferredSelectedID, submitted, requestedSort).then((outcome) => {
+      const again = runSearch(query, preferredSelectedID, submitted, requestedSort, showSpinner);
+      void again.then((outcome) => {
         if (submitted) reportSubmittedSearch(outcome);
       });
     };
@@ -3021,6 +3154,7 @@
           requestedTagID,
           request,
           preferredSelectedID,
+          selectedAtStart,
           refreshing,
           session,
           controller.signal,
@@ -3090,6 +3224,7 @@
         requestedTagID,
         baseReport.truncated || nameReport.truncated,
         preferredSelectedID,
+        selectedAtStart,
         refreshing,
         false,
         profile.name,
@@ -3170,6 +3305,7 @@
           requestedTagID,
           reranked.truncated || nameReport.truncated,
           preferredSelectedID,
+          selectedAtStart,
           true,
           true,
           profile.name,
@@ -3226,6 +3362,7 @@
             requestedTagID,
             request,
             preferredSelectedID,
+            selectedAtStart,
             refreshing,
             session,
             controller.signal,
@@ -3275,6 +3412,7 @@
     requestedTagID: string,
     request: number,
     preferredSelectedID: number | undefined,
+    selectedAtStart: number | undefined,
     refreshing: boolean,
     session: string,
     signal: AbortSignal,
@@ -3299,6 +3437,7 @@
       requestedTagID,
       report.truncated,
       preferredSelectedID,
+      selectedAtStart,
       refreshing,
     );
     naturalSearchNote = note;
@@ -3321,12 +3460,16 @@
     requestedTagID: string,
     isTruncated: boolean,
     preferredSelectedID: number | undefined,
+    selectedAtStart: number | undefined,
     refreshing: boolean,
     preserveCurrentSelection = false,
     profileName = "",
   ): void {
-    const selectedBefore = preserveCurrentSelection ? selectedID : preferredSelectedID;
-    replaceRows(nextRows, refreshing);
+    const selectedBefore = preserveCurrentSelection
+      ? selectedID
+      : ((refreshing ? newerSelection(selectedAtStart, nextRows) : undefined) ??
+        preferredSelectedID);
+    replaceRows(refreshing ? reuseRows(nextRows) : nextRows, refreshing);
     const view = reconcileSearchView(
       nextRows,
       query,
@@ -3419,6 +3562,7 @@
   async function loadTaggedNodes(tagID: string, preferredSelectedID?: number): Promise<void> {
     invalidateTagHotkeyMutation();
     leaveSnapshotMode();
+    const selectedAtStart = selectedID;
     naturalProfileDefaultPending = null;
     submittedSearchQuery = "";
     if (!directory) return;
@@ -3429,6 +3573,7 @@
     searchPending = false;
     naturalSearchNote = "";
     naturalRerankPending = false;
+    reloading = refreshing;
     loading = true;
     error = "";
     loadFailure = null;
@@ -3440,7 +3585,7 @@
       );
       if (request !== generation) return;
       const liveRows = tagRows(page.items);
-      replaceRows(liveRows, refreshing);
+      replaceRows(refreshing ? reuseRows(liveRows) : liveRows, refreshing);
       activeQuery = "";
       activeSearchProfileName = "";
       activeTagID = tagID;
@@ -3450,9 +3595,10 @@
       truncated = page.total > liveRows.length;
       applyKeptSort(true);
       selectNode(
-        liveRows.some((row) => row.node.id === selectedToPreserve)
-          ? selectedToPreserve
-          : sortedRows[0]?.node.id,
+        (refreshing ? newerSelection(selectedAtStart, liveRows) : undefined) ??
+          (liveRows.some((row) => row.node.id === selectedToPreserve)
+            ? selectedToPreserve
+            : sortedRows[0]?.node.id),
       );
     } catch (cause) {
       if (request === generation) {
@@ -3627,7 +3773,7 @@
     naturalRerank = checked;
     if (!submittedQuery) return;
     leavePage();
-    void runSearch(submittedQuery);
+    void runSearch(submittedQuery, selectedID, false, undefined, true);
   }
 
   function changeTagFilter(tagID: string): void {
@@ -3795,8 +3941,8 @@
   // A background refresh rereads every page the user has loaded, so none of their options vanish.
   async function listLoadedTagPages(session: string, listed: number) {
     const pages: Awaited<ReturnType<typeof generated.listTags>>[] = [];
-    for (let offset = 0; offset === 0 || offset < listed; offset += 1000)
-      pages.push(await generated.listTags({ limit: 1000, offset }, { session }));
+    for (let offset = 0; offset === 0 || offset < listed; offset += tagPageSize)
+      pages.push(await generated.listTags({ limit: tagPageSize, offset }, { session }));
     return { items: pages.flatMap((page) => page.items), total: pages.at(-1)!.total };
   }
   async function loadTagCatalog(append = false, quiet = false): Promise<void> {
@@ -3812,7 +3958,7 @@
         quiet && !append
           ? await listLoadedTagPages(session, tagCatalogListed)
           : await generated.listTags(
-              { limit: 1000, offset: append ? tagCatalogListed : 0 },
+              { limit: tagPageSize, offset: append ? tagCatalogListed : 0 },
               { session },
             );
       if (request !== tagCatalogGeneration || session !== webSession) return;
@@ -3851,7 +3997,9 @@
       tagCatalogListed = (append ? tagCatalogListed : 0) + page.items.length;
       if (selectedMissing && tagFilterID === selectedTagID) {
         const leaveTagBrowse = activeQuery === "" && activeTagID === selectedTagID;
-        clearBulkSelection();
+        // The next load must not count as a reload and keep the deleted tag's rows.
+        if (activeTagID === selectedTagID) replaceRows([], false);
+        else clearBulkSelection();
         tagFilterID = "";
         activeTagID = "";
         taggedInspected = 0;
@@ -3950,6 +4098,13 @@
       sortDirection = field === "name" || field === "path" || field === "type" ? "asc" : "desc";
     }
     keepSort(sortField, sortDirection);
+    reorderFolder();
+  }
+
+  // A cut folder list holds the first entries of one order. Another order needs
+  // the folder read again, which the return check does in place.
+  function reorderFolder(): void {
+    if (truncated && !activeQuery && !activeTagID) returns += 1;
   }
 
   function refreshCurrentView(): void {
@@ -4379,7 +4534,11 @@
       ) {
         handleTrashed({ ...target.node, path: target.path });
       } else {
-        selectNode(undefined);
+        const at = sortedRows.findIndex((row) => row.node.id === target.node.id);
+        updateRows(
+          rows.filter((row) => row.node.id !== target.node.id),
+          (sortedRows[at + 1] ?? sortedRows[at - 1])?.node.id,
+        );
         reloadAfterChange();
       }
       showToast(message, { action: { label: "Undo", run: () => undoMove(session, receipt) } });
@@ -4604,7 +4763,7 @@
 
     const preferredSelectedID = selectedID;
     if (change.kind === "deleted" && activeTagID === changedTag.id) {
-      clearBulkSelection();
+      replaceRows([], false);
       tagFilterID = "";
       activeTagID = "";
       taggedInspected = 0;
@@ -4861,7 +5020,7 @@
     replaceQueryURL(null);
   }
 
-  // Cancel puts the search box back to the search that is applied.
+  // Discard puts the search box back to the search that is applied.
   function discardQueryDraft(): void {
     if (snapshotActive && !snapshot.state.firstPage) leaveSnapshotMode(true);
     closeQueryDraft();
@@ -4871,11 +5030,12 @@
 
   function closeQueryEditor(): void {
     queryBarOpen = false;
-    // Leaving Advanced keeps a Sort by change, except Document date (no list column); Cancel discards it.
+    // Leaving Advanced keeps a Sort by change, except Document date (no list column); Discard drops it.
     const picked = pickedSort !== null && columnSortField(pickedSort.field) !== undefined;
     keepRunSort();
     if (picked && !activeQuery && !snapshotActive) {
       applyKeptSort(tagBrowse);
+      reorderFolder();
       // A draft that only holds the order is no pending search; the order lives in the list now.
       const options = queryDraftSettings?.options;
       if (
@@ -4966,9 +5126,9 @@
               required
               oninput={(value) => (apiKey = value)}
             />
-            <Button type="submit" tone="info" surface="solid" disabled={signInPending || !apiKey}
-              >{signInPending ? "Signing in…" : "Sign in"}</Button
-            >
+            <Button type="submit" tone="info" surface="solid" disabled={signInPending || !apiKey}>
+              {signInPending ? "Signing in…" : "Sign in"}
+            </Button>
           </form>
           <p>
             Your API key is exchanged for a scoped browser session and cleared after submission.
@@ -5036,15 +5196,17 @@
             class="nav-item"
             aria-current={!photoMode ? "page" : undefined}
             onclick={() => switchWorkspace(false)}
-            ><FileIcon size="16" aria-hidden="true" />Documents</button
           >
+            <FileIcon size="16" aria-hidden="true" />Documents
+          </button>
           <button
             type="button"
             class="nav-item"
             aria-current={photoMode ? "page" : undefined}
             onclick={() => switchWorkspace(true)}
-            ><ImageIcon size="16" aria-hidden="true" />Photos</button
           >
+            <ImageIcon size="16" aria-hidden="true" />Photos
+          </button>
         </div>
         {#if photoMode}
           <div class="nav-group">
@@ -5053,8 +5215,9 @@
               class="nav-item"
               aria-current={photoPath === "/photos" ? "page" : undefined}
               onclick={() => navigatePhotos("/photos")}
-              ><LibraryIcon size="16" aria-hidden="true" />Library</button
             >
+              <LibraryIcon size="16" aria-hidden="true" />Library
+            </button>
             <button
               type="button"
               class="nav-item"
@@ -5062,22 +5225,28 @@
               onclick={() =>
                 navigatePhotos(
                   mapMode ? photoPath : albumID ? `/photos/map/${albumID}` : "/photos/map",
-                )}><MapPinIcon size="16" aria-hidden="true" />Map</button
+                )}
             >
+              <MapPinIcon size="16" aria-hidden="true" />Map
+            </button>
             <button
               type="button"
               class="nav-item"
               data-albums-nav
               aria-current={photoPath === "/photos/albums" ? "page" : undefined}
               onclick={() => navigatePhotos("/photos/albums")}
-              ><FoldersIcon size="16" aria-hidden="true" />Albums</button
             >
-            {#if photoAlbums?.loadError}<span class="sidebar-album-error">Albums unavailable</span
-              ><Button
+              <FoldersIcon size="16" aria-hidden="true" />Albums
+            </button>
+            {#if photoAlbums?.loadError}<span class="sidebar-album-error">
+                Albums unavailable
+              </span><Button
                 size="sm"
                 disabled={photoAlbums.busy}
-                onclick={() => void photoAlbums?.load()}>Retry albums</Button
-              >{/if}
+                onclick={() => void photoAlbums?.load()}
+              >
+                Retry albums
+              </Button>{/if}
             {#each photoAlbums?.items ?? [] as album (album.id)}
               <button
                 type="button"
@@ -5100,12 +5269,14 @@
                 }}
               >
                 {#if album.starred}<StarIcon size="14" aria-hidden="true" />{/if}<span
-                  class="sidebar-album-name">{album.name}</span
-                ><span class="sidebar-album-count"
-                  >{photoAlbums?.loadError || album.included_count === undefined
+                  class="sidebar-album-name"
+                >
+                  {album.name}
+                </span><span class="sidebar-album-count">
+                  {photoAlbums?.loadError || album.included_count === undefined
                     ? "Count unavailable"
-                    : album.included_count.toLocaleString()}</span
-                >{#if photoAlbums?.targetID === album.id}<TargetIcon
+                    : album.included_count.toLocaleString()}
+                </span>{#if photoAlbums?.targetID === album.id}<TargetIcon
                     size="14"
                     aria-label="B target"
                   />{/if}
@@ -5116,22 +5287,25 @@
               class="nav-item"
               aria-current={photoPath === "/photos/people" ? "page" : undefined}
               onclick={() => navigatePhotos("/photos/people")}
-              ><UserIcon size="16" aria-hidden="true" />People</button
             >
+              <UserIcon size="16" aria-hidden="true" />People
+            </button>
             <button
               type="button"
               class="nav-item"
               aria-current={hiddenMode ? "page" : undefined}
               onclick={() => navigatePhotos("/photos/hidden")}
-              ><EyeOffIcon size="16" aria-hidden="true" />Hidden</button
             >
+              <EyeOffIcon size="16" aria-hidden="true" />Hidden
+            </button>
             <button
               type="button"
               class="nav-item"
               aria-label="Recoverable trash"
               onclick={() => openPanel({ kind: "trash" })}
-              ><Trash2Icon size="16" aria-hidden="true" />Trash</button
             >
+              <Trash2Icon size="16" aria-hidden="true" />Trash
+            </button>
           </div>
         {:else}
           <div class="nav-group">
@@ -5188,10 +5362,11 @@
           <AppTooltip
             text="Disk use, backups, protected folders, and search by meaning"
             side="right"
-            ><button type="button" class="nav-item" onclick={() => openPanel({ kind: "storage" })}>
-              <ArchiveIcon size="16" aria-hidden="true" />System
-            </button></AppTooltip
           >
+            <button type="button" class="nav-item" onclick={() => openPanel({ kind: "storage" })}>
+              <ArchiveIcon size="16" aria-hidden="true" />System
+            </button>
+          </AppTooltip>
           <button type="button" class="nav-item" onclick={() => openSettings()}>
             <SettingsIcon size="16" aria-hidden="true" />Settings
           </button>
@@ -5274,9 +5449,9 @@
                       onclick={() => searchInputEl?.focus()}
                       role="presentation"
                     >
-                      <AppTooltip text="Press / to search" align="end"
-                        ><KbdBadge keys={formatShortcutKeys("/")} /></AppTooltip
-                      >
+                      <AppTooltip text="Press / to search" align="end">
+                        <KbdBadge keys={formatShortcutKeys("/")} />
+                      </AppTooltip>
                     </span>
                   {/if}
                 </form>
@@ -5305,8 +5480,9 @@
                       queryBarOpen && !docsPage ? closeQueryEditor() : openQueryEditor()}
                   >
                     <SlidersHorizontalIcon size="14" aria-hidden="true" />
-                    {#snippet trailing()}{#if queryDraftChanged}<span aria-hidden="true">•</span
-                        >{/if}{/snippet}
+                    {#snippet trailing()}{#if queryDraftChanged}<span aria-hidden="true">
+                          •
+                        </span>{/if}{/snippet}
                   </Button>
                 </AppTooltip>
               </div>
@@ -5361,8 +5537,9 @@
                   ariaLabel="Keyboard shortcuts"
                   tip="Keyboard shortcuts (?)"
                   onclick={openShortcutHelp}
-                  ><KeyboardIcon size="16" aria-hidden="true" /></IconAction
                 >
+                  <KeyboardIcon size="16" aria-hidden="true" />
+                </IconAction>
               {/if}
               <ThemeToggle />
               {#if showSessionAction}
@@ -5387,8 +5564,9 @@
             <p role="alert">Hidden did not lock. {hiddenAccess.lockError}</p>
             <Button
               onclick={() => void (hiddenWorkspace ? hiddenWorkspace.lock() : hiddenAccess?.lock())}
-              >Retry lock</Button
             >
+              Retry lock
+            </Button>
           </div>{/if}
         {#if savedQueryDraft && (queryBarOpen || queryDraftChanged)}
           {#key queryEditorVersion}
@@ -5430,7 +5608,8 @@
                 openSavedQueries();
               }}
               onclose={closeQueryEditor}
-              oncancel={discardQueryDraft}
+              changed={queryDraftChanged || (snapshotActive && !snapshot.state.firstPage)}
+              ondiscard={discardQueryDraft}
               onauthfailure={handleFailure}
             />
           {/key}
@@ -5523,9 +5702,9 @@
                   />{/key}{/if}
             {:else if mapMode}{#if mapAlbumID && missingPhotoAlbum}<EmptyState
                   title="Album not found"
-                  ><Button onclick={() => navigatePhotos("/photos/albums")}>Back to albums</Button
-                  ></EmptyState
                 >
+                  <Button onclick={() => navigatePhotos("/photos/albums")}>Back to albums</Button>
+                </EmptyState>
               {:else if !tiles.tile_url}<PhotosWorkspace
                   bind:this={libraryWorkspace}
                   onperson={openPersonPhotos}
@@ -5661,6 +5840,7 @@
                 onauthfailure={handleFailure}
                 onreadsearchbymeaning={readLocalTextStatus}
                 onturnonsearchbymeaning={turnOnLocalText}
+                onturnoffsearchbymeaning={turnOffLocalText}
               />
             {/if}
           </ToolPage>
@@ -5690,30 +5870,31 @@
                     <div>
                       <span class="location-kind kit-sr-only">Search results</span>
                       {#if snapshot.state.firstPage}
-                        <strong
-                          >{snapshot.state.firstPage.total.toLocaleString()} result{snapshot.state
+                        <strong>
+                          {snapshot.state.firstPage.total.toLocaleString()} result{snapshot.state
                             .firstPage.total === 1
                             ? ""
-                            : "s"}</strong
-                        >
+                            : "s"}
+                        </strong>
                       {/if}
                     </div>
                   </div>
                   <div class="toolbar-actions">
-                    {#if filtersReplacedMeaningSearch}<span role="status"
-                        >Filters search names and text only.</span
-                      >{/if}
-                    {#if snapshot.state.options?.profile}<span
-                        >Profile: {snapshot.state.options.profile}</span
-                      >{/if}
+                    {#if filtersReplacedMeaningSearch}<span role="status">
+                        Filters search names and text only.
+                      </span>{/if}
+                    {#if snapshot.state.options?.profile}<span>
+                        Profile: {snapshot.state.options.profile}
+                      </span>{/if}
                     <Button
                       size="sm"
                       disabled={snapshot.state.status !== "ready" ||
                         !snapshot.state.firstPage?.total}
                       label="Tag all…"
                       onclick={() => openSnapshotActions("query")}
-                      ><TagIcon size={14} aria-hidden="true" /></Button
                     >
+                      <TagIcon size={14} aria-hidden="true" />
+                    </Button>
                     <Button size="sm" onclick={clearSearch}>Clear search</Button>
                   </div>
                 </div>
@@ -5863,12 +6044,13 @@
                                     roles={row.matched_roles}
                                   />
                                 </td>
-                                <td class="type-cell col-type"
-                                  >{fileTypeLabel("file", row.mime_type)}</td
-                                >
+                                <td class="type-cell col-type">
+                                  {fileTypeLabel("file", row.mime_type)}
+                                </td>
                                 <td class="numeric">{formatBytes(row.size)}</td>
-                                <td class="date-cell col-modified">{formatDate(row.modified_at)}</td
-                                >
+                                <td class="date-cell col-modified">
+                                  {formatDate(row.modified_at)}
+                                </td>
                               </tr>
                             {/each}
                           {/snippet}
@@ -5896,11 +6078,11 @@
                     <span>This search can't run: {snapshot.state.error.message}</span>
                     {#if span}
                       <!-- An empty span, such as a missing ")", still shows where it is. -->
-                      <code
-                        >{text.slice(0, span.start)}<mark
-                          >{text.slice(span.start, span.end) || "\u00a0"}</mark
-                        >{text.slice(span.end)}</code
-                      >
+                      <code>
+                        {text.slice(0, span.start)}<mark>
+                          {text.slice(span.start, span.end) || "\u00a0"}
+                        </mark>{text.slice(span.end)}
+                      </code>
                     {/if}
                   </div>
                 {:else}
@@ -5932,11 +6114,9 @@
                       </span>
                       {#if activeQuery}
                         {#if !countUnknown}
-                          <strong
-                            >{rows.length}{truncated ? "+" : ""} result{rows.length === 1
-                              ? ""
-                              : "s"}</strong
-                          >
+                          <strong>
+                            {rows.length}{truncated ? "+" : ""} result{rows.length === 1 ? "" : "s"}
+                          </strong>
                         {/if}
                       {:else if tagBrowse}
                         <strong>{activeTag?.name ?? activeTagID}</strong>
@@ -5954,18 +6134,18 @@
                                     <MenuTrigger ariaLabel="Folders in between">…</MenuTrigger>
                                     <MenuContent ariaLabel="Folders in between">
                                       {#each crumb.hidden as hidden (hidden.path)}
-                                        <MenuItem onselect={() => void openPath(hidden.path)}
-                                          >{hidden.name}</MenuItem
-                                        >
+                                        <MenuItem onselect={() => void openPath(hidden.path)}>
+                                          {hidden.name}
+                                        </MenuItem>
                                       {/each}
                                     </MenuContent>
                                   </Menu>
                                 {:else if index === crumbItems.length - 1}
                                   <span aria-current="page">{crumb.name}</span>
                                 {:else}
-                                  <button type="button" onclick={() => void openPath(crumb.path)}
-                                    >{crumb.name}</button
-                                  >
+                                  <button type="button" onclick={() => void openPath(crumb.path)}>
+                                    {crumb.name}
+                                  </button>
                                 {/if}
                               </li>
                             {/each}
@@ -5984,11 +6164,9 @@
                           · first {taggedInspected} of {taggedTotal} assignments{/if}
                       </span>
                     {:else if !activeQuery && !countUnknown}
-                      <span
-                        >{rows.length}{truncated ? "+" : ""} item{rows.length === 1
-                          ? ""
-                          : "s"}</span
-                      >
+                      <span>
+                        {rows.length}{truncated ? "+" : ""} item{rows.length === 1 ? "" : "s"}
+                      </span>
                     {/if}
                     <TagPicker
                       value={tagFilterID}
@@ -6041,8 +6219,10 @@
                       aria-live="polite"
                     >
                       {#if status?.restart_required}
-                        Restart required
-                        <RestartDocbank {restart} size="sm" />
+                        {#if !restart.started || restart.timedOut}
+                          {restart.underway ? "Restarting" : "Restart required"}
+                        {/if}
+                        <RestartDocbank {restart} size="sm" automatic lead="Restarting. " />
                       {:else if localText.pending}
                         Turning on search by meaning…
                       {:else if status?.active}
@@ -6059,16 +6239,19 @@
                           labels={{
                             hint: `${searchByMeaningOff}. ${(status.download_bytes
                               ? `Downloads ${formatSize(status.download_bytes)} once`
-                              : "Already on this computer"
-                            ).replaceAll(" ", "\u00a0")}`,
+                              : status.provider === "configured"
+                                ? "No download needed"
+                                : "Already on this computer"
+                            ).replaceAll(" ", "\u00a0")}. ${setupRestarts}`,
                           }}
                           onturnon={turnOnLocalText}
                         />
                       {/if}
-                      {#if localText.error}<span class="error" role="alert"
-                          ><span>Couldn't turn on search by meaning:</span>
-                          <span>{localText.error}</span></span
-                        >{/if}
+                      {#if localText.error}<span class="error" role="alert">
+                          <span>Couldn't turn on search by meaning:</span>
+                          <span>{localText.error}</span>
+                        </span>{/if}
+                      {#if localText.skipped?.length}<SkippedFiles files={localText.skipped} />{/if}
                     </div>
                   {/if}
                 {:else if naturalSearchNote || pdfCoverageShown}
@@ -6082,9 +6265,9 @@
                 {#if naturalProfilesError}
                   <div class="banner search-note" role="status">
                     {naturalProfilesError}
-                    <Button size="sm" onclick={() => void loadNaturalProfiles(webSession)}
-                      >Try again</Button
-                    >
+                    <Button size="sm" onclick={() => void loadNaturalProfiles(webSession)}>
+                      Try again
+                    </Button>
                   </div>
                 {/if}
                 {#if naturalRerankPending}
@@ -6112,7 +6295,7 @@
                     {shortcutNotice}
                   </div>
                 {/if}
-                {#if loading}
+                {#if loading && !(reloading && rows.length > 0)}
                   <div class="browser-loading"><Spinner label="Loading vault" /></div>
                 {:else if rows.length === 0 && loadFailure}
                   <LoadError
@@ -6194,9 +6377,9 @@
                         onsort={() => sortBy("modified")}
                       />
                       {#if activeQuery}<TableHeaderCell class="col-match" label="Match" />{/if}
-                      {#if similarAvailable}<TableHeaderCell
-                          ><span class="kit-sr-only">Actions</span></TableHeaderCell
-                        >{/if}
+                      {#if similarAvailable}<TableHeaderCell>
+                          <span class="kit-sr-only">Actions</span>
+                        </TableHeaderCell>{/if}
                     {/snippet}
                     {#snippet children()}
                       {#each sortedRows.slice(0, mountedCount) as row (row.node.id)}
@@ -6223,7 +6406,9 @@
                               pendingSelectionRange = event.shiftKey;
                             }}
                             ondblclick={(event) => event.stopPropagation()}
-                            onkeydown={(event) => event.stopPropagation()}
+                            onkeydown={(event) => {
+                              if (event.key !== "Escape") event.stopPropagation();
+                            }}
                           >
                             {#if row.node.kind === "file"}
                               <Checkbox
@@ -6259,12 +6444,12 @@
                               </span>
                             {/if}
                           </td>
-                          <td class="type-cell col-type"
-                            >{fileTypeLabel(row.node.kind, row.node.mime_type)}</td
-                          >
-                          <td class="numeric"
-                            >{row.node.kind === "dir" ? "—" : formatBytes(row.node.size)}</td
-                          >
+                          <td class="type-cell col-type">
+                            {fileTypeLabel(row.node.kind, row.node.mime_type)}
+                          </td>
+                          <td class="numeric">
+                            {row.node.kind === "dir" ? "—" : formatBytes(row.node.size)}
+                          </td>
                           <td class="date-cell col-modified">{formatDate(row.node.modified_at)}</td>
                           {#if activeQuery}
                             <td class="col-match">
@@ -6272,11 +6457,15 @@
                                 {#if row.match}<Chip
                                     size="xs"
                                     tone={row.match === "content" ? "info" : "neutral"}
-                                    >{row.match}</Chip
-                                  >{/if}
-                                {#each row.evidence ?? [] as kind (kind)}<Chip size="xs" tone="info"
-                                    >{kind}</Chip
-                                  >{/each}
+                                  >
+                                    {row.match}
+                                  </Chip>{/if}
+                                {#each row.evidence ?? [] as kind (kind)}<Chip
+                                    size="xs"
+                                    tone="info"
+                                  >
+                                    {kind}
+                                  </Chip>{/each}
                               </div>
                             </td>
                           {/if}
@@ -6308,8 +6497,10 @@
                                         ),
                                       ],
                                     };
-                                  }}><ScanSearchIcon size="18" aria-hidden="true" /></IconAction
+                                  }}
                                 >
+                                  <ScanSearchIcon size="18" aria-hidden="true" />
+                                </IconAction>
                               {/if}
                             </td>
                           {/if}
@@ -6913,6 +7104,7 @@
 {/if}
 
 {#if hiddenAccess?.setupPrompt}<HiddenSetupModal access={hiddenAccess} />{/if}
+<PhotoCullConfirmation bind:this={setupConfirmation} />
 
 <style>
   .vault-nav {
@@ -7004,6 +7196,11 @@
   /* Buttons overhang the row's padding, so swapping Turn on for the taller Restart button leaves the results below in place. */
   .search-meaning-hint :global(button) {
     margin-block: -6px;
+  }
+
+  /* A narrow screen breaks the hint between sentences, not between its "·" and Turn on. */
+  .search-meaning-hint :global(.kit-search-by-meaning-hint) {
+    text-wrap: balance;
   }
 
   .search-controls {

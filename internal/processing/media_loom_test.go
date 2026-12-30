@@ -18,7 +18,8 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestLoomRecording(t *testing.T) {
@@ -103,15 +104,15 @@ func TestLoomRecognitionPreservesLegacyURLIdentity(t *testing.T) {
 		Occurrence: MediaOccurrenceInput{Ref: "legacy", Revision: "1", Filename: "legacy.wav"},
 	})
 	require.NoError(t, err)
-	legacySource, err := store.MediaSourceKey("remote_recording", fixture.catalog.VaultID(), "url",
+	legacySource, err := processingstore.MediaSourceKey("remote_recording", fixture.catalog.VaultID(), "url",
 		hashMediaPrivateValue("https://www.loom.com"), hashMediaPrivateValue(canonicalURL))
 	require.NoError(t, err)
-	operation := store.MediaOperation{ID: uuid.New().String(), Principal: service.principal,
+	operation := processingstore.MediaOperation{ID: uuid.New().String(), Principal: service.principal,
 		Verb: "submit_remote_recording", RequestSHA256: requestSHA, SourceID: legacySource}
-	_, err = fixture.catalog.RetainMediaReference(t.Context(), store.MediaReferencePublicationRequest{
+	_, err = fixture.catalog.RetainMediaReference(t.Context(), processingstore.MediaReferencePublicationRequest{
 		Operation: operation, Provider: "url", OriginScope: hashMediaPrivateValue("https://www.loom.com"),
 		IdentitySHA256: legacySource, Outcome: "unsupported",
-		Occurrence: store.MediaOccurrenceInput{ID: uuid.New().String(), SourceID: legacySource,
+		Occurrence: processingstore.MediaOccurrenceInput{ID: uuid.New().String(), SourceID: legacySource,
 			Principal: service.principal, Ref: "legacy", Revision: "1", Filename: "legacy.wav", MessageJSON: "{}"},
 	})
 	require.NoError(t, err)
@@ -168,7 +169,7 @@ func TestRemoteRecordingVideoAdmission(t *testing.T) {
 				Kind: "media", Origin: "supplied", Filename: name + ".mp4", MediaType: "video/mp4",
 				SHA256: hash, ByteLength: int64(len(data)), Content: bytes.NewReader(data),
 			})
-			require.ErrorContains(t, err, "unqualified_codec: visual_bounds_exceeded")
+			require.ErrorContains(t, err, "media file refused: visual_bounds_exceeded")
 			status, statusErr := service.MediaStatus(t.Context(), other.SourceID)
 			require.NoError(t, statusErr)
 			assert.Empty(t, status.ContentVersionID)
@@ -216,7 +217,7 @@ func TestRemoteRecordingVideoAdmission(t *testing.T) {
 	_, err = service.RevokeMediaOccurrence(t.Context(), uuid.New().String(), revoked.OccurrenceID, "1")
 	require.NoError(t, err)
 	_, err = service.MediaStatus(t.Context(), revoked.SourceID)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	racing := loomRemoteForTest(t, service, "racing-video")
 	raceCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -239,7 +240,7 @@ func TestRemoteRecordingVideoAdmission(t *testing.T) {
 	require.NoError(t, <-revokeErr)
 	importResult := <-importErr
 	if importResult != nil {
-		require.ErrorIs(t, importResult, store.ErrNotFound)
+		require.ErrorIs(t, importResult, corestore.ErrNotFound)
 	}
 
 	_, err = service.SubmitSuppliedMedia(t.Context(), SuppliedMediaRequest{
@@ -309,13 +310,13 @@ func TestSuppliedCaptionBindingsStayBySource(t *testing.T) {
 	_, err = service.resolveMediaInputBinding(t.Context(), SuppliedCaptionProfileName,
 		processingSHA256(content), mediaSourceBinding{sourceID: first.SourceID, sourceVersionID: mediaReceipts[0].SourceVersionID},
 		transcriptReceipt.SuppliedInputID)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = service.RevokeMediaOccurrence(t.Context(), uuid.New().String(), first.OccurrenceID, "1")
 	require.NoError(t, err)
 	_, err = service.resolveMediaInputBinding(t.Context(), SuppliedCaptionProfileName,
 		processingSHA256(content), mediaSourceBinding{sourceID: first.SourceID, sourceVersionID: mediaReceipts[0].SourceVersionID},
 		captionIDs[0])
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = service.resolveMediaInputBinding(t.Context(), SuppliedCaptionProfileName,
 		processingSHA256(content), mediaSourceBinding{sourceID: second.SourceID, sourceVersionID: mediaReceipts[1].SourceVersionID},
 		captionIDs[1])
@@ -338,8 +339,9 @@ func TestSuppliedCaptionInvalidBytesAreMalformed(t *testing.T) {
 	invalid := []byte("1\n00:00:00,000 --> 00:00:01,000\ncaf\xe9\n")
 	caption, err := service.ImportRecordingArtifact(t.Context(), MediaArtifactRequest{
 		OperationID: uuid.New().String(), SourceID: remote.SourceID, OccurrenceID: remote.OccurrenceID,
-		Kind: "caption", Origin: "supplied", Provider: "loom", Filename: "loom.srt",
-		MediaType: "application/x-subrip", SHA256: processingSHA256(invalid),
+		// Import checks SubRip only; other retained bytes are checked when read.
+		Kind: "caption", Origin: "supplied", Provider: "loom", Filename: "loom.vtt",
+		MediaType: "text/vtt", SHA256: processingSHA256(invalid),
 		ByteLength: int64(len(invalid)), Content: bytes.NewReader(invalid),
 	})
 	require.NoError(t, err)
@@ -455,7 +457,8 @@ func TestLoomCoverageStaysTruthful(t *testing.T) { //nolint:paralleltest // swap
 	require.NoError(t, err)
 	assert.Equal(t, "content_available", status.Outcome)
 	assert.Equal(t, "unprocessed", status.CoverageState)
-	invalid := []byte("1\n00:00:00,000 --> 00:00:01,000\ncaf\xe9\n")
+	// Readable at import, but its cue starts after the recording ends.
+	invalid := []byte("1\n01:00:00,000 --> 01:00:01,000\nlate cue\n")
 	badCaption, err := service.ImportRecordingArtifact(t.Context(), MediaArtifactRequest{
 		OperationID: uuid.New().String(), SourceID: remote.SourceID, OccurrenceID: remote.OccurrenceID,
 		Kind: "caption", Origin: "supplied", Provider: "loom", Filename: "bad.srt",

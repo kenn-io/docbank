@@ -13,8 +13,10 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/maintenance"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -34,7 +36,7 @@ func (in *trashListInput) Resolve(ctx huma.Context) []error {
 	if in.AfterTrashedAt == "" || in.AfterID == 0 || in.Limit == 0 || q.Has("offset") {
 		return []error{NewError(http.StatusUnprocessableEntity, "validation", "invalid trash cursor")}
 	}
-	if store.ValidateMetadataTime("trash cursor", in.AfterTrashedAt) != nil {
+	if corestore.ValidateMetadataTime("trash cursor", in.AfterTrashedAt) != nil {
 		return []error{NewError(http.StatusUnprocessableEntity, "validation", "invalid trash cursor time")}
 	}
 	return nil
@@ -310,11 +312,25 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 	}) (*gcOutput, error) {
 		out := &gcOutput{}
 		err := g.maintainContext(ctx, func() error {
+			// Text extracted from a deleted document still names the document's
+			// bytes, so it has to go before those bytes count as unreachable.
+			texts, removed, err := collectUnattachedTexts(ctx, d, in.Body.Run)
+			if err != nil {
+				return err
+			}
 			return d.Blobs.WithMutation(ctx, func() error {
 				rep, err := runGC(ctx, d, in.Body.Run)
 				if err != nil {
 					return err
 				}
+				rep.UnattachedTexts = texts
+				rep.CandidateBlobs += removed.CandidateBlobs
+				rep.ReclaimableBytes += removed.ReclaimableBytes
+				rep.PendingPackedBlobs += removed.PendingPackedBlobs
+				rep.PendingPackedBytes += removed.PendingPackedBytes
+				rep.ReclaimedFiles += removed.ReclaimedFiles
+				rep.RemovedBlobs += removed.RemovedBlobs
+				rep.Removed += removed.Removed
 				out.Body = rep
 				return nil
 			})
@@ -542,6 +558,23 @@ func addRepackReport(total *maintenance.RepackReport, page maintenance.RepackRep
 	total.BudgetExhausted = total.BudgetExhausted || page.BudgetExhausted
 }
 
+// collectUnattachedTexts counts, and with run removes, extracted text that no
+// document uses any more. It returns the number found and the files it removed.
+func collectUnattachedTexts(ctx context.Context, d Deps, run bool) (int, maintenance.GCReport, error) {
+	if !run {
+		count, err := d.Store.UnattachedRenditionBuilds(ctx)
+		if err != nil {
+			return 0, maintenance.GCReport{}, FromStoreError(err)
+		}
+		return count, maintenance.GCReport{}, nil
+	}
+	report, err := maintenance.PurgeDerivatives(ctx, d.Store, d.Blobs, processingstore.PurgeRequest{Operator: true})
+	if err != nil {
+		return 0, maintenance.GCReport{}, FromStoreError(err)
+	}
+	return report.Purge.RemovedBuilds, report.Physical, nil
+}
+
 // runGC ports cmd/gc.go's semantics: candidates from row reachability,
 // untracked files from a shard scan (safe under the maintenance gate — no
 // concurrent ingest can be mid-write), files removed before rows so a crash
@@ -585,7 +618,7 @@ func runGC(ctx context.Context, d Deps, run bool) (GCReport, error) {
 		}
 		physical, physicalErr := d.Store.PhysicalContent(ctx, hash)
 		if physicalErr != nil &&
-			!errors.Is(physicalErr, store.ErrPhysicalAuthorityMissing) {
+			!errors.Is(physicalErr, corestore.ErrPhysicalAuthorityMissing) {
 			return GCReport{}, FromStoreError(physicalErr)
 		}
 		if physicalErr != nil || physical.Kind != "loose" {

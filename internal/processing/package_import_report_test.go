@@ -6,13 +6,17 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	_ "time/tzdata"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/loadfile"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/reporting"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/report"
@@ -48,7 +52,7 @@ func importReportRecordsDated(t *testing.T, open openPackageImportCatalog, dates
 	require.Equal(t, "complete", mustPackage(t, env).State)
 	for i, content := range env.Contents {
 		for _, data := range [][]byte{content, []byte("Synthetic supplied text " + string(rune('A'+i)) + "\n")} {
-			require.NoError(t, env.Catalog.RecordExtraction(t.Context(), store.ExtractionResult{BlobHash: packageImportTestHash(data), Extractor: "plain-text", ExtractorVersion: 1, Status: store.ExtractionOK, Text: string(data)}))
+			require.NoError(t, env.Catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{BlobHash: packageImportTestHash(data), Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: string(data)}))
 		}
 	}
 	_, err = env.Catalog.MigrateLegacyPlainText(t.Context())
@@ -89,6 +93,7 @@ func checkPackageTermReport(t *testing.T, open openPackageImportCatalog) {
 		require.True(t, m.Hits[0])
 		require.NotEmpty(t, m.RecordID)
 	}
+	checkPackageReportTextsApart(t, env)
 	counts := all.Counts[0]
 	require.Equal(t, int64(3), counts.Hits)
 	require.Equal(t, int64(3), counts.UniqueHits)
@@ -143,6 +148,30 @@ func checkPackageTermReport(t *testing.T, open openPackageImportCatalog) {
 		loaded++
 	}
 	require.Positive(t, loaded)
+}
+
+// Each native file holds "document" in its own text and "supplied" in the
+// sender's text of the same version, so no single text holds both words.
+func checkPackageReportTextsApart(t *testing.T, env *packageImportTestEnv) {
+	t.Helper()
+	// A date operand keeps an aggregate subquery inside the saved search.
+	_, err := env.Catalog.CreateSavedQuery(t.Context(), "own", "", "query",
+		[]byte(`{"v":1,"text":"document OR date:2099-01-01","syntax":"advanced","mode":"lexical","filters":{"collapse_duplicates":true}}`))
+	require.NoError(t, err)
+	for expression, hits := range map[string]int64{
+		"document AND supplied":      0,
+		"document AND NOT supplied":  3,
+		"document OR supplied":       3,
+		"saved:own AND supplied":     0,
+		"saved:own AND NOT supplied": 3,
+	} {
+		req := packageReportRequest(expression)
+		req.Terms[0].Syntax = "advanced"
+		result := packageReport(t, env, req)
+		require.Equal(t, hits, result.Counts[0].Hits, expression)
+		listed := slices.ContainsFunc(result.Frame.Members, func(m report.Member) bool { return m.Hits[0] })
+		require.Equal(t, hits > 0, listed, expression)
+	}
 }
 
 func packageReportDates(records []loadfile.Record, mapping *loadfile.Mapping) {
@@ -206,7 +235,7 @@ func checkPackageReportFamily(t *testing.T, env *packageImportTestEnv, parents i
 	require.NoError(t, err)
 	nodes, err := env.Catalog.Children(ctx, dirs[0].ID)
 	require.NoError(t, err)
-	files := make(map[string]store.Node)
+	files := make(map[string]corestore.Node)
 	for _, n := range nodes {
 		files[n.CurrentVersionID] = n
 	}

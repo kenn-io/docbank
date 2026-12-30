@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
-
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestExportEmailPDFMatchesSelectedAttachmentGeneration(t *testing.T) {
@@ -27,7 +27,7 @@ func TestExportEmailPDFMatchesSelectedAttachmentGeneration(t *testing.T) {
 	historicalEvidence.Recipe.GoVersion += "-historical-test"
 	raw, _, err := document.MarshalEmailV1(historicalEvidence)
 	require.NoError(t, err)
-	historical, err := f.catalog.PublishEmailGeneration(t.Context(), store.EmailPublication{ContentVersionID: target.Version.ID, CanonicalJSON: raw, Artifacts: current.Generation.Artifacts})
+	historical, err := f.catalog.PublishEmailGeneration(t.Context(), peoplestore.EmailPublication{ContentVersionID: target.Version.ID, CanonicalJSON: raw, Artifacts: current.Generation.Artifacts})
 	require.NoError(t, err)
 	pdf := fpdf.New("P", "mm", "A4", "")
 	pdf.AddPage()
@@ -45,7 +45,7 @@ func TestExportEmailPDFMatchesSelectedAttachmentGeneration(t *testing.T) {
 		_, err = worker.RunJob(t.Context(), job.ID)
 		require.NoError(t, err)
 		status := mustRenditionJob(t, f.catalog, job.ID)
-		require.Equal(t, store.RenditionJobCompleted, status.State)
+		require.Equal(t, processingstore.RenditionJobCompleted, status.State)
 		return request.Profile.Fingerprint
 	}
 	historicalProfile := render(historical.Generation.ID)

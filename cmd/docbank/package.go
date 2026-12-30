@@ -261,6 +261,9 @@ var packageListCmd = &cobra.Command{
 	Short:   "List received and produced load-file packages",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		if err := rejectBlankFilters(cmd, "direction"); err != nil {
+			return err
+		}
 		if err := validatePackageReadLimit(packageReadLimit); err != nil {
 			return usageError(err)
 		}
@@ -477,7 +480,7 @@ func packagePreflightSource(source string) (string, error) {
 	if !info.IsDir() {
 		return "", errors.New("package source must be a directory")
 	}
-	return filepath.Abs(source)
+	return home.AbsolutePath(source)
 }
 
 func init() {

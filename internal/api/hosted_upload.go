@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/docbank/internal/hostedvault"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 const (
@@ -38,11 +39,11 @@ const (
 	// hostedUploadResponseTimeout bounds how long the daemon waits for upstream
 	// response headers and receipt/error body after transmission completes.
 	// Staying below the browser's 60s response wait returns a structured timeout
-	// error and releases the session upload binding even if the host stalls.
+	// error even if the host stalls.
 	hostedUploadResponseTimeout = 45 * time.Second
 
 	// hostedUploadWriteTimeout bounds terminal WebSocket writes so a dead
-	// browser connection cannot hold the session upload binding indefinitely.
+	// browser connection cannot block the handler indefinitely.
 	hostedUploadWriteTimeout = 10 * time.Second
 
 	// hostedUploadProgressInterval throttles mid-chunk upload_progress frames
@@ -442,7 +443,7 @@ func validateHostedWebUploadBegin(begin webUploadMessage) (hostedWebUploadReques
 		return hostedWebUploadRequest{}, NewError(http.StatusUnprocessableEntity, "validation",
 			"expected_hash must be canonical lowercase SHA-256")
 	}
-	name, err := store.NormalizeName(begin.Name)
+	name, err := vaultrecord.NormalizeName(begin.Name)
 	if err != nil {
 		return hostedWebUploadRequest{}, NewError(http.StatusUnprocessableEntity, "invalid_name", err.Error())
 	}

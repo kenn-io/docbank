@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"database/sql"
@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 )
@@ -17,17 +18,17 @@ import (
 func BenchmarkListPackUsage(b *testing.B) {
 	for _, entries := range []int{100, 10000, 100000} {
 		b.Run(fmt.Sprintf("blobs=%d", entries), func(b *testing.B) {
-			s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
+			s, err := store.Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
 			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
-			catalog := NewPackCatalog(s)
+			catalog := store.NewPackCatalog(s)
 			record := packstore.PackRecord{
 				PackID: pack.NewPackID(), EntryCount: int64(entries),
 				StoredBytes: int64(entries * 128),
 				CreatedAt:   time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 			}
 			adoptions := make([]packstore.Adoption, entries)
-			require.NoError(b, s.withStorageTx(b.Context(), func(tx *sql.Tx) error {
+			require.NoError(b, s.WithStorageTx(b.Context(), func(tx *sql.Tx) error {
 				for i := range entries {
 					hash, err := packstore.ParseHash(fmt.Sprintf("%064x", i+1))
 					if err != nil {

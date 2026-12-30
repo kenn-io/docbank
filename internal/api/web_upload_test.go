@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -22,8 +23,10 @@ import (
 
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func TestMailboxChunkUsesPinnedBrowserStream(t *testing.T) {
@@ -33,12 +36,12 @@ func TestMailboxChunkUsesPinnedBrowserStream(t *testing.T) {
 	raw := []byte("synthetic source")
 	h := sha256.Sum256(raw)
 	hash := hex.EncodeToString(h[:])
-	_, err := s.BeginMailboxContainer(ctx, store.MailboxContainerRequest{ID: "browser-container", Owner: "vault:" + s.VaultID(), SHA256: hash, Size: int64(len(raw)), Format: "mbox"})
+	_, err := s.BeginMailboxContainer(ctx, productionstore.MailboxContainerRequest{ID: "browser-container", Owner: "vault:" + s.VaultID(), SHA256: hash, Size: int64(len(raw)), Format: "mbox"})
 	require.NoError(t, err)
 	conn := browserUploadSocket(t, ts)
 	var message struct {
-		Type  string              `json:"type"`
-		Chunk *store.MailboxChunk `json:"chunk_receipt"`
+		Type  string                        `json:"type"`
+		Chunk *productionstore.MailboxChunk `json:"chunk_receipt"`
 	}
 	require.NoError(t, wsjson.Write(ctx, conn, map[string]any{"type": "begin_mailbox_chunk", "request_id": "chunk", "container_id": "browser-container", "chunk_index": 0, "expected_hash": hash, "expected_size": len(raw)}))
 	require.NoError(t, wsjson.Read(ctx, conn, &message))
@@ -352,9 +355,83 @@ func TestServerShutdownDrainsActiveBrowserUpload(t *testing.T) {
 	require.NoError(t, gate.MaintainContext(t.Context(), func() error { return nil }))
 }
 
+func TestBrowserUploadWaitsThroughBackupFreeze(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		gate := api.NewOperationGate()
+		ts, s := newBubbleTestServer(t, func(d *api.Deps) { d.Gate = gate })
+		conn := browserUploadSocket(t, ts)
+		end := sync.OnceFunc(api.BeginTextCitationTestFreeze(t, gate))
+		defer end()
+		digest := sha256.Sum256(nil)
+		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{
+			"type": "begin", "request_id": "queued", "parent_id": s.RootID(),
+			"name": "empty.txt", "expected_hash": hex.EncodeToString(digest[:]), "expected_size": 0,
+		}))
+		start := time.Now()
+		for time.Since(start) <= time.Minute {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			var message map[string]any
+			err := wsjson.Read(ctx, conn, &message)
+			cancel()
+			require.NoError(t, err)
+			require.Equal(t, "waiting", message["type"])
+			require.Equal(t, "queued", message["request_id"])
+		}
+		end()
+		var message map[string]any
+		require.NoError(t, wsjson.Read(t.Context(), conn, &message))
+		require.Equal(t, "ready", message["type"])
+		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]string{"type": "end", "request_id": "queued"}))
+		require.NoError(t, wsjson.Read(t.Context(), conn, &message))
+		require.Equal(t, "receipt", message["type"])
+	})
+}
+
+func TestBrowserUploadSharesSessionAcrossConnections(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, nil)
+	token := issueWebSession(t, ts)
+	conns := []*websocket.Conn{browserUploadSocketForToken(t, ts, token), browserUploadSocketForToken(t, ts, token)}
+	names := []string{"first.txt", "second.txt"}
+	for i, conn := range conns {
+		name := names[i]
+		digest := sha256.Sum256([]byte(name))
+		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{
+			"type": "begin", "request_id": name, "parent_id": s.RootID(), "name": name,
+			"mime_type": "text/plain", "expected_hash": hex.EncodeToString(digest[:]), "expected_size": len(name),
+		}))
+		var reply struct{ Type string }
+		require.NoError(t, wsjson.Read(t.Context(), conn, &reply))
+		require.Equal(t, "ready", reply.Type)
+	}
+	for i, conn := range conns {
+		require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, []byte(names[i])))
+		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]string{"type": "end", "request_id": names[i]}))
+		var reply struct {
+			Type    string
+			Receipt api.UploadReceipt
+		}
+		require.NoError(t, wsjson.Read(t.Context(), conn, &reply))
+		require.Equal(t, "receipt", reply.Type)
+		require.Equal(t, "added", reply.Receipt.Status)
+		require.Equal(t, names[i], reply.Receipt.Node.Name)
+	}
+	resp, body := do(t, ts, http.MethodDelete, "/api/daemon/web-session", map[string]string{"X-Api-Key": "", api.WebSessionHeader: token}, nil)
+	require.Equal(t, http.StatusNoContent, resp.StatusCode, body)
+	for _, conn := range conns {
+		_, _, err := conn.Read(t.Context())
+		require.Error(t, err)
+	}
+}
+
 func browserUploadSocket(t *testing.T, ts *httptest.Server) *websocket.Conn {
 	t.Helper()
-	token := issueWebSession(t, ts)
+	return browserUploadSocketForToken(t, ts, issueWebSession(t, ts))
+}
+
+func browserUploadSocketForToken(t *testing.T, ts *httptest.Server, token string) *websocket.Conn {
+	t.Helper()
 	conn, response, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/daemon/web-upload", &websocket.DialOptions{HTTPClient: ts.Client(), HTTPHeader: http.Header{"Origin": {strings.TrimSuffix(testWebURL, "/")}}})
 	require.NoError(t, err)
 	if response != nil && response.Body != nil {
@@ -484,7 +561,7 @@ func TestBrowserPhotoGroupIngestMemberLimit(t *testing.T) {
 	t.Parallel()
 	ts, catalog := newTestServer(t, nil)
 	conn := browserUploadSocket(t, ts)
-	names := make([]string, store.PhotoMaxFiles+1)
+	names := make([]string, photostore.PhotoMaxFiles+1)
 	files := make([]map[string]any, len(names))
 	names[0], names[1] = "capture.ARW", "capture.DNG"
 	for i := range names {
@@ -522,14 +599,14 @@ func TestBrowserPhotoGroupIngestMemberLimit(t *testing.T) {
 	reply := readPhotoResponse(t, conn)
 	require.Equal(t, "photo_group_receipt", reply.Type)
 	require.Equal(t, "ambiguous", reply.Receipt.Status)
-	assert.Equal(t, store.PhotoImportMultipleRAW, reply.Receipt.Reason)
+	assert.Equal(t, photostore.PhotoImportMultipleRAW, reply.Receipt.Reason)
 	assets := make(map[string]bool)
 	for _, name := range names {
 		node, err := catalog.NodeByPath(t.Context(), "/photos/"+name)
 		require.NoError(t, err)
 		asset, err := catalog.PhotoAssetForNode(t.Context(), node.ID)
 		if strings.EqualFold(name[len(name)-4:], ".xmp") {
-			require.ErrorIs(t, err, store.ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			continue
 		}
 		require.NoError(t, err)
@@ -743,8 +820,8 @@ func TestBrowserPhotoImportTakeoutDate(t *testing.T) {
 	t.Parallel()
 	ts, catalog := newTestServer(t, nil)
 	conn := browserUploadSocket(t, ts)
-	names := []string{"Trip/chat.jpg.supplemental-metadata.json", "Trip/chat.jpg", "Trip/metadata.json", "Trip/chat.jpg.json", "Trip/chat.png", "Trip/chat.png.json"}
-	contents := [][]byte{[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), mediatest.JPEG(2, 2, color.RGBA{R: 255, A: 255}), []byte(`{}`), []byte(`{"title":"chat.jpg"}`), []byte("another picture"), []byte(`{"photoTakenTime":{"timestamp":"1700505000"}}`)}
+	names := []string{"Trip/chat.jpg.supplemental-metadata.json", "Trip/chat.jpg", "Trip/metadata.json", "Trip/chat.jpg.json", "Trip/chat.png", "Trip/chat.png.json", "Trip/chat-edited.jpg"}
+	contents := [][]byte{[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), mediatest.JPEG(2, 2, color.RGBA{R: 255, A: 255}), []byte(`{}`), []byte(`{"title":"chat.jpg"}`), []byte("another picture"), []byte(`{"photoTakenTime":{"timestamp":"1700505000"}}`), mediatest.JPEG(2, 2, color.RGBA{B: 255, A: 255})}
 	files := make([]map[string]any, len(names))
 	hashes := make([]string, len(names))
 	for i, name := range names {
@@ -760,38 +837,43 @@ func TestBrowserPhotoImportTakeoutDate(t *testing.T) {
 		}))
 		message := readPhotoResponse(t, conn)
 		require.Equal(t, "photo_import_plan", message.Type)
-		require.Len(t, message.Groups, 1)
-		assert.Equal(t, [][]int{{1, 4, 3, 0, 5}}, message.Groups)
+		assert.ElementsMatch(t, [][]int{{1, 4, 3, 0, 5}, {6, 3, 0}}, message.Groups)
 		assert.Equal(t, []int{2}, message.Unsupported)
 		assert.Equal(t, map[int]string{2: "Unsupported type"}, message.SkipReasons)
 		return message
 	}
 	planned := plan(false)
-	var declared []string
-	for _, index := range planned.Groups[0] {
-		declared = append(declared, hashes[index])
+	for group, members := range planned.Groups {
+		var declared []string
+		for _, index := range members {
+			declared = append(declared, hashes[index])
+		}
+		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{"type": "begin_photo_group", "request_id": "group",
+			"import_id": planned.ImportID, "group": group, "hashes": declared}))
+		for _, index := range members {
+			require.Equal(t, "ready", readPhotoResponse(t, conn).Type)
+			require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, contents[index]))
+			require.NoError(t, wsjson.Write(t.Context(), conn, map[string]string{"type": "end", "request_id": "group"}))
+		}
+		require.Equal(t, "added", readPhotoResponse(t, conn).Receipt.Status)
 	}
-	require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{"type": "begin_photo_group", "request_id": "group",
-		"import_id": planned.ImportID, "group": 0, "hashes": declared}))
-	for _, index := range planned.Groups[0] {
-		require.Equal(t, "ready", readPhotoResponse(t, conn).Type)
-		require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, contents[index]))
-		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]string{"type": "end", "request_id": "group"}))
-	}
-	reply := readPhotoResponse(t, conn)
-	require.Equal(t, "added", reply.Receipt.Status)
 
 	expression, err := query.Parse([]byte(`{"filters":{}}`))
 	require.NoError(t, err)
-	page, err := catalog.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
+	page, err := catalog.ListPhotoAssets(t.Context(), photostore.PhotoBrowseRequest{Query: expression}, nil)
 	require.NoError(t, err)
-	require.Len(t, page.Items, 2)
-	for _, item := range page.Items {
-		require.NotNil(t, item.Fields.CaptureTime)
+	require.Len(t, page.Items, 3)
+	for _, row := range page.Items {
+		require.NotNil(t, row.Fields.CaptureTime, row.Name)
+		// The edited copy takes chat.jpg's date, not chat.png's.
+		if row.Name == "chat-edited.jpg" {
+			day := time.Unix(1436011200, 0).Local().Format(time.DateOnly)
+			assert.True(t, strings.HasPrefix(*row.Fields.CaptureTime, day), *row.Fields.CaptureTime)
+		}
 	}
 	_, err = catalog.NodeByPath(t.Context(), "/photos/chat.jpg.supplemental-metadata.json")
-	require.ErrorIs(t, err, store.ErrNotFound)
-	assert.Equal(t, []int{0}, plan(true).Present)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	assert.Equal(t, []int{0, 1}, plan(true).Present)
 }
 
 func TestBrowserPhotoAmbiguityReceipt(t *testing.T) {
@@ -810,7 +892,7 @@ func TestBrowserPhotoAmbiguityReceipt(t *testing.T) {
 	reply := readPhotoResponse(t, conn)
 	require.Equal(t, "photo_group_receipt", reply.Type)
 	assert.Equal(t, "ambiguous", reply.Receipt.Status)
-	assert.Equal(t, store.PhotoImportMultipleRAW, reply.Receipt.Reason)
+	assert.Equal(t, photostore.PhotoImportMultipleRAW, reply.Receipt.Reason)
 }
 
 func photoGroupHashes(t *testing.T, members []map[string]any) []string {
@@ -888,7 +970,7 @@ func TestBrowserPhotoDestinationIdentity(t *testing.T) {
 			importID := planBrowserPhotos(t, conn, members)
 			if change != "rename after plan" {
 				_, err := catalog.NodeByPath(t.Context(), "/photos")
-				require.ErrorIs(t, err, store.ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 				uploadBrowserPhoto(t, conn, importID, 0, members[0], []byte("first.ARW"))
 			}
 			dest, err := catalog.NodeByPath(t.Context(), "/photos")
@@ -918,7 +1000,7 @@ func TestBrowserPhotoDestinationIdentity(t *testing.T) {
 				assert.Contains(t, reply.Detail, "trashed or removed")
 			}
 			_, err = catalog.NodeByPath(t.Context(), "/photos")
-			require.ErrorIs(t, err, store.ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 		})
 	}
 }
@@ -1382,6 +1464,25 @@ func TestBrowserPhotoPlanSkipsLeadingUnsupportedFilesWithoutHashes(t *testing.T)
 	require.Equal(t, "photo_group_receipt", receipt.Type)
 	require.Equal(t, "added", receipt.Receipt.Status)
 	require.NotEmpty(t, receipt.Receipt.AssetID)
+}
+
+// The chosen folder may itself be hidden; what counts is a hidden name inside it.
+func TestBrowserPhotoPlanSkipsHiddenFiles(t *testing.T) {
+	t.Parallel()
+	ts, _ := newTestServer(t, nil)
+	conn := browserUploadSocket(t, ts)
+	var files []map[string]any
+	for _, name := range []string{".card/IMG_1.jpg", ".card/._IMG_1.jpg", "card/.Trashes/501/IMG_2.jpg", "._IMG_3.jpg", "IMG_3.jpg"} {
+		files = append(files, map[string]any{"relative_path": name, "size": 1})
+	}
+	require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{
+		"type": "plan_photo_import", "request_id": "plan", "destination": "/photos",
+		"source_id": "20000000-0000-4000-8000-000000000014", "files": files,
+	}))
+	plan := readPhotoResponse(t, conn)
+	require.Equal(t, "photo_import_plan", plan.Type, "%s: %s", plan.Code, plan.Detail)
+	require.Equal(t, map[int]string{1: "Hidden file", 2: "Hidden file", 3: "Hidden file"}, plan.SkipReasons)
+	require.Equal(t, [][]int{{4}, {0}}, plan.Groups)
 }
 
 func TestBrowserPhotoPlanRejectsZeroSource(t *testing.T) {

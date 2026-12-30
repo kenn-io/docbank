@@ -210,7 +210,7 @@
     {:else if photos}
       <SettingsField
         label="Display"
-        hint="Automatic shows the RAW file, unless Docbank can preview only the processed image."
+        hint="Automatic shows the RAW file, unless it's in the trash or Docbank can preview only the processed image."
         error={errorAt === "display" ? error : ""}
       >
         <SegmentedControl
@@ -277,8 +277,10 @@
               busy={saving}
               busyLabel="Saving"
               disabled={!canSaveMap}
-              onclick={() => void saveMap()}>Save</Button
+              onclick={() => void saveMap()}
             >
+              Save
+            </Button>
           {/if}
         </div>
         {#if mapProvider === "geoapify"}
@@ -304,17 +306,24 @@
                 type="submit"
                 busy={saving}
                 busyLabel="Saving"
-                disabled={!canSaveMap}>Save</Button
+                disabled={!canSaveMap}
               >
+                Save
+              </Button>
             </form>
           </div>
           <p class="key-note">
-            {#if map.map_provider === "geoapify"}<span>Key saved</span><span aria-hidden="true"
-                >·</span
-              >{/if}
-            <a class="link" href="https://myprojects.geoapify.com/" target="_blank" rel="noreferrer"
-              >Get a key</a
+            {#if map.map_provider === "geoapify"}<span>Key saved</span><span aria-hidden="true">
+                ·
+              </span>{/if}
+            <a
+              class="link"
+              href="https://myprojects.geoapify.com/"
+              target="_blank"
+              rel="noreferrer"
             >
+              Get a key
+            </a>
           </p>
         {/if}
       </SettingsField>

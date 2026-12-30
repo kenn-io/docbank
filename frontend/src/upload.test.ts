@@ -7,6 +7,7 @@ import {
   hashFile,
   photoImportDeclaration,
   UploadChannelError,
+  UploadProofError,
   validateUploadReceipt,
   VerifiedUploadChannel,
 } from "./upload.js";
@@ -49,6 +50,67 @@ afterEach(() => {
 });
 
 describe("verified browser upload", () => {
+  it("requires a fresh daemon proof on each extra connection", async () => {
+    const sockets: DaemonSocket[] = [];
+    const main = new VerifiedUploadChannel(
+      { token: testToken, uploadSecret: testUploadSecret },
+      () => {
+        const socket = new DaemonSocket();
+        socket.proofValid = sockets.length < 2;
+        sockets.push(socket);
+        return socket as unknown as WebSocket;
+      },
+    );
+    await main.connect();
+    const opening = new AbortController();
+    const extra = await main.openAnother(opening.signal);
+    opening.abort();
+    expect(sockets[1].closed).toBe(false);
+    extra.close();
+    expect(sockets[1].closed).toBe(true);
+    await expect(main.openAnother(new AbortController().signal)).rejects.toBeInstanceOf(
+      UploadProofError,
+    );
+    expect(sockets[2].frames).toEqual([expect.stringContaining("authenticate")]);
+    expect(sockets[2].closed).toBe(true);
+    expect(sockets[0].closed).toBe(false);
+    main.close();
+  });
+
+  it("closes an extra connection when opening is cancelled", async () => {
+    const socket = new DaemonSocket();
+    const opening = new AbortController();
+    const pending = channelFor(socket).openAnother(opening.signal);
+    opening.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(socket.closed).toBe(true);
+    expect(socket.frames).toHaveLength(0);
+  });
+
+  it("streams a local document without waiting for acknowledgments between frames", async () => {
+    const socket = new DaemonSocket();
+    const channel = await connected(socket);
+    const file = new File([new Uint8Array(3 * 1024 * 1024)], "report.bin");
+    const hash = "a".repeat(64);
+    socket.onend = () =>
+      socket.emit({
+        type: "receipt",
+        request_id: socket.requestID,
+        receipt: {
+          status: "added",
+          computed_hash: hash,
+          computed_size: file.size,
+          node: { parent_id: 2, name: file.name, blob_hash: hash, size: file.size },
+        },
+      });
+    vi.useFakeTimers();
+    const upload = channel.uploadFile(2, file, hash, new AbortController().signal, () => {});
+    await Promise.all([
+      expect(upload).resolves.toMatchObject({ status: "added" }),
+      vi.advanceTimersByTimeAsync(60_000),
+    ]);
+  });
+
   it("waits for a slow stored-content check while bytes advance", async () => {
     const socket = new DaemonSocket();
     socket.ready = false;
@@ -83,7 +145,39 @@ describe("verified browser upload", () => {
     expect(socket.frames.some((frame) => typeof frame !== "string")).toBe(false);
   });
 
-  it("ends a stored-content check after progress stops", async () => {
+  it("renews the ready deadline while a backup blocks the upload", async () => {
+    const socket = new DaemonSocket();
+    socket.ready = false;
+    const began = beginOf(socket);
+    const channel = await connected(socket);
+    vi.useFakeTimers();
+    const hash = "a".repeat(64);
+    const file = new File(["abc"], "report.txt");
+    const upload = channel.uploadFile(2, file, hash, new AbortController().signal, () => {});
+    await began;
+    const result = upload.catch((cause) => cause);
+    for (let i = 0; i < 3; i++) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      socket.emit({ type: "waiting", request_id: socket.requestID });
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(socket.frames.some((frame) => typeof frame !== "string")).toBe(false);
+    socket.onend = () =>
+      socket.emit({
+        type: "receipt",
+        request_id: socket.requestID,
+        receipt: {
+          status: "added",
+          computed_hash: hash,
+          computed_size: file.size,
+          node: { parent_id: 2, name: file.name, blob_hash: hash, size: file.size },
+        },
+      });
+    socket.emit({ type: "ready", request_id: socket.requestID });
+    expect(await result).toMatchObject({ status: "added" });
+  });
+
+  it.each(["verification_progress", "waiting"])("ends a silent upload after %s", async (stage) => {
     const socket = new DaemonSocket();
     socket.ready = false;
     const began = beginOf(socket);
@@ -95,12 +189,13 @@ describe("verified browser upload", () => {
       "a".repeat(64),
       new AbortController().signal,
       () => {},
-      true,
+      stage === "verification_progress",
     );
     await began;
-    expect(socket.requestID).not.toBe("");
     const failure = expect(upload).rejects.toBeInstanceOf(UploadChannelError);
-    socket.emit({ type: "verification_progress", request_id: socket.requestID, verified_size: 1 });
+    socket.emit({ type: stage, request_id: socket.requestID, verified_size: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.closed).toBe(false);
     await vi.advanceTimersByTimeAsync(60_000);
     await failure;
     expect(socket.closed).toBe(true);
@@ -549,6 +644,26 @@ it("rejects a photo plan that doesn't account for every selected file", async ()
     ),
   ).rejects.toThrow(/invalid response/);
   expect(socket.closed).toBe(true);
+});
+
+it("accepts a Takeout .json file listed in two groups", async () => {
+  const { socket, channel } = await photoChannel();
+  const groups = [
+    [0, 2],
+    [1, 2],
+  ];
+  socket.plan = { groups, unsupported: [] };
+  const files = ["a.jpg", "a-edited.jpg", "a.jpg.json"].map((name) => new File(["x"], name));
+  await expect(
+    channel.planPhotoImport(
+      files,
+      "/photos",
+      "20000000-0000-4000-8000-000000000001",
+      new AbortController().signal,
+      vi.fn(),
+    ),
+  ).resolves.toMatchObject({ groups });
+  channel.close();
 });
 
 it("hashes only the files the daemon asks for before it plans", async () => {

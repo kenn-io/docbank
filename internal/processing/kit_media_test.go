@@ -20,14 +20,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kenn-io/kennembed/embedserver"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/openaicompat"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/retrieval"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kennembed/embedserver"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
 )
@@ -115,13 +116,13 @@ func TestKitMediaFallbackEligibility(t *testing.T) {
 			receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(tc.data))
 			require.NoError(t, err)
 			require.NoError(t, fixture.catalog.RecordRenditionBlob(t.Context(), receipt.Hash, receipt.Size, processingBlobPhysical(t, receipt)))
-			eligible, err := service.kitMediaEligible(t.Context(), store.ContentVersion{BlobHash: receipt.Hash, Size: receipt.Size, MimeType: tc.mediaType}, profile, binding)
+			eligible, err := service.kitMediaEligible(t.Context(), corestore.ContentVersion{BlobHash: receipt.Hash, Size: receipt.Size, MimeType: tc.mediaType}, profile, binding)
 			require.NoError(t, err)
 			require.Equal(t, tc.eligible, eligible)
 		})
 	}
 	// Unrelated types are refused before the blob is read; the hash names no blob.
-	missing := store.ContentVersion{BlobHash: strings.Repeat("a", 64), Size: 100}
+	missing := corestore.ContentVersion{BlobHash: strings.Repeat("a", 64), Size: 100}
 	for _, mediaType := range []string{"text/plain", "audio/mpeg", "application/octet-stream"} {
 		missing.MimeType = mediaType
 		eligible, err := service.kitMediaEligible(t.Context(), missing, profile, binding)
@@ -130,7 +131,7 @@ func TestKitMediaFallbackEligibility(t *testing.T) {
 	}
 }
 
-func kitMediaFallbackFixture(t *testing.T) (publicationFixture, *Service, store.EmbeddingJobRequest, store.ContentVersion) {
+func kitMediaFallbackFixture(t *testing.T) (publicationFixture, *Service, processingstore.EmbeddingJobRequest, corestore.ContentVersion) {
 	t.Helper()
 	fixture, fake, _, original := newRealEmbeddingWorker(t, document.EmbeddingInputOriginalFile)
 	var portable document.ProcessingProfileV1
@@ -165,21 +166,21 @@ func TestKitMediaFallbackStatus(t *testing.T) {
 	_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 	require.NoError(t, err)
 	fingerprint := service.profiles["media"].record.Fingerprint
-	status, err := service.profileStatus(t.Context(), "test", fingerprint, nil, []store.EmbeddingJobStatus{{BindingID: "fallback", State: "completed"}})
+	status, err := service.profileStatus(t.Context(), "test", fingerprint, nil, []processingstore.EmbeddingJobStatus{{BindingID: "fallback", State: "completed"}})
 	require.NoError(t, err)
 	require.Equal(t, "completed", status.State)
 	status, err = service.profileStatus(t.Context(), "test", fingerprint, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, "partial", status.State)
-	status, err = service.profileStatus(t.Context(), "kit-job", fingerprint, nil, []store.EmbeddingJobStatus{
+	status, err = service.profileStatus(t.Context(), "kit-job", fingerprint, nil, []processingstore.EmbeddingJobStatus{
 		{ID: "kit-job", BindingID: original.BindingID, State: "completed", Activation: document.EmbeddingRequired},
-		{ID: "old-fallback", BindingID: "fallback", State: "failed", Activation: document.EmbeddingRequired, FailureCode: store.EmbeddingFailureAuthorization},
+		{ID: "old-fallback", BindingID: "fallback", State: "failed", Activation: document.EmbeddingRequired, FailureCode: processingstore.EmbeddingFailureAuthorization},
 	})
 	require.NoError(t, err)
 	require.Equal(t, "completed", status.State, "a completed media job is independent of an older failed alternative")
-	status, err = service.profileStatus(t.Context(), "old-fallback", fingerprint, nil, []store.EmbeddingJobStatus{
+	status, err = service.profileStatus(t.Context(), "old-fallback", fingerprint, nil, []processingstore.EmbeddingJobStatus{
 		{ID: "kit-job", BindingID: original.BindingID, State: "completed", Activation: document.EmbeddingRequired},
-		{ID: "old-fallback", BindingID: "fallback", State: "failed", Activation: document.EmbeddingRequired, FailureCode: store.EmbeddingFailureAuthorization},
+		{ID: "old-fallback", BindingID: "fallback", State: "failed", Activation: document.EmbeddingRequired, FailureCode: processingstore.EmbeddingFailureAuthorization},
 	})
 	require.NoError(t, err)
 	require.Equal(t, "failed", status.State, "a requested failed job remains visible")
@@ -187,7 +188,7 @@ func TestKitMediaFallbackStatus(t *testing.T) {
 	otherRequired := withOtherRequired.Embeddings[0]
 	otherRequired.Name, otherRequired.MediaFallbackBinding = "other-required", ""
 	withOtherRequired.Embeddings = append(slices.Clone(withOtherRequired.Embeddings), otherRequired)
-	require.True(t, missingRequiredEmbedding(withOtherRequired, []store.EmbeddingJobStatus{{BindingID: "fallback", State: "completed"}}))
+	require.True(t, missingRequiredEmbedding(withOtherRequired, []processingstore.EmbeddingJobStatus{{BindingID: "fallback", State: "completed"}}))
 }
 
 type cancelInspectionProvider struct {
@@ -391,7 +392,7 @@ func TestKitMediaIndexAndSearch(t *testing.T) {
 	request.Profile = fixture.profile
 	request.InputGeneration.ProcessingProfileFingerprint = fingerprints.Profile
 	request.Authorization.ProfileFingerprint = fingerprints.Profile
-	_, err = fixture.catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{
+	_, err = fixture.catalog.GrantConsent(t.Context(), processingstore.ProcessingConsentGrantRequest{
 		Principal: request.Authorization.Principal, Scope: request.Authorization.Scope,
 		ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: request.Authorization.DisclosureFingerprint,
 		InputClasses: request.Authorization.InputClasses, RetainedArtifactClasses: request.Authorization.RetainedArtifactClasses,
@@ -402,7 +403,7 @@ func TestKitMediaIndexAndSearch(t *testing.T) {
 	config.Runtime = runtime
 	worker, err := NewEmbeddingWorker(config)
 	require.NoError(t, err)
-	enqueue := func(i int, name, media string, data []byte) (string, store.EmbeddingJobStatus) {
+	enqueue := func(i int, name, media string, data []byte) (string, processingstore.EmbeddingJobStatus) {
 		t.Helper()
 		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
 		require.NoError(t, err)
@@ -413,7 +414,7 @@ func TestKitMediaIndexAndSearch(t *testing.T) {
 		work.InputGeneration.SourceVersionID = node.CurrentVersionID
 		work.InputGeneration.ID = workerHash(fmt.Sprintf("kit-media-%d", i))
 		work.InputGeneration.GenerationChecksum = receipt.Hash
-		work.InputGeneration.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: receipt.Hash}}
+		work.InputGeneration.Inputs = []processingstore.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: receipt.Hash}}
 		job, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), work)
 		require.NoError(t, err)
 		_, err = worker.ScanOnce(t.Context())
@@ -424,7 +425,7 @@ func TestKitMediaIndexAndSearch(t *testing.T) {
 	}
 	ids := make([]string, len(items))
 	for i, item := range items {
-		var status store.EmbeddingJobStatus
+		var status processingstore.EmbeddingJobStatus
 		ids[i], status = enqueue(i, item.name, item.media, item.data)
 		require.Equal(t, "completed", status.State, "%s: %+v", item.name, status)
 		if i == 0 {
@@ -438,7 +439,7 @@ func TestKitMediaIndexAndSearch(t *testing.T) {
 			} {
 				_, rejected := enqueue(len(items)+j, rejectedItem.name, rejectedItem.media, rejectedItem.data)
 				require.Equal(t, "failed", rejected.State, rejectedItem.name)
-				require.Equal(t, store.EmbeddingFailureInputRejected, rejected.FailureCode, rejectedItem.name)
+				require.Equal(t, processingstore.EmbeddingFailureInputRejected, rejected.FailureCode, rejectedItem.name)
 				require.Len(t, backend.recorded(), before)
 			}
 		}
@@ -447,7 +448,7 @@ func TestKitMediaIndexAndSearch(t *testing.T) {
 	spaces, err := fixture.catalog.ListVectorIndexSpaces(t.Context())
 	require.NoError(t, err)
 	require.Len(t, spaces, 1)
-	index, err := NewIndexWorker(IndexWorkerConfig{Catalog: fixture.catalog, Mutate: newTestOperationGate().MutateContext, Owner: "kit-test", BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond, ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+	index, err := NewIndexWorker(IndexWorkerConfig{Catalog: fixture.catalog, Mutate: newTestOperationGate().MutateContext, Owner: "kit-test", BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond, ReadVectorSet: func(ctx context.Context, member processingstore.VectorIndexMember) ([]byte, error) {
 		return fixture.catalog.ReadVectorIndexVectorSet(ctx, fixture.blobs, member)
 	}})
 	require.NoError(t, err)

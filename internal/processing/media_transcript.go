@@ -6,8 +6,9 @@ import (
 
 	"uuid"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/retrieval"
-	"go.kenn.io/docbank/internal/store"
 )
 
 const (
@@ -106,14 +107,14 @@ func (service *Service) MediaTranscript(
 
 type mediaTranscriptSelection struct {
 	result          MediaTranscript
-	view            store.RenditionView
+	view            processingstore.RenditionView
 	inputID, origin string
 }
 
 // renditionLookup reads the active rendition for a content version and profile.
 type renditionLookup func(
 	ctx context.Context, contentVersionID, profileFingerprint string,
-) (store.RenditionView, error)
+) (processingstore.RenditionView, error)
 
 func (service *Service) selectMediaTranscript(
 	ctx context.Context, request MediaTranscriptRequest,
@@ -141,9 +142,9 @@ func (service *Service) selectMediaTranscript(
 func (service *Service) selectMediaTranscripts(
 	ctx context.Context, requests []MediaTranscriptRequest,
 ) (map[MediaTranscriptRequest]mediaTranscriptSelection, error) {
-	keys := make([]store.MediaSourceVersionKey, len(requests))
+	keys := make([]processingstore.MediaSourceVersionKey, len(requests))
 	for i, request := range requests {
-		keys[i] = store.MediaSourceVersionKey{SourceID: request.SourceID,
+		keys[i] = processingstore.MediaSourceVersionKey{SourceID: request.SourceID,
 			SourceVersionID: request.SourceVersionID}
 	}
 	items, err := service.catalog.MediaSourceVersions(ctx, service.principal, keys)
@@ -159,7 +160,7 @@ func (service *Service) selectMediaTranscripts(
 		if item, ok := items[keys[i]]; ok {
 			selected, err = service.selectMediaTranscriptItem(ctx, request, item, base,
 				service.catalog.ActiveRenditionMetadata)
-			if errors.Is(err, store.ErrNotFound) {
+			if errors.Is(err, corestore.ErrNotFound) {
 				selected, err = mediaTranscriptSelection{result: base}, nil
 			}
 			if err != nil {
@@ -182,7 +183,7 @@ func validateMediaTranscriptContentVersion(id string) error {
 // selectMediaTranscriptItem checks that the source still covers the node's
 // current, untrashed version before selecting its rendition.
 func (service *Service) selectMediaTranscriptItem(
-	ctx context.Context, request MediaTranscriptRequest, item store.MediaSourceProjection,
+	ctx context.Context, request MediaTranscriptRequest, item processingstore.MediaSourceProjection,
 	result MediaTranscript, lookup renditionLookup,
 ) (mediaTranscriptSelection, error) {
 	processing, coverage, err := service.mediaProcessingAttempts(ctx, item.ProcessingReceipts)
@@ -217,7 +218,7 @@ func (service *Service) selectMediaTranscriptItem(
 	}
 	view, err := lookup(ctx, request.ContentVersionID,
 		service.mediaTranscriptProfileFromReceipt(coverage))
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, corestore.ErrNotFound) {
 		if receipt.CoverageState != "transcribed" &&
 			(receipt.OperationState == "queued" || receipt.OperationState == "running") {
 			result.EvidenceState = mediaTranscriptEvidencePending
@@ -233,8 +234,8 @@ func (service *Service) selectMediaTranscriptItem(
 // selectMediaTranscriptInput names the build's origin and hides a supplied
 // input that this source version cannot see.
 func (service *Service) selectMediaTranscriptInput(
-	ctx context.Context, item store.MediaSourceProjection, result MediaTranscript,
-	view store.RenditionView,
+	ctx context.Context, item processingstore.MediaSourceProjection, result MediaTranscript,
+	view processingstore.RenditionView,
 ) (mediaTranscriptSelection, error) {
 	inputBinding, err := service.catalog.RenditionInputBinding(ctx, view.Build.ID)
 	if err != nil {
@@ -262,7 +263,7 @@ func (service *Service) selectMediaTranscriptInput(
 // mediaTranscriptProfileFromReceipt names the profile of the receipt that
 // covers the source, so a pending retry under another profile does not hide it.
 func (service *Service) mediaTranscriptProfileFromReceipt(
-	receipt *store.MediaPublicationReceipt,
+	receipt *processingstore.MediaPublicationReceipt,
 ) string {
 	if receipt == nil {
 		return ""

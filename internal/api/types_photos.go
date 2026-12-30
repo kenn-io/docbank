@@ -4,21 +4,22 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // PhotoFile is the daemon representation of one ordinary file node in an
 // asset. The node remains authoritative for bytes and content versions.
 type PhotoFile struct {
-	Confirmed store.PhotoAuthoredFields `json:"confirmed_fields,omitzero" maximum:"127" doc:"Confirmed fields bitmask: rating=1, flag=2, label=4, caption=8, creator=16, copyright=32, rotation=64. An absent key means no confirmed fields; zero is omitted. Empty text and zero values can be confirmed."`
-	Revision  int64                     `json:"revision" minimum:"1"`
-	Rating    int                       `json:"rating" minimum:"0" maximum:"5"`
-	Flag      string                    `json:"flag" enum:",pick,reject"`
-	Label     string                    `json:"label" enum:",red,yellow,green,blue,purple"`
-	Caption   string                    `json:"caption" maxLength:"16384" doc:"At most 16384 UTF-8 bytes."`
-	Creator   string                    `json:"creator" maxLength:"16384" doc:"At most 16384 UTF-8 bytes."`
-	Copyright string                    `json:"copyright" maxLength:"16384" doc:"At most 16384 UTF-8 bytes."`
-	Rotation  int                       `json:"rotation" enum:"0,90,180,270" doc:"Clockwise degrees on EXIF-normalized pixels: 0, 90, 180, or 270."`
+	Confirmed vaultrecord.PhotoAuthoredFields `json:"confirmed_fields,omitzero" maximum:"127" doc:"Confirmed fields bitmask: rating=1, flag=2, label=4, caption=8, creator=16, copyright=32, rotation=64. An absent key means no confirmed fields; zero is omitted. Empty text and zero values can be confirmed."`
+	Revision  int64                           `json:"revision" minimum:"1"`
+	Rating    int                             `json:"rating" minimum:"0" maximum:"5"`
+	Flag      string                          `json:"flag" enum:",pick,reject"`
+	Label     string                          `json:"label" enum:",red,yellow,green,blue,purple"`
+	Caption   string                          `json:"caption" maxLength:"16384" doc:"At most 16384 UTF-8 bytes."`
+	Creator   string                          `json:"creator" maxLength:"16384" doc:"At most 16384 UTF-8 bytes."`
+	Copyright string                          `json:"copyright" maxLength:"16384" doc:"At most 16384 UTF-8 bytes."`
+	Rotation  int                             `json:"rotation" enum:"0,90,180,270" doc:"Clockwise degrees on EXIF-normalized pixels: 0, 90, 180, or 270."`
 
 	ID          string  `json:"id" format:"uuid"`
 	AssetID     string  `json:"asset_id" format:"uuid"`
@@ -107,11 +108,11 @@ type photoSettingsOutput struct {
 	Body PhotoSettings
 }
 
-func fromStorePhotoFile(file store.PhotoFile) PhotoFile {
+func fromStorePhotoFile(file photostore.PhotoFile) PhotoFile {
 	return PhotoFile{Confirmed: file.Confirmed, Revision: file.Revision, Rating: file.Rating, Flag: file.Flag, Label: file.Label, Caption: file.Caption, Creator: file.Creator, Copyright: file.Copyright, Rotation: file.Rotation, ID: file.ID, AssetID: file.AssetID, NodeID: file.NodeID, Role: file.Role, SidecarOfID: file.SidecarOfID, CreatedAt: file.CreatedAt}
 }
 
-func fromStorePhotoAsset(asset store.PhotoAsset) PhotoAsset {
+func fromStorePhotoAsset(asset photostore.PhotoAsset) PhotoAsset {
 	files := make([]PhotoFile, 0, len(asset.Files))
 	for _, file := range asset.Files {
 		files = append(files, fromStorePhotoFile(file))
@@ -119,7 +120,7 @@ func fromStorePhotoAsset(asset store.PhotoAsset) PhotoAsset {
 	return PhotoAsset{Agreement: asset.Agreement, ID: asset.ID, Kind: asset.Kind, Revision: asset.Revision, HiddenAt: asset.HiddenAt, ExcludedAt: asset.ExcludedAt, DisplayFileID: asset.DisplayFileID, DisplayOverrideFileID: asset.DisplayOverrideFileID, DisplaySource: asset.DisplaySource, CreatedAt: asset.CreatedAt, UpdatedAt: asset.UpdatedAt, Files: files}
 }
 
-func fromStorePhotoSettings(settings store.PhotoSettings) PhotoSettings {
+func fromStorePhotoSettings(settings photostore.PhotoSettings) PhotoSettings {
 	return PhotoSettings{HiddenUnlockLifetimeSeconds: settings.HiddenUnlockLifetimeSeconds, BurstGapSeconds: settings.BurstGapSeconds, Preference: settings.Preference, Revision: settings.Revision, UpdatedAt: settings.UpdatedAt}
 }
 

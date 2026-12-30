@@ -18,8 +18,10 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestWorkspaceQueryRoutesCreateAndPageFrozenResults(t *testing.T) {
@@ -308,7 +310,7 @@ func TestSavedPhotoRunRouteOptions(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, renditionTextConfig)
 	ctx := t.Context()
-	var picked store.Node
+	var picked corestore.Node
 	for _, name := range []string{"a.jpg", "b.jpg", "c.jpg"} {
 		node, err := s.CreateFile(ctx, s.RootID(), name, testHash(name), 10, "image/jpeg")
 		require.NoError(t, err)
@@ -320,9 +322,9 @@ func TestSavedPhotoRunRouteOptions(t *testing.T) {
 	require.NoError(t, err)
 	asset, err := s.PhotoAssetForNode(ctx, picked.ID)
 	require.NoError(t, err)
-	prepared, err := s.PreparePhotoAuthored(ctx, store.PhotoSetSelection{AssetIDs: []string{asset.ID}})
+	prepared, err := s.PreparePhotoAuthored(ctx, photostore.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.NoError(t, err)
-	_, err = s.EditPhotoAuthoredBatch(ctx, store.PhotoAuthoredBatch{Targets: apiEditTargets(prepared.Targets), Patch: store.PhotoAuthoredPatch{Flag: new("pick")}})
+	_, err = s.EditPhotoAuthoredBatch(ctx, photostore.PhotoAuthoredBatch{Targets: apiEditTargets(prepared.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("pick")}})
 	require.NoError(t, err)
 
 	saved, _ := createSavedQuery(t, ts.URL, "Photo run profile", `{"filters":{"kinds":["photo"]}}`)

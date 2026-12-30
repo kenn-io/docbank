@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"database/sql"
@@ -7,32 +7,36 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func checkProvenancePhotoEffectsPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
 	ctx := t.Context()
-	source := newTestStore(t)
+	source := storetest.New(t)
 	run, err := source.BeginCallerSuppliedIngest(ctx, "agent", "Synthetic photos")
 	require.NoError(t, err)
-	node, err := source.IngestFileExact(ctx, run, source.RootID(), "photo.jpg", fakeHash("d1"), 8, "image/jpeg", "/before/photo.jpg", "2024-01-02T03:04:05Z")
+	node, err := source.IngestFileExact(ctx, run, source.RootID(), "photo.jpg", storetest.FakeHash("d1"), 8, "image/jpeg", "/before/photo.jpg", "2024-01-02T03:04:05Z")
 	require.NoError(t, err)
 	bindings, err := source.ProvenanceVersionBindings(ctx, node.CurrentVersionID)
 	require.NoError(t, err)
 	require.Len(t, bindings, 1)
-	setup, owner, login := newTemplateDatabase(t)
-	target := openPostgresStore(t, owner, login)
-	tables := append(append([]string{}, postgresEnrollmentCatalogs...), "blob_locations", "blob_packs", "blob_pack_entries", "photo_source_claims", "photo_timeline", "document_event_dirty")
-	copyStoreCatalogFixture(t, source, setup, tables)
-	target.primaryStoreID = source.primaryStoreID
+	setup, owner, login := storetest.NewTemplateDatabase(t)
+	target := storetest.OpenPostgresStore(t, owner, login)
+	tables := append(append([]string{}, storetest.PostgresEnrollmentCatalogs...), "blob_locations", "blob_packs", "blob_pack_entries", "photo_source_claims", "photo_timeline", "document_event_dirty")
+	storetest.CopyStoreCatalogFixture(t, source, setup, tables)
+	target.PrimaryStoreID = source.PrimaryStoreID
 	type projection struct {
 		Path, Mtime, Day, Folder string
 		Dirty, Queued            int
 	}
-	read := func(s *Store) projection {
+	read := func(s *store.Store) projection {
 		var p projection
-		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COALESCE(c.original_path,''),c.original_mtime,t.day,COALESCE(t.folder_key,''),
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COALESCE(c.original_path,''),c.original_mtime,t.day,COALESCE(t.folder_key,''),
    (SELECT revision FROM document_event_dirty WHERE content_version_id=$1),
    (SELECT count(*) FROM photo_xmp_unsettled)
    FROM photo_files f JOIN photo_source_claims c ON c.file_id=f.file_id JOIN photo_timeline t ON t.file_id=f.file_id
@@ -41,13 +45,13 @@ func checkProvenancePhotoEffectsPostgres(t *testing.T) {
 	}
 	before := read(source)
 	require.Equal(t, before, read(target))
-	var corrected [2]ProvenanceAppendResult
-	for i, s := range []*Store{source, target} {
-		corrected[i], err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{NodeID: node.ID, IfRevision: node.Revision,
+	var corrected [2]corestore.ProvenanceAppendResult
+	for i, s := range []*store.Store{source, target} {
+		corrected[i], err = s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{NodeID: node.ID, IfRevision: node.Revision,
 			SourceKind: "agent", SourceDescription: "Corrected date", OriginalPath: "/corrected/photo.jpg", OriginalMTime: new("2024-02-03T10:00:00Z"), Supersedes: &bindings[0].ProvenanceIdentity})
 		require.NoError(t, err)
-		_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{NodeID: node.ID, IfRevision: corrected[i].Node.Revision, SourceKind: "agent", SourceDescription: "Duplicate correction", OriginalPath: "/wrong/photo.jpg", Supersedes: &bindings[0].ProvenanceIdentity})
-		require.ErrorIs(t, err, ErrProvenanceMismatch)
+		_, err = s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{NodeID: node.ID, IfRevision: corrected[i].Node.Revision, SourceKind: "agent", SourceDescription: "Duplicate correction", OriginalPath: "/wrong/photo.jpg", Supersedes: &bindings[0].ProvenanceIdentity})
+		require.ErrorIs(t, err, corestore.ErrProvenanceMismatch)
 		page, err := s.NodeProvenance(ctx, node.ID, 1, 1)
 		require.NoError(t, err)
 		require.Equal(t, 2, page.Total)
@@ -59,18 +63,18 @@ func checkProvenancePhotoEffectsPostgres(t *testing.T) {
 	require.Equal(t, "2024-02-03", reference.Day)
 	require.Equal(t, before.Dirty+1, reference.Dirty)
 	require.Equal(t, reference, read(target))
-	observation := mustIngestRun(t, source, "cli", "New observation")
-	for i, s := range []*Store{source, target} {
+	observation := storetest.MustIngestRun(t, source, "cli", "New observation")
+	for i, s := range []*store.Store{source, target} {
 		receipt, changed, err := s.ReplaceContentForIngest(ctx, observation, node.ID, corrected[i].Node.Revision, node.BlobHash, node.Size, node.MimeType, "/observed/photo.jpg", "2024-03-04T10:00:00Z")
 		require.NoError(t, err)
 		require.False(t, changed)
 		require.Equal(t, node.CurrentVersionID, receipt.Node.CurrentVersionID)
-		require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-			high, err := s.auditNodeSequence(ctx, tx)
+		require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+			high, err := s.AuditNodeSequence(ctx, tx)
 			if err != nil {
 				return err
 			}
-			return s.validateMetadataState(ctx, tx, high)
+			return s.ValidateMetadataState(ctx, tx, high)
 		}))
 	}
 	reference = read(source)
@@ -84,22 +88,22 @@ func checkProvenanceInvalidationPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
 	ctx := t.Context()
-	source := newTestStore(t)
-	version := seedDocumentPeopleEvent(t, source, "note.txt", "e1", nil)
+	source := storetest.New(t)
+	version := storetest.SeedDocumentPeopleEvent(t, source, "note.txt", "e1", nil)
 	input, err := source.PrepareDocumentPeopleInputs(ctx, version.ID)
 	require.NoError(t, err)
-	_, err = source.PublishDocumentPeople(ctx, documentPeoplePublicationForInput(t, input))
+	_, err = source.PublishDocumentPeople(ctx, storetest.DocumentPeoplePublicationForInput(t, input))
 	require.NoError(t, err)
-	setup, owner, login := newTemplateDatabase(t)
-	target := openPostgresStore(t, owner, login)
-	tables := append(append([]string{}, postgresEnrollmentCatalogs...), "blob_locations", "blob_packs", "blob_pack_entries",
+	setup, owner, login := storetest.NewTemplateDatabase(t)
+	target := storetest.OpenPostgresStore(t, owner, login)
+	tables := append(append([]string{}, storetest.PostgresEnrollmentCatalogs...), "blob_locations", "blob_packs", "blob_pack_entries",
 		"document_event_state", "document_event_generations", "document_event_heads", "document_events", "document_event_actors", "document_event_primaries", "document_event_dirty")
-	copyStoreCatalogFixture(t, source, setup, tables)
-	target.primaryStoreID = source.primaryStoreID
+	storetest.CopyStoreCatalogFixture(t, source, setup, tables)
+	target.PrimaryStoreID = source.PrimaryStoreID
 	type projection struct{ EventHeads, Generations, Events, Actors, Primaries, PeopleHeads, People, EventEpoch, PeopleEpoch, Dirty, Facts int }
-	read := func(s *Store) projection {
+	read := func(s *store.Store) projection {
 		var p projection
-		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT
    (SELECT count(*) FROM document_event_heads),(SELECT count(*) FROM document_event_generations),
    (SELECT count(*) FROM document_events),(SELECT count(*) FROM document_event_actors),(SELECT count(*) FROM document_event_primaries),
    (SELECT count(*) FROM document_people_heads),(SELECT count(*) FROM document_people),
@@ -113,8 +117,8 @@ func checkProvenanceInvalidationPostgres(t *testing.T) {
 	require.Equal(t, 1, before.PeopleHeads)
 	require.Positive(t, before.People)
 	require.Equal(t, before, read(target))
-	observation := mustIngestRun(t, source, "test", "Repeated observation")
-	observe := func(s *Store) error {
+	observation := storetest.MustIngestRun(t, source, "test", "Repeated observation")
+	observe := func(s *store.Store) error {
 		_, added, err := s.IngestFileWithMembership(ctx, observation, s.RootID(), "note.txt", version.BlobHash, version.Size, version.MimeType, "/other/note.txt", "")
 		if err == nil {
 			require.False(t, added)
@@ -123,7 +127,7 @@ func checkProvenanceInvalidationPostgres(t *testing.T) {
 	}
 	// Fail after heads and people have been removed, before dirty-state publication.
 	var role string
-	require.NoError(t, target.db.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
+	require.NoError(t, target.DB.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
 	quotedRole := pgx.Identifier{role}.Sanitize()
 	_, err = setup.ExecContext(ctx, "REVOKE INSERT ON documents.document_event_dirty FROM "+quotedRole)
 	require.NoError(t, err)
@@ -153,12 +157,12 @@ func checkImportReadSnapshotsPostgres(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"provenance", "collection"} {
 		t.Run(kind, func(t *testing.T) {
-			s := newPostgresQueryStore(t)
+			s := storetest.NewPostgresQueryStore(t)
 			ctx := t.Context()
-			run := mustIngestRun(t, s, "cli", "Snapshot")
-			node, err := s.IngestFileExact(ctx, run, s.RootID(), "note.txt", fakeHash("f1"), 4, "text/plain", "/source/note.txt", "")
+			run := storetest.MustIngestRun(t, s, "cli", "Snapshot")
+			node, err := s.IngestFileExact(ctx, run, s.RootID(), "note.txt", storetest.FakeHash("f1"), 4, "text/plain", "/source/note.txt", "")
 			require.NoError(t, err)
-			read := func(s *Store) (any, error) {
+			read := func(s *store.Store) (any, error) {
 				if kind == "provenance" {
 					return s.NodeProvenance(ctx, node.ID, 10, 0)
 				}
@@ -166,7 +170,7 @@ func checkImportReadSnapshotsPostgres(t *testing.T) {
 			}
 			before, err := read(s)
 			require.NoError(t, err)
-			conn, err := s.db.Conn(ctx)
+			conn, err := s.DB.Conn(ctx)
 			require.NoError(t, err)
 			var config *pgx.ConnConfig
 			err = conn.Raw(func(driverConn any) error {
@@ -177,16 +181,16 @@ func checkImportReadSnapshotsPostgres(t *testing.T) {
 			})
 			require.NoError(t, conn.Close())
 			require.NoError(t, err)
-			config.Tracer = &afterFirstSelect{run: func() {
-				mustMove(t, s, node.ID, s.RootID(), "renamed.txt", node.Revision)
-				_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{NodeID: node.ID, IfRevision: UnconditionalRev, SourceKind: "agent", SourceDescription: "New fact", OriginalPath: "new-source"})
+			config.Tracer = &storetest.AfterFirstSelect{Run: func() {
+				storetest.MustMove(t, s, node.ID, s.RootID(), "renamed.txt", node.Revision)
+				_, err = s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{NodeID: node.ID, IfRevision: corestore.UnconditionalRev, SourceKind: "agent", SourceDescription: "New fact", OriginalPath: "new-source"})
 				require.NoError(t, err)
-				_, err = s.IngestFileExact(ctx, run, s.RootID(), "second.txt", fakeHash("f2"), 8, "text/plain", "/source/second.txt", "")
+				_, err = s.IngestFileExact(ctx, run, s.RootID(), "second.txt", storetest.FakeHash("f2"), 8, "text/plain", "/source/second.txt", "")
 				require.NoError(t, err)
 			}}
 			db := stdlib.OpenDB(*config)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
-			snapshot := &Store{db: db, rootID: s.rootID, postgresSchema: s.postgresSchema}
+			snapshot := store.New(&corestore.Core{DB: db, Root: s.Root, PostgresSchema: s.PostgresSchema})
 			during, err := read(snapshot)
 			require.NoError(t, err)
 			require.Equal(t, before, during)
@@ -202,27 +206,27 @@ func checkProvenanceRequeuesPhotoExportPostgres(t *testing.T) {
 	t.Parallel()
 	for _, operation := range []string{"append", "observe"} {
 		t.Run(operation, func(t *testing.T) {
-			source, asset, raw := xmpSidecarPhoto(t, newTestStore(t))
-			importXMP(t, source, raw.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating})
-			require.Empty(t, xmpTargets(t, source))
-			setup, owner, login := newTemplateDatabase(t)
-			target := openPostgresStore(t, owner, login)
-			tables := append(append([]string{}, postgresEnrollmentCatalogs...), "blob_locations", "blob_packs", "blob_pack_entries", "photo_source_claims", "photo_timeline")
-			copyStoreCatalogFixture(t, source, setup, tables)
-			target.primaryStoreID = source.primaryStoreID
+			source, asset, raw := storetest.XMPSidecarPhoto(t, storetest.New(t))
+			storetest.ImportXMP(t, source, raw.ID, vaultrecord.PhotoAuthored{Rating: 3, Confirmed: vaultrecord.PhotoConfirmedRating})
+			require.Empty(t, storetest.XMPTargets(t, source))
+			setup, owner, login := storetest.NewTemplateDatabase(t)
+			target := storetest.OpenPostgresStore(t, owner, login)
+			tables := append(append([]string{}, storetest.PostgresEnrollmentCatalogs...), "blob_locations", "blob_packs", "blob_pack_entries", "photo_source_claims", "photo_timeline")
+			storetest.CopyStoreCatalogFixture(t, source, setup, tables)
+			target.PrimaryStoreID = source.PrimaryStoreID
 			ctx := t.Context()
-			for _, s := range []*Store{source, target} {
-				node := mustNode(t, s, raw.NodeID)
+			for _, s := range []*store.Store{source, target} {
+				node := storetest.MustNode(t, s, raw.NodeID)
 				var err error
 				if operation == "append" {
-					_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent", SourceDescription: "Photo evidence", OriginalPath: "opaque-reference"})
+					_, err = s.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent", SourceDescription: "Photo evidence", OriginalPath: "opaque-reference"})
 				} else {
-					run := mustIngestRun(t, s, "cli", "Photo observation")
+					run := storetest.MustIngestRun(t, s, "cli", "Photo observation")
 					_, _, err = s.ReplaceContentForIngest(ctx, run, node.ID, node.Revision, node.BlobHash, node.Size, node.MimeType, "/source/photo.cr2", "")
 				}
 				require.NoError(t, err)
 				var queued int
-				require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM photo_xmp_unsettled WHERE asset_id=$1`, asset.ID).Scan(&queued))
+				require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT count(*) FROM photo_xmp_unsettled WHERE asset_id=$1`, asset.ID).Scan(&queued))
 				require.Equal(t, 1, queued, "changing provenance must requeue a previously settled asset")
 			}
 		})

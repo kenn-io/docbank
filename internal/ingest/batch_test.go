@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
@@ -49,7 +50,7 @@ func TestAddRecoversMissingAuthorityWhenLaterInputPublishesFirst(t *testing.T) {
 			hash := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
 			require.NoError(t, store.NewPackCatalog(ing.Store).DeleteIndexEntry(t.Context(), packstore.Hash(hash)))
 			_, err = ing.Store.PhysicalContent(t.Context(), hash)
-			require.ErrorIs(t, err, store.ErrPhysicalAuthorityMissing)
+			require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 			loose, err := ing.Blobs.List(t.Context())
 			require.NoError(t, err)
 			require.Empty(t, loose)
@@ -233,7 +234,7 @@ func TestAddOverlapsDurableWritesBeforeMetadata(t *testing.T) {
 					require.Len(t, children, 32)
 				}
 				_, err = ing.Store.PhysicalContent(t.Context(), failedHash)
-				require.ErrorIs(t, err, store.ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 			case "success":
 				require.NoError(t, importErr)
 				assert.Empty(t, report.Failed)
@@ -294,13 +295,13 @@ func TestAddCancellationCleansUncommittedPackedDuplicates(t *testing.T) {
 	})
 	require.ErrorIs(t, err, context.Canceled)
 	require.Len(t, report.Failed, 1)
-	require.ErrorIs(t, report.Failed[0].Err, store.ErrExists)
+	require.ErrorIs(t, report.Failed[0].Err, corestore.ErrExists)
 	assert.Empty(t, report.IngestID)
 	loose, err := ing.Blobs.List(t.Context())
 	require.NoError(t, err)
 	assert.Empty(t, loose, "cancellation must clean the seven remaining prepared duplicates")
 	_, err = ing.Store.NodeByPath(t.Context(), "/new")
-	assert.ErrorIs(t, err, store.ErrNotFound)
+	assert.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestAddKeepsFileAndDirectoryOrder(t *testing.T) {
@@ -332,7 +333,7 @@ func TestAddKeepsFileAndDirectoryOrder(t *testing.T) {
 				assert.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte(content))), node.BlobHash)
 			}
 			_, err = ing.Store.NodeByPath(t.Context(), "/inbox/album/photo.txt")
-			assert.ErrorIs(t, err, store.ErrNotFound)
+			assert.ErrorIs(t, err, corestore.ErrNotFound)
 		})
 	}
 }
@@ -385,4 +386,156 @@ func TestAddReplaceKeepsNormalizedTargetOrder(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestAddReplaceStaleBatchMember(t *testing.T) {
+	checkAddReplaceStaleBatchMember(t, newTestIngesterWithOptions)
+}
+
+func checkAddReplaceStaleBatchMember(t *testing.T, open ingesterFixtureFactory) {
+	t.Helper()
+	ctx := t.Context()
+	ing := open(t, blob.Options{})
+	dir := writeTree(t, map[string]string{"a.txt": "a", "b.txt": "b", "c.txt": "c"})
+	paths := []string{filepath.Join(dir, "a.txt"), filepath.Join(dir, "b.txt"), filepath.Join(dir, "c.txt")}
+	rep, err := ing.AddPaths(ctx, paths, "/")
+	require.NoError(t, err)
+	require.Equal(t, 3, rep.Added)
+	for _, path := range paths {
+		require.NoError(t, os.WriteFile(path, []byte("new "+filepath.Base(path)), 0o600))
+	}
+	middle, err := ing.Store.NodeByPath(ctx, "/b.txt")
+	require.NoError(t, err)
+	original := openBatchSource
+	t.Cleanup(func() { openBatchSource = original })
+	openBatchSource = func(path string) (*os.File, error) {
+		if path == paths[1] {
+			_, _, err := ing.Store.ReplaceContent(ctx, middle.ID, middle.Revision,
+				middle.BlobHash, middle.Size, "application/octet-stream")
+			if err != nil {
+				return nil, err
+			}
+		}
+		return original(path)
+	}
+
+	var atFailure ProgressEvent
+	rep, err = ing.AddPathsWithOptions(ctx, paths, "/", Options{
+		Replace: true,
+		Progress: func(event ProgressEvent) {
+			if event.Failed > 0 && atFailure.Failed == 0 {
+				atFailure = event
+			}
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, rep.Failed, 1)
+	require.Equal(t, paths[1], rep.Failed[0].Path)
+	require.ErrorIs(t, rep.Failed[0].Err, corestore.ErrStaleRevision)
+	require.ErrorContains(t, rep.Failed[0].Err, paths[1])
+	assert.Equal(t, 1, atFailure.Added)
+	assert.Equal(t, 2, rep.Added)
+	for _, path := range paths {
+		node, err := ing.Store.NodeByPath(ctx, "/"+filepath.Base(path))
+		require.NoError(t, err)
+		_, total := mustContentVersions(t, ing.Store, node.ID)
+		assert.Equal(t, 2, total)
+		if node.ID == middle.ID {
+			assert.Equal(t, middle.BlobHash, node.BlobHash)
+		}
+	}
+}
+
+func TestAddAuditedBatch(t *testing.T) {
+	checkAddAuditedBatch(t, newTestIngesterWithOptions)
+}
+
+func checkAddAuditedBatch(t *testing.T, open ingesterFixtureFactory) {
+	t.Helper()
+	ctx := t.Context()
+	ing := open(t, blob.Options{})
+	plan, err := ing.Store.PreviewInitialAudit(ctx, ing.Store.RootID(), "api", nil)
+	require.NoError(t, err)
+	_, err = ing.Store.EnableInitialAudit(ctx, plan)
+	require.NoError(t, err)
+	dir := t.TempDir()
+	paths := make([]string, localBatchSize)
+	for i := range paths {
+		paths[i] = filepath.Join(dir, fmt.Sprintf("%d.txt", i))
+		require.NoError(t, os.WriteFile(paths[i], []byte(filepath.Base(paths[i])), 0o600))
+	}
+	before := ing.Store.WriteRevision()
+	rep, err := ing.AddPaths(ctx, paths, "/")
+	require.NoError(t, err)
+	require.Empty(t, rep.Failed)
+	require.Equal(t, len(paths), rep.Added)
+	require.Equal(t, uint64(1), ing.Store.WriteRevision()-before)
+	verified, err := ing.Store.VerifyAudit(ctx, nil)
+	require.NoError(t, err)
+	require.Len(t, verified.ProtectedBlobs, len(paths))
+}
+
+func TestAddLabeledBatchCreatesSharedDirectories(t *testing.T) {
+	ing := newTestIngester(t)
+	dir := writeTree(t, map[string]string{"sub/a.txt": "a", "sub/b.txt": "b", "sub/deeper/c.txt": "c"})
+	before := ing.Store.WriteRevision()
+	rep, err := ing.AddPathsWithOptions(t.Context(), []string{dir}, "/new/inbox", Options{
+		CollectionLabel: new("New files"),
+	})
+	require.NoError(t, err)
+	require.Empty(t, rep.Failed)
+	require.Equal(t, 3, rep.Added)
+	require.NotEmpty(t, rep.IngestID)
+	// Entering deeper flushes a.txt and b.txt together before c.txt.
+	require.Equal(t, uint64(2), ing.Store.WriteRevision()-before)
+	for _, name := range []string{"a.txt", "b.txt", "deeper/c.txt"} {
+		mustNodeAt(t, ing.Store, "/new/inbox/"+filepath.Base(dir)+"/sub/"+name)
+	}
+}
+
+func TestAddCancellationReportsCommittedFilesInOrder(t *testing.T) {
+	ing := newTestIngester(t)
+	dir := writeTree(t, map[string]string{"a.txt": "a", "b.txt": "b", "c.txt": "c"})
+	middle := filepath.Join(dir, "b.txt")
+	original := openBatchSource
+	t.Cleanup(func() { openBatchSource = original })
+	openBatchSource = func(path string) (*os.File, error) {
+		if path == middle {
+			return nil, os.ErrPermission
+		}
+		return original(path)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var atFailure ProgressEvent
+	paths := []string{filepath.Join(dir, "a.txt"), middle, filepath.Join(dir, "c.txt")}
+	rep, err := ing.AddPathsWithOptions(ctx, paths, "/", Options{Progress: func(event ProgressEvent) {
+		if event.Failed > 0 && atFailure.Failed == 0 {
+			atFailure = event
+			cancel()
+		}
+	}})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 1, atFailure.Added)
+	require.Len(t, rep.Failed, 1)
+	assert.Equal(t, middle, rep.Failed[0].Path)
+	assert.Equal(t, 2, rep.Added)
+	mustNodeAt(t, ing.Store, "/c.txt")
+}
+
+func TestAddDoesNotRetryCommitError(t *testing.T) {
+	ing := newTestIngester(t)
+	ctx := t.Context()
+	// Defer the failure until Commit, after every file was accepted.
+	_, err := ing.Store.WriteDB.ExecContext(ctx, `CREATE TABLE commit_probe (
+		node_id INTEGER REFERENCES nodes(id) DEFERRABLE INITIALLY DEFERRED);
+		CREATE TRIGGER fail_commit AFTER INSERT ON nodes WHEN NEW.name = 'b.txt'
+		BEGIN INSERT INTO commit_probe VALUES (-1); END`)
+	require.NoError(t, err)
+	dir := writeTree(t, map[string]string{"a.txt": "a", "b.txt": "b"})
+	rep, err := ing.AddPaths(ctx, []string{filepath.Join(dir, "a.txt"), filepath.Join(dir, "b.txt")}, "/")
+	require.ErrorIs(t, err, corestore.ErrCommitTx)
+	assert.Empty(t, rep.Failed)
+	assert.Zero(t, rep.Added)
+	assert.Zero(t, rep.Skipped)
 }

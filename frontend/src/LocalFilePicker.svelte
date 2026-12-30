@@ -65,8 +65,10 @@
   onclick={() => {
     onopen?.();
     choose("files");
-  }}><FileUpIcon size="14" /></Button
+  }}
 >
+  <FileUpIcon size="14" />
+</Button>
 <Button
   size="sm"
   surface="soft"
@@ -75,5 +77,7 @@
   onclick={() => {
     onopen?.();
     choose("folder");
-  }}><FolderOpenIcon size="14" /></Button
+  }}
 >
+  <FolderOpenIcon size="14" />
+</Button>

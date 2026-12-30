@@ -17,7 +17,7 @@ import (
 
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 // ErrRetryLater asks a folder scan to observe a file again on a later scan,
@@ -147,7 +147,7 @@ func NewFolderScanner(
 	if process == nil || reject == nil {
 		return nil, errors.New("folder scanner requires a file processor and a rejection handler")
 	}
-	if err := store.ValidatePushName(cfg.Name); err != nil {
+	if err := photostore.ValidatePushName(cfg.Name); err != nil {
 		return nil, err
 	}
 	if err := validateVirtualDestination(cfg.Destination); err != nil {

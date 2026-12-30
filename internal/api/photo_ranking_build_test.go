@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 type photoQueryObserver struct {
@@ -41,7 +41,7 @@ func TestSavedPhotoRunsPreserveIdentityAndSkipUnneededEmbedding(t *testing.T) {
 		ts, catalog, observer := photoObservedFixture(t)
 		saved, etag := createSavedQuery(t, ts.URL, "Synthetic saved photo query", `{"mode":"semantic","text":"sunset"}`)
 		updated := []byte(`{"mode":"semantic","text":"harbor"}`)
-		_, err := catalog.UpdateSavedQuery(t.Context(), saved.ID, saved.Revision, store.SavedQueryPatch{Payload: &updated})
+		_, err := catalog.UpdateSavedQuery(t.Context(), saved.ID, saved.Revision, querystore.SavedQueryPatch{Payload: &updated})
 		require.NoError(t, err)
 		response, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/saved-queries/"+saved.ID+"/runs", map[string]string{"X-Api-Key": testAPIKey, "If-Match": etag}, `{"photos":true}`)
 		require.Equal(t, http.StatusPreconditionFailed, response.StatusCode, body)

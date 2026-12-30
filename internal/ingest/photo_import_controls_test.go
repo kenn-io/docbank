@@ -15,6 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -74,7 +76,7 @@ func testPhotoImportPauseAfterGroupThenCancel(t *testing.T) {
 	for i := range 2 {
 		require.NoError(t, os.WriteFile(filepath.Join(root, fmt.Sprintf("photo-%d.JPG", i)), []byte(fmt.Sprintf("image-%d", i)), 0o600))
 	}
-	operation, err := ing.Store.CreateLocalOperation(t.Context(), store.StorageOperationKindPhotoImport, fmt.Sprintf(`{"source_root":%q,"destination":"/photos"}`, root))
+	operation, err := ing.Store.CreateLocalOperation(t.Context(), processingstore.StorageOperationKindPhotoImport, fmt.Sprintf(`{"source_root":%q,"destination":"/photos"}`, root))
 	require.NoError(t, err)
 	runner := PhotoImportRunner{Ingester: ing}
 	calls := 0
@@ -84,7 +86,7 @@ func testPhotoImportPauseAfterGroupThenCancel(t *testing.T) {
 		}
 		calls++
 		if calls == 2 {
-			_, err := ing.Store.SetLaneControl(t.Context(), store.LaneControl{Lane: operation.Kind, Paused: true, Concurrency: 1}, 1)
+			_, err := ing.Store.SetLaneControl(t.Context(), processingstore.LaneControl{Lane: operation.Kind, Paused: true, Concurrency: 1}, 1)
 			return err
 		}
 		return nil
@@ -95,7 +97,7 @@ func testPhotoImportPauseAfterGroupThenCancel(t *testing.T) {
 	synctest.Wait()
 	current, err := ing.Store.StorageOperation(t.Context(), operation.ID)
 	require.NoError(t, err)
-	require.Equal(t, store.StorageOperationQueued, current.State)
+	require.Equal(t, photostore.StorageOperationQueued, current.State)
 	require.Equal(t, int64(1), current.CompletedObjects)
 	require.Empty(t, current.Error)
 	require.NoError(t, ing.Store.RequestStorageOperationCancel(t.Context(), operation.ID))
@@ -116,14 +118,14 @@ func testPhotoImportPauseAtStartupThenCancel(t *testing.T) {
 	source := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(source, "next.JPG"), []byte("synthetic image"), 0o600))
 	request := fmt.Sprintf(`{"source_root":%q,"destination":"/photos"}`, source)
-	operation, err := s.CreateLocalOperation(t.Context(), store.StorageOperationKindPhotoImport, request)
+	operation, err := s.CreateLocalOperation(t.Context(), processingstore.StorageOperationKindPhotoImport, request)
 	require.NoError(t, err)
 	_, err = s.ClaimStorageOperation(t.Context(), operation.ID)
 	require.NoError(t, err)
 	require.NoError(t, s.SetStorageOperationTotal(t.Context(), operation.ID, 3))
 	const receipt = `{"added":2,"skipped":1}`
 	require.NoError(t, s.AdvanceStorageOperation(t.Context(), operation.ID, "group-two", 2, 1, 42, receipt))
-	_, err = s.SetLaneControl(t.Context(), store.LaneControl{Lane: operation.Kind, Paused: true, Concurrency: 1}, 1)
+	_, err = s.SetLaneControl(t.Context(), processingstore.LaneControl{Lane: operation.Kind, Paused: true, Concurrency: 1}, 1)
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -132,7 +134,7 @@ func testPhotoImportPauseAtStartupThenCancel(t *testing.T) {
 	synctest.Wait()
 	current, err := s.StorageOperation(t.Context(), operation.ID)
 	require.NoError(t, err)
-	require.Equal(t, store.StorageOperationQueued, current.State)
+	require.Equal(t, photostore.StorageOperationQueued, current.State)
 	select {
 	case err := <-done:
 		t.Fatalf("import returned while its lane was paused: %v", err)
@@ -165,7 +167,7 @@ func TestPhotoImportRetriesAdmissionFailure(t *testing.T) {
 				for i := range 2 {
 					require.NoError(t, os.WriteFile(filepath.Join(source, fmt.Sprintf("photo-%d.JPG", i)), []byte(fmt.Sprintf("synthetic image-%d", i)), 0o600))
 				}
-				operation, err := s.CreateLocalOperation(t.Context(), store.StorageOperationKindPhotoImport, fmt.Sprintf(`{"source_root":%q,"destination":"/photos"}`, source))
+				operation, err := s.CreateLocalOperation(t.Context(), processingstore.StorageOperationKindPhotoImport, fmt.Sprintf(`{"source_root":%q,"destination":"/photos"}`, source))
 				require.NoError(t, err)
 				// Admission fails the way a transient storage operation read does until the test clears it.
 				var failing atomic.Bool
@@ -200,10 +202,10 @@ func TestPhotoImportRetriesAdmissionFailure(t *testing.T) {
 				synctest.Wait()
 				current, err := s.StorageOperation(t.Context(), operation.ID)
 				require.NoError(t, err)
-				require.Equal(t, store.StorageOperationQueued, current.State)
+				require.Equal(t, photostore.StorageOperationQueued, current.State)
 				require.Equal(t, int64(1), current.CompletedObjects)
 				require.Contains(t, current.ReceiptJSON, `"added":1`)
-				require.Equal(t, store.StorageOperationKindPhotoImport, current.Kind)
+				require.Equal(t, processingstore.StorageOperationKindPhotoImport, current.Kind)
 				require.Contains(t, current.Error, "database is locked")
 				failing.Store(false)
 				time.Sleep(time.Second)

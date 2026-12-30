@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"database/sql"
 	"encoding/json/v2"
 	"net/http"
 
@@ -10,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func TestPhotoFaceRoutes(t *testing.T) {
@@ -39,7 +40,7 @@ func TestPhotoFaceRoutes(t *testing.T) {
 	require.Len(t, listed.People, 1)
 	browserHeaders := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
 	response, body = get(t, ts, previewPath, browserHeaders)
-	previews := decodeReply[store.PersonFacePreviewPage](t, http.StatusOK, response, body)
+	previews := decodeReply[photostore.PersonFacePreviewPage](t, http.StatusOK, response, body)
 	asset, err := s.PhotoAssetForNode(ctx, node.ID)
 	require.NoError(t, err)
 	require.Len(t, previews.Items, 1)
@@ -80,7 +81,7 @@ func TestPhotoFaceRoutes(t *testing.T) {
 	response, body = get(t, ts, previewPath+"?hidden=true", headers)
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	require.NoError(t, json.Unmarshal([]byte(body), &previews))
-	require.Equal(t, []store.PersonFacePreview{{AssetID: asset.ID, ContentVersionID: node.CurrentVersionID, Box: &box}}, previews.Items)
+	require.Equal(t, []photostore.PersonFacePreview{{AssetID: asset.ID, ContentVersionID: node.CurrentVersionID, Box: &box}}, previews.Items)
 
 	replaced, _, err := s.ReplaceContent(ctx, node.ID, node.Revision, node.BlobHash, node.Size, "image/jpeg")
 	require.NoError(t, err)
@@ -121,7 +122,7 @@ func TestPersonAssertionSelectorPageRoute(t *testing.T) {
 	require.NoError(t, err)
 	n := createStoredFile(t, s, s.RootID(), "letter.txt", "synthetic letter", "text/plain")
 	for _, role := range []string{"author", "recipient"} {
-		_, err = s.AssertDocumentPerson(ctx, store.PersonDocumentAssertion{ContentVersionID: n.CurrentVersionID, PersonID: p.PersonID, Role: role, Action: "assert", Revision: 1})
+		_, err = s.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{ContentVersionID: n.CurrentVersionID, PersonID: p.PersonID, Role: role, Action: "assert", Revision: 1})
 		require.NoError(t, err)
 	}
 	path := "/api/v1/people/by-id/" + p.PersonID + "?assertion_limit=1"
@@ -224,11 +225,17 @@ func TestPeoplePageProjectionAndCursorBinding(t *testing.T) {
 	require.NoError(t, err)
 	zoe, err := s.CreatePerson(ctx, "Zoe", "operator")
 	require.NoError(t, err)
-	// The People page lists only people in photos; Zoe's is newer.
-	for _, person := range []store.Person{ada, zoe} {
+	// Give the visible evidence distinct dates; consecutive writes can share
+	// a clock tick on Windows, which would sort the tied names alphabetically.
+	for i, person := range []photostore.Person{ada, zoe} {
 		node := createStoredFile(t, s, s.RootID(), person.DisplayName+".jpg", "synthetic photo of "+person.DisplayName, "image/jpeg")
-		_, err = s.MarkPersonInPhoto(ctx, node.CurrentVersionID, person.PersonID, "")
+		assertion, err := s.MarkPersonInPhoto(ctx, node.CurrentVersionID, person.PersonID, "")
 		require.NoError(t, err)
+		recorded := []string{"2026-01-01T00:00:00.000000000Z", "2026-01-02T00:00:00.000000000Z"}[i]
+		require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `UPDATE person_document_assertions SET recorded_at=$1 WHERE assertion_id=$2`, recorded, assertion.AssertionID)
+			return err
+		}))
 	}
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
 	apiPath := "/api/v1/people?limit=1&recent_first=true"
@@ -302,7 +309,7 @@ func TestBrowserMergeConflictNamesFaceVersion(t *testing.T) {
 	require.NoError(t, err)
 	face, _, err := s.CreatePhotoFace(ctx, node.CurrentVersionID, uuid.NewString(), document.FaceBox{Width: .2, Height: .2}, ada.PersonID)
 	require.NoError(t, err)
-	_, err = s.DecidePhotoFace(ctx, node.CurrentVersionID, store.PhotoFaceDecisionRequest{Action: "reject", FaceID: face.FaceID, PersonID: grace.PersonID, Revision: face.Revision})
+	_, err = s.DecidePhotoFace(ctx, node.CurrentVersionID, photostore.PhotoFaceDecisionRequest{Action: "reject", FaceID: face.FaceID, PersonID: grace.PersonID, Revision: face.Revision})
 	require.NoError(t, err)
 	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts), "If-Match": `"1"`}
 	merge := api.MergePersonRequest{AbsorbedPersonID: grace.PersonID, AbsorbedRevision: 1, OperationID: uuid.NewString()}

@@ -85,11 +85,14 @@ vi.mock("leaflet", () => ({
     map: mocks.makeMap,
     marker: mocks.marker,
     TileLayer: { extend: mocks.extend },
-    markerClusterGroup: () => mocks.cluster,
     divIcon: vi.fn(),
   },
 }));
-vi.mock("leaflet.markercluster", () => ({}));
+vi.mock("leaflet.markercluster", () => ({
+  MarkerClusterGroup: vi.fn(function () {
+    return mocks.cluster;
+  }),
+}));
 import type { PhotoMapRow } from "./generated/docbank.js";
 import PhotoMap from "./PhotoMap.svelte";
 import PhotosWorkspace from "./PhotosWorkspace.svelte";
@@ -463,12 +466,10 @@ it("scans only appended rows and recomputes replacements", async () => {
   const { props, view } = setup([first]);
   frame();
   const marker = mocks.marker.mock.results[0]!.value;
-  const position = vi.spyOn(marker, "getLatLng");
   mocks.map.project.mockClear();
   const appended = [first, second];
   await view.rerender({ items: appended, appendedFrom: props.items });
   expect(mocks.map.project).toHaveBeenCalledTimes(1);
-  expect(position).not.toHaveBeenCalled();
   frame();
   expect(mocks.marker).toHaveBeenCalledTimes(2);
   expect(props.onvisible).toHaveBeenLastCalledWith([first, second]);
@@ -476,8 +477,18 @@ it("scans only appended rows and recomputes replacements", async () => {
   const replacement = { ...first, latitude: 3 };
   await view.rerender({ items: [replacement, third, second], appendedFrom: undefined });
   expect(mocks.map.project).toHaveBeenCalledTimes(3);
-  expect(position).toHaveBeenCalledOnce();
+  expect(mocks.cluster.removeLayers).toHaveBeenLastCalledWith([marker]);
   expect(props.onvisible).toHaveBeenLastCalledWith([third, second]);
+});
+
+it("keeps markers that an open cluster moved aside when the same photos load again", async () => {
+  const photos = [mapPhoto(1), mapPhoto(2)];
+  const { view } = setup(photos);
+  frame();
+  mocks.marker.mock.results[0]!.value.setLatLng([50, 60]);
+  await view.rerender({ items: photos.map((photo) => ({ ...photo })) });
+  expect(mocks.cluster.removeLayers).toHaveBeenLastCalledWith([]);
+  expect(mocks.marker).toHaveBeenCalledTimes(2);
 });
 
 it("keeps unfinished marker batches when another page appends", async () => {

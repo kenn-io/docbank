@@ -18,8 +18,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/telemetry"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 type actionCall struct {
@@ -403,7 +404,7 @@ func (f *fakeBackend) SimilarDocuments(_ context.Context, request api.DocumentSi
 
 func (f *fakeBackend) StartProcessingStream(ctx context.Context, request api.StartProcessingRequest, profileFingerprint string) (ProcessingEventStream, error) {
 	f.processingStarts = append(f.processingStarts, request)
-	if request.Selector != f.plan.Selector || request.PlanFingerprint != f.plan.Fingerprint || request.Consent != f.plan.ConsentRequired || profileFingerprint != f.plan.ProfileFingerprint {
+	if request.Selector != f.plan.Selector || request.PlanFingerprint != f.plan.Fingerprint || request.Consent != f.plan.ConsentRequired || !request.RetryUnknownOutcome || profileFingerprint != f.plan.ProfileFingerprint {
 		return nil, errors.New("unexpected processing start")
 	}
 	job, status := f.processingJob, f.processingStatus
@@ -1049,10 +1050,10 @@ func TestHistoryDetailShowsPhotoDecisions(t *testing.T) {
 	backend := newFakeBackend()
 	page := backend.history[""]
 	const fileID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-	before := store.PhotoAuthoredSnapshot{FileID: fileID, NodeID: page.Node.ID, Revision: 1}
+	before := vaultrecord.PhotoAuthoredSnapshot{FileID: fileID, NodeID: page.Node.ID, Revision: 1}
 	after := before
 	after.Revision = 2
-	after.Values = store.PhotoAuthored{Confirmed: store.PhotoConfirmedAll, Rating: 5, Flag: "pick", Label: "red", Caption: "River\n\x1b[31m", Creator: "Example photographer", Copyright: "Example rights", Rotation: 90}
+	after.Values = vaultrecord.PhotoAuthored{Confirmed: vaultrecord.PhotoConfirmedAll, Rating: 5, Flag: "pick", Label: "red", Caption: "River\n\x1b[31m", Creator: "Example photographer", Copyright: "Example rights", Rotation: 90}
 	page.Items = []api.AuditEvent{{Kind: "photo_authored", Attachment: &api.AuditAttachmentChange{
 		Kind: "photo_authored", Identity: api.AuditAttachmentIdentity{FileID: fileID, NodeID: page.Node.ID},
 		Before: &api.AuditAttachmentState{Photo: &before}, After: &api.AuditAttachmentState{Photo: &after},
@@ -1069,8 +1070,8 @@ func TestHistoryDetailShowsPhotoDecisions(t *testing.T) {
 		assert.Contains(t, detail, want)
 	}
 	assert.Contains(t, detail, "Confirmed fields: rating, flag, label, caption, creator, copyright, rotation")
-	before.Values = store.PhotoAuthored{}
-	after.Values = store.PhotoAuthored{Confirmed: store.PhotoConfirmedCaption}
+	before.Values = vaultrecord.PhotoAuthored{}
+	after.Values = vaultrecord.PhotoAuthored{Confirmed: vaultrecord.PhotoConfirmedCaption}
 	detail = model.render()
 	states := strings.Split(detail, "After attachment: present")
 	require.Len(t, states, 2)
@@ -1094,7 +1095,7 @@ func TestHistoryPathsRemainTerminalSafe(t *testing.T) {
 
 func TestModelReportsUnauditedNodePlainly(t *testing.T) {
 	backend := newFakeBackend()
-	backend.historyErr = store.ErrAuditNotEnrolled
+	backend.historyErr = corestore.ErrAuditNotEnrolled
 	model := newTestModel(t, backend)
 	model.width, model.height = 100, 20
 	model = loadRoot(t, model)
@@ -1714,7 +1715,7 @@ func TestProcessingLatestRenditionWins(t *testing.T) {
 
 func TestProcessingViewEscapesDocumentTerminalControls(t *testing.T) {
 	const controls = "\x1b[31m\x1b]52;c;c3ludGhldGlj\x07\r\b\u009b"
-	name, err := store.NormalizeName("résumé" + controls + ".txt")
+	name, err := vaultrecord.NormalizeName("résumé" + controls + ".txt")
 	require.NoError(t, err)
 	backend := newFakeBackend()
 	model := newTestModel(t, backend)
@@ -3100,4 +3101,64 @@ func TestProcessingSearchReportsOutcome(t *testing.T) {
 
 func (f *fakeBackend) RecordMiss(_ context.Context, receipt api.MissLogRequest) {
 	f.misses = append(f.misses, receipt)
+}
+
+func TestEscapeClearsSearchTextBeforeClosingTheField(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		open   func(*testing.T, *fakeBackend) Model
+		isOpen func(Model) bool
+	}{
+		{
+			name: "vault search",
+			open: func(t *testing.T, backend *fakeBackend) Model {
+				t.Helper()
+				model, _ := updateModel(t, openRoot(t, backend), runeKey('/'))
+				return model
+			},
+			isOpen: func(m Model) bool { return m.searching },
+		},
+		{
+			name: "document search",
+			open: func(t *testing.T, backend *fakeBackend) Model {
+				t.Helper()
+				model := openRoot(t, backend)
+				model.processingOpen, model.processingPlan = true, &backend.plan
+				model, _ = updateModel(t, model, runeKey('/'))
+				return model
+			},
+			isOpen: func(m Model) bool { return m.processingSearching },
+		},
+		{
+			name: "package label lookup",
+			open: func(t *testing.T, backend *fakeBackend) Model {
+				t.Helper()
+				model := openRoot(t, backend)
+				model.packagesOpen = true
+				model.packages = []api.PackageSummary{{PackageID: "11111111-1111-4111-8111-111111111111"}}
+				model, _ = updateModel(t, model, runeKey('l'))
+				return model
+			},
+			isOpen: func(m Model) bool { return m.packageLabelSearching },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := tc.open(t, newFakeBackend())
+			model.width, model.height = 120, 24
+			require.True(t, tc.isOpen(model))
+			for _, letter := range "harbor" {
+				model, _ = updateModel(t, model, runeKey(letter))
+			}
+			require.Equal(t, "harbor", model.searchInput.Value())
+			assert.Contains(t, model.renderFooter(), "esc clear")
+
+			model, _ = updateModel(t, model, key(tea.KeyEscape))
+			assert.True(t, tc.isOpen(model), "the first Esc keeps the field open")
+			assert.Empty(t, model.searchInput.Value())
+			assert.Contains(t, model.renderFooter(), "esc cancel")
+
+			model, _ = updateModel(t, model, key(tea.KeyEscape))
+			assert.False(t, tc.isOpen(model), "the second Esc closes the field")
+		})
+	}
 }

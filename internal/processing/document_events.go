@@ -9,18 +9,19 @@ import (
 	"strings"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 // DocumentEventsDeriverFingerprint aliases the single recipe identity owned
 // by the durable store catalog.
-const DocumentEventsDeriverFingerprint = store.DocumentEventsDeriverFingerprint
+const DocumentEventsDeriverFingerprint = querystore.DocumentEventsDeriverFingerprint
 
 // DocumentEventInput is the complete immutable evidence snapshot used by the
 // initial event derivation recipe.
-type DocumentEventInput = store.DocumentEventEvidenceSnapshot
+type DocumentEventInput = peoplestore.DocumentEventEvidenceSnapshot
 
-var eventDocumentKind = store.DocumentEventKindForMIMEType
+var eventDocumentKind = querystore.DocumentEventKindForMIMEType
 
 // DeriveDocumentEvents runs the fixed metadata, content-version, and exact
 // provenance-binding adapters and returns the canonical record value plus its
@@ -72,7 +73,7 @@ func DeriveDocumentEvents(input DocumentEventInput) (document.DocumentEventsV1, 
 	canonical, checksum, err := document.MarshalDocumentEventsV1(record)
 	if err != nil {
 		if errors.Is(err, document.ErrDocumentEventsOutputBound) {
-			err = errors.Join(store.ErrDocumentEventEvidenceUnavailable, err)
+			err = errors.Join(peoplestore.ErrDocumentEventEvidenceUnavailable, err)
 		}
 		return document.DocumentEventsV1{}, "", err
 	}
@@ -179,10 +180,11 @@ func metadataAdapter(input DocumentEventInput) (
 		}
 		if len(fieldActors) > document.MaxDocumentEventActors-len(actors) {
 			return nil, nil, nil, nil, fmt.Errorf("metadata contains more than %d actor associations: %w",
-				document.MaxDocumentEventActors, store.ErrDocumentEventEvidenceUnavailable)
+				document.MaxDocumentEventActors, peoplestore.ErrDocumentEventEvidenceUnavailable)
 		}
 		actors = append(actors, fieldActors...)
 	}
+	resolveListSenders(actors, input.Metadata.Fields)
 	return events, actors, source, diagnostics, nil
 }
 
@@ -199,7 +201,7 @@ func validateDocumentEventDerivationBounds(input DocumentEventInput) error {
 				eventCount++
 				if eventCount > document.MaxDocumentEvents {
 					return fmt.Errorf("metadata and provenance contain more than %d events: %w",
-						document.MaxDocumentEvents, store.ErrDocumentEventEvidenceUnavailable)
+						document.MaxDocumentEvents, peoplestore.ErrDocumentEventEvidenceUnavailable)
 				}
 			}
 			continue
@@ -208,13 +210,13 @@ func validateDocumentEventDerivationBounds(input DocumentEventInput) error {
 			for _, claim := range field.Value.Strings {
 				if len(claim) > document.MaxDocumentEventActorClaimBytes {
 					return fmt.Errorf("metadata actor claim exceeds %d bytes: %w",
-						document.MaxDocumentEventActorClaimBytes, store.ErrDocumentEventEvidenceUnavailable)
+						document.MaxDocumentEventActorClaimBytes, peoplestore.ErrDocumentEventEvidenceUnavailable)
 				}
 			}
 			actorCount += len(field.Value.Strings)
 			if actorCount > document.MaxDocumentEventActors {
 				return fmt.Errorf("metadata contains more than %d actor associations: %w",
-					document.MaxDocumentEventActors, store.ErrDocumentEventEvidenceUnavailable)
+					document.MaxDocumentEventActors, peoplestore.ErrDocumentEventEvidenceUnavailable)
 			}
 			continue
 		}
@@ -222,7 +224,7 @@ func validateDocumentEventDerivationBounds(input DocumentEventInput) error {
 		if emailActor && field.Value.Kind == document.SourceMetadataString &&
 			field.Value.String != nil && len(*field.Value.String) > document.MaxDocumentEventActorClaimBytes {
 			return fmt.Errorf("metadata actor claim exceeds %d bytes: %w",
-				document.MaxDocumentEventActorClaimBytes, store.ErrDocumentEventEvidenceUnavailable)
+				document.MaxDocumentEventActorClaimBytes, peoplestore.ErrDocumentEventEvidenceUnavailable)
 		}
 	}
 	for _, bound := range input.Bindings {
@@ -232,7 +234,7 @@ func validateDocumentEventDerivationBounds(input DocumentEventInput) error {
 		}
 		if eventCount > document.MaxDocumentEvents {
 			return fmt.Errorf("metadata and provenance contain more than %d events: %w",
-				document.MaxDocumentEvents, store.ErrDocumentEventEvidenceUnavailable)
+				document.MaxDocumentEvents, peoplestore.ErrDocumentEventEvidenceUnavailable)
 		}
 	}
 	return nil

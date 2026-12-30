@@ -16,6 +16,9 @@ import (
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/daemonservertest"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/report"
 )
@@ -45,14 +48,14 @@ func newPDFReportFixture(t *testing.T) *pdfReportFixture {
 		{"excluded.pdf", "Alpha beta. Document dated 2024-05-06."},
 	} {
 		content := reportPDF(t, source.text)
-		digest := sha256HexBytes(content)
+		digest := modelruntimetest.SHA256HexBytes(content)
 		receipt, err := blobs.WriteDetailedContext(t.Context(), bytes.NewReader(content))
 		require.NoError(t, err)
 		require.Equal(t, digest, receipt.Hash)
 		encoding, err := receipt.EncodingName()
 		require.NoError(t, err)
 		written, err := catalog.CreateFileWithReceipt(t.Context(), catalog.RootID(), source.name,
-			digest, int64(len(content)), "application/pdf", store.BlobPhysical{
+			digest, int64(len(content)), "application/pdf", corestore.BlobPhysical{
 				Encoding: encoding, StoredBytes: receipt.StoredSize, PackEligible: receipt.PackEligible,
 				MD5: receipt.MD5, Created: receipt.Created,
 			})
@@ -127,7 +130,7 @@ func (f *pdfReportFixture) start(t *testing.T, root string) func() {
 	require.NoError(t, err)
 	require.Equal(t, f.profile, fingerprints.Profile)
 	t.Setenv("DOCBANK_HOME", root)
-	stop := startServe(t)
-	waitForDaemon(t, root)
+	stop := daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, root)
 	return stop
 }

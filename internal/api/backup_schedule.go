@@ -10,13 +10,14 @@ import (
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/version"
 	"go.kenn.io/kit/backup"
 )
 
 // effectiveBackupConfig overlays the vault's runtime settings on config.toml.
-func effectiveBackupConfig(cfg config.BackupConfig, settings store.PhotoSettings) config.BackupConfig {
+func effectiveBackupConfig(cfg config.BackupConfig, settings photostore.PhotoSettings) config.BackupConfig {
 	if settings.BackupIntervalSeconds != nil {
 		cfg.Interval = config.Duration(time.Duration(*settings.BackupIntervalSeconds) * time.Second)
 	}
@@ -102,6 +103,7 @@ func runBackupSchedule(ctx context.Context, d Deps, schedule *backupSchedule) er
 		if cfg.Repo != lastRepo {
 			schedule.pruned = false
 			schedule.cleanupErr = nil
+			schedule.folderErr = nil
 			schedule.stale = false
 			lastRepo = cfg.Repo
 		}
@@ -159,7 +161,7 @@ func runBackupSchedule(ctx context.Context, d Deps, schedule *backupSchedule) er
 			}
 			if err == nil && lastFailure != "" {
 				// Recovery from a read failure must not hide a pending cleanup failure.
-				jobs.ReportError(ctx, schedule.cleanupErr)
+				jobs.ReportError(ctx, schedule.warnings())
 				lastFailure = ""
 			}
 			nextCfg := effectiveBackupConfig(d.backupConfig(), next)
@@ -231,6 +233,13 @@ type backupSchedule struct {
 	// cleanupErr is the latest capture's retention failure, which Jobs keeps
 	// showing until a later capture's cleanup succeeds.
 	cleanupErr error
+	// folderErr is set while the backup folder is not separate from the vault.
+	folderErr error
+}
+
+// warnings are the problems Jobs keeps showing while captures succeed.
+func (s *backupSchedule) warnings() error {
+	return errors.Join(s.folderErr, s.cleanupErr)
 }
 
 func (s *backupSchedule) capture(ctx context.Context, d Deps, logger *slog.Logger, cfg config.BackupConfig, captureDue bool) (time.Time, bool, error) {
@@ -243,6 +252,7 @@ func (s *backupSchedule) capture(ctx context.Context, d Deps, logger *slog.Logge
 	if err := backupapp.EnsureRepositoryOwner(ctx, repo, d.Store, false); err != nil {
 		return time.Time{}, false, err
 	}
+	s.checkFolder(d, logger, cfg.Repo)
 	tag := backupapp.ScheduledTag(d.Store.VaultID())
 	manifests, err := repo.ListSnapshots()
 	if err != nil {
@@ -252,7 +262,7 @@ func (s *backupSchedule) capture(ctx context.Context, d Deps, logger *slog.Logge
 	s.reportStaleBackup(ctx, logger, stale)
 	if delay > 0 && !captureDue {
 		// Nothing retries a failed cleanup before the next capture, so keep it visible.
-		jobs.ReportError(ctx, s.cleanupErr)
+		jobs.ReportError(ctx, s.warnings())
 		return time.Now().Add(delay), false, nil
 	}
 	snapshot, err := createScheduledBackupSnapshot(ctx, repo, d)
@@ -265,12 +275,24 @@ func (s *backupSchedule) capture(ctx context.Context, d Deps, logger *slog.Logge
 	// Cleanup errors surface in Jobs and retry after the next capture.
 	err = s.retain(ctx, repo, d.Store, tag, cfg.KeepLast)
 	s.cleanupErr = err
-	jobs.ReportError(ctx, err)
+	jobs.ReportError(ctx, s.warnings())
 	if err != nil {
 		logger.Warn("scheduled backup cleanup failed", "error", err)
 	}
 	// Keep the capture's wall and monotonic deadline through retention, including suspension.
 	return captured.Add(interval), true, nil
+}
+
+// checkFolder records the folder warning and logs it when it first appears.
+func (s *backupSchedule) checkFolder(d Deps, logger *slog.Logger, repo string) {
+	warning := d.backupFolderWarning(repo)
+	if warning != "" && s.folderErr == nil {
+		logger.Warn(warning)
+	}
+	s.folderErr = nil
+	if warning != "" {
+		s.folderErr = errors.New(warning)
+	}
 }
 
 // reportStaleBackup surfaces a stale schedule in Jobs and the daemon log.

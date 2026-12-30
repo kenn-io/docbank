@@ -16,8 +16,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/document/pdftext"
 	"go.kenn.io/docbank/internal/config"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/kit/safefileio"
 )
 
@@ -139,11 +142,11 @@ func TestPDFTextBackfillRetainsPages(t *testing.T) {
 			require.Len(t, queued, 1)
 			runPDFTextWorker(t, service)
 			active := service.profiles[name]
-			view, err := fixture.catalog.ResolveRenditionText(t.Context(), store.RenditionTextBinding{NodeID: node.ID, NodeRevision: node.Revision, ContentVersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash, SourceSize: node.Size, ProfileFingerprint: active.record.Fingerprint})
+			view, err := fixture.catalog.ResolveRenditionText(t.Context(), processingstore.RenditionTextBinding{NodeID: node.ID, NodeRevision: node.Revision, ContentVersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash, SourceSize: node.Size, ProfileFingerprint: active.record.Fingerprint})
 			require.NoError(t, err)
 			require.Equal(t, !test.text, view.Empty)
 			if test.text {
-				results := mustSearch(t, service, SearchRequest{Profile: name, Query: "distinctivequartz", Mode: "lexical", Limit: 10, AllLive: &store.SearchOptions{}})
+				results := mustSearch(t, service, SearchRequest{Profile: name, Query: "distinctivequartz", Mode: "lexical", Limit: 10, AllLive: &querystore.SearchOptions{}})
 				require.Len(t, results.Results, 1)
 			}
 			restarted := &PDFTextRunner{Service: service}
@@ -229,7 +232,7 @@ func newPDFTextService(t *testing.T, fixture publicationFixture, profile Profile
 	return service
 }
 
-func replacePDFSource(t *testing.T, fixture publicationFixture, data []byte) store.Node {
+func replacePDFSource(t *testing.T, fixture publicationFixture, data []byte) corestore.Node {
 	t.Helper()
 	written := mustWriteBlob(t, fixture.blobs, bytes.NewReader(data))
 	node, err := fixture.catalog.NodeByPath(t.Context(), "/source.pdf")
@@ -244,7 +247,7 @@ func runPDFTextWorker(t *testing.T, service *Service) {
 	mustRunRendition(t, worker)
 }
 
-func TestPDFTextInitializePreservesRevokedConsent(t *testing.T) {
+func TestPDFTextInitializeKeepsEarlierDecision(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)
 	name, profile := mustPDFTextProfile(t)
@@ -259,6 +262,33 @@ func TestPDFTextInitializePreservesRevokedConsent(t *testing.T) {
 	active, err = service.ProfileConsentActive(t.Context(), name)
 	require.NoError(t, err)
 	require.False(t, active)
+
+	// An upgrade can change the built-in profile, but not the user's decision.
+	provider, err := pdftext.New(pdftext.Profile{MaxDocumentBytes: PDFTextMaxDocumentBytes, MaxPages: 4_999})
+	require.NoError(t, err)
+	profile.Profile.Rendition.Descriptor.Fingerprint = provider.Descriptor().Fingerprint
+	profile.RenditionProvider = provider
+	upgraded := newPDFTextService(t, fixture, profile)
+	request := upgraded.profileConsentRequests(upgraded.profiles[name])[0]
+	initialize := func() processingstore.DisclosureDecision {
+		require.NoError(t, (&PDFTextRunner{Service: upgraded}).Initialize(t.Context()))
+		decision, err := fixture.catalog.LastDisclosureDecision(t.Context(), request.Principal, request.Scope, request.DisclosureFingerprint)
+		require.NoError(t, err)
+		active, err := upgraded.ProfileConsentActive(t.Context(), name)
+		require.NoError(t, err)
+		require.Equal(t, decision.Allowed, active)
+		return decision
+	}
+	require.False(t, initialize().Allowed, "revoked")
+	past, later := time.Now().Add(-time.Hour), time.Now().Add(time.Hour).UTC().Truncate(time.Millisecond)
+	require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles[name], &past))
+	require.False(t, initialize().Allowed, "expired")
+	require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles[name], &later))
+	decision := initialize()
+	require.True(t, decision.Allowed)
+	require.Equal(t, &later, decision.ExpiresAt)
+	_, err = fixture.catalog.AuthorizeProviderOperation(t.Context(), request)
+	require.NoError(t, err)
 }
 
 //nolint:paralleltest // Qualified PDFium accounts for process-wide RSS.
@@ -280,7 +310,7 @@ func TestPDFTextRunnerSkipPolicy(t *testing.T) {
 				require.NoError(t, err)
 			}
 			node := replacePDFSource(t, fixture, data)
-			item := store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
+			item := processingstore.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
 			switch scenario {
 			case "locked":
 				require.NoError(t, runner.process(t.Context(), item))
@@ -317,7 +347,7 @@ func TestPDFTextRunnerSkipPolicy(t *testing.T) {
 			case "purged":
 				require.NoError(t, runner.process(t.Context(), item))
 				runPDFTextWorker(t, service)
-				_, err := fixture.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{ContentVersionIDs: []string{node.CurrentVersionID}})
+				_, err := fixture.catalog.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{ContentVersionIDs: []string{node.CurrentVersionID}})
 				require.NoError(t, err)
 				require.NoError(t, runner.process(t.Context(), item))
 				pending, err := runner.Pending(t.Context())
@@ -448,7 +478,7 @@ func TestPDFTextPasswordRun(t *testing.T) {
 	job := one.job
 	status := mustStatus(t, service, job.ID)
 	require.Equal(t, "completed", status.State)
-	view, err := fixture.catalog.ResolveRenditionText(t.Context(), store.RenditionTextBinding{NodeID: node.ID, NodeRevision: node.Revision, ContentVersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash, SourceSize: node.Size, ProfileFingerprint: service.profiles[name].record.Fingerprint})
+	view, err := fixture.catalog.ResolveRenditionText(t.Context(), processingstore.RenditionTextBinding{NodeID: node.ID, NodeRevision: node.Revision, ContentVersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash, SourceSize: node.Size, ProfileFingerprint: service.profiles[name].record.Fingerprint})
 	require.NoError(t, err)
 	require.False(t, view.Empty)
 	reader, _, err := fixture.blobs.OpenStreamContext(t.Context(), node.BlobHash)
@@ -511,7 +541,7 @@ func TestPDFTextBackfillReusesInspection(t *testing.T) {
 	data, err := mediatest.EncryptPDF(t.Context(), mediatest.PDFTextPages([]string{"synthetic text"}, false), "", "owner", 128)
 	require.NoError(t, err)
 	node := replacePDFSource(t, fixture, data)
-	require.NoError(t, runner.process(t.Context(), store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID}))
+	require.NoError(t, runner.process(t.Context(), processingstore.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID}))
 	require.Equal(t, 2, provider.calls)
 	pending, err := runner.Pending(t.Context())
 	require.NoError(t, err)
@@ -562,6 +592,6 @@ func TestPDFTextDiscardsFailureFromBeforePasswordFileChange(t *testing.T) {
 	data, err := mediatest.EncryptPDF(t.Context(), mediatest.PDFTextPages([]string{"synthetic text"}, false), "open", "owner", 128)
 	require.NoError(t, err)
 	node := replacePDFSource(t, fixture, data)
-	require.NoError(t, runner.process(t.Context(), store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID}))
+	require.NoError(t, runner.process(t.Context(), processingstore.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID}))
 	require.Empty(t, runner.skips)
 }

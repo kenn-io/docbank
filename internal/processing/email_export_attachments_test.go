@@ -17,8 +17,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
-
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // Missing attachment expansion must fail this test: each published occurrence
@@ -162,7 +162,7 @@ func TestExportQualifiedAttachmentPDFAndUnsupportedChild(t *testing.T) {
 	publication := mustPublishEmail(t, f.catalog, f.blobs, pipelineDocumentRequest(t, f, view, "nested-publication"))
 	require.Len(t, publication.Relations, 2)
 	childVersion := mustVersion(t, f.catalog, publication.Relations[0].Child.VersionID)
-	childView := mustEmailTarget(t, f.catalog, f.blobs, f.spool, store.EmailTarget{Version: childVersion})
+	childView := mustEmailTarget(t, f.catalog, f.blobs, f.spool, peoplestore.EmailTarget{Version: childVersion})
 	pdf := fpdf.New("P", "mm", "A4", "")
 	pdf.AddPage()
 	pdf.SetFont("Helvetica", "", 12)
@@ -177,7 +177,7 @@ func TestExportQualifiedAttachmentPDFAndUnsupportedChild(t *testing.T) {
 	worker := mustRenditionWorker(t, RenditionWorkerConfig{Catalog: f.catalog, Blobs: f.blobs, Runtime: runtime, Gate: newTestOperationGate(), Owner: "attachment-export", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
 	mustRunRendition(t, worker)
 	status := mustRenditionJob(t, f.catalog, job.ID)
-	require.Equal(t, store.RenditionJobCompleted, status.State)
+	require.Equal(t, processingstore.RenditionJobCompleted, status.State)
 	var profile document.ProcessingProfileV1
 	require.NoError(t, json.Unmarshal(render.Profile.CanonicalProfile, &profile))
 	recipe := mustCanonical(t, profile.Rendition.EmailPDF.Recipe)

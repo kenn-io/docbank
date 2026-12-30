@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/daemonservertest"
 )
 
 func runAlbumCLI[T any](t *testing.T, args ...string) T {
@@ -24,8 +25,8 @@ func TestPhotoAlbumCLIWorkflow(t *testing.T) {
 	_ = setupVaultHome(t)
 	source := writeSourceFile(t, "album-image.jpeg", string(mediatest.JPEG(2, 2, color.White)))
 	mustCLI(t, "add", source, "--dest", "/inbox")
-	c := daemonClient(t)
-	node := resolveNode(t, c, "/inbox/album-image.jpeg")
+	c := daemonservertest.Client(t)
+	node := daemonservertest.ResolveNode(t, c, "/inbox/album-image.jpeg")
 	asset, err := c.PhotoAssetForNode(t.Context(), node.ID)
 	require.NoError(t, err)
 

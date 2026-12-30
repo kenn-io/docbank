@@ -10,22 +10,54 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/retrieval"
-	"go.kenn.io/docbank/internal/store"
 )
 
 // ErrEmbeddingAccessRefused means the setup probe received HTTP 401 or 403.
 var ErrEmbeddingAccessRefused = errors.New("the embedding server refused access")
+
+type LocalTextStartupError struct{ Cause error }
+
+func (e *LocalTextStartupError) Error() string { return e.Cause.Error() }
+func (e *LocalTextStartupError) Unwrap() error { return e.Cause }
+
+func (e *LocalTextStartupError) Summary() string {
+	failure, _ := errors.AsType[*url.Error](e.Cause)
+	failure = cmp.Or(failure, &url.Error{Err: e.Cause})
+	root := failure.Err
+	for next := errors.Unwrap(root); next != nil; next = errors.Unwrap(root) {
+		root = next
+	}
+	if target, err := url.Parse(failure.URL); err == nil && target.Scheme == "https" && target.Hostname() != "" {
+		return fmt.Sprintf("The model download from %s failed (%s)", target.Hostname(), root)
+	}
+	if errno, ok := errors.AsType[syscall.Errno](e.Cause); ok || strings.Contains(strings.ToLower(e.Cause.Error()), syscall.ENOSPC.Error()) {
+		root = cmp.Or(errno, syscall.ENOSPC)
+	} else if !strings.HasPrefix(root.Error(), "HTTP ") {
+		return "Docbank couldn't download or start the model."
+	}
+	return fmt.Sprintf("Docbank couldn't download or start the model (%s).", root)
+}
+
+// ErrConversionKeyRejected stops setup when the conversion provider refuses
+// its API key, since every other file would fail the same way.
+var ErrConversionKeyRejected = errors.New("the conversion provider rejected the API key; correct the key, run docbank daemon restart, then run setup again (in the web app, first reopen it with docbank web, or sign in again if you use an API key)")
 
 const localTextSkipLimit = 262_144
 
@@ -47,6 +79,34 @@ type LocalTextTarget struct {
 type LocalTextRetained struct {
 	Binding string
 	Reason  string
+}
+
+// LocalTextSkipped is a file that setup finished without converting.
+type LocalTextSkipped struct {
+	Path                  string `json:"path"`
+	Code                  string `json:"code"`
+	FailureCharacters     int    `json:"failure_characters,omitzero" minimum:"0"`
+	FailureCharacterLimit int    `json:"failure_character_limit,omitzero" minimum:"0"`
+}
+
+// raiseCharacterLimit covers the profile fingerprints startup rejects after max_transcript_chars changes.
+const raiseCharacterLimit = "raise max_document_chars (audio and video must also fit max_transcript_chars), then run docbank daemon restart; if it prints fingerprints, copy them into the rendition profile it names and repeat until it starts"
+
+func CharacterLimitMessage(characters, limit int) string {
+	return fmt.Sprintf("the text is %d characters and this profile's character limit is %d; %s", characters, limit, raiseCharacterLimit)
+}
+
+// Reason explains why setup skipped a file and how to retry it.
+func (s LocalTextSkipped) Reason() string {
+	switch s.Code {
+	case "operator_required":
+		return "Docbank couldn't finish converting this file; to try again, run `docbank processing build` on it with `--profile`, `--plan-fingerprint` from `docbank processing plan`, and `--consent`; the provider may process it twice; if it still isn't converted, check the daemon log and add a re-exported copy"
+	case "provider_task_failed":
+		return "the worker couldn't process this file; check the worker's backend key and make sure Docling is running; if you change the key, restart the worker with the same job storage directory; then run setup again"
+	case "document_chars_exceeded":
+		return CharacterLimitMessage(s.FailureCharacters, s.FailureCharacterLimit) + "; then run `docbank processing build` on this file with that profile, `--plan-fingerprint` from `docbank processing plan`, and `--consent`"
+	}
+	return strings.ReplaceAll(s.Code, "_", " ")
 }
 
 type LocalTextLane struct {
@@ -88,11 +148,15 @@ type LocalTextPlan struct {
 	Target   *LocalTextTarget       `json:"target,omitempty"`
 	Profiles []LocalTextProfilePlan `json:"profiles,omitempty"`
 	Retained []string               `json:"retained,omitempty"`
+	// Skipped is filled by Apply and ApplyTarget, and is not part of the
+	// reviewed plan.
+	Skipped []LocalTextSkipped `json:"-"`
 }
 
 // LocalTextSetup builds a private service for the reviewed profile. Activation
 // happens on daemon restart, so all consumers keep one effective identity.
 type LocalTextSetup struct {
+	Switch           func(bool) error
 	Service          *Service
 	Previous         *Service
 	Candidate        func(mode, name string) (*Service, error)
@@ -111,6 +175,9 @@ type LocalTextSetup struct {
 	logger           *slog.Logger
 	strict           bool
 	retryUnavailable bool
+	// failures holds, by content version, the files an explicit setup could
+	// not convert. mu guards it.
+	failures map[string]LocalTextSkipped
 
 	CandidateTarget    func(LocalTextTarget, string) (*Service, []LocalTextRetained, error)
 	SaveTarget         func([]string, LocalTextTarget) error
@@ -120,12 +187,10 @@ type LocalTextSetup struct {
 	coveredByLocalText bool
 	// watches holds, by name, the configured watches that can route to Selected.
 	watches map[string]config.WatchConfig
-	// StartupFailed reports that the helper failed to start after consent was renewed.
-	StartupFailed func()
 	// skippedStartup holds InitializeInherited's managed argument while the
 	// helper still waits for consent.
-	skippedStartup *bool
-	startupErr     error
+	skippedStartup     *bool
+	savedStartupFailed atomic.Bool
 }
 
 func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalTextPlan, *Service, error) {
@@ -185,7 +250,7 @@ func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalText
 	if !ok {
 		return LocalTextPlan{}, nil, ErrProfileNotConfigured
 	}
-	operation, err := service.planForSource(ctx, Selector{Profile: name}, store.Node{}, store.ContentVersion{}, profile)
+	operation, err := service.planForSource(ctx, Selector{Profile: name}, corestore.Node{}, corestore.ContentVersion{}, profile)
 	if err != nil {
 		return LocalTextPlan{}, nil, err
 	}
@@ -234,6 +299,8 @@ func (setup *LocalTextSetup) indexedText(ctx context.Context, name string) (bool
 	return false, nil
 }
 
+const consentNotActive = "profile consent is not active"
+
 type targetCandidate struct {
 	name     string
 	service  *Service
@@ -258,7 +325,11 @@ func (setup *LocalTextSetup) targetCandidates(ctx context.Context, target LocalT
 			return candidates, err
 		}
 		if !active {
-			candidates = append(candidates, targetCandidate{name: name, inactive: true})
+			candidate := targetCandidate{name: name, inactive: true}
+			if len(setup.Service.profiles[name].portable.Embeddings) > 0 {
+				candidate.retained = []LocalTextRetained{{Reason: consentNotActive}}
+			}
+			candidates = append(candidates, candidate)
 			continue
 		}
 		service, retained, err := setup.CandidateTarget(target, name)
@@ -273,11 +344,16 @@ func (setup *LocalTextSetup) targetCandidates(ctx context.Context, target LocalT
 	return candidates, nil
 }
 
-func candidateRefusal(candidates []targetCandidate) error {
+// candidateRefusal explains why no profile can move. The built-in face profile is
+// in every vault and never moves, so it doesn't count as something to keep.
+func (setup *LocalTextSetup) candidateRefusal(candidates []targetCandidate) error {
 	var reasons []string
 	for _, candidate := range candidates {
 		if candidate.service != nil {
 			return nil
+		}
+		if setup.Service.profiles[candidate.name].hasFaces() {
+			continue
 		}
 		for _, note := range candidate.retained {
 			reasons = append(reasons, candidate.name+": "+note.Reason)
@@ -286,7 +362,7 @@ func candidateRefusal(candidates []targetCandidate) error {
 	if len(reasons) > 0 {
 		return &LocalTextRetainedError{Reasons: reasons}
 	}
-	return ErrProfileNotConfigured
+	return ErrNothingToMove
 }
 
 // reviewTarget prepares each affected recipe before approving or saving the choice.
@@ -307,7 +383,7 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 	if err != nil {
 		return plan, services, err
 	}
-	if err := candidateRefusal(candidates); err != nil {
+	if err := setup.candidateRefusal(candidates); err != nil {
 		return plan, services, err
 	}
 	for _, candidate := range candidates {
@@ -319,7 +395,7 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 		if !ok {
 			return plan, services, ErrProfileNotConfigured
 		}
-		operation, err := service.planForSource(ctx, Selector{Profile: name}, store.Node{}, store.ContentVersion{}, profile)
+		operation, err := service.planForSource(ctx, Selector{Profile: name}, corestore.Node{}, corestore.ContentVersion{}, profile)
 		if err != nil {
 			return plan, services, err
 		}
@@ -366,7 +442,7 @@ func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTa
 			refusal = err.Error()
 		} else if err != nil {
 			return LocalTextLaneReport{}, err
-		} else if err := candidateRefusal(list); err != nil {
+		} else if err := setup.candidateRefusal(list); err != nil {
 			refusal = err.Error()
 		}
 	} else {
@@ -444,7 +520,7 @@ func laneReason(moves, fallback bool, noteBindings []string, candidate targetCan
 	}
 	switch {
 	case candidate.inactive:
-		return "profile consent is not active"
+		return consentNotActive
 	case len(notes) > 0 && (!moves || fallback):
 		return strings.Join(notes, "; ")
 	case !moves:
@@ -498,7 +574,7 @@ func (setup *LocalTextSetup) ApplyTarget(ctx context.Context, target LocalTextTa
 	checked := services[plan.Profiles[0].Name].profiles[plan.Profiles[0].Name]
 	for _, binding := range checked.portable.Embeddings {
 		desc := checked.embedders[binding.Name].Descriptor()
-		if desc.ID != openaicompat.ProviderID || desc.Model != target.EmbeddingModel || binding.AuthorizationFingerprint != store.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions)) {
+		if desc.ID != openaicompat.ProviderID || desc.Model != target.EmbeddingModel || binding.AuthorizationFingerprint != processingstore.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions)) {
 			continue
 		}
 		auth := document.EmbeddingAuthorization{ProviderID: desc.ID, DescriptorFingerprint: desc.Fingerprint, PolicyFingerprint: desc.PolicyFingerprint, MaxBatchItems: 1, MaxInputBytes: binding.MaxInputBytes, MaxResponseBytes: binding.MaxResponseBytes}
@@ -518,23 +594,30 @@ func (setup *LocalTextSetup) ApplyTarget(ctx context.Context, target LocalTextTa
 		}
 	}
 	names := make([]string, 0, len(plan.Profiles))
+	failures := make(map[string]LocalTextSkipped)
 	for _, profile := range plan.Profiles {
-		if err := setup.rebuildTarget(ctx, services[profile.Name], profile.Name); err != nil {
+		failed, err := setup.rebuildTarget(ctx, services[profile.Name], profile.Name)
+		if err != nil {
 			return LocalTextPlan{}, fmt.Errorf("%w: activate embedding server selection: %w", ErrConsentSaved, err)
 		}
+		maps.Copy(failures, failed)
 		names = append(names, profile.Name)
 	}
 	if err := setup.Service.gate.MutateContext(ctx, func() error { return setup.SaveTarget(names, target) }); err != nil {
 		return LocalTextPlan{}, fmt.Errorf("%w: save embedding server selection: %w", ErrConsentSaved, err)
 	}
+	plan.Skipped = sortedSkipped(failures)
 	return plan, nil
 }
 
-func (setup *LocalTextSetup) rebuildTarget(ctx context.Context, service *Service, name string) error {
+func sortedSkipped(failures map[string]LocalTextSkipped) []LocalTextSkipped {
+	return slices.SortedFunc(maps.Values(failures), func(a, b LocalTextSkipped) int { return cmp.Compare(a.Path, b.Path) })
+}
+
+func (setup *LocalTextSetup) rebuildTarget(ctx context.Context, service *Service, name string) (map[string]LocalTextSkipped, error) {
 	fill := &LocalTextSetup{Service: service, Selected: name, logger: setup.logger, strict: true, retryUnavailable: true}
-	pass := Backfill[store.DocumentSummary]{Name: "local-text-move", Page: 50, IdleDelay: time.Second, DrainOnce: true,
-		List: fill.targets, Key: func(item store.DocumentSummary) string { return item.ContentVersionID }, Process: fill.process}
-	return errors.Join(pass.Run(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[name].vectorSpaces))))
+	err := errors.Join(fill.drain(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[name].vectorSpaces))))
+	return fill.failures, err
 }
 
 func (setup *LocalTextSetup) Plan(ctx context.Context, mode string) (LocalTextPlan, error) {
@@ -568,6 +651,12 @@ func (setup *LocalTextSetup) pendingTargetCount(ctx context.Context) (int, error
 	}
 }
 
+func (setup *LocalTextSetup) SetEnabled(enabled bool) error {
+	setup.mu.Lock()
+	defer setup.mu.Unlock()
+	return setup.Switch(enabled)
+}
+
 func (setup *LocalTextSetup) Apply(ctx context.Context, mode, fingerprint string) (LocalTextPlan, error) {
 	setup.mu.Lock()
 	defer setup.mu.Unlock()
@@ -580,19 +669,23 @@ func (setup *LocalTextSetup) Apply(ctx context.Context, mode, fingerprint string
 		return LocalTextPlan{}, ErrPlanChanged
 	}
 	if err := setup.startTextModels(ctx, plan.Managed, service.profiles[plan.Profile]); err != nil {
-		return LocalTextPlan{}, err
+		slog.WarnContext(ctx, "local text model did not start", "error", err)
+		return LocalTextPlan{}, &LocalTextStartupError{Cause: err}
 	}
 	if err := service.grantProfileConsent(ctx, service.profiles[plan.Profile], nil); err != nil {
 		return LocalTextPlan{}, err
 	}
-	if err := setup.activate(ctx, service, plan); err != nil {
+	failures, err := setup.activate(ctx, service, plan)
+	if err != nil {
 		return LocalTextPlan{}, err
 	}
-
+	plan.Skipped = sortedSkipped(failures)
 	return plan, nil
 }
 
-func (setup *LocalTextSetup) activate(ctx context.Context, service *Service, plan LocalTextPlan) (err error) {
+func (setup *LocalTextSetup) activate(
+	ctx context.Context, service *Service, plan LocalTextPlan,
+) (failures map[string]LocalTextSkipped, err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("%w: activate local text selection: %w", ErrConsentSaved, err)
@@ -600,23 +693,45 @@ func (setup *LocalTextSetup) activate(ctx context.Context, service *Service, pla
 	}()
 	if plan.Profile != config.LocalTextProfile {
 		fill := &LocalTextSetup{Service: service, Selected: plan.Profile, logger: setup.logger, retryUnavailable: true}
-		pass := Backfill[store.DocumentSummary]{Name: "local-text-move", Page: 50, IdleDelay: time.Second, DrainOnce: true,
-			List: fill.targets, Key: func(item store.DocumentSummary) string { return item.ContentVersionID }, Process: fill.process}
-		err = errors.Join(pass.Run(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[plan.Profile].vectorSpaces))))
+		err = errors.Join(fill.drain(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[plan.Profile].vectorSpaces))))
 		if err != nil {
-			return err
+			return nil, err
 		}
+		failures = fill.failures
 	}
-	return setup.Service.gate.MutateContext(ctx, func() error { return setup.Save(plan.Profile, plan.Server) })
+	return failures, setup.Service.gate.MutateContext(ctx, func() error { return setup.Save(plan.Profile, plan.Server) })
 }
 
-func (setup *LocalTextSetup) targets(ctx context.Context, after string, limit int) ([]store.DocumentSummary, error) {
+// drain converts each target for an explicit setup, and sends nothing more
+// once the provider rejects the API key.
+func (setup *LocalTextSetup) drain(ctx context.Context) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	var rejected error
+	process := func(ctx context.Context, item processingstore.DocumentSummary) error {
+		err := setup.process(ctx, item)
+		if errors.Is(err, ErrConversionKeyRejected) {
+			rejected = err
+			stop()
+		}
+		return err
+	}
+	pass := Backfill[processingstore.DocumentSummary]{Name: "local-text-move", Page: 50, IdleDelay: time.Second, DrainOnce: true,
+		List: setup.targets, Key: func(item processingstore.DocumentSummary) string { return item.ContentVersionID }, Process: process}
+	err := pass.Run(ctx)
+	if rejected != nil {
+		return rejected
+	}
+	return err
+}
+
+func (setup *LocalTextSetup) targets(ctx context.Context, after string, limit int) ([]processingstore.DocumentSummary, error) {
 	setup.mu.Lock()
 	defer setup.mu.Unlock()
 	return setup.listTargets(ctx, after, limit, true)
 }
 
-func (setup *LocalTextSetup) listTargets(ctx context.Context, after string, limit int, sweep bool) ([]store.DocumentSummary, error) {
+func (setup *LocalTextSetup) listTargets(ctx context.Context, after string, limit int, sweep bool) ([]processingstore.DocumentSummary, error) {
 	if setup.rendered {
 		if setup.coveredByLocalText {
 			active, err := setup.Service.ProfileConsentActive(ctx, setup.Selected)
@@ -717,25 +832,66 @@ func (setup *LocalTextSetup) startupEligible(ctx context.Context, managed bool) 
 	return eligible, err
 }
 
-// startedTargets lists targets once any skipped helper has started. A failed
-// start is not retried and holds the lane until the daemon restarts.
-func (setup *LocalTextSetup) startedTargets(ctx context.Context, after string, limit int) ([]store.DocumentSummary, error) {
-	if setup.skippedStartup != nil {
+// SavedStartupFailed stays true until the saved recipe's helper starts successfully
+// or its consent is withdrawn.
+func (setup *LocalTextSetup) SavedStartupFailed() bool {
+	return setup.savedStartupFailed.Load()
+}
+
+// StartWhenConsented starts the saved recipe's helper independently of text extraction.
+func (setup *LocalTextSetup) StartWhenConsented(ctx context.Context) error {
+	for {
+		active, err := setup.Service.ProfileConsentActive(ctx, setup.Selected)
+		if err == nil && active {
+			jobs.ReportBusy(ctx, true)
+			err = setup.inheritedStartup(ctx, true)
+			setup.savedStartupFailed.Store(err != nil)
+			if err == nil {
+				jobs.ReportError(ctx, nil)
+				return nil
+			}
+			jobs.ReportErrorSummary(ctx, err, (&LocalTextStartupError{Cause: err}).Summary())
+		} else {
+			setup.reportStartupSkipped(ctx, err)
+		}
+		jobs.ReportBusy(ctx, false)
+		jobs.ReportRetryPending(ctx, err != nil)
+		if err := jobs.Idle(ctx, time.Minute, false); err != nil {
+			return err
+		}
+	}
+}
+
+// A failed consent check keeps the last startup result.
+func (setup *LocalTextSetup) reportStartupSkipped(ctx context.Context, err error) {
+	if err == nil {
+		setup.savedStartupFailed.Store(false)
+	}
+	jobs.ReportError(ctx, err)
+}
+
+// Recheck consent before each retry of a skipped model start.
+func (setup *LocalTextSetup) startedTargets(ctx context.Context, after string, limit int) ([]processingstore.DocumentSummary, error) {
+	for setup.skippedStartup != nil {
 		active, err := setup.Service.ProfileConsentActive(ctx, setup.Selected)
 		if err != nil {
 			return nil, err
 		}
-		if active {
-			managed := *setup.skippedStartup
-			setup.skippedStartup = nil
-			setup.startupErr = setup.inheritedStartup(ctx, managed)
-			if setup.startupErr != nil && setup.StartupFailed != nil {
-				setup.StartupFailed()
-			}
+		if !active {
+			jobs.ReportError(ctx, nil)
+			break
 		}
-	}
-	if setup.startupErr != nil {
-		return nil, setup.startupErr
+		err = setup.inheritedStartup(ctx, *setup.skippedStartup)
+		if err == nil {
+			jobs.ReportError(ctx, nil)
+			setup.skippedStartup = nil
+			break
+		}
+		jobs.ReportErrorSummary(ctx, err, (&LocalTextStartupError{Cause: err}).Summary())
+		jobs.ReportRetryPending(ctx, true)
+		if err := jobs.Idle(ctx, time.Minute, false); err != nil {
+			return nil, err
+		}
 	}
 	return setup.targets(ctx, after, limit)
 }
@@ -764,7 +920,7 @@ func (setup *LocalTextSetup) InitializeInherited(ctx context.Context, managed bo
 				if err != nil || !consented {
 					return err
 				}
-				err = setup.Service.grantProfileConsentUngated(ctx, setup.Service.profiles[setup.Selected], expiresAt)
+				_, err = setup.Service.catalog.GrantConsentSet(ctx, setup.Service.profileConsentGrants(setup.Service.profiles[setup.Selected], expiresAt))
 				active = err == nil
 			} else if setup.Previous != nil {
 				old := setup.Previous
@@ -801,7 +957,11 @@ func (s *Service) ProfileConsentActive(ctx context.Context, name string) (bool, 
 	if !ok {
 		return false, nil
 	}
-	for _, request := range s.profileConsentRequests(profile) {
+	return s.consentRequestsActive(ctx, s.profileConsentRequests(profile))
+}
+
+func (s *Service) consentRequestsActive(ctx context.Context, requests []processingstore.ProviderOperationAuthorizationRequest) (bool, error) {
+	for _, request := range requests {
 		_, err := s.catalog.AuthorizeProviderOperation(ctx, request)
 		state, err := processingConsentState(err)
 		if err != nil {
@@ -845,7 +1005,7 @@ func (setup *LocalTextSetup) targetPageSize() int {
 	return 1000
 }
 
-func (setup *LocalTextSetup) pendingTargets(ctx context.Context, after string, limit int, sweep bool) ([]store.DocumentSummary, error) {
+func (setup *LocalTextSetup) pendingTargets(ctx context.Context, after string, limit int, sweep bool) ([]processingstore.DocumentSummary, error) {
 	profile := setup.Service.profiles[setup.Selected]
 	bindings := 0
 	for _, binding := range profile.portable.Embeddings {
@@ -857,22 +1017,22 @@ func (setup *LocalTextSetup) pendingTargets(ctx context.Context, after string, l
 		// Each pair routes a source to exactly one binding.
 		bindings -= len(profile.mediaFallbackBindings)
 	}
-	if bindings == 0 {
+	if bindings == 0 || setup.Service.meaningOff && profile.portable.Rendition == nil {
 		return nil, nil
 	}
-	var result []store.DocumentSummary
+	var result []processingstore.DocumentSummary
 	for len(result) < limit {
 		items, next, done, err := setup.missingPage(ctx, profile.record.Fingerprint, after, bindings)
 		if err != nil {
 			return nil, err
 		}
-		keys := make([]store.EmbeddingHeadKey, 0, len(items)*len(profile.portable.Embeddings))
+		keys := make([]processingstore.EmbeddingHeadKey, 0, len(items)*len(profile.portable.Embeddings))
 		for _, item := range items {
 			for _, binding := range profile.portable.Embeddings {
 				if setup.rendered && binding.InputKind != document.EmbeddingInputRenditionChunk {
 					continue
 				}
-				keys = append(keys, store.EmbeddingHeadKey{ContentVersionID: item.ContentVersionID, BindingID: binding.Name, InputKind: binding.InputKind})
+				keys = append(keys, processingstore.EmbeddingHeadKey{ContentVersionID: item.ContentVersionID, BindingID: binding.Name, InputKind: binding.InputKind})
 			}
 		}
 		suppressed, err := setup.Service.catalog.EmbeddingPurgeSuppressedVersions(ctx, profile.record.Fingerprint, keys)
@@ -915,7 +1075,7 @@ func (setup *LocalTextSetup) pendingTargets(ctx context.Context, after string, l
 // missingPage reads one catalog page and returns the cursor after it. The
 // watch lane keeps only versions whose recorded watch source routes to the
 // selected profile, resolved as import admission resolves it.
-func (setup *LocalTextSetup) missingPage(ctx context.Context, fingerprint, after string, bindings int) (items []store.DocumentSummary, next string, done bool, err error) {
+func (setup *LocalTextSetup) missingPage(ctx context.Context, fingerprint, after string, bindings int) (items []processingstore.DocumentSummary, next string, done bool, err error) {
 	pageSize := setup.targetPageSize()
 	if !setup.rendered {
 		items, err = setup.Service.catalog.MissingProcessingTargetsAfter(ctx, fingerprint, after, bindings, pageSize)
@@ -943,7 +1103,7 @@ func (setup *LocalTextSetup) missingPage(ctx context.Context, fingerprint, after
 	}
 }
 
-func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSummary) error {
+func (setup *LocalTextSetup) process(ctx context.Context, item processingstore.DocumentSummary) error {
 	selector := Selector{Profile: setup.Selected, NodeID: item.NodeID, ContentVersionID: item.ContentVersionID}
 	profile := setup.Service.profiles[setup.Selected]
 	options := processingRunOptions{retryUnavailable: setup.retryUnavailable, deferIndex: true, noTaskWait: true}
@@ -973,11 +1133,14 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 			if err != nil {
 				return err
 			}
-			directOnly = kitMediaType(version.MimeType) && slices.ContainsFunc(profile.portable.Embeddings, func(binding document.EmbeddingBindingV1) bool {
+			directOnly = !setup.Service.meaningOff && kitMediaType(version.MimeType) && slices.ContainsFunc(profile.portable.Embeddings, func(binding document.EmbeddingBindingV1) bool {
 				return binding.InputKind == document.EmbeddingInputOriginalFile
 			})
 			if !directOnly {
 				setup.skip(item, "")
+				if setup.retryUnavailable && plan.FailureCharacterLimit > 0 {
+					return setup.recordFailure(ctx, item, LocalTextSkipped{Code: plan.RenditionIneligibleReason, FailureCharacters: plan.FailureCharacters, FailureCharacterLimit: plan.FailureCharacterLimit})
+				}
 				return nil
 			}
 		}
@@ -991,11 +1154,21 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		setup.skip(item, "tokenizer_limit")
 		return nil
 	}
-	if errors.Is(err, ErrRenditionFailed) && !setup.strict {
+	// An explicit setup finishes and lists what it could not convert.
+	if setup.finishesPast(err) {
+		if setup.retryUnavailable {
+			failure := conversionFailure(err)
+			if pathErr := setup.recordFailure(ctx, item, failure); pathErr != nil {
+				return pathErr
+			}
+			if failure.Code == string(processingstore.RenditionFailureProviderAuthentication) {
+				return fmt.Errorf("%w: %w", ErrConversionKeyRejected, err)
+			}
+		}
 		setup.skip(item, "rendition_failed")
 		return nil
 	}
-	if errors.Is(err, store.ErrNotFound) || errors.Is(err, ErrPlanChanged) {
+	if errors.Is(err, corestore.ErrNotFound) || errors.Is(err, ErrPlanChanged) {
 		return nil
 	}
 	if err != nil {
@@ -1010,23 +1183,23 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		if embeddingJobSatisfied(status) {
 			continue
 		}
-		if status.State == "retry_wait" && status.FailureCode == store.EmbeddingFailureProviderUnavailable {
+		if status.State == "retry_wait" && status.FailureCode == processingstore.EmbeddingFailureProviderUnavailable {
 			err = errors.Join(err, fmt.Errorf("local text embedding job %s failed: %s", id, status.FailureCode))
 		} else if status.State == "failed" {
 			switch status.FailureCode {
-			case store.EmbeddingFailureAuthorization:
+			case processingstore.EmbeddingFailureAuthorization:
 				if setup.strict && slices.Contains(slices.Collect(maps.Values(profile.mediaFallbackBindings)), status.BindingID) {
 					skipCode = string(status.FailureCode)
 				} else {
 					err = errors.Join(err, fmt.Errorf("local text embedding job %s failed: %s", id, status.FailureCode))
 				}
-			case store.EmbeddingFailureInvalidResponse:
+			case processingstore.EmbeddingFailureInvalidResponse:
 				if setup.strict {
 					err = errors.Join(err, fmt.Errorf("embedding job %s failed: %s", id, status.FailureCode))
 				} else {
 					skipCode = string(status.FailureCode)
 				}
-			case store.EmbeddingFailureInputRejected:
+			case processingstore.EmbeddingFailureInputRejected:
 				fatal, checkErr := setup.rejectedServerInput(ctx, profile, item, status.BindingID)
 				if checkErr != nil {
 					return checkErr
@@ -1036,20 +1209,20 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 				} else {
 					skipCode = string(status.FailureCode)
 				}
-			case store.EmbeddingFailureStaleAuthority:
+			case processingstore.EmbeddingFailureStaleAuthority:
 				skipCode = string(status.FailureCode)
 			default:
 				err = errors.Join(err, fmt.Errorf("local text embedding job %s failed: %s", id, status.FailureCode))
 			}
 		}
 	}
-	if err == nil && (skipCode != "" || directOnly) {
+	if err == nil && (skipCode != "" || directOnly || setup.Service.meaningOff) {
 		setup.skip(item, skipCode)
 	}
 	return err
 }
 
-func (setup *LocalTextSetup) rejectedServerInput(ctx context.Context, profile configuredProfile, item store.DocumentSummary, name string) (bool, error) {
+func (setup *LocalTextSetup) rejectedServerInput(ctx context.Context, profile configuredProfile, item processingstore.DocumentSummary, name string) (bool, error) {
 	if !setup.strict {
 		return false, nil
 	}
@@ -1075,7 +1248,42 @@ func (setup *LocalTextSetup) rejectedServerInput(ctx context.Context, profile co
 	return false, nil
 }
 
-func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) {
+// finishesPast reports whether this failure leaves the pass running without the
+// file. A background lane keeps retrying one that waits for an operator.
+func (setup *LocalTextSetup) finishesPast(err error) bool {
+	return errors.Is(err, ErrRenditionFailed) ||
+		setup.retryUnavailable && errors.Is(err, ErrRenditionOperatorRequired)
+}
+
+func conversionFailure(err error) LocalTextSkipped {
+	if failed, ok := errors.AsType[*processingstore.RenditionJobFailedError](err); ok && failed.Code != "" && failed.Code != processingstore.RenditionFailureTerminal {
+		return LocalTextSkipped{Code: string(failed.Code), FailureCharacters: failed.Characters, FailureCharacterLimit: failed.CharacterLimit}
+	}
+	if errors.Is(err, ErrRenditionOperatorRequired) {
+		return LocalTextSkipped{Code: "operator_required"}
+	}
+	return LocalTextSkipped{Code: "rendition_failed"}
+}
+
+// recordFailure keeps a failed file, named by where it is now, for the list setup returns.
+func (setup *LocalTextSetup) recordFailure(ctx context.Context, item processingstore.DocumentSummary, failure LocalTextSkipped) error {
+	path, pathErr := setup.Service.catalog.Path(ctx, item.NodeID)
+	if errors.Is(pathErr, corestore.ErrNotFound) {
+		path = item.Name
+	} else if pathErr != nil {
+		return fmt.Errorf("naming a file that was not converted: %w", pathErr)
+	}
+	failure.Path = path
+	setup.mu.Lock()
+	defer setup.mu.Unlock()
+	if setup.failures == nil {
+		setup.failures = make(map[string]LocalTextSkipped)
+	}
+	setup.failures[item.ContentVersionID] = failure
+	return nil
+}
+
+func (setup *LocalTextSetup) skip(item processingstore.DocumentSummary, code string) {
 	setup.mu.Lock()
 	defer setup.mu.Unlock()
 	logger := cmp.Or(setup.logger, slog.Default())
@@ -1139,9 +1347,9 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 	}
 	defer release()
 	// Publication can finish without a counted write, so poll while holding activity.
-	lane := Backfill[store.DocumentSummary]{Name: cmp.Or(setup.lane, "local-text"), Page: 50, IdleDelay: time.Second, Logger: logger,
+	lane := Backfill[processingstore.DocumentSummary]{Name: cmp.Or(setup.lane, "local-text"), Page: 50, IdleDelay: time.Second, Logger: logger,
 		WriteRevision: setup.Service.catalog.WriteRevision, Busy: func() bool { return holding },
-		List: func(ctx context.Context, after string, limit int) ([]store.DocumentSummary, error) {
+		List: func(ctx context.Context, after string, limit int) ([]processingstore.DocumentSummary, error) {
 			items, err := setup.startedTargets(ctx, after, limit)
 			pending := len(items) > 0
 			if err == nil && after == "" && !pending {
@@ -1168,6 +1376,6 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 				release()
 			}
 			return items, err
-		}, Key: func(item store.DocumentSummary) string { return item.ContentVersionID }, Process: setup.process}
+		}, Key: func(item processingstore.DocumentSummary) string { return item.ContentVersionID }, Process: setup.process}
 	return lane.Run(ctx)
 }

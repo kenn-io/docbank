@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json/v2"
 	"fmt"
 	"time"
 
@@ -30,7 +29,7 @@ Sessions created by docbank web are not listed.`,
 			return err
 		}
 		if webSessionsJSON {
-			return json.MarshalWrite(cmd.OutOrStdout(), struct {
+			return writeCLIJSON(cmd.OutOrStdout(), struct {
 				Items []api.WebSignInRecord `json:"items"`
 			}{Items: records})
 		}

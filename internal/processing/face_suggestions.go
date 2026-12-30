@@ -9,26 +9,28 @@ import (
 	"strings"
 	"time"
 
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
 
-type faceVector = store.FaceVector
+type faceVector = photostore.FaceVector
 
 const faceSuggestionComparisonBatch = 64_000
 
 type faceSuggestionGroup struct {
 	person, name, space string
-	faces               []store.FaceSuggestionFace
+	faces               []photostore.FaceSuggestionFace
 	leader              []float32
 }
 
 type faceSuggestionPass struct {
-	snapshot                       store.FaceMatchingSnapshot
+	snapshot                       photostore.FaceMatchingSnapshot
 	incomplete                     bool
 	vectors                        []faceVector
-	centroids                      []store.FaceCentroid
-	visibleCentroids               []store.FaceCentroid
+	centroids                      []photostore.FaceCentroid
+	visibleCentroids               []photostore.FaceCentroid
 	groups                         []faceSuggestionGroup
 	known                          map[string]int
 	face, centroid, group, closest int
@@ -38,7 +40,7 @@ type faceSuggestionPass struct {
 func newFaceSuggestionPass(vectors []faceVector) *faceSuggestionPass {
 	slices.SortFunc(vectors, func(a, b faceVector) int { return strings.Compare(a.Face.FaceID, b.Face.FaceID) })
 	// Accumulate both centroids in FaceID order before ranking possible leaders.
-	pass := &faceSuggestionPass{vectors: vectors, centroids: store.FacePersonCentroids(vectors, true), visibleCentroids: store.FacePersonCentroids(vectors, false), known: map[string]int{}, closest: -1, distance: store.FaceMatchDistance}
+	pass := &faceSuggestionPass{vectors: vectors, centroids: photostore.FacePersonCentroids(vectors, true), visibleCentroids: photostore.FacePersonCentroids(vectors, false), known: map[string]int{}, closest: -1, distance: photostore.FaceMatchDistance}
 	slices.SortFunc(vectors, func(a, b faceVector) int {
 		return cmp.Or(cmp.Compare(b.Face.Box.Area(), a.Face.Box.Area()), strings.Compare(a.Face.FaceID, b.Face.FaceID))
 	})
@@ -106,22 +108,22 @@ nextFace:
 				i := p.group
 				p.group++
 				g := p.groups[i]
-				if g.person == "" && g.space == v.Space && g.faces[0].Hidden == v.Face.Hidden && vectorindex.Euclidean(v.Values, g.leader) <= store.FaceMatchDistance {
+				if g.person == "" && g.space == v.Space && g.faces[0].Hidden == v.Face.Hidden && vectorindex.Euclidean(v.Values, g.leader) <= photostore.FaceMatchDistance {
 					p.groups[i].faces = append(p.groups[i].faces, v.Face)
 					p.face++
-					p.centroid, p.group, p.closest, p.distance = 0, 0, -1, store.FaceMatchDistance
+					p.centroid, p.group, p.closest, p.distance = 0, 0, -1, photostore.FaceMatchDistance
 					continue nextFace
 				}
 			}
-			p.groups = append(p.groups, faceSuggestionGroup{space: v.Space, leader: v.Values, faces: []store.FaceSuggestionFace{v.Face}})
+			p.groups = append(p.groups, faceSuggestionGroup{space: v.Space, leader: v.Values, faces: []photostore.FaceSuggestionFace{v.Face}})
 		}
 		p.face++
-		p.centroid, p.group, p.closest, p.distance = 0, 0, -1, store.FaceMatchDistance
+		p.centroid, p.group, p.closest, p.distance = 0, 0, -1, photostore.FaceMatchDistance
 	}
 	return true, nil
 }
 
-func hasThreePhotos(faces []store.FaceSuggestionFace) bool {
+func hasThreePhotos(faces []photostore.FaceSuggestionFace) bool {
 	assets := make(map[string]bool)
 	for _, f := range faces {
 		if f.MatchingAssetID != "" {
@@ -134,11 +136,11 @@ func hasThreePhotos(faces []store.FaceSuggestionFace) bool {
 	return false
 }
 
-func (p *faceSuggestionPass) candidates() ([]store.PersonMatchCandidate, error) {
-	var candidates []store.PersonMatchCandidate
+func (p *faceSuggestionPass) candidates() ([]photostore.PersonMatchCandidate, error) {
+	var candidates []photostore.PersonMatchCandidate
 	for _, g := range p.groups {
 		faces := g.faces
-		slices.SortFunc(faces, func(a, b store.FaceSuggestionFace) int {
+		slices.SortFunc(faces, func(a, b photostore.FaceSuggestionFace) int {
 			return strings.Compare(a.FaceID, b.FaceID)
 		})
 		// 48 UUID occurrences fit the existing 16 KiB evidence limit.
@@ -153,7 +155,7 @@ func (p *faceSuggestionPass) candidates() ([]store.PersonMatchCandidate, error) 
 			if g.person == "" && !hasThreePhotos(chunk) {
 				continue
 			}
-			c, err := store.NewFaceCandidate(chunk, g.person, g.name)
+			c, err := photostore.NewFaceCandidate(chunk, g.person, g.name)
 			if err != nil {
 				return nil, err
 			}
@@ -180,7 +182,7 @@ func (service *Service) rebuildFaceSuggestions(ctx context.Context, budget int) 
 			return nil
 		}
 		vectors, unavailable := service.catalog.FaceMatchingVectors(ctx, service.blobs, snapshot, true, nil)
-		if unavailable != nil && !errors.Is(unavailable, store.ErrVectorSetUnavailable) {
+		if unavailable != nil && !errors.Is(unavailable, processingstore.ErrVectorSetUnavailable) {
 			return unavailable
 		}
 		pass = newFaceSuggestionPass(vectors)
@@ -197,13 +199,13 @@ func (service *Service) rebuildFaceSuggestions(ctx context.Context, budget int) 
 		return err
 	}
 	if err := service.catalog.ReplaceFaceSuggestions(ctx, pass.snapshot, candidates); err != nil {
-		if errors.Is(err, store.ErrStaleRevision) {
+		if errors.Is(err, corestore.ErrStaleRevision) {
 			return nil
 		}
 		return err
 	}
 	if pass.incomplete {
-		return store.ErrVectorSetUnavailable
+		return processingstore.ErrVectorSetUnavailable
 	}
 	if _, full, err := service.catalog.OpenPersonCandidateCount(ctx); err != nil || full {
 		return err

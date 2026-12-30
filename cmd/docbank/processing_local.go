@@ -4,19 +4,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/docbank/cmd/docbank/internal/processingplan"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/localmodels"
+	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 func newProcessingLocalCommand() *cobra.Command {
@@ -56,6 +61,9 @@ func newProcessingLocalCommand() *cobra.Command {
 			defer func() { _ = closeClient() }()
 			plan, err := c.API().PlanLocalText(cmd.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &request})
 			if err != nil {
+				if strings.Contains(err.Error(), processing.ErrNothingToMove.Error()) {
+					return withHint(err, "then run this command again")
+				}
 				return err
 			}
 			if err := writeLocalTextPlan(cmd, *plan); err != nil {
@@ -67,7 +75,8 @@ func newProcessingLocalCommand() *cobra.Command {
 			if err := installLocalText(cmd, *plan); err != nil {
 				return err
 			}
-			if err := applyLocalText(cmd.Context(), *plan); err != nil {
+			applied, err := applyLocalText(cmd.Context(), *plan)
+			if err != nil {
 				if plan.Target != nil {
 					const unsaved = "The embedding server choice was not saved. Your current setup stays active. "
 					switch code, _ := daemonconn.ProblemCode(err); code {
@@ -91,11 +100,7 @@ func newProcessingLocalCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("text indexing choice saved; run docbank daemon start to activate it: %w", err)
 			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), result)
-			if err != nil {
-				return fmt.Errorf("write text indexing result: %w", err)
-			}
-			return nil
+			return writeLocalTextResult(cmd.OutOrStdout(), result, applied.Skipped)
 		}}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "with --json, report which embedding lanes would move without changing the vault")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "print JSON lane report with --dry-run")
@@ -105,6 +110,19 @@ func newProcessingLocalCommand() *cobra.Command {
 	cmd.Flags().StringVar(&embeddingModel, "embedding-model", "", "embedding model")
 	cmd.Flags().IntVar(&embeddingDimensions, "embedding-dimensions", 0, "embedding dimensions")
 	return cmd
+}
+
+// writeLocalTextResult prints the outcome, then each file setup left unconverted.
+func writeLocalTextResult(w io.Writer, result string, skipped []processing.LocalTextSkipped) error {
+	if _, err := fmt.Fprintln(w, result); err != nil {
+		return fmt.Errorf("write text indexing result: %w", err)
+	}
+	for _, file := range skipped {
+		if _, err := fmt.Fprintf(w, "Not converted: %s (%s)\n", displayName(file.Path), file.Reason()); err != nil {
+			return fmt.Errorf("write text indexing result: %w", err)
+		}
+	}
+	return nil
 }
 
 func reportLocalTextLanes(cmd *cobra.Command, request api.LocalTextPlanRequest) (retErr error) {
@@ -134,10 +152,10 @@ func reportLocalTextLanes(cmd *cobra.Command, request api.LocalTextPlanRequest) 
 }
 
 // applyLocalText acquires a fresh proven connection after any download.
-func applyLocalText(ctx context.Context, plan api.LocalTextPlan) (retErr error) {
+func applyLocalText(ctx context.Context, plan api.LocalTextPlan) (result *api.LocalTextResult, retErr error) {
 	c, err := daemonconn.Ensure(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { retErr = errors.Join(retErr, c.Close()) }()
 	body := &api.LocalTextApplyRequest{Server: plan.Server, PlanFingerprint: plan.Fingerprint, Consent: true}
@@ -145,31 +163,40 @@ func applyLocalText(ctx context.Context, plan api.LocalTextPlan) (retErr error) 
 		body.EmbeddingAPIKeyFile = plan.Target.EmbeddingAPIKeyFile
 		body.EmbeddingServer, body.EmbeddingModel, body.EmbeddingDimensions = plan.Target.EmbeddingServer, plan.Target.EmbeddingModel, plan.Target.EmbeddingDimensions
 	}
-	_, err = c.API().ApplyLocalText(ctx, &apiclient.ApplyLocalTextRequestOptions{Body: body})
-	return err
+	return c.API().ApplyLocalText(ctx, &apiclient.ApplyLocalTextRequestOptions{Body: body})
 }
 
 func writeLocalTextPlan(cmd *cobra.Command, p api.LocalTextPlan) error {
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
+	var rows [][]string
 	if p.Target != nil {
 		names := make([]string, 0, len(p.Profiles))
 		for _, profile := range p.Profiles {
 			names = append(names, profile.Name)
 		}
-		_, _ = fmt.Fprintf(w, "profiles:\t%s\n", strings.Join(names, ", "))
-		_, _ = fmt.Fprintf(w, "server:\t%s\nmodel:\t%s\ndimensions:\t%d\n", p.Target.EmbeddingServer, p.Target.EmbeddingModel, p.Target.EmbeddingDimensions)
+		rows = append(rows,
+			[]string{"profiles:", strings.Join(names, ", ")},
+			[]string{"server:", p.Target.EmbeddingServer},
+			[]string{"model:", p.Target.EmbeddingModel},
+			[]string{"dimensions:", strconv.Itoa(p.Target.EmbeddingDimensions)},
+		)
 	} else {
-		_, _ = fmt.Fprintf(w, "profile:\t%s\nserver:\t%s\n", p.Profile, p.Server)
+		rows = append(rows,
+			[]string{"profile:", p.Profile},
+			[]string{"server:", p.Server},
+		)
 	}
-	_, _ = fmt.Fprintf(w, "index:\t%s\nscope:\t%s\n", p.VectorEffect, p.Scope)
-	_, _ = fmt.Fprintf(w, "retained:\t%s\n", strings.Join(p.RetainedClasses, ", "))
+	rows = append(rows,
+		[]string{"index:", p.VectorEffect},
+		[]string{"scope:", p.Scope},
+		[]string{"retained:", strings.Join(p.RetainedClasses, ", ")},
+	)
 	for _, reason := range p.Retained {
-		_, _ = fmt.Fprintf(w, "kept:\t%s\n", reason)
+		rows = append(rows, []string{"kept:", reason})
 	}
-	if err := w.Flush(); err != nil {
+	if err := termtext.WriteTable(cmd.OutOrStdout(), rows); err != nil {
 		return fmt.Errorf("write local text plan: %w", err)
 	}
-	return writeProcessingFlow(cmd, p.Flow)
+	return processingplan.WriteFlow(cmd.OutOrStdout(), p.Flow)
 }
 
 // installLocalText installs the shared embeddings server when it is missing.
@@ -180,7 +207,7 @@ func installLocalText(cmd *cobra.Command, plan api.LocalTextPlan) error {
 		return nil
 	}
 	for _, model := range localTextPlanModels(plan) {
-		if err := installLocalTextWithRuntime(cmd, model, embedlocal.Endpoint, embedlocal.Install, stopOldEmbeddingServer); err != nil {
+		if err := installLocalTextWithRuntime(cmd, model, embedlocal.Endpoint, embedlocal.Install, localmodels.StopOldEmbeddingServer); err != nil {
 			return err
 		}
 	}
@@ -210,11 +237,11 @@ func installLocalTextWithRuntime(cmd *cobra.Command, model string,
 		return true, nil
 	}
 	origin := func(ctx context.Context, model string, confirm func(context.Context, int64) (bool, error)) (string, error) {
-		return localEmbeddingOriginWithRuntime(ctx, model, confirm, endpoint, install)
+		return modelruntime.LocalEmbeddingOriginWithRuntime(ctx, model, confirm, endpoint, install)
 	}
 	if stop == nil {
 		_, err := origin(cmd.Context(), model, confirm)
 		return err
 	}
-	return startWithRestart(cmd.Context(), origin, stop, model, confirm)
+	return localmodels.StartWithRestart(cmd.Context(), origin, stop, model, confirm)
 }

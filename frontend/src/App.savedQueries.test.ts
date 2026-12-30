@@ -107,7 +107,7 @@ it("restores a full query beside sign-in without running it as empty-text folder
   expect(screen.getByLabelText("Term 1")).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Close" }));
   await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
-  await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
   await fireEvent.click(
     screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
   );

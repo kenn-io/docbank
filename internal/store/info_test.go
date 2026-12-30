@@ -1,23 +1,24 @@
-package store
+package store_test
 
 import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/storetest"
 )
 
 func TestInfoSummarizesLogicalVaultAuthority(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 	ctx := t.Context()
 
-	docs := mustDir(t, s, s.RootID(), "docs")
-	archive := mustDir(t, s, docs.ID, "archive")
-	first := mustFile(t, s, docs.ID, "first.txt", fakeHash("shared"), 7, "text/plain")
-	mustFile(t, s, archive.ID, "second.txt", fakeHash("shared"), 7, "text/plain")
-	mustFile(t, s, docs.ID, "third.txt", fakeHash("unique"), 11, "text/plain")
-	mustTrash(t, s, first.ID, -1)
+	docs := storetest.MustDir(t, s, s.RootID(), "docs")
+	archive := storetest.MustDir(t, s, docs.ID, "archive")
+	first := storetest.MustFile(t, s, docs.ID, "first.txt", storetest.FakeHash("shared"), 7, "text/plain")
+	storetest.MustFile(t, s, archive.ID, "second.txt", storetest.FakeHash("shared"), 7, "text/plain")
+	storetest.MustFile(t, s, docs.ID, "third.txt", storetest.FakeHash("unique"), 11, "text/plain")
+	storetest.MustTrash(t, s, first.ID, -1)
 
 	info, err := s.Info(ctx)
 	require.NoError(t, err)
@@ -33,7 +34,7 @@ func TestInfoSummarizesLogicalVaultAuthority(t *testing.T) {
 
 func TestInfoEmptyVaultExcludesVirtualRoot(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	s := storetest.New(t)
 
 	info, err := s.Info(t.Context())
 	require.NoError(t, err)

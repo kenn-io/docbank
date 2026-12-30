@@ -219,7 +219,7 @@ Restoring a vault starts a new processing incarnation, which is a new local
 identity for provider authority. Restored history still explains previous
 consent, but old grants never authorize new outbound requests.
 
-The [consent catalog](https://github.com/kenn-io/docbank/blob/main/internal/store/consent.go),
+The [consent catalog](https://github.com/kenn-io/docbank/blob/main/internal/processingstore/consent.go),
 [upload package](https://github.com/kenn-io/docbank/tree/main/document/upload),
 and [provider transport](https://github.com/kenn-io/docbank/tree/main/document/providerhttp)
 implement these rules. Provider capability manifests and a vault's
@@ -241,16 +241,28 @@ saved Docling task ends `total_timeout` or 10 minutes, whichever is shorter,
 after Docling accepted the task; an older task is checked once. If the worker
 has no result by then, it releases the job and checks again about every 30
 seconds until Docling finishes, fails, or no longer has the task. A permanent
-error, such as a rejected or missing Docling credential, ends the job, and
-building again does not reopen it. If Docling no longer has
+error, such as a rejected or missing Docling credential, ends the job, and only
+a person's request (a build, an explicit text search setup, a request to process
+an email attachment, or a media submit or retry) reopens it. Background lanes
+can finish an interrupted media request. If Docling no longer has
 that task, the worker requests fresh authorization and uploads the file again
 only if it has made fewer than three provider attempts. Without a saved task,
 photo descriptions, PDF text extraction, and conversion-worker jobs run again
 when their claim expires. Docling, Mistral OCR, and scanned-page or image
 reading retry at startup only if the daemon stopped during the call and the
 job has made fewer than three provider attempts. After three attempts or if
-the claim expires while the daemon stays up, an operator must act before
-another upload. At startup, the daemon expires
+the claim expires while the daemon stays up, automatic uploads stop.
+If Docbank can't tell whether the provider accepted an upload and has no
+saved task, only an explicit build request starts another upload: select
+**Extract text** or **Transcribe**, press `b` in the TUI's processing view, or
+run `docbank processing build` on the file with `--profile`,
+`--plan-fingerprint` from `docbank processing plan`, and `--consent`. Every
+run of that command counts, including from a script or agent, and the provider
+may process the file again each time. API clients must set
+`retry_unknown_outcome` to `true`. Consent alone, sent through the API, never
+retries the upload.
+MCP `start_processing` doesn't request retries.
+At startup, the daemon expires
 all leftover leases so these checks run at once. It never queues an audio or
 video job for another upload there. A late or stale worker cannot publish
 over newer authority, and rendition attachment changes publish together with
@@ -270,6 +282,17 @@ the job ends as `failed` with no operator step. Earlier attempts that never
 connected count toward that limit. A scan that outlasts its authorization also
 ends as `failed`. A build that a person asks for, unlike a restart or the
 background scan, reopens a failed scanned PDF job with its attempt count cleared.
+
+Scanned PDF authorization lasts 200 minutes per attempt, allowing ten minutes
+for each of 20 pages. A [dedicated scan reader](../configuration.md#read-scanned-pdfs-with-glm-ocr)
+adds a worker. Turning it on in Settings grants automatic discovery separately
+from the permission to build one file. Revoking permission stops automatic discovery
+and prevents publication of the current scan. The reader can finish sending
+pages from that PDF even if the revocation request times out.
+
+The extra worker skips jobs for the dedicated scan reader so it can describe
+photos even when scans fill the queue. GLM-OCR returns plain
+text instead of JSON. Both paths apply the same escaping and 16 KiB page limit.
 
 A scanned page whose reply was filtered, unusable, or cut off on all three tries
 is recorded as a `page_unreadable` omission, and the other pages are kept. The
@@ -302,9 +325,9 @@ Docbank discards validation results when the request ends; later reads evaluate
 the current catalog again.
 
 The [rendition worker](https://github.com/kenn-io/docbank/blob/main/internal/processing/rendition_worker.go),
-[rendition catalog](https://github.com/kenn-io/docbank/blob/main/internal/store/processing_catalog.go),
-[embedding catalog](https://github.com/kenn-io/docbank/blob/main/internal/store/embedding_catalog.go),
-and [vector-index catalog](https://github.com/kenn-io/docbank/blob/main/internal/store/vector_index.go)
+[rendition catalog](https://github.com/kenn-io/docbank/blob/main/internal/processingstore/processing_catalog.go),
+[embedding catalog](https://github.com/kenn-io/docbank/blob/main/internal/processingstore/embedding_catalog.go),
+and [vector-index catalog](https://github.com/kenn-io/docbank/blob/main/internal/processingstore/vector_index.go)
 own these implementations.
 
 ### Vector index
@@ -559,7 +582,7 @@ existing backup repositories. When you remove a source version, Docbank first
 revokes its derived serving authority and then leaves shared-result collection
 to the same retention rules. The
 [garbage collector](https://github.com/kenn-io/docbank/blob/main/internal/store/gc.go)
-and [purge suppressions](https://github.com/kenn-io/docbank/blob/main/internal/store/derivative_suppression.go)
+and [purge suppressions](https://github.com/kenn-io/docbank/blob/main/internal/processingstore/derivative_suppression.go)
 own these rules.
 
 For the sanitized Markdown envelope, body-relative navigation, and consumer

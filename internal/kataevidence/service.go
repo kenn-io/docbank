@@ -186,14 +186,23 @@ func (s Service) Cite(ctx context.Context, r CiteRequest) (Issue, error) {
 	if err != nil {
 		return Issue{}, err
 	}
-	entry, _ := json.Marshal(Entry{ID: evidence.ID, Reference: evidence.Reference, Quote: evidence.Excerpt, Label: evidence.Label})
+	entry, err := json.Marshal(Entry{ID: evidence.ID, Reference: evidence.Reference, Quote: evidence.Excerpt, Label: evidence.Label})
+	if err != nil {
+		return Issue{}, err
+	}
 	env := envelope{fields: map[string]jsontext.Value{"version": jsontext.Value("1")}, entries: []jsontext.Value{entry}}
 	data, err := env.encode()
 	if err != nil {
 		return Issue{}, err
 	}
-	markerJSON, _ := json.Marshal(marker)
-	requestJSON, _ := json.Marshal(requestHash)
+	markerJSON, err := json.Marshal(marker)
+	if err != nil {
+		return Issue{}, err
+	}
+	requestJSON, err := json.Marshal(requestHash)
+	if err != nil {
+		return Issue{}, err
+	}
 	body := renderQuote(evidence.Label, evidence.Excerpt)
 	if r.Brief != "" {
 		body = r.Brief + "\n\n" + body
@@ -246,7 +255,10 @@ func (s Service) append(ctx context.Context, r CiteRequest) (Issue, error) {
 			if len(env.entries) >= MaxEntries {
 				return Issue{}, ErrEntryLimit
 			}
-			entry, _ := json.Marshal(Entry{ID: evidence.ID, Reference: evidence.Reference, Quote: evidence.Excerpt, Label: evidence.Label, Pending: &Pending{SavedAt: s.now()}})
+			entry, err := json.Marshal(Entry{ID: evidence.ID, Reference: evidence.Reference, Quote: evidence.Excerpt, Label: evidence.Label, Pending: &Pending{SavedAt: s.now()}})
+			if err != nil {
+				return Issue{}, err
+			}
 			env.entries = append(env.entries, entry)
 			data, err := env.encode()
 			if err != nil {
@@ -368,7 +380,7 @@ func renderQuote(label, words string) string {
 }
 
 func requestDigest(request CiteRequest) string {
-	encoded, _ := json.Marshal(request)
+	encoded, _ := json.Marshal(request) //nolint:errchkjson // validateCiteRequest runs first and refuses text that is not UTF-8
 	return Digest("docbank.kata.request.v1", string(encoded))
 }
 

@@ -2064,6 +2064,8 @@ func detectZIPFormatContext(ctx context.Context, reader io.ReaderAt, size int64)
 		id = "odt"
 	case mimeValue == "application/vnd.oasis.opendocument.spreadsheet" && names["META-INF/manifest.xml"]:
 		id = "ods"
+	case mimeValue == "application/vnd.oasis.opendocument.presentation" && names["META-INF/manifest.xml"] && names["content.xml"]:
+		id = "odp"
 	case mimeValue == "application/epub+zip" && names["META-INF/container.xml"]:
 		id = "epub"
 	case hasNumbersMarker(names):

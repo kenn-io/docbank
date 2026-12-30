@@ -1,5 +1,5 @@
 import { Setting } from "@kenn-io/kit-ui";
-import type { Node } from "./generated/docbank.js";
+import type { ListChildrenParams, Node } from "./generated/docbank.js";
 import { fileTypeLabel } from "./fileType.js";
 import type { Query } from "./query.js";
 
@@ -35,6 +35,17 @@ export function saveSort(sort: KeptSort): void {
   sortSetting().set(sort);
 }
 
+// The order to ask of a folder listing. The server sorts the whole folder before it
+// cuts the list, so the listed rows are the first ones in the order shown.
+export function folderOrder(
+  field: SortField,
+  direction: SortDirection,
+): Pick<ListChildrenParams, "sort" | "direction"> {
+  if (field === "relevance" || field === "path" || (field === "name" && direction === "asc"))
+    return {};
+  return { sort: field === "modified" ? "modified_at" : field, direction };
+}
+
 // The file list column for an Advanced sort field. Document date has none.
 export function columnSortField(field: Query["sort"]["field"]): SortField | undefined {
   const fields: Partial<Record<Query["sort"]["field"], SortField>> = {
@@ -59,22 +70,23 @@ export function orderRows<Row extends SortableRow>(
     if (left.node.kind !== right.node.kind) return left.node.kind === "dir" ? -1 : 1;
 
     let result = 0;
+    if (field === "name" || field === "path") {
+      const leftName = field === "path" ? left.path : left.node.name;
+      const rightName = field === "path" ? right.path : right.node.name;
+      result = leftName.localeCompare(rightName) || left.node.id - right.node.id;
+      return direction === "asc" ? result : -result;
+    }
     if (field === "size") result = left.node.size - right.node.size;
     else if (field === "modified") {
       result = left.node.modified_at.localeCompare(right.node.modified_at);
-    } else if (field === "type") {
+    } else {
       result = fileTypeLabel(left.node.kind, left.node.mime_type).localeCompare(
         fileTypeLabel(right.node.kind, right.node.mime_type),
       );
-      // Names stay A to Z inside a type, whichever way the types run.
-      if (result === 0)
-        return left.node.name.localeCompare(right.node.name) || left.node.id - right.node.id;
-    } else {
-      const leftName = field === "path" ? left.path : left.node.name;
-      const rightName = field === "path" ? right.path : right.node.name;
-      result = leftName.localeCompare(rightName);
     }
-    if (result === 0) result = left.node.id - right.node.id;
+    // Names stay A to Z among ties, whichever way the column runs.
+    if (result === 0)
+      return left.node.name.localeCompare(right.node.name) || left.node.id - right.node.id;
     return direction === "asc" ? result : -result;
   });
   return ordered;

@@ -24,7 +24,8 @@ import (
 	documentmedia "go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/emailmime"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/photoxml"
 )
 
 const (
@@ -44,7 +45,7 @@ const (
 	sourceMetadataCR3Brand               = "crx "
 	xmpMetaNamespace                     = "adobe:ns:meta/"
 	rdfNamespace                         = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
-	xmlNamespace                         = "http://www.w3.org/XML/1998/namespace"
+	xmlNamespace                         = photoxml.Namespace
 	xmpBasicNamespace                    = "http://ns.adobe.com/xap/1.0/"
 	xmpDublinCoreNamespace               = "http://purl.org/dc/elements/1.1/"
 	lightroomXMPNamespace                = "http://ns.adobe.com/lightroom/1.0/"
@@ -56,7 +57,7 @@ const (
 // vault then re-extracts every original, so the bump must be deliberate. The
 // shared email decoder recipe contributes its own identity to the fingerprint.
 const sourceMetadataExtractorDescriptor = "docbank-source-metadata:pdfcpu-info+xmp+pages," +
-	"ooxml-core+custom,emailmime,ical,visual-container+jpeg-tiff-raf-cr3-exif+mp4-created,media-id3+authored-xmp:v27"
+	"ooxml-core+custom,emailmime,ical,visual-container+jpeg-tiff-raf-cr3-exif+mp4-created,media-id3+authored-xmp:v28"
 
 var (
 	// SourceMetadataImplementationID identifies the parsers qualified by fixtures,
@@ -81,10 +82,12 @@ var (
 	}
 )
 
-// Revisions 5 and 6 change search and body display, not the headers used for metadata.
+// Revisions 5 to 7 change search, body display and MIME recovery, not the
+// message headers used for metadata. Recovery can also settle an attachment
+// count, which the next extractor revision refreshes.
 func sourceMetadataEmailRecipe() document.EmailRecipeV1 {
 	recipe := emailmime.Recipe()
-	if recipe.ImplementationRevision == 5 || recipe.ImplementationRevision == 6 {
+	if recipe.ImplementationRevision >= 5 && recipe.ImplementationRevision <= 7 {
 		recipe.ImplementationRevision = 4
 	}
 	return recipe
@@ -112,7 +115,7 @@ func sourceMetadataImplementationID(descriptor string, recipe document.EmailReci
 }
 
 type sourceMetadataCatalog interface {
-	PublishSourceMetadata(ctx context.Context, sourceSHA256, fingerprint string, canonical []byte) (store.SourceMetadataGeneration, error)
+	PublishSourceMetadata(ctx context.Context, sourceSHA256, fingerprint string, canonical []byte) (photostore.SourceMetadataGeneration, error)
 }
 
 type sourceMetadataBlobReader interface {
@@ -124,7 +127,7 @@ type sourceMetadataBlobReader interface {
 // later originals to progress past a corrupt or temporarily unavailable one.
 // Read failures publish no generation and remain eligible for a later backfill;
 // missing metadata does not imply an extraction is currently running.
-func BackfillSourceMetadataTargets(ctx context.Context, catalog sourceMetadataCatalog, blobs sourceMetadataBlobReader, spoolParent string, targets []store.SourceMetadataTarget) (int, error) {
+func BackfillSourceMetadataTargets(ctx context.Context, catalog sourceMetadataCatalog, blobs sourceMetadataBlobReader, spoolParent string, targets []photostore.SourceMetadataTarget) (int, error) {
 	completed := 0
 	var targetErrors error
 	for _, target := range targets {
@@ -150,49 +153,133 @@ func BackfillSourceMetadataTargets(ctx context.Context, catalog sourceMetadataCa
 	return completed, targetErrors
 }
 
-func sourceMetadataForTarget(
-	ctx context.Context, blobs sourceMetadataBlobReader, spoolParent string, target store.SourceMetadataTarget,
-) (document.SourceMetadataV1, error) {
+func withVerifiedSourceTarget[T any](
+	ctx context.Context,
+	blobs sourceMetadataBlobReader,
+	target photostore.SourceMetadataTarget,
+	fromBytes func(data []byte) (T, error),
+	fromLarge func(reader io.ReaderAt, size int64) (T, error),
+) (T, error) {
+	var zero T
 	if target.Size <= maxSourceMetadataOriginalBytes {
 		stream, size, err := blobs.OpenStreamContext(ctx, target.SourceSHA256)
 		if err != nil {
-			return document.SourceMetadataV1{}, sourceContentUnavailable(
-				fmt.Errorf("opening verified stream: %w", err))
+			return zero, sourceContentUnavailable(fmt.Errorf("opening verified stream: %w", err))
 		}
 		if size != target.Size {
-			return document.SourceMetadataV1{}, sourceContentUnavailable(errors.Join(
+			return zero, sourceContentUnavailable(errors.Join(
 				fmt.Errorf("size changed: catalog=%d opened=%d", target.Size, size), stream.Close()))
 		}
 		data, readErr := io.ReadAll(io.LimitReader(stream, size+1))
 		if err := errors.Join(readErr, stream.Close()); err != nil {
-			return document.SourceMetadataV1{}, sourceContentUnavailable(
-				fmt.Errorf("verifying stream: %w", err))
+			return zero, sourceContentUnavailable(fmt.Errorf("verifying stream: %w", err))
 		}
 		if int64(len(data)) != size {
-			return document.SourceMetadataV1{}, sourceContentUnavailable(fmt.Errorf(
+			return zero, sourceContentUnavailable(fmt.Errorf(
 				"length changed: catalog=%d read=%d", size, len(data)))
 		}
-		if size > maxSourceMetadataWindowBytes && boundedLargeMediaSignature(data) {
-			return extractLargeSourceMetadata(ctx, bytes.NewReader(data), size, spoolParent)
-		}
-		return ExtractSourceMetadata(ctx, spoolParent, data)
+		return fromBytes(data)
 	}
-
 	reader, size, err := blobs.OpenSeekableContext(ctx, target.SourceSHA256)
 	if err != nil {
-		return document.SourceMetadataV1{}, sourceContentUnavailable(
-			fmt.Errorf("opening seekable content: %w", err))
+		return zero, sourceContentUnavailable(fmt.Errorf("opening seekable content: %w", err))
 	}
 	if size != target.Size {
-		return document.SourceMetadataV1{}, sourceContentUnavailable(errors.Join(
+		return zero, sourceContentUnavailable(errors.Join(
 			fmt.Errorf("size changed: catalog=%d opened=%d", target.Size, size), reader.Close()))
 	}
 	if err := blob.VerifySeekableSource(ctx, reader, target.SourceSHA256, size); err != nil {
-		return document.SourceMetadataV1{}, sourceContentUnavailable(errors.Join(
+		return zero, sourceContentUnavailable(errors.Join(
 			fmt.Errorf("verifying seekable content: %w", err), reader.Close()))
 	}
-	metadata, extractErr := extractLargeSourceMetadata(ctx, &blob.SeekReaderAt{Seeker: reader}, size, spoolParent)
-	return metadata, errors.Join(extractErr, reader.Close())
+	result, extractErr := fromLarge(&blob.SeekReaderAt{Seeker: reader}, size)
+	return result, errors.Join(extractErr, reader.Close())
+}
+
+func sourceMetadataForTarget(
+	ctx context.Context, blobs sourceMetadataBlobReader, spoolParent string, target photostore.SourceMetadataTarget,
+) (document.SourceMetadataV1, error) {
+	return withVerifiedSourceTarget(ctx, blobs, target,
+		func(data []byte) (document.SourceMetadataV1, error) {
+			if int64(len(data)) > maxSourceMetadataWindowBytes && boundedLargeMediaSignature(data) {
+				return extractLargeSourceMetadata(ctx, bytes.NewReader(data), int64(len(data)), spoolParent)
+			}
+			return ExtractSourceMetadata(ctx, spoolParent, data)
+		},
+		func(reader io.ReaderAt, size int64) (document.SourceMetadataV1, error) {
+			return extractLargeSourceMetadata(ctx, reader, size, spoolParent)
+		},
+	)
+}
+
+// PhotoCaptureIdentityFromReader extracts capture time and camera identity from
+// a bounded photo or RAW reader using the same parser as source-metadata
+// backfill.
+func PhotoCaptureIdentityFromReader(ctx context.Context, reader io.ReaderAt, size int64) (photostore.PhotoCaptureIdentity, error) {
+	if err := ctx.Err(); err != nil {
+		return photostore.PhotoCaptureIdentity{}, err
+	}
+	metadata, err := extractPhotoCaptureMetadata(reader, size)
+	if err != nil {
+		return photostore.PhotoCaptureIdentity{}, err
+	}
+	return photostore.PhotoCaptureIdentityFromMetadata(metadata), nil
+}
+
+// PhotoCaptureIdentityFromBlob extracts capture time and camera identity from
+// a verified catalog-authorized blob when photo_technical_metadata is absent
+// or stale.
+func PhotoCaptureIdentityFromBlob(ctx context.Context, blobs sourceMetadataBlobReader, target photostore.SourceMetadataTarget) (photostore.PhotoCaptureIdentity, error) {
+	if err := ctx.Err(); err != nil {
+		return photostore.PhotoCaptureIdentity{}, err
+	}
+	return withVerifiedSourceTarget(ctx, blobs, target,
+		func(data []byte) (photostore.PhotoCaptureIdentity, error) {
+			metadata, err := extractPhotoCaptureMetadata(bytes.NewReader(data), int64(len(data)))
+			if err != nil {
+				return photostore.PhotoCaptureIdentity{}, err
+			}
+			return photostore.PhotoCaptureIdentityFromMetadata(metadata), nil
+		},
+		func(reader io.ReaderAt, size int64) (photostore.PhotoCaptureIdentity, error) {
+			metadata, err := extractPhotoCaptureMetadata(reader, size)
+			if err != nil {
+				return photostore.PhotoCaptureIdentity{}, err
+			}
+			return photostore.PhotoCaptureIdentityFromMetadata(metadata), nil
+		},
+	)
+}
+
+func extractPhotoCaptureMetadata(reader io.ReaderAt, size int64) (document.SourceMetadataV1, error) {
+	if size <= 0 {
+		return emptySourceMetadata(), nil
+	}
+	header, err := readSourceMetadataRange(reader, 0, min(size, sourceMetadataRAFHeaderBytes))
+	if err != nil {
+		return document.SourceMetadataV1{}, fmt.Errorf("reading photo metadata signature: %w", err)
+	}
+	switch {
+	case isSourceMetadataRAF(header):
+		return extractRAFSourceMetadata(reader, size)
+	case isSourceMetadataCR3(header):
+		return extractCR3SourceMetadata(reader, size)
+	case bytes.HasPrefix(header, []byte{0xff, 0xd8}), exifTIFFSignature(header):
+		window, err := readSourceMetadataRange(reader, 0, min(size, maxSourceMetadataWindowBytes))
+		if err != nil {
+			return document.SourceMetadataV1{}, fmt.Errorf("reading photo metadata window: %w", err)
+		}
+		result := emptySourceMetadata()
+		collector := metadataCollector{record: &result, seen: map[string]bool{}}
+		if bytes.HasPrefix(window, []byte{0xff, 0xd8}) {
+			collector.extractVisual(window)
+		} else {
+			collector.extractTIFFVisual(window)
+		}
+		return canonicalSourceMetadataResult(result), nil
+	default:
+		return emptySourceMetadata(), nil
+	}
 }
 
 func sourceContentUnavailable(err error) error {
@@ -760,7 +847,7 @@ func ExtractSourceMetadata(ctx context.Context, spoolParent string, data []byte)
 		collector.extractPDF(ctx, data)
 	case bytes.HasPrefix(data, []byte("PK\x03\x04")):
 		collector.extractOOXML(data)
-	case bytes.HasPrefix(data, []byte("BEGIN:VCALENDAR")):
+	case bytes.HasPrefix(bytes.TrimPrefix(data, []byte("\ufeff")), []byte("BEGIN:VCALENDAR")):
 		collector.extractCalendar(data)
 	case bytes.HasPrefix(data, []byte("ID3")):
 		collector.extractID3(data)
@@ -1056,7 +1143,7 @@ func (c *metadataCollector) extractPDF(ctx context.Context, data []byte) {
 		return
 	}
 	c.string("title", "pdf.info", "Title", metadata.Info.Title, false)
-	c.strings("creators", "pdf.info", "Author", splitValues(metadata.Info.Author))
+	c.strings("creators", "pdf.info", "Author", splitCreators(metadata.Info.Author))
 	c.string("subject", "pdf.info", "Subject", metadata.Info.Subject, false)
 	c.strings("keywords", "pdf.info", "Keywords", splitValues(metadata.Info.Keywords))
 	c.timestamp("created", "pdf.info", "CreationDate", metadata.Info.CreationDate)
@@ -1294,7 +1381,7 @@ func (c *metadataCollector) extractXMLValue(namespace, name, text string) {
 	case "title":
 		c.string("title", namespace, name, text, false)
 	case "creator", "author":
-		c.strings("creators", namespace, name, splitValues(text))
+		c.strings("creators", namespace, name, splitCreators(text))
 	case "subject":
 		c.string("subject", namespace, name, text, false)
 	case "description":
@@ -1476,7 +1563,7 @@ func (c *metadataCollector) extractEmail(ctx context.Context, spoolParent string
 	}
 	var received []string
 	for _, header := range root.Headers {
-		if header.Name == nil || (*header.Name != "date" && *header.Name != "received") {
+		if header.Name == nil || !slices.Contains([]string{"date", "received", "x-original-sender"}, *header.Name) {
 			continue
 		}
 		value, err := emailmime.HeaderValue(raw, header)
@@ -1484,10 +1571,15 @@ func (c *metadataCollector) extractEmail(ctx context.Context, spoolParent string
 			c.warn("unparseable_metadata", "email", "headers", "email raw header could not be read")
 			continue
 		}
-		if *header.Name == "received" {
+		switch *header.Name {
+		case "received":
 			received = append(received, value)
-		} else if len(message.Date.Fields) == 1 {
-			c.emailTimestamp(message.Date, value)
+		case "x-original-sender":
+			c.string("email.original_sender", "email", "X-Original-Sender", value, false)
+		case "date":
+			if len(message.Date.Fields) == 1 {
+				c.emailTimestamp(message.Date, value)
+			}
 		}
 	}
 	c.strings("email.received", "email", "Received", received)
@@ -1541,7 +1633,7 @@ func (c *metadataCollector) emailTimestamp(date document.EmailDateV1, raw string
 }
 
 func (c *metadataCollector) extractCalendar(data []byte) {
-	lines := unfoldCalendar(string(data))
+	lines := unfoldCalendar(strings.TrimPrefix(string(data), "\ufeff"))
 	// Only component keys can establish an all-day range. A malformed component
 	// stack cannot prove which event owns a field, so retain flat facts instead.
 	validComponents := true
@@ -1549,13 +1641,14 @@ func (c *metadataCollector) extractCalendar(data []byte) {
 	for _, line := range lines {
 		// Preserve the calendar's descriptive fields before event dates can
 		// exhaust the shared source-metadata field budget.
-		if name, value, found := strings.Cut(line, ":"); found {
+		// A reminder's text describes the alarm, not the event.
+		if name, value, found := cutCalendarLine(line); found && !slices.Contains(components, "VALARM") {
 			base, _, _ := strings.Cut(name, ";")
 			switch strings.ToUpper(base) {
 			case "SUMMARY":
-				c.string("title", "calendar", name, value, false)
+				c.string("title", "calendar", name, calendarText.Replace(value), false)
 			case "DESCRIPTION":
-				c.string("description", "calendar", name, value, false)
+				c.string("description", "calendar", name, calendarText.Replace(value), false)
 			case "ORGANIZER":
 				c.strings("creators", "calendar", name, []string{value})
 			}
@@ -1611,7 +1704,7 @@ func (c *metadataCollector) extractCalendar(data []byte) {
 				continue
 			}
 		}
-		name, value, found := strings.Cut(line, ":")
+		name, value, found := cutCalendarLine(line)
 		if !found {
 			continue
 		}
@@ -1827,7 +1920,7 @@ func (c *metadataCollector) addID3Frame(frame, value string) {
 	case "TIT2":
 		c.string("title", "media.id3", "TIT2", value, false)
 	case "TPE1":
-		c.strings("creators", "media.id3", "TPE1", splitValues(value))
+		c.strings("creators", "media.id3", "TPE1", splitCreators(value))
 	case "TALB":
 		c.string("media.id3.album", "media.id3", "TALB", value, false)
 	case "TDRC":
@@ -2133,7 +2226,7 @@ func (c *metadataCollector) extractExifRoot(reader exifReader, root map[uint16][
 		c.integer("image.exif.orientation", "image.exif", "Orientation", orientation)
 	}
 	if artist := exifASCII(root[0x013b]); artist != "" {
-		c.strings("creators", "image.exif", "Artist", splitValues(artist))
+		c.strings("creators", "image.exif", "Artist", splitCreators(artist))
 	}
 	if stamp := exifASCII(root[0x0132]); stamp != "" {
 		c.timestamp("modified", "image.exif", "DateTime", stamp)
@@ -2360,6 +2453,14 @@ func (c *metadataCollector) exifGPSCoordinates(latitude, longitude float64) {
 	)
 }
 
+// splitCreators separates the names in an author or artist field. Only a
+// semicolon separates names: a comma is common inside one, as in
+// "Records Office, Inc." or "Clerk, Casey".
+func splitCreators(value string) []string {
+	return strings.Split(value, ";")
+}
+
+// splitValues separates the terms in a keyword field.
 func splitValues(value string) []string {
 	return strings.FieldsFunc(value, func(r rune) bool { return r == ';' || r == ',' })
 }
@@ -2372,6 +2473,25 @@ func canonicalFieldName(value string) string {
 		return '_'
 	}, value), "_")
 }
+
+// calendarText undoes the escapes of an iCalendar TEXT value (RFC 5545 3.3.11).
+var calendarText = strings.NewReplacer(`\\`, `\`, `\;`, `;`, `\,`, `,`, `\n`, "\n", `\N`, "\n")
+
+// cutCalendarLine splits a content line at its first colon outside quotes. A
+// quoted parameter such as CN="Budget: Office" may contain one.
+func cutCalendarLine(line string) (string, string, bool) {
+	quoted := false
+	for index, char := range line {
+		switch {
+		case char == '"':
+			quoted = !quoted
+		case char == ':' && !quoted:
+			return line[:index], line[index+1:], true
+		}
+	}
+	return line, "", false
+}
+
 func unfoldCalendar(value string) []string {
 	value = strings.ReplaceAll(value, "\r\n", "\n")
 	value = strings.ReplaceAll(value, "\n ", "")

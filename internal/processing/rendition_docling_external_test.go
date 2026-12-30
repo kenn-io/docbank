@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/docling"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -28,6 +29,8 @@ type doclingServer struct {
 	accepted       time.Time
 	busy           bool               // the next upload is refused
 	asr            bool               // results are timed transcripts
+	rejectPoll     bool               // the polling key is invalid
+	failed         bool               // the first accepted task failed
 	forgotten      bool               // task routes answer 404
 	finished       bool               // the task succeeded and has a result
 	stop           context.CancelFunc // stops the daemon at the next poll
@@ -57,6 +60,10 @@ func (server *doclingServer) RoundTrip(request *http.Request) (*http.Response, e
 		server.polls++
 		done := server.finished || task != "task-1"
 		switch {
+		case server.rejectPoll:
+			status = http.StatusUnauthorized
+		case server.failed && task == "task-1":
+			state = "failure"
 		case server.forgotten:
 			status = http.StatusNotFound
 		case done && server.asr && strings.HasPrefix(request.URL.Path, "/v1/result/"):
@@ -379,6 +386,30 @@ func TestRemovedDoclingProfileDoesNotHoldRecordings(t *testing.T) {
 	})
 }
 
+func TestBuildRetriesFailedDoclingTaskWithNewUpload(t *testing.T) {
+	t.Parallel()
+	for _, rejectPoll := range []bool{false, true} {
+		t.Run("rejected key="+strconv.FormatBool(rejectPoll), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				server := &doclingServer{failed: true, rejectPoll: rejectPoll}
+				_, _, build := processing.TwoFileLocalText(t, doclingClient(t, server, docling.Profile{}))
+				var failure *processingstore.RenditionJobFailedError
+				require.ErrorAs(t, build(t.Context()), &failure)
+				if rejectPoll {
+					require.Equal(t, processingstore.RenditionFailureProviderAuthentication, failure.Code)
+				} else {
+					require.Equal(t, processingstore.RenditionFailureTerminal, failure.Code)
+				}
+				require.Equal(t, 1, server.uploads)
+				require.Equal(t, 1, server.polls)
+				server.rejectPoll = false
+				require.NoError(t, build(t.Context()))
+				require.Equal(t, 2, server.uploads)
+			})
+		})
+	}
+}
+
 func TestRenditionWorkerReuploadsForgottenDoclingTaskWithinLimit(t *testing.T) {
 	t.Parallel()
 	t.Run("first poll", func(t *testing.T) { testForgottenDoclingTask(t, false) })
@@ -394,7 +425,7 @@ func testForgottenDoclingTask(t *testing.T, resume bool) {
 	synctest.Test(t, func(t *testing.T) {
 		// Queued work keeps the timestamps assigned by the real fixture.
 		time.Sleep(time.Until(now))
-		for attempt := 1; attempt <= store.RenditionProviderAttemptLimit; attempt++ {
+		for attempt := 1; attempt <= processingstore.RenditionProviderAttemptLimit; attempt++ {
 			if resume {
 				stopped, stop := context.WithCancel(t.Context())
 				server.stop = stop
@@ -412,8 +443,8 @@ func testForgottenDoclingTask(t *testing.T, resume bool) {
 		}
 		job, err := catalog.RenditionJobByID(t.Context(), jobID)
 		require.NoError(t, err)
-		assert.Equal(t, store.RenditionJobFailed, job.State)
-		assert.Equal(t, store.RenditionFailureTerminal, job.FailureCode)
+		assert.Equal(t, processingstore.RenditionJobFailed, job.State)
+		assert.Equal(t, processingstore.RenditionFailureTerminal, job.FailureCode)
 		processed, err := worker.RunOne(t.Context())
 		require.NoError(t, err)
 		require.False(t, processed)
@@ -469,7 +500,7 @@ func testSlowDoclingTask(t *testing.T, profile docling.Profile, away time.Durati
 		}
 		job, err := catalog.RenditionJobByID(t.Context(), jobID)
 		require.NoError(t, err)
-		require.Equal(t, store.RenditionJobRetryWait, job.State)
+		require.Equal(t, processingstore.RenditionJobRetryWait, job.State)
 		if !collect {
 			return
 		}
@@ -489,7 +520,7 @@ func testSlowDoclingTask(t *testing.T, profile docling.Profile, away time.Durati
 		require.True(t, processed)
 		job, err = catalog.RenditionJobByID(t.Context(), jobID)
 		require.NoError(t, err)
-		assert.Equal(t, store.RenditionJobCompleted, job.State)
+		assert.Equal(t, processingstore.RenditionJobCompleted, job.State)
 		assert.Equal(t, 1, server.uploads)
 	})
 }

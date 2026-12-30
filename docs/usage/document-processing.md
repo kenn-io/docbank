@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-23
+last_edited: 2026-12-24
 title: Document processing
 description: Preview, consent to, and run document processing. The original version is never changed.
 ---
@@ -45,12 +45,15 @@ in the background; names and text remain searchable until the first pass
 finishes. During the rebuild, hybrid and automatic searches use
 names and text, and explicit semantic searches report that meaning search is
 unavailable. Documents that cannot be indexed by meaning remain searchable by
-name and text. If the embedding server fails to start, restart the daemon to try
-again. The previous Nomic vectors remain stored but unused. A moved
+name and text. The previous Nomic vectors remain stored but unused. A moved
 recipe replaces the built-in selection for new imports. Mixed recipes keep image and other bindings
 on their configured providers. Local setup moves one profile; other configured
 profiles still need their providers. Restarting the daemon restores the saved
 profile, including existing watches.
+
+Docbank retries a failed download or server start every minute while local
+indexing is on. While Docbank builds the first index, hybrid searches return
+keyword results and say search by meaning isn't ready.
 
 To use a Kit embedding server instead, pass its URL, model, and vector width
 without `--server`.
@@ -68,7 +71,9 @@ with Voyage. The default semantic search uses the Kit binding. Semantic search
 can't reach files that stay with Voyage. A text-only model leaves
 media unchanged. The preview lists each moved profile and the providers retained
 within consented profiles, with reasons.
-If nothing can move, the command saves nothing and exits with an error.
+If nothing can move, the command saves nothing and exits with an error. On a
+new vault, turn on Search by meaning first, in **Settings** or with
+`docbank processing local --server local`.
 
 If the server requires an API key, save the key in a
 [secret file](../configuration.md#secret-files) and pass its path, absolute or
@@ -155,30 +160,56 @@ server after consent and plan verification and then starts it. Docbank grants
 consent before saving the selection. If a failure happens before file
 publication, the previous selection stays in place and Docbank reports that
 consent was saved. A later durability failure reports that the new selection was
-published. The CLI restarts and reconnects the daemon before reporting that
-indexing is enabled. If restart fails, the choice stays saved, and you can run
-`docbank daemon start` to activate it.
+published. In a container, the daemon restarts without stopping the container;
+see [Run in a container](containers.md#restart-docbank). The CLI restarts and
+reconnects the daemon before reporting that indexing is enabled. If restart
+fails, the choice stays saved, and you can run `docbank daemon start` to
+activate it.
 
 To set up local text search in the web app:
 
 1. Open **Settings → Search by meaning** (from **Settings** in the sidebar) and
    review the download size.
-2. Choose **Turn on** to approve setup. Setup starts the server and saves the
-   indexing choice for this vault and new imports.
-3. Choose **Restart Docbank** when prompted. For a local browser session,
-   Docbank restarts and signs you back in automatically; on a remote session,
-   run `docbank daemon restart` on the computer running Docbank, then sign in
-   again. Indexing starts after the restart.
+2. Choose **Turn on** to approve setup. Setup downloads any missing files, starts
+   the server, saves the indexing choice for this vault and new imports, and
+   restarts Docbank. Indexing starts after the restart.
+3. On the computer running Docbank, continue in the new window. From another
+   computer, reload the page and sign in again.
 
 A successful built-in setup in the web app or CLI records the choice for other
 tools on this computer that share the built-in server. If another tool recorded
-that choice, Docbank installs any missing shared files and starts indexing at
-its next launch without saving a vault setup. If another tool recorded an
-embedding server and listed Docbank among the apps that use it, Docbank indexes
-through that server at its next launch instead, and **Search by meaning** shows
-the server's address. If setup fails, choose **Turn on** to try again. Existing
-configured providers keep their settings and win over both shared choices.
+that choice while Docbank is running, **Search by meaning** shows **Turn on**.
+Choose it to start now. Otherwise, Docbank installs any missing shared files and
+starts indexing at its next launch without saving a vault setup. If another tool
+recorded an embedding server and listed Docbank among the apps that use it,
+Docbank indexes through that server at its next launch instead, and **Search by
+meaning** shows the server's address. If setup fails, choose **Turn on** to try
+again. Existing configured providers keep their settings and win over both
+shared choices.
 `docbank daemon status --json` reports whether search by meaning is on, off, awaiting a restart, starting, failed, or unreadable.
+
+### Turn off search by meaning
+
+In the web app, open **Settings → Search by meaning** and choose **Turn off**.
+Docbank restarts, and search by meaning stays off after later restarts, even if
+another tool has it on. While it's off:
+
+- Documents searches match names and text, and Photos searches use photo
+  details. Explicit semantic searches and **Similar documents** are unavailable.
+- Docbank doesn't index new files by meaning. Text conversion, photo
+  descriptions, and face suggestions continue.
+- The existing index, your processing consent, and `config.toml` stay unchanged.
+
+Choose **Turn on** to restart with your saved provider. If you followed another
+tool's choice, Docbank uses the current shared choice. Turning search back on
+doesn't restore consent you withdrew. Grant consent again after the restart.
+
+Docbank reuses the index for the same provider and resumes pending media
+indexing. It indexes files added in the meantime, except those that use a
+profile from `config.toml` outside a watched folder. Process those with
+`docbank processing build`.
+
+### Process documents with another profile
 
 For other processing, configure a profile along with its referenced rendition,
 embedding, and retrieval profiles, then pick a name listed by
@@ -206,6 +237,22 @@ If local inspection admits a file but the profile's provider doesn't accept its
 format, the plan reports `unsupported_media_type`, and starting that plan fails
 with `rendition_source_ineligible`. The web app doesn't offer that profile for
 the file.
+
+Ordinary web and email links that require a click need no extra approval in
+Word (DOCX), PowerPoint (PPTX), Excel (XLSX), LibreOffice Writer (ODT),
+Calc (ODS), or Impress (ODP). A linked image, workbook, or other external
+resource can cause a converter to contact a website or read a file it can
+access. For these files, the plan reports `office_external_reference`.
+
+Docbank applies the same link rules to XLSX workbooks embedded directly in
+DOCX, PPTX, or XLSX files.
+
+To proceed, check **Process this file with external references for this run
+only** in the web app or add `--allow-office-external-references` to the
+build command below. API clients set `allow_office_external_references` to
+`true` on the job request. This choice applies only to the reviewed version
+and profile for this run. It never enables automatic processing of other
+linked files. You can always keep and export the original without processing it.
 
 Run only the plan you reviewed:
 
@@ -245,11 +292,37 @@ Run `processing build` again to retry a failed scanned PDF, for example after yo
 fix a rejected token. Restarts and the background scan leave it failed, because
 reading it again can bill you again.
 
+### Supply text for a scan or photo
+
+If another tool has already read a PDF or image in the vault, save its text
+as UTF-8 and name the tool when you import it. You don't need to set up a reader.
+
+Not in the latest release yet
+
+```sh
+docbank media import-text /Leases/scan.pdf --file lease.txt --provider claude
+```
+
+Use up to 1,024 lowercase ASCII letters, digits, periods, underscores, or
+hyphens for the name. The file must contain nonblank text, with no NUL bytes,
+and fit in 1,000,000 bytes. Long runs of backticks or many characters that
+need JSON escaping can exceed the stored text limits even in a smaller file.
+
+Search now finds the current version by phrases such as `pet deposit`.
+Importing again replaces that version's supplied text, even if you name a
+different tool. Search still includes text Docbank read itself. The **Text**
+tab shows the supplied text and the name you gave it.
+
+### Process a supplied recording
+
 For supplied recordings, `media submit` stores the original bytes and caller
-occurrence before processing starts. Review the ASR plan, grant its exact
-disclosure, and track the attempt with `media status`. After a transient or
-credential failure, `media retry` queues a later attempt. It still requires the
-same consent and returns before the provider finishes, and `coverage_state`
+occurrence before processing starts. Get the recording's node ID with
+`docbank document versions show <content-version-id>`, using the
+`content_version_id` from `media status`. Review its ASR plan with
+`processing plan`, grant that exact disclosure with `processing build --consent`,
+and then run `media retry`, so that `media status` shows the attempt. After a
+transient or credential failure, `media retry` queues a later attempt. It still
+requires the same consent and returns before the provider finishes, and `coverage_state`
 keeps the last successful transcript separate from the newest attempt.
 
 For automation, `processing profiles`, `plan`, and `status` accept `--json`.
@@ -521,6 +594,11 @@ cannot start a review. **Fit page** shows the whole page at first; switch to
 differ from the server renderer. Server coverage gaps and the verified
 **Redacted** view remain authoritative. Drawing is disabled while the displayed
 page is loading or has failed; choose **Retry page** to retry a failed image.
+If the browser places letters differently than the server, for example because
+the PDF doesn't embed its fonts, the reader reopens the PDF once with the
+server's fonts and keeps your page. If a page still differs, drawing is disabled
+there, because a rectangle could miss letters you see under it. Use **Mask
+selected text** or mask the whole page instead.
 Cropped pages may use fractional point coordinates, but unsupported precision or
 a browser/server geometry disagreement still disables drawing.
 
@@ -949,6 +1027,10 @@ scanned pages among the first 20 pages of PDFs, including existing
 PDFs in the vault. This sends those pages as images to the reader and requires
 consent separate from photo descriptions.
 
+You can [use GLM-OCR locally](../configuration.md#read-scanned-pdfs-with-glm-ocr)
+and keep your photo reader. GLM-OCR returns plain text. Each scan has
+up to 200 minutes per attempt.
+
 Docbank skips a scanned page if the reader filters it, answers outside the
 requested format or with more than 16 KiB, or cuts its answer off on all three
 tries. The other pages become searchable. Running `processing build` again reads
@@ -996,8 +1078,31 @@ again once they finish. It doesn't send a file a second time.
 
 If Docling no longer has the task, Docbank sends the file again only if it has
 made fewer than three attempts. Revoking processing consent stops the checks. A missing or rejected
-Docling credential, or another permanent error, ends the job, and building again
-does not reopen it.
+Docling credential, or another permanent error, ends the job. Correct the cause,
+then build again: `processing build`, a text search setup that converts files,
+a request to process an email attachment, `media submit`, and `media retry`
+send a failed file once more. Background indexing doesn't start a retry,
+but it finishes an interrupted media submit or retry. Text search setup lists
+each copy it couldn't convert. Docbank uploads the file again, even if Docling
+had already accepted it.
+
+A file with more text than `max_document_chars` (audio and video must also
+fit `max_transcript_chars`) is sent again only after you raise the limit and
+restart Docbank. Raising `max_transcript_chars` also
+[changes two fingerprints](../configuration.md#supplied-audio-transcription).
+
+The failure names a rejected API key, a file type the provider doesn't accept,
+or text longer than the profile's `max_document_chars` (audio and video must
+also fit `max_transcript_chars`). Text search setup skips files it couldn't convert and lists them.
+If Docbank couldn't finish a conversion, because the result never arrived or
+couldn't be saved, running setup again won't resend the file. Check the daemon
+log, then select **Extract text** or **Transcribe** on it, press `b` in the
+TUI's processing view, or run `docbank processing build` on this file with
+`--profile`, `--plan-fingerprint` from `docbank processing plan`, and
+`--consent`. Docbank uploads the file again only if it has no saved provider
+task, and the provider may then process it twice. If it still isn't converted, add a re-exported copy.
+A rejected API key stops setup instead: correct the key, restart
+Docbank, and run setup again. An unreadable PDF passwords file also stops it.
 
 A finished result must download within `request_timeout`. If it takes longer,
 Docbank keeps trying the download again.
@@ -1045,9 +1150,12 @@ measures a PDF; it does not decide whether the PDF is a scan.
 To convert documents through your Docling Serve deployment, configure a
 [Docling document rendition profile](../configuration.md#document-conversion-with-docling)
 with the `docbank-docling-document/v1` adapter and select it from a processing
-profile. The daemon can convert locally admitted PDFs, PPTX/XLSX files, plain
-text/Markdown, and PNG/JPEG images. Local inspection still blocks DOCX, and this
-profile does not admit HTML, TIFF, legacy Office, audio, or video. When local
+profile. The daemon can convert PDFs, DOCX, PPTX, XLSX, plain text, Markdown,
+PNG, and JPEG. The OpenDocument descriptor adds Writer and Calc. The Impress
+descriptor adds all three formats (ODT, ODS, and ODP). Choose a descriptor
+that matches your deployment. Docbank counts slides before sending an ODP
+file and rejects decks over `max_units`. This profile excludes HTML,
+TIFF, legacy Office, audio, and video. When local
 inspection refuses a file, its plan prints the reason on an `ineligible:` line
 and `processing build` fails with `rendition_source_ineligible`. A locked PDF
 instead ends with `pdf_password_required` when no configured password opens it
@@ -1304,8 +1412,9 @@ families, and they do not promise a successful
 
 ### Read and continue a text window
 
-`rendition window` reads the current version and picks the one active rendition
-with readable text. If several renditions have text, it lists their names and
+`rendition window` reads the current version. It prefers text you imported for
+a scan or photo. You can also select it with `--profile supplied.text`.
+Without an import, if several renditions have text, it lists their names and
 exits with a usage error; pass `--profile` to choose one. When a profile was
 removed or edited, Docbank identifies its retained rendition by fingerprint, and
 you can pass the listed `--attachment` to select it. Passing `--version` pins

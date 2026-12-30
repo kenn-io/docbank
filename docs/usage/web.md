@@ -88,6 +88,9 @@ its media type.
   that order, or the one you pick with **Sort by** under **Filter**, until
   you pick another. Closing **Filter** re-sorts the open folder or tag; **Cancel**
   keeps the old order. Directories stay grouped ahead of files in folder views.
+  A folder is sorted as a whole, so one with more than 1,000 entries shows the
+  first 1,000 in the order you picked. Tag and search views sort only the rows
+  they list.
   Narrow windows hide **Type** first, then **Modified**. Deep folder paths show
   the first folder and the last two, with the folders in between tucked into
   the **…** menu.
@@ -116,7 +119,7 @@ To see every shortcut, press <kbd>?</kbd> or choose the keyboard button in the
 top bar. Press <kbd>/</kbd> to focus search, <kbd>j</kbd> or <kbd>k</kbd> to
 inspect the next or previous loaded row, <kbd>Space</kbd> to check or uncheck
 the inspected file, <kbd>Enter</kbd> to open the inspected folder, and
-<kbd>Escape</kbd> to clear your page selection. Row navigation stops at the
+<kbd>Escape</kbd> to clear your page or frozen-result selection. Row navigation stops at the
 loaded page boundary and never fetches another page.
 
 In Photos, press <kbd>B</kbd> to add selected photos to the last chosen album,
@@ -189,10 +192,10 @@ request.
 Choose **Save…** to open a new definition in **Searches** with the entire draft,
 or **Run** beside a saved search to open its results. From an import in
 **Imports**, **Search this import** starts a draft scoped to that import. You
-can close the modal by pressing **Escape**, clicking outside, or toggling
-**Filter**. Edited drafts stay in the tab with a dot on **Filter**, and
+can close the modal by pressing **Escape**, choosing **Cancel**, clicking
+outside, or toggling **Filter**. Edited drafts stay in the tab with a dot on **Filter**, and
 reopening restores unfinished input too. Valid query edits also update the URL
-fragment. Choose **Cancel** to discard the draft and clear its fragment; closing
+fragment. Choose **Discard** to drop the draft and clear its fragment; closing
 an unchanged new draft leaves no dot.
 
 Validation does not execute a search. Once your draft is valid, **Search**
@@ -567,9 +570,10 @@ embedded client.
 
 Open **Searches → Run report** to create a CSV of search counts for selected
 sources and date ranges. Review any unresolved dates before downloading the CSV
-or evidence ZIP. Closing an unfinished report form keeps the terms you typed
-when you reopen it from the same search (with fresh dates), and clears the
-draft once the report runs or you cancel it. **Recent reports** keeps the latest
+or evidence ZIP. Closing or canceling an unfinished report form keeps the terms,
+processing profile, and timezones you typed when you reopen it from the same
+search (with fresh dates). The draft clears once the report runs or you choose
+**Discard**. **Recent reports** keeps the latest
 100 requests and outcomes, and **Use as draft** runs a request against current
 data without its old date choices. See [Search exports](search-exports.md) for
 the full workflow, count definitions, and expiry limits.
@@ -584,17 +588,17 @@ new searches from **Filter → Save…**. Choose **Rename** to open the editor
 for the name and description fields, where you can expand **Edit as JSON** to
 view the complete definition. Choose **Save changes** to update it or
 **Save as new** to keep a copy. The list paginates in groups of 100. Choose
-**New highlight list** to create reusable highlights. Closing an unfinished
-saved-query or highlight-list form keeps what you typed when you reopen it from
-the same search or saved definition, and clears the draft once you save or
-cancel it. If a restored edit was typed against an older revision of a saved
+**New highlight list** to create reusable highlights. Closing or canceling an
+unfinished saved-query or highlight-list form keeps what you typed when you
+reopen it from the same search or saved definition. The draft clears once you
+save it or choose **Discard**. If a restored edit was typed against an older revision of a saved
 definition, a warning above the save buttons notes that saving replaces the
 newer version.
 
 **Keep query draft** keeps the complete query in the tab and URL fragment. The
 fragment contains query text and filters, so treat copied URLs as private,
 though it does not contain browser-session credentials. Saving a definition
-does not replace the kept draft or change the URL. Choosing **Cancel** in
+does not replace the kept draft or change the URL. Choosing **Discard** in
 **Filters and sort**, locking the tab, or having a session expire or get rejected
 clears the draft and its URL fragment. Drafts do not carry over when you open a
 new session with `docbank web`. Save a named definition before reloading or
@@ -672,6 +676,11 @@ drawer shows the destination path once in its heading.
 3. Select files or a folder from this device, then choose **Upload** in the drawer.
 4. Check each file's result in the upload drawer.
 
+For a local vault, the browser uploads files of 256 KiB or less first, up to
+four at a time. Each uses a separate connection that the daemon proves before
+the browser sends any bytes. Larger files follow one at a time on the main
+connection.
+
 Closing the drawer while an upload runs asks before stopping it. Files already
 uploaded stay in the vault.
 
@@ -682,8 +691,8 @@ Before the upload button becomes available, the daemon proves that channel with
 a random secret issued through the ownership-pinned CLI handoff. File bytes
 never use an ordinary reconnectable browser HTTP request.
 
-The channel is bound to one browser session and one daemon lifetime. If it
-breaks, Docbank retries the connection and verifies a fresh proof before
+Each channel is bound to one browser session and one daemon lifetime. If the
+main channel breaks, Docbank retries the connection and verifies a fresh proof before
 enabling uploads. Choose **Reconnect** if automatic retries fail. An upload
 whose result is unconfirmed is never resent automatically; when you retry one,
 the daemon checks for the stored result before receiving file bytes. The daemon
@@ -693,8 +702,9 @@ when both match. The browser compares that receipt again before reporting
 
 Each file is an independent queue entry: one rejection does not make another
 success ambiguous, and you can retry failed entries. Cancellation can race with
-a daemon commit whose receipt did not reach the browser, so the drawer labels
-that item **Unconfirmed**, refreshes the destination, and asks you to retry.
+a daemon commit whose receipt did not reach the browser. Stopping once can
+mark up to four files **Unconfirmed**. The drawer refreshes the
+destination and asks you to retry those files.
 Uploads are idempotent, so the retry converges on the stored result.
 Name/content collisions keep the ordinary ingest suffix behavior instead of
 overwriting a document. Selecting a local file never changes or removes the
@@ -781,10 +791,16 @@ entries as described in the
 
 ## Process a version and read its text
 
+When you [supply text for a scan or photo](document-processing.md#supply-text-for-a-scan-or-photo),
+the **Text** tab shows it below a line such as **Text supplied by claude**.
+
 A PDF's text layer appears in the **Text** tab without setup. With **Scanned
-PDFs** on, the tab shows what the reader read instead when that includes every
-page that has a text layer. Otherwise it shows the text layer, so words read
-from the other pages of a mixed PDF don't appear there. For other formats,
+PDFs** on, the tab shows the scanned reading alone if it covers every page
+with typed text. Otherwise, it shows pages in order and uses the scan
+only for pages without typed text. Even a typed stamp counts as text.
+If the extra scanned pages fail to load within five seconds, the tab shows
+only the typed pages with a notice that some pages are missing.
+For other formats,
 configure a [processing profile](../configuration.md) to extract and store text.
 With a configured embedding service, processing also prepares documents for
 search by meaning.
@@ -1047,23 +1063,41 @@ external-content pinning are not browser workflows.
 ## Browse tags and search text
 
 To enable text search by meaning, open **Settings → Search by meaning**, review
-the download size, and choose **Turn on** to approve setup. Choose **Restart Docbank**
-when prompted. A new window opens while Docbank restarts and signs you in. In a host
-app that embeds Docbank, no window opens, and the host brings its Docbank view back. Indexing starts
-after the restart and covers existing documents and new imports. Matches by
-meaning appear as documents are indexed, so early searches may match only names
-and text. The built-in setup doesn't cover PDFs: search results, a PDF's Text
-tab, and **Similar documents** say so, and the Text tab keeps showing the PDF's
-page text. When search by meaning is off, the hint above search results shows the
-download size (or "Already on this computer"), **Turn on**, and **Restart Docbank**,
-so you can turn it on without leaving your results. A successful
-built-in Turn on records the choice for other tools on this computer that share
-the built-in server. If another tool recorded it, Docbank installs any missing
-shared files and starts indexing at its next launch. If another tool recorded a
-shared embedding server and listed Docbank, Docbank indexes through that server
-at its next launch instead and shows its address here. If setup fails, choose
-**Turn on** to try again. Configured providers keep their settings and take
-precedence over shared choices.
+the download size, and choose **Turn on** to approve setup. If the download has
+grown since the page loaded, Docbank shows the new size and waits for you to
+choose **Turn on** again. If this vault's setup also uses other services, such
+as a hosted converter, Docbank names them and asks before it sends them
+anything. Then it downloads the model, saves your choice, and restarts itself.
+On Docbank's own computer, a new window opens and signs you in. If it doesn't
+open, run `docbank web`. From another computer, reload the page and sign in
+again. In a host app that embeds Docbank, the host brings its Docbank view
+back. **Restart Docbank** appears if the automatic restart fails or takes
+longer than 15 seconds. If an upload or import drawer is open when setup
+finishes, Docbank restarts when you close it. If an export or [load-file
+import](#import-load-files) is still running anywhere, Docbank doesn't restart.
+Choose **Restart Docbank** when it finishes, because restarting sooner cancels
+it. Records already imported stay in the vault, but you must import the ZIP
+again to get the rest. The restart also cuts off uploads in other tabs and
+browsers, and removes finished browser exports. Indexing starts after the
+restart and covers existing documents and new imports. Matches by meaning
+appear as documents are indexed, so early searches may match only names and
+text. The built-in setup doesn't cover PDFs: search results, a PDF's Text tab,
+and **Similar documents** say so, and the Text tab keeps showing the PDF's page
+text. When search by meaning is off, the hint above search results shows the
+download size (or "Already on this computer"), a note that setup restarts
+Docbank, and **Turn on**. A successful built-in Turn on records the choice for
+other tools on this computer that share the built-in server. If another tool
+records it while Docbank is running, Search by meaning stays off here until you
+choose **Turn on** or Docbank next starts. If another tool recorded a shared
+embedding server and listed Docbank, Docbank indexes through that server at its
+next launch instead and shows its address here. If setup fails, the page
+summarizes the error. Choose **Turn on** to try again. Configured providers
+keep their settings and take precedence over shared choices.
+
+To stop searching by meaning, choose **Turn off** in the same section. Docbank
+restarts as it does for **Turn on**. Searches then match names and text, and
+indexing by meaning stops. **Turn on** uses your saved provider or the current shared choice.
+See [Turn off search by meaning](document-processing.md#turn-off-search-by-meaning).
 
 To search, enter a word or phrase in the search box and press **Enter**.
 Results can match a live document name or verified extracted text. When search
@@ -1230,9 +1264,10 @@ Choose **Settings** in the sidebar, or link to a section at
 `/settings#backups`, `/settings#date-search`, `/settings#photos`,
 `/settings#search-by-meaning`, `/settings#photo-descriptions`,
 `/settings#watched-folders`, or `/settings#protected-folders`. Each change saves
-when you make it. **Photos → Maps**, **Search by meaning**, and **Watched
-folders** changes take effect after restarting Docbank; other changes take
-effect immediately.
+when you make it. **Photos → Maps** and **Watched folders** changes take effect
+after you restart Docbank. Turning on **Search by meaning** restarts Docbank for
+you, once you close any open upload or import drawer, unless an export or
+load-file import is running. Other changes take effect immediately.
 
 - **Backups.** Enter a folder and choose **Set up folder**. Docbank creates a
   backup repository there, or opens the one already there, and saves the
@@ -1268,18 +1303,21 @@ effect immediately.
   and [OCR](document-processing.md#ocr).
 - **Watched folders.** Add, edit, or remove local import folders without editing
   `[[watch]]` in `config.toml` by hand, then choose **Restart Docbank** to apply
-  the change. Removing a folder leaves its archived documents in place. A reused
+  the change. **Cancel** keeps unsaved changes for the next time you open that
+folder's form; choose **Discard** to drop them. Removing a folder leaves its
+archived documents in place. A reused
   watch name keeps adding versions to its archived documents, as
   [Watched inboxes](../configuration.md#watched-inboxes) explains. As with
   search by meaning, a host app that embeds Docbank brings its view back after
   the restart instead of opening a new window.
 
 Only a browser on Docbank's own computer can change the backup folder, change
-the photo map provider, manage watched folders, or trigger **Restart Docbank**. Such a browser can create a
-backup repository at any path the Docbank process can write. A browser signed in
-from another computer sees an error for those actions instead. If another window
-changes the schedule, photo settings, or watched folders first, the section
-reloads and shows **Changed in another window.**
+the photo map provider, or manage watched folders. It can create a backup
+repository at any path the Docbank process can write. Any signed-in browser
+can restart Docbank to apply pending changes to the map, watched folders, or
+Search by meaning. If another window changes the schedule,
+photo settings, or watched folders first, the section reloads and shows
+**Changed in another window.**
 
 ## Inspect backup snapshots
 
@@ -1332,10 +1370,13 @@ zero failures or complete processing, and a configured policy does not mean an
 extraction adapter is running.
 
 Coverage distinguishes complete, partial, failed, unprocessed, and activated
-output with no text. Retained searchable output takes precedence over a failed
-retry, and the existing worker rejects blank provider output as a failed
-attempt. Quality reads are bounded to 250,000 members, a 64 MiB census, and
-five seconds; exceeding a limit returns an error instead of a partial summary.
+output with no text. A text file that search can find by its own text counts as
+complete if the chosen profile has no result for it. If that profile failed on
+the file, or produced partial output or no text, coverage reports that result
+instead. Retained searchable output takes precedence over a failed retry, and
+the existing worker rejects blank provider output as a failed attempt. Quality
+reads are bounded to 250,000 members, a 64 MiB census, and five seconds;
+exceeding a limit returns an error instead of a partial summary.
 
 Select extensions, media types, or media families and choose **New query** to
 open a collection-scoped draft. Multiple selected values use OR. This does not
@@ -1500,7 +1541,11 @@ a future browser session.
 Photo import recovery uses a persistent HttpOnly, SameSite=Strict cookie on
 `docbank.localhost` to locate the saved selection in the same vault after a
 restart. The cookie grants no API access; each checkpoint request still needs
-the current browser session along with a matching Host and Origin. Other
+the current browser session along with a matching Host and Origin.
+
+Another cookie on `docbank.localhost` keeps the theme you pick across restarts.
+It holds only `light`, `dark`, or `system`, and every vault you open in that
+browser at a local daemon address (`*.docbank.localhost`) shares it. Other
 browser data stays with its per-run origin.
 
 The launch page carries the scoped session and its random upload-proof secret
@@ -1516,7 +1561,7 @@ credential for these operations:
 | Verify permanent audit history | Does not run general metadata/content verification or backup verification. |
 | Read background jobs and physical storage status | Can pause or resume supported lanes, set visual preview concurrency, and cancel individual storage operations. |
 | List backup snapshots and create a manual backup | Lists snapshots from the configured repository and starts manual snapshots through **Settings → Backups** (**Back up now**). |
-| Read and update Settings (`GET\|PUT /api/v1/settings`, `/settings/watches`, `/settings/restart`, `/backup/schedule`, `/photos/settings`) | Changes date-search time zone, backup schedule, and photo defaults from any signed-in session; changing the backup folder, changing the photo map provider, changing watched folders, or restarting Docbank requires a loopback browser on Docbank's own computer. |
+| Read and update Settings (`GET\|PUT /api/v1/settings`, `/settings/watches`, `/settings/restart`, `/backup/schedule`, `/photos/settings`) | Changes date-search time zone, backup schedule, and photo defaults from any signed-in session; changing the backup folder, changing the photo map provider, or changing watched folders requires a loopback browser on Docbank's own computer. Any signed-in session can restart Docbank to apply pending changes. |
 | Submit empty-search receipts (`POST /api/v1/miss-log`) | Records submitted empty searches (capped at 64 KiB) when `[miss_log]` is enabled. Listing, labeling, deleting, and purging receipts stay master-key only. |
 | Browse, search, preview, verify, download, and upload in hosted vaults | Requires a local `docbank web` session on loopback; API-key browser sign-in sessions are refused with `hosted_browser_disabled`. |
 | List trash | Returns a bounded list of restorable roots. |

@@ -12,7 +12,8 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func photoHiddenCookie(host string) string {
@@ -36,11 +37,11 @@ func (in *photoHiddenInput) Resolve(ctx huma.Context) []error {
 
 type photoHiddenOutput struct {
 	SetCookie string `header:"Set-Cookie"`
-	Body      store.PhotoHiddenState
+	Body      photostore.PhotoHiddenState
 }
 
 func hiddenCookie(host, token string, expires time.Time) string {
-	cookie := &http.Cookie{Name: photoHiddenCookie(host), Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: max(1, int(math.Ceil(expires.Sub(store.Now()).Seconds()))), Expires: expires} //nolint:gosec // The daemon serves loopback HTTP, which cannot deliver Secure cookies.
+	cookie := &http.Cookie{Name: photoHiddenCookie(host), Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: max(1, int(math.Ceil(expires.Sub(corestore.Now()).Seconds()))), Expires: expires} //nolint:gosec // The daemon serves loopback HTTP, which cannot deliver Secure cookies.
 	if token == "" {
 		cookie.MaxAge = -1
 	}
@@ -51,8 +52,8 @@ func hiddenError(err error) error {
 	if _, ok := errors.AsType[*Error](err); ok {
 		return err
 	}
-	if lockout, ok := errors.AsType[*store.HiddenLockoutError](err); ok {
-		return fmt.Errorf("hidden photos access: %w", huma.ErrorWithHeaders(NewError(http.StatusTooManyRequests, "hidden_lockout", lockout.Error()), http.Header{"Retry-After": {strconv.Itoa(max(1, int(lockout.Until.Sub(store.Now()).Seconds())))}}))
+	if lockout, ok := errors.AsType[*photostore.HiddenLockoutError](err); ok {
+		return fmt.Errorf("hidden photos access: %w", huma.ErrorWithHeaders(NewError(http.StatusTooManyRequests, "hidden_lockout", lockout.Error()), http.Header{"Retry-After": {strconv.Itoa(max(1, int(lockout.Until.Sub(corestore.Now()).Seconds())))}}))
 	}
 	return FromStoreError(err)
 }
@@ -60,7 +61,7 @@ func hiddenError(err error) error {
 func photoHiddenMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if cookie, err := r.Cookie(photoHiddenCookie(r.Host)); err == nil {
-			r = r.WithContext(store.WithPhotoHiddenToken(r.Context(), cookie.Value))
+			r = r.WithContext(photostore.WithPhotoHiddenToken(r.Context(), cookie.Value))
 		}
 		if r.URL.Path == "/api/v1/people" || r.URL.Path == "/api/v1/people/face-candidates" || strings.HasPrefix(r.URL.Path, "/api/v1/photos/") {
 			setHiddenReadCacheHeaders(w)
@@ -109,7 +110,7 @@ func registerPhotoHiddenRoutes(api huma.API, d Deps, g *gate) {
 			if err != nil {
 				return nil, hiddenError(err)
 			}
-			state, err := d.Store.PhotoHiddenState(store.WithPhotoHiddenToken(ctx, token))
+			state, err := d.Store.PhotoHiddenState(photostore.WithPhotoHiddenToken(ctx, token))
 			if err != nil {
 				return nil, hiddenError(err)
 			}
@@ -129,7 +130,7 @@ func registerPhotoHiddenRoutes(api huma.API, d Deps, g *gate) {
 			if err != nil {
 				return nil, err
 			}
-			var asset store.PhotoAsset
+			var asset photostore.PhotoAsset
 			err = g.mutate(ctx, func() error {
 				var err error
 				asset, err = d.Store.SetPhotoAssetHidden(ctx, in.AssetID, revision, action == "hide")

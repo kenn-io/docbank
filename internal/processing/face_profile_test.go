@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/config"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestFaceProfileRequiresDedicatedSetup(t *testing.T) {
@@ -20,7 +20,7 @@ func TestFaceProfileRequiresDedicatedSetup(t *testing.T) {
 	require.ErrorIs(t, err, ErrProfileNotConfigured)
 	_, err = x.service.GrantConsent(t.Context(), ConsentGrantRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
 	require.ErrorIs(t, err, ErrProfileNotConfigured)
-	_, err = x.service.Search(t.Context(), SearchRequest{Profile: config.LocalFacesProfile, Query: "Ada", Mode: "lexical", Limit: 24, AllLive: &store.SearchOptions{}})
+	_, err = x.service.Search(t.Context(), SearchRequest{Profile: config.LocalFacesProfile, Query: "Ada", Mode: "lexical", Limit: 24, AllLive: &querystore.SearchOptions{}})
 	require.ErrorIs(t, err, ErrProfileNotConfigured)
 	fence := SourceFence{VaultUID: x.f.catalog.VaultID(), ContentVersionIDs: []string{x.f.node.CurrentVersionID}}
 	_, err = x.service.Coverage(t.Context(), config.LocalFacesProfile, fence)

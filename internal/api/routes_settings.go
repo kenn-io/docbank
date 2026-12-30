@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -65,6 +66,12 @@ func loadSavedForRestart(root string) (config.Config, error) {
 	return saved, nil
 }
 
+type settingsRestartOutput struct {
+	Body struct {
+		OpenWindow bool `json:"open_window"`
+	}
+}
+
 func registerSettingsRoutes(api huma.API, d Deps) {
 	registerSettingsWatches(api, d)
 	huma.Register(api, huma.Operation{OperationID: "restartForSettings", Method: http.MethodPost, Path: "/api/v1/settings/restart", Summary: "Restart Docbank after changing search by meaning, watched folders, or the photo map", DefaultStatus: http.StatusAccepted}, func(ctx context.Context, in *struct {
@@ -72,12 +79,11 @@ func registerSettingsRoutes(api huma.API, d Deps) {
 			// OpenWindow false restarts without opening a browser window, for a
 			// host app that embeds Docbank and brings its own view back.
 			OpenWindow *bool `json:"open_window,omitzero"`
+			WhenIdle   bool  `json:"when_idle,omitzero" doc:"Return 409 work_running instead of restarting while an export or load-file import is queued or running"`
 		} `required:"false"`
 	},
-	) (*struct{}, error) {
-		if err := requireLoopbackPeer(ctx, "Run docbank daemon restart on the computer running Docbank, then sign in again."); err != nil {
-			return nil, err
-		}
+	) (*settingsRestartOutput, error) {
+		local := isLoopbackContext(ctx)
 		saved, err := loadSavedForRestart(d.VaultRoot)
 		if err != nil {
 			return nil, err
@@ -98,12 +104,23 @@ func registerSettingsRoutes(api huma.API, d Deps) {
 		if d.RestartForSettings == nil {
 			return nil, processingUnavailable()
 		}
-		openWindow := in.Body == nil || in.Body.OpenWindow == nil || *in.Body.OpenWindow
+		if in.Body != nil && in.Body.WhenIdle {
+			running, err := d.Store.UnfinishedPackageWork(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("checking for running imports and exports: %w", err)
+			}
+			if running {
+				return nil, NewError(http.StatusConflict, "work_running", "An import or export is running, and restarting now would cancel it. Restart Docbank when it finishes.")
+			}
+		}
+		openWindow := local && (in.Body == nil || in.Body.OpenWindow == nil || *in.Body.OpenWindow)
 		_, err = d.RestartForSettings(ctx, openWindow)
 		if err != nil {
 			return nil, NewError(http.StatusBadGateway, "restart_launch_failed", err.Error())
 		}
-		return &struct{}{}, nil
+		out := &settingsRestartOutput{}
+		out.Body.OpenWindow = openWindow
+		return out, nil
 	})
 	type output struct{ Body windowSettings }
 	read := func() *output {
@@ -151,20 +168,8 @@ func registerSettingsRoutes(api huma.API, d Deps) {
 			if err != nil {
 				return nil, huma.Error422UnprocessableEntity(err.Error())
 			}
-			canonicalFolder, err := canonicalServerPath(folder)
-			if err != nil {
+			if err := d.requireBackupFolderOutsideVault(folder); err != nil {
 				return nil, err
-			}
-			vault, err := canonicalServerPath(d.VaultRoot)
-			if err != nil {
-				return nil, err
-			}
-			overlaps, err := pathsOverlap(canonicalFolder, vault)
-			if err != nil {
-				return nil, err
-			}
-			if overlaps {
-				return nil, huma.Error422UnprocessableEntity("Backup folder must be outside the vault")
 			}
 			in.Body.BackupFolder = &folder
 		}
@@ -196,6 +201,30 @@ func registerSettingsRoutes(api huma.API, d Deps) {
 		}
 		return read(), nil
 	})
+}
+
+// requireBackupFolderOutsideVault refuses a new backup folder that could be lost
+// together with the documents it backs up.
+func (d Deps) requireBackupFolderOutsideVault(folder string) error {
+	overlaps, err := backupapp.RepositoryOverlapsVault(folder, d.VaultRoot, d.Cfg.StoreBindings)
+	if err != nil {
+		return NewError(http.StatusUnprocessableEntity, "backup_repository",
+			fmt.Sprintf("checking backup folder: %v", err))
+	}
+	if overlaps {
+		return NewError(http.StatusUnprocessableEntity, "validation", "Backup folder must be outside the vault")
+	}
+	return nil
+}
+
+// backupFolderWarning describes an existing backup folder that is not separate
+// from the vault. It never stops a capture: a failed check warns about nothing.
+func (d Deps) backupFolderWarning(folder string) string {
+	overlaps, err := backupapp.RepositoryOverlapsVault(folder, d.VaultRoot, d.Cfg.StoreBindings)
+	if err != nil || !overlaps {
+		return ""
+	}
+	return "backup folder is not separate from the vault, so one loss can take both your documents and this backup; set up a new backup folder outside the vault"
 }
 
 func (d Deps) prepareBackupFolder(ctx context.Context, folder string) error {

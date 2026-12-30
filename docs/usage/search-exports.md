@@ -46,8 +46,10 @@ original files or complete retained text instead, use
 6. Once counts are ready, download `search-export.csv` or `search-export.zip`.
 
 If you close an unfinished report form before running it, reopening it from the
-same search restores the terms you typed with fresh dates. The draft clears once
-the report runs or you choose **Cancel**.
+same search restores the terms, processing profile, and timezones you typed with
+fresh dates. The draft clears once the report runs or you choose **Discard**.
+Closing the drawer while you are entering reasons in **Review dates** asks first,
+because those choices are not kept.
 
 The vault automatically keeps the latest 100 requests and their compact
 outcomes (including each report's date range) under **Recent reports**. You can
@@ -311,7 +313,13 @@ For a completed production import, each load file record counts once. A match
 in the native file, supplied text, or a page image counts for that record.
 Docbank evaluates the whole expression against each file. For example,
 `alpha NOT beta` matches if one file contains alpha without beta, even if
-another contains beta. A file edited after import counts separately.
+another contains beta. Without a named profile, a file's own texts count
+together, such as a PDF's typed text and its OCR text. The sender's supplied
+text is tested on its own: `alpha AND beta` doesn't match when alpha is only in
+the file's own text and beta only in the supplied text. File names, tags, and
+other file details count with both. Advanced search combines all of a file's
+texts, so it can list different files. A file edited after import counts
+separately.
 With **Selected documents**, each file you pick counts separately.
 Each import counts separately: if you import the same production twice, each of
 its records counts twice.
@@ -382,6 +390,17 @@ instead of automatically treating them as creation dates, and it never silently 
 or unusable dates into precise ones.
 Date review lists each record once, with the dates from all its files. Selected
 documents are reviewed file by file.
+
+A calendar file is dated by the start of one event: the first one with a known
+time zone, or else the first with a date and no time. A time without a zone
+needs the report's source timezone. The other events stay available in date
+review.
+
+In document text, Docbank reads dates such as `2024-03-03`, `March 3, 2024`,
+`3 March 2024`, and `3rd Mar. 2024`. A numeric date such as `3/4/2024` needs
+review unless you set `numeric_date_order`. If a document would have more than
+256 dates, such as a long bank statement, unlabeled dates that start with the
+day, or have `3rd` or `Mar.`, are left out.
 
 Reports ignore file modification dates. When an import or recorded date puts
 matching documents outside a term's date range, the CLI and web app show a

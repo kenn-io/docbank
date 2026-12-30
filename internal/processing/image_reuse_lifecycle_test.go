@@ -5,10 +5,13 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/kenn-io/kennembed/embedserver"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/kennembed/embedserver"
 	"go.kenn.io/kit/embedclient"
 
 	"github.com/stretchr/testify/require"
@@ -48,7 +51,7 @@ func TestImageEmbeddingReuseLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	_, err = EnsureVisualPreview(t.Context(), f.catalog, f.blobs, second.CurrentVersionID, f.recipe)
 	require.NoError(t, err)
-	for _, node := range []store.Node{f.node, second} {
+	for _, node := range []corestore.Node{f.node, second} {
 		selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "images"}
 		plan, err := service.Plan(t.Context(), selector)
 		require.NoError(t, err)
@@ -71,14 +74,14 @@ func TestImageEmbeddingReuseLifecycle(t *testing.T) {
 	service = newService()
 	t.Cleanup(service.Stop)
 	for _, authorization := range service.profileConsentRequests(service.profiles["images"]) {
-		_, err = f.catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{Principal: service.principal, Scope: service.scope, ProfileFingerprint: service.profiles["images"].record.Fingerprint, DisclosureFingerprint: authorization.DisclosureFingerprint, InputClasses: authorization.InputClasses, RetainedArtifactClasses: authorization.RetainedArtifactClasses})
+		_, err = f.catalog.GrantConsent(t.Context(), processingstore.ProcessingConsentGrantRequest{Principal: service.principal, Scope: service.scope, ProfileFingerprint: service.profiles["images"].record.Fingerprint, DisclosureFingerprint: authorization.DisclosureFingerprint, InputClasses: authorization.InputClasses, RetainedArtifactClasses: authorization.RetainedArtifactClasses})
 		require.NoError(t, err)
 	}
 	secondAsset, err := f.catalog.PhotoAssetForNode(t.Context(), second.ID)
 	require.NoError(t, err)
 	search := func(asset string) {
 		t.Helper()
-		result, err := service.SearchPhotos(t.Context(), store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "screenshot", Filters: query.Filters{AssetIDs: []string{asset}}, Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
+		result, err := service.SearchPhotos(t.Context(), photostore.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "screenshot", Filters: query.Filters{AssetIDs: []string{asset}}, Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
 		require.NoError(t, err)
 		require.Equal(t, "semantic", result.ActualMode, "fallback: %s", result.FallbackReason)
 		require.Len(t, result.Members, 1)

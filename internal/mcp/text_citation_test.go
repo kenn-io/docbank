@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -45,7 +46,7 @@ func newCitationMCPFixture(t *testing.T) (*Server, document.TextCitation) {
 	version, err := catalog.ContentVersionByID(t.Context(), node.CurrentVersionID)
 	require.NoError(t, err)
 	_, err = processing.EnsureEmailTarget(t.Context(), catalog, blobs, filepath.Join(root, "spool"),
-		store.EmailTarget{Version: version})
+		peoplestore.EmailTarget{Version: version})
 	require.NoError(t, err)
 	profile, err := processing.EmailBodyProfileFingerprint()
 	require.NoError(t, err)

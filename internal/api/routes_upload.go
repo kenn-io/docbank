@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"reflect"
 	"strconv"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/kit/packstore"
@@ -17,6 +18,7 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 const uploadMultipartOverhead = int64(1 << 20)
@@ -51,7 +53,7 @@ func registerUploadOpenAPI(api huma.API) {
 			{Name: "parent_id", In: openAPIQueryLocation,
 				Description: "Stable destination directory node ID", Schema: &huma.Schema{Type: "integer", Format: "int64"}},
 			{Name: "name", In: openAPIQueryLocation, Required: true,
-				Description: "Virtual filename; must equal the multipart filename", Schema: &huma.Schema{Type: openAPIStringType, MinLength: new(1)}},
+				Description: "Virtual filename; must equal the multipart filename, where CR and LF are written %0D and %0A", Schema: &huma.Schema{Type: openAPIStringType, MinLength: new(1)}},
 			{Name: "X-Docbank-URL-Fetch", In: "header", Description: "JSON URL fetch evidence", Schema: &huma.Schema{Type: openAPIStringType}},
 			{Name: BlobHashHeader, In: "header", Required: true,
 				Description: "Expected lowercase hexadecimal SHA-256 of the file payload",
@@ -136,6 +138,8 @@ func handleUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate) {
 	})
 }
 
+var multipartLineBreaks = strings.NewReplacer("\r", "%0D", "\n", "%0A")
+
 // uploadPayload describes one multipart file. prepare verifies and stores its
 // bytes without authority; commit grants authority once the envelope is known
 // to contain exactly that file.
@@ -170,8 +174,11 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate, payl
 			"first multipart part must be a file field named \"file\""))
 		return false
 	}
-	partName, normalizeErr := store.NormalizeName(part.FileName())
-	if normalizeErr != nil || partName != payload.name {
+	partName, normalizeErr := vaultrecord.NormalizeName(part.FileName())
+	// A multipart header can't hold CR or LF, so clients write %0D and %0A.
+	// Compare in that direction only: a name may really contain "%0D", and the
+	// stored name is always the requested one.
+	if normalizeErr != nil || (partName != payload.name && partName != multipartLineBreaks.Replace(payload.name)) {
 		rejectUpload(w, NewError(http.StatusUnprocessableEntity, "validation",
 			fmt.Sprintf("multipart filename %q must equal requested name %q", part.FileName(), payload.name)))
 		return false
@@ -287,7 +294,7 @@ func parseUploadIdentity(r *http.Request) (int64, string, string, int64, *Error)
 		return 0, "", "", 0, NewError(http.StatusUnprocessableEntity, "validation",
 			"parent_id must be a positive node ID")
 	}
-	name, err := store.NormalizeName(r.URL.Query().Get("name"))
+	name, err := vaultrecord.NormalizeName(r.URL.Query().Get("name"))
 	if err != nil {
 		return 0, "", "", 0, NewError(http.StatusUnprocessableEntity, "invalid_name", err.Error())
 	}

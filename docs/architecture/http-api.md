@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-22
+last_edited: 2026-12-24
 title: HTTP API
 description: The agent-first HTTP API, with filesystem-shaped endpoints, revision preconditions, and the daemon's error contract.
 ---
@@ -136,7 +136,7 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `GET /nodes/{id}` | stat by id (live or trashed) | Implemented |
 | `GET /path?path=/a/b` | stat by virtual path | Implemented |
 | `GET /formats/capabilities?family=&format=&extension=` | read the running binary's per-format capability snapshot | Implemented |
-| `GET /nodes/{id}/children` | list a directory, paginated (`limit`/`offset`) | Implemented |
+| `GET /nodes/{id}/children` | list a directory, sorted (`sort`/`direction`) and paginated (`limit`/`offset`) | Implemented |
 | `GET /nodes/{id}/content` | stream document bytes with catalog identity and a computed digest trailer | Implemented |
 | `PUT /nodes/{id}/content` | replace raw content under revision, size, and digest preconditions (see [addendum](#addendum-put-nodesidcontent)) | Implemented |
 | `POST /nodes/{id}/revert` | create a new head from a prior version of the same file | Implemented |
@@ -170,6 +170,7 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `POST /people/by-id/{person_id}/merge` · `POST /people/by-id/{person_id}/split` | merge or split person authority under revision and operation fences | Implemented |
 | `POST /versions/{version_id}/download-ticket` | issue a two-minute single-use original download capability for an exact vault, live file node, retained version, hash and size | Implemented |
 | `GET /versions/{version_id}` · `GET /versions/{version_id}/content` | inspect or stream one immutable version by stable UUID | Implemented |
+| `PUT /versions/{version_id}/text` | supply or replace [searchable PDF or image text](../usage/document-processing.md#supply-text-for-a-scan-or-photo) with JSON `{provider, text}` (4 MiB body limit); returns `version_id` and `attachment_id`, 404 for an unknown version, or 422 for invalid input | Implemented |
 | `GET /versions/{version_id}/zip-entries` | page through the ZIP directory for a retained version | Implemented |
 | `GET /versions/{version_id}/zip-entries/content?path=…` | stream and verify one ZIP entry | Implemented |
 | `GET /versions/{version_id}/dates` · `GET /versions/{version_id}/people` | read version dates or people with safe or full disclosure | Implemented |
@@ -195,7 +196,8 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `GET /search/highlights` | return bounded literal highlight terms for a plain-words query using the live search analyzer | Implemented |
 | `GET\|POST\|DELETE /miss-log` · `PUT /miss-log/{id}/label` · `DELETE /miss-log/{id}` | record, list (`Cache-Control: no-store`), label, delete, or purge private empty-search receipts; browser sessions can only `POST /miss-log` (capped at 64 KiB) | Implemented |
 | `GET /processing/profiles` · `POST /processing/plans` | list executable profiles / preview one source version and its provider disclosures | Implemented |
-| `GET /processing/local/status` · `POST /processing/local/lanes` | read search-by-meaning status (`on`, `off`, `awaiting_restart`, `starting`, `failed`, `unreadable`, plus `provider`, `server`, `reason`, `restart_required`, and optional `photo_setup`: `models_starting`, `models_downloading`, or `provider_unavailable`) / report which text and media embedding lanes local setup would move or keep without changing the vault | Implemented |
+| `POST /processing/local/enabled` | turn search by meaning on or off with `{"enabled": true}` or `{"enabled": false}`, keeping the index and any saved provider without granting consent; returns `restart_required: true`, and the change applies at the next restart | Implemented |
+| `GET /processing/local/status` · `POST /processing/local/lanes` | read search-by-meaning status (`on`, `off`, `awaiting_restart`, `starting`, `failed`, `unreadable`, plus `provider`, `server`, `reason` (`consent_withdrawn` or `turned_off`), `restart_required`, and optional `photo_setup`: `models_starting`, `models_downloading`, or `provider_unavailable`) / report which text and media embedding lanes local setup would move or keep without changing the vault | Implemented |
 | `POST /processing/image-reader/plans` · `POST /processing/image-reader/setup` | preview or grant consent for an app-managed image reader for photo descriptions | Implemented |
 | `POST /processing/image-reader/pdf/plans` · `POST /processing/image-reader/pdf/setup` | preview or grant separate vault-wide consent to read scanned PDF pages (first 20 pages) with the active image reader | Implemented |
 | `POST /processing/jobs` · `GET /processing/jobs/{id}` | run a reviewed plan with streamed job identity / read aggregate status | Implemented |
@@ -228,7 +230,7 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `GET /storage` · `POST /storage/pack` · `POST /storage/repack` | inspect usage / pack loose blobs / compact sparse packs | Implemented |
 | `GET /jobs` | inspect daemon-owned background tasks and terminal failures; a `running` job with `busy: false` is waiting for work or its next run (`checking: true` while a watcher waits to open and scan its folder), and clients show it as idle or checking | Implemented |
 | `GET /watches` | inspect effective watched-inbox configuration and runner state | Implemented |
-| `GET\|PUT /settings` · `POST /settings/restart` · `GET\|POST\|PUT\|DELETE /settings/watches` | read or update machine-local settings (backup folder, date-search time zone, photo map provider), restart Docbank after settings changes (an optional `{"open_window": false}` body restarts without opening a browser window; a missing body or field opens one), or manage saved watched folders (backup folder, map provider, watched folders, and restart are loopback-only). `map_provider` is `off`, `geoapify`, `usgs`, or `custom` for a hand-written `[web.map_tiles]`; `PUT` accepts `off`, `geoapify` with `map_key`, or `usgs`. The key and tile address are never returned, and `map_restart_required` reports a saved map that differs from the running one | Implemented |
+| `GET\|PUT /settings` · `POST /settings/restart` · `GET\|POST\|PUT\|DELETE /settings/watches` | read or update machine-local settings (backup folder, date-search time zone, photo map provider), restart Docbank after settings changes (returns `202` with `open_window`, which says whether a browser window will open; `{"open_window": false}` in the request prevents one, and a client on another computer never gets one; with `{"when_idle": true}`, a queued or running export or load-file import returns `409` `work_running` instead), or manage saved watched folders (backup folder, map provider, and watched folders are loopback-only; any authenticated client can restart to apply pending map, folder, or search by meaning changes). `map_provider` is `off`, `geoapify`, `usgs`, or `custom` for a hand-written `[web.map_tiles]`; `PUT` accepts `off`, `geoapify` with `map_key`, or `usgs`. The key and tile address are never returned, and `map_restart_required` reports a saved map that differs from the running one | Implemented |
 | `GET /providers` · `GET /providers/{name}/vaults` · `POST /providers/{name}/vaults/{vault_id}/cancel-upload` | list configured hosted vault providers, discover vaults on demand, or cancel a pending upload-widening approval | Implemented |
 | `GET\|PUT /backup/schedule` | inspect or override the scheduled interval and retention | Implemented |
 | `POST /backup/init` · `POST /backup/claim` · `POST /backup/snapshots` · `POST /backup/snapshots/stream` · `GET /backup/snapshots` | initialize or claim a repository / create with JSON or streamed progress / list snapshots | Implemented |
@@ -327,6 +329,8 @@ the request must come from a loopback peer; other clients get `403`
 check with `401` or `403`, setup returns `422` (`embedding_access_refused`). The
 server may require a different key, or may not allow requests from the daemon
 host. An unavailable server returns `503` (`embedding_runtime_unavailable`).
+Setup returns the same code, with the cause, when the built-in model can't be
+downloaded or started.
 
 `GET /processing/profiles` returns an array of executable profiles with `name`,
 `fingerprint`, `rendition`, and `embedding_bindings`. An empty array means no
@@ -358,7 +362,23 @@ before answering. If inspection refuses the source,
 `rendition_ineligible_reason` names the reason, such as
 `unbounded_media_family`, `semantic_units_exceeded`, or
 `unsupported_media_type`, and starting the plan fails with
-`rendition_source_ineligible`. Locked PDFs are the exception: the built-in PDF text extractor, Docling, and Mistral start a job that ends `failed` with `failure_code=pdf_password_required` when no configured password opens the PDF. A start request may include `pdf_password` for that run; an incorrect password returns 422 `pdf_password_incorrect` before consent or a job is created. With a conversion worker profile, a job ends `failed` with `failure_code=provider_task_failed` when the worker accepted the file and then reported a retryable failure. The worker keeps the input, and starting the plan again resubmits it under the same request key; see [Recover a failed conversion](../usage/conversion-worker.md#recover-a-failed-conversion).
+`rendition_source_ineligible`.
+
+For `office_external_reference`, a client can ask the user to approve
+processing a DOCX, PPTX, XLSX, ODT, ODS, or ODP file whose converter may contact
+external sites or read linked files. Send `allow_office_external_references: true` in the start
+request only for that run. A background worker verifies the approved
+inspection against the queued job's checksum. Later runs still require their
+own approval. Provider consent alone leaves this check in place.
+
+If Docbank can't tell whether the provider accepted an earlier upload and has
+no saved provider task, set `retry_unknown_outcome` to `true` only when a person
+asks to upload again. The provider may process the file twice. This field
+doesn't grant consent, and `consent` alone never retries the upload.
+Without `retry_unknown_outcome`, or if a provider task was saved, the start
+fails with `rendition_operator_required`.
+
+For locked PDFs, the built-in PDF text extractor, Docling, and Mistral start a job that ends `failed` with `failure_code=pdf_password_required` when no configured password opens the PDF. A start request may include `pdf_password` for that run; an incorrect password returns 422 `pdf_password_incorrect` before consent or a job is created. With a conversion worker profile, a job ends `failed` with `failure_code=provider_task_failed` when the worker accepted the file and then reported a retryable failure. The worker keeps the input, and starting the plan again resubmits it under the same request key; see [Recover a failed conversion](../usage/conversion-worker.md#recover-a-failed-conversion).
 If the daemon refuses the configured password file, planning or starting
 returns 409 `rendition_operator_required` with the fixed detail
 `PDF passwords file can't be read; check media.pdf_passwords_file`, omitting
@@ -933,9 +953,15 @@ one-based PDF page numbers that have no text layer. Each response inspects at
 most 16 candidate builds and returns at most 8,192 page numbers; if
 `page_coverage` is `partial`, narrow the source fence to inspect more pages.
 `page_coverage_unavailable` reports evidence the daemon could not read. Text
-rendition receipts also expose `pages_without_text` for the source PDF
-independently of the selected profile, or `page_coverage: "unavailable"` when
-the daemon could not read its evidence.
+rendition receipts list PDF pages without a text layer in `pages_without_text`
+regardless of the selected profile, or report `page_coverage: "unavailable"`
+when the daemon could not read the evidence. The daemon returns the scan
+alone if it covers every typed page. Otherwise, it returns the text layer
+and includes `scanned` only if the scan adds pages. This second reading has
+its own `profile_fingerprint`, `attachment_id`, `build_id`, and `artifact`.
+When both readings are present, each `artifact.pages` lists the one-based
+page numbers of its Markdown sections in order. Keep all typed sections,
+add scanned sections only for pages without typed text, and sort by page.
 
 `POST /search` takes a JSON body and is separate from ordinary lexical
 `GET /search`:
@@ -1121,7 +1147,7 @@ envelope. Common processing codes include:
 | 422 | `processing_profile_unavailable`, `foreign_vault`, `version_node_mismatch` | Profile or source identity does not match |
 | 422 | `invalid_processing_consent_expiry`, `search_query_required`, `validation` | Invalid expiry, blank query, or request schema violation |
 | 422 | `semantic_unavailable` | The profile has no query-capable binding for semantic search, or no embeddings for hybrid search |
-| 422 | `rendition_failed` | Required rendition work failed. The terminal status keeps a more specific `failure_code`, such as `pdf_password_required` or `provider_task_failed` |
+| 422 | `rendition_failed` | Required rendition work failed. The terminal status keeps a more specific `failure_code`, such as `pdf_password_required`, `provider_task_failed`, `provider_authentication`, `unsupported_input`, `provider_rejected`, or `document_chars_exceeded`, which comes with `failure_characters` and `failure_character_limit` (a refused restart of that file carries both in the 422 body). Starting the plan again sends a failed conversion once more, except for `document_chars_exceeded`: that file is sent again only after `max_document_chars` is raised (audio and video must also fit `max_transcript_chars`) and Docbank restarted. Raising `max_transcript_chars` also [changes two fingerprints](../configuration.md#supplied-audio-transcription) |
 | 422 | `pdf_password_incorrect` | The supplied password does not open the PDF; no job or consent is created |
 | 422 | `rendition_source_ineligible` | Local inspection refuses to send this source to the rendition provider; the plan's `rendition_ineligible_reason` says why. A locked PDF that no configured password opens instead creates a job that ends `failed` with `failure_code=pdf_password_required` |
 | 404 | `not_found` | Requested node, version, binding, job, or active rendition is absent |
@@ -1513,6 +1539,8 @@ The running daemon leaves `POST /api/daemon/shutdown` out of the OpenAPI
 document it serves, though the committed `internal/api/openapi.yaml` includes
 it (operation `shutdownDaemon`). It backs `docbank daemon stop` and is not
 auth-exempt: it requires both the API key and its own shutdown token.
+With `?restart=true`, a daemon that advertises in-place restart in its runtime
+record reopens the vault after shutdown. Without it, the daemon exits.
 `POST /api/daemon/web-session` exchanges that master authority for a random
 daemon-lifetime browser token, an independent upload-proof secret, and the
 fresh loopback origin dedicated to that daemon lifetime.
@@ -1565,9 +1593,12 @@ recoverable-trash, folder-upload directory creation (`POST /api/v1/nodes`,
 directories only), storage, job, configured-backup, verified-download,
 map-tile, and usage-event workflows. They are not general API credentials.
 Browser file bytes travel over the hidden `/api/daemon/web-upload` WebSocket
-instead: the page verifies a challenge proof over the upload secret before
-sending bytes, binds the socket to one session, and verifies a fresh proof when
-replacing it. On an unconfirmed file retry, the daemon checks for an existing
+instead. A browser session can have several sockets. Each socket belongs to
+one session, and the page verifies a fresh challenge proof over the upload
+secret on each connection before sending bytes, including on reconnect.
+While a backup blocks an upload, the daemon sends `waiting` with the request ID
+every 20 seconds to renew the browser’s 60-second response deadline.
+On an unconfirmed file retry, the daemon checks for an existing
 matching upload before receiving bytes. During stored-content verification,
 `verification_progress` messages carry the request ID and the increasing
 `verified_size` read from storage, and each message renews the browser's
@@ -1630,7 +1661,10 @@ content.
 `GET /nodes/{id}/children` binds the live directory projection (including its
 current canonical path) and the requested child page to one read transaction,
 so refresh clients never mix an earlier directory name with a later child
-listing.
+listing. `sort` (`name`, `type`, `size`, or `modified_at`) and `direction`
+(`asc` or `desc`) order the whole directory before `limit` and `offset` apply.
+Directories come before files, and ties order by name, then ID. The default is
+names A to Z.
 
 IDs are canonical everywhere: every response carries them, and mutating
 endpoints address nodes by ID so a rename cannot strand a concurrent client's
@@ -1958,7 +1992,7 @@ people and 40,000 photos, and 50,000 people, 10,000 mail contacts, and
 The assertion index occupies 201.8 MiB on the mail-heavy fixture, and an
 existing vault builds it once on its first open after upgrade. To measure the
 standard cases, run
-`CGO_ENABLED=1 go test -tags fts5 ./internal/store -run '^$' -bench 'BenchmarkPeopleRecentAtVaultScale/(3000|50000)' -benchtime=3x -count=1`.
+`CGO_ENABLED=1 go test -tags fts5 ./internal/peoplestore -run '^$' -bench 'BenchmarkPeopleRecentAtVaultScale/(3000|50000)' -benchtime=3x -count=1`.
 
 Browser rename and merge apply the same visibility rule to the canonical person
 inside the write transaction. A person the browser cannot list, such as a
@@ -2111,11 +2145,11 @@ children; processing metadata does not turn its source into an email child.
 `GET /api/v1/photos/nodes/{node_id}/asset` return at most 256 members, the
 resolved display pointer, its source (`asset`, `vault`, `default`, or `none`),
 and the asset ETag. The default display order is RAW, image, then video. The
-vault `image` preference puts image before RAW. If Docbank can't
+vault `image` preference puts image before RAW. Trashed members are skipped
+while the asset has a live RAW or image, previewable or not. If Docbank can't
 preview the RAW or image that order picks, such as a CR3, ORF, RW2, HEIC, or
 TIFF, the asset displays its first previewable RAW or image in the same order,
-when it has one. That fallback skips trashed members while the asset has a live
-RAW or image. An asset override wins over all of these. A sidecar must point
+when it has one. An asset override wins over all of these. A sidecar must point
 to a same-asset RAW or image member and is never displayable.
 
 Create and promote act on live file nodes, while attach, detach, exclude,

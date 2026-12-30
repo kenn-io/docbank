@@ -1,4 +1,4 @@
-package processing
+package processing_test
 
 import (
 	"context"
@@ -12,8 +12,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/retrieval"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
 
@@ -28,7 +30,7 @@ func TestConsumerSourceFence(t *testing.T) {
 	consumer := func(attachment []byte) externalConsumer {
 		mirror := append([]byte(nil), attachment...)
 		require.Equal(t, attachment, mirror)
-		return externalConsumer{document: allowed, fence: store.SearchOptions{
+		return externalConsumer{document: allowed, fence: querystore.SearchOptions{
 			ContentVersionIDs: []string{allowed.ContentVersionID},
 		}}
 	}([]byte("synthetic external-consumer attachment bytes"))
@@ -69,7 +71,7 @@ type externalConsumer struct {
 	// This is the complete durable external-consumer identity: no mirrored bytes,
 	// paths, excerpts, or provider evidence are retained across the boundary.
 	document retrieval.DocumentIdentity
-	fence    store.SearchOptions
+	fence    querystore.SearchOptions
 }
 
 func (consumer externalConsumer) present(report retrieval.Report, live map[string]bool) []retrieval.Result {
@@ -91,7 +93,7 @@ type consumerSource struct {
 	live      map[string]bool
 
 	descriptor        document.EmbeddingDescriptor
-	authority         store.SemanticSearchAuthority
+	authority         querystore.SemanticSearchAuthority
 	index             *consumerIndex
 	observed          []retrieval.DocumentIdentity
 	lexicalCandidates []retrieval.DocumentIdentity
@@ -122,10 +124,10 @@ func newConsumerSource(t *testing.T, consumer externalConsumer, revoked retrieva
 	return &consumerSource{consumer: consumer, revoked: revoked, documents: documents,
 		live:       map[string]bool{consumer.document.ContentVersionID: true, revoked.ContentVersionID: true},
 		descriptor: descriptor, index: generation,
-		authority: store.SemanticSearchAuthority{VectorSpace: store.EmbeddingVectorSpaceRecord{
+		authority: querystore.SemanticSearchAuthority{VectorSpace: processingstore.EmbeddingVectorSpaceRecord{
 			ID: generation.VectorSpaceID(), Descriptor: descriptor},
-			Lease: store.VectorIndexReaderLease{ID: "synthetic-lease", FencingToken: 1,
-				Generation: store.VectorIndexGenerationRecord{ID: generation.GenerationID(),
+			Lease: processingstore.VectorIndexReaderLease{ID: "synthetic-lease", FencingToken: 1,
+				Generation: processingstore.VectorIndexGenerationRecord{ID: generation.GenerationID(),
 					VectorSpaceID:          generation.VectorSpaceID(),
 					SourceManifestChecksum: strings.Repeat("c", 64),
 					RowCount:               generation.RowCount()}},
@@ -134,7 +136,7 @@ func newConsumerSource(t *testing.T, consumer externalConsumer, revoked retrieva
 }
 
 // LeasedSemanticIndex serves the in-memory corpus as the leased generation.
-func (source *consumerSource) LeasedSemanticIndex(store.SemanticSearchAuthority) retrieval.SemanticIndex {
+func (source *consumerSource) LeasedSemanticIndex(querystore.SemanticSearchAuthority) retrieval.SemanticIndex {
 	return source.index
 }
 
@@ -143,18 +145,18 @@ func (source *consumerSource) revoke(versionID string) { source.live[versionID] 
 func (source *consumerSource) VaultID() string { return source.consumer.document.VaultID }
 
 func (source *consumerSource) SearchExplainedLexicalCandidates(_ context.Context, _ string, _ int,
-	scope store.SearchOptions, _ bool,
-) ([]store.ExplainedLexicalCandidate, bool, error) {
+	scope querystore.SearchOptions, _ bool,
+) ([]querystore.ExplainedLexicalCandidate, bool, error) {
 	source.stages = append(source.stages, "lexical")
 	documents, err := source.fencedCorpus(scope)
 	if err != nil {
 		return nil, false, err
 	}
-	candidates := make([]store.ExplainedLexicalCandidate, 0, len(documents))
+	candidates := make([]querystore.ExplainedLexicalCandidate, 0, len(documents))
 	for _, candidate := range documents {
 		source.observed = append(source.observed, candidate.document)
 		source.lexicalCandidates = append(source.lexicalCandidates, candidate.document)
-		candidates = append(candidates, store.ExplainedLexicalCandidate{Node: store.Node{ID: candidate.document.NodeID,
+		candidates = append(candidates, querystore.ExplainedLexicalCandidate{Node: corestore.Node{ID: candidate.document.NodeID,
 			CurrentVersionID: candidate.document.ContentVersionID, Name: candidate.name, Revision: 1},
 			Path: "/" + candidate.name, EvidenceKind: "node_name", Excerpt: "synthetic evidence"})
 	}
@@ -162,15 +164,15 @@ func (source *consumerSource) SearchExplainedLexicalCandidates(_ context.Context
 }
 
 func (source *consumerSource) AcquireSemanticSearchAuthority(_ context.Context, _, _, _ string, _ time.Time,
-	_ time.Duration, scope store.SearchOptions,
-) (store.SemanticSearchAuthority, error) {
+	_ time.Duration, scope querystore.SearchOptions,
+) (querystore.SemanticSearchAuthority, error) {
 	source.stages = append(source.stages, "vector_authority")
 	if err := source.requireFence(scope); err != nil {
-		return store.SemanticSearchAuthority{}, err
+		return querystore.SemanticSearchAuthority{}, err
 	}
 	documents, err := source.fencedCorpus(scope)
 	if err != nil {
-		return store.SemanticSearchAuthority{}, err
+		return querystore.SemanticSearchAuthority{}, err
 	}
 	authority := source.authority
 	authority.ANNRows = make([]vectorindex.RowIdentity, 0, len(documents))
@@ -182,21 +184,21 @@ func (source *consumerSource) AcquireSemanticSearchAuthority(_ context.Context, 
 
 func (source *consumerSource) ResolveSemanticCandidates(_ context.Context, _, _ string,
 	_ document.EmbeddingInputKind, _ string, sourceManifest string, neighbors []vectorindex.Neighbor, _ int,
-	scope store.SearchOptions, _ map[int64]struct{},
-) (store.SemanticSearchResolution, error) {
+	scope querystore.SearchOptions, _ map[int64]struct{},
+) (querystore.SemanticSearchResolution, error) {
 	source.stages = append(source.stages, "vector_candidates")
 	for _, neighbor := range neighbors {
 		source.annNeighborInputs = append(source.annNeighborInputs, neighbor.InputKey)
 	}
 	documents, err := source.fencedCorpus(scope)
 	if err != nil {
-		return store.SemanticSearchResolution{}, err
+		return querystore.SemanticSearchResolution{}, err
 	}
 	byInput := make(map[string]consumerCorpusDocument, len(documents))
 	for _, candidate := range documents {
 		byInput[candidate.inputID] = candidate
 	}
-	resolution := store.SemanticSearchResolution{SourceManifestChecksum: sourceManifest}
+	resolution := querystore.SemanticSearchResolution{SourceManifestChecksum: sourceManifest}
 	for _, neighbor := range neighbors {
 		candidate, allowed := byInput[neighbor.InputKey]
 		if !allowed {
@@ -204,7 +206,7 @@ func (source *consumerSource) ResolveSemanticCandidates(_ context.Context, _, _ 
 		}
 		source.observed = append(source.observed, candidate.document)
 		source.vectorCandidates = append(source.vectorCandidates, candidate.document)
-		resolution.Candidates = append(resolution.Candidates, store.SemanticSearchCandidate{
+		resolution.Candidates = append(resolution.Candidates, querystore.SemanticSearchCandidate{
 			VaultID: candidate.document.VaultID, NodeID: candidate.document.NodeID, NodeRevision: 1,
 			ContentVersionID: candidate.document.ContentVersionID, Path: "/" + candidate.name,
 			VectorSpaceID: source.authority.VectorSpace.ID, EmbeddingSetID: "synthetic-set",
@@ -219,34 +221,34 @@ func (source *consumerSource) ReleaseVectorIndexGeneration(context.Context, stri
 	return nil
 }
 
-func (source *consumerSource) RevalidateSearchCandidates(_ context.Context, candidates []store.SearchCandidateIdentity,
-	scope store.SearchOptions, _, _ string,
-) (store.SearchCandidateRevalidation, error) {
+func (source *consumerSource) RevalidateSearchCandidates(_ context.Context, candidates []querystore.SearchCandidateIdentity,
+	scope querystore.SearchOptions, _, _ string,
+) (querystore.SearchCandidateRevalidation, error) {
 	source.stages = append(source.stages, "final_revalidate")
 	documents, err := source.fencedCorpus(scope)
 	if err != nil {
-		return store.SearchCandidateRevalidation{}, err
+		return querystore.SearchCandidateRevalidation{}, err
 	}
 	allowedDocuments := make(map[retrieval.DocumentIdentity]struct{}, len(documents))
 	for _, document := range documents {
 		allowedDocuments[document.document] = struct{}{}
 	}
-	allowed := make([]store.RevalidatedSearchCandidate, 0, len(candidates))
+	allowed := make([]querystore.RevalidatedSearchCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
 		document := retrieval.DocumentIdentity{VaultID: source.consumer.document.VaultID,
 			NodeID: candidate.NodeID, ContentVersionID: candidate.ContentVersionID}
 		if _, current := allowedDocuments[document]; current &&
 			source.live[candidate.ContentVersionID] {
-			allowed = append(allowed, store.RevalidatedSearchCandidate{
+			allowed = append(allowed, querystore.RevalidatedSearchCandidate{
 				NodeID: candidate.NodeID, ContentVersionID: candidate.ContentVersionID,
 			})
 		}
 	}
-	return store.SearchCandidateRevalidation{Candidates: allowed,
-		Coverage: &store.SearchCoverageSnapshot{ScopedDocuments: len(documents), CompleteDocuments: len(documents)}}, nil
+	return querystore.SearchCandidateRevalidation{Candidates: allowed,
+		Coverage: &querystore.SearchCoverageSnapshot{ScopedDocuments: len(documents), CompleteDocuments: len(documents)}}, nil
 }
 
-func (source *consumerSource) NormalizeSearchOptions(_ context.Context, scope store.SearchOptions) (store.SearchOptions, error) {
+func (source *consumerSource) NormalizeSearchOptions(_ context.Context, scope querystore.SearchOptions) (querystore.SearchOptions, error) {
 	return scope, source.requireFence(scope)
 }
 
@@ -271,14 +273,14 @@ func (source *consumerSource) AuthorizeReranking(_ context.Context, operation re
 
 func (source *consumerSource) Close() {}
 
-func (source *consumerSource) requireFence(scope store.SearchOptions) error {
+func (source *consumerSource) requireFence(scope querystore.SearchOptions) error {
 	if !slices.Equal(scope.ContentVersionIDs, source.consumer.fence.ContentVersionIDs) {
 		return errors.New("source fence was not applied before retrieval work")
 	}
 	return nil
 }
 
-func (source *consumerSource) fencedCorpus(scope store.SearchOptions) ([]consumerCorpusDocument, error) {
+func (source *consumerSource) fencedCorpus(scope querystore.SearchOptions) ([]consumerCorpusDocument, error) {
 	if err := source.requireFence(scope); err != nil {
 		return nil, err
 	}
@@ -374,7 +376,7 @@ func consumerVectorFixture(t *testing.T, documents []consumerCorpusDocument) (do
 		Query:    document.ModelInputEncoder{Mode: document.ModelInputModeText, Template: "query: {{content}}"},
 	})
 	require.NoError(t, err)
-	descriptor := mustEmbeddingDescriptor(t, document.EmbeddingDescriptor{ID: "synthetic-consumer",
+	descriptor, err := document.NewEmbeddingDescriptor(document.EmbeddingDescriptor{ID: "synthetic-consumer",
 		ContractVersion: document.EmbeddingProviderContractVersion, PolicyFingerprint: strings.Repeat("a", 64),
 		TrustBoundary: document.EmbeddingTrustLocalProcess, Model: "synthetic", ModelRevision: "v1",
 		Dimension: 2, Metric: document.VectorMetricCosine, Normalization: document.VectorNormalizationUnitLength,
@@ -382,6 +384,7 @@ func consumerVectorFixture(t *testing.T, documents []consumerCorpusDocument) (do
 		InputKinds:      []document.EmbeddingInputKind{document.EmbeddingInputOriginalFile},
 		CompatibilityID: contract.CompatibilityID, SupportsTextQuery: true, ModelInput: contract,
 		SupportedRequestModes: []document.ModelInputMode{document.ModelInputModeText}})
+	require.NoError(t, err)
 	inputKeys := make([]string, len(documents))
 	inputChecksums := make([]string, len(documents))
 	vectors := make([][]float32, len(documents))

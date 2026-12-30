@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"context"
@@ -10,61 +10,31 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
-func newTestStore[T testing.TB](t T) *Store {
-	t.Helper()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "docbank.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	return s
-}
-
-// waitForPoolWaiter yields until a caller queues for one of db's connections
-// after waits was read from db.Stats, until done delivers, or until ctx ends.
-// database/sql reports a queued caller only through its pool statistics. It
-// returns the delivered value and whether done delivered before any caller
-// queued.
-func waitForPoolWaiter[T any](ctx context.Context, db *sql.DB, waits int64, done <-chan T) (T, bool, error) {
-	var zero T
-	for db.Stats().WaitCount == waits {
-		select {
-		case got := <-done:
-			return got, true, nil
-		case <-ctx.Done():
-			return zero, false, ctx.Err()
-		default:
-		}
-		runtime.Gosched()
-	}
-	return zero, false, nil
-}
-
-// poolWaitBudget bounds a stalled waitForPoolWaiter; a passing run never
-// reaches it.
-const poolWaitBudget = 30 * time.Second
-
 func TestStorageMutationDuringReadSnapshot(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
-	tx, err := s.db.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	s := storetest.New(t)
+	tx, err := s.DB.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
 	var count int
 	require.NoError(t, tx.QueryRowContext(t.Context(), `SELECT count(*) FROM nodes`).Scan(&count))
 	require.Equal(t, 1, count)
 
-	mustDir(t, s, s.RootID(), "inbox")
+	storetest.MustDir(t, s, s.RootID(), "inbox")
 	require.NoError(t, tx.QueryRowContext(t.Context(), `SELECT count(*) FROM nodes`).Scan(&count))
 	require.Equal(t, 1, count, "the reader retains its original snapshot")
 	require.NoError(t, tx.Commit())
-	mustNodeAt(t, s, "/inbox")
+	storetest.MustNodeAt(t, s, "/inbox")
 }
 
 func TestStorageTransactionPreservesCancellationAfterRollback(t *testing.T) {
@@ -72,10 +42,10 @@ func TestStorageTransactionPreservesCancellationAfterRollback(t *testing.T) {
 	for _, phase := range []string{"callback", "commit"} {
 		t.Run(phase, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				s := newTestStore(t)
+				s := storetest.New(t)
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+				err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 					cancel()
 					synctest.Wait()
 					var value int
@@ -97,10 +67,10 @@ func TestReadTransactionPreservesCancellationAfterRollback(t *testing.T) {
 	for _, phase := range []string{"callback", "commit"} {
 		t.Run(phase, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				s := newTestStore(t)
+				s := storetest.New(t)
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+				err := s.WithReadTx(ctx, func(tx *sql.Tx) error {
 					cancel()
 					synctest.Wait()
 					var value int
@@ -117,15 +87,15 @@ func TestReadTransactionPreservesCancellationAfterRollback(t *testing.T) {
 	}
 	t.Run("preserves unrelated domain error", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			s := newTestStore(t)
+			s := storetest.New(t)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			err := s.withReadTx(ctx, func(*sql.Tx) error {
+			err := s.WithReadTx(ctx, func(*sql.Tx) error {
 				cancel()
 				synctest.Wait()
-				return ErrNotDir
+				return corestore.ErrNotDir
 			})
-			require.ErrorIs(t, err, ErrNotDir)
+			require.ErrorIs(t, err, corestore.ErrNotDir)
 			require.NotErrorIs(t, err, context.Canceled)
 		})
 	})
@@ -134,59 +104,59 @@ func TestReadTransactionPreservesCancellationAfterRollback(t *testing.T) {
 func TestOpenRejectsObsoletePreReleaseSchema(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "obsolete.db")
-	driver := DefaultSQLiteDriver()
+	driver := corestore.DefaultSQLiteDriver()
 	db, err := driver.Open(dbPath, docsqlite.OpenOptions{
 		Access: docsqlite.Create, TransactionMode: docsqlite.Immediate,
 	})
 	require.NoError(t, err)
-	mustExec(t, db, `
+	storetest.MustExec(t, db, `
 		CREATE TABLE blobs (
 			hash TEXT PRIMARY KEY, size INTEGER NOT NULL, created_at TEXT NOT NULL
 		)`)
 	require.NoError(t, db.Close())
 
-	_, err = Open(t.Context(), dbPath, driver)
+	_, err = store.Open(t.Context(), dbPath, driver)
 	require.ErrorContains(t, err, "unsupported schema")
 }
 
 func TestOpenBootstrapsRoot(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "docbank.db")
-	s, err := Open(t.Context(), dbPath)
+	s, err := store.Open(t.Context(), dbPath)
 	require.NoError(t, err)
 	rootID := s.RootID()
 	assert.Positive(t, rootID)
 	vaultID := s.VaultID()
-	require.NoError(t, validateUUIDv4(vaultID))
+	require.NoError(t, corestore.ValidateUUIDv4(vaultID))
 	require.NoError(t, s.Close())
 
 	// Reopen: same root, no duplicate.
-	s2, err := Open(t.Context(), dbPath)
+	s2, err := store.Open(t.Context(), dbPath)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, s2.Close()) }()
 	assert.Equal(t, rootID, s2.RootID())
 	assert.Equal(t, vaultID, s2.VaultID())
 
 	var count int
-	require.NoError(t, s2.db.QueryRowContext(t.Context(),
+	require.NoError(t, s2.DB.QueryRowContext(t.Context(),
 		`SELECT COUNT(*) FROM nodes WHERE parent_id IS NULL`).Scan(&count))
 	assert.Equal(t, 1, count)
 }
 
-func TestOpenSchemaFailureLeavesNoTables(t *testing.T) { //nolint:paralleltest // swaps the package-level schemaSQL
-	originalSchema := schemaSQL
-	t.Cleanup(func() { schemaSQL = originalSchema })
-	schemaSQL += "\n\nINSERT INTO missing_schema_table VALUES (1);"
+func TestOpenSchemaFailureLeavesNoTables(t *testing.T) { //nolint:paralleltest // swaps the package-level SchemaSQL
+	originalSchema := store.SchemaSQL
+	t.Cleanup(func() { store.SchemaSQL = originalSchema })
+	store.SchemaSQL += "\n\nINSERT INTO missing_schema_table VALUES (1);"
 
 	dbPath := filepath.Join(t.TempDir(), "docbank.db")
-	s, err := Open(t.Context(), dbPath)
+	s, err := store.Open(t.Context(), dbPath)
 	if s != nil {
 		require.NoError(t, s.Close())
 	}
 	require.ErrorContains(t, err, "applying schema:")
 	require.ErrorContains(t, err, "missing_schema_table")
 
-	db, err := DefaultSQLiteDriver().Open(dbPath, docsqlite.OpenOptions{
+	db, err := corestore.DefaultSQLiteDriver().Open(dbPath, docsqlite.OpenOptions{
 		Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
 	})
 	require.NoError(t, err)
@@ -202,13 +172,13 @@ func TestOpenConcurrentBootstrap(t *testing.T) { //nolint:paralleltest // owns c
 
 	const n = 2
 	var wg sync.WaitGroup
-	stores := make([]*Store, n)
+	stores := make([]*store.Store, n)
 	errs := make([]error, n)
 	for i := range n {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			stores[i], errs[i] = Open(t.Context(), dbPath)
+			stores[i], errs[i] = store.Open(t.Context(), dbPath)
 		}(i)
 	}
 	wg.Wait()
@@ -226,7 +196,7 @@ func TestOpenConcurrentBootstrap(t *testing.T) { //nolint:paralleltest // owns c
 	}
 
 	var count int
-	require.NoError(t, stores[0].db.QueryRowContext(t.Context(),
+	require.NoError(t, stores[0].DB.QueryRowContext(t.Context(),
 		`SELECT COUNT(*) FROM nodes WHERE parent_id IS NULL`).Scan(&count))
 	assert.Equal(t, 1, count)
 }
@@ -245,14 +215,14 @@ func (d *transientReadOnlyDriver) Open(path string, opts docsqlite.OpenOptions) 
 	return d.Driver.Open(path, opts)
 }
 
-func TestOpenRetriesTransientReadOnlyWriterOpen(t *testing.T) { //nolint:paralleltest // overrides checkReadOnlyOpenRetryable for sharing-violation coverage
+func TestOpenRetriesTransientReadOnlyWriterOpen(t *testing.T) { //nolint:paralleltest // overrides CheckReadOnlyOpenRetryable for sharing-violation coverage
 	dbPath := filepath.Join(t.TempDir(), "docbank.db")
 	// Pre-create an empty regular file so the simulated read-only open hits
 	// SQLITE_READONLY on bootstrap while the underlying file stays writable.
 	require.NoError(t, os.WriteFile(dbPath, nil, 0o600))
 
-	drv := &transientReadOnlyDriver{Driver: DefaultSQLiteDriver(), failCount: 1}
-	s, err := Open(t.Context(), dbPath, drv)
+	drv := &transientReadOnlyDriver{Driver: corestore.DefaultSQLiteDriver(), failCount: 1}
+	s, err := store.Open(t.Context(), dbPath, drv)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	assert.Equal(t, int32(2), drv.writerOpens.Load())
@@ -261,17 +231,17 @@ func TestOpenRetriesTransientReadOnlyWriterOpen(t *testing.T) { //nolint:paralle
 	// two write-access checks before clearing.
 	sharingPath := filepath.Join(t.TempDir(), "sharing.db")
 	require.NoError(t, os.WriteFile(sharingPath, nil, 0o600))
-	origCheck := checkReadOnlyOpenRetryable
-	t.Cleanup(func() { checkReadOnlyOpenRetryable = origCheck })
+	origCheck := store.CheckReadOnlyOpenRetryable
+	t.Cleanup(func() { store.CheckReadOnlyOpenRetryable = origCheck })
 	var sharingChecks atomic.Int32
-	checkReadOnlyOpenRetryable = func(path string) bool {
+	store.CheckReadOnlyOpenRetryable = func(path string) bool {
 		if path == sharingPath && sharingChecks.Add(1) <= 2 {
 			return true
 		}
 		return origCheck(path)
 	}
-	sharingDrv := &transientReadOnlyDriver{Driver: DefaultSQLiteDriver(), failCount: 2}
-	sharingStore, err := Open(t.Context(), sharingPath, sharingDrv)
+	sharingDrv := &transientReadOnlyDriver{Driver: corestore.DefaultSQLiteDriver(), failCount: 2}
+	sharingStore, err := store.Open(t.Context(), sharingPath, sharingDrv)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sharingStore.Close()) })
 	assert.Equal(t, int32(3), sharingDrv.writerOpens.Load())
@@ -285,8 +255,8 @@ func TestOpenRetriesTransientReadOnlyWriterOpen(t *testing.T) { //nolint:paralle
 	require.NoError(t, os.WriteFile(roPath, nil, 0o444))
 	t.Cleanup(func() { _ = os.Chmod(roPath, 0o600) })
 
-	roDrv := &transientReadOnlyDriver{Driver: DefaultSQLiteDriver(), failCount: 5}
-	roStore, err := Open(t.Context(), roPath, roDrv)
+	roDrv := &transientReadOnlyDriver{Driver: corestore.DefaultSQLiteDriver(), failCount: 5}
+	roStore, err := store.Open(t.Context(), roPath, roDrv)
 	if roStore != nil {
 		_ = roStore.Close()
 	}
@@ -296,8 +266,8 @@ func TestOpenRetriesTransientReadOnlyWriterOpen(t *testing.T) { //nolint:paralle
 
 func TestSchemaForbidsSecondRoot(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
-	_, err := s.db.ExecContext(t.Context(),
+	s := storetest.New(t)
+	_, err := s.DB.ExecContext(t.Context(),
 		`INSERT INTO nodes (parent_id, name, kind, created_at, modified_at)
 		 VALUES (NULL, 'root2', 'dir', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`)
 	require.Error(t, err)

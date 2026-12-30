@@ -18,8 +18,12 @@ import (
 	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // WatchOutcome describes what one stable watched-file observation changed.
@@ -34,7 +38,7 @@ const (
 // WatchResult binds one watched source to the stable node it created, updated,
 // or confirmed unchanged.
 type WatchResult struct {
-	Node    store.Node
+	Node    corestore.Node
 	Outcome WatchOutcome
 }
 
@@ -52,7 +56,7 @@ func (ing *Ingester) recordWatchedFile(ctx context.Context, watchName, destinati
 		result.Node = existing
 		result.Outcome = WatchUpdated
 		return result, nil
-	case !errors.Is(err, store.ErrNotFound):
+	case !errors.Is(err, corestore.ErrNotFound):
 		return result, err
 	}
 
@@ -81,29 +85,29 @@ func (ing *Ingester) recordWatchedFile(ctx context.Context, watchName, destinati
 // sources whose file is still live keep recording edits. The import transaction checks tags again.
 func (ing *Ingester) admitWatchedSource(
 	ctx context.Context, watchName, destination, sourceRef string, tags []string,
-) (store.WatchedTarget, error) {
+) (corestore.WatchedTarget, error) {
 	sourceRef = filepath.ToSlash(sourceRef)
 	if sourceRef == "." || sourceRef == "" || path.IsAbs(sourceRef) ||
 		sourceRef == ".." || strings.HasPrefix(sourceRef, "../") ||
 		path.Clean(sourceRef) != sourceRef {
-		return store.WatchedTarget{}, fmt.Errorf("invalid watched source reference %q", sourceRef)
+		return corestore.WatchedTarget{}, fmt.Errorf("invalid watched source reference %q", sourceRef)
 	}
 	if err := validateSourcePath(sourceRef); err != nil {
-		return store.WatchedTarget{}, err
+		return corestore.WatchedTarget{}, err
 	}
 	if err := validateVirtualDestination(destination); err != nil {
-		return store.WatchedTarget{}, err
+		return corestore.WatchedTarget{}, err
 	}
 	target, err := ing.Store.WatchTarget(ctx, watchName, sourceRef)
-	if !errors.Is(err, store.ErrNotFound) {
+	if !errors.Is(err, corestore.ErrNotFound) {
 		return target, err
 	}
 	for _, name := range tags {
 		if _, err := ing.Store.ResolveWatchTag(ctx, name); err != nil {
-			return store.WatchedTarget{}, err
+			return corestore.WatchedTarget{}, err
 		}
 	}
-	return store.WatchedTarget{Name: path.Base(sourceRef)}, nil
+	return corestore.WatchedTarget{Name: path.Base(sourceRef)}, nil
 }
 
 func validateVirtualDestination(destination string) error {
@@ -114,7 +118,7 @@ func validateVirtualDestination(destination string) error {
 		if segment == "" {
 			continue
 		}
-		if _, err := store.NormalizeName(segment); err != nil {
+		if _, err := vaultrecord.NormalizeName(segment); err != nil {
 			return fmt.Errorf("watched destination %q: %w", destination, err)
 		}
 	}
@@ -290,7 +294,7 @@ type Watcher struct {
 	QueueImport func(context.Context, string, string) bool
 	// AfterImport runs outside the mutation gate after a committed add or update.
 	// Failed admissions are retried on subsequent reconciliation scans.
-	AfterImport      func(context.Context, store.Node) error
+	AfterImport      func(context.Context, corestore.Node) error
 	process          func(context.Context, string, *watchObservation, localFileOpener) error
 	reject           func(context.Context, string, error) error
 	excluded         func(context.Context, string) error
@@ -329,7 +333,7 @@ type Watcher struct {
 }
 
 type pendingAdmission struct {
-	node  store.Node
+	node  corestore.Node
 	err   error
 	next  time.Time
 	delay time.Duration
@@ -385,7 +389,7 @@ func noteUnsummarized(summaries []string, causes []error) []string {
 }
 
 // holdForTag records why new files are held.
-func (w *Watcher) holdForTag(tagErr *store.TagResolutionError) {
+func (w *Watcher) holdForTag(tagErr *corestore.TagResolutionError) {
 	// The name is already public in the watch's tag_error, so browsers may see it.
 	w.tagHold = jobs.WithSummary(tagErr, "New files are held: "+tagErr.Error()+".")
 }
@@ -407,7 +411,7 @@ func (w *Watcher) clearTagHold(ctx context.Context) {
 		return
 	}
 	err := w.resolveTags(ctx)
-	if tagErr, ok := errors.AsType[*store.TagResolutionError](err); ok {
+	if tagErr, ok := errors.AsType[*corestore.TagResolutionError](err); ok {
 		w.holdForTag(tagErr)
 	} else if err == nil {
 		w.tagHold = nil
@@ -714,8 +718,8 @@ func (w *Watcher) holdScanFailure(ctx context.Context, err error, report func())
 
 var errWatchCheckoutOverlap = errors.New("watch source overlaps checkout destination")
 
-func (w *Watcher) waitForCheckoutSeparation(ctx context.Context, root string) ([]store.PhotoCheckout, error) {
-	var checkouts []store.PhotoCheckout
+func (w *Watcher) waitForCheckoutSeparation(ctx context.Context, root string) ([]photostore.PhotoCheckout, error) {
+	var checkouts []photostore.PhotoCheckout
 	err := WaitForCheckoutSeparation(ctx, func(ctx context.Context) error {
 		jobs.ReportChecking(ctx, true)
 		var err error
@@ -1218,10 +1222,10 @@ func (w *Watcher) scan(ctx context.Context, root *watchRoot) error {
 }
 
 func admissionSettled(err error) bool {
-	return err == nil || errors.Is(err, store.ErrRenditionJobTerminal) || errors.Is(err, store.ErrRenditionJobOperatorRequired)
+	return err == nil || errors.Is(err, processingstore.ErrRenditionJobTerminal) || errors.Is(err, processingstore.ErrRenditionJobOperatorRequired)
 }
 
-func (w *Watcher) clearAdmissions(ctx context.Context, nodes []store.Node) {
+func (w *Watcher) clearAdmissions(ctx context.Context, nodes []corestore.Node) {
 	if len(nodes) == 0 {
 		return
 	}
@@ -1236,7 +1240,7 @@ func (w *Watcher) retryAdmissions(ctx context.Context, scan bool) error {
 	}
 	now := w.now()
 	busy := false
-	var settled []store.Node
+	var settled []corestore.Node
 	for id, pending := range w.admissions {
 		if now.Before(pending.next) && (!scan || pending.delay != 0) {
 			continue
@@ -1431,7 +1435,7 @@ func (w *Watcher) reconcileSourcePresence(ctx context.Context, inventory *watchI
 	defer jobs.ReportBusy(ctx, false)
 	return w.mutate(ctx, func() error {
 		// Files settle against real mtimes, but absence is a vault timestamp.
-		return w.ing.Store.ReconcileWatchSourcePresence(ctx, w.config.Name, presence, store.Now())
+		return w.ing.Store.ReconcileWatchSourcePresence(ctx, w.config.Name, presence, corestore.Now())
 	})
 }
 
@@ -1493,10 +1497,10 @@ func (w *Watcher) blockWatchPath(inventory *watchInventory, rel, reason string) 
 // Only hold files for missing tags, trashed documents, or taken names. A joined
 // rollback or cleanup failure must still fail the scan.
 func onlyHeldWatchErrors(err error) bool {
-	if err == store.ErrWatchSourceTrashed || err == store.ErrExists { //nolint:errorlint // Inspect each joined cause separately.
+	if err == corestore.ErrWatchSourceTrashed || err == corestore.ErrExists { //nolint:errorlint // Inspect each joined cause separately.
 		return true
 	}
-	if _, ok := err.(*store.TagResolutionError); ok { //nolint:errorlint // errors.As would also match a tag failure joined with others.
+	if _, ok := err.(*corestore.TagResolutionError); ok { //nolint:errorlint // errors.As would also match a tag failure joined with others.
 		return true
 	}
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
@@ -1906,7 +1910,7 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 }
 
 type pendingWatch struct {
-	target      store.WatchedTarget
+	target      corestore.WatchedTarget
 	queue       bool
 	source      watchSource
 	state       watchFileState
@@ -1963,7 +1967,7 @@ func (w *Watcher) finishBatch(ctx context.Context, batch []pendingWatch, pending
 	// Give all committed files one drain window after releasing the mutation gate.
 	admission, cancel := context.WithTimeout(context.WithoutCancel(ctx), jobs.DrainTimeout)
 	defer cancel()
-	var settled []store.Node
+	var settled []corestore.Node
 	var firstErr error
 	for i, f := range batch {
 		finishCtx, fileErr := ctx, pending[i].err
@@ -1971,19 +1975,19 @@ func (w *Watcher) finishBatch(ctx context.Context, batch []pendingWatch, pending
 		if fileErr == nil {
 			finishCtx = admission
 		}
-		if tagErr, ok := errors.AsType[*store.TagResolutionError](fileErr); ok && onlyHeldWatchErrors(fileErr) {
+		if tagErr, ok := errors.AsType[*corestore.TagResolutionError](fileErr); ok && onlyHeldWatchErrors(fileErr) {
 			if w.tagHold == nil {
 				w.logger.Warn("watch is holding new files for an unavailable tag", "watch", w.config.Name, "error", tagErr)
 			}
 			w.holdForTag(tagErr)
 		}
-		if errors.Is(fileErr, store.ErrExists) && onlyHeldWatchErrors(fileErr) {
+		if errors.Is(fileErr, corestore.ErrExists) && onlyHeldWatchErrors(fileErr) {
 			w.logger.Warn("skipping this watched file because its name is taken in Docbank", "watch", w.config.Name, "source", f.source.ref, "error", fileErr)
 			f.observation.processed, f.observation.accepted, f.observation.retryAt = true, nil, time.Time{}
 			w.observations[f.source.ref] = f.observation
 			continue
 		}
-		if errors.Is(fileErr, store.ErrWatchSourceTrashed) && onlyHeldWatchErrors(fileErr) {
+		if errors.Is(fileErr, corestore.ErrWatchSourceTrashed) && onlyHeldWatchErrors(fileErr) {
 			if f.observation.retryAt.IsZero() {
 				w.logger.Warn("skipping this watched file while its document is in trash; restore the document to resume", "watch", w.config.Name, "source", f.source.ref, "error", fileErr)
 			}

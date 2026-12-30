@@ -15,8 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func TestCreateDirectory(t *testing.T) {
@@ -134,7 +134,7 @@ func TestMovePathAndTrashPath(t *testing.T) {
 	_, err = s.Mkdir(t.Context(), s.RootID(), "filed")
 	require.NoError(t, err)
 	f := createFileWithContent(t, ts, s, "/a.txt", "x")
-	_, _, err = s.Move(t.Context(), f.ID, s.RootID(), "a.txt", store.UnconditionalRev)
+	_, _, err = s.Move(t.Context(), f.ID, s.RootID(), "a.txt", corestore.UnconditionalRev)
 	require.NoError(t, err)
 	_, _, err = s.MovePath(t.Context(), "/a.txt", "/docs")
 	require.NoError(t, err)
@@ -299,7 +299,7 @@ func TestMutationReceiptsRemainBoundDuringCompetingMutation(t *testing.T) {
 		require.NoError(t, err)
 		file := createFileWithContent(t, ts, s, "/item.txt", "x")
 		file, _, err = s.Move(
-			t.Context(), file.ID, left.ID, file.Name, store.UnconditionalRev,
+			t.Context(), file.ID, left.ID, file.Name, corestore.UnconditionalRev,
 		)
 		require.NoError(t, err)
 
@@ -337,7 +337,7 @@ func TestMutationReceiptsRemainBoundDuringCompetingMutation(t *testing.T) {
 		require.NoError(t, err)
 		file := createFileWithContent(t, ts, s, "/item.txt", "x")
 		file, _, err = s.Move(
-			t.Context(), file.ID, left.ID, file.Name, store.UnconditionalRev,
+			t.Context(), file.ID, left.ID, file.Name, corestore.UnconditionalRev,
 		)
 		require.NoError(t, err)
 		trashed, _, err := s.Trash(t.Context(), file.ID, file.Revision)

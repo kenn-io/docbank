@@ -11,8 +11,9 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/vectorindex"
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"go.kenn.io/kit/packstore"
@@ -36,8 +37,8 @@ func VectorIndexTransientError(isBusy func(error) bool) func(error) bool {
 
 var ErrVectorIndexCandidateInvalid = errors.New("vector index candidate is invalid")
 
-type UnavailableVectorSet = store.VectorIndexUnavailableSet
-type UnavailableVectorCoverage = store.VectorIndexUnavailableCoverage
+type UnavailableVectorSet = processingstore.VectorIndexUnavailableSet
+type UnavailableVectorCoverage = processingstore.VectorIndexUnavailableCoverage
 
 type UnsupportedVectorSpace struct {
 	VectorSpaceID string
@@ -45,7 +46,7 @@ type UnsupportedVectorSpace struct {
 }
 
 type IndexRestoreReport struct {
-	Rebuilt     []store.VectorIndexGenerationRecord
+	Rebuilt     []processingstore.VectorIndexGenerationRecord
 	Unavailable []UnavailableVectorCoverage
 	Unsupported []UnsupportedVectorSpace
 }
@@ -53,24 +54,24 @@ type IndexRestoreReport struct {
 type VectorIndexCatalog interface {
 	VectorIndexAvailable(ctx context.Context) (bool, error)
 	RetireEmptyVectorIndexHead(ctx context.Context, vectorSpaceID string, at time.Time) error
-	AbandonVectorIndexBuild(ctx context.Context, claim store.VectorIndexBuildClaim, at time.Time) error
-	CaptureVectorIndexSource(ctx context.Context, vectorSpaceID string) (store.VectorIndexSource, error)
+	AbandonVectorIndexBuild(ctx context.Context, claim processingstore.VectorIndexBuildClaim, at time.Time) error
+	CaptureVectorIndexSource(ctx context.Context, vectorSpaceID string) (processingstore.VectorIndexSource, error)
 	ListVectorIndexSpaces(ctx context.Context) ([]string, error)
-	ClaimVectorIndexBuild(ctx context.Context, vectorSpaceID, sourceChecksum, owner string, at time.Time, lease time.Duration) (store.VectorIndexBuildClaim, bool, error)
-	RenewVectorIndexBuild(ctx context.Context, claim store.VectorIndexBuildClaim, at time.Time, lease time.Duration) (store.VectorIndexBuildClaim, error)
-	PrepareVectorIndexUpdate(ctx context.Context, claim store.VectorIndexBuildClaim, source store.VectorIndexSource, rebuild bool, at time.Time) (store.VectorIndexUpdate, error)
-	RemoveVectorIndexSets(ctx context.Context, claim store.VectorIndexBuildClaim, generationID string, setIDs []string, at time.Time) error
-	SaveVectorIndexSets(ctx context.Context, claim store.VectorIndexBuildClaim, generationID string, sets []store.IndexedVectorSet, at time.Time) error
-	PublishVectorIndexGeneration(ctx context.Context, claim store.VectorIndexBuildClaim, generationID string, at time.Time) (store.VectorIndexGenerationRecord, error)
-	ActiveVectorIndexHead(ctx context.Context, vectorSpaceID string) (store.VectorIndexHead, error)
-	ActiveVectorIndexGeneration(ctx context.Context, vectorSpaceID string) (store.VectorIndexGenerationRecord, error)
+	ClaimVectorIndexBuild(ctx context.Context, vectorSpaceID, sourceChecksum, owner string, at time.Time, lease time.Duration) (processingstore.VectorIndexBuildClaim, bool, error)
+	RenewVectorIndexBuild(ctx context.Context, claim processingstore.VectorIndexBuildClaim, at time.Time, lease time.Duration) (processingstore.VectorIndexBuildClaim, error)
+	PrepareVectorIndexUpdate(ctx context.Context, claim processingstore.VectorIndexBuildClaim, source processingstore.VectorIndexSource, rebuild bool, at time.Time) (processingstore.VectorIndexUpdate, error)
+	RemoveVectorIndexSets(ctx context.Context, claim processingstore.VectorIndexBuildClaim, generationID string, setIDs []string, at time.Time) error
+	SaveVectorIndexSets(ctx context.Context, claim processingstore.VectorIndexBuildClaim, generationID string, sets []processingstore.IndexedVectorSet, at time.Time) error
+	PublishVectorIndexGeneration(ctx context.Context, claim processingstore.VectorIndexBuildClaim, generationID string, at time.Time) (processingstore.VectorIndexGenerationRecord, error)
+	ActiveVectorIndexHead(ctx context.Context, vectorSpaceID string) (processingstore.VectorIndexHead, error)
+	ActiveVectorIndexGeneration(ctx context.Context, vectorSpaceID string) (processingstore.VectorIndexGenerationRecord, error)
 	VectorIndexGenerationIntact(ctx context.Context, generationID string) (bool, error)
-	AcquireVectorIndexGeneration(ctx context.Context, vectorSpaceID, owner string, at time.Time, lease time.Duration) (store.VectorIndexReaderLease, error)
-	OpenVectorIndexView(ctx context.Context, generation store.VectorIndexGenerationRecord) (*store.VectorIndexView, error)
+	AcquireVectorIndexGeneration(ctx context.Context, vectorSpaceID, owner string, at time.Time, lease time.Duration) (processingstore.VectorIndexReaderLease, error)
+	OpenVectorIndexView(ctx context.Context, generation processingstore.VectorIndexGenerationRecord) (*processingstore.VectorIndexView, error)
 	ReleaseVectorIndexGeneration(ctx context.Context, leaseID string, fencingToken int64, at time.Time) error
 	ReclaimVectorIndexGenerations(ctx context.Context, at time.Time) (int, error)
-	ReplaceVectorIndexUnavailableCoverage(ctx context.Context, coverage []store.VectorIndexUnavailableCoverage) error
-	RecordVectorIndexUnsupportedSpace(ctx context.Context, claim store.VectorIndexBuildClaim, reason string, at time.Time) error
+	ReplaceVectorIndexUnavailableCoverage(ctx context.Context, coverage []processingstore.VectorIndexUnavailableCoverage) error
+	RecordVectorIndexUnsupportedSpace(ctx context.Context, claim processingstore.VectorIndexBuildClaim, reason string, at time.Time) error
 }
 
 type IndexWorkerConfig struct {
@@ -86,7 +87,7 @@ type IndexWorkerConfig struct {
 	// failed on. When nil, NewIndexWorker defaults to VectorIndexTransientError
 	// using Catalog's SQLite driver busy check when available.
 	Transient     func(error) bool
-	ReadVectorSet func(context.Context, store.VectorIndexMember) ([]byte, error)
+	ReadVectorSet func(context.Context, processingstore.VectorIndexMember) ([]byte, error)
 	Catalog       VectorIndexCatalog
 	Owner         string
 	BuildLease    time.Duration
@@ -98,7 +99,7 @@ type IndexWorkerConfig struct {
 type indexBuildCall struct {
 	done     chan struct{}
 	verified bool
-	record   store.VectorIndexGenerationRecord
+	record   processingstore.VectorIndexGenerationRecord
 	err      error
 }
 
@@ -106,7 +107,7 @@ type IndexWorker struct {
 	mutate        func(context.Context, func() error) error
 	retryable     func(error) bool
 	transient     func(error) bool
-	readVectorSet func(context.Context, store.VectorIndexMember) ([]byte, error)
+	readVectorSet func(context.Context, processingstore.VectorIndexMember) ([]byte, error)
 	catalog       VectorIndexCatalog
 	owner         string
 	buildLease    time.Duration
@@ -116,7 +117,7 @@ type IndexWorker struct {
 
 	mu                sync.Mutex
 	inflight          map[string]*indexBuildCall
-	pendingAbandons   []store.VectorIndexBuildClaim
+	pendingAbandons   []processingstore.VectorIndexBuildClaim
 	unsupportedSpaces map[string]unsupportedSpaceMemo
 	// rebuilt records that a scan started an index rebuild since Run last
 	// waited between scans.
@@ -149,7 +150,7 @@ func NewIndexWorker(config IndexWorkerConfig) (*IndexWorker, error) {
 		return nil, errors.New("vector index worker durations must be positive")
 	}
 	if config.Clock == nil {
-		config.Clock = store.Now
+		config.Clock = corestore.Now
 	}
 	if config.Transient == nil {
 		var isBusy func(error) bool
@@ -169,7 +170,7 @@ func NewIndexWorker(config IndexWorkerConfig) (*IndexWorker, error) {
 // Rebuild explicitly reconciles vectorSpaceID and verifies stored vector
 // coverage before trusting an existing published generation, recovering from
 // lost or damaged vector storage even when source membership is unchanged.
-func (worker *IndexWorker) Rebuild(ctx context.Context, vectorSpaceID string) (store.VectorIndexGenerationRecord, error) {
+func (worker *IndexWorker) Rebuild(ctx context.Context, vectorSpaceID string) (processingstore.VectorIndexGenerationRecord, error) {
 	return worker.runBuild(ctx, vectorSpaceID, true)
 }
 
@@ -177,18 +178,18 @@ func (worker *IndexWorker) Rebuild(ctx context.Context, vectorSpaceID string) (s
 // scanning every existing indexed vector set up front. If an in-place update
 // encounters damaged storage, rebuildAfter still recovers by building a
 // replacement generation.
-func (worker *IndexWorker) sync(ctx context.Context, vectorSpaceID string) (store.VectorIndexGenerationRecord, error) {
+func (worker *IndexWorker) sync(ctx context.Context, vectorSpaceID string) (processingstore.VectorIndexGenerationRecord, error) {
 	return worker.runBuild(ctx, vectorSpaceID, false)
 }
 
-func (worker *IndexWorker) runBuild(ctx context.Context, vectorSpaceID string, verifyIntact bool) (store.VectorIndexGenerationRecord, error) {
+func (worker *IndexWorker) runBuild(ctx context.Context, vectorSpaceID string, verifyIntact bool) (processingstore.VectorIndexGenerationRecord, error) {
 	for {
 		worker.mu.Lock()
 		if call := worker.inflight[vectorSpaceID]; call != nil {
 			worker.mu.Unlock()
 			select {
 			case <-ctx.Done():
-				return store.VectorIndexGenerationRecord{}, ctx.Err()
+				return processingstore.VectorIndexGenerationRecord{}, ctx.Err()
 			case <-call.done:
 				if !verifyIntact || call.verified {
 					return call.record, call.err
@@ -216,9 +217,9 @@ func (err *unavailableVectorSourceError) Error() string {
 		err.coverage.VectorSpaceID, len(err.coverage.Missing))
 }
 
-func (worker *IndexWorker) rebuild(ctx context.Context, vectorSpaceID string, verifyIntact bool) (_ store.VectorIndexGenerationRecord, retErr error) {
+func (worker *IndexWorker) rebuild(ctx context.Context, vectorSpaceID string, verifyIntact bool) (_ processingstore.VectorIndexGenerationRecord, retErr error) {
 	source, err := worker.catalog.CaptureVectorIndexSource(ctx, vectorSpaceID)
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, corestore.ErrNotFound) {
 		if err := worker.mutate(ctx, func() error {
 			if err := worker.catalog.RetireEmptyVectorIndexHead(ctx, vectorSpaceID, worker.clock().UTC()); err != nil {
 				return err
@@ -226,12 +227,12 @@ func (worker *IndexWorker) rebuild(ctx context.Context, vectorSpaceID string, ve
 			_, err := worker.catalog.ReclaimVectorIndexGenerations(ctx, worker.clock().UTC())
 			return err
 		}); err != nil {
-			return store.VectorIndexGenerationRecord{}, err
+			return processingstore.VectorIndexGenerationRecord{}, err
 		}
-		return store.VectorIndexGenerationRecord{}, store.ErrNotFound
+		return processingstore.VectorIndexGenerationRecord{}, corestore.ErrNotFound
 	}
 	if err != nil {
-		return store.VectorIndexGenerationRecord{}, err
+		return processingstore.VectorIndexGenerationRecord{}, err
 	}
 	forceRebuild := false
 	if active, activeErr := worker.catalog.ActiveVectorIndexGeneration(ctx, vectorSpaceID); activeErr == nil &&
@@ -239,7 +240,7 @@ func (worker *IndexWorker) rebuild(ctx context.Context, vectorSpaceID string, ve
 		if verifyIntact {
 			intact, checkErr := worker.catalog.VectorIndexGenerationIntact(ctx, active.ID)
 			if checkErr != nil {
-				return store.VectorIndexGenerationRecord{}, checkErr
+				return processingstore.VectorIndexGenerationRecord{}, checkErr
 			}
 			if intact {
 				if active.SourceManifestChecksum == source.ManifestChecksum {
@@ -252,7 +253,7 @@ func (worker *IndexWorker) rebuild(ctx context.Context, vectorSpaceID string, ve
 			return active, nil
 		}
 	}
-	var claim store.VectorIndexBuildClaim
+	var claim processingstore.VectorIndexBuildClaim
 	var claimed bool
 	err = worker.mutate(ctx, func() error {
 		var err error
@@ -261,10 +262,10 @@ func (worker *IndexWorker) rebuild(ctx context.Context, vectorSpaceID string, ve
 		return err
 	})
 	if err != nil {
-		return store.VectorIndexGenerationRecord{}, err
+		return processingstore.VectorIndexGenerationRecord{}, err
 	}
 	if !claimed {
-		return store.VectorIndexGenerationRecord{}, store.ErrVectorIndexBuildInProgress
+		return processingstore.VectorIndexGenerationRecord{}, processingstore.ErrVectorIndexBuildInProgress
 	}
 	defer func() {
 		if retErr != nil {
@@ -296,14 +297,14 @@ func (worker *IndexWorker) rebuild(ctx context.Context, vectorSpaceID string, ve
 		// Build a replacement; searches keep the old head until it publishes.
 		record, _, err = worker.update(ctx, &claim, source, true)
 	}
-	if errors.Is(err, store.ErrVectorIndexSpaceUnsupported) {
+	if errors.Is(err, processingstore.ErrVectorIndexSpaceUnsupported) {
 		// Record the unsupported outcome against this exact source manifest
 		// while the build claim is still held, so pending-work checks allow
 		// idle shutdown until authoritative membership changes.
 		if recordErr := worker.mutate(ctx, func() error {
 			return worker.catalog.RecordVectorIndexUnsupportedSpace(ctx, claim, err.Error(), worker.clock().UTC())
-		}); recordErr != nil && !errors.Is(recordErr, store.ErrVectorIndexBuildFenced) {
-			return store.VectorIndexGenerationRecord{}, recordErr
+		}); recordErr != nil && !errors.Is(recordErr, processingstore.ErrVectorIndexBuildFenced) {
+			return processingstore.VectorIndexGenerationRecord{}, recordErr
 		}
 	}
 	return record, err
@@ -321,9 +322,9 @@ func (worker *IndexWorker) rebuildAfter(ctx context.Context, err error) bool {
 	}
 	// A payload that is not its canonical vector set, or a space whose shape
 	// the backend cannot index, fails a rebuild the same way.
-	for _, target := range []error{store.ErrVectorIndexBuildFenced, store.ErrVectorIndexSourceStale,
-		store.ErrVectorIndexBuildInProgress, store.ErrVectorIndexBackendUnavailable,
-		store.ErrVectorIndexSpaceUnsupported, ErrVectorIndexCandidateInvalid} {
+	for _, target := range []error{processingstore.ErrVectorIndexBuildFenced, processingstore.ErrVectorIndexSourceStale,
+		processingstore.ErrVectorIndexBuildInProgress, processingstore.ErrVectorIndexBackendUnavailable,
+		processingstore.ErrVectorIndexSpaceUnsupported, ErrVectorIndexCandidateInvalid} {
 		if errors.Is(err, target) {
 			return false
 		}
@@ -337,10 +338,10 @@ const vectorIndexSaveBatchRows = 8192
 
 // update brings one generation to the claimed source membership and
 // publishes it. inPlace reports that it changed the published generation.
-func (worker *IndexWorker) update(ctx context.Context, claim *store.VectorIndexBuildClaim, source store.VectorIndexSource,
+func (worker *IndexWorker) update(ctx context.Context, claim *processingstore.VectorIndexBuildClaim, source processingstore.VectorIndexSource,
 	rebuild bool,
-) (_ store.VectorIndexGenerationRecord, inPlace bool, _ error) {
-	var plan store.VectorIndexUpdate
+) (_ processingstore.VectorIndexGenerationRecord, inPlace bool, _ error) {
+	var plan processingstore.VectorIndexUpdate
 	err := worker.mutate(ctx, func() error {
 		var err error
 		plan, err = worker.catalog.PrepareVectorIndexUpdate(ctx, *claim, source, rebuild, worker.clock().UTC())
@@ -348,16 +349,16 @@ func (worker *IndexWorker) update(ctx context.Context, claim *store.VectorIndexB
 	})
 	inPlace = err == nil && !plan.Created
 	if err != nil {
-		return store.VectorIndexGenerationRecord{}, inPlace, err
+		return processingstore.VectorIndexGenerationRecord{}, inPlace, err
 	}
 	if err := worker.mutate(ctx, func() error {
 		return worker.catalog.RemoveVectorIndexSets(ctx, *claim, plan.GenerationID, plan.Remove, worker.clock().UTC())
 	}); err != nil {
-		return store.VectorIndexGenerationRecord{}, inPlace, err
+		return processingstore.VectorIndexGenerationRecord{}, inPlace, err
 	}
 	coverage := UnavailableVectorCoverage{VectorSpaceID: source.VectorSpaceID,
 		SourceManifestChecksum: source.ManifestChecksum, ExternalReembeddingRequired: true}
-	var batch []store.IndexedVectorSet
+	var batch []processingstore.IndexedVectorSet
 	rows := 0
 	flush := func() error {
 		if len(batch) == 0 {
@@ -380,7 +381,7 @@ func (worker *IndexWorker) update(ctx context.Context, claim *store.VectorIndexB
 	}
 	for _, member := range plan.Add {
 		set, err := worker.loadVectorSet(ctx, source, member)
-		if errors.Is(err, store.ErrVectorSetUnavailable) {
+		if errors.Is(err, processingstore.ErrVectorSetUnavailable) {
 			for _, logical := range source.Members {
 				if logical.VectorSetID == member.VectorSetID {
 					coverage.Missing = append(coverage.Missing, UnavailableVectorSet{
@@ -391,22 +392,22 @@ func (worker *IndexWorker) update(ctx context.Context, claim *store.VectorIndexB
 			continue
 		}
 		if err != nil {
-			return store.VectorIndexGenerationRecord{}, inPlace, err
+			return processingstore.VectorIndexGenerationRecord{}, inPlace, err
 		}
-		batch = append(batch, store.IndexedVectorSet{VectorSetID: member.VectorSetID, Set: set})
+		batch = append(batch, processingstore.IndexedVectorSet{VectorSetID: member.VectorSetID, Set: set})
 		if rows += len(set.Vectors); rows >= vectorIndexSaveBatchRows {
 			if err := flush(); err != nil {
-				return store.VectorIndexGenerationRecord{}, inPlace, err
+				return processingstore.VectorIndexGenerationRecord{}, inPlace, err
 			}
 		}
 	}
 	if err := flush(); err != nil {
-		return store.VectorIndexGenerationRecord{}, inPlace, err
+		return processingstore.VectorIndexGenerationRecord{}, inPlace, err
 	}
 	if len(coverage.Missing) != 0 {
-		return store.VectorIndexGenerationRecord{}, inPlace, &unavailableVectorSourceError{coverage: coverage}
+		return processingstore.VectorIndexGenerationRecord{}, inPlace, &unavailableVectorSourceError{coverage: coverage}
 	}
-	var record store.VectorIndexGenerationRecord
+	var record processingstore.VectorIndexGenerationRecord
 	err = worker.mutate(ctx, func() error {
 		var err error
 		record, err = worker.catalog.PublishVectorIndexGeneration(ctx, *claim, plan.GenerationID, worker.clock().UTC())
@@ -423,7 +424,7 @@ func (worker *IndexWorker) update(ctx context.Context, claim *store.VectorIndexB
 
 // loadVectorSet reads one canonical vector set and checks that it is the exact
 // payload the source names.
-func (worker *IndexWorker) loadVectorSet(ctx context.Context, source store.VectorIndexSource, member store.VectorIndexMember) (document.VectorSetV1, error) {
+func (worker *IndexWorker) loadVectorSet(ctx context.Context, source processingstore.VectorIndexSource, member processingstore.VectorIndexMember) (document.VectorSetV1, error) {
 	payload, err := worker.readVectorSet(ctx, member)
 	if err != nil {
 		return document.VectorSetV1{}, err
@@ -457,14 +458,14 @@ func (worker *IndexWorker) Restore(ctx context.Context) (IndexRestoreReport, err
 	report := IndexRestoreReport{}
 	for _, space := range spaces {
 		record, err := worker.Rebuild(ctx, space)
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, corestore.ErrNotFound) {
 			continue
 		}
 		if unavailable, ok := errors.AsType[*unavailableVectorSourceError](err); ok {
 			report.Unavailable = append(report.Unavailable, unavailable.coverage)
 			continue
 		}
-		if errors.Is(err, store.ErrVectorIndexSpaceUnsupported) {
+		if errors.Is(err, processingstore.ErrVectorIndexSpaceUnsupported) {
 			// Retained vectors remain valid even when a space exceeds this
 			// backend's index dimension ceiling. Skip only the disposable
 			// index so restore finishes and rebuilds supported spaces.
@@ -489,15 +490,15 @@ func (worker *IndexWorker) Restore(ctx context.Context) (IndexRestoreReport, err
 type IndexLease struct {
 	mutate     func(context.Context, func() error) error
 	catalog    VectorIndexCatalog
-	lease      store.VectorIndexReaderLease
-	opened     *store.VectorIndexView
+	lease      processingstore.VectorIndexReaderLease
+	opened     *processingstore.VectorIndexView
 	clock      func() time.Time
 	once       sync.Once
 	releaseErr error
 }
 
 func (worker *IndexWorker) Acquire(ctx context.Context, vectorSpaceID, owner string) (*IndexLease, error) {
-	var lease store.VectorIndexReaderLease
+	var lease processingstore.VectorIndexReaderLease
 	err := worker.mutate(ctx, func() error {
 		var err error
 		lease, err = worker.catalog.AcquireVectorIndexGeneration(ctx, vectorSpaceID, owner, worker.clock().UTC(), worker.readerLease)
@@ -585,7 +586,7 @@ func (worker *IndexWorker) Run(ctx context.Context) error {
 
 func (worker *IndexWorker) scan(ctx context.Context) error {
 	worker.mu.Lock()
-	pending := append([]store.VectorIndexBuildClaim(nil), worker.pendingAbandons...)
+	pending := append([]processingstore.VectorIndexBuildClaim(nil), worker.pendingAbandons...)
 	worker.mu.Unlock()
 	for _, claim := range pending {
 		if err := worker.mutate(ctx, func() error {
@@ -618,8 +619,8 @@ func (worker *IndexWorker) scan(ctx context.Context) error {
 			unavailable = append(unavailable, missing.coverage)
 			continue
 		}
-		if err == nil || errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrVectorIndexBuildInProgress) ||
-			errors.Is(err, store.ErrVectorIndexBuildFenced) || errors.Is(err, store.ErrVectorIndexSourceStale) {
+		if err == nil || errors.Is(err, corestore.ErrNotFound) || errors.Is(err, processingstore.ErrVectorIndexBuildInProgress) ||
+			errors.Is(err, processingstore.ErrVectorIndexBuildFenced) || errors.Is(err, processingstore.ErrVectorIndexSourceStale) {
 			continue
 		}
 		if ctx.Err() != nil || worker.transient != nil && worker.transient(err) {
@@ -647,11 +648,11 @@ func (worker *IndexWorker) scan(ctx context.Context) error {
 // membership.
 func (worker *IndexWorker) refresh(ctx context.Context, space string) error {
 	source, err := worker.catalog.CaptureVectorIndexSource(ctx, space)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err != nil && !errors.Is(err, corestore.ErrNotFound) {
 		return err
 	}
 	head, headErr := worker.catalog.ActiveVectorIndexHead(ctx, space)
-	if headErr != nil && !errors.Is(headErr, store.ErrNotFound) {
+	if headErr != nil && !errors.Is(headErr, corestore.ErrNotFound) {
 		return headErr
 	}
 	if err == nil {
@@ -672,16 +673,16 @@ func (worker *IndexWorker) refresh(ctx context.Context, space string) error {
 	}
 	jobs.ReportBusy(ctx, true)
 	_, rebuildErr := worker.sync(ctx, space)
-	madeProgress := rebuildErr == nil || (headErr == nil && errors.Is(rebuildErr, store.ErrNotFound))
+	madeProgress := rebuildErr == nil || (headErr == nil && errors.Is(rebuildErr, corestore.ErrNotFound))
 	jobs.ReportIdle(ctx, madeProgress)
-	if rebuildErr == nil || errors.Is(rebuildErr, store.ErrNotFound) {
+	if rebuildErr == nil || errors.Is(rebuildErr, corestore.ErrNotFound) {
 		worker.mu.Lock()
 		delete(worker.unsupportedSpaces, space)
 		worker.mu.Unlock()
 		// Only a published or retired head is progress. A space that keeps
 		// failing must not keep Settle polling.
 		worker.rebuilt.Store(true)
-	} else if errors.Is(rebuildErr, store.ErrVectorIndexSpaceUnsupported) && err == nil {
+	} else if errors.Is(rebuildErr, processingstore.ErrVectorIndexSpaceUnsupported) && err == nil {
 		worker.mu.Lock()
 		worker.unsupportedSpaces[space] = unsupportedSpaceMemo{checksum: source.ManifestChecksum, err: rebuildErr}
 		worker.mu.Unlock()

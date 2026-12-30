@@ -15,6 +15,7 @@ import (
 	bundle "go.kenn.io/docbank/document/bundle"
 	redaction "go.kenn.io/docbank/document/redaction"
 	api "go.kenn.io/docbank/internal/api"
+	auditstore "go.kenn.io/docbank/internal/auditstore"
 	backupapp "go.kenn.io/docbank/internal/backupapp"
 	config "go.kenn.io/docbank/internal/config"
 	ingest "go.kenn.io/docbank/internal/ingest"
@@ -23,9 +24,15 @@ import (
 	mailbox "go.kenn.io/docbank/internal/mailbox"
 	pdfproduction "go.kenn.io/docbank/internal/pdfproduction"
 	pdfstamp "go.kenn.io/docbank/internal/pdfstamp"
+	peoplestore "go.kenn.io/docbank/internal/peoplestore"
+	photostore "go.kenn.io/docbank/internal/photostore"
 	processing "go.kenn.io/docbank/internal/processing"
+	processingstore "go.kenn.io/docbank/internal/processingstore"
+	productionstore "go.kenn.io/docbank/internal/productionstore"
 	query "go.kenn.io/docbank/internal/query"
+	querystore "go.kenn.io/docbank/internal/querystore"
 	store "go.kenn.io/docbank/internal/store"
+	vaultrecord "go.kenn.io/docbank/internal/vaultrecord"
 	report "go.kenn.io/docbank/report"
 )
 
@@ -3608,6 +3615,51 @@ func (c *Client) ReadEvidenceWindow(ctx context.Context, options *ReadEvidenceWi
 	return responseParser(ctx, resp)
 }
 
+// ListExportJobs List the caller's retained export jobs
+func (c *Client) ListExportJobs(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*ListExportJobsResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/exports/jobs",
+		Method:     "GET",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*ListExportJobsResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(ListExportJobsResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "ListExportJobsResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[ListExportJobsErrorResponse](resp, "ListExportJobsErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/exports/jobs")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // CreateExportJob Admit a durable verified export job
 func (c *Client) CreateExportJob(ctx context.Context, options *CreateExportJobRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CreateExportJobResponse, error) {
 	var err error
@@ -6657,13 +6709,15 @@ func (c *Client) MoveNode(ctx context.Context, options *MoveNodeRequestOptions, 
 	return responseParser(ctx, resp)
 }
 
-// ListChildren List a directory's live children (dirs first, name-sorted), paginated
+// ListChildren List a directory's live children (dirs first), paginated
 func (c *Client) ListChildren(ctx context.Context, options *ListChildrenRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListChildrenResponse, error) {
 	var err error
 
 	queryEncoding := map[string]runtime.QueryEncoding{
-		"limit":  {Style: "form", Explode: &[]bool{false}[0]},
-		"offset": {Style: "form", Explode: &[]bool{false}[0]},
+		"direction": {Style: "form", Explode: &[]bool{false}[0]},
+		"limit":     {Style: "form", Explode: &[]bool{false}[0]},
+		"offset":    {Style: "form", Explode: &[]bool{false}[0]},
+		"sort":      {Style: "form", Explode: &[]bool{false}[0]},
 	}
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL:    c.apiClient.GetBaseURL() + "/api/v1/nodes/{id}/children",
@@ -13131,6 +13185,53 @@ func (c *Client) GetDocumentProcessingJob(ctx context.Context, options *GetDocum
 	return responseParser(ctx, resp)
 }
 
+// SetLocalTextEnabled Turn search by meaning on or off at the next restart, keeping its provider and index
+func (c *Client) SetLocalTextEnabled(ctx context.Context, options *SetLocalTextEnabledRequestOptions, reqEditors ...runtime.RequestEditorFn) (*SetLocalTextEnabledResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/processing/local/enabled",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*SetLocalTextEnabledResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(SetLocalTextEnabledResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "SetLocalTextEnabledResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[SetLocalTextEnabledErrorResponse](resp, "SetLocalTextEnabledErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/processing/local/enabled")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // ReportLocalTextLanes Report embedding lane moves
 func (c *Client) ReportLocalTextLanes(ctx context.Context, options *ReportLocalTextLanesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ReportLocalTextLanesResponse, error) {
 	var err error
@@ -15759,7 +15860,7 @@ func (c *Client) SetSettings(ctx context.Context, options *SetSettingsRequestOpt
 }
 
 // RestartForSettings Restart Docbank after changing search by meaning, watched folders, or the photo map
-func (c *Client) RestartForSettings(ctx context.Context, options *RestartForSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*struct{}, error) {
+func (c *Client) RestartForSettings(ctx context.Context, options *RestartForSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RestartForSettingsResponse, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/settings/restart",
@@ -15773,12 +15874,18 @@ func (c *Client) RestartForSettings(ctx context.Context, options *RestartForSett
 		return nil, fmt.Errorf("error creating request: %w", err)
 	}
 
-	responseParser := func(_ context.Context, resp *runtime.Response) (*struct{}, error) {
+	responseParser := func(_ context.Context, resp *runtime.Response) (*RestartForSettingsResponse, error) {
 		switch resp.StatusCode {
 
 		case 202:
 
-			target := new(struct{})
+			target := new(RestartForSettingsResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "RestartForSettingsResponse", Body: resp.Content, Err: err,
+				}
+			}
 
 			return target, nil
 
@@ -18064,6 +18171,53 @@ func (c *Client) GetVersionPeople(ctx context.Context, options *GetVersionPeople
 	return responseParser(ctx, resp)
 }
 
+// SupplyDocumentText Supply or replace searchable text for a PDF or image
+func (c *Client) SupplyDocumentText(ctx context.Context, options *SupplyDocumentTextRequestOptions, reqEditors ...runtime.RequestEditorFn) (*SupplyDocumentTextResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/versions/{version_id}/text",
+		Method:      "PUT",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*SupplyDocumentTextResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(SupplyDocumentTextResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "SupplyDocumentTextResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[SupplyDocumentTextErrorResponse](resp, "SupplyDocumentTextErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/versions/{version_id}/text")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // ListZIPEntries List sanitized ZIP entries in central directory order
 func (c *Client) ListZIPEntries(ctx context.Context, options *ListZIPEntriesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListZIPEntriesResponse, error) {
 	var err error
@@ -18485,6 +18639,7 @@ func (o *ReplacePhotoImportCheckpointRequestOptions) GetHeader() (map[string]str
 
 // ShutdownDaemonRequestOptions is the options needed to make a request to ShutdownDaemon.
 type ShutdownDaemonRequestOptions struct {
+	Query  *ShutdownDaemonQuery
 	Header *ShutdownDaemonHeaders
 }
 
@@ -18495,7 +18650,13 @@ func (o *ShutdownDaemonRequestOptions) GetPathParams() (map[string]any, error) {
 
 // GetQuery returns the query params as a map.
 func (o *ShutdownDaemonRequestOptions) GetQuery() (map[string]any, error) {
-	return nil, nil
+	encoded, err := json.Marshal(o.Query, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
 }
 
 // GetBody returns the payload in any type that can be marshalled to JSON by the client.
@@ -26707,6 +26868,34 @@ func (o *GetDocumentProcessingJobRequestOptions) GetHeader() (map[string]string,
 	return nil, nil
 }
 
+// SetLocalTextEnabledRequestOptions is the options needed to make a request to SetLocalTextEnabled.
+type SetLocalTextEnabledRequestOptions struct {
+	Body *SetLocalTextEnabledBody
+}
+
+// GetPathParams returns the path params as a map.
+func (o *SetLocalTextEnabledRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *SetLocalTextEnabledRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *SetLocalTextEnabledRequestOptions) GetBody() any {
+	if o.Body == nil {
+		return nil
+	}
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *SetLocalTextEnabledRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // ReportLocalTextLanesRequestOptions is the options needed to make a request to ReportLocalTextLanes.
 type ReportLocalTextLanesRequestOptions struct {
 	Body *ReportLocalTextLanesBody
@@ -29698,6 +29887,41 @@ func (o *GetVersionPeopleRequestOptions) GetHeader() (map[string]string, error) 
 	return nil, nil
 }
 
+// SupplyDocumentTextRequestOptions is the options needed to make a request to SupplyDocumentText.
+type SupplyDocumentTextRequestOptions struct {
+	PathParams *SupplyDocumentTextPath
+	Body       *SupplyDocumentTextBody
+}
+
+// GetPathParams returns the path params as a map.
+func (o *SupplyDocumentTextRequestOptions) GetPathParams() (map[string]any, error) {
+	encoded, err := json.Marshal(o.PathParams, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetQuery returns the query params as a map.
+func (o *SupplyDocumentTextRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *SupplyDocumentTextRequestOptions) GetBody() any {
+	if o.Body == nil {
+		return nil
+	}
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *SupplyDocumentTextRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // ListZIPEntriesRequestOptions is the options needed to make a request to ListZIPEntries.
 type ListZIPEntriesRequestOptions struct {
 	PathParams *ListZIPEntriesPath
@@ -30055,6 +30279,22 @@ type ListDocumentsQueryDirection string
 const (
 	ListDocumentsQueryDirectionAsc  ListDocumentsQueryDirection = "asc"
 	ListDocumentsQueryDirectionDesc ListDocumentsQueryDirection = "desc"
+)
+
+type ListChildrenQuerySort string
+
+const (
+	ListChildrenQuerySortModifiedAt ListChildrenQuerySort = "modified_at"
+	ListChildrenQuerySortName       ListChildrenQuerySort = "name"
+	ListChildrenQuerySortSize       ListChildrenQuerySort = "size"
+	Type                            ListChildrenQuerySort = "type"
+)
+
+type ListChildrenQueryDirection string
+
+const (
+	ListChildrenQueryDirectionAsc  ListChildrenQueryDirection = "asc"
+	ListChildrenQueryDirectionDesc ListChildrenQueryDirection = "desc"
 )
 
 type ListPackagesQueryDirection string
@@ -31028,6 +31268,10 @@ type GetVersionPeoplePath struct {
 	VersionID uuid.UUID `json:"version_id"`
 }
 
+type SupplyDocumentTextPath struct {
+	VersionID string `json:"version_id"`
+}
+
 type ListZIPEntriesPath struct {
 	VersionID string `json:"version_id"`
 }
@@ -31344,6 +31588,8 @@ type ApplyImageReaderBody = ImageReaderApplyRequest
 
 type StartDocumentProcessingBody = StartProcessingRequest
 
+type SetLocalTextEnabledBody = LocalTextEnabledRequest
+
 type ReportLocalTextLanesBody = LocalTextPlanRequest
 
 type PlanLocalTextBody = LocalTextPlanRequest
@@ -31474,6 +31720,10 @@ type ChallengeDaemonQuery struct {
 
 type ChallengeAPIKeyQuery struct {
 	Nonce string `json:"nonce"`
+}
+
+type ShutdownDaemonQuery struct {
+	Restart *bool `json:"restart,omitempty"`
 }
 
 type CancelWebDownloadQuery struct {
@@ -31644,8 +31894,10 @@ type ListMissLogQuery struct {
 }
 
 type ListChildrenQuery struct {
-	Limit  *int64 `json:"limit,omitempty"`
-	Offset *int64 `json:"offset,omitempty"`
+	Limit     *int64                      `json:"limit,omitempty"`
+	Offset    *int64                      `json:"offset,omitempty"`
+	Sort      *ListChildrenQuerySort      `json:"sort,omitempty"`
+	Direction *ListChildrenQueryDirection `json:"direction,omitempty"`
 }
 
 type ListNodeProvenanceQuery struct {
@@ -31793,7 +32045,7 @@ type ListPushSourcesQuery struct {
 }
 
 type UploadPushFileQuery struct {
-	// Name Virtual filename; must equal the multipart filename
+	// Name Virtual filename; must equal the multipart filename, where CR and LF are written %0D and %0A
 	Name string `json:"name"`
 
 	// ParentPath Absolute virtual directory for a new source; missing directories are created with its node
@@ -31919,7 +32171,7 @@ type UploadFileQuery struct {
 	// ParentID Stable destination directory node ID
 	ParentID *int64 `json:"parent_id,omitempty"`
 
-	// Name Virtual filename; must equal the multipart filename
+	// Name Virtual filename; must equal the multipart filename, where CR and LF are written %0D and %0A
 	Name string `json:"name"`
 }
 
@@ -32225,6 +32477,10 @@ type ReadEvidenceWindowErrorResponseApplicationProblemPlusJSON500 api.Error
 
 type ReadEvidenceWindowErrorResponseApplicationProblemPlusJSON503 api.Error
 
+type ListExportJobsResponse = api.ExportJobList
+
+type ListExportJobsErrorResponse = Error
+
 type CreateExportJobResponse = bundle.ExportJob
 
 type CreateExportJobErrorResponse = Error
@@ -32255,6 +32511,8 @@ type GetExportJobEventsErrorResponse struct {
 
 	// FaceVersionIds The content version of each face in face_ids, in the same order.
 	FaceVersionIds            []string             `json:"face_version_ids,omitempty"`
+	FailureCharacterLimit     *int64               `json:"failure_character_limit,omitempty"`
+	FailureCharacters         *int64               `json:"failure_characters,omitempty"`
 	HiddenFaceConflict        *bool                `json:"hidden_face_conflict,omitempty"`
 	InaccessibleFaceConflict  *bool                `json:"inaccessible_face_conflict,omitempty"`
 	More                      *bool                `json:"more,omitempty"`
@@ -32392,7 +32650,7 @@ type GetKataContextErrorResponseApplicationProblemPlusJSON503 api.Error
 
 type GetKataContextErrorResponseApplicationProblemPlusJSON504 api.Error
 
-type RegisterMailboxArchiveResponse = store.MailboxArchive
+type RegisterMailboxArchiveResponse = productionstore.MailboxArchive
 
 type RegisterMailboxArchiveErrorResponse = Error
 
@@ -32400,17 +32658,17 @@ type ListUnfinishedMailboxContainersResponse []MailboxContainer
 
 type ListUnfinishedMailboxContainersErrorResponse = Error
 
-type BeginMailboxContainerResponse = store.MailboxContainer
+type BeginMailboxContainerResponse = productionstore.MailboxContainer
 
 type BeginMailboxContainerErrorResponse = Error
 
 type AbortMailboxContainerErrorResponse = Error
 
-type GetMailboxContainerResponse = store.MailboxContainer
+type GetMailboxContainerResponse = productionstore.MailboxContainer
 
 type GetMailboxContainerErrorResponse = Error
 
-type UploadMailboxChunkResponse = store.MailboxChunk
+type UploadMailboxChunkResponse = productionstore.MailboxChunk
 
 type UploadMailboxChunkErrorResponse = Error
 
@@ -32418,7 +32676,7 @@ type PreviewMailboxContainerResponse = mailbox.Preview
 
 type PreviewMailboxContainerErrorResponse = Error
 
-type SealMailboxContainerResponse = store.MailboxContainer
+type SealMailboxContainerResponse = productionstore.MailboxContainer
 
 type SealMailboxContainerErrorResponse = Error
 
@@ -32426,11 +32684,11 @@ type ListMailboxJobsResponse []MailboxJob
 
 type ListMailboxJobsErrorResponse = Error
 
-type BeginMailboxJobResponse = store.MailboxJob
+type BeginMailboxJobResponse = productionstore.MailboxJob
 
 type BeginMailboxJobErrorResponse = Error
 
-type GetMailboxJobResponse = store.MailboxJob
+type GetMailboxJobResponse = productionstore.MailboxJob
 
 type GetMailboxJobErrorResponse = Error
 
@@ -32444,11 +32702,11 @@ type MailboxOccurrencesResponse []MailboxOccurrence
 
 type MailboxOccurrencesErrorResponse = Error
 
-type ResumeMailboxJobResponse = store.MailboxJob
+type ResumeMailboxJobResponse = productionstore.MailboxJob
 
 type ResumeMailboxJobErrorResponse = Error
 
-type TransferMailboxEMLResponse = store.MailboxTransferReceipt
+type TransferMailboxEMLResponse = productionstore.MailboxTransferReceipt
 
 type TransferMailboxEMLErrorResponse = Error
 
@@ -32666,7 +32924,7 @@ type GetPackageContainerResponse = api.PackageContainer
 
 type GetPackageContainerErrorResponse = Error
 
-type UploadPackageChunkResponse = store.MailboxChunk
+type UploadPackageChunkResponse = productionstore.MailboxChunk
 
 type UploadPackageChunkErrorResponse = Error
 
@@ -32786,15 +33044,15 @@ type PageInventoryResponseJSON = api.PageInventoryResponse
 
 type PageInventoryErrorResponse = Error
 
-type CreatePageRenderJobResponse = store.PageRenderJob
+type CreatePageRenderJobResponse = processingstore.PageRenderJob
 
 type CreatePageRenderJobErrorResponse = Error
 
-type GetPageRenderJobResponse = store.PageRenderJob
+type GetPageRenderJobResponse = processingstore.PageRenderJob
 
 type GetPageRenderJobErrorResponse = Error
 
-type CancelPageRenderJobResponse = store.PageRenderJob
+type CancelPageRenderJobResponse = processingstore.PageRenderJob
 
 type CancelPageRenderJobErrorResponse = Error
 
@@ -32970,7 +33228,7 @@ type UnhidePhotoAssetResponse = api.PhotoAsset
 
 type UnhidePhotoAssetErrorResponse = Error
 
-type EditPhotoAuthoredResponse = store.PhotoAuthoredReceipt
+type EditPhotoAuthoredResponse = photostore.PhotoAuthoredReceipt
 
 type EditPhotoAuthoredErrorResponse = Error
 
@@ -32978,15 +33236,15 @@ type PreparePhotoAuthoredResponse = api.PhotoAuthoredPreparation
 
 type PreparePhotoAuthoredErrorResponse = Error
 
-type DecidePhotoStackResponse = store.PhotoAuthoredReceipt
+type DecidePhotoStackResponse = photostore.PhotoAuthoredReceipt
 
 type DecidePhotoStackErrorResponse = Error
 
-type ResolvePhotoXMPResponse = store.PhotoAuthoredReceipt
+type ResolvePhotoXMPResponse = photostore.PhotoAuthoredReceipt
 
 type ResolvePhotoXMPErrorResponse = Error
 
-type UndoPhotoAuthoredResponse = store.PhotoAuthoredReceipt
+type UndoPhotoAuthoredResponse = photostore.PhotoAuthoredReceipt
 
 type UndoPhotoAuthoredErrorResponse = Error
 
@@ -33002,11 +33260,11 @@ type CreatePhotoCheckoutResponse = api.PhotoCheckoutCreateResult
 
 type CreatePhotoCheckoutErrorResponse = Error
 
-type EstimatePhotoCheckoutResponse = store.PhotoCheckoutEstimate
+type EstimatePhotoCheckoutResponse = photostore.PhotoCheckoutEstimate
 
 type EstimatePhotoCheckoutErrorResponse = Error
 
-type GetPhotoCheckoutResponse = store.PhotoCheckoutStatus
+type GetPhotoCheckoutResponse = photostore.PhotoCheckoutStatus
 
 type GetPhotoCheckoutErrorResponse = Error
 
@@ -33018,7 +33276,7 @@ type RebindPhotoCheckoutResponse = api.PhotoCheckoutCreateResult
 
 type RebindPhotoCheckoutErrorResponse = Error
 
-type RetirePhotoCheckoutResponse = store.PhotoCheckout
+type RetirePhotoCheckoutResponse = photostore.PhotoCheckout
 
 type RetirePhotoCheckoutErrorResponse = Error
 
@@ -33030,31 +33288,31 @@ type UndoPhotoFaceDecisionResponse = api.PhotoFaceDecisionResult
 
 type UndoPhotoFaceDecisionErrorResponse = Error
 
-type GetPhotoHiddenStateResponse = store.PhotoHiddenState
+type GetPhotoHiddenStateResponse = photostore.PhotoHiddenState
 
 type GetPhotoHiddenStateErrorResponse = Error
 
-type ChangePhotoHiddenResponse = store.PhotoHiddenState
+type ChangePhotoHiddenResponse = photostore.PhotoHiddenState
 
 type ChangePhotoHiddenErrorResponse = Error
 
-type DisablePhotoHiddenResponse = store.PhotoHiddenState
+type DisablePhotoHiddenResponse = photostore.PhotoHiddenState
 
 type DisablePhotoHiddenErrorResponse = Error
 
-type LockPhotoHiddenResponse = store.PhotoHiddenState
+type LockPhotoHiddenResponse = photostore.PhotoHiddenState
 
 type LockPhotoHiddenErrorResponse = Error
 
-type ResetPhotoHiddenResponse = store.PhotoHiddenState
+type ResetPhotoHiddenResponse = photostore.PhotoHiddenState
 
 type ResetPhotoHiddenErrorResponse = Error
 
-type SetupPhotoHiddenResponse = store.PhotoHiddenState
+type SetupPhotoHiddenResponse = photostore.PhotoHiddenState
 
 type SetupPhotoHiddenErrorResponse = Error
 
-type UnlockPhotoHiddenResponse = store.PhotoHiddenState
+type UnlockPhotoHiddenResponse = photostore.PhotoHiddenState
 
 type UnlockPhotoHiddenErrorResponse = Error
 
@@ -33070,15 +33328,15 @@ type PromotePhotoNodeResponse = api.PhotoAsset
 
 type PromotePhotoNodeErrorResponse = Error
 
-type ListPersonFacePreviewsResponse = store.PersonFacePreviewPage
+type ListPersonFacePreviewsResponse = photostore.PersonFacePreviewPage
 
 type ListPersonFacePreviewsErrorResponse = Error
 
-type PreflightPhotoRejectsResponse = store.PhotoRejectsPreflight
+type PreflightPhotoRejectsResponse = photostore.PhotoRejectsPreflight
 
 type PreflightPhotoRejectsErrorResponse = Error
 
-type MovePhotoRejectsResponse = store.PhotoRejectsMoved
+type MovePhotoRejectsResponse = photostore.PhotoRejectsMoved
 
 type MovePhotoRejectsErrorResponse = Error
 
@@ -33094,7 +33352,7 @@ type GroupPhotoStacksResponseJSON = api.GroupPhotoStacksResponse
 
 type GroupPhotoStacksErrorResponse = Error
 
-type RespondPhotoSuggestionResponse = store.PhotoSuggestion
+type RespondPhotoSuggestionResponse = photostore.PhotoSuggestion
 
 type RespondPhotoSuggestionErrorResponse = Error
 
@@ -33158,6 +33416,10 @@ type GetDocumentProcessingJobResponse = api.ProcessingStatus
 
 type GetDocumentProcessingJobErrorResponse = Error
 
+type SetLocalTextEnabledResponse = api.LocalTextEnabledResult
+
+type SetLocalTextEnabledErrorResponse = Error
+
 type ReportLocalTextLanesResponse = LanesOutputBody
 
 type ReportLocalTextLanesErrorResponse = Error
@@ -33166,7 +33428,7 @@ type PlanLocalTextResponse = api.LocalTextPlan
 
 type PlanLocalTextErrorResponse = Error
 
-type ApplyLocalTextResponse = api.LocalTextPlan
+type ApplyLocalTextResponse = api.LocalTextResult
 
 type ApplyLocalTextErrorResponse = Error
 
@@ -33408,7 +33670,7 @@ type SearchDocumentsResponse = api.DocumentSearchReport
 
 type SearchDocumentsErrorResponse = Error
 
-type ListTermReportHistoryResponse = store.TermReportHistoryPage
+type ListTermReportHistoryResponse = querystore.TermReportHistoryPage
 
 type ListTermReportHistoryErrorResponse = Error
 
@@ -33469,6 +33731,8 @@ type GetSettingsErrorResponse = Error
 type SetSettingsResponse = WindowSettings
 
 type SetSettingsErrorResponse = Error
+
+type RestartForSettingsResponse = SettingsRestartOutputBody
 
 type RestartForSettingsErrorResponse = Error
 
@@ -33720,6 +33984,10 @@ type GetVersionPeopleResponse = api.VersionPeople
 
 type GetVersionPeopleErrorResponse = Error
 
+type SupplyDocumentTextResponse = api.SuppliedDocumentTextReceipt
+
+type SupplyDocumentTextErrorResponse = Error
+
 type ListZIPEntriesResponse = api.ZIPEntryPage
 
 type ListZIPEntriesErrorResponse = Error
@@ -33887,7 +34155,7 @@ type BatchTagTarget = api.BatchTagTarget
 
 type BatesAllocation = api.BatesAllocation
 
-type BatesArtifactPage = store.BatesArtifactPage
+type BatesArtifactPage = productionstore.BatesArtifactPage
 
 type BatesCandidate = api.BatesCandidate
 
@@ -33959,7 +34227,7 @@ type CollectionQuality = api.CollectionQuality
 
 type CollectionQualitySummary = api.CollectionQualitySummary
 
-type CollectionSnapshotRepresentation = store.CollectionSnapshotRepresentation
+type CollectionSnapshotRepresentation = querystore.CollectionSnapshotRepresentation
 
 type ContentReference = api.ContentReference
 
@@ -34262,9 +34530,11 @@ type EvidenceWindowRequest = api.EvidenceWindowRequest
 
 type ExportJob = bundle.ExportJob
 
+type ExportJobList = api.ExportJobList
+
 type FaceBox = document.FaceBox
 
-type FaceCandidate = store.FaceCandidate
+type FaceCandidate = photostore.FaceCandidate
 
 type FaceCandidateDecisionRequest = api.FaceCandidateDecisionRequest
 
@@ -34274,7 +34544,7 @@ type FaceCandidatePage = api.FaceCandidatePage
 
 type FaceSetupApplyRequest = api.FaceSetupApplyRequest
 
-type FaceSuggestionFace = store.FaceSuggestionFace
+type FaceSuggestionFace = photostore.FaceSuggestionFace
 
 type FactDiagnostic = api.FactDiagnostic
 
@@ -34395,6 +34665,10 @@ type LanesOutputBody struct {
 
 type LocalTextApplyRequest = api.LocalTextApplyRequest
 
+type LocalTextEnabledRequest = api.LocalTextEnabledRequest
+
+type LocalTextEnabledResult = api.LocalTextEnabledResult
+
 type LocalTextLane = processing.LocalTextLane
 
 type LocalTextPlan = api.LocalTextPlan
@@ -34402,6 +34676,10 @@ type LocalTextPlan = api.LocalTextPlan
 type LocalTextPlanRequest = api.LocalTextPlanRequest
 
 type LocalTextProfilePlan = processing.LocalTextProfilePlan
+
+type LocalTextResult = api.LocalTextResult
+
+type LocalTextSkipped = processing.LocalTextSkipped
 
 type LocalTextStatus = api.LocalTextStatus
 
@@ -34411,35 +34689,35 @@ type Locator = report.Locator
 
 type LookupPhotoFlagsRequest = api.LookupPhotoFlagsRequest
 
-type MailboxArchive = store.MailboxArchive
+type MailboxArchive = productionstore.MailboxArchive
 
 type MailboxArchiveInput = api.MailboxArchiveInput
 
-type MailboxChunk = store.MailboxChunk
+type MailboxChunk = productionstore.MailboxChunk
 
-type MailboxContainer = store.MailboxContainer
+type MailboxContainer = productionstore.MailboxContainer
 
 type MailboxContainerInput = api.MailboxContainerInput
 
 type MailboxEvent = api.MailboxEvent
 
-type MailboxJob = store.MailboxJob
+type MailboxJob = productionstore.MailboxJob
 
 type MailboxJobInput = api.MailboxJobInput
 
-type MailboxLocation = store.MailboxLocation
+type MailboxLocation = productionstore.MailboxLocation
 
-type MailboxOccurrence = store.MailboxOccurrence
+type MailboxOccurrence = productionstore.MailboxOccurrence
 
 type MailboxResumeInput = api.MailboxResumeInput
 
-type MailboxSettings = store.MailboxSettings
+type MailboxSettings = productionstore.MailboxSettings
 
 type MailboxSettingsInput = api.MailboxSettingsInput
 
-type MailboxTransferReceipt = store.MailboxTransferReceipt
+type MailboxTransferReceipt = productionstore.MailboxTransferReceipt
 
-type MailboxTransferRequest = store.MailboxTransferRequest
+type MailboxTransferRequest = productionstore.MailboxTransferRequest
 
 type MediaAcquisitionGrantBody = api.MediaAcquisitionGrantBody
 
@@ -34600,7 +34878,7 @@ type PDFRedactionUnit = redaction.Unit
 
 type PackageBrowseVolume = api.PackageBrowseVolume
 
-type PackageCommittedReceipt = store.PackageCommittedReceipt
+type PackageCommittedReceipt = productionstore.PackageCommittedReceipt
 
 type PackageContainer = api.PackageContainer
 
@@ -34632,7 +34910,7 @@ type PackageImportRequest = api.PackageImportRequest
 
 type PackageLabelCandidatePage = api.PackageLabelCandidatePage
 
-type PackageLabelRow = store.PackageLabelRow
+type PackageLabelRow = productionstore.PackageLabelRow
 
 type PackageMember = api.PackageMember
 
@@ -34650,33 +34928,33 @@ type PackageRecord = api.PackageRecord
 
 type PackageSummary = api.PackageSummary
 
-type PackageTimelineInput = store.PackageTimelineInput
+type PackageTimelineInput = productionstore.PackageTimelineInput
 
 type PackageTimelineInputPage = api.PackageTimelineInputPage
 
 type PackageVolume = api.PackageVolume
 
-type PageBinding = store.PageBinding
+type PageBinding = processingstore.PageBinding
 
 type PageFrameV1 = document.PageFrameV1
 
-type PageFrameView = store.PageFrameView
+type PageFrameView = processingstore.PageFrameView
 
 type PageImageV1 = document.PageImageV1
 
-type PageInventory = store.PageInventory
+type PageInventory = processingstore.PageInventory
 
 type PageInventoryResponse = api.PageInventoryResponse
 
-type PageJobRequest = store.PageJobRequest
+type PageJobRequest = processingstore.PageJobRequest
 
 type PageRational = document.PageRational
 
 type PageRecipeV1 = document.PageRecipeV1
 
-type PageRecipeView = store.PageRecipeView
+type PageRecipeView = processingstore.PageRecipeView
 
-type PageRenderJob = store.PageRenderJob
+type PageRenderJob = processingstore.PageRenderJob
 
 type PageRenderRequest = api.PageRenderRequest
 
@@ -34710,9 +34988,9 @@ type PersonExternalIdentity = api.PersonExternalIdentity
 
 type PersonExternalUID = api.PersonExternalUID
 
-type PersonFacePreview = store.PersonFacePreview
+type PersonFacePreview = photostore.PersonFacePreview
 
-type PersonFacePreviewPage = store.PersonFacePreviewPage
+type PersonFacePreviewPage = photostore.PersonFacePreviewPage
 
 type PersonFilter = query.PersonFilter
 
@@ -34742,25 +35020,25 @@ type PhotoAlbumSummary = api.PhotoAlbumSummary
 
 type PhotoAsset = api.PhotoAsset
 
-type PhotoAuthored = store.PhotoAuthored
+type PhotoAuthored = vaultrecord.PhotoAuthored
 
 type PhotoAuthoredEditRequest = api.PhotoAuthoredEditRequest
 
-type PhotoAuthoredEditTarget = store.PhotoAuthoredEditTarget
+type PhotoAuthoredEditTarget = photostore.PhotoAuthoredEditTarget
 
-type PhotoAuthoredPatch = store.PhotoAuthoredPatch
+type PhotoAuthoredPatch = vaultrecord.PhotoAuthoredPatch
 
 type PhotoAuthoredPreparation = api.PhotoAuthoredPreparation
 
 type PhotoAuthoredPrepareRequest = api.PhotoAuthoredPrepareRequest
 
-type PhotoAuthoredReceipt = store.PhotoAuthoredReceipt
+type PhotoAuthoredReceipt = photostore.PhotoAuthoredReceipt
 
-type PhotoAuthoredSnapshot = store.PhotoAuthoredSnapshot
+type PhotoAuthoredSnapshot = vaultrecord.PhotoAuthoredSnapshot
 
 type PhotoBestShotProposal = document.PhotoBestShotProposal
 
-type PhotoBestShotResponse = store.PhotoBestShotResponse
+type PhotoBestShotResponse = photostore.PhotoBestShotResponse
 
 type PhotoBrowsePage = api.PhotoBrowsePage
 
@@ -34768,27 +35046,27 @@ type PhotoBrowseRequest = api.PhotoBrowseRequest
 
 type PhotoBrowseRow = api.PhotoBrowseRow
 
-type PhotoCheckout = store.PhotoCheckout
+type PhotoCheckout = photostore.PhotoCheckout
 
 type PhotoCheckoutCreateRequest = api.PhotoCheckoutCreateRequest
 
 type PhotoCheckoutCreateResult = api.PhotoCheckoutCreateResult
 
-type PhotoCheckoutEntry = store.PhotoCheckoutEntry
+type PhotoCheckoutEntry = photostore.PhotoCheckoutEntry
 
-type PhotoCheckoutEstimate = store.PhotoCheckoutEstimate
+type PhotoCheckoutEstimate = photostore.PhotoCheckoutEstimate
 
 type PhotoCheckoutList = api.PhotoCheckoutList
 
 type PhotoCheckoutRebindRequest = api.PhotoCheckoutRebindRequest
 
-type PhotoCheckoutSelection = store.PhotoCheckoutSelection
+type PhotoCheckoutSelection = photostore.PhotoCheckoutSelection
 
-type PhotoCheckoutSkip = store.PhotoCheckoutSkip
+type PhotoCheckoutSkip = photostore.PhotoCheckoutSkip
 
-type PhotoCheckoutStatus = store.PhotoCheckoutStatus
+type PhotoCheckoutStatus = photostore.PhotoCheckoutStatus
 
-type PhotoCheckoutYears = store.PhotoCheckoutYears
+type PhotoCheckoutYears = photostore.PhotoCheckoutYears
 
 type PhotoCheckpointHeader struct {
 	FormatVersion int64      `json:"formatVersion"`
@@ -34805,7 +35083,7 @@ type PhotoDescription = document.PhotoDescription
 
 type PhotoExportSelection = bundle.PhotoExportSelection
 
-type PhotoFace = store.PhotoFace
+type PhotoFace = processingstore.PhotoFace
 
 type PhotoFaceDecisionRequest = api.PhotoFaceDecisionRequest
 
@@ -34813,7 +35091,7 @@ type PhotoFaceDecisionResult = api.PhotoFaceDecisionResult
 
 type PhotoFacePage = api.PhotoFacePage
 
-type PhotoFacePerson = store.PhotoFacePerson
+type PhotoFacePerson = photostore.PhotoFacePerson
 
 type PhotoFaceReport = document.PhotoFaceReport
 
@@ -34821,13 +35099,13 @@ type PhotoFaceResult = api.PhotoFaceResult
 
 type PhotoFile = api.PhotoFile
 
-type PhotoFlagRow = store.PhotoFlagRow
+type PhotoFlagRow = photostore.PhotoFlagRow
 
 type PhotoFlagsResponse = api.PhotoFlagsResponse
 
 type PhotoHiddenPasscodeRequest = api.PhotoHiddenPasscodeRequest
 
-type PhotoHiddenState = store.PhotoHiddenState
+type PhotoHiddenState = photostore.PhotoHiddenState
 
 type PhotoImportCheckpoint struct {
 	Destination     string    `json:"destination"`
@@ -34840,11 +35118,11 @@ type PhotoImportCheckpoint struct {
 
 type PhotoImportStartRequest = api.PhotoImportStartRequest
 
-type PhotoKeywordDelta = store.PhotoKeywordDelta
+type PhotoKeywordDelta = photostore.PhotoKeywordDelta
 
-type PhotoKeywordEdit = store.PhotoKeywordEdit
+type PhotoKeywordEdit = photostore.PhotoKeywordEdit
 
-type PhotoKeywordNode = store.PhotoKeywordNode
+type PhotoKeywordNode = photostore.PhotoKeywordNode
 
 type PhotoMapRow = api.PhotoMapRow
 
@@ -34854,7 +35132,7 @@ type PhotoMapRowPreviewsStruct struct {
 
 type PhotoPersonAssertion = api.PhotoPersonAssertion
 
-type PhotoPreparedTarget = store.PhotoPreparedTarget
+type PhotoPreparedTarget = photostore.PhotoPreparedTarget
 
 type PhotoPreviewSlot = api.PhotoPreviewSlot
 
@@ -34862,33 +35140,33 @@ type PhotoPreviewSlots = api.PhotoPreviewSlots
 
 type PhotoQualitySignals = document.PhotoQualitySignals
 
-type PhotoRejectMember = store.PhotoRejectMember
+type PhotoRejectMember = photostore.PhotoRejectMember
 
-type PhotoRejectMixed = store.PhotoRejectMixed
+type PhotoRejectMixed = photostore.PhotoRejectMixed
 
-type PhotoRejectTarget = store.PhotoRejectTarget
+type PhotoRejectTarget = photostore.PhotoRejectTarget
 
-type PhotoRejectsMoved = store.PhotoRejectsMoved
+type PhotoRejectsMoved = photostore.PhotoRejectsMoved
 
-type PhotoRejectsPreflight = store.PhotoRejectsPreflight
+type PhotoRejectsPreflight = photostore.PhotoRejectsPreflight
 
 type PhotoRejectsRequest = api.PhotoRejectsRequest
 
 type PhotoRenderProfile = bundle.PhotoRenderProfile
 
-type PhotoRepresentativeChange = store.PhotoRepresentativeChange
+type PhotoRepresentativeChange = auditstore.PhotoRepresentativeChange
 
 type PhotoSettings = api.PhotoSettings
 
-type PhotoSidecarProvenance = store.PhotoSidecarProvenance
+type PhotoSidecarProvenance = vaultrecord.PhotoSidecarProvenance
 
 type PhotoStack = api.PhotoStack
 
 type PhotoStackDecisionRequest = api.PhotoStackDecisionRequest
 
-type PhotoSuggestion = store.PhotoSuggestion
+type PhotoSuggestion = photostore.PhotoSuggestion
 
-type PhotoSuggestionResponse = store.PhotoSuggestionResponse
+type PhotoSuggestionResponse = photostore.PhotoSuggestionResponse
 
 type PhotoTimeline = api.PhotoTimeline
 
@@ -34896,9 +35174,9 @@ type PhotoTimelineRequest = api.PhotoTimelineRequest
 
 type PhotoXMPResolveRequest = api.PhotoXMPResolveRequest
 
-type PhotoXMPRow = store.PhotoXMPRow
+type PhotoXMPRow = photostore.PhotoXMPRow
 
-type PhotoXMPState = store.PhotoXMPState
+type PhotoXMPState = photostore.PhotoXMPState
 
 type Plan = bundle.Plan
 
@@ -35171,10 +35449,11 @@ type RenditionResolutionPage = processing.RenditionResolutionPage
 type RenditionSelectorRequest = api.RenditionSelectorRequest
 
 type RenditionTextArtifact struct {
-	ID        string `json:"id"`
-	MediaType string `json:"media_type"`
-	Sha256    string `json:"sha256"`
-	Size      int64  `json:"size"`
+	ID        string  `json:"id"`
+	MediaType string  `json:"media_type"`
+	Pages     []int64 `json:"pages,omitempty"`
+	Sha256    string  `json:"sha256"`
+	Size      int64   `json:"size"`
 }
 
 type RenditionTextObserved struct {
@@ -35202,8 +35481,10 @@ type RenditionTextReceipt struct {
 	PageCoverage     *RenditionTextReceiptPageCoverage `json:"page_coverage,omitempty"`
 	PagesWithoutText []int64                           `json:"pages_without_text,omitempty"`
 	Profile          RenditionTextProfile              `json:"profile"`
+	Scanned          *RenditionTextScanned             `json:"scanned,omitempty"`
 	Source           RenditionTextSource               `json:"source"`
 	State            RenditionTextReceiptState         `json:"state"`
+	SuppliedBy       *string                           `json:"supplied_by,omitempty"`
 }
 
 type RenditionTextRequest struct {
@@ -35219,6 +35500,13 @@ type RenditionTextRequest struct {
 	Revision       int64                  `json:"revision"`
 	Size           int64                  `json:"size"`
 	VersionID      uuid.UUID              `json:"version_id"`
+}
+
+type RenditionTextScanned struct {
+	Artifact           RenditionTextArtifact `json:"artifact"`
+	AttachmentID       string                `json:"attachment_id"`
+	BuildID            string                `json:"build_id"`
+	ProfileFingerprint string                `json:"profile_fingerprint"`
 }
 
 type RenditionTextSource struct {
@@ -35250,6 +35538,9 @@ type RestartForSettingsRequest struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema     *string `json:"$schema,omitempty"`
 	OpenWindow *bool   `json:"open_window,omitempty"`
+
+	// WhenIdle Return 409 work_running instead of restarting while an export or load-file import is queued or running
+	WhenIdle *bool `json:"when_idle,omitempty"`
 }
 
 type RetentionDisclosurePolicyV1 = document.RetentionDisclosurePolicyV1
@@ -35431,13 +35722,19 @@ type SetSettingsRequest struct {
 	MapProvider *string `json:"map_provider,omitempty"`
 }
 
+type SettingsRestartOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema     *string `json:"$schema,omitempty"`
+	OpenWindow bool    `json:"open_window"`
+}
+
 type Sort = query.Sort
 
 type Source = bundle.Source
 
 type SourceMetadata = api.SourceMetadata
 
-type SourceMetadataAttachmentFacts = store.SourceMetadataAttachmentFacts
+type SourceMetadataAttachmentFacts = peoplestore.SourceMetadataAttachmentFacts
 
 type SourceMetadataFieldV1 = document.SourceMetadataFieldV1
 
@@ -35511,6 +35808,10 @@ type SupersessionLink = api.SupersessionLink
 
 type SupersessionRequest = api.SupersessionRequest
 
+type SuppliedDocumentTextReceipt = api.SuppliedDocumentTextReceipt
+
+type SupplyDocumentTextBody = api.SupplyDocumentTextBody
+
 type Tag = api.Tag
 
 type TagAssignmentReceipt = api.TagAssignmentReceipt
@@ -35527,11 +35828,11 @@ type TelemetryEventProperties = api.TelemetryEventProperties
 
 type Term = report.Term
 
-type TermReportHistory = store.TermReportHistory
+type TermReportHistory = querystore.TermReportHistory
 
-type TermReportHistoryPage = store.TermReportHistoryPage
+type TermReportHistoryPage = querystore.TermReportHistoryPage
 
-type TermReportSelectionItem = store.TermReportSelectionItem
+type TermReportSelectionItem = querystore.TermReportSelectionItem
 
 type TextCitation = document.TextCitation
 

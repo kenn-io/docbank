@@ -5,11 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // rebuildReceipt is the row shape the full-rebuild receipt tables share. A
 // running receipt has no finish time.
-type rebuildReceipt DocumentEventBuild
+type rebuildReceipt peoplestore.DocumentEventBuild
 
 // rebuildCounts is one progress observation. Scanned is published + failed + unavailable.
 type rebuildCounts struct{ selected, published, failed, unavailable, retrying int64 }
@@ -20,7 +23,7 @@ type rebuildReceiptTable struct {
 	table, label                    string // SQL table; error text such as "document event rebuild"
 	selectSQL, insertSQL, updateSQL string
 	conflict, invalid               error
-	count                           func(context.Context, metadataQuerier, rebuildReceipt) (rebuildCounts, error)
+	count                           func(context.Context, corestore.MetadataQuerier, rebuildReceipt) (rebuildCounts, error)
 }
 
 // start creates or replays one receipt. The epoch advance and the receipt
@@ -30,9 +33,9 @@ func (t rebuildReceiptTable) start(
 	advance func(*sql.Tx) (int64, error),
 ) (rebuildReceipt, error) {
 	var build rebuildReceipt
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		stored, err := t.read(ctx, tx, operationID)
-		replayed, found, err := replayReceipt(stored, err, stored.RequestSHA256 == digest, t.conflict)
+		replayed, found, err := corestore.ReplayReceipt(stored, err, stored.RequestSHA256 == digest, t.conflict)
 		if err != nil || found {
 			build = replayed
 			return err
@@ -41,7 +44,7 @@ func (t rebuildReceiptTable) start(
 		if err != nil {
 			return err
 		}
-		now := nowRFC3339()
+		now := corestore.NowRFC3339()
 		build = rebuildReceipt{
 			OperationID: operationID, RequestSHA256: digest, DeriverFingerprint: fingerprint,
 			State: "running", TargetEpoch: epoch, StartedAt: now, UpdatedAt: now,
@@ -56,20 +59,20 @@ func (t rebuildReceiptTable) start(
 
 // get returns one receipt by operation ID; a malformed ID is not found.
 func (t rebuildReceiptTable) get(ctx context.Context, s *Store, operationID string) (rebuildReceipt, error) {
-	if err := validateUUIDv4(operationID); err != nil {
-		return rebuildReceipt{}, fmt.Errorf("%s %q: %w", t.label, operationID, ErrNotFound)
+	if err := corestore.ValidateUUIDv4(operationID); err != nil {
+		return rebuildReceipt{}, fmt.Errorf("%s %q: %w", t.label, operationID, corestore.ErrNotFound)
 	}
-	return t.read(ctx, s.db, operationID)
+	return t.read(ctx, s.DB, operationID)
 }
 
-func (t rebuildReceiptTable) read(ctx context.Context, q metadataQuerier, operationID string) (rebuildReceipt, error) {
+func (t rebuildReceiptTable) read(ctx context.Context, q corestore.MetadataQuerier, operationID string) (rebuildReceipt, error) {
 	var b rebuildReceipt
 	err := q.QueryRowContext(ctx, t.selectSQL, operationID).Scan(
 		&b.OperationID, &b.RequestSHA256, &b.DeriverFingerprint, &b.State,
 		&b.TargetEpoch, &b.Scanned, &b.Published, &b.Failed,
 		&b.Unavailable, &b.StartedAt, &b.UpdatedAt, &b.FinishedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return rebuildReceipt{}, fmt.Errorf("%s %q: %w", t.label, operationID, ErrNotFound)
+		return rebuildReceipt{}, fmt.Errorf("%s %q: %w", t.label, operationID, corestore.ErrNotFound)
 	}
 	if err != nil {
 		return rebuildReceipt{}, fmt.Errorf("reading %s: %w", t.label, err)
@@ -81,9 +84,9 @@ func (t rebuildReceiptTable) read(ctx context.Context, q metadataQuerier, operat
 }
 
 func (t rebuildReceiptTable) validate(b rebuildReceipt) error {
-	if validateUUIDv4(b.OperationID) != nil ||
-		validateCatalogSHA256(b.RequestSHA256, t.label+" request digest") != nil ||
-		validateCatalogSHA256(b.DeriverFingerprint, t.label+" fingerprint") != nil {
+	if corestore.ValidateUUIDv4(b.OperationID) != nil ||
+		processingstore.ValidateCatalogSHA256(b.RequestSHA256, t.label+" request digest") != nil ||
+		processingstore.ValidateCatalogSHA256(b.DeriverFingerprint, t.label+" fingerprint") != nil {
 		return t.invalid
 	}
 	if b.TargetEpoch < 1 || b.Scanned < 0 || b.Published < 0 || b.Failed < 0 || b.Unavailable < 0 ||
@@ -100,7 +103,7 @@ func (t rebuildReceiptTable) validate(b rebuildReceipt) error {
 // progress recomputes a running receipt and reports whether its stored row
 // must change. Terminal receipts never change.
 func (t rebuildReceiptTable) progress(
-	ctx context.Context, q metadataQuerier, operationID string,
+	ctx context.Context, q corestore.MetadataQuerier, operationID string,
 ) (rebuildReceipt, bool, error) {
 	b, err := t.read(ctx, q, operationID)
 	if err != nil || b.State != "running" {
@@ -123,7 +126,7 @@ func (t rebuildReceiptTable) progress(
 		return b, false, nil
 	}
 	b.State, b.Scanned, b.Published, b.Failed, b.Unavailable = state, scanned, c.published, c.failed, c.unavailable
-	b.UpdatedAt = nowRFC3339()
+	b.UpdatedAt = corestore.NowRFC3339()
 	if state != "running" {
 		b.FinishedAt = new(b.UpdatedAt)
 	}
@@ -132,19 +135,19 @@ func (t rebuildReceiptTable) progress(
 
 // refresh updates every running receipt whose progress changed.
 func (t rebuildReceiptTable) refresh(ctx context.Context, s *Store) error {
-	operationIDs, err := pageMetadataKeys(ctx, s.db, "SELECT operation_id FROM "+t.table+" WHERE state='running' ORDER BY started_at,operation_id")
+	operationIDs, err := processingstore.PageMetadataKeys(ctx, s.DB, "SELECT operation_id FROM "+t.table+" WHERE state='running' ORDER BY started_at,operation_id")
 	if err != nil {
 		return fmt.Errorf("listing running %ss: %w", t.label, err)
 	}
 	for _, operationID := range operationIDs {
-		if _, changed, err := t.progress(ctx, s.db, operationID); err != nil {
+		if _, changed, err := t.progress(ctx, s.DB, operationID); err != nil {
 			return err
 		} else if !changed {
 			continue
 		}
 		// Recheck after acquiring the writer so concurrent publications and
 		// refreshes cannot overwrite newer receipt progress.
-		if err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		if err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 			b, changed, err := t.progress(ctx, tx, operationID)
 			if err != nil || !changed {
 				return err

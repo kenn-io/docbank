@@ -306,7 +306,7 @@ it("keeps a failed release recoverable after the review that owned it closes", a
   );
   fetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
   await controller.release();
-  expect(controller.phase).toBe("idle");
+  expect([controller.phase, controller.error]).toEqual(["idle", ""]);
   expect(fetch.mock.calls.at(-1)![1]!.method).toBe("DELETE");
 });
 

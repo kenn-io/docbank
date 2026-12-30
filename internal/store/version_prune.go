@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/productionstore"
 	"math"
 	"sort"
-	"strings"
 	"time"
 )
 
@@ -36,10 +38,10 @@ type VersionPruneSelector struct {
 // overlap when one blob has both location kinds across stores;
 // MixedBlobsPendingMaintenance names that intersection.
 type VersionPruneResult struct {
-	Node                         Node
-	Candidates                   []ContentVersion
-	DependencyRetained           []ContentVersion
-	Checkpoint                   *ContentVersion
+	Node                         corestore.Node
+	Candidates                   []corestore.ContentVersion
+	DependencyRetained           []corestore.ContentVersion
+	Checkpoint                   *corestore.ContentVersion
 	Cutoff                       string
 	LogicalBytes                 int64
 	UniqueBlobs                  int
@@ -57,7 +59,7 @@ type VersionPruneResult struct {
 	Run                          bool
 }
 
-type pruneBlobStats struct {
+type PruneBlobStats struct {
 	refs            int
 	size            int64
 	looseLocations  int
@@ -77,16 +79,16 @@ func (s *Store) PruneContentVersions(
 		return VersionPruneResult{}, err
 	}
 	result := VersionPruneResult{Run: run}
-	runTx := s.withStorageTx
+	runTx := s.WithStorageTx
 	if run {
-		runTx = s.withLogicalTx
+		runTx = s.WithLogicalTx
 	}
 	err := runTx(ctx, func(tx *sql.Tx) error {
-		node, err := nodeByIDTx(ctx, tx, nodeID)
+		node, err := corestore.NodeByIDTx(ctx, tx, nodeID)
 		if err != nil {
 			return err
 		}
-		if err := validateContentReplacementTarget(node, ifRev); err != nil {
+		if err := corestore.ValidateContentReplacementTarget(node, ifRev); err != nil {
 			return err
 		}
 		versions, err := contentVersionsForNodeTx(ctx, tx, nodeID)
@@ -115,7 +117,7 @@ func (s *Store) PruneContentVersions(
 			return err
 		}
 		if retainedVersion != "" {
-			return fmt.Errorf("%w: %s", ErrPackageRetained, retainedVersion)
+			return fmt.Errorf("%w: %s", productionstore.ErrPackageRetained, retainedVersion)
 		}
 		result.Node = node
 		result.Cutoff = cutoff
@@ -139,7 +141,7 @@ func (s *Store) PruneContentVersions(
 			return nil
 		}
 		if checkpointRequired {
-			updated, checkpoint, err := s.installContentVersionTx(
+			updated, checkpoint, err := s.InstallContentVersionTx(
 				ctx, tx, node, versions[0].BlobHash, versions[0].Size, versions[0].MimeType,
 				"content_replace", nil,
 			)
@@ -149,13 +151,13 @@ func (s *Store) PruneContentVersions(
 			result.Node = updated
 			result.Checkpoint = &checkpoint
 		} else {
-			now := nowRFC3339()
-			if err := bumpRevisionTx(ctx, tx, node.ID, now); err != nil {
+			now := corestore.NowRFC3339()
+			if err := corestore.BumpRevisionTx(ctx, tx, node.ID, now); err != nil {
 				return err
 			}
 			result.Node.Revision++
 			result.Node.ModifiedAt = now
-			if err := recordVaultChangesTx(ctx, tx, "version_added", node.ID); err != nil {
+			if err := corestore.RecordVaultChangesTx(ctx, tx, "version_added", node.ID); err != nil {
 				return err
 			}
 		}
@@ -163,10 +165,10 @@ func (s *Store) PruneContentVersions(
 		for index, version := range result.Candidates {
 			versionIDs[index] = version.ID
 		}
-		if err := s.deleteRenditionAuthorityForVersionsTx(ctx, tx, versionIDs); err != nil {
+		if err := s.DeleteRenditionAuthorityForVersionsTx(ctx, tx, versionIDs); err != nil {
 			return err
 		}
-		if err := s.beforeContentVersionDeletionTx(ctx, tx, versionIDs); err != nil {
+		if err := s.BeforeContentVersionDeletionTx(ctx, tx, versionIDs); err != nil {
 			return err
 		}
 		for _, version := range result.Candidates {
@@ -174,10 +176,10 @@ func (s *Store) PruneContentVersions(
 				return fmt.Errorf("pruning content version %s: %w", version.ID, err)
 			}
 		}
-		if err := s.refreshPhotoTimelineTx(ctx, tx, node.ID); err != nil {
+		if err := s.RefreshPhotoTimelineTx(ctx, tx, node.ID); err != nil {
 			return err
 		}
-		if err := s.refreshNodePhotoWorkTx(ctx, tx, result.Node, nil); err != nil {
+		if err := s.RefreshNodePhotoWorkTx(ctx, tx, result.Node, nil); err != nil {
 			return err
 		}
 		result.DeletedVersions = len(result.Candidates)
@@ -188,21 +190,21 @@ func (s *Store) PruneContentVersions(
 		return VersionPruneResult{}, err
 	}
 	if result.Candidates == nil {
-		result.Candidates = []ContentVersion{}
+		result.Candidates = []corestore.ContentVersion{}
 	}
 	if result.DependencyRetained == nil {
-		result.DependencyRetained = []ContentVersion{}
+		result.DependencyRetained = []corestore.ContentVersion{}
 	}
 	return result, nil
 }
 
 // retainPhotoXMPVersionsTx keeps every recorded history's settled version and
 // each live source's latest version across attachment changes.
-func (s *Store) retainPhotoXMPVersionsTx(ctx context.Context, tx *sql.Tx, node Node, candidates, retained map[string]bool) error {
+func (s *Store) retainPhotoXMPVersionsTx(ctx context.Context, tx *sql.Tx, node corestore.Node, candidates, retained map[string]bool) error {
 	if len(candidates) == 0 {
 		return nil
 	}
-	sources, err := s.photoXMPSourceVersionsTx(ctx, tx, node.ID)
+	sources, err := s.PhotoXMPSourceVersionsTx(ctx, tx, node.ID)
 	if err != nil {
 		return err
 	}
@@ -212,7 +214,7 @@ func (s *Store) retainPhotoXMPVersionsTx(ctx context.Context, tx *sql.Tx, node N
 			retained[source.VersionID] = true
 		}
 	}
-	rows, err := tx.QueryContext(ctx, s.retainedPhotoXMPReceiptsSQL(), node.ID)
+	rows, err := tx.QueryContext(ctx, s.RetainedPhotoXMPReceiptsSQL(), node.ID)
 	if err != nil {
 		return err
 	}
@@ -222,7 +224,7 @@ func (s *Store) retainPhotoXMPVersionsTx(ctx context.Context, tx *sql.Tx, node N
 		if err := rows.Scan(&data); err != nil {
 			return err
 		}
-		receipt, err := decodePhotoXMPReceipt(data)
+		receipt, err := photostore.DecodePhotoXMPReceipt(data)
 		if err != nil {
 			return err
 		}
@@ -234,18 +236,18 @@ func (s *Store) retainPhotoXMPVersionsTx(ctx context.Context, tx *sql.Tx, node N
 	return errors.Join(rows.Err(), rows.Close())
 }
 
-func (s *Store) retainedPhotoXMPReceiptsSQL() string {
-	d := metadataJSONDialect{postgres: s.postgresSchema != ""}
+func (s *Store) RetainedPhotoXMPReceiptsSQL() string {
+	d := corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}
 	receiptTable := "photo_change_receipts r"
-	if !d.postgres {
+	if !d.Postgres {
 		receiptTable += " INDEXED BY photo_change_receipts_xmp_sidecar"
 	}
 	return `SELECT r.after_json
  FROM photo_files sf JOIN ` + receiptTable + `
  ON r.operation='xmp_sync'
- WHERE sf.node_id=$1 AND ` + d.indexedText(d.receiptColumn("r"), "sync.sidecar.file_id") + `=sf.file_id
- AND ` + d.number(d.receiptColumn("r"), "sync.sidecar.node_id") + `=sf.node_id
- AND ` + d.text(d.receiptColumn("r"), "sync.settled.version_id") + ` IS NOT NULL`
+ WHERE sf.node_id=$1 AND ` + d.IndexedText(d.ReceiptColumn("r"), "sync.sidecar.file_id") + `=sf.file_id
+ AND ` + d.Number(d.ReceiptColumn("r"), "sync.sidecar.node_id") + `=sf.node_id
+ AND ` + d.Text(d.ReceiptColumn("r"), "sync.settled.version_id") + ` IS NOT NULL`
 }
 
 func snapshotRetainedVersionTx(ctx context.Context, tx *sql.Tx, candidates map[string]bool) (string, error) {
@@ -262,13 +264,13 @@ func snapshotRetainedVersionTx(ctx context.Context, tx *sql.Tx, candidates map[s
 			args[i] = id
 		}
 		query := `SELECT content_version_id FROM collection_snapshot_members
-			WHERE content_version_id IN (` + numberedPlaceholders(len(batch), 0) + `)
+			WHERE content_version_id IN (` + corestore.NumberedPlaceholders(len(batch), 0) + `)
 			UNION SELECT content_version_id FROM collection_snapshot_representations
-			WHERE content_version_id IN (` + numberedPlaceholders(len(batch), 0) + `)
+			WHERE content_version_id IN (` + corestore.NumberedPlaceholders(len(batch), 0) + `)
 			UNION SELECT content_version_id FROM package_labels
-			WHERE content_version_id IN (` + numberedPlaceholders(len(batch), 0) + `)
+			WHERE content_version_id IN (` + corestore.NumberedPlaceholders(len(batch), 0) + `)
 			UNION SELECT content_version_id FROM package_import_receipts
-			WHERE content_version_id IN (` + numberedPlaceholders(len(batch), 0) + `)
+			WHERE content_version_id IN (` + corestore.NumberedPlaceholders(len(batch), 0) + `)
 			ORDER BY content_version_id LIMIT 1`
 		var retained string
 		err := tx.QueryRowContext(ctx, query, args...).Scan(&retained)
@@ -284,10 +286,10 @@ func snapshotRetainedVersionTx(ctx context.Context, tx *sql.Tx, candidates map[s
 }
 
 func retainMediaAuthorityVersionsTx(ctx context.Context, tx *sql.Tx, candidates, retained map[string]bool) error {
-	return retainMediaAuthorityVersionsWithBatchSizeTx(ctx, tx, candidates, retained, 200)
+	return RetainMediaAuthorityVersionsWithBatchSizeTx(ctx, tx, candidates, retained, 200)
 }
 
-func retainMediaAuthorityVersionsWithBatchSizeTx(ctx context.Context, tx *sql.Tx, candidates, retained map[string]bool, batchSize int) error {
+func RetainMediaAuthorityVersionsWithBatchSizeTx(ctx context.Context, tx *sql.Tx, candidates, retained map[string]bool, batchSize int) error {
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -304,11 +306,11 @@ func retainMediaAuthorityVersionsWithBatchSizeTx(ctx context.Context, tx *sql.Tx
 		}
 		err := func() error {
 			rows, err := tx.QueryContext(ctx, `SELECT content_version_id FROM media_source_versions
-		WHERE content_version_id IN (`+numberedPlaceholders(len(batch), 0)+`)
+		WHERE content_version_id IN (`+corestore.NumberedPlaceholders(len(batch), 0)+`)
 		UNION SELECT content_version_id FROM media_input_artifacts
-		WHERE content_version_id IN (`+numberedPlaceholders(len(batch), 0)+`)
-		UNION SELECT e.version_id FROM photo_checkout_entries e JOIN photo_checkouts c ON c.checkout_id=e.checkout_id WHERE (`+photoCheckoutHoldPredicate+`)
-		AND e.version_id IN (`+numberedPlaceholders(len(batch), 0)+`)`, args...)
+		WHERE content_version_id IN (`+corestore.NumberedPlaceholders(len(batch), 0)+`)
+		UNION SELECT e.version_id FROM photo_checkout_entries e JOIN photo_checkouts c ON c.checkout_id=e.checkout_id WHERE (`+photostore.PhotoCheckoutHoldPredicate+`)
+		AND e.version_id IN (`+corestore.NumberedPlaceholders(len(batch), 0)+`)`, args...)
 			if err != nil {
 				return err
 			}
@@ -336,7 +338,7 @@ func retainMediaAuthorityVersionsWithBatchSizeTx(ctx context.Context, tx *sql.Tx
 func ValidateVersionPruneSelector(selector VersionPruneSelector) error {
 	if len(selector.VersionIDs) > MaxVersionPruneIDs {
 		return fmt.Errorf("at most %d explicit version IDs may be pruned at once: %w",
-			MaxVersionPruneIDs, ErrInvalidVersionPrune)
+			MaxVersionPruneIDs, corestore.ErrInvalidVersionPrune)
 	}
 	modes := 0
 	if len(selector.VersionIDs) > 0 {
@@ -353,40 +355,40 @@ func ValidateVersionPruneSelector(selector VersionPruneSelector) error {
 	}
 	if modes != 1 {
 		return fmt.Errorf("version pruning requires exactly one selector: version IDs, keep newest, older than, or all prior: %w",
-			ErrInvalidVersionPrune)
+			corestore.ErrInvalidVersionPrune)
 	}
 	if selector.KeepNewest < 0 {
-		return fmt.Errorf("versions to keep must be positive: %w", ErrInvalidVersionPrune)
+		return fmt.Errorf("versions to keep must be positive: %w", corestore.ErrInvalidVersionPrune)
 	}
 	if selector.OlderThan < 0 {
-		return fmt.Errorf("version age must not be negative: %w", ErrInvalidVersionPrune)
+		return fmt.Errorf("version age must not be negative: %w", corestore.ErrInvalidVersionPrune)
 	}
 	seen := make(map[string]bool, len(selector.VersionIDs))
 	for _, id := range selector.VersionIDs {
-		if err := validateUUIDv4(id); err != nil {
+		if err := corestore.ValidateUUIDv4(id); err != nil {
 			return fmt.Errorf("content version %q must be a canonical UUIDv4: %w",
-				id, ErrInvalidVersionPrune)
+				id, corestore.ErrInvalidVersionPrune)
 		}
 		if seen[id] {
-			return fmt.Errorf("content version %s is selected more than once: %w", id, ErrInvalidVersionPrune)
+			return fmt.Errorf("content version %s is selected more than once: %w", id, corestore.ErrInvalidVersionPrune)
 		}
 		seen[id] = true
 	}
 	return nil
 }
 
-func contentVersionsForNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) ([]ContentVersion, error) {
+func contentVersionsForNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) ([]corestore.ContentVersion, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT `+contentVersionCols+` FROM content_versions
+		`SELECT `+corestore.ContentVersionCols+` FROM content_versions
 		 WHERE node_id = $1 ORDER BY node_revision DESC, version_id`, nodeID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("listing content versions of node %d for pruning: %w", nodeID, err)
 	}
 	defer func() { _ = rows.Close() }()
-	var versions []ContentVersion
+	var versions []corestore.ContentVersion
 	for rows.Next() {
-		version, err := scanContentVersion(rows)
+		version, err := corestore.ScanContentVersion(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -400,14 +402,14 @@ func contentVersionsForNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) ([]
 
 func selectVersionPruneCandidates(
 	ctx context.Context,
-	tx *sql.Tx, node Node, versions []ContentVersion, selector VersionPruneSelector,
+	tx *sql.Tx, node corestore.Node, versions []corestore.ContentVersion, selector VersionPruneSelector,
 ) (map[string]bool, map[string]bool, string, bool, error) {
 	candidates := make(map[string]bool)
 	cutoff := ""
 	checkpointRequired := selector.AllPrior && versions[0].TransitionKind == "content_revert"
 	switch {
 	case len(selector.VersionIDs) > 0:
-		byID := make(map[string]ContentVersion, len(versions))
+		byID := make(map[string]corestore.ContentVersion, len(versions))
 		for _, version := range versions {
 			byID[version.ID] = version
 		}
@@ -421,7 +423,7 @@ func selectVersionPruneCandidates(
 			if id == node.CurrentVersionID {
 				return nil, nil, "", false, fmt.Errorf(
 					"content version %s is the current head of node %d: %w",
-					id, node.ID, ErrVersionAlreadyCurrent,
+					id, node.ID, corestore.ErrVersionAlreadyCurrent,
 				)
 			}
 			candidates[id] = true
@@ -435,17 +437,17 @@ func selectVersionPruneCandidates(
 			if owner, ok := owners[id]; ok {
 				return nil, nil, "", false, fmt.Errorf(
 					"content version %s belongs to node %d, not node %d: %w",
-					id, owner, node.ID, ErrVersionNodeMismatch,
+					id, owner, node.ID, corestore.ErrVersionNodeMismatch,
 				)
 			}
-			return nil, nil, "", false, fmt.Errorf("content version %q: %w", id, ErrNotFound)
+			return nil, nil, "", false, fmt.Errorf("content version %q: %w", id, corestore.ErrNotFound)
 		}
 	case selector.KeepNewest > 0:
 		for index := selector.KeepNewest; index < len(versions); index++ {
 			candidates[versions[index].ID] = true
 		}
 	case selector.OlderThan > 0:
-		cutoff = Now().UTC().Add(-selector.OlderThan).Format(timestampLayout)
+		cutoff = corestore.Now().UTC().Add(-selector.OlderThan).Format(corestore.TimestampLayout)
 		for _, version := range versions[1:] {
 			if version.RecordedAt <= cutoff {
 				candidates[version.ID] = true
@@ -469,7 +471,7 @@ func selectVersionPruneCandidates(
 }
 
 func retainContentVersionDependencies(
-	versions []ContentVersion, candidates, retained map[string]bool,
+	versions []corestore.ContentVersion, candidates, retained map[string]bool,
 ) {
 	changed := true
 	for changed {
@@ -494,7 +496,7 @@ func contentVersionOwnersTx(ctx context.Context, tx *sql.Tx, versionIDs []string
 		args[index] = id
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT version_id, node_id FROM content_versions
-		WHERE version_id IN (`+numberedPlaceholders(len(versionIDs), 0)+`)`, args...)
+		WHERE version_id IN (`+corestore.NumberedPlaceholders(len(versionIDs), 0)+`)`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("resolving selected content versions: %w", err)
 	}
@@ -536,7 +538,7 @@ func populateVersionPruneBlobStats(
 		hashes = append(hashes, hash)
 	}
 	sort.Strings(hashes)
-	stats, err := versionPruneBlobStatsTx(ctx, tx, hashes)
+	stats, err := VersionPruneBlobStatsTx(ctx, tx, hashes)
 	if err != nil {
 		return err
 	}
@@ -617,7 +619,7 @@ func addVersionPruneOutputRefsBatchTx(
 			UNION ALL
 			SELECT version_id, blob_hash FROM page_images
 		)
-		WHERE version_id IN (`+numberedPlaceholders(len(args), 0)+`)
+		WHERE version_id IN (`+corestore.NumberedPlaceholders(len(args), 0)+`)
 		GROUP BY blob_hash`, args...)
 	if err != nil {
 		return fmt.Errorf("inventorying version-prune outputs: %w", err)
@@ -642,9 +644,9 @@ func addVersionPruneOutputRefsBatchTx(
 	return nil
 }
 
-func versionPruneBlobStatsTx(ctx context.Context, tx *sql.Tx, hashes []string) (map[string]pruneBlobStats, error) {
+func VersionPruneBlobStatsTx(ctx context.Context, tx *sql.Tx, hashes []string) (map[string]PruneBlobStats, error) {
 	const batchSize = 500
-	stats := make(map[string]pruneBlobStats, len(hashes))
+	stats := make(map[string]PruneBlobStats, len(hashes))
 	for start := 0; start < len(hashes); start += batchSize {
 		end := min(start+batchSize, len(hashes))
 		if err := versionPruneBlobStatsBatchTx(ctx, tx, hashes[start:end], stats); err != nil {
@@ -656,7 +658,7 @@ func versionPruneBlobStatsTx(ctx context.Context, tx *sql.Tx, hashes []string) (
 
 func versionPruneBlobStatsBatchTx(
 	ctx context.Context,
-	tx *sql.Tx, hashes []string, stats map[string]pruneBlobStats,
+	tx *sql.Tx, hashes []string, stats map[string]PruneBlobStats,
 ) error {
 	args := make([]any, len(hashes))
 	for index, hash := range hashes {
@@ -665,10 +667,10 @@ func versionPruneBlobStatsBatchTx(
 	rows, err := tx.QueryContext(ctx, `
 			SELECT refs.blob_hash, COUNT(*), b.size
 			FROM (
-			`+blobReferenceRowsSQL(blobRootReferences)+`
+			`+corestore.BlobReferenceRowsSQL(corestore.PruneBlobReferences())+`
 			) refs
 			JOIN blobs b ON b.hash = refs.blob_hash
-			WHERE refs.blob_hash IN (`+numberedPlaceholders(len(hashes), 0)+`)
+			WHERE refs.blob_hash IN (`+corestore.NumberedPlaceholders(len(hashes), 0)+`)
 			GROUP BY refs.blob_hash, b.size`, args...)
 	if err != nil {
 		return fmt.Errorf("inventorying version-prune blobs: %w", err)
@@ -676,7 +678,7 @@ func versionPruneBlobStatsBatchTx(
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var hash string
-		var item pruneBlobStats
+		var item PruneBlobStats
 		if err := rows.Scan(&hash, &item.refs, &item.size); err != nil {
 			return fmt.Errorf("inventorying version-prune blobs: %w", err)
 		}
@@ -693,7 +695,7 @@ func versionPruneBlobStatsBatchTx(
 
 func inventoryVersionPruneLocationsTx(
 	ctx context.Context,
-	tx *sql.Tx, hashes []string, stats map[string]pruneBlobStats,
+	tx *sql.Tx, hashes []string, stats map[string]PruneBlobStats,
 ) error {
 	args := make([]any, len(hashes))
 	for index, hash := range hashes {
@@ -704,7 +706,7 @@ func inventoryVersionPruneLocationsTx(
 		FROM blob_locations l
 		LEFT JOIN blob_pack_entries p
 		  ON p.blob_hash = l.blob_hash AND p.store_id = l.store_id
-		WHERE l.blob_hash IN (`+numberedPlaceholders(len(hashes), 0)+`)
+		WHERE l.blob_hash IN (`+corestore.NumberedPlaceholders(len(hashes), 0)+`)
 		ORDER BY l.blob_hash, l.store_id`, args...)
 	if err != nil {
 		return fmt.Errorf("inventorying version-prune locations: %w", err)
@@ -722,13 +724,13 @@ func inventoryVersionPruneLocationsTx(
 			return fmt.Errorf("version-prune location names unselected blob %s", hash)
 		}
 		switch kind {
-		case blobLocationKindLoose:
+		case corestore.BlobLocationKindLoose:
 			item.looseLocations++
 			if storedSize > math.MaxInt64-item.looseStored {
 				return errors.New("loose content-version bytes exceed the reportable range")
 			}
 			item.looseStored += storedSize
-		case blobLocationKindPacked:
+		case corestore.BlobLocationKindPacked:
 			if !packStored.Valid {
 				return fmt.Errorf("inventorying version-prune blob %s: packed location lacks store-scoped pack entry", hash)
 			}
@@ -746,13 +748,4 @@ func inventoryVersionPruneLocationsTx(
 		return fmt.Errorf("inventorying version-prune locations: %w", err)
 	}
 	return nil
-}
-
-// Numbered parameters can be reused by each arm of a UNION on both engines.
-func numberedPlaceholders(count, offset int) string {
-	values := make([]string, count)
-	for i := range values {
-		values[i] = fmt.Sprintf("$%d", offset+i+1)
-	}
-	return strings.Join(values, ",")
 }

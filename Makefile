@@ -42,7 +42,7 @@ BINDIR ?= bin
 # fastgcl builds custom-gcl: golangci-lint with the plugins in .custom-gcl.yml and a
 # faster engine. Each fastgcl release supports exactly one golangci-lint version,
 # so update both together.
-FASTGCL_VERSION := v0.0.4
+FASTGCL_VERSION := v0.0.6
 CUSTOM_GCL := $(CURDIR)/.cache/golangci-lint/custom-gcl$(if $(filter Windows_NT,$(OS)),.exe)
 
 # Compile without absolute source paths so every checkout and worktree shares
@@ -86,18 +86,23 @@ TEST_RUN_ARG = $(if $(filter undefined,$(origin TEST_RUN)),,-run '$(subst ','"'"
 test:
 	scripts/with-test-tmpdir.sh go test -timeout 20m -tags "$(BUILD_TAGS)" $(TEST_RUN_ARG) $(TEST_PACKAGES)
 
+# The vault store and the areas it is made of. Each has its own backend contracts.
+STORE_PACKAGES := ./internal/store ./internal/corestore ./internal/auditstore ./internal/processingstore ./internal/photostore ./internal/querystore ./internal/peoplestore ./internal/productionstore
+
 .PHONY: backend-coverage test-pg
 backend-coverage:
-	go test -v -tags "$(BUILD_TAGS)" ./internal/store -run '^$$' -args -backend-coverage
+	go test -v -tags "$(BUILD_TAGS)" $(STORE_PACKAGES) -run '^$$' -args -backend-coverage
 
 # Limit package and test parallelism to leave PostgreSQL connections for
 # readers, schema setup, and database cleanup. Processing has its own phase
 # because its long worker scenarios compete with Store for CPU and database I/O.
 PG_STEPS := pgschema store backup embedded ingest checkout mailbox
+# CI sets PG_SKIP=store and runs test-pg-store in a job of its own.
+PG_SKIP ?=
 
 test-pg:
 	@test -n "$${DOCBANK_TEST_POSTGRES_DSN:-}" || (echo 'Set DOCBANK_TEST_POSTGRES_DSN to a disposable PostgreSQL test server' >&2; exit 1)
-	@$(MAKE) --no-print-directory -j 3 $(if $(filter output-sync,$(.FEATURES)),--output-sync=target) $(addprefix test-pg-,$(PG_STEPS))
+	@$(MAKE) --no-print-directory -j 3 $(if $(filter output-sync,$(.FEATURES)),--output-sync=target) $(addprefix test-pg-,$(filter-out $(PG_SKIP),$(PG_STEPS)))
 	@$(MAKE) --no-print-directory test-pg-processing
 
 .PHONY: $(addprefix test-pg-,$(PG_STEPS)) test-pg-processing
@@ -106,8 +111,11 @@ test-pg-pgschema:
 # The full Store contract suite includes photo edits and XMP synchronization.
 # It creates a database for each of about a thousand tests and takes about
 # five and a half minutes on PostgreSQL 18 in CI, so allow nearly twice that.
+# The packages compile together but run one at a time. Each already spreads its
+# scenarios over every CPU, and together they would use up the connections.
 test-pg-store:
-	$(call gotestsum,$(PG_SUITE)-store,./internal/store) -race -parallel 12 -count=1 -timeout 10m -tags "$(BUILD_TAGS)" -run 'Postgres$$'
+	go test -race -tags "$(BUILD_TAGS)" -exec true $(STORE_PACKAGES)
+	$(call gotestsum,$(PG_SUITE)-store,$(STORE_PACKAGES)) -p 1 -race -parallel 12 -count=1 -timeout 10m -tags "$(BUILD_TAGS)" -run 'Postgres$$'
 test-pg-backup:
 	$(call gotestsum,$(PG_SUITE)-backup,./internal/backupapp) -race -parallel 4 -count=1 -timeout 3m -tags "$(BUILD_TAGS)" -run 'Postgres$$'
 test-pg-embedded:

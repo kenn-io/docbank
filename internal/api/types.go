@@ -8,8 +8,12 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/backupapp"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/ingest"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 const (
@@ -110,6 +114,8 @@ type ProcessingPlan struct {
 	// RenditionIneligibleReason is set when local inspection refuses to send
 	// this source to the rendition provider; starting the plan then fails.
 	RenditionIneligibleReason string                     `json:"rendition_ineligible_reason,omitzero"`
+	FailureCharacters         int                        `json:"failure_characters,omitzero" minimum:"0"`
+	FailureCharacterLimit     int                        `json:"failure_character_limit,omitzero" minimum:"0"`
 	WatchEmbeddingConsent     *WatchEmbeddingConsentPlan `json:"watch_embedding_consent,omitzero"`
 }
 
@@ -120,10 +126,12 @@ type WatchEmbeddingConsentPlan struct {
 }
 
 type StartProcessingRequest struct {
-	Selector        ProcessingSelector `json:"selector"`
-	PlanFingerprint string             `json:"plan_fingerprint" pattern:"^[0-9a-f]{64}$"`
-	Consent         bool               `json:"consent"`
-	PDFPassword     string             `json:"pdf_password,omitempty" maxLength:"1024"`
+	AllowOfficeExternalReferences bool               `json:"allow_office_external_references,omitzero" doc:"Process this version with external Office relationships that the converter may follow. Requires separate provider consent."`
+	Selector                      ProcessingSelector `json:"selector"`
+	PlanFingerprint               string             `json:"plan_fingerprint" pattern:"^[0-9a-f]{64}$"`
+	Consent                       bool               `json:"consent"`
+	PDFPassword                   string             `json:"pdf_password,omitempty" maxLength:"1024"`
+	RetryUnknownOutcome           bool               `json:"retry_unknown_outcome,omitzero" doc:"A person asks to upload again if an earlier upload's outcome is unknown. The provider may process the file twice."`
 }
 
 type ProcessingConsentGrantRequest struct {
@@ -211,6 +219,10 @@ type ProcessingStatus struct {
 	FailureCode       string   `json:"failure_code,omitzero"`
 	EmbeddingJobIDs   []string `json:"embedding_job_ids"`
 	CompletedBindings int      `json:"completed_bindings" minimum:"0"`
+	// Both are set when the text exceeded the profile's max_document_chars
+	// or max_transcript_chars.
+	FailureCharacters     int `json:"failure_characters,omitzero" minimum:"0"`
+	FailureCharacterLimit int `json:"failure_character_limit,omitzero" minimum:"0"`
 }
 
 // RenditionSelectorRequest reads the active rendition for one exact source
@@ -574,12 +586,12 @@ type ContentVersion struct {
 // SourceMetadata is durable local evidence extracted from verified original
 // bytes, plus attachment facts joined only for the requested node/version.
 type SourceMetadata struct {
-	ContractVersion      string                              `json:"contract_version"`
-	ExtractorFingerprint string                              `json:"extractor_fingerprint" pattern:"^[0-9a-f]{64}$"`
-	Checksum             string                              `json:"checksum" pattern:"^[0-9a-f]{64}$"`
-	Fields               []document.SourceMetadataFieldV1    `json:"fields"`
-	Warnings             []document.SourceMetadataWarningV1  `json:"warnings"`
-	Attachment           store.SourceMetadataAttachmentFacts `json:"attachment"`
+	ContractVersion      string                                    `json:"contract_version"`
+	ExtractorFingerprint string                                    `json:"extractor_fingerprint" pattern:"^[0-9a-f]{64}$"`
+	Checksum             string                                    `json:"checksum" pattern:"^[0-9a-f]{64}$"`
+	Fields               []document.SourceMetadataFieldV1          `json:"fields"`
+	Warnings             []document.SourceMetadataWarningV1        `json:"warnings"`
+	Attachment           peoplestore.SourceMetadataAttachmentFacts `json:"attachment"`
 }
 
 // FormatCoverageResponse is the flat transport shape shared by HTTP clients.
@@ -898,15 +910,15 @@ type AuditAttachmentIdentity struct {
 
 // AuditAttachmentState is one typed side of a tag or provenance transition.
 type AuditAttachmentState struct {
-	Photo         *store.PhotoAuthoredSnapshot `json:"photo,omitempty"`
-	TagID         string                       `json:"tag_id,omitzero" format:"uuid"`
-	NodeID        int64                        `json:"node_id,omitzero" minimum:"1"`
-	TagName       string                       `json:"tag_name,omitzero"`
-	ProvenanceID  string                       `json:"provenance_id,omitzero" pattern:"^[0-9a-f]{64}$"`
-	IngestID      string                       `json:"ingest_id,omitzero" format:"uuid"`
-	OriginalPath  *string                      `json:"original_path,omitempty"`
-	OriginalMTime *string                      `json:"original_mtime,omitempty" format:"date-time"`
-	Supersedes    *string                      `json:"supersedes,omitempty" pattern:"^[0-9a-f]{64}$"`
+	Photo         *vaultrecord.PhotoAuthoredSnapshot `json:"photo,omitempty"`
+	TagID         string                             `json:"tag_id,omitzero" format:"uuid"`
+	NodeID        int64                              `json:"node_id,omitzero" minimum:"1"`
+	TagName       string                             `json:"tag_name,omitzero"`
+	ProvenanceID  string                             `json:"provenance_id,omitzero" pattern:"^[0-9a-f]{64}$"`
+	IngestID      string                             `json:"ingest_id,omitzero" format:"uuid"`
+	OriginalPath  *string                            `json:"original_path,omitempty"`
+	OriginalMTime *string                            `json:"original_mtime,omitempty" format:"date-time"`
+	Supersedes    *string                            `json:"supersedes,omitempty" pattern:"^[0-9a-f]{64}$"`
 }
 
 // AuditAttachmentChange provides the stable identity and complete before/after
@@ -1005,6 +1017,8 @@ type SearchTextCoverage struct {
 	PagesWithoutText           int      `json:"pages_without_text" minimum:"0"`
 	PDFPageCoverageUnavailable int      `json:"pdf_page_coverage_unavailable" minimum:"0"`
 	PDFPageCoveragePartial     bool     `json:"pdf_page_coverage_partial"`
+	TextTooLarge               int      `json:"text_too_large" minimum:"0" doc:"Text files whose text is over the 16 MiB index limit"`
+	TextUnreadable             int      `json:"text_unreadable" minimum:"0" doc:"Text files whose content could not be read as text"`
 }
 
 // SearchReport is one bounded search result page.
@@ -1150,6 +1164,7 @@ type GCReport struct {
 	ReclaimedFiles     int   `json:"reclaimed_files"`
 	RemovedBlobs       int   `json:"removed_blobs"`
 	Removed            int   `json:"removed"` // total removed records/files; retained for wire compatibility
+	UnattachedTexts    int   `json:"unattached_texts" doc:"Extracted texts whose document is gone; a run removes them, and with them their hold on the document's bytes"`
 	Run                bool  `json:"run"`
 }
 
@@ -1453,6 +1468,8 @@ type BackupSnapshot struct {
 	DurationSeconds float64                   `json:"duration_seconds"`
 	Coverage        *backupapp.BackupCoverage `json:"coverage,omitempty"`
 	CoverageWarning string                    `json:"coverage_warning,omitzero"`
+	// RepositoryWarning is set only on the result of a capture.
+	RepositoryWarning string `json:"repository_warning,omitzero" doc:"Set on a new capture when the backup folder is not separate from the vault."`
 }
 
 // BackupSnapshotList is returned as an object so later pagination can be
@@ -1551,7 +1568,7 @@ type BackupRestoreEvent struct {
 	Error    *Error               `json:"error,omitempty"`
 }
 
-func fromStoreNode(n store.Node) Node {
+func fromStoreNode(n corestore.Node) Node {
 	out := Node{
 		ID: n.ID, ParentID: n.ParentID, Name: n.Name, Kind: n.Kind,
 		CurrentVersionID: n.CurrentVersionID, BlobHash: n.BlobHash, MD5: n.MD5,
@@ -1564,7 +1581,7 @@ func fromStoreNode(n store.Node) Node {
 	return out
 }
 
-func fromStoreContentVersion(v store.ContentVersion) ContentVersion {
+func fromStoreContentVersion(v corestore.ContentVersion) ContentVersion {
 	return ContentVersion{
 		ID: v.ID, NodeID: v.NodeID, BlobHash: v.BlobHash, MD5: v.MD5, Size: v.Size,
 		MimeType: v.MimeType, RecordedAt: v.RecordedAt, NodeRevision: v.NodeRevision,
@@ -1573,7 +1590,7 @@ func fromStoreContentVersion(v store.ContentVersion) ContentVersion {
 	}
 }
 
-func fromStoreSourceMetadata(view store.SourceMetadataView, redactSensitive bool) *SourceMetadata {
+func fromStoreSourceMetadata(view peoplestore.SourceMetadataView, redactSensitive bool) *SourceMetadata {
 	fields := view.Metadata.Fields
 	if redactSensitive {
 		fields = make([]document.SourceMetadataFieldV1, 0, len(view.Metadata.Fields))
@@ -1589,7 +1606,7 @@ func fromStoreSourceMetadata(view store.SourceMetadataView, redactSensitive bool
 		Warnings: view.Metadata.Warnings, Attachment: view.Attachment}
 }
 
-func fromStoreProvenanceFact(fact store.ProvenanceFact) ProvenanceFact {
+func fromStoreProvenanceFact(fact corestore.ProvenanceFact) ProvenanceFact {
 	return ProvenanceFact{
 		URLFetch: ingest.ParseURLFetch(fact.SourceKind, fact.SourceDescription),
 		Identity: fact.Identity, NodeID: fact.NodeID, IngestID: fact.IngestID,
@@ -1599,7 +1616,7 @@ func fromStoreProvenanceFact(fact store.ProvenanceFact) ProvenanceFact {
 	}
 }
 
-func fromStoreProvenanceAppend(result store.ProvenanceAppendResult) ProvenanceAppendReceipt {
+func fromStoreProvenanceAppend(result corestore.ProvenanceAppendResult) ProvenanceAppendReceipt {
 	return ProvenanceAppendReceipt{
 		Node: fromStoreNode(result.Node), Path: result.Path,
 		Fact: fromStoreProvenanceFact(result.Fact),
@@ -1637,14 +1654,14 @@ func fromStoreVersionPruneResult(result store.VersionPruneResult) VersionPruneRe
 	return report
 }
 
-func fromStoreContentReference(ref store.ContentReference) ContentReference {
+func fromStoreContentReference(ref processingstore.ContentReference) ContentReference {
 	return ContentReference{
 		Version: fromStoreContentVersion(ref.Version), Node: fromStoreNode(ref.Node),
 		Path: ref.Path, IsCurrent: ref.IsCurrent,
 	}
 }
 
-func fromStoreTag(tag store.Tag) Tag {
+func fromStoreTag(tag vaultrecord.Tag) Tag {
 	return Tag{
 		ID: tag.ID, Name: tag.Name, Revision: tag.Revision,
 		AssignmentCount: tag.AssignmentCount,

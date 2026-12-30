@@ -18,9 +18,12 @@ import (
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/answercard"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/kataevidence"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/report"
 )
 
@@ -348,6 +351,10 @@ func rejectToolArguments(validator *jsonschema.Resolved, name string, arguments 
 	if missingSearchScope(validator, name, arguments) {
 		return missingSearchScopeError()
 	}
+	if validator.Validate(&arguments) == nil && (name == "get_document_dates" || name == "get_document_people") {
+		return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams,
+			Message: "invalid tool arguments: " + name + " needs either node_id or content_version_id, not both"}
+	}
 	return invalidToolArgumentsError()
 }
 
@@ -427,7 +434,7 @@ func validToolSemantics(name string, arguments map[string]any) bool {
 		if !ok {
 			return arguments["filters"] == nil
 		}
-		return stringBytesWithin(filters, "under_path", store.MaxSearchUnderPathBytes) &&
+		return stringBytesWithin(filters, "under_path", querystore.MaxSearchUnderPathBytes) &&
 			validOptionalRFC3339Nano(filters, "modified_since") &&
 			validOptionalRFC3339Nano(filters, "modified_before")
 	default:
@@ -614,15 +621,15 @@ func stableDomainErrorWithFacts(err error, facts daemonconn.ProblemFacts, ok boo
 		return preparationLocalIO, 0
 	case errors.As(err, &scope):
 		return "scope_too_large", scope.ObservedScopeCount
-	case errors.Is(err, store.ErrInvalidSearchScope):
+	case errors.Is(err, querystore.ErrInvalidSearchScope):
 		return "validation", 0
-	case errors.Is(err, store.ErrVectorIndexBackendUnavailable):
+	case errors.Is(err, processingstore.ErrVectorIndexBackendUnavailable):
 		return "vector_backend_unavailable", 0
-	case errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, corestore.ErrNotFound):
 		return notFoundCode, 0
-	case errors.Is(err, store.ErrNotDir):
+	case errors.Is(err, corestore.ErrNotDir):
 		return "not_dir", 0
-	case errors.Is(err, store.ErrProcessingSourceFenceStaleVersion):
+	case errors.Is(err, processingstore.ErrProcessingSourceFenceStaleVersion):
 		return "stale_version", 0
 	case errors.Is(err, daemonconn.ErrProcessingPlanChanged):
 		return "plan_changed", 0
@@ -654,29 +661,29 @@ func stableDomainErrorWithFacts(err error, facts daemonconn.ProblemFacts, ok boo
 		return "bates_outcome_unknown", 0
 	case errors.Is(err, errDaemonUnavailable):
 		return "daemon_unavailable", 0
-	case errors.Is(err, store.ErrDocumentCursorExpired):
+	case errors.Is(err, corestore.ErrDocumentCursorExpired):
 		return "cursor_expired", 0
-	case errors.Is(err, store.ErrInvalidDocumentCursor):
+	case errors.Is(err, corestore.ErrInvalidDocumentCursor):
 		return "invalid_document_cursor", 0
-	case errors.Is(err, store.ErrBatesReservationConflict):
+	case errors.Is(err, productionstore.ErrBatesReservationConflict):
 		return "bates_reservation_conflict", 0
-	case errors.Is(err, store.ErrBatesPageCountMismatch):
+	case errors.Is(err, productionstore.ErrBatesPageCountMismatch):
 		return "bates_page_count_mismatch", 0
-	case errors.Is(err, store.ErrBatesOverflow):
+	case errors.Is(err, productionstore.ErrBatesOverflow):
 		return "bates_overflow", 0
-	case errors.Is(err, store.ErrBatesPageLimit):
+	case errors.Is(err, productionstore.ErrBatesPageLimit):
 		return "bates_page_limit", 0
-	case errors.Is(err, store.ErrBatesSourceTooLarge):
+	case errors.Is(err, productionstore.ErrBatesSourceTooLarge):
 		return "bates_source_too_large", 0
-	case errors.Is(err, store.ErrBatesSourceUnstampable):
+	case errors.Is(err, productionstore.ErrBatesSourceUnstampable):
 		return "bates_source_unstampable", 0
-	case errors.Is(err, store.ErrBatesLabelCollision):
+	case errors.Is(err, productionstore.ErrBatesLabelCollision):
 		return "bates_label_collision", 0
-	case errors.Is(err, store.ErrInvalidBatesRequest):
+	case errors.Is(err, productionstore.ErrInvalidBatesRequest):
 		return "invalid_bates_request", 0
-	case errors.Is(err, store.ErrInvalidBatesCursor):
+	case errors.Is(err, productionstore.ErrInvalidBatesCursor):
 		return "invalid_bates_cursor", 0
-	case errors.Is(err, store.ErrInvalidBatesSelector):
+	case errors.Is(err, productionstore.ErrInvalidBatesSelector):
 		return "invalid_bates_selector", 0
 	}
 	if !ok {
@@ -924,7 +931,7 @@ func domainErrorMessage(code string) string {
 	case "bates_overflow":
 		return "The Bates range exceeds the namespace padding."
 	case "bates_page_limit":
-		return fmt.Sprintf("A Bates export holds at most %d pages; seal a smaller snapshot.", store.MaxBatesExportPages)
+		return fmt.Sprintf("A Bates export holds at most %d pages; seal a smaller snapshot.", productionstore.MaxBatesExportPages)
 	case "bates_source_too_large":
 		return "A source PDF in this snapshot is too large to stamp; seal a snapshot without it."
 	case "bates_source_unstampable":
@@ -966,7 +973,7 @@ func daemonStartMessage(err error) string {
 		return "Docbank can't start because its database is damaged. Run docbank daemon status to find the log."
 	case errors.Is(err, daemonconn.ErrDaemonPortInUse):
 		return "Docbank can't start because a port it needs is already in use. Run docbank daemon status to find the log."
-	case errors.Is(err, store.ErrUnsupportedDevelopmentSchema):
+	case errors.Is(err, corestore.ErrUnsupportedDevelopmentSchema):
 		return "Docbank can't open this vault because an unreleased development build created it. Move the contents of the vault folder aside, keeping the moved files including config.toml, then start Docbank again; the new vault will be empty with default settings. Run docbank daemon status to find the log."
 	default:
 		return ""

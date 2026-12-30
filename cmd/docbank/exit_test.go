@@ -18,9 +18,10 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/backupapp"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestQueryProblemExitCode(t *testing.T) {
@@ -53,11 +54,11 @@ func TestCommandExitCode(t *testing.T) {
 		{name: "success", want: exitSuccess},
 		{name: "general", err: errors.New("failed"), started: true, want: exitGeneral},
 		{name: "cobra usage", err: errors.New("unknown flag"), want: exitUsage},
-		{name: "search query required", err: store.ErrSearchQueryRequired, started: true, want: exitUsage},
+		{name: "search query required", err: querystore.ErrSearchQueryRequired, started: true, want: exitUsage},
 		{name: "semantic usage", err: usageError(errors.New("bad limit")), started: true, want: exitUsage},
-		{name: "not found", err: fmt.Errorf("lookup: %w", store.ErrNotFound), started: true, want: exitNotFound},
-		{name: "stale revision", err: store.ErrStaleRevision, started: true, want: exitStale},
-		{name: "stale preview", err: store.ErrAuditPreviewStale, started: true, want: exitStale},
+		{name: "not found", err: fmt.Errorf("lookup: %w", corestore.ErrNotFound), started: true, want: exitNotFound},
+		{name: "stale revision", err: corestore.ErrStaleRevision, started: true, want: exitStale},
+		{name: "stale preview", err: corestore.ErrAuditPreviewStale, started: true, want: exitStale},
 		{name: "backup owner conflict", err: fmt.Errorf("capture: %w", backupapp.ErrRepositoryOwnerConflict), started: true, want: exitUsage},
 		{name: "backup claim required", err: fmt.Errorf("capture: %w", backupapp.ErrRepositoryClaimRequired), started: true, want: exitClaim},
 		{name: "backup claim changed", err: fmt.Errorf("claim: %w", backupapp.ErrRepositoryClaimChanged), started: true, want: exitStale},
@@ -361,24 +362,35 @@ func TestCommandErrorHint(t *testing.T) {
 		{"suggestion", rootCmd, errors.New("unknown command\nDid you mean stat?"), exitUsage, false, ""},
 		{"multiline", multiline, errors.New("bad argument"), exitUsage, false, `hint: run "sample --help"`},
 		{"started usage", searchCmd, usageError(errors.New("bad limit")), exitUsage, true, `hint: run "docbank search --help" for flags and examples`},
-		{"missing job", jobsShowCmd, fmt.Errorf(`showing operation "unknown": %w`, store.ErrNotFound), exitNotFound, true, `hint: check the requested identity; run "docbank jobs show --help" for flags and examples`},
-		{"unclassified missing resource", lsCmd, store.ErrNotFound, exitNotFound, true, `hint: check the requested identity; run "docbank document list --help" for flags and examples`},
-		{"wrapped hint", lsCmd, fmt.Errorf("listing: %w", withHint(store.ErrNotFound, "try this")), exitNotFound, true, "hint: try this"},
+		{"missing job", jobsShowCmd, fmt.Errorf(`showing operation "unknown": %w`, corestore.ErrNotFound), exitNotFound, true, `hint: check the requested identity; run "docbank jobs show --help" for flags and examples`},
+		{"unclassified missing resource", lsCmd, corestore.ErrNotFound, exitNotFound, true, `hint: check the requested identity; run "docbank document list --help" for flags and examples`},
+		{"wrapped hint", lsCmd, fmt.Errorf("listing: %w", withHint(corestore.ErrNotFound, "try this")), exitNotFound, true, "hint: try this"},
 		{"vault locked", jobsCmd, home.ErrVaultLocked, exitBusy, true, `hint: wait for the resource owner to finish; inspect "docbank daemon status" before retrying`},
 		{"backup repository locked", backupCreateCmd, backup.ErrRepoLocked, exitBusy, true, `hint: wait for the backup repository owner; use --force-unlock only when its owner is known to be gone`},
 		{"pack retirement deferred", storageRepackCmd, packstore.ErrPackRetirementDeferred, exitBusy, true, `hint: wait for the resource owner to finish; inspect "docbank daemon status" before retrying`},
 		{"maintenance busy", jobsCmd, daemonconn.ErrMaintenanceBusy, exitBusy, true, `hint: wait and retry; "docbank jobs" shows active work`},
-		{"stale", rmCmd, store.ErrStaleRevision, exitStale, true, `hint: re-read the affected object and review any fresh preview before retrying with its current revision; run "docbank document remove --help" for flags and examples`},
+		{"stale", rmCmd, corestore.ErrStaleRevision, exitStale, true, `hint: re-read the affected object and review any fresh preview before retrying with its current revision; run "docbank document remove --help" for flags and examples`},
 		{"integrity", verifyCmd, daemonconn.ErrIntegrity, exitIntegrity, true, `hint: run "docbank vault verify" for a full report; do not trust affected bytes or retry writes until resolved`},
 		{"config", infoCmd, daemonconn.ErrDaemonConfigInvalid, exitGeneral, true, `hint: fix $DOCBANK_HOME/config.toml or its startup environment overrides, then retry; see "docbank daemon start --help"`},
-		{"development schema", processingBuildCmd, store.ErrUnsupportedDevelopmentSchema, exitGeneral, true, ""},
+		{"development schema", processingBuildCmd, corestore.ErrUnsupportedDevelopmentSchema, exitGeneral, true, ""},
 		{"processing unavailable", processingPlanCmd, daemonconn.ErrProcessingUnavailable, exitGeneral, true, `hint: inspect "docbank processing profiles" and configure an available profile before planning again`},
 		{"processing consent", processingBuildCmd, daemonconn.ErrProcessingConsent, exitGeneral, true, `hint: review a fresh "docbank processing plan <path-or-id> --profile <profile>"; build only with its --plan-fingerprint and --consent`},
+		{"media retry consent", mediaRetryCmd, daemonconn.ErrProcessingConsent, exitGeneral, true, `hint: get the recording's node ID with "docbank document versions show <content-version-id>", using content_version_id from "docbank media status <source-id>"; run "docbank processing plan id:<node-id> --profile <profile>", then "docbank processing build id:<node-id> --profile <profile> --plan-fingerprint <fingerprint> --consent", and last "docbank media retry <source-id> --processing-profile <profile> --operation-id <new-uuid>"`},
+		{"media submit consent", mediaSubmitCmd, daemonconn.ErrProcessingConsent, exitGeneral, true, `hint: submit without --processing-profile, then get the recording's node ID with "docbank document versions show <content-version-id>", using content_version_id from "docbank media status <source-id>"; run "docbank processing plan id:<node-id> --profile <profile>", then "docbank processing build id:<node-id> --profile <profile> --plan-fingerprint <fingerprint> --consent", and last "docbank media retry <source-id> --processing-profile <profile> --operation-id <new-uuid>"`},
 		{"processing plan changed", processingBuildCmd, daemonconn.ErrProcessingPlanChanged, exitGeneral, true, `hint: review a fresh "docbank processing plan <path-or-id> --profile <profile>"; build only with its --plan-fingerprint and --consent`},
 		{"processing job outcome", processingBuildCmd, errors.New("processing job interrupted"), exitGeneral, true, `hint: if a job id was returned, inspect "docbank processing status <job-id> --json" before starting more work; otherwise inspect "docbank jobs" for an accepted job before retrying`},
 		{"general", verifyCmd, errors.New("failed"), exitGeneral, true, `hint: run "docbank vault verify --help" for flags and examples; inspect "docbank daemon status" before deciding whether to retry`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) { assert.Equal(t, tt.want, commandErrorHint(tt.cmd, tt.err, tt.code, tt.started)) })
+	}
+	// A build would process the newest input instead of the chosen one.
+	mediaInputID = "older-input"
+	t.Cleanup(func() { mediaInputID = "" })
+	for _, cmd := range []*cobra.Command{mediaRetryCmd, mediaSubmitCmd} {
+		selected := commandErrorHint(cmd, daemonconn.ErrProcessingConsent, exitGeneral, true)
+		assert.Contains(t, selected, "/api/v1/processing/consent/grants")
+		assert.NotContains(t, selected, "docbank processing build")
+		assert.Contains(t, selected, "media retry <source-id> --processing-profile <profile> --supplied-input-id older-input --operation-id <new-uuid>")
 	}
 }

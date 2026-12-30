@@ -22,8 +22,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 	"golang.org/x/sys/unix"
 )
 
@@ -48,6 +48,30 @@ func actionTerminal(t *testing.T) *os.File {
 	}
 	t.Cleanup(func() { require.NoError(t, terminal.Close()) })
 	return terminal
+}
+
+// A hosted connection goes to another service, which must not learn how this
+// computer is used. The same command in a terminal reports the local vault.
+func TestUsageReportsLeaveOutHostedVaults(t *testing.T) {
+	withoutTimeLimit(t, &actionReportContext)
+	t.Setenv("CLAUDECODE", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	c, requests := hostedDaemon(t, []map[string]string{{"id": testHostedVault, "name": "Studio documents"}}, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"status":"queued"}`)
+	})
+	hosted, err := (&vaultFlags{provider: "work"}).choose(t.Context(), c)
+	require.NoError(t, err)
+	cmd := &cobra.Command{}
+	cmd.SetOut(actionTerminal(t))
+	cmd.SetContext(t.Context())
+
+	reportSearch(cmd, hosted, "lexical", true, false)
+	reportAction(cmd, hosted, "document_opened", "", "", false)
+	assert.Empty(t, *requests)
+
+	reportAction(cmd, c, "document_opened", "", "", false)
+	assert.Equal(t, []string{"POST /api/daemon/telemetry/events"}, *requests)
 }
 
 func TestCLICompletedSearchAndContentActions(t *testing.T) {
@@ -251,7 +275,7 @@ func TestCLICompletedSearchAndContentActions(t *testing.T) {
 		kind = "dir"
 		defer func() { kind = "file" }()
 		err := execute(false, true, []string{"cat", "id:42"})
-		require.ErrorIs(t, err, store.ErrNotFile)
+		require.ErrorIs(t, err, corestore.ErrNotFile)
 		require.Len(t, events, 1)
 		assert.JSONEq(t, fmt.Sprintf(shown, "open"), <-events)
 	})

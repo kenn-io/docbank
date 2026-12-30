@@ -5,8 +5,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
-
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
 )
 
 type PeopleRebuildRequest struct {
@@ -50,7 +49,7 @@ func registerPeopleRebuildRoutes(api huma.API, d Deps, g *gate) {
 		Path: "/api/v1/people/rebuilds", Summary: "Start or replay person attribution rebuild",
 		DefaultStatus: http.StatusAccepted, MaxBodyBytes: 4 << 10,
 	}, func(ctx context.Context, in *struct{ Body PeopleRebuildRequest }) (*buildOutput, error) {
-		var build store.DocumentPeopleBuild
+		var build peoplestore.DocumentPeopleBuild
 		err := g.MutateContext(ctx, func() error {
 			var err error
 			build, err = d.Store.RebuildDocumentPeople(ctx, in.Body.OperationID)
@@ -88,7 +87,7 @@ func registerPeopleRebuildRoutes(api huma.API, d Deps, g *gate) {
 	})
 }
 
-func peopleBuildAPI(build store.DocumentPeopleBuild) PeopleBuild {
+func peopleBuildAPI(build peoplestore.DocumentPeopleBuild) PeopleBuild {
 	return PeopleBuild{
 		OperationID: build.OperationID, RequestSHA256: build.RequestSHA256,
 		ResolverFingerprint: build.ResolverFingerprint, State: build.State,
@@ -98,7 +97,7 @@ func peopleBuildAPI(build store.DocumentPeopleBuild) PeopleBuild {
 	}
 }
 
-func peopleCoverageAPI(coverage store.DocumentPeopleCoverage) PeopleCoverage {
+func peopleCoverageAPI(coverage peoplestore.DocumentPeopleCoverage) PeopleCoverage {
 	return PeopleCoverage{
 		ContractVersion: coverage.ContractVersion, ResolverFingerprint: coverage.ResolverFingerprint,
 		BindingEpoch: coverage.BindingEpoch, PublicationEpoch: coverage.PublicationEpoch,

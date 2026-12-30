@@ -16,6 +16,8 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
 )
@@ -32,11 +34,12 @@ type StagedArtifact struct {
 // StagedRendition contains one complete dormant catalog candidate and the
 // exact version-scoped authority that may publish it.
 type StagedRendition struct {
+	Envelope        *document.RenditionEnvelopeV1
 	Rendition       document.RenditionV1
 	RenditionPolicy document.RenditionPolicy
-	Build           store.RenditionBuildRecord
-	Attachment      store.RenditionAttachmentRecord
-	Head            store.RenditionHeadRecord
+	Build           processingstore.RenditionBuildRecord
+	Attachment      processingstore.RenditionAttachmentRecord
+	Head            corestore.RenditionHeadRecord
 	Artifacts       []StagedArtifact
 }
 
@@ -64,17 +67,17 @@ type renditionBlobWriter interface {
 
 type renditionPublicationCatalog interface {
 	RecordRenditionBlob(
-		ctx context.Context, hash string, size int64, physical store.BlobPhysical,
+		ctx context.Context, hash string, size int64, physical corestore.BlobPhysical,
 	) error
-	StageRenditionBuild(ctx context.Context, record store.RenditionBuildRecord) error
+	StageRenditionBuild(ctx context.Context, record processingstore.RenditionBuildRecord) error
 	PublishRendition(
-		ctx context.Context, attachment store.RenditionAttachmentRecord,
-		head store.RenditionHeadRecord,
-	) (store.LexicalGeneration, error)
+		ctx context.Context, attachment processingstore.RenditionAttachmentRecord,
+		head corestore.RenditionHeadRecord,
+	) (processingstore.LexicalGeneration, error)
 }
 
 type auxiliaryChecksumCatalog interface {
-	RecordVerifiedBlobChecksum(ctx context.Context, record store.BlobChecksumRecord) error
+	RecordVerifiedBlobChecksum(ctx context.Context, record corestore.BlobChecksumRecord) error
 }
 
 type verifiedBlobReader interface {
@@ -120,7 +123,7 @@ func BackfillAuxiliaryChecksumTargets(ctx context.Context, catalog auxiliaryChec
 			))
 			continue
 		}
-		if err := catalog.RecordVerifiedBlobChecksum(ctx, store.BlobChecksumRecord{
+		if err := catalog.RecordVerifiedBlobChecksum(ctx, corestore.BlobChecksumRecord{
 			BlobSHA256: target.BlobSHA256, MD5: hex.EncodeToString(digest.Sum(nil)),
 		}); err != nil {
 			targetErrors = errors.Join(targetErrors, fmt.Errorf("recording checksum target %s: %w", target.BlobSHA256, err))
@@ -241,7 +244,7 @@ func (p *ArtifactPublisher) recordRenditionReceipt(
 	if err != nil {
 		return err
 	}
-	physical := store.BlobPhysical{
+	physical := corestore.BlobPhysical{
 		Encoding: encoding, StoredBytes: receipt.StoredSize,
 		PackEligible: receipt.PackEligible, Created: receipt.Created,
 	}
@@ -263,10 +266,10 @@ func validateStagedRendition(staged StagedRendition) error {
 		staged.Head.ProcessingProfileFingerprint != staged.Attachment.Profile.Fingerprint {
 		return errors.New("staged rendition head does not resolve through its exact attachment and build")
 	}
-	if err := store.ValidateProcessingProfileRecord(staged.Attachment.Profile); err != nil {
+	if err := processingstore.ValidateProcessingProfileRecord(staged.Attachment.Profile); err != nil {
 		return fmt.Errorf("staged rendition profile is invalid: %w", err)
 	}
-	if err := store.ValidateRenditionBuildRecord(staged.Build); err != nil {
+	if err := processingstore.ValidateRenditionBuildRecord(staged.Build); err != nil {
 		return fmt.Errorf("staged rendition build is invalid: %w", err)
 	}
 	var profile document.ProcessingProfileV1
@@ -321,17 +324,17 @@ func validateStagedRendition(staged StagedRendition) error {
 		return errors.New("staged rendition Markdown checksum does not match its bytes")
 	}
 
-	units := make([]store.RenditionUnitRecord, len(staged.Rendition.Units))
+	units := make([]processingstore.RenditionUnitRecord, len(staged.Rendition.Units))
 	for index, unit := range staged.Rendition.Units {
-		units[index] = store.RenditionUnitRecord{
+		units[index] = processingstore.RenditionUnitRecord{
 			ID: unit.ID, EvidenceUnitID: unit.EvidenceUnitID, Order: unit.Order,
 			Checksum: unit.Checksum, HeadingPath: append([]string(nil), unit.HeadingPath...),
 			Locator: unit.Locator,
 		}
 	}
-	segments := make([]store.RenditionLexicalSegmentRecord, len(staged.Rendition.LexicalSegments))
+	segments := make([]processingstore.RenditionLexicalSegmentRecord, len(staged.Rendition.LexicalSegments))
 	for index, segment := range staged.Rendition.LexicalSegments {
-		segments[index] = store.RenditionLexicalSegmentRecord{
+		segments[index] = processingstore.RenditionLexicalSegmentRecord{
 			ID: segment.ID, UnitID: segment.UnitID, Order: segment.Order,
 			CharStart: segment.CharStart, CharEnd: segment.CharEnd,
 			Checksum: segment.Checksum, Text: segment.Text,
@@ -350,7 +353,7 @@ func validateStagedRendition(staged StagedRendition) error {
 	if len(staged.Artifacts) != len(staged.Build.Artifacts) {
 		return errors.New("staged rendition retained payload membership is incomplete")
 	}
-	declared := make(map[string]store.RenditionArtifactRecord, len(staged.Build.Artifacts))
+	declared := make(map[string]processingstore.RenditionArtifactRecord, len(staged.Build.Artifacts))
 	for _, artifact := range staged.Build.Artifacts {
 		if _, exists := declared[artifact.ID]; exists {
 			return fmt.Errorf("staged rendition artifact %q is duplicated", artifact.ID)
@@ -377,7 +380,7 @@ func validateStagedRendition(staged StagedRendition) error {
 }
 
 func validateRetainedArtifactPolicy(
-	profile document.ProcessingProfileV1, artifacts []store.RenditionArtifactRecord,
+	profile document.ProcessingProfileV1, artifacts []processingstore.RenditionArtifactRecord,
 ) error {
 	for _, artifact := range artifacts {
 		var requestedRole document.EvidenceArtifactRole
@@ -434,8 +437,23 @@ func validateStagedRenditionGraph(staged StagedRendition, normalizedEvidence []b
 	if err != nil {
 		return fmt.Errorf("rebuilding staged rendition from normalized evidence: %w", err)
 	}
+	if staged.Envelope != nil {
+		expected, err = envelopeForBuild(expected, *staged.Envelope, staged.Build)
+		if err != nil {
+			return err
+		}
+	}
 	if !reflect.DeepEqual(expected, staged.Rendition) {
 		return errors.New("staged rendition does not match deterministic producer output")
 	}
 	return nil
+}
+
+func envelopeForBuild(r document.RenditionV1, envelope document.RenditionEnvelopeV1, build processingstore.RenditionBuildRecord) (document.RenditionV1, error) {
+	envelope.BuildID = build.ID
+	envelope.SourceSHA256 = build.SourceSHA256
+	envelope.RenditionRequestFingerprint = build.RenditionRequestFingerprint
+	envelope.EvidenceLexicalFingerprint = build.EvidenceLexicalFingerprint
+	r, _, err := document.EnvelopeRenditionV1(r, envelope)
+	return r, err
 }

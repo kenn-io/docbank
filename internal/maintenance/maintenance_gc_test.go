@@ -12,6 +12,8 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -63,7 +65,7 @@ func TestPurgeDerivativesRetiresPackedDerivativeBytes(t *testing.T) {
 		require.NoError(t, encodingErr)
 		_, createErr := metadata.CreateFile(t.Context(), metadata.RootID(),
 			fmt.Sprintf("original-%d.txt", index), receipt.Hash, receipt.Size, "text/plain",
-			store.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize,
+			corestore.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize,
 				PackEligible: receipt.PackEligible, Created: receipt.Created})
 		require.NoError(t, createErr)
 		originals = append(originals, receipt)
@@ -72,7 +74,7 @@ func TestPurgeDerivativesRetiresPackedDerivativeBytes(t *testing.T) {
 	encoding, err := written.EncodingName()
 	require.NoError(t, err)
 	require.NoError(t, metadata.RecordRenditionBlob(t.Context(), written.Hash, written.Size,
-		store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize,
+		corestore.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize,
 			PackEligible: written.PackEligible, Created: written.Created}))
 	packed, err := blobs.Maintainer().Pack(t.Context(), packstore.PackOptions{})
 	require.NoError(t, err)
@@ -84,7 +86,7 @@ func TestPurgeDerivativesRetiresPackedDerivativeBytes(t *testing.T) {
 		records[0].PackID+packstore.PackExt)
 	require.FileExists(t, oldPackPath)
 
-	report, err := PurgeDerivatives(t.Context(), metadata, blobs, store.PurgeRequest{})
+	report, err := PurgeDerivatives(t.Context(), metadata, blobs, processingstore.PurgeRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, 1, report.Physical.PendingPackedBlobs)
 	assert.Equal(t, 1, report.Repack.PacksRewritten)
@@ -116,7 +118,7 @@ func TestPurgeDerivativesRetriesDurablePackedErasureAfterInterruption(t *testing
 	originalEncoding, err := original.EncodingName()
 	require.NoError(t, err)
 	mustFile(t, metadata, metadata.RootID(), "original.txt",
-		original.Hash, original.Size, store.BlobPhysical{
+		original.Hash, original.Size, corestore.BlobPhysical{
 			Encoding: originalEncoding, StoredBytes: original.StoredSize,
 			PackEligible: original.PackEligible, Created: original.Created,
 		})
@@ -124,7 +126,7 @@ func TestPurgeDerivativesRetriesDurablePackedErasureAfterInterruption(t *testing
 	derivativeEncoding, err := derivative.EncodingName()
 	require.NoError(t, err)
 	require.NoError(t, metadata.RecordRenditionBlob(t.Context(), derivative.Hash, derivative.Size,
-		store.BlobPhysical{Encoding: derivativeEncoding, StoredBytes: derivative.StoredSize,
+		corestore.BlobPhysical{Encoding: derivativeEncoding, StoredBytes: derivative.StoredSize,
 			PackEligible: derivative.PackEligible, Created: derivative.Created}))
 	packed, err := blobs.Maintainer().Pack(t.Context(), packstore.PackOptions{})
 	require.NoError(t, err)
@@ -135,7 +137,7 @@ func TestPurgeDerivativesRetriesDurablePackedErasureAfterInterruption(t *testing
 	oldPackPath := filepath.Join(blobRoot, "packs", records[0].PackID[:2],
 		records[0].PackID+packstore.PackExt)
 
-	logical, err := metadata.PurgeDerivatives(t.Context(), store.PurgeRequest{})
+	logical, err := metadata.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{})
 	require.NoError(t, err)
 	ordinaryCandidates, err := metadata.UnreachableBlobs(t.Context())
 	require.NoError(t, err)
@@ -149,7 +151,7 @@ func TestPurgeDerivativesRetriesDurablePackedErasureAfterInterruption(t *testing
 	require.NoError(t, err)
 	assert.True(t, hasDerivative)
 	physical, err := collectExactUnreachableBlobs(
-		t.Context(), metadata, blobs, logical.PhysicalDerivativeBlobsPendingGC)
+		t.Context(), metadata, blobs, logical.PhysicalDerivativeBlobsPendingGC, true)
 	require.NoError(t, err)
 	require.Equal(t, 1, physical.PendingPackedBlobs)
 	require.FileExists(t, oldPackPath,
@@ -164,10 +166,10 @@ func TestPurgeDerivativesRetriesDurablePackedErasureAfterInterruption(t *testing
 	t.Cleanup(func() { require.NoError(t, metadata.Close()) })
 	blobs = mustBlobs(t, store.NewPackCatalog(metadata), blobRoot)
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
-	_, err = PurgeDerivatives(t.Context(), metadata, blobs, store.PurgeRequest{BuildIDs: []string{fmt.Sprintf("%064x", 42)}})
+	_, err = PurgeDerivatives(t.Context(), metadata, blobs, processingstore.PurgeRequest{BuildIDs: []string{fmt.Sprintf("%064x", 42)}})
 	require.NoError(t, err)
 	require.FileExists(t, oldPackPath, "a different selected purge must leave prior pending cleanup for GC")
-	report, err := PurgeDerivatives(t.Context(), metadata, blobs, store.PurgeRequest{})
+	report, err := PurgeDerivatives(t.Context(), metadata, blobs, processingstore.PurgeRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, 1, report.Repack.PacksRewritten)
 	assert.NoFileExists(t, oldPackPath)
@@ -188,12 +190,12 @@ func TestPurgeDerivativesRetriesDurableLooseErasureAfterInterruption(t *testing.
 	derivativeEncoding, err := derivative.EncodingName()
 	require.NoError(t, err)
 	require.NoError(t, metadata.RecordRenditionBlob(t.Context(), derivative.Hash, derivative.Size,
-		store.BlobPhysical{Encoding: derivativeEncoding, StoredBytes: derivative.StoredSize,
+		corestore.BlobPhysical{Encoding: derivativeEncoding, StoredBytes: derivative.StoredSize,
 			PackEligible: derivative.PackEligible, Created: derivative.Created}))
 	path := filepath.Join(blobRoot, derivative.Hash[:2], derivative.Hash)
 	require.FileExists(t, path)
 
-	logical, err := metadata.PurgeDerivatives(t.Context(), store.PurgeRequest{})
+	logical, err := metadata.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{})
 	require.NoError(t, err)
 	require.Equal(t, []string{derivative.Hash}, logical.PhysicalDerivativeBlobsPendingGC)
 	parsed, err := packstore.ParseHash(derivative.Hash)
@@ -217,10 +219,10 @@ func TestPurgeDerivativesRetriesDurableLooseErasureAfterInterruption(t *testing.
 	t.Cleanup(func() { require.NoError(t, metadata.Close()) })
 	blobs = mustBlobs(t, store.NewPackCatalog(metadata), blobRoot)
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
-	_, err = PurgeDerivatives(t.Context(), metadata, blobs, store.PurgeRequest{BuildIDs: []string{fmt.Sprintf("%064x", 42)}})
+	_, err = PurgeDerivatives(t.Context(), metadata, blobs, processingstore.PurgeRequest{BuildIDs: []string{fmt.Sprintf("%064x", 42)}})
 	require.NoError(t, err)
 	require.FileExists(t, path, "a different selected purge must leave prior pending cleanup for GC")
-	report, err := PurgeDerivatives(t.Context(), metadata, blobs, store.PurgeRequest{})
+	report, err := PurgeDerivatives(t.Context(), metadata, blobs, processingstore.PurgeRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, 1, report.Physical.ReclaimedFiles)
 	assert.NoFileExists(t, path)
@@ -254,18 +256,18 @@ func TestPurgeDerivativesRunsLocationAwarePhysicalGC(t *testing.T) {
 	encoding, err := written.EncodingName()
 	require.NoError(t, err)
 	require.NoError(t, metadata.RecordRenditionBlob(t.Context(), written.Hash, written.Size,
-		store.BlobPhysical{
+		corestore.BlobPhysical{
 			Encoding: encoding, StoredBytes: written.StoredSize,
 			PackEligible: written.PackEligible, Created: written.Created,
 		}))
 	path := filepath.Join(blobRoot, written.Hash[:2], written.Hash)
 	require.FileExists(t, path)
-	logical, err := metadata.PurgeDerivatives(t.Context(), store.PurgeRequest{})
+	logical, err := metadata.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{})
 	require.NoError(t, err)
 	require.Equal(t, []string{written.Hash}, logical.PhysicalDerivativeBlobsPendingGC,
 		"the logical transaction durably records its physical erasure target")
 
-	report, err := PurgeDerivatives(t.Context(), metadata, blobs, store.PurgeRequest{})
+	report, err := PurgeDerivatives(t.Context(), metadata, blobs, processingstore.PurgeRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, 1, report.Physical.CandidateBlobs)
 	assert.Equal(t, 1, report.Physical.ReclaimedFiles)

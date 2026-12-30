@@ -22,6 +22,11 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/blobtest"
+	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -137,6 +142,17 @@ func TestChildrenPagination(t *testing.T) {
 	assert.Len(t, page.Items, 1) // offset 4 of 5
 	assert.Equal(t, s.RootID(), page.Directory.ID)
 	assert.Equal(t, "/", page.Directory.Path)
+
+	// The order applies to the whole directory before the limit does.
+	createFileWithContent(t, ts, s, "/a.txt", "a")
+	createFileWithContent(t, ts, s, "/z.txt", "the largest")
+	resp, body = get(t, ts, fmt.Sprintf("/api/v1/nodes/%d/children?limit=1&offset=5&sort=size&direction=desc", s.RootID()), nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, "z.txt", page.Items[0].Name)
+	resp, body = get(t, ts, fmt.Sprintf("/api/v1/nodes/%d/children?sort=owner", s.RootID()), nil)
+	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
 }
 
 func TestChildrenRefreshReturnsCurrentDirectoryAuthority(t *testing.T) {
@@ -148,7 +164,7 @@ func TestChildrenRefreshReturnsCurrentDirectoryAuthority(t *testing.T) {
 	_, err = s.Mkdir(ctx, dir.ID, "child")
 	require.NoError(t, err)
 
-	_, _, err = s.Move(ctx, dir.ID, s.RootID(), "current", store.UnconditionalRev)
+	_, _, err = s.Move(ctx, dir.ID, s.RootID(), "current", corestore.UnconditionalRev)
 	require.NoError(t, err)
 	resp, body := get(t, ts,
 		fmt.Sprintf("/api/v1/nodes/%d/children?limit=10&offset=0", dir.ID), nil)
@@ -335,14 +351,98 @@ func TestContentVersionByteRanges(t *testing.T) {
 	}
 }
 
-func createFileWithChecksum(t *testing.T, s *testStore, name, content string) store.Node {
+// A store that cannot be reached is not damaged content, so no read route may
+// answer with an internal error.
+func TestContentReadsReportDisconnectedStore(t *testing.T) {
+	t.Parallel()
+	dir, namespaces := t.TempDir(), t.TempDir()
+	var secondary corestore.BlobStore
+	var bindings map[string]config.StoreBindingConfig
+	var blobs *blob.Store
+	withSecondary := func(d *api.Deps) {
+		if bindings == nil {
+			var secondaries []corestore.BlobStore
+			secondaries, bindings = blobtest.Secondaries(t, d.Store, namespaces,
+				blob.EnsureFilesystemNamespace, blob.NewFilesystemBackend, "archive")
+			secondary = secondaries[0]
+		}
+		registry := blob.NewRegistry(t.Context(), d.Store.VaultID(), bindings, []blob.StoreSpec{{
+			ID: secondary.ID, Kind: secondary.Kind, Role: secondary.Role, Lifecycle: secondary.Lifecycle,
+			Binding: secondary.Binding, OwnershipEpoch: secondary.OwnershipEpoch,
+		}})
+		opened, err := blob.NewWithOptions(store.NewPackCatalog(d.Store),
+			filepath.Join(d.VaultRoot, "blobs"), blob.Options{Registry: registry})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, opened.Close()) })
+		blobs, d.Blobs = opened, opened
+	}
+	ts, s := newTestServerAt(t, dir, withSecondary)
+	node := createFileWithContent(t, ts, s, "/remote.txt", "remote content")
+	plan, err := s.PlanPlacement(t.Context(), store.PlacementRequest{
+		TargetNodeID: node.ID, SourceStoreID: s.PrimaryBlobStoreID(),
+		DestinationStoreID: secondary.ID, RetireSource: true,
+	})
+	require.NoError(t, err)
+	planJSON, err := json.Marshal(plan)
+	require.NoError(t, err)
+	requestJSON, err := json.Marshal(plan.Request)
+	require.NoError(t, err)
+	operation, err := s.CreateStorageOperation(t.Context(), store.StorageOperationCreate{
+		Kind: "place", RequestDigest: plan.Digest, RequestJSON: string(requestJSON),
+		PlanJSON: string(planJSON), TotalObjects: int64(len(plan.Hashes)),
+	})
+	require.NoError(t, err)
+	require.NoError(t, (blob.PlacementRunner{Metadata: s.Store, Blobs: blobs}).Run(t.Context(), operation.ID))
+	require.NoError(t, os.Rename(filepath.Join(namespaces, "archive"), filepath.Join(namespaces, "away")))
+	// A daemon that starts without the drive cannot open the store at all.
+	ts, _ = newTestServerAt(t, dir, withSecondary)
+
+	content := fmt.Sprintf("/api/v1/nodes/%d/content", node.ID)
+	for name, read := range map[string]func() (*http.Response, string){
+		"content": func() (*http.Response, string) { return get(t, ts, content, nil) },
+		"byte range": func() (*http.Response, string) {
+			return get(t, ts, content, map[string]string{"Range": "bytes=0-1"})
+		},
+		"verify": func() (*http.Response, string) {
+			return do(t, ts, http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/verify", node.ID),
+				map[string]string{"If-Match": fmt.Sprintf("%q", strconv.FormatInt(node.Revision, 10))}, nil)
+		},
+	} {
+		resp, body := read()
+		assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, "%s: %s", name, body)
+		assert.Contains(t, body, `"code":"store_unavailable"`, name)
+	}
+}
+
+// A file that is really gone or damaged names the check to run next.
+func TestContentReadsSayToVerifyDamagedFiles(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, nil)
+	for _, tc := range []struct {
+		code   string
+		damage func(string) error
+	}{
+		{"content_missing", os.Remove},
+		{"content_corrupt", func(path string) error { return os.Truncate(path, 1) }},
+	} {
+		node := createFileWithContent(t, ts, s, "/"+tc.code+".txt", "synthetic "+tc.code)
+		path := filepath.Join(s.BlobsDir, node.BlobHash[:2], node.BlobHash)
+		require.NoError(t, os.Chmod(path, 0o600))
+		require.NoError(t, tc.damage(path))
+		_, body := get(t, ts, fmt.Sprintf("/api/v1/nodes/%d/content", node.ID), nil)
+		assert.Contains(t, body, `"code":"`+tc.code+`"`)
+		assert.Contains(t, body, "docbank vault verify")
+	}
+}
+
+func createFileWithChecksum(t *testing.T, s *testStore, name, content string) corestore.Node {
 	t.Helper()
 	receipt, err := s.Blobs.WriteDetailedContext(t.Context(), strings.NewReader(content))
 	require.NoError(t, err)
 	encoding, err := receipt.EncodingName()
 	require.NoError(t, err)
 	node, err := s.CreateFile(t.Context(), s.RootID(), name, receipt.Hash, receipt.Size,
-		"text/plain", store.BlobPhysical{
+		"text/plain", corestore.BlobPhysical{
 			Encoding: encoding, StoredBytes: receipt.StoredSize,
 			PackEligible: receipt.PackEligible, Created: receipt.Created, MD5: receipt.MD5,
 		})
@@ -508,7 +608,7 @@ func TestContentOnDirIs422(t *testing.T) {
 func TestSearch(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
-	var insuranceNodes []store.Node
+	var insuranceNodes []corestore.Node
 	for i, name := range []string{"insurance-a.pdf", "insurance-b.pdf"} {
 		node, err := s.CreateFile(t.Context(), s.RootID(), name, testHash(string(rune('x'+i))), 3, "application/pdf")
 		require.NoError(t, err)
@@ -590,9 +690,9 @@ func TestSearch(t *testing.T) {
 	assert.Contains(t, body, `"code":"not_dir"`)
 
 	bodyNode := createFileWithContent(t, ts, s, "/notes.txt", "lighthouse archive")
-	require.NoError(t, s.RecordExtraction(t.Context(), store.ExtractionResult{
+	require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 		BlobHash: bodyNode.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: store.ExtractionOK, Text: "lighthouse archive",
+		Status: processingstore.ExtractionOK, Text: "lighthouse archive",
 	}))
 	resp, body = get(t, ts, "/api/v1/search?q=lighthouse&limit=10", nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode)

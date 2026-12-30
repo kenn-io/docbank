@@ -10,8 +10,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 const syntheticMbox = "From sender@example.test Sat Sep 12 10:00:00 2026\nSubject: Synthetic\n\nSynthetic message.\n"
@@ -22,9 +23,9 @@ func TestMailboxImportReusesSourceWithSeparateJob(t *testing.T) {
 	_, err := runCLI(t, "email", "mailbox", "import", source, "--id", "source", "--dest", "/cases/Second", "--preview")
 	require.NoError(t, err)
 	_, err = runCLI(t, "ls", "/cases")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
-	var jobs []store.MailboxJob
+	var jobs []productionstore.MailboxJob
 	for _, flags := range [][]string{{}, {}, {"--job-id", "second", "--dest", "/cases/Second"}} {
 		command := newMailboxCommand()
 		var out bytes.Buffer
@@ -32,7 +33,8 @@ func TestMailboxImportReusesSourceWithSeparateJob(t *testing.T) {
 		command.SetErr(io.Discard)
 		command.SetArgs(append([]string{"import", source, "--id", "source"}, flags...))
 		require.NoError(t, command.ExecuteContext(t.Context()))
-		var job store.MailboxJob
+		require.True(t, bytes.HasSuffix(out.Bytes(), []byte("\n")), "output must end its line")
+		var job productionstore.MailboxJob
 		require.NoError(t, json.Unmarshal(out.Bytes(), &job))
 		jobs = append(jobs, job)
 	}
@@ -46,7 +48,7 @@ func TestMailboxImportReusesSourceWithSeparateJob(t *testing.T) {
 	_, err = runCLI(t, "email", "mailbox", "import", source, "--id", "source", "--dest", "/other/mail")
 	require.Error(t, err)
 	_, err = runCLI(t, "ls", "/other")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestMailboxImportRejectsInvalidDestinationBeforeUpload(t *testing.T) {
@@ -58,26 +60,38 @@ func TestMailboxImportRejectsInvalidDestinationBeforeUpload(t *testing.T) {
 	_, err = runCLI(t, "document", "add", source, "--dest", "/docs")
 	require.NoError(t, err)
 	_, err = runCLI(t, "email", "mailbox", "import", source, "--id", "source", "--dest", "/docs/synthetic.mbox")
-	require.ErrorIs(t, err, store.ErrNotDir)
+	require.ErrorIs(t, err, corestore.ErrNotDir)
+
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{t.TempDir()}, "is a folder"},
+		{[]string{writeSourceFile(t, "empty.mbox", "")}, "is empty"},
+		{[]string{source, "--dialect", "mboxcl"}, "use mboxrd or mboxo"},
+	} {
+		_, err = runCLI(t, append([]string{"email", "mailbox", "import", "--id", "source"}, tc.args...)...)
+		require.ErrorContains(t, err, tc.want)
+	}
 
 	c, err := daemonconn.Ensure(t.Context())
 	require.NoError(t, err)
 	_, err = c.MailboxContainer(t.Context(), "source")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestMailboxDiscardRemovesUnfinishedUpload(t *testing.T) {
 	setupVaultHome(t)
 	c, err := daemonconn.Ensure(t.Context())
 	require.NoError(t, err)
-	_, err = c.BeginMailboxContainer(t.Context(), store.MailboxContainerRequest{ID: "stuck", SHA256: strings.Repeat("a", 64), Size: 3, Format: "mbox"})
+	_, err = c.BeginMailboxContainer(t.Context(), productionstore.MailboxContainerRequest{ID: "stuck", SHA256: strings.Repeat("a", 64), Size: 3, Format: "mbox"})
 	require.NoError(t, err)
 
 	out, err := runCLI(t, "email", "mailbox", "discard", "stuck")
 	require.NoError(t, err)
 	require.Empty(t, out)
 	_, err = c.MailboxContainer(t.Context(), "stuck")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestMailboxDiscardRemovesUploadWithReservedCharactersInID(t *testing.T) {
@@ -85,12 +99,12 @@ func TestMailboxDiscardRemovesUploadWithReservedCharactersInID(t *testing.T) {
 	c, err := daemonconn.Ensure(t.Context())
 	require.NoError(t, err)
 	const id = "mail/2024 %41?#"
-	_, err = c.BeginMailboxContainer(t.Context(), store.MailboxContainerRequest{ID: id, SHA256: strings.Repeat("a", 64), Size: 3, Format: "mbox"})
+	_, err = c.BeginMailboxContainer(t.Context(), productionstore.MailboxContainerRequest{ID: id, SHA256: strings.Repeat("a", 64), Size: 3, Format: "mbox"})
 	require.NoError(t, err)
 
 	_, err = runCLI(t, "email", "mailbox", "discard", id)
 	require.NoError(t, err)
-	next, err := c.BeginMailboxContainer(t.Context(), store.MailboxContainerRequest{ID: id, SHA256: strings.Repeat("b", 64), Size: 3, Format: "mbox"})
+	next, err := c.BeginMailboxContainer(t.Context(), productionstore.MailboxContainerRequest{ID: id, SHA256: strings.Repeat("b", 64), Size: 3, Format: "mbox"})
 	require.NoError(t, err, "the discarded ID is free again")
 	require.Equal(t, strings.Repeat("b", 64), next.SHA256)
 }
@@ -104,7 +118,7 @@ func TestMailboxUploadCallsAcceptReservedCharactersInID(t *testing.T) {
 	hash := hex.EncodeToString(sum[:])
 	const id = "mail/2024 %41?#"
 	size := int64(len(raw))
-	_, err = c.BeginMailboxContainer(t.Context(), store.MailboxContainerRequest{ID: id, SHA256: hash, Size: size, Format: "mbox"})
+	_, err = c.BeginMailboxContainer(t.Context(), productionstore.MailboxContainerRequest{ID: id, SHA256: hash, Size: size, Format: "mbox"})
 	require.NoError(t, err)
 
 	got, err := c.MailboxContainer(t.Context(), id)
@@ -175,7 +189,7 @@ func TestMailboxImportRefusesRepeatStartedDuringUpload(t *testing.T) {
 	root, err := c.MailboxDestination(t.Context(), "/", "")
 	require.NoError(t, err)
 	hash := sha256.Sum256([]byte(syntheticMbox))
-	other := store.MailboxJobRequest{ID: "other", ContainerID: "other", ContainerSHA256: hex.EncodeToString(hash[:]), Settings: store.MailboxSettings{Dialect: "mboxrd", DestinationID: root.ID}}
+	other := productionstore.MailboxJobRequest{ID: "other", ContainerID: "other", ContainerSHA256: hex.EncodeToString(hash[:]), Settings: productionstore.MailboxSettings{Dialect: "mboxrd", DestinationID: root.ID}}
 
 	// The other import starts while this command is still uploading.
 	// Use a fresh command tree: Cobra retains its context after execution,
@@ -199,7 +213,7 @@ func TestMailboxInterruptedUploadSuggestsJobIDOnlyWhenPassed(t *testing.T) {
 	require.NoError(t, err)
 	hash := sha256.Sum256([]byte(syntheticMbox))
 	size := int64(len(syntheticMbox))
-	_, err = c.BeginMailboxContainer(t.Context(), store.MailboxContainerRequest{ID: "source", SHA256: hex.EncodeToString(hash[:]), Size: size, Format: "mbox"})
+	_, err = c.BeginMailboxContainer(t.Context(), productionstore.MailboxContainerRequest{ID: "source", SHA256: hex.EncodeToString(hash[:]), Size: size, Format: "mbox"})
 	require.NoError(t, err)
 
 	// A saved chunk that differs from the source stops the upload.
