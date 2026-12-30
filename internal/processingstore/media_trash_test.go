@@ -146,3 +146,24 @@ func TestAuditedRecordingTrashTakesItsText(t *testing.T) {
 	restored := storetest.New(t)
 	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(storetest.ExportMetadata(t, s))))
 }
+
+// A transcript that cannot return to its audited folder must not keep the
+// recording in the trash.
+func TestAuditedRecordingRestoresWithoutItsTextFolder(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	recording := retainRecording(t, s, "call")
+	recording.inputs = "/call/text/"
+	transcript := recording.addInput(t, processingstore.MediaInputTranscript, "audited transcript")
+	storetest.SeedInitialAuditAuthority(t, s, recording.folder.ID)
+
+	for _, id := range []int64{recording.node.ID, storetest.MustNodeAt(t, s, "/call/text").ID} {
+		_, _, err := s.Trash(t.Context(), id, corestore.UnconditionalRev)
+		require.NoError(t, err)
+	}
+	_, _, err := s.Restore(t.Context(), recording.node.ID, corestore.UnconditionalRev)
+	require.NoError(t, err)
+	require.Nil(t, storetest.MustNode(t, s, recording.node.ID).TrashedAt)
+	require.NotNil(t, storetest.MustNode(t, s, transcript).TrashedAt)
+	require.NoError(t, s.ValidateMetadata(t.Context()))
+}

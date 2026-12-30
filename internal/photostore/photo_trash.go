@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/vaultrecord"
@@ -185,7 +186,9 @@ func restoreRootTx(ctx context.Context, s *Photos, tx *sql.Tx, node corestore.No
 		return corestore.Node{}, err
 	}
 	for _, text := range texts {
-		if _, err := restoreSubtreeTx(ctx, s, tx, text, active); err != nil {
+		// In an audited vault, text whose folder is gone stays in the trash.
+		if _, err := restoreSubtreeTx(ctx, s, tx, text, active); err != nil &&
+			!errors.Is(err, corestore.ErrAuditMutationUnsupported) {
 			return corestore.Node{}, fmt.Errorf("restoring recording text %q: %w", text.Name, err)
 		}
 	}

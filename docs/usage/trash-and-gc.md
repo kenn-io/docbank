@@ -63,8 +63,9 @@ back, except any you trashed yourself beforehand. A file that another live
 recording uses stays until you trash that recording too, and a file you have
 edited stays because it is now your own document. The same files go to the trash
 when you revoke the recording's last occurrence with
-`docbank media occurrences revoke`. In a vault with audited history, files
-outside the recording's audited folder stay where they are.
+`docbank media occurrences revoke`. In a vault with audited history, a file
+outside every audited folder stays where it is, and one whose folder is gone
+stays in the trash when the recording returns.
 
 Transcripts of recordings that were trashed with version 0.22.0 or earlier are
 still in the vault. Restore such a recording and trash it again to move them.
