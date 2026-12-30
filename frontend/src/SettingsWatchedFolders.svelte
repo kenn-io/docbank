@@ -65,7 +65,8 @@
   // The folder as saved when its text was typed. A different one means someone else changed it.
   let original = "";
   let baseline = $state("");
-  let written = false;
+  // The draft text this form stored or restored. Another window can store its own.
+  let written = "";
   let staleDraft = $state(false);
   const typed = () => JSON.stringify({ form, exclusions, patterns });
   const changed = $derived(typed() !== baseline);
@@ -123,12 +124,14 @@
     watchKey = isNew ? "new" : draftKey("watch", watch.name);
     original = JSON.stringify(watch);
     baseline = typed();
-    written = staleDraft = false;
+    written = "";
+    staleDraft = false;
     restore();
   }
   function restore() {
     try {
-      const draft = JSON.parse(watchDrafts.get(watchKey) ?? "null");
+      const stored = watchDrafts.get(watchKey) ?? "";
+      const draft = JSON.parse(stored || "null");
       if (
         draft?.v !== 1 ||
         typeof draft.exclusions !== "string" ||
@@ -140,7 +143,7 @@
         return;
       ({ form, exclusions, patterns } = draft);
       staleDraft = draft.original !== original;
-      written = true;
+      written = stored;
     } catch {
       // A damaged draft is ignored.
     }
@@ -152,11 +155,11 @@
       if (value !== baseline) {
         // Text typed over an older version stays marked until it is saved.
         const from = staleDraft ? "" : original;
-        watchDrafts.set(watchKey, JSON.stringify({ ...JSON.parse(value), v: 1, original: from }));
-        written = true;
+        written = JSON.stringify({ ...JSON.parse(value), v: 1, original: from });
+        watchDrafts.set(watchKey, written);
       } else if (written) {
         watchDrafts.discard(watchKey);
-        written = false;
+        written = "";
       }
     });
   });
@@ -179,7 +182,7 @@
     busy = true;
     error = destinationError = nameError = "";
     const savingKey = watchKey;
-    const submitted = watchDrafts.get(savingKey);
+    const submitted = written;
     try {
       const value = {
         ...form,

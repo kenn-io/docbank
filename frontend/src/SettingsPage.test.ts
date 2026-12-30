@@ -1373,3 +1373,24 @@ it.each([false, true])(
     expect(screen.queryByRole("button", { name: "Discard" }) !== null).toBe(reopened);
   },
 );
+
+it("keeps folder edits another window stored before this one saves", async () => {
+  const saved = { items: [{ ...inbox, source: "/first" }], revision: "two" };
+  let current = { items: [inbox], revision: "one" };
+  serve({
+    "GET /api/v1/settings/watches": () => Response.json({ ...current, restart_required: false }),
+    "PUT /api/v1/settings/watches": () => {
+      current = saved;
+      return Response.json({ ...saved, restart_required: true });
+    },
+  });
+  const source = () => screen.getByLabelText<HTMLInputElement>("Source");
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  await fireEvent.input(source(), { target: { value: "/first" } });
+  const key = Object.keys(localStorage).find((name) => name.includes("docbank-watched-folder"))!;
+  localStorage.setItem(key, localStorage.getItem(key)!.replace("/first", "/second"));
+  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  expect(source().value).toBe("/second");
+});
