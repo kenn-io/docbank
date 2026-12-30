@@ -6709,13 +6709,15 @@ func (c *Client) MoveNode(ctx context.Context, options *MoveNodeRequestOptions, 
 	return responseParser(ctx, resp)
 }
 
-// ListChildren List a directory's live children (dirs first, name-sorted), paginated
+// ListChildren List a directory's live children (dirs first), paginated
 func (c *Client) ListChildren(ctx context.Context, options *ListChildrenRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListChildrenResponse, error) {
 	var err error
 
 	queryEncoding := map[string]runtime.QueryEncoding{
-		"limit":  {Style: "form", Explode: &[]bool{false}[0]},
-		"offset": {Style: "form", Explode: &[]bool{false}[0]},
+		"direction": {Style: "form", Explode: &[]bool{false}[0]},
+		"limit":     {Style: "form", Explode: &[]bool{false}[0]},
+		"offset":    {Style: "form", Explode: &[]bool{false}[0]},
+		"sort":      {Style: "form", Explode: &[]bool{false}[0]},
 	}
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL:    c.apiClient.GetBaseURL() + "/api/v1/nodes/{id}/children",
@@ -30279,6 +30281,22 @@ const (
 	ListDocumentsQueryDirectionDesc ListDocumentsQueryDirection = "desc"
 )
 
+type ListChildrenQuerySort string
+
+const (
+	ListChildrenQuerySortModifiedAt ListChildrenQuerySort = "modified_at"
+	ListChildrenQuerySortName       ListChildrenQuerySort = "name"
+	ListChildrenQuerySortSize       ListChildrenQuerySort = "size"
+	Type                            ListChildrenQuerySort = "type"
+)
+
+type ListChildrenQueryDirection string
+
+const (
+	ListChildrenQueryDirectionAsc  ListChildrenQueryDirection = "asc"
+	ListChildrenQueryDirectionDesc ListChildrenQueryDirection = "desc"
+)
+
 type ListPackagesQueryDirection string
 
 const (
@@ -31876,8 +31894,10 @@ type ListMissLogQuery struct {
 }
 
 type ListChildrenQuery struct {
-	Limit  *int64 `json:"limit,omitempty"`
-	Offset *int64 `json:"offset,omitempty"`
+	Limit     *int64                      `json:"limit,omitempty"`
+	Offset    *int64                      `json:"offset,omitempty"`
+	Sort      *ListChildrenQuerySort      `json:"sort,omitempty"`
+	Direction *ListChildrenQueryDirection `json:"direction,omitempty"`
 }
 
 type ListNodeProvenanceQuery struct {

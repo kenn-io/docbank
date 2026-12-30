@@ -672,6 +672,8 @@ export interface BackupSnapshot {
   nodes: number;
   packs_added: number;
   parent_id?: string;
+  /** Set on a new capture when the backup folder is not separate from the vault. */
+  repository_warning?: string;
   tag?: string;
 }
 
@@ -10837,7 +10839,27 @@ limit?: number;
  * @minimum 0
  */
 offset?: number;
+sort?: ListChildrenSort;
+direction?: ListChildrenDirection;
 };
+
+export type ListChildrenSort = typeof ListChildrenSort[keyof typeof ListChildrenSort];
+
+
+export const ListChildrenSort = {
+  name: 'name',
+  type: 'type',
+  size: 'size',
+  modified_at: 'modified_at',
+} as const;
+
+export type ListChildrenDirection = typeof ListChildrenDirection[keyof typeof ListChildrenDirection];
+
+
+export const ListChildrenDirection = {
+  asc: 'asc',
+  desc: 'desc',
+} as const;
 
 export type ReplaceNodeContentHeaders = {
 /**
@@ -16455,7 +16477,8 @@ export const getListChildrenUrl = (id: number,
 }
 
 /**
- * @summary List a directory's live children (dirs first, name-sorted), paginated
+ * The whole directory is ordered before limit and offset apply. Directories come before files in either direction, and entries that tie order by name, then ID. type orders files by the file type the web app shows.
+ * @summary List a directory's live children (dirs first), paginated
  */
 export const listChildren = async (id: number,
     params?: ListChildrenParams, options?: Parameters<typeof sessionJSON>[1]): Promise<NodePage> => {

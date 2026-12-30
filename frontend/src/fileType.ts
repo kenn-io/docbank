@@ -27,6 +27,8 @@ export function fileFamily(kind: string, mime: string | undefined): FileFamily {
   return "file";
 }
 
+// The server orders a large folder by these labels: keep FileTypeLabel in
+// internal/query/file_type.go the same.
 const LABELS: Record<string, string> = {
   "application/pdf": "PDF",
   "text/plain": "Plain text",

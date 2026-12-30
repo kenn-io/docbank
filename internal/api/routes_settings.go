@@ -168,20 +168,8 @@ func registerSettingsRoutes(api huma.API, d Deps) {
 			if err != nil {
 				return nil, huma.Error422UnprocessableEntity(err.Error())
 			}
-			canonicalFolder, err := canonicalServerPath(folder)
-			if err != nil {
+			if err := d.requireBackupFolderOutsideVault(folder); err != nil {
 				return nil, err
-			}
-			vault, err := canonicalServerPath(d.VaultRoot)
-			if err != nil {
-				return nil, err
-			}
-			overlaps, err := pathsOverlap(canonicalFolder, vault)
-			if err != nil {
-				return nil, err
-			}
-			if overlaps {
-				return nil, huma.Error422UnprocessableEntity("Backup folder must be outside the vault")
 			}
 			in.Body.BackupFolder = &folder
 		}
@@ -213,6 +201,30 @@ func registerSettingsRoutes(api huma.API, d Deps) {
 		}
 		return read(), nil
 	})
+}
+
+// requireBackupFolderOutsideVault refuses a new backup folder that could be lost
+// together with the documents it backs up.
+func (d Deps) requireBackupFolderOutsideVault(folder string) error {
+	overlaps, err := backupapp.RepositoryOverlapsVault(folder, d.VaultRoot, d.Cfg.StoreBindings)
+	if err != nil {
+		return NewError(http.StatusUnprocessableEntity, "backup_repository",
+			fmt.Sprintf("checking backup folder: %v", err))
+	}
+	if overlaps {
+		return NewError(http.StatusUnprocessableEntity, "validation", "Backup folder must be outside the vault")
+	}
+	return nil
+}
+
+// backupFolderWarning describes an existing backup folder that is not separate
+// from the vault. It never stops a capture: a failed check warns about nothing.
+func (d Deps) backupFolderWarning(folder string) string {
+	overlaps, err := backupapp.RepositoryOverlapsVault(folder, d.VaultRoot, d.Cfg.StoreBindings)
+	if err != nil || !overlaps {
+		return ""
+	}
+	return "backup folder is not separate from the vault, so one loss can take both your documents and this backup; set up a new backup folder outside the vault"
 }
 
 func (d Deps) prepareBackupFolder(ctx context.Context, folder string) error {

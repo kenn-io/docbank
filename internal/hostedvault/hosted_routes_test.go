@@ -676,7 +676,7 @@ func TestHostedBrowserReadsRedactSensitiveMetadataAndIsolateUpstream(t *testing.
 	}
 
 	// Children, versions, search, text-coverage, and verify all work through the browser adapter.
-	resp, raw := browserGet(prefix+"/nodes/1/children?limit=50&offset=0", nil)
+	resp, raw := browserGet(prefix+"/nodes/1/children?limit=50&offset=0&sort=size&direction=desc", nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Contains(t, string(raw), "brief.txt")
 
@@ -730,6 +730,7 @@ func TestHostedBrowserReadsRedactSensitiveMetadataAndIsolateUpstream(t *testing.
 		{http.MethodGet, prefix + "/versions/" + node.CurrentVersionID + "/content"},
 		{http.MethodGet, prefix + "/search?q=brief&tag_id=11111111-1111-4111-8111-111111111111"},
 		{http.MethodGet, prefix + "/nodes/1%2fchildren"},
+		{http.MethodGet, prefix + "/nodes/1/children?sort=owner"},
 	} {
 		req, err := http.NewRequestWithContext(t.Context(), disallowed.method, f.webTS.URL+disallowed.path, nil)
 		require.NoError(t, err)

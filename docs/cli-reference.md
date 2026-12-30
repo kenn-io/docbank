@@ -250,7 +250,8 @@ file bytes remain subject to ordinary garbage collection.
 If you reuse the same preflight and import options with `--operation-id`, a
 retry returns the original job. Use `list`, `show`, `members`, and `record` to
 browse retained packages and their immutable rows, with page limits of 50, 100,
-or 250.
+or 250. A blank `list --direction` is refused. Leave it out to list both
+directions.
 
 `export` builds a ZIP from a sealed package snapshot. Choose its layout with
 `--profile`:
@@ -261,6 +262,11 @@ or 250.
 | `export-dat-opt-images-v1` | DAT and OPT | Page images |
 | `export-csv-natives-v1` | CSV | Native file |
 | `export-dat-lfp-images-v1` | DAT and LFP | Page images |
+
+A page image, PDF, or supplied text never stands in for a native file. When an
+imported record has none, `export-csv-natives-v1` fails with
+`package_incomplete` and names the record, so choose a profile it can meet. The
+other profiles leave `NATIVE` empty.
 
 ```text
 docbank package receipts <package-id> [--after-row-id ID] [--limit 50|100|250] [--json]
@@ -288,6 +294,9 @@ Find every scoped occurrence or page that carries one exact Bates label. A
 label is only unique inside its package and label set, so scope the lookup
 with `--package` when senders reuse numbering. Received labels come from the
 sender's load file, while assigned labels come from Docbank's own productions.
+
+A blank `--package`, `--label-set`, or `--provenance` is refused. Leave the
+option out to search every value.
 
 For numbers Docbank stamped, the label set is the namespace ID shown by
 `docbank bates namespaces`. Numbers reserved with `docbank redaction reserve`
@@ -343,7 +352,7 @@ row for each of the seven capability keys. Use `--family` to limit returned
 format rows (an unknown family is refused with the valid names), or use
 `--format` or `--extension` to attach an exact lookup and return only the
 matching classified row. You cannot combine `--format` and
-`--extension`.
+`--extension`. A blank `--family`, `--format`, or `--extension` is refused.
 
 `--json` emits the flat `format-coverage/v1` response with `contract_version`,
 `formats`, `pending`, `generated_by`, and an optional `lookup`. Both a
@@ -914,6 +923,8 @@ Omit `--note` to keep an existing note, or pass `--note ""` to clear it.
 least one date. The CLI keeps the current value of any omitted end. To reopen
 one end, use `--clear` and then set the date for the other end. `--clear` cannot
 be combined with either date flag.
+
+A blank `--as-of` is refused. Leave it out to use today.
 
 Plain `validity` output includes each link's nonempty note after its node ID.
 `validity --json` prints the full validity response.
@@ -1492,6 +1503,9 @@ Not in the latest release yet
 ```
 docbank search [<query>...] --provider <name> [--vault <name-or-id>] [--mime-type <type/subtype>] [--under <path-or-id>] [--modified-since <timestamp>] [--modified-before <timestamp>] [--source-present] [--pdf-filter <expression>] [--fuzzy] [--limit <n>] [--agent | --json]
 ```
+
+A filter given a blank value, such as `--tag ""`, is refused. This also applies
+to `--as-of` and `--version`. Leave the option out to search without it.
 
 Query words are joined into one search. When a processing profile has a query
 embedding binding, plain text search tries hybrid retrieval over the current
@@ -2083,14 +2097,23 @@ docbank provider vaults <name> [--json]
 docbank provider access <name> <vault> [--actions read|upload|read,upload] [--wait <duration>] [--json]
 ```
 
+Not in the latest release yet
+
+```
+docbank provider remove <name>
+```
+
 Connect Docbank to a service that hosts vaults for you and check which vaults
 this computer can open. Connections are saved in `providers.toml` inside your
 user configuration directory, or in `$DOCBANK_CONFIG_HOME` when set.
 
 `configure` reads one JSON connection document from stdin, checks that the
 helper answers for the connection, and saves it without disturbing other
-providers or this installation's ID. `list` shows saved connections, and
-`vaults` asks the named provider's helper which vaults you can open.
+providers or this installation's ID. The document's optional `certificate`
+holds the PEM certificates Docbank accepts from `origin` in place of the ones
+the operating system trusts. `list` shows saved connections, and `vaults` asks
+the named provider's helper which vaults you can open. `remove` deletes one
+saved connection and leaves the service's vaults and approval as they are.
 
 `access` asks the provider's helper to open one vault by ID or exact name,
 renews the credential once, and ends the open without printing the credential.

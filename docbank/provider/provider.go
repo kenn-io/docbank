@@ -369,6 +369,15 @@ func ValidateOrigin(origin string) error {
 	return nil
 }
 
+// ValidateLabel checks the text a person sees for a connection. It follows the
+// rules for a vault's name.
+func ValidateLabel(label string) error {
+	if !validName(label) {
+		return errors.New("label must be 1 to 1024 bytes of text without control characters or surrounding spaces")
+	}
+	return nil
+}
+
 // ValidateApprovalURL checks the page a service names for approving an open:
 // an HTTPS address at browserOrigin, the origin the person's browser uses for
 // the service, with no user information or fragment.

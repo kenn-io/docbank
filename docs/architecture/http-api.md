@@ -136,7 +136,7 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `GET /nodes/{id}` | stat by id (live or trashed) | Implemented |
 | `GET /path?path=/a/b` | stat by virtual path | Implemented |
 | `GET /formats/capabilities?family=&format=&extension=` | read the running binary's per-format capability snapshot | Implemented |
-| `GET /nodes/{id}/children` | list a directory, paginated (`limit`/`offset`) | Implemented |
+| `GET /nodes/{id}/children` | list a directory, sorted (`sort`/`direction`) and paginated (`limit`/`offset`) | Implemented |
 | `GET /nodes/{id}/content` | stream document bytes with catalog identity and a computed digest trailer | Implemented |
 | `PUT /nodes/{id}/content` | replace raw content under revision, size, and digest preconditions (see [addendum](#addendum-put-nodesidcontent)) | Implemented |
 | `POST /nodes/{id}/revert` | create a new head from a prior version of the same file | Implemented |
@@ -1661,7 +1661,10 @@ content.
 `GET /nodes/{id}/children` binds the live directory projection (including its
 current canonical path) and the requested child page to one read transaction,
 so refresh clients never mix an earlier directory name with a later child
-listing.
+listing. `sort` (`name`, `type`, `size`, or `modified_at`) and `direction`
+(`asc` or `desc`) order the whole directory before `limit` and `offset` apply.
+Directories come before files, and ties order by name, then ID. The default is
+names A to Z.
 
 IDs are canonical everywhere: every response carries them, and mutating
 endpoints address nodes by ID so a rename cannot strand a concurrent client's

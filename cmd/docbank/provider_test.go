@@ -95,6 +95,94 @@ func configureProvider(t *testing.T, document string) (string, error) {
 	return runCLI(t, "provider", "configure")
 }
 
+// providerTestCertificate is a certificate made for this test. It names
+// 127.0.0.1, and nothing uses its key.
+const providerTestCertificate = `-----BEGIN CERTIFICATE-----
+MIIBnDCCAUKgAwIBAgIUD0Ghak7VntGy1hyGT0ypIBcltUUwCgYIKoZIzj0EAwIw
+GjEYMBYGA1UEAwwPZXhhbXBsZSBzZXJ2aWNlMCAXDTI2MTIyODE4MTcxOVoYDzIx
+MjYxMjA0MTgxNzE5WjAaMRgwFgYDVQQDDA9leGFtcGxlIHNlcnZpY2UwWTATBgcq
+hkjOPQIBBggqhkjOPQMBBwNCAASiRRbrSP5Yfnb99WlEWjr4pYy2+xY0ervj+kpu
+8TN/P8defSyyID6VKYM73a/4x4qzMUJ59tyI/17g7bqdzMH/o2QwYjAdBgNVHQ4E
+FgQU0jSFklJkgdfv47xk+cYHjpnP1vYwHwYDVR0jBBgwFoAU0jSFklJkgdfv47xk
++cYHjpnP1vYwDwYDVR0TAQH/BAUwAwEB/zAPBgNVHREECDAGhwR/AAABMAoGCCqG
+SM49BAMCA0gAMEUCIGraYZPKfEn7+3J6zWHNRAXeoFZKLyt2/jFrsmSIT1fUAiEA
+8krxftdaB0FaPbOL4yjQEAaHBFwqYCXY71aGFoBoGhc=
+-----END CERTIFICATE-----
+`
+
+func TestProviderConfigureKeepsTheServiceCertificate(t *testing.T) {
+	configHome := t.TempDir()
+	t.Setenv(config.ProviderConfigHomeEnv, configHome)
+	record := filepath.Join(t.TempDir(), "request.json")
+	withCertificate := func(certificate string) string {
+		var document map[string]any
+		require.NoError(t, json.Unmarshal([]byte(providerDocument(t, "work", "ready", record)), &document))
+		document["certificate"] = certificate
+		data, err := json.Marshal(document)
+		require.NoError(t, err)
+		return string(data)
+	}
+
+	// providers.toml is not where a service keeps its private key.
+	key := "-----BEGIN PRIVATE KEY-----\nMAA=\n-----END PRIVATE KEY-----\n"
+	for _, refused := range []string{"not a certificate", providerTestCertificate + key, "-----BEGIN CERTIFICATE-----\nMAA=\n-----END CERTIFICATE-----\n"} {
+		_, err := configureProvider(t, withCertificate(refused))
+		require.ErrorContains(t, err, "certificate")
+		require.Equal(t, 2, commandExitCode(err, true))
+		require.NoFileExists(t, filepath.Join(configHome, "providers.toml"))
+		require.NoFileExists(t, record, "the helper ran for a connection Docbank refuses")
+	}
+
+	out, err := configureProvider(t, withCertificate(providerTestCertificate))
+	require.NoError(t, err, out)
+	listed := cliJSON[[]map[string]any](t, "provider", "list", "--json")
+	require.Len(t, listed, 1)
+	require.Equal(t, providerTestCertificate, listed[0]["certificate"])
+}
+
+func TestProviderConfigureKeepsWhatPeopleCallTheService(t *testing.T) {
+	configHome := t.TempDir()
+	t.Setenv(config.ProviderConfigHomeEnv, configHome)
+	record := filepath.Join(t.TempDir(), "request.json")
+	labeled := func(label string) string {
+		return strings.TrimSuffix(providerDocument(t, "work", "ready", record), "}") + `,"label":"` + label + `"}`
+	}
+	for _, refused := range []string{" Studio", `Studio\nTrusted`, `\u202eStudio`} {
+		_, err := configureProvider(t, labeled(refused))
+		require.ErrorContains(t, err, "label")
+		require.Equal(t, 2, commandExitCode(err, true))
+		require.NoFileExists(t, filepath.Join(configHome, "providers.toml"))
+	}
+
+	out, err := configureProvider(t, labeled("Studio documents"))
+	require.NoError(t, err, out)
+	listed := cliJSON[[]map[string]any](t, "provider", "list", "--json")
+	require.Equal(t, "Studio documents", listed[0]["label"])
+}
+
+func TestProviderRemoveKeepsTheOtherConnections(t *testing.T) {
+	t.Setenv(config.ProviderConfigHomeEnv, t.TempDir())
+	record := filepath.Join(t.TempDir(), "request.json")
+	for _, name := range []string{"home", "work"} {
+		out, err := configureProvider(t, providerDocument(t, name, "ready", record))
+		require.NoError(t, err, out)
+	}
+	installation := recordedRequest(t, record).InstallationID
+
+	require.Equal(t, "Removed provider home\n", mustCLI(t, "provider", "remove", "home"))
+	require.Equal(t, "work\thttps://vaults.example.test/documents\n", mustCLI(t, "provider", "list"))
+
+	_, err := runCLI(t, "provider", "remove", "home")
+	require.ErrorContains(t, err, `no provider named "home"; providers: "work"`)
+	require.Equal(t, 2, commandExitCode(err, true))
+
+	// The service still knows this computer when the connection comes back.
+	require.Equal(t, "Removed provider work\n", mustCLI(t, "provider", "remove", "work"))
+	out, err := configureProvider(t, providerDocument(t, "home", "ready", record))
+	require.NoError(t, err, out)
+	require.Equal(t, installation, recordedRequest(t, record).InstallationID)
+}
+
 func recordedRequest(t *testing.T, record string) provider.Request {
 	t.Helper()
 	data, err := os.ReadFile(record)

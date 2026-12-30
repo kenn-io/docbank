@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -204,9 +205,13 @@ func TestSettingsReadMapWithoutAPIKeyFile(t *testing.T) {
 
 func TestSettingsRejectsBackupFolders(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"vault", "blobs", "parent", "alias", "newer reader", "nonempty"} {
+	overlapping := []string{"vault", "blobs", "parent", "alias", "linked blobs", "blob store"}
+	for _, name := range append(overlapping, "newer reader", "nonempty") {
 		t.Run(name, func(t *testing.T) {
-			ts, live := newTestServer(t, nil)
+			secondary := filepath.Join(t.TempDir(), "secondary")
+			ts, live := newTestServer(t, func(d *api.Deps) {
+				d.Cfg.StoreBindings = map[string]config.StoreBindingConfig{"copy": {Kind: "filesystem", Path: secondary}}
+			})
 			root := filepath.Dir(live.DBPath)
 			var folder, message string
 			switch name {
@@ -222,6 +227,16 @@ func TestSettingsRejectsBackupFolders(t *testing.T) {
 				}
 				folder = filepath.Join(t.TempDir(), "vault-alias")
 				require.NoError(t, os.Symlink(root, folder))
+			case "linked blobs":
+				if runtime.GOOS == "windows" {
+					t.Skip("symlink creation may require privileges")
+				}
+				moved := filepath.Join(t.TempDir(), "blobs")
+				require.NoError(t, os.Rename(filepath.Join(root, "blobs"), moved))
+				require.NoError(t, os.Symlink(moved, filepath.Join(root, "blobs")))
+				folder = filepath.Join(moved, "backup")
+			case "blob store":
+				folder = filepath.Join(secondary, "backup")
 			case "newer reader":
 				folder = filepath.Join(t.TempDir(), "backup")
 				require.NoError(t, os.Mkdir(folder, 0o700))
@@ -234,8 +249,12 @@ func TestSettingsRejectsBackupFolders(t *testing.T) {
 			}
 			res, body := do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": folder})
 			require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
-			if name == "vault" || name == "blobs" || name == "parent" || name == "alias" {
+			if slices.Contains(overlapping, name) {
 				require.Contains(t, body, "outside the vault")
+				res, body = do(t, ts, http.MethodPost, "/api/v1/backup/init", nil, map[string]any{"repo": folder})
+				require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
+				require.Contains(t, body, "outside the vault")
+				require.NoDirExists(t, filepath.Join(folder, "snapshots"))
 			}
 			if message != "" {
 				require.Contains(t, body, message)
@@ -246,6 +265,30 @@ func TestSettingsRejectsBackupFolders(t *testing.T) {
 			}
 		})
 	}
+	// Backups that already work, or that don't involve the vault, are not refused.
+	t.Run("existing folders", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlink creation may require privileges")
+		}
+		unplugged := filepath.Join(t.TempDir(), "unplugged")
+		require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "gone"), unplugged))
+		ts, live := newTestServer(t, func(d *api.Deps) {
+			d.Cfg.StoreBindings = map[string]config.StoreBindingConfig{"copy": {Kind: "filesystem", Path: unplugged}}
+		})
+		linked := filepath.Join(t.TempDir(), "link")
+		require.NoError(t, os.Symlink(t.TempDir(), linked))
+		inside := filepath.Join(filepath.Dir(live.DBPath), "old-backup")
+		_, err := backup.Init(inside)
+		require.NoError(t, err)
+
+		res, body := do(t, ts, http.MethodPost, "/api/v1/backup/init", nil, map[string]any{"repo": filepath.Join(linked, "repo")})
+		require.Equal(t, http.StatusOK, res.StatusCode, body)
+		for folder, warns := range map[string]bool{filepath.Join(linked, "repo"): false, inside: true} {
+			res, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", nil, map[string]any{"repo": folder})
+			require.Equal(t, http.StatusOK, res.StatusCode, body)
+			require.Equal(t, warns, strings.Contains(body, `"repository_warning"`), body)
+		}
+	})
 	t.Run("other vault", func(t *testing.T) {
 		repo := filepath.Join(t.TempDir(), "backup")
 		first, _ := newTestServer(t, nil)

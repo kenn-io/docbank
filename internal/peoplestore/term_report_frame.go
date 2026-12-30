@@ -84,46 +84,64 @@ func (s *People) MaterializeTermReportFrame(
 				}
 			}
 		}
+		// A named profile reads one text. Otherwise a file's own texts count
+		// together, and a sender's supplied text is tested apart from them.
+		groups := []*bool{nil}
+		if generation.ID != "" && matchProfile == nil {
+			var supplied bool
+			if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM rendition_lexical_generation_builds gb
+				JOIN rendition_builds sb ON sb.build_id=gb.build_id
+				WHERE gb.generation_id=$1 AND `+querystore.SuppliedTextBuild(postgres)+`)`, generation.ID).Scan(&supplied); err != nil {
+				return err
+			}
+			if supplied {
+				groups = []*bool{new(false), new(true)}
+			}
+		}
 		for row, term := range request.Terms {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			value := query.Query{V: 1, Text: term.Expression, Syntax: term.Syntax,
 				Mode: query.ModeLexical, Sort: query.Sort{Field: string(querystore.DocumentCatalogSortName), Direction: "asc"}}
-			compiled, err := querystore.CompileQuery(ctx, value, querystore.QueryResolver{Q: q, Postgres: postgres})
-			if err != nil {
-				return fmt.Errorf("term %d: %w", term.Number, err)
-			}
-			for _, dependency := range compiled.Dependencies {
-				frame.Dependencies = append(frame.Dependencies, report.Dependency{
-					Kind: string(dependency.Kind), ID: dependency.ID, Revision: dependency.Revision,
-				})
-			}
-			population, err := photostore.MatchedPopulation(compiled, generation.ID, matchProfile)
-			if err != nil {
-				return err
-			}
-			statement, args, err := photostore.BindQueryPopulationForBackend(population, coverage, generation.ID, postgres)
-			if err != nil {
-				return err
-			}
-			rows, err := q.QueryContext(ctx, `SELECT node_id,content_version_id FROM (`+photostore.BindCompiledRead(statement, postgres)+`) report_matches`, args...)
-			if err != nil {
-				return fmt.Errorf("term %d population: %w", term.Number, err)
-			}
-			for rows.Next() {
-				var nodeID int64
-				var versionID string
-				if err := rows.Scan(&nodeID, &versionID); err != nil {
-					_ = rows.Close() //nolint:sqlclosecheck // Close the cursor immediately on scan failure.
+			for i, group := range groups {
+				compiled, err := querystore.CompileTextGroupQuery(ctx, value, querystore.QueryResolver{Q: q, Postgres: postgres}, group)
+				if err != nil {
+					return fmt.Errorf("term %d: %w", term.Number, err)
+				}
+				if i == 0 {
+					for _, dependency := range compiled.Dependencies {
+						frame.Dependencies = append(frame.Dependencies, report.Dependency{
+							Kind: string(dependency.Kind), ID: dependency.ID, Revision: dependency.Revision,
+						})
+					}
+				}
+				population, err := photostore.MatchedPopulation(compiled, generation.ID, matchProfile)
+				if err != nil {
 					return err
 				}
-				if index, exists := versions[nodeID]; exists && frame.Members[index].Identity.VersionID == versionID {
-					frame.Members[index].RawMatches[row] = true
+				statement, args, err := photostore.BindQueryPopulationForBackend(population, coverage, generation.ID, postgres)
+				if err != nil {
+					return err
 				}
-			}
-			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-				return err
+				rows, err := q.QueryContext(ctx, `SELECT node_id,content_version_id FROM (`+photostore.BindCompiledRead(statement, postgres)+`) report_matches`, args...)
+				if err != nil {
+					return fmt.Errorf("term %d population: %w", term.Number, err)
+				}
+				for rows.Next() {
+					var nodeID int64
+					var versionID string
+					if err := rows.Scan(&nodeID, &versionID); err != nil {
+						_ = rows.Close() //nolint:sqlclosecheck // Close the cursor immediately on scan failure.
+						return err
+					}
+					if index, exists := versions[nodeID]; exists && frame.Members[index].Identity.VersionID == versionID {
+						frame.Members[index].RawMatches[row] = true
+					}
+				}
+				if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+					return err
+				}
 			}
 		}
 		for i, info := range versionInfo {

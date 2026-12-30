@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	_ "time/tzdata"
@@ -92,6 +93,7 @@ func checkPackageTermReport(t *testing.T, open openPackageImportCatalog) {
 		require.True(t, m.Hits[0])
 		require.NotEmpty(t, m.RecordID)
 	}
+	checkPackageReportTextsApart(t, env)
 	counts := all.Counts[0]
 	require.Equal(t, int64(3), counts.Hits)
 	require.Equal(t, int64(3), counts.UniqueHits)
@@ -146,6 +148,30 @@ func checkPackageTermReport(t *testing.T, open openPackageImportCatalog) {
 		loaded++
 	}
 	require.Positive(t, loaded)
+}
+
+// Each native file holds "document" in its own text and "supplied" in the
+// sender's text of the same version, so no single text holds both words.
+func checkPackageReportTextsApart(t *testing.T, env *packageImportTestEnv) {
+	t.Helper()
+	// A date operand keeps an aggregate subquery inside the saved search.
+	_, err := env.Catalog.CreateSavedQuery(t.Context(), "own", "", "query",
+		[]byte(`{"v":1,"text":"document OR date:2099-01-01","syntax":"advanced","mode":"lexical","filters":{"collapse_duplicates":true}}`))
+	require.NoError(t, err)
+	for expression, hits := range map[string]int64{
+		"document AND supplied":      0,
+		"document AND NOT supplied":  3,
+		"document OR supplied":       3,
+		"saved:own AND supplied":     0,
+		"saved:own AND NOT supplied": 3,
+	} {
+		req := packageReportRequest(expression)
+		req.Terms[0].Syntax = "advanced"
+		result := packageReport(t, env, req)
+		require.Equal(t, hits, result.Counts[0].Hits, expression)
+		listed := slices.ContainsFunc(result.Frame.Members, func(m report.Member) bool { return m.Hits[0] })
+		require.Equal(t, hits > 0, listed, expression)
+	}
 }
 
 func packageReportDates(records []loadfile.Record, mapping *loadfile.Mapping) {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -897,6 +898,59 @@ func TestPhotoPreviewDisplayTrash(t *testing.T) {
 		require.Equal(t, after.Revision+1, restored.Revision)
 		require.Equal(t, raw.ID, *restored.DisplayFileID)
 		require.NoError(t, photostore.ValidatePhotoAssetGraph(ctx, s.DB, asset.ID))
+	}
+}
+
+func TestPhotoPreviewDisplayTrashedChoice(t *testing.T) {
+	t.Parallel()
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			ctx := t.Context()
+			open := photoBackendOpener(t, backend, store.OpenOptions{})
+			s, err := open()
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, s.Close()) })
+			asset := importDisplayPhoto(t, s, "choice", ".heic", ".jpg")
+			heic := asset.Files[slices.IndexFunc(asset.Files, func(f photostore.PhotoFile) bool {
+				return f.ID != *asset.DisplayFileID
+			})]
+			jpeg := asset.Files[slices.IndexFunc(asset.Files, func(f photostore.PhotoFile) bool { return f.ID != heic.ID })]
+			asset = storetest.MustSetDisplay(t, s, asset.ID, asset.Revision, &heic.ID)
+
+			trashed := storetest.MustTrash(t, s, heic.NodeID, corestore.UnconditionalRev)
+			shown := storetest.MustAsset(t, s, asset.ID)
+			require.Equal(t, jpeg.ID, *shown.DisplayFileID)
+			require.Equal(t, heic.ID, *shown.DisplayOverrideFileID)
+			page := storetest.BrowsePhotoPage(t, s, `{}`)
+			require.Len(t, page.Items, 1)
+			require.Equal(t, jpeg.ID, page.Items[0].DisplayFileID)
+
+			// An earlier release kept the trashed choice as the stored display.
+			storetest.MustExec(t, s.WriteDB, `UPDATE photo_assets SET display_file_id=$1 WHERE asset_id=$2`, heic.ID, asset.ID)
+			closeAsOlderVault(t, s)
+			s, err = open()
+			require.NoError(t, err)
+			require.Equal(t, jpeg.ID, *storetest.MustAsset(t, s, asset.ID).DisplayFileID)
+
+			_, _, err = s.Restore(ctx, trashed.ID, trashed.Revision)
+			require.NoError(t, err)
+			require.Equal(t, heic.ID, *storetest.MustAsset(t, s, asset.ID).DisplayFileID)
+
+			// A trashed clip gives way to the other one, and returns.
+			first := storetest.MustFile(t, s, s.RootID(), "first.mp4", storetest.FakeHash("first clip"), 10, "video/mp4")
+			second := storetest.MustFile(t, s, s.RootID(), "second.mp4", storetest.FakeHash("second clip"), 11, "application/octet-stream")
+			clips, err := s.PhotoAssetForNode(ctx, first.ID)
+			require.NoError(t, err)
+			clips, err = s.AttachPhotoFile(ctx, clips.ID, clips.Revision, second.ID, photostore.PhotoRoleVideo, nil)
+			require.NoError(t, err)
+			clip := storetest.FileByID(clips.Files, *clips.DisplayFileID)
+			trashed = storetest.MustTrash(t, s, clip.NodeID, corestore.UnconditionalRev)
+			require.NotEqual(t, clip.ID, *storetest.MustAsset(t, s, clips.ID).DisplayFileID)
+			require.Len(t, storetest.BrowsePhotoPage(t, s, `{}`).Items, 2)
+			_, _, err = s.Restore(ctx, trashed.ID, trashed.Revision)
+			require.NoError(t, err)
+			require.Equal(t, clip.ID, *storetest.MustAsset(t, s, clips.ID).DisplayFileID)
+		})
 	}
 }
 

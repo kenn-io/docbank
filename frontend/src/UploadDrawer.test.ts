@@ -60,6 +60,7 @@ describe("upload documents drawer", () => {
             vaultID: "id",
             configRevision: "1",
             name: "Vault",
+            service: "work",
             origin: "https://example.org",
             browserOrigin: "https://example.org",
           }
@@ -168,6 +169,8 @@ describe("upload documents drawer", () => {
         selection,
         mode === "hosted",
       );
+      // On a narrow screen the drawer covers the vault switcher.
+      expect(document.body.textContent.includes("Vault on work")).toBe(mode === "hosted");
       if (mode === "stalled") {
         openAnother.mockImplementation(
           (signal) =>

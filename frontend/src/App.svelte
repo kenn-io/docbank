@@ -159,6 +159,7 @@
   import VaultSwitcher from "./VaultSwitcher.svelte";
   import HostedVaultWorkspace from "./HostedVaultWorkspace.svelte";
   import {
+    serviceName,
     discoverProviderVaults,
     hostedVaultKey,
     hostedVaultRoutePath,
@@ -196,6 +197,7 @@
   import {
     columnSortField,
     orderRows,
+    folderOrder,
     readSavedSort,
     reconcileSearchView,
     saveSort,
@@ -377,6 +379,7 @@
         discoveredVault?.name ||
         hostedVaultNames[`${hostedRoute.provider}:${hostedRoute.vaultID}`] ||
         hostedRoute.provider,
+      service: activeHostedProvider ? serviceName(activeHostedProvider) : hostedRoute.provider,
       origin: providerMatches ? activeHostedProvider.origin : "",
       browserOrigin: providerMatches ? activeHostedProvider.browser_origin : "",
     };
@@ -398,7 +401,7 @@
       if (disc.result && !disc.result.enabled) {
         return {
           code: "storage_disabled",
-          detail: `Vault storage is off on ${hostedRoute.provider}.`,
+          detail: `Vault storage is off on ${activeHostedTarget?.service ?? hostedRoute.provider}.`,
         };
       }
       if (disc.code === "sign_in_required" || disc.code === "access_denied") {
@@ -1915,20 +1918,31 @@
   }
 
   async function updateFolderList(folder: Node, options: { session: string }): Promise<() => void> {
-    const { page, kept } = await folderPage(folder.id, options);
+    const { page, kept, checked, params } = await folderPage(folder.id, options);
     return () => {
       const path = page.directory.path!;
       if (page.directory.revision !== folder.revision || path !== folder.path)
         directory = page.directory;
-      const items = kept ? [kept, ...page.items.slice(0, folderPageSize - 1)] : page.items;
+      // After a new order is chosen the whole page shows, and the selection follows it.
+      const reordered = listedOrder !== JSON.stringify(params);
+      const follows =
+        reordered || rows.findIndex((row) => row.node.id === checked) >= folderPageSize;
+      const items = !kept
+        ? page.items
+        : follows
+          ? [...page.items, kept]
+          : [kept, ...page.items.slice(0, folderPageSize - 1)];
       const nextRows = folderRows(path, items);
       if (page.total > page.items.length) {
         // A document opened from a collection is listed after the first page, so it stays.
-        const paged = new Set(page.items.map((item) => item.id));
-        nextRows.push(...rows.slice(folderPageSize).filter((row) => !paged.has(row.node.id)));
+        // A file that only followed a new order goes once another one is selected.
+        const placed = new Set([checked, followedOrder, ...page.items.map((item) => item.id)]);
+        nextRows.push(...rows.slice(folderPageSize).filter((row) => !placed.has(row.node.id)));
       }
+      if (reordered || followedOrder !== checked) followedOrder = reordered ? kept?.id : undefined;
       updateRows(nextRows, undefined);
       truncated = page.total > rows.length;
+      noteFolderOrder(params);
     };
   }
 
@@ -1946,21 +1960,32 @@
   }
 
   // New entries can push the selected document off the first page, so it is read by ID and
-  // stays listed while it is still in the folder or tag. A folder already keeps rows listed
-  // after the first page.
+  // stays listed while it is still in the folder or tag.
   async function folderPage(folderID: number, options: { session: string }) {
-    const page = await generated.listChildren(
-      folderID,
-      { limit: folderPageSize, offset: 0 },
-      options,
-    );
+    const params = folderPageParams();
+    const page = await generated.listChildren(folderID, params, options);
     const row = selected;
     let kept: Node | undefined;
-    if (row && page.total > page.items.length && rows.indexOf(row) < folderPageSize) {
+    if (row && page.total > page.items.length) {
       const node = await readUnlisted(row.node.id, page.items, options);
       if (node?.parent_id === folderID) kept = node;
     }
-    return { page, kept };
+    return { page, kept, checked: row?.node.id, params };
+  }
+
+  // The order that the listed folder was read in. A cut list holds the first entries of that
+  // order only, so choosing another order while it was being read needs one more read.
+  let listedOrder = "";
+  let followedOrder: number | undefined;
+  function noteFolderOrder(params: ReturnType<typeof folderPageParams>): void {
+    listedOrder = JSON.stringify(params);
+    if (truncated && listedOrder !== JSON.stringify(folderPageParams())) returns += 1;
+  }
+
+  // A folder list shows the kept order, so that is the order it is read in.
+  function folderPageParams() {
+    const order = folderOrder(keptSort?.field ?? "name", keptSort?.direction ?? "asc");
+    return { limit: folderPageSize, offset: 0, ...order };
   }
 
   async function tagPage(tagID: string, options: { session: string }) {
@@ -2977,11 +3002,8 @@
     error = "";
     loadFailure = null;
     try {
-      const page = await generated.listChildren(
-        nodeID,
-        { limit: folderPageSize, offset: 0 },
-        { session: webSession },
-      );
+      const params = folderPageParams();
+      const page = await generated.listChildren(nodeID, params, { session: webSession });
       if (request !== generation) return;
       if (preferredRow && !page.items.some((item) => item.id === preferredSelectedID)) {
         const current = await generated.resolvePath(
@@ -3048,6 +3070,7 @@
       taggedTotal = 0;
       taggedTrashed = 0;
       truncated = page.total > rows.length;
+      noteFolderOrder(params);
     } catch (cause) {
       if (request === generation) {
         if (cause instanceof APIError && cause.status === 404) {
@@ -4075,6 +4098,13 @@
       sortDirection = field === "name" || field === "path" || field === "type" ? "asc" : "desc";
     }
     keepSort(sortField, sortDirection);
+    reorderFolder();
+  }
+
+  // A cut folder list holds the first entries of one order. Another order needs
+  // the folder read again, which the return check does in place.
+  function reorderFolder(): void {
+    if (truncated && !activeQuery && !activeTagID) returns += 1;
   }
 
   function refreshCurrentView(): void {
@@ -5005,6 +5035,7 @@
     keepRunSort();
     if (picked && !activeQuery && !snapshotActive) {
       applyKeptSort(tagBrowse);
+      reorderFolder();
       // A draft that only holds the order is no pending search; the order lives in the list now.
       const options = queryDraftSettings?.options;
       if (

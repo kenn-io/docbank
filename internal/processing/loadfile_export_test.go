@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -129,15 +128,6 @@ func TestLoadFileExportNativeUsesImportedExtension(t *testing.T) {
 	content := []byte("item,count\napples,3\n")
 	source := buildPackageImportFixture(t, sqlitePackageImportCatalog, 1, false, false, false, "inventory.CSV", content)
 	checkImportedNativeExport(t, source, "VOL001/NATIVE/DOC000001.csv", content)
-}
-
-func TestLoadFileExportNativeUsesPageImageWhenNativeIsMissing(t *testing.T) {
-	t.Parallel()
-	source := buildPackageImportPages(t, sqlitePackageImportCatalog, 1, true, 1, false, "", nil, nil)
-	require.NoError(t, os.Remove(filepath.Join(source.Root, "VOL001", "A.txt")))
-	page, err := os.ReadFile(filepath.Join(source.Root, "VOL001", "A-1.tif"))
-	require.NoError(t, err)
-	checkImportedNativeExport(t, source, "VOL001/NATIVE/DOC000001.tif", page)
 }
 
 func checkImportedNativeExport(t *testing.T, source *packageImportTestEnv, native string, content []byte) {

@@ -70,6 +70,9 @@ func registerBackupRoutes(api huma.API, d Deps, g *gate) {
 		if err != nil {
 			return nil, err
 		}
+		if err := d.requireBackupFolderOutsideVault(repoPath); err != nil {
+			return nil, err
+		}
 		repo, err := backup.Init(repoPath)
 		if err != nil {
 			return nil, NewError(http.StatusConflict, "backup_repository", err.Error())
@@ -391,7 +394,7 @@ func createBackupSnapshot(
 	if browserSessionRequest(ctx) && in.ForceUnlock {
 		return BackupSnapshot{}, NewError(http.StatusForbidden, "validation", "force unlock is unavailable in the browser")
 	}
-	return captureBackupSnapshot(ctx, g, func() (*backup.Manifest, error) {
+	snapshot, err := captureBackupSnapshot(ctx, g, func() (*backup.Manifest, error) {
 		return backupapp.Create(ctx, repo, version.Version, d.Store, d.Blobs,
 			backup.CreateOptions{
 				Tag: in.Tag, ZstdLevel: d.Cfg.Backup.ZstdLevel,
@@ -399,6 +402,10 @@ func createBackupSnapshot(
 				Progress: progress,
 			})
 	})
+	if err == nil {
+		snapshot.RepositoryWarning = d.backupFolderWarning(repo.Root())
+	}
+	return snapshot, err
 }
 
 func captureBackupSnapshot(ctx context.Context, g *gate, capture func() (*backup.Manifest, error)) (BackupSnapshot, error) {
