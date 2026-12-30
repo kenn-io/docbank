@@ -21,6 +21,7 @@ const namespace = {
 const snapshotID = "22222222-2222-4222-8222-222222222222";
 
 afterEach(() => {
+  localStorage.clear();
   cleanup();
   sessionStorage.clear();
   vi.restoreAllMocks();
@@ -1199,4 +1200,109 @@ it("combines multiple completed numbered redactions in order from Productions wi
     within(selectedList).getByRole("button", { name: "Move ACME000010–ACME000010 up" }),
   );
   expect(within(batchSection).queryByRole("button", { name: "Save cover sheet" })).toBeNull();
+});
+
+const field = (name: string) => screen.findByRole<HTMLInputElement>("textbox", { name });
+
+it("keeps typed settings when Escape closes the drawer, until a range is published", async () => {
+  fakeServer();
+  const first = openDrawer({ onclose: () => first.unmount() });
+  await fireEvent.input(await field("First Bates number"), { target: { value: "41" } });
+  await fireEvent.input(await field("Bates margin points"), { target: { value: "36" } });
+  await fireEvent.click(screen.getByText("New namespace"));
+  await fireEvent.input(await field("Bates prefix"), { target: { value: "HARBOR-" } });
+  await fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  const second = openDrawer();
+  expect((await field("First Bates number")).value).toBe("41");
+  expect((await field("Bates margin points")).value).toBe("36");
+  await fireEvent.click(screen.getByText("New namespace"));
+  expect((await field("Bates prefix")).value).toBe("HARBOR-");
+  await previewAndReserve();
+  await fireEvent.click(await screen.findByRole("button", { name: "Start Bates export" }));
+  await screen.findByText("Stamped PDF ready");
+  second.unmount();
+
+  openDrawer();
+  expect((await field("First Bates number")).value).toBe("");
+});
+
+it("does not move a typed first number to another namespace", async () => {
+  fakeServer();
+  const first = openDrawer({ onclose: () => first.unmount() });
+  await fireEvent.input(await field("First Bates number"), { target: { value: "41" } });
+  await fireEvent.input(await field("Bates margin points"), { target: { value: "36" } });
+  first.unmount();
+  vi.restoreAllMocks();
+  const other = { ...namespace, namespace_id: "55555555-5555-4555-8555-555555555555" };
+  const others = () => Response.json({ items: [other], total: 1 });
+  fakeServer({
+    "GET /api/v1/bates/namespaces?limit=250": others,
+    "GET /api/v1/bates/namespaces": others,
+  });
+  openDrawer();
+  await waitFor(async () => expect((await field("Bates margin points")).value).toBe("36"));
+  expect((await field("First Bates number")).value).toBe("");
+});
+
+it("keeps settings another tab typed while this one publishes", async () => {
+  fakeServer();
+  const view = openDrawer();
+  await fireEvent.input(await field("Bates margin points"), { target: { value: "36" } });
+  const key = Object.keys(localStorage).find((name) => name.includes("docbank-bates-settings"))!;
+  const draft = JSON.parse(localStorage.getItem(key)!) as Record<string, string>;
+  await previewAndReserve();
+  localStorage.setItem(key, JSON.stringify({ ...draft, margin: "48" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Start Bates export" }));
+  await screen.findByText("Stamped PDF ready");
+  view.unmount();
+  openDrawer();
+  await waitFor(async () => expect((await field("Bates margin points")).value).toBe("48"));
+});
+
+it("starts the next range clean after two exports, and keeps unfinished namespace text", async () => {
+  // Without tab storage, the drawer stays the only place that knows the reservation.
+  const setItem = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+    if (this === sessionStorage) throw new DOMException("full", "QuotaExceededError");
+    setItem.call(this, key, value);
+  });
+  fakeServer();
+  const view = openDrawer();
+  for (const first of ["41", "100"]) {
+    await fireEvent.input(await field("First Bates number"), { target: { value: first } });
+    if (first === "100") {
+      await fireEvent.click(screen.getByText("New namespace"));
+      await fireEvent.input(await field("Bates prefix"), { target: { value: "QUAY-" } });
+    }
+    await previewAndReserve();
+    await fireEvent.click(await screen.findByRole("button", { name: "Start Bates export" }));
+    await screen.findByText("Stamped PDF ready");
+    expect((await field("First Bates number")).value).toBe("");
+  }
+  view.unmount();
+  openDrawer();
+  await fireEvent.click(await screen.findByText("New namespace"));
+  await waitFor(async () => expect((await field("Bates prefix")).value).toBe("QUAY-"));
+  expect((await field("First Bates number")).value).toBe("");
+});
+
+it("keeps settings another tab stored while a reservation waited to resume", async () => {
+  fakeServer();
+  const first = openDrawer();
+  await fireEvent.input(await field("Bates margin points"), { target: { value: "36" } });
+  const key = Object.keys(localStorage).find((name) => name.includes("docbank-bates-settings"))!;
+  const draft = JSON.parse(localStorage.getItem(key)!) as Record<string, string>;
+  await previewAndReserve();
+  await screen.findByText("Range reserved");
+  first.unmount();
+  localStorage.setItem(key, JSON.stringify({ ...draft, margin: "48" }));
+
+  const second = openDrawer();
+  await fireEvent.click(await screen.findByRole("button", { name: "Resume Bates export" }));
+  await screen.findByText("Stamped PDF ready");
+  second.unmount();
+  openDrawer();
+  await waitFor(async () => expect((await field("Bates margin points")).value).toBe("48"));
 });
