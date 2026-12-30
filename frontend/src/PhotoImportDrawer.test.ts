@@ -2179,3 +2179,34 @@ it("does not reuse a resumed import's destination for the next import", async ()
   await enabled();
   expect(screen.getByLabelText("Destination")).toHaveProperty("value", "/");
 });
+
+it("clears a used destination when this browser cannot save progress", async () => {
+  const module = await import("./photoImportStorage.js");
+  const blocked = Promise.reject(new APIError("blocked", 500, "checkpoint_storage"));
+  blocked.catch(() => {});
+  vi.spyOn(module, "photoImportStorage").mockReturnValue({
+    saved: () => blocked,
+    load: () => blocked,
+    replace: () => blocked,
+  });
+  const props = drawerProps(transport({ import_id: "import-1" }, added()), "vault-session-only");
+  render(PhotoImportDrawer, props);
+  await enabled();
+  await screen.findByText("Import progress is not saved in this browser.");
+  await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/trips" } });
+  await chooseFiles([files()[0]]);
+  await screen.findByRole("button", { name: "Add 1 group" });
+  cleanup();
+
+  render(PhotoImportDrawer, props);
+  await enabled();
+  expect(screen.getByLabelText("Destination")).toHaveProperty("value", "/trips");
+  await chooseFiles([files()[0]]);
+  await fireEvent.click(await screen.findByRole("button", { name: "Add 1 group" }));
+  await screen.findByText("Added: 1");
+  cleanup();
+
+  render(PhotoImportDrawer, props);
+  await enabled();
+  expect(screen.getByLabelText("Destination")).toHaveProperty("value", "/");
+});

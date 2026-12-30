@@ -1251,13 +1251,39 @@ it("keeps settings another tab typed while this one publishes", async () => {
   const view = openDrawer();
   await fireEvent.input(await field("Bates margin points"), { target: { value: "36" } });
   const key = Object.keys(localStorage).find((name) => name.includes("docbank-bates-settings"))!;
-  const draft = JSON.parse(localStorage.getItem(key)!);
+  const draft = JSON.parse(localStorage.getItem(key)!) as Record<string, string>;
   await previewAndReserve();
-  expect(localStorage.getItem(key)).toBeNull();
   localStorage.setItem(key, JSON.stringify({ ...draft, margin: "48" }));
   await fireEvent.click(await screen.findByRole("button", { name: "Start Bates export" }));
   await screen.findByText("Stamped PDF ready");
   view.unmount();
   openDrawer();
   await waitFor(async () => expect((await field("Bates margin points")).value).toBe("48"));
+});
+
+it("starts the next range clean after two exports, and keeps unfinished namespace text", async () => {
+  // Without tab storage, the drawer stays the only place that knows the reservation.
+  const setItem = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+    if (this === sessionStorage) throw new DOMException("full", "QuotaExceededError");
+    setItem.call(this, key, value);
+  });
+  fakeServer();
+  const view = openDrawer();
+  for (const first of ["41", "100"]) {
+    await fireEvent.input(await field("First Bates number"), { target: { value: first } });
+    if (first === "100") {
+      await fireEvent.click(screen.getByText("New namespace"));
+      await fireEvent.input(await field("Bates prefix"), { target: { value: "QUAY-" } });
+    }
+    await previewAndReserve();
+    await fireEvent.click(await screen.findByRole("button", { name: "Start Bates export" }));
+    await screen.findByText("Stamped PDF ready");
+    expect((await field("First Bates number")).value).toBe("");
+  }
+  view.unmount();
+  openDrawer();
+  await fireEvent.click(await screen.findByText("New namespace"));
+  await waitFor(async () => expect((await field("Bates prefix")).value).toBe("QUAY-"));
+  expect((await field("First Bates number")).value).toBe("");
 });

@@ -377,3 +377,45 @@ it("keeps typed package details when Escape closes the drawer, until the import 
   await open("review.zip");
   expect([value("Package name"), value("Sending party")]).toEqual(["review", ""]);
 });
+
+it("keeps details another tab typed for the same file", async () => {
+  vi.spyOn(loadfile, "uploadPackageZIP").mockResolvedValue({
+    container_id: "source",
+    format: "zip",
+    state: "sealed",
+    sha256: "d".repeat(64),
+    size: 3,
+  });
+  vi.spyOn(loadfile, "preflightPackageZIP").mockResolvedValue(preview);
+  vi.spyOn(loadfile, "startPackageImport").mockResolvedValue({
+    operation_id: "operation",
+    job_id: "job",
+    package_id: "package",
+    preflight_id: "preflight",
+    state: "complete",
+    committed: 2,
+    total: 2,
+    gap_count: 0,
+    gaps: [],
+    created_at: "now",
+    updated_at: "now",
+  });
+  const choose = async () => {
+    const view = render(LoadFileImportDrawer, props);
+    await fireEvent.change(screen.getByLabelText("Choose load-file ZIP"), {
+      target: { files: [new File(["zip"], "review.zip")] },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Upload and preview" }));
+    await screen.findByLabelText("Package name");
+    return view;
+  };
+  const view = await choose();
+  await fireEvent.input(screen.getByLabelText("Sending party"), { target: { value: "Quay LLP" } });
+  const key = Object.keys(localStorage).find((name) => name.includes("docbank-load-file"))!;
+  localStorage.setItem(key, localStorage.getItem(key)!.replace("Quay LLP", "Harbor LLP"));
+  await fireEvent.click(screen.getByRole("button", { name: "Import package" }));
+  await screen.findByText("Import complete");
+  view.unmount();
+  await choose();
+  expect(screen.getByLabelText("Sending party")).toHaveProperty("value", "Harbor LLP");
+});

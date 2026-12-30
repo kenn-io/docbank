@@ -144,10 +144,11 @@
   // An interrupted import has its own destination, apart from the next new import.
   const destinationKey = () => draftKey(vaultID, recovery?.sourceID ?? checkpoint?.sourceID ?? "");
   // The saved progress or the running import has this destination now.
-  function clearDestinationDraft(): void {
-    const key = destinationKey();
-    if (destinationDrafts.get(key) === destination) destinationDrafts.discard(key);
+  function clearDestinationDraft(key: string, used: string): void {
+    if (destinationDrafts.get(key) === used) destinationDrafts.discard(key);
   }
+  // Planning gives the import a source ID, and with it a new key. This is the key before that.
+  let plannedDraftKey = "";
   let items = $state<Item[]>([]);
   let selectedFiles: File[] = [];
   let unsupported = $state<{ file: File; reason: string }[]>([]);
@@ -422,6 +423,7 @@
     const previousItems = reconnect ? items : [];
     const planChannel = channel;
     const target = destination;
+    if (!reconnect) plannedDraftKey = destinationKey();
     const currentStorage = storage;
     const expected = checkpoint;
     const active = new AbortController();
@@ -494,7 +496,7 @@
       if (!reconnect && !sessionOnly && !(active.signal.aborted && plan.groups.length)) {
         try {
           await currentStorage.replace(plan.groups.length ? next : undefined, expected);
-          if (plan.groups.length && !destroyed) clearDestinationDraft();
+          if (plan.groups.length) clearDestinationDraft(plannedDraftKey, target);
         } catch (cause) {
           if (!useSessionOnly(cause)) throw cause;
         }
@@ -600,7 +602,8 @@
         elsewhere = true;
         return;
       }
-      clearDestinationDraft();
+      clearDestinationDraft(plannedDraftKey, destination);
+      clearDestinationDraft(destinationKey(), destination);
       for (const item of items) {
         if (stopping || disabledReason || controller.signal.aborted) break;
         if (item.state !== "ready" && item.state !== "failed") continue;

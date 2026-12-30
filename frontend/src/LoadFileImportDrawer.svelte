@@ -93,8 +93,9 @@
     error = cause instanceof Error ? cause.message : String(cause);
     if (cause instanceof APIError && cause.status === 401) onauthfailure(cause);
   }
+  const details = () => JSON.stringify({ name, party });
   function keepDetails(): void {
-    if (file) detailDrafts.set(file.name, JSON.stringify({ name, party }));
+    if (file) detailDrafts.set(file.name, details());
   }
   function restoreDetails(): void {
     try {
@@ -164,7 +165,7 @@
     busy = true;
     error = "";
     if (!operationID) operationID = randomUUID();
-    const submitted = file && detailDrafts.get(file.name);
+    const submitted = details();
     try {
       job = await startPackageImport(
         session,
@@ -179,7 +180,7 @@
         },
         controller.signal,
       );
-      // Another tab may have stored newer details for this file.
+      // Another tab may have stored other details for this file.
       if (file && detailDrafts.get(file.name) === submitted) detailDrafts.discard(file.name);
       preview = null;
     } catch (cause) {
