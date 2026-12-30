@@ -675,6 +675,61 @@ func (s *Processing) HasConsentRevocation(ctx context.Context, principal, scope 
 	return fence != 0, err
 }
 
+// DisclosureDecision is what a person last decided about a disclosure under any
+// version of its profile.
+type DisclosureDecision struct {
+	Decided bool
+	// Allowed is false after a revocation or when every grant has expired.
+	Allowed bool
+	// ExpiresAt is nil when a grant has no end date.
+	ExpiresAt *time.Time
+}
+
+// LastDisclosureDecision reads the decision that a new version of a profile
+// must keep.
+func (s *Processing) LastDisclosureDecision(ctx context.Context, principal, scope, disclosure string) (DisclosureDecision, error) {
+	var decision DisclosureDecision
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		decision = DisclosureDecision{}
+		incarnation, err := currentProcessingIncarnationIDTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		postgres := s.PostgresSchema != ""
+		fence, err := consentRevocationFenceTx(ctx, tx, s.Vault, incarnation, principal, scope, postgres)
+		if err != nil {
+			return err
+		}
+		// A grant without an end date sorts first, then the latest end date.
+		var grantFence int64
+		var expires sql.NullString
+		err = tx.QueryRowContext(ctx, `
+			SELECT revocation_fence,expires_at FROM processing_consent_grants
+			WHERE vault_uid=$1 AND incarnation_id=$2 AND principal=$3 AND scope=$4 AND disclosure_fingerprint=$5
+			ORDER BY revocation_fence DESC,CASE WHEN expires_at IS NULL THEN 0 ELSE 1 END,expires_at DESC
+			LIMIT 1`,
+			s.Vault, incarnation, corestore.StoredString(postgres, principal), corestore.StoredString(postgres, scope), disclosure).Scan(&grantFence, &expires)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("reading earlier processing consent: %w", err)
+		}
+		decision.Decided = true
+		decision.Allowed = grantFence == fence
+		if expires.Valid {
+			expiry, err := time.Parse(corestore.TimestampLayout, expires.String)
+			if err != nil {
+				return fmt.Errorf("reading earlier processing consent: invalid grant expiry: %w", err)
+			}
+			decision.ExpiresAt = &expiry
+			decision.Allowed = decision.Allowed && expiry.After(corestore.Now())
+		}
+		return nil
+	})
+	return decision, err
+}
+
 func NormalizeConsentAuthority(
 	request ProviderOperationAuthorizationRequest,
 ) (NormalizedConsentAuthority, error) {

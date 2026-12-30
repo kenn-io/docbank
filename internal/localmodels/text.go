@@ -572,6 +572,9 @@ func RestoreTextTargets(cfg config.Config, profiles map[string]processing.Profil
 		server := choice.Targets[name].Target
 		target := savedLocalTextTarget(server)
 		selected, projected, _, err := candidate(target, name)
+		if _, executable := selected[name]; err == nil && !executable {
+			err = processing.ErrProfileNotConfigured
+		}
 		if err == nil {
 			cfg, err = ProjectTextProfile(cfg, profiles, projected, name, selected[name])
 		}

@@ -105,7 +105,8 @@ To read PDF text locally, use `docbank-pdftext-rendition/v1` with descriptor ID
 `pdftext.in-process-v1` and trust boundary `local_process`. Set
 `max_document_bytes` from 1 through 524288000 and `max_units`, the page limit,
 from 1 through 100000. To find `descriptor_fingerprint`, follow the
-[steps for EPUB](#local-epub-rendition). Request the `structured_evidence`
+[steps for EPUB](#local-epub-rendition), but take the value from the daemon log,
+because the daemon starts with this profile off instead of refusing to start. Request the `structured_evidence`
 artifact role and select this rendition from a processing profile, as you do for
 EPUB.
 
@@ -113,7 +114,14 @@ The Linux qualification processes a 500-page, 31 MiB scan in about a minute.
 Daemon authorizations expire after ten minutes, so a job can run out of time
 below the configured page limit.
 
-This provider reads the existing text layer. Each page with zero native
+This provider reads the existing text layer and the values of filled text and
+choice fields, except password and hidden fields. An upgrade that changes how
+text is read also changes the descriptor fingerprint. The daemon then turns the
+profile off, warns in its log with the expected `descriptor_fingerprint`, and
+starts without it. Watched folders keep importing, but files that arrive
+meanwhile are not processed with this profile. Copy the value into your
+configuration and restart to turn the profile on again. The built-in PDF text
+profile is not affected. Each page with zero native
 characters records a `no_text_layer` omission, and pages whose extracted text is
 empty or contains only whitespace and control characters record a
 `no_readable_text` omission. An entirely image-only PDF completes with an empty

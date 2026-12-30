@@ -26,8 +26,22 @@ func TestPDFTextRuntimeDescriptorAndLimits(t *testing.T) {
 				binding.MaxUnits--
 			}
 			cfg.RenditionProfiles["pdf"] = binding
+			profiles, err := modelruntime.ExecutableProcessingProfiles(cfg, modelruntime.EmbeddingRuntimeBundle{})
+			require.NoError(t, err)
+			require.NotContains(t, profiles, "pdf")
+			require.Contains(t, profiles, "private-text", "other profiles keep working")
+
+			outdated, err := modelruntime.OutdatedPDFTextProfiles(cfg)
+			require.NoError(t, err)
+			binding.DescriptorFingerprint = outdated["pdf"]
+			cfg.RenditionProfiles["pdf"] = binding
+			profiles, err = modelruntime.ExecutableProcessingProfiles(cfg, modelruntime.EmbeddingRuntimeBundle{})
+			require.NoError(t, err)
+			require.Contains(t, profiles, "pdf")
+			binding.DescriptorID = "pdftext.other"
+			cfg.RenditionProfiles["pdf"] = binding
 			_, err = modelruntime.ExecutableProcessingProfiles(cfg, modelruntime.EmbeddingRuntimeBundle{})
-			require.ErrorContains(t, err, "descriptor differs")
+			require.ErrorContains(t, err, "descriptor differs", "a wrong setting is still an error")
 		})
 	}
 }
