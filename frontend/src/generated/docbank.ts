@@ -672,6 +672,8 @@ export interface BackupSnapshot {
   nodes: number;
   packs_added: number;
   parent_id?: string;
+  /** Set on a new capture when the backup folder is not separate from the vault. */
+  repository_warning?: string;
   tag?: string;
 }
 

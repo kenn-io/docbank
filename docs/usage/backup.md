@@ -153,9 +153,10 @@ the restored copy must [claim the repository](#adopt-an-existing-repository)
 before it captures. The source-independent embedded initializer leaves an
 empty repository unassigned until its first vault capture.
 
-Initialization refuses a destination that is already initialized as a
-repository. An empty unmarked repository binds to this vault on its first
-capture. You must configure the repository or supply it explicitly. The CLI
+Initialization refuses a folder that is not
+[outside the vault](#repository-placement), and a destination that is already
+initialized as a repository. An empty unmarked repository binds to this vault on
+its first capture. You must configure the repository or supply it explicitly. The CLI
 resolves a relative `--repo` path from your invoking shell's working directory
 before sending it to the daemon.
 
@@ -511,8 +512,18 @@ restoring a vault without those records.
 ## Repository placement
 
 Keep the repository outside `$DOCBANK_HOME`. It is independent archive state,
-not a live-vault subdirectory. Because its files are write-once, a completed
-repository is suitable for `rsync`, `rclone`, cloud-drive sync, filesystem
+not a live-vault subdirectory: whatever destroys the vault would destroy a
+backup kept with it. `backup init` and **Settings → Backups** refuse a folder
+that is inside `$DOCBANK_HOME`, contains it, or overlaps its `blobs` folder or
+a filesystem [store binding](../configuration.md#store-bindings), including
+through a link.
+
+If you already have a repository in such a place, manual and scheduled backups
+still run. `backup create` and the web app warn about it, and so do
+`docbank jobs` and the daemon log for a schedule. Set up a new repository
+outside the vault and point `[backup] repo` or `--repo` at it.
+
+Because its files are write-once, a completed repository is suitable for `rsync`, `rclone`, cloud-drive sync, filesystem
 snapshots, or removable media. Sync after `backup create` completes, and never
 edit repository packs, indexes, manifests, locks, or configuration by hand.
 
