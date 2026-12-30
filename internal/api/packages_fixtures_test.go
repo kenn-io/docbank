@@ -26,7 +26,7 @@ func tableCounts(t *testing.T, s *testStore) packageTableCounts {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	var result packageTableCounts
-	require.NoError(t, db.QueryRow(`SELECT
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT
 		(SELECT COUNT(*) FROM nodes), (SELECT COUNT(*) FROM content_versions),
 		(SELECT COUNT(*) FROM blobs), (SELECT COUNT(*) FROM package_preflights)`).Scan(
 		&result.nodes, &result.contentVersions, &result.blobs, &result.packagePreflights))

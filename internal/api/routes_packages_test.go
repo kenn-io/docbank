@@ -207,7 +207,7 @@ func TestPackageImportCancellationAroundSnapshotPublication(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 2, progress.Committed, "committed receipts survive either outcome")
 			var snapshots, members, representations int
-			require.NoError(t, db.QueryRow(`SELECT (SELECT COUNT(*) FROM collection_snapshots),
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT (SELECT COUNT(*) FROM collection_snapshots),
 				(SELECT COUNT(*) FROM collection_snapshot_members),
 				(SELECT COUNT(*) FROM collection_snapshot_representations)`).Scan(&snapshots, &members, &representations))
 			wantMembers := 0
@@ -649,7 +649,7 @@ func TestPreflightPersistsOneExpiringRowAndMutatesNothingElse(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	var locator, profileJSON, mappingJSON string
-	require.NoError(t, db.QueryRow(`SELECT source_locator,profile_json,mapping_json FROM package_preflights WHERE preflight_id=?`, out.PreflightID).Scan(&locator, &profileJSON, &mappingJSON))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT source_locator,profile_json,mapping_json FROM package_preflights WHERE preflight_id=?`, out.PreflightID).Scan(&locator, &profileJSON, &mappingJSON))
 	assert.Equal(t, root, locator)
 	assert.NotEmpty(t, profileJSON)
 	assert.NotEmpty(t, mappingJSON)
