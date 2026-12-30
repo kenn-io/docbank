@@ -231,6 +231,8 @@ func (s *Query) materializeNormalizedQuerySnapshot(
 	revision, idle := s.WriteStamp()
 	lease, needsConfirm, err := s.WithLexicalGenerationReadLease(ctx, retainLease, func(q corestore.MetadataQuerier, generation processingstore.LexicalGeneration) error {
 		if request.FacetsOnly {
+			// Let the timeline count time out before the request so we can report the timeout.
+			options.FacetTimeout = options.BuildTimeout - querySnapshotFacetTimeout
 			options.SearchRead = s.PhotoSearchRead(revision, idle)
 		}
 		if postgres && request.PhotoRanking != nil {
