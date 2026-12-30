@@ -259,6 +259,11 @@ directions.
 | `export-csv-natives-v1` | CSV | Native file |
 | `export-dat-lfp-images-v1` | DAT and LFP | Page images |
 
+A page image, PDF, or supplied text never stands in for a native file. When an
+imported record has none, `export-csv-natives-v1` fails with
+`package_incomplete` and names the record, so choose a profile it can meet. The
+other profiles leave `NATIVE` empty.
+
 ```text
 docbank package receipts <package-id> [--after-row-id ID] [--limit 50|100|250] [--json]
 ```

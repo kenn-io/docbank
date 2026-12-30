@@ -12,7 +12,7 @@ func postgresLiteralQuery(text string, prefix bool) photostore.CompiledQueryFrag
 	return photostore.CompiledQueryFragment{SQL: phrase, Args: []any{LexicalSearchText(text)}}
 }
 
-func postgresDocumentLexicalPredicate(query photostore.CompiledQueryFragment, includeContent bool) photostore.CompiledQueryFragment {
+func (c QueryCompiler) postgresDocumentLexicalPredicate(query photostore.CompiledQueryFragment, includeContent bool) photostore.CompiledQueryFragment {
 	name := photostore.CompiledQueryFragment{
 		SQL:  `n.id IN (SELECT id FROM nodes WHERE to_tsvector('pg_catalog.simple',lexical_text(name)) @@ (` + query.SQL + `))`,
 		Args: query.Args,
@@ -20,10 +20,10 @@ func postgresDocumentLexicalPredicate(query photostore.CompiledQueryFragment, in
 	if !includeContent {
 		return name
 	}
-	return photostore.JoinCompiledFragments([]photostore.CompiledQueryFragment{name, postgresDocumentContentPredicate(query)}, ` OR `)
+	return photostore.JoinCompiledFragments([]photostore.CompiledQueryFragment{name, c.postgresDocumentContentPredicate(query)}, ` OR `)
 }
 
-func postgresDocumentContentPredicate(query photostore.CompiledQueryFragment) photostore.CompiledQueryFragment {
+func (c QueryCompiler) postgresDocumentContentPredicate(query photostore.CompiledQueryFragment) photostore.CompiledQueryFragment {
 	generation := photostore.CompiledGenerationArgument{}
 	profile := photostore.CompiledProfileArgument{}
 	args := append([]any{generation}, query.Args...)
@@ -42,7 +42,7 @@ func postgresDocumentContentPredicate(query photostore.CompiledQueryFragment) ph
 				  ON rh.content_version_id=a.content_version_id
 				 AND rh.profile_fingerprint=a.profile_fingerprint
 				 AND rh.attachment_id=a.attachment_id
-				WHERE (CAST(? AS text) IS NULL OR a.profile_fingerprint=?)
+				WHERE (CAST(? AS text) IS NULL OR a.profile_fingerprint=?)` + c.groupMatch() + `
 				  AND li.search_vector @@ (` + query.SQL + `)
 				  AND EXISTS (
 					SELECT 1 FROM rendition_lexical_generation_builds gb

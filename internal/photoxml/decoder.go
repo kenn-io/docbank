@@ -1,4 +1,5 @@
-package processing
+// Package photoxml reads the XML of photo sidecars and embedded photo metadata.
+package photoxml
 
 import (
 	"bytes"
@@ -9,28 +10,35 @@ import (
 	"strings"
 )
 
-const xmlNamespacePrefix = "xmlns"
+const (
+	// Namespace is the namespace that the prefix "xml" always has.
+	Namespace = "http://www.w3.org/XML/1998/namespace"
+	// DeclarationPrefix starts an attribute that declares a namespace.
+	DeclarationPrefix = "xmlns"
+)
 
-type photoXMLNamespaceUndo struct {
+type namespaceUndo struct {
 	prefix, value string
 	existed       bool
 }
 
-type photoXMLTokenReader struct {
+type tokenReader struct {
 	decoder    *xml.Decoder
 	namespaces map[string]string
-	scopes     [][]photoXMLNamespaceUndo
+	scopes     [][]namespaceUndo
 }
 
-func newPhotoXMLDecoder(data []byte) *xml.Decoder {
-	reader := &photoXMLTokenReader{
+// NewDecoder returns a decoder that refuses undeclared or invalid namespaces and
+// duplicate attributes, which encoding/xml accepts.
+func NewDecoder(data []byte) *xml.Decoder {
+	reader := &tokenReader{
 		decoder:    xml.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}))),
-		namespaces: map[string]string{"xml": xmlNamespace},
+		namespaces: map[string]string{"xml": Namespace},
 	}
 	return xml.NewTokenDecoder(reader)
 }
 
-func (r *photoXMLTokenReader) Token() (xml.Token, error) {
+func (r *tokenReader) Token() (xml.Token, error) {
 	token, err := r.decoder.RawToken()
 	if err != nil {
 		return nil, err //nolint:wrapcheck // Preserve token-stream EOF for the standard decoder.
@@ -46,21 +54,21 @@ func (r *photoXMLTokenReader) Token() (xml.Token, error) {
 	}
 	switch t := token.(type) {
 	case xml.StartElement:
-		var undo []photoXMLNamespaceUndo
+		var undo []namespaceUndo
 		for _, a := range t.Attr {
 			prefix := a.Name.Local
-			if a.Name.Space != xmlNamespacePrefix {
-				if a.Name.Space != "" || prefix != xmlNamespacePrefix {
+			if a.Name.Space != DeclarationPrefix {
+				if a.Name.Space != "" || prefix != DeclarationPrefix {
 					continue
 				}
 				prefix = ""
 			}
-			if prefix == xmlNamespacePrefix || a.Value == "http://www.w3.org/2000/xmlns/" ||
-				(prefix == "xml") != (a.Value == xmlNamespace) || prefix != "" && a.Value == "" {
+			if prefix == DeclarationPrefix || a.Value == "http://www.w3.org/2000/xmlns/" ||
+				(prefix == "xml") != (a.Value == Namespace) || prefix != "" && a.Value == "" {
 				return nil, errors.New("invalid XML namespace binding")
 			}
 			value, existed := r.namespaces[prefix]
-			undo = append(undo, photoXMLNamespaceUndo{prefix, value, existed})
+			undo = append(undo, namespaceUndo{prefix, value, existed})
 			r.namespaces[prefix] = a.Value
 		}
 		r.scopes = append(r.scopes, undo)
@@ -69,7 +77,7 @@ func (r *photoXMLTokenReader) Token() (xml.Token, error) {
 		}
 		seen := map[xml.Name]bool{}
 		for _, a := range t.Attr {
-			if a.Name.Space != xmlNamespacePrefix {
+			if a.Name.Space != DeclarationPrefix {
 				if err := check(a.Name); err != nil {
 					return nil, err
 				}

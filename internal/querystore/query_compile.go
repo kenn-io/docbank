@@ -36,6 +36,9 @@ func CompileQuery(
 
 // QueryCompiler: Photos use display metadata for every member; document queries use each file's metadata.
 type QueryCompiler struct {
+	// supplied limits content operands to one group of a file's texts: the
+	// sender's supplied text, or its own. Nil searches them all together.
+	supplied             *bool
 	dateZone             string
 	fullDisclosure       bool
 	safeDates            bool
@@ -109,6 +112,9 @@ func (c QueryCompiler) Compile(
 	predicate, err := c.CompileResolvedQuery(resolved)
 	if err != nil {
 		return photostore.CompiledQuery{}, err
+	}
+	if c.supplied != nil {
+		predicate = photostore.JoinCompiledFragments([]photostore.CompiledQueryFragment{predicate, groupFiles(*c.supplied, c.postgres)}, ` AND `)
 	}
 	if c.postgres && c.PhotoDisplayMetadata && (resolved.Query.Sort.Field == "relevance" || len(predicate.Lexical) != 0) {
 		return photostore.CompiledQuery{}, fmt.Errorf("%w: lexical photo queries require SQLite", corestore.ErrInvalidPhotoQuery)
@@ -272,7 +278,7 @@ func (c QueryCompiler) CompileExpressionLeaf(expression *query.ResolvedExpressio
 		return c.CompileScalarPredicate(field, syntax.Value, syntax.Start, syntax.End)
 	case field == "" || field == compiledNameField:
 		if c.postgres && !c.PhotoDisplayMetadata {
-			return postgresDocumentLexicalPredicate(postgresLiteralQuery(syntax.Value, syntax.Prefix), field == ""), nil
+			return c.postgresDocumentLexicalPredicate(postgresLiteralQuery(syntax.Value, syntax.Prefix), field == ""), nil
 		}
 		return c.compileLexicalPredicate(quoteFTSOperand(syntax.Value, syntax.Prefix), field == ""), nil
 	case field == "id":
@@ -335,13 +341,13 @@ func (c QueryCompiler) CompileExpressionLeaf(expression *query.ResolvedExpressio
 			for _, name := range names {
 				phrases = append(phrases, postgresLiteralQuery(name, false))
 			}
-			return postgresDocumentContentPredicate(photostore.JoinCompiledFragments(phrases, ` || `)), nil
+			return c.postgresDocumentContentPredicate(photostore.JoinCompiledFragments(phrases, ` || `)), nil
 		}
 		parts := make([]string, 0, len(names))
 		for _, name := range names {
 			parts = append(parts, quoteFTSOperand(name, false))
 		}
-		return compileDocumentContentPredicate(strings.Join(parts, ` OR `)), nil
+		return c.compileDocumentContentPredicate(strings.Join(parts, ` OR `)), nil
 	case field == "tag":
 		if expression.Dependency == nil {
 			return photostore.CompiledQueryFragment{}, errors.New("resolved tag operand lacks a dependency")
@@ -404,6 +410,23 @@ func (c QueryCompiler) compileSavedPredicate(expression *query.ResolvedExpressio
 		nested = photostore.JoinCompiledFragments([]photostore.CompiledQueryFragment{
 			nested, {SQL: photostore.PhotoBrowseEligibleMemberPredicate(c.photoHidden)},
 		}, ` AND `)
+	}
+	if c.supplied != nil {
+		// Duplicate copies compare as whole files: a file is in the saved query
+		// when either group matches. The tested group must match as well.
+		other := c
+		other.supplied = new(!*c.supplied)
+		rest, err := other.CompileResolvedQuery(*expression.Saved)
+		if err != nil {
+			return photostore.CompiledQueryFragment{}, err
+		}
+		either := photostore.JoinCompiledFragments([]photostore.CompiledQueryFragment{
+			photostore.JoinCompiledFragments([]photostore.CompiledQueryFragment{nested, groupFiles(*c.supplied, c.postgres)}, ` AND `),
+			photostore.JoinCompiledFragments([]photostore.CompiledQueryFragment{rest, groupFiles(*other.supplied, c.postgres)}, ` AND `),
+		}, ` OR `)
+		return photostore.JoinCompiledFragments([]photostore.CompiledQueryFragment{
+			nested, collapsedSavedMembershipForBackend(either, c.postgres),
+		}, ` AND `), nil
 	}
 	return collapsedSavedMembershipForBackend(nested, c.postgres), nil
 }
@@ -727,7 +750,7 @@ func (c QueryCompiler) compileSimpleLexicalPredicate(text string) photostore.Com
 		for _, word := range words {
 			terms = append(terms, postgresLiteralQuery(word, true))
 		}
-		return postgresDocumentLexicalPredicate(photostore.JoinCompiledFragments(terms, ` && `), true)
+		return c.postgresDocumentLexicalPredicate(photostore.JoinCompiledFragments(terms, ` && `), true)
 	}
 	fts := FTSQuery(text)
 	if fts == "" {
@@ -746,7 +769,7 @@ func (c QueryCompiler) compileLexicalPredicate(fts string, includeContent bool) 
 	if !includeContent {
 		return name
 	}
-	content := compileDocumentContentPredicate(fts)
+	content := c.compileDocumentContentPredicate(fts)
 	metadata := photostore.CompiledQueryFragment{SQL: `cv.rowid IN (SELECT v.rowid FROM photo_metadata_fts JOIN source_metadata_heads h ON h.generation_id=photo_metadata_fts.generation_id JOIN content_versions v ON v.blob_hash=h.source_sha256 WHERE photo_metadata_fts MATCH ?)`, Args: []any{"text : (" + fts + ")"}}
 	parts := []photostore.CompiledQueryFragment{name, content}
 	if c.PhotoDisplayMetadata {
@@ -755,7 +778,7 @@ func (c QueryCompiler) compileLexicalPredicate(fts string, includeContent bool) 
 	return photostore.JoinCompiledFragments(parts, ` OR `)
 }
 
-func compileDocumentContentPredicate(fts string) photostore.CompiledQueryFragment {
+func (c QueryCompiler) compileDocumentContentPredicate(fts string) photostore.CompiledQueryFragment {
 	marker := photostore.CompiledGenerationArgument{}
 	return photostore.CompiledQueryFragment{
 		SQL: `(
@@ -769,7 +792,7 @@ func compileDocumentContentPredicate(fts string) photostore.CompiledQueryFragmen
 				  ON rh.content_version_id=a.content_version_id
 				 AND rh.profile_fingerprint=a.profile_fingerprint
 				 AND rh.attachment_id=a.attachment_id
-				WHERE (? IS NULL OR a.profile_fingerprint=?)
+				WHERE (? IS NULL OR a.profile_fingerprint=?)` + c.groupMatch() + `
 				  AND rendition_lexical_fts MATCH ?
 				  AND EXISTS (
 					SELECT 1 FROM rendition_lexical_generation_builds gb
