@@ -243,7 +243,7 @@
             aria-label="Tags"
             {@attach overlayScrollbars({ axis: "y", host: definitionListFrame })}
           >
-            {#each currentGroups as group}
+            {#each currentGroups as group (group.name)}
               {#if group.name}
                 <div class="definition-group-heading">{group.name}</div>
               {/if}
@@ -286,11 +286,12 @@
                       <span>{filesLabel(tag.assignment_count)}</span>
                     </div>
                     <div class="definition-actions">
+                      <!-- Focusable while the list reloads, since a saved rename returns focus here. -->
                       <IconButton
                         size="sm"
                         ariaLabel={`Rename tag ${tag.name}`}
                         title={`Rename ${tag.name}`}
-                        disabled={disabled || pending}
+                        ariaDisabled={disabled || pending}
                         onclick={() => beginRename(tag)}
                         {@attach (button) => trackRenameButton(button, tag.id)}
                       >
