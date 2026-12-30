@@ -716,34 +716,37 @@ Neither upgrading nor renaming a file, such as `page.dat` to `page.html`,
 reindexes HTML that already has search text.
 
 A separate `extract:email` job handles files imported as `message/rfc822`. It
-preserves the raw message and canonical MIME inventory, then indexes the outer
-`From` and `Subject` fields next to the outer body text. Fields with no
-stored text, such as invalid UTF-8 or over-limit headers, aren't indexed. A
-short email can match a query combining header and body words. Longer emails
+keeps the raw message and canonical MIME inventory, then indexes the outer
+`From` and `Subject` fields next to the outer body text while skipping fields
+with no stored text, such as invalid UTF-8 or over-limit headers. A short email
+can match a query that combines header and body words, while longer emails
 match words within the same 4096-character segment, which can split a word.
 
-The body text is each inline text part in order, so text after a picture or in
-a mailing list footer is found. Of two versions of the same text, Docbank
-indexes the selected body, or the plain text when the HTML version has no text.
-The web reader and PDF export show only the selected body. Other headers,
-including `Sender`, nested messages, and attachments stay out of ordinary
-search. Docbank converts HTML to bounded visible text before publication. A
-message whose body can't be indexed can still be found by its sender and
-subject. If HTML elements nest more than 512 deep, Docbank indexes only the
-sender and subject and can't export the message to PDF. Meaning-only search
-doesn't cover email. Previously imported email is reindexed in the background.
+Docbank builds body text from each inline text part in order, so search can
+find text after a picture or in a mailing list footer. When a message includes
+two versions of the same text, Docbank indexes the selected body, or falls back
+to the plain text when the HTML version has no text; the web reader and PDF
+export show only the selected body. Ordinary search leaves out attachments,
+nested messages, and other headers (including `Sender`).
 
-Docbank reads text and attachment names despite common MIME mistakes, such as a
-malformed `Content-Type`, an unquoted file name, stray characters in base64, or
-a missing closing boundary. It keeps the original bytes and a diagnostic. An
-HTML body with no charset in its header is read with the charset in its `meta`
-tag.
+Before publishing an HTML body, Docbank converts it to bounded visible text. If
+Docbank cannot index a message's body, you can still find the message by its
+sender and subject. When HTML elements nest more than 512 levels deep, Docbank
+indexes only the sender and subject and cannot export the message to PDF.
+Meaning-only search does not cover email. Docbank reindexes previously imported
+email in the background.
 
-For email bodies labeled UTF-8 or US-ASCII, or with a missing or unknown
+Docbank still reads text and attachment names when a message has common MIME
+mistakes, such as a malformed `Content-Type`, an unquoted file name, stray
+characters in base64, or a missing closing boundary, while keeping the original
+bytes and a diagnostic. If an HTML body has no charset in its header, Docbank
+reads it using the charset from its `meta` tag.
+
+When an email body is labeled UTF-8 or US-ASCII, or has a missing or unknown
 charset, Docbank keeps valid UTF-8 and reads each remaining byte as
-Windows-1252. Search, the web reader, and PDF export use the recovered
-text. PDF export rejects bodies with replacement characters reported by
-the decoder. Docbank keeps the original bytes and any charset warnings.
+Windows-1252, while preserving the original bytes and any charset warnings.
+Search, the web reader, and PDF export use the recovered text. If the decoder
+reports replacement characters in a body, PDF export rejects that body.
 
 At new import, Docbank declares `.eml`, `.EML`, and mixed-case variants as
 `message/rfc822` regardless of the host MIME registry. Existing content with

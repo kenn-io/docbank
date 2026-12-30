@@ -70,19 +70,41 @@ reranking are disabled.
 
 ## Search by effective date
 
-Processing search ranks documents in force ahead of superseded, expired, and future documents before applying the result limit. It keeps their retrieval scores. The PATH column explains each out-of-force result, for example `(superseded by /leases/lease-2025.pdf)`. Agent output includes `validity` and `validity_reason` fields.
+When you run a processing search, Docbank places documents that are in force
+ahead of superseded, expired, and future ones before applying the result limit,
+without changing their retrieval scores. The PATH column explains each
+out-of-force result, for example `(superseded by /leases/lease-2025.pdf)`, and
+agent output includes `validity` and `validity_reason` fields.
 
 ```bash
 docbank search renewal --as-of 2024-06-01
 ```
 
-Pass `--as-of YYYY-MM-DD` to evaluate declarations on a chosen date (including with explicit processing search). Omitting the date uses today. Only live successors within the search's source fence or filters affect standing or appear in explanations. An undated successor applies after the predecessor's inclusive end date, or on every inspection date if that end is open. See [Document validity](organizing.md#document-validity) to declare replacements and effective dates.
+To evaluate validity declarations on a chosen date, pass `--as-of YYYY-MM-DD`
+(this works with explicit processing search as well). If you omit the date,
+Docbank uses today. Only live successors within your search's source fence or
+filters affect standing or appear in explanations. A successor with no start
+date applies after its predecessor's inclusive end date, or on every inspection
+date if that end is open. To declare replacements and effective dates, see
+[Document validity](organizing.md#document-validity).
 
-Profile lane limits bound the candidate pool, up to 1,000 documents. Retrieval reranks that pool within the profile’s `MaxCandidates` before validity ordering and the result limit. The reranking receipt may count candidates omitted from the returned page. In-force matches take the limited slots first; out-of-force matches fill any remaining slots, with reasons. With `--limit 1`, an in-force match is returned ahead of an out-of-force match in the pool.
+Profile lane limits cap the candidate pool at up to 1,000 documents. Retrieval
+reranks that pool within the profile's `MaxCandidates` before validity ordering
+and the result limit, and the reranking receipt may count candidates omitted
+from the returned page. In-force matches fill the limited slots first, with
+out-of-force matches taking any remaining slots along with their reasons. For
+example, with `--limit 1`, Docbank returns an in-force match ahead of an
+out-of-force match in the pool.
 
-`--as-of` requires automatic hybrid search or explicit processing search. If automatic search cannot run or fails, the command returns an error. Ordinary lexical search without a processing profile keeps its usual order.
+`--as-of` requires automatic hybrid search or explicit processing search; if
+automatic search cannot run or fails, the command returns an error. Ordinary
+lexical search without a processing profile keeps its usual order.
 
-Empty submitted searches can be kept in the opt-in [private search miss log](../configuration.md#private-search-miss-log). Receipts stay out of backups and portable bundles. In-document finds, refreshes, and reranking requests create no record. Name and folder matches count as results.
+You can also record empty submitted searches in the opt-in
+[private search miss log](../configuration.md#private-search-miss-log).
+Receipts stay out of backups and portable bundles, and in-document finds,
+refreshes, and reranking requests create no record. Name and folder matches
+count as results.
 
 ## Choose exact versions and a profile
 
