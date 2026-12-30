@@ -16,6 +16,19 @@ if (typeof window !== "undefined") {
     unobserve() {}
     disconnect() {}
   };
+  // No layout means no intersections. Tests exercising scrolling supply their own entries.
+  window.IntersectionObserver = class {
+    readonly root = null;
+    readonly rootMargin = "0px";
+    readonly scrollMargin = "0px";
+    readonly thresholds = [0];
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+    takeRecords(): IntersectionObserverEntry[] {
+      return [];
+    }
+  };
   // jsdom has no animations. The photo map's clusters use them to move markers.
   Object.assign(Element.prototype, { animate() {}, getAnimations: () => [] });
   beforeEach(() => {
