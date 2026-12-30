@@ -1,7 +1,6 @@
 package ingest
 
 import (
-	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -27,12 +26,14 @@ import (
 )
 
 type PhotoImportCandidate struct {
+	// TakeoutInfo comes from this picture's Google Takeout .json files.
+	TakeoutInfo
+
 	Path string
 	Kind photostore.PhotoSourceKind
-	// CaptureTime is this picture's date from its Google Takeout .json file.
-	CaptureTime string
-	dateFiles   []string
-	scanned     localFileFingerprint
+
+	dateFiles []string
+	scanned   localFileFingerprint
 }
 
 type PhotoImportGroup struct {
@@ -242,19 +243,21 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 	if err != nil {
 		return nil, 0, fmt.Errorf("discover photo import sources: %w", err)
 	}
-	jsonDates, matched := map[string]string{}, map[string]bool{}
+	jsons, matched := map[string]TakeoutInfo{}, map[string]bool{}
 	for _, file := range others {
 		if err := check(); err != nil {
 			return nil, 0, err
 		}
-		keepTakeoutDate(jsonDates, file)
+		if strings.EqualFold(filepath.Ext(file), ".json") {
+			jsons[file] = readTakeoutFile(file)
+		}
 	}
-	dates := TakeoutDateFiles(photos, slices.Collect(maps.Keys(jsonDates)))
+	dates := TakeoutDateFiles(photos, slices.Collect(maps.Keys(jsons)))
 	for i := range candidates {
 		candidates[i].dateFiles = dates[candidates[i].Path]
 		for _, file := range candidates[i].dateFiles {
-			if date := jsonDates[file]; date != "" {
-				candidates[i].CaptureTime = cmp.Or(candidates[i].CaptureTime, date)
+			if info := jsons[file]; info != (TakeoutInfo{}) {
+				candidates[i].TakeoutInfo = candidates[i].Or(info)
 				matched[file] = true
 			}
 		}
@@ -340,7 +343,7 @@ func (ing *Ingester) readPhotoImportMember(ctx context.Context, candidate PhotoI
 		Name: filepath.Base(candidate.Path), Role: source.Role,
 		BlobHash: content.hash, Size: content.size, MediaType: source.MediaType,
 		OriginalPath: candidate.Path, OriginalMtime: content.mtime, Physical: content.physical,
-		CaptureTime: candidate.CaptureTime,
+		CaptureTime: candidate.CaptureTime, Description: candidate.Description,
 	}, nil
 }
 
@@ -576,8 +579,8 @@ func (ing *Ingester) importPhotoGroup(
 				if !fresh.fingerprint.matches(initial.fingerprint) || fresh.hash != initial.hash || fresh.hash != members[i].BlobHash || fresh.fingerprint.size != members[i].Size {
 					return ErrSourceChanged
 				}
-				if candidate.CaptureTime != "" {
-					if current, err := observeScannedPhoto(candidate.Path); err != nil || !current.matches(candidate.scanned) || currentTakeoutDate(candidate.dateFiles) != candidate.CaptureTime {
+				if candidate.TakeoutInfo != (TakeoutInfo{}) {
+					if current, err := observeScannedPhoto(candidate.Path); err != nil || !current.matches(candidate.scanned) || currentTakeoutInfo(candidate.dateFiles) != candidate.TakeoutInfo {
 						return ErrSourceChanged
 					}
 				}
@@ -823,14 +826,14 @@ func (r PhotoImportRunner) Run(ctx context.Context, operationID string) error {
 // PhotoGroupCommit describes where a browser photo group lands and where its
 // members came from. Paths are resolved browser provenance paths. Paths and Mtimes are aligned by index with the prepared
 // uploads; each Mtimes entry is a canonical UTC RFC3339Nano original modified
-// time, empty when the browser didn't report one. CaptureTimes aligns too and
-// holds the date from each member's Takeout .json file, or "".
+// time, empty when the browser didn't report one. Takeout aligns too and
+// holds what each member's Takeout .json files say.
 type PhotoGroupCommit struct {
-	Run          photostore.IngestRun
-	Destination  *photostore.IngestDirectoryPlan
-	Paths        []string
-	Mtimes       []string
-	CaptureTimes []string
+	Run         photostore.IngestRun
+	Destination *photostore.IngestDirectoryPlan
+	Paths       []string
+	Mtimes      []string
+	Takeout     []TakeoutInfo
 }
 
 // CommitPhotoGroup grants authority to verified browser members and discards
@@ -855,10 +858,11 @@ func (ing *Ingester) CommitPhotoGroup(
 			OriginalPath:  commit.Paths[i],
 			OriginalMtime: commit.Mtimes[i],
 		}
-		if i < len(commit.CaptureTimes) {
-			member.CaptureTime = commit.CaptureTimes[i]
+		candidates[i] = PhotoImportCandidate{Path: member.OriginalPath}
+		if i < len(commit.Takeout) {
+			candidates[i].TakeoutInfo = commit.Takeout[i]
+			member.CaptureTime, member.Description = commit.Takeout[i].CaptureTime, commit.Takeout[i].Description
 		}
-		candidates[i] = PhotoImportCandidate{Path: member.OriginalPath, CaptureTime: member.CaptureTime}
 		byPath[member.OriginalPath] = member
 	}
 	// The browser planned this group before it had the dates.

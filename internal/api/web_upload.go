@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -1157,9 +1156,9 @@ func handleWebPhotoGroup(
 					retErr = errors.Join(retErr, member.Discard(ctx))
 				}
 			}()
-			// Date files are read, never stored: taken holds each one's date
-			// by its file index.
-			taken := make(map[int]string)
+			// Takeout files are read, never stored: takeout holds what each one
+			// says by its file index.
+			takeout := make(map[int]ingest.TakeoutInfo)
 			for i, member := range files {
 				index := photoImport.groups[begin.Group][i]
 				err := wsjson.Write(ctx, conn, webUploadMessage{
@@ -1173,7 +1172,7 @@ func handleWebPhotoGroup(
 					inactivity: webUploadInactivity,
 				}
 				if photoImport.dateFiles[index] {
-					if taken[index], err = ingest.ReadTakeoutUpload(reader, member.Size, begin.Hashes[i]); err != nil {
+					if takeout[index], err = ingest.ReadTakeoutUpload(reader, member.Size, begin.Hashes[i]); err != nil {
 						return err
 					}
 					continue
@@ -1187,7 +1186,8 @@ func handleWebPhotoGroup(
 				}
 				prepared = append(prepared, upload)
 			}
-			var paths, mtimes, captureTimes []string
+			var paths, mtimes []string
+			var infos []ingest.TakeoutInfo
 			for i, member := range files {
 				index := photoImport.groups[begin.Group][i]
 				if photoImport.dateFiles[index] {
@@ -1195,11 +1195,11 @@ func handleWebPhotoGroup(
 				}
 				paths = append(paths, photoImport.paths[index])
 				mtimes = append(mtimes, originalMtime(member.ModifiedTime))
-				date := ""
+				var info ingest.TakeoutInfo
 				for _, file := range photoImport.dates[index] {
-					date = cmp.Or(date, taken[file])
+					info = info.Or(takeout[file])
 				}
-				captureTimes = append(captureTimes, date)
+				infos = append(infos, info)
 			}
 			var err error
 			if photoImport.run.ID() == "" {
@@ -1215,7 +1215,7 @@ func handleWebPhotoGroup(
 			result, err = ing.CommitPhotoGroup(ctx, ingest.PhotoGroupCommit{
 				Run:         photoImport.run,
 				Destination: &photoImport.destination, Paths: paths, Mtimes: mtimes,
-				CaptureTimes: captureTimes,
+				Takeout: infos,
 			}, prepared)
 			prepared = nil
 			return err
