@@ -128,6 +128,9 @@
     staleDraft = false;
     restore();
   }
+  function clearDraft(key: string, own: string) {
+    if (watchDrafts.get(key) === own) watchDrafts.discard(key);
+  }
   function restore() {
     try {
       const stored = watchDrafts.get(watchKey) ?? "";
@@ -158,7 +161,7 @@
         written = JSON.stringify({ ...JSON.parse(value), v: 1, original: from });
         watchDrafts.set(watchKey, written);
       } else if (written) {
-        watchDrafts.discard(watchKey);
+        clearDraft(watchKey, written);
         written = "";
       }
     });
@@ -196,7 +199,7 @@
           ? await api.addSettingsWatch(value, {}, { session })
           : await api.updateSettingsWatch(value, match, { session });
       // The form can be reopened, here or in another window, while this save runs.
-      if (watchDrafts.get(savingKey) === submitted) watchDrafts.discard(savingKey);
+      clearDraft(savingKey, submitted);
       form = undefined;
     } catch (cause) {
       if (isStale(cause)) {

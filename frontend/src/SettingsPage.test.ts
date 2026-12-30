@@ -1367,9 +1367,11 @@ it.each([false, true])(
     if (!reopened) await screen.findByRole("button", { name: "Edit" });
     await tick();
     cleanup();
+    // A draft left behind by the save would come back over this newer folder.
+    if (!reopened) current = { items: [{ ...inbox, source: "/moved" }], revision: "three" };
     open("watched-folders");
     await edit();
-    expect(source().value).toBe(reopened ? "/second" : "/first");
+    expect(source().value).toBe(reopened ? "/second" : "/moved");
     expect(screen.queryByRole("button", { name: "Discard" }) !== null).toBe(reopened);
   },
 );
@@ -1391,6 +1393,24 @@ it("keeps folder edits another window stored before this one saves", async () =>
   const key = Object.keys(localStorage).find((name) => name.includes("docbank-watched-folder"))!;
   localStorage.setItem(key, localStorage.getItem(key)!.replace("/first", "/second"));
   await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  expect(source().value).toBe("/second");
+});
+
+it("keeps another window's folder edits when this form returns to the saved text", async () => {
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [inbox], revision: "one", restart_required: false }),
+  });
+  const source = () => screen.getByLabelText<HTMLInputElement>("Source");
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  await fireEvent.input(source(), { target: { value: "/first" } });
+  const key = Object.keys(localStorage).find((name) => name.includes("docbank-watched-folder"))!;
+  localStorage.setItem(key, localStorage.getItem(key)!.replace("/first", "/second"));
+  await fireEvent.input(source(), { target: { value: "/imports" } });
+  cleanup();
+  open("watched-folders");
   await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
   expect(source().value).toBe("/second");
 });
