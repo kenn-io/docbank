@@ -29,6 +29,9 @@ States: qualified, unqualified, unsupported, not_applicable.`,
 	Short:   "Report per-format capability coverage",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		if err := rejectBlankFilters(cmd, "family", "format", "extension"); err != nil {
+			return err
+		}
 		if formatsFormat != "" && formatsExtension != "" {
 			return usageError(errors.New("exactly one of --format or --extension may be set"))
 		}

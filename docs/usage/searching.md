@@ -251,6 +251,9 @@ search is available, and `--mode lexical` alone also accepts them.
 | `--modified-since <timestamp>` | Nodes modified at or after the timestamp. |
 | `--modified-before <timestamp>` | Nodes modified before the timestamp. |
 
+A blank value, such as `--tag "$TAG"` with `TAG` unset, is refused for every
+filter. Leave the option out to search without it.
+
 Before searching, the CLI resolves tag names to stable UUIDs and echoes the
 selected UUID in JSON as `tag_id`. A later tag rename cannot change the tag
 selected by that request, and filtering does not change name-before-content
