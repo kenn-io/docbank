@@ -1,6 +1,7 @@
 package photostore_test
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -51,7 +52,7 @@ func recordPhotoStatements(t *testing.T, s *store.Store, record func(statement s
 	readDB := s.DB
 	release := make(chan struct{})
 	close(release)
-	s.DB = sql.OpenDB(storetest.PhotoSearchBeginConnector{Db: readDB, Start: func() {}, Release: release, Query: record})
+	s.DB = sql.OpenDB(storetest.PhotoSearchBeginConnector{Db: readDB, Start: func() {}, Release: release, Query: func(_ context.Context, query string) { record(query) }})
 	t.Cleanup(func() {
 		require.NoError(t, s.DB.Close())
 		s.DB = readDB

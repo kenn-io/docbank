@@ -30,6 +30,10 @@ func photoSearchRemainder(ctx context.Context, q corestore.MetadataQuerier, valu
 	if err != nil {
 		return photostore.CompiledQueryFragment{}, err
 	}
+	return photoFacetMatch(compiled, displayOnly, generation, coverage)
+}
+
+func photoFacetMatch(compiled photostore.CompiledQuery, displayOnly bool, generation string, coverage photostore.CoverageSelection) (photostore.CompiledQueryFragment, error) {
 	if displayOnly {
 		match := compiled.Predicate
 		if match.SQL == "" {

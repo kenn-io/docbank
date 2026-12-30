@@ -11,7 +11,7 @@ type PhotoSearchBeginConnector struct {
 	Db      *sql.DB
 	Start   func()
 	Release chan struct{}
-	Query   func(string)
+	Query   func(context.Context, string)
 }
 
 func (c PhotoSearchBeginConnector) Driver() driver.Driver { return c.Db.Driver() }
@@ -70,14 +70,14 @@ type photoSearchBeginConn struct {
 	start   func()
 	release chan struct{}
 	close   func() error
-	query   func(string)
+	query   func(context.Context, string)
 }
 
 func (c photoSearchBeginConn) Close() error { return c.close() }
 
 func (c photoSearchBeginConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	if c.query != nil {
-		c.query(query)
+		c.query(ctx, query)
 	}
 	return c.photoSearchDriverConn.QueryContext(ctx, query, args)
 }
