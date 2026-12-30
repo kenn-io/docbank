@@ -1338,3 +1338,38 @@ it("keeps typed folder settings after Cancel, and drops them on Discard", async 
   expect(source().value).toBe("/imports");
   expect(screen.queryByText("Newer version saved")).toBeNull();
 });
+
+it.each([false, true])(
+  "clears a saved folder's draft but keeps newer edits (reopened: %s)",
+  async (reopened) => {
+    let finish!: (response: Response) => void;
+    const saved = { items: [{ ...inbox, source: "/first" }], revision: "two" };
+    let current = { items: [inbox], revision: "one" };
+    serve({
+      "GET /api/v1/settings/watches": () => Response.json({ ...current, restart_required: false }),
+      "PUT /api/v1/settings/watches": () => new Promise<Response>((resolve) => (finish = resolve)),
+    });
+    const source = () => screen.getByLabelText<HTMLInputElement>("Source");
+    const edit = async () => fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    open("watched-folders");
+    await edit();
+    await fireEvent.input(source(), { target: { value: "/first" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    if (reopened) {
+      cleanup();
+      open("watched-folders");
+      await edit();
+      await fireEvent.input(source(), { target: { value: "/second" } });
+      await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    }
+    current = saved;
+    finish(Response.json({ ...saved, restart_required: true }));
+    if (!reopened) await screen.findByRole("button", { name: "Edit" });
+    await tick();
+    cleanup();
+    open("watched-folders");
+    await edit();
+    expect(source().value).toBe(reopened ? "/second" : "/first");
+    expect(screen.queryByRole("button", { name: "Discard" }) !== null).toBe(reopened);
+  },
+);

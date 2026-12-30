@@ -178,6 +178,8 @@
     if (!form || busy || tagPending) return;
     busy = true;
     error = destinationError = nameError = "";
+    const savingKey = watchKey;
+    const submitted = watchDrafts.get(savingKey);
     try {
       const value = {
         ...form,
@@ -190,7 +192,8 @@
         : adding
           ? await api.addSettingsWatch(value, {}, { session })
           : await api.updateSettingsWatch(value, match, { session });
-      watchDrafts.discard(watchKey);
+      // The form can be reopened, here or in another window, while this save runs.
+      if (watchDrafts.get(savingKey) === submitted) watchDrafts.discard(savingKey);
       form = undefined;
     } catch (cause) {
       if (isStale(cause)) {
