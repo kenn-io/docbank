@@ -222,7 +222,13 @@ it("keeps an unfinished rename when a new tag adds a group above it", async () =
   const grouped = { ...tax, name: "z/tax" };
   vi.spyOn(globalThis, "fetch").mockResolvedValue(
     Response.json(
-      { ...tax, id: "33333333-3333-4333-8333-333333333333", name: "a/new" },
+      {
+        ...tax,
+        id: "33333333-3333-4333-8333-333333333333",
+        name: "a/new",
+        revision: 1,
+        assignment_count: 0,
+      },
       { status: 201 },
     ),
   );
