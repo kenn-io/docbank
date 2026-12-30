@@ -18,13 +18,13 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/daemonserver"
 	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/packagetest"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/sqlite"
 )
 
@@ -155,7 +155,7 @@ func TestDaemonWatchProfileAdmitsImports(t *testing.T) {
 	daemonservertest.Settle(t)
 	watched := daemonservertest.ResolveNode(t, daemonservertest.Client(t), "/inbox/watched.pdf")
 	stop()
-	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(os.Getenv("DOCBANK_HOME"), "docbank.db"),
+	db, err := corestore.DefaultSQLiteDriver().Open(filepath.Join(os.Getenv("DOCBANK_HOME"), "docbank.db"),
 		sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()

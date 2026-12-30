@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -33,8 +35,8 @@ func AdmitStorageOperation(
 		}
 		paused, reason := false, ""
 		if !operation.CancelRequested {
-			control, err := metadata.LaneControl(ctx, store.StorageOperationLane(operation.Kind))
-			if errors.Is(err, store.ErrLaneControl) {
+			control, err := metadata.LaneControl(ctx, processingstore.StorageOperationLane(operation.Kind))
+			if errors.Is(err, processingstore.ErrLaneControl) {
 				return false, err
 			}
 			paused = err != nil || control.Paused
@@ -50,7 +52,7 @@ func AdmitStorageOperation(
 			}
 			return operation.CancelRequested, nil
 		}
-		if operation.State == store.StorageOperationRunning && !deferred {
+		if operation.State == photostore.StorageOperationRunning && !deferred {
 			var failure error
 			if reason != "" {
 				failure = errors.New(reason)

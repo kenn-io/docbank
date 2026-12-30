@@ -12,7 +12,8 @@ import (
 
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/ingest"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -32,7 +33,7 @@ var photoXMPProperties = [...]photoXMPProperty{
 	{xmpDublinCoreNamespace, sourceMetadataDescriptionField, "Alt", vaultrecord.PhotoConfirmedCaption},
 	{xmpDublinCoreNamespace, sourceMetadataCreatorField, "Seq", vaultrecord.PhotoConfirmedCreator},
 	{xmpDublinCoreNamespace, sourceMetadataRightsField, "Alt", vaultrecord.PhotoConfirmedCopyright},
-	{xmpDublinCoreNamespace, sourceMetadataSubjectField, "Bag", store.PhotoXMPKeywordsBit},
+	{xmpDublinCoreNamespace, sourceMetadataSubjectField, "Bag", photostore.PhotoXMPKeywordsBit},
 	{tiffXMPNamespace, photoXMPOrientationField, "", vaultrecord.PhotoConfirmedRotation},
 }
 
@@ -56,9 +57,9 @@ func photoXMPLightroomKeywords(n xml.Name) bool {
 
 func photoXMPPropertyText(p photoXMPProperty, v vaultrecord.PhotoAuthored, source int) string {
 	if p.name == photoXMPOrientationField {
-		return strconv.Itoa(store.PhotoXMPOrientation(source, v.Rotation))
+		return strconv.Itoa(photostore.PhotoXMPOrientation(source, v.Rotation))
 	}
-	return store.PhotoAuthoredText(v, p.bit)
+	return photostore.PhotoAuthoredText(v, p.bit)
 }
 
 func photoXMPWriteText(p photoXMPProperty, v vaultrecord.PhotoAuthored, source int) string {
@@ -73,7 +74,7 @@ func photoXMPWriteText(p photoXMPProperty, v vaultrecord.PhotoAuthored, source i
 	return photoXMPPropertyText(p, v, source)
 }
 
-func mergePhotoXMPSidecar(ctx context.Context, parsed photoSidecarPacket, input store.PhotoExportInput, source int, mask vaultrecord.PhotoAuthoredFields) ([]byte, photoSidecarPacket, error) {
+func mergePhotoXMPSidecar(ctx context.Context, parsed photoSidecarPacket, input productionstore.PhotoExportInput, source int, mask vaultrecord.PhotoAuthoredFields) ([]byte, photoSidecarPacket, error) {
 	if len(parsed.tokens) == 0 {
 		var claim strings.Builder
 		if parsed.SidecarForExtension != "" {
@@ -111,7 +112,7 @@ func mergePhotoXMPSidecar(ctx context.Context, parsed photoSidecarPacket, input 
 			t, _ := token.(xml.StartElement)
 			attrs := []xml.Attr{}
 			for _, a := range t.Attr {
-				if photoXMPPropertyFor(a.Name).bit&mask != 0 || mask&store.PhotoXMPKeywordsBit != 0 && photoXMPLightroomKeywords(a.Name) && !photoXMPLightroomRetained(a.Name, a.Value, input.Keywords) {
+				if photoXMPPropertyFor(a.Name).bit&mask != 0 || mask&photostore.PhotoXMPKeywordsBit != 0 && photoXMPLightroomKeywords(a.Name) && !photoXMPLightroomRetained(a.Name, a.Value, input.Keywords) {
 					continue
 				}
 				attrs = append(attrs, a)
@@ -135,7 +136,7 @@ func mergePhotoXMPSidecar(ctx context.Context, parsed photoSidecarPacket, input 
 		if end, ok := parsed.properties[i]; ok {
 			t, _ := token.(xml.StartElement)
 			p := photoXMPPropertyFor(t.Name)
-			alias := mask&store.PhotoXMPKeywordsBit != 0 && photoXMPLightroomKeywords(t.Name)
+			alias := mask&photostore.PhotoXMPKeywordsBit != 0 && photoXMPLightroomKeywords(t.Name)
 			if p.bit&mask != 0 || alias {
 				if alias {
 					if err := editPhotoXMPCollection(encoder.EncodeToken, t, parsed.tokens[i:end], p.collection, text(p), input.Keywords, alias); err != nil {
@@ -178,7 +179,7 @@ func SyncPhotoXMPBackground(ctx context.Context, ing *ingest.Ingester, id string
 	return err
 }
 
-func ResolvePhotoXMP(ctx context.Context, ing *ingest.Ingester, id, receipt, choice string) (*store.PhotoAuthoredReceipt, error) {
+func ResolvePhotoXMP(ctx context.Context, ing *ingest.Ingester, id, receipt, choice string) (*photostore.PhotoAuthoredReceipt, error) {
 	w, err := ing.Store.PhotoXMPConflict(ctx, id, receipt)
 	if err != nil {
 		return nil, err
@@ -212,22 +213,22 @@ func readPhotoXMPSyncPacket(ctx context.Context, ing *ingest.Ingester, hash stri
 }
 
 // syncPhotoXMP checks that a choice can read the conflicting copy's value, whatever the newer copies hold.
-func syncPhotoXMP(ctx context.Context, ing *ingest.Ingester, w store.PhotoXMPWork, choice string) (*store.PhotoAuthoredReceipt, error) {
-	refusal := func(err error) (*store.PhotoAuthoredReceipt, error) {
+func syncPhotoXMP(ctx context.Context, ing *ingest.Ingester, w photostore.PhotoXMPWork, choice string) (*photostore.PhotoAuthoredReceipt, error) {
+	refusal := func(err error) (*photostore.PhotoAuthoredReceipt, error) {
 		if choice != "" {
 			if errors.Is(err, bundle.ErrLimit) {
 				err = fmt.Errorf("XMP output exceeds %d bytes: %w", maxPhotoSidecarBytes, err)
 			}
 			return nil, fmt.Errorf("%w: %w. Correct the sidecar or catalog metadata and retry", vaultrecord.ErrInvalidPhotoAsset, err)
 		}
-		return ing.PublishPhotoXMP(ctx, store.PhotoXMPPlan{Work: w, Choice: choice, Refusal: err.Error()}, nil)
+		return ing.PublishPhotoXMP(ctx, photostore.PhotoXMPPlan{Work: w, Choice: choice, Refusal: err.Error()}, nil)
 	}
-	unavailable := func(err error) (*store.PhotoAuthoredReceipt, error) {
-		_, publishErr := ing.PublishPhotoXMP(ctx, store.PhotoXMPPlan{Work: w, State: store.PhotoXMPStatePending, Refusal: "Sidecar bytes are unavailable. Restore them; sync retries automatically."}, nil)
+	unavailable := func(err error) (*photostore.PhotoAuthoredReceipt, error) {
+		_, publishErr := ing.PublishPhotoXMP(ctx, photostore.PhotoXMPPlan{Work: w, State: photostore.PhotoXMPStatePending, Refusal: "Sidecar bytes are unavailable. Restore them; sync retries automatically."}, nil)
 		return nil, errors.Join(err, publishErr)
 	}
 
-	if err := store.ValidatePhotoXMPAuthored(w.Original.Authored()); err != nil {
+	if err := photostore.ValidatePhotoXMPAuthored(w.Original.Authored()); err != nil {
 		return refusal(err)
 	}
 	var data []byte
@@ -277,17 +278,17 @@ func syncPhotoXMP(ctx context.Context, ing *ingest.Ingester, w store.PhotoXMPWor
 			return refusal(err)
 		}
 	}
-	plan := store.PhotoXMPPlan{Work: w, Choice: choice, Values: w.Original.Authored(), Keywords: w.Keywords}
+	plan := photostore.PhotoXMPPlan{Work: w, Choice: choice, Values: w.Original.Authored(), Keywords: w.Keywords}
 	var mask vaultrecord.PhotoAuthoredFields
 	if w.Sidecar != nil {
 		p.PhotoXMPPacket = steps[len(steps)-1].Packet
-		plan, mask = store.PlanPhotoXMP(w, steps, choice)
+		plan, mask = photostore.PlanPhotoXMP(w, steps, choice)
 	}
 	if plan.Conflicts != 0 {
 		return ing.PublishPhotoXMP(ctx, plan, nil)
 	}
 	if p.Ignored&vaultrecord.PhotoConfirmedRotation == 0 && (p.Rotation != nil || p.Orientation != 0) {
-		if p.Rotation == nil && plan.Values.Rotation != 0 || p.Rotation != nil && *p.Rotation != plan.Values.Rotation || p.Orientation != store.PhotoXMPOrientation(w.Orientation, plan.Values.Rotation) {
+		if p.Rotation == nil && plan.Values.Rotation != 0 || p.Rotation != nil && *p.Rotation != plan.Values.Rotation || p.Orientation != photostore.PhotoXMPOrientation(w.Orientation, plan.Values.Rotation) {
 			mask |= vaultrecord.PhotoConfirmedRotation
 		}
 	}
@@ -296,18 +297,18 @@ func syncPhotoXMP(ctx context.Context, ing *ingest.Ingester, w store.PhotoXMPWor
 		// Checkout may deliver this sidecar by stem, so it names its original as Adobe and Teststrip expect.
 		p.SidecarForExtension = w.ClaimExtension
 		// First creation includes only confirmed values that differ from their defaults.
-		mask = store.PhotoXMPChangedFields(plan.Values, vaultrecord.PhotoAuthored{Confirmed: plan.Values.Confirmed}) & plan.Values.Confirmed
+		mask = photostore.PhotoXMPChangedFields(plan.Values, vaultrecord.PhotoAuthored{Confirmed: plan.Values.Confirmed}) & plan.Values.Confirmed
 		if w.Removal != nil {
-			mask |= store.PhotoXMPChangedFields(plan.Values, w.Removal.Catalog)
+			mask |= photostore.PhotoXMPChangedFields(plan.Values, w.Removal.Catalog)
 			if w.KeywordFingerprint != w.Removal.KeywordFingerprint {
-				mask |= store.PhotoXMPKeywordsBit
+				mask |= photostore.PhotoXMPKeywordsBit
 			}
 		}
 		if len(plan.Keywords) > 0 {
-			mask |= store.PhotoXMPKeywordsBit
+			mask |= photostore.PhotoXMPKeywordsBit
 		}
 		if mask == 0 {
-			plan.State = store.PhotoXMPStateNone
+			plan.State = photostore.PhotoXMPStateNone
 			return ing.PublishPhotoXMP(ctx, plan, nil)
 		}
 	}
@@ -317,7 +318,7 @@ func syncPhotoXMP(ctx context.Context, ing *ingest.Ingester, w store.PhotoXMPWor
 	plan.Write = mask != 0
 	if plan.Write {
 		merged, written, err := mergePhotoXMPSidecar(ctx, p,
-			store.PhotoExportInput{Authored: plan.Values, Keywords: plan.Keywords}, w.Orientation, mask)
+			productionstore.PhotoExportInput{Authored: plan.Values, Keywords: plan.Keywords}, w.Orientation, mask)
 		if err != nil {
 			return refusal(err)
 		}
@@ -349,7 +350,7 @@ func resolvePhotoXMPRotation(p *vaultrecord.PhotoXMPPacket, base vaultrecord.Pho
 	}
 	rotation := -1
 	for _, r := range []int{0, 90, 180, 270} {
-		if store.PhotoXMPOrientation(source, r) == p.Orientation {
+		if photostore.PhotoXMPOrientation(source, r) == p.Orientation {
 			rotation = r
 		}
 	}
@@ -358,7 +359,7 @@ func resolvePhotoXMPRotation(p *vaultrecord.PhotoXMPPacket, base vaultrecord.Pho
 	}
 	before := base.Orientation
 	if before == 0 {
-		before = store.PhotoXMPOrientation(source, 0)
+		before = photostore.PhotoXMPOrientation(source, 0)
 	}
 	tiffChanged := p.Orientation != before
 	if removedTS && !tiffChanged {

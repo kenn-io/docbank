@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/gabriel-vasile/mimetype"
 	"go.kenn.io/kit/backup"
 	"go.kenn.io/kit/packstore"
 )
@@ -632,13 +633,20 @@ func (s *Store) WriteDetailedContext(ctx context.Context, r io.Reader) (WriteRec
 	const readAheadBytes = 64 << 10
 	buffered := bufio.NewReaderSize(contextReader{ctx: ctx, reader: r}, readAheadBytes)
 	head, err := buffered.Peek(readAheadBytes)
-	switch err {
-	case nil:
-		r = buffered
-	case io.EOF: //nolint:errorlint // Match io.Copy: a wrapped EOF is a failure.
-		if int64(len(head)) < opts.Compression.MinBytes {
+	if err != nil && err != io.EOF { //nolint:errorlint // Match io.Copy: a wrapped EOF is a failure.
+		return WriteReceipt{}, fmt.Errorf("reading blob prefix: %w", err)
+	}
+	complete := len(head) < readAheadBytes
+	if complete && int64(len(head)) < opts.Compression.MinBytes {
+		opts.Compression.Enabled = false
+	} else if opts.Compression.Enabled {
+		// Avoid staging videos and ZIPs twice.
+		kind := mimetype.Detect(head)
+		if strings.HasPrefix(kind.String(), "video/") || kind.Is("application/zip") {
 			opts.Compression.Enabled = false
 		}
+	}
+	if complete {
 		result, err := s.loose.WriteBytes(ctx, head, opts)
 		if err != nil {
 			return WriteReceipt{}, fmt.Errorf("writing blob: %w", err)
@@ -646,12 +654,10 @@ func (s *Store) WriteDetailedContext(ctx context.Context, r io.Reader) (WriteRec
 		receipt := writeReceipt(result)
 		receipt.MD5 = md5Bytes(head)
 		return receipt, nil
-	default:
-		return WriteReceipt{}, fmt.Errorf("reading blob prefix: %w", err)
 	}
 
 	auxiliary := NewMD5Digest()
-	result, err := s.loose.Write(ctx, io.TeeReader(r, auxiliary), opts)
+	result, err := s.loose.Write(ctx, io.TeeReader(buffered, auxiliary), opts)
 	if err != nil {
 		return WriteReceipt{}, fmt.Errorf("writing blob: %w", err)
 	}

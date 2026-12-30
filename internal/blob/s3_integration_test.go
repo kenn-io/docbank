@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	docconfig "go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -190,7 +191,7 @@ func createS3PlacementFile(
 	blobs *Store,
 	name string,
 	content []byte,
-) store.Node {
+) corestore.Node {
 	t.Helper()
 	written, err := blobs.WriteDetailedContext(t.Context(), bytes.NewReader(content))
 	require.NoError(t, err)
@@ -198,7 +199,7 @@ func createS3PlacementFile(
 	require.NoError(t, err)
 	node, err := metadata.CreateFile(
 		t.Context(), metadata.RootID(), name, written.Hash, written.Size,
-		"text/plain", store.BlobPhysical{
+		"text/plain", corestore.BlobPhysical{
 			Encoding: encoding, StoredBytes: written.StoredSize,
 			PackEligible: written.PackEligible, Created: written.Created,
 		},
@@ -211,7 +212,7 @@ func placeS3TestFile(
 	t *testing.T,
 	metadata *store.Store,
 	runner PlacementRunner,
-	node store.Node,
+	node corestore.Node,
 	destination string,
 	retire bool,
 ) string {

@@ -25,7 +25,10 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -62,7 +65,7 @@ func TestEmbeddingWorkerFailureDoesNotDisturbSiblingPublication(t *testing.T) {
 	assert.Contains(t, fixture.catalog.heads, headKey(good))
 	assert.Contains(t, fixture.catalog.heads, headKey(retrying))
 	assert.NotContains(t, fixture.catalog.heads, headKey(terminal))
-	assert.Equal(t, store.EmbeddingFailureInputRejected, fixture.catalog.failures[headKey(terminal)])
+	assert.Equal(t, processingstore.EmbeddingFailureInputRejected, fixture.catalog.failures[headKey(terminal)])
 	assert.Equal(t, 2, fixture.runtime.callCount(retrying.Binding.Name))
 }
 
@@ -102,7 +105,7 @@ func TestEmbeddingWorkerRejectsMalformedProviderResultsWithoutPublishing(t *test
 			processed := mustScanOnce(t, fixture.worker(t))
 			assert.Equal(t, 1, processed)
 			assert.Empty(t, fixture.catalog.heads)
-			assert.Equal(t, store.EmbeddingFailureInvalidResponse, fixture.catalog.failures[headKey(work)])
+			assert.Equal(t, processingstore.EmbeddingFailureInvalidResponse, fixture.catalog.failures[headKey(work)])
 		})
 	}
 }
@@ -119,7 +122,7 @@ func TestEmbeddingWorkerRejectsMissingExactE2ArtifactBeforeProviderCall(t *testi
 	assert.Equal(t, 1, processed)
 	assert.Zero(t, fixture.runtime.callCount(work.Binding.Name))
 	assert.Empty(t, fixture.catalog.staged)
-	assert.Equal(t, store.EmbeddingFailureInvalidResponse, fixture.catalog.failures[headKey(work)])
+	assert.Equal(t, processingstore.EmbeddingFailureInvalidResponse, fixture.catalog.failures[headKey(work)])
 }
 
 func TestEmbeddingWorkerNormalizesValidIndexedResultsIntoInputOrder(t *testing.T) {
@@ -231,7 +234,7 @@ func TestEmbeddingWorkerFencesLeaseConsentAndAuthorityDrift(t *testing.T) {
 		{"consent before call", func(c *embeddingWorkerFakeCatalog) { c.failAuthorizeAt = 1 }},
 		{"consent before retry", func(c *embeddingWorkerFakeCatalog) { c.failAuthorizeAt = 2 }},
 		{"source drift before stage", func(c *embeddingWorkerFakeCatalog) { c.failValidateAt = 2 }},
-		{"consent before publish", func(c *embeddingWorkerFakeCatalog) { c.failPublish = store.ErrProcessingConsentRevoked }},
+		{"consent before publish", func(c *embeddingWorkerFakeCatalog) { c.failPublish = processingstore.ErrProcessingConsentRevoked }},
 		{"stale attempt loses", func(c *embeddingWorkerFakeCatalog) { c.failPublish = ErrEmbeddingWorkFenced }},
 	}
 	for _, test := range tests {
@@ -256,8 +259,8 @@ func TestEmbeddingWorkerContinuesAfterClaimLosesPublicationFence(t *testing.T) {
 	fixture := newEmbeddingWorkerFixture(t)
 	first := fixture.work("lost-publication-fence", document.EmbeddingInputRenditionChunk, "first")
 	second := fixture.work("after-lost-publication-fence", document.EmbeddingInputRenditionChunk, "second")
-	fixture.catalog.failPublish = store.ErrEmbeddingJobFenced
-	fixture.catalog.failFailure = store.ErrEmbeddingJobFenced
+	fixture.catalog.failPublish = processingstore.ErrEmbeddingJobFenced
+	fixture.catalog.failFailure = processingstore.ErrEmbeddingJobFenced
 	fixture.catalog.enqueue(first, second)
 
 	processed := mustScanOnce(t, fixture.worker(t))
@@ -274,9 +277,9 @@ func TestEmbeddingWorkerContinuesAfterClaimLosesStageOrFinishFence(t *testing.T)
 			first := fixture.work("lost-"+phase+"-fence", document.EmbeddingInputRenditionChunk, "first")
 			second := fixture.work("after-"+phase+"-fence", document.EmbeddingInputRenditionChunk, "second")
 			if phase == "stage" {
-				fixture.catalog.failStage = store.ErrCurrentRenditionRootFenced
+				fixture.catalog.failStage = processingstore.ErrCurrentRenditionRootFenced
 			} else {
-				fixture.catalog.failFinish = store.ErrEmbeddingJobFenced
+				fixture.catalog.failFinish = processingstore.ErrEmbeddingJobFenced
 			}
 			fixture.catalog.enqueue(first, second)
 
@@ -322,8 +325,8 @@ func TestEmbeddingWorkerBoundsRetriesAndRejectsCapacity(t *testing.T) {
 	fixture.now = fixture.now.Add(time.Minute)
 	mustScanOnce(t, worker)
 	assert.Equal(t, 3, fixture.runtime.callCount(retry.Binding.Name))
-	assert.Equal(t, store.EmbeddingFailureProviderUnavailable, fixture.catalog.failures[headKey(retry)])
-	assert.Equal(t, store.EmbeddingFailureInputRejected, fixture.catalog.failures[headKey(capacity)])
+	assert.Equal(t, processingstore.EmbeddingFailureProviderUnavailable, fixture.catalog.failures[headKey(retry)])
+	assert.Equal(t, processingstore.EmbeddingFailureInputRejected, fixture.catalog.failures[headKey(capacity)])
 	assert.LessOrEqual(t, fixture.totalWait, 15*time.Millisecond)
 }
 
@@ -361,7 +364,7 @@ func TestEmbeddingWorkerCapacityBisectionReachesSingleItemBatch(t *testing.T) {
 			Key: inputID, Role: document.EmbeddingRoleDocument,
 			Kind: document.EmbeddingInputRenditionChunk, Text: text,
 		})
-		work.InputGeneration.Inputs = append(work.InputGeneration.Inputs, store.EmbeddingInputReference{
+		work.InputGeneration.Inputs = append(work.InputGeneration.Inputs, processingstore.EmbeddingInputReference{
 			ID: inputID, RenderedChecksum: workerHash(work.Binding.ModelInput.EncodeDocument(text)),
 		})
 	}
@@ -510,7 +513,7 @@ func TestEmbeddingRuntimeRegistryClassifiesWithExactExecutingRuntime(t *testing.
 	processed := mustScanOnce(t, fixture.worker(t))
 	assert.Equal(t, 1, processed)
 	assert.Equal(t, 1, fixture.runtime.callCount(work.Binding.Name))
-	assert.Equal(t, store.EmbeddingFailureInputRejected, fixture.catalog.failures[headKey(work)])
+	assert.Equal(t, processingstore.EmbeddingFailureInputRejected, fixture.catalog.failures[headKey(work)])
 }
 
 func TestEmbeddingRuntimeRegistryClassifiesPerProfileBinding(t *testing.T) {
@@ -534,7 +537,7 @@ type embeddingWorkerFixture struct {
 	t               testing.TB
 	now             time.Time
 	descriptor      document.EmbeddingDescriptor
-	profile         store.ProcessingProfileRecord
+	profile         processingstore.ProcessingProfileRecord
 	catalog         *embeddingWorkerFakeCatalog
 	blobs           *embeddingWorkerFakeBlobs
 	runtime         *embeddingWorkerFakeRuntime
@@ -584,7 +587,7 @@ func (fixture *embeddingWorkerFixture) worker(t *testing.T) *EmbeddingWorker {
 func (fixture *embeddingWorkerFixture) work(seed string, kind document.EmbeddingInputKind, binding string) EmbeddingWork {
 	fixture.t.Helper()
 	versionID := "00000000-0000-4000-8000-" + workerHex(seed)[:12]
-	inputRefs := []store.EmbeddingInputReference{
+	inputRefs := []processingstore.EmbeddingInputReference{
 		{ID: workerHash(seed + "-1"), RenderedChecksum: workerHash("document: synthetic input one")},
 		{ID: workerHash(seed + "-2"), RenderedChecksum: workerHash("document: synthetic input two")},
 	}
@@ -594,7 +597,7 @@ func (fixture *embeddingWorkerFixture) work(seed string, kind document.Embedding
 	}
 	if kind == document.EmbeddingInputOriginalFile {
 		inputs = []document.EmbeddingInput{{Key: versionID, Role: document.EmbeddingRoleDocument, Kind: kind, Source: &embeddingWorkerUpload{data: []byte("synthetic original")}}}
-		inputRefs = []store.EmbeddingInputReference{{ID: versionID, RenderedChecksum: workerHash("synthetic original")}}
+		inputRefs = []processingstore.EmbeddingInputReference{{ID: versionID, RenderedChecksum: workerHash("synthetic original")}}
 	}
 	var selected document.EmbeddingBindingV1
 	var profile document.ProcessingProfileV1
@@ -609,7 +612,7 @@ func (fixture *embeddingWorkerFixture) work(seed string, kind document.Embedding
 	profile.Embeddings = []document.EmbeddingBindingV1{selected}
 	canonical, fingerprints, err := document.CanonicalProfile(profile)
 	require.NoError(fixture.t, err)
-	processingProfile := store.ProcessingProfileRecord{
+	processingProfile := processingstore.ProcessingProfileRecord{
 		Fingerprint: fingerprints.Profile, CanonicalProfile: canonical,
 		RenditionRequestFingerprint:    fingerprints.RenditionRequest,
 		EvidenceLexicalFingerprint:     fingerprints.EvidenceLexical,
@@ -622,7 +625,7 @@ func (fixture *embeddingWorkerFixture) work(seed string, kind document.Embedding
 		VaultID: "00000000-0000-4000-8000-000000000001", ContentVersionID: versionID,
 		ProcessingProfile: processingProfile, Binding: selected, Descriptor: fixture.descriptor,
 		VectorSpaceID: fingerprints.VectorSpace[binding], EmbeddingInputFingerprint: fingerprints.EmbeddingInput[binding], Inputs: inputs,
-		InputGeneration: store.EmbeddingInputGenerationRecord{
+		InputGeneration: processingstore.EmbeddingInputGenerationRecord{
 			ID: workerHash(seed + "-generation"), SourceVersionID: versionID,
 			ProcessingProfileFingerprint: processingProfile.Fingerprint,
 			EvidenceFingerprint:          workerHash(seed + "-evidence"), TokenizerFingerprint: workerHash(seed + "-tokenizer"),
@@ -630,7 +633,7 @@ func (fixture *embeddingWorkerFixture) work(seed string, kind document.Embedding
 			GenerationChecksum: workerHash(seed + "-generation-checksum"), Inputs: inputRefs,
 			CreatedAt: fixture.now.Format("2006-01-02T15:04:05.000000000Z"),
 		},
-		Consent: store.ProviderOperationAuthorizationRequest{
+		Consent: processingstore.ProviderOperationAuthorizationRequest{
 			Principal: "operator:synthetic", Scope: "embedding:" + binding,
 			ProfileFingerprint: processingProfile.Fingerprint, DisclosureFingerprint: selected.DisclosureFingerprint,
 			InputClasses: []string{string(kind)}, RetainedArtifactClasses: []string{"embedding_vector_set"},
@@ -648,7 +651,7 @@ func mutateEmbeddingWorkerBinding(t *testing.T, work EmbeddingWork,
 	mutate(&profile.Embeddings[0])
 	canonical, fingerprints := mustCanonicalProfile(t, profile)
 	work.Binding = profile.Embeddings[0]
-	work.ProcessingProfile = store.ProcessingProfileRecord{Fingerprint: fingerprints.Profile,
+	work.ProcessingProfile = processingstore.ProcessingProfileRecord{Fingerprint: fingerprints.Profile,
 		CanonicalProfile: canonical, RenditionRequestFingerprint: fingerprints.RenditionRequest,
 		EvidenceLexicalFingerprint:     fingerprints.EvidenceLexical,
 		RetentionDisclosureFingerprint: fingerprints.RetentionDisclosure,
@@ -667,14 +670,14 @@ func mutateEmbeddingWorkerBinding(t *testing.T, work EmbeddingWork,
 type embeddingWorkerFakeCatalog struct {
 	revision                        uint64
 	writeRevision                   func() uint64
-	reconcilePage                   func(store.EmbeddingReconcileRequest) (store.EmbeddingReconcileResult, error)
+	reconcilePage                   func(processingstore.EmbeddingReconcileRequest) (processingstore.EmbeddingReconcileResult, error)
 	reconcileError                  func() error
 	mu                              sync.Mutex
 	queue                           []EmbeddingWork
 	nextEpoch                       int64
-	heads                           map[string]store.EmbeddingHeadRecord
-	failures                        map[string]store.EmbeddingFailureCode
-	staged                          map[string]store.EmbeddingSetRecord
+	heads                           map[string]processingstore.EmbeddingHeadRecord
+	failures                        map[string]processingstore.EmbeddingFailureCode
+	staged                          map[string]processingstore.EmbeddingSetRecord
 	receipts                        []EmbeddingAttemptReceipt
 	authorizeCalls, validateCalls   int
 	failAuthorizeAt, failValidateAt int
@@ -685,7 +688,7 @@ type embeddingWorkerFakeCatalog struct {
 }
 
 func newEmbeddingWorkerFakeCatalog() *embeddingWorkerFakeCatalog {
-	return &embeddingWorkerFakeCatalog{heads: map[string]store.EmbeddingHeadRecord{}, failures: map[string]store.EmbeddingFailureCode{}, staged: map[string]store.EmbeddingSetRecord{}}
+	return &embeddingWorkerFakeCatalog{heads: map[string]processingstore.EmbeddingHeadRecord{}, failures: map[string]processingstore.EmbeddingFailureCode{}, staged: map[string]processingstore.EmbeddingSetRecord{}}
 }
 
 func (c *embeddingWorkerFakeCatalog) enqueue(work ...EmbeddingWork) {
@@ -703,7 +706,7 @@ func (c *embeddingWorkerFakeCatalog) WriteRevision() uint64 {
 	return c.revision
 }
 
-func (c *embeddingWorkerFakeCatalog) ReconcileEmbeddingJobs(_ context.Context, request store.EmbeddingReconcileRequest) (store.EmbeddingReconcileResult, error) {
+func (c *embeddingWorkerFakeCatalog) ReconcileEmbeddingJobs(_ context.Context, request processingstore.EmbeddingReconcileRequest) (processingstore.EmbeddingReconcileResult, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.events = append(c.events, "reconcile")
@@ -712,10 +715,10 @@ func (c *embeddingWorkerFakeCatalog) ReconcileEmbeddingJobs(_ context.Context, r
 	}
 	if c.reconcileError != nil {
 		if err := c.reconcileError(); err != nil {
-			return store.EmbeddingReconcileResult{}, err
+			return processingstore.EmbeddingReconcileResult{}, err
 		}
 	}
-	return store.EmbeddingReconcileResult{}, nil
+	return processingstore.EmbeddingReconcileResult{}, nil
 }
 func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWorkExcluding(_ context.Context, owner string, now time.Time, lease time.Duration, fingerprints, excluded []string) (EmbeddingWorkClaim, EmbeddingWork, bool, error) {
 	c.mu.Lock()
@@ -762,22 +765,22 @@ func (c *embeddingWorkerFakeCatalog) ValidateEmbeddingWork(_ context.Context, _ 
 	}
 	return nil
 }
-func (c *embeddingWorkerFakeCatalog) BeginEmbeddingProviderEgress(_ context.Context, _ EmbeddingWorkClaim, work EmbeddingWork, prior *store.ProviderOperationAuthorization, now time.Time) (store.ProviderOperationAuthorization, *store.ProviderEgressFence, error) {
+func (c *embeddingWorkerFakeCatalog) BeginEmbeddingProviderEgress(_ context.Context, _ EmbeddingWorkClaim, work EmbeddingWork, prior *processingstore.ProviderOperationAuthorization, now time.Time) (processingstore.ProviderOperationAuthorization, *processingstore.ProviderEgressFence, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.authorizeCalls++
 	if c.authorizeCalls == c.failAuthorizeAt {
-		return store.ProviderOperationAuthorization{}, nil, store.ErrProcessingConsentRevoked
+		return processingstore.ProviderOperationAuthorization{}, nil, processingstore.ErrProcessingConsentRevoked
 	}
-	return store.ProviderOperationAuthorization{GrantID: "00000000-0000-4000-8000-000000000002", ProcessingIncarnationID: "00000000-0000-4000-8000-000000000003", RevocationFence: 0, AuthorizedAt: now}, nil, nil
+	return processingstore.ProviderOperationAuthorization{GrantID: "00000000-0000-4000-8000-000000000002", ProcessingIncarnationID: "00000000-0000-4000-8000-000000000003", RevocationFence: 0, AuthorizedAt: now}, nil, nil
 }
-func (c *embeddingWorkerFakeCatalog) RecordRenditionBlob(_ context.Context, hash string, size int64, _ store.BlobPhysical) error {
+func (c *embeddingWorkerFakeCatalog) RecordRenditionBlob(_ context.Context, hash string, size int64, _ corestore.BlobPhysical) error {
 	if hash == "" || size == 0 {
 		return errors.New("invalid receipt")
 	}
 	return nil
 }
-func (c *embeddingWorkerFakeCatalog) StageEmbeddingSetWithLease(_ context.Context, record store.EmbeddingSetRecord, _ string, _ int64, _ time.Time) error {
+func (c *embeddingWorkerFakeCatalog) StageEmbeddingSetWithLease(_ context.Context, record processingstore.EmbeddingSetRecord, _ string, _ int64, _ time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.failStage != nil {
@@ -789,7 +792,7 @@ func (c *embeddingWorkerFakeCatalog) StageEmbeddingSetWithLease(_ context.Contex
 	return nil
 }
 func (c *embeddingWorkerFakeCatalog) PublishEmbeddingWork(_ context.Context, _ EmbeddingWorkClaim, _ EmbeddingWork,
-	head store.EmbeddingHeadRecord, _ store.ProviderOperationAuthorization, receipt EmbeddingAttemptReceipt, _ time.Time) error {
+	head processingstore.EmbeddingHeadRecord, _ processingstore.ProviderOperationAuthorization, receipt EmbeddingAttemptReceipt, _ time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.failPublish != nil {
@@ -807,7 +810,7 @@ func (c *embeddingWorkerFakeCatalog) PublishEmbeddingWork(_ context.Context, _ E
 	return nil
 }
 
-func (c *embeddingWorkerFakeCatalog) FailEmbeddingWork(_ context.Context, _ EmbeddingWorkClaim, work EmbeddingWork, code store.EmbeddingFailureCode, receipt EmbeddingAttemptReceipt, _ time.Time) error {
+func (c *embeddingWorkerFakeCatalog) FailEmbeddingWork(_ context.Context, _ EmbeddingWorkClaim, work EmbeddingWork, code processingstore.EmbeddingFailureCode, receipt EmbeddingAttemptReceipt, _ time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.failFailure != nil {
@@ -847,7 +850,7 @@ func (c *embeddingWorkerFakeCatalog) claimCount() int64 {
 	return c.nextEpoch
 }
 
-func (c *embeddingWorkerFakeCatalog) onlyStaged(t *testing.T) store.EmbeddingSetRecord {
+func (c *embeddingWorkerFakeCatalog) onlyStaged(t *testing.T) processingstore.EmbeddingSetRecord {
 	t.Helper()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -855,7 +858,7 @@ func (c *embeddingWorkerFakeCatalog) onlyStaged(t *testing.T) store.EmbeddingSet
 	for _, value := range c.staged {
 		return value
 	}
-	return store.EmbeddingSetRecord{}
+	return processingstore.EmbeddingSetRecord{}
 }
 
 type embeddingWorkerFakeRuntime struct {
@@ -874,8 +877,8 @@ type embeddingWorkerFakeRuntime struct {
 	batchesByBinding  map[string][]int
 }
 
-func (c *embeddingWorkerFakeCatalog) FindReusableEmbeddingSet(context.Context, store.EmbeddingJobWork, string, string, bool) (store.EmbeddingSetRecord, error) {
-	return store.EmbeddingSetRecord{}, store.ErrNotFound
+func (c *embeddingWorkerFakeCatalog) FindReusableEmbeddingSet(context.Context, processingstore.EmbeddingJobWork, string, string, bool) (processingstore.EmbeddingSetRecord, error) {
+	return processingstore.EmbeddingSetRecord{}, corestore.ErrNotFound
 }
 
 func (r *embeddingWorkerFakeRuntime) Ready() bool { return true }
@@ -1121,7 +1124,7 @@ func embeddingWorkerDescriptor(tb testing.TB) document.EmbeddingDescriptor {
 	return descriptor
 }
 
-func embeddingWorkerProfile(tb testing.TB, descriptor document.EmbeddingDescriptor) store.ProcessingProfileRecord {
+func embeddingWorkerProfile(tb testing.TB, descriptor document.EmbeddingDescriptor) processingstore.ProcessingProfileRecord {
 	tb.Helper()
 	makeBinding := func(name string, kind document.EmbeddingInputKind) document.EmbeddingBindingV1 {
 		binding := document.EmbeddingBindingV1{Activation: document.EmbeddingOptional, AuthorizationFingerprint: workerHash("auth"), CompatibilityID: descriptor.CompatibilityID, CredentialBinding: "credential:synthetic", Descriptor: document.ProviderDescriptorV1{ID: descriptor.ID, Fingerprint: descriptor.Fingerprint}, Dimensions: descriptor.Dimension, DisclosureFingerprint: workerHash("disclosure"), DocumentFormatter: descriptor.DocumentFormatter, InputKind: kind, MaxBatchItems: 8, MaxInputBytes: 1 << 20, MaxResponseBytes: 1 << 20, Metric: descriptor.Metric, ModelInput: descriptor.ModelInput, Model: descriptor.Model, Name: name, Normalization: descriptor.Normalization, QueryFormatter: descriptor.QueryFormatter, ScalarEncoding: descriptor.ScalarEncoding, TrustBoundary: string(descriptor.TrustBoundary)}
@@ -1140,7 +1143,7 @@ func embeddingWorkerProfile(tb testing.TB, descriptor document.EmbeddingDescript
 			TrustBoundary: "local_process", UploadOptionsFingerprint: workerHash("upload-options")},
 		EvidenceLexical: document.EvidenceLexicalPolicyV1{MaxDocumentChars: 10000, CompletenessFingerprint: workerHash("complete"), LexicalSegmenterFingerprint: workerHash("lexical"), MaxSegmentRunes: 1000, MaxUnitRunes: 1000, NormalizedEvidenceContract: document.NormalizedEvidenceContractV1, NormalizerFingerprint: workerHash("normalizer"), RenditionContract: document.RenditionContractV1, SanitizerFingerprint: workerHash("sanitizer"), SourceEvidenceContract: document.SourceEvidenceContractV1}, RetentionDisclosure: document.RetentionDisclosurePolicyV1{AttachmentPolicyFingerprint: workerHash("attachment"), ConsentFingerprint: workerHash("consent"), TrustBoundary: string(document.EmbeddingTrustLocalProcess)}, Retrieval: document.RetrievalPolicyV1{LexicalLimit: 10, VectorLimit: 10}, Embeddings: []document.EmbeddingBindingV1{makeBinding("chunk", document.EmbeddingInputRenditionChunk), makeBinding("direct", document.EmbeddingInputOriginalFile)}}
 	canonical, fingerprints := mustCanonicalProfile(tb, profile)
-	return store.ProcessingProfileRecord{Fingerprint: fingerprints.Profile, CanonicalProfile: canonical, EvidenceLexicalFingerprint: fingerprints.EvidenceLexical, RetentionDisclosureFingerprint: fingerprints.RetentionDisclosure, AttachmentPolicyFingerprint: profile.RetentionDisclosure.AttachmentPolicyFingerprint, ConsentFingerprint: profile.RetentionDisclosure.ConsentFingerprint, TrustBoundary: profile.RetentionDisclosure.TrustBoundary}
+	return processingstore.ProcessingProfileRecord{Fingerprint: fingerprints.Profile, CanonicalProfile: canonical, EvidenceLexicalFingerprint: fingerprints.EvidenceLexical, RetentionDisclosureFingerprint: fingerprints.RetentionDisclosure, AttachmentPolicyFingerprint: profile.RetentionDisclosure.AttachmentPolicyFingerprint, ConsentFingerprint: profile.RetentionDisclosure.ConsentFingerprint, TrustBoundary: profile.RetentionDisclosure.TrustBoundary}
 }
 
 func jsonUnmarshalProfile(data []byte, profile *document.ProcessingProfileV1) error {
@@ -1224,18 +1227,18 @@ func (embeddingIntegrationTokenizer) Tokenize(text string, limit int) ([]documen
 	return result, nil
 }
 
-func newRealEmbeddingWorker(tb testing.TB, kind document.EmbeddingInputKind, additionalBindings ...string) (publicationFixture, *embeddingWorkerFixture, *EmbeddingWorker, store.EmbeddingJobRequest) {
+func newRealEmbeddingWorker(tb testing.TB, kind document.EmbeddingInputKind, additionalBindings ...string) (publicationFixture, *embeddingWorkerFixture, *EmbeddingWorker, processingstore.EmbeddingJobRequest) {
 	tb.Helper()
 	return embeddingWorkerWithFixture(tb, newPublicationFixture, kind, additionalBindings...)
 }
 
-func embeddingWorkerWithFixture(tb testing.TB, makeFixture publicationFixtureFactory, kind document.EmbeddingInputKind, additionalBindings ...string) (publicationFixture, *embeddingWorkerFixture, *EmbeddingWorker, store.EmbeddingJobRequest) {
+func embeddingWorkerWithFixture(tb testing.TB, makeFixture publicationFixtureFactory, kind document.EmbeddingInputKind, additionalBindings ...string) (publicationFixture, *embeddingWorkerFixture, *EmbeddingWorker, processingstore.EmbeddingJobRequest) {
 	tb.Helper()
 	fixture, fake, worker, request, _ := embeddingWorkerWithDescriptorFixture(tb, makeFixture, kind, nil, additionalBindings...)
 	return fixture, fake, worker, request
 }
 
-func embeddingWorkerWithDescriptorFixture(tb testing.TB, makeFixture publicationFixtureFactory, kind document.EmbeddingInputKind, descriptor *document.EmbeddingDescriptor, additionalBindings ...string) (publicationFixture, *embeddingWorkerFixture, *EmbeddingWorker, store.EmbeddingJobRequest, EmbeddingWorkerConfig) {
+func embeddingWorkerWithDescriptorFixture(tb testing.TB, makeFixture publicationFixtureFactory, kind document.EmbeddingInputKind, descriptor *document.EmbeddingDescriptor, additionalBindings ...string) (publicationFixture, *embeddingWorkerFixture, *EmbeddingWorker, processingstore.EmbeddingJobRequest, EmbeddingWorkerConfig) {
 	tb.Helper()
 	fixture := makeFixture(tb)
 	fake := newEmbeddingWorkerFixture(tb)
@@ -1269,7 +1272,7 @@ func embeddingWorkerWithDescriptorFixture(tb testing.TB, makeFixture publication
 	fixture.profile.CanonicalProfile, fixture.profile.Fingerprint = canonical, fingerprints.Profile
 	fixture.profile.RenditionRequestFingerprint = fingerprints.RenditionRequest
 	fixture.profile.RetentionDisclosureFingerprint = fingerprints.RetentionDisclosure
-	generation := store.EmbeddingInputGenerationRecord{
+	generation := processingstore.EmbeddingInputGenerationRecord{
 		ID: workerHash("integration-generation"), ProcessingProfileFingerprint: fixture.profile.Fingerprint,
 		EvidenceFingerprint: workerHash("evidence"), TokenizerFingerprint: workerHash("tokenizer"),
 		ChunkPolicyFingerprint: workerHash("chunk"), FormatterFingerprint: workerHash("formatter"),
@@ -1282,7 +1285,7 @@ func embeddingWorkerWithDescriptorFixture(tb testing.TB, makeFixture publication
 			"image/png", processingBlobPhysical(tb, receipt))
 		generation.SourceVersionID = node.CurrentVersionID
 		generation.GenerationChecksum = receipt.Hash
-		generation.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: receipt.Hash}}
+		generation.Inputs = []processingstore.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: receipt.Hash}}
 	} else {
 		staged := fixture.stage(tb, publicationIDs{"b8", "58"}, strings.Repeat("synthetic chunk evidence ", 12), "Example")
 		publisher := mustPublisher(tb, fixture.catalog, fixture.blobs)
@@ -1312,10 +1315,10 @@ func embeddingWorkerWithDescriptorFixture(tb testing.TB, makeFixture publication
 		generation.ChunkPolicyFingerprint, generation.FormatterFingerprint = generated.PolicyFingerprint, workerHash(binding.Chunk.Formatter)
 		generation.EvidenceJSON = evidenceJSON
 		for _, input := range generated.Inputs {
-			generation.Inputs = append(generation.Inputs, store.EmbeddingInputReference{ID: input.Key, RenderedChecksum: input.Checksum})
+			generation.Inputs = append(generation.Inputs, processingstore.EmbeddingInputReference{ID: input.Key, RenderedChecksum: input.Checksum})
 		}
 	}
-	consent := store.ProviderOperationAuthorizationRequest{Principal: "operator:integration", Scope: "embedding:integration",
+	consent := processingstore.ProviderOperationAuthorizationRequest{Principal: "operator:integration", Scope: "embedding:integration",
 		ProfileFingerprint: fixture.profile.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
 		InputClasses: []string{string(kind)}, RetainedArtifactClasses: []string{"embedding_vector_set"},
 	}
@@ -1326,11 +1329,11 @@ func embeddingWorkerWithDescriptorFixture(tb testing.TB, makeFixture publication
 		publisher := mustPublisher(tb, fixture.catalog, fixture.blobs)
 		mustPublishRendition(tb, publisher, staged)
 	}
-	mustConsent(tb, fixture.catalog, store.ProcessingConsentGrantRequest{
+	mustConsent(tb, fixture.catalog, processingstore.ProcessingConsentGrantRequest{
 		Principal: consent.Principal, Scope: consent.Scope, ProfileFingerprint: consent.ProfileFingerprint,
 		DisclosureFingerprint: consent.DisclosureFingerprint, InputClasses: consent.InputClasses, RetainedArtifactClasses: consent.RetainedArtifactClasses,
 	})
-	request := store.EmbeddingJobRequest{
+	request := processingstore.EmbeddingJobRequest{
 		ContentVersionID: generation.SourceVersionID, Profile: fixture.profile, BindingID: binding.Name,
 		Descriptor: fake.descriptor, InputGeneration: generation, Authorization: consent,
 	}
@@ -1378,7 +1381,7 @@ type observedEmbeddingCatalog struct {
 	afterAuthorize func()
 }
 
-func (catalog *observedEmbeddingCatalog) BeginEmbeddingProviderEgress(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, prior *store.ProviderOperationAuthorization, at time.Time) (store.ProviderOperationAuthorization, *store.ProviderEgressFence, error) {
+func (catalog *observedEmbeddingCatalog) BeginEmbeddingProviderEgress(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, prior *processingstore.ProviderOperationAuthorization, at time.Time) (processingstore.ProviderOperationAuthorization, *processingstore.ProviderEgressFence, error) {
 	auth, fence, err := catalog.Store.BeginEmbeddingProviderEgress(ctx, claim, work, prior, at)
 	if err == nil && catalog.afterAuthorize != nil {
 		catalog.afterAuthorize()
@@ -1414,7 +1417,7 @@ func checkEmbeddingWorkerFencesConsentThroughProviderCall(t *testing.T, makeFixt
 		<-authorized
 		revoked := make(chan error, 1)
 		go func() {
-			_, err := fixture.catalog.RevokeConsent(t.Context(), store.ProcessingConsentRevocationRequest{Principal: request.Authorization.Principal, Scope: request.Authorization.Scope})
+			_, err := fixture.catalog.RevokeConsent(t.Context(), processingstore.ProcessingConsentRevocationRequest{Principal: request.Authorization.Principal, Scope: request.Authorization.Scope})
 			revoked <- err
 		}()
 		synctest.Wait()
@@ -1437,7 +1440,7 @@ func TestEmbeddingWorkerRejectsConsentRevokedBeforeProviderCall(t *testing.T) {
 func checkEmbeddingWorkerRejectsConsentRevokedBeforeProviderCall(t *testing.T, makeFixture publicationFixtureFactory) {
 	t.Helper()
 	fixture, fake, worker, request := embeddingWorkerWithFixture(t, makeFixture, document.EmbeddingInputOriginalFile)
-	_, err := fixture.catalog.RevokeConsent(t.Context(), store.ProcessingConsentRevocationRequest{Principal: request.Authorization.Principal, Scope: request.Authorization.Scope})
+	_, err := fixture.catalog.RevokeConsent(t.Context(), processingstore.ProcessingConsentRevocationRequest{Principal: request.Authorization.Principal, Scope: request.Authorization.Scope})
 	require.NoError(t, err)
 	mustScanOnce(t, worker)
 	require.Zero(t, fake.runtime.calls())
@@ -1647,7 +1650,7 @@ func TestEmbeddingWorkerRetriesTimedOutAttemptAndPublishesSibling(t *testing.T) 
 		sibling.InputGeneration.ID = workerHash("sibling-generation")
 		sibling.InputGeneration.SourceVersionID = node.CurrentVersionID
 		sibling.InputGeneration.GenerationChecksum = node.BlobHash
-		sibling.InputGeneration.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: node.BlobHash}}
+		sibling.InputGeneration.Inputs = []processingstore.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: node.BlobHash}}
 		// Give the sibling a later queue timestamp so the original attempt times out.
 		time.Sleep(time.Second)
 		mustEnqueueEmbedding(t, fixture.catalog, sibling)
@@ -1724,7 +1727,7 @@ type afterEmbeddingStageAuthority struct {
 	after func()
 }
 
-func (a afterEmbeddingStageAuthority) StageEmbeddingSetWithLease(ctx context.Context, record store.EmbeddingSetRecord, rootID string, token int64, at time.Time) error {
+func (a afterEmbeddingStageAuthority) StageEmbeddingSetWithLease(ctx context.Context, record processingstore.EmbeddingSetRecord, rootID string, token int64, at time.Time) error {
 	if err := a.embeddingWorkerAuthority.StageEmbeddingSetWithLease(ctx, record, rootID, token, at); err != nil {
 		return err
 	}
@@ -1743,7 +1746,7 @@ func checkEmbeddingWorkerRecoversConsentRevokedBeforePublication(t *testing.T, m
 			fixture, _, worker, request := embeddingWorkerWithFixture(t, makeFixture, document.EmbeddingInputOriginalFile)
 			worker.authority = afterEmbeddingStageAuthority{embeddingWorkerAuthority: worker.authority, after: func() {
 				if revoke {
-					_, err := fixture.catalog.RevokeConsent(t.Context(), store.ProcessingConsentRevocationRequest{Principal: request.Authorization.Principal, Scope: request.Authorization.Scope})
+					_, err := fixture.catalog.RevokeConsent(t.Context(), processingstore.ProcessingConsentRevocationRequest{Principal: request.Authorization.Principal, Scope: request.Authorization.Scope})
 					require.NoError(t, err)
 				}
 			}}
@@ -1771,7 +1774,7 @@ func checkEmbeddingWorkerRecoversConsentRevokedBeforePublication(t *testing.T, m
 			}
 			require.Equal(t, "authorization", code)
 			auth := request.Authorization
-			mustConsent(t, fixture.catalog, store.ProcessingConsentGrantRequest{Principal: auth.Principal, Scope: auth.Scope, ProfileFingerprint: auth.ProfileFingerprint, DisclosureFingerprint: auth.DisclosureFingerprint, InputClasses: auth.InputClasses, RetainedArtifactClasses: auth.RetainedArtifactClasses})
+			mustConsent(t, fixture.catalog, processingstore.ProcessingConsentGrantRequest{Principal: auth.Principal, Scope: auth.Scope, ProfileFingerprint: auth.ProfileFingerprint, DisclosureFingerprint: auth.DisclosureFingerprint, InputClasses: auth.InputClasses, RetainedArtifactClasses: auth.RetainedArtifactClasses})
 			mustEnqueueEmbedding(t, fixture.catalog, request)
 			worker.authority = fixture.catalog
 			n = mustScanOnce(t, worker)
@@ -1800,7 +1803,7 @@ type delayedFailedEmbeddingStore struct {
 	afterFail func()
 }
 
-func (s *delayedFailedEmbeddingStore) FailEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, code store.EmbeddingFailureCode, receipt EmbeddingAttemptReceipt, at time.Time) error {
+func (s *delayedFailedEmbeddingStore) FailEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, code processingstore.EmbeddingFailureCode, receipt EmbeddingAttemptReceipt, at time.Time) error {
 	err := s.Store.FailEmbeddingWork(ctx, claim, work, code, receipt, at)
 	s.afterFail()
 	return err
@@ -1823,7 +1826,7 @@ func TestEmbeddingWorkerHeldFailureDoesNotFenceRun(t *testing.T) {
 		require.NoError(t, err)
 		status := mustEmbeddingJob(t, fixture.catalog, job.ID)
 		require.Equal(t, "failed", status.State)
-		require.Equal(t, store.EmbeddingFailureAuthorization, status.FailureCode)
+		require.Equal(t, processingstore.EmbeddingFailureAuthorization, status.FailureCode)
 	})
 }
 
@@ -1860,7 +1863,7 @@ func (s *unavailableEmbeddingStore) ReleaseEmbeddingWork(ctx context.Context, cl
 }
 
 func (s *unavailableEmbeddingStore) PublishEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork,
-	head store.EmbeddingHeadRecord, prior store.ProviderOperationAuthorization, receipt EmbeddingAttemptReceipt, at time.Time) error {
+	head processingstore.EmbeddingHeadRecord, prior processingstore.ProviderOperationAuthorization, receipt EmbeddingAttemptReceipt, at time.Time) error {
 	if s.publishFailures > 0 {
 		s.publishFailures--
 		return errors.New("synthetic storage outage")
@@ -2021,14 +2024,14 @@ func TestEmbeddingWorkerRecoversStorageRetries(t *testing.T) {
 
 // enqueueTwoImageJobs queues request and a second image so one can index
 // while the other is held back.
-func enqueueTwoImageJobs(t *testing.T, fixture publicationFixture, request store.EmbeddingJobRequest) (store.EmbeddingJob, store.EmbeddingJob) {
+func enqueueTwoImageJobs(t *testing.T, fixture publicationFixture, request processingstore.EmbeddingJobRequest) (processingstore.EmbeddingJob, processingstore.EmbeddingJob) {
 	t.Helper()
 	first := mustEnqueueEmbedding(t, fixture.catalog, request)
 	node := storeFile(t, fixture.catalog, fixture.blobs, "second.png", mediatest.PNG(2, 2, color.White), "image/png")
 	request.ContentVersionID = node.CurrentVersionID
 	request.InputGeneration.ID = workerHash("second-generation")
 	request.InputGeneration.SourceVersionID = node.CurrentVersionID
-	request.InputGeneration.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: node.BlobHash}}
+	request.InputGeneration.Inputs = []processingstore.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: node.BlobHash}}
 	second := mustEnqueueEmbedding(t, fixture.catalog, request)
 	return first, second
 }
@@ -2092,7 +2095,7 @@ func TestEmbeddingWorkerRecoversProviderAuthorization(t *testing.T) {
 	checkEmbeddingWorkerRecoversProviderAuthorization(t, newPublicationFixture)
 }
 
-func enqueueEmbeddingSiblings(t *testing.T, fixture publicationFixture, request store.EmbeddingJobRequest) {
+func enqueueEmbeddingSiblings(t *testing.T, fixture publicationFixture, request processingstore.EmbeddingJobRequest) {
 	t.Helper()
 	for i := range 2 {
 		data := mediatest.PNG(3+i, 3+i, color.Black)
@@ -2103,7 +2106,7 @@ func enqueueEmbeddingSiblings(t *testing.T, fixture publicationFixture, request 
 		sibling.InputGeneration.ID = workerHash(fmt.Sprintf("sibling-generation-%d", i))
 		sibling.InputGeneration.SourceVersionID = node.CurrentVersionID
 		sibling.InputGeneration.GenerationChecksum = receipt.Hash
-		sibling.InputGeneration.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: receipt.Hash}}
+		sibling.InputGeneration.Inputs = []processingstore.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: receipt.Hash}}
 		mustEnqueueEmbedding(t, fixture.catalog, sibling)
 	}
 }
@@ -2315,7 +2318,7 @@ func TestEmbeddingWorkerRetainsAuthorizedInputsWhenProviderMutatesBatch(t *testi
 	}
 	mustScanOnce(t, fixture.worker(t))
 	assert.Empty(t, fixture.catalog.heads)
-	assert.Equal(t, store.EmbeddingFailureInvalidResponse, fixture.catalog.failures[headKey(work)])
+	assert.Equal(t, processingstore.EmbeddingFailureInvalidResponse, fixture.catalog.failures[headKey(work)])
 }
 
 func TestEmbeddingWorkerSealsUploadsAndClosesOriginalAfterProviderReplacesInput(t *testing.T) {
@@ -2340,7 +2343,7 @@ func TestEmbeddingWorkerSealsUploadsAndClosesOriginalAfterProviderReplacesInput(
 			assert.True(t, original.closed)
 			if corruptSource {
 				assert.Empty(t, fixture.catalog.heads)
-				assert.Equal(t, store.EmbeddingFailureInvalidResponse, fixture.catalog.failures[headKey(work)])
+				assert.Equal(t, processingstore.EmbeddingFailureInvalidResponse, fixture.catalog.failures[headKey(work)])
 			} else {
 				assert.Contains(t, fixture.catalog.heads, headKey(work))
 			}
@@ -2365,7 +2368,7 @@ func TestEmbeddingWorkerRejectsOversizedInputBeforeProvider(t *testing.T) {
 	fixture.catalog.enqueue(work)
 	mustScanOnce(t, fixture.worker(t))
 	require.Zero(t, fixture.runtime.calls())
-	require.Equal(t, store.EmbeddingFailureInputRejected, fixture.catalog.failures[headKey(work)])
+	require.Equal(t, processingstore.EmbeddingFailureInputRejected, fixture.catalog.failures[headKey(work)])
 }
 
 func TestEmbeddingWorkerPreservesPreparationFailureKinds(t *testing.T) {
@@ -2373,13 +2376,13 @@ func TestEmbeddingWorkerPreservesPreparationFailureKinds(t *testing.T) {
 	for _, test := range []struct {
 		name        string
 		preparation error
-		failure     store.EmbeddingFailureCode
+		failure     processingstore.EmbeddingFailureCode
 		persistence bool
 	}{
-		{name: "consent", preparation: store.ErrProcessingConsentRevoked, failure: store.EmbeddingFailureAuthorization},
+		{name: "consent", preparation: processingstore.ErrProcessingConsentRevoked, failure: processingstore.EmbeddingFailureAuthorization},
 		{name: "storage", preparation: errors.New("synthetic blob read failure"), persistence: true},
-		{name: "runtime", preparation: ErrEmbeddingRuntimeUnavailable, failure: store.EmbeddingFailureProviderUnavailable},
-		{name: "fenced", preparation: store.ErrEmbeddingJobFenced},
+		{name: "runtime", preparation: ErrEmbeddingRuntimeUnavailable, failure: processingstore.EmbeddingFailureProviderUnavailable},
+		{name: "fenced", preparation: processingstore.ErrEmbeddingJobFenced},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newEmbeddingWorkerFixture(t)
@@ -2433,7 +2436,7 @@ func TestEmbeddingWorkerClassifiesOriginalMetadataAndBlobErrors(t *testing.T) {
 				require.Equal(t, 1, blobs.opens)
 			} else {
 				require.NoError(t, err)
-				require.Equal(t, store.EmbeddingFailureInputRejected, fixture.catalog.failures[headKey(work)])
+				require.Equal(t, processingstore.EmbeddingFailureInputRejected, fixture.catalog.failures[headKey(work)])
 				require.Zero(t, blobs.opens)
 			}
 			require.Zero(t, fixture.runtime.calls())
@@ -2590,7 +2593,7 @@ func newPhotoSearchFixture(t *testing.T, wrapProvider ...func(*embeddingWorkerPr
 	require.Equal(t, 1, processed)
 	spaces, err := f.catalog.ListVectorIndexSpaces(t.Context())
 	require.NoError(t, err)
-	indexer := mustIndexWorker(t, IndexWorkerConfig{Catalog: f.catalog, Owner: "synthetic-image-index", Mutate: newTestOperationGate().MutateContext, BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond, ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+	indexer := mustIndexWorker(t, IndexWorkerConfig{Catalog: f.catalog, Owner: "synthetic-image-index", Mutate: newTestOperationGate().MutateContext, BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond, ReadVectorSet: func(ctx context.Context, member processingstore.VectorIndexMember) ([]byte, error) {
 		return readExactEmbeddingBlob(ctx, f.blobs, member.PayloadBlobHash, member.PayloadSize)
 	}})
 	mustRebuild(t, indexer, spaces[0])
@@ -2614,7 +2617,7 @@ func (x photoSearchFixture) alternate(t *testing.T, consent, indexed bool) (*Ser
 	}
 	if indexed {
 		alternateProfile := two.profiles["a-images"]
-		rows, err := f.catalog.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: query.Query{V: 1, Mode: "lexical", Syntax: "advanced", Filters: query.Filters{AssetIDs: []string{f.asset.ID}}, Sort: query.Sort{Field: "name", Direction: "asc"}}, PageSize: 1}, nil)
+		rows, err := f.catalog.ListPhotoAssets(t.Context(), photostore.PhotoBrowseRequest{Query: query.Query{V: 1, Mode: "lexical", Syntax: "advanced", Filters: query.Filters{AssetIDs: []string{f.asset.ID}}, Sort: query.Sort{Field: "name", Direction: "asc"}}, PageSize: 1}, nil)
 		require.NoError(t, err)
 		version := mustVersion(t, f.catalog, rows.Items[0].ContentVersionID)
 		_, err = two.runEmbeddings(t.Context(), version, alternateProfile, two.principal, two.scope, "", nil, processingRunOptions{})
@@ -2638,7 +2641,7 @@ func TestSearchPhotosMeaningOmitsPhotosBelowSimilarityFloor(t *testing.T) {
 		result.Vectors[0].Values = []float32{2, -1}
 		return result
 	}
-	request := store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "a dog", Sort: query.Sort{Field: "relevance", Direction: "desc"}}}
+	request := photostore.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "a dog", Sort: query.Sort{Field: "relevance", Direction: "desc"}}}
 	ranked := mustSearchPhotos(t, x.service, request)
 	require.Equal(t, "semantic", ranked.ActualMode)
 	require.Empty(t, ranked.FallbackReason)
@@ -2656,7 +2659,7 @@ func TestSearchPhotosRanksAndFiltersSupportedQueries(t *testing.T) {
 	t.Parallel()
 	x := newPhotoSearchFixture(t)
 	f, service := x.f, x.service
-	filtered := mustSearchPhotos(t, service, store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "sunset", Filters: query.Filters{AssetIDs: []string{"00000000-0000-4000-8000-000000000001"}}, Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
+	filtered := mustSearchPhotos(t, service, photostore.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "sunset", Filters: query.Filters{AssetIDs: []string{"00000000-0000-4000-8000-000000000001"}}, Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
 	require.Equal(t, "semantic", filtered.ActualMode)
 	require.Empty(t, filtered.Members)
 	// Use one indexed fixture for syntax and lexical-before-semantic ordering.
@@ -2684,7 +2687,7 @@ func TestSearchPhotosRanksAndFiltersSupportedQueries(t *testing.T) {
 		{"advanced", `"sunset beach"`, names[2:3]},
 	} {
 		t.Run(tc.syntax+" "+tc.text, func(t *testing.T) {
-			ranked := mustSearchPhotos(t, service, store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: tc.syntax, Mode: "hybrid", Text: tc.text, Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
+			ranked := mustSearchPhotos(t, service, photostore.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: tc.syntax, Mode: "hybrid", Text: tc.text, Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
 			require.Equal(t, "hybrid", ranked.ActualMode)
 			require.Empty(t, ranked.FallbackReason)
 			require.Len(t, ranked.Members, 4)
@@ -2698,7 +2701,7 @@ func TestSearchPhotosRanksAndFiltersSupportedQueries(t *testing.T) {
 	}
 	t.Run("partial semantic index", func(t *testing.T) {
 		mustFile(t, f.catalog, f.catalog.RootID(), "unindexed.jpg", workerHash("unindexed"), 20, "image/jpeg")
-		ranked := mustSearchPhotos(t, service, store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "sunset", Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
+		ranked := mustSearchPhotos(t, service, photostore.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "sunset", Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
 		require.Equal(t, "semantic", ranked.ActualMode)
 		require.Empty(t, ranked.FallbackReason)
 		require.True(t, ranked.CoverageIncomplete)
@@ -2707,7 +2710,7 @@ func TestSearchPhotosRanksAndFiltersSupportedQueries(t *testing.T) {
 	t.Run("unindexed scope", func(t *testing.T) {
 		node := mustFile(t, f.catalog, f.catalog.RootID(), "unindexed-scope.jpg", f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))
 		asset := mustAssetOf(t, f.catalog, node.ID)
-		result := mustSearchPhotos(t, service, store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "harbor", Filters: query.Filters{AssetIDs: []string{asset.ID}}, Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
+		result := mustSearchPhotos(t, service, photostore.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "harbor", Filters: query.Filters{AssetIDs: []string{asset.ID}}, Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
 		require.Equal(t, "semantic", result.ActualMode)
 		require.Empty(t, result.FallbackReason)
 		require.True(t, result.CoverageIncomplete)
@@ -2716,8 +2719,8 @@ func TestSearchPhotosRanksAndFiltersSupportedQueries(t *testing.T) {
 
 func TestSearchPhotosFallsBackToLexical(t *testing.T) {
 	t.Parallel()
-	semantic := func() store.PhotoBrowseRequest {
-		return store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "sunset", Sort: query.Sort{Field: "relevance", Direction: "desc"}}}
+	semantic := func() photostore.PhotoBrowseRequest {
+		return photostore.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "sunset", Sort: query.Sort{Field: "relevance", Direction: "desc"}}}
 	}
 	for _, mode := range []string{"semantic", "hybrid"} {
 		t.Run(mode+" provider deadline", func(t *testing.T) {
@@ -2808,7 +2811,7 @@ func TestSearchPhotosUsesLaterAvailableProfile(t *testing.T) {
 				unavailable.failures[x.binding.Name] = []error{tc.failure}
 				provider.runtime = unavailable
 			}
-			ranked := mustSearchPhotos(t, two, store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: tc.mode, Text: "sunset", Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
+			ranked := mustSearchPhotos(t, two, photostore.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: tc.mode, Text: "sunset", Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
 			require.Equal(t, tc.mode, ranked.ActualMode)
 			require.Len(t, ranked.Members, 1)
 			require.Equal(t, x.f.asset.ID, ranked.Members[0].AssetID)
@@ -2829,7 +2832,7 @@ func TestEmbeddingWorkerCompletesUnalignedDiscoveryStreams(t *testing.T) {
 			now := time.Now().UTC()
 			worker.clock = func() time.Time { return now }
 			calls := 0
-			f.catalog.reconcilePage = func(request store.EmbeddingReconcileRequest) (store.EmbeddingReconcileResult, error) {
+			f.catalog.reconcilePage = func(request processingstore.EmbeddingReconcileRequest) (processingstore.EmbeddingReconcileResult, error) {
 				calls++
 				if !request.SkipImages {
 					// Real reconciliation pages images only with profiles and a preparer.
@@ -2840,27 +2843,27 @@ func TestEmbeddingWorkerCompletesUnalignedDiscoveryStreams(t *testing.T) {
 				case 1:
 					require.False(t, request.SkipGenerations)
 					require.False(t, request.SkipImages)
-					return store.EmbeddingReconcileResult{Next: "text-page-1", ImageNext: store.ImageReconcilePosition{ProfileFingerprint: "images", ContentVersionID: "image-page-1"}}, nil
+					return processingstore.EmbeddingReconcileResult{Next: "text-page-1", ImageNext: processingstore.ImageReconcilePosition{ProfileFingerprint: "images", ContentVersionID: "image-page-1"}}, nil
 				case 2:
 					require.Equal(t, "text-page-1", request.After)
 					require.Equal(t, "image-page-1", request.ImageAfter.ContentVersionID)
 					if textFirst {
-						return store.EmbeddingReconcileResult{ImageNext: store.ImageReconcilePosition{ProfileFingerprint: "images", ContentVersionID: "image-page-2"}}, nil
+						return processingstore.EmbeddingReconcileResult{ImageNext: processingstore.ImageReconcilePosition{ProfileFingerprint: "images", ContentVersionID: "image-page-2"}}, nil
 					}
-					return store.EmbeddingReconcileResult{Next: "text-page-2"}, nil
+					return processingstore.EmbeddingReconcileResult{Next: "text-page-2"}, nil
 				case 3:
 					require.Equal(t, textFirst, request.SkipGenerations)
 					require.Equal(t, !textFirst, request.SkipImages)
-					return store.EmbeddingReconcileResult{}, nil
+					return processingstore.EmbeddingReconcileResult{}, nil
 				case 4:
 					require.False(t, request.SkipGenerations)
 					require.False(t, request.SkipImages)
 					require.Empty(t, request.After)
 					require.Empty(t, request.ImageAfter)
-					return store.EmbeddingReconcileResult{}, nil
+					return processingstore.EmbeddingReconcileResult{}, nil
 				default:
 					t.Fatal("unexpected discovery page")
-					return store.EmbeddingReconcileResult{}, nil
+					return processingstore.EmbeddingReconcileResult{}, nil
 				}
 			}
 			for range 3 {
@@ -2882,17 +2885,17 @@ type rejectedPreviewFixture struct {
 	worker  *EmbeddingWorker
 	now     time.Time
 	calls   int
-	publish func(name string) store.PhotoAsset
+	publish func(name string) photostore.PhotoAsset
 }
 
 // publishRejectedPreview returns a publisher that adds a photo whose ready
 // preview names a hash-valid blob that is not a JPEG.
-func publishRejectedPreview(t *testing.T, f *photoDescriptionFixture) func(name string) store.Node {
+func publishRejectedPreview(t *testing.T, f *photoDescriptionFixture) func(name string) corestore.Node {
 	t.Helper()
 	rejected := mustWriteBlob(t, f.blobs, bytes.NewReader([]byte("hash-valid bytes that are not JPEG")))
 	canonical, _, err := document.MarshalVisualPreviewV1(document.VisualPreviewV1{ContractVersion: document.VisualPreviewContractV1, SourceSHA256: f.written.Hash, Recipe: f.recipe, State: document.VisualPreviewReady, Output: &document.VisualPreviewOutputV1{BlobSHA256: rejected.Hash, Size: rejected.Size, MediaType: "image/jpeg", Width: 24, Height: 24}})
 	require.NoError(t, err)
-	return func(name string) store.Node {
+	return func(name string) corestore.Node {
 		node := mustFile(t, f.catalog, f.catalog.RootID(), name, f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))
 		_, err = f.catalog.PublishVisualPreviewGeneration(t.Context(), node.CurrentVersionID, canonical, new(processingBlobPhysical(t, rejected)))
 		require.NoError(t, err)
@@ -2909,21 +2912,21 @@ func newRejectedPreviewFixture(t *testing.T) *rejectedPreviewFixture {
 	x := newImageEmbeddingService(t, f)
 	fake, descriptor, binding, service := x.fake, x.descriptor, x.binding, x.service
 	configured := service.profiles["images"]
-	mustConsent(t, f.catalog, store.ProcessingConsentGrantRequest{Principal: service.principal, Scope: service.scope, ProfileFingerprint: configured.record.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"image"}, RetainedArtifactClasses: []string{"embedding_vector_set"}})
+	mustConsent(t, f.catalog, processingstore.ProcessingConsentGrantRequest{Principal: service.principal, Scope: service.scope, ProfileFingerprint: configured.record.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"image"}, RetainedArtifactClasses: []string{"embedding_vector_set"}})
 
 	fake.runtimeRegistry = service.embeddings
 	fake.descriptor = descriptor
 	fake.catalog.writeRevision = f.catalog.WriteRevision
 	fixture := &rejectedPreviewFixture{f: f, fake: fake, now: time.Now().UTC()}
-	fake.catalog.reconcilePage = func(request store.EmbeddingReconcileRequest) (store.EmbeddingReconcileResult, error) {
+	fake.catalog.reconcilePage = func(request processingstore.EmbeddingReconcileRequest) (processingstore.EmbeddingReconcileResult, error) {
 		prepare := request.PrepareImageGeneration
-		request.PrepareImageGeneration = func(ctx context.Context, profile store.ProcessingProfileRecord, binding document.EmbeddingBindingV1, version string) (store.EmbeddingInputGenerationRecord, document.EmbeddingDescriptor, error) {
+		request.PrepareImageGeneration = func(ctx context.Context, profile processingstore.ProcessingProfileRecord, binding document.EmbeddingBindingV1, version string) (processingstore.EmbeddingInputGenerationRecord, document.EmbeddingDescriptor, error) {
 			fixture.calls++
 			return prepare(ctx, profile, binding, version)
 		}
 		return f.catalog.ReconcileEmbeddingJobs(t.Context(), request)
 	}
-	fixture.publish = func(name string) store.PhotoAsset {
+	fixture.publish = func(name string) photostore.PhotoAsset {
 		asset := mustAssetOf(t, f.catalog, publishRejected(name).ID)
 		return asset
 	}

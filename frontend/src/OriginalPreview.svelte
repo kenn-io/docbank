@@ -133,11 +133,11 @@
   {#if loading}
     <div class="preview-loading" role="status">
       <Spinner size={14} />
-      <span
-        >Verifying {formatBytes(progress?.received ?? 0)} / {formatBytes(
+      <span>
+        Verifying {formatBytes(progress?.received ?? 0)} / {formatBytes(
           progress?.total ?? shownSize,
-        )}</span
-      >
+        )}
+      </span>
     </div>
   {:else if preview?.kind === "text"}
     {#if isMarkdown({ name: shownName, mimeType: entry ? preview.mediaType : source.mimeType })}
@@ -166,9 +166,9 @@
     <p class="preview-unavailable" role="status">{error}</p>
   {/if}
   {#if preview && preview.kind !== "pdf"}<div class="verified">
-      <AppTooltip text="Matches the stored SHA-256" focusable align="end"
-        ><ShieldCheckIcon size={14} aria-label="Verified" /></AppTooltip
-      >
+      <AppTooltip text="Matches the stored SHA-256" focusable align="end">
+        <ShieldCheckIcon size={14} aria-label="Verified" />
+      </AppTooltip>
     </div>{/if}
 </div>
 

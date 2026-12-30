@@ -113,7 +113,11 @@ func RenderPDFPage(ctx context.Context, data []byte, index int, maxPages int64, 
 		if err != nil {
 			return fmt.Errorf("read PDF page dimensions: %w", err)
 		}
-		scale := float64(maxEdge) / math.Max(size.Width, size.Height)
+		// Keep the usual 1600-pixel render. Where the reader allows it,
+		// enlarge longer pages to 120 dpi without exceeding its pixel budget.
+		longSide := math.Max(size.Width, size.Height)
+		edge := min(float64(maxEdge), max(1600, longSide*120/72))
+		scale := edge / longSide
 		w, h := max(1, int(math.Round(size.Width*scale))), max(1, int(math.Round(size.Height*scale)))
 		rendered, err := instance.RenderPageInPixels(&requests.RenderPageInPixels{Page: page, Width: w, Height: h, RenderForm: true})
 		if err != nil {

@@ -16,8 +16,10 @@ import (
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/filepublish"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -48,7 +50,7 @@ func (f mutationFunc) MutateContext(ctx context.Context, fn func() error) error 
 func workerFixture(t *testing.T, gate processing.RenditionMutationGate) (*processing.ExportWorker, *store.Store, bundle.Job, *contentionDriver, string) {
 	t.Helper()
 	root := t.TempDir()
-	driver := &contentionDriver{Driver: store.DefaultSQLiteDriver()}
+	driver := &contentionDriver{Driver: corestore.DefaultSQLiteDriver()}
 	path := filepath.Join(root, "vault.db")
 	catalog, err := store.Open(t.Context(), path, driver)
 	require.NoError(t, err)
@@ -72,7 +74,7 @@ func workerFixtureWithStore(t *testing.T, gate processing.RenditionMutationGate,
 	return worker, job
 }
 
-func queueExportJob(t *testing.T, catalog *store.Store, owner string, node store.Node) bundle.Job {
+func queueExportJob(t *testing.T, catalog *store.Store, owner string, node corestore.Node) bundle.Job {
 	t.Helper()
 	source, err := catalog.CreateExportSource(t.Context(), owner, bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: []bundle.Member{{NodeID: node.ID, VersionID: node.CurrentVersionID, SHA256: node.BlobHash, Size: node.Size}}}, nil)
 	require.NoError(t, err)
@@ -291,7 +293,7 @@ func TestWorkerDoesNotFenceClaimOnTemporaryReadContention(t *testing.T) {
 		tx, err := locker.BeginTx(ctx, nil)
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback() }()
-		err = catalog.CheckExportClaim(ctx, store.ExportClaim{})
+		err = catalog.CheckExportClaim(ctx, productionstore.ExportClaim{})
 		require.True(t, catalog.RenditionJobErrorRetryable(err), "expected read contention, got %v", err)
 		// Let several claim polls meet the read lock.
 		time.Sleep(time.Second)

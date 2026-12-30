@@ -18,10 +18,11 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/mailbox"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
-func idleMailboxFixture(t *testing.T) (*store.Store, *mailbox.Service, store.MailboxContainerRequest, store.MailboxJobRequest) {
+func idleMailboxFixture(t *testing.T) (*store.Store, *mailbox.Service, productionstore.MailboxContainerRequest, productionstore.MailboxJobRequest) {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
@@ -34,13 +35,13 @@ func idleMailboxFixture(t *testing.T) (*store.Store, *mailbox.Service, store.Mai
 	service := &mailbox.Service{Store: catalog, Blobs: blobs, Spool: root}
 	raw := []byte("From sender@example.org Sat Jan  1 00:00:00 2022\nSubject: First\n\nBody\n")
 	hash := sha256.Sum256(raw)
-	container := store.MailboxContainerRequest{ID: "source", Owner: "owner", SHA256: hex.EncodeToString(hash[:]), Size: int64(len(raw)), Format: "mbox"}
+	container := productionstore.MailboxContainerRequest{ID: "source", Owner: "owner", SHA256: hex.EncodeToString(hash[:]), Size: int64(len(raw)), Format: "mbox"}
 	_, err = catalog.BeginMailboxContainer(t.Context(), container)
 	require.NoError(t, err)
 	require.NoError(t, service.UploadChunk(t.Context(), container.Owner, container.ID, 0, container.SHA256, container.Size, bytes.NewReader(raw)))
 	_, err = service.Seal(t.Context(), container.Owner, container.ID)
 	require.NoError(t, err)
-	request := store.MailboxJobRequest{ID: "job", ContainerID: container.ID, ContainerSHA256: container.SHA256, Settings: store.MailboxSettings{DestinationID: catalog.RootID()}}
+	request := productionstore.MailboxJobRequest{ID: "job", ContainerID: container.ID, ContainerSHA256: container.SHA256, Settings: productionstore.MailboxSettings{DestinationID: catalog.RootID()}}
 	return catalog, service, container, request
 }
 

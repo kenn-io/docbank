@@ -3,7 +3,8 @@ package retrieval
 import (
 	"context"
 
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
 
@@ -21,17 +22,17 @@ type SemanticIndex interface {
 	SearchSimilarRows(ctx context.Context, sources, candidates []vectorindex.RowIdentity) ([]vectorindex.Neighbor, error)
 }
 
-var _ SemanticIndex = (*store.VectorIndexView)(nil)
+var _ SemanticIndex = (*processingstore.VectorIndexView)(nil)
 
 // LeasedIndexBackend is implemented by a backend whose authorities do not
 // carry a store view, such as one serving an in-memory corpus. It returns the
 // generation the authority leased, or nil when there is none.
 type LeasedIndexBackend interface {
-	LeasedSemanticIndex(authority store.SemanticSearchAuthority) SemanticIndex
+	LeasedSemanticIndex(authority querystore.SemanticSearchAuthority) SemanticIndex
 }
 
 // leasedSemanticIndex returns the generation an authority leased.
-func leasedSemanticIndex(backend any, authority store.SemanticSearchAuthority) SemanticIndex {
+func leasedSemanticIndex(backend any, authority querystore.SemanticSearchAuthority) SemanticIndex {
 	if source, ok := backend.(LeasedIndexBackend); ok {
 		return source.LeasedSemanticIndex(authority)
 	}

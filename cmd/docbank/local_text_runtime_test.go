@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/daemonserver"
 	"go.kenn.io/docbank/internal/daemonservertest"
@@ -155,7 +156,7 @@ func TestLocalTextBackfillHoldsDaemonUntilDrained(t *testing.T) {
 				require.NoError(t, err)
 				encoding, err := written.EncodingName()
 				require.NoError(t, err)
-				node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "document.txt", written.Hash, written.Size, "text/plain", store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
+				node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "document.txt", written.Hash, written.Size, "text/plain", corestore.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
 				require.NoError(t, err)
 				selector := processing.Selector{Profile: config.LocalTextProfile, NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
 				plan, err := service.Plan(t.Context(), selector)
@@ -172,7 +173,7 @@ func TestLocalTextBackfillHoldsDaemonUntilDrained(t *testing.T) {
 						time.Sleep(time.Second)
 						logger := slog.New(slog.DiscardHandler)
 						require.True(t, daemonserver.LocalTextIdle(t.Context(), tracker, time.Second, setup.Pending, logger), "the initial scan has no pending work")
-						imported, err := catalog.CreateFile(t.Context(), catalog.RootID(), "between-scans.txt", written.Hash, written.Size, "text/plain", store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
+						imported, err := catalog.CreateFile(t.Context(), catalog.RootID(), "between-scans.txt", written.Hash, written.Size, "text/plain", corestore.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
 						require.NoError(t, err)
 						require.False(t, daemonserver.LocalTextIdle(t.Context(), tracker, time.Second, setup.Pending, logger), "an import after the empty scan prevents idle shutdown")
 						require.Zero(t, tracker.IdleFor(), "pending work resets the idle window")

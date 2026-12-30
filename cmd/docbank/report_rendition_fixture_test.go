@@ -11,8 +11,10 @@ import (
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -61,15 +63,15 @@ func newReportRenditionFixture(t *testing.T) reportRenditionFixture {
 
 func (f reportRenditionFixture) publish(
 	t *testing.T, catalog *store.Store, blobs *blob.Store,
-	node store.Node, source document.SourceEvidenceV1,
-) store.RenditionAttachmentRecord {
+	node corestore.Node, source document.SourceEvidenceV1,
+) processingstore.RenditionAttachmentRecord {
 	t.Helper()
 	resolved, err := f.config.ProcessingProfile(f.name)
 	require.NoError(t, err)
 	canonical, fingerprints, err := document.CanonicalProfile(resolved.Document)
 	require.NoError(t, err)
 	require.Equal(t, f.profile, fingerprints.Profile)
-	profile := store.ProcessingProfileRecord{
+	profile := processingstore.ProcessingProfileRecord{
 		Fingerprint: f.profile, CanonicalProfile: jsontext.Value(canonical),
 		RenditionRequestFingerprint:    fingerprints.RenditionRequest,
 		EvidenceLexicalFingerprint:     fingerprints.EvidenceLexical,
@@ -93,7 +95,7 @@ func (f reportRenditionFixture) publish(
 	policy := jsontext.Value(`{"roles":[` +
 		`{"max_count":1,"min_count":1,"role":"normalized_evidence"},` +
 		`{"max_count":1,"min_count":1,"role":"sanitized_markdown"}],"version":1}`)
-	build := store.RenditionBuildRecord{
+	build := processingstore.RenditionBuildRecord{
 		ID: buildID, VaultID: catalog.VaultID(),
 		SourceSHA256: node.BlobHash, RenditionRequestFingerprint: fingerprints.RenditionRequest,
 		EvidenceLexicalFingerprint: fingerprints.EvidenceLexical,
@@ -103,25 +105,25 @@ func (f reportRenditionFixture) publish(
 		EvidenceChecksum: evidenceHash, RenditionChecksum: rendition.Checksum,
 		MarkdownChecksum: rendition.MarkdownChecksum, Completeness: document.EvidenceComplete,
 		CompletedAt: "2026-09-11T12:00:00.000000000Z", DeclaredArtifactCount: 2,
-		Artifacts: []store.RenditionArtifactRecord{
+		Artifacts: []processingstore.RenditionArtifactRecord{
 			{ID: evidenceHash, Role: "normalized_evidence", BlobHash: evidenceHash,
-				Size: int64(len(evidence)), Checksum: evidenceHash, State: store.RenditionArtifactVerified},
+				Size: int64(len(evidence)), Checksum: evidenceHash, State: processingstore.RenditionArtifactVerified},
 			{ID: rendition.MarkdownChecksum, Role: "sanitized_markdown",
 				BlobHash: rendition.MarkdownChecksum, Size: int64(len(rendition.Markdown)),
-				Checksum: rendition.MarkdownChecksum, State: store.RenditionArtifactVerified},
+				Checksum: rendition.MarkdownChecksum, State: processingstore.RenditionArtifactVerified},
 		},
 	}
 	for _, unit := range rendition.Units {
-		build.Units = append(build.Units, store.RenditionUnitRecord{ID: unit.ID,
+		build.Units = append(build.Units, processingstore.RenditionUnitRecord{ID: unit.ID,
 			EvidenceUnitID: unit.EvidenceUnitID, Order: unit.Order, Checksum: unit.Checksum,
 			HeadingPath: unit.HeadingPath, Locator: unit.Locator})
 	}
 	for _, segment := range rendition.LexicalSegments {
-		build.LexicalSegments = append(build.LexicalSegments, store.RenditionLexicalSegmentRecord{
+		build.LexicalSegments = append(build.LexicalSegments, processingstore.RenditionLexicalSegmentRecord{
 			ID: segment.ID, UnitID: segment.UnitID, Order: segment.Order, CharStart: segment.CharStart,
 			CharEnd: segment.CharEnd, Checksum: segment.Checksum, Text: segment.Text})
 	}
-	attachment := store.RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: modelruntimetest.SHA256Hex("attachment:" + publicationID), VaultID: catalog.VaultID(),
 		ContentVersionID: node.CurrentVersionID, BuildID: build.ID, Profile: profile,
 		AttachedAt: "2026-09-11T12:01:00.000000000Z",
@@ -130,7 +132,7 @@ func (f reportRenditionFixture) publish(
 	require.NoError(t, err)
 	_, err = publisher.PublishRendition(t.Context(), processing.StagedRendition{
 		Rendition: rendition, RenditionPolicy: renditionPolicy, Build: build, Attachment: attachment,
-		Head: store.RenditionHeadRecord{ContentVersionID: node.CurrentVersionID,
+		Head: corestore.RenditionHeadRecord{ContentVersionID: node.CurrentVersionID,
 			ProcessingProfileFingerprint: f.profile, AttachmentID: attachment.ID,
 			PublishedAt: "2026-09-11T12:02:00.000000000Z"},
 		Artifacts: []processing.StagedArtifact{

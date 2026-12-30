@@ -10,15 +10,15 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
-func checkoutSelection(cmd *cobra.Command) (store.PhotoCheckoutSelection, error) {
+func checkoutSelection(cmd *cobra.Command) (photostore.PhotoCheckoutSelection, error) {
 	assets, _ := cmd.Flags().GetStringSlice("asset")
 	albums, _ := cmd.Flags().GetStringSlice("album")
 	all, _ := cmd.Flags().GetBool("all")
 	years, _ := cmd.Flags().GetString("years")
-	selection := store.PhotoCheckoutSelection{AssetIDs: assets, AlbumIDs: albums, All: all}
+	selection := photostore.PhotoCheckoutSelection{AssetIDs: assets, AlbumIDs: albums, All: all}
 	if years != "" {
 		from, to, found := strings.Cut(years, ":")
 		if !found {
@@ -32,9 +32,9 @@ func checkoutSelection(cmd *cobra.Command) (store.PhotoCheckoutSelection, error)
 		if err != nil {
 			return selection, errors.New("years must be YYYY or YYYY:YYYY")
 		}
-		selection.Years = &store.PhotoCheckoutYears{From: start, To: end}
+		selection.Years = &photostore.PhotoCheckoutYears{From: start, To: end}
 	}
-	return selection, store.ValidatePhotoCheckoutSelection(selection)
+	return selection, photostore.ValidatePhotoCheckoutSelection(selection)
 }
 
 func newPhotoCheckoutCmd() *cobra.Command {

@@ -18,6 +18,10 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/embedding"
 	embeddingeval "go.kenn.io/docbank/document/embedding/eval"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
@@ -233,11 +237,11 @@ func newComparisonFixture(t *testing.T, corpus embeddingeval.Corpus) *comparison
 		blobHash := hex.EncodeToString(hash[:])
 		name := fmt.Sprintf("synthetic-document-%03d.txt", index)
 		node, err := vault.CreateFile(t.Context(), vault.RootID(), name, blobHash,
-			int64(len(bytes)), "text/plain", store.BlobPhysical{Encoding: "raw", StoredBytes: int64(len(bytes)), Created: true})
+			int64(len(bytes)), "text/plain", corestore.BlobPhysical{Encoding: "raw", StoredBytes: int64(len(bytes)), Created: true})
 		require.NoError(t, err)
-		require.NoError(t, vault.RecordExtraction(t.Context(), store.ExtractionResult{
+		require.NoError(t, vault.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 			BlobHash: blobHash, Extractor: "synthetic-eval", ExtractorVersion: 1,
-			Status: store.ExtractionOK, Text: doc.Text,
+			Status: processingstore.ExtractionOK, Text: doc.Text,
 		}))
 		fixture.nodeToDocument[node.ID] = doc.ID
 		fixture.documentToNode[doc.ID] = node.ID
@@ -309,7 +313,7 @@ func (runner *comparisonRunner) Search(ctx context.Context, system embeddingeval
 	switch mode {
 	case "lexical":
 		runner.fixture.lexicalCalls++
-		hits, _, err := runner.fixture.store.SearchExplainedLexicalCandidates(ctx, query.Text, 4, store.SearchOptions{}, false)
+		hits, _, err := runner.fixture.store.SearchExplainedLexicalCandidates(ctx, query.Text, 4, querystore.SearchOptions{}, false)
 		if err != nil {
 			return embeddingeval.SearchResult{}, err
 		}
@@ -353,7 +357,7 @@ func (runner *comparisonRunner) Search(ctx context.Context, system embeddingeval
 }
 
 func (runner *comparisonRunner) lexicalCandidates(ctx context.Context, query embeddingeval.Query) (embedding.ScopedCandidates, error) {
-	hits, _, err := runner.fixture.store.SearchExplainedLexicalCandidates(ctx, query.Text, 4, store.SearchOptions{}, false)
+	hits, _, err := runner.fixture.store.SearchExplainedLexicalCandidates(ctx, query.Text, 4, querystore.SearchOptions{}, false)
 	if err != nil {
 		return embedding.ScopedCandidates{}, err
 	}

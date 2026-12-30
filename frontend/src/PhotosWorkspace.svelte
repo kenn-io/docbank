@@ -17,6 +17,7 @@
   import { MediaQuery } from "svelte/reactivity";
   import {
     Button,
+    ConfirmDialog,
     EmptyState,
     Menu,
     MenuTrigger,
@@ -35,7 +36,8 @@
     Setting,
     overlayScrollbars,
     type ShortcutManager,
-    isComposingKey,
+    InlineRename,
+    draftKey,
   } from "@kenn-io/kit-ui";
   import StarIcon from "@lucide/svelte/icons/star";
   import InfoIcon from "@lucide/svelte/icons/info";
@@ -70,6 +72,7 @@
   import { maxPhotoExportMembers } from "./exports.js";
   import SelectionDock from "./SelectionDock.svelte";
   import PhotoAlbumPicker from "./PhotoAlbumPicker.svelte";
+  import { clearSavedName, nameDrafts } from "./nameDrafts.js";
   import PhotoAlbumPending from "./PhotoAlbumPending.svelte";
   import { missingAlbum, type PhotoAlbums, type PhotoAlbumItem } from "./photoAlbums.svelte.js";
   import { PhotoCull as CullRun } from "./photoCullState.svelte.js";
@@ -525,13 +528,11 @@
   let picker = $state<{ focus: () => void; addToTarget: () => Promise<boolean> }>();
   let renaming = $state(false);
   let renameAlbum = $state<PhotoAlbumItem>();
-  let renameError = $state("");
-  let name = $state("");
   let modal = $state<"delete" | "duplicate" | undefined>();
   let modalError = $state("");
   let modalAlbum = $state<PhotoAlbumItem>();
   let duplicateName = $state("");
-  let renameInput = $state<HTMLInputElement>();
+  let toolbar = $state<HTMLElement>();
   const albumSortOptions = [
     { value: "added_time", label: "Added" },
     { value: "capture_time", label: "Captured" },
@@ -1067,32 +1068,28 @@
     if (!albums || !album) return;
     await albums.members(album, photos.scope(), true);
   }
-  async function rename() {
-    if (!albums || !renameAlbum || albums.busy || !name.trim()) return;
+  async function rename(name: string): Promise<string | false | void> {
+    if (!albums || !renameAlbum || albums.busy || !name) return false;
     const inspected = renameAlbum;
-    renameError = "";
-    const result = await albums.update(inspected, { name: name.trim() });
-    if (!alive || !renaming || renameAlbum !== inspected) return;
-    if (result) renaming = false;
-    else {
-      renameError = albums.error;
-      albums.error = "";
-      if (!albums.loadError)
-        renameAlbum = albums.items.find((item) => item.id === inspected.id) ?? inspected;
-    }
+    if (await albums.update(inspected, { name })) return;
+    if (!alive || !renaming || renameAlbum !== inspected) return false;
+    const failure = albums.error;
+    albums.error = "";
+    if (!albums.loadError)
+      renameAlbum = albums.items.find((item) => item.id === inspected.id) ?? inspected;
+    return failure || false;
   }
   function beginRename() {
-    renameError = "";
     renameAlbum = album;
-    name = album?.name ?? "";
     renaming = true;
   }
   function openModal(kind: "delete" | "duplicate") {
     modalError = "";
     modalAlbum = album;
     modal = kind;
-    duplicateName = `${album?.name ?? "Album"} copy`;
+    duplicateName = nameDrafts.get(copyKey()) ?? `${album?.name ?? "Album"} copy`;
   }
+  const copyKey = () => draftKey("copy", modalAlbum?.id ?? "");
   async function confirm() {
     if (
       !albums ||
@@ -1104,10 +1101,12 @@
       return;
     modalError = "";
     const inspected = modalAlbum;
+    const submitted = duplicateName;
     const result =
       modal === "delete"
         ? await albums.delete(inspected)
-        : await albums.duplicate(inspected, duplicateName);
+        : await albums.duplicate(inspected, submitted);
+    if (result && modal !== "delete") clearSavedName(draftKey("copy", inspected.id), submitted);
     if (!alive || !modal) return;
     if (!result) {
       modalError = albums.error;
@@ -1121,19 +1120,13 @@
       onnavigate(deleting ? "/photos/albums" : `/photos/albums/${result.id}`);
     }
   }
-  $effect(() => {
-    if (renaming && renameInput) {
-      renameInput.focus();
-      renameInput.select();
-    }
-  });
 </script>
 
 {#snippet sourceSummary(source: PhotoAlbumItem)}
-  <span
-    >{source.name}{#if !albums?.loadError && source.included_count !== undefined}{" · "}{source.included_count.toLocaleString()}
-      {source.included_count === 1 ? "photo" : "photos"}{/if}</span
-  >
+  <span>
+    {source.name}{#if !albums?.loadError && source.included_count !== undefined}{" · "}{source.included_count.toLocaleString()}
+      {source.included_count === 1 ? "photo" : "photos"}{/if}
+  </span>
 {/snippet}
 
 <svelte:window
@@ -1197,12 +1190,16 @@
         <Button
           size="sm"
           surface={mobileTab === "map" ? "solid" : "outline"}
-          onclick={() => (mobileTab = "map")}>Map</Button
-        ><Button
+          onclick={() => (mobileTab = "map")}
+        >
+          Map
+        </Button><Button
           size="sm"
           surface={mobileTab === "photos" ? "solid" : "outline"}
-          onclick={() => (mobileTab = "photos")}>Photos</Button
+          onclick={() => (mobileTab = "photos")}
         >
+          Photos
+        </Button>
       </div>
     {/if}
     {#if mapMode && photos.blocking}<div class="photo-loading" role="status">
@@ -1213,9 +1210,9 @@
       </div>{/if}
     {#if mapMode && photos.error}
       <div class="photo-error" role="alert">
-        <span>{photos.error}</span><Button size="sm" onclick={() => void retryNavigation()}
-          >Retry</Button
-        >
+        <span>{photos.error}</span><Button size="sm" onclick={() => void retryNavigation()}>
+          Retry
+        </Button>
       </div>
     {/if}
     <div
@@ -1245,37 +1242,41 @@
               {#if albumID}<button
                   type="button"
                   class="album-back"
-                  onclick={() => onnavigate("/photos/albums")}>Albums</button
-                ><span aria-hidden="true">›</span>{/if}
-              {#if renaming && renameAlbum}<form
-                  onsubmit={(event) => {
-                    event.preventDefault();
-                    void rename();
-                  }}
+                  onclick={() => onnavigate("/photos/albums")}
                 >
-                  {@render sourceSummary(renameAlbum)}<TextInput
+                  Albums
+                </button><span aria-hidden="true">›</span>{/if}
+              {#if renaming && renameAlbum}<div class="album-rename">
+                  {@render sourceSummary(renameAlbum)}<InlineRename
+                    name={renameAlbum.name}
                     ariaLabel="Album name"
-                    bind:value={name}
-                    bind:inputEl={renameInput}
-                    onkeydown={(event) => {
-                      if (event.key === "Escape" && !isComposingKey(event)) {
-                        event.preventDefault();
-                        renaming = false;
-                      }
-                    }}
-                  /><Button type="submit" size="sm" disabled={albums?.busy || !name.trim()}
-                    >Save</Button
-                  ><Button size="sm" onclick={() => (renaming = false)}>Cancel</Button
-                  >{#if renameError}<span role="alert">{renameError}</span>{/if}
-                </form>
+                    size="md"
+                    onsave={rename}
+                    onclose={() => (renaming = false)}
+                    returnFocus={() =>
+                      toolbar?.querySelector<HTMLElement>('[aria-label="More photo actions"]')}
+                  >
+                    {#snippet actions({ name, saving, save, cancel })}
+                      <Button
+                        size="sm"
+                        disabled={saving || albums?.busy || !name.trim()}
+                        onclick={save}
+                      >
+                        Save
+                      </Button><Button size="sm" disabled={saving} onclick={cancel}>Cancel</Button>
+                    {/snippet}
+                  </InlineRename>
+                </div>
               {:else}<h1>
                   {mapMode ? "Photos in view" : albumID ? (album?.name ?? "Album") : title}
                 </h1>{/if}
               {#if filtered}<Button
                   size="sm"
                   disabled={actionDisabled}
-                  onclick={() => void photos.resetQuery()}>Clear filters</Button
+                  onclick={() => void photos.resetQuery()}
                 >
+                  Clear filters
+                </Button>
               {/if}
               {#if photos.personFilter && photos.query.filters.person_ids?.includes(photos.personFilter.id)}
                 <span>Person: {photos.personFilter.name}</span>
@@ -1284,7 +1285,7 @@
               {#if cull?.progress}<span role="status">{cull.progress}</span>{/if}
               {#if cull?.error}<span role="alert">{cull.error}</span>{/if}
             </div>
-            <div class="toolbar-actions">
+            <div class="toolbar-actions" bind:this={toolbar}>
               {#if toolbarLead}{@render toolbarLead()}{/if}
               <span title={photoCount}>
                 <span class="photo-count-value">{photoCount}</span>
@@ -1331,23 +1332,28 @@
                   ariaPressed={album.starred}
                   disabled={albums.busy || renaming}
                   onclick={() => void albums!.update(album!, { starred: !album!.starred })}
-                  ><StarIcon size="14" fill={album.starred ? "currentColor" : "none"} /></IconAction
-                >{/if}
+                >
+                  <StarIcon size="14" fill={album.starred ? "currentColor" : "none"} />
+                </IconAction>{/if}
               {#if !mapMode && !photos.hidden}
-                {#if cull?.capturing}<Button size="sm" onclick={() => cull?.cancel()}
-                    >Cancel capture</Button
-                  >{/if}
+                {#if cull?.capturing}<Button size="sm" onclick={() => cull?.cancel()}>
+                    Cancel capture
+                  </Button>{/if}
                 {#if !narrow.current}<Button
                     size="sm"
                     disabled={cullDisabled}
                     title={vaultID ? undefined : "Vault identity unavailable. Reload to retry."}
-                    onclick={() => void startCull()}>Cull</Button
+                    onclick={() => void startCull()}
                   >
+                    Cull
+                  </Button>
                   {#if cull?.saved}<Button
                       size="sm"
                       disabled={actionDisabled || cull.capturing}
-                      onclick={() => void startCull(true)}>Resume cull</Button
-                    >{/if}
+                      onclick={() => void startCull(true)}
+                    >
+                      Resume cull
+                    </Button>{/if}
                 {/if}
               {/if}
               {#if !mapMode && !photos.hidden && !albumID}<Button
@@ -1357,8 +1363,10 @@
                   disabled={!onadd}
                   title={uploadChannelError || undefined}
                   label="Add photos"
-                  onclick={onadd}><PlusIcon size="14" aria-hidden="true" /></Button
-                >{/if}
+                  onclick={onadd}
+                >
+                  <PlusIcon size="14" aria-hidden="true" />
+                </Button>{/if}
               <Menu align="end">
                 <MenuTrigger ariaLabel="More photo actions"><EllipsisIcon size="16" /></MenuTrigger>
                 <MenuContent ariaLabel="More photo actions">
@@ -1366,32 +1374,41 @@
                     {#if !mapMode && !photos.hidden}<MenuItem
                         disabled={cullDisabled}
                         trailing={vaultID ? undefined : vaultReason}
-                        onselect={() => void startCull()}>Cull</MenuItem
+                        onselect={() => void startCull()}
                       >
+                        Cull
+                      </MenuItem>
                       {#if cull?.saved}<MenuItem
                           disabled={actionDisabled || cull.capturing}
-                          onselect={() => void startCull(true)}>Resume cull</MenuItem
-                        >{/if}
+                          onselect={() => void startCull(true)}
+                        >
+                          Resume cull
+                        </MenuItem>{/if}
                     {/if}
                     {#if !albumID || photos.query.sort?.field === "capture_time"}<MenuRadioGroup
                         ariaLabel="Group photos"
                         value={photos.grouping}
                         onchange={(value) =>
                           relayout(() => (photos.grouping = value as "months" | "sessions"))}
-                        >{#each groupingOptions as option (option.value)}<MenuRadioItem
+                      >
+                        {#each groupingOptions as option (option.value)}<MenuRadioItem
                             value={option.value}
                             disabled={photos.query.sort?.field !== "capture_time"}
-                            >{option.label}</MenuRadioItem
-                          >{/each}</MenuRadioGroup
-                      >{/if}
+                          >
+                            {option.label}
+                          </MenuRadioItem>{/each}
+                      </MenuRadioGroup>{/if}
                     <MenuRadioGroup
                       ariaLabel="Grid density"
                       value={photos.density}
                       onchange={(value) => relayout(() => photos.setDensity(value as Density))}
-                      >{#each densityOptions as option (option.value)}<MenuRadioItem
-                          value={option.value}>{option.label}</MenuRadioItem
-                        >{/each}</MenuRadioGroup
                     >
+                      {#each densityOptions as option (option.value)}<MenuRadioItem
+                          value={option.value}
+                        >
+                          {option.label}
+                        </MenuRadioItem>{/each}
+                    </MenuRadioGroup>
                     <MenuSeparator />
                   {/if}
                   {#if !mapMode}
@@ -1404,37 +1421,46 @@
                         if (!editor.canChangeTarget()) return;
                         rejectsOpen = true;
                         void photos.previewRejects();
-                      }}>Trash rejected photos</MenuItem
+                      }}
                     >
+                      Trash rejected photos
+                    </MenuItem>
                     <MenuItem
                       disabled={photos.blocking ||
                         photos.total === 0 ||
                         photos.total > maxPhotoExportMembers}
                       onselect={() => exportPhotos()}
-                      >{photos.total > maxPhotoExportMembers
+                    >
+                      {photos.total > maxPhotoExportMembers
                         ? `Export all (limit ${maxPhotoExportMembers} photos)`
                         : photos.total === 1
                           ? "Export 1 photo"
-                          : `Export all ${photos.total.toLocaleString()} photos`}</MenuItem
-                    >
+                          : `Export all ${photos.total.toLocaleString()} photos`}
+                    </MenuItem>
                   {/if}
                   <MenuItem
                     disabled={actionDisabled || albums?.busy}
-                    onselect={() => void refreshView()}>Refresh previews</MenuItem
+                    onselect={() => void refreshView()}
                   >
+                    Refresh previews
+                  </MenuItem>
                   {#if album && albums}
-                    <MenuItem disabled={albums.busy || renaming} onselect={beginRename}
-                      >Rename album</MenuItem
-                    >
+                    <MenuItem disabled={albums.busy || renaming} onselect={beginRename}>
+                      Rename album
+                    </MenuItem>
                     <MenuItem
                       disabled={albums.busy || renaming}
-                      onselect={() => openModal("duplicate")}>Duplicate album…</MenuItem
+                      onselect={() => openModal("duplicate")}
                     >
+                      Duplicate album…
+                    </MenuItem>
                     <MenuItem
                       tone="danger"
                       disabled={albums.busy || renaming}
-                      onselect={() => openModal("delete")}>Delete album…</MenuItem
+                      onselect={() => openModal("delete")}
                     >
+                      Delete album…
+                    </MenuItem>
                   {/if}
                 </MenuContent>
               </Menu>
@@ -1442,8 +1468,10 @@
                 size="sm"
                 ariaLabel="Metadata"
                 ariaPressed={metadataOpen}
-                onclick={() => (metadataOpen = !metadataOpen)}><InfoIcon size={16} /></IconAction
+                onclick={() => (metadataOpen = !metadataOpen)}
               >
+                <InfoIcon size={16} />
+              </IconAction>
             </div>
           </div>
           {#if photos.actionError && !onactionerror}<p role="alert">{photos.actionError}</p>{/if}
@@ -1456,8 +1484,10 @@
                   onclick={(event) => {
                     event.preventDefault();
                     onnavigate(`/photos/albums/${albums!.noticeID}`);
-                  }}>Open album</a
-                >{/if}
+                  }}
+                >
+                  Open album
+                </a>{/if}
             </div>{/if}
           {#if !photos.snapshotID && (photos.query.mode === "lexical" || photos.fallbackReason) && photos.query.sort?.field === "relevance" && photos.total > photos.items.length}
             <p class="photo-search-limit">
@@ -1471,8 +1501,9 @@
               <span>{photos.error}</span><Button
                 size="sm"
                 onclick={() => void photos.retry(preserve)}
-                >{photos.refreshRequired ? "Refresh" : "Retry"}</Button
               >
+                {photos.refreshRequired ? "Refresh" : "Retry"}
+              </Button>
             </div>
           {/if}
           <div class="photo-browser">
@@ -1491,8 +1522,10 @@
                 {#if photos.facetsError}<div class="photo-error" role="alert">
                     <span>{photos.facetsError}</span>{#if photos.facetsRetryable}<Button
                         size="sm"
-                        onclick={() => void photos.retryFacets()}>Retry counts</Button
-                      >{/if}
+                        onclick={() => void photos.retryFacets()}
+                      >
+                        Retry counts
+                      </Button>{/if}
                   </div>{/if}
                 <FacetSidebar
                   disabled={photos.blocking || photos.hiding || photos.trashing}
@@ -1517,9 +1550,9 @@
                 />{/if}
               {#if missingAlbum(albums, albumID) && modal !== "delete"}<EmptyState
                   title="Album not found"
-                  ><Button onclick={() => onnavigate("/photos/albums")}>Back to albums</Button
-                  ></EmptyState
                 >
+                  <Button onclick={() => onnavigate("/photos/albums")}>Back to albums</Button>
+                </EmptyState>
               {:else}
                 {#if shown.length || !mapMode}
                   {#key photos.query}
@@ -1530,16 +1563,20 @@
                             editor.loading ||
                             editor.stackLoading ||
                             editor.conflict}
-                          onclick={() => void respondBestShots("accepted")}>Accept all</Button
+                          onclick={() => void respondBestShots("accepted")}
                         >
+                          Accept all
+                        </Button>
                         <Button
                           size="sm"
                           disabled={editor.busy ||
                             editor.loading ||
                             editor.stackLoading ||
                             editor.conflict}
-                          onclick={() => void respondBestShots("dismissed")}>Dismiss all</Button
+                          onclick={() => void respondBestShots("dismissed")}
                         >
+                          Dismiss all
+                        </Button>
                       </div>{/if}
                     {#if photos.from && !mapMode}<div class="photo-skipped">
                         <Notice
@@ -1624,10 +1661,13 @@
                     {#if !mapMode && !photos.hidden && !albumID && !filtered}<Button
                         disabled={!onadd}
                         title={uploadChannelError || undefined}
-                        onclick={onadd}>Add photos</Button
-                      >{/if}
-                    {#if albumID}<Button onclick={() => onnavigate("/photos")}>Go to Library</Button
-                      >{/if}
+                        onclick={onadd}
+                      >
+                        Add photos
+                      </Button>{/if}
+                    {#if albumID}<Button onclick={() => onnavigate("/photos")}>
+                        Go to Library
+                      </Button>{/if}
                   </EmptyState>
                 {/if}
               {/if}
@@ -1639,8 +1679,10 @@
               {#if !mapMode && photos.cursor && !photos.error}<div class="photo-loading">
                   {#if !photos.blocking}<Button
                       size="sm"
-                      onclick={() => void photos.loadMore(preserve)}>Load more</Button
-                    >{/if}
+                      onclick={() => void photos.loadMore(preserve)}
+                    >
+                      Load more
+                    </Button>{/if}
                 </div>{/if}
             </div>
             {#if metadataOpen && !photoID && (selectionCount || photos.allResults)}<PanelResizer
@@ -1715,10 +1757,12 @@
                       selectionCount > maxComparePhotos ||
                       photos.allResults}
                     title={`Select 2–${maxComparePhotos} photos to compare`}
-                    onclick={compare}>Compare</Button
-                  >{#if selectionCount > maxComparePhotos}<span
-                      >Select 2–{maxComparePhotos} photos to compare.</span
-                    >{/if}{/if}
+                    onclick={compare}
+                  >
+                    Compare
+                  </Button>{#if selectionCount > maxComparePhotos}<span>
+                      Select 2–{maxComparePhotos} photos to compare.
+                    </span>{/if}{/if}
                 {#if selectedStack}
                   <Button
                     size="sm"
@@ -1727,8 +1771,10 @@
                       editor.loading ||
                       editor.stackLoading ||
                       editor.conflict}
-                    onclick={() => void decideStack("all")}>Keep all</Button
+                    onclick={() => void decideStack("all")}
                   >
+                    Keep all
+                  </Button>
                   <Button
                     size="sm"
                     disabled={photos.blocking ||
@@ -1736,8 +1782,10 @@
                       editor.loading ||
                       editor.stackLoading ||
                       editor.conflict}
-                    onclick={() => void decideStack("selected")}>Keep selected</Button
+                    onclick={() => void decideStack("selected")}
                   >
+                    Keep selected
+                  </Button>
                   {#if photos.selectedIDs.size === 1}<Button
                       size="sm"
                       disabled={photos.blocking ||
@@ -1747,20 +1795,24 @@
                         editor.conflict ||
                         !editor.canChooseStackRepresentative([...photos.selectedIDs][0]!)}
                       onclick={() => void decideStack("representative")}
-                      >Choose representative</Button
-                    >{/if}
+                    >
+                      Choose representative
+                    </Button>{/if}
                   {#if editor.conflict}<Button
                       size="sm"
                       disabled={photos.blocking || editor.busy || editor.loading}
-                      onclick={() => void reloadStack()}>Reload stack</Button
+                      onclick={() => void reloadStack()}
                     >
+                      Reload stack
+                    </Button>
                   {:else if editor.stackError}<Button
                       size="sm"
                       disabled={editor.stackLoading}
                       onclick={() =>
                         void editor.prepareStack(selectedStack!.asset_ids, photos.hidden, true)}
-                      >Retry</Button
-                    >{/if}
+                    >
+                      Retry
+                    </Button>{/if}
                   {#if editor.error}<span role="alert">{editor.error}</span>{/if}
                 {/if}
                 {#if albums}<PhotoAlbumPicker bind:this={picker} {photos} {albums} />{/if}
@@ -1769,13 +1821,16 @@
                     disabled={!photos.selectedIDs.size ||
                       albums.busy ||
                       (!photos.allResults && photos.selectedIDs.size > 1000)}
-                    onclick={() => void remove()}>Remove from album</Button
-                  ><Button
+                    onclick={() => void remove()}
+                  >
+                    Remove from album
+                  </Button><Button
                     size="sm"
                     disabled={albums.busy || photos.allResults || photos.selectedIDs.size !== 1}
                     onclick={() => void albums!.cover(album!, [...photos.selectedIDs][0])}
-                    >Use as cover</Button
-                  >{/if}
+                  >
+                    Use as cover
+                  </Button>{/if}
               {/snippet}
             </SelectionDock>
           {/if}
@@ -1838,37 +1893,45 @@
       }}
     />{/if}
 </main>
-{#if modal && modalAlbum && albums}
+{#if modal === "delete" && modalAlbum && albums}
+  <ConfirmDialog
+    open
+    title="Delete album"
+    message={`Delete "${modalAlbum.name}"? Its ${albums.loadError || modalAlbum.included_count === undefined ? "" : `${modalAlbum.included_count.toLocaleString()} `}photos stay in your library.`}
+    error={modalError || undefined}
+    confirmLabel="Delete album"
+    busy={albums.busy}
+    onconfirm={() => void confirm()}
+    oncancel={() => (modal = undefined)}
+  />
+{:else if modal && modalAlbum && albums}
   <Modal
-    title={modal === "delete" ? "Delete album" : "Duplicate album"}
+    title="Duplicate album"
     onclose={() => {
       if (!albums.busy) modal = undefined;
     }}
   >
-    {#if modal === "delete"}<p>
-        Delete "{modalAlbum.name}"? Its {albums.loadError || modalAlbum.included_count === undefined
-          ? ""
-          : `${modalAlbum.included_count.toLocaleString()} `}photos stay in your library.
-      </p>{:else}{@render sourceSummary(modalAlbum)}<TextInput
-        ariaLabel="Copy name"
-        bind:value={duplicateName}
-      />{/if}
+    {@render sourceSummary(modalAlbum)}<TextInput
+      ariaLabel="Copy name"
+      bind:value={duplicateName}
+      oninput={(value) => nameDrafts.set(copyKey(), value)}
+    />
     {#if modalError}<p role="alert">{modalError}</p>{/if}
-    {#if modal === "duplicate"}<PhotoAlbumPending
-        {albums}
-        onnavigate={(path) => {
-          modal = undefined;
-          onnavigate(path);
-        }}
-      />{/if}
+    <PhotoAlbumPending
+      {albums}
+      onnavigate={(path) => {
+        modal = undefined;
+        onnavigate(path);
+      }}
+    />
     <div class="modal-actions">
       <Button disabled={albums.busy} onclick={() => (modal = undefined)}>Cancel</Button><Button
-        tone={modal === "delete" ? "danger" : "info"}
-        disabled={albums.busy ||
-          (modal === "duplicate" && (!!albums.unconfirmed || !duplicateName.trim()))}
+        tone="info"
+        disabled={albums.busy || !!albums.unconfirmed || !duplicateName.trim()}
         onclick={() => void confirm()}
-        >{modal === "delete" ? "Delete album" : "Duplicate album"}</Button
       >
+        Duplicate album
+      </Button>
     </div>
   </Modal>
 {/if}
@@ -1887,40 +1950,27 @@
   />
 {/if}
 
-{#if trashOpen}
-  <Modal
-    title="Move selected photos to trash?"
-    tone="danger"
-    ariaLabel="Move selected photos to trash"
-    onclose={() => {
-      if (!photos.trashing) trashOpen = false;
-    }}
-    closeOnOverlayClick={!photos.trashing}
-  >
-    <p>
-      Move {selectionCount} selected photo{selectionCount === 1 ? "" : "s"} and every RAW, image, video,
-      and sidecar member to recoverable trash. Stored files and album membership stay intact.
-    </p>
-    {#if outsideSelection}<p>
-        {outsideSelection} selected photo{outsideSelection === 1 ? " is" : "s are"} outside this view.
-      </p>{/if}
-    {#if photos.trashError}<p role="alert">
-        {photos.trashError} Failed photos remain selected for retry.
-      </p>{/if}
-    {#snippet footer()}
-      <Button disabled={photos.trashing} onclick={() => (trashOpen = false)}>Keep in Docbank</Button
-      >
-      <Button
-        tone="danger"
-        disabled={photos.trashing || selectionCount === 0}
-        onclick={async () => {
-          const source = photos;
-          if (await source.trashSelected(preserve, () => ontrashed?.(source))) trashOpen = false;
-        }}>{photos.trashing ? "Moving…" : "Move to trash"}</Button
-      >
-    {/snippet}
-  </Modal>
-{/if}
+<ConfirmDialog
+  open={trashOpen}
+  title="Move selected photos to trash?"
+  message={`Move ${selectionCount} selected photo${selectionCount === 1 ? "" : "s"} and every RAW, image, video, and sidecar member to recoverable trash. Stored files and album membership stay intact.`}
+  hint={outsideSelection
+    ? `${outsideSelection} selected photo${outsideSelection === 1 ? " is" : "s are"} outside this view.`
+    : undefined}
+  error={photos.trashError
+    ? `${photos.trashError} Failed photos remain selected for retry.`
+    : undefined}
+  confirmLabel="Move to trash"
+  cancelLabel="Keep in Docbank"
+  busyLabel="Moving…"
+  busy={photos.trashing}
+  confirmDisabled={selectionCount === 0}
+  onconfirm={async () => {
+    const source = photos;
+    if (await source.trashSelected(preserve, () => ontrashed?.(source))) trashOpen = false;
+  }}
+  oncancel={() => (trashOpen = false)}
+/>
 
 <style>
   /* The hint and its link sit where the description would, in its muted style. */
@@ -2114,7 +2164,7 @@
   .photo-notice a {
     color: var(--accent-blue);
   }
-  form,
+  .album-rename,
   .modal-actions {
     display: flex;
     gap: var(--space-4);
@@ -2187,6 +2237,16 @@
     gap: var(--space-4);
     min-width: 0;
     color: var(--text-muted);
+  }
+  /* On a phone the field moves to its own line rather than off the screen. */
+  .album-rename :global(.kit-inline-rename) {
+    flex: 0 1 auto;
+  }
+  .album-rename :global(.kit-inline-rename__row) {
+    flex-wrap: wrap;
+  }
+  .album-rename :global(.kit-text-input) {
+    width: 180px;
   }
   .photo-crumbs h1 {
     margin: 0;

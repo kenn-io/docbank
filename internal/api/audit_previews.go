@@ -6,10 +6,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
 	"sync"
 	"time"
-
-	"go.kenn.io/docbank/internal/store"
 )
 
 const (
@@ -20,7 +20,7 @@ const (
 var errAuditPreviewUnavailable = errors.New("audit enrollment preview is expired, used, or from another daemon")
 
 type auditPreviewEntry struct {
-	plan      *store.AuditEnrollmentPlan
+	plan      *auditstore.AuditEnrollmentPlan
 	expiresAt time.Time
 }
 
@@ -37,13 +37,13 @@ type auditPreviewRegistry struct {
 func newAuditPreviewRegistry() *auditPreviewRegistry {
 	return &auditPreviewRegistry{
 		entries: make(map[[sha256.Size]byte]auditPreviewEntry),
-		now:     store.Now,
+		now:     corestore.Now,
 		ttl:     auditPreviewTTL,
 	}
 }
 
 func (registry *auditPreviewRegistry) issue(
-	plan *store.AuditEnrollmentPlan,
+	plan *auditstore.AuditEnrollmentPlan,
 ) (string, time.Time, error) {
 	secret := make([]byte, 32)
 	if _, err := rand.Read(secret); err != nil {
@@ -69,7 +69,7 @@ func (registry *auditPreviewRegistry) issue(
 	return base64.RawURLEncoding.EncodeToString(secret), expiresAt, nil
 }
 
-func (registry *auditPreviewRegistry) take(token string) (*store.AuditEnrollmentPlan, error) {
+func (registry *auditPreviewRegistry) take(token string) (*auditstore.AuditEnrollmentPlan, error) {
 	secret, err := base64.RawURLEncoding.Strict().DecodeString(token)
 	if err != nil || len(secret) != 32 {
 		return nil, errAuditPreviewUnavailable

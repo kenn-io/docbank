@@ -158,7 +158,7 @@ func (t apiTransport) ExecuteRequest(ctx context.Context, req *http.Request, ope
 	} else {
 		result.Content, err = io.ReadAll(resp.Body)
 	}
-	if err == nil && len(result.Content) == 0 && resp.StatusCode != http.StatusNoContent && (resp.StatusCode != http.StatusAccepted || req.Method != http.MethodPost || (req.URL.Path != "/api/daemon/shutdown" && req.URL.Path != "/api/v1/settings/restart")) {
+	if err == nil && len(result.Content) == 0 && resp.StatusCode != http.StatusNoContent && (resp.StatusCode != http.StatusAccepted || req.Method != http.MethodPost || req.URL.Path != "/api/daemon/shutdown") {
 		err = io.EOF
 	}
 	if err != nil {

@@ -8,8 +8,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 )
 
 var backupScheduleRevision int64
@@ -110,7 +110,7 @@ func writeBackupSchedule(cmd *cobra.Command, request api.SetBackupScheduleReques
 			revision = current.Revision
 		}
 		schedule, err := c.SetBackupSchedule(cmd.Context(), revision, request)
-		if !explicit && attempt == 0 && errors.Is(err, store.ErrStaleRevision) {
+		if !explicit && attempt == 0 && errors.Is(err, corestore.ErrStaleRevision) {
 			continue
 		}
 		if err != nil {

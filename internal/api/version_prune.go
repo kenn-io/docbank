@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -18,7 +19,7 @@ func ParseVersionPruneRequest(request VersionPruneRequest) (store.VersionPruneSe
 	}
 	if request.OlderThan != nil && age == 0 {
 		return store.VersionPruneSelector{}, fmt.Errorf(
-			"version-prune age must be greater than zero: %w", store.ErrInvalidVersionPrune,
+			"version-prune age must be greater than zero: %w", corestore.ErrInvalidVersionPrune,
 		)
 	}
 	selector := store.VersionPruneSelector{

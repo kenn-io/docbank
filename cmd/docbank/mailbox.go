@@ -10,7 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func init() { registerGroupedCommand(emailCmd, newMailboxCommand(), "mailbox") }
@@ -58,8 +58,8 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 				return fmt.Errorf("%s is not a regular file", args[0])
 			case info.Size() == 0:
 				return fmt.Errorf("%s is empty", args[0])
-			case info.Size() > store.MailboxContainerBytes:
-				return fmt.Errorf("%s is larger than %d GiB: %w", args[0], store.MailboxContainerBytes>>30, store.ErrMailboxLimit)
+			case info.Size() > productionstore.MailboxContainerBytes:
+				return fmt.Errorf("%s is larger than %d GiB: %w", args[0], productionstore.MailboxContainerBytes>>30, productionstore.ErrMailboxLimit)
 			}
 			hash, err := daemonconn.HashMailboxSource(cmd.Context(), file, info.Size())
 			if err != nil {
@@ -89,7 +89,7 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 			if strings.EqualFold(filepath.Ext(args[0]), ".zip") {
 				format = "zip"
 			}
-			request := store.MailboxContainerRequest{ID: id, Format: format, SHA256: hash, Size: info.Size()}
+			request := productionstore.MailboxContainerRequest{ID: id, Format: format, SHA256: hash, Size: info.Size()}
 			container, err := c.BeginMailboxContainer(cmd.Context(), request)
 			if err != nil {
 				return err
@@ -111,7 +111,7 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 					Preview     any    `json:"preview"`
 				}{id, hash, sample})
 			}
-			job, err := c.StartMailboxImport(cmd.Context(), jobID, store.MailboxJobRequest{ID: importID, ContainerID: id, ContainerSHA256: hash, Settings: store.MailboxSettings{Dialect: dialect, DestinationID: destinationID, LabelTags: labelTags}})
+			job, err := c.StartMailboxImport(cmd.Context(), jobID, productionstore.MailboxJobRequest{ID: importID, ContainerID: id, ContainerSHA256: hash, Settings: productionstore.MailboxSettings{Dialect: dialect, DestinationID: destinationID, LabelTags: labelTags}})
 			if err != nil {
 				return err
 			}
@@ -149,7 +149,7 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 					return c.CancelMailboxJob(cmd.Context(), args[0])
 				}
 				if action == "watch" {
-					return c.WatchMailboxJob(cmd.Context(), args[0], func(j store.MailboxJob) error {
+					return c.WatchMailboxJob(cmd.Context(), args[0], func(j productionstore.MailboxJob) error {
 						return writeCLIJSON(cmd.OutOrStdout(), j)
 					})
 				}

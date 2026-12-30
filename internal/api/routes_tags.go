@@ -9,7 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
@@ -80,7 +80,7 @@ func registerTagRoutes(api huma.API, d Deps, g *gate) {
 		LiveOnly bool   `query:"live_only" default:"false"`
 	}) (*taggedNodePageOutput, error) {
 		var (
-			nodes          []store.TaggedNode
+			nodes          []corestore.TaggedNode
 			total          int
 			omittedTrashed int
 			err            error
@@ -221,7 +221,7 @@ func registerTagAssignmentRoute(api huma.API, d Deps, g *gate, method string, as
 		}
 		var out *tagAssignmentOutput
 		err = g.mutate(ctx, func() error {
-			var change store.TagAssignmentChange
+			var change corestore.TagAssignmentChange
 			if assign {
 				change, err = d.Store.AssignTag(ctx, in.TagID, in.ID, revision)
 			} else {
@@ -257,7 +257,7 @@ func registerTagPathAssignmentRoute(api huma.API, d Deps, g *gate, method string
 		}
 		var out *tagAssignmentOutput
 		err := g.mutate(ctx, func() error {
-			var change store.TagAssignmentChange
+			var change corestore.TagAssignmentChange
 			var err error
 			if assign {
 				change, err = d.Store.AssignTagPath(ctx, in.TagID, in.Body.Path)
@@ -274,7 +274,7 @@ func registerTagPathAssignmentRoute(api huma.API, d Deps, g *gate, method string
 	})
 }
 
-func tagAssignmentResult(change store.TagAssignmentChange) *tagAssignmentOutput {
+func tagAssignmentResult(change corestore.TagAssignmentChange) *tagAssignmentOutput {
 	wireNode := fromStoreNode(change.Node)
 	wireNode.Path = change.Path
 	return &tagAssignmentOutput{

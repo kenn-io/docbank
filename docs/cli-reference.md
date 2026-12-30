@@ -635,13 +635,14 @@ Source checks are not an atomic snapshot. A stale card stays stale until it is
 approved again after its citations are updated.
 
 Use `--rebind` after a source update or revert to find each saved `quote` in
-the source's current rendition. The command chooses the active rendition with
-the lowest profile fingerprint, then attachment ID and build ID. It scans the
+the source's active renditions. The command tries them in ascending order by
+profile fingerprint, attachment ID, and build ID. It tries the next rendition
+only if the quote is missing from the current one. It scans the
 complete rendition in windows of up to 16,000 Unicode code points and requires
 exactly one occurrence, including overlapping occurrences and window boundaries.
-Each citation scan is limited to 1,048,576 code points and 4 MiB of UTF-8 text.
+Each rendition scan is limited to 1,048,576 code points and 4 MiB of UTF-8 text.
 The rendition identity and full checksum must remain consistent throughout the
-scan. An empty, missing or ambiguous quote, an unavailable rendition, or a scan
+scan. An empty or ambiguous quote, a quote missing from all renditions, an unavailable rendition, or a scan
 over the limit requires manual citation editing. Rebound citations and quotations
 are shown for approval and saved together only after the ordinary source and
 card revision checks pass. A refusal leaves the card unchanged.
@@ -1690,7 +1691,8 @@ docbank processing status <job-id> [--json]
 `vision-fingerprints` prints the descriptor and disclosure fingerprints for a
 vision profile. It runs locally without a daemon or provider credential.
 `--task` defaults to `compatible-vision.describe-v1`; use
-`compatible-vision.detect-faces-v1` for automatic face detection or
+`compatible-vision.pdf-pages-v1` for [scanned PDFs](configuration.md#read-scanned-pdfs-with-glm-ocr),
+`compatible-vision.detect-faces-v1` for automatic face detection, or
 `compatible-vision.understand-v1` for searchable image interpretations. See
 [Photo descriptions](configuration.md#photo-descriptions) and
 [Automatic face detection](configuration.md#automatic-face-detection).
@@ -1860,9 +1862,9 @@ SHA-256, and `--max-bytes` accepts 1 to 67,108,864 with a default of
 exit nonzero. The output includes the
 [Markdown envelope and body-relative navigation](architecture/document-derivatives.md#sanitized-markdown-contract).
 
-`window` reads bounded Markdown from the current version. It selects the one
-active rendition with readable text, or asks you to choose when several have
-text, and you can pin the selection with `--version`, `--profile`, and
+`window` reads bounded Markdown from the current version. It prefers supplied scan or photo text.
+Otherwise, it asks you to choose when several renditions have text.
+You can pin the selection with `--version`, `--profile`, and
 `--attachment`. A rendition whose profile is no longer configured is identified
 by fingerprint. `window` prints a pinned continuation command and does not
 verify the complete artifact. See
@@ -2328,7 +2330,7 @@ docbank daemon stop
 | `daemon run` | Run in the foreground until signaled or stopped; log to stderr |
 | `daemon start` | Reuse a compatible daemon unchanged, or start detached until stopped; write JSON logs to `$DOCBANK_HOME/logs/` |
 | `daemon status` | Report pid, address, version, and uptime without starting a daemon; `--ready` checks whether the vault is serving |
-| `daemon restart` | Stop a running daemon, then start it; also works when none is running |
+| `daemon restart` | Stop a running daemon, then start it; also works when none is running. In a [container](usage/containers.md#restart-docbank), restart the daemon without stopping the container |
 | `daemon stop` | Stop gracefully, or print `no daemon running`; never start a daemon |
 
 `status --ready` prints `ready` and exits 0 when the full vault handler serves requests. It prints `vault upgrading` and exits 5 during an upgrade, or `daemon not running` or `not ready` and exits 1 otherwise. It doesn't start a daemon or check database health.
@@ -2351,7 +2353,7 @@ schedule also sets `idle_timeout` to `"0s"`. If the CLI can’t determine idle e
 because the backup schedule is unavailable, it omits `idle_timeout`. Foreground daemons
 report `explicit_start: false` without `idle_timeout`. Depending on the prior
 state, `restart` prints `restarted: ...` or `started (was not running): ...`.
-For a running daemon, `search_by_meaning` reports `state` as `on`, `off`, `awaiting_restart`, `starting`, `failed`, or `unreadable`; an `on` state includes its provider, an `off` state may include `reason: "consent_withdrawn"`, `restart_required` is included when a restart is needed, and `photo_setup` reports `models_starting`, `models_downloading`, or `provider_unavailable` while local photo search is setting up (human-readable `daemon status` prints a matching status line). If a damaged runtime record leaves daemon ownership uncertain, the command returns an error rather than reporting that the daemon is stopped.
+For a running daemon, `search_by_meaning` reports `state` as `on`, `off`, `awaiting_restart`, `starting`, `failed`, or `unreadable`; an `on` state includes its provider, an `off` state may include `reason: "consent_withdrawn"` or `reason: "turned_off"`, `restart_required` is included when a restart is needed, and `photo_setup` reports `models_starting`, `models_downloading`, or `provider_unavailable` while local photo search is setting up (human-readable `daemon status` prints a matching status line). If a damaged runtime record leaves daemon ownership uncertain, the command returns an error rather than reporting that the daemon is stopped.
 
 Data commands start a daemon automatically when needed. Use `daemon start` for
 explicit control, such as inspecting logs before sending data commands. It
@@ -2415,6 +2417,18 @@ configured watched inboxes add `watch:<name>` tasks. See
 [Daemon](architecture/daemon.md) for what each job does.
 
 ## docbank media
+
+Supply searchable text for the current version of a PDF or image:
+
+Not in the latest release yet
+
+```sh
+docbank media import-text /Leases/scan.pdf --file lease.txt --provider claude
+```
+
+Use a vault path or `id:N`. Both flags are required. The command prints
+`version_id` and `attachment_id`. See [Supply text for a scan or photo](usage/document-processing.md#supply-text-for-a-scan-or-photo)
+for file limits and replacement behavior.
 
 ```
 docbank media submit --file CALL.wav --operation-id UUID \

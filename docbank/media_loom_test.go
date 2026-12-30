@@ -225,7 +225,7 @@ func runLoomManualExportEmbedded(t *testing.T, captionOrigin string) {
 				Query: "embedded second cue", Mode: mode, Profile: "supplied-captions", Limit: 10,
 				Fence: DocumentSourceFence{VaultUID: vault.ID(), ContentVersionIDs: []string{original.ContentVersionID}},
 			})
-			require.ErrorContains(t, searchErr, "semantic retrieval is not configured")
+			require.ErrorContains(t, searchErr, "search by meaning is off or not set up for this profile")
 		}
 
 		view, err := vault.metadata.ActiveRendition(t.Context(), original.ContentVersionID, plan.ProfileFingerprint)

@@ -12,6 +12,8 @@ import (
 	"sort"
 
 	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -75,7 +77,7 @@ func (s *Store) PlanPlacement(
 		request.SourceStoreID == request.DestinationStoreID {
 		return PlacementPlan{}, errors.New("placement requires a target and distinct source/destination stores")
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return PlacementPlan{}, fmt.Errorf("pinning placement preview: %w", err)
 	}
@@ -85,9 +87,9 @@ func (s *Store) PlanPlacement(
 		return PlacementPlan{}, err
 	}
 	if request.Evacuate &&
-		(!request.RetireSource || request.TargetNodeID != s.rootID ||
-			sourceStore.Role == blobStoreRolePrimary ||
-			destinationStore.Role != blobStoreRolePrimary) {
+		(!request.RetireSource || request.TargetNodeID != s.Root ||
+			sourceStore.Role == corestore.BlobStoreRolePrimary ||
+			destinationStore.Role != corestore.BlobStoreRolePrimary) {
 		return PlacementPlan{}, errors.New(
 			"evacuation requires the vault root, a secondary source, the primary destination, and source retirement",
 		)
@@ -139,7 +141,7 @@ func (s *Store) PlanPlacement(
 		item.SharedReference = item.TotalReferences > item.SelectedReferences
 		item.RetireSource = request.RetireSource && !item.UnavailableAtSource &&
 			!item.SharedReference &&
-			(!item.AuditPinned || request.SourceStoreID != s.primaryStoreID ||
+			(!item.AuditPinned || request.SourceStoreID != s.PrimaryStoreID ||
 				request.AllowAuditedRemoteOnly)
 		if item.RetireSource && source.Pack != nil {
 			item.PackRepackRequired = true
@@ -150,7 +152,7 @@ func (s *Store) PlanPlacement(
 		case item.Destination != nil:
 			plan.AlreadyPresentBytes += item.Size
 			plan.ReadBackBytes += item.Size
-			if destinationStore.Kind == blobStoreKindS3 {
+			if destinationStore.Kind == BlobStoreKindS3 {
 				destinationReadBytes := item.Size
 				if destination.Pack != nil {
 					destinationReadBytes, err = blobPackStoredBytesTx(
@@ -170,7 +172,7 @@ func (s *Store) PlanPlacement(
 		case !item.UnavailableAtSource:
 			plan.TransferBytes += item.Size
 			plan.ReadBackBytes += item.Size
-			if sourceStore.Kind == blobStoreKindS3 {
+			if sourceStore.Kind == BlobStoreKindS3 {
 				sourceReadBytes := item.Size
 				if source.Pack != nil {
 					sourceReadBytes, err = blobPackStoredBytesTx(
@@ -184,7 +186,7 @@ func (s *Store) PlanPlacement(
 				}
 				plan.RemoteEgressBytes += sourceReadBytes
 			}
-			if destinationStore.Kind == blobStoreKindS3 {
+			if destinationStore.Kind == BlobStoreKindS3 {
 				plan.RemoteEgressBytes += item.Size
 			}
 		}
@@ -195,7 +197,7 @@ func (s *Store) PlanPlacement(
 			plan.RetirableBytes += item.Size
 		case item.SharedReference:
 			plan.SharedBytes += item.Size
-		case item.AuditPinned && request.SourceStoreID == s.primaryStoreID &&
+		case item.AuditPinned && request.SourceStoreID == s.PrimaryStoreID &&
 			!request.AllowAuditedRemoteOnly:
 			plan.AuditPinnedBytes += item.Size
 		}
@@ -231,34 +233,34 @@ func blobPackStoredBytesTx(
 
 func placementStoresTx(
 	ctx context.Context, tx *sql.Tx, request PlacementRequest,
-) (BlobStore, BlobStore, error) {
-	var source, destination BlobStore
+) (corestore.BlobStore, corestore.BlobStore, error) {
+	var source, destination corestore.BlobStore
 	for _, candidate := range []struct {
 		role string
 		id   string
 	}{
-		{role: storageOperationRoleSource, id: request.SourceStoreID},
-		{role: storageOperationRoleDestination, id: request.DestinationStoreID},
+		{role: StorageOperationRoleSource, id: request.SourceStoreID},
+		{role: StorageOperationRoleDestination, id: request.DestinationStoreID},
 	} {
 		store, err := blobStoreBySelectorTx(ctx, tx, candidate.id)
 		if err != nil {
-			return BlobStore{}, BlobStore{}, fmt.Errorf(
+			return corestore.BlobStore{}, corestore.BlobStore{}, fmt.Errorf(
 				"%s blob store: %w", candidate.role, err,
 			)
 		}
 		if store.ID != candidate.id {
-			return BlobStore{}, BlobStore{}, fmt.Errorf(
+			return corestore.BlobStore{}, corestore.BlobStore{}, fmt.Errorf(
 				"%s blob store selector must be a stable ID", candidate.role,
 			)
 		}
-		validLifecycle := store.Lifecycle == blobStoreLifecycleActive ||
-			(candidate.role == storageOperationRoleSource &&
-				store.Lifecycle == blobStoreLifecycleDraining)
+		validLifecycle := store.Lifecycle == corestore.BlobStoreLifecycleActive ||
+			(candidate.role == StorageOperationRoleSource &&
+				store.Lifecycle == corestore.BlobStoreLifecycleDraining)
 		if !validLifecycle {
-			return BlobStore{}, BlobStore{}, fmt.Errorf("%s blob store is %s: %w",
-				candidate.role, store.Lifecycle, ErrBlobStoreState)
+			return corestore.BlobStore{}, corestore.BlobStore{}, fmt.Errorf("%s blob store is %s: %w",
+				candidate.role, store.Lifecycle, corestore.ErrBlobStoreState)
 		}
-		if candidate.role == storageOperationRoleSource {
+		if candidate.role == StorageOperationRoleSource {
 			source = store
 		} else {
 			destination = store
@@ -270,12 +272,12 @@ func placementStoresTx(
 func placementMembersTx(
 	ctx context.Context, tx *sql.Tx, targetID int64,
 ) ([]int64, error) {
-	node, err := nodeByIDTx(ctx, tx, targetID)
+	node, err := corestore.NodeByIDTx(ctx, tx, targetID)
 	if err != nil {
 		return nil, err
 	}
 	if node.TrashedAt != nil {
-		return nil, fmt.Errorf("placement target %d must be live: %w", targetID, ErrNotFound)
+		return nil, fmt.Errorf("placement target %d must be live: %w", targetID, corestore.ErrNotFound)
 	}
 	if !node.IsDir() {
 		return []int64{node.ID}, nil
@@ -284,7 +286,7 @@ func placementMembersTx(
 	if err != nil {
 		return nil, err
 	}
-	auditMembers, err := deriveInitialAuditMembers(ctx, tx, auditTargetID)
+	auditMembers, err := auditstore.DeriveInitialAuditMembers(ctx, tx, auditTargetID)
 	if err != nil {
 		return nil, err
 	}
@@ -436,7 +438,7 @@ func placementLocationsTx(
 	var source packstore.ReadLocation
 	var destination packstore.ReadLocation
 	for rows.Next() {
-		location, present, err := scanBlobReadLocation(rows, parsed)
+		location, present, err := corestore.ScanBlobReadLocation(rows, parsed)
 		if err != nil {
 			return packstore.ReadLocation{}, packstore.ReadLocation{}, err
 		}
@@ -502,7 +504,7 @@ func (s *Store) CommitPlacement(
 	planned PlacementHash,
 	destination packstore.ReadLocation,
 ) (PlacementCommit, error) {
-	if err := validateUUIDv4(operationID); err != nil {
+	if err := corestore.ValidateUUIDv4(operationID); err != nil {
 		return PlacementCommit{}, fmt.Errorf("invalid storage operation ID: %w", err)
 	}
 	if destination.StoreID != packstore.StoreID(request.DestinationStoreID) {
@@ -514,7 +516,7 @@ func (s *Store) CommitPlacement(
 		return PlacementCommit{}, fmt.Errorf("validating placement destination: %w", err)
 	}
 	var committed PlacementCommit
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		destinationStore, err := blobStoreBySelectorTx(
 			ctx, tx, request.DestinationStoreID,
 		)
@@ -522,16 +524,16 @@ func (s *Store) CommitPlacement(
 			return fmt.Errorf("rechecking placement destination: %w", err)
 		}
 		if destinationStore.ID != request.DestinationStoreID ||
-			destinationStore.Lifecycle != blobStoreLifecycleActive {
+			destinationStore.Lifecycle != corestore.BlobStoreLifecycleActive {
 			return fmt.Errorf("placement destination store %s is %s: %w",
-				destinationStore.ID, destinationStore.Lifecycle, ErrBlobStoreState)
+				destinationStore.ID, destinationStore.Lifecycle, corestore.ErrBlobStoreState)
 		}
 		var size int64
 		err = tx.QueryRowContext(ctx,
 			`SELECT size FROM blobs WHERE hash=$1`, planned.Hash,
 		).Scan(&size)
 		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
+			return corestore.ErrNotFound
 		}
 		if err != nil {
 			return fmt.Errorf("rechecking placement membership %s: %w", planned.Hash, err)
@@ -556,13 +558,13 @@ func (s *Store) CommitPlacement(
 			!sameReadLocation(*planned.Destination, destination) &&
 			source.StoreID != "" {
 			return fmt.Errorf(
-				"placement destination changed after preview: %w", ErrStaleRevision,
+				"placement destination changed after preview: %w", corestore.ErrStaleRevision,
 			)
 		}
 		if currentDestination.StoreID != "" {
 			if !sameReadLocation(currentDestination, destination) {
 				return fmt.Errorf("placement destination authority changed for %s: %w",
-					planned.Hash, ErrStaleRevision)
+					planned.Hash, corestore.ErrStaleRevision)
 			}
 		} else {
 			if destination.Loose == nil || destination.Pack != nil ||
@@ -572,7 +574,7 @@ func (s *Store) CommitPlacement(
 					packstore.ErrPhysicalCorrupt,
 				)
 			}
-			encoding, err := looseEncodingName(destination.Loose.Encoding)
+			encoding, err := corestore.LooseEncodingName(destination.Loose.Encoding)
 			if err != nil {
 				return err
 			}
@@ -585,8 +587,8 @@ func (s *Store) CommitPlacement(
 					encoding=excluded.encoding,stored_size=excluded.stored_size,
 					pack_eligible=excluded.pack_eligible`,
 				planned.Hash, request.DestinationStoreID, destination.Generation,
-				blobLocationKindLoose, encoding, destination.Loose.StoredSize,
-				boolInt(size <= maxPackEligibleBytes),
+				corestore.BlobLocationKindLoose, encoding, destination.Loose.StoredSize,
+				corestore.BoolInt(size <= corestore.MaxPackEligibleBytes),
 			)
 			if err != nil {
 				return fmt.Errorf(
@@ -634,7 +636,7 @@ func (s *Store) CommitPlacement(
 			}
 			committed.ReferenceDrift = current.TotalReferences > current.SelectedReferences
 			committed.AuditPinned = current.AuditPinned &&
-				request.SourceStoreID == s.primaryStoreID &&
+				request.SourceStoreID == s.PrimaryStoreID &&
 				!request.AllowAuditedRemoteOnly
 		}
 		if !planned.RetireSource || !request.RetireSource ||
@@ -667,7 +669,7 @@ func (s *Store) CommitPlacement(
 				DELETE FROM blob_locations
 				WHERE blob_hash=$1 AND store_id=$2 AND generation=$3 AND kind=$4`,
 				planned.Hash, request.SourceStoreID,
-				source.Generation, blobLocationKindPacked,
+				source.Generation, corestore.BlobLocationKindPacked,
 			)
 			if err != nil {
 				return fmt.Errorf(
@@ -683,10 +685,10 @@ func (s *Store) CommitPlacement(
 			if locationRows != 1 {
 				return fmt.Errorf(
 					"packed placement location %s changed during revocation: %w",
-					planned.Hash, ErrStaleRevision,
+					planned.Hash, corestore.ErrStaleRevision,
 				)
 			}
-			if err := s.refreshPackSummariesTx(ctx, tx, [][2]string{{request.SourceStoreID, source.Pack.PackID}}); err != nil {
+			if err := s.RefreshPackSummariesTx(ctx, tx, [][2]string{{request.SourceStoreID, source.Pack.PackID}}); err != nil {
 				return err
 			}
 			committed.SourceRevoked = true
@@ -695,7 +697,7 @@ func (s *Store) CommitPlacement(
 		result, err := tx.ExecContext(ctx, `
 			DELETE FROM blob_locations
 			WHERE blob_hash=$1 AND store_id=$2 AND generation=$3 AND kind=$4`,
-			planned.Hash, request.SourceStoreID, source.Generation, blobLocationKindLoose,
+			planned.Hash, request.SourceStoreID, source.Generation, corestore.BlobLocationKindLoose,
 		)
 		if err != nil {
 			return fmt.Errorf("revoking placement source %s: %w", planned.Hash, err)
@@ -711,7 +713,7 @@ func (s *Store) CommitPlacement(
 		ref := packstore.ObjectRef{
 			LooseHash: packstore.Hash(planned.Hash), LooseEncoding: source.Loose.Encoding,
 		}
-		if err := recordStorageOperationCleanupTx(
+		if err := RecordStorageOperationCleanupTx(
 			ctx, tx, operationID, request.SourceStoreID, []packstore.ObjectRef{ref},
 		); err != nil {
 			return err
@@ -733,15 +735,4 @@ func sameReadLocation(first, second packstore.ReadLocation) bool {
 		return false
 	}
 	return first.Pack == nil || *first.Pack == *second.Pack
-}
-
-func looseEncodingName(value packstore.LooseEncoding) (string, error) {
-	switch value {
-	case packstore.LooseEncodingRaw:
-		return looseEncodingRaw, nil
-	case packstore.LooseEncodingZstd:
-		return looseEncodingZstd, nil
-	default:
-		return "", fmt.Errorf("invalid placement loose encoding %d", value)
-	}
 }

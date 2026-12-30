@@ -24,9 +24,11 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/packagetest"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
@@ -46,14 +48,14 @@ func TestProcessingBackfillsRegisterOnceAndPublishPhotoState(t *testing.T) {
 	encoding, err := written.EncodingName()
 	require.NoError(t, err)
 	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "synthetic-photo.jpg", written.Hash, written.Size, "image/jpeg",
-		store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
+		corestore.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
 	require.NoError(t, err)
 	asset, err := catalog.PhotoAssetForNode(t.Context(), node.ID)
 	require.NoError(t, err)
-	prepared, err := catalog.PreparePhotoAuthored(t.Context(), store.PhotoSetSelection{AssetIDs: []string{asset.ID}})
+	prepared, err := catalog.PreparePhotoAuthored(t.Context(), photostore.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.NoError(t, err)
 	require.Len(t, prepared.Targets, 1)
-	_, err = catalog.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: []store.PhotoAuthoredEditTarget{store.PhotoAuthoredEditTarget{PhotoAuthoredTargetRevision: prepared.Targets[0].PhotoAuthoredTargetRevision}}, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(4)}})
+	_, err = catalog.EditPhotoAuthoredBatch(t.Context(), photostore.PhotoAuthoredBatch{Targets: []photostore.PhotoAuthoredEditTarget{photostore.PhotoAuthoredEditTarget{PhotoAuthoredTargetRevision: prepared.Targets[0].PhotoAuthoredTargetRevision}}, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(4)}})
 	require.NoError(t, err)
 	logger := slog.New(slog.DiscardHandler)
 	supervisor := jobs.New(t.Context(), logger)
@@ -80,7 +82,7 @@ func TestProcessingBackfillsRegisterOnceAndPublishPhotoState(t *testing.T) {
 	settleCtx, cancelSettle := context.WithTimeout(t.Context(), packagetest.DaemonStartTimeout)
 	defer cancelSettle()
 	require.NoError(t, supervisor.Settle(settleCtx))
-	page, err := catalog.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: emptyQuery}, nil)
+	page, err := catalog.ListPhotoAssets(t.Context(), photostore.PhotoBrowseRequest{Query: emptyQuery}, nil)
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
 	assert.Equal(t, node.CurrentVersionID, page.Items[0].ContentVersionID)
@@ -90,10 +92,10 @@ func TestProcessingBackfillsRegisterOnceAndPublishPhotoState(t *testing.T) {
 	assert.InDelta(t, 1, signals.Brightness, 0.01)
 	assert.InDelta(t, 0, signals.Focus, 0.01)
 	assert.InDelta(t, 1, signals.Blur, 0.01)
-	prepared, err = catalog.PreparePhotoAuthored(t.Context(), store.PhotoSetSelection{AssetIDs: []string{asset.ID}})
+	prepared, err = catalog.PreparePhotoAuthored(t.Context(), photostore.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.NoError(t, err)
 	require.Len(t, prepared.Targets, 1)
-	assert.Equal(t, store.PhotoXMPStateSynced, prepared.Targets[0].XMP.State, "the registered sidecar lane syncs")
+	assert.Equal(t, photostore.PhotoXMPStateSynced, prepared.Targets[0].XMP.State, "the registered sidecar lane syncs")
 }
 
 func TestWebOriginUsesDedicatedEphemeralLoopbackListeners(t *testing.T) {
@@ -145,7 +147,7 @@ func TestConfiguredWatchStoresRejectOverlapBeforeDaemonStartup(t *testing.T) {
 	cfg.StoreBindings = map[string]config.StoreBindingConfig{
 		"archive": {Kind: "filesystem", Path: root},
 	}
-	stores := []store.BlobStore{{
+	stores := []corestore.BlobStore{{
 		ID:   "10000000-0000-4000-8000-000000000001",
 		Name: "archive", Kind: "filesystem", Role: "secondary",
 		Lifecycle: "active", Binding: "archive",
@@ -168,7 +170,7 @@ func newCheckoutReservationFixture(t *testing.T) (*store.Store, string, string, 
 	require.NoError(t, err)
 	destination := filepath.Join(t.TempDir(), "checkout")
 	require.NoError(t, os.Mkdir(destination, 0o700))
-	checkout, operation, _, err := catalog.CreatePhotoCheckout(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
+	checkout, operation, _, err := catalog.CreatePhotoCheckout(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
 	require.NoError(t, err)
 	return catalog, checkout.ID, operation.ID, destination
 }
@@ -190,7 +192,7 @@ func TestConfiguredCheckoutValidationDefersOnlyOverlappingBindings(t *testing.T)
 		"other":   {Kind: "filesystem", Path: t.TempDir()},
 		"missing": {Kind: "filesystem", Path: filepath.Join(destination, "missing")},
 	}
-	stores := []store.BlobStore{
+	stores := []corestore.BlobStore{
 		{ID: "other", Name: "other", Kind: "filesystem", Role: "secondary", Lifecycle: "active", Binding: "other"},
 		{ID: "missing", Name: "missing", Kind: "filesystem", Role: "secondary", Lifecycle: "active", Binding: "missing"},
 	}
@@ -206,7 +208,7 @@ func TestConfiguredCheckoutValidationDefersOnlyOverlappingBindings(t *testing.T)
 		}
 	}
 
-	stores = append(stores, store.BlobStore{ID: "archive", Name: "archive", Kind: "filesystem", Role: "secondary", Lifecycle: "active", Binding: "archive"})
+	stores = append(stores, corestore.BlobStore{ID: "archive", Name: "archive", Kind: "filesystem", Role: "secondary", Lifecycle: "active", Binding: "archive"})
 	specs, err = validateConfiguredCheckoutStartup(t.Context(), cfg, stores, check)
 	require.NoError(t, err)
 	require.Contains(t, specs[len(specs)-1].UnavailableReason, checkoutID)
@@ -245,7 +247,7 @@ func TestConfiguredCheckoutStartupDefersSlowBinding(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 2*checkoutStartupTimeout)
 		defer cancel()
-		specs, err := validateConfiguredCheckoutStartup(ctx, cfg, []store.BlobStore{
+		specs, err := validateConfiguredCheckoutStartup(ctx, cfg, []corestore.BlobStore{
 			{ID: "moderate", Kind: "filesystem", Role: "secondary", Lifecycle: "active", Binding: "moderate"},
 			{ID: "slow", Kind: "filesystem", Role: "secondary", Lifecycle: "active", Binding: "slow"},
 			{ID: "fast", Kind: "filesystem", Role: "secondary", Lifecycle: "active", Binding: "fast"},
@@ -279,7 +281,7 @@ func TestConfiguredCheckoutStartupAbandonsStuckBinding(t *testing.T) {
 			return nil
 		}
 		started := time.Now()
-		specs, err := validateConfiguredCheckoutStartup(t.Context(), cfg, []store.BlobStore{
+		specs, err := validateConfiguredCheckoutStartup(t.Context(), cfg, []corestore.BlobStore{
 			{ID: "stuck", Kind: "filesystem", Role: "secondary", Lifecycle: "active", Binding: "stuck"},
 			{ID: "fast", Kind: "filesystem", Role: "secondary", Lifecycle: "active", Binding: "fast"},
 		}, check)
@@ -294,7 +296,7 @@ func TestCheckoutValidationDefersInternalDeadline(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
-	err := validateCheckoutPathSnapshot(ctx, []store.PhotoCheckout{{ID: "checkout-a", Destination: t.TempDir()}}, t.TempDir())
+	err := validateCheckoutPathSnapshot(ctx, []photostore.PhotoCheckout{{ID: "checkout-a", Destination: t.TempDir()}}, t.TempDir())
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.ErrorContains(t, err, "checking separation from checkout checkout-a:")
 	require.True(t, checkoutValidationPending(t.Context(), err))
@@ -332,7 +334,7 @@ func TestCheckoutBindingValidationPersistsFolderReuseAcrossRestart(t *testing.T)
 	asset, err := catalog.PhotoAssetForNode(t.Context(), node.ID)
 	require.NoError(t, err)
 	destination := t.TempDir()
-	checkout, operation, _, err := catalog.CreatePhotoCheckout(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
+	checkout, operation, _, err := catalog.CreatePhotoCheckout(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
 	require.NoError(t, err)
 	require.NoError(t, catalog.FinishPhotoCheckout(t.Context(), checkout.ID, operation.ID, store.StorageOperationCompleted, "{}", "", time.Now().Add(time.Hour)))
 	_, err = catalog.RetirePhotoCheckout(t.Context(), checkout.ID)
@@ -450,7 +452,7 @@ func TestCheckoutStartupMissingStoreWaitsUntilSeparated(t *testing.T) {
 	require.NoError(t, backend.ReplaceOwnership(t.Context(), packstore.Ownership{Format: packstore.OwnershipFormatV1, Vault: catalog.VaultID(), Store: storeID, Epoch: epoch}, nil))
 	require.NoError(t, backend.Close())
 	require.NoError(t, os.Rename(storePath, parked))
-	stores := []store.BlobStore{{ID: storeID, Kind: "filesystem", Role: "secondary", Lifecycle: "active", Binding: "archive", OwnershipEpoch: epoch}}
+	stores := []corestore.BlobStore{{ID: storeID, Kind: "filesystem", Role: "secondary", Lifecycle: "active", Binding: "archive", OwnershipEpoch: epoch}}
 	specs, err := validateConfiguredCheckoutStartup(t.Context(), cfg, stores, func(ctx context.Context, binding config.StoreBindingConfig) error {
 		return validateCheckoutBinding(ctx, catalog, binding)
 	})
@@ -528,7 +530,7 @@ func TestDaemonWakesPDFReadersAndRenditionWorker(t *testing.T) {
 				time.Sleep(1500 * time.Millisecond)
 				synctest.Wait()
 				_, err := catalog.CreateFile(t.Context(), catalog.RootID(), "new.pdf", written.Hash, written.Size, "application/pdf",
-					store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
+					corestore.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
 				require.NoError(t, err)
 				synctest.Wait()
 				pending, err := runner.Pending(t.Context())

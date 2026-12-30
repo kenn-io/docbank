@@ -1434,7 +1434,7 @@ func (m Model) renderFooter() string {
 	if m.searching {
 		hints = []hint{
 			{text: "enter search", priority: 100},
-			{text: "esc cancel", priority: 90},
+			{text: m.searchEscapeHint(), priority: 90},
 			{text: "ctrl+c quit", priority: 50},
 		}
 		if profile := m.selectedNaturalProfile(); profile != nil {
@@ -1489,7 +1489,7 @@ func (m Model) renderProcessingFooter() string {
 	if m.processingSearching {
 		hints = []hint{
 			{text: "enter search", priority: 100},
-			{text: "esc cancel", priority: 90},
+			{text: m.searchEscapeHint(), priority: 90},
 			{text: "ctrl+c quit", priority: 60},
 		}
 	}

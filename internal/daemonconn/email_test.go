@@ -22,7 +22,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func TestClientEmailRoundTrip(t *testing.T) {
@@ -33,7 +33,7 @@ func TestClientEmailRoundTrip(t *testing.T) {
 		fmtHash(sum), int64(len(raw)), strings.NewReader(raw))
 	require.NoError(t, err)
 	pending, err := c.EmailMetadata(t.Context(), uploaded.Node.CurrentVersionID)
-	require.ErrorIs(t, err, store.ErrEmailPending)
+	require.ErrorIs(t, err, photostore.ErrEmailPending)
 	require.Equal(t, uploaded.Node.CurrentVersionID, pending.Version.ID)
 
 	metadata, err := c.EnsureEmailMetadata(t.Context(), uploaded.Node.CurrentVersionID)

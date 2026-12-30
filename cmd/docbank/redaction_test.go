@@ -7,7 +7,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -39,7 +39,7 @@ func TestRedactionPreparationMemoryAdvice(t *testing.T) {
 	connection := daemonconn.New(server.URL, "synthetic-key")
 	defer func() { require.NoError(t, connection.Close()) }()
 	_, cause := connection.PrepareNativePDF(t.Context(), processing.RedactionPreparationRequest{
-		Selection: store.PageBinding{NodeID: 1, Revision: 1, Source: document.PageSource{
+		Selection: processingstore.PageBinding{NodeID: 1, Revision: 1, Source: document.PageSource{
 			VersionID: "00000000-0000-4000-8000-000000000001", SHA256: strings.Repeat("a", 64), Size: 1}}})
 	err := redactionPreparationCLIError(cause)
 	require.ErrorIs(t, err, cause)

@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestBackfillReportsBusyUntilEveryConcurrentItemFinishes(t *testing.T) {
@@ -37,8 +37,8 @@ func TestBackfillReportsBusyUntilEveryConcurrentItemFinishes(t *testing.T) {
 				return []string{"a", "b"}, nil
 			},
 			Key: func(key string) string { return key },
-			Control: func(context.Context) (store.LaneControl, error) {
-				return store.LaneControl{Paused: paused.Load(), Concurrency: 2}, nil
+			Control: func(context.Context) (processingstore.LaneControl, error) {
+				return processingstore.LaneControl{Paused: paused.Load(), Concurrency: 2}, nil
 			},
 			Process: func(ctx context.Context, key string) error {
 				release := first

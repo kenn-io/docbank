@@ -13,7 +13,9 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/maintenance"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/backup"
@@ -45,12 +47,12 @@ func TestEmailDocumentsRealBackupRestoreAndRetry(t *testing.T) {
 		encoding, err := written.EncodingName()
 		require.NoError(t, err)
 		file, err := catalog.CreateFileWithReceipt(t.Context(), catalog.RootID(), "mail.eml",
-			written.Hash, written.Size, "message/rfc822", store.BlobPhysical{
+			written.Hash, written.Size, "message/rfc822", corestore.BlobPhysical{
 				Encoding: encoding, StoredBytes: written.StoredSize, PackEligible: written.PackEligible,
 				MD5: written.MD5, Created: written.Created,
 			})
 		require.NoError(t, err)
-		view, err := processing.EnsureEmailTarget(t.Context(), catalog, blobs, spool, store.EmailTarget{Version: file.Version})
+		view, err := processing.EnsureEmailTarget(t.Context(), catalog, blobs, spool, peoplestore.EmailTarget{Version: file.Version})
 		require.NoError(t, err)
 		destinationNode, err := catalog.NodeByID(t.Context(), catalog.RootID())
 		require.NoError(t, err)
@@ -73,7 +75,7 @@ func TestEmailDocumentsRealBackupRestoreAndRetry(t *testing.T) {
 		destination := filepath.Join(t.TempDir(), "restored")
 		_, err = backupapp.Restore(t.Context(), repository, "email-documents", backup.RestoreOptions{TargetDir: destination, Jobs: 2})
 		require.NoError(t, err)
-		restored, err := store.OpenForRestore(t.Context(), filepath.Join(destination, "docbank.db"), store.DefaultSQLiteDriver())
+		restored, err := store.OpenForRestore(t.Context(), filepath.Join(destination, "docbank.db"), corestore.DefaultSQLiteDriver())
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, restored.Close()) })
 		bs, err := blob.New(store.NewPackCatalog(restored), filepath.Join(destination, "blobs"))

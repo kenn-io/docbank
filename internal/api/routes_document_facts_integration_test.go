@@ -14,8 +14,10 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestVersionFactsRoutes(t *testing.T) {
@@ -51,7 +53,7 @@ func TestVersionFactsRoutes(t *testing.T) {
 	}
 	person, err := s.CreatePerson(t.Context(), "Blind Recipient", "operator")
 	require.NoError(t, err)
-	_, err = s.AssertDocumentPerson(t.Context(), store.PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: person.PersonID, Role: "blind_copy", Action: "assert", Revision: 1})
+	_, err = s.AssertDocumentPerson(t.Context(), photostore.PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: person.PersonID, Role: "blind_copy", Action: "assert", Revision: 1})
 	require.NoError(t, err)
 	path := fmt.Sprintf("/api/v1/versions/%s/people", node.CurrentVersionID)
 	res, body := get(t, ts, path, nil)
@@ -80,7 +82,7 @@ func TestVersionFactsPDFMetadata(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.PublishSourceMetadata(t.Context(), node.BlobHash, testHash("extractor"), raw)
 	require.NoError(t, err)
-	targets, err := s.MissingDocumentEventTargetsAfter(t.Context(), store.DocumentEventsDeriverFingerprint, "", 100)
+	targets, err := s.MissingDocumentEventTargetsAfter(t.Context(), querystore.DocumentEventsDeriverFingerprint, "", 100)
 	require.NoError(t, err)
 	require.Len(t, targets, 1)
 	evidence, err := s.LoadDocumentEventEvidence(t.Context(), targets[0])
@@ -89,9 +91,9 @@ func TestVersionFactsPDFMetadata(t *testing.T) {
 	require.NoError(t, err)
 	eventJSON, _, err := document.MarshalDocumentEventsV1(record)
 	require.NoError(t, err)
-	_, err = s.PublishDocumentEvents(t.Context(), targets[0], store.DocumentEventsDeriverFingerprint, evidence.InputsSHA256, eventJSON)
+	_, err = s.PublishDocumentEvents(t.Context(), targets[0], querystore.DocumentEventsDeriverFingerprint, evidence.InputsSHA256, eventJSON)
 	require.NoError(t, err)
-	_, err = processing.BackfillDocumentPeopleTargets(t.Context(), s, []store.DocumentPeopleTarget{{ContentVersionID: node.CurrentVersionID}})
+	_, err = processing.BackfillDocumentPeopleTargets(t.Context(), s, []peoplestore.DocumentPeopleTarget{{ContentVersionID: node.CurrentVersionID}})
 	require.NoError(t, err)
 	res, body := get(t, ts, fmt.Sprintf("/api/v1/versions/%s/dates", node.CurrentVersionID), nil)
 	dates := decodeReply[api.VersionDates](t, http.StatusOK, res, body)
@@ -124,12 +126,12 @@ func TestVersionFactsPDFMetadata(t *testing.T) {
 	open, _, err := s.PersonCandidates(t.Context(), "open", 10, 0)
 	require.NoError(t, err)
 	require.Len(t, open, 1)
-	_, err = s.DecidePersonCandidate(t.Context(), nil, store.CandidateDecision{
+	_, err = s.DecidePersonCandidate(t.Context(), nil, peoplestore.CandidateDecision{
 		CandidateID: open[0].CandidateID, ExpectedRevision: open[0].Revision,
 		Action: "new_person", DisplayName: "Reviewed Author",
 	})
 	require.NoError(t, err)
-	_, err = processing.BackfillDocumentPeopleTargets(t.Context(), s, []store.DocumentPeopleTarget{{ContentVersionID: node.CurrentVersionID}})
+	_, err = processing.BackfillDocumentPeopleTargets(t.Context(), s, []peoplestore.DocumentPeopleTarget{{ContentVersionID: node.CurrentVersionID}})
 	require.NoError(t, err)
 	res, body = get(t, ts, fmt.Sprintf("/api/v1/versions/%s/people", node.CurrentVersionID), nil)
 	require.Equal(t, http.StatusOK, res.StatusCode, body)

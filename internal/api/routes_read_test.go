@@ -24,6 +24,9 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/blobtest"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -150,7 +153,7 @@ func TestChildrenRefreshReturnsCurrentDirectoryAuthority(t *testing.T) {
 	_, err = s.Mkdir(ctx, dir.ID, "child")
 	require.NoError(t, err)
 
-	_, _, err = s.Move(ctx, dir.ID, s.RootID(), "current", store.UnconditionalRev)
+	_, _, err = s.Move(ctx, dir.ID, s.RootID(), "current", corestore.UnconditionalRev)
 	require.NoError(t, err)
 	resp, body := get(t, ts,
 		fmt.Sprintf("/api/v1/nodes/%d/children?limit=10&offset=0", dir.ID), nil)
@@ -342,12 +345,12 @@ func TestContentVersionByteRanges(t *testing.T) {
 func TestContentReadsReportDisconnectedStore(t *testing.T) {
 	t.Parallel()
 	dir, namespaces := t.TempDir(), t.TempDir()
-	var secondary store.BlobStore
+	var secondary corestore.BlobStore
 	var bindings map[string]config.StoreBindingConfig
 	var blobs *blob.Store
 	withSecondary := func(d *api.Deps) {
 		if bindings == nil {
-			var secondaries []store.BlobStore
+			var secondaries []corestore.BlobStore
 			secondaries, bindings = blobtest.Secondaries(t, d.Store, namespaces,
 				blob.EnsureFilesystemNamespace, blob.NewFilesystemBackend, "archive")
 			secondary = secondaries[0]
@@ -421,14 +424,14 @@ func TestContentReadsSayToVerifyDamagedFiles(t *testing.T) {
 	}
 }
 
-func createFileWithChecksum(t *testing.T, s *testStore, name, content string) store.Node {
+func createFileWithChecksum(t *testing.T, s *testStore, name, content string) corestore.Node {
 	t.Helper()
 	receipt, err := s.Blobs.WriteDetailedContext(t.Context(), strings.NewReader(content))
 	require.NoError(t, err)
 	encoding, err := receipt.EncodingName()
 	require.NoError(t, err)
 	node, err := s.CreateFile(t.Context(), s.RootID(), name, receipt.Hash, receipt.Size,
-		"text/plain", store.BlobPhysical{
+		"text/plain", corestore.BlobPhysical{
 			Encoding: encoding, StoredBytes: receipt.StoredSize,
 			PackEligible: receipt.PackEligible, Created: receipt.Created, MD5: receipt.MD5,
 		})
@@ -594,7 +597,7 @@ func TestContentOnDirIs422(t *testing.T) {
 func TestSearch(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
-	var insuranceNodes []store.Node
+	var insuranceNodes []corestore.Node
 	for i, name := range []string{"insurance-a.pdf", "insurance-b.pdf"} {
 		node, err := s.CreateFile(t.Context(), s.RootID(), name, testHash(string(rune('x'+i))), 3, "application/pdf")
 		require.NoError(t, err)
@@ -676,9 +679,9 @@ func TestSearch(t *testing.T) {
 	assert.Contains(t, body, `"code":"not_dir"`)
 
 	bodyNode := createFileWithContent(t, ts, s, "/notes.txt", "lighthouse archive")
-	require.NoError(t, s.RecordExtraction(t.Context(), store.ExtractionResult{
+	require.NoError(t, s.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 		BlobHash: bodyNode.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: store.ExtractionOK, Text: "lighthouse archive",
+		Status: processingstore.ExtractionOK, Text: "lighthouse archive",
 	}))
 	resp, body = get(t, ts, "/api/v1/search?q=lighthouse&limit=10", nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode)

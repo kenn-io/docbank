@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,7 +21,15 @@ func TestListingsKeepOneRowPerDocument(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(folder, "invoice\nid:9  fake.txt"), []byte("synthetic"), 0o600))
 	_, err := runCLI(t, "document", "add", folder, "--dest", "/")
 	require.NoError(t, err)
-	for _, args := range [][]string{{"document", "list", "/inbox"}, {"document", "tree", "/inbox"}, {"search", "invoice"}} {
+	mustCLI(t, "tag", "create", "invoices")
+	mustCLI(t, "tag", "assign", "invoices", "/inbox/invoice\nid:9  fake.txt")
+	for _, args := range [][]string{
+		{"document", "list", "/inbox"},
+		{"document", "tree", "/inbox"},
+		{"search", "invoice"},
+		{"tag", "nodes", "invoices"},
+		{"refs", fmt.Sprintf("%x", sha256.Sum256([]byte("synthetic")))},
+	} {
 		output, err := runCLI(t, args...)
 		require.NoError(t, err)
 		require.Contains(t, output, `invoice\nid:9  fake.txt`, "%v", args)

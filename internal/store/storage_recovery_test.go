@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"encoding/json/v2"
@@ -6,10 +6,13 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	"go.kenn.io/kit/packstore"
 )
 
-func checkStorageRecoveryRejectsDestinationAuthorityChangedDuringPublication(t *testing.T, open func(*testing.T) *Store) {
+func checkStorageRecoveryRejectsDestinationAuthorityChangedDuringPublication(t *testing.T, open func(*testing.T) *store.Store) {
 	t.Helper()
 	t.Parallel()
 	s := open(t)
@@ -20,17 +23,17 @@ func checkStorageRecoveryRejectsDestinationAuthorityChangedDuringPublication(t *
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, secondary))
 
-	hash := fakeHash("abcd")
-	mustExec(t, s.db, `INSERT INTO blobs(hash,size,created_at) VALUES($1,4,$2)`,
-		hash, nowRFC3339(),
+	hash := storetest.FakeHash("abcd")
+	storetest.MustExec(t, s.DB, `INSERT INTO blobs(hash,size,created_at) VALUES($1,4,$2)`,
+		hash, corestore.NowRFC3339(),
 	)
-	mustExec(t, s.db, `
+	storetest.MustExec(t, s.DB, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES
 			($1,$2,$3,'loose','raw',4,1),
 			($4,$5,$6,'loose','raw',4,1)`,
-		hash, s.primaryStoreID, "40000000-0000-4000-8000-000000000001",
+		hash, s.PrimaryStoreID, "40000000-0000-4000-8000-000000000001",
 		hash, secondary.ID, "40000000-0000-4000-8000-000000000002",
 	)
 
@@ -38,7 +41,7 @@ func checkStorageRecoveryRejectsDestinationAuthorityChangedDuringPublication(t *
 	require.NoError(t, err)
 	planJSON, err := json.Marshal(plan)
 	require.NoError(t, err)
-	operation, err := s.CreateStorageOperation(ctx, StorageOperationCreate{
+	operation, err := s.CreateStorageOperation(ctx, store.StorageOperationCreate{
 		Kind: "repair", RequestDigest: plan.Digest,
 		RequestJSON: string(planJSON), PlanJSON: string(planJSON), TotalObjects: 1,
 	})
@@ -48,7 +51,7 @@ func checkStorageRecoveryRejectsDestinationAuthorityChangedDuringPublication(t *
 	require.NoError(t, s.BeginStorageRecoveryPublication(ctx, operation.ID, plan))
 	require.NoError(t, s.BeginStorageRecoveryPublication(ctx, operation.ID, plan))
 
-	mustExec(t, s.db, `
+	storetest.MustExec(t, s.DB, `
 		UPDATE blob_locations SET generation=$1
 		WHERE blob_hash=$2 AND store_id=$3`,
 		"40000000-0000-4000-8000-000000000003", hash, secondary.ID,
@@ -62,5 +65,5 @@ func checkStorageRecoveryRejectsDestinationAuthorityChangedDuringPublication(t *
 			StoredSize:  4,
 		},
 	}, `{"completed":true}`, time.Now().Add(24*time.Hour))
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 }

@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func TestNodeProvenanceEndpointReturnsOriginAuthority(t *testing.T) {
@@ -60,7 +60,7 @@ func TestNodeProvenanceEndpointMapsInvalidTargets(t *testing.T) {
 	assert.Contains(t, body, `"code":"validation"`)
 
 	_, err := s.NodeProvenance(t.Context(), s.RootID(), 10, 0)
-	require.ErrorIs(t, err, store.ErrNotFile)
+	require.ErrorIs(t, err, corestore.ErrNotFile)
 }
 
 func TestAppendNodeProvenanceEndpointFencesAndReturnsReceipt(t *testing.T) {

@@ -12,19 +12,20 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestPhotoCheckoutClients(t *testing.T) {
 	t.Parallel()
 	const id = "00000000-0000-4000-8000-0000000000aa"
 	const operationID = "00000000-0000-4000-8000-000000000012"
-	selection := store.PhotoCheckoutSelection{AssetIDs: []string{"00000000-0000-4000-8000-000000000021"}, AlbumIDs: []string{"00000000-0000-4000-8000-000000000022"}, Years: &store.PhotoCheckoutYears{From: 2024, To: 2025}}
-	checkout := store.PhotoCheckout{ID: id, Selection: selection, ByteLimit: 100, Destination: filepath.Join(t.TempDir(), "destination"), OperationID: operationID, State: "queued"}
-	checkout.SkippedPhotos = []store.PhotoCheckoutSkip{{AssetID: id, FileID: operationID, Name: "duplicate.jpg", Reason: "duplicate filename"}}
+	selection := photostore.PhotoCheckoutSelection{AssetIDs: []string{"00000000-0000-4000-8000-000000000021"}, AlbumIDs: []string{"00000000-0000-4000-8000-000000000022"}, Years: &photostore.PhotoCheckoutYears{From: 2024, To: 2025}}
+	checkout := photostore.PhotoCheckout{ID: id, Selection: selection, ByteLimit: 100, Destination: filepath.Join(t.TempDir(), "destination"), OperationID: operationID, State: "queued"}
+	checkout.SkippedPhotos = []photostore.PhotoCheckoutSkip{{AssetID: id, FileID: operationID, Name: "duplicate.jpg", Reason: "duplicate filename"}}
 	checkout.SkippedPhotoCount = 1
-	entry := store.PhotoCheckoutEntry{CheckoutID: id, FileID: "00000000-0000-4000-8000-000000000031", AssetID: "00000000-0000-4000-8000-000000000021", VersionID: "00000000-0000-4000-8000-000000000041"}
-	expectedStatus := api.PhotoCheckoutStatus{Checkout: checkout, Files: 2, Bytes: 5, PublishedFiles: 1, PublishedBytes: 3, Entries: []store.PhotoCheckoutEntry{entry}, NextAfter: entry.FileID}
+	entry := photostore.PhotoCheckoutEntry{CheckoutID: id, FileID: "00000000-0000-4000-8000-000000000031", AssetID: "00000000-0000-4000-8000-000000000021", VersionID: "00000000-0000-4000-8000-000000000041"}
+	expectedStatus := api.PhotoCheckoutStatus{Checkout: checkout, Files: 2, Bytes: 5, PublishedFiles: 1, PublishedBytes: 3, Entries: []photostore.PhotoCheckoutEntry{entry}, NextAfter: entry.FileID}
 	created := api.PhotoCheckoutCreateResult{Checkout: checkout, Operation: api.StorageOperation{ID: operationID, Kind: "photo_checkout", State: "queued"}}
 	request := api.PhotoCheckoutCreateRequest{Selection: selection, Destination: checkout.Destination, ByteLimit: 100}
 	var mu sync.Mutex
@@ -45,7 +46,7 @@ func TestPhotoCheckoutClients(t *testing.T) {
 			out = response
 			w.WriteHeader(http.StatusAccepted)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/photos/checkouts":
-			out = api.PhotoCheckoutList{Items: []store.PhotoCheckout{checkout}}
+			out = api.PhotoCheckoutList{Items: []photostore.PhotoCheckout{checkout}}
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/photos/checkouts/"+id:
 			assert.Equal(t, "1", r.URL.Query().Get("limit"))
 			assert.Equal(t, expectedAfter, r.URL.Query().Get("after"))
@@ -75,11 +76,11 @@ func TestPhotoCheckoutClients(t *testing.T) {
 
 	listed, err := client.PhotoCheckouts(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, []store.PhotoCheckout{checkout}, listed)
+	require.Equal(t, []photostore.PhotoCheckout{checkout}, listed)
 
 	mu.Lock()
 	expectedAfter = entry.FileID
-	expectedStatus.Entries = []store.PhotoCheckoutEntry{entry}
+	expectedStatus.Entries = []photostore.PhotoCheckoutEntry{entry}
 	expectedStatus.Entries[0].FileID = "00000000-0000-4000-8000-000000000032"
 	expectedStatus.NextAfter = ""
 	mu.Unlock()
@@ -93,7 +94,7 @@ func TestPhotoCheckoutClients(t *testing.T) {
 		mu.Lock()
 		expectedAfter = ""
 		expectedStatus = status
-		expectedStatus.Entries = []store.PhotoCheckoutEntry{entry}
+		expectedStatus.Entries = []photostore.PhotoCheckoutEntry{entry}
 		switch invalid {
 		case "oversized":
 			second := entry
@@ -154,9 +155,9 @@ func TestValidatePhotoCheckoutResponseAcceptsReleasedTerminalEmptyDestination(t 
 	t.Parallel()
 	const id = "00000000-0000-4000-8000-0000000000aa"
 	const operationID = "00000000-0000-4000-8000-000000000012"
-	base := store.PhotoCheckout{
+	base := photostore.PhotoCheckout{
 		ID: id, OperationID: operationID, RetentionReleased: true,
-		Selection: store.PhotoCheckoutSelection{All: true}, ByteLimit: 10,
+		Selection: photostore.PhotoCheckoutSelection{All: true}, ByteLimit: 10,
 	}
 	for _, tc := range []struct {
 		name  string
@@ -191,9 +192,9 @@ func TestValidateCheckoutOperationResponse(t *testing.T) {
 	t.Parallel()
 	const id = "00000000-0000-4000-8000-0000000000aa"
 	const operationID = "00000000-0000-4000-8000-000000000012"
-	for _, kind := range []string{store.StorageOperationKindPhotoCheckoutCommit, store.StorageOperationKindPhotoCheckoutScan, store.StorageOperationKindPhotoCheckoutRebind} {
+	for _, kind := range []string{processingstore.StorageOperationKindPhotoCheckoutCommit, processingstore.StorageOperationKindPhotoCheckoutScan, processingstore.StorageOperationKindPhotoCheckoutRebind} {
 		out := api.PhotoCheckoutCreateResult{
-			Checkout:  store.PhotoCheckout{ID: id, OperationID: operationID, Selection: store.PhotoCheckoutSelection{All: true}, ByteLimit: 10, Destination: t.TempDir(), State: "completed", LastOperationState: "queued"},
+			Checkout:  photostore.PhotoCheckout{ID: id, OperationID: operationID, Selection: photostore.PhotoCheckoutSelection{All: true}, ByteLimit: 10, Destination: t.TempDir(), State: "completed", LastOperationState: "queued"},
 			Operation: api.StorageOperation{ID: operationID, Kind: kind, State: "queued"},
 		}
 		out.Checkout.LastOperationID, out.Checkout.LastOperationKind = operationID, kind

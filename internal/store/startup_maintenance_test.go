@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"context"
@@ -15,6 +15,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -25,32 +31,32 @@ func TestSplitSchemaSQLMatchesFullSchemaCatalog(t *testing.T) {
 	fullPath := filepath.Join(t.TempDir(), "full.db")
 	splitPath := filepath.Join(t.TempDir(), "split.db")
 
-	fullDB, err := DefaultSQLiteDriver().Open(fullPath, docsqlite.OpenOptions{
+	fullDB, err := corestore.DefaultSQLiteDriver().Open(fullPath, docsqlite.OpenOptions{
 		Access: docsqlite.Create, TransactionMode: docsqlite.Immediate,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, fullDB.Close()) })
 	tx, err := fullDB.BeginTx(ctx, nil)
 	require.NoError(t, err)
-	require.NoError(t, applySchema(ctx, tx))
+	require.NoError(t, store.ApplySchema(ctx, tx))
 	require.NoError(t, tx.Commit())
 
-	splitDB, err := DefaultSQLiteDriver().Open(splitPath, docsqlite.OpenOptions{
+	splitDB, err := corestore.DefaultSQLiteDriver().Open(splitPath, docsqlite.OpenOptions{
 		Access: docsqlite.Create, TransactionMode: docsqlite.Immediate,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, splitDB.Close()) })
 	tx, err = splitDB.BeginTx(ctx, nil)
 	require.NoError(t, err)
-	require.NoError(t, applyCriticalSchema(ctx, tx))
-	for _, idx := range currentParsedSchema().nonUniqueIndexes {
-		_, err := tx.ExecContext(ctx, idx.sql)
-		require.NoError(t, err, "creating deferred index %s", idx.name)
+	require.NoError(t, store.ApplyCriticalSchema(ctx, tx))
+	for _, idx := range store.CurrentParsedSchema().NonUniqueIndexes {
+		_, err := tx.ExecContext(ctx, idx.SQL)
+		require.NoError(t, err, "creating deferred index %s", idx.Name)
 	}
 	require.NoError(t, tx.Commit())
 
 	queryMaster := func(path string) []string {
-		db, err := DefaultSQLiteDriver().Open(path, docsqlite.OpenOptions{
+		db, err := corestore.DefaultSQLiteDriver().Open(path, docsqlite.OpenOptions{
 			Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred,
 		})
 		require.NoError(t, err)
@@ -98,8 +104,8 @@ func TestNoIndexedByHintTargetsDeferrableIndex(t *testing.T) {
 	require.NotEmpty(t, hinted)
 
 	deferred := map[string]bool{}
-	for _, idx := range currentParsedSchema().nonUniqueIndexes {
-		deferred[idx.name] = true
+	for _, idx := range store.CurrentParsedSchema().NonUniqueIndexes {
+		deferred[idx.Name] = true
 	}
 	for indexName := range hinted {
 		assert.False(t, deferred[indexName], "INDEXED BY index %q must not be deferred", indexName)
@@ -110,20 +116,20 @@ func TestNoIndexedByHintTargetsDeferrableIndex(t *testing.T) {
 	// deferred open must rebuild the hinted index synchronously so ListDocuments works.
 	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "docbank.db")
-	s, err := Open(ctx, dbPath)
+	s, err := store.Open(ctx, dbPath)
 	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, s.RootID(), "doc.txt", fakeHash("e1"), 4, "text/plain")
+	_, err = s.CreateFile(ctx, s.RootID(), "doc.txt", storetest.FakeHash("e1"), 4, "text/plain")
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `DROP INDEX nodes_live_oversized_file_names`)
+	_, err = s.DB.ExecContext(ctx, `DROP INDEX nodes_live_oversized_file_names`)
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
 
-	reopened, err := OpenWithOptions(ctx, dbPath, OpenOptions{DeferBackgroundMaintenance: true})
+	reopened, err := store.OpenWithOptions(ctx, dbPath, store.OpenOptions{DeferBackgroundMaintenance: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
-	page, err := reopened.ListDocuments(ctx, DocumentCatalogQuery{
+	page, err := reopened.ListDocuments(ctx, querystore.DocumentCatalogQuery{
 		PathPrefix: "/", PageSize: 10,
-	}, nil, DocumentCatalogTraversalNext)
+	}, nil, querystore.DocumentCatalogTraversalNext)
 	require.NoError(t, err)
 	assert.Len(t, page.Items, 1)
 }
@@ -133,24 +139,24 @@ func TestOpenWithDeferredMaintenanceDefersNonUniqueIndexesAndKeepsUniqueIndexes(
 	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "docbank.db")
 
-	s, err := Open(ctx, dbPath)
+	s, err := store.Open(ctx, dbPath)
 	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, s.RootID(), "alpha.txt", fakeHash("a1"), 5, "text/plain")
+	_, err = s.CreateFile(ctx, s.RootID(), "alpha.txt", storetest.FakeHash("a1"), 5, "text/plain")
 	require.NoError(t, err)
 	// Drop one deferrable non-unique index and one unique index to verify that
 	// deferred open skips the non-unique index while still enforcing unique indexes.
-	_, err = s.db.ExecContext(ctx, `DROP INDEX nodes_parent`)
+	_, err = s.DB.ExecContext(ctx, `DROP INDEX nodes_parent`)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `DROP INDEX one_root`)
+	_, err = s.DB.ExecContext(ctx, `DROP INDEX one_root`)
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
 
-	reopened, err := OpenWithOptions(ctx, dbPath, OpenOptions{DeferBackgroundMaintenance: true})
+	reopened, err := store.OpenWithOptions(ctx, dbPath, store.OpenOptions{DeferBackgroundMaintenance: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
 
 	var hasOneRoot bool
-	require.NoError(t, reopened.db.QueryRowContext(ctx,
+	require.NoError(t, reopened.DB.QueryRowContext(ctx,
 		`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='one_root')`,
 	).Scan(&hasOneRoot))
 	assert.True(t, hasOneRoot, "unique indexes must be restored synchronously on open")
@@ -187,24 +193,24 @@ func TestOpenWithDeferredMaintenanceDefersPhotoProjectionAndRefreshesInBatches(t
 	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "docbank.db")
 
-	s, err := Open(ctx, dbPath)
+	s, err := store.Open(ctx, dbPath)
 	require.NoError(t, err)
-	stale, err := s.CreateFile(ctx, s.RootID(), "stale.jpg", fakeHash("b2"), 1, "image/jpeg")
+	stale, err := s.CreateFile(ctx, s.RootID(), "stale.jpg", storetest.FakeHash("b2"), 1, "image/jpeg")
 	require.NoError(t, err)
-	_, err = s.PublishSourceMetadata(ctx, stale.BlobHash, fakeHash("e2"), photoCanonical(t,
-		photoMetadataField("created", "image.exif", "DateTimeOriginal",
-			photoTimestamp("2024-06-02T00:30:00+02:00", "2024-06-02T00:30:00+02:00",
+	_, err = s.PublishSourceMetadata(ctx, stale.BlobHash, storetest.FakeHash("e2"), storetest.PhotoCanonical(t,
+		storetest.PhotoMetadataField("created", "image.exif", "DateTimeOriginal",
+			storetest.PhotoTimestamp("2024-06-02T00:30:00+02:00", "2024-06-02T00:30:00+02:00",
 				document.SourceMetadataPrecisionSecond, document.SourceMetadataTimezoneOffset, "+02:00")),
-		photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("Current")),
+		storetest.PhotoMetadataField("image.exif.camera_model", "image.exif", "Model", storetest.PhotoString("Current")),
 	))
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `UPDATE photo_technical_metadata SET camera_model='Stale', camera_model_folded='stale'`)
+	_, err = s.DB.ExecContext(ctx, `UPDATE photo_technical_metadata SET camera_model='Stale', camera_model_folded='stale'`)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `UPDATE photo_technical_metadata_state SET projection_recipe='photo-technical/v0'`)
+	_, err = s.DB.ExecContext(ctx, `UPDATE photo_technical_metadata_state SET projection_recipe='photo-technical/v0'`)
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
 
-	reopened, err := OpenWithOptions(ctx, dbPath, OpenOptions{DeferBackgroundMaintenance: true})
+	reopened, err := store.OpenWithOptions(ctx, dbPath, store.OpenOptions{DeferBackgroundMaintenance: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
 
@@ -243,20 +249,20 @@ func TestOpenWithDeferredMaintenanceDefersLegacyPlainTextMigration(t *testing.T)
 	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "docbank.db")
 
-	s, err := Open(ctx, dbPath)
+	s, err := store.Open(ctx, dbPath)
 	require.NoError(t, err)
-	hash := fakeHash("c1")
+	hash := storetest.FakeHash("c1")
 	_, err = s.CreateFile(ctx, s.RootID(), "legacy.txt", hash, 11, "text/plain")
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `INSERT INTO extracted_text(
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO extracted_text(
 		blob_hash,extractor,extractor_version,status,error,attempts,text,extracted_at
-	) VALUES(?, 'plain-text', 1, 'ok', NULL, 1, 'legacy body', ?)`, hash, legacyMigrationTimestamp)
+	) VALUES(?, 'plain-text', 1, 'ok', NULL, 1, 'legacy body', ?)`, hash, storetest.LegacyMigrationTimestamp)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `DELETE FROM rendition_lexical_heads`)
+	_, err = s.DB.ExecContext(ctx, `DELETE FROM rendition_lexical_heads`)
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
 
-	reopened, err := OpenWithOptions(ctx, dbPath, OpenOptions{DeferBackgroundMaintenance: true})
+	reopened, err := store.OpenWithOptions(ctx, dbPath, store.OpenOptions{DeferBackgroundMaintenance: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
 
@@ -276,23 +282,23 @@ func TestInspectReleasedSchemaUpgradeDetectsOldSchemaWithoutMutating(t *testing.
 	t.Parallel()
 	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "docbank.db")
-	createV090Fixture(t, dbPath, DefaultSQLiteDriver())
+	createV090Fixture(t, dbPath, corestore.DefaultSQLiteDriver())
 
-	status, err := InspectReleasedSchemaUpgrade(ctx, dbPath)
+	status, err := store.InspectReleasedSchemaUpgrade(ctx, dbPath)
 	require.NoError(t, err)
 	assert.True(t, status.Needed)
 	assert.False(t, status.Interrupted)
 	assert.Equal(t, 1, status.SourceVersion)
 	assert.Equal(t, "v0.9.0", status.SourceRelease)
 
-	_, err = os.Stat(dbPath + v090BackupSuffix)
+	_, err = os.Stat(dbPath + store.V090BackupSuffix)
 	require.ErrorIs(t, err, os.ErrNotExist, "inspection must not start or complete the cutover")
 
-	require.NoError(t, PrepareReleasedSchemaUpgrade(ctx, dbPath))
-	status, err = InspectReleasedSchemaUpgrade(ctx, dbPath)
+	require.NoError(t, store.PrepareReleasedSchemaUpgrade(ctx, dbPath))
+	status, err = store.InspectReleasedSchemaUpgrade(ctx, dbPath)
 	require.NoError(t, err)
 	assert.False(t, status.Needed)
-	_, err = os.Stat(dbPath + v090BackupSuffix)
+	_, err = os.Stat(dbPath + store.V090BackupSuffix)
 	require.NoError(t, err)
 }
 
@@ -303,28 +309,28 @@ func TestInspectReleasedSchemaUpgradeDetectsInterruptedStage(t *testing.T) {
 	dbPath := filepath.Join(dir, "docbank.db")
 
 	// Missing main DB with both backup and stage reports interrupted recovery needed.
-	require.NoError(t, os.WriteFile(dbPath+v090BackupSuffix, []byte("backup"), 0o600))
-	require.NoError(t, os.WriteFile(upgradeStagePath(dbPath, 1), []byte("stage"), 0o600))
-	status, err := InspectReleasedSchemaUpgrade(ctx, dbPath)
+	require.NoError(t, os.WriteFile(dbPath+store.V090BackupSuffix, []byte("backup"), 0o600))
+	require.NoError(t, os.WriteFile(store.UpgradeStagePath(dbPath, 1), []byte("stage"), 0o600))
+	status, err := store.InspectReleasedSchemaUpgrade(ctx, dbPath)
 	require.NoError(t, err)
 	assert.True(t, status.Needed)
 	assert.True(t, status.Interrupted)
 
 	// Backup without stage must fail synchronously to refuse resurrecting an old vault.
-	require.NoError(t, os.Remove(upgradeStagePath(dbPath, 1)))
-	_, err = InspectReleasedSchemaUpgrade(ctx, dbPath)
+	require.NoError(t, os.Remove(store.UpgradeStagePath(dbPath, 1)))
+	_, err = store.InspectReleasedSchemaUpgrade(ctx, dbPath)
 	require.ErrorContains(t, err, "refusing to resurrect")
 }
 
 func TestSeedTextExtractionQueueBatchedSplitsMutationGateAndAvoidsTempBTree(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	s := newTestStore(t)
+	s := storetest.New(t)
 
 	// Confirm SQLite drives the production paged discovery query from
 	// content_versions' primary key without scanning nodes or sorting in a temp B-tree.
-	rows, err := s.db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+textExtractionSeedDiscoveryQuery,
-		int64(1), legacyUTF8Failure, "plain-text", "", 256)
+	rows, err := s.DB.QueryContext(ctx, "EXPLAIN QUERY PLAN "+peoplestore.TextExtractionSeedDiscoveryQuery,
+		int64(1), peoplestore.LegacyUTF8Failure, "plain-text", "", 256)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
 	var details []string
@@ -340,13 +346,13 @@ func TestSeedTextExtractionQueueBatchedSplitsMutationGateAndAvoidsTempBTree(t *t
 	}), "paged seed query plan must not scan nodes or build a temp B-tree: %v", details)
 
 	for i := range 5 {
-		hash := fakeHash(fmt.Sprintf("d%d", i+1))
+		hash := storetest.FakeHash(fmt.Sprintf("d%d", i+1))
 		_, err := s.CreateFile(ctx, s.RootID(), fmt.Sprintf("note-%d.txt", i), hash, 4, "text/plain")
 		require.NoError(t, err)
 	}
-	_, err = s.db.ExecContext(ctx, `DELETE FROM text_searchable_versions`)
+	_, err = s.DB.ExecContext(ctx, `DELETE FROM text_searchable_versions`)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `DELETE FROM text_extraction_queue`)
+	_, err = s.DB.ExecContext(ctx, `DELETE FROM text_extraction_queue`)
 	require.NoError(t, err)
 
 	var mutateCalls atomic.Int32
@@ -362,9 +368,9 @@ func TestSeedTextExtractionQueueBatchedSplitsMutationGateAndAvoidsTempBTree(t *t
 
 	// Already seeded and extracted versions must not take the mutation gate again.
 	for _, item := range pending {
-		require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+		require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 			BlobHash: item.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-			Status: ExtractionOK, Text: "ok",
+			Status: processingstore.ExtractionOK, Text: "ok",
 		}))
 	}
 	callsBefore := mutateCalls.Load()

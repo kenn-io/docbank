@@ -18,9 +18,9 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/filepublish"
-	"go.kenn.io/docbank/internal/store"
 )
 
 var (
@@ -83,7 +83,7 @@ func runEdit(cmd *cobra.Command, vaultPath string) (retErr error) {
 		return err
 	}
 	if node.Kind != "file" {
-		return fmt.Errorf("%q: %w", vaultPath, store.ErrNotFile)
+		return fmt.Errorf("%q: %w", vaultPath, corestore.ErrNotFile)
 	}
 
 	staging, err := makePrivateEditDir()
@@ -97,7 +97,7 @@ func runEdit(cmd *cobra.Command, vaultPath string) (retErr error) {
 		if stageRemoved {
 			return
 		}
-		conflict := changedBytes && errors.Is(retErr, store.ErrStaleRevision)
+		conflict := changedBytes && errors.Is(retErr, corestore.ErrStaleRevision)
 		if conflict && recoverPath != "" {
 			published, err := saveRecovery(stagePath, recoverPath)
 			if !published {
@@ -176,7 +176,7 @@ func runEdit(cmd *cobra.Command, vaultPath string) (retErr error) {
 		return fmt.Errorf(
 			"node %d changed from revision %d/version %s to revision %d/version %s: %w",
 			node.ID, node.Revision, node.CurrentVersionID,
-			current.Revision, current.CurrentVersionID, store.ErrStaleRevision,
+			current.Revision, current.CurrentVersionID, corestore.ErrStaleRevision,
 		)
 	}
 	displayPath := current.Path

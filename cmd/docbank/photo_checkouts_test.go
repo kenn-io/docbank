@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func TestPhotoCheckoutCLICreateEstimateListRetireAndYears(t *testing.T) {
@@ -19,19 +19,19 @@ func TestPhotoCheckoutCLICreateEstimateListRetireAndYears(t *testing.T) {
 	destination := filepath.Join("relative", "checkout")
 	absoluteDestination, err := filepath.Abs(destination)
 	require.NoError(t, err)
-	checkout := store.PhotoCheckout{ID: checkoutID, OperationID: operationID, State: "queued", Selection: store.PhotoCheckoutSelection{AssetIDs: []string{checkoutID}, AlbumIDs: []string{operationID}}, Destination: absoluteDestination, ByteLimit: 100000}
-	skipped := []store.PhotoCheckoutSkip{{AssetID: operationID, FileID: checkoutID, Name: "duplicate.jpg", Reason: "duplicate filename"}}
+	checkout := photostore.PhotoCheckout{ID: checkoutID, OperationID: operationID, State: "queued", Selection: photostore.PhotoCheckoutSelection{AssetIDs: []string{checkoutID}, AlbumIDs: []string{operationID}}, Destination: absoluteDestination, ByteLimit: 100000}
+	skipped := []photostore.PhotoCheckoutSkip{{AssetID: operationID, FileID: checkoutID, Name: "duplicate.jpg", Reason: "duplicate filename"}}
 	checkout.SkippedPhotos, checkout.SkippedPhotoCount = skipped, 1
 	created := api.PhotoCheckoutCreateResult{Checkout: checkout, Operation: api.StorageOperation{ID: operationID, Kind: "photo_checkout", State: "queued"}}
-	listed := []store.PhotoCheckout{checkout}
+	listed := []photostore.PhotoCheckout{checkout}
 	retired := checkout
 	retired.State = "completed"
 	retired.RetentionReleased = true
 	retiredAt := "2026-01-01T00:00:00Z"
 	retired.RetiredAt = &retiredAt
-	estimate := store.PhotoCheckoutEstimate{Assets: 2, Files: 3, Bytes: 42, SkippedPhotos: skipped, SkippedPhotoCount: 1}
+	estimate := photostore.PhotoCheckoutEstimate{Assets: 2, Files: 3, Bytes: 42, SkippedPhotos: skipped, SkippedPhotoCount: 1}
 	inputs := make(chan api.PhotoCheckoutCreateRequest, 1)
-	estimates := make(chan store.PhotoCheckoutSelection, 1)
+	estimates := make(chan photostore.PhotoCheckoutSelection, 1)
 	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -51,7 +51,7 @@ func TestPhotoCheckoutCLICreateEstimateListRetireAndYears(t *testing.T) {
 			assert.Equal(t, http.MethodPost, r.Method)
 			assert.NoError(t, json.MarshalWrite(w, retired))
 		case "/api/v1/photos/checkouts/estimate":
-			var input store.PhotoCheckoutSelection
+			var input photostore.PhotoCheckoutSelection
 			assert.NoError(t, json.UnmarshalRead(r.Body, &input))
 			estimates <- input
 			assert.NoError(t, json.MarshalWrite(w, estimate))
@@ -71,7 +71,7 @@ func TestPhotoCheckoutCLICreateEstimateListRetireAndYears(t *testing.T) {
 	summary, out, found := strings.Cut(out, "\n")
 	require.True(t, found)
 	require.Equal(t, checkoutID+": 1 photos skipped", summary)
-	listOutput := decodeJSON[[]store.PhotoCheckout](t, out)
+	listOutput := decodeJSON[[]photostore.PhotoCheckout](t, out)
 	require.Equal(t, listed, listOutput)
 	out = mustCLI(t, "photos", "checkout", "status", checkoutID)
 	summary, out, found = strings.Cut(out, "\n")
@@ -79,15 +79,15 @@ func TestPhotoCheckoutCLICreateEstimateListRetireAndYears(t *testing.T) {
 	require.Equal(t, "1 photos skipped", summary)
 	statusOutput := decodeJSON[api.PhotoCheckoutStatus](t, out)
 	require.Equal(t, checkout, statusOutput.Checkout)
-	retireOutput := cliJSON[store.PhotoCheckout](t, "photos", "checkout", "retire", checkoutID)
+	retireOutput := cliJSON[photostore.PhotoCheckout](t, "photos", "checkout", "retire", checkoutID)
 	require.Equal(t, retired, retireOutput)
 	for _, tc := range []struct {
 		years     string
-		expected  *store.PhotoCheckoutYears
+		expected  *photostore.PhotoCheckoutYears
 		wantError bool
 	}{
-		{"2024:2025", &store.PhotoCheckoutYears{From: 2024, To: 2025}, false},
-		{"2024", &store.PhotoCheckoutYears{From: 2024, To: 2024}, false},
+		{"2024:2025", &photostore.PhotoCheckoutYears{From: 2024, To: 2025}, false},
+		{"2024", &photostore.PhotoCheckoutYears{From: 2024, To: 2024}, false},
 		{"bad", nil, true},
 	} {
 		out, err := runCLI(t, "photos", "checkout", "estimate", "--years", tc.years)
@@ -95,13 +95,13 @@ func TestPhotoCheckoutCLICreateEstimateListRetireAndYears(t *testing.T) {
 			require.ErrorContains(t, err, "years must be YYYY or YYYY:YYYY", out)
 		} else {
 			require.NoError(t, err, out)
-			estimateOutput := decodeJSON[store.PhotoCheckoutEstimate](t, out)
+			estimateOutput := decodeJSON[photostore.PhotoCheckoutEstimate](t, out)
 			require.Equal(t, estimate, estimateOutput)
 			require.Len(t, estimates, 1)
 			received := <-estimates
 			received.AssetIDs = append([]string(nil), received.AssetIDs...)
 			received.AlbumIDs = append([]string(nil), received.AlbumIDs...)
-			require.Equal(t, store.PhotoCheckoutSelection{Years: tc.expected}, received)
+			require.Equal(t, photostore.PhotoCheckoutSelection{Years: tc.expected}, received)
 		}
 	}
 }
@@ -111,7 +111,7 @@ func TestPhotoCheckoutCLIScanCommitRebind(t *testing.T) {
 	const operationID = "00000000-0000-4000-8000-000000000002"
 	destination, err := filepath.Abs("checkout-edits")
 	require.NoError(t, err)
-	committed := api.PhotoCheckoutCreateResult{Checkout: store.PhotoCheckout{ID: id, OperationID: operationID, LastOperationID: operationID, LastOperationKind: "photo_checkout_commit", State: "completed", LastOperationState: "queued", Selection: store.PhotoCheckoutSelection{All: true}, ByteLimit: 100, Destination: destination}, Operation: api.StorageOperation{ID: operationID, Kind: "photo_checkout_commit", State: "queued"}}
+	committed := api.PhotoCheckoutCreateResult{Checkout: photostore.PhotoCheckout{ID: id, OperationID: operationID, LastOperationID: operationID, LastOperationKind: "photo_checkout_commit", State: "completed", LastOperationState: "queued", Selection: photostore.PhotoCheckoutSelection{All: true}, ByteLimit: 100, Destination: destination}, Operation: api.StorageOperation{ID: operationID, Kind: "photo_checkout_commit", State: "queued"}}
 	seen := make(chan string, 3)
 	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodPost, r.Method)

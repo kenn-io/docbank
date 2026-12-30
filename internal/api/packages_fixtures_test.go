@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/sqlite"
 	"golang.org/x/image/tiff"
 )
@@ -21,7 +21,7 @@ type packageTableCounts struct {
 
 func tableCounts(t *testing.T, s *testStore) packageTableCounts {
 	t.Helper()
-	driver := store.DefaultSQLiteDriver()
+	driver := corestore.DefaultSQLiteDriver()
 	db, err := driver.Open(s.DBPath, sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })

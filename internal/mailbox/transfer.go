@@ -19,55 +19,58 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/emailmime"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 var ErrRejected = errors.New("email occurrence rejected")
 
 // Transfer accepts an explicitly identified EML from any registered archive.
 // It does not discover or connect to another application's data or accounts.
-func (s *Service) Transfer(ctx context.Context, owner string, request store.MailboxTransferRequest, input io.Reader) (_ store.MailboxTransferReceipt, retErr error) {
+func (s *Service) Transfer(ctx context.Context, owner string, request productionstore.MailboxTransferRequest, input io.Reader) (_ productionstore.MailboxTransferReceipt, retErr error) {
 	run, err := s.Store.BeginIngest(ctx, "mailbox", "Explicit EML transfer")
 	if err != nil {
-		return store.MailboxTransferReceipt{}, err
+		return productionstore.MailboxTransferReceipt{}, err
 	}
 	if request.Size < 1 || request.Size > 128<<20 {
-		return store.MailboxTransferReceipt{}, store.ErrMailboxLimit
+		return productionstore.MailboxTransferReceipt{}, productionstore.ErrMailboxLimit
 	}
 	source, err := emailmime.NewSourceSpool(s.Spool)
 	if err != nil {
-		return store.MailboxTransferReceipt{}, err
+		return productionstore.MailboxTransferReceipt{}, err
 	}
 	defer func() { retErr = errors.Join(retErr, source.Close()) }()
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(source, h), io.LimitReader(contextReader{ctx, input}, request.Size+1))
 	if err != nil {
-		return store.MailboxTransferReceipt{}, err
+		return productionstore.MailboxTransferReceipt{}, err
 	}
 	if n != request.Size || hex.EncodeToString(h.Sum(nil)) != request.SHA256 {
-		return store.MailboxTransferReceipt{}, store.ErrMailboxConflict
+		return productionstore.MailboxTransferReceipt{}, corestore.ErrMailboxConflict
 	}
 	if _, err = source.Seek(0, io.SeekStart); err != nil {
-		return store.MailboxTransferReceipt{}, err
+		return productionstore.MailboxTransferReceipt{}, err
 	}
 	return s.transferSource(ctx, owner, run, request, source, nil, nil)
 }
 
 type occurrenceCommit struct {
-	job        store.MailboxJob
-	occurrence store.MailboxOccurrence
+	job        productionstore.MailboxJob
+	occurrence productionstore.MailboxOccurrence
 }
 
 // transferSource borrows the scanner's verified source until publication ends.
 // The decoder owns its independent verified inventory spool.
-func (s *Service) transferSource(ctx context.Context, owner string, run store.IngestRun, request store.MailboxTransferRequest, source *emailmime.SourceSpool, location *store.MailboxLocation, commit *occurrenceCommit) (_ store.MailboxTransferReceipt, retErr error) {
+func (s *Service) transferSource(ctx context.Context, owner string, run photostore.IngestRun, request productionstore.MailboxTransferRequest, source *emailmime.SourceSpool, location *productionstore.MailboxLocation, commit *occurrenceCommit) (_ productionstore.MailboxTransferReceipt, retErr error) {
 	decoded, err := emailmime.Decode(ctx, request.SHA256, request.Size, source, s.Spool)
 	if decoded != nil {
 		defer func() { retErr = errors.Join(retErr, decoded.Close()) }()
 	}
 	if err != nil {
-		return store.MailboxTransferReceipt{}, err
+		return productionstore.MailboxTransferReceipt{}, err
 	}
 	// Mailbox jobs can retain a deep forward with the parts decoded before
 	// the depth limit. Direct transfers still reject over-limit messages.
@@ -78,12 +81,12 @@ func (s *Service) transferSource(ctx context.Context, owner string, run store.In
 		usable = code == document.EmailDiagnosticBoundaryUnclosed || commit != nil && code == document.EmailDiagnosticDepthLimit
 	}
 	if !usable {
-		return store.MailboxTransferReceipt{}, fmt.Errorf("%w: malformed or over-limit MIME inventory", ErrRejected)
+		return productionstore.MailboxTransferReceipt{}, fmt.Errorf("%w: malformed or over-limit MIME inventory", ErrRejected)
 	}
 	if location != nil {
 		labels, note, err := messageLabels(ctx, decoded)
 		if err != nil {
-			return store.MailboxTransferReceipt{}, err
+			return productionstore.MailboxTransferReceipt{}, err
 		}
 		location.Labels = labels
 		if commit != nil {
@@ -93,17 +96,17 @@ func (s *Service) transferSource(ctx context.Context, owner string, run store.In
 	}
 	canonical, _, err := document.MarshalEmailV1(decoded.Evidence)
 	if err != nil {
-		return store.MailboxTransferReceipt{}, err
+		return productionstore.MailboxTransferReceipt{}, err
 	}
-	p := store.MailboxTransferPublication{Owner: owner, Run: run, Request: request, Email: store.EmailPublication{CanonicalJSON: canonical, Artifacts: []store.EmailPartArtifactRecord{}}, Location: location}
-	var receipt store.MailboxTransferReceipt
+	p := productionstore.MailboxTransferPublication{Owner: owner, Run: run, Request: request, Email: peoplestore.EmailPublication{CanonicalJSON: canonical, Artifacts: []photostore.EmailPartArtifactRecord{}}, Location: location}
+	var receipt productionstore.MailboxTransferReceipt
 	err = s.mutate(ctx, func() error {
 		return s.Blobs.WithMutation(ctx, func() error {
 			if _, err := source.Seek(0, io.SeekStart); err != nil {
 				return err
 			}
 			for _, a := range decoded.Artifacts() {
-				p.Email.Artifacts = append(p.Email.Artifacts, store.EmailPartArtifactRecord{PartPath: a.PartPath, Role: string(a.Reference.Role), BlobSHA256: a.Reference.SHA256, Size: a.Reference.Size})
+				p.Email.Artifacts = append(p.Email.Artifacts, photostore.EmailPartArtifactRecord{PartPath: a.PartPath, Role: string(a.Reference.Role), BlobSHA256: a.Reference.SHA256, Size: a.Reference.Size})
 			}
 			if err := s.stageMessage(ctx, source, decoded, request, p.Email.Artifacts); err != nil {
 				return err
@@ -120,8 +123,8 @@ func (s *Service) transferSource(ctx context.Context, owner string, run store.In
 }
 
 // Overlap durable file writes, but record receipts and report errors in MIME order.
-func (s *Service) stageMessage(ctx context.Context, source io.Reader, decoded *emailmime.Result, request store.MailboxTransferRequest, artifacts []store.EmailPartArtifactRecord) error {
-	parts := []store.EmailPartArtifactRecord{{BlobSHA256: request.SHA256, Size: request.Size}}
+func (s *Service) stageMessage(ctx context.Context, source io.Reader, decoded *emailmime.Result, request productionstore.MailboxTransferRequest, artifacts []photostore.EmailPartArtifactRecord) error {
+	parts := []photostore.EmailPartArtifactRecord{{BlobSHA256: request.SHA256, Size: request.Size}}
 	seen := map[string]bool{request.SHA256: true}
 	for _, part := range artifacts {
 		if !seen[part.BlobSHA256] {
@@ -174,11 +177,11 @@ func (s *Service) recordBlob(ctx context.Context, wr blob.WriteReceipt, hash str
 	if err != nil {
 		return err
 	}
-	if err = s.Store.RecordBlob(ctx, wr.Hash, wr.Size, store.BlobPhysical{Encoding: enc, StoredBytes: wr.StoredSize, PackEligible: wr.PackEligible, Created: wr.Created}); err != nil {
+	if err = s.Store.RecordBlob(ctx, wr.Hash, wr.Size, corestore.BlobPhysical{Encoding: enc, StoredBytes: wr.StoredSize, PackEligible: wr.PackEligible, Created: wr.Created}); err != nil {
 		return err
 	}
 	if wr.Hash != hash || wr.Size != size {
-		return store.ErrMailboxConflict
+		return corestore.ErrMailboxConflict
 	}
 	return nil
 }

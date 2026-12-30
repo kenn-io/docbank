@@ -265,16 +265,16 @@
 {/snippet}
 {#snippet portrait(person: PersonSummary)}
   <span class="face-tile">
-    <span class="face-crop"
-      >{@render crop(portraitKey(person), `Face of ${person.display_name}`, 48)}</span
-    >
+    <span class="face-crop">
+      {@render crop(portraitKey(person), `Face of ${person.display_name}`, 48)}
+    </span>
   </span>
 {/snippet}
 {#snippet counts(person: PersonSummary)}
   {@const summary = person.photo_summary}
-  <span class="count"
-    >{summary?.library_count ?? 0} Library {summary?.library_count === 1 ? "photo" : "photos"}</span
-  >
+  <span class="count">
+    {summary?.library_count ?? 0} Library {summary?.library_count === 1 ? "photo" : "photos"}
+  </span>
 {/snippet}
 
 <main class="people-workspace" aria-label="People" {@attach overlayScrollbars({ axis: "both" })}>
@@ -345,9 +345,9 @@
         Suggestions{#if suggestions.total}<span class="count">{suggestions.total}</span>{/if}
       </h2>
       {#if suggestions.error}<p role="alert">
-          {suggestions.error}<Button size="sm" onclick={() => void suggestions.retry()}
-            >Retry</Button
-          >
+          {suggestions.error}<Button size="sm" onclick={() => void suggestions.retry()}>
+            Retry
+          </Button>
         </p>{/if}
       {#if suggestions.items.length}<ul
           class="suggestion-row"
@@ -364,20 +364,20 @@
                 disabled={suggestions.busy}
                 onclick={() => suggestions.open(candidate)}
               >
-                <span class="face-tile"
-                  ><span class="suggestion-crop"
-                    >{#if first}{@render crop(faceKey(first, 128), "Suggested face", 36)}{/if}</span
-                  ></span
-                >
+                <span class="face-tile">
+                  <span class="suggestion-crop">
+                    {#if first}{@render crop(faceKey(first, 128), "Suggested face", 36)}{/if}
+                  </span>
+                </span>
                 <strong class="suggestion-title">{suggestionTitle(candidate)}</strong>
                 <span class="count">{suggestionCounts(cardFaces)}</span>
               </button>
             </li>
           {/each}
           {#if suggestions.offset < suggestions.total}<li class="suggestion-more">
-              <Button disabled={suggestions.loading} onclick={() => void suggestions.load(true)}
-                >{suggestions.loading ? "Loading…" : "Show more"}</Button
-              >
+              <Button disabled={suggestions.loading} onclick={() => void suggestions.load(true)}>
+                {suggestions.loading ? "Loading…" : "Show more"}
+              </Button>
             </li>{/if}
         </ul>{/if}
       {#if suggestions.loading && !suggestions.items.length}<p role="status">
@@ -394,13 +394,15 @@
     </p>{/if}
   {#if people.writeError && !merge && !editing}<p role="alert">{people.writeError}</p>{/if}
   {#if people.selected.length}<div class="selection" role="region" aria-label="Selected people">
-      <span
-        >{people.selected.map((person) => distinctLabel(person, people.selected)).join(" and ")} selected</span
-      >
+      <span>
+        {people.selected.map((person) => distinctLabel(person, people.selected)).join(" and ")} selected
+      </span>
       <Button
         disabled={people.busy || people.selected.length !== 2}
-        onclick={() => people.startMerge()}>Merge</Button
-      ><Button disabled={people.busy} onclick={() => people.clearSelection()}>Clear</Button>
+        onclick={() => people.startMerge()}
+      >
+        Merge
+      </Button><Button disabled={people.busy} onclick={() => people.clearSelection()}>Clear</Button>
     </div>{/if}
   {#if suggestions.items.length && people.items.length}<h2 class="saved-title">
       Named people
@@ -415,24 +417,25 @@
             onperson(person.person_id, person.display_name, !person.photo_summary?.library_count)}
         >
           {@render portrait(person)}
-          <strong
-            >{people.items.some(
+          <strong>
+            {people.items.some(
               (peer) =>
                 peer.person_id !== person.person_id && peer.display_name === person.display_name,
             )
               ? distinctLabel(person, people.items)
-              : person.display_name}</strong
-          >
+              : person.display_name}
+          </strong>
           {@render counts(person)}
         </button>
         {#if unlocked && person.photo_summary && (person.photo_summary.hidden_count ?? 0) > 0}<button
             class="hidden-count"
             type="button"
             onclick={() => onperson(person.person_id, person.display_name, true)}
-            >{person.photo_summary.hidden_count} Hidden {person.photo_summary.hidden_count === 1
+          >
+            {person.photo_summary.hidden_count} Hidden {person.photo_summary.hidden_count === 1
               ? "photo"
-              : "photos"}</button
-          >{/if}
+              : "photos"}
+          </button>{/if}
         <div class="card-actions">
           <Button
             size="sm"
@@ -441,8 +444,10 @@
               close();
               editing = person;
               name = person.display_name;
-            }}>Rename</Button
-          ><Checkbox
+            }}
+          >
+            Rename
+          </Button><Checkbox
             label="Select"
             ariaLabel={`Select ${distinctLabel(person, people.items)}`}
             checked={selected(person)}
@@ -456,8 +461,9 @@
   {#if people.cursor}<Button
       disabled={people.loading}
       onclick={() => void people.load(people.query, true)}
-      >{people.loading ? "Loading…" : "Load more people"}</Button
-    >{/if}
+    >
+      {people.loading ? "Loading…" : "Load more people"}
+    </Button>{/if}
 </main>
 {#if editing}
   <Modal title={`Rename ${editing.display_name}`} onclose={close}>
@@ -475,8 +481,10 @@
       <div class="modal-actions">
         <Button disabled={people.busy} onclick={close}>Cancel</Button><Button
           type="submit"
-          disabled={people.busy || !name.trim()}>Rename</Button
+          disabled={people.busy || !name.trim()}
         >
+          Rename
+        </Button>
       </div>
     </form>
   </Modal>
@@ -522,8 +530,10 @@
         onclick={() =>
           void people.submitMerge().then((saved) => {
             if (saved) close();
-          })}>Merge</Button
+          })}
       >
+        Merge
+      </Button>
     </div>
   </Modal>
 {/if}
@@ -561,8 +571,9 @@
                 title={named ? `Not ${person}` : "Skip"}
                 disabled={suggestions.busy}
                 onclick={() => void suggestions.removeFace(face)}
-                ><XIcon size="14" aria-hidden="true" /></button
               >
+                <XIcon size="14" aria-hidden="true" />
+              </button>
             </li>
           {/each}
         </ul>
@@ -570,17 +581,20 @@
         {#if named}<div class="modal-actions">
             <Button
               disabled={suggestions.busy}
-              onclick={() => void suggestions.decide({ action: "reject" })}>Not {person}</Button
-            ><Button
+              onclick={() => void suggestions.decide({ action: "reject" })}
+            >
+              Not {person}
+            </Button><Button
               tone="info"
               surface="solid"
               disabled={suggestions.busy}
               onclick={() => void suggestions.decide({ action: "link", person_id: named })}
-              >Confirm</Button
             >
+              Confirm
+            </Button>
           </div>
-        {:else}<span class="name-picker"
-            ><Typeahead
+        {:else}<span class="name-picker">
+            <Typeahead
               remote
               placement="bottom"
               title="Name this person"
@@ -633,19 +647,23 @@
                 else return false;
                 return true;
               }}
-            /></span
-          >
+            />
+          </span>
           <div class="modal-actions">
             <Button
               disabled={suggestions.busy}
-              onclick={() => void suggestions.decide({ action: "reject" })}>Dismiss</Button
+              onclick={() => void suggestions.decide({ action: "reject" })}
             >
+              Dismiss
+            </Button>
             <Button
               tone={pick ? "info" : "neutral"}
               surface={pick ? "solid" : "outline"}
               disabled={suggestions.busy || !pick}
-              onclick={confirmName}>Confirm</Button
+              onclick={confirmName}
             >
+              Confirm
+            </Button>
           </div>{/if}
       {:else}
         <p>Nothing left to review in this group.</p>

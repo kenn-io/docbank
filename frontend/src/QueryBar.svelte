@@ -25,7 +25,9 @@
     showExpression?: boolean;
     profiles?: ProcessingProfileSummary[];
     ondirty?: (dirty: boolean, state: { invalid: boolean; options: SnapshotOptions }) => void;
-    oncancel: () => void;
+    /** The query differs from the one in use, so there is something to discard. */
+    changed?: boolean;
+    ondiscard: () => void;
     query: Query;
     profile?: string;
     initialPageSize?: 50 | 100 | 250;
@@ -43,7 +45,8 @@
     showExpression = false,
     profiles = [],
     ondirty,
-    oncancel,
+    changed = false,
+    ondiscard,
     query,
     profile = "",
     initialPageSize = 100,
@@ -230,9 +233,9 @@
     invalidate();
     onclose();
   }
-  function cancel() {
+  function discard() {
     invalidate();
-    oncancel();
+    ondiscard();
   }
   function focusError() {
     if (!selection || !expression) return;
@@ -257,9 +260,9 @@
     <div class="query-bar">
       {#if showExpression}
         <div class="field">
-          <label for="query-expression"
-            >{draft.syntax === "advanced" ? "Query syntax" : "Plain words"}</label
-          >
+          <label for="query-expression">
+            {draft.syntax === "advanced" ? "Query syntax" : "Plain words"}
+          </label>
           <textarea
             id="query-expression"
             bind:this={expression}
@@ -391,14 +394,17 @@
         {:else if preview}<span role="status" aria-label="Query valid" class="kit-sr-only"
           ></span>{/if}
       </div>
-      <Button onclick={cancel}>Cancel</Button>
+      {#if changed}<Button onclick={discard}>Discard</Button>{/if}
+      <Button onclick={close}>Cancel</Button>
       <Button disabled={schemaError !== "" || profileError !== ""} onclick={onsave}>Save…</Button>
       <Button
         tone="info"
         surface="solid"
         disabled={schemaError !== "" || profileError !== "" || executionError !== ""}
-        onclick={run}>Search</Button
+        onclick={run}
       >
+        Search
+      </Button>
     {/snippet}
   </Modal>
 {/if}

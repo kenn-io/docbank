@@ -98,8 +98,9 @@
           {#snippet actions()}<Chip
               size="xs"
               tone={rendition?.completeness === "complete" ? "success" : "warning"}
-              >{titleCase(rendition?.completeness ?? "")}</Chip
-            >{/snippet}
+            >
+              {titleCase(rendition?.completeness ?? "")}
+            </Chip>{/snippet}
           <p>Docbank checked the document metadata and left it out of the text below.</p>
         </Card>
         <Card
@@ -132,9 +133,9 @@
         <section class="navigation" aria-label="Rendition navigation">
           <div>
             <strong>Body navigation</strong>
-            <Chip size="xs" tone={rendition.navigation.complete ? "success" : "warning"}
-              >{rendition.navigation.complete ? "Complete" : "Bounded"}</Chip
-            >
+            <Chip size="xs" tone={rendition.navigation.complete ? "success" : "warning"}>
+              {rendition.navigation.complete ? "Complete" : "Bounded"}
+            </Chip>
           </div>
           {#each rendition.navigation.entries as entry}
             <div class="navigation-entry">

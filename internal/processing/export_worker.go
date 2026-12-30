@@ -16,7 +16,9 @@ import (
 
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/recordtime"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/atomicfile"
@@ -162,9 +164,9 @@ func (w *ExportWorker) retryCatalogMutation(ctx context.Context, operation func(
 func (w *ExportWorker) RunOne(ctx context.Context) (bool, error) {
 	w.run.Lock()
 	defer w.run.Unlock()
-	var claim store.ExportClaim
+	var claim productionstore.ExportClaim
 	err := w.retryCatalogMutation(ctx, func() error { var err error; claim, err = w.catalog.ClaimExportJob(ctx); return err })
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, corestore.ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
@@ -263,7 +265,7 @@ func (w *ExportWorker) RunOne(ctx context.Context) (bool, error) {
 	if err != nil {
 		if errors.Is(context.Cause(work), errOwnerRevoked) {
 			err := w.retryCatalogMutation(ctx, func() error { return w.catalog.CancelExportJob(ctx, claim.Owner, claim.Job.ID) })
-			if errors.Is(err, store.ErrNotFound) {
+			if errors.Is(err, corestore.ErrNotFound) {
 				return true, nil // Session cleanup already released it.
 			}
 			return true, err
@@ -277,7 +279,7 @@ func (w *ExportWorker) RunOne(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-func (w *ExportWorker) openRole(ctx context.Context, claim store.ExportClaim, role bundle.Role) (io.ReadCloser, error) {
+func (w *ExportWorker) openRole(ctx context.Context, claim productionstore.ExportClaim, role bundle.Role) (io.ReadCloser, error) {
 	reader, writer := io.Pipe()
 	go func() {
 		err := w.gate.MutateContext(ctx, func() error {

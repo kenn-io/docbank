@@ -22,7 +22,7 @@ canonical evidence is the validated text and source locations behind it.
 | Build or validate a canonical timed transcript artifact | `document/mediatranscript` |
 | Identify provider destinations and define retrieval policy | `document/embedding` |
 | Compare retrieval approaches | `document/embedding/eval` |
-| Use a provider-neutral OCR interface or local GLM-OCR with vLLM or llama.cpp | `document/ocr`, `document/glmocr` |
+| Use a provider-neutral OCR interface or local GLM-OCR with vLLM | `document/ocr`, `document/glmocr` |
 | Detect media formats and enforce input limits | `document/media` |
 | Stage exact bytes for an authorized provider upload | `document/upload` |
 | Bind outbound connections to a declared destination | `document/providerhttp` |
@@ -963,49 +963,15 @@ transport. You can use `document/embedding` without a database or provider
 client, and you can use `document/media` alone to record image dimensions at
 ingest without any provider.
 
-## Run GLM-OCR with llama.cpp
+## Read a single image on a laptop or small GPU
 
-For single images on a small GPU, Apple Silicon, or a CPU, use `document/glmocr` with llama.cpp. The `deploy/glmocr` service also handles PDF layout but needs a larger NVIDIA GPU.
+For a PNG or JPEG, use [Kit’s `embedclient.ReadImage`](https://pkg.go.dev/go.kenn.io/kit/embedclient#ReadImage) from Kit v0.75.0 or later.
+First, call [`embedlocal.Install`](https://pkg.go.dev/go.kenn.io/kit/embedlocal#Install) with `Model: embedlocal.OCRModel`, the `DataDir` from `embedlocal.DefaultDir()`, and a `Confirm` callback that approves the download.
+Then pass the returned `DataDir` and `Executable` with the same `Model` to [`embedlocal.Endpoint`](https://pkg.go.dev/go.kenn.io/kit/embedlocal#Endpoint), which starts the local GLM-OCR server if it isn't running.
+See [Kit's install guide](https://github.com/kenn-io/kit/blob/v0.75.0/docs/kennembed.md#reading-an-image) for download size and image limits.
 
-Download `GLM-OCR-Q8_0.gguf` and `mmproj-GLM-OCR-Q8_0.gguf` from [ggml-org/GLM-OCR-GGUF at revision 65a42de](https://huggingface.co/ggml-org/GLM-OCR-GGUF/tree/65a42de1148dbed2297e922b5dbc7d9b70c36578). Verify the files with `sha256sum GLM-OCR-Q8_0.gguf mmproj-GLM-OCR-Q8_0.gguf` on Linux or `shasum -a 256 GLM-OCR-Q8_0.gguf mmproj-GLM-OCR-Q8_0.gguf` on macOS. The output should match:
+Pass the returned `/v1` URL and the image bytes to `embedclient.ReadImage(ctx, baseURL, image)`.
+Convert WebP images to PNG or JPEG first.
 
-```text
-45bc244a6446aff850521dc41f18bc8d7105ad5f0c2c8c28af04e7cc4f4d50b1  GLM-OCR-Q8_0.gguf
-9c4b58e33e316ed142eb5dcb41abec3844d3e6e5dc361ffb782c3fa9d175141f  mmproj-GLM-OCR-Q8_0.gguf
-```
-
-For WebP images, install FFmpeg and ensure both `ffmpeg` and `ffprobe` are on the server's `PATH`. llama-server b13435 needs them to decode WebP.
-
-Start llama-server build b13435 or later, using `-ngl 0` for CPU or `-ngl 99` for GPU:
-
-```sh
-llama-server -m GLM-OCR-Q8_0.gguf --mmproj mmproj-GLM-OCR-Q8_0.gguf --alias ggml-org/GLM-OCR-GGUF --host 127.0.0.1 --port 30006 -np 1 -ngl 99
-```
-
-In a local evaluation, a 4 GiB NVIDIA T600 used about 2.2 GB of VRAM and took about 12 seconds per image; four CPU cores took about 25 seconds per image. Results vary by hardware and image. When a dense image exceeds the output token limit, the client returns an error rather than partial text.
-
-Inside a function that has a `context.Context` named `ctx`, create a source from an image and process it. This example uses `bytes`, `crypto/sha256`, `encoding/hex`, `io`, and `os`, along with `document`, `document/glmocr`, and `document/ocr` from Docbank.
-
-```go
-content, err := os.ReadFile("image.png")
-if err != nil { return err }
-digest := sha256.Sum256(content)
-source, err := ocr.NewSource(io.NopCloser(bytes.NewReader(content)), "image/png", int64(len(content)), hex.EncodeToString(digest[:]))
-if err != nil { return err }
-normalize, err := document.NewNormalizePolicy(1_000_000)
-if err != nil { return err }
-policy, err := glmocr.NewLlamaPolicy(glmocr.LlamaPolicyConfig{
-    MaxDocumentBytes: glmocr.MaxDocumentBytes,
-    MaxResponseBytes: glmocr.MaxResponseBytes,
-    NormalizePolicy: normalize,
-})
-if err != nil { return err }
-client, err := glmocr.NewLlamaClient(policy, glmocr.ClientConfig{})
-if err != nil { return err }
-if err := client.Health(ctx); err != nil { return err }
-result, err := client.Process(ctx, source)
-if err != nil { return err }
-_ = result // Use result.Document.Units for normalized text.
-```
-
-`Health` checks the model name, shape, and image support reported by the server. It cannot verify either file's digest. The checksum step establishes the revision recorded in the processor identity; using different files makes that revision incorrect. Switching between llama.cpp and the vLLM service changes the processor identity.
+For PDF page layout, use Docbank’s `document/glmocr` client with the [vLLM service](https://github.com/kenn-io/docbank/tree/main/deploy/glmocr).
+The service requires a larger NVIDIA GPU.

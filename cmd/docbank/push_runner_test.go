@@ -29,8 +29,10 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/ingest"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 	"uuid"
 )
@@ -351,7 +353,7 @@ func TestPushLeavesOutTheLocalVault(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, report.Added)
 	_, err = f.store.NodeByPath(t.Context(), "/archive/vault")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	t.Chdir(filepath.Join(vault, "logs"))
 	_, err = executePush(t.Context(), f.connection, options("."))
 	require.ErrorContains(t, err, "inside the local vault")
@@ -384,7 +386,7 @@ func TestPushFolderResumesWithoutUploadsAndKeepsDeletedDocuments(t *testing.T) {
 	assert.EqualValues(t, 1, f.uploads.Load(), "unchanged re-push must send zero uploads")
 	organized, err := f.store.MkdirAll(t.Context(), "/organized")
 	require.NoError(t, err)
-	_, _, err = f.store.Move(t.Context(), node.ID, organized.ID, "archive-name.txt", store.UnconditionalRev)
+	_, _, err = f.store.Move(t.Context(), node.ID, organized.ID, "archive-name.txt", corestore.UnconditionalRev)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(file, []byte("changed"), 0600))
 	report, err = executePush(t.Context(), f.connection, opts)
@@ -497,7 +499,7 @@ func TestPushRejectsMalformedSuccessAndDigestMismatch(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	sum := sha256.Sum256([]byte("expected"))
-	source := store.PushSource{Name: "laptop", Ref: "bad.txt"}
+	source := photostore.PushSource{Name: "laptop", Ref: "bad.txt"}
 	content := store.PushContent{RunID: uuid.NewV4().String(), ParentPath: "/", Name: "bad.txt", Hash: hex.EncodeToString(sum[:]), Size: 8, MIMEType: "text/plain"}
 	_, err := f.connection.PushUpload(t.Context(), source, content, strings.NewReader("mismatch"))
 	code, ok := daemonconn.ProblemCode(err)
@@ -677,7 +679,7 @@ func TestPushTakesOverDaemonWatchWithZeroUploads(t *testing.T) {
 		defer stop()
 		done := make(chan error, 1)
 		go func() { done <- w.Run(ctx) }()
-		var node store.Node
+		var node corestore.Node
 		for {
 			next(t, mutated, "the watch to import notes.txt")
 			var lookupErr error
@@ -712,7 +714,7 @@ func TestPushTakesOverDaemonWatchWithZeroUploads(t *testing.T) {
 		assert.Equal(t, node.Revision, unchanged.Revision)
 		assert.Equal(t, node.CurrentVersionID, unchanged.CurrentVersionID)
 		_, err = f.store.NodeByPath(t.Context(), "/archive")
-		require.ErrorIs(t, err, store.ErrNotFound, "switch-over must not create a destination or new node")
+		require.ErrorIs(t, err, corestore.ErrNotFound, "switch-over must not create a destination or new node")
 
 		require.NoError(t, os.WriteFile(localFile, []byte("push changed"), 0600))
 		report, err = executePush(t.Context(), f.connection, opts)
@@ -724,7 +726,7 @@ func TestPushTakesOverDaemonWatchWithZeroUploads(t *testing.T) {
 		assert.Equal(t, node.ID, changed.ID)
 		assert.NotEqual(t, node.CurrentVersionID, changed.CurrentVersionID)
 		_, err = f.store.NodeByPath(t.Context(), "/archive")
-		require.ErrorIs(t, err, store.ErrNotFound, "changed identities must keep their existing destination")
+		require.ErrorIs(t, err, corestore.ErrNotFound, "changed identities must keep their existing destination")
 		report, err = executePush(t.Context(), f.connection, opts)
 		require.NoError(t, err)
 		assert.Equal(t, 1, report.Skipped)
@@ -773,7 +775,7 @@ func TestPushContinuesPastARejectedFile(t *testing.T) {
 	var failed []string
 	opts.Failure = func(ref string, err error) error {
 		failed = append(failed, ref)
-		assert.ErrorIs(t, err, store.ErrExists)
+		assert.ErrorIs(t, err, corestore.ErrExists)
 		return nil
 	}
 	report, err := executePush(t.Context(), f.connection, opts)
@@ -851,7 +853,7 @@ func TestPushUpdatesAMovedDocumentAfterItsOldFolderIsTrashed(t *testing.T) {
 	require.NoError(t, err)
 	organized, err := f.store.MkdirAll(t.Context(), "/organized")
 	require.NoError(t, err)
-	_, _, err = f.store.Move(t.Context(), node.ID, organized.ID, "notes.txt", store.UnconditionalRev)
+	_, _, err = f.store.Move(t.Context(), node.ID, organized.ID, "notes.txt", corestore.UnconditionalRev)
 	require.NoError(t, err)
 	archive, err := f.store.NodeByPath(t.Context(), "/archive")
 	require.NoError(t, err)
@@ -866,7 +868,7 @@ func TestPushUpdatesAMovedDocumentAfterItsOldFolderIsTrashed(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, organized.ID, *changed.ParentID)
 	_, err = f.store.NodeByPath(t.Context(), "/archive")
-	require.ErrorIs(t, err, store.ErrNotFound, "an existing source does not recreate its old destination")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "an existing source does not recreate its old destination")
 }
 
 func TestPushRetriesAKeyChallengeThatFailedInTransit(t *testing.T) {
@@ -1088,7 +1090,7 @@ func TestPushReportsAFileWhoseDocumentIsInTrash(t *testing.T) {
 	var failed []string
 	opts.Failure = func(ref string, err error) error {
 		failed = append(failed, ref)
-		assert.ErrorIs(t, err, store.ErrPushSourceTrashed)
+		assert.ErrorIs(t, err, corestore.ErrPushSourceTrashed)
 		return nil
 	}
 	before := f.uploads.Load()
@@ -1125,7 +1127,7 @@ func TestPushChecksTrashedCursorBeforeReading(t *testing.T) {
 	p := &pusher{connection: f.connection, opts: options(dir), report: &pushReport{}, trashed: map[string]struct{}{}}
 	p.setCursors(cursors)
 	_, err = p.push(t.Context(), ingest.FolderFile{Ref: "a.txt", File: file, Info: info, Progress: progress})
-	require.ErrorIs(t, err, store.ErrPushSourceTrashed)
+	require.ErrorIs(t, err, corestore.ErrPushSourceTrashed)
 	require.False(t, read, "the trash refusal must precede hashing")
 }
 
@@ -1282,7 +1284,7 @@ func TestPushWatchPushesADocumentRestoredFromTrash(t *testing.T) {
 				}
 				_, err := executePush(t.Context(), f.connection, options(dir))
 				require.NoError(t, err)
-				var nodes []store.Node
+				var nodes []corestore.Node
 				for _, name := range []string{"a.txt", "b.txt"} {
 					node, lookupErr := f.store.NodeByPath(t.Context(), "/archive/"+name)
 					require.NoError(t, lookupErr)
@@ -1383,7 +1385,7 @@ func TestPushWatchRetriesTrashRefusedDuringUpload(t *testing.T) {
 				done := make(chan pushReport, 1)
 				go func() { report, _ := executePush(ctx, f.connection, opts); done <- report }()
 				if !edited {
-					require.ErrorIs(t, next(t, failures, "upload refusal"), store.ErrPushSourceTrashed)
+					require.ErrorIs(t, next(t, failures, "upload refusal"), corestore.ErrPushSourceTrashed)
 					assert.EqualValues(t, 2, f.uploads.Load())
 				}
 				require.Equal(t, "updated", next(t, events, "retry"))

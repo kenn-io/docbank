@@ -7,13 +7,12 @@ import (
 	"fmt"
 	"io"
 	"strconv"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/tui/termtext"
 )
 
@@ -234,17 +233,15 @@ var tagNodesCmd = &cobra.Command{
 			}
 			return nil
 		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "SELECTOR\tREVISION\tSTATE\tPATH")
+		rows := [][]string{{"SELECTOR", "REVISION", "STATE", "PATH"}}
 		for _, item := range page.Items {
 			state, path := "live", item.Path
 			if item.Node.TrashedAt != "" {
 				state, path = "trashed", "-"
 			}
-			_, _ = fmt.Fprintf(w, "%s\t%d\t%s\t%s\n",
-				formatNodeSelector(item.Node.ID), item.Node.Revision, state, path)
+			rows = append(rows, []string{formatNodeSelector(item.Node.ID), strconv.FormatInt(item.Node.Revision, 10), state, displayName(path)})
 		}
-		if err := w.Flush(); err != nil {
+		if err := termtext.WriteTable(cmd.OutOrStdout(), rows); err != nil {
 			return fmt.Errorf("writing tagged nodes: %w", err)
 		}
 		writeTagContinuation(cmd.OutOrStdout(), tagNodesOffset, len(page.Items), page.Total)
@@ -322,7 +319,7 @@ func resolveTag(cmd *cobra.Command, c *daemonconn.Connection, selector string) (
 	}
 	if err != nil {
 		err = fmt.Errorf("resolving tag %q: %w", selector, err)
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, corestore.ErrNotFound) {
 			err = withHint(err, `list tags with "docbank tag list"`)
 		}
 		return api.Tag{}, err
@@ -341,12 +338,13 @@ func validateTagPagination(limit, offset int) error {
 }
 
 func writeTag(w io.Writer, tag api.Tag) error {
-	tw := tabwriter.NewWriter(w, 2, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintf(tw, "ID:\t%s\n", tag.ID)
-	_, _ = fmt.Fprintf(tw, "Name:\t%s\n", tag.Name)
-	_, _ = fmt.Fprintf(tw, "Revision:\t%d\n", tag.Revision)
-	_, _ = fmt.Fprintf(tw, "Assignments:\t%d\n", tag.AssignmentCount)
-	if err := tw.Flush(); err != nil {
+	rows := [][]string{
+		{"ID:", tag.ID},
+		{"Name:", tag.Name},
+		{"Revision:", strconv.FormatInt(tag.Revision, 10)},
+		{"Assignments:", strconv.Itoa(tag.AssignmentCount)},
+	}
+	if err := termtext.WriteTable(w, rows); err != nil {
 		return fmt.Errorf("writing tag: %w", err)
 	}
 	return nil

@@ -15,6 +15,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"go.kenn.io/kit/embedclient"
@@ -41,15 +45,15 @@ func TestFaceSuggestionsRecoverAfterQueueSpaceReturns(t *testing.T) {
 	x.enable(t)
 	_, err := x.worker.ScanOnce(ctx)
 	require.NoError(t, err)
-	db, err := store.DefaultSQLiteDriver().Open(x.f.databasePath, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
+	db, err := corestore.DefaultSQLiteDriver().Open(x.f.databasePath, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
-	evidence, err := json.Marshal([]store.PersonCandidateOccurrence{{ContentVersionID: x.f.node.CurrentVersionID, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "capacity"}})
+	evidence, err := json.Marshal([]photostore.PersonCandidateOccurrence{{ContentVersionID: x.f.node.CurrentVersionID, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "capacity"}})
 	require.NoError(t, err)
-	candidate, retained, err := x.f.catalog.OpenPersonCandidate(ctx, tx, store.PersonMatchCandidate{ActorKey: "name_alias:capacity", DisplayName: "Capacity", Reason: "name_only", Evidence: evidence})
+	candidate, retained, err := x.f.catalog.OpenPersonCandidate(ctx, tx, photostore.PersonMatchCandidate{ActorKey: "name_alias:capacity", DisplayName: "Capacity", Reason: "name_only", Evidence: evidence})
 	require.NoError(t, err)
 	require.True(t, retained)
 	const queueLimit = 16
@@ -90,7 +94,7 @@ func TestFaceSuggestionsRecoverAfterQueueSpaceReturns(t *testing.T) {
 	require.NoError(t, err)
 	before, err := x.f.catalog.FaceMatchingInputs(ctx)
 	require.NoError(t, err)
-	_, err = x.f.catalog.DecidePersonCandidate(ctx, nil, store.CandidateDecision{CandidateID: candidate.CandidateID, ExpectedRevision: candidate.Revision, Action: "reject"})
+	_, err = x.f.catalog.DecidePersonCandidate(ctx, nil, peoplestore.CandidateDecision{CandidateID: candidate.CandidateID, ExpectedRevision: candidate.Revision, Action: "reject"})
 	require.NoError(t, err)
 	after, err := x.f.catalog.FaceMatchingInputs(ctx)
 	require.NoError(t, err)
@@ -137,7 +141,7 @@ func checkHealthyFacesSurviveUnavailableVectorPayload(t *testing.T, open faceEmb
 			require.NoError(t, x.f.blobs.Remove(item.Set.VectorSet.PayloadBlobHash))
 		}
 	}
-	require.ErrorIs(t, x.service.rebuildFaceSuggestions(ctx, faceSuggestionComparisonBatch), store.ErrVectorSetUnavailable)
+	require.ErrorIs(t, x.service.rebuildFaceSuggestions(ctx, faceSuggestionComparisonBatch), processingstore.ErrVectorSetUnavailable)
 	groups, _, err := x.f.catalog.FaceCandidates(ctx, nil, 24, 0)
 	require.NoError(t, err)
 	require.Len(t, groups, 1)
@@ -190,7 +194,7 @@ func TestFaceSuggestionsResumeAfterRestart(t *testing.T) {
 
 const testFaceSuggestionBudget = 16
 
-func faceSuggestionBatchFixtureWith(t *testing.T, open faceEmbeddingFixtureFactory) (*faceEmbeddingFixture, store.PhotoFace) {
+func faceSuggestionBatchFixtureWith(t *testing.T, open faceEmbeddingFixtureFactory) (*faceEmbeddingFixture, processingstore.PhotoFace) {
 	t.Helper()
 	x := open(t, false)
 	x.matchAll = true
@@ -200,7 +204,7 @@ func faceSuggestionBatchFixtureWith(t *testing.T, open faceEmbeddingFixtureFacto
 		return values
 	}
 	ctx := t.Context()
-	var omitted store.PhotoFace
+	var omitted processingstore.PhotoFace
 	versions := []string{x.f.node.CurrentVersionID, x.f.addPhoto(t, "second.jpg", 720), x.f.addPhoto(t, "third.jpg", 721)}
 	for i := range 6 {
 		_, _, err := x.f.catalog.CreatePhotoFace(ctx, versions[i%3], uuid.New().String(), document.FaceBox{X: float64(i+110) / 500, Width: .001, Height: .1}, "")
@@ -259,7 +263,7 @@ func checkFaceSuggestionBatchesPublishThenCatchUp(t *testing.T, open faceEmbeddi
 				require.NoError(t, err)
 				personID, expectedTotal = person.PersonID, 4
 			}
-			_, err = x.f.catalog.DecidePhotoFace(ctx, omitted.ContentVersionID, store.PhotoFaceDecisionRequest{FaceID: omitted.FaceID, Revision: omitted.Revision, Action: action, PersonID: personID})
+			_, err = x.f.catalog.DecidePhotoFace(ctx, omitted.ContentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: omitted.FaceID, Revision: omitted.Revision, Action: action, PersonID: personID})
 			require.NoError(t, err)
 			for attempt := 0; attempt < 32 && service.faceSuggestionsSignature == ""; attempt++ {
 				require.NoError(t, service.rebuildFaceSuggestions(ctx, testFaceSuggestionBudget))
@@ -346,7 +350,7 @@ func checkFaceSuggestionLaneCatchesUpAfterMidPassWrite(t *testing.T, open faceEm
 	face := x.inputs[0]
 	person, err := x.f.catalog.CreatePerson(ctx, "Ada", "operator")
 	require.NoError(t, err)
-	_, err = x.f.catalog.DecidePhotoFace(ctx, face.ContentVersionID, store.PhotoFaceDecisionRequest{FaceID: face.FaceID, Revision: face.Revision, Action: "name", PersonID: person.PersonID})
+	_, err = x.f.catalog.DecidePhotoFace(ctx, face.ContentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: face.FaceID, Revision: face.Revision, Action: "name", PersonID: person.PersonID})
 	require.NoError(t, err)
 	for attempts := 0; x.service.faceSuggestionsSignature == "" && attempts < 32; attempts++ {
 		require.NoError(t, x.service.rebuildFaceSuggestions(ctx, testFaceSuggestionBudget))
@@ -450,7 +454,7 @@ func checkExactGroupRejectionAllowsLargerNamedGroup(t *testing.T, open faceEmbed
 	require.Len(t, groups, 1)
 	require.Equal(t, ada.PersonID, groups[0].SuggestedPersonID)
 	require.Len(t, groups[0].Faces, 2)
-	_, err = x.f.catalog.DecidePersonCandidate(ctx, nil, store.CandidateDecision{CandidateID: groups[0].CandidateID, ExpectedRevision: groups[0].Revision, Action: "reject", FaceOnly: true})
+	_, err = x.f.catalog.DecidePersonCandidate(ctx, nil, peoplestore.CandidateDecision{CandidateID: groups[0].CandidateID, ExpectedRevision: groups[0].Revision, Action: "reject", FaceOnly: true})
 	require.NoError(t, err)
 	imported := x.f.addPhoto(t, "new-lookalike.jpg", 730)
 	_, _, err = x.f.catalog.CreatePhotoFace(ctx, imported, uuid.New().String(), document.FaceBox{X: .2, Y: .2, Width: .2, Height: .3}, "")

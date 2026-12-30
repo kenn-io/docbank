@@ -5,7 +5,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 	"io"
 	"os"
 	"path/filepath"
@@ -87,7 +87,7 @@ func TestTakeoutPreflightCRCAndForgedDirectoryCounts(t *testing.T) {
 	limits := DefaultArchiveLimits()
 	limits.Entries++
 	_, err = PreflightZIP(t.Context(), bytes.NewReader(original), int64(len(original)), limits)
-	require.ErrorIs(t, err, store.ErrMailboxInvalid)
+	require.ErrorIs(t, err, productionstore.ErrMailboxInvalid)
 	// A valid small ZIP64 archive exercises the same path as large offsets,
 	// without claiming this fixture measures multi-gigabyte throughput.
 	end := original[len(original)-22:]

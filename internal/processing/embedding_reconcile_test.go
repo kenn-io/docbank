@@ -15,6 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -29,10 +31,10 @@ type countedReconcileCatalog struct {
 	afterValidation    func(EmbeddingWorkClaim)
 }
 
-func (c *countedReconcileCatalog) ReconcileEmbeddingJobs(ctx context.Context, request store.EmbeddingReconcileRequest) (store.EmbeddingReconcileResult, error) {
+func (c *countedReconcileCatalog) ReconcileEmbeddingJobs(ctx context.Context, request processingstore.EmbeddingReconcileRequest) (processingstore.EmbeddingReconcileResult, error) {
 	if c.beforePrepareImage != nil {
 		prepare := request.PrepareImageGeneration
-		request.PrepareImageGeneration = func(ctx context.Context, profile store.ProcessingProfileRecord, binding document.EmbeddingBindingV1, version string) (store.EmbeddingInputGenerationRecord, document.EmbeddingDescriptor, error) {
+		request.PrepareImageGeneration = func(ctx context.Context, profile processingstore.ProcessingProfileRecord, binding document.EmbeddingBindingV1, version string) (processingstore.EmbeddingInputGenerationRecord, document.EmbeddingDescriptor, error) {
 			c.beforePrepareImage()
 			return prepare(ctx, profile, binding, version)
 		}
@@ -72,19 +74,19 @@ func TestWatchEmbeddingJobCannotResumeWithBuildConsent(t *testing.T) {
 	fixture, fake, worker, ordinary, _ := embeddingWorkerWithDescriptorFixture(t, newPublicationFixture,
 		document.EmbeddingInputRenditionChunk, &descriptor)
 	watch := ordinary
-	watch.Authorization.InputClasses = []string{store.WatchRenditionChunkInputClass}
+	watch.Authorization.InputClasses = []string{processingstore.WatchRenditionChunkInputClass}
 	_, err := fixture.catalog.EnqueueEmbeddingJob(ctx, watch)
-	require.ErrorIs(t, err, store.ErrProcessingConsentRequired)
+	require.ErrorIs(t, err, processingstore.ErrProcessingConsentRequired)
 	auth := watch.Authorization
-	mustConsent(t, fixture.catalog, store.ProcessingConsentGrantRequest{
+	mustConsent(t, fixture.catalog, processingstore.ProcessingConsentGrantRequest{
 		Principal: auth.Principal, Scope: auth.Scope, ProfileFingerprint: auth.ProfileFingerprint,
 		DisclosureFingerprint: auth.DisclosureFingerprint, InputClasses: auth.InputClasses,
 		RetainedArtifactClasses: auth.RetainedArtifactClasses,
 	})
 	job := mustEnqueueEmbedding(t, fixture.catalog, watch)
-	_, err = fixture.catalog.RevokeConsent(ctx, store.ProcessingConsentRevocationRequest{Principal: auth.Principal, Scope: auth.Scope})
+	_, err = fixture.catalog.RevokeConsent(ctx, processingstore.ProcessingConsentRevocationRequest{Principal: auth.Principal, Scope: auth.Scope})
 	require.NoError(t, err)
-	mustConsent(t, fixture.catalog, store.ProcessingConsentGrantRequest{
+	mustConsent(t, fixture.catalog, processingstore.ProcessingConsentGrantRequest{
 		Principal: auth.Principal, Scope: auth.Scope, ProfileFingerprint: auth.ProfileFingerprint,
 		DisclosureFingerprint: auth.DisclosureFingerprint, InputClasses: ordinary.Authorization.InputClasses,
 		RetainedArtifactClasses: auth.RetainedArtifactClasses,
@@ -94,7 +96,7 @@ func TestWatchEmbeddingJobCannotResumeWithBuildConsent(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, fake.runtime.calls(), "a worker must not submit a revoked watch job")
 	status := mustEmbeddingJob(t, fixture.catalog, job.ID)
-	require.Equal(t, store.EmbeddingFailureAuthorization, status.FailureCode)
+	require.Equal(t, processingstore.EmbeddingFailureAuthorization, status.FailureCode)
 
 	catalog := &countedReconcileCatalog{Store: fixture.catalog, pauseClaims: true}
 	worker.catalog = catalog
@@ -127,7 +129,7 @@ func checkEmbeddingWorkerWakesForConsentAndExpiry(t *testing.T, makeFixture publ
 	require.NoError(t, f.catalog.AbandonEmbeddingWork(t.Context(), claim, now))
 	expires := now.Add(5 * time.Minute)
 	consent := request.Authorization
-	mustConsent(t, f.catalog, store.ProcessingConsentGrantRequest{
+	mustConsent(t, f.catalog, processingstore.ProcessingConsentGrantRequest{
 		Principal: consent.Principal, Scope: consent.Scope, ProfileFingerprint: consent.ProfileFingerprint,
 		DisclosureFingerprint: consent.DisclosureFingerprint, InputClasses: consent.InputClasses,
 		RetainedArtifactClasses: consent.RetainedArtifactClasses, ExpiresAt: &expires,
@@ -138,7 +140,7 @@ func checkEmbeddingWorkerWakesForConsentAndExpiry(t *testing.T, makeFixture publ
 	require.NotEqual(t, old.ID, newer.ID)
 	claim, work, found := mustClaimEmbedding(t, f.catalog, newer.ID, "new-worker", now, worker.descriptorFingerprints)
 	require.True(t, found)
-	require.NoError(t, f.catalog.FailEmbeddingWork(t.Context(), claim, work, store.EmbeddingFailureInputRejected, store.EmbeddingAttemptReceipt{}, now))
+	require.NoError(t, f.catalog.FailEmbeddingWork(t.Context(), claim, work, processingstore.EmbeddingFailureInputRejected, processingstore.EmbeddingAttemptReceipt{}, now))
 	scan() // Observe the terminal job write before settling.
 	scan()
 	require.Zero(t, catalog.examined)
@@ -156,7 +158,7 @@ func checkEmbeddingWorkerWakesForConsentAndExpiry(t *testing.T, makeFixture publ
 	require.Positive(t, catalog.examined, "restart always recovers durable authority")
 
 	expires = now.Add(5 * time.Minute)
-	grantRequest := store.ProcessingConsentGrantRequest{
+	grantRequest := processingstore.ProcessingConsentGrantRequest{
 		Principal: consent.Principal, Scope: consent.Scope, ProfileFingerprint: consent.ProfileFingerprint,
 		DisclosureFingerprint: consent.DisclosureFingerprint, InputClasses: consent.InputClasses,
 		RetainedArtifactClasses: consent.RetainedArtifactClasses, ExpiresAt: &expires,
@@ -167,7 +169,7 @@ func checkEmbeddingWorkerWakesForConsentAndExpiry(t *testing.T, makeFixture publ
 	permanent := mustEnqueueEmbedding(t, f.catalog, request)
 	claim, work, found = mustClaimEmbedding(t, f.catalog, permanent.ID, "permanent-worker", now, worker.descriptorFingerprints)
 	require.True(t, found)
-	require.NoError(t, f.catalog.FailEmbeddingWork(t.Context(), claim, work, store.EmbeddingFailureInputRejected, store.EmbeddingAttemptReceipt{}, now))
+	require.NoError(t, f.catalog.FailEmbeddingWork(t.Context(), claim, work, processingstore.EmbeddingFailureInputRejected, processingstore.EmbeddingAttemptReceipt{}, now))
 	scan()
 	require.Positive(t, catalog.examined, "the permanent grant write wakes discovery")
 	scan()
@@ -241,7 +243,7 @@ func TestEmbeddingWorkerSettlesOnlyPermanentInputFailures(t *testing.T) {
 			require.NoError(t, f.catalog.AbandonEmbeddingWork(t.Context(), claim, time.Now()))
 			// Damage catalog authority while retaining hash-valid physical blobs.
 			value := tc.value(t, f)
-			db, err := store.DefaultSQLiteDriver().Open(f.databasePath, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
+			db, err := corestore.DefaultSQLiteDriver().Open(f.databasePath, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			_, err = db.ExecContext(t.Context(), `DROP TRIGGER embedding_input_generations_immutable_update`)
@@ -385,8 +387,8 @@ func (f *watchedMP4Fixture) enqueue(t *testing.T, selector Selector, automatic b
 	if automatic {
 		consent = requests[1]
 	}
-	generation := store.DirectEmbeddingGeneration(version, f.profile.record.Fingerprint, f.inputFingerprint, f.binding)
-	job := mustEnqueueEmbedding(t, f.config.Catalog, store.EmbeddingJobRequest{
+	generation := processingstore.DirectEmbeddingGeneration(version, f.profile.record.Fingerprint, f.inputFingerprint, f.binding)
+	job := mustEnqueueEmbedding(t, f.config.Catalog, processingstore.EmbeddingJobRequest{
 		ContentVersionID: version.ID, Profile: f.profile.record, BindingID: f.binding.Name,
 		VectorSpaceID: f.profile.vectorSpaces[f.binding.Name], Descriptor: f.provider.descriptor,
 		InputGeneration: generation, Authorization: consent,
@@ -412,11 +414,11 @@ func TestEmbeddingWorkerDiscoversWatchedMP4s(t *testing.T) {
 	plan, err := f.service.Plan(ctx, first)
 	require.NoError(t, err)
 	require.Equal(t, automaticVideoScope, plan.Estimate.Scope)
-	require.Contains(t, plan.DisclosedClasses, store.AutomaticOriginalFileConsentClass)
+	require.Contains(t, plan.DisclosedClasses, processingstore.AutomaticOriginalFileConsentClass)
 
 	// Explicit-only consent must not start automatic discovery.
 	manualGrant := f.service.profileConsentRequests(f.profile)[0]
-	_, err = f.config.Catalog.GrantConsent(ctx, store.ProcessingConsentGrantRequest{
+	_, err = f.config.Catalog.GrantConsent(ctx, processingstore.ProcessingConsentGrantRequest{
 		Principal: manualGrant.Principal, Scope: manualGrant.Scope, ProfileFingerprint: manualGrant.ProfileFingerprint,
 		DisclosureFingerprint: manualGrant.DisclosureFingerprint, InputClasses: manualGrant.InputClasses,
 		RetainedArtifactClasses: manualGrant.RetainedArtifactClasses,
@@ -463,7 +465,7 @@ func TestEmbeddingWorkerDiscoversWatchedMP4s(t *testing.T) {
 	// Opt-out abandons queued automatic work and stops new discovery, while keeping vectors searchable.
 	index := mustIndexWorker(t, IndexWorkerConfig{Catalog: f.config.Catalog, Mutate: f.config.Gate.MutateContext,
 		Owner: "video-index", BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Second,
-		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+		ReadVectorSet: func(ctx context.Context, member processingstore.VectorIndexMember) ([]byte, error) {
 			return f.config.Catalog.ReadVectorIndexVectorSet(ctx, f.config.Blobs, member)
 		}})
 	_, err = index.Rebuild(ctx, f.profile.vectorSpaces["direct"])
@@ -669,7 +671,7 @@ func TestWatchedMP4ConsentScopedPerBindingAndFitsMaxProfile(t *testing.T) {
 	f.config.Profiles["video"] = video
 	f.open(t)
 	plan = mustPlan(t, f.service, sel)
-	require.LessOrEqual(t, len(plan.Flow), store.MaxProcessingConsentGrants)
+	require.LessOrEqual(t, len(plan.Flow), processingstore.MaxProcessingConsentGrants)
 	mustServiceConsent(t, f.service, ConsentGrantRequest{Selector: sel, PlanFingerprint: plan.Fingerprint})
 	plan = mustPlan(t, f.service, sel)
 	require.False(t, plan.ConsentRequired)

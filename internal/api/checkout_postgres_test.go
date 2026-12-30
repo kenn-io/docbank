@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/pgstoretest"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -48,7 +49,7 @@ func TestCheckoutRecoversUnrecordedWorkingCopyPostgres(t *testing.T) {
 	s, setup := postgresCheckoutService(t)
 	ctx := t.Context()
 	asset := checkoutPhoto(t, s, "photo.jpg", "original bytes")
-	c, op, _, root, err := s.Prepare(ctx, store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, t.TempDir(), 0)
+	c, op, _, root, err := s.Prepare(ctx, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, t.TempDir(), 0)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, root.Close()) }()
 	entries, err := s.Store.PhotoCheckoutEntries(ctx, c.ID)
@@ -65,7 +66,7 @@ func TestCheckoutRecoversUnrecordedWorkingCopyPostgres(t *testing.T) {
 	require.NoError(t, err)
 
 	err = s.Run(ctx, c, root)
-	require.ErrorIs(t, err, store.ErrPhotoCheckoutPublicationUnrecorded)
+	require.ErrorIs(t, err, photostore.ErrPhotoCheckoutPublicationUnrecorded)
 	require.ErrorContains(t, err, "synthetic publication-record failure")
 	status, err := s.Store.PhotoCheckoutStatus(ctx, c.ID, "", 100)
 	require.NoError(t, err)

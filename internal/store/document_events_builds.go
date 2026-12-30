@@ -5,37 +5,15 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
-
-// ErrDocumentEventBuildConflict means an operation ID was replayed with a
-// different request identity.
-var ErrDocumentEventBuildConflict = errors.New("document event rebuild operation conflicts with its original request")
-
-// DocumentEventRebuildRequestSHA256 identifies the empty semantic payload
-// shared by daemon and embedded full-rebuild requests.
-const DocumentEventRebuildRequestSHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-
-// DocumentEventBuild is one durable, idempotent full-rebuild receipt.
-type DocumentEventBuild struct {
-	OperationID        string
-	RequestSHA256      string
-	DeriverFingerprint string
-	State              string
-	TargetEpoch        int64
-	Scanned            int64
-	Published          int64
-	Failed             int64
-	Unavailable        int64
-	StartedAt          string
-	UpdatedAt          string
-	FinishedAt         *string
-}
-
-var errDocumentEventBuildInvalid = errors.New("stored document event rebuild is invalid")
 
 var documentEventBuilds = rebuildReceiptTable{
 	table: "document_event_builds", label: "document event rebuild",
-	conflict: ErrDocumentEventBuildConflict, invalid: errDocumentEventBuildInvalid,
+	conflict: peoplestore.ErrDocumentEventBuildConflict, invalid: peoplestore.ErrDocumentEventBuildInvalid,
 	selectSQL: `SELECT operation_id,request_sha256,deriver_fingerprint,
 		state,target_epoch,scanned,published,failed,unavailable,started_at,updated_at,finished_at
 		FROM document_event_builds WHERE operation_id=$1`,
@@ -46,7 +24,7 @@ var documentEventBuilds = rebuildReceiptTable{
 	updateSQL: `UPDATE document_event_builds SET
 		state=$1,scanned=$2,published=$3,failed=$4,unavailable=$5,updated_at=$6,finished_at=$7
 		WHERE operation_id=$8 AND state='running'`,
-	count: func(ctx context.Context, q metadataQuerier, b rebuildReceipt) (rebuildCounts, error) {
+	count: func(ctx context.Context, q corestore.MetadataQuerier, b rebuildReceipt) (rebuildCounts, error) {
 		var c rebuildCounts
 		err := q.QueryRowContext(ctx, `SELECT count(*),
 			COALESCE(sum(CASE WHEN a.input_epoch>=$1 AND
@@ -77,27 +55,27 @@ var documentEventBuilds = rebuildReceiptTable{
 func (s *Store) StartDocumentEventRebuild(
 	ctx context.Context,
 	operationID, requestSHA256 string,
-) (DocumentEventBuild, error) {
-	if err := validateUUIDv4(operationID); err != nil {
-		return DocumentEventBuild{}, errors.New("document event rebuild operation ID must be a UUID")
+) (peoplestore.DocumentEventBuild, error) {
+	if err := corestore.ValidateUUIDv4(operationID); err != nil {
+		return peoplestore.DocumentEventBuild{}, errors.New("document event rebuild operation ID must be a UUID")
 	}
-	if err := validateCatalogSHA256(requestSHA256, "document event rebuild request digest"); err != nil {
-		return DocumentEventBuild{}, err
+	if err := processingstore.ValidateCatalogSHA256(requestSHA256, "document event rebuild request digest"); err != nil {
+		return peoplestore.DocumentEventBuild{}, err
 	}
-	b, err := documentEventBuilds.start(ctx, s, operationID, requestSHA256, DocumentEventsDeriverFingerprint,
+	b, err := documentEventBuilds.start(ctx, s, operationID, requestSHA256, querystore.DocumentEventsDeriverFingerprint,
 		func(tx *sql.Tx) (int64, error) {
-			return bumpDocumentEventInputEpochTx(ctx, tx, DocumentEventsDeriverFingerprint)
+			return peoplestore.BumpDocumentEventInputEpochTx(ctx, tx, querystore.DocumentEventsDeriverFingerprint)
 		})
-	return DocumentEventBuild(b), err
+	return peoplestore.DocumentEventBuild(b), err
 }
 
 // DocumentEventBuild returns one rebuild receipt by operation ID.
 func (s *Store) DocumentEventBuild(
 	ctx context.Context,
 	operationID string,
-) (DocumentEventBuild, error) {
+) (peoplestore.DocumentEventBuild, error) {
 	b, err := documentEventBuilds.get(ctx, s, operationID)
-	return DocumentEventBuild(b), err
+	return peoplestore.DocumentEventBuild(b), err
 }
 
 // RefreshDocumentEventBuilds updates running receipts from fenced terminal

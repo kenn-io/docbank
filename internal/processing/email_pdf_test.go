@@ -14,7 +14,11 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/emailpdf"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/maintenance"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -38,7 +42,7 @@ func RunEmailPDFRetentionTest(t *testing.T, released bool,
 ) {
 	t.Helper()
 	var f emailPipelineFixture
-	var target store.EmailTarget
+	var target peoplestore.EmailTarget
 	if released {
 		f, target = releasedEmailPDFFixture(t)
 	} else {
@@ -65,8 +69,8 @@ func RunEmailPDFRetentionTest(t *testing.T, released bool,
 	mustRunRendition(t, worker)
 	status, statusErr := f.catalog.RenditionJobByID(t.Context(), job.ID)
 	require.NoError(t, statusErr)
-	if status.State != store.RenditionJobCompleted {
-		work := store.RenditionJobWork{Job: job, Profile: request.Profile, ExecutionIdentity: request.ExecutionIdentity, Waiter: store.RenditionJobWaiter{ContentVersionID: target.Version.ID}}
+	if status.State != processingstore.RenditionJobCompleted {
+		work := processingstore.RenditionJobWork{Job: job, Profile: request.Profile, ExecutionIdentity: request.ExecutionIdentity, Waiter: processingstore.RenditionJobWaiter{ContentVersionID: target.Version.ID}}
 		execution, prepErr := r.Prepare(t.Context(), work, time.Now().UTC())
 		require.NoError(t, prepErr)
 		require.NoError(t, validateRenditionExecution(work, execution))
@@ -78,7 +82,7 @@ func RunEmailPDFRetentionTest(t *testing.T, released bool,
 	require.NoError(t, err)
 	retainedReceipts, err := f.catalog.EmailPDFReceipts(t.Context(), target.Version.ID)
 	require.NoError(t, err)
-	require.Equal(t, []store.EmailPDFReceipt{receipt}, retainedReceipts)
+	require.Equal(t, []photostore.EmailPDFReceipt{receipt}, retainedReceipts)
 	require.Equal(t, target.Version.BlobHash, receipt.Source.SHA256)
 	require.Equal(t, view.Generation.ID, receipt.Binding.GenerationID)
 	require.Equal(t, renditionBytesSHA256(out.Bytes()), receipt.Output.PDFSHA256)
@@ -87,15 +91,15 @@ func RunEmailPDFRetentionTest(t *testing.T, released bool,
 	require.Equal(t, view.BodySearch, current.BodySearch)
 	again, _ := mustEnqueueRendition(t, f.catalog, request)
 	require.Equal(t, job.ID, again.ID)
-	require.Equal(t, store.RenditionJobCompleted, again.State)
+	require.Equal(t, processingstore.RenditionJobCompleted, again.State)
 	_, err = f.catalog.ActiveRendition(t.Context(), target.Version.ID, request.Profile.Fingerprint)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	changed, err := r.Request(t.Context(), target.Version.ID, view.Generation.ID, "Letter")
 	require.NoError(t, err)
 	require.NotEqual(t, request.Profile.Fingerprint, changed.Profile.Fingerprint)
 	replacement := mustWriteBlob(t, f.blobs, strings.NewReader("Subject: Replacement\r\n\r\nnew-head-marker"))
-	_, newVersion := mustReplace(t, f.catalog, target.Version.NodeID, store.UnconditionalRev, replacement.Hash, replacement.Size, "message/rfc822", processingBlobPhysical(t, replacement))
-	mustEmailTarget(t, f.catalog, f.blobs, f.spool, store.EmailTarget{Version: newVersion})
+	_, newVersion := mustReplace(t, f.catalog, target.Version.NodeID, corestore.UnconditionalRev, replacement.Hash, replacement.Size, "message/rfc822", processingBlobPhysical(t, replacement))
+	mustEmailTarget(t, f.catalog, f.blobs, f.spool, peoplestore.EmailTarget{Version: newVersion})
 	historical, err := f.catalog.EmailPDFReceipt(t.Context(), target.Version.ID, request.Profile.Fingerprint)
 	require.NoError(t, err)
 	require.Equal(t, receipt, historical)
@@ -109,11 +113,11 @@ func RunEmailPDFRetentionTest(t *testing.T, released bool,
 	require.Equal(t, target.Version.ID, letter.Source.VersionID)
 	require.Equal(t, "Letter", letter.Binding.Recipe.Paper)
 	_, err = f.catalog.ActiveRendition(t.Context(), target.Version.ID, changed.Profile.Fingerprint)
-	require.ErrorIs(t, err, store.ErrNotFound)
-	mustTrash(t, f.catalog, target.Version.NodeID, store.UnconditionalRev)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	mustTrash(t, f.catalog, target.Version.NodeID, corestore.UnconditionalRev)
 	_, _, err = f.catalog.EnqueueRenditionJob(t.Context(), changed)
-	require.ErrorIs(t, err, store.ErrRenditionJobStaleAuthority, "PDF rendering still requires a live source node")
-	_, _, err = f.catalog.Restore(t.Context(), target.Version.NodeID, store.UnconditionalRev)
+	require.ErrorIs(t, err, processingstore.ErrRenditionJobStaleAuthority, "PDF rendering still requires a live source node")
+	_, _, err = f.catalog.Restore(t.Context(), target.Version.NodeID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	restored, bs := restore(f.catalog, f.blobs)
 	_, err = maintenance.GarbageCollect(t.Context(), restored, bs, maintenance.GCOptions{})
@@ -145,12 +149,12 @@ func RunEmailPDFRetentionTest(t *testing.T, released bool,
 	imported := mustOpenStore(t, filepath.Join(t.TempDir(), "corrupt-import.db"))
 	defer func() { require.NoError(t, imported.Close()) }()
 	require.Error(t, imported.ImportMetadata(t.Context(), bytes.NewReader(corrupt)))
-	_, err = restored.PurgeDerivatives(t.Context(), store.PurgeRequest{ContentVersionIDs: []string{target.Version.ID}})
+	_, err = restored.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{ContentVersionIDs: []string{target.Version.ID}})
 	require.Error(t, err, "retained attachment document authority blocks a source-wide derivative purge")
-	_, err = restored.PurgeDerivatives(t.Context(), store.PurgeRequest{AttachmentIDs: []string{receipt.AttachmentID}})
+	_, err = restored.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{AttachmentIDs: []string{receipt.AttachmentID}})
 	require.NoError(t, err)
 	_, err = restored.EmailPDFReceipt(t.Context(), target.Version.ID, request.Profile.Fingerprint)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = restored.ContentVersionByID(t.Context(), target.Version.ID)
 	require.NoError(t, err, "PDF purge cannot delete the original EML")
 	for _, relation := range children.Relations {
@@ -187,5 +191,5 @@ func checkEmailPDFJobRetainsExactReceiptWithoutReplacingBodyHead(t *testing.T, n
 	require.NoError(t, err)
 	require.Equal(t, before, view.BodySearch)
 	_, err = f.catalog.EmailPDFReceipt(t.Context(), target.Version.ID, request.Profile.Fingerprint)
-	require.ErrorIs(t, err, store.ErrNotFound, "a malformed PDF must never acquire a retained receipt")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "a malformed PDF must never acquire a retained receipt")
 }

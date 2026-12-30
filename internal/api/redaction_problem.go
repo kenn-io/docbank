@@ -6,9 +6,10 @@ import (
 	"errors"
 
 	"go.kenn.io/docbank/document/redaction"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func redactionProblem(ctx context.Context, err error) *Error {
@@ -51,13 +52,13 @@ func classifyRedactionProblem(ctx context.Context, err error) *Error {
 		return NewError(503, "redaction_worker_timeout", "native PDF worker timed out")
 	case errors.Is(err, context.Canceled):
 		return NewError(500, "redaction_failed", "native PDF worker stopped; check daemon logs")
-	case errors.Is(err, store.ErrBatesReservationConflict), errors.Is(err, store.ErrBatesOverflow), errors.Is(err, store.ErrBatesLabelCollision), errors.Is(err, store.ErrInvalidBatesRequest):
+	case errors.Is(err, productionstore.ErrBatesReservationConflict), errors.Is(err, productionstore.ErrBatesOverflow), errors.Is(err, productionstore.ErrBatesLabelCollision), errors.Is(err, productionstore.ErrInvalidBatesRequest):
 		switch {
-		case errors.Is(err, store.ErrBatesReservationConflict):
+		case errors.Is(err, productionstore.ErrBatesReservationConflict):
 			return NewError(409, "bates_reservation_conflict", "reservation conflicts with retained numbers or review; retry the original request")
-		case errors.Is(err, store.ErrBatesOverflow):
+		case errors.Is(err, productionstore.ErrBatesOverflow):
 			return NewError(422, "bates_overflow", "number range exceeds the namespace padding")
-		case errors.Is(err, store.ErrBatesLabelCollision):
+		case errors.Is(err, productionstore.ErrBatesLabelCollision):
 			return NewError(409, "bates_label_collision", "a label is already reserved")
 		default:
 			return NewError(422, "invalid_redaction_request", "numbered reservation is invalid")
@@ -66,7 +67,7 @@ func classifyRedactionProblem(ctx context.Context, err error) *Error {
 		return NewError(409, "redaction_verifier_version", err.Error())
 	case errors.Is(err, processing.ErrNumberedAllocationNotFound), errors.Is(err, processing.ErrNumberedNamespaceNotFound):
 		return NewError(404, "not_found", err.Error())
-	case errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, corestore.ErrNotFound):
 		return NewError(404, "not_found", "selected PDF version is unavailable")
 	case errors.Is(err, processing.ErrRedactionInvalidRequest):
 		return NewError(422, "invalid_redaction_request", "native PDF selection or masks are invalid")

@@ -25,8 +25,10 @@ import (
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/openai"
 	"go.kenn.io/docbank/document/openaicompat"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/retrieval"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/embedclient"
 )
 
@@ -108,7 +110,7 @@ func TestEmbeddingWorkerKitTimeoutAndCapacity(t *testing.T) {
 				defer mu.Unlock()
 				if failure == "timeout" {
 					assert.Equal(t, []int{2, 1}, sizes)
-					assert.Equal(t, store.EmbeddingFailureProviderUnavailable, fixture.catalog.failures[headKey(work)])
+					assert.Equal(t, processingstore.EmbeddingFailureProviderUnavailable, fixture.catalog.failures[headKey(work)])
 				} else {
 					assert.Equal(t, []int{2, 1, 1}, sizes)
 					assert.Contains(t, fixture.catalog.heads, headKey(work))
@@ -169,9 +171,9 @@ func newRecoveryProvider(t *testing.T, descriptor document.EmbeddingDescriptor) 
 type embeddingRecoveryFixture struct {
 	publicationFixture
 
-	sets         []store.EmbeddingSetRecord
+	sets         []processingstore.EmbeddingSetRecord
 	workerConfig EmbeddingWorkerConfig
-	request      store.EmbeddingJobRequest
+	request      processingstore.EmbeddingJobRequest
 	profile      document.ProcessingProfileV1
 	versions     []string
 	legacySpace  string
@@ -210,7 +212,7 @@ func embeddingRecoveryWithFixture(t *testing.T, makeFixture publicationFixtureFa
 		node := mustFile(t, fixture.catalog, fixture.catalog.RootID(), fmt.Sprintf("document-%d.pdf", index), receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
 		request.ContentVersionID = node.CurrentVersionID
 		result.grant(t, service, false)
-		job, waiter, err := service.enqueueRendition(t.Context(), node, store.ContentVersion{ID: node.CurrentVersionID, NodeID: node.ID, BlobHash: receipt.Hash, Size: receipt.Size, MimeType: "application/pdf"}, service.profiles["current"], service.renditionConsentRequest(service.profiles["current"]), "")
+		job, waiter, err := service.enqueueRendition(t.Context(), node, corestore.ContentVersion{ID: node.CurrentVersionID, NodeID: node.ID, BlobHash: receipt.Hash, Size: receipt.Size, MimeType: "application/pdf"}, service.profiles["current"], service.renditionConsentRequest(service.profiles["current"]), "")
 		require.NoError(t, err)
 		_, err = service.runRenditionJob(t.Context(), job.ID, waiter.ID, processingRunOptions{})
 		require.NoError(t, err)
@@ -235,8 +237,8 @@ func embeddingRecoveryWithFixture(t *testing.T, makeFixture publicationFixtureFa
 		result.sets = append(result.sets, record)
 		prior, err := fixture.catalog.AuthorizeProviderOperation(t.Context(), request.Authorization)
 		require.NoError(t, err)
-		head := store.EmbeddingHeadRecord{Key: store.EmbeddingHeadKey{ContentVersionID: request.ContentVersionID, BindingID: request.BindingID, InputKind: kind}, SetID: record.ID, VectorSpaceID: result.legacySpace, ProcessingProfileFingerprint: request.Profile.Fingerprint, PublishedAt: metadataEmbeddingTime(time.Now()), FencingToken: claim.Epoch}
-		require.NoError(t, fixture.catalog.PublishEmbeddingWork(t.Context(), claim, claimedWork, head, prior, store.EmbeddingAttemptReceipt{AttemptID: embeddingJob.ID}, time.Now()))
+		head := processingstore.EmbeddingHeadRecord{Key: processingstore.EmbeddingHeadKey{ContentVersionID: request.ContentVersionID, BindingID: request.BindingID, InputKind: kind}, SetID: record.ID, VectorSpaceID: result.legacySpace, ProcessingProfileFingerprint: request.Profile.Fingerprint, PublishedAt: metadataEmbeddingTime(time.Now()), FencingToken: claim.Epoch}
+		require.NoError(t, fixture.catalog.PublishEmbeddingWork(t.Context(), claim, claimedWork, head, prior, processingstore.EmbeddingAttemptReceipt{AttemptID: embeddingJob.ID}, time.Now()))
 	}
 	return result
 }
@@ -264,7 +266,7 @@ func (f embeddingRecoveryFixture) grant(t *testing.T, service *Service, query bo
 		if !query && authorization.InputClasses[0] == "query_text" {
 			continue
 		}
-		mustConsent(t, f.catalog, store.ProcessingConsentGrantRequest{Principal: service.principal, Scope: service.scope, ProfileFingerprint: target.record.Fingerprint, DisclosureFingerprint: authorization.DisclosureFingerprint, InputClasses: authorization.InputClasses, RetainedArtifactClasses: authorization.RetainedArtifactClasses})
+		mustConsent(t, f.catalog, processingstore.ProcessingConsentGrantRequest{Principal: service.principal, Scope: service.scope, ProfileFingerprint: target.record.Fingerprint, DisclosureFingerprint: authorization.DisclosureFingerprint, InputClasses: authorization.InputClasses, RetainedArtifactClasses: authorization.RetainedArtifactClasses})
 	}
 }
 
@@ -393,7 +395,7 @@ func TestEmbeddingReuseDeniedVersion(t *testing.T) {
 	plan = mustPlan(t, service, denied)
 	mustServiceRevoke(t, service)
 	_, err := service.Start(t.Context(), StartRequest{Selector: denied, PlanFingerprint: plan.Fingerprint})
-	require.ErrorIs(t, err, store.ErrProcessingConsentRevoked)
+	require.ErrorIs(t, err, processingstore.ErrProcessingConsentRevoked)
 	jobs := mustEmbeddingJobs(t, f.catalog, denied.ContentVersionID, plan.ProfileFingerprint)
 	require.Empty(t, jobs)
 	require.Zero(t, f.provider.documents.Load())
@@ -495,7 +497,7 @@ func checkEmbeddingUpgradeRetainsLocalSimilarityAfterConsentRevocation(t *testin
 	search := mustSearch(t, service, SearchRequest{Profile: "current", Fence: SourceFence{VaultUID: f.catalog.VaultID(), ContentVersionIDs: []string{version.ID}}, Query: "synthetic", Mode: "semantic", Limit: 1})
 	require.Len(t, search.Results, 1)
 	require.Equal(t, version.ID, search.Results[0].Document.ContentVersionID)
-	_, err = f.catalog.RevokeConsent(t.Context(), store.ProcessingConsentRevocationRequest{Principal: f.request.Authorization.Principal, Scope: f.request.Authorization.Scope})
+	_, err = f.catalog.RevokeConsent(t.Context(), processingstore.ProcessingConsentRevocationRequest{Principal: f.request.Authorization.Principal, Scope: f.request.Authorization.Scope})
 	require.NoError(t, err)
 	var before, after bytes.Buffer
 	require.NoError(t, f.catalog.ExportMetadata(t.Context(), &before))
@@ -592,7 +594,7 @@ func TestEmbeddingReuseRejectsInvalidRetainedEvidence(t *testing.T) {
 	mustScanOnce(t, worker)
 	status := mustEmbeddingJob(t, f.catalog, job.ID)
 	require.Equal(t, "failed", status.State)
-	require.Equal(t, store.EmbeddingFailureInputRejected, status.FailureCode, "invalid retained evidence must fail like the provider path instead of retrying")
+	require.Equal(t, processingstore.EmbeddingFailureInputRejected, status.FailureCode, "invalid retained evidence must fail like the provider path instead of retrying")
 	require.Zero(t, provider.documents.Load())
 }
 
@@ -621,13 +623,13 @@ func TestSearchAllLiveEmptyScope(t *testing.T) {
 				receipt := mustWriteBlob(t, f.blobs, strings.NewReader("unprocessed synthetic text"))
 				mustFile(t, f.catalog, f.catalog.RootID(), "unprocessed.txt", receipt.Hash, receipt.Size, "text/plain", processingBlobPhysical(t, receipt))
 			}
-			filters := &store.SearchOptions{}
+			filters := &querystore.SearchOptions{}
 			if name == "filter matches none" {
 				filters.MIMEType = "text/plain"
 			}
 			report, err := service.Search(t.Context(), SearchRequest{Profile: "current", Query: "synthetic", Mode: "hybrid", AllLive: filters})
 			if name == "populated without index" {
-				require.ErrorIs(t, err, store.ErrVectorIndexUnavailable)
+				require.ErrorIs(t, err, processingstore.ErrVectorIndexUnavailable)
 				return
 			}
 			require.NoError(t, err)
@@ -652,12 +654,12 @@ func TestSearchAllLiveEmptyScope(t *testing.T) {
 				service := mustService(t, ServiceConfig{Catalog: catalog, Blobs: f.blobs,
 					Gate: newTestOperationGate(), SpoolDirectory: t.TempDir(), Lifecycle: t.Context(),
 					Profiles: map[string]ProfileConfig{"current": {Profile: f.profile, RenditionProvider: newWorkerProvider(t)}}})
-				report, err := service.Search(t.Context(), SearchRequest{Profile: "current", Query: "synthetic", Mode: "semantic", AllLive: &store.SearchOptions{}})
-				require.ErrorContains(t, err, "semantic retrieval is not configured")
+				report, err := service.Search(t.Context(), SearchRequest{Profile: "current", Query: "synthetic", Mode: "semantic", AllLive: &querystore.SearchOptions{}})
+				require.ErrorContains(t, err, "search by meaning is off or not set up for this profile")
 				assert.Equal(t, retrieval.Report{}, report)
 				for _, mode := range []retrieval.Mode{retrieval.ModeLexical, retrieval.ModeAuto} {
 					t.Run(string(mode), func(t *testing.T) {
-						report := mustSearch(t, service, SearchRequest{Profile: "current", Query: "synthetic", Mode: string(mode), AllLive: &store.SearchOptions{}})
+						report := mustSearch(t, service, SearchRequest{Profile: "current", Query: "synthetic", Mode: string(mode), AllLive: &querystore.SearchOptions{}})
 						assert.Equal(t, retrieval.ModeLexical, report.ActualMode)
 						assert.Equal(t, retrieval.Coverage{State: retrieval.CoverageUnknown}, report.Coverage)
 					})
@@ -688,7 +690,7 @@ func TestSearchAllLiveBeyondExplicitFenceLimit(t *testing.T) {
 	for index := range fenceLimit + 1 {
 		mustFile(t, f.catalog, f.catalog.RootID(), fmt.Sprintf("extra-%d.txt", index), receipt.Hash, receipt.Size, "text/plain", processingBlobPhysical(t, receipt))
 	}
-	request := SearchRequest{Profile: "current", Query: "synthetic", Mode: "semantic", AllLive: &store.SearchOptions{}}
+	request := SearchRequest{Profile: "current", Query: "synthetic", Mode: "semantic", AllLive: &querystore.SearchOptions{}}
 	report := mustSearch(t, service, request)
 	require.Len(t, report.Results, 2)
 	assert.Equal(t, fenceLimit+3, report.Coverage.ScopedDocuments)
@@ -698,7 +700,7 @@ func TestSearchAllLiveBeyondExplicitFenceLimit(t *testing.T) {
 	for _, result := range report.Results {
 		assert.Contains(t, f.versions, result.Document.ContentVersionID)
 	}
-	request.AllLive = &store.SearchOptions{MIMEType: "application/pdf"}
+	request.AllLive = &querystore.SearchOptions{MIMEType: "application/pdf"}
 	report = mustSearch(t, service, request)
 	assert.Equal(t, 2, report.Coverage.ScopedDocuments)
 	assert.Equal(t, 2, report.Coverage.CompleteDocuments)

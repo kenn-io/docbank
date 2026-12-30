@@ -9,7 +9,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestReferencedMediaUsesUploadEligibilityAndLimit(t *testing.T) {
@@ -113,6 +113,6 @@ func TestMediaEnqueueRejectsEmbeddingOnlyProfile(t *testing.T) {
 	version := mustVersion(t, fixture.catalog, original.ContentVersionID)
 	selector := Selector{NodeID: version.NodeID, ContentVersionID: version.ID, Profile: "direct"}
 	plan := mustPlan(t, service, selector)
-	_, err := service.EnqueueAuthorized(t.Context(), selector, mediaSourceBinding{}, plan.Fingerprint, store.ProviderOperationAuthorizationRequest{}, "")
+	_, err := service.EnqueueAuthorized(t.Context(), selector, mediaSourceBinding{}, plan.Fingerprint, processingstore.ProviderOperationAuthorizationRequest{}, "")
 	require.ErrorContains(t, err, "rendition")
 }

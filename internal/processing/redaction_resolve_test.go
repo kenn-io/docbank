@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/redaction"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/redactiontest"
 	"go.kenn.io/docbank/internal/store"
@@ -28,28 +29,28 @@ func TestRedactionResolveSelection(t *testing.T) {
 	first := mustResolveNativePDF(t, f.service, request, runtime)
 	tag, err := f.catalog.CreateTag(t.Context(), "pending")
 	require.NoError(t, err)
-	_, err = f.catalog.AssignTag(t.Context(), tag.ID, prep.Selection.NodeID, store.UnconditionalRev)
+	_, err = f.catalog.AssignTag(t.Context(), tag.ID, prep.Selection.NodeID, corestore.UnconditionalRev)
 	require.NoError(t, err)
-	_, _, err = f.catalog.Move(t.Context(), prep.Selection.NodeID, f.catalog.RootID(), "renamed.pdf", store.UnconditionalRev)
+	_, _, err = f.catalog.Move(t.Context(), prep.Selection.NodeID, f.catalog.RootID(), "renamed.pdf", corestore.UnconditionalRev)
 	require.NoError(t, err)
 	second := mustResolveNativePDF(t, f.service, request, runtime)
 	require.Equal(t, first.SHA256, second.SHA256)
 	require.Greater(t, second.ObservedNodeRevision, first.ObservedNodeRevision)
 	_, err = f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-	require.ErrorIs(t, err, store.ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	replacement := mustWriteBlob(t, f.blobs, strings.NewReader("replacement"))
-	mustReplace(t, f.catalog, prep.Selection.NodeID, store.UnconditionalRev, replacement.Hash, replacement.Size, "text/plain", processingBlobPhysical(t, replacement))
+	mustReplace(t, f.catalog, prep.Selection.NodeID, corestore.UnconditionalRev, replacement.Hash, replacement.Size, "text/plain", processingBlobPhysical(t, replacement))
 	historical := mustResolveNativePDF(t, f.service, request, runtime)
 	require.Equal(t, first.SHA256, historical.SHA256)
-	mustTrash(t, f.catalog, prep.Selection.NodeID, store.UnconditionalRev)
+	mustTrash(t, f.catalog, prep.Selection.NodeID, corestore.UnconditionalRev)
 	_, err = f.service.ResolveNativePDF(t.Context(), request, runtime)
-	require.ErrorIs(t, err, store.ErrNotFound)
-	_, _, err = f.catalog.Restore(t.Context(), prep.Selection.NodeID, store.UnconditionalRev)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	_, _, err = f.catalog.Restore(t.Context(), prep.Selection.NodeID, corestore.UnconditionalRev)
 	require.NoError(t, err)
-	_, err = f.catalog.PruneContentVersions(t.Context(), prep.Selection.NodeID, store.UnconditionalRev, store.VersionPruneSelector{VersionIDs: []string{prep.Selection.Source.VersionID}}, true)
+	_, err = f.catalog.PruneContentVersions(t.Context(), prep.Selection.NodeID, corestore.UnconditionalRev, store.VersionPruneSelector{VersionIDs: []string{prep.Selection.Source.VersionID}}, true)
 	require.NoError(t, err)
 	_, err = f.service.ResolveNativePDF(t.Context(), request, runtime)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	entries, err := os.ReadDir(f.service.spoolDirectory)
 	require.NoError(t, err)
 	require.Empty(t, entries)
@@ -102,12 +103,12 @@ func TestRedactionOperationAdmittedRead(t *testing.T) {
 	require.ErrorAs(t, err, &busy)
 	require.Equal(t, "resolve", busy.Operation)
 	require.NoError(t, f.service.gate.MutateContext(t.Context(), func() error {
-		_, _, err := f.catalog.Trash(t.Context(), prep.Selection.NodeID, store.UnconditionalRev)
+		_, _, err := f.catalog.Trash(t.Context(), prep.Selection.NodeID, corestore.UnconditionalRev)
 		return err
 	}))
 	release()
 	require.NoError(t, <-done)
 	_, err = f.service.ResolveNativePDF(t.Context(), request, runtime)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	require.NoError(t, f.service.Shutdown(context.Background()))
 }

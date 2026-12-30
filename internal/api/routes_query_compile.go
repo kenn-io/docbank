@@ -9,7 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 // QueryPayload preserves raw JSON until the strict shared QueryV1 codec reads
@@ -72,7 +72,7 @@ type SearchHighlightPreview struct {
 
 func browserRoleSearchScope(ctx context.Context) context.Context {
 	if browserSessionRequest(ctx) {
-		return store.WithSafeRoleSearch(ctx)
+		return querystore.WithSafeRoleSearch(ctx)
 	}
 	return ctx
 }
@@ -164,7 +164,7 @@ func registerQueryCompileRoutes(api huma.API, d Deps) {
 	}, func(_ context.Context, in *struct {
 		Q string `query:"q" maxLength:"131072"`
 	}) (*struct{ Body SearchHighlightPreview }, error) {
-		terms := store.SearchRequiredTerms(in.Q)
+		terms := querystore.SearchRequiredTerms(in.Q)
 		for i, term := range terms {
 			terms[i] = strings.Trim(term, `"“”„«»`)
 		}

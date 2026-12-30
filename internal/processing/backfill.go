@@ -7,8 +7,9 @@ import (
 	"log/slog"
 	"time"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 const (
@@ -66,7 +67,7 @@ type Backfill[T any] struct {
 	Now func() time.Time
 	// Control supplies pause and concurrency settings; nil means unpaused with
 	// concurrency 1.
-	Control func(context.Context) (store.LaneControl, error)
+	Control func(context.Context) (processingstore.LaneControl, error)
 }
 
 // Run executes the backfill until ctx ends, or until the scan drains when
@@ -279,13 +280,13 @@ func (b *Backfill[T]) processPage(
 
 // control reports the lane settings; a Backfill without Control runs one
 // target at a time and never pauses.
-func (b *Backfill[T]) control(ctx context.Context) (store.LaneControl, error) {
+func (b *Backfill[T]) control(ctx context.Context) (processingstore.LaneControl, error) {
 	if b.Control == nil {
-		return store.LaneControl{Concurrency: 1}, nil
+		return processingstore.LaneControl{Concurrency: 1}, nil
 	}
 	control, err := b.Control(ctx)
 	if err != nil {
-		return store.LaneControl{}, fmt.Errorf("%w: %w", errBackfillControl, err)
+		return processingstore.LaneControl{}, fmt.Errorf("%w: %w", errBackfillControl, err)
 	}
 	return control, nil
 }
@@ -309,7 +310,7 @@ func (b *Backfill[T]) mutate(ctx context.Context, fn func() error) error {
 
 func (b *Backfill[T]) now() time.Time {
 	if b.Now == nil {
-		return store.Now().UTC()
+		return corestore.Now().UTC()
 	}
 	return b.Now()
 }

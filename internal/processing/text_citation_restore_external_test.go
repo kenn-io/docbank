@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
@@ -50,7 +51,7 @@ func TestResolveTextCitationPhysicalRestore(t *testing.T) {
 		target := filepath.Join(t.TempDir(), "restored")
 		_, err = backupapp.Restore(t.Context(), repo, "test", backup.RestoreOptions{TargetDir: target, Jobs: 2})
 		require.NoError(t, err)
-		catalog, err := store.OpenForRestore(t.Context(), filepath.Join(target, "docbank.db"), store.DefaultSQLiteDriver())
+		catalog, err := store.OpenForRestore(t.Context(), filepath.Join(target, "docbank.db"), corestore.DefaultSQLiteDriver())
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, catalog.Close()) })
 		blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(target, "blobs"))

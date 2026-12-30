@@ -275,3 +275,22 @@ it("can stay closed after a pick instead of reopening the list", async () => {
     view.unmount();
   }
 });
+
+it("gives Escape to the list, then the typed text, before the dialog around it", async () => {
+  const outer = vi.fn();
+  document.addEventListener("keydown", outer);
+  mountTagPicker({ placeholder: "Tag name", session: "session" });
+  const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Tag to assign" });
+  await fireEvent.input(input, { target: { value: "matter" } });
+  await fireEvent.keyDown(input, { key: "Escape" });
+  expect([input.getAttribute("aria-expanded"), input.value]).toEqual(["false", "matter"]);
+  // A held key belongs to the press that closed the list.
+  await fireEvent.keyDown(input, { key: "Escape", repeat: true });
+  expect(input.value).toBe("matter");
+  await fireEvent.keyDown(input, { key: "Escape" });
+  expect([input.getAttribute("aria-expanded"), input.value]).toEqual(["false", ""]);
+  expect(outer).not.toHaveBeenCalled();
+  await fireEvent.keyDown(input, { key: "Escape" });
+  expect(outer).toHaveBeenCalledOnce();
+  document.removeEventListener("keydown", outer);
+});

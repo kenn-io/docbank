@@ -4393,3 +4393,23 @@ it.each(["in the tag catalog", "outside", "outside under a filtered search"])(
     expect(loadingVault()).toBeNull();
   },
 );
+
+it("clears ticked rows with Escape from the checkbox and the selection bar", async () => {
+  prepareSelectionApp();
+  installSelectionBackend();
+  render(App);
+  const row = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Select readme.txt" });
+  await fireEvent.click(row);
+  expect(screen.getByText("1 selected on this page")).toBeTruthy();
+  await fireEvent.keyDown(row, { key: "Escape" });
+  expect(row.checked).toBe(false);
+
+  await fireEvent.click(row);
+  await fireEvent.click(screen.getByRole("button", { name: "Tag selected…" }));
+  await screen.findByRole("dialog", { name: "Tag selected documents" });
+  await fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Tag selected documents" })).toBeNull();
+  expect(row.checked).toBe(true);
+  await fireEvent.keyDown(screen.getByRole("button", { name: "Tag selected…" }), { key: "Escape" });
+  expect(row.checked).toBe(false);
+});

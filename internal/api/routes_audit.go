@@ -9,8 +9,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"go.kenn.io/docbank/internal/auditstore"
 	"go.kenn.io/docbank/internal/maintenance"
-	"go.kenn.io/docbank/internal/store"
 )
 
 type auditPreviewOutput struct{ Body AuditEnrollmentPreview }
@@ -47,7 +47,7 @@ func registerAuditRoutes(
 		}
 		var out *auditPreviewOutput
 		err := g.mutate(ctx, func() error {
-			var plan *store.AuditEnrollmentPlan
+			var plan *auditstore.AuditEnrollmentPlan
 			var err error
 			if in.Body.Path != "" {
 				plan, err = d.Store.PreviewInitialAuditPath(ctx, in.Body.Path, "api", label)
@@ -120,7 +120,7 @@ func registerAuditRoutes(
 			return nil, NewError(http.StatusUnprocessableEntity, "validation",
 				fmt.Sprintf("path %q must be absolute (start with /)", in.Path))
 		}
-		var status store.AuditStatus
+		var status auditstore.AuditStatus
 		var err error
 		switch {
 		case in.Path != "":
@@ -146,10 +146,10 @@ func registerAuditRoutes(
 	}, func(ctx context.Context, in *struct {
 		Body *AuditVerifyRequest
 	}) (*auditVerifyOutput, error) {
-		var expected *store.AuditEvidence
+		var expected *auditstore.AuditEvidence
 		if in.Body != nil && in.Body.Expected != nil {
 			converted := storeAuditEvidence(*in.Body.Expected)
-			if err := store.ValidateAuditEvidence(converted); err != nil {
+			if err := auditstore.ValidateAuditEvidence(converted); err != nil {
 				return nil, NewError(http.StatusUnprocessableEntity, "validation",
 					fmt.Sprintf("invalid expected audit evidence: %v", err))
 			}
@@ -227,7 +227,7 @@ func registerAuditRoutes(
 			return nil, NewError(http.StatusUnprocessableEntity, "validation",
 				fmt.Sprintf("path %q must be absolute (start with /)", in.Path))
 		}
-		var page store.AuditEventPage
+		var page auditstore.AuditEventPage
 		var err error
 		if in.Path != "" {
 			page, err = d.Store.AuditHistoryPath(ctx, in.Path, in.Limit, in.Cursor)
@@ -252,7 +252,7 @@ func registerAuditRoutes(
 		Limit   int    `query:"limit" default:"50" minimum:"1" maximum:"500"`
 		Cursor  string `query:"cursor" maxLength:"256"`
 	}) (*auditScopeHistoryOutput, error) {
-		if err := store.ValidateAuditScopeHistoryCursor(in.Cursor, in.ScopeID); err != nil {
+		if err := auditstore.ValidateAuditScopeHistoryCursor(in.Cursor, in.ScopeID); err != nil {
 			return nil, FromStoreError(err)
 		}
 		page, err := d.Store.AuditScopeHistory(ctx, in.ScopeID, in.Limit, in.Cursor)
@@ -263,23 +263,23 @@ func registerAuditRoutes(
 	})
 }
 
-func storeAuditEvidence(evidence AuditEvidence) store.AuditEvidence {
-	out := store.AuditEvidence{
+func storeAuditEvidence(evidence AuditEvidence) auditstore.AuditEvidence {
+	out := auditstore.AuditEvidence{
 		Enabled: true, VaultID: evidence.VaultID, LineageID: evidence.LineageID,
 		OperationSequenceHighWater: evidence.OperationSequenceHighWater,
 		AllocationEntryCount:       evidence.AllocationEntryCount,
 		AllocationHead:             evidence.AllocationHead,
-		Scopes:                     make([]store.AuditScopeEvidence, 0, len(evidence.Scopes)),
+		Scopes:                     make([]auditstore.AuditScopeEvidence, 0, len(evidence.Scopes)),
 	}
 	for _, scope := range evidence.Scopes {
-		out.Scopes = append(out.Scopes, store.AuditScopeEvidence{
+		out.Scopes = append(out.Scopes, auditstore.AuditScopeEvidence{
 			ID: scope.ID, EntryCount: scope.EntryCount, ChainHead: scope.ChainHead,
 		})
 	}
 	return out
 }
 
-func auditEvidenceCheck(check store.AuditEvidenceCheck) *AuditEvidenceCheck {
+func auditEvidenceCheck(check auditstore.AuditEvidenceCheck) *AuditEvidenceCheck {
 	out := &AuditEvidenceCheck{
 		Extends: check.Extends, Problems: make([]AuditEvidenceProblem, 0, len(check.Problems)),
 	}
@@ -291,7 +291,7 @@ func auditEvidenceCheck(check store.AuditEvidenceCheck) *AuditEvidenceCheck {
 	return out
 }
 
-func auditEvidence(evidence store.AuditEvidence) *AuditEvidence {
+func auditEvidence(evidence auditstore.AuditEvidence) *AuditEvidence {
 	out := &AuditEvidence{
 		VaultID: evidence.VaultID, LineageID: evidence.LineageID,
 		OperationSequenceHighWater: evidence.OperationSequenceHighWater,
@@ -308,7 +308,7 @@ func auditEvidence(evidence store.AuditEvidence) *AuditEvidence {
 }
 
 func auditEnrollmentPreview(
-	preview store.AuditEnrollmentPreview, token string, expiresAt time.Time,
+	preview auditstore.AuditEnrollmentPreview, token string, expiresAt time.Time,
 ) AuditEnrollmentPreview {
 	return AuditEnrollmentPreview{
 		InitialAuthority: preview.InitialAuthority,
@@ -327,7 +327,7 @@ func auditEnrollmentPreview(
 	}
 }
 
-func auditStatus(status store.AuditStatus) AuditStatus {
+func auditStatus(status auditstore.AuditStatus) AuditStatus {
 	out := AuditStatus{
 		Enabled: status.Enabled, EnabledScopeID: status.EnabledScopeID,
 		VaultID: status.VaultID, LineageID: status.LineageID,
@@ -349,7 +349,7 @@ func auditStatus(status store.AuditStatus) AuditStatus {
 	return out
 }
 
-func auditEventPage(page store.AuditEventPage) AuditEventPage {
+func auditEventPage(page auditstore.AuditEventPage) AuditEventPage {
 	out := AuditEventPage{
 		Node: fromStoreNode(page.Node), Path: page.Path,
 		Items: auditEvents(page.Items), Total: page.Total, Limit: page.Limit,
@@ -358,7 +358,7 @@ func auditEventPage(page store.AuditEventPage) AuditEventPage {
 	return out
 }
 
-func auditScopeEventPage(page store.AuditScopeEventPage) AuditScopeEventPage {
+func auditScopeEventPage(page auditstore.AuditScopeEventPage) AuditScopeEventPage {
 	return AuditScopeEventPage{
 		Scope: auditScopeStatus(page.Scope), Items: auditEvents(page.Items),
 		Total: page.Total, Limit: page.Limit,
@@ -366,7 +366,7 @@ func auditScopeEventPage(page store.AuditScopeEventPage) AuditScopeEventPage {
 	}
 }
 
-func auditScopeStatus(scope store.AuditScopeStatus) AuditScopeStatus {
+func auditScopeStatus(scope auditstore.AuditScopeStatus) AuditScopeStatus {
 	return AuditScopeStatus{
 		ID: scope.ID, TargetNodeID: scope.TargetNodeID, TargetPath: scope.TargetPath,
 		TargetTrashed: scope.TargetTrashed, EnableOperationID: scope.EnableOperationID,
@@ -375,7 +375,7 @@ func auditScopeStatus(scope store.AuditScopeStatus) AuditScopeStatus {
 	}
 }
 
-func auditEvents(events []store.AuditEvent) []AuditEvent {
+func auditEvents(events []auditstore.AuditEvent) []AuditEvent {
 	out := make([]AuditEvent, 0, len(events))
 	for _, event := range events {
 		out = append(out, auditEvent(event))
@@ -383,7 +383,7 @@ func auditEvents(events []store.AuditEvent) []AuditEvent {
 	return out
 }
 
-func auditEvent(event store.AuditEvent) AuditEvent {
+func auditEvent(event auditstore.AuditEvent) AuditEvent {
 	return AuditEvent{
 		ID: event.ID, OperationID: event.OperationID,
 		OperationSequence: event.OperationSequence, Ordinal: event.Ordinal,
@@ -400,14 +400,14 @@ func auditEvent(event store.AuditEvent) AuditEvent {
 	}
 }
 
-func auditPathState(value *store.AuditPathState) *AuditPathState {
+func auditPathState(value *auditstore.AuditPathState) *AuditPathState {
 	if value == nil {
 		return nil
 	}
 	return &AuditPathState{Path: value.Path, State: value.State}
 }
 
-func auditAttachmentChange(value *store.AuditAttachmentChange) *AuditAttachmentChange {
+func auditAttachmentChange(value *auditstore.AuditAttachmentChange) *AuditAttachmentChange {
 	if value == nil {
 		return nil
 	}
@@ -421,7 +421,7 @@ func auditAttachmentChange(value *store.AuditAttachmentChange) *AuditAttachmentC
 	}
 }
 
-func auditAttachmentState(value *store.AuditAttachmentState) *AuditAttachmentState {
+func auditAttachmentState(value *auditstore.AuditAttachmentState) *AuditAttachmentState {
 	if value == nil {
 		return nil
 	}
