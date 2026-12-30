@@ -142,6 +142,17 @@ func TestChildrenPagination(t *testing.T) {
 	assert.Len(t, page.Items, 1) // offset 4 of 5
 	assert.Equal(t, s.RootID(), page.Directory.ID)
 	assert.Equal(t, "/", page.Directory.Path)
+
+	// The order applies to the whole directory before the limit does.
+	createFileWithContent(t, ts, s, "/a.txt", "a")
+	createFileWithContent(t, ts, s, "/z.txt", "the largest")
+	resp, body = get(t, ts, fmt.Sprintf("/api/v1/nodes/%d/children?limit=1&offset=5&sort=size&direction=desc", s.RootID()), nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, "z.txt", page.Items[0].Name)
+	resp, body = get(t, ts, fmt.Sprintf("/api/v1/nodes/%d/children?sort=owner", s.RootID()), nil)
+	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
 }
 
 func TestChildrenRefreshReturnsCurrentDirectoryAuthority(t *testing.T) {

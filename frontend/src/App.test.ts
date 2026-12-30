@@ -1038,6 +1038,9 @@ function selectionNode(
   };
 }
 
+const listingURL = (input: Parameters<typeof fetch>[0]) =>
+  String(input).replace(/(\/children\?limit=\d+&offset=0)&sort=.*$/, "$1");
+
 function installSelectionBackend(rootHasFiles = true) {
   const root = selectionNode(1, "", "dir", undefined);
   const reports = selectionNode(2, "Reports", "dir", 1);
@@ -1058,7 +1061,7 @@ function installSelectionBackend(rootHasFiles = true) {
       headers: { "Content-Type": "application/json" },
     });
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const url = String(input);
+    const url = listingURL(input);
     if (url === "/api/v1/path?path=%2F") return json(root);
     if (url === "/api/v1/nodes/1/children?limit=1000&offset=0") {
       return json({
@@ -2095,7 +2098,7 @@ function installKeyboardBackend(
   });
 
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const url = String(input);
+    const url = listingURL(input);
     if (url === "/api/v1/path?path=%2F") return json(root);
     if (url === "/api/v1/nodes/1/children?limit=1000&offset=0") {
       rootReads += 1;
@@ -2799,7 +2802,7 @@ function installOutsideAddBackend() {
   const fetchMock = vi.mocked(globalThis.fetch);
   const original = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation(async (input, init) => {
-    const url = String(input);
+    const url = listingURL(input);
     if (url === "/api/v1/nodes/30" || url.startsWith("/api/v1/nodes/30/")) backend.detailReads += 1;
     if (url === "/api/v1/nodes/1/children?limit=1000&offset=0") {
       backend.listingReads += 1;
@@ -2909,6 +2912,60 @@ it("marks the item count as partial when a full folder gains a file that sorts l
   window.dispatchEvent(new Event("focus"));
 
   expect(await screen.findByText("3+ items")).toBeTruthy();
+});
+
+it("reads a folder that was cut off again in the order picked", async () => {
+  prepareKeyboardApp();
+  installKeyboardBackend();
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  const early = ["a.txt", "b.txt", "c.txt"].map((name, index) =>
+    selectionNode(100 + index, name, "file", 1),
+  );
+  const largest = { ...selectionNode(200, "zlast.txt", "file", 1), size: 4096 };
+  let selectedName = "a.txt";
+  const base = "/api/v1/nodes/1/children?limit=3&offset=0";
+  fetchMock.mockImplementation(async (input, init) => {
+    const url = String(input);
+    const items =
+      url === base
+        ? early
+        : url === `${base}&sort=size&direction=desc`
+          ? [largest, ...early.slice(1)]
+          : undefined;
+    if (url === "/api/v1/nodes/100")
+      return Response.json({ ...early[0], name: selectedName, path: `/${selectedName}` });
+    if (!items) return original(input, init);
+    const directory = selectionNode(1, "", "dir", undefined);
+    return Response.json({ directory, items, total: 5, limit: 3, offset: 0 });
+  });
+  render(App, { folderPageSize: 3 });
+  await screen.findByRole("cell", { name: "c.txt" });
+
+  await clickHeader(/Size/);
+
+  expect(await screen.findByRole("cell", { name: "zlast.txt" })).toBeTruthy();
+  // The selected a.txt isn't among the largest. It stays listed without hiding one that is.
+  const listed = () =>
+    screen
+      .getAllByRole("cell", { name: /^(a|b|c|renamed|zlast)\.txt$/ })
+      .map((cell) => cell.textContent?.trim());
+  expect(listed()).toEqual(["zlast.txt", "c.txt", "b.txt", "a.txt"]);
+  expect(screen.getByText("4+ items")).toBeTruthy();
+
+  // Another program renames it. It is checked again although it is after the page.
+  selectedName = "renamed.txt";
+  window.dispatchEvent(new Event("focus"));
+  await waitFor(() => expect(listed()).toEqual(["zlast.txt", "c.txt", "b.txt", "renamed.txt"]));
+  selectedName = "a.txt";
+
+  // It leaves the list once another file is selected.
+  await fireEvent.click(screen.getByRole("cell", { name: "b.txt" }));
+  window.dispatchEvent(new Event("focus"));
+  await waitFor(() => expect(listed()).toEqual(["zlast.txt", "c.txt", "b.txt"]));
+
+  await clickHeader(/Document/);
+  await waitFor(() => expect(listed()).toEqual(["a.txt", "b.txt", "c.txt"]));
 });
 
 it("checks a return made during a listing load once the load ends", async () => {

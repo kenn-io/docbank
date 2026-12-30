@@ -3,6 +3,7 @@ package hostedvault_test
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -36,6 +37,10 @@ type hostingService struct {
 	vault  provider.Vault
 
 	mu sync.Mutex
+	// certificate is the PEM text the saved connection holds, and presented
+	// what the service answers with once present has run.
+	certificate string
+	presented   tls.Certificate
 	// now is the clock the service and the forwarder share.
 	now      time.Time
 	approved bool
@@ -115,7 +120,7 @@ func (s *hostingService) providers() (config.HostedProvidersFile, error) {
 		InstallationID: uuid.MustParse("11111111-1111-4111-8111-111111111111"),
 		Providers: map[string]config.HostedProvider{"work": {
 			Origin: s.server.URL, MountPrefix: "/documents", BrowserOrigin: "https://app.example.test",
-			Helper: s.helper,
+			Helper: s.helper, Certificate: s.certificate,
 		}},
 	}, nil
 }

@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"database/sql"
 	"encoding/json/v2"
 	"net/http"
 
@@ -224,11 +225,17 @@ func TestPeoplePageProjectionAndCursorBinding(t *testing.T) {
 	require.NoError(t, err)
 	zoe, err := s.CreatePerson(ctx, "Zoe", "operator")
 	require.NoError(t, err)
-	// The People page lists only people in photos; Zoe's is newer.
-	for _, person := range []photostore.Person{ada, zoe} {
+	// Give the visible evidence distinct dates; consecutive writes can share
+	// a clock tick on Windows, which would sort the tied names alphabetically.
+	for i, person := range []photostore.Person{ada, zoe} {
 		node := createStoredFile(t, s, s.RootID(), person.DisplayName+".jpg", "synthetic photo of "+person.DisplayName, "image/jpeg")
-		_, err = s.MarkPersonInPhoto(ctx, node.CurrentVersionID, person.PersonID, "")
+		assertion, err := s.MarkPersonInPhoto(ctx, node.CurrentVersionID, person.PersonID, "")
 		require.NoError(t, err)
+		recorded := []string{"2026-01-01T00:00:00.000000000Z", "2026-01-02T00:00:00.000000000Z"}[i]
+		require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `UPDATE person_document_assertions SET recorded_at=$1 WHERE assertion_id=$2`, recorded, assertion.AssertionID)
+			return err
+		}))
 	}
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
 	apiPath := "/api/v1/people?limit=1&recent_first=true"

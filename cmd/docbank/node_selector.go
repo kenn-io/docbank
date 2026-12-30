@@ -76,6 +76,9 @@ func (s nodeSelector) resolveIncludingTrash(
 			if s.isID() {
 				hint = missingNodeIDHint
 			}
+			if c.Hosted() {
+				hint = `list paths with "docbank document tree" and the same --provider and --vault`
+			}
 			err = withHint(err, hint)
 		}
 		return api.Node{}, err

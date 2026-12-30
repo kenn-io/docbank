@@ -50,6 +50,30 @@ func actionTerminal(t *testing.T) *os.File {
 	return terminal
 }
 
+// A hosted connection goes to another service, which must not learn how this
+// computer is used. The same command in a terminal reports the local vault.
+func TestUsageReportsLeaveOutHostedVaults(t *testing.T) {
+	withoutTimeLimit(t, &actionReportContext)
+	t.Setenv("CLAUDECODE", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	c, requests := hostedDaemon(t, []map[string]string{{"id": testHostedVault, "name": "Studio documents"}}, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"status":"queued"}`)
+	})
+	hosted, err := (&vaultFlags{provider: "work"}).choose(t.Context(), c)
+	require.NoError(t, err)
+	cmd := &cobra.Command{}
+	cmd.SetOut(actionTerminal(t))
+	cmd.SetContext(t.Context())
+
+	reportSearch(cmd, hosted, "lexical", true, false)
+	reportAction(cmd, hosted, "document_opened", "", "", false)
+	assert.Empty(t, *requests)
+
+	reportAction(cmd, c, "document_opened", "", "", false)
+	assert.Equal(t, []string{"POST /api/daemon/telemetry/events"}, *requests)
+}
+
 func TestCLICompletedSearchAndContentActions(t *testing.T) {
 	withoutTimeLimit(t, &actionReportContext)
 	t.Setenv("CLAUDECODE", "")
