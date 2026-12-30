@@ -65,7 +65,7 @@ func materializeSnapshotFacets(
 	if len(dimensions) == 0 {
 		return result, nil
 	}
-	facetCtx, cancel := context.WithTimeout(ctx, options.FacetTimeout)
+	facetCtx, cancel := snapshotContext(ctx, options.FacetTimeout)
 	defer cancel()
 	for index, dimension := range dimensions {
 		if dimension == snapshotFacetTextCoverage && coverage.Configuration != "configured" {
@@ -219,13 +219,8 @@ func MaterializeCaptureDayFacet(
 	defer RaisePhotoScanPageCache(ctx, q, compiled.Postgres)()
 	// The counts below cover Library photos only, so duplicate eligibility must too.
 	compiled.PhotoHidden = false
-	var match photostore.CompiledQueryFragment
-	var err error
-	if !compiled.Postgres && photostore.PhotoFiltersDisplayOnly(compiled.Query) {
-		match, err = photoSearchRemainder(ctx, q, compiled.Query, query.Filters{}, false, generation, coverage)
-	} else {
-		match, err = photostore.PhotoBrowseMatch(compiled, generation, coverage)
-	}
+	displayOnly := !compiled.Postgres && photostore.PhotoFiltersDisplayOnly(compiled.Query)
+	match, err := photoFacetMatch(compiled, displayOnly, generation, coverage)
 	if err != nil {
 		return photostore.SnapshotFacet{}, err
 	}
@@ -822,16 +817,9 @@ func MaterializeSharedPhotoFacets(ctx context.Context, q corestore.MetadataQueri
 	if err != nil {
 		return nil, err
 	}
-	match, err := photostore.PhotoBrowseMatch(resolved, generation, coverage)
+	match, err := photoFacetMatch(resolved, displayOnly, generation, coverage)
 	if err != nil {
 		return nil, err
-	}
-	if displayOnly {
-		match = resolved.Predicate
-		if match.SQL == "" {
-			match = trueCompiledFragment()
-		}
-		match = photostore.WithPhotoCaptureSeek(match, resolved)
 	}
 	if list := options.SearchMatch; list != nil {
 		match.SQL = list.SQL + ` AND ` + match.SQL

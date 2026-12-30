@@ -544,6 +544,8 @@ func TestCaptureDayCountsCancellationKeepsReservationsUntilStopped(t *testing.T)
 			release := make(chan struct{})
 			service := querystore.NewQuerySnapshotServiceWith(s.Query, querystore.QuerySnapshotServiceOptions{Limits: querystore.SnapshotCacheLimits{MaxBuilders: 1}, ChargeHook: func(ctx context.Context, _ string, _, bytes int64) error {
 				if bytes > 0 {
+					_, deadline := ctx.Deadline()
+					assert.False(t, deadline)
 					close(entered)
 					<-release
 					return ctx.Err()

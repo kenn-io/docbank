@@ -348,8 +348,8 @@ func (s *QuerySnapshotService) prepareSnapshot(
 	if owner == "" {
 		return preparedQuerySnapshot{}, errors.New("query snapshot owner is required")
 	}
-	options := DefaultSnapshotMaterializeOptions()
-	buildCtx, cancel := context.WithTimeout(ctx, options.BuildTimeout)
+	options := SnapshotMaterializeOptions{}.withDefaults(normalized.FacetsOnly)
+	buildCtx, cancel := snapshotContext(ctx, options.BuildTimeout)
 	build, err := s.admitNewBuild(owner, cancel, request.FacetsOnly, request.ReplacesSnapshotID)
 	if err != nil {
 		cancel()

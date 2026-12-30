@@ -29,6 +29,7 @@ func TestLongRunningRequestTimeoutBoundary(t *testing.T) {
 		{http.MethodGet, changesPath, false},
 		{http.MethodPost, "/api/v1/backup/forget", false},
 		{http.MethodPost, "/api/v1/backup/prune", false},
+		{http.MethodPost, "/api/v1/photos/assets/timeline", false},
 		{http.MethodPost, "/api/v1/photos/rejects/trash", false},
 		{http.MethodPost, "/api/v1/photos/rejects/preflight", false},
 		{http.MethodPost, "/api/v1/push/uploads", false},

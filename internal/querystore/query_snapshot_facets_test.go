@@ -427,7 +427,7 @@ func TestQuerySnapshotFacetValidationAndParentCancellation(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
-func TestQuerySnapshotCaptureDayOutlastsRowFacetDeadline(t *testing.T) {
+func TestQuerySnapshotCaptureDayHonorsFacetDeadline(t *testing.T) {
 	t.Parallel()
 	s := storetest.New(t)
 	run := storetest.MustIngestRun(t, s, "cli", "photos")
@@ -438,8 +438,9 @@ func TestQuerySnapshotCaptureDayOutlastsRowFacetDeadline(t *testing.T) {
 	}, querystore.SnapshotMaterializeOptions{FacetTimeout: -time.Nanosecond})
 	require.NoError(t, err)
 	facet := storetest.FacetByDimension(t, projection, "capture_day")
-	require.True(t, facet.Available)
-	require.Equal(t, map[string]int64{"2024-03-31": 1}, storetest.FacetCounts(facet))
+	require.False(t, facet.Available)
+	require.Equal(t, "time_budget_exceeded", facet.Reason)
+	require.Empty(t, facet.Values)
 }
 
 func TestQuerySnapshotFacetDeadlineKeepsCompletedRows(t *testing.T) {
