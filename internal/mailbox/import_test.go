@@ -544,3 +544,27 @@ func TestMailboxKeepsLongQuotedPrintableLines(t *testing.T) {
 		}
 	}
 }
+
+func TestMailboxReportsUnreadableHeaderText(t *testing.T) {
+	raw := separator + "Subject: =?x-nope?q?hello?=\n\nBody\n" +
+		separator + "Subject: Caf\xe9\n\nBody\n" +
+		separator + "From: Andr\xe9 <sender@example.test>\n\nBody\n" +
+		separator + "Content-Type: application/pdf\nContent-Disposition: attachment; filename*=x-nope''a.pdf\n\nPDF\n"
+	ctx := t.Context()
+	f := mailboxFixture(t)
+	job := claimMailboxArchive(t, f, []byte(raw), false)
+	require.NoError(t, f.RunJob(ctx, job))
+	items, err := f.Store.MailboxOccurrences(ctx, job.Owner, job.ID, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 4)
+	for i, name := range []string{"readable fallback", "subject", "sender", "attachment filename"} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, "imported", items[i].Outcome)
+			if i == 0 {
+				require.Empty(t, items[i].Reason)
+			} else {
+				require.NotEmpty(t, items[i].Reason)
+			}
+		})
+	}
+}

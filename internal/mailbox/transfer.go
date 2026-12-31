@@ -219,13 +219,28 @@ func messageDamaged(inventory *document.EmailInventoryV1) bool {
 		return false
 	}
 	for _, part := range inventory.Parts {
+		if part.Filename.State == document.EmailInterpretationInvalid || part.Filename.State == document.EmailInterpretationUnsupported {
+			return true
+		}
 		if slices.ContainsFunc(part.Diagnostics, damaged) || slices.ContainsFunc(part.Media.Diagnostics, damaged) {
 			return true
 		}
 	}
 	for _, message := range inventory.Messages {
-		if message.Date.State == document.EmailDateInvalid || slices.ContainsFunc(message.Diagnostics, damaged) {
+		if message.Date.State == document.EmailDateInvalid || slices.ContainsFunc(message.Diagnostics, damaged) || textUnread(message.Fields) {
 			return true
+		}
+	}
+	return false
+}
+
+// A failed encoded word can still leave readable text in the original header.
+func textUnread(fields document.EmailFieldsV1) bool {
+	for _, values := range [][]document.EmailDecodedFieldV1{fields.Subject, fields.From, fields.To, fields.Cc, fields.Bcc, fields.ReplyTo} {
+		for _, value := range values {
+			if value.Text == nil {
+				return true
+			}
 		}
 	}
 	return false
