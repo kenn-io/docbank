@@ -233,6 +233,16 @@ LINT_RUN := $(if $(LINT_GOOS),platforms --goos $(LINT_GOOS) --,run)
 lint-ci: $(CUSTOM_GCL) check-install-scripts lint-workflow-retries check-timing-suppressions
 	"$(CUSTOM_GCL)" $(LINT_RUN) --allow-serial-runners ./...
 
+# The unversioned replace would silently mask an upstream driver update.
+.PHONY: check-sqlite-fork
+lint lint-ci: check-sqlite-fork
+check-sqlite-fork:
+	@driver=$$(go list -m -f '{{if .Replace}}{{.Version}} => {{.Replace.Path}} {{.Replace.Version}}{{end}}' github.com/mattn/go-sqlite3) || exit 1; \
+	case "$$driver" in \
+		""|"v1.14.55 => github.com/rodboev/go-sqlite3 v1.14.56-0.20261230102239-06725bbe2d81") ;; \
+		*) echo "Unexpected SQLite driver: $$driver. Update the fork and check-sqlite-fork together, or drop the replace." >&2; exit 1 ;; \
+	esac
+
 # Tests never wait on the real clock, so the timing analyzers allow no suppressions.
 check-timing-suppressions:
 	@if git grep -nE 'nolint:.*kennlint.*(sleeptest|deadlinetest)' -- '*.go'; then \
