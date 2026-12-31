@@ -316,16 +316,26 @@ func checkPackageImportLeaseMayBeReleasedForImmediateRetry(t *testing.T, newStor
 	require.NoError(t, err)
 	claimed, err := s.ClaimPackageImportJob(t.Context(), "first", time.Minute)
 	require.NoError(t, err)
-	_, err = s.ReleasePackageImportJob(t.Context(), claimed.ID, claimed.Epoch, "stale")
+	_, err = s.ReleasePackageImportJob(t.Context(), claimed.ID, claimed.Epoch, "stale", "")
 	require.ErrorIs(t, err, querystore.ErrPackageConflict)
-	released, err := s.ReleasePackageImportJob(t.Context(), claimed.ID, claimed.Epoch, claimed.Token)
+	_, err = s.ReleasePackageImportJob(t.Context(), claimed.ID, claimed.Epoch, claimed.Token, productionstore.PackageImportSourceChanged)
+	require.ErrorIs(t, err, querystore.ErrPackageConflict)
+	released, err := s.ReleasePackageImportJob(t.Context(), claimed.ID, claimed.Epoch, claimed.Token, productionstore.PackageImportStorageFull)
 	require.NoError(t, err)
 	require.Equal(t, productionstore.PackageJobQueued, released.State)
 	require.Empty(t, released.Token)
+	require.Equal(t, productionstore.PackageImportStorageFull, released.FailureCode)
 	reclaimed, err := s.ClaimPackageImportJob(t.Context(), "second", time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, claimed.ID, reclaimed.ID)
 	require.Greater(t, reclaimed.Epoch, claimed.Epoch)
+	require.Empty(t, reclaimed.FailureCode)
+	_, err = s.ReleasePackageImportJob(t.Context(), reclaimed.ID, reclaimed.Epoch, reclaimed.Token, productionstore.PackageImportAttemptFailed)
+	require.NoError(t, err)
+	cancelled, err := s.CancelPackageImportJob(t.Context(), request.Owner, request.OperationID)
+	require.NoError(t, err)
+	require.Equal(t, "cancelled", cancelled.State)
+	require.Empty(t, cancelled.FailureCode)
 }
 
 func checkStalePackageWorkerCannotCommitARecordAfterCancel(t *testing.T, newStore func(*testing.T) *store.Store) {
@@ -470,27 +480,35 @@ func checkPackageImportFinishPublishesOnlyMatchingReceiptSnapshot(t *testing.T, 
 
 func TestPackageImportFailureSurvivesReopenAndMetadataRestore(t *testing.T) {
 	t.Parallel()
-	s := storetest.New(t)
-	run, pkg, request := seededPackageImportJob(t, s)
-	_, err := s.AdmitPackageImport(t.Context(), run, pkg, request)
-	require.NoError(t, err)
-	job, err := s.ClaimPackageImportJob(t.Context(), "worker", time.Minute)
-	require.NoError(t, err)
-	_, err = s.FinishPackageImportJob(t.Context(), job.ID, job.Epoch, job.Token, "failed", productionstore.PackageImportSourceChanged, "", nil)
-	require.NoError(t, err)
-	require.NoError(t, s.Close())
-	reopened, err := store.Open(t.Context(), s.DBPath)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
-	var exported bytes.Buffer
-	require.NoError(t, reopened.ExportMetadata(t.Context(), &exported))
-	restored := storetest.New(t)
-	require.NoError(t, restored.ImportMetadata(t.Context(), &exported))
-	for _, catalog := range []*store.Store{reopened, restored} {
-		got, err := catalog.PackageImportJob(t.Context(), request.Owner, request.OperationID)
-		require.NoError(t, err)
-		require.Equal(t, "source_changed", got.FailureCode)
-		require.Equal(t, request.JobJSON, got.JobJSON)
+	for _, code := range []string{productionstore.PackageImportSourceChanged, productionstore.PackageImportStorageFull} {
+		t.Run(code, func(t *testing.T) {
+			s := storetest.New(t)
+			run, pkg, request := seededPackageImportJob(t, s)
+			_, err := s.AdmitPackageImport(t.Context(), run, pkg, request)
+			require.NoError(t, err)
+			job, err := s.ClaimPackageImportJob(t.Context(), "worker", time.Minute)
+			require.NoError(t, err)
+			if code == productionstore.PackageImportStorageFull {
+				_, err = s.ReleasePackageImportJob(t.Context(), job.ID, job.Epoch, job.Token, code)
+			} else {
+				_, err = s.FinishPackageImportJob(t.Context(), job.ID, job.Epoch, job.Token, "failed", code, "", nil)
+			}
+			require.NoError(t, err)
+			require.NoError(t, s.Close())
+			reopened, err := store.Open(t.Context(), s.DBPath)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+			var exported bytes.Buffer
+			require.NoError(t, reopened.ExportMetadata(t.Context(), &exported))
+			restored := storetest.New(t)
+			require.NoError(t, restored.ImportMetadata(t.Context(), &exported))
+			for _, catalog := range []*store.Store{reopened, restored} {
+				got, err := catalog.PackageImportJob(t.Context(), request.Owner, request.OperationID)
+				require.NoError(t, err)
+				require.Equal(t, code, got.FailureCode)
+				require.Equal(t, request.JobJSON, got.JobJSON)
+			}
+		})
 	}
 }
 

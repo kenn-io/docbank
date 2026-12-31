@@ -70,10 +70,14 @@ const (
 	PackageJobRunning = "running"
 
 	PackageImportSourceChanged = "source_changed"
+	PackageImportStorageFull   = "storage_full"
+	PackageImportAttemptFailed = "attempt_failed"
 )
 
 func validPackageImportFailureCode(state, code string) bool {
-	return code == "" || state == packageStateFailed && code == PackageImportSourceChanged
+	return code == "" ||
+		state == packageStateFailed && code == PackageImportSourceChanged ||
+		state == PackageJobQueued && (code == PackageImportStorageFull || code == PackageImportAttemptFailed)
 }
 
 func validatePackageImportJobRequest(request PackageImportJobRequest) error {
@@ -325,7 +329,7 @@ func (s *Productions) ClaimPackageImportJob(ctx context.Context, worker string, 
 			return err
 		}
 		until := corestore.Now().UTC().Add(lease).Format(corestore.TimestampLayout)
-		update, err := tx.ExecContext(ctx, `UPDATE package_import_jobs SET state='running',
+		update, err := tx.ExecContext(ctx, `UPDATE package_import_jobs SET state='running',failure_code='',
 			claim_owner=$1,lease_expires_at=$2,epoch=epoch+1,token=$3,updated_at=$4
 			WHERE id=$5 AND state=$6 AND epoch=$7`, corestore.StoredString(s.PostgresSchema != "", worker), until, token, now, id, previous.State, previous.Epoch)
 		if err != nil {
@@ -378,8 +382,8 @@ func (s *Productions) RenewPackageImportJob(ctx context.Context, id string, epoc
 
 // ReleasePackageImportJob makes a failed attempt immediately claimable. The
 // epoch change fences the abandoned worker even if its old token was retained.
-func (s *Productions) ReleasePackageImportJob(ctx context.Context, id string, epoch int64, token string) (PackageImportJob, error) {
-	if corestore.ValidateUUIDv4(id) != nil {
+func (s *Productions) ReleasePackageImportJob(ctx context.Context, id string, epoch int64, token, failureCode string) (PackageImportJob, error) {
+	if corestore.ValidateUUIDv4(id) != nil || !validPackageImportFailureCode(PackageJobQueued, failureCode) {
 		return PackageImportJob{}, querystore.ErrPackageConflict
 	}
 	var result PackageImportJob
@@ -388,8 +392,8 @@ func (s *Productions) ReleasePackageImportJob(ctx context.Context, id string, ep
 			return err
 		}
 		update, err := tx.ExecContext(ctx, `UPDATE package_import_jobs SET state='queued',epoch=epoch+1,
-			claim_owner=NULL,lease_expires_at=NULL,token='',updated_at=$1
-			WHERE id=$2 AND state='running' AND epoch=$3 AND token=$4`, corestore.NowRFC3339(), id, epoch, token)
+			claim_owner=NULL,lease_expires_at=NULL,token='',updated_at=$1,failure_code=$2
+			WHERE id=$3 AND state='running' AND epoch=$4 AND token=$5`, corestore.NowRFC3339(), failureCode, id, epoch, token)
 		if err != nil {
 			return err
 		}
@@ -507,7 +511,7 @@ func (s *Productions) CancelPackageImportJob(ctx context.Context, owner, operati
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE package_import_jobs SET state='cancelled',epoch=epoch+1,
+		_, err = tx.ExecContext(ctx, `UPDATE package_import_jobs SET state='cancelled',failure_code='',epoch=epoch+1,
 			claim_owner=NULL,lease_expires_at=NULL,token='',updated_at=$1 WHERE id=$2`, now, result.ID)
 		if err != nil {
 			return err

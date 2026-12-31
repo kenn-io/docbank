@@ -953,6 +953,10 @@ docbank package import <preflight-id> --name "Received delivery" \
 docbank package import status <operation-id> --json
 ```
 
+While an import waits to retry, status shows `queued` with a `failure_hint`.
+For `storage_full`, free space on the vault drive and, for a ZIP, in the
+system temporary folder where Docbank unpacks it. The import retries automatically.
+
 If the source or its accessibility changed after preflight, status reports `failure_code` as
 `source_changed` and a `failure_hint` to check the source and run a fresh preflight.
 

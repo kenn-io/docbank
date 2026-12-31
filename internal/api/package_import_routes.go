@@ -227,10 +227,13 @@ func packageImportStatus(ctx context.Context, catalog *store.Store, job producti
 	result := PackageImportJob{OperationID: job.OperationID, JobID: job.ID,
 		PackageID: job.PackageID, PreflightID: job.PreflightID, State: job.State,
 		Committed: progress.Committed, Total: binding.Total, GapCount: progress.GapCount, Gaps: progress.Gaps,
-		CreatedAt: job.CreatedAt, UpdatedAt: job.UpdatedAt}
+		CreatedAt: job.CreatedAt, UpdatedAt: job.UpdatedAt, FailureCode: job.FailureCode}
 	switch job.FailureCode {
+	case productionstore.PackageImportStorageFull:
+		result.FailureHint = "The last attempt ran out of disk space. Free some, and Docbank will try again by itself."
+	case productionstore.PackageImportAttemptFailed:
+		result.FailureHint = "The last attempt failed. Docbank will try again by itself. \"docbank jobs\" shows the import worker's latest error."
 	case productionstore.PackageImportSourceChanged:
-		result.FailureCode = job.FailureCode
 		result.FailureHint = "The package source or its accessibility changed after preflight. Check the source, then run a fresh preflight."
 	}
 	return result, nil

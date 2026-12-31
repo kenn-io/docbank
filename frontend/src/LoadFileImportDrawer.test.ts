@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import type { PackageImportJob } from "./generated/docbank.js";
 import * as loadfile from "./loadfile.js";
 import { APIError } from "./api-transport.js";
 import LoadFileImportDrawer from "./LoadFileImportDrawer.svelte";
@@ -291,13 +292,13 @@ it("waits for each status reply and drops the one a new source makes stale", asy
   };
   vi.spyOn(loadfile, "startPackageImport").mockResolvedValue(running);
   const replies: {
-    resolve: (job: typeof running) => void;
+    resolve: (job: PackageImportJob) => void;
     reject: (cause: Error) => void;
   }[] = [];
   const read = vi
     .spyOn(loadfile, "readPackageImport")
     .mockImplementation(
-      () => new Promise<typeof running>((resolve, reject) => replies.push({ resolve, reject })),
+      () => new Promise<PackageImportJob>((resolve, reject) => replies.push({ resolve, reject })),
     );
   render(LoadFileImportDrawer, props);
   const choose = (file: string) =>
@@ -313,16 +314,22 @@ it("waits for each status reply and drops the one a new source makes stale", asy
   await vi.advanceTimersByTimeAsync(3000);
   expect(read).toHaveBeenCalledTimes(2);
   expect(screen.getByRole("alert").textContent).toBe("Status read failed");
-  replies[1].resolve(running);
+  const hint = "The last attempt ran out of disk space.";
+  replies[1].resolve({ ...running, state: "queued", failure_hint: hint });
   await vi.advanceTimersByTimeAsync(1000);
   expect(screen.queryByRole("alert")).toBeNull();
   expect(read).toHaveBeenCalledTimes(3);
 
+  expect(screen.getByText(hint)).toBeTruthy();
+  replies[2].resolve(running);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(screen.queryByText(hint)).toBeNull();
+
   await choose("second.zip");
-  replies[2].resolve({ ...running, state: "complete" });
+  replies[3].resolve({ ...running, state: "complete" });
   await vi.advanceTimersByTimeAsync(5000);
   expect(screen.queryByRole("region", { name: "Import report" })).toBeNull();
-  expect(read).toHaveBeenCalledTimes(3);
+  expect(read).toHaveBeenCalledTimes(4);
 });
 
 it("keeps typed package details when Escape closes the drawer, until the import starts", async () => {

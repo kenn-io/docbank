@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/productionstore"
@@ -632,6 +633,25 @@ func TestPackageImportWorkerStrictModeRejectsDriftedRootBeforePublishing(t *test
 	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = env.Catalog.NodeByPath(t.Context(), "/"+env.PackageID)
 	require.ErrorIs(t, err, corestore.ErrNotFound)
+}
+
+func TestPackageImportWorkerReportsTerminalError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		env := newPackageImportTestEnv(t, 2, false)
+		require.NoError(t, os.Rename(env.Root, env.Root+"-moved"))
+		worker, err := NewPackageImportWorker(env.config())
+		require.NoError(t, err)
+		supervisor := jobs.New(t.Context(), nil)
+		defer supervisor.Stop()
+		require.NoError(t, supervisor.StartWorker("import", worker.Run))
+		synctest.Wait()
+		job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
+		require.NoError(t, err)
+		require.Equal(t, "failed", job.State)
+		status := supervisor.Snapshot()[0]
+		require.NotEmpty(t, status.Error)
+		require.Equal(t, "Last package import attempt failed.", status.ErrorSummary)
+	})
 }
 
 func TestPackageImportWorkerReportsUnavailableRoot(t *testing.T) {
