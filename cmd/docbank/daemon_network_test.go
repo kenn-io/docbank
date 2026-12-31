@@ -80,7 +80,10 @@ func TestConcreteNetworkDaemonKeepsLocalImports(t *testing.T) {
 		require.NoError(t, err)
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("X-Api-Key", rec.Metadata["api_key"])
-		request.Header.Set("X-Forwarded-For", "127.0.0.1")
+		if address == networkAddress {
+			// A claimed loopback client must not make a network request local.
+			request.Header.Set("X-Forwarded-For", "127.0.0.1")
+		}
 		response, err := httpClient.Do(request)
 		require.NoError(t, err)
 		defer func() { _ = response.Body.Close() }()
