@@ -186,6 +186,8 @@ type Service struct {
 	mediaEvidence       *retrieval.MediaEvidenceResolver
 	runsMu              sync.Mutex
 	runs                int
+	vectorRefreshMu     sync.Mutex
+	vectorRefreshes     map[string]*vectorRefresh
 	pdfPasswordsMu      sync.Mutex
 	pdfPasswords        map[string]map[*string]struct{}
 	nativePDFOperation  string
@@ -2435,31 +2437,102 @@ func (service *Service) newVectorIndexWorker(readVectorSet func(context.Context,
 }
 
 func (service *Service) rebuildVectorSpaces(ctx context.Context, vectorSpaces []string) error {
+	for _, vectorSpace := range sortedUnique(vectorSpaces) {
+		if err := service.refreshVectorSpace(ctx, vectorSpace); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type vectorRefresh struct {
+	callers int
+	running chan struct{}
+	next    *vectorRefreshTicket
+}
+
+type vectorRefreshTicket struct {
+	finished bool
+	retry    *vectorRefreshTicket
+	err      error
+}
+
+// A running build may already have captured its source before this caller
+// published its embeddings. All arrivals during it share the next ticket.
+func (service *Service) refreshVectorSpace(ctx context.Context, space string) error {
+	service.vectorRefreshMu.Lock()
+	if service.vectorRefreshes == nil {
+		service.vectorRefreshes = make(map[string]*vectorRefresh)
+	}
+	refresh := service.vectorRefreshes[space]
+	if refresh == nil {
+		refresh = &vectorRefresh{next: &vectorRefreshTicket{}}
+		service.vectorRefreshes[space] = refresh
+	}
+	refresh.callers++
+	defer func() {
+		refresh.callers--
+		if refresh.callers == 0 {
+			delete(service.vectorRefreshes, space)
+		}
+		service.vectorRefreshMu.Unlock()
+	}()
+	ticket := refresh.next
+	for ctx.Err() == nil {
+		if ticket.finished {
+			return ticket.err
+		}
+		if ticket.retry != nil {
+			ticket = ticket.retry
+			continue
+		}
+		if running := refresh.running; running != nil {
+			service.vectorRefreshMu.Unlock()
+			select {
+			case <-ctx.Done():
+			case <-running:
+			}
+			service.vectorRefreshMu.Lock()
+			continue
+		}
+		refresh.next = &vectorRefreshTicket{}
+		refresh.running = make(chan struct{})
+		service.vectorRefreshMu.Unlock()
+		err := service.syncVectorSpace(ctx, space)
+		service.vectorRefreshMu.Lock()
+		if err != nil && ctx.Err() != nil {
+			// Other callers keep their place even if this caller canceled.
+			ticket.retry = refresh.next
+		} else {
+			ticket.finished, ticket.err = true, err
+		}
+		close(refresh.running)
+		refresh.running = nil
+		return err
+	}
+	return ctx.Err()
+}
+
+func (service *Service) syncVectorSpace(ctx context.Context, space string) error {
 	indexer, err := service.newVectorIndexWorker(func(ctx context.Context, member processingstore.VectorIndexMember) ([]byte, error) {
 		return service.catalog.ReadVectorIndexVectorSet(ctx, service.blobs, member)
 	})
 	if err != nil {
 		return err
 	}
-	for _, vectorSpace := range sortedUnique(vectorSpaces) {
-		for {
-			_, err := indexer.sync(ctx, vectorSpace)
-			if errors.Is(err, processingstore.ErrVectorIndexBuildInProgress) || errors.Is(err, processingstore.ErrVectorIndexBuildFenced) ||
-				errors.Is(err, processingstore.ErrVectorIndexSourceStale) {
-				// Another request can publish embeddings while this index builds.
-				if err := jobs.Wait(ctx, 100*time.Millisecond); err != nil {
-					return err
-				}
-				continue
-			}
+	for {
+		_, err := indexer.sync(ctx, space)
+		if !lostBuildRace(err) {
 			// Without pgvector, semantic search is off for this vault.
-			if err != nil && !errors.Is(err, corestore.ErrNotFound) && !errors.Is(err, processingstore.ErrVectorIndexBackendUnavailable) {
-				return err
+			if errors.Is(err, corestore.ErrNotFound) || errors.Is(err, processingstore.ErrVectorIndexBackendUnavailable) {
+				return nil
 			}
-			break
+			return err
+		}
+		if err := jobs.Wait(ctx, 100*time.Millisecond); err != nil {
+			return err
 		}
 	}
-	return nil
 }
 
 // readRenditionArtifact reads and verifies the declared bytes of a retained artifact.

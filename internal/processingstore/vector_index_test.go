@@ -73,6 +73,54 @@ func TestReviewCaptureRejectsNewerDescriptor(t *testing.T) {
 	require.ErrorContains(t, err, "embedding descriptor contract version")
 }
 
+func TestCaptureVectorIndexSourceReusesIndependentListings(t *testing.T) {
+	t.Parallel()
+	s, first, initial := storetest.NewPublishedVectorIndexFixture(t)
+	captures := countVectorSourceCaptures(t, s)
+	capture := func() processingstore.VectorIndexSource {
+		t.Helper()
+		source, err := s.CaptureVectorIndexSource(t.Context(), initial.VectorSpaceID)
+		require.NoError(t, err)
+		return source
+	}
+	// Neither the original result nor a cache hit may expose the retained slice.
+	want := initial.Members[0]
+	initial.Members[0] = processingstore.VectorIndexMember{}
+	hit := capture()
+	require.Equal(t, want, hit.Members[0])
+	hit.Members[0] = processingstore.VectorIndexMember{}
+	require.Equal(t, want, capture().Members[0])
+	require.Zero(t, captures.Load())
+
+	storetest.PublishVectorIndexMembersForTest(t, s, first, 2)
+	added := capture()
+	require.Len(t, added.Members, 2)
+	require.Contains(t, added.Members, want)
+	require.NotEqual(t, initial.ManifestChecksum, added.ManifestChecksum)
+	require.Equal(t, added, capture())
+	require.EqualValues(t, 1, captures.Load())
+
+	version := storetest.MustVersion(t, s, first.ContentVersionID)
+	storetest.MustTrash(t, s, version.NodeID, corestore.UnconditionalRev)
+	remaining := capture()
+	require.Len(t, remaining.Members, 1)
+	require.NotContains(t, remaining.Members, want)
+	require.EqualValues(t, 2, captures.Load())
+}
+
+func TestCaptureVectorIndexSourceRechecksImageInputs(t *testing.T) {
+	t.Parallel()
+	f := storetest.NewImageEmbeddingCatalogFixture(t)
+	image, _ := f.Publish(t)
+	before, err := f.S.CaptureVectorIndexSource(t.Context(), image.VectorSpace.ID)
+	require.NoError(t, err)
+	require.Len(t, before.Members, 1)
+	// Losing the individual input leaves the head and membership epoch intact.
+	storetest.MustExec(t, f.S.DB, `DELETE FROM embedding_generation_inputs WHERE generation_id=?`, image.InputGeneration.ID)
+	_, err = f.S.CaptureVectorIndexSource(t.Context(), image.VectorSpace.ID)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+}
+
 func TestImageEmbeddingEligibilityUsesVersionIndex(t *testing.T) {
 	t.Parallel()
 	f := storetest.NewImageEmbeddingCatalogFixture(t)

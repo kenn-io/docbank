@@ -3,6 +3,7 @@ package processing
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -764,6 +765,37 @@ func checkFaceSetupDisclosesScopeAndRequiresCurrentConsent(t *testing.T, open fa
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 	require.Equal(t, 1, x.calls)
+}
+
+func TestCaptureVectorIndexSourceRechecksFaces(t *testing.T) {
+	t.Parallel()
+	checkCaptureVectorIndexSourceRechecksFaces(t, newFaceEmbeddingFixture)
+}
+
+func checkCaptureVectorIndexSourceRechecksFaces(t *testing.T, open faceEmbeddingFixtureFactory) {
+	t.Helper()
+	x := open(t, false)
+	x.enable(t)
+	require.Equal(t, 1, mustScanOnce(t, x.worker))
+	ctx, s := t.Context(), x.f.catalog
+	spaces, err := s.ListVectorIndexSpaces(ctx)
+	require.NoError(t, err)
+	require.Len(t, spaces, 1)
+	source, err := s.CaptureVectorIndexSource(ctx, spaces[0])
+	require.NoError(t, err)
+	require.Len(t, source.Members, 1)
+	checksum := func() error {
+		return s.WithReadTx(ctx, func(tx *sql.Tx) error {
+			_, err := s.VectorIndexSourceChecksumTx(ctx, tx, spaces[0])
+			return err
+		})
+	}
+	require.NoError(t, checksum())
+	_, _, err = s.CreatePhotoFace(ctx, x.f.node.CurrentVersionID, uuid.New().String(), document.FaceBox{X: .1, Y: .6, Width: .2, Height: .2}, "")
+	require.NoError(t, err)
+	_, err = s.CaptureVectorIndexSource(ctx, spaces[0])
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	require.ErrorIs(t, checksum(), corestore.ErrNotFound)
 }
 
 func TestFaceMatchingInputsRejectTrashedPhoto(t *testing.T) {

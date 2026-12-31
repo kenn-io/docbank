@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -23,6 +24,81 @@ import (
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"go.kenn.io/kit/packstore"
 )
+
+type vectorClaimGate struct {
+	processingOperationGate
+
+	claims  chan context.Context
+	release chan error
+}
+
+func (g *vectorClaimGate) MutateContext(ctx context.Context, _ func() error) error {
+	g.claims <- ctx
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("claim canceled: %w", ctx.Err())
+	case err := <-g.release:
+		return err
+	}
+}
+
+func TestRequestedDocumentsShareNextVectorBuild(t *testing.T) {
+	t.Parallel()
+	fixture, _, embedding, _ := newRealEmbeddingWorker(t, document.EmbeddingInputOriginalFile)
+	mustScanOnce(t, embedding)
+	spaces, err := fixture.catalog.ListVectorIndexSpaces(t.Context())
+	require.NoError(t, err)
+	require.Len(t, spaces, 1)
+	synctest.Test(t, func(t *testing.T) {
+		// Stop each build at its claim, after it has captured membership.
+		gate := &vectorClaimGate{claims: make(chan context.Context, 5), release: make(chan error)}
+		service := &Service{catalog: fixture.catalog, blobs: fixture.blobs, gate: gate}
+		done := make(chan error, 5)
+		start := func(ctx context.Context) {
+			go func() { done <- service.rebuildVectorSpaces(ctx, []string{spaces[0]}) }()
+		}
+		start(t.Context())
+		<-gate.claims
+		a, cancelA := context.WithCancel(t.Context())
+		defer cancelA()
+		b, cancelB := context.WithCancel(t.Context())
+		defer cancelB()
+		start(a)
+		start(b)
+		waiter, cancelWaiter := context.WithCancel(t.Context())
+		start(waiter)
+		synctest.Wait()
+		require.Empty(t, gate.claims, "overlapping requests must not compete for claims")
+		cancelWaiter()
+		require.ErrorIs(t, <-done, context.Canceled)
+		firstErr := errors.New("first claim failed")
+		gate.release <- firstErr
+		require.ErrorIs(t, <-done, firstErr)
+		leader := <-gate.claims
+		synctest.Wait()
+		require.Empty(t, gate.claims, "both later requests must share one new build")
+		require.Empty(t, done)
+
+		// A later arrival needs another build. Cancel whichever caller took
+		// the shared ticket and let the other join that next build.
+		start(t.Context())
+		synctest.Wait()
+		require.Empty(t, gate.claims)
+		if leader == a {
+			cancelA()
+		} else {
+			cancelB()
+		}
+		require.ErrorIs(t, <-done, context.Canceled)
+		<-gate.claims
+		synctest.Wait()
+		require.Empty(t, gate.claims)
+		finalErr := errors.New("replacement claim failed")
+		gate.release <- finalErr
+		require.ErrorIs(t, <-done, finalErr)
+		require.ErrorIs(t, <-done, finalErr)
+	})
+}
 
 func TestVectorIndexFailedReadReleasesBuildClaim(t *testing.T) {
 	t.Parallel()

@@ -91,23 +91,35 @@ func (s *Processing) CaptureVectorIndexSource(ctx context.Context, vectorSpaceID
 		return VectorIndexSource{}, err
 	}
 	var source VectorIndexSource
-	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.WithReadTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		source, err = s.CaptureVectorIndexSourceTx(ctx, tx, vectorSpaceID)
+		source, err = s.memoizedVectorSourceTx(ctx, tx, vectorSpaceID, true)
 		return err
 	})
 	return source, err
 }
 
-func (s *Processing) CaptureVectorIndexSourceTx(ctx context.Context, tx *sql.Tx, vectorSpaceID string) (_ VectorIndexSource, retErr error) {
+// CaptureVectorIndexSourceTx always rechecks membership for claims, publication and retirement.
+func (s *Processing) CaptureVectorIndexSourceTx(ctx context.Context, tx *sql.Tx, vectorSpaceID string) (VectorIndexSource, error) {
+	source, err := s.scanVectorSourceTx(ctx, tx, vectorSpaceID)
+	return source.VectorIndexSource, err
+}
+
+type vectorSourceScan struct {
+	VectorIndexSource
+
+	hasFaces, hasImages bool
+}
+
+func (s *Processing) scanVectorSourceTx(ctx context.Context, tx *sql.Tx, vectorSpaceID string) (_ vectorSourceScan, retErr error) {
 	if _, err := LoadVectorSpaceTx(ctx, tx, vectorSpaceID); err != nil {
-		return VectorIndexSource{}, err
+		return vectorSourceScan{}, err
 	}
 	fingerprints, err := document.CurrentPhotoQualityFingerprints()
 	if err != nil {
-		return VectorIndexSource{}, err
+		return vectorSourceScan{}, err
 	}
-	source := VectorIndexSource{VectorSpaceID: vectorSpaceID}
+	source := vectorSourceScan{VectorSpaceID: vectorSpaceID}
 	var faceMembers []VectorIndexMember
 	rows, err := tx.QueryContext(ctx, `SELECT es.embedding_set_id,vs.vector_set_id,vs.payload_blob_hash,vs.payload_size,
 		es.input_kind,es.binding_id,g.generation_id,g.source_version_id,g.profile_fingerprint,g.evidence_fingerprint,g.chunk_policy_fingerprint,
@@ -123,7 +135,7 @@ func (s *Processing) CaptureVectorIndexSourceTx(ctx context.Context, tx *sql.Tx,
 		JOIN nodes n ON n.id=v.node_id AND n.current_version_id=v.version_id AND n.trashed_at IS NULL
 		WHERE h.vector_space_id=$2`, fingerprints.GridRecipe, vectorSpaceID)
 	if err != nil {
-		return VectorIndexSource{}, fmt.Errorf("listing vector index logical membership: %w", err)
+		return vectorSourceScan{}, fmt.Errorf("listing vector index logical membership: %w", err)
 	}
 	defer func() { retErr = errors.Join(retErr, rows.Close()) }()
 	for rows.Next() {
@@ -135,15 +147,17 @@ func (s *Processing) CaptureVectorIndexSourceTx(ctx context.Context, tx *sql.Tx,
 		if err := rows.Scan(&member.EmbeddingSetID, &member.VectorSetID, &member.PayloadBlobHash, &member.PayloadSize,
 			&kind, &binding, &generation.ID, &generation.SourceVersionID, &generation.ProcessingProfileFingerprint,
 			&generation.EvidenceFingerprint, &generation.ChunkPolicyFingerprint, &eligible); err != nil {
-			return VectorIndexSource{}, err
+			return vectorSourceScan{}, err
 		}
 		if kind == document.EmbeddingInputFace {
+			source.hasFaces = true
 			faceMembers = append(faceMembers, member)
 			continue
 		}
 		if kind == document.EmbeddingInputImage {
+			source.hasImages = true
 			if err := ValidateImageEmbeddingGeneration(generation, binding); err != nil {
-				return VectorIndexSource{}, err
+				return vectorSourceScan{}, err
 			}
 		}
 		if eligible {
@@ -151,69 +165,104 @@ func (s *Processing) CaptureVectorIndexSourceTx(ctx context.Context, tx *sql.Tx,
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return VectorIndexSource{}, err
+		return vectorSourceScan{}, err
 	}
 	// PostgreSQL cannot issue a face lookup while capture rows remain open.
 	if err := rows.Close(); err != nil {
-		return VectorIndexSource{}, err
+		return vectorSourceScan{}, err
 	}
 	for _, member := range faceMembers {
 		set, err := LoadEmbeddingSetTx(ctx, tx, member.EmbeddingSetID)
 		if err != nil {
-			return VectorIndexSource{}, err
+			return vectorSourceScan{}, err
 		}
 		eligible, err := embeddingSetEligibleTx(ctx, tx, set)
 		if err != nil {
-			return VectorIndexSource{}, err
+			return vectorSourceScan{}, err
 		}
 		if eligible {
 			source.Members = append(source.Members, member)
 		}
 	}
 	if len(source.Members) == 0 {
-		return VectorIndexSource{}, corestore.ErrNotFound
+		return vectorSourceScan{}, corestore.ErrNotFound
 	}
 	slices.SortFunc(source.Members, func(a, b VectorIndexMember) int { return cmp.Compare(a.EmbeddingSetID, b.EmbeddingSetID) })
 	source.ManifestChecksum = VectorIndexSourceChecksum(source.Members)
 	return source, nil
 }
 
+// Limit retained listings to about 1 MiB of member records and their IDs
+// per space. Larger spaces can still reuse the checksum for searches.
+const maxMemoizedVectorMembers = 4096
+
 type vectorSourceMemo struct {
 	revision int64
 	checksum string
+	members  []VectorIndexMember
 }
 
 // VectorIndexSourceChecksumTx reads the revision and membership in the consumer's snapshot.
 func (s *Processing) VectorIndexSourceChecksumTx(ctx context.Context, tx *sql.Tx, space string) (string, error) {
+	source, err := s.memoizedVectorSourceTx(ctx, tx, space, false)
+	return source.ManifestChecksum, err
+}
+
+func (s *Processing) memoizedVectorSourceTx(ctx context.Context, tx *sql.Tx, space string, wantMembers bool) (VectorIndexSource, error) {
+	// Never publish a revision from a transaction that could roll back its writes.
+	if s.IsStorageWriterTx(tx) {
+		return s.CaptureVectorIndexSourceTx(ctx, tx, space)
+	}
 	var revision int64
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT revision FROM vector_membership_epochs WHERE vector_space_id=$1),0)`, space).Scan(&revision); err != nil {
-		return "", err
+		return VectorIndexSource{}, err
 	}
 	s.vectorSourceMu.Lock()
 	memo, ok := s.VectorSourceMemos[space]
 	s.vectorSourceMu.Unlock()
 	if ok && memo.revision == revision {
-		return memo.checksum, nil
+		if !wantMembers {
+			return VectorIndexSource{ManifestChecksum: memo.checksum}, nil
+		}
+		if memo.members != nil {
+			if _, err := LoadVectorSpaceTx(ctx, tx, space); err != nil {
+				return VectorIndexSource{}, err
+			}
+			return VectorIndexSource{VectorSpaceID: space, ManifestChecksum: memo.checksum, Members: slices.Clone(memo.members)}, nil
+		}
 	}
-	source, err := s.CaptureVectorIndexSourceTx(ctx, tx, space)
-	if err != nil {
-		return "", err
+	source, err := s.scanVectorSourceTx(ctx, tx, space)
+	// Even a currently ineligible face can become eligible without an epoch change.
+	if err != nil || source.hasFaces {
+		return source.VectorIndexSource, err
+	}
+	memo = vectorSourceMemo{revision: revision, checksum: source.ManifestChecksum}
+	if wantMembers {
+		// Image eligibility also reads individual generation inputs. Removing
+		// an input does not advance the epoch.
+		if source.hasImages || len(source.Members) > maxMemoizedVectorMembers {
+			return source.VectorIndexSource, nil
+		}
+		memo.members = slices.Clone(source.Members)
 	}
 	s.vectorSourceMu.Lock()
 	defer s.vectorSourceMu.Unlock()
 	if s.VectorSourceMemos == nil {
 		s.VectorSourceMemos = make(map[string]vectorSourceMemo)
 	}
-	if prior, ok := s.VectorSourceMemos[space]; !ok || prior.revision <= revision {
-		if !ok && len(s.VectorSourceMemos) >= 64 {
-			for key := range s.VectorSourceMemos {
-				delete(s.VectorSourceMemos, key)
-				break
-			}
-		}
-		s.VectorSourceMemos[space] = vectorSourceMemo{revision: revision, checksum: source.ManifestChecksum}
+	// An older snapshot or a concurrent checksum read cannot evict a newer listing.
+	prior, ok := s.VectorSourceMemos[space]
+	if ok && (prior.revision > revision || prior.revision == revision && memo.members == nil) {
+		return source.VectorIndexSource, nil
 	}
-	return source.ManifestChecksum, nil
+	if !ok && len(s.VectorSourceMemos) >= 64 {
+		for key := range s.VectorSourceMemos {
+			delete(s.VectorSourceMemos, key)
+			break
+		}
+	}
+	s.VectorSourceMemos[space] = memo
+	return source.VectorIndexSource, nil
 }
 
 func VectorIndexSourceChecksum(members []VectorIndexMember) string {

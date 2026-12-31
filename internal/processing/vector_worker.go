@@ -217,6 +217,24 @@ func (err *unavailableVectorSourceError) Error() string {
 		err.coverage.VectorSpaceID, len(err.coverage.Missing))
 }
 
+type abandonFailedError struct{ cause, cleanup error }
+
+func (err *abandonFailedError) Error() string {
+	return fmt.Sprintf("abandoning failed vector index build (%v): %v", err.cause, err.cleanup)
+}
+
+// The supervised worker must still report and retry failed cleanup.
+func (err *abandonFailedError) Unwrap() error { return err.cleanup }
+
+func lostBuildRace(err error) bool {
+	if failed, ok := errors.AsType[*abandonFailedError](err); ok {
+		err = failed.cause
+	}
+	return errors.Is(err, processingstore.ErrVectorIndexBuildInProgress) ||
+		errors.Is(err, processingstore.ErrVectorIndexBuildFenced) ||
+		errors.Is(err, processingstore.ErrVectorIndexSourceStale)
+}
+
 func (worker *IndexWorker) rebuild(ctx context.Context, vectorSpaceID string, verifyIntact bool) (_ processingstore.VectorIndexGenerationRecord, retErr error) {
 	source, err := worker.catalog.CaptureVectorIndexSource(ctx, vectorSpaceID)
 	if errors.Is(err, corestore.ErrNotFound) {
@@ -286,8 +304,7 @@ func (worker *IndexWorker) rebuild(ctx context.Context, vectorSpaceID string, ve
 				worker.mu.Lock()
 				worker.pendingAbandons = append(worker.pendingAbandons, claim)
 				worker.mu.Unlock()
-				// Keep cleanup failure authoritative; lifecycle errors must not hide it.
-				retErr = fmt.Errorf("abandoning failed vector index build (%v): %w", retErr, cleanupErr) //nolint:errorlint // Only cleanup remains classifiable.
+				retErr = &abandonFailedError{cause: retErr, cleanup: cleanupErr}
 			}
 		}
 	}()
