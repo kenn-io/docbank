@@ -24,28 +24,9 @@ func HasReadableText(source []byte, markdown bool) bool {
 		return false
 	}
 	if !markdown {
-		for len(source) > 0 {
-			r, size := utf8.DecodeRune(source)
-			if stripUnsafeControls(string(r)) != "" {
-				return true
-			}
-			source = source[size:]
-		}
-		return false
+		return bytes.IndexFunc(source, func(r rune) bool { return stripUnsafeControls(string(r)) != "" }) >= 0
 	}
 
-	// A few complete lines usually suffice. Only reject after reading the
-	// whole unit, which may be a literal text block.
-	const probeBytes = 4 << 10
-	if len(source) > probeBytes {
-		if end := bytes.LastIndexByte(source[:probeBytes], '\n'); end >= 0 {
-			prefix := canonicalEvidenceString(string(source[:end+1]))
-			text, _, _, err := sanitizeRenditionMarkdown(prefix, renditionMaxLinkChars, renditionMaxSourceUnitBytes, maxEvidenceUnitRunes)
-			if err != nil || text != "" {
-				return true
-			}
-		}
-	}
 	unit := NormalizedEvidenceUnitV1{Text: canonicalEvidenceString(string(source))}
 	text, _, _, _, err := sanitizeRenditionUnit(unit, "text", false, renditionMaxLinkChars, renditionMaxSourceUnitBytes, maxEvidenceUnitRunes)
 	return err != nil || text != ""

@@ -517,6 +517,7 @@ func TestLocalTextSkipsUnreadableSourceBeforeEnqueue(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, mediaType, content string }{
 		{"tags.md", "text/markdown", "<div><!-- comment --></div>"},
+		{"split.md", "text/markdown", strings.Repeat("\n", 4087) + "[label]:\n/target"},
 		{"blank.txt", "text/plain", " \t\n"},
 		{"blank.py", "text/x-python", "  "},
 		{"blank.go", "text/x-go", "  "},

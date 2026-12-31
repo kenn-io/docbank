@@ -206,8 +206,9 @@ func InspectCapability(ctx context.Context, reader io.Reader, policy InspectionP
 	}
 
 	record := CapabilityRecord{Eligible: false, Reason: CapabilityReasonUnsupported}
+	textFamily := isTextFamily(ext, baseType)
 	switch {
-	case isTextFamily(ext, baseType):
+	case textFamily:
 		record = inspectText(data, ext, baseType, policy)
 	case isZIPFamily(ext, baseType, data):
 		record = inspectZIP(data, ext, baseType, policy)
@@ -237,7 +238,7 @@ func InspectCapability(ctx context.Context, reader io.Reader, policy InspectionP
 			record.MediaFamily = detected.Family
 			record.MediaType = detected.MediaType
 			record.Format = detected.ID
-			if isTextFamily(ext, baseType) && !document.HasReadableText(data, record.Format == "markdown") {
+			if textFamily && !document.HasReadableText(data, record.Format == "markdown") {
 				record.Eligible, record.Reason = false, CapabilityReasonNoReadableText
 			}
 		}

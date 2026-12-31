@@ -88,6 +88,7 @@ func TestInspectTextReadability(t *testing.T) {
 		{"Markdown control", "notes.md", "text/markdown", "\a\n", media.CapabilityReasonNoReadableText},
 		{"empty literal", "notes.md", "text/markdown", "```text\n\n```", media.CapabilityReasonNoReadableText},
 		{"link definition", "notes.md", "text/markdown", "[label]:\n/target", media.CapabilityReasonNoReadableText},
+		{"link definition across 4 KiB", "notes.md", "text/markdown", strings.Repeat("\n", 4087) + "[label]:\n/target", media.CapabilityReasonNoReadableText},
 		{"literal tags", "notes.txt", "text/plain", "<div></div>", media.CapabilityReasonEligible},
 		{"empty element", "data.xml", "application/xml", "<a/>", media.CapabilityReasonEligible},
 		{"CSV field", "data.csv", "text/csv", "---", media.CapabilityReasonEligible},
@@ -101,6 +102,7 @@ func TestInspectTextReadability(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			policy := inspectionPolicy([]byte(test.content), test.file, test.mediaType)
+			policy.MaxTextLines = 5_000
 			record := mustInspect(t, strings.NewReader(test.content), policy)
 			require.Equal(t, test.reason, record.Reason)
 			require.NoError(t, media.ValidateCapabilityRecord(record))
