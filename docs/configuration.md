@@ -2208,7 +2208,8 @@ Server-path ingest and preflight, backup restore, and explicit backup `repo`
 paths, along with other changes that name folders on the daemon's computer,
 require a request that comes straight from a loopback address. A request that a
 proxy marked as forwarded, for example with `X-Forwarded-For` or `Via`, is
-refused. Host allowlists do not change that check.
+refused. A proxy that adds no forwarding header still counts as local. Host
+allowlists do not change that check.
 
 ## Environment variables
 
