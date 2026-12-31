@@ -1052,6 +1052,7 @@ func inspectXMLAttributes(element xml.StartElement, scope xmlScope, container *z
 	if container != nil && isODFExtension(container.ext) && (part == "content.xml" || part == "styles.xml" || part == "meta.xml") {
 		element.Attr = container.inspectODFLinks(part, scope, element)
 	}
+	office := container != nil && container.links != nil
 	for _, attribute := range element.Attr {
 		value := strings.TrimSpace(attribute.Value)
 		switch name := strings.ToLower(attribute.Name.Local); {
@@ -1074,7 +1075,13 @@ func inspectXMLAttributes(element xml.StartElement, scope xmlScope, container *z
 					return xmlScope{}, true, nil
 				}
 			}
-		case nonLocatorXMLAttribute(attribute), container != nil && container.links != nil && officeMetadata(part, scope.sheetData, element.Name, attribute.Name):
+		case office && threadedCommentURL(element.Name, attribute.Name):
+			// Excel stores this click target directly. An unrecognized scheme
+			// must not fall through to the generic check for compact URIs.
+			if !formatdetect.OfficeHyperlinkTarget(attribute.Value) {
+				return xmlScope{}, true, nil
+			}
+		case nonLocatorXMLAttribute(attribute), office && officeMetadata(part, scope.sheetData, element.Name, attribute.Name):
 		default:
 			if isExternalXMLURI(value, scope.url, scope.home) {
 				return xmlScope{}, true, nil

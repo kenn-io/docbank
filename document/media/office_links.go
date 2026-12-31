@@ -10,11 +10,20 @@ import (
 )
 
 const (
-	wordNamespace             = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-	strictWordNamespace       = "http://purl.oclc.org/ooxml/wordprocessingml/main"
-	packageRelationships      = "http://schemas.openxmlformats.org/package/2006/relationships"
-	officeRelationships       = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-	strictOfficeRelationships = "http://purl.oclc.org/ooxml/officeDocument/relationships"
+	wordNamespace               = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+	strictWordNamespace         = "http://purl.oclc.org/ooxml/wordprocessingml/main"
+	sheetNamespace              = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+	strictSheetNamespace        = "http://purl.oclc.org/ooxml/spreadsheetml/main"
+	excel2010Namespace          = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"
+	presentationNamespace       = "http://schemas.openxmlformats.org/presentationml/2006/main"
+	strictPresentationNamespace = "http://purl.oclc.org/ooxml/presentationml/main"
+	drawingML                   = "http://schemas.openxmlformats.org/drawingml/2006/"
+	strictDrawingML             = "http://purl.oclc.org/ooxml/drawingml/"
+	chartExNamespace            = "http://schemas.microsoft.com/office/drawing/2014/chartex"
+	diagram2008Namespace        = "http://schemas.microsoft.com/office/drawing/2008/diagram"
+	packageRelationships        = "http://schemas.openxmlformats.org/package/2006/relationships"
+	officeRelationships         = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+	strictOfficeRelationships   = "http://purl.oclc.org/ooxml/officeDocument/relationships"
 )
 
 // Relationship IDs are local to the source part. Its markup and its .rels
@@ -50,10 +59,9 @@ func (links officeLinks) inspectUse(part string, element xml.StartElement) []xml
 		links[key] = link
 	}
 	if drawing {
-		// Action names aren't targets. External relationships still require review.
 		return slices.DeleteFunc(element.Attr, func(attr xml.Attr) bool {
 			return attr.Name.Space == "" && (attr.Name.Local == "tooltip" ||
-				attr.Name.Local == "action" && strings.HasPrefix(attr.Value, "ppaction://"))
+				attr.Name.Local == "action" && allowedPowerPointAction(attr.Value))
 		})
 	}
 	if click {
@@ -65,11 +73,23 @@ func (links officeLinks) inspectUse(part string, element xml.StartElement) []xml
 	return element.Attr
 }
 
-const (
-	sheetNamespace       = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-	strictSheetNamespace = "http://purl.oclc.org/ooxml/spreadsheetml/main"
-	excel2010Namespace   = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"
-)
+// These action names select built-in behavior. External targets still need
+// relationship review. Leave program launches and unknown actions for the URI scan.
+func allowedPowerPointAction(value string) bool {
+	action, _, _ := strings.Cut(value, "?")
+	switch action {
+	case "ppaction://customshow", "ppaction://hlinkfile", "ppaction://hlinkpres",
+		"ppaction://hlinkshowjump", "ppaction://hlinksldjump", "ppaction://macro",
+		"ppaction://media", "ppaction://noaction":
+		return true
+	}
+	return false
+}
+
+func threadedCommentURL(element, attr xml.Name) bool {
+	const ns = "http://schemas.microsoft.com/office/spreadsheetml/2020/threadedcomments2"
+	return element == (xml.Name{Space: ns, Local: "hyperlink"}) && attr == (xml.Name{Local: "url"})
+}
 
 // Connections and external links share the sheet namespace. Require the root
 // and every content declaration to agree before treating addresses as data.
@@ -103,16 +123,37 @@ func officeMetadata(part string, sheetData bool, element, attr xml.Name) bool {
 	if strings.HasPrefix(part, "customXml/") && attr.Space == "http://schemas.microsoft.com/office/2006/metadata/properties/metaAttributes" {
 		return true
 	}
+	switch element.Local {
+	case "ext":
+		return officeExtensionURI(element.Space, attr)
+	case "cNvPr", "docPr":
+		return attr == (xml.Name{Local: "name"}) && officeDrawingProperties(element)
+	}
 	switch element.Space {
-	case sheetNamespace, strictSheetNamespace, excel2010Namespace:
-		if attr.Space == "" && sheetData {
-			return element.Local != "oleObject" || attr.Local != "link"
+	case sheetNamespace, strictSheetNamespace:
+		switch element.Local {
+		case "smartTagType":
+			return attr == (xml.Name{Local: "namespaceUri"})
+		case "MapInfo":
+			return attr == (xml.Name{Local: "SelectionNamespaces"})
+		case "Schema":
+			return attr == (xml.Name{Local: "Namespace"})
 		}
 		fallthrough
-	case "http://schemas.openxmlformats.org/drawingml/2006/chart", "http://purl.oclc.org/ooxml/drawingml/chart", "http://schemas.microsoft.com/office/drawing/2014/chartex":
+	case excel2010Namespace:
+		if attr.Space == "" && sheetData {
+			// A worksheet extension can contain connection markup too.
+			switch element.Local {
+			case "connection", "dbPr", "olapPr", "textPr", "webPr":
+				return false
+			case "oleObject":
+				return attr.Local != "link"
+			}
+			return true
+		}
+		fallthrough
+	case drawingML + "chart", strictDrawingML + "chart", chartExNamespace:
 		return element.Local == "numFmt" && attr == (xml.Name{Local: "formatCode"})
-	case "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing", "http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing":
-		return element.Local == "cNvPr" && attr == (xml.Name{Local: "name"})
 	case "http://schemas.microsoft.com/office/drawing/2010/slicer":
 		return element.Local == "slicer" && attr == (xml.Name{Local: "name"})
 	case wordNamespace, strictWordNamespace:
@@ -127,13 +168,59 @@ func officeMetadata(part string, sheetData bool, element, attr xml.Name) bool {
 		return attr.Space == element.Space && attr.Local != "instr" && attr.Local != "fieldCodes"
 	case "http://schemas.openxmlformats.org/officeDocument/2006/customXml", "http://purl.oclc.org/ooxml/officeDocument/customXml":
 		return element.Local == "schemaRef" && attr == (xml.Name{Space: element.Space, Local: "uri"})
+	case "http://schemas.openxmlformats.org/schemaLibrary/2006/main", "http://purl.oclc.org/ooxml/schemaLibrary/main":
+		return element.Local == "schema" && attr == (xml.Name{Space: element.Space, Local: "uri"})
 	case "http://www.w3.org/2001/XMLSchema":
 		return strings.HasPrefix(part, "customXml/") && attr.Space == "" &&
 			(attr.Local != "schemaLocation" || element.Local == "import")
-	case "http://schemas.openxmlformats.org/drawingml/2006/main", "http://purl.oclc.org/ooxml/drawingml/main", "http://schemas.openxmlformats.org/drawingml/2006/diagram", "http://purl.oclc.org/ooxml/drawingml/diagram", "http://schemas.microsoft.com/office/drawing/2008/diagram":
-		return attr == (xml.Name{Local: "minVer"}) || attr == (xml.Name{Local: "uri"}) && (element.Local == "graphicData" || element.Local == "ext")
+	case drawingML + "main", strictDrawingML + "main", drawingML + "diagram", strictDrawingML + "diagram", diagram2008Namespace:
+		return attr == (xml.Name{Local: "minVer"}) || element.Local == "graphicData" && attr == (xml.Name{Local: "uri"})
 	case "http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac":
 		return element.Local == "absPath" && attr == (xml.Name{Local: "url"})
+	}
+	return false
+}
+
+// An extension URI identifies the vocabulary of the payload. The payload
+// itself still needs inspection. Word 2018 qualifies the attribute as well.
+func officeExtensionURI(space string, attr xml.Name) bool {
+	switch space {
+	case "http://schemas.microsoft.com/office/word/2018/wordml":
+		return attr == (xml.Name{Space: space, Local: "uri"})
+	case presentationNamespace, strictPresentationNamespace, sheetNamespace, strictSheetNamespace,
+		drawingML + "main", strictDrawingML + "main",
+		drawingML + "chart", strictDrawingML + "chart", chartExNamespace,
+		drawingML + "diagram", strictDrawingML + "diagram", diagram2008Namespace,
+		"http://schemas.microsoft.com/office/drawing/2017/model3d",
+		"http://schemas.microsoft.com/office/2019/extlst",
+		"http://schemas.microsoft.com/office/2020/mipLabelMetadata":
+		return attr == (xml.Name{Local: "uri"})
+	}
+	return false
+}
+
+// CT_NonVisualDrawingProps stores an object's display name, even when the
+// author used the original picture's URL or file path as its name.
+func officeDrawingProperties(element xml.Name) bool {
+	switch element.Space {
+	case drawingML + "wordprocessingDrawing", strictDrawingML + "wordprocessingDrawing":
+		return element.Local == "docPr" || element.Local == "cNvPr"
+	case presentationNamespace, strictPresentationNamespace,
+		drawingML + "main", strictDrawingML + "main",
+		drawingML + "picture", strictDrawingML + "picture",
+		drawingML + "chartDrawing", strictDrawingML + "chartDrawing",
+		drawingML + "spreadsheetDrawing", strictDrawingML + "spreadsheetDrawing",
+		diagram2008Namespace,
+		"http://schemas.microsoft.com/office/drawing/2010/chartDrawing",
+		"http://schemas.microsoft.com/office/drawing/2010/diagram",
+		"http://schemas.microsoft.com/office/drawing/2010/main",
+		"http://schemas.microsoft.com/office/drawing/2013/main/command",
+		"http://schemas.microsoft.com/office/excel/2010/spreadsheetDrawing",
+		"http://schemas.microsoft.com/office/powerpoint/2010/main",
+		"http://schemas.microsoft.com/office/word/2010/wordml",
+		"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup",
+		"http://schemas.microsoft.com/office/word/2010/wordprocessingShape":
+		return element.Local == "cNvPr"
 	}
 	return false
 }
@@ -142,7 +229,7 @@ func officeHyperlink(element xml.StartElement) (click, drawing bool) {
 	switch element.Name.Space {
 	case wordNamespace, strictWordNamespace, sheetNamespace, strictSheetNamespace:
 		return element.Name.Local == "hyperlink", false
-	case "http://schemas.openxmlformats.org/drawingml/2006/main", "http://purl.oclc.org/ooxml/drawingml/main":
+	case drawingML + "main", strictDrawingML + "main":
 		if element.Name.Local != "hlinkClick" {
 			return false, element.Name.Local == "hlinkHover"
 		}
