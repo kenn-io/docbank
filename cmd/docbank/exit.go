@@ -118,7 +118,7 @@ func commandExitCode(err error, started bool) int {
 	switch code, _ := daemonconn.ProblemCode(err); code {
 	case "unknown_query_reference":
 		return exitNotFound
-	case "invalid_query", "invalid_format_query", "validation", "audit_acknowledgment_required":
+	case "invalid_query", "invalid_format_query", "validation", "audit_acknowledgment_required", "invalid_kata_evidence":
 		return exitUsage
 	}
 	if !started {
@@ -162,6 +162,9 @@ func commandErrorHint(cmd *cobra.Command, err error, code int, started bool) str
 	help := fmt.Sprintf("run %q for flags and examples", path+" --help")
 	switch problem, _ := daemonconn.ProblemCode(err); problem {
 	case "bates_source_unstampable":
+		return ""
+	case "kata_request_failed", "kata_timeout":
+		// The error says what to do; the daemon answered and is not at fault.
 		return ""
 	case "unknown_query_reference":
 		return "hint: check names with docbank tag list and paths in the document tree"
