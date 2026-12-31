@@ -843,17 +843,14 @@ jobs:
         uses: jdx/mise-action@v5.6.2
         with:
           cache: true
-          install_args: github:mstorsjo/llvm-mingw
 
       - name: Set up ARM64 C compiler
         if: matrix.goarch == 'arm64'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $toolchain = mise where github:mstorsjo/llvm-mingw
+          $cc = mise which aarch64-w64-mingw32-clang
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $cc = Join-Path $toolchain 'bin\aarch64-w64-mingw32-clang.exe'
-          if (-not (Test-Path $cc)) { throw "CC not found at $cc" }
           Add-Content -Path $env:GITHUB_ENV -Value "CC=$cc"
 
       - name: Build

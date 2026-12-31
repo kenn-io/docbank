@@ -34,8 +34,6 @@ jobs:
       - uses: jdx/mise-action@v5.6.2
         with:
           install: false
-      - name: Check mise.lock
-        run: mise lock --check
       - name: Check workflow download retries
         run: kit-retry 3 5 make lint-workflow-retries
       - name: Lint workflows

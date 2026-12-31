@@ -91,11 +91,6 @@
       "groupSlug": "python-dependencies"
     },
     {
-      "matchDepNames": ["golangci-lint", "golangci/golangci-lint"],
-      "groupName": "golangci-lint",
-      "groupSlug": "golangci-lint"
-    },
-    {
       "description": ["Group kenn-io releases. The shared release-age preset lets them skip the wait and the weekly window."],
       "matchPackageNames": ["kenn-io/**", "github.com/kenn-io/**", "go.kenn.io/**", "@kenn-io/**"],
       "groupName": "kenn-io dependencies",
