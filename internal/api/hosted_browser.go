@@ -15,6 +15,8 @@ import (
 	"unicode/utf8"
 	"uuid"
 
+	"go.kenn.io/kit/localrequest"
+
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/corestore"
@@ -102,7 +104,7 @@ func hostedBrowserAllowed(r *http.Request, d Deps, isLogin, requireOrigin bool) 
 	if d.EnforceLocalWebListener && !isLocalWebListener(r.Context()) {
 		return false
 	}
-	if !isLoopbackRemote(r.RemoteAddr) {
+	if !localrequest.IsDirect(r) {
 		return false
 	}
 	webOrigin := strings.TrimSuffix(d.WebURL, "/")

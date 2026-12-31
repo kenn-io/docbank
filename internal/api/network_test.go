@@ -37,7 +37,7 @@ func TestNetworkHostGuardPrecedesAuthentication(t *testing.T) {
 	}
 }
 
-func TestNetworkServerPathRoutesIgnoreForwardingHeaders(t *testing.T) {
+func TestNetworkServerPathRoutesRequireDirectPeer(t *testing.T) {
 	t.Parallel()
 	handler := loopbackMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	for _, test := range []struct {
@@ -63,6 +63,10 @@ func TestNetworkServerPathRoutesIgnoreForwardingHeaders(t *testing.T) {
 			assert.Contains(t, w.Body.String(), test.deniedReason)
 		}
 		r.RemoteAddr = "127.0.0.1:1234"
+		w = httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		assert.Equal(t, http.StatusForbidden, w.Code, test.path)
+		r.Header = http.Header{}
 		w = httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
 		assert.Equal(t, http.StatusNoContent, w.Code, test.path)
