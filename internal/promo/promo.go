@@ -14,8 +14,9 @@ import (
 const (
 	// Text is the notice, shared by the terminal and the web UI.
 	Text = "Docbank works even better with the Kenn app. Join the private beta:"
-	// URL is the private beta signup.
-	URL = "https://kenn.io/#waitlist"
+	// URL is the private beta signup. Its tag tells kenn.io which app sent the
+	// visitor.
+	URL = "https://kenn.io/?utm_source=docbank#waitlist"
 
 	// OptOutEnv turns the notice off in every Kenn tool.
 	OptOutEnv = "KENN_NO_PROMO"
