@@ -396,12 +396,12 @@ func TestCheckBatesSourcesPreservesInspectionFailure(t *testing.T) {
 
 type stalledBatesCatalog struct {
 	*store.PackCatalog
-	opened chan struct{}
+	opened chan packstore.Hash
 }
 
-func (s stalledBatesCatalog) ResolveLocations(ctx context.Context, _ packstore.Hash) (packstore.Resolution, error) {
+func (s stalledBatesCatalog) ResolveLocations(ctx context.Context, hash packstore.Hash) (packstore.Resolution, error) {
 	if s.opened != nil {
-		s.opened <- struct{}{}
+		s.opened <- hash
 	}
 	<-ctx.Done()
 	return packstore.Resolution{}, ctx.Err()
@@ -425,23 +425,24 @@ func TestCheckBatesSourcesGivesUpOnStalledStorage(t *testing.T) {
 func TestCheckBatesSourcesLimitsConcurrentBytes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		size int64
-		want int
+		name  string
+		size  int64
+		want  int
+		ahead int
 	}{
-		{"large", pdfstamp.MaxOutputBytes, 1},
-		{"medium", pdfstamp.MaxOutputBytes / 2, 2},
-		{"tiny", 1, 4},
-		{"small", pdfstamp.MaxOutputBytes / 4, 4},
-		{"oversized", pdfstamp.MaxOutputBytes + 1, 1},
+		{"large", pdfstamp.MaxOutputBytes, 1, 4},
+		{"medium", pdfstamp.MaxOutputBytes / 2, 2, 4},
+		{"tiny", 1, 4, 0},
+		{"small", pdfstamp.MaxOutputBytes / 4, 4, 0},
+		{"oversized", pdfstamp.MaxOutputBytes + 1, 1, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				vault := t.TempDir()
 				catalog := mustOpenStore(t, filepath.Join(vault, "docbank.db"))
 				defer func() { require.NoError(t, catalog.Close()) }()
-				pages := make([]productionstore.BatesPageInput, 5)
-				opened := make(chan struct{}, len(pages))
+				pages := make([]productionstore.BatesPageInput, 7)
+				opened := make(chan packstore.Hash, len(pages))
 				blobs := mustBlobs(t, stalledBatesCatalog{store.NewPackCatalog(catalog), opened}, filepath.Join(vault, "blobs"))
 				defer func() { require.NoError(t, blobs.Close()) }()
 				for i := range pages {
@@ -449,17 +450,27 @@ func TestCheckBatesSourcesLimitsConcurrentBytes(t *testing.T) {
 					mustFile(t, catalog, catalog.RootID(), fmt.Sprintf("%d.pdf", i), hash, tc.size, "application/pdf")
 					pages[i] = productionstore.BatesPageInput{UnstampedSHA256: hash, SourcePage: 1}
 				}
+				// Repeat sources on both sides of the admission boundary.
+				inputs := append(pages[:3:3], pages[1:]...)
 				ctx, cancel := context.WithCancel(t.Context())
 				done := make(chan error, 1)
 				go func() {
-					_, err := inspectBatesSources(ctx, blobs, catalog, pages)
+					_, err := inspectBatesSources(ctx, blobs, catalog, inputs)
 					done <- err
 				}()
 				synctest.Wait()
-				count := len(opened)
 				cancel()
 				require.ErrorIs(t, <-done, context.Canceled)
-				require.Equal(t, tc.want, count)
+				// Both inspections and read-ahead resolve the catalog location.
+				close(opened)
+				var got, want []packstore.Hash
+				for hash := range opened {
+					got = append(got, hash)
+				}
+				for _, page := range pages[:tc.want+tc.ahead] {
+					want = append(want, packstore.Hash(page.UnstampedSHA256))
+				}
+				require.ElementsMatch(t, want, got)
 			})
 		})
 	}
