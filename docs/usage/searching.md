@@ -123,11 +123,11 @@ highlight sets ignore case, but their accents must match.
 People search matches the start of any word in a name. If you type Chinese,
 Japanese, or Korean, it matches anywhere in the name.
 
-Without quotes, Docbank matches prefixes and related word forms. For example,
-`insur` finds `insurance-renewal.pdf`, and `invoices` finds `invoice`.
-To match the exact word `invoices`, use
-`docbank search --mode lexical '"invoices"'`. Quoted phrases require adjacent
-words in order.
+Without quotes, Docbank matches prefixes and regular word forms. For example,
+`insur` finds `insurance-renewal.pdf`, and `invoices` finds `invoice`. To match
+only the exact word, put it in quotes: `"invoices"` does not find `invoice`. In
+the CLI, `docbank search --mode lexical '"invoices"'` also keeps semantic
+matches out. Quoted phrases require adjacent words in order.
 
 Docbank drops common words, and question words such as `when` or `what`, when
 other words remain. Every remaining word and quoted phrase must match in the
