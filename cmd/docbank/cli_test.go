@@ -647,7 +647,13 @@ func TestVersionsPruneShowsCleanupWhenExtractedTextRetainsBlobs(t *testing.T) {
 	// Extracted text can keep the releasable blob count at zero until GC runs.
 	writeVersionPruneReport(cmd, api.VersionPruneReport{
 		Run: true, Changed: true, DeletedVersions: 1,
-		Candidates: []api.ContentVersion{{}}, UniqueBlobs: 1,
+		Node: api.Node{ID: 1, Revision: 3, CurrentVersionID: "33333333-3333-4333-8333-333333333333"},
+		Candidates: []api.ContentVersion{{
+			ID: "11111111-1111-4111-8111-111111111111", NodeID: 1, NodeRevision: 1,
+			IntroducedOperationID: "22222222-2222-4222-8222-222222222222", TransitionKind: "content_create",
+			BlobHash: strings.Repeat("a", 64), Size: 31,
+		}},
+		LogicalBytes: 31, UniqueBlobs: 1, SharedBlobs: 1,
 	})
 	assert.Contains(t, out.String(), "leaves files on disk")
 	assert.Contains(t, out.String(), "docbank vault gc --run")
