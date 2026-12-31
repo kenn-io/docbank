@@ -51,6 +51,7 @@ describe("processing summary", () => {
   });
 
   it("says why a profile can't process a file", () => {
+    expect(ineligibleSentence("no_readable_text")).toBe("This file has no readable text.");
     expect(ineligibleSentence("worker_audio_duration_exceeded")).toBe(
       "This recording is longer than one hour, the most this worker accepts.",
     );

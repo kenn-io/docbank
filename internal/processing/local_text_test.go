@@ -513,6 +513,48 @@ func TestLocalTextIdleStopsCatalogScansAndWakesOnWrite(t *testing.T) {
 	require.Equal(t, "completed", embeddings[0].State)
 }
 
+func TestLocalTextSkipsUnreadableSourceBeforeEnqueue(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, mediaType, content string }{
+		{"tags.md", "text/markdown", "<div><!-- comment --></div>"},
+		{"blank.txt", "text/plain", " \t\n"},
+		{"blank.py", "text/x-python", "  "},
+		{"blank.go", "text/x-go", "  "},
+		{"blank.js", "text/javascript", "  "},
+		{"blank.jsonl", "application/x-ndjson", "  "},
+		{"blank.csv", "text/csv", "  "},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			plain, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
+			require.NoError(t, err)
+			fixture, setup := newLocalTextBackfillFixture(t, plain)
+			node := storeFile(t, fixture.catalog, fixture.blobs, test.name, []byte(test.content), test.mediaType)
+			selector := Selector{Profile: setup.Selected, NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
+			plan := mustPlan(t, setup.Service, selector)
+			require.Equal(t, "no_readable_text", plan.RenditionIneligibleReason)
+
+			item := processingstore.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}
+			require.Contains(t, mustTargets(t, setup, 50), item)
+			before := fixture.catalog.WriteRevision()
+			require.NoError(t, setup.process(t.Context(), item))
+			require.NotContains(t, mustTargets(t, setup, 50), item)
+			require.NotContains(t, mustTargets(t, setup, 50), item)
+			require.Equal(t, before, fixture.catalog.WriteRevision(), "backfill must not write a job or a failure")
+
+			_, err = setup.Service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
+			require.ErrorIs(t, err, ErrSourceIneligible)
+		})
+	}
+}
+
+func TestLocalTextKeepsUnsupportedFormatReasonForTagsOnlySource(t *testing.T) {
+	t.Parallel()
+	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t)) // PDF only
+	node := storeFile(t, fixture.catalog, fixture.blobs, "tags.md", []byte("<div/>"), "text/markdown")
+	plan := mustPlan(t, setup.Service, Selector{Profile: setup.Selected, NodeID: node.ID, ContentVersionID: node.CurrentVersionID})
+	require.Equal(t, "unsupported_media_type", plan.RenditionIneligibleReason)
+}
+
 func TestLocalTextSkipsIneligibleSweepAndPrunesAbsentInputs(t *testing.T) {
 	t.Parallel()
 	const (

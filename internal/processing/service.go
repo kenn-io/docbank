@@ -3111,9 +3111,11 @@ inspected:
 		capability.MediaFamily == "audio" && capability.Measurements.DurationMS > time.Hour.Milliseconds() {
 		capability.Eligible, capability.Reason = false, "worker_audio_duration_exceeded"
 	}
-	if (capability.Eligible || capability.Reason == media.CapabilityReasonOfficeExternalReference || capability.Reason == media.CapabilityReasonSemanticUnits) && !profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
-		MediaFamily: capability.MediaFamily, MediaType: capability.MediaType, InputKind: policy.InputKind,
-	}) {
+	if (capability.Eligible || capability.Reason == media.CapabilityReasonOfficeExternalReference ||
+		capability.Reason == media.CapabilityReasonSemanticUnits || capability.Reason == media.CapabilityReasonNoReadableText) &&
+		!profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
+			MediaFamily: capability.MediaFamily, MediaType: capability.MediaType, InputKind: policy.InputKind,
+		}) {
 		capability.Eligible, capability.Reason = false, media.CapabilityReasonUnsupported
 	}
 	return capability, nil

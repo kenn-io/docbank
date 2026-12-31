@@ -17,6 +17,14 @@ import (
 	"github.com/yuin/goldmark/v2/text"
 )
 
+func TestReadableTextLargeMarkdown(t *testing.T) {
+	t.Parallel()
+	comments := strings.Repeat("<!-- comment -->\n", 300)
+	assert.False(t, HasReadableText([]byte(comments), true))
+	assert.True(t, HasReadableText([]byte(comments+"word"), true))
+	assert.False(t, HasReadableText([]byte("<!--\n"+strings.Repeat("hidden\n", 700)+"-->"), true))
+}
+
 func TestBuildRenditionV1(t *testing.T) {
 	evidence := normalizeRenditionEvidence(t, SourceEvidenceV1{
 		ContractVersion: SourceEvidenceContractV1,
