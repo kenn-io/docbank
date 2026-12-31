@@ -13,12 +13,16 @@ import (
 )
 
 type ValidateInput struct {
-	Records   []Record
-	Images    []ImageRef
-	Volumes   []Volume
+	Records []Record
+	Images  []ImageRef
+	Volumes []Volume
+	// LoadFiles are the package's own load files, which are not documents.
+	LoadFiles []FileRef
 	Resolver  *Resolver
 	PageCount func(file io.ReadSeeker) (int, error)
 }
+
+type imageFile struct{ volume, relPath string }
 
 // Validate hashes each referenced file while validating it. PDF page counts use a
 // private snapshot of those same bytes; this does not snapshot the whole package.
@@ -30,10 +34,12 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 	for _, volume := range in.Volumes {
 		volumes[volume.Name] = volume
 	}
-	declaredPages := make(map[string]int)
+	documents := PageMapDocuments(in.Records, in.Images)
+	declaredPages := make(map[int]int)
 	for _, image := range in.Images {
-		if image.DocumentBreak && image.DeclaredPageCount > 0 && declaredPages[image.ImageKey] == 0 {
-			declaredPages[image.ImageKey] = image.DeclaredPageCount
+		if matches := documents[image.ImageKey]; image.DocumentBreak && image.DeclaredPageCount > 0 &&
+			len(matches) == 1 && declaredPages[matches[0]] == 0 {
+			declaredPages[matches[0]] = image.DeclaredPageCount
 		}
 	}
 	files := make([]FileRef, 0, len(in.Images))
@@ -51,14 +57,15 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 				return files, diagnostics, err
 			}
 		} else if previous, exists := records[record.DocID]; exists {
-			if err := addDiagnostic(packageDiagnostic("duplicate_document_id", record, "document id is also used by row "+previous.RowID)); err != nil {
+			if err := addDiagnostic(packageDiagnostic("duplicate_document_id", record, fmt.Sprintf("document id is also used by row %d", previous.RowOrdinal))); err != nil {
 				return files, diagnostics, err
 			}
 		} else {
 			records[record.DocID] = record
 		}
 	}
-	for _, record := range in.Records {
+	pdfPages := make(map[imageFile]int)
+	for recordIndex, record := range in.Records {
 		if err := ctx.Err(); err != nil {
 			return files, diagnostics, err
 		}
@@ -98,7 +105,10 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 						}
 						return addDiagnostic(d)
 					}
-					if declared := declaredPages[record.DocID]; declared > 0 && actual != declared {
+					if len(in.Images) > 0 {
+						pdfPages[imageFile{fileRef.Volume, fileRef.RelPath}] = actual
+					}
+					if declared := declaredPages[recordIndex]; declared > 0 && actual != declared {
 						return addDiagnostic(packageDiagnostic("page_count_mismatch", record, fmt.Sprintf("declared %d pages; source has %d", declared, actual)))
 					}
 					verifiedPageCount = actual
@@ -125,6 +135,8 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 			files = append(files, *fileRef)
 		}
 	}
+	firstImage := len(files)
+	var declared int
 	for index := range in.Images {
 		image := &in.Images[index]
 		if err := ctx.Err(); err != nil {
@@ -136,13 +148,18 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 			}
 		}
 		if image.DocumentBreak {
-			record, exists := records[image.ImageKey]
-			if !exists {
-				if err := addDiagnostic(Diagnostic{Code: "image_identity_unresolved", Severity: diagnosticSeverityBlocking, RowID: image.ImageKey, RowOrdinal: index + 1, Detail: "page-map document boundary has no metadata record"}); err != nil {
-					return files, diagnostics, err
-				}
-			} else if image.Boundary == "child" && record.Family.ParentDocID == "" {
-				if err := addDiagnostic(Diagnostic{Code: "family_edge_unresolved", Severity: diagnosticSeverityBlocking, RowID: image.ImageKey, RowOrdinal: index + 1, Detail: "child page-map boundary has no metadata parent"}); err != nil {
+			declared = image.DeclaredPageCount
+			problem := Diagnostic{Severity: diagnosticSeverityBlocking, RowID: image.ImageKey, RowOrdinal: index + 1}
+			switch matches := documents[image.ImageKey]; {
+			case len(matches) == 0:
+				problem.Code, problem.Detail = "image_identity_unresolved", "page-map document boundary has no metadata record"
+			case len(matches) > 1:
+				problem.Code, problem.Detail = "image_identity_ambiguous", "page-map document name matches "+rowList(in.Records, matches)+" of the load file"
+			case image.Boundary == "child" && in.Records[matches[0]].Family.ParentDocID == "":
+				problem.Code, problem.Detail = "family_edge_unresolved", "child page-map boundary has no metadata parent"
+			}
+			if problem.Code != "" {
+				if err := addDiagnostic(problem); err != nil {
 					return files, diagnostics, err
 				}
 			}
@@ -152,9 +169,24 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 			image.RelPath = rest
 		}
 		ref := FileRef{Role: "page_image", Volume: image.Volume, RelPath: image.RelPath, Declared: image.RelPath}
+		// A page map can name a PDF that no document column names. Count it
+		// from the same snapshot as its digest, once even if every page lists it.
+		var checkPDF func(io.ReadSeeker) error
+		key := imageFile{ref.Volume, ref.RelPath}
+		if _, counted := pdfPages[key]; !counted && declared > 0 && in.PageCount != nil &&
+			strings.EqualFold(filepath.Ext(ref.RelPath), ".pdf") {
+			checkPDF = func(file io.ReadSeeker) error {
+				pages, err := in.PageCount(file)
+				if err != nil {
+					pages = 0 // Unknown totals cannot establish a mismatch.
+				}
+				pdfPages[key] = pages
+				return ctx.Err()
+			}
+		}
 		var err error
 		if exists {
-			ref, err = validatePackageFile(ctx, in.Resolver, volume, ref, nil)
+			ref, err = validatePackageFile(ctx, in.Resolver, volume, ref, checkPDF)
 		} else {
 			err = ErrUnsafeReference
 		}
@@ -169,7 +201,16 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 		}
 		files = append(files, ref)
 	}
-	if err := warnFileColumns(ctx, in, volumes, files, addDiagnostic); err != nil {
+	if err := warnPageImages(ctx, in, volumes, files[firstImage:], documents, pdfPages, addDiagnostic); err != nil {
+		return files, diagnostics, err
+	}
+	if err := checkRecordsWithoutFiles(in.Records, documents, Blocking(diagnostics), addDiagnostic); err != nil {
+		return files, diagnostics, err
+	}
+	if err := warnRepeatedNumbers(in.Records, addDiagnostic); err != nil {
+		return files, diagnostics, err
+	}
+	if err := warnUnimportedFiles(ctx, in, volumes, files, addDiagnostic); err != nil {
 		return files, diagnostics, err
 	}
 	for _, diagnostic := range familyCycleDiagnostics(in.Records) {
@@ -180,16 +221,37 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 	return files, diagnostics, nil
 }
 
-func warnFileColumns(ctx context.Context, in ValidateInput, volumes map[string]Volume, files []FileRef, addDiagnostic func(Diagnostic) error) error {
-	unimported := make(map[string]bool)
+// warnUnimportedFiles lists the files that no record uses, and the columns
+// that name one of them.
+func warnUnimportedFiles(ctx context.Context, in ValidateInput, volumes map[string]Volume, files []FileRef, addDiagnostic func(Diagnostic) error) error {
+	unused := make(map[string]bool)
 	for name, info := range in.Resolver.inventory {
 		if info.Mode().IsRegular() {
-			unimported[strings.ToLower(name)] = true
+			unused[name] = true
 		}
 	}
-	for _, file := range files {
+	for _, file := range slices.Concat(files, in.LoadFiles) {
 		if name, err := in.Resolver.nameFor(volumes[file.Volume], file.RelPath); err == nil && file.Status == "available" {
-			delete(unimported, strings.ToLower(name))
+			delete(unused, name)
+		}
+	}
+	unimported := make(map[string]bool, len(unused))
+	names := make([]string, 0, len(unused))
+	for name := range unused {
+		unimported[strings.ToLower(name)] = true
+		if !systemFile(name) {
+			names = append(names, name)
+		}
+	}
+	if len(names) > 0 {
+		slices.Sort(names)
+		var listed examples
+		for _, name := range names {
+			listed.addf("%s", name)
+		}
+		if err := addDiagnostic(Diagnostic{Code: "unimported_files", Severity: "warning", Detail: fmt.Sprintf(
+			"Files that belong to no record and will not be imported (%d): %s.", listed.total, listed.String())}); err != nil {
+			return err
 		}
 	}
 	type sourceColumn struct {
@@ -223,6 +285,16 @@ func warnFileColumns(ctx context.Context, in ValidateInput, volumes map[string]V
 		}
 	}
 	return nil
+}
+
+// systemFile reports the hidden files that operating systems and archive tools
+// add on their own.
+func systemFile(name string) bool {
+	parts := strings.Split(strings.ToLower(name), "/")
+	base := parts[len(parts)-1]
+	return base == "thumbs.db" || base == "desktop.ini" || slices.ContainsFunc(parts, func(part string) bool {
+		return strings.HasPrefix(part, ".") || part == "__macosx"
+	})
 }
 
 func matchesUnimportedFile(raw string, roots map[string]string, unimported map[string]bool) bool {
