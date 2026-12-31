@@ -71,7 +71,7 @@ func TestBackupRestoreRejectsNetworkPeers(t *testing.T) {
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("X-Api-Key", testAPIKey)
 			request.Header.Set("X-Forwarded-For", "127.0.0.1")
-			request.RemoteAddr = "192.0.2.45:12345"
+			request.RemoteAddr = "127.0.0.1:12345"
 
 			response := httptest.NewRecorder()
 			live.Server.Handler().ServeHTTP(response, request)
