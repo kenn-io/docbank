@@ -4,7 +4,10 @@ import (
 	"mime"
 )
 
-const extensionEPUB = ".epub"
+const (
+	extensionEPUB  = ".epub"
+	extensionMHTML = ".mhtml"
+)
 
 // ExtensionForMediaType returns the file ending a provider upload uses when
 // the source name is withheld, or "" for an unknown media type.
@@ -13,6 +16,7 @@ func ExtensionForMediaType(value string) string {
 	// Use the spellings accepted by capability inspection, independent of the
 	// host MIME database's aliases. Sealed identities withhold the source name.
 	if extension := map[string]string{
+		"multipart/related": extensionMHTML, "application/msword": ".doc",
 		"text/plain": ".txt", "text/markdown": ".md", "text/x-rst": ".rst",
 		"application/x-tex": ".tex", "application/x-ndjson": ".jsonl",
 		"application/xml": ".xml", "application/yaml": ".yaml",

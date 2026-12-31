@@ -290,8 +290,9 @@ matches, with optional query expansion, reranking, and QMD retrieval. See
 [Document processing](architecture/document-processing.md) for how these pieces
 fit together.
 
-The daemon extracts plain text, EPUB, and PDF text layers locally, and indexes
-new PDFs for ordinary search as they are added. With configuration, it can also
+The daemon can extract text locally from plain text, EPUB, PDF text layers,
+[saved web pages and Confluence Word exports](document-understanding.md#extract-saved-web-pages-locally).
+It indexes new PDFs for ordinary search as they are added. With configuration, it can also
 transcribe audio and opt-in MP4 or QuickTime sound tracks, convert documents
 through Docling (directly or through a separate
 [durable conversion worker](usage/conversion-worker.md)), run Mistral OCR, read

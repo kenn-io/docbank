@@ -31,10 +31,7 @@ func renditionMarkdownFromXHTMLWithAttrLimit(source []byte, maxRunes, maxAttribu
 		return "", err
 	}
 	maxRunes = min(maxRunes, maxEvidenceTextBytes)
-	inlineAllocation := int64(unsafe.Sizeof(renditionInline{}))
-	inlineAllowance := 4*inlineAllocation + 4
-	budget := min(int64(100<<20), int64(len(source))+(int64(maxRunes)+1)*inlineAllowance)
-	writer := renditionHTMLWriter{maxLinkChars: renditionMaxLinkChars, work: &renditionXHTMLWork{remaining: budget}}
+	writer, budget := boundedRenditionWriter(len(source), maxRunes)
 	decoder := xml.NewDecoder(bytes.NewReader(bytes.TrimPrefix(source, []byte{0xef, 0xbb, 0xbf})))
 	decoder.Entity = xml.HTMLEntity
 	depth, roots, head := 0, 0, 0
@@ -98,12 +95,24 @@ func renditionMarkdownFromXHTMLWithAttrLimit(source []byte, maxRunes, maxAttribu
 	if roots != 1 || depth != 0 {
 		return "", errors.New("XHTML document is incomplete")
 	}
-	writer.finalize()
-	canonicalizeRenditionBlocks(writer.blocks)
-	if writer.work.exceeded || !renditionXHTMLSerializationFits(writer.blocks, budget) {
+	return writer.boundedMarkdown(budget, maxRunes)
+}
+
+func boundedRenditionWriter(sourceBytes, maxRunes int) (renditionHTMLWriter, int64) {
+	inlineAllocation := int64(unsafe.Sizeof(renditionInline{}))
+	inlineAllowance := 4*inlineAllocation + 4
+	budget := min(int64(100<<20), int64(sourceBytes)+(int64(maxRunes)+1)*inlineAllowance)
+	writer := renditionHTMLWriter{maxLinkChars: renditionMaxLinkChars, work: &renditionXHTMLWork{remaining: budget}}
+	return writer, budget
+}
+
+func (w *renditionHTMLWriter) boundedMarkdown(budget int64, maxRunes int) (string, error) {
+	w.finalize()
+	canonicalizeRenditionBlocks(w.blocks)
+	if w.work.exceeded || !renditionXHTMLSerializationFits(w.blocks, budget) {
 		return "", ErrRenditionXHTMLBudget
 	}
-	text, truncated := serializeRenditionBlocks(writer.blocks, maxRunes)
+	text, truncated := serializeRenditionBlocks(w.blocks, maxRunes)
 	text = canonicalEvidenceString(text)
 	if truncated || len(text) > maxEvidenceTextBytes || utf8.RuneCountInString(text) > maxRunes {
 		return "", ErrRenditionXHTMLBudget

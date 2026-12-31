@@ -22,14 +22,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
-	webparse "github.com/tdewolff/parse/v2"
-	csslexer "github.com/tdewolff/parse/v2/css"
-
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/internal/cssrefs"
 	"go.kenn.io/docbank/document/internal/formatdetect"
+	"go.kenn.io/docbank/document/internal/mhtmlparse"
 )
 
 const (
@@ -205,6 +203,9 @@ func InspectCapability(ctx context.Context, reader io.Reader, policy InspectionP
 
 	record := CapabilityRecord{Eligible: false, Reason: CapabilityReasonUnsupported}
 	switch {
+	case baseType == mhtmlparse.MediaType || (ext == ".doc" && baseType == "application/msword" && LooksLikeMHTML(data)):
+		baseType = mhtmlparse.MediaType
+		record = inspectMHTML(ctx, data, policy)
 	case isTextFamily(ext, baseType):
 		record = inspectText(data, ext, baseType, policy)
 	case isZIPFamily(ext, baseType, data):
@@ -392,13 +393,55 @@ func validateInspectionPolicy(policy InspectionPolicy) error {
 			return errors.New("media: every finite inspection limit must be positive")
 		}
 	}
-	if policy.MaxNestingDepth != 1 {
+	webArchive := baseType == mhtmlparse.MediaType || (baseType == "application/msword" && strings.EqualFold(filepath.Ext(policy.Filename), ".doc"))
+	if !webArchive && policy.MaxNestingDepth != 1 {
 		return errors.New("media: the registered container inspector requires max nesting depth one")
 	}
 	if policy.MaxDurationMS < 0 || policy.MaxFrames < 0 || policy.MaxPixels < 0 || policy.MaxRecords < 0 {
 		return errors.New("media: optional inspection limits must not be negative")
 	}
 	return nil
+}
+
+// MHTMLSniffBytes bounds the header and opening delimiter checked by LooksLikeMHTML.
+const MHTMLSniffBytes = mhtmlparse.MaxHeaderBytes
+
+// MHTMLMaxDepth bounds MIME nesting independently of other container formats.
+const MHTMLMaxDepth = mhtmlparse.MaxDepth
+
+// LooksLikeMHTML recognizes a saved web page prefix for ingestion. Inspection
+// still requires a complete MIME tree with a decodable HTML root.
+func LooksLikeMHTML(data []byte) bool { return mhtmlparse.LooksLike(data) }
+
+func inspectMHTML(ctx context.Context, data []byte, policy InspectionPolicy) CapabilityRecord {
+	record := CapabilityRecord{MediaFamily: "web", MediaType: mhtmlparse.MediaType, Format: "mhtml"}
+	archive, err := mhtmlparse.Parse(ctx, data, mhtmlparse.Limits{
+		MaxParts: policy.MaxEntries, MaxDepth: policy.MaxNestingDepth,
+		MaxPartBytes: policy.MaxEntryBytes, MaxExpandedBytes: policy.MaxExpandedBytes,
+	})
+	record.Measurements = CapabilityMeasurements{
+		CompressedBytes: int64(len(data)), ExpandedBytes: archive.ExpandedBytes,
+		Entries: archive.Parts, MaxEntryBytes: archive.LargestPart, NestingDepth: archive.Depth,
+		Characters: archive.Characters, TextLines: archive.Lines,
+	}
+	switch {
+	case errors.Is(err, mhtmlparse.ErrParts):
+		record.Reason = CapabilityReasonEntryCount
+	case errors.Is(err, mhtmlparse.ErrDepth):
+		record.Reason = CapabilityReasonNestedContainer
+	case errors.Is(err, mhtmlparse.ErrPartBytes):
+		record.Reason = CapabilityReasonEntryBytes
+	case errors.Is(err, mhtmlparse.ErrExpandedBytes):
+		record.Reason = CapabilityReasonExpandedBytes
+	case err != nil:
+		record.Reason = CapabilityReasonMalformed
+	case archive.Characters > policy.MaxCharacters || archive.Lines > policy.MaxTextLines:
+		record.Reason = CapabilityReasonSemanticUnits
+	default:
+		// The local text provider discards external references without fetching them.
+		record.Eligible, record.Reason = true, CapabilityReasonEligible
+	}
+	return record
 }
 
 func inspectText(data []byte, ext, mediaType string, policy InspectionPolicy) CapabilityRecord {
@@ -1204,7 +1247,7 @@ func markupStyleNamespace(space string) bool {
 }
 
 func cssTextIsExternal(data []byte, base *url.URL, home string) (bool, error) {
-	references, err := cssReferences(data)
+	references, err := cssrefs.References(data)
 	if err != nil {
 		return false, fmt.Errorf("inspect embedded CSS: %w", err)
 	}
@@ -1892,7 +1935,7 @@ func mp3DurationMilliseconds(samples, sampleRate uint64) (int64, bool) {
 }
 
 func inspectEPUBCSS(data []byte, stylesheet string, archiveNames map[string]bool) (bool, error) {
-	references, err := cssReferences(data)
+	references, err := cssrefs.References(data)
 	if err != nil {
 		return false, err
 	}
@@ -1902,180 +1945,6 @@ func inspectEPUBCSS(data []byte, stylesheet string, archiveNames map[string]bool
 		}
 	}
 	return false, nil
-}
-
-func cssReferences(data []byte) ([]string, error) {
-	if !utf8.Valid(data) {
-		return nil, errors.New("CSS is not valid UTF-8")
-	}
-	lexer := csslexer.NewLexer(webparse.NewInput(bytes.NewReader(data)))
-	references := make([]string, 0, 4)
-	wantImport := false
-	for {
-		tokenType, token := lexer.Next()
-		switch tokenType {
-		case csslexer.ErrorToken:
-			if errors.Is(lexer.Err(), io.EOF) {
-				return references, nil
-			}
-			return nil, fmt.Errorf("lex CSS: %w", lexer.Err())
-		case csslexer.BadStringToken, csslexer.BadURLToken:
-			return nil, errors.New("CSS contains an invalid string or URL")
-		case csslexer.WhitespaceToken, csslexer.CommentToken:
-			continue
-		case csslexer.AtKeywordToken:
-			keyword, err := decodeCSSEscapes(token[1:])
-			if err != nil {
-				return nil, err
-			}
-			wantImport = strings.EqualFold(keyword, "import")
-		case csslexer.URLToken:
-			reference, err := cssURLTokenReference(token)
-			if err != nil {
-				return nil, err
-			}
-			references = append(references, reference)
-			wantImport = false
-		case csslexer.FunctionToken:
-			name, err := decodeCSSEscapes(token[:len(token)-1])
-			if err != nil {
-				return nil, err
-			}
-			isURL := strings.EqualFold(name, "url")
-			if wantImport && !isURL {
-				return nil, errors.New("CSS import does not name a stylesheet")
-			}
-			if isURL {
-				reference, err := cssURLFunctionReference(lexer)
-				if err != nil {
-					return nil, err
-				}
-				references = append(references, reference)
-			}
-			wantImport = false
-		case csslexer.StringToken:
-			if wantImport {
-				reference, err := cssStringTokenValue(token)
-				if err != nil {
-					return nil, err
-				}
-				references = append(references, reference)
-			}
-			wantImport = false
-		default:
-			if wantImport {
-				return nil, errors.New("CSS import does not name a stylesheet")
-			}
-		}
-	}
-}
-
-func cssURLTokenReference(token []byte) (string, error) {
-	open := bytes.IndexByte(token, '(')
-	if open < 0 || len(token) <= open+1 || token[len(token)-1] != ')' {
-		return "", errors.New("CSS URL is incomplete")
-	}
-	value := bytes.TrimSpace(token[open+1 : len(token)-1])
-	if len(value) != 0 && (value[0] == '\'' || value[0] == '"') {
-		return cssStringTokenValue(value)
-	}
-	return decodeCSSEscapes(value)
-}
-
-func cssURLFunctionReference(lexer *csslexer.Lexer) (string, error) {
-	var value []byte
-	quoted := false
-	for {
-		tokenType, token := lexer.Next()
-		switch tokenType {
-		case csslexer.ErrorToken:
-			return "", errors.New("CSS URL function is incomplete")
-		case csslexer.BadStringToken, csslexer.BadURLToken:
-			return "", errors.New("CSS URL function is invalid")
-		case csslexer.CommentToken:
-			continue
-		case csslexer.WhitespaceToken:
-			value = append(value, token...)
-		case csslexer.RightParenthesisToken:
-			value = bytes.TrimSpace(value)
-			if quoted {
-				return cssStringTokenValue(value)
-			}
-			if bytes.ContainsAny(value, " \t\r\n\f") {
-				return "", errors.New("CSS URL contains unescaped whitespace")
-			}
-			return decodeCSSEscapes(value)
-		case csslexer.StringToken:
-			if len(bytes.TrimSpace(value)) != 0 {
-				return "", errors.New("CSS URL has multiple values")
-			}
-			quoted = true
-			value = append(value, token...)
-		default:
-			if quoted {
-				return "", errors.New("CSS URL has content after its string")
-			}
-			value = append(value, token...)
-		}
-	}
-}
-
-func cssStringTokenValue(token []byte) (string, error) {
-	if len(token) < 2 || token[len(token)-1] != token[0] || (token[0] != '\'' && token[0] != '"') {
-		return "", errors.New("CSS string is incomplete")
-	}
-	return decodeCSSEscapes(token[1 : len(token)-1])
-}
-
-func decodeCSSEscapes(data []byte) (string, error) {
-	var decoded strings.Builder
-	decoded.Grow(len(data))
-	for index := 0; index < len(data); {
-		if data[index] != '\\' {
-			decoded.WriteByte(data[index])
-			index++
-			continue
-		}
-		index++
-		if index == len(data) {
-			return "", errors.New("CSS escape is incomplete")
-		}
-		if isCSSNewline(data[index]) {
-			if data[index] == '\r' && index+1 < len(data) && data[index+1] == '\n' {
-				index++
-			}
-			index++
-			continue
-		}
-		start := index
-		for index < len(data) && index-start < 6 && isCSSHex(data[index]) {
-			index++
-		}
-		if start != index {
-			value, err := strconv.ParseUint(string(data[start:index]), 16, 32)
-			if err != nil {
-				return "", fmt.Errorf("decode CSS escape: %w", err)
-			}
-			character := utf8.RuneError
-			if value > 0 && value <= unicode.MaxRune {
-				candidate := rune(value) // #nosec G115 -- bounded above by unicode.MaxRune
-				if utf8.ValidRune(candidate) {
-					character = candidate
-				}
-			}
-			decoded.WriteRune(character)
-			if index < len(data) && isCSSWhitespace(data[index]) {
-				if data[index] == '\r' && index+1 < len(data) && data[index+1] == '\n' {
-					index++
-				}
-				index++
-			}
-			continue
-		}
-		decoded.WriteByte(data[index])
-		index++
-	}
-	return decoded.String(), nil
 }
 
 // referenceInArchive reports whether a reference names an entry of
@@ -2104,18 +1973,6 @@ func referenceInArchive(reference, part, home string, archiveNames map[string]bo
 		return false
 	}
 	return archiveNames[resolved]
-}
-
-func isCSSHex(value byte) bool {
-	return value >= '0' && value <= '9' || value >= 'a' && value <= 'f' || value >= 'A' && value <= 'F'
-}
-
-func isCSSWhitespace(value byte) bool {
-	return value == ' ' || value == '\t' || isCSSNewline(value)
-}
-
-func isCSSNewline(value byte) bool {
-	return value == '\r' || value == '\n' || value == '\f'
 }
 
 func readZIPEntry(file *zip.File, limit int64) ([]byte, error) {
@@ -2399,13 +2256,13 @@ func looksNestedContainer(name string) bool {
 }
 
 func requiresDocumentFormatDetection(family string) bool {
-	return slices.Contains([]string{"text", "structured", "source", "mail", "pdf", "word", "presentation", "spreadsheet", "ebook"}, family)
+	return slices.Contains([]string{"text", "structured", "source", "mail", "pdf", "word", "presentation", "spreadsheet", "ebook", "web"}, family)
 }
 
 func filenameAllowsFormat(extension, format string) bool {
 	allowed := map[string][]string{
 		"pdf": {".pdf"}, "docx": {".docx"}, "odt": {".odt"}, "pptx": {".pptx"}, "odp": {".odp"}, "xlsx": {".xlsx"}, "ods": {".ods"},
-		"epub": {extensionEPUB}, "csv": {".csv"}, "txt": {".txt"},
+		"mhtml": {extensionMHTML, ".mht", ".doc"}, "epub": {extensionEPUB}, "csv": {".csv"}, "txt": {".txt"},
 		"markdown": {".md", ".markdown"}, "rst": {".rst"}, "latex": {".tex", ".latex"},
 		"json": {".json"}, "jsonl": {".jsonl", ".ndjson"}, "xml": {".xml"},
 		"yaml": {".yaml", ".yml"}, "go": {".go"}, "python": {".py"},

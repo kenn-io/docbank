@@ -46,6 +46,7 @@ func TestPackageSuppliedTextNativeFamily(t *testing.T) {
 	t.Parallel()
 	for mediaType, want := range map[string]string{
 		"message/rfc822": "mail", "application/zip": "text",
+		"text/html": "text", "application/xhtml+xml": "text", "multipart/related": "text",
 		"audio/mpeg": "audio", "video/mp4": "video", "image/x-custom": "image",
 	} {
 		family := suppliedTextNativeFormat(mediaType)

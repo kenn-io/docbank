@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-23
+last_edited: 2026-12-31
 title: Document understanding in Go
 description: Choose Go packages for document extraction, canonical evidence, renditions, and embeddings without opening a Docbank vault.
 ---
@@ -50,6 +50,7 @@ renditions; for the optional pinned local page runtime, see
 | Provider package | Where it runs | Contract and scope |
 |------------------|---------------|--------------------|
 | `document/pdftext` | In process | PDF text-layer pages and exact `no_text_layer` omissions |
+| `document/mhtml` | In process | Root page text from saved web archives and Confluence Word exports |
 | `document/epub` | In process | EPUB XHTML spine text and virtual usage |
 | [`document/plaintext`](https://github.com/kenn-io/docbank/tree/main/document/plaintext) | In process | UTF-8 text, including declared source, structured-text, CSV, and mail formats; one generic unit with degraded provenance |
 | [`document/suppliedtranscript`](https://github.com/kenn-io/docbank/tree/main/document/suppliedtranscript) | In process | Caller-held transcript text for bounded WAV, MP3, and M4A, plus supplied SubRip captions for WAV, MP3, M4A, and MP4 originals; captions produce timed segment units with supplied provenance |
@@ -151,6 +152,27 @@ execution deadline per page, and the existing process RSS watchdog. Waiting for
 the shared engine uses the job context and authorization expiry. The provider
 releases the engine after about a second, or after the page in progress if that
 takes longer, so a waiting redaction job can acquire it.
+
+## Extract saved web pages locally
+
+Use `mhtml.New(mhtml.Profile{MaxDocumentBytes: 16 << 20})` from
+`document/mhtml` to read a saved web page (`.mhtml` or `.mht`). Confluence
+**Export to Word** files also work when the `.doc` contains a
+`multipart/related` web archive. Binary Word documents and email use separate
+formats. The daemon uses the [MHTML adapter](usage/configuration.md#local-mhtml-rendition).
+
+The provider returns one section from the HTML or XHTML part named by
+`start`, or the first HTML or XHTML part when `start` is absent. It reads
+static body text, skips scripts, styles, templates and frames, and never
+runs code or loads resources. CSS layout and visibility rules do not apply.
+The receipt warns with `external_references_ignored` when a resource cannot
+be resolved within the archive or a stylesheet cannot be checked.
+
+The byte limit applies separately to the input and the sum of decoded parts.
+Choose 1 byte through 100 MiB. An archive can contain up to 1,000 parts across
+eight levels, with at most 16 MiB per decoded body. Inspection counts lines
+and characters across all decoded HTML and XHTML parts. Invalid HTML character
+encodings, missing roots and exceeded limits fail the extraction.
 
 ## Extract EPUB locally
 

@@ -1,0 +1,118 @@
+package mhtml_test
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/document/mhtml"
+	"go.kenn.io/docbank/internal/canonical"
+)
+
+func pageUpload(data []byte) *mediatest.Upload {
+	return mediatest.NewUpload(data, document.AuthorizedUploadMetadata{
+		Filename: "page.mhtml", MediaFamily: "web", MediaType: "multipart/related",
+	})
+}
+
+func TestMHTMLRootPage(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	data := []byte("From: <Saved by Blink>\r\nContent-Type: multipart/related; type=\"text/html\"; boundary=web; start=\"<root>\"\r\n\r\n" +
+		"--web\r\nContent-Type: text/html\r\nContent-ID: <frame>\r\n\r\n<p>frame</p>\r\n" +
+		"--web\r\nContent-Type: text/html; charset=utf-8\r\nContent-ID: <root>\r\n\r\n" +
+		`<html><head><title>private</title><link rel="stylesheet" href="` + server.URL + `/sheet"></head>
+        <body onload="run()"><h1>Archive</h1><script src="` + server.URL + `/script">danger()</script>
+        <style>@import "` + server.URL + `/theme";</style><noscript>fallback</noscript>
+        <iframe src="` + server.URL + `/child">subpage</iframe><template><p>hidden</p></template>
+        <script/>hidden()</script><svg><text>graphic</text></svg><div hidden>invisible</div>
+        <p>café <a href="` + server.URL + `" onclick="run()">notes</a></p>
+        <img src="` + server.URL + `/img" onerror="run()"></body></html>` + "\r\n--web--\r\n")
+	p, err := mhtml.New(mhtml.Profile{MaxDocumentBytes: 16 << 20})
+	require.NoError(t, err)
+	upload := pageUpload(data)
+	result, err := document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+	require.NoError(t, err)
+	require.Zero(t, requests.Load())
+	require.Len(t, result.Evidence.Units, 1)
+	require.Equal(t, document.EvidenceComplete, result.Evidence.Completeness)
+	require.Equal(t, document.EvidenceLocatorSection, result.Evidence.Units[0].Locator.Kind)
+	const want = "# Archive\ncafé notes"
+	require.Equal(t, want, result.Evidence.Units[0].Text)
+	require.Equal(t, document.RenditionUsage{Requests: 1, InputBytes: int64(len(data)), OutputBytes: int64(len(want)), Units: 1}, result.Receipt.Usage)
+	require.Equal(t, []string{"external_references_ignored"}, result.Receipt.Warnings)
+	_, ok := canonical.LookupFormatQualification(canonical.FormatQualificationQuery{
+		CatalogID: "mhtml", Capability: canonical.FormatCapabilityText, Evidence: "TestMHTMLRootPage",
+		DescriptorFingerprint: p.Descriptor().Fingerprint, InputKind: canonical.FormatInputOriginalFile,
+	})
+	require.True(t, ok)
+}
+
+func TestMHTMLAuthorizationAndOutputBounds(t *testing.T) {
+	t.Parallel()
+	data := []byte("Content-Type: multipart/related; boundary=x\r\n\r\n--x\r\nContent-Type: application/xhtml+xml\r\n\r\n<html><body><script/><p>visible</p></body></html>\r\n--x--\r\n")
+	provider, err := mhtml.New(mhtml.Profile{MaxDocumentBytes: int64(len(data))})
+	require.NoError(t, err)
+	upload := pageUpload(data)
+	auth := mediatest.Authorization(provider.Descriptor(), upload.Metadata())
+	result, err := document.RenderRendition(t.Context(), provider, upload, auth)
+	require.NoError(t, err)
+	require.Equal(t, "visible", result.Evidence.Units[0].Text)
+	require.Empty(t, result.Receipt.Warnings)
+
+	other, err := mhtml.New(mhtml.Profile{MaxDocumentBytes: int64(len(data) - 1)})
+	require.NoError(t, err)
+	upload = pageUpload(data)
+	_, err = document.RenderRendition(t.Context(), other, upload, auth)
+	require.ErrorIs(t, err, document.ErrRenditionAuthorizationInvalid)
+	require.Zero(t, upload.Reads)
+	for _, tc := range []struct {
+		name string
+		code document.RenditionErrorCode
+	}{
+		{"input limit", document.RenditionErrorPolicyRejected},
+		{"output limit", document.RenditionErrorPolicyRejected},
+		{"modified bytes", document.RenditionErrorPolicyRejected},
+		{"plain text", document.RenditionErrorUnsupportedInput},
+		{"missing close", document.RenditionErrorUnsupportedInput},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := provider
+			source := pageUpload(data)
+			switch tc.name {
+			case "input limit":
+				p = other
+			case "modified bytes":
+				source.MetadataValue.SHA256 = strings.Repeat("1", 64)
+			case "plain text":
+				source = pageUpload([]byte("plain text"))
+			case "missing close":
+				source = pageUpload(data[:len(data)-8])
+			}
+			a := mediatest.Authorization(p.Descriptor(), source.Metadata())
+			if tc.name == "output limit" {
+				a.MaxTotalResultBytes = 5
+			}
+			got, err := document.RenderRendition(t.Context(), p, source, a)
+			classified, ok := errors.AsType[*document.RenditionProviderError](err)
+			require.True(t, ok, "%v", err)
+			require.Equal(t, tc.code, classified.Code())
+			require.Empty(t, got.Evidence.Units)
+			if tc.name == "input limit" {
+				require.Zero(t, source.Reads)
+			}
+		})
+	}
+}

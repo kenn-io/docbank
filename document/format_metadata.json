@@ -41,6 +41,7 @@
   {"id":"mp4","family":"audio_video","query_family":"audio_video","media_type":"video/mp4","extensions":["mp4","m4v"],"unit_kind":"","provider":false},
   {"id":"webm","family":"audio_video","query_family":"audio_video","media_type":"video/webm","extensions":["webm"],"unit_kind":"","provider":false},
   {"id":"mov","family":"audio_video","query_family":"audio_video","media_type":"video/quicktime","extensions":["mov"],"unit_kind":"","provider":false},
+  {"id":"mhtml","family":"web","query_family":"web","media_type":"multipart/related","extensions":["mhtml","mht"],"unit_kind":"section","provider":true},
   {"id":"html","family":"web","query_family":"web","media_type":"text/html","extensions":["html","htm"],"unit_kind":"","provider":false},
   {"id":"xhtml","family":"web","query_family":"web","media_type":"application/xhtml+xml","extensions":["xhtml"],"unit_kind":"","provider":false},
   {"id":"calendar","family":"calendar","query_family":"calendar","media_type":"text/calendar","extensions":["ics"],"unit_kind":"","provider":false},

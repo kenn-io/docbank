@@ -36,7 +36,7 @@ func TestClassifyMediaUsesEveryDocumentOwnedMapping(t *testing.T) {
 	providerFamilies := map[string]string{
 		"pdf": "document", "word": "document", "ebook": "document", "mail": "email",
 		"source": "source_code", "structured": "text", "spreadsheet": "spreadsheet",
-		"presentation": "presentation", "text": "text",
+		"presentation": "presentation", "text": "text", "web": "web",
 	}
 	for _, metadata := range document.FormatMetadataCatalog() {
 		assert.Equal(t, metadata.QueryFamily, ClassifyMedia(metadata.MediaType, "synthetic.bin"), metadata.ID)

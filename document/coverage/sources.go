@@ -42,9 +42,12 @@ func DefaultSources() Sources {
 	for _, format := range media.DetectableFormats() {
 		mediaFormats[string(format)] = true
 	}
-	documentFormats := make(map[string]bool)
+	documentFormats := make(map[string]string)
 	for _, format := range formatdetect.CandidateFormats() {
-		documentFormats[format.ID] = true
+		documentFormats[format.ID] = formatdetect.DetectionImplementationID
+		if format.ID == "mhtml" {
+			documentFormats[format.ID] = formatdetect.MHTMLDetectionImplementationID
+		}
 	}
 	detect := []DetectCapability{}
 	for _, qualification := range canonical.AllFormatQualifications() {
@@ -53,8 +56,7 @@ func DefaultSources() Sources {
 		}
 		matchesMedia := qualification.ImplementationID == media.DetectionImplementationID &&
 			mediaFormats[qualification.CatalogID]
-		matchesDocument := qualification.ImplementationID == formatdetect.DetectionImplementationID &&
-			documentFormats[qualification.CatalogID]
+		matchesDocument := qualification.ImplementationID != "" && qualification.ImplementationID == documentFormats[qualification.CatalogID]
 		if matchesMedia || matchesDocument {
 			detect = append(detect, DetectCapability{
 				CatalogID: qualification.CatalogID, Evidence: qualification.Evidence,

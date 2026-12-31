@@ -2922,6 +2922,15 @@ func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *
 	if err != nil {
 		return providerExecution{}, err
 	}
+	// The worker reconstructs its policy from the upload type and filename.
+	// Seal that same policy when an archive was stored as a Word document.
+	if capability.Eligible && capability.Format == "mhtml" && capability.MediaType != capability.Policy.DeclaredMediaType {
+		version.MimeType = capability.MediaType
+		capability, err = inspectRenditionSource(ctx, blobs, node, version, profile, false)
+		if err != nil {
+			return providerExecution{}, err
+		}
+	}
 	// A background worker has no request context. Only the approved policy
 	// for this exact execution can reproduce the checksum sealed at admission.
 	if queued != nil && capability.Reason == media.CapabilityReasonOfficeExternalReference {
@@ -3172,7 +3181,12 @@ func inspectionPolicy(filename string, version corestore.ContentVersion, profile
 		// Runtime inspects the upload's canonical type, which must yield the same policy fingerprint.
 		declaredMediaType = canonicalMediaType(baseType)
 	}
+	maxDepth := int64(1)
 	maxCharacters := int64(1_000_000_000)
+	if declaredMediaType == "multipart/related" || (declaredMediaType == "application/msword" && strings.EqualFold(filepath.Ext(filename), ".doc")) {
+		maxDepth = media.MHTMLMaxDepth
+		maxCharacters = int64(profile.portable.EvidenceLexical.MaxDocumentChars)
+	}
 	if ext := filepath.Ext(filename); strings.EqualFold(ext, ".docx") || strings.EqualFold(ext, ".odt") {
 		maxCharacters = int64(profile.portable.EvidenceLexical.MaxDocumentChars)
 	}
@@ -3188,7 +3202,7 @@ func inspectionPolicy(filename string, version corestore.ContentVersion, profile
 		DisclosureFingerprint: profile.portable.Rendition.DisclosureFingerprint,
 		InputKind:             document.RenditionInputOriginalFile, MaxSourceBytes: maximum,
 		MaxExpandedBytes: maximum, MaxEntryBytes: maximum, MaxEntries: 100_000,
-		MaxNestingDepth: 1, MaxTextLines: 10_000_000, MaxCharacters: maxCharacters,
+		MaxNestingDepth: maxDepth, MaxTextLines: 10_000_000, MaxCharacters: maxCharacters,
 		MaxRecords: 10_000_000, MaxPages: maxUnits, MaxSlides: maxUnits,
 		MaxSheets: maxUnits, MaxCells: 100_000_000, MaxSpineItems: 1_000_000,
 		MaxResources: 1_000_000, MaxPixels: 1_000_000_000, MaxFrames: 1_000_000,

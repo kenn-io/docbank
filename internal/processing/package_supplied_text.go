@@ -368,7 +368,9 @@ func packageSuppliedTextProfile(descriptor document.RenditionDescriptor, binding
 
 func suppliedTextNativeFormat(mediaType string) string {
 	for _, format := range document.FormatMetadataCatalog() {
-		if format.MediaType == mediaType && document.ValidEvidenceFamily(format.Family) {
+		// Sender-supplied web text has always used the text family. Its
+		// descriptor must stay independent of local web archive extraction.
+		if format.MediaType == mediaType && format.Family != "web" && document.ValidEvidenceFamily(format.Family) {
 			return format.Family
 		}
 	}
