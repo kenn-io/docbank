@@ -1056,8 +1056,11 @@ and visibility. Deletion captures the affected spaces before removing their
 last heads. Failed writes roll back the membership revisions too. Identical
 publication, an unchanged photo display, and writes to another vector space
 reuse the warm cache. A reader holding an older snapshot cannot replace a newer
-cached checksum. These revisions are local derived state, outside portable
-metadata; a fresh Store starts with an empty cache.
+cached checksum, and writes never publish an uncommitted revision into the
+cache (though they may read an already committed checksum). Face spaces bypass
+the checksum cache because face edits can change eligibility without advancing
+the space's membership revision. These revisions are local derived state,
+outside portable metadata; a fresh Store starts with an empty cache.
 
 SQLite keeps its released membership triggers and receives no additional
 maintenance queries. The shared reader scenarios cover native original/chunk

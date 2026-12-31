@@ -107,3 +107,50 @@ func BenchmarkVectorIndexSourceSearch(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkVectorIndexIdleCheck measures an unchanged space's pending-work
+// check (used by the daemon index worker and idle shutdown checks).
+func BenchmarkVectorIndexIdleCheck(b *testing.B) {
+	for _, members := range []int{4000, 16000} {
+		b.Run(fmt.Sprintf("members=%d", members), func(b *testing.B) {
+			s, first, _ := storetest.NewPublishedVectorIndexFixture(b)
+			storetest.PublishVectorIndexMembersForTest(b, s, first, members)
+			space := first.VectorSpace.ID
+			storetest.PublishVectorIndexForTest(b, s, space, time.Now().UTC(), storetest.VectorIndexPublish{})
+			_, err := s.CaptureVectorIndexSource(b.Context(), space)
+			require.NoError(b, err)
+			for b.Loop() {
+				pending, err := s.VectorIndexPublicationPending(b.Context(), space)
+				require.NoError(b, err)
+				require.False(b, pending)
+			}
+		})
+	}
+}
+
+// BenchmarkVectorIndexReclaimPartial measures generation reclamation when an
+// unpublished partial generation exists, verifying reclaim reuses the warm
+// checksum cache inside its write transaction.
+func BenchmarkVectorIndexReclaimPartial(b *testing.B) {
+	for _, members := range []int{4000, 16000} {
+		b.Run(fmt.Sprintf("members=%d", members), func(b *testing.B) {
+			s, first, _ := storetest.NewPublishedVectorIndexFixture(b)
+			storetest.PublishVectorIndexMembersForTest(b, s, first, members)
+			space := first.VectorSpace.ID
+			now := time.Now().UTC()
+			storetest.PublishVectorIndexForTest(b, s, space, now, storetest.VectorIndexPublish{})
+			source, err := s.CaptureVectorIndexSource(b.Context(), space)
+			require.NoError(b, err)
+			claim, claimed, err := s.ClaimVectorIndexBuild(b.Context(), space, source.ManifestChecksum, "bench", now, time.Hour)
+			require.NoError(b, err)
+			require.True(b, claimed)
+			_, err = s.PrepareVectorIndexUpdate(b.Context(), claim, source, true, now)
+			require.NoError(b, err)
+			require.NoError(b, s.AbandonVectorIndexBuild(b.Context(), claim, now))
+			for b.Loop() {
+				_, err := s.ReclaimVectorIndexGenerations(b.Context(), now.Add(time.Minute))
+				require.NoError(b, err)
+			}
+		})
+	}
+}

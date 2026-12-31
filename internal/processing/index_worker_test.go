@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -97,6 +98,49 @@ func TestRequestedDocumentsShareNextVectorBuild(t *testing.T) {
 		gate.release <- finalErr
 		require.ErrorIs(t, <-done, finalErr)
 		require.ErrorIs(t, <-done, finalErr)
+	})
+}
+
+type panicVectorClaimGate struct {
+	processingOperationGate
+
+	calls   atomic.Int32
+	started chan struct{}
+	release chan struct{}
+}
+
+func (g *panicVectorClaimGate) MutateContext(_ context.Context, _ func() error) error {
+	if g.calls.Add(1) == 1 {
+		close(g.started)
+		<-g.release
+		panic("synthetic build panic")
+	}
+	return errors.New("recovered build ran")
+}
+
+func TestVectorRefreshPanicDoesNotPoisonLockOrWaiters(t *testing.T) {
+	t.Parallel()
+	fixture, _, embedding, _ := newRealEmbeddingWorker(t, document.EmbeddingInputOriginalFile)
+	mustScanOnce(t, embedding)
+	spaces, err := fixture.catalog.ListVectorIndexSpaces(t.Context())
+	require.NoError(t, err)
+	require.Len(t, spaces, 1)
+	synctest.Test(t, func(t *testing.T) {
+		gate := &panicVectorClaimGate{started: make(chan struct{}), release: make(chan struct{})}
+		service := &Service{catalog: fixture.catalog, blobs: fixture.blobs, gate: gate}
+		panicked := make(chan any, 1)
+		go func() {
+			defer func() { panicked <- recover() }()
+			_ = service.rebuildVectorSpaces(t.Context(), []string{spaces[0]})
+		}()
+		<-gate.started
+		waiterErr := make(chan error, 1)
+		go func() { waiterErr <- service.rebuildVectorSpaces(t.Context(), []string{spaces[0]}) }()
+		synctest.Wait()
+		close(gate.release)
+		require.Equal(t, "synthetic build panic", <-panicked)
+		require.ErrorContains(t, <-waiterErr, "recovered build ran")
+		require.EqualValues(t, 2, gate.calls.Load())
 	})
 }
 

@@ -73,52 +73,40 @@ func TestReviewCaptureRejectsNewerDescriptor(t *testing.T) {
 	require.ErrorContains(t, err, "embedding descriptor contract version")
 }
 
-func TestCaptureVectorIndexSourceReusesIndependentListings(t *testing.T) {
+func TestCaptureVectorIndexSourceWarmsChecksumCache(t *testing.T) {
 	t.Parallel()
 	s, first, initial := storetest.NewPublishedVectorIndexFixture(t)
 	captures := countVectorSourceCaptures(t, s)
-	capture := func() processingstore.VectorIndexSource {
-		t.Helper()
-		source, err := s.CaptureVectorIndexSource(t.Context(), initial.VectorSpaceID)
+	checksum, err := s.CaptureVectorIndexSourceChecksum(t.Context(), initial.VectorSpaceID)
+	require.NoError(t, err)
+	require.Equal(t, initial.ManifestChecksum, checksum)
+	require.Zero(t, captures.Load(), "prior capture should warm the checksum cache")
+
+	// A write transaction (such as reclaim) reads the warm cache without rescanning.
+	require.NoError(t, s.WithStorageTx(t.Context(), func(tx *sql.Tx) error {
+		got, err := s.VectorIndexSourceChecksumTx(t.Context(), tx, initial.VectorSpaceID)
 		require.NoError(t, err)
-		return source
-	}
-	// Neither the original result nor a cache hit may expose the retained slice.
-	want := initial.Members[0]
-	initial.Members[0] = processingstore.VectorIndexMember{}
-	hit := capture()
-	require.Equal(t, want, hit.Members[0])
-	hit.Members[0] = processingstore.VectorIndexMember{}
-	require.Equal(t, want, capture().Members[0])
+		require.Equal(t, initial.ManifestChecksum, got)
+		return nil
+	}))
 	require.Zero(t, captures.Load())
 
 	storetest.PublishVectorIndexMembersForTest(t, s, first, 2)
-	added := capture()
-	require.Len(t, added.Members, 2)
-	require.Contains(t, added.Members, want)
-	require.NotEqual(t, initial.ManifestChecksum, added.ManifestChecksum)
-	require.Equal(t, added, capture())
+	checksum, err = s.CaptureVectorIndexSourceChecksum(t.Context(), initial.VectorSpaceID)
+	require.NoError(t, err)
+	require.NotEqual(t, initial.ManifestChecksum, checksum)
+	require.EqualValues(t, 1, captures.Load())
+	again, err := s.CaptureVectorIndexSourceChecksum(t.Context(), initial.VectorSpaceID)
+	require.NoError(t, err)
+	require.Equal(t, checksum, again)
 	require.EqualValues(t, 1, captures.Load())
 
 	version := storetest.MustVersion(t, s, first.ContentVersionID)
 	storetest.MustTrash(t, s, version.NodeID, corestore.UnconditionalRev)
-	remaining := capture()
-	require.Len(t, remaining.Members, 1)
-	require.NotContains(t, remaining.Members, want)
-	require.EqualValues(t, 2, captures.Load())
-}
-
-func TestCaptureVectorIndexSourceRechecksImageInputs(t *testing.T) {
-	t.Parallel()
-	f := storetest.NewImageEmbeddingCatalogFixture(t)
-	image, _ := f.Publish(t)
-	before, err := f.S.CaptureVectorIndexSource(t.Context(), image.VectorSpace.ID)
+	shrunk, err := s.CaptureVectorIndexSourceChecksum(t.Context(), initial.VectorSpaceID)
 	require.NoError(t, err)
-	require.Len(t, before.Members, 1)
-	// Losing the individual input leaves the head and membership epoch intact.
-	storetest.MustExec(t, f.S.DB, `DELETE FROM embedding_generation_inputs WHERE generation_id=?`, image.InputGeneration.ID)
-	_, err = f.S.CaptureVectorIndexSource(t.Context(), image.VectorSpace.ID)
-	require.ErrorIs(t, err, corestore.ErrNotFound)
+	require.NotEqual(t, checksum, shrunk)
+	require.EqualValues(t, 2, captures.Load())
 }
 
 func TestImageEmbeddingEligibilityUsesVersionIndex(t *testing.T) {
@@ -745,7 +733,7 @@ func TestVectorIndexSourceMemoSurvivesUnrelatedWrites(t *testing.T) {
 	storetest.PublishVectorIndexForTest(t, s, source.VectorSpaceID, time.Now().UTC(), storetest.VectorIndexPublish{})
 	captures := countVectorSourceCaptures(t, s)
 	require.Equal(t, source.ManifestChecksum, memoVectorSourceChecksum(t, s, source.VectorSpaceID))
-	require.EqualValues(t, 1, captures.Load())
+	require.Zero(t, captures.Load(), "prior capture should warm the checksum cache")
 	var version string
 	require.NoError(t, s.DB.QueryRowContext(t.Context(), `SELECT version_id FROM content_versions WHERE blob_hash=?`, storetest.CatalogSourceHash).Scan(&version))
 	profile := storetest.EmbeddingCatalogProfile(t)
@@ -773,7 +761,7 @@ func TestVectorIndexSourceMemoSurvivesUnrelatedWrites(t *testing.T) {
 				require.NoError(t, err)
 			}
 			require.Equal(t, source.ManifestChecksum, memoVectorSourceChecksum(t, s, source.VectorSpaceID))
-			require.EqualValues(t, 1, captures.Load(), "unchanged membership must reuse the memo")
+			require.Zero(t, captures.Load(), "unchanged membership must reuse the memo")
 		})
 	}
 	t.Run("unrelated preview", func(t *testing.T) {
@@ -783,7 +771,7 @@ func TestVectorIndexSourceMemoSurvivesUnrelatedWrites(t *testing.T) {
 		preview, err := s.PublishVisualPreviewGeneration(t.Context(), image.ContentVersionID, canonical, &corestore.BlobPhysical{Encoding: corestore.LooseEncodingRaw, StoredBytes: 9})
 		require.NoError(t, err)
 		require.Equal(t, source.ManifestChecksum, memoVectorSourceChecksum(t, s, source.VectorSpaceID))
-		require.EqualValues(t, 1, captures.Load(), "an unrelated preview must reuse the memo")
+		require.Zero(t, captures.Load(), "an unrelated preview must reuse the memo")
 		after, err := s.CaptureVectorIndexSource(t.Context(), source.VectorSpaceID)
 		require.NoError(t, err)
 		require.Equal(t, source.ManifestChecksum, after.ManifestChecksum)

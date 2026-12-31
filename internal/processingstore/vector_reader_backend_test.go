@@ -117,7 +117,7 @@ func checkVectorReaderMemoReusesUnchangedMembership(t *testing.T, open func(*tes
 		lease, err := s.AcquireVectorIndexGeneration(t.Context(), source.VectorSpaceID, "reader", now, time.Minute)
 		require.NoError(t, err)
 		require.NoError(t, s.ReleaseVectorIndexGeneration(t.Context(), lease.ID, lease.FencingToken, now))
-		require.EqualValues(t, 1, captures.Load(), "unchanged membership must not rescan vectors")
+		require.Zero(t, captures.Load(), "unchanged membership must not rescan vectors")
 	}
 	acquire()
 	require.NoError(t, s.PublishEmbeddingHead(t.Context(), processingstore.EmbeddingHeadRecord{

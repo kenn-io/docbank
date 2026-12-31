@@ -2497,20 +2497,31 @@ func (service *Service) refreshVectorSpace(ctx context.Context, space string) er
 		}
 		refresh.next = &vectorRefreshTicket{}
 		refresh.running = make(chan struct{})
-		service.vectorRefreshMu.Unlock()
-		err := service.syncVectorSpace(ctx, space)
+		return service.runVectorRefresh(ctx, space, refresh, ticket)
+	}
+	return ctx.Err()
+}
+
+// runVectorRefresh executes one build unlocked while guaranteeing that even a
+// panic re-acquires vectorRefreshMu, hands waiting callers to the next ticket,
+// and closes refresh.running before unwinding.
+func (service *Service) runVectorRefresh(ctx context.Context, space string, refresh *vectorRefresh, ticket *vectorRefreshTicket) (err error) {
+	completed := false
+	defer func() {
 		service.vectorRefreshMu.Lock()
-		if err != nil && ctx.Err() != nil {
-			// Other callers keep their place even if this caller canceled.
+		if !completed || (err != nil && ctx.Err() != nil) {
+			// Other callers keep their place even if this caller canceled or panicked.
 			ticket.retry = refresh.next
 		} else {
 			ticket.finished, ticket.err = true, err
 		}
 		close(refresh.running)
 		refresh.running = nil
-		return err
-	}
-	return ctx.Err()
+	}()
+	service.vectorRefreshMu.Unlock()
+	err = service.syncVectorSpace(ctx, space)
+	completed = true
+	return err
 }
 
 func (service *Service) syncVectorSpace(ctx context.Context, space string) error {

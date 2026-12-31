@@ -92,11 +92,37 @@ func (s *Processing) CaptureVectorIndexSource(ctx context.Context, vectorSpaceID
 	}
 	var source VectorIndexSource
 	err := s.WithReadTx(ctx, func(tx *sql.Tx) error {
-		var err error
-		source, err = s.memoizedVectorSourceTx(ctx, tx, vectorSpaceID, true)
-		return err
+		var revision int64
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT revision FROM vector_membership_epochs WHERE vector_space_id=$1),0)`, vectorSpaceID).Scan(&revision); err != nil {
+			return err
+		}
+		scanned, err := s.scanVectorSourceTx(ctx, tx, vectorSpaceID)
+		if err != nil {
+			return err
+		}
+		if !scanned.hasFaces {
+			s.storeVectorSourceMemo(vectorSpaceID, revision, scanned.ManifestChecksum)
+		}
+		source = scanned.VectorIndexSource
+		return nil
 	})
 	return source, err
+}
+
+// CaptureVectorIndexSourceChecksum returns the current manifest checksum for
+// vectorSpaceID on a read snapshot, reusing the warm checksum cache when the
+// space's membership revision has not changed.
+func (s *Processing) CaptureVectorIndexSourceChecksum(ctx context.Context, vectorSpaceID string) (string, error) {
+	if err := ValidateCatalogSHA256(vectorSpaceID, "vector index vector-space ID"); err != nil {
+		return "", err
+	}
+	var checksum string
+	err := s.WithReadTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		checksum, err = s.VectorIndexSourceChecksumTx(ctx, tx, vectorSpaceID)
+		return err
+	})
+	return checksum, err
 }
 
 // CaptureVectorIndexSourceTx always rechecks membership for claims, publication and retirement.
@@ -108,7 +134,7 @@ func (s *Processing) CaptureVectorIndexSourceTx(ctx context.Context, tx *sql.Tx,
 type vectorSourceScan struct {
 	VectorIndexSource
 
-	hasFaces, hasImages bool
+	hasFaces bool
 }
 
 func (s *Processing) scanVectorSourceTx(ctx context.Context, tx *sql.Tx, vectorSpaceID string) (_ vectorSourceScan, retErr error) {
@@ -155,7 +181,6 @@ func (s *Processing) scanVectorSourceTx(ctx context.Context, tx *sql.Tx, vectorS
 			continue
 		}
 		if kind == document.EmbeddingInputImage {
-			source.hasImages = true
 			if err := ValidateImageEmbeddingGeneration(generation, binding); err != nil {
 				return vectorSourceScan{}, err
 			}
@@ -192,77 +217,50 @@ func (s *Processing) scanVectorSourceTx(ctx context.Context, tx *sql.Tx, vectorS
 	return source, nil
 }
 
-// Limit retained listings to about 1 MiB of member records and their IDs
-// per space. Larger spaces can still reuse the checksum for searches.
-const maxMemoizedVectorMembers = 4096
-
 type vectorSourceMemo struct {
 	revision int64
 	checksum string
-	members  []VectorIndexMember
 }
 
 // VectorIndexSourceChecksumTx reads the revision and membership in the consumer's snapshot.
 func (s *Processing) VectorIndexSourceChecksumTx(ctx context.Context, tx *sql.Tx, space string) (string, error) {
-	source, err := s.memoizedVectorSourceTx(ctx, tx, space, false)
-	return source.ManifestChecksum, err
-}
-
-func (s *Processing) memoizedVectorSourceTx(ctx context.Context, tx *sql.Tx, space string, wantMembers bool) (VectorIndexSource, error) {
-	// Never publish a revision from a transaction that could roll back its writes.
-	if s.IsStorageWriterTx(tx) {
-		return s.CaptureVectorIndexSourceTx(ctx, tx, space)
-	}
 	var revision int64
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT revision FROM vector_membership_epochs WHERE vector_space_id=$1),0)`, space).Scan(&revision); err != nil {
-		return VectorIndexSource{}, err
+		return "", err
 	}
+	// Cached revisions come only from committed read snapshots, so even an active
+	// writer can safely read the cache; only storing skips uncommitted writer txs.
 	s.vectorSourceMu.Lock()
 	memo, ok := s.VectorSourceMemos[space]
 	s.vectorSourceMu.Unlock()
 	if ok && memo.revision == revision {
-		if !wantMembers {
-			return VectorIndexSource{ManifestChecksum: memo.checksum}, nil
-		}
-		if memo.members != nil {
-			if _, err := LoadVectorSpaceTx(ctx, tx, space); err != nil {
-				return VectorIndexSource{}, err
-			}
-			return VectorIndexSource{VectorSpaceID: space, ManifestChecksum: memo.checksum, Members: slices.Clone(memo.members)}, nil
-		}
+		return memo.checksum, nil
 	}
 	source, err := s.scanVectorSourceTx(ctx, tx, space)
 	// Even a currently ineligible face can become eligible without an epoch change.
-	if err != nil || source.hasFaces {
-		return source.VectorIndexSource, err
+	if err != nil || source.hasFaces || s.IsStorageWriterTx(tx) {
+		return source.ManifestChecksum, err
 	}
-	memo = vectorSourceMemo{revision: revision, checksum: source.ManifestChecksum}
-	if wantMembers {
-		// Image eligibility also reads individual generation inputs. Removing
-		// an input does not advance the epoch.
-		if source.hasImages || len(source.Members) > maxMemoizedVectorMembers {
-			return source.VectorIndexSource, nil
-		}
-		memo.members = slices.Clone(source.Members)
-	}
+	s.storeVectorSourceMemo(space, revision, source.ManifestChecksum)
+	return source.ManifestChecksum, nil
+}
+
+func (s *Processing) storeVectorSourceMemo(space string, revision int64, checksum string) {
 	s.vectorSourceMu.Lock()
 	defer s.vectorSourceMu.Unlock()
 	if s.VectorSourceMemos == nil {
 		s.VectorSourceMemos = make(map[string]vectorSourceMemo)
 	}
-	// An older snapshot or a concurrent checksum read cannot evict a newer listing.
-	prior, ok := s.VectorSourceMemos[space]
-	if ok && (prior.revision > revision || prior.revision == revision && memo.members == nil) {
-		return source.VectorIndexSource, nil
+	if prior, ok := s.VectorSourceMemos[space]; ok && prior.revision > revision {
+		return
 	}
-	if !ok && len(s.VectorSourceMemos) >= 64 {
+	if _, ok := s.VectorSourceMemos[space]; !ok && len(s.VectorSourceMemos) >= 64 {
 		for key := range s.VectorSourceMemos {
 			delete(s.VectorSourceMemos, key)
 			break
 		}
 	}
-	s.VectorSourceMemos[space] = memo
-	return source.VectorIndexSource, nil
+	s.VectorSourceMemos[space] = vectorSourceMemo{revision: revision, checksum: checksum}
 }
 
 func VectorIndexSourceChecksum(members []VectorIndexMember) string {
@@ -1297,7 +1295,7 @@ func (s *Processing) VectorIndexPublicationPending(ctx context.Context, space st
 	} else if err != nil {
 		return false, err
 	}
-	source, err := s.CaptureVectorIndexSource(ctx, space)
+	checksum, err := s.CaptureVectorIndexSourceChecksum(ctx, space)
 	if errors.Is(err, corestore.ErrNotFound) {
 		return false, nil
 	}
@@ -1313,7 +1311,7 @@ func (s *Processing) VectorIndexPublicationPending(ctx context.Context, space st
  ) AND NOT EXISTS (
  SELECT 1 FROM vector_index_unsupported_spaces
  WHERE vector_space_id=$5 AND source_manifest_checksum=$6
- )`, space, source.ManifestChecksum, space, source.ManifestChecksum, space, source.ManifestChecksum).Scan(&pending)
+ )`, space, checksum, space, checksum, space, checksum).Scan(&pending)
 	return pending, err
 }
 
