@@ -7,7 +7,6 @@ import (
 	"errors"
 	"log/slog"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -17,6 +16,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/openaicompat"
+	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/querystore"
@@ -40,13 +40,16 @@ func (r *retryingLocalReader) Render(ctx context.Context, upload document.Author
 func TestLocalTextBackfillMovesPastRetryingReader(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		cause := "synthetic read failure: " + strings.Repeat("雪", 180)
-		readErr, err := document.NewRenditionProviderError(document.RenditionErrorTransient, 0, errors.New(cause))
-		require.NoError(t, err)
+		readErr := workerProviderError(t, document.RenditionErrorTransient)
 		reader := &retryingLocalReader{workerProvider: newWorkerProvider(t), readErr: readErr}
 		reader.descriptor.ID = document.PDFTextProviderID
 		reader.descriptor = mustRenditionDescriptor(t, reader.descriptor)
 		fixture, setup := newLocalTextBackfillFixture(t, reader)
+		setup.Service.profiles[config.LocalTextProfile] = setup.Service.profiles["pdf"]
+		setup.Selected = config.LocalTextProfile
+		setup.Service.SetBuilding(true)
+		var covered string
+		setup.OnCovered = func(fingerprint string) error { covered = fingerprint; return nil }
 		mustTrash(t, fixture.catalog, mustVersion(t, fixture.catalog, fixture.versionID).NodeID, corestore.UnconditionalRev)
 		storeFile(t, fixture.catalog, fixture.blobs, "one.pdf", mediatest.PDF(), "application/pdf")
 		storeFile(t, fixture.catalog, fixture.blobs, "two.pdf", append(mediatest.PDF(), "\n% second\n"...), "application/pdf")
@@ -68,9 +71,15 @@ func TestLocalTextBackfillMovesPastRetryingReader(t *testing.T) {
 		require.Equal(t, "completed", embeddings[0].State)
 		require.Equal(t, targets[:1], mustTargets(t, setup, 50))
 
-		// Let the reader fail again before inspecting the retry warnings.
+		require.True(t, setup.Service.Building())
+		space := setup.Service.profiles[setup.Selected].vectorSpaces["chunk"]
+		require.NoError(t, setup.Service.rebuildVectorSpaces(ctx, []string{space}))
+
+		// Let the reader fail again after the healthy file's index is published.
 		time.Sleep(5 * time.Second)
 		synctest.Wait()
+		require.False(t, setup.Service.Building())
+		require.Equal(t, profile, covered)
 		first, _, _ := bytes.Cut(logs.Bytes(), []byte("\n"))
 		var entry struct {
 			Message string `json:"msg"`
@@ -87,8 +96,8 @@ func TestLocalTextBackfillMovesPastRetryingReader(t *testing.T) {
 		require.Equal(t, 1, entry.Claim)
 		require.Equal(t, "transient", entry.Class)
 		require.Equal(t, time.Second.Nanoseconds(), entry.Delay)
-		// The 512-byte limit falls inside the next three-byte character.
-		require.Equal(t, "synthetic read failure: "+strings.Repeat("雪", 162), entry.Cause)
+		require.Equal(t, readErr.Error(), entry.Cause)
+		require.NotContains(t, logs.String(), "private cause")
 
 		job := mustRenditionJob(t, fixture.catalog, entry.Job)
 		require.Equal(t, reader.unreadable, job.SourceSHA256)
@@ -376,6 +385,8 @@ func TestLocalTextSetupMovesPastRetryingReader(t *testing.T) {
 				defer cancel()
 				var saved string
 				setup := newLocalTextMoveSetup(t, original.Service, &saved)
+				var logs bytes.Buffer
+				setup.logger = slog.New(slog.NewJSONHandler(&logs, nil))
 				var applied LocalTextPlan
 				var switched *Service
 				if server {
@@ -400,6 +411,7 @@ func TestLocalTextSetupMovesPastRetryingReader(t *testing.T) {
 					require.NoError(t, err)
 				}
 				require.Equal(t, []LocalTextSkipped{{Path: "/" + first.Name, Code: "retry_wait"}}, applied.Skipped)
+				require.Contains(t, logs.String(), `"code":"retry_wait"`)
 				items, err := fixture.catalog.ResolveDocumentSummaries(ctx, []querystore.DocumentCatalogIdentity{{NodeID: first.NodeID, ContentVersionID: first.ContentVersionID, Path: "/" + first.Name}})
 				require.NoError(t, err)
 				require.Len(t, items, 1)

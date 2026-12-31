@@ -100,7 +100,7 @@ func CharacterLimitMessage(characters, limit int) string {
 func (s LocalTextSkipped) Reason() string {
 	switch s.Code {
 	case string(processingstore.RenditionJobRetryWait):
-		return "Docbank couldn't read this file yet and will keep trying; if it still isn't searchable later, check the daemon log"
+		return "Docbank hasn't finished processing this file and will keep trying; if it still isn't searchable later, check the daemon log"
 	case "operator_required":
 		return "Docbank couldn't finish converting this file; to try again, run `docbank processing build` on it with `--profile`, `--plan-fingerprint` from `docbank processing plan`, and `--consent`; the provider may process it twice; if it still isn't converted, check the daemon log and add a re-exported copy"
 	case "provider_task_failed":
@@ -1167,8 +1167,8 @@ func (setup *LocalTextSetup) process(ctx context.Context, item processingstore.D
 	}
 	// An explicit setup finishes and lists what it could not convert.
 	if setup.finishesPast(err) {
+		failure := conversionFailure(err)
 		if setup.retryUnavailable {
-			failure := conversionFailure(err)
 			if pathErr := setup.recordFailure(ctx, item, failure); pathErr != nil {
 				return pathErr
 			}
@@ -1176,7 +1176,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item processingstore.D
 				return fmt.Errorf("%w: %w", ErrConversionKeyRejected, err)
 			}
 		}
-		setup.skip(item, "rendition_failed")
+		setup.skip(item, failure.Code)
 		return nil
 	}
 	if errors.Is(err, corestore.ErrNotFound) || errors.Is(err, ErrPlanChanged) {
@@ -1360,15 +1360,31 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 		}
 	}
 	defer release()
+	// A local retry stays pending, but needn't keep the published index offline.
+	retrying := make(map[string]bool)
+	process := func(ctx context.Context, item processingstore.DocumentSummary) error {
+		err := setup.process(ctx, item)
+		if !setup.rendered && setup.Selected == config.LocalTextProfile && setup.Service.Building() && errors.Is(err, errRenditionRetryPending) {
+			retrying[item.ContentVersionID] = true
+		} else {
+			delete(retrying, item.ContentVersionID)
+		}
+		return err
+	}
 	// Publication can finish without a counted write, so poll while holding activity.
 	lane := Backfill[processingstore.DocumentSummary]{Name: cmp.Or(setup.lane, "local-text"), Page: 50, IdleDelay: time.Second, Logger: logger,
 		WriteRevision: setup.Service.catalog.WriteRevision, Busy: func() bool { return holding },
 		List: func(ctx context.Context, after string, limit int) ([]processingstore.DocumentSummary, error) {
 			items, err := setup.startedTargets(ctx, after, limit)
 			pending := len(items) > 0
-			if err == nil && after == "" && !pending {
-				pending, err = setup.publicationPending(ctx)
-				if err == nil && !pending && !setup.rendered && setup.Selected == config.LocalTextProfile {
+			// Only a short first page accounts for every remaining target.
+			if err == nil && after == "" && len(items) < limit && !slices.ContainsFunc(items, func(item processingstore.DocumentSummary) bool {
+				return !retrying[item.ContentVersionID]
+			}) {
+				var publishing bool
+				publishing, err = setup.publicationPending(ctx)
+				pending = pending || publishing
+				if err == nil && !publishing && !setup.rendered && setup.Selected == config.LocalTextProfile {
 					var active bool
 					active, err = setup.Service.ProfileConsentActive(ctx, setup.Selected)
 					if err == nil && active {
@@ -1377,6 +1393,7 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 						}
 						if err == nil {
 							setup.Service.SetBuilding(false)
+							clear(retrying)
 						}
 					}
 				}
@@ -1390,6 +1407,6 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 				release()
 			}
 			return items, err
-		}, Key: func(item processingstore.DocumentSummary) string { return item.ContentVersionID }, Process: setup.process}
+		}, Key: func(item processingstore.DocumentSummary) string { return item.ContentVersionID }, Process: process}
 	return lane.Run(ctx)
 }

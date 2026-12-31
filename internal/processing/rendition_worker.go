@@ -16,7 +16,6 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -663,7 +662,7 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 		if execution.providerFailed != nil {
 			execution.providerFailed()
 		}
-		return true, worker.classifyProviderError(ctx, claim, work, execution.Provider.Descriptor(), err, durableResume.Load(), providerAttempt)
+		return true, worker.classifyProviderError(ctx, claim, work, err, durableResume.Load(), providerAttempt)
 	}
 	if execution.Authorization.InputKind == document.RenditionInputDerivedUpload {
 		// A description is a suggestion, so nothing is staged or attached.
@@ -923,7 +922,7 @@ func renditionExecutionSnapshotForWork(
 
 func (worker *RenditionWorker) classifyProviderError(
 	ctx context.Context, claim processingstore.RenditionJobClaim, work processingstore.RenditionJobWork,
-	descriptor document.RenditionDescriptor, err error, durableResume bool, providerAttempt int,
+	err error, durableResume bool, providerAttempt int,
 ) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -997,23 +996,9 @@ func (worker *RenditionWorker) classifyProviderError(
 			delay = renditionProviderRetryDelay(providerAttempt)
 		}
 		return worker.markRetry(ctx, claim, processingstore.RenditionFailureTransient,
-			delay, "provider", renditionRetryCause(descriptor, providerError))
+			delay, "provider", providerError.Error())
 	}
 	return worker.endProvider(ctx, claim, work, err, false)
-}
-
-// Only built-in readers that run in this process can report the underlying
-// read error. Other providers (including local subprocesses) can echo document
-// content in their private cause.
-func renditionRetryCause(descriptor document.RenditionDescriptor, failure *document.RenditionProviderError) string {
-	switch descriptor.ID {
-	case "plaintext.in-process-v1", document.PDFTextProviderID, "epub.in-process-v1":
-		if cause := failure.Unwrap(); cause != nil {
-			text := cause.Error()
-			return cmp.Or(strings.ToValidUTF8(text[:min(len(text), 512)], ""), failure.Error())
-		}
-	}
-	return failure.Error()
 }
 
 // endProvider ends a job whose provider call cannot be retried. The job keeps

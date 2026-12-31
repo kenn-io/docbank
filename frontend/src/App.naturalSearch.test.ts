@@ -1485,7 +1485,7 @@ it.each([
     ).toBeTruthy();
     expect(
       within(hint).getByText(
-        "/Reports/slow.pdf: Docbank couldn't read this file yet and will keep trying. If it still isn't searchable later, check the daemon log.",
+        "/Reports/slow.pdf: Docbank hasn't finished processing this file and will keep trying. If it still isn't searchable later, check the daemon log.",
       ),
     ).toBeTruthy();
     await waitFor(() =>

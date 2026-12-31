@@ -650,7 +650,7 @@ func TestRenditionWorkerClassifiesRetainedTaskFailure(t *testing.T) {
 			require.NoError(t, err)
 			providerErr, err := document.NewRenditionProviderError(document.RenditionErrorMalformedEvidence, 0, test.cause)
 			require.NoError(t, err)
-			require.NoError(t, worker.classifyProviderError(t.Context(), claim, work, provider.Descriptor(), providerErr, true, 1))
+			require.NoError(t, worker.classifyProviderError(t.Context(), claim, work, providerErr, true, 1))
 			current := mustRenditionJob(t, fixture.catalog, job.ID)
 			require.Equal(t, test.want, current.FailureCode)
 		})
@@ -713,7 +713,7 @@ func TestRenditionWorkerRetriesUnclassifiedResumeFailure(t *testing.T) {
 	})
 
 	require.NoError(t, worker.classifyProviderError(
-		t.Context(), claim, processingstore.RenditionJobWork{}, provider.Descriptor(), errors.New("synthetic resume adapter failure"), true, 1))
+		t.Context(), claim, processingstore.RenditionJobWork{}, errors.New("synthetic resume adapter failure"), true, 1))
 	assertRenditionOutcome(t, fixture.catalog, job.ID, processingstore.RenditionJobRetryWait, processingstore.RenditionFailureTransient)
 }
 
