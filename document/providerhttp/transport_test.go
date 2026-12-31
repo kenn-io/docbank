@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -565,6 +566,7 @@ func providerCertificate(t *testing.T, hostname string) (tls.Certificate, *x509.
 
 type silentConn struct {
 	*tls.Conn
+
 	silent atomic.Bool
 }
 
@@ -572,7 +574,11 @@ func (c *silentConn) Write(p []byte) (int, error) {
 	if c.silent.Load() {
 		return len(p), nil
 	}
-	return c.Conn.Write(p)
+	n, err := c.Conn.Write(p)
+	if err != nil {
+		return n, fmt.Errorf("write to test server: %w", err)
+	}
+	return n, nil
 }
 
 func TestEgressReplacesSilentHTTP2Connection(t *testing.T) {
@@ -606,7 +612,7 @@ func TestEgressReplacesSilentHTTP2Connection(t *testing.T) {
 			first.Conn = tc
 			if err := first.HandshakeContext(ctx); err != nil {
 				_ = first.Close()
-				return nil, err
+				return nil, fmt.Errorf("handshake with test server: %w", err)
 			}
 			return &first, nil
 		}
