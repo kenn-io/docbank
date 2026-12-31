@@ -767,10 +767,12 @@ jobs:
 
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.82.0
 
+      - uses: jdx/mise-action@v5.2.6
+        with:
+          install: false
+
       - name: Build golangci-lint
-        run: |
-          GOFLAGS="${GOFLAGS:+$GOFLAGS }-n" kit-retry 3 5 make lint-workflow-retries
-          kit-retry 3 5 make custom-gcl
+        run: kit-retry 3 5 make custom-gcl lint-workflow-retries
 
       - name: Run golangci-lint for Linux, Windows, and macOS
         run: make lint-ci LINT_GOOS=linux,windows,darwin
