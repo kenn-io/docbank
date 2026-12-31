@@ -317,7 +317,7 @@ type WatchEmbeddingConsentPlan struct {
 	Scope       string
 }
 
-type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait, retryUnknown bool }
+type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait, yieldOnRetry, retryUnknown bool }
 
 type pdfPasswordKey struct{}
 type officeExternalReferencesKey struct{}
@@ -1541,9 +1541,10 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 		if err != nil && !overdue {
 			return renditionRun{}, err
 		}
-		// Backfill retries this document on a later pass. Explicit setup waits
-		// for provider backoff, which can outlast its limited number of passes.
-		if options.noTaskWait && !options.retryUnavailable && current.State == processingstore.RenditionJobRetryWait {
+		// Local-reader backfill yields to the next file while this job waits for
+		// backoff; remote readers and explicit setup keep waiting so a provider
+		// outage or rate limit does not flood every pending file.
+		if options.yieldOnRetry && current.State == processingstore.RenditionJobRetryWait {
 			return renditionRun{}, runtimeUnavailable(fmt.Errorf("rendition job %s is waiting to retry", jobID))
 		}
 		if options.noTaskWait && (overdue || current.State == processingstore.RenditionJobRetryWait &&

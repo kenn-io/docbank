@@ -1003,11 +1003,9 @@ func (worker *RenditionWorker) classifyProviderError(
 }
 
 // Only built-in readers that run in this process can report the underlying
-// read error. Other providers can echo document content in their private cause.
+// read error. Other providers (including local subprocesses) can echo document
+// content in their private cause.
 func renditionRetryCause(descriptor document.RenditionDescriptor, failure *document.RenditionProviderError) string {
-	if descriptor.TrustBoundary != document.RenditionTrustLocalProcess {
-		return failure.Error()
-	}
 	switch descriptor.ID {
 	case "plaintext.in-process-v1", document.PDFTextProviderID, "epub.in-process-v1":
 		if cause := failure.Unwrap(); cause != nil {
@@ -1182,8 +1180,8 @@ func (worker *RenditionWorker) markRetry(
 		})
 	})
 	if err == nil && code == processingstore.RenditionFailureTransient {
-		cmp.Or(worker.logger, slog.Default()).WarnContext(ctx, "rendition job will retry",
-			"job", claim.JobID, "stage", stage, "attempt", claim.Epoch, "class", code, "retry_delay", delay, "cause", cause)
+		cmp.Or(worker.logger, slog.Default()).InfoContext(ctx, "rendition job will retry",
+			"job", claim.JobID, "stage", stage, "claim", claim.Epoch, "class", code, "retry_delay", delay, "cause", cause)
 	}
 	return err
 }

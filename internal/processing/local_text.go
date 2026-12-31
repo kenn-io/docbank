@@ -1113,7 +1113,9 @@ func (setup *LocalTextSetup) missingPage(ctx context.Context, fingerprint, after
 func (setup *LocalTextSetup) process(ctx context.Context, item processingstore.DocumentSummary) error {
 	selector := Selector{Profile: setup.Selected, NodeID: item.NodeID, ContentVersionID: item.ContentVersionID}
 	profile := setup.Service.profiles[setup.Selected]
-	options := processingRunOptions{retryUnavailable: setup.retryUnavailable, deferIndex: true, noTaskWait: true}
+	yieldOnRetry := !setup.retryUnavailable && profile.provider != nil &&
+		profile.provider.Descriptor().TrustBoundary == document.RenditionTrustLocalProcess
+	options := processingRunOptions{retryUnavailable: setup.retryUnavailable, deferIndex: true, noTaskWait: true, yieldOnRetry: yieldOnRetry}
 	var jobIDs []string
 	var err error
 	directOnly := false

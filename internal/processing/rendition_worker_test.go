@@ -725,8 +725,6 @@ func TestRenditionWorkerResubmitsDefinitiveTransientWithFreshSealedAuthority(t *
 func resubmitsDefinitiveTransientWithFreshSealedAuthority(t *testing.T) {
 	fixture := newPublicationFixture(t)
 	provider := newWorkerProvider(t)
-	provider.descriptor.TrustBoundary = document.RenditionTrustHostedProvider
-	provider.descriptor = mustRenditionDescriptor(t, provider.descriptor)
 	providerErr, err := document.NewRenditionProviderError(
 		document.RenditionErrorTransient, time.Nanosecond,
 		errors.New("private cause"),

@@ -76,7 +76,7 @@ func TestLocalTextBackfillMovesPastRetryingReader(t *testing.T) {
 			Message string `json:"msg"`
 			Job     string `json:"job"`
 			Stage   string `json:"stage"`
-			Attempt int    `json:"attempt"`
+			Claim   int    `json:"claim"`
 			Class   string `json:"class"`
 			Delay   int64  `json:"retry_delay"`
 			Cause   string `json:"cause"`
@@ -84,7 +84,7 @@ func TestLocalTextBackfillMovesPastRetryingReader(t *testing.T) {
 		require.NoError(t, json.Unmarshal(first, &entry))
 		require.Equal(t, "rendition job will retry", entry.Message)
 		require.Equal(t, "provider", entry.Stage)
-		require.Equal(t, 1, entry.Attempt)
+		require.Equal(t, 1, entry.Claim)
 		require.Equal(t, "transient", entry.Class)
 		require.Equal(t, time.Second.Nanoseconds(), entry.Delay)
 		// The 512-byte limit falls inside the next three-byte character.
