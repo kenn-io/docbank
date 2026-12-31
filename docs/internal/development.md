@@ -1692,8 +1692,11 @@ appending their build to the current head's stream inside the publication
 transaction. A complete generation on a new stream is staged only when no head
 exists or another generation already extends the head's stream. When the new
 generation extends the head, publication validates only the builds after the
-head's cutoff and checks current rendition heads by membership. Any other
-generation is validated in full, which reads every segment it serves.
+head's cutoff and rejects any current rendition head sitting past the new
+cutoff on that stream; existing heads are already covered because every
+publication, restore, and purge leaves each current head inside the active
+generation. Any other generation is validated in full, which reads every
+segment it serves.
 
 Build reads, active rendition views and exact text resolution use repeatable-read
 snapshots. A purge committed during a read affects the next request. PostgreSQL
