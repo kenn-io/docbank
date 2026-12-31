@@ -57,3 +57,34 @@ func TestPackageImportWorkerRetryReason(t *testing.T) {
 		})
 	}
 }
+
+func TestPackageImportWorkerCannotSaveRetryReason(t *testing.T) {
+	t.Parallel()
+	env := newPackageImportTestEnv(t, 2, false)
+	cfg := env.config()
+	var writes atomic.Int32
+	cfg.Mutate = func(_ context.Context, fn func() error) error {
+		// Let the claim commit, then fail the attempt, release, and next claim.
+		switch writes.Add(1) {
+		case 2, 3, 4:
+			return syscall.ENOSPC
+		}
+		return fn()
+	}
+	worker, err := NewPackageImportWorker(cfg)
+	require.NoError(t, err)
+	for range 2 {
+		_, err = worker.ProcessOnce(t.Context())
+		require.ErrorIs(t, err, syscall.ENOSPC)
+		job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
+		require.NoError(t, err)
+		require.Equal(t, "running", job.State)
+		require.Equal(t, "storage_full", job.FailureCode)
+	}
+	_, err = worker.ProcessOnce(t.Context())
+	require.NoError(t, err)
+	job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
+	require.NoError(t, err)
+	require.Equal(t, "complete", job.State)
+	require.Empty(t, job.FailureCode)
+}

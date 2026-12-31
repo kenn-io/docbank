@@ -2,6 +2,8 @@
 package productionstore
 
 import (
+	"sync"
+
 	"go.kenn.io/docbank/internal/auditstore"
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/peoplestore"
@@ -19,7 +21,8 @@ type Productions struct {
 	*auditstore.Audit
 	*corestore.Core
 
-	PhotoExportSlot  chan struct{}
-	ExportChunkSize  int // Test override for upload chunks and seal checks; zero uses bundle.ChunkMembers.
-	MailboxMaxChunks int // Test override; zero uses MailboxMaxChunks.
+	unsavedImportFailures sync.Map // worker name -> unsavedImportFailure
+	PhotoExportSlot       chan struct{}
+	ExportChunkSize       int // Test override for upload chunks and seal checks; zero uses bundle.ChunkMembers.
+	MailboxMaxChunks      int // Test override; zero uses MailboxMaxChunks.
 }

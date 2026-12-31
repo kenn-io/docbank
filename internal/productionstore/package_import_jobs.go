@@ -228,11 +228,35 @@ func (s *Productions) AdmitPackageImport(ctx context.Context, run photostore.Ing
 	return result, err
 }
 
+type unsavedImportFailure struct {
+	id    string
+	epoch int64
+	code  string
+}
+
+// RememberPackageImportFailure keeps status useful when the vault cannot
+// commit even the update that releases a failed attempt.
+func (s *Productions) RememberPackageImportFailure(job PackageImportJob, code string) {
+	if code != "" && validPackageImportFailureCode(PackageJobQueued, code) {
+		s.unsavedImportFailures.Store(job.ClaimOwner, unsavedImportFailure{job.ID, job.Epoch, code})
+	}
+}
+
 func (s *Productions) PackageImportJob(ctx context.Context, owner, operationID string) (PackageImportJob, error) {
 	if owner == "" || corestore.ValidateUUIDv4(operationID) != nil {
 		return PackageImportJob{}, querystore.ErrPackageConflict
 	}
-	return packageImportJobByOperationTx(ctx, s.DB, owner, operationID, s.PostgresSchema != "")
+	job, err := packageImportJobByOperationTx(ctx, s.DB, owner, operationID, s.PostgresSchema != "")
+	if err != nil || job.State != PackageJobRunning {
+		return job, err
+	}
+	if value, ok := s.unsavedImportFailures.Load(job.ClaimOwner); ok {
+		failure := value.(unsavedImportFailure)
+		if failure.id == job.ID && failure.epoch == job.Epoch {
+			job.FailureCode = failure.code
+		}
+	}
+	return job, nil
 }
 
 // PackageImportProgress reports import receipts without exposing private source
@@ -345,6 +369,9 @@ func (s *Productions) ClaimPackageImportJob(ctx context.Context, worker string, 
 		result, err = loadPackageImportJobTx(ctx, tx, id)
 		return err
 	})
+	if err == nil {
+		s.unsavedImportFailures.Delete(worker)
+	}
 	return result, err
 }
 
@@ -383,7 +410,7 @@ func (s *Productions) RenewPackageImportJob(ctx context.Context, id string, epoc
 // ReleasePackageImportJob makes a failed attempt immediately claimable. The
 // epoch change fences the abandoned worker even if its old token was retained.
 func (s *Productions) ReleasePackageImportJob(ctx context.Context, id string, epoch int64, token, failureCode string) (PackageImportJob, error) {
-	if corestore.ValidateUUIDv4(id) != nil || !validPackageImportFailureCode(PackageJobQueued, failureCode) {
+	if corestore.ValidateUUIDv4(id) != nil {
 		return PackageImportJob{}, querystore.ErrPackageConflict
 	}
 	var result PackageImportJob
