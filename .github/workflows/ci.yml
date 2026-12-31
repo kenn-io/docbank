@@ -137,7 +137,7 @@ jobs:
           group: linux-race
           save-owner: ${{ matrix.version == 18 && matrix.suite == 'other' }}
       - name: Install mise tools
-        uses: jdx/mise-action@v5.2.6
+        uses: jdx/mise-action@v5.6.2
         with:
           cache: true
           install: true
@@ -502,7 +502,7 @@ jobs:
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.82.0
 
       - name: Install mise tools
-        uses: jdx/mise-action@v5.2.6
+        uses: jdx/mise-action@v5.6.2
         with:
           cache: true
           install: true
@@ -642,7 +642,7 @@ jobs:
         run: go vet -tags fts5 ./...
 
       - name: Install mise tools
-        uses: jdx/mise-action@v5.2.6
+        uses: jdx/mise-action@v5.6.2
         with:
           cache: true
           install: true
@@ -761,7 +761,7 @@ jobs:
 
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.82.0
 
-      - uses: jdx/mise-action@v5.2.6
+      - uses: jdx/mise-action@v5.6.2
         with:
           install: false
 
@@ -840,7 +840,7 @@ jobs:
 
       - name: Install ARM64 C compiler
         if: matrix.goarch == 'arm64'
-        uses: jdx/mise-action@v5.2.6
+        uses: jdx/mise-action@v5.6.2
         with:
           cache: true
           install_args: github:mstorsjo/llvm-mingw

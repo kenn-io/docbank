@@ -12,7 +12,7 @@ workflows:
         - 'actions/setup-node@v7.1.0'
         - 'actions/upload-artifact@v7.0.2'
         - 'astral-sh/setup-uv@v10.3.3'
-        - 'jdx/mise-action@v5.2.6'
+        - 'jdx/mise-action@v5.6.2'
         - 'kenn-io/actions@main'
         - 'kenn-io/kit@v0.82.0'
     '.github/workflows/container.yml':
@@ -26,7 +26,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.0.0'
         - 'actions/setup-node@v7.1.0'
-        - 'jdx/mise-action@v5.2.6'
+        - 'jdx/mise-action@v5.6.2'
         - 'kenn-io/actions@main'
         - 'kenn-io/kit@v0.82.0'
     '.github/workflows/sibling-pins.yml':
@@ -34,7 +34,7 @@ workflows:
     '.github/workflows/workflow-validation.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.0.0'
-        - 'jdx/mise-action@v5.2.6'
+        - 'jdx/mise-action@v5.6.2'
         - 'kenn-io/kit@v0.82.0'
 dependencies:
     'actions/cache@v6.1.0':
@@ -67,9 +67,9 @@ dependencies:
         commit: 'sha1-68559e99cc807c1eb7e9238fd43a15bba460eec2'
         owner_id: 115962839
         repo_id: 846733598
-    'jdx/mise-action@v5.2.6':
-        ref: 'v5.2.6'
-        commit: 'sha1-f5be966e4a917d54244728e6a5fdcd1d93a35e6c'
+    'jdx/mise-action@v5.6.2':
+        ref: 'v5.6.2'
+        commit: 'sha1-409a78585f16b1cb5a75497118d8054c35839b01'
         owner_id: 216188
         repo_id: 738284564
     'kenn-io/actions@main':
