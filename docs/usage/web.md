@@ -676,6 +676,9 @@ drawer shows the destination path once in its heading.
 3. Select files or a folder from this device, then choose **Upload** in the drawer.
 4. Check each file's result in the upload drawer.
 
+Each new document keeps the file's modified date, as `docbank document add`
+does. A file that is already in the folder keeps the date it was added with.
+
 For a local vault, the browser uploads files of 256 KiB or less first, up to
 four at a time. Each uses a separate connection that the daemon proves before
 the browser sends any bytes. Larger files follow one at a time on the main

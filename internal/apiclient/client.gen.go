@@ -32173,6 +32173,9 @@ type UploadFileQuery struct {
 
 	// Name Virtual filename; must equal the multipart filename, where CR and LF are written %0D and %0A
 	Name string `json:"name"`
+
+	// ModifiedAt Source file's modified time, RFC 3339; recorded as its original modified time. An unreadable value records none.
+	ModifiedAt *string `json:"modified_at,omitempty"`
 }
 
 type GetVersionDatesQuery struct {

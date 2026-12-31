@@ -39,6 +39,7 @@ type uploadRequest struct {
 	runID        string
 	parentPath   string
 	cursor       string
+	modifiedAt   string
 }
 
 func sendUpload(
@@ -66,6 +67,9 @@ func sendUpload(
 	if in.parentPath != "" {
 		query.Del("parent_id")
 		query.Set("parent_path", in.parentPath)
+	}
+	if in.modifiedAt != "" {
+		query.Set("modified_at", in.modifiedAt)
 	}
 	route := "/api/v1/uploads"
 	if in.pushName != "" {
@@ -147,6 +151,33 @@ func TestUploadCreatesReceiptAndIdempotentRetry(t *testing.T) {
 	var suffixed api.UploadReceipt
 	require.NoError(t, json.Unmarshal([]byte(body), &suffixed))
 	assert.Equal(t, "report (2).txt", suffixed.Node.Name)
+}
+
+func TestUploadRecordsModifiedAt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, modifiedAt string
+		want             *string
+	}{
+		{"offset is stored as UTC", "2020-02-02T12:00:00+02:00", new("2020-02-02T10:00:00Z")},
+		{"unreadable value does not refuse the upload", "yesterday", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ts, s := newTestServer(t, nil)
+			content := []byte("scan")
+			resp, body := sendUpload(t, ts.URL, ts.Client(), s.RootID(), uploadRequest{
+				name: "scan.txt", content: content, modifiedAt: tc.modifiedAt,
+				expectedHash: uploadIdentity(content), expectedSize: int64(len(content)),
+			})
+			require.Equal(t, http.StatusCreated, resp.StatusCode, body)
+			var receipt api.UploadReceipt
+			require.NoError(t, json.Unmarshal([]byte(body), &receipt))
+			page := getJSON[api.ProvenancePage](t, ts, fmt.Sprintf("/api/v1/nodes/%d/provenance?limit=1&offset=0", receipt.Node.ID))
+			require.Len(t, page.Items, 1)
+			assert.Equal(t, tc.want, page.Items[0].OriginalMTime)
+		})
+	}
 }
 
 func TestUploadAcceptsEmptyFile(t *testing.T) {

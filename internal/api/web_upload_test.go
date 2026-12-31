@@ -769,6 +769,48 @@ func TestBrowserPhotoImportsScopeSourcesAndReuseRun(t *testing.T) {
 	require.Equal(t, "added", c.Receipt.Status)
 }
 
+func TestBrowserUploadRecordsOriginalMtime(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		modified any
+		want     *string
+	}{
+		{"file date", time.Date(2020, 2, 2, 10, 0, 0, 0, time.UTC).UnixMilli(), new("2020-02-02T10:00:00Z")},
+		{"omitted", nil, nil},
+		{"past year 9999", int64(1) << 60, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ts, s := newTestServer(t, nil)
+			conn := browserUploadSocket(t, ts)
+			content := []byte("scan")
+			digest := sha256.Sum256(content)
+			begin := map[string]any{
+				"type": "begin", "request_id": "upload", "parent_id": s.RootID(), "name": "scan.txt",
+				"expected_hash": hex.EncodeToString(digest[:]), "expected_size": len(content),
+			}
+			if tc.modified != nil {
+				begin["modified_time"] = tc.modified
+			}
+			require.NoError(t, wsjson.Write(t.Context(), conn, begin))
+			require.Equal(t, "ready", readPhotoResponse(t, conn).Type)
+			require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, content))
+			require.NoError(t, wsjson.Write(t.Context(), conn, map[string]string{"type": "end", "request_id": "upload"}))
+			var reply struct {
+				Type    string            `json:"type"`
+				Receipt api.UploadReceipt `json:"receipt"`
+			}
+			require.NoError(t, wsjson.Read(t.Context(), conn, &reply))
+			require.Equal(t, "receipt", reply.Type)
+			require.Equal(t, "added", reply.Receipt.Status)
+			page := getJSON[api.ProvenancePage](t, ts, fmt.Sprintf("/api/v1/nodes/%d/provenance?limit=1&offset=0", reply.Receipt.Node.ID))
+			require.Len(t, page.Items, 1)
+			assert.Equal(t, tc.want, page.Items[0].OriginalMTime)
+		})
+	}
+}
+
 func TestBrowserPhotoImportRecordsOriginalMtime(t *testing.T) {
 	t.Parallel()
 	epoch := time.Unix(0, 0).UTC()
