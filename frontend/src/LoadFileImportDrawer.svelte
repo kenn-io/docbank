@@ -427,7 +427,7 @@
           </div>
         </dl>
         {#if currentJob.failure_hint}
-          <p class="tool-error">{currentJob.failure_hint}</p>
+          <p class="tool-error" role="status">{currentJob.failure_hint}</p>
         {/if}
         <p class="tool-muted">Operation <code>{currentJob.operation_id}</code></p>
       </section>
