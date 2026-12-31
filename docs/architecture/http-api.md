@@ -3393,19 +3393,22 @@ publishing a snapshot manifest.
 `docbank mcp` runs as a separate process and listener rather than a second path
 into the vault. It uses the same daemon discovery and authenticated HTTP client
 as the CLI, so the daemon stays the sole standalone owner of SQLite, blob,
-pack, rendition, processing, and lock authority. MCP has no direct-vault or
-remote-daemon mode.
+pack, rendition, processing, and lock authority. The daemon can also host the
+same read-only MCP HTTP tools at `/mcp` (or on a separate loopback
+`[mcp.http] port`), routing reads through its own HTTP API under the same
+separate MCP bearer boundary; stdio and opt-in write flags stay in standalone
+`docbank mcp`. MCP has no direct-vault or remote-daemon mode.
 
 The MCP boundary supports protocol `2026-07-28` (`server/discover`) alongside
 the legacy `initialize` handshake (`2025-11-25`, `2025-06-18`, `2025-03-26`,
-and `2024-11-05`) through the official Go SDK v1.8.0. Stdio is newline framed,
+and `2024-11-05`) through the official Go SDK v1.9.1. Stdio is newline framed,
 and its optional HTTP transport is stateless, POST-only, and separately
 authenticated, with loopback as the usual listen address. The MCP bearer
 resolves from a named credential binding and cannot equal the daemon's
 configured, ephemeral, or runtime-discovered API key; the daemon API key is
 never accepted as an inbound MCP credential.
 
-MCP exposes 43 bounded read tools, including photo inspection, plus opt-in
+MCP exposes 56 bounded read tools by default, including photo inspection, plus opt-in
 write tools for processing enqueue, package and Bates work, photo mutation,
 exports, reports, and kata citations. Enqueue keeps the daemon's existing consent and
 plan-fingerprint checks and cannot grant consent or replay an ambiguous start.
@@ -3537,6 +3540,10 @@ include a `position` span:
 - **No multi-user model.** One vault has one master authority. Browser sessions
   are attenuated local capabilities, not accounts, and sharing is out of scope
   for v1.
-- **No MCP endpoint inside `docbank daemon run`.** `docbank mcp` stays a
-  bounded client process with its own transport and credential boundary.
+- **No daemon-hosted MCP write tools or shared API key.** `docbank daemon run`
+  can host read-only MCP HTTP at `/mcp` (or on a separate loopback
+  `[mcp.http] port`), routing reads through its own HTTP API under a separate
+  MCP bearer. Stdio transport and opt-in write tools stay in standalone
+  `docbank mcp`, which runs as a separate client process with no direct path
+  into the vault.
 - **No remote-daemon mode or `[remote]` configuration.**
