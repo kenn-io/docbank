@@ -72,3 +72,13 @@ func TestNetworkServerPathRoutesRequireDirectPeer(t *testing.T) {
 		assert.Equal(t, http.StatusNoContent, w.Code, test.path)
 	}
 }
+
+func TestNetworkHostedBrowserRequiresDirectPeer(t *testing.T) {
+	t.Parallel()
+	d := Deps{Cfg: config.Default(), WebURL: "http://docbank-synthetic.localhost:1234/"}
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, d.WebURL+"api/v1/providers", nil)
+	r.RemoteAddr = "127.0.0.1:1234"
+	assert.True(t, hostedBrowserAllowed(r, d, false, false))
+	r.Header.Set("X-Forwarded-For", "192.0.2.20")
+	assert.False(t, hostedBrowserAllowed(r, d, false, false))
+}
