@@ -156,9 +156,6 @@ func warnPageImages(ctx context.Context, in ValidateInput, volumes map[string]Vo
 			listed[key]++
 			hasPDF = hasPDF || strings.EqualFold(path.Ext(ref.RelPath), ".pdf")
 		}
-		if hasPDF {
-			continue // page_count_mismatch compares a document's PDF.
-		}
 		pages := 0
 		for _, ref := range order {
 			rows := listed[imageFile{ref.Volume, ref.RelPath}]
@@ -174,7 +171,8 @@ func warnPageImages(ctx context.Context, in ValidateInput, volumes map[string]Vo
 				uncounted.addf("%s/%s has %d pages, listed %d", ref.Volume, ref.RelPath, inFile, rows)
 			}
 		}
-		if declared := in.Images[start].DeclaredPageCount; declared > 0 && declared != pages {
+		// page_count_mismatch compares a document's PDF with the declared count.
+		if declared := in.Images[start].DeclaredPageCount; declared > 0 && declared != pages && !hasPDF {
 			if miscounted.total == 0 {
 				firstMiscounted = record
 			}
