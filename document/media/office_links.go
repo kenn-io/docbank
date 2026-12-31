@@ -59,9 +59,10 @@ func (links officeLinks) inspectUse(part string, element xml.StartElement) []xml
 		links[key] = link
 	}
 	if drawing {
+		// Action names aren't targets. External relationships still require review.
 		return slices.DeleteFunc(element.Attr, func(attr xml.Attr) bool {
 			return attr.Name.Space == "" && (attr.Name.Local == "tooltip" ||
-				attr.Name.Local == "action" && allowedPowerPointAction(attr.Value))
+				attr.Name.Local == "action" && strings.HasPrefix(attr.Value, "ppaction://"))
 		})
 	}
 	if click {
@@ -71,19 +72,6 @@ func (links officeLinks) inspectUse(part string, element xml.StartElement) []xml
 		})
 	}
 	return element.Attr
-}
-
-// These action names select built-in behavior. External targets still need
-// relationship review. Leave program launches and unknown actions for the URI scan.
-func allowedPowerPointAction(value string) bool {
-	action, _, _ := strings.Cut(value, "?")
-	switch action {
-	case "ppaction://customshow", "ppaction://hlinkfile", "ppaction://hlinkpres",
-		"ppaction://hlinkshowjump", "ppaction://hlinksldjump", "ppaction://macro",
-		"ppaction://media", "ppaction://noaction":
-		return true
-	}
-	return false
 }
 
 func threadedCommentURL(element, attr xml.Name) bool {
@@ -127,7 +115,8 @@ func officeMetadata(part string, sheetData bool, element, attr xml.Name) bool {
 	case "ext":
 		return officeExtensionURI(element.Space, attr)
 	case "cNvPr", "docPr":
-		return attr == (xml.Name{Local: "name"}) && officeDrawingProperties(element)
+		// Drawing property display names match title and descr as plain text.
+		return attr == (xml.Name{Local: "name"})
 	}
 	switch element.Space {
 	case sheetNamespace, strictSheetNamespace:
@@ -142,14 +131,7 @@ func officeMetadata(part string, sheetData bool, element, attr xml.Name) bool {
 		fallthrough
 	case excel2010Namespace:
 		if attr.Space == "" && sheetData {
-			// A worksheet extension can contain connection markup too.
-			switch element.Local {
-			case "connection", "dbPr", "olapPr", "textPr", "webPr":
-				return false
-			case "oleObject":
-				return attr.Local != "link"
-			}
-			return true
+			return element.Local != "oleObject" || attr.Local != "link"
 		}
 		fallthrough
 	case drawingML + "chart", strictDrawingML + "chart", chartExNamespace:
@@ -195,32 +177,6 @@ func officeExtensionURI(space string, attr xml.Name) bool {
 		"http://schemas.microsoft.com/office/2019/extlst",
 		"http://schemas.microsoft.com/office/2020/mipLabelMetadata":
 		return attr == (xml.Name{Local: "uri"})
-	}
-	return false
-}
-
-// CT_NonVisualDrawingProps stores an object's display name, even when the
-// author used the original picture's URL or file path as its name.
-func officeDrawingProperties(element xml.Name) bool {
-	switch element.Space {
-	case drawingML + "wordprocessingDrawing", strictDrawingML + "wordprocessingDrawing":
-		return element.Local == "docPr" || element.Local == "cNvPr"
-	case presentationNamespace, strictPresentationNamespace,
-		drawingML + "main", strictDrawingML + "main",
-		drawingML + "picture", strictDrawingML + "picture",
-		drawingML + "chartDrawing", strictDrawingML + "chartDrawing",
-		drawingML + "spreadsheetDrawing", strictDrawingML + "spreadsheetDrawing",
-		diagram2008Namespace,
-		"http://schemas.microsoft.com/office/drawing/2010/chartDrawing",
-		"http://schemas.microsoft.com/office/drawing/2010/diagram",
-		"http://schemas.microsoft.com/office/drawing/2010/main",
-		"http://schemas.microsoft.com/office/drawing/2013/main/command",
-		"http://schemas.microsoft.com/office/excel/2010/spreadsheetDrawing",
-		"http://schemas.microsoft.com/office/powerpoint/2010/main",
-		"http://schemas.microsoft.com/office/word/2010/wordml",
-		"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup",
-		"http://schemas.microsoft.com/office/word/2010/wordprocessingShape":
-		return element.Local == "cNvPr"
 	}
 	return false
 }

@@ -1076,10 +1076,10 @@ func inspectXMLAttributes(element xml.StartElement, scope xmlScope, container *z
 				}
 			}
 		case office && threadedCommentURL(element.Name, attribute.Name):
-			// Excel stores this click target directly. An unrecognized scheme
-			// must not fall through to the generic check for compact URIs.
-			if !formatdetect.OfficeHyperlinkTarget(attribute.Value) {
-				return xmlScope{}, true, nil
+			// Excel stores this click target directly. Non-web targets need the
+			// same explicit approval as external hyperlink relationships.
+			if !formatdetect.OfficeHyperlinkTarget(value) {
+				container.links[officeLinkID{part: part}] = officeLink{external: true, review: true}
 			}
 		case nonLocatorXMLAttribute(attribute), office && officeMetadata(part, scope.sheetData, element.Name, attribute.Name):
 		default:

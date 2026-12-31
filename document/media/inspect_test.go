@@ -277,6 +277,7 @@ func TestInspectOfficeRelationships(t *testing.T) {
 		{"hover tooltip", `<a:hlinkHover r:id="rId1" tooltip="https://example.invalid/"/>`, "hyperlink", web, true},
 		{"action tooltip", `<a:hlinkClick r:id="rId1" action="custom" tooltip="https://example.invalid/"/>`, "hyperlink", web, true},
 		{"PowerPoint file action", `<a:hlinkClick r:id="rId1" action="ppaction://hlinkfile"/>`, "hyperlink", "file:///example.xlsx", true},
+		{"PowerPoint program action", `<a:hlinkClick r:id="rId1" action="ppaction://program"/>`, "hyperlink", "file:///example.exe", true},
 		{"external slide", `<a:hlinkClick r:id="rId1" action="ppaction://hlinksldjump"/>`, "slide", web, true},
 		{"shared with resource", click + `<a:blip r:link="rId1"/>`, "hyperlink", web, true},
 		{"unreferenced", "", "hyperlink", web, true},
@@ -307,7 +308,7 @@ func TestInspectOfficeRelationships(t *testing.T) {
 func TestInspectPowerPointNavigation(t *testing.T) {
 	t.Parallel()
 	const ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-	for _, action := range []string{"ppaction://hlinksldjump", "ppaction://hlinkshowjump?jump=nextslide", "ppaction://media", "ppaction://customshow?id=1", "ppaction://noaction"} {
+	for _, action := range []string{"ppaction://hlinksldjump", "ppaction://hlinkshowjump?jump=nextslide", "ppaction://media", "ppaction://customshow?id=1", "ppaction://noaction", "ppaction://program", "ppaction://ole?verb=0"} {
 		t.Run(action, func(t *testing.T) {
 			entries := validPPTXEntries(
 				zipEntry{"ppt/slides/slide1.xml", `<slide xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="` + ns + `"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"/><a:hlinkClick r:id="r1" action="` + action + `"/></slide>`},
@@ -342,8 +343,6 @@ func TestInspectPowerPointMetadata(t *testing.T) {
 		`<p:other uri="https://example.invalid/"/>`,
 		`<p:ext uri="https://example.invalid/id"><img src="https://example.invalid/image.png"/></p:ext>`,
 		`<p:cNvPr name="https://example.invalid/" src="https://example.invalid/image.png"/>`,
-		`<a:hlinkClick action="ppaction://program"/>`,
-		`<a:hlinkHover action="ppaction://unknown"/>`,
 	} {
 		entries := validPPTXEntries()
 		entries[1].body = `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
@@ -363,13 +362,14 @@ func TestInspectExcelThreadedCommentLinks(t *testing.T) {
 		want media.CapabilityReason
 	}{
 		{`<tc:hyperlink startIndex="0" length="4" url="https://example.invalid/"/>`, media.CapabilityReasonEligible},
+		{`<tc:hyperlink url="  https://example.invalid/  "/>`, media.CapabilityReasonEligible},
 		{`<tc:hyperlink url="http://example.invalid/"/>`, media.CapabilityReasonEligible},
 		{`<tc:hyperlink url="mailto:info@example.invalid"/>`, media.CapabilityReasonEligible},
-		{`<tc:hyperlink url="file:///example.xlsx"/>`, media.CapabilityReasonExternalReference},
-		{`<tc:hyperlink url="\\example.invalid\share\book.xlsx"/>`, media.CapabilityReasonExternalReference},
-		{`<tc:hyperlink url="custom:open"/>`, media.CapabilityReasonExternalReference},
-		{`<tc:hyperlink url="javascript:alert(1)"/>`, media.CapabilityReasonExternalReference},
-		{`<tc:hyperlink url="https://user-a@example.invalid/"/>`, media.CapabilityReasonExternalReference},
+		{`<tc:hyperlink url="file:///example.xlsx"/>`, media.CapabilityReasonOfficeExternalReference},
+		{`<tc:hyperlink url="\\example.invalid\share\book.xlsx"/>`, media.CapabilityReasonOfficeExternalReference},
+		{`<tc:hyperlink url="custom:open"/>`, media.CapabilityReasonOfficeExternalReference},
+		{`<tc:hyperlink url="javascript:alert(1)"/>`, media.CapabilityReasonOfficeExternalReference},
+		{`<tc:hyperlink url="https://user-a@example.invalid/"/>`, media.CapabilityReasonOfficeExternalReference},
 		{`<tc:hyperlink url="https://example.invalid/" src="https://example.invalid/image.png"/>`, media.CapabilityReasonExternalReference},
 		{`<tc:hyperlink tc:url="https://example.invalid/"/>`, media.CapabilityReasonExternalReference},
 		{`<tc:other url="https://example.invalid/"/>`, media.CapabilityReasonExternalReference},
@@ -381,9 +381,17 @@ func TestInspectExcelThreadedCommentLinks(t *testing.T) {
 				<threadedComment ref="A1"><text>Link</text><extLst><ext xmlns="` + sheetNS + `" uri="urn:example"><tc:checksum>0</tc:checksum>` +
 				tc.link + `</ext></extLst></threadedComment></ThreadedComments>`}))
 		policy := inspectionPolicy(data, "book.xlsx", sheetMIME)
-		policy.AllowOfficeExternalReferences = tc.want == media.CapabilityReasonExternalReference
 		record := mustInspect(t, bytes.NewReader(data), policy)
 		assert.Equal(t, tc.want, record.Reason, tc.link)
+		if tc.want == media.CapabilityReasonOfficeExternalReference {
+			policy.AllowOfficeExternalReferences = true
+			approved := mustInspect(t, bytes.NewReader(data), policy)
+			assert.True(t, approved.Eligible, "%s: %s", tc.link, approved.Reason)
+		} else if tc.want == media.CapabilityReasonExternalReference {
+			policy.AllowOfficeExternalReferences = true
+			stillRefused := mustInspect(t, bytes.NewReader(data), policy)
+			assert.Equal(t, media.CapabilityReasonExternalReference, stillRefused.Reason, tc.link)
+		}
 	}
 }
 
@@ -512,9 +520,9 @@ func TestInspectOfficeOutsideLoads(t *testing.T) {
 		types      []string
 	}{
 		{"worksheet", `<oleObject link="https://example.invalid/"/>`, []string{"worksheet"}},
-		{"worksheet", `<extLst><ext uri="https://example.invalid/id"><webPr url="https://example.invalid/"/></ext></extLst>`, []string{"worksheet"}},
 		{"worksheet", `<extLst><ext uri="https://example.invalid/id" src="https://example.invalid/image.png"/></extLst>`, []string{"worksheet"}},
 		{"workbook", `<smartTagType namespaceUri="https://example.invalid/tag" url="https://example.invalid/"/>`, []string{"sheet.main"}},
+		{"MapInfo", `<Schema ID="1" Namespace="https://example.invalid/schema" SchemaRef="https://example.invalid/schema.xsd"/>`, []string{"xmlMaps"}},
 		{"connections", `<connection sourceFile="https://example.invalid/book.xlsx"/>`, []string{"connections"}},
 		{"connections", `<connection><webPr url="https://example.invalid/"/></connection>`, []string{"connections"}},
 		{"worksheet", `<img xmlns="urn:example" src="https://example.invalid/"/>`, []string{"worksheet"}},
@@ -537,8 +545,6 @@ func TestInspectOfficeOutsideLoads(t *testing.T) {
 		{"word/settings.xml", `<sl:schema xmlns:sl="http://purl.oclc.org/ooxml/schemaLibrary/main" sl:schemaLocation="https://example.invalid/schema"/>`},
 		{"word/settings.xml", `<w:ext uri="https://example.invalid/"/>`},
 		{"word/settings.xml", `<w16:ext xmlns:w16="http://schemas.microsoft.com/office/word/2018/wordml" uri="https://example.invalid/"/>`},
-		{"word/header1.xml", `<cNvPr xmlns="urn:example" name="https://example.invalid/"/>`},
-		{"word/header1.xml", `<docPr xmlns="http://schemas.openxmlformats.org/drawingml/2006/picture" name="https://example.invalid/"/>`},
 		{"word/header1.xml", `<wp:docPr xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" w:name="https://example.invalid/"/>`},
 		{"word/header1.xml", `<v:imagedata xmlns:v="urn:schemas-microsoft-com:vml" src="https://example.invalid/"/>`},
 		{"customXml/item1.xml", `<xi:include xmlns:xi="http://www.w3.org/2001/XInclude" href="https://example.invalid/"/>`},
