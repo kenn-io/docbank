@@ -164,17 +164,18 @@ func (p *parser) multipart(ctx context.Context, body io.Reader, params map[strin
 		// resource IDs and damaged frames cannot replace the chosen page.
 		candidate := selectRoot && p.archive.HTML == nil && (start == "" || contentID(header.Get("Content-ID")) == start)
 		typ, options, typeErr := mime.ParseMediaType(header.Get("Content-Type"))
-		if strings.HasPrefix(typ, "multipart/") {
+		nested := strings.HasPrefix(typ, "multipart/")
+		root := candidate && (nested || typ == "text/html" || typ == "application/xhtml+xml")
+		if root && (typeErr != nil || len(header.Values("Content-Type")) != 1 ||
+			len(header.Values("Content-ID")) > 1 || len(header.Values("Content-Transfer-Encoding")) > 1) {
+			return ErrMalformed
+		}
+		if nested {
 			if typeErr != nil || !identityEncoding(header) {
 				return ErrMalformed
 			}
-			err = p.multipart(ctx, part, options, depth+1, candidate)
+			err = p.multipart(ctx, part, options, depth+1, root)
 		} else {
-			root := candidate && (typ == "text/html" || typ == "application/xhtml+xml")
-			if root && (typeErr != nil || len(header.Values("Content-Type")) != 1 ||
-				len(header.Values("Content-ID")) > 1 || len(header.Values("Content-Transfer-Encoding")) > 1) {
-				return ErrMalformed
-			}
 			err = p.leaf(part, root, typ, options["charset"])
 		}
 		if err != nil {

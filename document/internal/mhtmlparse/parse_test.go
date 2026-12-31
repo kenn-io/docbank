@@ -33,6 +33,17 @@ func TestRootSelectionAndCharset(t *testing.T) {
 	require.ErrorIs(t, err, ErrMalformed)
 }
 
+func TestMHTMLRejectsAmbiguousNestedRoot(t *testing.T) {
+	t.Parallel()
+	const headers = "Content-Type: multipart/alternative; boundary=inner\r\nContent-ID: <root>\r\nContent-Transfer-Encoding: 7bit\r\n"
+	const body = "\r\n\r\n--inner\r\nContent-Type: text/html\r\n\r\npage\r\n--inner--"
+	for _, extra := range []string{"Content-Type: text/plain", "Content-ID: <other>", "Content-Transfer-Encoding: base64"} {
+		data := archive("; start=\"<root>\"", headers+extra+body)
+		_, err := Parse(t.Context(), data, Limits{MaxParts: 2, MaxDepth: 2, MaxPartBytes: 100, MaxExpandedBytes: 200})
+		require.ErrorIs(t, err, ErrMalformed, extra)
+	}
+}
+
 func TestMHTMLRejectsInvalidParts(t *testing.T) {
 	t.Parallel()
 	const html = "Content-Type: text/html\r\n\r\npage"
