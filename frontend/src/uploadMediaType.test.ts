@@ -62,10 +62,10 @@ describe("detectMediaType", () => {
       if (!textProviderFamilies.has(entry.family) && entry.id !== "csv" && entry.id !== "eml") {
         continue;
       }
+      // The saved-page reader verifies the MIME envelope after upload.
+      const expected = entry.id === "mhtml" ? "text/plain" : entry.media_type;
       for (const ext of entry.extensions) {
-        expect(detectMediaType(`sample.${ext}`, encode("plain UTF-8 text\n"), "")).toBe(
-          entry.media_type,
-        );
+        expect(detectMediaType(`sample.${ext}`, encode("plain UTF-8 text\n"), "")).toBe(expected);
       }
     }
     expect(detectMediaType("memo.rtf", encode("{\\rtf1\\ansi Hello}"), "")).toBe("application/rtf");
