@@ -24,6 +24,7 @@ import (
 
 type retryingLocalReader struct {
 	*workerProvider
+
 	unreadable string
 	readErr    error
 	recovered  atomic.Bool
