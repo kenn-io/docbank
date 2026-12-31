@@ -40,7 +40,6 @@ func renditionMarkdownFromXHTML(ctx context.Context, source []byte, maxRunes, ma
 	maxRunes = min(maxRunes, maxEvidenceTextBytes)
 	writer, budget := boundedRenditionWriter(len(source), maxRunes)
 	source = bytes.TrimPrefix(source, []byte{0xef, 0xbb, 0xbf})
-	writer.web = web
 	decoder := newRenditionXMLDecoder(source, web)
 	var listCounts map[int64]int
 	depth, roots, skipped := 0, 0, 0
@@ -94,21 +93,20 @@ func renditionMarkdownFromXHTML(ctx context.Context, source []byte, maxRunes, ma
 				}
 				converted.Attr = append(converted.Attr, html.Attribute{Key: attr.Name.Local, Val: attr.Value})
 			}
-			if web && hiddenWebTag(converted.Data, converted.Attr) {
+			if skipped > 0 || web && hiddenWebTag(converted.Data, converted.Attr) {
 				skipped = 1
+				continue
 			}
-			if skipped == 0 {
-				if web && needsListCount(converted) {
-					if listCounts == nil {
-						listCounts, err = countXHTMLListItems(ctx, source)
-						if err != nil {
-							return "", err
-						}
-					}
-					count := listCounts[decoder.InputOffset()]
-					converted.Attr = append(converted.Attr, html.Attribute{Key: "start", Val: strconv.Itoa(count)})
-				}
+			if !web {
 				writer.startTag(converted, 0, false)
+			} else if frame := writer.startWebTag(converted); frame != nil {
+				if listCounts == nil {
+					listCounts, err = countXHTMLListItems(ctx, source)
+					if err != nil {
+						return "", err
+					}
+				}
+				frame.next = strconv.Itoa(listCounts[decoder.InputOffset()])
 			}
 		case xml.EndElement:
 			depth--

@@ -17,9 +17,9 @@ const (
 // candidate does not authorize an upload.
 type CandidateFormat = formatdetect.CandidateFormat
 
-// The Mistral probe manifest has a fixed roster. ODP and MHTML use other adapters.
+// The Mistral probe manifest has a fixed roster. ODP is a Docling opt-in.
 var candidateFormats = slices.DeleteFunc(formatdetect.CandidateFormats(), func(format CandidateFormat) bool {
-	return format.ID == "odp" || format.ID == "mhtml"
+	return format.ID == "odp"
 })
 
 // CandidateFormats returns a defensive copy in stable probe order.

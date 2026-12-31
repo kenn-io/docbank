@@ -73,21 +73,6 @@ func TestDetectFormatRecognizesBoundedDocumentFamilies(t *testing.T) {
 	}
 }
 
-func TestDetectFormatKeepsMHTMLLocal(t *testing.T) {
-	t.Parallel()
-	const mediaType = "multipart/related"
-	page := []byte("Content-Type: multipart/related; boundary=web\r\n\r\n--web\r\nContent-Type: text/html\r\n\r\n<body>page</body>\r\n--web--\r\n")
-	candidate, err := formatdetect.DetectFormatContext(t.Context(), bytes.NewReader(page), int64(len(page)), mediaType)
-	require.NoError(t, err)
-	require.Equal(t, "mhtml", candidate.ID)
-	_, err = DetectFormat(bytes.NewReader(page), int64(len(page)), mediaType)
-	require.Error(t, err)
-	word := compoundDocument(t, "WordDocument")
-	_, err = formatdetect.DetectFormatContext(t.Context(), bytes.NewReader(word), int64(len(word)), mediaType)
-	require.Error(t, err)
-	require.Equal(t, "doc", mustDetectFormat(t, bytes.NewReader(word), int64(len(word)), "application/msword").ID)
-}
-
 func TestDetectFormatExcludesImpressFromMistral(t *testing.T) {
 	const mime = "application/vnd.oasis.opendocument.presentation"
 	data := documentZIP(t, map[string]string{

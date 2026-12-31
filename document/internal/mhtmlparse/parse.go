@@ -24,40 +24,28 @@ const (
 	MediaType        = "multipart/related"
 	MaxDocumentBytes = 100 << 20
 	MaxHeaderBytes   = 64 << 10
-	MaxParts         = 1000
 	MaxDepth         = 8
-	MaxPartBytes     = 16 << 20
+	MaxPageBytes     = 16 << 20
 )
 
 var (
-	ErrNotArchive    = errors.New("not a web archive")
-	ErrParts         = errors.New("MHTML part count exceeds limit")
-	ErrDepth         = errors.New("MHTML nesting exceeds limit")
-	ErrPartBytes     = errors.New("MHTML part exceeds byte limit")
-	ErrExpandedBytes = errors.New("MHTML expansion exceeds byte limit")
-	ErrMalformed     = errors.New("invalid or unsupported MHTML")
+	ErrNotArchive = errors.New("not a web archive")
+	ErrDepth      = errors.New("MHTML nesting exceeds limit")
+	ErrPageBytes  = errors.New("saved page exceeds byte limit")
+	ErrMalformed  = errors.New("invalid or unsupported MHTML")
 )
 
 type Limits struct {
-	MaxParts, MaxDepth, MaxPartBytes, MaxExpandedBytes int64
+	MaxDepth, MaxPageBytes int64
 }
 
 // Archive retains only the selected HTML and aggregate measurements.
 type Archive struct {
-	HTML          []byte
-	XHTML         bool
-	Parts         int64
-	Depth         int64
-	LargestPart   int64
-	ExpandedBytes int64
-}
-
-// LooksLike requires a web archive envelope and a matching opening delimiter.
-// A related HTML email can have the same MIME tree. Keep addressed or
-// delivered messages on the mail path, including messages with inline images.
-func LooksLike(data []byte) bool {
-	_, _, ok := envelope(data)
-	return ok
+	HTML      []byte
+	XHTML     bool
+	Parts     int64
+	Depth     int64
+	PageBytes int64
 }
 
 func envelope(data []byte) (map[string]string, []byte, bool) {
@@ -68,32 +56,11 @@ func envelope(data []byte) (map[string]string, []byte, bool) {
 	if err != nil || len(headers.Values("Content-Type")) != 1 || len(headers.Values("Content-Transfer-Encoding")) > 1 {
 		return nil, nil, false
 	}
-	for _, key := range []string{"To", "Cc", "Bcc", "Return-Path", "Received", "Delivered-To", "Sender"} {
-		if len(headers.Values(key)) != 0 {
-			return nil, nil, false
-		}
-	}
-	// Browsers may supply a producer label such as "From: <Saved by Blink>".
-	if strings.Contains(headers.Get("From"), "@") {
-		return nil, nil, false
-	}
 	typ, params, err := mime.ParseMediaType(headers.Get("Content-Type"))
 	if err != nil || typ != MediaType || multipart.NewWriter(io.Discard).SetBoundary(params["boundary"]) != nil || !identityEncoding(headers) {
 		return nil, nil, false
 	}
-	switch strings.ToLower(params["type"]) {
-	case "", "text/html", "application/xhtml+xml", "multipart/alternative", MediaType:
-	default:
-		return nil, nil, false
-	}
-	offset := len(prefix) - source.Len() - reader.Buffered()
-	delimiter := []byte("--" + params["boundary"])
-	for line := range bytes.SplitSeq(prefix[offset:], []byte{'\n'}) {
-		if bytes.Equal(bytes.TrimRight(line, " \t\r"), delimiter) {
-			return params, data[offset:], true
-		}
-	}
-	return nil, nil, false
+	return params, data[len(prefix)-source.Len()-reader.Buffered():], true
 }
 
 type parser struct {
@@ -113,10 +80,9 @@ func Parse(ctx context.Context, data []byte, limits Limits) (Archive, error) {
 		return Archive{}, ErrMalformed
 	}
 	p := parser{limits: Limits{
-		MaxParts: min(limits.MaxParts, MaxParts), MaxDepth: min(limits.MaxDepth, MaxDepth),
-		MaxPartBytes: min(limits.MaxPartBytes, MaxPartBytes), MaxExpandedBytes: min(limits.MaxExpandedBytes, MaxDocumentBytes),
+		MaxDepth: min(limits.MaxDepth, MaxDepth), MaxPageBytes: min(limits.MaxPageBytes, MaxPageBytes),
 	}}
-	if err := p.multipart(ctx, bytes.NewReader(body), params, 1, true); err != nil {
+	if err := p.multipart(ctx, bytes.NewReader(body), params, 1); err != nil {
 		return Archive{}, err
 	}
 	if len(p.archive.HTML) == 0 {
@@ -133,14 +99,14 @@ func contentID(value string) string {
 }
 
 // Resolve start within its multipart, so a nested part cannot steal a sibling's root.
-func (p *parser) multipart(ctx context.Context, body io.Reader, params map[string]string, depth int64, selectRoot bool) error {
+func (p *parser) multipart(ctx context.Context, body io.Reader, params map[string]string, depth int64) error {
 	if depth > p.limits.MaxDepth {
 		return ErrDepth
 	}
 	p.archive.Depth = max(p.archive.Depth, depth)
 	rawStart, hasStart := params["start"]
 	start := contentID(rawStart)
-	if (depth > 1 && multipart.NewWriter(io.Discard).SetBoundary(params["boundary"]) != nil) || (selectRoot && hasStart && start == "") {
+	if (depth > 1 && multipart.NewWriter(io.Discard).SetBoundary(params["boundary"]) != nil) || (hasStart && start == "") {
 		return ErrMalformed
 	}
 	reader := multipart.NewReader(body, params["boundary"])
@@ -156,13 +122,10 @@ func (p *parser) multipart(ctx context.Context, body io.Reader, params map[strin
 			return ErrMalformed
 		}
 		p.archive.Parts++
-		if p.archive.Parts > p.limits.MaxParts {
-			return ErrParts
-		}
 		header := part.Header
 		// Only the first matching HTML page is decoded to text. Duplicate
 		// resource IDs and damaged frames cannot replace the chosen page.
-		candidate := selectRoot && p.archive.HTML == nil && (start == "" || contentID(header.Get("Content-ID")) == start)
+		candidate := p.archive.HTML == nil && (start == "" || contentID(header.Get("Content-ID")) == start)
 		typ, options, typeErr := mime.ParseMediaType(header.Get("Content-Type"))
 		nested := strings.HasPrefix(typ, "multipart/")
 		root := candidate && (nested || typ == "text/html" || typ == "application/xhtml+xml")
@@ -170,19 +133,22 @@ func (p *parser) multipart(ctx context.Context, body io.Reader, params map[strin
 			len(header.Values("Content-ID")) > 1 || len(header.Values("Content-Transfer-Encoding")) > 1) {
 			return ErrMalformed
 		}
+		if !root {
+			continue
+		}
 		if nested {
-			if typeErr != nil || !identityEncoding(header) {
+			if !identityEncoding(header) {
 				return ErrMalformed
 			}
-			err = p.multipart(ctx, part, options, depth+1, root)
+			err = p.multipart(ctx, part, options, depth+1)
 		} else {
-			err = p.leaf(part, root, typ, options["charset"])
+			err = p.leaf(part, typ, options["charset"])
 		}
 		if err != nil {
 			return err
 		}
 	}
-	if selectRoot && hasStart && p.archive.HTML == nil {
+	if hasStart && p.archive.HTML == nil {
 		return ErrMalformed
 	}
 	return nil
@@ -196,62 +162,38 @@ func identityEncoding(header textproto.MIMEHeader) bool {
 	return false
 }
 
-func (p *parser) leaf(part *multipart.Part, root bool, typ, label string) error {
-	remaining := p.limits.MaxExpandedBytes - p.archive.ExpandedBytes
-	limit := min(p.limits.MaxPartBytes, remaining)
-	raw := &io.LimitedReader{R: part, N: MaxDocumentBytes}
-	var reader io.Reader = raw
+func (p *parser) leaf(part *multipart.Part, typ, label string) error {
+	limit := p.limits.MaxPageBytes
+	var reader io.Reader = part
 	switch strings.ToLower(part.Header.Get("Content-Transfer-Encoding")) {
 	case "quoted-printable":
-		reader = quotedprintable.NewReader(raw)
+		reader = quotedprintable.NewReader(part)
 	case "base64":
-		reader = base64.NewDecoder(base64.StdEncoding, raw)
+		reader = base64.NewDecoder(base64.StdEncoding, part)
 	default:
-		if root && !identityEncoding(part.Header) {
+		if !identityEncoding(part.Header) {
 			return ErrMalformed
 		}
 	}
-	limited := io.LimitReader(reader, limit+1)
-	var size int64
-	if root {
-		data, err := io.ReadAll(limited)
+	data, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if err != nil {
+		return ErrMalformed
+	}
+	size := int64(len(data))
+	if size <= limit {
+		data, err = decodeText(data, label, limit, typ == "application/xhtml+xml")
 		if err != nil {
+			return err
+		}
+		if len(data) == 0 {
 			return ErrMalformed
 		}
-		size = int64(len(data))
-		if size <= limit {
-			data, err = decodeText(data, label, limit, typ == "application/xhtml+xml")
-			if err != nil {
-				return err
-			}
-			if len(data) == 0 {
-				return ErrMalformed
-			}
-			size = max(size, int64(len(data)))
-			p.archive.HTML, p.archive.XHTML = data, typ == "application/xhtml+xml"
-		}
-	} else {
-		n, err := io.Copy(io.Discard, limited)
-		size = n
-		if err != nil {
-			// A broken transfer encoding has no reliable decoded length.
-			// Charge the whole raw body, including decoder read-ahead.
-			consumed := MaxDocumentBytes - raw.N
-			tail, err := io.Copy(io.Discard, io.LimitReader(raw, limit+1-consumed))
-			if err != nil {
-				return ErrMalformed
-			}
-			size = consumed + tail
-		}
+		size = max(size, int64(len(data)))
 	}
-	if size > p.limits.MaxPartBytes {
-		return ErrPartBytes
+	if size > limit {
+		return ErrPageBytes
 	}
-	if size > remaining {
-		return ErrExpandedBytes
-	}
-	p.archive.LargestPart = max(p.archive.LargestPart, size)
-	p.archive.ExpandedBytes += size
+	p.archive.HTML, p.archive.XHTML, p.archive.PageBytes = data, typ == "application/xhtml+xml", size
 	return nil
 }
 

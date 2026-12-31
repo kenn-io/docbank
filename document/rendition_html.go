@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"golang.org/x/net/html"
@@ -30,7 +31,6 @@ func RenditionMarkdownFromHTML(ctx context.Context, source []byte, xhtml bool, m
 	}
 	maxRunes = min(maxRunes, maxEvidenceTextBytes)
 	writer, budget := boundedRenditionWriter(len(source), maxRunes)
-	writer.web = true
 	page, err := webHTMLForParsing(ctx, source, 1<<20)
 	if err != nil {
 		return "", err
@@ -136,10 +136,62 @@ func webAttribute(tag, key string) bool {
 	return tag == "ol" && (key == "start" || key == "reversed") || tag == "li" && key == "value" || tag == "template" && key == "shadowmode"
 }
 
-// A reversed list defaults to the number of its own items, excluding nested lists.
-func needsListCount(token html.Token) bool {
-	counter := newListCounter(token, true)
-	return counter.reversed && counter.next == ""
+// Return the list frame if a countdown needs its item count as the start.
+func (w *renditionHTMLWriter) startWebTag(token html.Token) *renditionListFrame {
+	depth := len(w.lists)
+	w.startTag(token, 0, false)
+	if token.Data != "ol" || len(w.lists) == depth {
+		return nil
+	}
+	frame := &w.lists[depth]
+	var start string
+	for _, attr := range token.Attr {
+		switch attr.Key {
+		case "reversed":
+			frame.reversed = true
+		case "start":
+			start, _ = listOrdinal(attr.Val, true)
+		}
+	}
+	if frame.reversed {
+		if start == "" {
+			return frame
+		}
+		frame.next = start
+	}
+	return nil
+}
+
+func listOrdinal(value string, reversed bool) (string, bool) {
+	digits, negative := strings.CutPrefix(strings.TrimSpace(value), "-")
+	if !negative {
+		return canonicalNonnegativeDecimal(value)
+	}
+	if !reversed || digits == "" || digits[0] < '0' || digits[0] > '9' {
+		return "", false
+	}
+	n, ok := canonicalNonnegativeDecimal(digits)
+	if !ok || n == "0" {
+		return n, ok
+	}
+	return "-" + n, true
+}
+
+func decrementListOrdinal(number string) string {
+	if number == "0" || number[0] == '-' {
+		return "-" + incrementNonnegativeDecimal(strings.TrimPrefix(number, "-"))
+	}
+	digits := []byte(number)
+	i := len(digits) - 1
+	for digits[i] == '0' {
+		digits[i] = '9'
+		i--
+	}
+	digits[i]--
+	if len(digits) > 1 && digits[0] == '0' {
+		digits = digits[1:]
+	}
+	return string(digits)
 }
 
 // isHTMLFormattingTag matches the HTML5 active formatting elements that
@@ -198,19 +250,14 @@ func (w *renditionHTMLWriter) walkWebHTML(ctx context.Context, node *html.Node) 
 				return nil
 			}
 		}
-		token := html.Token{Data: tag, Attr: node.Attr}
-		if needsListCount(token) {
+		if frame := w.startWebTag(html.Token{Data: tag, Attr: node.Attr}); frame != nil {
 			count := 0
 			for child := node.FirstChild; child != nil; child = child.NextSibling {
 				if child.Type == html.ElementNode && child.Data == "li" {
 					count++
 				}
 			}
-			token.Attr = append(token.Attr, html.Attribute{Key: "start", Val: strconv.Itoa(count)})
-		}
-		w.startTag(token, 0, false)
-		if len(w.lists)+len(w.tableLists) > maxRenditionInlineDepth {
-			return ErrRenditionXHTMLBudget
+			frame.next = strconv.Itoa(count)
 		}
 		defer w.endTag(tag)
 	case html.DocumentNode:

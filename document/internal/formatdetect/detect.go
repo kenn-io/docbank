@@ -29,8 +29,6 @@ import (
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/types"
 	"github.com/xdg-go/stringprep"
-
-	"go.kenn.io/docbank/document/internal/mhtmlparse"
 )
 
 const (
@@ -51,10 +49,6 @@ const (
 
 // DetectionImplementationID is the version label exercised by format qualification fixtures.
 const DetectionImplementationID = "docbank-document-format-detection:pdf+ooxml+epub+compound+rtf+utf8-structured-text:v1"
-
-// MHTMLDetectionImplementationID is separate because released provider
-// fingerprints include DetectionImplementationID.
-const MHTMLDetectionImplementationID = "docbank-document-format-detection:mhtml:v1"
 
 // CompoundDirectoryNames validates one legacy compound-file directory. It is
 // exported only so the Mistral compatibility suite can retain its allocation
@@ -110,8 +104,6 @@ func DetectFormatContext(ctx context.Context, reader io.ReaderAt, size int64, de
 		detected, err = detectCompoundFormat(reader, size)
 	case bytes.HasPrefix(prefix, []byte("PK\x03\x04")) || bytes.HasPrefix(prefix, []byte("PK\x05\x06")):
 		detected, err = detectZIPFormatContext(ctx, reader, size)
-	case mediaType == mhtmlparse.MediaType && mhtmlparse.LooksLike(prefix):
-		detected, _ = CandidateFormatByID("mhtml")
 	case header == 0 || (header > 0 && mediaType == mediaTypePDF):
 		if err = validatePDFStructure(reader, size, prefix, header); err == nil {
 			detected, _ = CandidateFormatByID(formatIDPDF)
@@ -2342,7 +2334,7 @@ func validXMLDocument(content []byte) bool {
 func isTextCandidate(candidate CandidateFormat) bool {
 	switch candidate.Family {
 	case "text", "structured", "source", "mail", "spreadsheet":
-		return candidate.ID != "mhtml" && candidate.ID != "msg" && candidate.ID != "xls" && candidate.ID != "xlsx" && candidate.ID != "ods" && candidate.ID != "numbers"
+		return candidate.ID != "msg" && candidate.ID != "xls" && candidate.ID != "xlsx" && candidate.ID != "ods" && candidate.ID != "numbers"
 	default:
 		return false
 	}

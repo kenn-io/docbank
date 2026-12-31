@@ -17,7 +17,6 @@ func TestRenditionXHTMLSemantics(t *testing.T) {
 		{"active", `<body><script>secret</script><svg><text>hidden</text></svg><p>visible</p></body>`, "visible"},
 		{"structure", `<body><h1>Title</h1><ul><li>one</li><li>two</li></ul><p><a href="https://example.com">link</a> <code>x</code></p></body>`, "# Title\n- one\n- two\n\n[link](<https://example.com>) `x`"},
 		{"table", `<body><table><tr><th>A</th><th>B</th></tr><tr><td>one</td><td>two</td></tr></table></body>`, "| A | B |\n| --- | --- |\n| one | two |"},
-		{"list in table", "<body><table><tr><td><ol start='7'><li>a</li><li value='12'>b</li></ol></td></tr></table></body>", "| a b |\n| --- |"},
 		{"empty", `<head><title>hidden</title></head><body/>`, ""},
 		{"unicode", "<body><p>e\u0301</p></body>", "é"},
 		{"newlines", "<body><pre>a\r\nb\rc</pre></body>", "```\na\nb\nc\n```"},

@@ -156,22 +156,11 @@ func TestMHTMLPageLists(t *testing.T) {
 		{"text/html", `<ol start="7"><li>a<li value="12">b</ol>`},
 		{"application/xhtml+xml", `<ol start="7"><li>a</li><li value="12">b</li></ol>`},
 	} {
-		for _, table := range []bool{false, true} {
-			body := tc.list
-			if table {
-				body = "<table><tr><td>" + body + "</td></tr></table>"
-			}
-			data := []byte("Content-Type: multipart/related; boundary=x\r\n\r\n--x\r\nContent-Type: " + tc.mediaType + "\r\n\r\n<html><body>" + body + "</body></html>\r\n--x--\r\n")
-			upload := pageUpload(data)
-			result, err := document.RenderRendition(t.Context(), provider, upload, mediatest.Authorization(provider.Descriptor(), upload.Metadata()))
-			require.NoError(t, err)
-			text := result.Evidence.Units[0].Text
-			if table {
-				require.Contains(t, text, "7\\. a 12\\. b")
-			} else {
-				require.Equal(t, "7. a\n12) b", text)
-			}
-		}
+		data := []byte("Content-Type: multipart/related; boundary=x\r\n\r\n--x\r\nContent-Type: " + tc.mediaType + "\r\n\r\n<html><body>" + tc.list + "</body></html>\r\n--x--\r\n")
+		upload := pageUpload(data)
+		result, err := document.RenderRendition(t.Context(), provider, upload, mediatest.Authorization(provider.Descriptor(), upload.Metadata()))
+		require.NoError(t, err)
+		require.Equal(t, "7. a\n12) b", result.Evidence.Units[0].Text)
 	}
 }
 
@@ -181,14 +170,12 @@ func TestMHTMLDescendingLists(t *testing.T) {
 	require.NoError(t, err)
 	for _, typ := range []string{"text/html", "application/xhtml+xml"} {
 		t.Run(typ, func(t *testing.T) {
-			const body = "<html><body><ol reversed='reversed' start='7'><li>a</li><li>b</li><li value='10'>c</li><li>d</li></ol>" +
-				"<table><tr><td><ol reversed='reversed'><li>e</li><li>f</li></ol></td></tr></table></body></html>"
+			const body = "<html><body><ol reversed='reversed' start='7'><li>a</li><li>b</li><li value='10'>c</li><li>d</li></ol></body></html>"
 			upload := pageUpload([]byte("Content-Type: multipart/related; boundary=x\r\n\r\n--x\r\nContent-Type: " + typ + "\r\n\r\n" + body + "\r\n--x--\r\n"))
 			result, err := document.RenderRendition(t.Context(), provider, upload, mediatest.Authorization(provider.Descriptor(), upload.Metadata()))
 			require.NoError(t, err)
 			text := result.Evidence.Units[0].Text
 			require.Contains(t, text, "7. a\n6) b\n10. c\n9) d")
-			require.Contains(t, text, "2\\. e 1\\. f")
 		})
 	}
 }

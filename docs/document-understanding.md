@@ -174,19 +174,22 @@ It skips other templates, controls, scripts, styles, frames, and elements
 marked `hidden`. It never runs code or loads resources. CSS layout and
 visibility rules do not apply.
 
-The byte limit applies separately to the input and the sum of decoded parts.
-Choose 1 byte through 100 MiB. An archive can contain up to 1,000 parts across
-eight levels, with at most 16 MiB per decoded body. Text limits count the
-lines and characters in the extracted root page. Damaged resources still
-count toward byte and part limits. A missing or undecodable root, a broken
-MIME structure or an exceeded limit prevents extraction.
+The reader keeps list numbers, including countdowns and explicit item values.
+Inside table cells, it keeps the list text without the numbers.
+
+Set the archive size limit from 1 byte through 100 MiB. The decoded page can
+be up to 16 MiB or the archive limit, whichever is lower. The reader follows
+up to eight levels of MIME nesting and skips images and other resources.
+Text limits count the lines and characters in the extracted page. A missing
+or undecodable page, a page without readable text, a broken MIME structure,
+or an exceeded limit prevents extraction.
 
 The HTML reader counts tags, attributes, and text runs, up to 1,048,576 in
 total. For each distinct inline formatting tag name used with the hidden
 attribute, add six to the cost of every item. For example, a page with
 hidden bold text can contain up to 149,796 items. This bounds the number
 of formatting elements the parser can copy across paragraph breaks.
-HTML nesting is limited to 512 levels, XHTML and list nesting to 64.
+HTML nesting is limited to 512 levels and XHTML nesting to 64.
 The XHTML reader allows up to 262,144 attributes per element.
 
 ## Extract EPUB locally

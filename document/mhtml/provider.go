@@ -8,7 +8,6 @@ import (
 	"strconv"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/document/internal/formatdetect"
 	"go.kenn.io/docbank/document/internal/mhtmlparse"
 	"go.kenn.io/docbank/document/internal/providerutil"
 	"go.kenn.io/docbank/internal/recordtime"
@@ -18,10 +17,10 @@ const (
 	AdapterContract = "docbank-mhtml-rendition/v1"
 	provider        = providerutil.Provider("mhtml")
 	// Bump for changes to admission, decoding, budgets or text normalization.
-	policyVersion = "mhtml/v1:root-html5-or-xhtml;1000-parts;depth-8;16MiB-part;expanded=input-limit;static-body;section;LF-NFC"
+	policyVersion = "mhtml/v1:root-html5-or-xhtml;depth-8;16MiB-page;static-body;section;LF-NFC"
 )
 
-// Profile limits the original upload and the sum of all decoded parts.
+// Profile limits the original upload and the decoded root page.
 type Profile struct {
 	MaxDocumentBytes int64
 }
@@ -36,7 +35,7 @@ func New(profile Profile) (*Provider, error) {
 	if profile.MaxDocumentBytes < 1 || profile.MaxDocumentBytes > mhtmlparse.MaxDocumentBytes {
 		return nil, fmt.Errorf("mhtml: max document bytes must be between 1 and %d", mhtmlparse.MaxDocumentBytes)
 	}
-	identity := policyVersion + "\x00" + formatdetect.MHTMLDetectionImplementationID + "\x00" + strconv.FormatInt(profile.MaxDocumentBytes, 10)
+	identity := policyVersion + "\x00" + strconv.FormatInt(profile.MaxDocumentBytes, 10)
 	descriptor, err := document.NewRenditionDescriptor(document.RenditionDescriptor{
 		ID: "mhtml.in-process-v1", ContractVersion: document.RenditionProviderContractVersion,
 		PolicyFingerprint: providerutil.SHA256Hex([]byte(identity)), TrustBoundary: document.RenditionTrustLocalProcess,
@@ -70,8 +69,7 @@ func (p *Provider) Render(ctx context.Context, upload document.AuthorizedUpload,
 		return document.RenditionResult{}, err
 	}
 	archive, err := mhtmlparse.Parse(ctx, data, mhtmlparse.Limits{
-		MaxParts: mhtmlparse.MaxParts, MaxDepth: mhtmlparse.MaxDepth,
-		MaxPartBytes: mhtmlparse.MaxPartBytes, MaxExpandedBytes: p.profile.MaxDocumentBytes,
+		MaxDepth: mhtmlparse.MaxDepth, MaxPageBytes: p.profile.MaxDocumentBytes,
 	})
 	if err != nil {
 		if errors.Is(err, mhtmlparse.ErrNotArchive) || errors.Is(err, mhtmlparse.ErrMalformed) || ctx.Err() != nil {

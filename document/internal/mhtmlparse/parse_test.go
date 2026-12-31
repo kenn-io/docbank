@@ -1,7 +1,6 @@
 package mhtmlparse
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -15,19 +14,22 @@ func archive(params, parts string) []byte {
 
 func TestRootSelectionAndCharset(t *testing.T) {
 	t.Parallel()
-	limits := Limits{MaxParts: 4, MaxDepth: 2, MaxPartBytes: 100, MaxExpandedBytes: 200}
+	limits := Limits{MaxDepth: 2, MaxPageBytes: 100}
 	const parts = "Content-Type: text/html\r\nContent-ID: <first>\r\nContent-Transfer-Encoding: 7bit\r\n\r\nfirst page\r\n" +
 		"--outer\r\nContent-Type: multipart/alternative; boundary=inner\r\nContent-ID: <second>\r\n\r\n" +
 		"--inner\r\nContent-Type: text/plain\r\n\r\nalternative\r\n" +
 		"--inner\r\nContent-Type: application/xhtml+xml; charset=windows-1252\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<p>caf=E9 =80</p>\r\n--inner--"
-	for _, tc := range []struct{ params, want string }{
-		{"", "first page"}, {`; start="<second>"`, "<p>café €</p>"},
+	for _, tc := range []struct {
+		params, want string
+		parts, depth int64
+	}{
+		{"", "first page", 2, 1}, {`; start="<second>"`, "<p>café €</p>", 4, 2},
 	} {
 		got, err := Parse(t.Context(), archive(tc.params, parts), limits)
 		require.NoError(t, err)
 		require.Equal(t, tc.want, string(got.HTML))
-		require.Equal(t, int64(4), got.Parts)
-		require.Equal(t, int64(2), got.Depth)
+		require.Equal(t, tc.parts, got.Parts)
+		require.Equal(t, tc.depth, got.Depth)
 	}
 	_, err := Parse(t.Context(), archive(`; start="<missing>"`, parts), limits)
 	require.ErrorIs(t, err, ErrMalformed)
@@ -39,7 +41,7 @@ func TestMHTMLRejectsAmbiguousNestedRoot(t *testing.T) {
 	const body = "\r\n\r\n--inner\r\nContent-Type: text/html\r\n\r\npage\r\n--inner--"
 	for _, extra := range []string{"Content-Type: text/plain", "Content-ID: <other>", "Content-Transfer-Encoding: base64"} {
 		data := archive("; start=\"<root>\"", headers+extra+body)
-		_, err := Parse(t.Context(), data, Limits{MaxParts: 2, MaxDepth: 2, MaxPartBytes: 100, MaxExpandedBytes: 200})
+		_, err := Parse(t.Context(), data, Limits{MaxDepth: 2, MaxPageBytes: 100})
 		require.ErrorIs(t, err, ErrMalformed, extra)
 	}
 }
@@ -56,21 +58,15 @@ func TestMHTMLRejectsInvalidParts(t *testing.T) {
 		"truncated shift jis": archive("", "Content-Type: text/html; charset=shift_jis\r\n\r\n\x82"),
 		"bad base64":          archive("", "Content-Transfer-Encoding: base64\r\n"+html+"!"),
 		"bad transfer":        archive("", "Content-Transfer-Encoding: rot13\r\n"+html),
-		"addressed mail":      append([]byte("To: reader@example.test\r\n"), archive("", html)...),
-		"mail sender":         append([]byte("From: sender@example.test\r\n"), archive("", html)...),
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := Parse(t.Context(), data, Limits{MaxParts: 5, MaxDepth: 2, MaxPartBytes: 100, MaxExpandedBytes: 200})
-			if name == "addressed mail" || name == "mail sender" {
-				require.ErrorIs(t, err, ErrNotArchive)
-			} else {
-				require.ErrorIs(t, err, ErrMalformed)
-			}
+			_, err := Parse(t.Context(), data, Limits{MaxDepth: 2, MaxPageBytes: 100})
+			require.ErrorIs(t, err, ErrMalformed)
 		})
 	}
 }
 
-func TestMHTMLIgnoresDamagedResourcesWithinBounds(t *testing.T) {
+func TestMHTMLIgnoresDamagedResources(t *testing.T) {
 	t.Parallel()
 	const root = "Content-Type: text/html\r\nContent-ID: <page>\r\n\r\nroot"
 	for name, asset := range map[string]string{
@@ -83,17 +79,10 @@ func TestMHTMLIgnoresDamagedResourcesWithinBounds(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			data := archive(`; start="<page>"`, root+"\r\n--outer\r\n"+asset)
-			limits := Limits{MaxParts: 2, MaxDepth: 1, MaxPartBytes: 5, MaxExpandedBytes: 9}
+			limits := Limits{MaxDepth: 1, MaxPageBytes: 5}
 			got, err := Parse(t.Context(), data, limits)
 			require.NoError(t, err)
 			require.Equal(t, "root", string(got.HTML))
-			require.Equal(t, int64(9), got.ExpandedBytes)
-			limits.MaxExpandedBytes--
-			_, err = Parse(t.Context(), data, limits)
-			require.ErrorIs(t, err, ErrExpandedBytes)
-			limits.MaxPartBytes--
-			_, err = Parse(t.Context(), data, limits)
-			require.ErrorIs(t, err, ErrPartBytes)
 		})
 	}
 }
@@ -101,23 +90,9 @@ func TestMHTMLIgnoresDamagedResourcesWithinBounds(t *testing.T) {
 func TestMHTMLIgnoresFrameBeforeSelectedRoot(t *testing.T) {
 	t.Parallel()
 	data := archive(`; start="<page>"`, "Content-Type: text/html; charset=utf-8\r\n\r\n\xff\r\n--outer\r\nContent-Type: text/html\r\nContent-ID: <page>\r\n\r\nroot")
-	got, err := Parse(t.Context(), data, Limits{MaxParts: 2, MaxDepth: 1, MaxPartBytes: 4, MaxExpandedBytes: 5})
+	got, err := Parse(t.Context(), data, Limits{MaxDepth: 1, MaxPageBytes: 4})
 	require.NoError(t, err)
 	require.Equal(t, "root", string(got.HTML))
-}
-
-func TestLooksLikeRequiresArchiveEnvelope(t *testing.T) {
-	t.Parallel()
-	page := archive("", "Content-Type: text/html\r\n\r\npage")
-	require.True(t, LooksLike(append([]byte("From: <Saved by Blink>\r\n"), page...)))
-	for _, data := range [][]byte{
-		[]byte("From: sender@example.test\r\nSubject: Hello\r\n\r\n" + string(page)),
-		[]byte(strings.Replace(string(page), "boundary=outer", "boundary=other", 1)),
-		[]byte(strings.Replace(string(page), "multipart/related", "multipart/mixed", 1)),
-		[]byte("Subject: " + strings.Repeat("x", MaxHeaderBytes) + "\r\n" + string(page)),
-	} {
-		require.False(t, LooksLike(data))
-	}
 }
 
 func TestMHTMLDeclaredEncoding(t *testing.T) {
@@ -128,7 +103,7 @@ func TestMHTMLDeclaredEncoding(t *testing.T) {
 		{"application/xhtml+xml", "<?xml version=\"1.0\" encoding=\"windows-1252\"?>", "Ã©"},
 	} {
 		page := archive("", "Content-Type: "+tc.typ+"\r\n\r\n"+tc.prefix+"<html>\xc3\xa9</html>")
-		got, err := Parse(t.Context(), page, Limits{MaxParts: 1, MaxDepth: 1, MaxPartBytes: 100, MaxExpandedBytes: 100})
+		got, err := Parse(t.Context(), page, Limits{MaxDepth: 1, MaxPageBytes: 100})
 		require.NoError(t, err)
 		require.Equal(t, tc.prefix+"<html>"+tc.want+"</html>", string(got.HTML))
 	}

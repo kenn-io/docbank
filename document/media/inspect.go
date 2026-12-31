@@ -413,29 +413,24 @@ const MHTMLMaxDepth = mhtmlparse.MaxDepth
 func inspectMHTML(ctx context.Context, data []byte, policy InspectionPolicy) CapabilityRecord {
 	record := CapabilityRecord{MediaFamily: "text", MediaType: mhtmlparse.MediaType, Format: "mhtml"}
 	archive, err := mhtmlparse.Parse(ctx, data, mhtmlparse.Limits{
-		MaxParts: policy.MaxEntries, MaxDepth: policy.MaxNestingDepth,
-		MaxPartBytes: policy.MaxEntryBytes, MaxExpandedBytes: policy.MaxExpandedBytes,
+		MaxDepth: policy.MaxNestingDepth, MaxPageBytes: min(policy.MaxEntryBytes, policy.MaxExpandedBytes),
 	})
 	record.Measurements = CapabilityMeasurements{
-		CompressedBytes: int64(len(data)), ExpandedBytes: archive.ExpandedBytes,
-		Entries: archive.Parts, MaxEntryBytes: archive.LargestPart, NestingDepth: archive.Depth,
+		CompressedBytes: int64(len(data)), ExpandedBytes: archive.PageBytes,
+		Entries: archive.Parts, MaxEntryBytes: archive.PageBytes, NestingDepth: archive.Depth,
 	}
 	switch {
 	case errors.Is(err, mhtmlparse.ErrNotArchive):
 		record.Reason = CapabilityReasonUnsupported
-	case errors.Is(err, mhtmlparse.ErrParts):
+	case archive.Parts > policy.MaxEntries:
 		record.Reason = CapabilityReasonEntryCount
 	case errors.Is(err, mhtmlparse.ErrDepth):
 		record.Reason = CapabilityReasonNestedContainer
-	case errors.Is(err, mhtmlparse.ErrPartBytes):
+	case errors.Is(err, mhtmlparse.ErrPageBytes):
 		record.Reason = CapabilityReasonEntryBytes
-	case errors.Is(err, mhtmlparse.ErrExpandedBytes):
-		record.Reason = CapabilityReasonExpandedBytes
 	case err != nil:
 		record.Reason = CapabilityReasonMalformed
 	default:
-		// Byte limits cover every resource. Only the normalized root page
-		// contributes to the searchable text limits.
 		text, err := document.RenditionMarkdownFromHTML(ctx, archive.HTML, archive.XHTML, int(min(policy.MaxCharacters, math.MaxInt)))
 		record.Measurements.Characters = int64(utf8.RuneCountInString(text))
 		record.Measurements.TextLines = int64(strings.Count(text, "\n"))

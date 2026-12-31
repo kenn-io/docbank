@@ -58,7 +58,8 @@ transcripts require the transcript role on an audio/video format. Qualification 
 fingerprint to match registered fixture evidence.
 
 The [local MHTML profile](../usage/configuration.md#local-mhtml-rendition)
-with a 16 MiB limit qualifies root page text. That claim applies to web
+with a 16 MiB limit qualifies root page text. Automatic detection of saved
+pages is unqualified. The text qualification applies to web
 archives even when the stored filename ends in `.doc`. It gives no text
 qualification to binary Word documents. Local detection, retention, and
 metadata have separate fixture qualifications.

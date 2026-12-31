@@ -86,7 +86,7 @@ func TestFormatCoverageComposesQualifiedOwnersWithoutInflatingClaims(t *testing.
 	qualifiedDetect := map[string]bool{
 		"csv": true, "doc": true, "docx": true, "eml": true, "epub": true,
 		"gif": true, "jpeg": true, "json": true, "jsonl": true,
-		"latex": true, "mhtml": true, "mp4": true, "odp": true, "pdf": true, "png": true, "webp": true,
+		"latex": true, "mp4": true, "odp": true, "pdf": true, "png": true, "webp": true,
 		"xml": true, "yaml": true,
 	}
 	qualifiedMetadata := map[string]bool{
