@@ -115,12 +115,10 @@ func CombineStampedSupervised(ctx context.Context, groups [][]byte, labels []Pag
 
 // InspectSupervised runs the stamper's source checks without stamping and
 // returns the page count. Callers use it before reserving Bates numbers, so a
-// source the stamper would refuse never consumes a range.
+// source the stamper would refuse never consumes a range. The caller must
+// validate that size is between 1 and MaxOutputBytes before calling.
 func InspectSupervised(ctx context.Context, source io.Reader, size int64) (int, error) {
 	if configuredWorker() == "" {
-		if size < 1 || size > MaxOutputBytes {
-			return 0, stampFailure("read worker source", fmt.Errorf("source size %d is outside 1..%d bytes", size, MaxOutputBytes))
-		}
 		data := make([]byte, size)
 		if _, err := io.ReadFull(source, data); err != nil {
 			return 0, stampFailure("read worker source", err)

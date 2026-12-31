@@ -362,6 +362,18 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 	require.ErrorContains(t, err, "flatten annotations")
 }
 
+func TestCheckBatesSourcesVerifiesSourceWhenWorkerCannotStart(t *testing.T) {
+	catalog, blobs, plan := newBatesSourceFixture(t, "scan.pdf", batesEightPagePDF(t), 8, []int{1})
+	// Fail before the worker reads any input. Closing without verifying
+	// would report an incomplete storage read instead of naming the PDF.
+	pdfstamp.ConfigureWorker(filepath.Join(t.TempDir(), "missing-worker"))
+	t.Cleanup(func() { pdfstamp.ConfigureWorker("") })
+
+	err := CheckBatesSources(t.Context(), blobs, catalog, plan)
+	require.ErrorIs(t, err, productionstore.ErrBatesSourceUnstampable)
+	require.ErrorContains(t, err, `Cannot Bates-stamp "scan.pdf"`)
+}
+
 func TestCheckBatesSourcesPreservesInspectionFailure(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

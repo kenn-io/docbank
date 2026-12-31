@@ -190,8 +190,9 @@ func inspectBatesSources(ctx context.Context, blobs *blob.Store, catalog *store.
 			results[i] = err
 			break
 		}
-		// Keep at most four checks in flight. Let oversized sources through
-		// alone so opening them reports the size error instead of waiting forever.
+		// Each reservation shares one input budget across at most four checks.
+		// Clamp oversized weights so opening the source reports the size error
+		// instead of waiting forever for more than the entire budget.
 		weight := min(max(info.Size, pdfstamp.MaxOutputBytes/4), pdfstamp.MaxOutputBytes)
 		if slots.Acquire(groupCtx, weight) != nil {
 			break
