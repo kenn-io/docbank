@@ -64,7 +64,8 @@ func renditionMarkdownFromXHTML(ctx context.Context, source []byte, maxRunes, ma
 		case xml.StartElement:
 			if depth == 0 {
 				roots++
-				if roots != 1 || token.Name.Local != "html" || (token.Name.Space != "http://www.w3.org/1999/xhtml" && !(web && token.Name.Space == "")) {
+				validNamespace := token.Name.Space == "http://www.w3.org/1999/xhtml" || web && token.Name.Space == ""
+				if roots != 1 || token.Name.Local != "html" || !validNamespace {
 					return "", errors.New("XHTML requires one XHTML html root")
 				}
 			}
