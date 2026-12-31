@@ -16,6 +16,12 @@
       "postUpdateOptions": ["gomodUpdateImportPaths", "gomodTidy"]
     },
     {
+      "description": ["Keep the SQLite backport pinned because the fork's default branch lacks it."],
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["github.com/rodboev/go-sqlite3"],
+      "enabled": false
+    },
+    {
       "description": [
         "Bates and PDF production records name these engines' versions. An update needs requalification, so keep it out of the routine Go group."
       ],
