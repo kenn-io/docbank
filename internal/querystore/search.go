@@ -199,17 +199,19 @@ func (s *Query) searchExplainedLexicalCandidates(ctx context.Context, query stri
 		}
 		args := []any{fq}
 		contentQuery := `SELECT ` + corestore.NodeCols + `,'' AS build_id,'' AS segment_id,
-			 snippet(content_fts,2,char(1),char(2),' … ',24) AS excerpt,'' AS locator_json,'' AS headings_json,'' AS provider_id
+			 snippet(content_fts,2,char(1),char(2),' … ',24) AS excerpt,'' AS locator_json,'' AS headings_json,'' AS provider_id,
+			 content_fts.rank,content_fts.rowid
 			FROM content_fts CROSS JOIN content_versions matched_cv ON matched_cv.blob_hash=content_fts.blob_hash
 			CROSS JOIN nodes n ON n.id=matched_cv.node_id AND n.current_version_id=matched_cv.version_id
 			CROSS JOIN content_versions cv ON cv.version_id=matched_cv.version_id
 			CROSS JOIN text_searchable_versions tsv ON tsv.version_id=matched_cv.version_id
 			WHERE content_fts MATCH ? AND n.trashed_at IS NULL ` + filterSQL + `
-			ORDER BY content_fts.rank,n.name,n.id,content_fts.rowid`
+			ORDER BY content_fts.rank`
 		if generationID != "" {
 			contentQuery = selectedCTE + `SELECT ` + corestore.NodeCols + `,rendition_lexical_fts.build_id,
 				 rendition_lexical_fts.segment_id,snippet(rendition_lexical_fts,2,char(1),char(2),' … ',24),
-				 ru.locator_json,ru.heading_path_json,coalesce(json_extract(rb.provider_receipt_json,'$.provider_id'),'')
+				 ru.locator_json,ru.heading_path_json,coalesce(json_extract(rb.provider_receipt_json,'$.provider_id'),''),
+				 rendition_lexical_fts.rank
 				FROM rendition_lexical_fts ` + selectedJoin + `
 				CROSS JOIN rendition_lexical_generation_builds gb
 				 ON gb.build_id=rendition_lexical_fts.build_id
@@ -225,8 +227,7 @@ func (s *Query) searchExplainedLexicalCandidates(ctx context.Context, query stri
 				JOIN nodes n ON n.id=cv.node_id AND n.current_version_id=cv.version_id
 				WHERE rendition_lexical_fts MATCH ? AND gb.generation_id=?
 				 AND n.trashed_at IS NULL ` + renditionFilterSQL + `
-				ORDER BY rendition_lexical_fts.rank,n.name,n.id,
-				 rendition_lexical_fts.build_id,rendition_lexical_fts.segment_id`
+				ORDER BY rendition_lexical_fts.rank`
 			args = slices.Concat(selectedArgs, []any{fq, generationID})
 		}
 		args = append(args, filterArgs...)
@@ -247,42 +248,47 @@ func (s *Query) searchExplainedLexicalCandidates(ctx context.Context, query stri
 			buildID string
 		}
 		seenContent := make(map[candidateKey]struct{}, remaining+1)
-		for rows.Next() {
-			var candidate ExplainedLexicalCandidate
-			var indexRowID int64
-			var extra []any
-			if s.PostgresSchema != "" {
-				extra = []any{&indexRowID}
+		accept := func(candidate *ExplainedLexicalCandidate) bool {
+			if _, duplicate := nameSeen[candidate.Node.ID]; duplicate && !contentFirst {
+				return false
 			}
-			node, err := ScanExplainedLexicalRow(rows, &candidate, extra...)
-			if err != nil {
-				return err
-			}
-			candidate.Node, candidate.Match = node, SearchMatchContent
-			if _, duplicate := nameSeen[node.ID]; duplicate && !contentFirst {
-				continue
-			}
-			key := candidateKey{nodeID: node.ID}
+			key := candidateKey{nodeID: candidate.Node.ID}
 			if len(opts.SelectedBuilds) != 0 {
 				key.buildID = candidate.BuildID
 			}
 			if _, duplicate := seenContent[key]; duplicate {
-				continue
+				return false
 			}
 			seenContent[key] = struct{}{}
+			candidate.Match = SearchMatchContent
 			if generationID == "" {
 				candidate.EvidenceKind = "content_blob"
-				candidate.BlobHash = node.BlobHash
+				candidate.BlobHash = candidate.Node.BlobHash
 			} else {
 				candidate.EvidenceKind = "rendition_segment"
 			}
-			content = append(content, candidate)
-			if s.PostgresSchema != "" {
+			content = append(content, *candidate)
+			return true
+		}
+		if s.PostgresSchema != "" {
+			for rows.Next() {
+				var candidate ExplainedLexicalCandidate
+				var indexRowID int64
+				node, err := ScanExplainedLexicalRow(rows, &candidate, &indexRowID)
+				if err != nil {
+					return err
+				}
+				candidate.Node = node
+				if !accept(&candidate) {
+					continue
+				}
 				indexRowIDs = append(indexRowIDs, indexRowID)
+				if len(content) == remaining+1 {
+					break
+				}
 			}
-			if len(content) == remaining+1 {
-				break
-			}
+		} else if err := scanSQLiteLexicalRows(rows, generationID == "", remaining, accept); err != nil {
+			return err
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err
@@ -331,6 +337,72 @@ func (s *Query) searchExplainedLexicalCandidates(ctx context.Context, query stri
 	result := explainedNameCandidates(nameHits)
 	result = append(result, content...)
 	return result, truncated, nil
+}
+
+// FTS5 supplies rank order only when rank is the sole ORDER BY term. Resolve
+// each complete tie before deduplication, even when it straddles the page.
+func scanSQLiteLexicalRows(rows *sql.Rows, legacy bool, remaining int, accept func(*ExplainedLexicalCandidate) bool) error {
+	type hit struct {
+		ExplainedLexicalCandidate
+
+		legacyRowID int64
+	}
+	var group []*hit
+	var groupRank float64
+	flush := func() bool {
+		slices.SortFunc(group, func(a, b *hit) int {
+			return cmp.Or(
+				cmp.Compare(a.Node.Name, b.Node.Name),
+				cmp.Compare(a.Node.ID, b.Node.ID),
+				cmp.Compare(a.BuildID, b.BuildID),
+				cmp.Compare(a.SegmentID, b.SegmentID),
+				cmp.Compare(a.legacyRowID, b.legacyRowID),
+			)
+		})
+		for _, h := range group {
+			if !accept(&h.ExplainedLexicalCandidate) {
+				continue
+			}
+			remaining--
+			if remaining < 0 {
+				return true
+			}
+		}
+		clear(group)
+		group = group[:0]
+		return false
+	}
+	for rows.Next() {
+		var h hit
+		var rank float64
+		extra := []any{&rank}
+		if legacy {
+			extra = append(extra, &h.legacyRowID)
+		}
+		node, err := ScanExplainedLexicalRow(rows, &h.ExplainedLexicalCandidate, extra...)
+		if err != nil {
+			return err
+		}
+		h.Node = node
+		if len(group) > 0 && rank != groupRank && flush() {
+			return nil
+		}
+		// Once the page is full (possibly from filenames alone), any
+		// distinct match proves truncation without sorting another tie.
+		if remaining == 0 {
+			if accept(&h.ExplainedLexicalCandidate) {
+				return nil
+			}
+			continue
+		}
+		groupRank = rank
+		group = append(group, &h)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	flush()
+	return nil
 }
 
 func appendNameTail(content []ExplainedLexicalCandidate, nameHits []SearchHit, limit int) ([]ExplainedLexicalCandidate, bool) {

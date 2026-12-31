@@ -101,16 +101,10 @@ func BenchmarkNameSearch(b *testing.B) {
 	}
 }
 
-// BenchmarkFencedLexicalSearch measures explained published-rendition lexical
-// search with an explicit ContentVersionIDs fence as the fence grows up to
-// MaxSearchSourceFenceIDs.
-func BenchmarkFencedLexicalSearch(b *testing.B) {
+func benchmarkLexicalDocuments(b *testing.B, docs int, body func(int) string) (*store.Store, []string) {
+	b.Helper()
 	ctx := b.Context()
-	const docs = 5000
-	s, err := store.Open(ctx, filepath.Join(b.TempDir(), "docbank.db"))
-	require.NoError(b, err)
-	b.Cleanup(func() { require.NoError(b, s.Close()) })
-
+	s := storetest.New(b)
 	versionIDs := make([]string, docs)
 	require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		for i := range docs {
@@ -120,10 +114,7 @@ func BenchmarkFencedLexicalSearch(b *testing.B) {
 				return err
 			}
 			versionIDs[i] = node.CurrentVersionID
-			text := fmt.Sprintf("common invoice summary document %05d", i)
-			if i == 0 {
-				text += " rareneedle"
-			}
+			text := body(i)
 			if err := querystore.InsertExtractedTextMetadata(ctx, tx, querystore.MetadataExtractedText{
 				BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
 				Status: processingstore.ExtractionOK, Attempts: 1, Text: &text, ExtractedAt: "2026-01-01T00:00:00.000000000Z",
@@ -133,8 +124,41 @@ func BenchmarkFencedLexicalSearch(b *testing.B) {
 		}
 		return nil
 	}))
-	_, err = s.MigrateLegacyPlainText(ctx)
+	_, err := s.MigrateLegacyPlainText(ctx)
 	require.NoError(b, err)
+	return s, versionIDs
+}
+
+// Every document matches. Vary the length so the first page cuts through a rank tie.
+func BenchmarkExplainedLexicalSearch(b *testing.B) {
+	for _, docs := range []int{2000, 10000} {
+		b.Run(fmt.Sprintf("matches=%d", docs), func(b *testing.B) {
+			s, _ := benchmarkLexicalDocuments(b, docs, func(i int) string {
+				return fmt.Sprintf("invoice %05d", i) + strings.Repeat(" item", i%128)
+			})
+			b.ReportAllocs()
+			for b.Loop() {
+				hits, truncated, err := s.SearchExplainedLexicalCandidates(b.Context(), "invoice", 50, querystore.SearchOptions{}, false)
+				if err != nil || len(hits) != 50 || !truncated {
+					b.Fatalf("hits=%d truncated=%t err=%v", len(hits), truncated, err)
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkFencedLexicalSearch measures explained published-rendition lexical
+// search with an explicit ContentVersionIDs fence as the fence grows up to
+// MaxSearchSourceFenceIDs.
+func BenchmarkFencedLexicalSearch(b *testing.B) {
+	ctx := b.Context()
+	s, versionIDs := benchmarkLexicalDocuments(b, 5000, func(i int) string {
+		text := fmt.Sprintf("common invoice summary document %05d", i)
+		if i == 0 {
+			text += " rareneedle"
+		}
+		return text
+	})
 
 	sparseFence := make([]string, processingstore.MaxSearchSourceFenceIDs)
 	sparseFence[0] = versionIDs[0]
