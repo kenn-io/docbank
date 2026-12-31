@@ -10,6 +10,12 @@ By default, Docbank stores its vault in `~/.docbank/` and runs with default
 settings. To pick another directory, set `DOCBANK_HOME`. To change how the
 daemon runs, add a `config.toml` file inside the vault directory.
 
+On Unix, `config.toml` must be a regular file owned by the user running
+Docbank. Docbank refuses to start if the file is a symbolic link or if the
+group or other users can write to it. At startup, Docbank keeps only the
+owner's existing read and write permissions. If you mount the file read-only,
+set its mode to `0400` or `0600` before mounting it.
+
 In `config.toml`, you can configure the listening address, authentication, idle
 timeout, backup repository, watched inboxes, the optional daemon MCP HTTP
 listener and credential binding, and secondary-store connections. If your vault
@@ -1138,9 +1144,11 @@ PDF results can preserve exact page evidence, including blank pages. Each page
 unit holds that page's text items and tables, and each table becomes a Markdown
 table on the one page named by its provenance. Pages with mapped tables follow
 Docling's reading order through the body and then the furniture, while other
-pages keep text array order. Docbank escapes cell text so every character is
-kept, except that line breaks and repeated spaces in a cell collapse to one
-space. Text inside a picture, such as a letterhead or a scanned page, and
+pages keep text array order. Docbank escapes text so every character is kept.
+In table cells, line breaks and repeated spaces collapse to one space. A list
+item keeps its number, a checkbox reads `[x]` or `[ ]`, and a code block keeps
+its lines. A paragraph that crosses a page break is split between its pages; a
+word at the break stays on the first page. Text inside a picture, such as a letterhead or a scanned page, and
 captions are ordinary text items, so they stay on their pages too. Docbank never
 assigns content to a guessed page. The page evidence is partial, with a field
 omission for each unmapped kind, when:
@@ -1149,6 +1157,9 @@ omission for each unmapped kind, when:
   result, has a missing or ragged grid, or has a cell that holds other items;
 - a table or picture carries a Docling description or classification;
 - the result contains key-value, form, or field items.
+
+If a text's pages can't be told apart, Docbank keeps Docling's Markdown without
+page numbers instead.
 
 A described or classified table keeps its cells on the page when its grid and
 provenance can be mapped. Its description or classification stays an omission.
@@ -1574,6 +1585,10 @@ requires audio-only AAC or ALAC, as described in the
 processes supplied SubRip captions for WAV, MP3, M4A, and MP4 originals as
 timed evidence. Both names are reserved for these built-in profiles, and
 configuring a profile with either name prevents startup.
+
+Both keep transcript text as written, including words such as `<inaudible>`.
+Captions lose only the SubRip formatting tags `<i>`, `<b>`, `<u>`, and `<font>`.
+The retained caption artifact keeps them.
 
 The daemon reads the credential from the named environment binding when
 the adapter sends a provider request. A missing secret fails that processing

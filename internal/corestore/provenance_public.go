@@ -17,6 +17,7 @@ type ProvenanceFact struct {
 	IngestID          string
 	IngestStartedAt   string
 	SourceKind        string
+	NativeURL         bool // Determined before removing the caller-supplied kind prefix.
 	SourceDescription string
 	OriginalPath      string
 	OriginalMTime     *string
@@ -97,6 +98,7 @@ func (s *Core) NodeProvenance(
 		); err != nil {
 			return NodeProvenancePage{}, fmt.Errorf("scanning provenance for node %d: %w", nodeID, err)
 		}
+		fact.NativeURL = fact.SourceKind == "url"
 		fact.SourceKind = publicProvenanceSourceKind(fact.SourceKind)
 		fact.OriginalMTime = StringPtr(originalMTime)
 		fact.Supersedes = StringPtr(supersedes)

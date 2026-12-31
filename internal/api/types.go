@@ -1607,8 +1607,9 @@ func fromStoreSourceMetadata(view peoplestore.SourceMetadataView, redactSensitiv
 }
 
 func fromStoreProvenanceFact(fact corestore.ProvenanceFact) ProvenanceFact {
+	fact, fetch := ingest.PublicProvenance(fact)
 	return ProvenanceFact{
-		URLFetch: ingest.ParseURLFetch(fact.SourceKind, fact.SourceDescription),
+		URLFetch: fetch,
 		Identity: fact.Identity, NodeID: fact.NodeID, IngestID: fact.IngestID,
 		IngestStartedAt: fact.IngestStartedAt, SourceKind: fact.SourceKind,
 		SourceDescription: fact.SourceDescription, OriginalPath: fact.OriginalPath,

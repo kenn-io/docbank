@@ -809,9 +809,10 @@ func domainErrorMessage(code string) string {
 	case "kata_evidence_unsupported":
 		return "This issue has an unsupported evidence format; inspect it before writing."
 	case "kata_timeout":
-		return "The Kata operation timed out; inspect the issue before deliberately retrying the same request."
+		return "The Kata operation timed out. After a write, inspect the issue before deliberately retrying the same request."
 	case "kata_request_failed":
-		return "The Kata operation failed; inspect the issue before deliberately retrying the same request."
+		return "The Kata operation failed; check that Kata is running and reachable. " +
+			"After a write, inspect the issue before deliberately retrying the same request."
 	case "kata_outcome_unknown":
 		return "The Kata write may have succeeded without a usable reply. Do not retry automatically; inspect the issue and deliberately retry the same create key or exact append selection."
 	case "card_limit":

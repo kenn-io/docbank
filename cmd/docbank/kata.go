@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/document"
@@ -39,7 +40,7 @@ func newKataCommand() *cobra.Command {
 			if asJSON {
 				return writeCLIJSON(cmd.OutOrStdout(), result)
 			}
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", result.QualifiedRef, result.Title); err != nil {
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", displayName(result.QualifiedRef), displayName(result.Title)); err != nil {
 				return fmt.Errorf("writing Kata issue: %w", err)
 			}
 			return nil
@@ -126,7 +127,7 @@ func readKataCitation(path string) (document.TextCitation, error) {
 func init() { rootCmd.AddCommand(newKataCommand()) }
 
 func writeKataContext(out io.Writer, result kataevidence.Context) error {
-	if _, err := fmt.Fprintf(out, "%s %s\n", result.Issue.QualifiedRef, result.Issue.Title); err != nil {
+	if _, err := fmt.Fprintf(out, "%s %s\n", displayName(result.Issue.QualifiedRef), displayName(result.Issue.Title)); err != nil {
 		return fmt.Errorf("writing Kata context: %w", err)
 	}
 	for _, passage := range result.Passages {
@@ -137,7 +138,7 @@ func writeKataContext(out io.Writer, result kataevidence.Context) error {
 		p := passage.Evidence.Reference.Docbank
 		var err error
 		if p != nil {
-			_, err = fmt.Fprintf(out, "%s id:%d [%d,%d) version %s\n", state, p.NodeID, p.StartRune, p.EndRune, p.ContentVersionID)
+			_, err = fmt.Fprintf(out, "%s id:%d [%d,%d) version %s\n", state, p.NodeID, p.StartRune, p.EndRune, displayName(p.ContentVersionID))
 		} else if c := passage.Evidence.Reference.Rendition; c != nil {
 			_, err = fmt.Fprintf(out, "%s id:%d [%d,%d) version %s\n", state, c.NodeID, c.Start, c.End, c.ContentVersionID)
 		} else {
@@ -147,7 +148,7 @@ func writeKataContext(out io.Writer, result kataevidence.Context) error {
 			return fmt.Errorf("writing Kata passage: %w", err)
 		}
 		if passage.SavedQuote != "" {
-			if _, err := fmt.Fprintln(out, passage.SavedQuote); err != nil {
+			if _, err := fmt.Fprintln(out, displayQuote(passage.SavedQuote)); err != nil {
 				return fmt.Errorf("writing Kata quote: %w", err)
 			}
 		}
@@ -158,4 +159,13 @@ func writeKataContext(out io.Writer, result kataevidence.Context) error {
 		}
 	}
 	return nil
+}
+
+// displayQuote keeps a quote's line breaks and escapes other control characters.
+func displayQuote(quote string) string {
+	lines := strings.Split(strings.ReplaceAll(quote, "\r\n", "\n"), "\n")
+	for i, line := range lines {
+		lines[i] = displayName(line)
+	}
+	return strings.Join(lines, "\n")
 }

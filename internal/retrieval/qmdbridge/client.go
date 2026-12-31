@@ -102,7 +102,7 @@ type wireResult struct {
 	Snippet string  `json:"snippet"`
 }
 
-func (client *Client) Search(ctx context.Context, request Request) (Report, error) {
+func (client *Client) Search(ctx context.Context, request Request) (result Report, searchErr error) {
 	if client == nil || ctx == nil {
 		return Report{}, errors.New("qmd bridge client and context are required")
 	}
@@ -146,6 +146,12 @@ func (client *Client) Search(ctx context.Context, request Request) (Report, erro
 		return Report{}, errors.New("qmd bridge authorization returned no egress lease")
 	}
 	defer lease.Close()
+	requestCtx = lease.ProviderContext(requestCtx)
+	defer func() {
+		if errors.Is(context.Cause(requestCtx), processingstore.ErrProcessingConsentRevoked) {
+			result, searchErr = Report{}, processingstore.ErrProcessingConsentRevoked
+		}
+	}()
 	if err := requestCtx.Err(); err != nil {
 		return Report{}, err
 	}

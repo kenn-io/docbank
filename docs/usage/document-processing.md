@@ -1446,8 +1446,14 @@ you can pass the listed `--attachment` to select it. Passing `--version` pins
 the current version, which must remain current and live. By default, the command
 returns at most 8,000 characters. Use `--max-chars` for 1 to 16,000 characters,
 and pass `--json` to get the text, full rendition identity, offsets, and EOF
-flag. The returned text is stored Markdown, including its metadata envelope and
-escaped punctuation; it is not rendered or unescaped.
+flag. The returned text is stored Markdown, including its metadata envelope; it
+is not rendered or unescaped. Plain text, such as a PDF page, a transcript, or a
+`.txt` file, sits in a code block and reads as written. Other text has a
+backslash before its punctuation.
+
+Text saved by an earlier version stays as it was, and Docbank does not convert
+those documents again. Bracketed words or line breaks that it lost stay missing
+there.
 
 Human output prints a continuation command that you can run to keep reading the
 same attachment:

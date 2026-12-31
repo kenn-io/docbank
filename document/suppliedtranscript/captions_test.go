@@ -45,6 +45,19 @@ func TestCaptionProviderRendersTimedSuppliedEvidence(t *testing.T) {
 	assert.Equal(t, []string{upload.Metadata().InputBinding}, source.bindings)
 }
 
+func TestCaptionProviderDropsOnlyFormattingTags(t *testing.T) {
+	provider, upload, authorization := newCaptionFixture(t, mediatest.WAV(), "audio/wav")
+	const cue = "<i><font color=\"red\">Sam</font></i>: <inaudible> if a<b and c>d"
+	provider.source = &captionStub{caption: Caption{Provider: "loom", SRT: []byte("1\n00:00:00,000 --> 00:00:00,005\n" + cue + "\n")}}
+
+	result, err := provider.Render(t.Context(), upload, authorization)
+	require.NoError(t, err)
+	assert.Equal(t, "Sam: <inaudible> if a<b and c>d", result.Evidence.Units[0].Text)
+	artifact, err := mediatranscript.Unmarshal(result.Artifacts[0].Payload)
+	require.NoError(t, err)
+	assert.Equal(t, cue, artifact.Segments[0].Text)
+}
+
 func TestCaptionProviderClipsCueEndToRecording(t *testing.T) {
 	provider, upload, authorization := newCaptionFixture(t, mediatest.WAV(), "audio/wav")
 	srt := []byte("1\n00:00:00,005 --> 00:00:00,210\nbeta\n")

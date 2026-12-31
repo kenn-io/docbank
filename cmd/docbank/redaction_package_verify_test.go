@@ -117,8 +117,8 @@ func TestRedactionPackageVerifyOffline(t *testing.T) {
 	plainOut, err := runVerify(validZIP)
 	require.NoError(t, err)
 	require.Contains(t, plainOut, "Package structure, hashes, load files, and mapping match receipt.json.")
-	require.Contains(t, plainOut, "1. VERIFY000020 (1 page, VOL001/PDF/000001.pdf)")
-	require.Contains(t, plainOut, "2. VERIFY000010 (1 page, VOL001/PDF/000002.pdf)")
+	require.Contains(t, plainOut, `1. "VERIFY000020" (1 page, VOL001/PDF/000001.pdf)`)
+	require.Contains(t, plainOut, `2. "VERIFY000010" (1 page, VOL001/PDF/000002.pdf)`)
 
 	// 2. Full offline PDF mask, text, and Bates label verification with --selection.
 	fullJSON, err := runVerify(validZIP, "--selection", selectionPath, "--json")

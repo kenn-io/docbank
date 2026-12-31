@@ -10,15 +10,12 @@ import (
 )
 
 // rerankingAuthorizer keeps reranking consent separate from embedding consent.
-// A semantic search already owns the shared egress fence, so its reranking
-// check reads the second grant without taking the same fence again.
 type rerankingAuthorizer struct {
 	catalog               *store.Store
 	principal             string
 	scope                 string
 	profileFingerprint    string
 	disclosureFingerprint string
-	queryFenceHeld        bool
 }
 
 func (authorizer *rerankingAuthorizer) AuthorizeReranking(
@@ -35,19 +32,9 @@ func (authorizer *rerankingAuthorizer) AuthorizeReranking(
 		DisclosureFingerprint: authorizer.disclosureFingerprint,
 		InputClasses:          []string{string(operation.InputClass)},
 	}
-	if authorizer.queryFenceHeld {
-		if _, err := authorizer.catalog.AuthorizeProviderOperation(ctx, request); err != nil {
-			return nil, err
-		}
-		return noOpProviderEgressLease{}, nil
-	}
 	_, fence, err := authorizer.catalog.BeginProviderEgress(ctx, request)
 	if err != nil {
 		return nil, err
 	}
 	return fence, nil
 }
-
-type noOpProviderEgressLease struct{}
-
-func (noOpProviderEgressLease) Close() {}

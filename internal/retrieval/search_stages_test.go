@@ -211,8 +211,8 @@ func TestSearcherRerankingReordersOnlyAuthorizedCandidates(t *testing.T) {
 				assert.InDelta(t, wantScores[index], item.Score, 1e-9)
 			}
 			assert.Equal(t, []RerankingCandidate{
-				{Document: DocumentIdentity{VaultID: "vault", NodeID: 1, ContentVersionID: "version-1"}, Excerpt: "one", Evidence: []EvidenceReference{{Kind: "node_name", VaultID: "vault", NodeID: 1, ContentVersionID: "version-1"}}},
-				{Document: DocumentIdentity{VaultID: "vault", NodeID: 2, ContentVersionID: "version-2"}, Excerpt: "two", Evidence: []EvidenceReference{{Kind: "node_name", VaultID: "vault", NodeID: 2, ContentVersionID: "version-2"}}},
+				{Document: DocumentIdentity{VaultID: "vault", NodeID: 1, ContentVersionID: "version-1"}, Excerpt: "one", Evidence: []EvidenceReference{{Kind: "rendition_segment", VaultID: "vault", NodeID: 1, ContentVersionID: "version-1"}}},
+				{Document: DocumentIdentity{VaultID: "vault", NodeID: 2, ContentVersionID: "version-2"}, Excerpt: "two", Evidence: []EvidenceReference{{Kind: "rendition_segment", VaultID: "vault", NodeID: 2, ContentVersionID: "version-2"}}},
 			}[:maxCandidates], reranker.candidates)
 		})
 	}
@@ -343,7 +343,7 @@ func TestSearcherRerankingUsesConfiguredExcerptBoundAndSkipsEmptyResults(t *test
 		})
 		backend.hits = []querystore.ExplainedLexicalCandidate{{
 			Node: corestore.Node{ID: 1, CurrentVersionID: "version-1"}, Path: "/one",
-			EvidenceKind: "node_name", Excerpt: "abcdefghi",
+			EvidenceKind: "rendition_segment", Excerpt: "abcdefghi",
 		}}
 
 		report := mustSearch(t, searcher, Query{Text: "query", Mode: ModeLexical, Limit: 1})
@@ -409,13 +409,34 @@ func TestSearcherRerankingRejectsEmptyExcerptAfterUTF8Bound(t *testing.T) {
 	})
 	backend.hits = []querystore.ExplainedLexicalCandidate{{
 		Node: corestore.Node{ID: 1, CurrentVersionID: "version-1"}, Path: "/one",
-		EvidenceKind: "node_name", Excerpt: "报告"}}
+		EvidenceKind: "rendition_segment", Excerpt: "报告"}}
 
 	report := mustSearch(t, searcher, Query{Text: "query", Mode: ModeLexical, Limit: 1})
 	assert.Zero(t, reranker.calls)
 	assert.Equal(t, []Degradation{DegradationRerankingDegraded}, report.Degradations)
 	assert.Equal(t, []ProviderReceipt{{Stage: ProviderStageReranking,
 		Outcome: ProviderOutcomeMalformed, CandidateCount: 1}}, report.Receipts)
+}
+
+func TestRerankingKeepsFilenameOnlyHitsLocal(t *testing.T) {
+	t.Parallel()
+	reranker := &stageReranker{}
+	searcher, backend := stageSearcher(t, func(config *SearcherConfig) {
+		config.Reranking = RerankingConfig{Enabled: true,
+			Profile: RerankingProfile{ID: "reranking", MaxCandidates: 2}, Provider: reranker,
+			Authorizer: &stageAuthorizer{}, Deadline: time.Second, FailurePolicy: ProviderFailureFailClosed}
+	})
+	backend.hits = []querystore.ExplainedLexicalCandidate{
+		{Node: corestore.Node{ID: 1, CurrentVersionID: "version-1", Name: "private.pdf"}, Path: "/private.pdf", EvidenceKind: "node_name", Excerpt: "private.pdf"},
+		{Node: corestore.Node{ID: 2, CurrentVersionID: "version-2"}, Path: "/two", EvidenceKind: "rendition_segment", Excerpt: "matching text"},
+	}
+	report := mustSearch(t, searcher, Query{Text: "query", Mode: ModeLexical, Limit: 2})
+	require.Len(t, reranker.candidates, 1)
+	require.Equal(t, "matching text", reranker.candidates[0].Excerpt)
+	require.Len(t, report.Results, 2)
+	require.Equal(t, "private.pdf", report.Results[0].Excerpt)
+	require.Nil(t, report.Results[0].RerankRelevance)
+	require.NotNil(t, report.Results[1].RerankRelevance)
 }
 
 func TestSearcherRerankingPayloadKeepsPublicExcerpt(t *testing.T) {
@@ -444,8 +465,12 @@ func TestSearcherRerankingPayloadKeepsPublicExcerpt(t *testing.T) {
 				Authorizer: &stageAuthorizer{}, Deadline: time.Second, FailurePolicy: ProviderFailureDegrade}
 			ranked := mustSearch(t, searcher, Query{Text: "query", Mode: test.mode, Limit: 1,
 				ProcessingProfileFingerprint: "profile", BindingID: "required", Authorization: retrievalAuthorization(descriptor)})
-			require.Len(t, reranker.candidates, 1)
-			assert.Equal(t, test.want, reranker.candidates[0].Excerpt)
+			if test.want == "semantic.pdf" {
+				assert.Empty(t, reranker.candidates)
+			} else {
+				require.Len(t, reranker.candidates, 1)
+				assert.Equal(t, test.want, reranker.candidates[0].Excerpt)
+			}
 			require.Len(t, ranked.Results, 1)
 			assert.Equal(t, test.want, ranked.Results[0].Excerpt)
 		})
@@ -632,7 +657,7 @@ func TestSearcherBoundsRerankingToTheRequestedCandidateLimit(t *testing.T) {
 	report := mustSearch(t, searcher, Query{Text: "original", Mode: ModeLexical, Limit: 1})
 	require.Len(t, report.Results, 1)
 	assert.Equal(t, []RerankingCandidate{{Document: DocumentIdentity{VaultID: "vault", NodeID: 1, ContentVersionID: "version-1"},
-		Excerpt: "one", Evidence: []EvidenceReference{{Kind: "node_name", VaultID: "vault", NodeID: 1, ContentVersionID: "version-1"}}}}, reranker.candidates)
+		Excerpt: "one", Evidence: []EvidenceReference{{Kind: "rendition_segment", VaultID: "vault", NodeID: 1, ContentVersionID: "version-1"}}}}, reranker.candidates)
 }
 
 func TestSearcherBoundsSemanticCandidatesToTheRequestedLimit(t *testing.T) {
@@ -693,8 +718,8 @@ func (backend *stageBackend) SearchExplainedLexicalCandidates(_ context.Context,
 	hits := backend.hits
 	if hits == nil {
 		hits = []querystore.ExplainedLexicalCandidate{
-			{Node: corestore.Node{ID: 1, CurrentVersionID: "version-1", Name: "one"}, Path: "/one", EvidenceKind: "node_name", Excerpt: "one"},
-			{Node: corestore.Node{ID: 2, CurrentVersionID: "version-2", Name: "two"}, Path: "/two", EvidenceKind: "node_name", Excerpt: "two"},
+			{Node: corestore.Node{ID: 1, CurrentVersionID: "version-1", Name: "one"}, Path: "/one", EvidenceKind: "rendition_segment", Excerpt: "one"},
+			{Node: corestore.Node{ID: 2, CurrentVersionID: "version-2", Name: "two"}, Path: "/two", EvidenceKind: "rendition_segment", Excerpt: "two"},
 		}
 	}
 	return hits, false, nil
@@ -787,4 +812,5 @@ func (backend *stageBackend) NormalizeSearchOptions(_ context.Context, options q
 	return options, nil
 }
 
-func (authorizer *stageAuthorizer) Close() {}
+func (*stageAuthorizer) ProviderContext(ctx context.Context) context.Context { return ctx }
+func (authorizer *stageAuthorizer) Close()                                   {}

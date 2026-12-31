@@ -211,7 +211,19 @@ func (r *PDFTextRunner) Initialize(ctx context.Context) error {
 			if err != nil || earlier.Decided && !earlier.Allowed {
 				return err
 			}
-			return r.Service.grantProfileConsent(ctx, p, earlier.ExpiresAt)
+			return r.Service.gate.MutateContext(ctx, func() error {
+				grants := r.Service.profileConsentGrants(p, nil)
+				if earlier.Decided {
+					// Recheck the source grant and its expiry in the transaction
+					// that copies it to the upgraded profile.
+					request.ProfileFingerprint = earlier.ActiveProfileFingerprint
+					request.PriorAuthorization = earlier.ActiveGrant
+					_, err := r.Service.catalog.GrantInheritedConsentSet(ctx, []processingstore.ProviderOperationAuthorizationRequest{request}, grants)
+					return err
+				}
+				_, err := r.Service.catalog.GrantConsentSetIfUndecided(ctx, grants)
+				return err
+			})
 		}
 	}
 	return nil

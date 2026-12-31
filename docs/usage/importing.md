@@ -196,16 +196,18 @@ empty or damaged, download the file with another tool, then add the local copy.
 
 Docbank chooses the filename from a valid `Content-Disposition` filename first,
 then the final URL's decoded last path component, then the requested URL's, or
-`download`. Query strings stay out of filenames. If you repeat the exact
-requested URL with equal current bytes in the same destination, Docbank skips
-the import and preserves the original provenance and revision, even if you
-renamed the document or the response filename changed. Different URLs,
-including query variants and mirrors, keep distinct documents and origins,
-while changed bytes receive an ordinary collision suffix.
+`download`. Docbank rejects URLs with embedded usernames or passwords,
+including redirects. It sends query parameters to the download server and
+omits them and fragments from both saved URLs.
 
-Provenance records the requested URL and final URL exactly as supplied, the
-completed fetch time in UTC, and the observed ETag and Last-Modified headers
-when supplied. CLI and API JSON expose these values as `url_fetch`, with
+When the requested URL and current bytes match in the same destination,
+Docbank skips the import and preserves the original provenance and revision,
+even after a rename. It ignores queries and fragments when comparing URLs,
+including those saved by older versions. Retrying does not remove those
+details from existing records. Changed bytes receive an ordinary collision suffix.
+
+Provenance records the saved requested and final URLs, the completed fetch
+time in UTC, and the observed ETag and Last-Modified headers when supplied. CLI and API JSON expose these values as `url_fetch`, with
 evidence version 1 and headers encoded as base64 to preserve their bytes. CLI
 and web views display readable header text with reversible byte escapes for
 invalid UTF-8. Fetch time stays separate from import time, and `Last-Modified`

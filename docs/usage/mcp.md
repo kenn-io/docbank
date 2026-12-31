@@ -8,7 +8,7 @@ description: Connect a local MCP client to Docbank's read-mostly document tools 
 
 Docbank provides a read-mostly Model Context Protocol (MCP) server for local
 agents, built on the official Go SDK at
-`github.com/modelcontextprotocol/go-sdk` v1.8.0. It supports MCP `2026-07-28`
+`github.com/modelcontextprotocol/go-sdk` v1.9.1. It supports MCP `2026-07-28`
 (`server/discover`) as well as the `initialize` handshake for `2025-11-25`,
 `2025-06-18`, `2025-03-26`, and `2024-11-05` clients (such as
 `@modelcontextprotocol/sdk` 1.x).
@@ -316,8 +316,8 @@ rejects unknown fields. Every successful tool result includes both structured
 content and its JSON text representation, with the complete result, including
 resource links, capped at 1 MiB.
 
-Tests cap the default catalog at 177,083 bytes and the catalog with all write
-flags enabled at 275,274 bytes.
+Tests cap the default catalog at 177,385 bytes and the catalog with all write
+flags enabled at 275,576 bytes.
 They measure compact JSON of the complete client-decoded `tools/list` result
 with HTML escaping disabled to match the SDK, including output schemas,
 metadata, and cache fields; a larger catalog requires a reviewed budget edit.

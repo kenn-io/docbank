@@ -564,7 +564,7 @@ func validateDocumentSearchReport(request api.DocumentSearchRequest, report api.
 		case "skipped":
 			if report.Reranking.Cause != "" || report.Reranking.ProfileID != "" ||
 				report.Reranking.CandidateCount != 0 ||
-				len(report.Results) != 0 || slices.Contains(report.Degradations, "reranking_degraded") {
+				slices.Contains(report.Degradations, "reranking_degraded") {
 				return errors.New("skipped reranking receipt is malformed")
 			}
 		case "degraded":
@@ -614,6 +614,7 @@ func validateDocumentSearchReport(request api.DocumentSearchRequest, report api.
 	seenSemanticRanks := make(map[int]struct{}, len(report.Results))
 	// A scoped request names no vault, so every result must share the first result's vault.
 	vaultUID := request.Fence.VaultUID
+	hasNameMatch := false
 	for index, result := range report.Results {
 		if request.Scope != nil && index == 0 {
 			vaultUID = result.VaultUID
@@ -657,6 +658,7 @@ func validateDocumentSearchReport(request api.DocumentSearchRequest, report api.
 		}
 		seenEvidence := make(map[string]struct{}, len(result.Evidence))
 		for evidenceIndex, evidence := range result.Evidence {
+			hasNameMatch = hasNameMatch || evidence.Kind == "node_name"
 			encoded, err := json.Marshal(evidence)
 			if err != nil {
 				return err
@@ -669,6 +671,10 @@ func validateDocumentSearchReport(request api.DocumentSearchRequest, report api.
 				return fmt.Errorf("result %d evidence %d: %w", index, evidenceIndex, err)
 			}
 		}
+	}
+	// Validity ordering and truncation can move local matches out of the returned page.
+	if report.Reranking != nil && report.Reranking.Outcome == "skipped" && !report.Truncated && len(report.Results) > 0 && !hasNameMatch {
+		return errors.New("skipped reranking receipt has only eligible candidates")
 	}
 	return nil
 }

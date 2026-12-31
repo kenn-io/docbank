@@ -342,7 +342,7 @@ func TestHealthAndPing(t *testing.T) {
 func TestDaemonOwnershipChallengeDoesNotRequireOrRevealCredentials(t *testing.T) {
 	t.Parallel()
 	const token = "per-run-shutdown-secret"
-	ts, _ := newTestServer(t, func(d *api.Deps) { d.ShutdownToken = token })
+	ts, live := newTestServer(t, func(d *api.Deps) { d.ShutdownToken = token })
 	nonce := bytes.Repeat([]byte{0x42}, config.DaemonAuthNonceBytes)
 	path := config.DaemonChallengePath + "?nonce=" + hex.EncodeToString(nonce)
 
@@ -358,6 +358,34 @@ func TestDaemonOwnershipChallengeDoesNotRequireOrRevealCredentials(t *testing.T)
 	resp, _ = get(t, ts, config.DaemonChallengePath+"?nonce=short",
 		map[string]string{"X-Api-Key": ""})
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+
+	web := serveLoopback(t.Context(), live.Server.LocalWebHandler(), http.MethodGet, path, nil, nil)
+	assert.Equal(t, http.StatusNotFound, web.Code)
+	assert.NotContains(t, web.Body.String(), result.Proof)
+	require.NoError(t, live.Server.Shutdown(t.Context()))
+	resp, body = get(t, ts, path, map[string]string{"X-Api-Key": ""})
+	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	assert.NotContains(t, body, result.Proof)
+}
+
+func TestDaemonOwnershipChallengeStopsBeforeShutdown(t *testing.T) {
+	t.Parallel()
+	stopping := make(chan struct{})
+	ts, _ := newTestServer(t, func(d *api.Deps) {
+		d.ShutdownToken = "per-run-shutdown-secret"
+		d.Stopping = stopping
+	})
+	nonce := bytes.Repeat([]byte{0x42}, config.DaemonAuthNonceBytes)
+	path := config.DaemonChallengePath + "?nonce=" + hex.EncodeToString(nonce)
+	noKey := map[string]string{"X-Api-Key": ""}
+	resp, body := get(t, ts, path, noKey)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	require.Contains(t, body, `"proof"`)
+
+	close(stopping)
+	resp, body = get(t, ts, path, noKey)
+	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	assert.NotContains(t, body, `"proof"`)
 }
 
 func TestAPIKeyChallengeProvesTheKeyWithoutRevealingIt(t *testing.T) {

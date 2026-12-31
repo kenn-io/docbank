@@ -2054,6 +2054,51 @@ func checkPhotoImportCaptureTime(t *testing.T, open func(*testing.T) *store.Stor
 	requireCaptured(s, "scan.jpg", july4)
 }
 
+func TestPhotoImportDescription(t *testing.T) {
+	t.Parallel()
+	s := checkPhotoImportDescription(t, storetest.New)
+	// Word search in Photos needs SQLite.
+	require.Len(t, storetest.BrowsePhotoPage(t, s, `{"text":"steps"}`).Items, 1)
+}
+
+func checkPhotoImportDescription(t *testing.T, open func(*testing.T) *store.Store) *store.Store {
+	t.Helper()
+	s := open(t)
+	run := storetest.MustIngestRun(t, s, "photo-import", "takeout")
+	ingest := func(name, role, mediaType, description string) photostore.PhotoFile {
+		t.Helper()
+		member := storetest.PhotoImportTestMember("/a/"+name, role, storetest.BrowseHash(name), mediaType)
+		member.Description = description
+		result := storetest.MustIngestGroup(t, s, run, storetest.PhotoImportTestGroup(member))
+		return storetest.FileByRole(storetest.MustAsset(t, s, result.Asset.ID).Files, role)
+	}
+	image := func(description string) photostore.PhotoFile {
+		t.Helper()
+		return ingest("beach.jpg", photostore.PhotoRoleImage, "image/jpeg", description)
+	}
+	caption := func(file photostore.PhotoFile, text string) {
+		t.Helper()
+		_, err := storetest.EditPhotoAuthored(t.Context(), s, []photostore.PhotoAuthoredTarget{{
+			FileID: file.ID, Revision: file.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: &text},
+		}})
+		require.NoError(t, err)
+	}
+
+	// Importing again fills a photo that was imported without its description.
+	require.Empty(t, image("").Caption)
+	require.Equal(t, "Harbor at dusk", image("Harbor at dusk").Caption)
+
+	// A caption that someone wrote or cleared stays.
+	caption(image(""), "Mine")
+	require.Equal(t, "Mine", image("Harbor at dusk").Caption)
+	caption(image(""), "")
+	require.Empty(t, image("Harbor at dusk").Caption)
+
+	require.Equal(t, "First steps", ingest("clip.mp4", photostore.PhotoRoleVideo, "video/mp4", "First steps").Caption)
+	storetest.CheckRetentionMetadata(t, s)
+	return s
+}
+
 func TestPhotoImportCaptureTimeLocalDay(t *testing.T) { //nolint:paralleltest // sets time.Local
 	original := time.Local
 	t.Cleanup(func() { time.Local = original })

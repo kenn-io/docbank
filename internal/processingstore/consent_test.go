@@ -20,10 +20,11 @@ func TestGrantInheritedConsentSet(t *testing.T) {
 	for _, tc := range []struct {
 		name                          string
 		revoke, grant, expired, renew bool
-		split, want                   bool
+		split, mismatch, want         bool
 	}{
 		{name: "undecided", want: true},
 		{name: "earliest expiry", grant: true, split: true, want: true},
+		{name: "selected grant has different inputs", grant: true, mismatch: true},
 		{name: "expired", grant: true, expired: true},
 		{name: "revoked", grant: true, revoke: true},
 		{name: "renewed", grant: true, revoke: true, renew: true, want: true},
@@ -55,6 +56,12 @@ func TestGrantInheritedConsentSet(t *testing.T) {
 			if tc.grant {
 				_, err := s.GrantConsentSet(t.Context(), grants)
 				require.NoError(t, err)
+			}
+			if tc.mismatch {
+				selected, err := s.AuthorizeProviderOperation(t.Context(), source)
+				require.NoError(t, err)
+				sources[0].PriorAuthorization = &selected
+				sources[0].InputClasses = []string{"query_text"}
 			}
 			revoke := func() {
 				storetest.RevokeConsentFor(t, s, source)

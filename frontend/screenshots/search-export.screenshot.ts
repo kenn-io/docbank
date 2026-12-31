@@ -3,7 +3,6 @@ import { execFile } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
@@ -38,16 +37,11 @@ test("reports selected versions and preserves historical downloads", async ({ pa
     const other = path.join(scratch, "other-review.txt");
     await writeFile(other, "Synthetic alpha review outside the selected scope.\n", { mode: 0o600 });
     await run("add", other, "--dest", "/");
-    let searchable = false;
-    for (let attempt = 0; attempt < 80; attempt += 1) {
-      const search = JSON.parse(await run("search", "alpha", "--json"));
-      if (search.hits?.length === 2) {
-        searchable = true;
-        break;
-      }
-      await delay(250);
-    }
-    expect(searchable).toBe(true);
+    await expect
+      .poll(async () => JSON.parse(await run("search", "alpha", "--json")).hits?.length, {
+        timeout: 60_000,
+      })
+      .toBe(2);
     const url = await run("web", "--no-browser");
     // Give imported collections readable synthetic labels instead of exposing
     // host-specific temporary source paths in the report picker.

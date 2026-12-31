@@ -334,6 +334,56 @@ func TestEmbeddedProcessingRejectsForeignFenceAndClosedVault(t *testing.T) {
 	require.ErrorIs(t, err, docbank.ErrClosed)
 }
 
+func TestEmbeddedProcessingRetryAfterWithdrawal(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		renderer, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
+		require.NoError(t, err)
+		provider := &waitingRenditionProvider{RenditionProvider: renderer, started: make(chan struct{}), release: make(chan struct{})}
+		vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(), Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
+			"text": {Profile: embeddedProcessingProfile(t, provider.Descriptor()), RenditionProvider: provider},
+		}}})
+		receipt, err := vault.Put(ctx, "/retry.txt", strings.NewReader("synthetic retry"), docbank.PutOptions{MediaType: "text/plain"})
+		require.NoError(t, err)
+		request := docbank.StartProcessingRequest{PlanRequest: docbank.ProcessingPlanRequest{Selector: docbank.ProcessingSelector{Profile: "text", NodeID: receipt.Node.ID, ContentVersionID: receipt.Version.ID}}, Consent: true}
+		plan, err := vault.PlanProcessing(ctx, request.PlanRequest)
+		require.NoError(t, err)
+		request.PlanFingerprint = plan.Fingerprint
+		done := make(chan error, 1)
+		go func() { _, startErr := vault.StartProcessing(ctx, request); done <- startErr }()
+		select {
+		case <-provider.started:
+		case err := <-done:
+			t.Fatalf("provider did not start: %v", err)
+		}
+		_, err = vault.RevokeProcessingPlanConsent(ctx)
+		require.NoError(t, err)
+		require.ErrorIs(t, <-done, docbank.ErrProcessingConsentRequired)
+		close(provider.release)
+		plan, err = vault.PlanProcessing(ctx, request.PlanRequest)
+		require.NoError(t, err)
+		request.PlanFingerprint = plan.Fingerprint
+		retry := request
+		retry.Consent = false
+		require.NoError(t, json.Unmarshal([]byte(`{"retry_unknown_outcome":true}`), &retry))
+		_, err = vault.StartProcessing(ctx, retry)
+		require.ErrorIs(t, err, docbank.ErrProcessingConsentRequired)
+		require.EqualValues(t, 1, provider.calls.Load())
+
+		_, err = vault.StartProcessing(ctx, request)
+		require.ErrorIs(t, err, docbank.ErrRenditionFailed)
+		require.EqualValues(t, 1, provider.calls.Load())
+		plan, err = vault.PlanProcessing(ctx, request.PlanRequest)
+		require.NoError(t, err)
+		retry.PlanFingerprint = plan.Fingerprint
+		job, err := vault.StartProcessing(ctx, retry)
+		require.NoError(t, err)
+		require.NotEmpty(t, job.AttachmentID)
+		require.EqualValues(t, 2, provider.calls.Load())
+	})
+}
+
 func TestEmbeddedProcessingWaitsForSharedRenditionAndHonorsCancellation(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

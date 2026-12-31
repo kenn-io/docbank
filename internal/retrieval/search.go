@@ -122,7 +122,14 @@ func (searcher *Searcher) SearchEmpty(ctx context.Context, mode Mode, bindingReq
 	return report, err
 }
 
-func (searcher *Searcher) Search(ctx context.Context, query Query) (Report, error) {
+func (searcher *Searcher) Search(ctx context.Context, query Query) (result Report, searchErr error) {
+	// Encoders and catalog reads may only report context.Canceled. Preserve
+	// the specific reason when the query's consent was withdrawn.
+	defer func() {
+		if errors.Is(context.Cause(ctx), processingstore.ErrProcessingConsentRevoked) {
+			result, searchErr = Report{}, processingstore.ErrProcessingConsentRevoked
+		}
+	}()
 	query, err := normalizeQuery(query)
 	if err != nil {
 		return Report{}, err
@@ -701,9 +708,12 @@ func laneReport(requested, actual Mode, coverage Coverage,
 	for index, candidate := range candidates {
 		contribution := 1 / float64(ReciprocalRankK+candidate.Rank)
 		result := Result{Document: candidate.Document, Rank: index + 1, Score: contribution,
-			Path: candidate.Path, Excerpt: candidate.Excerpt, Evidence: candidate.Evidence, rerankExcerpt: candidate.Excerpt,
+			Path: candidate.Path, Excerpt: candidate.Excerpt, Evidence: candidate.Evidence,
 			Explanation: []Contribution{{Lane: candidate.Lane, Rank: candidate.Rank,
 				Contribution: contribution}}}
+		if !candidate.nameMatch() {
+			result.rerankExcerpt = candidate.Excerpt
+		}
 		if candidate.Lane == LaneLexical {
 			result.LexicalRank = candidate.Rank
 		} else {

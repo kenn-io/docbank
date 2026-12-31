@@ -118,6 +118,13 @@ func checkTermReportScopeAndEarliestAddition(t *testing.T, open func(*testing.T)
 	require.Len(t, frame.Members[0].CollectionWitnesses, 1)
 	require.Equal(t, first.ID(), frame.Members[0].CollectionWitnesses[0].CollectionID)
 	require.Len(t, frame.Members[0].CollectionWitnesses[0].MembershipSHA256, 64)
+	download, err := s.BeginIngest(ctx, "url", "Synthetic URL")
+	require.NoError(t, err)
+	storetest.AddCollectionMembership(t, s, download, frame.Members[0].Identity.NodeID, "https://user:password@example.com/filing?signature=private#fragment", nil)
+	request.CollectionIDs = []string{download.ID()}
+	frame, err = s.MaterializeTermReportFrame(ctx, request, report.CoverageSelection{Configuration: "unconfigured"}, budget, budget)
+	require.NoError(t, err)
+	require.Equal(t, "https://example.com/filing", frame.Members[0].CollectionWitnesses[0].OriginalPath)
 	request.CollectionIDs = []string{"unknown"}
 	_, err = s.MaterializeTermReportFrame(ctx, request, report.CoverageSelection{Configuration: "unconfigured"}, budget, budget)
 	require.Error(t, err)

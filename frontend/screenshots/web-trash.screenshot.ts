@@ -104,18 +104,17 @@ test.describe("Docbank web screenshots", () => {
     if (typeof operation.id !== "string" || operation.id === "") {
       throw new Error("storage placement start omitted its operation ID");
     }
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      const current = JSON.parse(await runDocbank(["jobs", "show", operation.id, "--json"])) as {
-        state?: unknown;
-        error?: unknown;
-      };
-      if (current.state === "completed") return;
-      if (current.state === "failed" || current.state === "cancelled") {
-        throw new Error(`storage placement ${current.state}: ${String(current.error ?? "")}`);
-      }
-      await new Promise((resolve) => setTimeout(resolve, 50));
+    const id = operation.id;
+    let current: { state?: unknown; error?: unknown } = {};
+    await expect
+      .poll(async () => {
+        current = JSON.parse(await runDocbank(["jobs", "show", id, "--json"])) as typeof current;
+        return ["completed", "failed", "cancelled"].includes(String(current.state));
+      })
+      .toBe(true);
+    if (current.state !== "completed") {
+      throw new Error(`storage placement ${String(current.state)}: ${String(current.error ?? "")}`);
     }
-    throw new Error("storage placement did not complete");
   }
 
   test.beforeAll(async () => {
@@ -355,20 +354,14 @@ trust_boundary = "local_process"
     });
     await runDocbank(["put", revisedReport, "/Reports/quarterly-tax-report.txt"]);
     // Wait for the replacement version as well as the two unchanged text files.
-    let extractionReady = false;
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      const report = JSON.parse(
-        await runDocbank(["search", "Synthetic", "--mode", "lexical", "--json"]),
-      ) as { hits?: unknown[] };
-      if (report.hits?.length === 3) {
-        extractionReady = true;
-        break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    if (!extractionReady) {
-      throw new Error("synthetic text extraction did not complete");
-    }
+    await expect
+      .poll(async () => {
+        const report = JSON.parse(
+          await runDocbank(["search", "Synthetic", "--mode", "lexical", "--json"]),
+        ) as { hits?: unknown[] };
+        return report.hits?.length;
+      })
+      .toBe(3);
     webURL = await runDocbank(["web", "--no-browser"]);
     const browserURL = new URL(webURL);
     const port = Number(browserURL.port);

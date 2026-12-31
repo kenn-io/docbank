@@ -2,7 +2,7 @@ import { fixedTempDir, expect, test } from "./fixed-inputs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { photoFixture, repository } from "./photo-fixture.js";
+import { photoFixture, repository, waitForImages } from "./photo-fixture.js";
 
 const output = process.env.DOCBANK_ALBUMS_SCREENSHOT_DIR;
 test.skip(!output, "DOCBANK_ALBUMS_SCREENSHOT_DIR enables synthetic album proof");
@@ -23,7 +23,9 @@ test("organizes a 10,000-photo query through the dock, B and sidebar drag", asyn
     const webURL = new URL(await run("web", "--no-browser"));
     webURL.pathname = "/photos";
     await page.goto(webURL.href);
-    await expect(page.getByText("10,000 photos", { exact: true })).toBeVisible();
+    await expect(
+      page.locator(".photo-count-value").getByText("10,000 photos", { exact: true }),
+    ).toBeVisible();
     await expect(page.locator(".photo-cell img").first()).toBeVisible();
     await page.locator(".photo-image").nth(0).click();
     await page
@@ -51,7 +53,7 @@ test("organizes a 10,000-photo query through the dock, B and sidebar drag", asyn
         (theme) => document.documentElement.classList.toggle("dark", theme === "dark"),
         theme,
       );
-      await page.waitForLoadState("networkidle");
+      await waitForImages(page);
       await page.screenshot({
         path: path.join(output!, `web-albums-refresh-range-${theme}.png`),
         animations: "disabled",
@@ -68,7 +70,9 @@ test("organizes a 10,000-photo query through the dock, B and sidebar drag", asyn
     expect(adds).toHaveLength(1);
     expect(adds[0]).toHaveProperty("query");
     expect(adds[0]).not.toHaveProperty("asset_ids");
-    await expect(page.getByText("10,000 photos", { exact: true })).toBeVisible();
+    await expect(
+      page.locator(".photo-count-value").getByText("10,000 photos", { exact: true }),
+    ).toBeVisible();
     await page.getByRole("button", { name: "Clear selection", exact: true }).click();
     await page.locator(".photo-image").first().click();
     await page.getByRole("heading", { name: "Library", exact: true }).click();
@@ -90,7 +94,9 @@ test("organizes a 10,000-photo query through the dock, B and sidebar drag", asyn
     albumID = (await card.getAttribute("href"))!.split("/").at(-1)!;
     await card.click();
     await expect(page.getByRole("main", { name: "Photo album" })).toBeVisible();
-    await expect(page.getByText("10,000 photos", { exact: true })).toBeVisible();
+    await expect(
+      page.locator(".photo-count-value").getByText("10,000 photos", { exact: true }),
+    ).toBeVisible();
     await page.getByRole("combobox", { name: /Sort photos/ }).click();
     await page.getByRole("option", { name: "Imported", exact: true }).click();
     await expect(page.locator(".photo-cell img").first()).toBeVisible();
@@ -126,7 +132,7 @@ test("organizes a 10,000-photo query through the dock, B and sidebar drag", asyn
         localStorage.setItem("docbank-theme", "dark");
         document.documentElement.classList.add("dark");
       });
-      await page.waitForLoadState("networkidle");
+      await waitForImages(page);
       await page.screenshot({
         path: path.join(output!, `web-albums-detail-${width}-dark.png`),
         animations: "disabled",
@@ -142,7 +148,7 @@ test("organizes a 10,000-photo query through the dock, B and sidebar drag", asyn
       await page.getByRole("button", { name: "Clear selection", exact: true }).click();
       await page.getByRole("main").getByRole("button", { name: "Albums", exact: true }).click();
       await expect(page.locator(".album-cover img").first()).toBeVisible();
-      await page.waitForLoadState("networkidle");
+      await waitForImages(page);
       await page.screenshot({
         path: path.join(output!, `web-albums-index-${width}-dark.png`),
         animations: "disabled",
@@ -169,7 +175,7 @@ test("organizes a 10,000-photo query through the dock, B and sidebar drag", asyn
         (theme) => document.documentElement.classList.toggle("dark", theme === "dark"),
         theme,
       );
-      await page.waitForLoadState("networkidle");
+      await waitForImages(page);
       await page.screenshot({
         path: path.join(output!, `web-albums-uuid-name-${theme}.png`),
         animations: "disabled",

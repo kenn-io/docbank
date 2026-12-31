@@ -71,14 +71,14 @@ func exportRecipientPackage(ctx context.Context, lease *daemonLease, raw []byte,
 	if input.SelectionPath == "" || len(input.SelectionPath) > maxPathBytes || !filepath.IsAbs(input.SelectionPath) || filepath.Clean(input.SelectionPath) != input.SelectionPath {
 		return output, invalidToolArgumentsError()
 	}
-	if err := validateExportDestination(input.DestinationPath, false); err != nil {
+	if err := validateExportDestination(input.DestinationPath, ".zip", false); err != nil {
 		return output, recipientPackageLocalError(ctx, err)
 	}
 	if input.CoverSheetPath != "" {
 		if len(input.CoverSheetPath) > maxPathBytes || !filepath.IsAbs(input.CoverSheetPath) || filepath.Clean(input.CoverSheetPath) != input.CoverSheetPath {
 			return output, invalidToolArgumentsError()
 		}
-		if err := validateExportDestination(input.CoverSheetPath, false); err != nil {
+		if err := validateExportPath("cover_sheet_path", input.CoverSheetPath, ".md", false); err != nil {
 			return output, recipientPackageLocalError(ctx, err)
 		}
 		if filepublish.SameDestination(input.CoverSheetPath, input.DestinationPath) {

@@ -34,6 +34,7 @@ func TestAddURLImportsEvidence(t *testing.T) {
 	t.Cleanup(func() { _, _ = daemonconn.Stop(context.Background(), home) })
 	content := "synthetic filing\n"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "synthetic-token", r.URL.Query().Get("signature"))
 		// Stop the daemon the CLI started before downloading, so the upload must start a new one.
 		stopped, err := daemonconn.Stop(r.Context(), home)
 		assert.NoError(t, err)
@@ -41,7 +42,7 @@ func TestAddURLImportsEvidence(t *testing.T) {
 		_, _ = io.WriteString(w, content)
 	}))
 	defer server.Close()
-	requested := server.URL + "/filing.txt"
+	requested := server.URL + "/filing.txt?signature=synthetic-token"
 	command := exec.CommandContext(t.Context(), binary, "document", "add", requested, "--allow-http", "--dest", "/cases/filings", "--json")
 	out, err := command.CombinedOutput()
 	require.NoError(t, err, string(out))
@@ -57,6 +58,8 @@ func TestAddURLImportsEvidence(t *testing.T) {
 	require.Len(t, page.Items, 1)
 	assert.Equal(t, ingestID, page.Items[0].IngestID)
 	require.NotNil(t, page.Items[0].URLFetch)
+	assert.Equal(t, server.URL+"/filing.txt", page.Items[0].OriginalPath)
+	assert.NotContains(t, string(evidence), "synthetic-token")
 }
 
 func checkURLSpoolCleanup(t *testing.T) {
@@ -80,7 +83,7 @@ func TestFetchURLBoundsSchemesNamesAndCleanup(t *testing.T) {
 		chunked                                               bool
 	}{
 		{name: "boundary", target: "/files/report%20one.txt?q=1", bytes: 4, cap: 4, want: "report one.txt"},
-		{name: "redirect evidence", target: "/download?id=7", finalTarget: "/files/filing.txt", bytes: 4, cap: 4, want: "filing.txt", etag: "W/\"edition-\xff\"", lastModified: "Wed, 21 Oct 2015 07:28:00 GMT"},
+		{name: "redirect evidence", target: "/download?id=7", finalTarget: "/files/filing.txt?signature=private", bytes: 4, cap: 4, want: "filing.txt", etag: "W/\"edition-\xff\"", lastModified: "Wed, 21 Oct 2015 07:28:00 GMT"},
 		{name: "disposition", disposition: `attachment; filename="server.txt"`, target: "/", bytes: 4, cap: 4, want: "server.txt"},
 		{name: "newline path", target: "/report%0Aone.txt", bytes: 4, cap: 4, want: "download"},
 		{name: "backslash path", target: "/report%5Cone.txt", bytes: 4, cap: 4, want: "download"},
@@ -127,7 +130,7 @@ func TestFetchURLBoundsSchemesNamesAndCleanup(t *testing.T) {
 				require.NoError(t, err)
 				assert.EqualValues(t, tc.bytes, download.size)
 				assert.Equal(t, tc.want, download.name)
-				assert.Equal(t, server.URL+tc.target, download.fetch.RequestedURL)
+				assert.Equal(t, server.URL+strings.Split(tc.target, "?")[0], download.fetch.RequestedURL)
 				final := tc.target
 				if tc.finalTarget != "" {
 					final = tc.finalTarget
@@ -135,7 +138,7 @@ func TestFetchURLBoundsSchemesNamesAndCleanup(t *testing.T) {
 					assert.Equal(t, []byte(tc.lastModified), download.fetch.LastModified)
 					assert.NotEmpty(t, download.fetch.FetchedAt)
 				}
-				assert.Equal(t, server.URL+final, download.fetch.FinalURL)
+				assert.Equal(t, server.URL+strings.Split(final, "?")[0], download.fetch.FinalURL)
 				require.NoError(t, download.file.Close())
 				require.NoError(t, os.Remove(download.file.Name()))
 			}
@@ -143,6 +146,13 @@ func TestFetchURLBoundsSchemesNamesAndCleanup(t *testing.T) {
 	}
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") }))
 	defer plain.Close()
+	credentialURL := strings.Replace(plain.URL, "://", "://user:password@", 1)
+	download, err := fetchURL(t.Context(), *plain.Client(), credentialURL, true, 4)
+	if download != nil {
+		_ = download.file.Close()
+		_ = os.Remove(download.file.Name())
+	}
+	require.ErrorContains(t, err, "credentials")
 	redirect := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, plain.URL, http.StatusFound) }))
 	defer redirect.Close()
 	for _, raw := range []string{plain.URL, redirect.URL} {

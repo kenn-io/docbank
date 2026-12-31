@@ -98,3 +98,15 @@ func TestLocalPhotoSearchStartsSetup(t *testing.T) {
 	require.Equal(t, "models_downloading", result.FallbackReason)
 	require.Equal(t, 1, starts)
 }
+
+func TestSearchPhotosWithdrawalDuringQuery(t *testing.T) {
+	t.Parallel()
+	x := newPhotoSearchFixture(t)
+	t.Cleanup(x.service.Stop)
+	x.fake.runtime.block = true
+	x.fake.runtime.onBlock = func() { mustServiceRevoke(t, x.service) }
+	result, err := x.service.SearchPhotos(t.Context(), photostore.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "sunset", Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
+	require.NoError(t, err)
+	require.Equal(t, "consent_required", result.FallbackReason)
+	require.Equal(t, "lexical", result.ActualMode)
+}
