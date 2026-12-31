@@ -85,8 +85,10 @@ const plaintextProvider = "plaintext.in-process-v1";
 const punctuationEscape = /\\([!-/:-@[-`{-~])/;
 // One forward pass: a section fenced as F\nText\nF, F longer than any
 // backtick run in Text, yields Text unread; labels outside unescape punctuation.
-const literalBlock = /^(`{3,})\n([\s\S]*?)\n\1$/;
-const literalBlocks = new RegExp(`${literalBlock.source}|${punctuationEscape.source}`, "gm");
+const literalBlocks = new RegExp(
+  `${/^(`{3,})\n([\s\S]*?)\n\1$/.source}|${punctuationEscape.source}`,
+  "gm",
+);
 // Other providers' text: code blocks and spans stay as written, the rest unescapes.
 // An unclosed backtick run is consumed whole, so no span opens inside it.
 const codeOrEscape = new RegExp(
@@ -363,18 +365,28 @@ export async function readVerifiedRenditionText(
 }
 
 const separator = "\n\n---\n\n";
-// A fenced page may hold the separator, so blocks are matched whole.
-const blockOrSeparator = new RegExp(`${literalBlock.source}|${separator}`, "gm");
+const openingFence = /`{3,}\n/y;
+
+// A page saved as plain text is one block, whose fence is longer than any
+// backtick run in it. Only such a page can hold the separator itself.
+function literalPageEnd(markdown: string, start: number) {
+  openingFence.lastIndex = start;
+  const fence = openingFence.exec(markdown)?.[0].trimEnd();
+  if (!fence) return start;
+  const end = markdown.indexOf(fence, start + fence.length) + fence.length;
+  const whole = end === markdown.length || markdown.startsWith(separator, end);
+  return end > start + fence.length && whole ? end : start;
+}
 
 function splitPages(markdown: string) {
   const pages: string[] = [];
   let start = 0;
-  for (const match of markdown.matchAll(blockOrSeparator)) {
-    if (match[1] !== undefined) continue;
-    pages.push(markdown.slice(start, match.index));
-    start = match.index + match[0].length;
+  for (;;) {
+    const end = markdown.indexOf(separator, literalPageEnd(markdown, start));
+    if (end < 0) return [...pages, markdown.slice(start)];
+    pages.push(markdown.slice(start, end));
+    start = end + separator.length;
   }
-  return [...pages, markdown.slice(start)];
 }
 
 async function readSections(

@@ -394,7 +394,10 @@ it("interleaves verified PDF sections and keeps only typed text on shared pages"
   // A page's own rule stays inside its block and does not end the page.
   const typed = renditionArtifact("```\nStart\n\n---\n\ncontinued\n```\n\n---\n\nFooter\n");
   const scanBuild = "3".repeat(64);
-  const scan = renditionArtifact("Signature\n\n---\n\nTerms\n", "complete", false, scanBuild);
+  // Code blocks that are only part of a page do not join two pages.
+  const signature = "Signature\n\n```text\nA\n```";
+  const scanText = `${signature}\n\n---\n\n\`\`\`text\nTerms\n\`\`\`\n`;
+  const scan = renditionArtifact(scanText, "complete", false, scanBuild);
   const file = (bytes: Uint8Array, pages: number[]) => ({
     ...artifact,
     pages,
@@ -424,7 +427,7 @@ it("interleaves verified PDF sections and keeps only typed text on shared pages"
   const read = () => readVerifiedRenditionText("session", pdf, 9, ready, signal, lost);
   fetch.mockResolvedValueOnce(first()).mockResolvedValueOnce(new Response(scan, { headers }));
   await expect(read()).resolves.toBe(
-    "Start\n\n---\n\ncontinued\n\n---\n\nSignature\n\n---\n\nFooter\n",
+    `Start\n\n---\n\ncontinued\n\n---\n\n${signature}\n\n---\n\nFooter\n`,
   );
 
   fetch.mockResolvedValueOnce(first()).mockRejectedValueOnce(new Error("missing scan"));
