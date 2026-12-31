@@ -78,7 +78,7 @@ func TestBrowserPhotoSplitAmbiguity(t *testing.T) {
 	var result photostore.PhotoImportResult
 	require.NoError(t, ing.Blobs.WithMutation(ctx, func() error {
 		commit := PhotoGroupCommit{Run: run, Destination: &destination,
-			CaptureTimes: []string{march, november, march, june, november}}
+			Takeout: []TakeoutInfo{{CaptureTime: march}, {CaptureTime: november}, {CaptureTime: march}, {CaptureTime: june}, {CaptureTime: november}}}
 		var prepared []*PreparedUpload
 		for _, name := range names {
 			digest := sha256.Sum256([]byte(name))
@@ -301,6 +301,32 @@ func TestPhotoImportTakeoutDate(t *testing.T) {
 		assert.Nil(t, row.FileModifiedTime)
 		require.NotNil(t, row.Fields.CaptureTime, row.Name)
 		assert.True(t, strings.HasPrefix(*row.Fields.CaptureTime, day), *row.Fields.CaptureTime)
+	}
+}
+
+// An edited copy takes its original's description, unless it has its own.
+func TestPhotoImportTakeoutDescription(t *testing.T) {
+	t.Parallel()
+	root := writeTree(t, map[string]string{
+		"beach.jpg": "beach", "beach.jpg.supplemental-metadata.json": `{"description":"Low tide"}`,
+		"beach-edited.jpg": "edited beach",
+		"pier.jpg":         "pier", "pier.jpg.json": `{"description":"Old pier"}`,
+		"pier-edited.jpg": "edited pier", "pier-edited.jpg.json": `{"description":"Pier, cropped"}`,
+	})
+	ing := newTestIngester(t)
+	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(4), report.Receipt.Added)
+	assert.Equal(t, int64(3), report.Receipt.DateFiles)
+	assert.Zero(t, report.Receipt.Unsupported)
+	for name, want := range map[string]string{
+		"beach.jpg": "Low tide", "beach-edited.jpg": "Low tide",
+		"pier.jpg": "Old pier", "pier-edited.jpg": "Pier, cropped",
+	} {
+		asset, err := ing.Store.PhotoAssetForNode(t.Context(), nodeByName(t, ing, "/photos/"+name).ID)
+		require.NoError(t, err)
+		require.Len(t, asset.Files, 1)
+		assert.Equal(t, want, asset.Files[0].Caption, name)
 	}
 }
 

@@ -313,7 +313,7 @@ func exportBatesFile(ctx context.Context, lease *daemonLease, raw []byte, logger
 	if err != nil {
 		return exportBatesFileOutput{}, err
 	}
-	if err := validateBatesDestination(input.DestinationPath, input.Overwrite); err != nil {
+	if err := validateExportDestination(input.DestinationPath, ".pdf", input.Overwrite); err != nil {
 		if full {
 			return exportBatesFileOutput{}, reviewedBatesLocalError(ctx, err)
 		}
@@ -373,30 +373,27 @@ func exportBatesFile(ctx context.Context, lease *daemonLease, raw []byte, logger
 		ManifestSHA256: receipt.ManifestSHA256, Size: receipt.Size, State: state}, nil
 }
 
-func invalidExportDestination(reason string) *jsonrpc.Error {
-	return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "invalid destination_path: " + reason}
+// validateExportDestination confines each tool to its output type outside the Docbank data directory.
+func validateExportDestination(destination, extension string, overwrite bool) error {
+	return validateExportPath("destination_path", destination, extension, overwrite)
 }
 
-// validateBatesDestination confines exports to new or replaceable regular .pdf
-// files outside the Docbank data directory.
-func validateBatesDestination(destination string, overwrite bool) error {
-	if !strings.EqualFold(filepath.Ext(destination), ".pdf") {
-		return invalidExportDestination("must end in .pdf")
+func validateExportPath(field, destination, extension string, overwrite bool) error {
+	invalid := func(reason string) error {
+		return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "invalid " + field + ": " + reason}
 	}
-	return validateExportDestination(destination, overwrite)
-}
-
-// validateExportDestination keeps local exports outside the Docbank data directory.
-func validateExportDestination(destination string, overwrite bool) error {
+	if !strings.EqualFold(filepath.Ext(destination), extension) {
+		return invalid("must end in " + extension)
+	}
 	if !filepath.IsAbs(destination) || filepath.Clean(destination) != destination {
-		return invalidExportDestination("must be an absolute, clean path")
+		return invalid("must be an absolute, clean path")
 	}
 	parent, err := filepath.EvalSymlinks(filepath.Dir(destination))
 	if err != nil {
-		return invalidExportDestination("parent directory must exist")
+		return invalid("parent directory must exist")
 	}
 	if info, err := os.Stat(parent); err != nil || !info.IsDir() {
-		return invalidExportDestination("parent must be a directory")
+		return invalid("parent must be a directory")
 	}
 	layout, err := home.Resolve()
 	if err != nil {
@@ -407,7 +404,7 @@ func validateExportDestination(destination string, overwrite bool) error {
 		return err
 	}
 	if inside {
-		return invalidExportDestination("must be outside the Docbank data directory")
+		return invalid("must be outside the Docbank data directory")
 	}
 	existing, err := os.Lstat(destination)
 	if errors.Is(err, os.ErrNotExist) {
@@ -417,10 +414,10 @@ func validateExportDestination(destination string, overwrite bool) error {
 		return err
 	}
 	if !existing.Mode().IsRegular() {
-		return invalidExportDestination("existing destination must be a regular file, not a symlink or directory")
+		return invalid("existing destination must be a regular file, not a symlink or directory")
 	}
 	if !overwrite {
-		return invalidExportDestination("destination exists; set overwrite to replace it")
+		return invalid("destination exists; set overwrite to replace it")
 	}
 	return nil
 }

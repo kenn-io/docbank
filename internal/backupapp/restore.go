@@ -175,6 +175,10 @@ func restoreWithPlacement(
 	if manifest == nil {
 		return nil, errors.New("backupapp: repository has no snapshots to restore")
 	}
+	// Only logical metadata import assigns a fresh processing incarnation.
+	if manifest.Metadata == nil {
+		return nil, errors.New("backupapp: cannot restore a SQLite page snapshot without logical metadata")
+	}
 	stats, err := ParseStats(manifest.Stats)
 	if _, ok := errors.AsType[*UnsupportedCoverageVersionError](err); ok {
 		return nil, fmt.Errorf("%w; upgrade Docbank to restore this snapshot", err)

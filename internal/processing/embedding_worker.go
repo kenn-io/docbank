@@ -1272,9 +1272,10 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 				return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureAuthorization, ErrEmbeddingAuthorizationHeld
 			}
 			receipt.ProviderCalls++
+			providerCtx := fence.ProviderContext(ctx)
 			batchResult, err = func() (document.EmbeddingResult, error) {
 				defer fence.Close()
-				return document.ExecuteEmbedding(ctx, execution.Provider, batch, authorization)
+				return document.ExecuteEmbedding(providerCtx, execution.Provider, batch, authorization)
 			}()
 			closeEmbeddingInputs(execution.Inputs)
 			var classification EmbeddingProviderFailure
@@ -1286,6 +1287,9 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 				worker.holds.hold(key, worker.clock().UTC().Add(embeddingRejectedKeyRetry))
 			} else {
 				worker.holds.resolve(key, deadline, reserved, err == nil)
+			}
+			if errors.Is(context.Cause(providerCtx), processingstore.ErrProcessingConsentRevoked) {
+				return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureAuthorization, processingstore.ErrProcessingConsentRevoked
 			}
 			if err == nil {
 				worker.holds.resolveOutage(work.Descriptor.Fingerprint)

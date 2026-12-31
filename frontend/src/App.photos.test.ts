@@ -39,6 +39,7 @@ import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import * as snapshots from "./snapshots.js";
 import { HiddenAccess } from "./hiddenAccess.svelte.js";
 import { PhotoPreviewCache } from "./photoPreviewCache.js";
+import { fakeDelay, settle } from "./test-settle.js";
 
 // These stubs answer every request, which would show the notice and its Dismiss button.
 vi.mock("./PromoNotice.svelte", () => ({ default: () => {} }));
@@ -2978,7 +2979,7 @@ it("closes the viewer to the grid after refusing a typed photo hash", async () =
   await waitFor(() =>
     expect(screen.queryByRole("dialog", { name: "Photo viewer, Photo 1.jpg" })).toBeNull(),
   );
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await settle();
   expect(screen.queryByRole("dialog", { name: "Photo viewer, Photo 1.jpg" })).toBeNull();
   expect(location.hash).not.toContain("photo=");
 });
@@ -4576,7 +4577,7 @@ it("settles a delayed multi-page suggestion refresh without further events", asy
   }));
   let delayed = false;
   const read = vi.spyOn(api, "listFaceCandidates").mockImplementation(async (query) => {
-    if (delayed) await new Promise((resolve) => setTimeout(resolve, 100));
+    if (delayed) await fakeDelay(100);
     return {
       items: rows.slice(query!.offset!, query!.offset! + query!.limit!),
       total: rows.length,

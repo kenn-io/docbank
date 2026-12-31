@@ -14,6 +14,8 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 )
@@ -27,7 +29,7 @@ func (service *Service) ResolveTextCitation(
 	}
 	var result document.ResolvedTextCitation
 	err := service.gate.CaptureContext(ctx, func() error {
-		artifact, err := service.catalog.RetainedTextCitation(ctx, citation)
+		artifact, err := service.visibleTextCitation(ctx, citation)
 		if err != nil {
 			return err
 		}
@@ -43,6 +45,20 @@ func (service *Service) ResolveTextCitation(
 		return err
 	})
 	return result, err
+}
+
+func (service *Service) visibleTextCitation(ctx context.Context, citation document.TextCitation) (processingstore.RetainedText, error) {
+	artifact, err := service.catalog.RetainedTextCitation(ctx, citation)
+	if err != nil {
+		return processingstore.RetainedText{}, err
+	}
+	if err := service.checkRenditionInput(ctx, citation.ContentVersionID.String(), citation.BuildID); err != nil {
+		if errors.Is(err, corestore.ErrNotFound) {
+			return processingstore.RetainedText{}, document.ErrCitationUnavailable
+		}
+		return processingstore.RetainedText{}, err
+	}
+	return artifact, nil
 }
 
 func readTextCitation(

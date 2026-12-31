@@ -627,7 +627,7 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 		return true, worker.classifyAuthorityError(ctx, claim, err)
 	}
 	defer egressFence.Close()
-	execution.Provider = renditionProviderWithEgressFence(execution.Provider, egressFence)
+	providerCtx := egressFence.ProviderContext(ctx)
 	checkpoint := func(handle document.RenditionResumeHandle) error {
 		err := worker.mutate(ctx, func() error {
 			return worker.retryCatalog(ctx, func() error {
@@ -647,12 +647,16 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 	}
 	if resuming {
 		result, err = document.ResumeRendition(
-			ctx, execution.Provider, snapshot,
+			providerCtx, execution.Provider, snapshot,
 			document.RenditionResumeHandle{Value: claim.ResumeHandle}, checkpoint)
 	} else {
 		workerOwnsUpload = false
 		result, err = document.RenderRenditionWithResume(
-			ctx, execution.Provider, execution.Upload, execution.Authorization, nil, checkpoint)
+			providerCtx, execution.Provider, execution.Upload, execution.Authorization, nil, checkpoint)
+	}
+	egressFence.Close()
+	if errors.Is(context.Cause(providerCtx), processingstore.ErrProcessingConsentRevoked) {
+		return true, worker.classifyAuthorityError(ctx, claim, processingstore.ErrProcessingConsentRevoked)
 	}
 	if err != nil {
 		if execution.providerFailed != nil {
@@ -1383,50 +1387,6 @@ func renditionArtifactID(buildID, role string, ordinal int, checksum string) str
 func renditionBytesSHA256(value []byte) string {
 	digest := sha256.Sum256(value)
 	return hex.EncodeToString(digest[:])
-}
-
-type renditionEgressFencedProvider struct {
-	provider document.RenditionProvider
-	fence    *processingstore.ProviderEgressFence
-}
-
-func renditionProviderWithEgressFence(
-	provider document.RenditionProvider, fence *processingstore.ProviderEgressFence,
-) document.RenditionProvider {
-	if resumable, ok := provider.(document.ResumableRenditionProvider); ok {
-		return &renditionEgressFencedResumableProvider{
-			provider: provider, fence: fence,
-			resumable: resumable,
-		}
-	}
-	return &renditionEgressFencedProvider{provider: provider, fence: fence}
-}
-
-func (provider *renditionEgressFencedProvider) Descriptor() document.RenditionDescriptor {
-	return provider.provider.Descriptor()
-}
-
-func (provider *renditionEgressFencedProvider) Render(
-	ctx context.Context, upload document.AuthorizedUpload,
-	authorization document.RenditionAuthorization,
-) (document.RenditionResult, error) {
-	defer provider.fence.Close()
-	return provider.provider.Render(ctx, upload, authorization)
-}
-
-type renditionEgressFencedResumableProvider struct {
-	renditionEgressFencedProvider
-
-	resumable document.ResumableRenditionProvider
-}
-
-func (provider *renditionEgressFencedResumableProvider) RenderResumable(
-	ctx context.Context, upload document.AuthorizedUpload,
-	authorization document.RenditionAuthorization,
-	resume *document.RenditionResumeHandle, checkpoint document.RenditionResumeCheckpoint,
-) (document.RenditionResult, error) {
-	defer provider.fence.Close()
-	return provider.resumable.RenderResumable(ctx, upload, authorization, resume, checkpoint)
 }
 
 func renditionInterfaceNil(value any) bool {

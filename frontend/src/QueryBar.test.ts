@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/sv
 import { tick } from "svelte";
 import QueryBar from "./QueryBar.svelte";
 import { parseQuery } from "./query.js";
+import { settle } from "./test-settle.js";
 
 const canonical =
   '{"filters":{"exclude_tag_ids":["11111111-1111-4111-8111-111111111111"],"size_min":2},"mode":"lexical","sort":{"direction":"desc","field":"size"},"syntax":"advanced","text":"name:manual OR collection:archive","v":1}';
@@ -241,7 +242,7 @@ it.each(["success", "invalid", "backend"])(
       target: { value: "new expression" },
     });
     expect(signal?.aborted).toBe(true);
-    resolve(
+    const old =
       kind === "success"
         ? response()
         : new Response(
@@ -251,10 +252,9 @@ it.each(["success", "invalid", "backend"])(
               position: { offset: 0, end: 4 },
             }),
             { status: kind === "invalid" ? 422 : 500 },
-          ),
-    );
-    await new Promise((done) => setTimeout(done, 30));
-    await tick();
+          );
+    // The new text is not checked again before its own delay ends.
+    await settle(() => resolve(old), 0);
     expect(screen.queryByRole("status", { name: "Query valid" })).toBeNull();
     expect(screen.queryByText("Old failure")).toBeNull();
     expect((screen.getByLabelText("Query syntax") as HTMLTextAreaElement).value).toBe(
@@ -356,10 +356,13 @@ it("keeps a newer success when an older failure arrives after it", async () => {
     target: { value: "new expression" },
   });
   await screen.findByRole("status", { name: "Query valid" });
-  old(
-    new Response(JSON.stringify({ code: "internal", detail: "Obsolete failure" }), { status: 500 }),
+  await settle(() =>
+    old(
+      new Response(JSON.stringify({ code: "internal", detail: "Obsolete failure" }), {
+        status: 500,
+      }),
+    ),
   );
-  await new Promise((resolve) => setTimeout(resolve, 30));
   expect(screen.getByRole("status", { name: "Query valid" })).toBeTruthy();
   expect(screen.queryByText("Obsolete failure")).toBeNull();
 });

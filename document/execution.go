@@ -402,6 +402,9 @@ func ResumeRendition(
 		return RenditionResult{}, errors.New("rendition provider does not support durable resume")
 	}
 	checkedCheckpoint := newRenditionCheckpoint(checkpoint)
+	if err := ctx.Err(); err != nil {
+		return RenditionResult{}, err
+	}
 	result, err := resumable.RenderResumable(
 		ctx, nil, cloneRenditionAuthorization(snapshot.Authorization), &handle, checkedCheckpoint.Record)
 	if checkpointErr := checkedCheckpoint.Err(); checkpointErr != nil {

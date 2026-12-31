@@ -41,6 +41,16 @@ describe("processing receipts", () => {
       reranking: { outcome: "applied", candidate_count: 1 },
     };
     expect(validateDocumentSearchReport(report, request).reranking?.outcome).toBe("applied");
+    const skipped = { outcome: "skipped", candidate_count: 0 };
+    expect(
+      validateDocumentSearchReport({ ...report, reranking: skipped }, request).results,
+    ).toEqual(report.results);
+    const content = { ...report.results[0], evidence: [{ kind: "content_blob" }], lexical_rank: 2 };
+    const response = { ...report, results: [content], reranking: skipped };
+    expect(() => validateDocumentSearchReport(response, request)).toThrow();
+    expect(validateDocumentSearchReport({ ...response, truncated: true }, request).results).toEqual(
+      [content],
+    );
     for (const candidate_count of [2, 1000]) {
       const reranking = { outcome: "applied", candidate_count };
       const response = { ...report, truncated: true, reranking };

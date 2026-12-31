@@ -118,7 +118,7 @@ func (p *Provider) Render(ctx context.Context, upload document.AuthorizedUpload,
 			evidence.Omissions = append(evidence.Omissions, document.SourceEvidenceOmissionV1{Kind: document.EvidenceOmissionUnit, Reason: reason, Locator: &locator})
 			observation = evidence.Omissions[len(evidence.Omissions)-1]
 		} else {
-			text := document.EscapeRenditionText(page.Text)
+			text := document.LiteralMarkdown(strings.TrimRight(strings.TrimLeft(page.Text, "\r\n"), " \t\r\n"))
 			if len(text) > remaining {
 				return 0, rejected("PDF text exceeds output limit")
 			}

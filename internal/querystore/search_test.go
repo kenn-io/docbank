@@ -2163,6 +2163,83 @@ func TestLexicalGenerationPublicationRejectsGenerationMissingPublishedBuild(t *t
 	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
+func lexicalPublicationPair(
+	version, attachmentID string, profile processingstore.ProcessingProfileRecord, build processingstore.RenditionBuildRecord,
+) querystore.RenditionPublicationPair {
+	return querystore.RenditionPublicationPair{
+		Attachment: processingstore.RenditionAttachmentRecord{
+			ID: attachmentID, VaultID: build.VaultID, ContentVersionID: version,
+			BuildID: build.ID, Profile: profile, AttachedAt: build.CompletedAt,
+		},
+		Head: corestore.RenditionHeadRecord{
+			ContentVersionID: version, ProcessingProfileFingerprint: profile.Fingerprint,
+			AttachmentID: attachmentID, PublishedAt: build.CompletedAt,
+		},
+	}
+}
+
+func TestLexicalExtensionRejectsCurrentHeadPastCutoff(t *testing.T) {
+	t.Parallel()
+	s, versions := storetest.NewRenditionCatalogFixture(t)
+	ctx := t.Context()
+	profile := storetest.CatalogProcessingProfile(t, false)
+	publish := func(word, attachmentID string) (processingstore.RenditionBuildRecord, processingstore.LexicalGeneration) {
+		t.Helper()
+		build := storetest.LexicalSearchBuild(s, profile, storetest.TestSHA256([]byte(word)), word)
+		require.NoError(t, s.StageRenditionBuild(ctx, build))
+		pair := lexicalPublicationPair(versions[0], attachmentID, profile, build)
+		generation, err := s.PublishRendition(ctx, pair.Attachment, pair.Head)
+		require.NoError(t, err)
+		lease, err := s.AcquireLexicalGeneration(ctx)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, lease.Release()) })
+		return build, generation
+	}
+	_, base := publish("mercury", storetest.FakeHash("50"))
+	middle, candidate := publish("venus", storetest.CatalogAttachmentFirst)
+	latest, _ := publish("mars", storetest.FakeHash("53"))
+
+	// Simulate a lagging lexical pointer. The candidate extends the base,
+	// but the first version still serves the build at ordinal three.
+	storetest.MustExec(t, s.DB, `UPDATE rendition_lexical_heads SET generation_id=$1`, base.ID)
+	other := lexicalPublicationPair(versions[1], storetest.CatalogAttachmentSecond, profile, middle)
+	err := s.PublishRenditionAndLexicalHeads(ctx, other.Attachment, other.Head, candidate.ID)
+	require.ErrorIs(t, err, photostore.ErrLexicalGenerationStale)
+	require.ErrorContains(t, err, latest.ID)
+	_, err = s.ActiveRendition(ctx, versions[1], profile.Fingerprint)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	active, err := s.ActiveLexicalGeneration(ctx)
+	require.NoError(t, err)
+	require.Equal(t, base, active)
+
+	// Replacing the offending head leaves its attachment at the same
+	// version and profile. Only the exact current attachment counts.
+	replacement := lexicalPublicationPair(versions[0], storetest.CatalogAttachmentFirst, profile, middle)
+	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, replacement.Attachment, replacement.Head, candidate.ID))
+	active, err = s.ActiveLexicalGeneration(ctx)
+	require.NoError(t, err)
+	require.Equal(t, candidate, active)
+}
+
+func TestEmailPDFOutsideLexicalStreamDoesNotCreateRenditionHead(t *testing.T) {
+	t.Parallel()
+	s, versions := storetest.NewRenditionCatalogFixture(t)
+	ctx := t.Context()
+	profile := storetest.CatalogProcessingProfile(t, false)
+	build, base := storetest.PublishCatalogHead(t, s, versions[0], profile, storetest.FakeHash("99"))
+
+	// The PDF gets a separate staged generation and a retained attachment.
+	pdf := storetest.StageEmailPDFFixture(t, s)
+	require.NoError(t, storetest.PublishAttachmentForTest(t, s, pdf))
+	_, err := s.ActiveRendition(ctx, pdf.ContentVersionID, pdf.Profile.Fingerprint)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+
+	other := lexicalPublicationPair(versions[1], storetest.CatalogAttachmentSecond, profile, build)
+	generation, err := s.PublishRendition(ctx, other.Attachment, other.Head)
+	require.NoError(t, err)
+	require.Equal(t, base, generation)
+}
+
 func TestLexicalGenerationRejectsOutOfOrderStagedSnapshot(t *testing.T) {
 	t.Parallel()
 	// Two workers may stage snapshots before either publishes. An older snapshot
