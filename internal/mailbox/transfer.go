@@ -212,7 +212,8 @@ func messageDamaged(inventory *document.EmailInventoryV1) bool {
 	}
 	damaged := func(d document.EmailDiagnosticV1) bool {
 		switch d.Code {
-		case document.EmailDiagnosticMalformedHeader, document.EmailDiagnosticInvalidHeader,
+		case document.EmailDiagnosticMalformedHeader, document.EmailDiagnosticInvalidHeader, document.EmailDiagnosticDuplicateHeader,
+			document.EmailDiagnosticContentIDInvalid, document.EmailDiagnosticContentIDAmbiguous,
 			document.EmailDiagnosticTransferInvalid, document.EmailDiagnosticTransferUnsupported:
 			return true
 		}

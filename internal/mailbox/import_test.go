@@ -433,6 +433,7 @@ func claimMailboxArchive(t *testing.T, f *Service, raw []byte, resume bool) prod
 func TestMailboxContinuesPastMalformedMessage(t *testing.T) {
 	const nested = "Content-Type: multipart/mixed; boundary=m\n\n--m\nContent-Type: text/plain\n\nBody\n--m\n"
 	const attached = nested + "Content-Type: message/rfc822\nContent-Disposition: attachment\n"
+	const inlineImage = "Content-Type: multipart/related; boundary=r\n\n--r\nContent-Type: text/html\n\n<img src=cid:a>\n--r\nContent-Type: image/png\n"
 	const badDate = "Date: 1 Jan 2026 12:00:00 \xff\n\nBody\n"
 	longLine := "Content-Transfer-Encoding: quoted-printable\n\n" + strings.Repeat("x", (1<<20)+1) + "\n"
 	related := "Content-Type: multipart/related; boundary=r\n" + strings.Repeat("bad header\n", 4093) + "\n--r\nContent-Type: text/html\n\nBody\n" + strings.Repeat("--r\nContent-Type: image/png\n\nimage\n", 4)
@@ -448,6 +449,10 @@ func TestMailboxContinuesPastMalformedMessage(t *testing.T) {
 		{"long quoted-printable body", longLine, document.EmailDiagnosticTransferInvalid, false},
 		{"long quoted-printable attachment", "Content-Type: application/octet-stream\nContent-Disposition: attachment\n" + longLine, document.EmailDiagnosticTransferInvalid, false},
 		{"braces in media type", "Content-Type: text/{x}\n\nBody\n", document.EmailDiagnosticInvalidHeader, false},
+		{"duplicate content type", "Content-Type: text/plain\n" + nested + "Content-Disposition: attachment\n\nFile\n--m--\n", document.EmailDiagnosticDuplicateHeader, false},
+		{"duplicate transfer encoding", "Content-Transfer-Encoding: 7bit\nContent-Transfer-Encoding: base64\n\nQm9keQ==\n", document.EmailDiagnosticDuplicateHeader, false},
+		{"invalid content ID", inlineImage + "Content-ID: <>\n\nimage\n--r--\n", document.EmailDiagnosticContentIDInvalid, false},
+		{"repeated content ID", inlineImage + "Content-ID: <a>\nContent-ID: <b>\n\nimage\n--r--\n", document.EmailDiagnosticContentIDAmbiguous, false},
 		{"stray header", "Subject: Report\nstray line\n\nBody\n", document.EmailDiagnosticMalformedHeader, false},
 		{"unquoted filename", "Content-Type: application/pdf; name=My File.pdf\n\nPDF\n", document.EmailDiagnosticInvalidHeader, false},
 		{"unsupported PDF encoding", "Content-Type: application/pdf\nContent-Disposition: attachment\nContent-Transfer-Encoding: x-uuencode\n\nPDF\n", document.EmailDiagnosticTransferUnsupported, false},
@@ -499,7 +504,12 @@ func TestMailboxContinuesPastMalformedMessage(t *testing.T) {
 				require.Equal(t, tc.code, inv.Termination.Code)
 			default:
 				var codes []document.EmailDiagnosticCode
-				for _, diagnostics := range [][]document.EmailDiagnosticV1{inv.Messages[0].Date.Diagnostics, inv.Parts[0].Diagnostics, inv.Parts[0].Media.Diagnostics} {
+				part := inv.Parts[0]
+				if strings.HasPrefix(tc.message, inlineImage) {
+					require.Len(t, inv.Parts, 3)
+					part = inv.Parts[2]
+				}
+				for _, diagnostics := range [][]document.EmailDiagnosticV1{inv.Messages[0].Date.Diagnostics, part.Diagnostics, part.Media.Diagnostics} {
 					for _, d := range diagnostics {
 						codes = append(codes, d.Code)
 					}
