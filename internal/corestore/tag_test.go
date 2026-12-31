@@ -1,6 +1,7 @@
 package corestore_test
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -443,7 +444,7 @@ func TestLiveTaggedNodesMemoSnapshot(t *testing.T) {
 	readDB := s.DB
 	release := make(chan struct{})
 	close(release)
-	s.DB = sql.OpenDB(storetest.PhotoSearchBeginConnector{Db: readDB, Start: func() {}, Release: release, Query: func(query string) {
+	s.DB = sql.OpenDB(storetest.PhotoSearchBeginConnector{Db: readDB, Start: func() {}, Release: release, Query: func(_ context.Context, query string) {
 		if strings.Contains(query, "SELECT COUNT(*) FROM nodes n CROSS JOIN node_tags nt") || strings.Contains(query, "SELECT COUNT(*) FROM node_tags nt CROSS JOIN nodes n") {
 			counts.Add(1)
 		}
@@ -513,7 +514,7 @@ func checkLiveTaggedNodesMemoFeed(t *testing.T, newStore func(*testing.T) *store
 	readDB := s.DB
 	release := make(chan struct{})
 	close(release)
-	s.DB = sql.OpenDB(storetest.PhotoSearchBeginConnector{Db: readDB, Start: func() {}, Release: release, Query: func(query string) {
+	s.DB = sql.OpenDB(storetest.PhotoSearchBeginConnector{Db: readDB, Start: func() {}, Release: release, Query: func(_ context.Context, query string) {
 		if strings.Contains(query, "SELECT COUNT(*) FROM nodes n CROSS JOIN node_tags nt") || strings.Contains(query, "SELECT COUNT(*) FROM node_tags nt CROSS JOIN nodes n") {
 			counts.Add(1)
 		}
@@ -660,7 +661,7 @@ func checkLiveTaggedNodesMemoConcurrentChanges(t *testing.T, newStore func(*test
 			close(beginRelease)
 			started, release := make(chan struct{}), make(chan struct{})
 			var blocked atomic.Bool
-			s.DB = sql.OpenDB(storetest.PhotoSearchBeginConnector{Db: readDB, Start: func() {}, Release: beginRelease, Query: func(query string) {
+			s.DB = sql.OpenDB(storetest.PhotoSearchBeginConnector{Db: readDB, Start: func() {}, Release: beginRelease, Query: func(_ context.Context, query string) {
 				if strings.Contains(query, "WITH RECURSIVE target AS") && blocked.CompareAndSwap(false, true) {
 					close(started)
 					<-release

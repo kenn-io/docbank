@@ -366,8 +366,10 @@
 <section class="hidden-photos" aria-label="Hidden photos">
   <PhotoActionError message={photoActionError} ondismiss={() => onactionerror?.("")} />
   {#if actionError}<p role="alert">{actionError}</p>{/if}
-  {#if readError}<p role="alert">{readError}</p>
-    <Button size="sm" onclick={() => void checkAccess()}>Retry</Button>{/if}
+  {#if readError}
+    <p role="alert">{readError}</p>
+    <Button size="sm" onclick={() => void checkAccess()}>Retry</Button>
+  {/if}
   {#if access.lockError}
     <header class="hidden-bar browser-toolbar"><h1>Hidden</h1></header>
   {:else if !resolved}
@@ -383,7 +385,8 @@
         Lock
       </Button>
     {/snippet}
-    {#each [workspace] as current (current)}<PhotosWorkspace
+    {#each [workspace] as current (current)}
+      <PhotosWorkspace
         {onperson}
         toolbarLead={lockControls}
         {onhelp}
@@ -407,20 +410,23 @@
         onhidden={onunhidden}
         oninvalidate={conceal}
         {onactionerror}
-      />{/each}
+      />
+    {/each}
   {:else if workspace && remaining}
     <Spinner />
   {:else}
     <header class="hidden-bar browser-toolbar"><h1>Hidden</h1></header>
     <div class="hidden-gate" {@attach overlayScrollbars({ axis: "y" })}>
-      {#if hiddenState.configured}<p>
-          Forgotten passcode? Run <code>docbank photos hidden reset</code>.
-        </p>{/if}
-      {#if lockoutDescription}<p id="hidden-lockout" class="lockout" role="status">
+      {#if hiddenState.configured}
+        <p>Forgotten passcode? Run <code>docbank photos hidden reset</code>.</p>
+      {/if}
+      {#if lockoutDescription}
+        <p id="hidden-lockout" class="lockout" role="status">
           {lockDeadline
             ? `Too many attempts. Try again after ${new Date(lockDeadline).toLocaleTimeString()}.`
             : lockoutError}
-        </p>{/if}
+        </p>
+      {/if}
       <form
         aria-describedby={lockoutDescription}
         onsubmit={(event) => {

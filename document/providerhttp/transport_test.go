@@ -11,6 +11,8 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -22,6 +24,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -559,4 +562,75 @@ func providerCertificate(t *testing.T, hostname string) (tls.Certificate, *x509.
 	roots.AddCert(parsed)
 	digest := sha256.Sum256(parsed.RawSubjectPublicKeyInfo)
 	return certificate, roots, hex.EncodeToString(digest[:])
+}
+
+type silentConn struct {
+	*tls.Conn
+
+	silent atomic.Bool
+}
+
+func (c *silentConn) Write(p []byte) (int, error) {
+	if c.silent.Load() {
+		return len(p), nil
+	}
+	n, err := c.Conn.Write(p)
+	if err != nil {
+		return n, fmt.Errorf("write to test server: %w", err)
+	}
+	return n, nil
+}
+
+func TestEgressReplacesSilentHTTP2Connection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		server.EnableHTTP2 = true
+		transport, err := providerhttp.NewTransport(providerhttp.EgressPolicy{
+			Scheme: "https", Host: "example.com", Port: 443,
+			AllowedCIDRs: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")},
+			ProxyMode:    providerhttp.ProxyDisabled,
+		}, nil)
+		require.NoError(t, err)
+		testTransport, ok := server.Client().Transport.(*http.Transport)
+		require.True(t, ok)
+		testTransport.TLSClientConfig.NextProtos = []string{"h2"}
+		dial := testTransport.DialTLSContext
+		var first silentConn
+		var dials atomic.Int32
+		transport.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := dial(ctx, network, addr)
+			if err != nil || dials.Add(1) != 1 {
+				return conn, err
+			}
+			tc, ok := conn.(*tls.Conn)
+			if !ok {
+				_ = conn.Close()
+				return nil, errors.New("test server did not dial TLS")
+			}
+			first.Conn = tc
+			if err := first.HandshakeContext(ctx); err != nil {
+				_ = first.Close()
+				return nil, fmt.Errorf("handshake with test server: %w", err)
+			}
+			return &first, nil
+		}
+		client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+		request := func() {
+			t.Helper()
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.com/v1/embeddings", nil)
+			require.NoError(t, err)
+			resp, err := client.Do(req)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			require.Equal(t, 2, resp.ProtoMajor)
+			require.Equal(t, http.StatusNoContent, resp.StatusCode)
+		}
+		request()
+		first.silent.Store(true)
+		time.Sleep(30 * time.Second)
+		request()
+		assert.Equal(t, int32(2), dials.Load())
+	})
 }

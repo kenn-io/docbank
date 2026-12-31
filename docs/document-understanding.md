@@ -315,28 +315,31 @@ preserves the v1 WAV/MP3 consent boundary. See
 for service and decoder requirements. Gemini audio qualification remains
 limited to WAV and MP3.
 
-The opt-in Docling ASR v3 contract adds `video/mp4` with `.mp4`. Its sealed
-`video_audio_track` inspection policy streams the original, proves exactly
-one qualified AAC/ALAC sound track (movies with more than one sound track are
-refused) and local sound-sample ranges, and admits non-visual metadata and
-timecode tracks. It keeps the 16 MiB movie-metadata bound and 1 GiB source
-ceiling while avoiding the visual 20 MiB and 10,000-frame limits. It rejects
-fragmented containers, videos without qualified sound, and sound tracks whose
-edit list would shift transcript times: an empty edit, several edits, or a
-media start beyond ordinary AAC encoder priming. The flag is omitted from
-existing policies, preserving their bytes and checksums; supplied captions keep
-visual inspection. Provider-host FFmpeg demuxes the audio. Timed text becomes
-video-family transcript evidence; embedded frame images remain subject to the
-existing response bound.
+The opt-in Docling ASR v3 contract adds support for `video/mp4` files with a
+`.mp4` extension. Its sealed `video_audio_track` inspection policy streams the
+original file to verify that it has exactly one qualified AAC/ALAC sound track
+(refusing movies with more than one sound track) and local sound-sample ranges,
+while admitting non-visual metadata and timecode tracks. It keeps the 16 MiB
+movie-metadata bound and 1 GiB source ceiling while avoiding the visual 20 MiB
+and 10,000-frame limits. It rejects fragmented containers, videos without
+qualified sound, and sound tracks whose edit list would shift transcript times:
+an empty edit, several edits, or a media start beyond ordinary AAC encoder
+priming.
+
+Existing inspection policies omit the `video_audio_track` flag, preserving
+their bytes and checksums, and supplied captions keep visual inspection. On the
+provider host, FFmpeg demuxes the audio. Timed text becomes video-family
+transcript evidence, and embedded frame images remain subject to the existing
+response bound.
 
 The v4 contract adds a separate sealed `quicktime_audio_track` policy for
-`video/quicktime` whose provider filename ends in `.mov`, which is
-`document.mov` when the name is withheld. It requires the QuickTime
-major brand, a picture track, qualified AAC configuration, local sound
-ranges, and one-frame AAC packet timing. It applies the same sound-timeline
-refusal as v3. The provider receives the original bytes after v4 consent and
-returns timed video transcript evidence. Supplied captions and existing ASR
-profiles keep their prior inspection policies.
+`video/quicktime` files whose provider filename ends in `.mov` (`document.mov`
+when the name is withheld). It requires the QuickTime major brand, a picture
+track, qualified AAC configuration, local sound ranges, and one-frame AAC
+packet timing, and it applies the same sound-timeline refusal as v3. After v4
+consent, the provider receives the original bytes and returns timed video
+transcript evidence. Supplied captions and existing ASR profiles keep their
+prior inspection policies.
 
 When the source supplies segment timing, use `document/mediatranscript`. Its
 `media-transcript/v1` artifact retains ordered text, start and end

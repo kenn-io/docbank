@@ -549,7 +549,8 @@
           {items.length} file{items.length === 1 ? "" : "s"}
           <span class="tool-muted">
             · {completed} complete{#if failures > 0}
-              · {failures} failed{/if}
+              · {failures} failed
+            {/if}
           </span>
         </span>
       {/if}
@@ -581,13 +582,15 @@
                 <div class="tool-row-actions">
                   <Chip
                     size="xs"
-                    tone={item.state === "failed"
-                      ? "danger"
-                      : item.state === "added" || item.state === "skipped"
-                        ? "success"
-                        : item.state === "cancelled" || item.state === "unconfirmed"
-                          ? "warning"
-                          : "neutral"}
+                    tone={
+                      item.state === "failed"
+                        ? "danger"
+                        : item.state === "added" || item.state === "skipped"
+                          ? "success"
+                          : item.state === "cancelled" || item.state === "unconfirmed"
+                            ? "warning"
+                            : "neutral"
+                    }
                     uppercase={false}
                   >
                     {#if item.state === "hashing" || item.state === "uploading"}

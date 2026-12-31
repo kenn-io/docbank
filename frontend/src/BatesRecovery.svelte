@@ -140,16 +140,18 @@
     {#if active}<Button onclick={clear}>Clear</Button>{/if}
   </form>
   {#if input && !canSearch}<p class="tool-muted">Use at most 266 characters.</p>{/if}
-  {#if input !== input.trim()}<p class="tool-muted">
-      Leading or trailing spaces are included in the search.
-    </p>{/if}
-  {#if loading && !nextCursor}<p class="tool-muted" role="status">
-      <Spinner size={14} /> Finding productions…
-    </p>{/if}
+  {#if input !== input.trim()}
+    <p class="tool-muted">Leading or trailing spaces are included in the search.</p>
+  {/if}
+  {#if loading && !nextCursor}
+    <p class="tool-muted" role="status"><Spinner size={14} /> Finding productions…</p>
+  {/if}
   {#if error}<p class="tool-error" role="alert">{error}</p>{/if}
-  {#if restart}<div class="tool-actions">
+  {#if restart}
+    <div class="tool-actions">
       <Button onclick={() => search(submitted)}>Search again</Button>
-    </div>{/if}
+    </div>
+  {/if}
   {#if active && !loading && !error && !items.length}
     <p class="tool-muted" role="status">No retained PDF matches “{submitted}”.</p>
     <p class="tool-muted">Numbers must match exactly, including prefix and leading zeros.</p>
@@ -173,12 +175,12 @@
               </span>
             {/snippet}
             <div class="recovery-details">
-              {#if item.evidence_truncated}<p class="tool-muted">
-                  Showing some matching pages.
-                </p>{/if}
-              {#if pending[item.artifact_id]}<p role="status">
-                  <Spinner size={14} /> Loading receipt…
-                </p>{/if}
+              {#if item.evidence_truncated}
+                <p class="tool-muted">Showing some matching pages.</p>
+              {/if}
+              {#if pending[item.artifact_id]}
+                <p role="status"><Spinner size={14} /> Loading receipt…</p>
+              {/if}
               {#if detailErrors[item.artifact_id]}
                 <p class="tool-error" role="alert">{detailErrors[item.artifact_id]}</p>
                 <Button onclick={() => void expand(item)}>Retry loading details</Button>
@@ -220,17 +222,21 @@
       {/each}
     </ul>
   {/if}
-  {#if nextCursor}<div class="tool-actions">
+  {#if nextCursor}
+    <div class="tool-actions">
       <Button
         disabled={loading}
         label={loading ? "Loading more…" : "Load more"}
         children={loading ? spinner : undefined}
         onclick={() => void loadPage(nextCursor)}
       />
-    </div>{/if}
+    </div>
+  {/if}
 </section>
 
-{#snippet spinner()}<span aria-hidden="true"><Spinner size={14} /></span>{/snippet}
+{#snippet spinner()}
+  <span aria-hidden="true"><Spinner size={14} /></span>
+{/snippet}
 
 <style>
   form {

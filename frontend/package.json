@@ -21,7 +21,7 @@
   "dependencies": {
     "@embedpdf/pdfium": "2.15.1",
     "@embedpdf/svelte-pdf-viewer": "2.15.1",
-    "@kenn-io/kit-ui": "git+https://github.com/kenn-io/kit-ui.git#9f779d8cb2b3b77d39d00dc049b154e486bd5fa6",
+    "@kenn-io/kit-ui": "git+https://github.com/kenn-io/kit-ui.git#61e600d6aff17a1f2fbb91779ef90ed92772a489",
     "@lucide/svelte": "1.64.0",
     "@noble/hashes": "^2.2.0",
     "leaflet": "1.9.4",
@@ -42,11 +42,11 @@
     "orval": "8.45.0",
     "svelte-check": "4.7.7",
     "typescript": "6.0.3",
-    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4001",
-    "vite-plus": "1.11.1"
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.5000",
+    "vite-plus": "1.12.0"
   },
   "overrides": {
-    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4001"
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.5000"
   },
   "engines": {
     "node": ">=24.22.1"

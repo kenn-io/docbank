@@ -120,16 +120,17 @@
       onzoom={() => loader.zoom()}
       unavailable={!!loader.failure && !loader.retrying}
     />
-    {#if failure}<p role="status">
+    {#if failure}
+      <p role="status">
         {failure.message}{#if failure.action}
-          <Button size="sm" onclick={() => void retry()}>Retry preview</Button>{/if}
-      </p>{/if}
+          <Button size="sm" onclick={() => void retry()}>Retry preview</Button>
+        {/if}
+      </p>
+    {/if}
   </div>
-  {#if faces && current.kind === "photo"}<PhotoFaceCloseups
-      photo={current}
-      {faces}
-      fit={loader.fit}
-    />{/if}
+  {#if faces && current.kind === "photo"}
+    <PhotoFaceCloseups photo={current} {faces} fit={loader.fit} />
+  {/if}
 </div>
 
 <style>

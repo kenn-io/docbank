@@ -76,7 +76,11 @@ func registerWeb(mux *http.ServeMux, enabled bool, webURL, loginOrigin, basePath
 	}
 	mux.Handle("GET /assets/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setWebHeaders(w, images, origins...)
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		if r.URL.Path == "/assets/restore-theme.js" {
+			w.Header().Set("Cache-Control", "no-store")
+		} else {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
 		static.ServeHTTP(w, r)
 	}))
 	handleWebPages(mux, index)

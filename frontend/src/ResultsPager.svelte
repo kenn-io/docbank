@@ -37,9 +37,9 @@
       >
         Next page
       </Button>
-      {#if status === "expired"}<Button size="sm" tone="info" onclick={onrunagain}>
-          Run again
-        </Button>{/if}
+      {#if status === "expired"}
+        <Button size="sm" tone="info" onclick={onrunagain}>Run again</Button>
+      {/if}
     </div>
   </nav>
 {/if}

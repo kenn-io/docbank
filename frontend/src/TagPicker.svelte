@@ -324,9 +324,9 @@
       class:highlighted={index === highlightedIndex}
       class:selected={option.id === value}
       role="option"
-      aria-label={option.count === undefined
-        ? option.fullName
-        : `${option.fullName} (${option.count})`}
+      aria-label={
+        option.count === undefined ? option.fullName : `${option.fullName} (${option.count})`
+      }
       aria-selected={option.id === value}
       onclick={() => void select(option)}
       onmouseenter={() => (highlightedIndex = index)}

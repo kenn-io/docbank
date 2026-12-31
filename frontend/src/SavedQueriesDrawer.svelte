@@ -371,7 +371,8 @@
         </div>
       </section>
     {:else}
-      {#if editorOpen}<section class="tool-section" aria-label="Definition editor">
+      {#if editorOpen}
+        <section class="tool-section" aria-label="Definition editor">
           <h3>
             {selected
               ? `Edit ${selected.name}`
@@ -398,7 +399,8 @@
                 bind:value={description}
                 disabled={pending}
                 rows="2"
-                maxlength="4096"></textarea>
+                maxlength="4096"
+              ></textarea>
             </div>
             {#if kind === "query"}
               <Disclosure variant="plain" class="tool-disclosure tool-span-all">
@@ -411,7 +413,8 @@
                     disabled={pending}
                     rows="10"
                     maxlength="131072"
-                    spellcheck="false"></textarea>
+                    spellcheck="false"
+                  ></textarea>
                   <div class="tool-actions tool-actions--start">
                     <Button size="sm" disabled={pending} onclick={keepDraft}>
                       Keep query draft
@@ -437,7 +440,8 @@
                       block
                     />
                     <span>
-                      {#if terms.length > 1}<IconButton
+                      {#if terms.length > 1}
+                        <IconButton
                           size="sm"
                           ariaLabel={`Remove term ${index + 1}`}
                           title="Remove term"
@@ -447,7 +451,8 @@
                           }}
                         >
                           <XIcon size="14" aria-hidden="true" />
-                        </IconButton>{/if}
+                        </IconButton>
+                      {/if}
                     </span>
                   </div>
                 {/each}
@@ -474,7 +479,8 @@
             />
           {/if}
           <div class="tool-actions">
-            {#if changed}<Button
+            {#if changed}
+              <Button
                 disabled={pending}
                 onclick={() => {
                   definitionDrafts.discard(editorKey);
@@ -482,7 +488,8 @@
                 }}
               >
                 Discard
-              </Button>{/if}
+              </Button>
+            {/if}
             <Button disabled={pending} onclick={() => (editorOpen = false)}>Cancel</Button>
             <Button
               tone={selected ? "neutral" : "info"}
@@ -492,40 +499,49 @@
             >
               Save as new
             </Button>
-            {#if selected}<Button
+            {#if selected}
+              <Button
                 tone="info"
                 surface="solid"
                 disabled={pending || receiptFailed || !name}
                 onclick={() => void save(false)}
               >
                 Save changes
-              </Button>{/if}
+              </Button>
+            {/if}
           </div>
-        </section>{/if}
+        </section>
+      {/if}
 
       <section aria-label="Saved definitions" class="tool-section">
-        {#if loading}<p class="tool-muted"><Spinner size={14} /> Loading…</p>{/if}
+        {#if loading}
+          <p class="tool-muted"><Spinner size={14} /> Loading…</p>
+        {/if}
         {#if items.length}
           <ul class="tool-list">
             {#each items as item (item.id)}
               <li>
                 <div class="tool-row-main">
                   <strong>{item.name}</strong>
-                  {#if item.description || item.kind === "highlight_set"}<span>
+                  {#if item.description || item.kind === "highlight_set"}
+                    <span>
                       {[item.kind === "highlight_set" ? "Highlight list" : "", item.description]
                         .filter(Boolean)
                         .join(" · ")}
-                    </span>{/if}
+                    </span>
+                  {/if}
                 </div>
                 <div class="tool-row-actions">
-                  {#if item.kind === "query" && onopenquery}<Button
+                  {#if item.kind === "query" && onopenquery}
+                    <Button
                       size="sm"
                       disabled={pending}
                       ariaLabel={`Run ${item.name}`}
                       onclick={() => item.kind === "query" && onopenquery?.(item.payload)}
                     >
                       Run
-                    </Button>{/if}
+                    </Button>
+                  {/if}
                   <IconButton
                     size="sm"
                     disabled={pending}
@@ -552,10 +568,11 @@
               </li>
             {/each}
           </ul>
-        {:else if !loading}<p class="tool-muted">
-            No searches yet. Save one from Filter → Save….
-          </p>{/if}
-        {#if total > 100}<div class="tool-actions">
+        {:else if !loading}
+          <p class="tool-muted">No searches yet. Save one from Filter → Save….</p>
+        {/if}
+        {#if total > 100}
+          <div class="tool-actions">
             <span class="tool-muted">{offset + 1}–{offset + items.length} of {total}</span>
             <Button
               size="sm"
@@ -571,7 +588,8 @@
             >
               Next
             </Button>
-          </div>{/if}
+          </div>
+        {/if}
       </section>
     {/if}
   </div>

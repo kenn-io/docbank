@@ -199,7 +199,7 @@ func (options SnapshotMaterializeOptions) withDefaults() SnapshotMaterializeOpti
 func (s *Query) MaterializeQuerySnapshot(
 	ctx context.Context, request SnapshotRequest,
 ) (SnapshotProjection, error) {
-	return s.BuildQuerySnapshot(ctx, request, DefaultSnapshotMaterializeOptions())
+	return s.BuildQuerySnapshot(ctx, request, SnapshotMaterializeOptions{})
 }
 
 func (s *Query) BuildQuerySnapshot(
@@ -217,7 +217,12 @@ func (s *Query) materializeNormalizedQuerySnapshot(
 	ctx context.Context, request SnapshotRequest, options SnapshotMaterializeOptions, retainLease bool,
 ) (SnapshotProjection, *LexicalGenerationLease, bool, error) {
 	postgres := s.PostgresSchema != ""
+	timelineBudget := request.FacetsOnly && options.FacetTimeout == 0
 	options = options.withDefaults()
+	if timelineBudget {
+		// Let the timeline count time out before the request so we can report the timeout.
+		options.FacetTimeout = options.BuildTimeout - querySnapshotFacetTimeout
+	}
 	options.PhotoRanking = request.PhotoRanking
 	pageSize, facets := request.PageSize, request.Facets
 	coverage, err := photostore.NormalizeCoverageSelection(request.Coverage)
@@ -260,6 +265,7 @@ func (s *Query) materializeNormalizedQuerySnapshot(
 		}
 		options.Photos = request.Photos
 		compiler := QueryCompiler{PhotoDisplayMetadata: request.FacetsOnly || options.Photos, PhotoMetadataSet: request.FacetsOnly}
+		compiler.photoDisplayNode = request.FacetsOnly && !postgres && photostore.PhotoFiltersDisplayOnly(executionValue)
 		compiled, err := compiler.Compile(ctx, executionValue, QueryResolver{Q: q, Postgres: postgres})
 		if err != nil {
 			return err

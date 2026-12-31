@@ -32,7 +32,7 @@ func TestProcessingCoverageGroupsKeepOneSnapshot(t *testing.T) {
 	queries := 0
 	var purgeErr error
 	// Purge after the first scope finishes and before the second reads.
-	reader := store.New(&corestore.Core{DB: sql.OpenDB(storetest.PhotoSearchBeginConnector{Db: s.DB, Start: func() {}, Release: ready, Query: func(query string) {
+	reader := store.New(&corestore.Core{DB: sql.OpenDB(storetest.PhotoSearchBeginConnector{Db: s.DB, Start: func() {}, Release: ready, Query: func(_ context.Context, query string) {
 		if strings.Contains(query, "SELECT COALESCE(h.attachment_id,'')") {
 			queries++
 			if queries == 2 {

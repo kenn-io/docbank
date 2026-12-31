@@ -254,7 +254,8 @@
   aria-label={`Verified content of ${displayedSource.name}`}
   data-source-version={displayedSource.versionID}
 >
-  {#if !ondisplay}<div class="preview-actions">
+  {#if !ondisplay}
+    <div class="preview-actions">
       <DownloadButton
         {session}
         {hosted}
@@ -263,7 +264,8 @@
         {onauthfailure}
         {onhostederror}
       />
-    </div>{/if}
+    </div>
+  {/if}
   {#if hosted}
     <div class="tab-content-frame" bind:this={tabContentFrame}>
       <div
@@ -317,7 +319,12 @@
         </Button>
       </div>
     {/if}
-    {#if !duplicateSource && !relatedSource && snapshotPosition !== undefined && snapshotTotal !== undefined}
+    {#if
+      !duplicateSource &&
+      !relatedSource &&
+      snapshotPosition !== undefined &&
+      snapshotTotal !== undefined
+    }
       <nav class="document-navigation" aria-label="Document navigation">
         <Button
           size="sm"
@@ -337,9 +344,9 @@
           Next
         </Button>
       </nav>
-      {#if snapshotExpired}<p class="expired" role="status">
-          These results expired. Run the query again to continue.
-        </p>{/if}
+      {#if snapshotExpired}
+        <p class="expired" role="status">These results expired. Run the query again to continue.</p>
+      {/if}
     {/if}
     <TabStrip
       tabs={tabList}
@@ -472,7 +479,10 @@
 {/snippet}
 
 {#snippet originalPreview()}
-  {#if parseMediaType(displayedSource.mimeType) === "application/pdf" || displayedSource.mimeType === "image/png"}
+  {#if
+    parseMediaType(displayedSource.mimeType) === "application/pdf" ||
+    displayedSource.mimeType === "image/png"
+  }
     <PageViewer
       {session}
       source={displayedSource}

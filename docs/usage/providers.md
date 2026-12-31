@@ -62,17 +62,18 @@ a vault switcher under the Docbank header in the sidebar. Without configured
 providers, Docbank hides the switcher and leaves the web application unchanged.
 You can also [launch the web app directly onto a provider or vault](web.md#open-a-hosted-vault).
 
-Opening the switcher asks each configured provider's helper for your vaults on
-demand. Docbank runs no provider helpers at startup. Each provider section
-includes a refresh button to reload its vault list. Selecting a hosted vault
-navigates to `/vaults/<provider>/<vault ID>`, under `base_path` when
-configured. Choosing **This computer** returns to your local vault. The vault
-switcher shows each provider's `label` (or `name`) as the heading of its
-vaults, with its host, such as `vaults.example.org`, below it. The host also
-appears beside the folder path and under the open vault's name. When a
-provider's `origin` is on this computer (`127.0.0.1`, `[::1]`, or `localhost`),
-the switcher shows no host, and the `label` (or `name`) appears beside the
-folder path and under the open vault's name instead.
+Docbank does not run provider helpers at startup. Opening the switcher asks
+each configured provider's helper for your vaults on demand, and each provider
+section has a refresh button to reload its vault list. Choose a hosted vault to
+navigate to `/vaults/<provider>/<vault ID>` (under `base_path` when
+configured), or choose **This computer** to return to your local vault.
+
+In the switcher, each provider's `label` (or `name`) heads its vault list, with
+its host (such as `vaults.example.org`) underneath. That host also appears
+beside the folder path and under the open vault's name. When a provider's
+`origin` is on this computer (`127.0.0.1`, `[::1]`, or `localhost`), the
+switcher shows no host, and the `label` (or `name`) appears beside the folder
+path and under the open vault's name instead.
 
 If the provider requires approval for this computer, Docbank shows an approval
 screen with an **Open approval page** link and a **Check approval** button.

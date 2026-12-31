@@ -248,11 +248,15 @@
               <div class="identity">
                 <dt>Before version</dt>
                 <dd>
-                  {#if selectedEvent.prior_current_version_id}<CopyValue
+                  {#if selectedEvent.prior_current_version_id}
+                    <CopyValue
                       value={selectedEvent.prior_current_version_id}
                       label="prior version ID"
                       wrap
-                    />{:else}<code>{optional(selectedEvent.prior_current_version_id)}</code>{/if}
+                    />
+                  {:else}
+                    <code>{optional(selectedEvent.prior_current_version_id)}</code>
+                  {/if}
                 </dd>
               </div>
             {/if}
@@ -260,13 +264,17 @@
               <div class="identity">
                 <dt>After version</dt>
                 <dd>
-                  {#if selectedEvent.resulting_current_version_id}<CopyValue
+                  {#if selectedEvent.resulting_current_version_id}
+                    <CopyValue
                       value={selectedEvent.resulting_current_version_id}
                       label="resulting version ID"
                       wrap
-                    />{:else}<code>
+                    />
+                  {:else}
+                    <code>
                       {optional(selectedEvent.resulting_current_version_id)}
-                    </code>{/if}
+                    </code>
+                  {/if}
                 </dd>
               </div>
             {/if}
@@ -398,14 +406,18 @@
             <dd>{photoConfirmedFieldNames(state.photo.values.confirmed_fields)}</dd>
           </div>
         {/if}
-        {#if state.tag_name}<div>
+        {#if state.tag_name}
+          <div>
             <dt>Tag name</dt>
             <dd>{state.tag_name}</dd>
-          </div>{/if}
-        {#if state.ingest_id}<div>
+          </div>
+        {/if}
+        {#if state.ingest_id}
+          <div>
             <dt>Ingest</dt>
             <dd><CopyValue value={state.ingest_id} label="ingest ID" wrap /></dd>
-          </div>{/if}
+          </div>
+        {/if}
         {#if state.original_path !== undefined}
           <div>
             <dt>Original reference</dt>

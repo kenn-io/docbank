@@ -219,7 +219,8 @@ func MaterializeCaptureDayFacet(
 	defer RaisePhotoScanPageCache(ctx, q, compiled.Postgres)()
 	// The counts below cover Library photos only, so duplicate eligibility must too.
 	compiled.PhotoHidden = false
-	match, err := photostore.PhotoBrowseMatch(compiled, generation, coverage)
+	displayOnly := !compiled.Postgres && photostore.PhotoFiltersDisplayOnly(compiled.Query)
+	match, err := photoFacetMatch(compiled, displayOnly, generation, coverage)
 	if err != nil {
 		return photostore.SnapshotFacet{}, err
 	}
@@ -816,16 +817,9 @@ func MaterializeSharedPhotoFacets(ctx context.Context, q corestore.MetadataQueri
 	if err != nil {
 		return nil, err
 	}
-	match, err := photostore.PhotoBrowseMatch(resolved, generation, coverage)
+	match, err := photoFacetMatch(resolved, displayOnly, generation, coverage)
 	if err != nil {
 		return nil, err
-	}
-	if displayOnly {
-		match = resolved.Predicate
-		if match.SQL == "" {
-			match = trueCompiledFragment()
-		}
-		match = photostore.WithPhotoCaptureSeek(match, resolved)
 	}
 	if list := options.SearchMatch; list != nil {
 		match.SQL = list.SQL + ` AND ` + match.SQL

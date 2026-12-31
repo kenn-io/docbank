@@ -3506,7 +3506,7 @@ func TestAcquireSemanticSearchAuthorityReleasesLeaseOnFenceCancellation(t *testi
 	release := make(chan struct{})
 	close(release)
 	readDB := s.DB
-	s.DB = sql.OpenDB(storetest.PhotoSearchBeginConnector{Db: readDB, Start: func() {}, Release: release, Query: func(query string) {
+	s.DB = sql.OpenDB(storetest.PhotoSearchBeginConnector{Db: readDB, Start: func() {}, Release: release, Query: func(_ context.Context, query string) {
 		// Cancel eligibility loading after the lease and source checks succeed.
 		if strings.Contains(query, "SELECT evr.vector_set_id,evr.input_id,evr.checksum") {
 			cancel()

@@ -684,7 +684,8 @@
           <KeyboardIcon size={16} />
         </IconAction>
       </header>
-      {#if cull.run?.groupingIncomplete}<p role="status">
+      {#if cull.run?.groupingIncomplete}
+        <p role="status">
           Some camera details are missing or outdated. Stacks can change once they update.
           <Button
             size="sm"
@@ -695,27 +696,32 @@
           >
             Retry grouping
           </Button>
-        </p>{/if}
+        </p>
+      {/if}
       {#if gapError}<p role="alert">{gapError}</p>{/if}
-      {#if cull.error || cull.stackError || editor.error || editor.notice}<p role="alert">
+      {#if cull.error || cull.stackError || editor.error || editor.notice}
+        <p role="alert">
           {cull.error ||
             cull.stackError ||
             (editor.noticeTone === "warning" && editor.notice) ||
             editor.error ||
             editor.notice}
-        </p>{/if}
-      {#if cull.stackError}<Button disabled={cull.stackLoading} onclick={() => void cull.regroup()}>
+        </p>
+      {/if}
+      {#if cull.stackError}
+        <Button disabled={cull.stackLoading} onclick={() => void cull.regroup()}>
           Retry stacks
-        </Button>{/if}
+        </Button>
+      {/if}
       {#if cull.progress && !cull.complete}<p role="status">{cull.progress}</p>{/if}
       {#if cull.stackLoading}<p role="status">Grouping bursts...</p>{/if}
-      {#if editor.stackError && !editor.conflict && cull.currentStack}<Button
-          disabled={busy}
-          onclick={() => void prepareStack(cull.currentStack!, true)}
-        >
+      {#if editor.stackError && !editor.conflict && cull.currentStack}
+        <Button disabled={busy} onclick={() => void prepareStack(cull.currentStack!, true)}>
           Retry
-        </Button>{/if}
-      {#if editor.dirty || editor.conflict}<div class="controls">
+        </Button>
+      {/if}
+      {#if editor.dirty || editor.conflict}
+        <div class="controls">
           <Button disabled={busy} onclick={() => void retryDecision()}>
             {editor.conflict ? "Reload photo" : "Retry edit"}
           </Button>
@@ -729,32 +735,36 @@
           >
             Discard edit
           </Button>
-        </div>{/if}
-      {#if help}<p class="key-map">
+        </div>
+      {/if}
+      {#if help}
+        <p class="key-map">
           H / L stack · J / K frame · Return keep current · ← / ↑ previous · → / ↓ next · P pick · X
           reject · U clear flag · 0–5 rating · A auto-advance · S next scope · Z 1:1 · I EXIF · ?
           keys · Esc exit
-        </p>{/if}
+        </p>
+      {/if}
       {#if cull.complete}
         <section class="completion">
           <h2>Pass complete</h2>
           <p>
-            {checkpoint.visited.length} viewed · {checkpoint.skipped.length} skipped · {checkpoint
-              .unavailable.length} unavailable
+            {checkpoint.visited.length} viewed · {checkpoint.skipped.length} skipped ·
+            {checkpoint.unavailable.length} unavailable
           </p>
           {#if cull.progress}<p role="status">{cull.progress}</p>{/if}
-          {#if cull.error}<Button
+          {#if cull.error}
+            <Button
               disabled={cull.busy || cull.stale || busy}
               onclick={() => void cull.checkRemainder()}
             >
               Retry
-            </Button>{/if}
-          {#if cull.remainder}<Button
-              disabled={cull.busy || cull.stale || busy}
-              onclick={() => void nextPass(true)}
-            >
+            </Button>
+          {/if}
+          {#if cull.remainder}
+            <Button disabled={cull.busy || cull.stale || busy} onclick={() => void nextPass(true)}>
               Review unflagged remainder
-            </Button>{/if}
+            </Button>
+          {/if}
           <Button
             disabled={busy || (cull.busy && !cull.checkingRemainder) || cull.stale}
             onclick={() => move(-1)}
@@ -765,10 +775,13 @@
         </section>
       {:else}
         <div class="body">
-          {#if photo}<PhotoStage
-              proposal={cull.currentStack
-                ? editor.bestShots.find((p) => p.asset_id === photo!.asset_id)
-                : undefined}
+          {#if photo}
+            <PhotoStage
+              proposal={
+                cull.currentStack
+                  ? editor.bestShots.find((p) => p.asset_id === photo!.asset_id)
+                  : undefined
+              }
               {faces}
               {photo}
               {photos}
@@ -784,36 +797,39 @@
               onview={(value) => (view = value)}
               onmove={move}
             />
-          {:else}<div class="unavailable" role="status">
+          {:else}
+            <div class="unavailable" role="status">
               {loading ? "Loading photo…" : error}
-              {#if !loading && error}<Button disabled={busy} onclick={() => lookupAttempt++}>
-                  Retry
-                </Button>{/if}
-            </div>{/if}
-          {#if info && photo}<aside
-              aria-label="Photo facts"
-              {@attach overlayScrollbars({ axis: "both" })}
-            >
+              {#if !loading && error}
+                <Button disabled={busy} onclick={() => lookupAttempt++}>Retry</Button>
+              {/if}
+            </div>
+          {/if}
+          {#if info && photo}
+            <aside aria-label="Photo facts" {@attach overlayScrollbars({ axis: "both" })}>
               <PhotoDetails
                 {photo}
                 session={photos.session}
                 onauthfailure={photos.onauthfailure}
                 compact={info === 1}
               />
-            </aside>{/if}
+            </aside>
+          {/if}
         </div>
         <div class="controls">
           {#if cull.currentStack}
             <Button
               size="sm"
-              disabled={busy ||
+              disabled={
+                busy ||
                 !photo ||
                 loading ||
                 editor.conflict ||
                 cull.stackLoading ||
                 !!cull.stackError ||
                 editor.stackLoading ||
-                cull.stale}
+                cull.stale
+              }
               title="Keep current (Return)"
               onclick={() => void decideStack("current")}
             >
@@ -821,35 +837,40 @@
             </Button>
             <Button
               size="sm"
-              disabled={busy ||
+              disabled={
+                busy ||
                 !photo ||
                 loading ||
                 editor.conflict ||
                 cull.stackLoading ||
                 !!cull.stackError ||
                 editor.stackLoading ||
-                cull.stale}
+                cull.stale
+              }
               onclick={() => void decideStack("all")}
             >
               Keep all
             </Button>
             <Button
               size="sm"
-              disabled={busy ||
+              disabled={
+                busy ||
                 !photo ||
                 loading ||
                 editor.conflict ||
                 cull.stackLoading ||
                 !!cull.stackError ||
                 cull.stale ||
-                !selectedFrames.some((id) => cull.currentStack!.includes(id))}
+                !selectedFrames.some((id) => cull.currentStack!.includes(id))
+              }
               onclick={() => void decideStack("selected")}
             >
               Keep selected
             </Button>
             <Button
               size="sm"
-              disabled={busy ||
+              disabled={
+                busy ||
                 !photo ||
                 loading ||
                 editor.conflict ||
@@ -857,7 +878,8 @@
                 !!cull.stackError ||
                 editor.stackLoading ||
                 cull.stale ||
-                !editor.canChooseStackRepresentative(currentID ?? "")}
+                !editor.canChooseStackRepresentative(currentID ?? "")
+              }
               onclick={() => void decideStack("representative")}
             >
               Choose representative
@@ -865,28 +887,32 @@
             {#if editor.bestShots.length}
               <Button
                 size="sm"
-                disabled={busy ||
+                disabled={
+                  busy ||
                   !photo ||
                   loading ||
                   editor.conflict ||
                   cull.stackLoading ||
                   !!cull.stackError ||
                   editor.stackLoading ||
-                  cull.stale}
+                  cull.stale
+                }
                 onclick={() => void respondBestShots("accepted")}
               >
                 Accept all
               </Button>
               <Button
                 size="sm"
-                disabled={busy ||
+                disabled={
+                  busy ||
                   !photo ||
                   loading ||
                   editor.conflict ||
                   cull.stackLoading ||
                   !!cull.stackError ||
                   editor.stackLoading ||
-                  cull.stale}
+                  cull.stale
+                }
                 onclick={() => void respondBestShots("dismissed")}
               >
                 Dismiss all
@@ -968,14 +994,18 @@
         {#if railError}<p role="alert">{railError}</p>{/if}
         <nav class="filmstrip" aria-label="Cull pass" {@attach overlayScrollbars({ axis: "both" })}>
           <fieldset disabled={busy} style="display: contents">
-            {#each rail as id, index}{@const row =
+            {#each rail as id, index}
+              {@const row =
                 id === currentID ? photo : neighbors.find((item) => item.asset_id === id)}
-              {#if cull.stacks.size && (index === 0 || cull.stacks.get(rail[index - 1]!) !== cull.stacks.get(id))}<span
-                  class="stack-divider"
-                  aria-label="Stack boundary"
-                ></span>{/if}
+              {#if
+                cull.stacks.size &&
+                (index === 0 || cull.stacks.get(rail[index - 1]!) !== cull.stacks.get(id))
+              }
+                <span class="stack-divider" aria-label="Stack boundary"></span>
+              {/if}
               <div class:current={id === cull.currentID} class="thumb">
-                {#if row && (cull.stacks.get(id)?.length ?? 0) > 1}<div class="frame-select">
+                {#if row && (cull.stacks.get(id)?.length ?? 0) > 1}
+                  <div class="frame-select">
                     <Checkbox
                       checked={selectedFrames.includes(id)}
                       ariaLabel={`Select ${row.name}`}
@@ -989,8 +1019,10 @@
                       proposal={editor.bestShots.find((p) => p.asset_id === id)}
                       compact
                     />
-                  </div>{/if}
-                {#if row}<PhotoCell
+                  </div>
+                {/if}
+                {#if row}
+                  <PhotoCell
                     photo={row}
                     selected={id === cull.currentID}
                     compact={true}
@@ -1001,19 +1033,24 @@
                     onopen={() => {
                       if (canChangeTarget()) cull.choose(id);
                     }}
-                  />{:else}<Button
+                  />
+                {:else}
+                  <Button
                     size="sm"
                     onclick={() => {
                       if (canChangeTarget()) cull.choose(id);
                     }}
                   >
                     {railLoading ? "Loading…" : railError ? "Retry photo" : "Unavailable"}
-                  </Button>{/if}
-              </div>{/each}
+                  </Button>
+                {/if}
+              </div>
+            {/each}
           </fieldset>
         </nav>
       {/if}
-      {#if editor.receiptID}<fieldset
+      {#if editor.receiptID}
+        <fieldset
           disabled={cull.stale || cull.busy || busy || editor.dirty}
           style="display: contents"
         >
@@ -1023,7 +1060,8 @@
             actionLabel="Undo"
             onaction={() => void undo()}
           />
-        </fieldset>{/if}
+        </fieldset>
+      {/if}
       <span class="kit-sr-only" aria-live="polite">{announcement}</span>
     </div>
   </Modal>

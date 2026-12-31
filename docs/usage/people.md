@@ -13,26 +13,26 @@ person, you pass the revision returned by the preceding read.
 
 ## Read a document's people
 
-Read derived people, assertions, and unresolved names for a document with
-`docbank document people <path-or-id>`.
-
-You can also use `GET /api/v1/versions/{version_id}/people`. Only API keys can use
+To inspect derived people, assertions, and unresolved names for a document, run
+`docbank document people <path-or-id>`, or call
+`GET /api/v1/versions/{version_id}/people` over HTTP. Only API keys can pass
 `disclosure=full`; safe reads omit Bcc and unsupported provisional people.
 
-People reads stay pending until dates and the first people result are ready.
-Pending or failed reads withhold derived
-people and unresolved names but retain operator assertions. While Hidden is
-locked, a Hidden photo's facts return HTTP 404, even with an API key. Unlock
-Hidden in the browser or send a Hidden unlock cookie over HTTP to read them;
-the CLI and MCP do not unlock Hidden.
+A people read stays pending until dates and the first people result are ready.
+While a read is pending or failed, Docbank withholds derived people and
+unresolved names, though it retains operator assertions.
 
-Each unresolved source occurrence includes its evidence kind and ID and any
-available candidate IDs. The table groups repeated labels with the same role.
-Use `--json` for the individual occurrences and candidate IDs.
+While Hidden is locked, requesting a Hidden photo's facts returns HTTP 404,
+even with an API key. To read those facts, unlock Hidden in the browser or send
+a Hidden unlock cookie over HTTP; the CLI and MCP do not unlock Hidden.
+
+Each unresolved source occurrence includes its evidence kind and ID, along with
+any available candidate IDs. Table output groups repeated labels with the same
+role; to see the individual occurrences and candidate IDs, pass `--json`.
 
 After a person split moves an assertion, a name-only occurrence from an older
-link decision can appear as unresolved alongside the assertion's new owner. The
-saved decision identifies the previous owner and role.
+link decision can appear as unresolved alongside the assertion's new owner,
+while the saved decision identifies the previous owner and role.
 
 ## People in Photos
 

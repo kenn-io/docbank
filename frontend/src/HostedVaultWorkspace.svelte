@@ -605,10 +605,11 @@
       onretry={discoveryBlocking ? () => void onrefreshvaults() : () => void loadRoot()}
       {onrefreshvaults}
       {onbacktolocal}
-      oncancelupload={effectiveBlocking.code === "approval_required" &&
-      effectiveBlocking.pendingUpload
-        ? () => void cancelPendingUploadAndRetry()
-        : undefined}
+      oncancelupload={
+        effectiveBlocking.code === "approval_required" && effectiveBlocking.pendingUpload
+          ? () => void cancelPendingUploadAndRetry()
+          : undefined
+      }
     />
   {:else}
     <div class="hosted-toolbar">
@@ -682,9 +683,11 @@
             {#if activeQuery}
               <EmptyState
                 title={`No documents matching "${activeQuery}"`}
-                description={textCoverage && textCoverage.pending > 0
-                  ? `${textCoverage.pending} file${textCoverage.pending === 1 ? "" : "s"} still awaiting text extraction.`
-                  : "Try a different word or clear search to browse folders."}
+                description={
+                  textCoverage && textCoverage.pending > 0
+                    ? `${textCoverage.pending} file${textCoverage.pending === 1 ? "" : "s"} still awaiting text extraction.`
+                    : "Try a different word or clear search to browse folders."
+                }
               >
                 <Button size="sm" surface="soft" onclick={clearSearch}>Clear search</Button>
               </EmptyState>
@@ -801,11 +804,13 @@
             source={selectedSource ?? undefined}
             authorizationRevision={inspectedNode.revision}
             previewAvailable={inspectedNode.kind === "file" && Boolean(selectedSource)}
-            onopen={inspectedNode.kind === "dir"
-              ? () => activateRow(selectedRow)
-              : selectedSource && hasDocumentReader(selectedSource)
-                ? () => (reader = { source: selectedSource, revision: inspectedNode.revision })
-                : undefined}
+            onopen={
+              inspectedNode.kind === "dir"
+                ? () => activateRow(selectedRow)
+                : selectedSource && hasDocumentReader(selectedSource)
+                  ? () => (reader = { source: selectedSource, revision: inspectedNode.revision })
+                  : undefined
+            }
             onversions={inspectedNode.kind === "file" ? () => (versionsOpen = true) : undefined}
             {onauthfailure}
             onhostederror={handleHostedError}

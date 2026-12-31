@@ -1115,7 +1115,13 @@ func shareCreatedWrites(files []stagedPackageFile) {
 
 func (s *packageStager) save(ctx context.Context, f *stagedPackageFile, source *loadfile.PackageFile) (err error) {
 	ref := f.ref
-	defer func() { err = errors.Join(err, packageSizeChanged(source.Close())) }()
+	// Closing also checks that the file kept its size.
+	closeSource := sync.OnceValue(func() error { return packageSizeChanged(source.Close()) })
+	defer func() {
+		if closeErr := closeSource(); !errors.Is(err, closeErr) {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	if ref.SHA256 == "" || ref.Size < 0 {
 		return querystore.ErrPackageConflict
 	}
@@ -1129,15 +1135,24 @@ func (s *packageStager) save(ctx context.Context, f *stagedPackageFile, source *
 		return fmt.Errorf("rewinding package source %s after MIME detection: %w", original, seekErr)
 	}
 	f.mediaType = ingest.DetectMIME(ref.RelPath, head[:n])
-	written, err := s.worker.cfg.Blobs.WriteDetailedContext(ctx, source)
+	// Check the content before it is published: an object store does not get
+	// back the space of a file that no document uses.
+	staged, err := s.worker.cfg.Blobs.Stage(ctx, source)
 	if err != nil {
 		return err
 	}
-	f.written = written
-	if written.Hash != ref.SHA256 || written.Size != ref.Size {
+	defer func() { err = errors.Join(err, staged.Discard()) }()
+	if written, ok := staged.InPlace(); ok {
+		f.written = written // also when it is refused; see shareCreatedWrites
+	}
+	if hash, size := staged.Identity(); hash != ref.SHA256 || size != ref.Size {
 		return fmt.Errorf("package source %s: %w", original, errPackageSourceChanged)
 	}
-	return nil
+	if err := closeSource(); err != nil {
+		return err
+	}
+	f.written, err = staged.Publish(ctx)
+	return err
 }
 
 func (s *packageStager) catalog(ctx context.Context, f *stagedPackageFile) error {

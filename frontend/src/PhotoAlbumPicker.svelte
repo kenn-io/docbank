@@ -79,13 +79,17 @@
     loading={albums.loading || albums.busy}
     onselect={choose}
   />
-  {#if oversized}<span>
+  {#if oversized}
+    <span>
       {photos.projection === "map"
         ? "Select 1,000 photos or fewer to add to an album."
         : `Select all ${photos.total.toLocaleString()} photos to add more than 1,000 at once.`}
-    </span>{/if}
+    </span>
+  {/if}
   {#if error}<span role="alert">{error}</span>{/if}
-  {#if target}<span class="target-hint"><KbdBadge keys={["B"]} /> adds to {target.name}</span>{/if}
+  {#if target}
+    <span class="target-hint"><KbdBadge keys={["B"]} /> adds to {target.name}</span>
+  {/if}
 </div>
 
 <style>
