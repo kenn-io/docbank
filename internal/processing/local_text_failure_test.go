@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -15,10 +17,12 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/openaicompat"
+	"go.kenn.io/docbank/document/plaintext"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/querystore"
+	"go.kenn.io/kit/packstore"
 )
 
 func startBuildingLocalText(t *testing.T, setup *LocalTextSetup) func() {
@@ -109,6 +113,44 @@ func newRetryingLocalReaderFixture(t *testing.T, providers ...document.Embedding
 	require.Len(t, targets, 2)
 	reader.unreadable = map[string]bool{mustVersion(t, fixture.catalog, targets[0].ContentVersionID).BlobHash: true}
 	return fixture, setup, reader, targets
+}
+
+func TestLocalTextBackfillUnreadableOriginal(t *testing.T) {
+	t.Parallel()
+	for _, failure := range []string{"missing", "corrupt", "permission"} {
+		t.Run(failure, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				reader, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: plaintext.MaxDocumentBytes})
+				require.NoError(t, err)
+				f, setup := newLocalTextBackfillFixture(t, reader)
+				mustTrash(t, f.catalog, mustVersion(t, f.catalog, f.versionID).NodeID, corestore.UnconditionalRev)
+				bad := storeFile(t, f.catalog, f.blobs, "bad.txt", []byte("first note"), "text/plain")
+				storeFile(t, f.catalog, f.blobs, "good.txt", []byte("second note"), "text/plain")
+				layout, err := packstore.NewLayout(filepath.Join(filepath.Dir(f.databasePath), "blobs"),
+					packstore.LayoutOptions{Staging: packstore.StagingStoreDirectory, StagingDir: "tmp"})
+				require.NoError(t, err)
+				path := layout.LoosePath(packstore.Hash(mustVersion(t, f.catalog, bad.CurrentVersionID).BlobHash))
+				switch failure {
+				case "missing":
+					require.NoError(t, os.Remove(path))
+				case "corrupt":
+					require.NoError(t, os.WriteFile(path, []byte("wrong note"), 0o600))
+				case "permission":
+					require.NoError(t, os.Chmod(path, 0))
+					t.Cleanup(func() { require.NoError(t, os.Chmod(path, 0o600)) })
+					if _, err := os.ReadFile(path); err == nil {
+						t.Skip("file permissions do not prevent reads")
+					}
+				}
+				defer startBuildingLocalText(t, setup)()
+				publishLocalText(t, setup)
+				require.False(t, setup.Service.Building())
+				pending := mustTargets(t, setup, 50)
+				require.Len(t, pending, 1)
+				require.Equal(t, bad.CurrentVersionID, pending[0].ContentVersionID)
+			})
+		})
+	}
 }
 
 func TestLocalTextBackfillCoverageWithUnreadableFiles(t *testing.T) {
