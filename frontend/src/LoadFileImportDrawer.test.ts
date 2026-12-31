@@ -152,6 +152,36 @@ it("refreshes an expired preview using the sealed upload before retrying import"
   expect(screen.queryByRole("button", { name: "Refresh preview" })).toBeNull();
 });
 
+it("shows one busy state per check, without the finished upload's progress", async () => {
+  vi.spyOn(loadfile, "uploadPackageZIP").mockImplementation(async (...args) => {
+    args[5]("Uploading package", { processed: 3, total: 3 });
+    return { container_id: "source", format: "zip", state: "sealed", sha256: "d", size: 3 };
+  });
+  let finish!: (value: typeof preview) => void;
+  vi.spyOn(loadfile, "preflightPackageZIP").mockImplementation(
+    () => new Promise((resolve) => (finish = resolve)),
+  );
+  render(LoadFileImportDrawer, props);
+  await fireEvent.change(screen.getByLabelText("Choose load-file ZIP"), {
+    target: { files: [new File(["zip"], "review.zip")] },
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Upload and preview" }));
+  // The line's spinner is a status of its own, with no text.
+  const lines = () =>
+    screen.getAllByRole("status").flatMap((node) => node.textContent?.trim() || []);
+  await vi.waitFor(() => expect(lines()).toEqual(["Checking package"]));
+  finish(preview);
+  await screen.findByText("2");
+
+  await fireEvent.click(screen.getByRole("button", { name: "Refresh preview" }));
+  const busy = screen.getByRole("button", { name: "Checking package" });
+  expect(busy.getAttribute("aria-busy")).toBe("true");
+  expect(screen.getAllByRole("status")).toHaveLength(1);
+  expect(screen.queryByText(/ of /)).toBeNull();
+  finish(preview);
+  await screen.findByRole("button", { name: "Refresh preview" });
+});
+
 it("shows blocking diagnostics and disables import", async () => {
   vi.spyOn(loadfile, "uploadPackageZIP").mockResolvedValue({
     container_id: "source",
