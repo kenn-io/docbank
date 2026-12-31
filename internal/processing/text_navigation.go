@@ -58,7 +58,7 @@ func (service *Service) readTextNavigation(
 ) ([]byte, error) {
 	var data []byte
 	err := service.gate.CaptureContext(ctx, func() error {
-		artifact, err := service.catalog.RetainedTextCitation(ctx, citation)
+		artifact, err := service.visibleTextCitation(ctx, citation)
 		if err != nil {
 			return err
 		}

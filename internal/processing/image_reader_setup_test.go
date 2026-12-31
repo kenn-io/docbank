@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -150,30 +149,19 @@ func queueTwoPageScan(t *testing.T) (*photoDescriptionFixture, *Service, process
 	return f, service, job
 }
 
-func revokeDuringScan(ctx context.Context, f *photoDescriptionFixture, service *Service) <-chan error {
-	revoked := make(chan error, 1)
-	go func() { _, err := service.RevokeConsent(ctx); revoked <- err }()
-	// Wait until the writer has queued behind the scan.
-	for ctx.Err() == nil && f.catalog.ProviderEgressMu.TryRLock() {
-		f.catalog.ProviderEgressMu.RUnlock()
-		runtime.Gosched()
-	}
-	return revoked
-}
-
 func TestPDFReaderRevocationSurvivesRequestCancellation(t *testing.T) {
 	t.Parallel()
 	f, service, job := queueTwoPageScan(t)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	var revokeErr error
+	revoked := make(chan error, 1)
 	f.onDescribe = sync.OnceFunc(func() {
-		revoked := revokeDuringScan(ctx, f, service)
+		_, err := service.RevokeConsent(ctx)
 		cancel()
-		revokeErr = <-revoked
+		revoked <- err
 	})
 	runPDFTextWorker(t, service)
-	require.NoError(t, revokeErr)
+	require.NoError(t, <-revoked)
 	setup := ImageReaderSetup{Service: service, Profile: "scan"}
 	enabled, err := setup.IsEnabled(t.Context())
 	require.NoError(t, err)
@@ -181,13 +169,16 @@ func TestPDFReaderRevocationSurvivesRequestCancellation(t *testing.T) {
 	assertRenditionOutcome(t, f.catalog, job.ID, processingstore.RenditionJobFailed, processingstore.RenditionFailureConsent)
 }
 
-func TestPDFReaderRevocationWaitsForScan(t *testing.T) {
+func TestPDFReaderRevocationStopsScan(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	f, service, job := queueTwoPageScan(t)
-	var revoked <-chan error
-	f.onDescribe = sync.OnceFunc(func() { revoked = revokeDuringScan(ctx, f, service) })
+	revoked := make(chan error, 1)
+	f.onDescribe = sync.OnceFunc(func() {
+		_, err := service.RevokeConsent(ctx)
+		revoked <- err
+	})
 	runPDFTextWorker(t, service)
 	select {
 	case err := <-revoked:
@@ -196,7 +187,7 @@ func TestPDFReaderRevocationWaitsForScan(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 	_, sent := f.counts()
-	require.Equal(t, 2, sent)
+	require.Equal(t, 1, sent)
 	assertRenditionOutcome(t, f.catalog, job.ID, processingstore.RenditionJobFailed, processingstore.RenditionFailureConsent)
 
 	setup := ImageReaderSetup{Service: service, Profile: "scan"}

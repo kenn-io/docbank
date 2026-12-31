@@ -2,6 +2,7 @@ package docbank_test
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"strings"
 	"testing"
@@ -41,4 +42,29 @@ func TestEmbeddedFaceProfilesRequireDedicatedSetup(t *testing.T) {
 			require.ErrorIs(t, err, docbank.ErrProcessingProfileUnavailable)
 		})
 	}
+}
+
+func TestEmbeddedPhotoPlanDisclosesVaultScope(t *testing.T) {
+	t.Parallel()
+	profile, descriptor, err := config.LocalPhotos()
+	require.NoError(t, err)
+	provider, err := document.NewLocalPhotoProvider(descriptor, func(context.Context) (string, error) {
+		t.Error("planning must not start the provider")
+		return "", errors.New("unexpected provider start")
+	})
+	require.NoError(t, err)
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(), Processing: docbank.ProcessingOptions{
+		Profiles: map[string]docbank.ProcessingProfileConfig{"photos": {
+			Profile: profile, EmbeddingProviders: map[string]document.EmbeddingProvider{"local-photos": provider},
+		}},
+	}})
+	receipt, err := vault.Put(t.Context(), "/photo.jpg", strings.NewReader("synthetic photo"), docbank.PutOptions{MediaType: "image/jpeg"})
+	require.NoError(t, err)
+	plan, err := vault.PlanProcessing(t.Context(), docbank.ProcessingPlanRequest{Selector: docbank.ProcessingSelector{
+		NodeID: receipt.Node.ID, ContentVersionID: receipt.Version.ID, Profile: "photos",
+	}})
+	require.NoError(t, err)
+	data, err := json.Marshal(plan.Estimate)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "queues eligible photos throughout this vault")
 }

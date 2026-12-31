@@ -227,8 +227,9 @@ func TestPDFPagesTimeoutIsRetryable(t *testing.T) {
 }
 
 type pdfRetryTransport struct {
-	calls  int
-	cancel context.CancelFunc
+	retryAfter string
+	calls      int
+	cancel     context.CancelFunc
 }
 
 func (transport *pdfRetryTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -237,9 +238,24 @@ func (transport *pdfRetryTransport) RoundTrip(r *http.Request) (*http.Response, 
 		if transport.cancel != nil {
 			transport.cancel()
 		}
-		return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{"Retry-After": []string{"1"}}, Body: io.NopCloser(strings.NewReader("unavailable"))}, nil
+		if transport.retryAfter == "" {
+			transport.retryAfter = "1"
+		}
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{"Retry-After": []string{transport.retryAfter}}, Body: io.NopCloser(strings.NewReader("unavailable"))}, nil
 	}
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(bytes.NewReader(mediatest.VisionCompletion(fmt.Sprintf(`{"text":"page %d"}`, transport.calls))))}, nil
+}
+
+func TestPDFPagesDefersLongRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		transport := &pdfRetryTransport{retryAfter: "3600"}
+		p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: "http://synthetic.invalid", Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, &http.Client{Transport: transport})
+		require.NoError(t, err)
+		upload := mediatest.NewUpload(mediatest.PDFScanPages(2), document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+		_, err = document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+		require.True(t, document.IsRenditionProviderErrorRetryable(err))
+		require.Equal(t, 2, transport.calls)
+	})
 }
 
 func TestPDFPagesRetryLaterPage(t *testing.T) {

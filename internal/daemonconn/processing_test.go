@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -655,7 +656,9 @@ func TestProcessingClientValidatesRerankingReceiptAgainstRequest(t *testing.T) {
 			report.Reranking = &api.DocumentSearchRerankingReceipt{Outcome: "applied", CandidateCount: 1}
 			report.Degradations = []string{"reranking_degraded"}
 		}},
-		{name: "skipped with results", mutate: func(report *api.DocumentSearchReport) {
+		{name: "skipped with candidates", mutate: func(report *api.DocumentSearchReport) {
+			report.Results = slices.Clone(base.Results)
+			report.Results[0].Evidence = []api.DocumentEvidenceReference{{Kind: "content_blob"}}
 			report.Reranking = &api.DocumentSearchRerankingReceipt{Outcome: "skipped", CandidateCount: 0}
 		}},
 		{name: "applied oversized profile_id", mutate: func(report *api.DocumentSearchReport) {
@@ -683,6 +686,25 @@ func TestProcessingClientValidatesRerankingReceiptAgainstRequest(t *testing.T) {
 			require.ErrorContains(t, err, "search response")
 		})
 	}
+
+	t.Run("filename matches stay local", func(t *testing.T) {
+		report := base
+		report.Reranking = &api.DocumentSearchRerankingReceipt{Outcome: "skipped"}
+		results, err := fixedDaemon(t, "application/json", report).SearchDocuments(t.Context(), request)
+		require.NoError(t, err)
+		require.Len(t, results.Results, 1)
+	})
+
+	t.Run("validity ordering moved the filename match outside the result limit", func(t *testing.T) {
+		report := base
+		report.Reranking = &api.DocumentSearchRerankingReceipt{Outcome: "skipped"}
+		report.Results = slices.Clone(base.Results)
+		report.Results[0].LexicalRank = 2
+		report.Results[0].Evidence = []api.DocumentEvidenceReference{{Kind: "content_blob"}}
+		report.Truncated = true
+		_, err := fixedDaemon(t, "application/json", report).SearchDocuments(t.Context(), request)
+		require.NoError(t, err)
+	})
 
 	valid := base
 	valid.Reranking = &api.DocumentSearchRerankingReceipt{Outcome: "applied", CandidateCount: 1}

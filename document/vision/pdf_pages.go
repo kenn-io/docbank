@@ -148,6 +148,10 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 			}
 			if attempt < 2 {
 				delay := classified.RetryAfter()
+				// Leave longer backoffs to the job queue.
+				if delay > time.Second {
+					return "", err
+				}
 				if delay <= 0 {
 					delay = 100 * time.Millisecond
 				}

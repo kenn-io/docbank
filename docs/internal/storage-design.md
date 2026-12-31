@@ -765,8 +765,9 @@ invariant that a deleted historical ID is never silently reused.
 The Kit v0.9.0 backup adapter now uses this boundary for every new snapshot:
 export → verified metadata artifact → construct a fresh current-schema
 database → import → checkpoint → publish verified content and fresh pack
-authority → prove fidelity → atomic replacement. Historical SQLite page-map
-snapshots remain restorable, but new captures cannot select that legacy path.
+authority → prove fidelity → atomic replacement. Restore rejects SQLite page-map
+snapshots without logical metadata because copying the database would preserve
+the old processing identity and grants.
 Physical pack authority must always travel through Kit's separately verified
 publication path.
 
