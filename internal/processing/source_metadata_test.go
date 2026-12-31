@@ -55,7 +55,7 @@ func TestExtractSourceMetadataFromSyntheticFormats(t *testing.T) {
 		{name: "iCalendar quoted colon, escapes and reminder", payload: []byte("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n" +
 			"ORGANIZER;CN=\"Budget: Office\":mailto:clerk@example.test\r\nSUMMARY:Budget\\, staffing\\; Q3\r\n" +
 			"BEGIN:VALARM\r\nDESCRIPTION:This is an event reminder\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR"),
-			facts: map[string]document.SourceMetadataValueV1{"creators": listValue("mailto:clerk@example.test"), "title": stringValue("Budget, staffing; Q3")},
+			facts: map[string]document.SourceMetadataValueV1{"creators": listValue(`"Budget: Office" <clerk@example.test>`), "title": stringValue("Budget, staffing; Q3")},
 			keys:  []string{"creators", "title"}},
 		{name: "iCalendar with byte order mark", payload: []byte("\ufeffBEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDESCRIPTION:Line one\\nLine two\r\nEND:VEVENT\r\nEND:VCALENDAR"),
 			facts: map[string]document.SourceMetadataValueV1{"description": stringValue("Line one\nLine two")},
@@ -1842,7 +1842,7 @@ func TestCalendarMetadataFieldLimitPreservesLateTitle(t *testing.T) {
 	require.Equal(t, "Late synthetic description", description)
 	creators, found := sourceMetadataStrings(metadata, "creators")
 	require.True(t, found)
-	require.Equal(t, []string{"mailto:organizer@example.test"}, creators)
+	require.Equal(t, []string{"organizer@example.test"}, creators)
 	require.Contains(t, sourceMetadataWarningCodes(metadata), "field_limit")
 }
 
@@ -2271,6 +2271,75 @@ func TestCalendarDatesOmitted(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCalendarRepeats(t *testing.T) {
+	t.Parallel()
+	const weekly = "DTSTART:20220103T090000Z\nRRULE:FREQ=WEEKLY;COUNT=3"
+	const newYork = "DTSTART;TZID=America/New_York:20220307T090000\n"
+	for _, tc := range []struct {
+		name   string
+		events []string
+		starts []string
+		// omitted means the file is marked as having dates that are not stored.
+		omitted bool
+	}{
+		{"count", []string{weekly}, []string{"20220103T090000Z", "20220110T090000Z", "20220117T090000Z"}, false},
+		{"all day until", []string{"DTSTART;VALUE=DATE:20220103\nRRULE:FREQ=DAILY;INTERVAL=2;UNTIL=20220107"},
+			[]string{"20220103", "20220105", "20220107"}, false},
+		// The clock time holds across the daylight saving change, and the UTC end still counts.
+		{"zone and exclusion", []string{newYork + "RRULE:FREQ=WEEKLY;UNTIL=20220321T130000Z\nEXDATE:20220314T130000Z"},
+			[]string{"20220307T090000", "20220321T090000"}, false},
+		{"moved and excluded starts", []string{
+			"UID:a\n" + weekly + "\nEXDATE:20220103T090000Z",
+			"UID:a\nRECURRENCE-ID:20220110T090000Z\nDTSTART:20220111T150000Z",
+		}, []string{"20220111T150000Z", "20220117T090000Z"}, false},
+		{"unknown zone end", []string{"DTSTART;TZID=Eastern Standard Time:20220307T090000\nRRULE:FREQ=WEEKLY;UNTIL=20220321T130000Z"},
+			[]string{"20220307T090000", "20220314T090000"}, true},
+		{"never ends", []string{"DTSTART:20220103T090000Z\nRRULE:FREQ=WEEKLY"}, []string{"20220103T090000Z"}, true},
+		{"hourly", []string{"DTSTART:20220103T090000Z\nRRULE:FREQ=HOURLY;COUNT=3"}, []string{"20220103T090000Z"}, true},
+		{"rule disagrees with start", []string{"DTSTART:20220103T090000Z\nRRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30;COUNT=3"},
+			[]string{"20220103T090000Z"}, true},
+		{"extra dates", []string{weekly + "\nRDATE:20220301T090000Z"},
+			[]string{"20220103T090000Z", "20220110T090000Z", "20220117T090000Z"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := "BEGIN:VCALENDAR\nBEGIN:VEVENT\n" + strings.Join(tc.events, "\nEND:VEVENT\nBEGIN:VEVENT\n") +
+				"\nEND:VEVENT\nEND:VCALENDAR\n"
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), []byte(payload))
+			require.NoError(t, err)
+			var starts []string
+			for _, field := range metadata.Fields {
+				switch {
+				case !strings.Contains(field.Key, ".start"):
+				case field.Value.Timestamp != nil:
+					starts = append(starts, field.Value.Timestamp.Raw)
+				default:
+					starts = append(starts, *field.Value.String)
+				}
+			}
+			slices.Sort(starts)
+			assert.Equal(t, tc.starts, starts)
+			assert.Equal(t, tc.omitted, slices.Contains(sourceMetadataWarningCodes(metadata), "calendar_dates_omitted"))
+		})
+	}
+}
+
+func TestCalendarRepeatsKeepWrittenDates(t *testing.T) {
+	t.Parallel()
+	// An endless supply of repeats must not push out a later event's own date.
+	payload := "BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20220103T090000Z\nDTEND:20220103T100000Z\n" +
+		"RRULE:FREQ=DAILY;COUNT=1000\nEND:VEVENT\nBEGIN:VEVENT\nDTSTART:20300101T090000Z\nEND:VEVENT\nEND:VCALENDAR\n"
+	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), []byte(payload))
+	require.NoError(t, err)
+	later, found := sourceMetadataTimestamp(metadata, "calendar.event.e000002.start")
+	require.True(t, found)
+	assert.Equal(t, "2030-01-01T09:00:00Z", later.Normalized)
+	end, found := sourceMetadataTimestamp(metadata, "calendar.event.e000003.end")
+	require.True(t, found)
+	assert.Equal(t, "2022-01-04T10:00:00Z", end.Normalized)
+	assert.LessOrEqual(t, len(metadata.Fields), document.MaxSourceMetadataFields)
+	assert.Equal(t, []string{"calendar_dates_omitted"}, sourceMetadataWarningCodes(metadata))
 }
 
 func TestCalendarLegacyFieldLimit(t *testing.T) {

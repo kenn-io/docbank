@@ -175,8 +175,8 @@ func NormalizeEmailDocumentRelationQuery(q EmailDocumentRelationQuery) (EmailDoc
 	return q, nil
 }
 
-// EmailAttachmentParts uses retained MIME structure. Bodies, multipart
-// containers, and PNG, JPEG or GIF pictures an HTML body shows by content ID
+// EmailAttachmentParts uses retained MIME structure. Bodies, multipart and
+// read signed-data containers, and PNG, JPEG or GIF pictures an HTML body shows by content ID
 // are excluded; explicit attachments and other inline resources remain
 // distinct. Descendants of an attached message are owned by that child email.
 // Returned copies inherit encrypted ancestry without changing retained evidence.
@@ -202,6 +202,7 @@ func EmailAttachmentPartsExcept(e EmailV1, shown map[string]bool) []EmailPartV1 
 			bodies[a.PartPath] = true
 		}
 	}
+	containers := UnwrappedSignedParts(e.Inventory.Parts)
 	encrypted := map[string]bool{}
 	for _, p := range e.Inventory.Parts {
 		// Validated inventories put parents before their descendants.
@@ -216,7 +217,7 @@ func EmailAttachmentPartsExcept(e EmailV1, shown map[string]bool) []EmailPartV1 
 		if p.Media.Declared != nil {
 			media = strings.ToLower(*p.Media.Declared)
 		}
-		if strings.HasPrefix(media, "multipart/") {
+		if strings.HasPrefix(media, "multipart/") || containers[p.Path] {
 			continue
 		}
 		explicit := p.Disposition != nil && strings.EqualFold(*p.Disposition, "attachment")

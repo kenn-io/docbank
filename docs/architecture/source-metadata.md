@@ -42,7 +42,7 @@ fields:
 | `office.core` | OOXML core and application properties | `title`, `creators`, `subject`, `description`, `keywords`, `language`, `created`, `modified`, `page_count`, `office.core.word_count` |
 | `office.custom` | OOXML custom properties | `office.custom.<normalized_name>` |
 | `email` | RFC 5322 messages | `email.from`, `.to`, `.cc`, `.bcc`, `.subject`, `.sent`, `.received`, `.original_sender`; `attachment_count` |
-| `calendar` | iCalendar | `title`, `description`, `creators`; `calendar.start`, `.end`, `.start.raw`, `.end.raw`; per `VEVENT`, `calendar.event.e000001.start` and the matching `.end` and `.raw` keys |
+| `calendar` | iCalendar | `title`, `description`, `creators`, `calendar.attendees`; `calendar.start`, `.end`, `.start.raw`, `.end.raw`; per `VEVENT`, `calendar.event.e000001.start` and the matching `.end` and `.raw` keys |
 | `media.id3` | ID3 tags | `title`, `creators`, `created`, `media.id3.album` |
 
 In this table, a leading dot adds the namespace prefix. For example,
@@ -53,11 +53,24 @@ separates two creators (ID3v2.4 multiple artists included). A comma stays part
 of the name, as in `Records Office, Inc.`. Calendar titles and descriptions have
 their text escapes decoded, and reminder (`VALARM`) text is left out.
 
+A calendar's `creators` holds each distinct organizer, and `calendar.attendees`
+each distinct attendee, written as `"Name" <address>`, an address, or a name.
+Each list keeps up to 256 people.
+
 Each `VEVENT` gets its own numbered keys, starting at `e000001`, so a start
 and end from different events never pair. A `.raw` key holds a date whose
 `TZID` names a zone. Dates outside a `VEVENT`, and every date in a file whose
 components are not properly nested, keep the flat keys. Metadata extracted
 earlier keeps its flat keys until the original is extracted again.
+
+Docbank also stores the repeats of a `VEVENT` whose `RRULE` ends, as further
+numbered events after those written in the file, so that written dates take
+room first. `EXDATE` and `RECURRENCE-ID` remove repeats. A rule is left out, and
+the file marked with `calendar_dates_omitted`, when it never ends, repeats more
+often than daily, uses `BYWEEKNO`, does not produce its own start, or cannot be
+compared with an exclusion without guessing a zone. The same mark covers `RDATE`
+and repeating `VTODO` and `VJOURNAL` entries. When the zone of a UTC `UNTIL` is
+unknown, only repeats that fall before it in every zone are stored.
 
 Docbank publishes latitude and longitude together only when both coordinates
 have valid hemisphere markers and valid degree, minute, and second ranges. If a
@@ -75,12 +88,12 @@ day and month from `TDAT`, and the hour and minute from `TIME`. If only the year
 is present, Docbank records the year alone.
 
 Docbank stores up to 512 metadata fields per document and leaves out calendar
-dates past that. Search results do not show that dates are missing, but
-`docbank document dates` prints a diagnostic when they are.
+dates, including repeats, past that. Search results do not show that dates are
+missing, but `docbank document dates` prints a diagnostic when they are.
 
 ## PDF evidence
 
-The v28 extractor fingerprint queues retained originals of every format,
+The v29 extractor fingerprint queues retained originals of every format,
 including photos and email, for re-extraction through the existing global
 backfill.
 

@@ -277,11 +277,18 @@ func (s *People) RemoveEmailDocumentPublication(ctx context.Context, operationID
 // gives way to the detected type so the child opens as what it is.
 func emailDocumentMediaType(media document.EmailMediaV1, name string) string {
 	const generic = "application/octet-stream"
-	if media.Declared != nil && *media.Declared != generic {
-		// Windows mail clients also use the Excel type for CSV files.
-		if *media.Declared == "application/vnd.ms-excel" && strings.EqualFold(path.Ext(name), ".csv") {
+	// Mail programs send CSV and TSV files under many labels, Excel's among
+	// them. The name says which it is if the content is plain text, which a
+	// workbook is not.
+	if media.Detected != nil && *media.Detected == "text/plain" {
+		switch strings.ToLower(path.Ext(name)) {
+		case ".csv":
 			return "text/csv"
+		case ".tsv":
+			return "text/tab-separated-values"
 		}
+	}
+	if media.Declared != nil && *media.Declared != generic {
 		return *media.Declared
 	}
 	if media.Detected != nil {

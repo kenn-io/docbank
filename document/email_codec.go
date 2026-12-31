@@ -224,6 +224,10 @@ func validateEmailV1(value EmailV1) error {
 // Stored evidence from earlier revisions is checked against their rules.
 const emailRecoveryRevision = 7
 
+// emailSignedDataRevision is the first decoder revision that reports S/MIME
+// signed-data as signed and reads the message inside it.
+const emailSignedDataRevision = 8
+
 func validateEmailInventory(inventory *EmailInventoryV1, limits EmailLimitsV1, revision int) error {
 	if inventory.Parts == nil || inventory.Messages == nil || inventory.Diagnostics == nil {
 		return errors.New("email inventory lists must not be null")
@@ -396,6 +400,10 @@ func validateEmailPart(part EmailPartV1, inventory *EmailInventoryV1, prior map[
 			if parent.DecodeState != EmailDecodeDecoded || part.SiblingOrder != 1 || part.MessagePath != part.Path {
 				return errors.New("enclosed message root is invalid")
 			}
+		case parent.IsSignedWrapper() && revision >= emailSignedDataRevision:
+			if parent.DecodeState != EmailDecodeDecoded || part.SiblingOrder != 1 || part.MessagePath != parent.MessagePath {
+				return errors.New("signed content root is invalid")
+			}
 		default:
 			return errors.New("email leaf part cannot have children")
 		}
@@ -510,6 +518,9 @@ func validateEmailPart(part EmailPartV1, inventory *EmailInventoryV1, prior map[
 		wantProtection = EmailProtectionSignedUnverified
 	case "multipart/encrypted", "application/pkcs7-mime", "application/x-pkcs7-mime":
 		wantProtection = EmailProtectionEncrypted
+	}
+	if revision >= emailSignedDataRevision && isPKCS7MediaType(declared) && part.Protection == EmailProtectionSignedUnverified {
+		wantProtection = EmailProtectionSignedUnverified
 	}
 	if part.Protection != wantProtection {
 		return errors.New("email protection does not match declared media")

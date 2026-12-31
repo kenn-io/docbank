@@ -127,7 +127,7 @@ func metadataAdapter(input DocumentEventInput) (
 	for _, warning := range input.Metadata.Warnings {
 		if warning.Code == "calendar_dates_omitted" {
 			diagnostics = append(diagnostics, document.DocumentEventDiagnosticV1{
-				Code: "calendar_dates_omitted", Detail: "this calendar has more dates than Docbank can store, so date searches may miss some events",
+				Code: "calendar_dates_omitted", Detail: "some dates in this calendar are not stored, so date searches may miss some events",
 				SourceKey: "metadata/" + generation.GenerationID + "/calendar",
 			})
 		}
@@ -206,7 +206,7 @@ func validateDocumentEventDerivationBounds(input DocumentEventInput) error {
 			}
 			continue
 		}
-		if field.Key == "creators" && field.Value.Kind == document.SourceMetadataStringList {
+		if isActorList(field) {
 			for _, claim := range field.Value.Strings {
 				if len(claim) > document.MaxDocumentEventActorClaimBytes {
 					return fmt.Errorf("metadata actor claim exceeds %d bytes: %w",

@@ -11,7 +11,17 @@ import (
 	"go.kenn.io/docbank/document"
 )
 
-var emailDatePattern = regexp.MustCompile(`(?i)^(?:(Mon|Tue|Wed|Thu|Fri|Sat|Sun),[ \t]*)?([0-9]{1,2})[ \t]+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[ \t]+([0-9]{4})[ \t]+([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?(?:[ \t]+([^ \t(]+))?(?:[ \t]*\([^\r\n]*\))?$`)
+// The date forms with one meaning: RFC 5322 with its obsolete years, the same
+// with full names or hyphens, and the C library's asctime form.
+const (
+	emailWeekdayName = `(Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)`
+	emailMonthName   = `(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)`
+	emailClock       = `([0-9]{1,2}):([0-9]{2})(?::([0-9]{2}))?`
+)
+
+var emailDatePattern = regexp.MustCompile(`(?i)^(?:` + emailWeekdayName + `,[ \t]*)?([0-9]{1,2})(?:[ \t]+|-)` + emailMonthName + `(?:[ \t]+|-)([0-9]{2,4})[ \t]+` + emailClock + `(?:[ \t]+([^ \t(]+))?(?:[ \t]*\([^\r\n]*\))?$`)
+var emailAsctimePattern = regexp.MustCompile(`(?i)^` + emailWeekdayName + `[ \t]+` + emailMonthName + `[ \t]+([0-9]{1,2})[ \t]+` + emailClock + `[ \t]+([0-9]{4})$`)
+var emailColonZonePattern = regexp.MustCompile(`^[+-][0-9]{2}:[0-9]{2}$`)
 var emailAlphaZonePattern = regexp.MustCompile(`^[A-Za-z]+$`)
 var namedEmailZones = map[string]int{"UT": 0, "GMT": 0, "EST": -5 * 60, "EDT": -4 * 60, "CST": -6 * 60, "CDT": -5 * 60, "MST": -7 * 60, "MDT": -6 * 60, "PST": -8 * 60, "PDT": -7 * 60}
 var emailMonths = map[string]time.Month{"jan": time.January, "feb": time.February, "mar": time.March, "apr": time.April, "may": time.May, "jun": time.June, "jul": time.July, "aug": time.August, "sep": time.September, "oct": time.October, "nov": time.November, "dec": time.December}
@@ -30,19 +40,29 @@ func (d *decoder) interpretDate(path string, fields []parsedHeader) document.Ema
 	if len(fields) > 1 {
 		return document.EmailDateV1{State: document.EmailDateInvalid, Fields: indexes, TimezoneState: document.EmailTimezoneInvalid, Diagnostics: d.diagnostic(document.EmailDiagnosticDateAmbiguous, document.EmailOperationDate, path, nil, "multiple Date fields are ambiguous")}
 	}
-	m := emailDatePattern.FindStringSubmatch(strings.TrimSpace(fields[0].value))
+	text := strings.TrimSpace(fields[0].value)
+	m := emailDatePattern.FindStringSubmatch(text)
+	if asctime := emailAsctimePattern.FindStringSubmatch(text); asctime != nil {
+		m = []string{asctime[0], asctime[1], asctime[3], asctime[2], asctime[7], asctime[4], asctime[5], asctime[6], ""}
+	}
 	if m == nil {
 		return d.invalidDate(path, indexes, "Date header syntax is invalid")
 	}
 	day, _ := strconv.Atoi(m[2])
 	year, _ := strconv.Atoi(m[4])
+	// RFC 5322 section 4.3 gives shortened years their century.
+	if len(m[4]) == 2 && year < 50 {
+		year += 2000
+	} else if len(m[4]) < 4 {
+		year += 1900
+	}
 	hour, _ := strconv.Atoi(m[5])
 	minute, _ := strconv.Atoi(m[6])
 	second := 0
 	if m[7] != "" {
 		second, _ = strconv.Atoi(m[7])
 	}
-	month := emailMonths[strings.ToLower(m[3])]
+	month := emailMonths[strings.ToLower(m[3][:3])]
 	if year < 1 || hour > 23 || minute > 59 || second > 60 {
 		return d.invalidDate(path, indexes, "Date header components are invalid")
 	}
@@ -54,11 +74,14 @@ func (d *decoder) interpretDate(path string, fields []parsedHeader) document.Ema
 	if civilTime.Year() != year || civilTime.Month() != month || civilTime.Day() != day {
 		return d.invalidDate(path, indexes, "Date header calendar date is invalid")
 	}
-	if m[1] != "" && !strings.EqualFold(m[1], civilTime.Weekday().String()[:3]) {
+	if m[1] != "" && !strings.EqualFold(m[1][:3], civilTime.Weekday().String()[:3]) {
 		return d.invalidDate(path, indexes, "Date header weekday conflicts with its calendar date")
 	}
 	civil := fmt.Sprintf("%04d-%02d-%02dT%02d:%02d:%02d", year, month, day, hour, minute, second)
 	zone := m[8]
+	if emailColonZonePattern.MatchString(zone) {
+		zone = zone[:3] + zone[4:]
+	}
 	result := document.EmailDateV1{State: document.EmailDateParsed, Fields: indexes, Civil: &civil, TimezoneState: document.EmailTimezoneMissing, Diagnostics: []document.EmailDiagnosticV1{}}
 	if zone == "" {
 		if second == 60 {

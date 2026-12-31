@@ -32,6 +32,42 @@ func TestInterpretDateUsesOnlyFixedTimezoneProfile(t *testing.T) {
 	}
 }
 
+func TestInterpretDateForms(t *testing.T) {
+	// An empty civil time means the header gives no date.
+	for _, tc := range []struct{ raw, civil, utc string }{
+		{"Mon, 01 Jan 2024 9:05:07 +0000", "2024-01-01T09:05:07", "2024-01-01T09:05:07Z"},
+		{"Monday, 01 January 2024 10:00:00 +0000", "2024-01-01T10:00:00", "2024-01-01T10:00:00Z"},
+		{"01-Jan-2024 10:00 +00:00", "2024-01-01T10:00:00", "2024-01-01T10:00:00Z"},
+		{"1 Sept 2024 10:00:00 +0000", "2024-09-01T10:00:00", "2024-09-01T10:00:00Z"},
+		{"June 1 2024 10:00:00 +0000", "", ""},
+		{"Tue, 2 April 2024 10:00:00 -05:30", "2024-04-02T10:00:00", "2024-04-02T15:30:00Z"},
+		{"Mon Jan  1 10:00:00 2024", "2024-01-01T10:00:00", ""},
+		{"Mon, 2 Mar 26 10:00:00 +0000", "2026-03-02T10:00:00", "2026-03-02T10:00:00Z"},
+		{"2 Jan 49 10:00:00 +0000", "2049-01-02T10:00:00", "2049-01-02T10:00:00Z"},
+		{"2 Jan 50 10:00:00 +0000", "1950-01-02T10:00:00", "1950-01-02T10:00:00Z"},
+		{"2 Jan 124 10:00:00 +0000", "2024-01-02T10:00:00", "2024-01-02T10:00:00Z"},
+		{"Tuesday, 01 January 2024 10:00:00 +0000", "", ""},
+		{"01/02/2024 10:00:00 +0000", "", ""},
+		{"Mon, 01 January 2024", "", ""},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			date := InterpretDate(tc.raw)
+			if tc.civil == "" {
+				assert.Equal(t, document.EmailDateInvalid, date.State)
+				return
+			}
+			require.Equal(t, document.EmailDateParsed, date.State)
+			assert.Equal(t, tc.civil, *date.Civil)
+			if tc.utc == "" {
+				assert.Nil(t, date.UTC)
+			} else {
+				require.NotNil(t, date.UTC)
+				assert.Equal(t, tc.utc, *date.UTC)
+			}
+		})
+	}
+}
+
 func TestInterpretDateRejectsAmbiguityCalendarAndWeekday(t *testing.T) {
 	d := &decoder{limits: Recipe().Limits}
 	for _, raw := range []string{"09 Sep 2026 12:34:56 +1260", "31 Sep 2026 12:34:56 +0000", "Tue, 09 Sep 2026 12:34:56 +0000"} {
