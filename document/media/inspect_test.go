@@ -383,11 +383,12 @@ func TestInspectExcelThreadedCommentLinks(t *testing.T) {
 		policy := inspectionPolicy(data, "book.xlsx", sheetMIME)
 		record := mustInspect(t, bytes.NewReader(data), policy)
 		assert.Equal(t, tc.want, record.Reason, tc.link)
-		if tc.want == media.CapabilityReasonOfficeExternalReference {
+		switch tc.want {
+		case media.CapabilityReasonOfficeExternalReference:
 			policy.AllowOfficeExternalReferences = true
 			approved := mustInspect(t, bytes.NewReader(data), policy)
 			assert.True(t, approved.Eligible, "%s: %s", tc.link, approved.Reason)
-		} else if tc.want == media.CapabilityReasonExternalReference {
+		case media.CapabilityReasonExternalReference:
 			policy.AllowOfficeExternalReferences = true
 			stillRefused := mustInspect(t, bytes.NewReader(data), policy)
 			assert.Equal(t, media.CapabilityReasonExternalReference, stillRefused.Reason, tc.link)
