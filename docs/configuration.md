@@ -10,6 +10,12 @@ By default, Docbank stores its vault in `~/.docbank/` and runs with default
 settings. To pick another directory, set `DOCBANK_HOME`. To change how the
 daemon runs, add a `config.toml` file inside the vault directory.
 
+On Unix, `config.toml` must be a regular file owned by the user running
+Docbank. Docbank refuses to start if the file is a symbolic link or if the
+group or other users can write to it. At startup, Docbank keeps only the
+owner's existing read and write permissions. If you mount the file read-only,
+set its mode to `0400` or `0600` before mounting it.
+
 In `config.toml`, you can configure the listening address, authentication, idle
 timeout, backup repository, watched inboxes, the optional daemon MCP HTTP
 listener and credential binding, and secondary-store connections. If your vault
