@@ -105,7 +105,7 @@
       "description": [
         "Each fastgcl release, set in mise.toml, supports one golangci-lint version, set in .custom-gcl.yml."
       ],
-      "matchPackageNames": ["golangci/golangci-lint", "go.kenn.io/fastgcl"],
+      "matchDepNames": ["golangci/golangci-lint", "go:go.kenn.io/fastgcl"],
       "groupName": "golangci-lint",
       "groupSlug": "golangci-lint"
     }
