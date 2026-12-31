@@ -121,7 +121,10 @@ export default defineConfig({
     ignorePatterns: ["src/generated/docbank.ts"],
   },
   lint: {
-    jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
+    jsPlugins: [
+      { name: "vite-plus", specifier: "vite-plus/oxlint-plugin" },
+      { name: "docbank", specifier: "./scripts/no-real-waits.mjs" },
+    ],
     options: {
       typeAware: true,
       typeCheck: true,
@@ -130,6 +133,10 @@ export default defineConfig({
       "vite-plus/prefer-vite-plus-imports": "error",
     },
     overrides: [
+      {
+        files: ["**/*.test.ts", "screenshots/**/*.{ts,mjs}", "test-support/**"],
+        rules: { "docbank/no-real-waits": "error" },
+      },
       {
         // Plain JavaScript has no types to check, so these rules cover TypeScript and Svelte.
         files: ["**/*.{ts,mts,cts,tsx,svelte}"],

@@ -1,10 +1,14 @@
 // The fit depends on Leaflet's own size cache and bounds panning, so these run the real library.
-import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import { afterAll, afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, render } from "@testing-library/svelte";
 import { tick } from "svelte";
 import L from "leaflet";
 import { mapPhoto } from "./photo-test-fixtures.js";
 import PhotoMap from "./PhotoMap.svelte";
+
+// Leaflet keeps the animation clock it finds when it loads, so fake it before the imports run.
+vi.hoisted(() => vi.useFakeTimers());
+afterAll(() => vi.useRealTimers());
 
 let map: L.Map, resized: () => void;
 let width: number, height: number;
@@ -68,7 +72,7 @@ async function tallResize() {
   await tick();
   height = 1100;
   resized();
-  await new Promise((resolve) => setTimeout(resolve, 600));
+  await vi.advanceTimersByTimeAsync(600);
   return result;
 }
 

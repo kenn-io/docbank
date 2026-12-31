@@ -5,6 +5,7 @@ import type { PhotoPreviewCache } from "./photoPreviewCache.js";
 import type { PhotoPreviewSlot } from "./generated/docbank.js";
 import { photo } from "./photo-test-fixtures.js";
 import { APIError } from "./api-transport.js";
+import { settle } from "./test-settle.js";
 
 const displays: PhotoPreviewLoader[] = [];
 beforeEach(() => {
@@ -160,8 +161,8 @@ it("prefetches fit previews for the supplied rail rows and stops on disposal", a
   stop();
   expect(detail.mock.calls.map(([row]) => row.asset_id)).toEqual(["photo-1", "photo-2"]);
   expect(preview.mock.calls.map(([, size]) => size)).toEqual(["fit", "fit"]);
-  const cancel = prefetchPreviews(photos, { get } as unknown as PhotoPreviewCache, [photo(3)]);
-  cancel();
-  await new Promise((resolve) => setTimeout(resolve, 175));
+  await settle(() =>
+    prefetchPreviews(photos, { get } as unknown as PhotoPreviewCache, [photo(3)])(),
+  );
   expect(get).toHaveBeenCalledTimes(2);
 });
