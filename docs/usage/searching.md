@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-24
+last_edited: 2026-12-31
 title: Searching
 description: Ranked, prefix-matching search over document names and verified text content.
 ---
@@ -123,11 +123,15 @@ highlight sets ignore case, but their accents must match.
 People search matches the start of any word in a name. If you type Chinese,
 Japanese, or Korean, it matches anywhere in the name.
 
-Each prepared word matches the start of a word along with its regular forms.
-For example, `insur` finds `insurance-renewal.pdf`, and `invoices` finds
-`invoice`. Docbank drops common words, and question words such as `when` or
-`what`, when other words remain. Every remaining word and quoted phrase must
-match in the same name or text segment. Quoted phrases require adjacent words in order.
+Without quotes, Docbank matches prefixes and related word forms. For example,
+`insur` finds `insurance-renewal.pdf`, and `invoices` finds `invoice`.
+To match the exact word `invoices`, use
+`docbank search --mode lexical '"invoices"'`. Quoted phrases require adjacent
+words in order.
+
+Docbank drops common words, and question words such as `when` or `what`, when
+other words remain. Every remaining word and quoted phrase must match in the
+same name or text segment.
 
 Docbank does not interpret unquoted `AND`, `OR`, `NOT`, or parentheses as
 Boolean operators. To search for a phrase, put it between opening and closing
