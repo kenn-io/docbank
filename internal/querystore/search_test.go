@@ -1167,6 +1167,34 @@ func TestExplainedLexicalRankTiesAtPageBoundary(t *testing.T) {
 	}
 }
 
+func TestExplainedLexicalLargeTieKeepsDistinctFiles(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	ctx := t.Context()
+	// Insert the winners last. The first file by name also matches by
+	// filename, and each file has two equally ranked excerpts.
+	for i := 20; i >= 0; i-- {
+		name := fmt.Sprintf("report-%02d.txt", i)
+		if i == 0 {
+			name = "mercury.txt"
+		}
+		node := storetest.MustFile(t, s, s.RootID(), name, fmt.Sprintf("%064x", i+1), 16, "text/plain")
+		storetest.SeedCachedPlainText(t, s, node.BlobHash, "mercury first")
+		require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
+			BlobHash: node.BlobHash, Extractor: "synthetic", ExtractorVersion: 1,
+			Status: processingstore.ExtractionOK, Text: "mercury second",
+		}))
+	}
+	hits, truncated, err := s.SearchExplainedLexicalCandidates(ctx, "mercury", 3, querystore.SearchOptions{}, false)
+	require.NoError(t, err)
+	require.True(t, truncated)
+	require.Len(t, hits, 3)
+	require.Equal(t, "mercury.txt", hits[0].Node.Name)
+	require.Equal(t, "report-01.txt", hits[1].Node.Name)
+	require.Equal(t, "report-02.txt", hits[2].Node.Name)
+	require.Equal(t, "mercury first", hits[1].Excerpt)
+}
+
 func TestExplainedLexicalTiedBuildsAndSegments(t *testing.T) {
 	t.Parallel()
 	s, versions := storetest.NewRenditionCatalogFixture(t)

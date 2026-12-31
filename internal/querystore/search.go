@@ -287,7 +287,7 @@ func (s *Query) searchExplainedLexicalCandidates(ctx context.Context, query stri
 			return true
 		}
 		if streamed {
-			if err := scanSQLiteLexicalRows(rows, generationID == "", remaining, accept); err != nil {
+			if err := scanSQLiteLexicalRows(rows, generationID == "", limit, remaining, accept); err != nil {
 				return err
 			}
 		} else {
@@ -365,9 +365,7 @@ func (s *Query) searchExplainedLexicalCandidates(ctx context.Context, query stri
 
 // FTS5 supplies rank order only when rank is the sole ORDER BY term. Resolve
 // each complete tie before deduplication, even when it straddles the page.
-// This retains the full rows and excerpts for the largest tie, which can
-// include every match when documents have identical text.
-func scanSQLiteLexicalRows(rows *sql.Rows, legacy bool, remaining int, accept func(*ExplainedLexicalCandidate) bool) error {
+func scanSQLiteLexicalRows(rows *sql.Rows, legacy bool, limit, remaining int, accept func(*ExplainedLexicalCandidate) bool) error {
 	type hit struct {
 		ExplainedLexicalCandidate
 
@@ -375,15 +373,16 @@ func scanSQLiteLexicalRows(rows *sql.Rows, legacy bool, remaining int, accept fu
 	}
 	var group []*hit
 	var groupRank float64
+	compare := func(a, b *hit) int {
+		return cmp.Or(
+			compareContentHit(contentHitKey{name: a.Node.Name, id: a.Node.ID}, contentHitKey{name: b.Node.Name, id: b.Node.ID}),
+			cmp.Compare(a.BuildID, b.BuildID),
+			cmp.Compare(a.SegmentID, b.SegmentID),
+			cmp.Compare(a.legacyRowID, b.legacyRowID),
+		)
+	}
 	flush := func() bool {
-		slices.SortFunc(group, func(a, b *hit) int {
-			return cmp.Or(
-				compareContentHit(contentHitKey{name: a.Node.Name, id: a.Node.ID}, contentHitKey{name: b.Node.Name, id: b.Node.ID}),
-				cmp.Compare(a.BuildID, b.BuildID),
-				cmp.Compare(a.SegmentID, b.SegmentID),
-				cmp.Compare(a.legacyRowID, b.legacyRowID),
-			)
-		})
+		slices.SortFunc(group, compare)
 		for _, h := range group {
 			if !accept(&h.ExplainedLexicalCandidate) {
 				continue
@@ -422,6 +421,14 @@ func scanSQLiteLexicalRows(rows *sql.Rows, legacy bool, remaining int, accept fu
 		}
 		groupRank = rank
 		group = append(group, &h)
+		// A tie missed by the sample can span the whole index. Keep the
+		// best evidence per node and enough distinct nodes for a full page
+		// plus truncation, including any already seen at higher ranks or by name.
+		if len(group) == 2*(limit+1) {
+			slices.SortFunc(group, compare)
+			group = slices.CompactFunc(group, func(a, b *hit) bool { return a.Node.ID == b.Node.ID })
+			group = slices.Delete(group, min(len(group), limit+1), len(group))
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -3081,9 +3088,13 @@ func (s *Query) SearchPageWithOptions(
 	remaining := limit - len(nameHits)
 	var contentHits []SearchHit
 	queryContent := func(queryer corestore.MetadataQuerier, generationID string) error {
-		streamed, err := streamContentRanks(ctx, queryer, fq, generationID, opts, filterSQL, filterArgs, remaining)
-		if err != nil {
-			return err
+		streamed := filterSQL == ""
+		if !streamed {
+			var err error
+			streamed, err = streamContentRanks(ctx, queryer, fq, generationID, opts, filterSQL, filterArgs, remaining)
+			if err != nil {
+				return err
+			}
 		}
 		if streamed {
 			contentHits, err = LeadingContentHits(ctx, queryer, query, fq, generationID, seen, remaining+1, filterSQL, filterArgs)
@@ -3619,10 +3630,7 @@ func (h *contentHitHeap) Pop() any {
 // inside the projection so LIMIT bounds the sample, not the qualifying rows.
 // The sample only chooses a plan; both queries apply the full filter.
 func streamContentRanks(ctx context.Context, q corestore.MetadataQuerier, match, generation string, opts SearchOptions, filter string, filterArgs []any, remaining int) (bool, error) {
-	if filter == "" {
-		return true, nil
-	}
-	if (opts.TagID == "" && opts.MIMEType == "") || len(opts.SelectedBuilds) != 0 || len(opts.ContentVersionIDs) != 0 {
+	if (filter != "" && opts.TagID == "" && opts.MIMEType == "") || len(opts.SelectedBuilds) != 0 || len(opts.ContentVersionIDs) != 0 {
 		return false, nil
 	}
 	from, where, rank, args := contentRankSource(match, generation)
@@ -3635,9 +3643,12 @@ func streamContentRanks(ctx context.Context, q corestore.MetadataQuerier, match,
 		) WHERE eligible
 	)`, slices.Concat(filterArgs, args, []any{sampleSize})...).Scan(&eligible, &files, &largestTie)
 	if err != nil {
-		return false, fmt.Errorf("sampling filtered content matches: %w", err)
+		return false, fmt.Errorf("sampling content matches: %w", err)
 	}
 	// A dominant tie can force even a short page to read most matches.
+	if filter == "" {
+		return eligible < sampleSize || largestTie*2 < eligible, nil
+	}
 	if eligible < 8 || largestTie*2 >= eligible {
 		return false, nil
 	}
