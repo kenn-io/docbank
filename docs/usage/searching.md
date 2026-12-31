@@ -315,12 +315,12 @@ depicted people instead.
 | `cc:` | Copied |
 | `bcc:` | Blind copy; API-key access only |
 | `custodian:`, `participant:`, `organizer:`, `attendee:` | The named role |
+| `between:(A, B)` | Both people have a non-custodian role on the same version |
+| `mentions:` | Text contains the person's display name or a name alias |
 
 A calendar event's organizer and attendees are matched to people by email
 address. `from:` finds the organizer's events. It does not find events where the
 person only attends; use `attendee:` or `to:` for those.
-| `between:(A, B)` | Both people have a non-custodian role on the same version |
-| `mentions:` | Text contains the person's display name or a name alias |
 
 For example, `from:"Mara Okonkwo-Fell"`, `custodian:"Mara Okonkwo-Fell"`, and
 `between:("Mara Okonkwo-Fell", "Ines Albarrán")` are ordinary queries that you

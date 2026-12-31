@@ -24,6 +24,9 @@ const (
 	// no match within ten years of their start, no more are expanded.
 	maxCalendarCostlyRules = 4
 	costlyCalendarRuleGap  = 10 * 366 * 24 * time.Hour
+	// A rule whose repeats are all excluded stores nothing, so the field limit
+	// does not bound how many such rules a file makes Docbank expand.
+	maxCalendarRules = 1000
 )
 
 // calendarProperty is one content line: its name with parameters, and value.
@@ -222,14 +225,15 @@ func (e *calendarEvent) planRule(start calendarTime) bool {
 // out.
 func (c *metadataCollector) calendarRepeats(events []*calendarEvent) (omitted bool) {
 	ordinal := len(events)
-	costly := 0
+	costly, expanded := 0, 0
 	for _, event := range events {
 		if event.repeats == nil {
 			continue
 		}
-		if costly >= maxCalendarCostlyRules {
+		if costly >= maxCalendarCostlyRules || expanded >= maxCalendarRules {
 			return true
 		}
+		expanded++
 		rule, err := rrule.NewRRule(*event.repeats)
 		if err != nil {
 			omitted = true
