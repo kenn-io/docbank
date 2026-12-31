@@ -72,7 +72,7 @@ func TestPackageWritesAndImportStatusAgainstARealVault(t *testing.T) {
 	status := readStatus()
 	require.Equal(t, "queued", status["state"])
 	require.Equal(t, "storage_full", status["failure_code"])
-	require.Equal(t, "The last attempt ran out of disk space. Free some, and Docbank will try again by itself.", status["failure_hint"])
+	require.Equal(t, "The last attempt ran out of disk space. Free space on the vault and temporary-file drives. Docbank retries automatically.", status["failure_hint"])
 
 	claimed, err = f.catalog.ClaimPackageImportJob(t.Context(), "synthetic-worker", time.Minute)
 	require.NoError(t, err)

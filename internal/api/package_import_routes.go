@@ -230,9 +230,9 @@ func packageImportStatus(ctx context.Context, catalog *store.Store, job producti
 		CreatedAt: job.CreatedAt, UpdatedAt: job.UpdatedAt, FailureCode: job.FailureCode}
 	switch job.FailureCode {
 	case productionstore.PackageImportStorageFull:
-		result.FailureHint = "The last attempt ran out of disk space. Free some, and Docbank will try again by itself."
+		result.FailureHint = "The last attempt ran out of disk space. Free space on the vault and temporary-file drives. Docbank retries automatically."
 	case productionstore.PackageImportAttemptFailed:
-		result.FailureHint = "The last attempt failed. Docbank will try again by itself. \"docbank jobs\" shows the import worker's latest error."
+		result.FailureHint = "The last attempt failed. Docbank retries automatically. \"docbank jobs\" shows the import worker's latest error."
 	case productionstore.PackageImportSourceChanged:
 		result.FailureHint = "The package source or its accessibility changed after preflight. Check the source, then run a fresh preflight."
 	}
