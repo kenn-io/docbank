@@ -3,14 +3,18 @@ package loadfile
 import (
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
+	pdfapi "github.com/pdfcpu/pdfcpu/pkg/api"
+	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document/media/mediatest"
 )
 
 // syntheticTIFF chains one directory per value, each holding NewSubfileType.
@@ -52,6 +56,9 @@ func validatePackage(t *testing.T, files map[string][]byte, records []Record, im
 		Records: records, Images: images, Resolver: resolver,
 		Volumes:   []Volume{{Name: "VOL001", DeclaredRoot: "VOL001"}},
 		LoadFiles: []FileRef{{Volume: "VOL001", RelPath: "DATA.dat", Status: "available"}},
+		PageCount: func(file io.ReadSeeker) (int, error) {
+			return pdfapi.PageCount(t.Context(), file, model.NewStatelessConfiguration())
+		},
 	})
 	require.NoError(t, err)
 	return diagnostics
@@ -75,6 +82,7 @@ func TestValidateComparesPageImagesWithThePageMap(t *testing.T) {
 	const multipage = "warning multipage_image: TIFF files with more pages than the page map lists (1): "
 	const kept = ". The files are kept unchanged, but only listed pages get page numbers and count in exports."
 	four := syntheticTIFF(binary.LittleEndian, 0, 2, 0, 0)
+	twoPDF := mediatest.PDFScanPages(2)
 	for _, tc := range []struct {
 		name   string
 		files  map[string][]byte
@@ -94,9 +102,19 @@ func TestValidateComparesPageImagesWithThePageMap(t *testing.T) {
 			[]string{mismatch + "row 2 declares 3, has 2.", multipage + "VOL001/1.tif has 2 pages, listed 1" + kept}},
 		{"multi-page TIFF listed once per page", map[string][]byte{"1.tif": four},
 			[]ImageRef{page("A", "1.tif", 4), page("", "1.tif", 0), page("", "1.tif", 0), page("", "1.tif", 0)}, []string{}},
-		{"multi-page TIFF beside a PDF", map[string][]byte{"1.pdf": nil, "2.tif": four},
+		{"PDF and TIFF short of the declared count", map[string][]byte{"1.pdf": mediatest.PDF(), "2.tif": syntheticTIFF(binary.LittleEndian, 0)},
+			[]ImageRef{page("A", "1.pdf", 5), page("", "2.tif", 0)},
+			[]string{mismatch + "row 2 declares 5, has 2."}},
+		{"multi-page PDF listed once", map[string][]byte{"1.PDF": twoPDF},
+			[]ImageRef{page("A", "1.PDF", 2)}, []string{}},
+		{"multi-page PDF listed once per page", map[string][]byte{"1.pdf": twoPDF},
+			[]ImageRef{page("A", "1.pdf", 2), page("", "1.pdf", 0)}, []string{}},
+		{"unreadable PDF leaves the total unknown", map[string][]byte{"1.pdf": nil, "2.tif": four},
 			[]ImageRef{page("A", "1.pdf", 9), page("", "2.tif", 0)},
 			[]string{multipage + "VOL001/2.tif has 4 pages, listed 1" + kept}},
+		{"multi-page TIFF beside a PDF", map[string][]byte{"1.pdf": twoPDF, "2.tif": four},
+			[]ImageRef{page("A", "1.pdf", 9), page("", "2.tif", 0)},
+			[]string{mismatch + "row 2 declares 9, has 6.", multipage + "VOL001/2.tif has 4 pages, listed 1" + kept}},
 		{"thumbnail and mask are not pages", map[string][]byte{"1.tif": syntheticTIFF(binary.LittleEndian, 0, 1, 4)},
 			[]ImageRef{page("A", "1.tif", 1)}, []string{}},
 	} {
@@ -104,6 +122,19 @@ func TestValidateComparesPageImagesWithThePageMap(t *testing.T) {
 			got := validatePackage(t, tc.files, []Record{{DocID: "A", RowOrdinal: 2}}, tc.images)
 			assert.Equal(t, tc.want, findings(got))
 		})
+	}
+}
+
+func TestPageMapMismatchAlreadyReportedForDocumentPDF(t *testing.T) {
+	t.Parallel()
+	for _, role := range []string{"native", "produced_pdf"} {
+		record := Record{DocID: "A", Files: []FileRef{{Role: role, Volume: "VOL001", RelPath: "1.pdf"}}}
+		got := validatePackage(t, map[string][]byte{"1.pdf": mediatest.PDF()}, []Record{record}, []ImageRef{page("A", "1.pdf", 3)})
+		assert.Equal(t, []string{"page_count_mismatch"}, diagnosticCodes(got), role)
+
+		got = validatePackage(t, map[string][]byte{"1.pdf": mediatest.PDF(), "2.tif": syntheticTIFF(binary.LittleEndian, 0)},
+			[]Record{record}, []ImageRef{page("A", "1.pdf", 3), page("", "2.tif", 0)})
+		assert.Equal(t, []string{"page_count_mismatch", "page_image_count_mismatch"}, diagnosticCodes(got), role)
 	}
 }
 

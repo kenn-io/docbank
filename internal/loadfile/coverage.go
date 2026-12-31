@@ -118,9 +118,8 @@ func checkRecordsWithoutFiles(records []Record, documents map[string][]int, bloc
 // warnPageImages compares each page-map document with its declared page count.
 // images[i] is the validated file of in.Images[i].
 func warnPageImages(ctx context.Context, in ValidateInput, volumes map[string]Volume, images []FileRef,
-	documents map[string][]int, addDiagnostic func(Diagnostic) error,
+	documents map[string][]int, pdfPages map[imageFile]int, addDiagnostic func(Diagnostic) error,
 ) error {
-	type imageFile struct{ volume, relPath string }
 	pagesIn := func(ref FileRef) (int, error) {
 		if ref.Status != "available" {
 			return 1, ctx.Err()
@@ -147,18 +146,31 @@ func warnPageImages(ctx context.Context, in ValidateInput, volumes map[string]Vo
 		record := in.Records[matches[0]]
 		listed := make(map[imageFile]int)
 		var order []FileRef
-		hasPDF := false
 		for _, ref := range images[start:end] {
 			key := imageFile{ref.Volume, ref.RelPath}
 			if listed[key] == 0 {
 				order = append(order, ref)
 			}
 			listed[key]++
-			hasPDF = hasPDF || strings.EqualFold(path.Ext(ref.RelPath), ".pdf")
 		}
 		pages := 0
+		declared := in.Images[start].DeclaredPageCount
+		compare := declared > 0
 		for _, ref := range order {
-			rows := listed[imageFile{ref.Volume, ref.RelPath}]
+			key := imageFile{ref.Volume, ref.RelPath}
+			if strings.EqualFold(path.Ext(ref.RelPath), ".pdf") {
+				// The document check covers the whole map only if this is its sole file.
+				alreadyChecked := len(order) == 1 && slices.ContainsFunc(record.Files, func(file FileRef) bool {
+					return file.Volume == ref.Volume && file.RelPath == ref.RelPath &&
+						(file.Role == "native" || file.Role == "produced_pdf")
+				})
+				if pdfPages[key] == 0 || alreadyChecked {
+					compare = false
+				}
+				pages += pdfPages[key]
+				continue
+			}
+			rows := listed[key]
 			inFile, err := pagesIn(ref)
 			if err != nil {
 				return err
@@ -171,8 +183,7 @@ func warnPageImages(ctx context.Context, in ValidateInput, volumes map[string]Vo
 				uncounted.addf("%s/%s has %d pages, listed %d", ref.Volume, ref.RelPath, inFile, rows)
 			}
 		}
-		// page_count_mismatch compares a document's PDF with the declared count.
-		if declared := in.Images[start].DeclaredPageCount; declared > 0 && declared != pages && !hasPDF {
+		if compare && declared != pages {
 			if miscounted.total == 0 {
 				firstMiscounted = record
 			}

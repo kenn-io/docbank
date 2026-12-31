@@ -22,6 +22,8 @@ type ValidateInput struct {
 	PageCount func(file io.ReadSeeker) (int, error)
 }
 
+type imageFile struct{ volume, relPath string }
+
 // Validate hashes each referenced file while validating it. PDF page counts use a
 // private snapshot of those same bytes; this does not snapshot the whole package.
 func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, error) {
@@ -62,6 +64,7 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 			records[record.DocID] = record
 		}
 	}
+	pdfPages := make(map[imageFile]int)
 	for recordIndex, record := range in.Records {
 		if err := ctx.Err(); err != nil {
 			return files, diagnostics, err
@@ -102,6 +105,9 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 						}
 						return addDiagnostic(d)
 					}
+					if len(in.Images) > 0 {
+						pdfPages[imageFile{fileRef.Volume, fileRef.RelPath}] = actual
+					}
 					if declared := declaredPages[recordIndex]; declared > 0 && actual != declared {
 						return addDiagnostic(packageDiagnostic("page_count_mismatch", record, fmt.Sprintf("declared %d pages; source has %d", declared, actual)))
 					}
@@ -130,6 +136,7 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 		}
 	}
 	firstImage := len(files)
+	var declared int
 	for index := range in.Images {
 		image := &in.Images[index]
 		if err := ctx.Err(); err != nil {
@@ -141,6 +148,7 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 			}
 		}
 		if image.DocumentBreak {
+			declared = image.DeclaredPageCount
 			problem := Diagnostic{Severity: diagnosticSeverityBlocking, RowID: image.ImageKey, RowOrdinal: index + 1}
 			switch matches := documents[image.ImageKey]; {
 			case len(matches) == 0:
@@ -161,9 +169,24 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 			image.RelPath = rest
 		}
 		ref := FileRef{Role: "page_image", Volume: image.Volume, RelPath: image.RelPath, Declared: image.RelPath}
+		// A page map can name a PDF that no document column names. Count it
+		// from the same snapshot as its digest, once even if every page lists it.
+		var checkPDF func(io.ReadSeeker) error
+		key := imageFile{ref.Volume, ref.RelPath}
+		if _, counted := pdfPages[key]; !counted && declared > 0 && in.PageCount != nil &&
+			strings.EqualFold(filepath.Ext(ref.RelPath), ".pdf") {
+			checkPDF = func(file io.ReadSeeker) error {
+				pages, err := in.PageCount(file)
+				if err != nil {
+					pages = 0 // Unknown totals cannot establish a mismatch.
+				}
+				pdfPages[key] = pages
+				return ctx.Err()
+			}
+		}
 		var err error
 		if exists {
-			ref, err = validatePackageFile(ctx, in.Resolver, volume, ref, nil)
+			ref, err = validatePackageFile(ctx, in.Resolver, volume, ref, checkPDF)
 		} else {
 			err = ErrUnsafeReference
 		}
@@ -178,7 +201,7 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 		}
 		files = append(files, ref)
 	}
-	if err := warnPageImages(ctx, in, volumes, files[firstImage:], documents, addDiagnostic); err != nil {
+	if err := warnPageImages(ctx, in, volumes, files[firstImage:], documents, pdfPages, addDiagnostic); err != nil {
 		return files, diagnostics, err
 	}
 	if err := checkRecordsWithoutFiles(in.Records, documents, Blocking(diagnostics), addDiagnostic); err != nil {
