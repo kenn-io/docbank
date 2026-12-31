@@ -38,7 +38,7 @@ func TestSearchContentHydrationCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	queryer := &searchHydrationCancelQuerier{MetadataQuerier: s.DB, cancel: cancel}
-	hits, err := querystore.LeadingContentHits(ctx, queryer, "mercury", querystore.FTSQuery("mercury"), "", nil, 2)
+	hits, err := querystore.LeadingContentHits(ctx, queryer, "mercury", querystore.FTSQuery("mercury"), "", nil, 2, "", nil)
 	require.ErrorIs(t, err, context.Canceled)
 	require.ErrorContains(t, err, "loading content hits")
 	require.Nil(t, hits)
@@ -3678,6 +3678,7 @@ func TestSearchPageLeadingContentMatchesGrouped(t *testing.T) {
 			s, _ := storetest.NewRenditionCatalogFixture(t)
 			ctx := t.Context()
 			profile := storetest.CatalogProcessingProfile(t, false)
+			tag := storetest.MustTag(t, s, "project")
 			var eligible []int64
 			for i, name := range []string{"z.txt", "y.txt", "x.txt", "a.txt", "same.txt", "same.txt", "mercury.txt", "short.txt", "long.txt", "trashed.txt", "replaced.txt"} {
 				parent, err := s.Mkdir(ctx, s.RootID(), fmt.Sprintf("folder-%d", i))
@@ -3725,6 +3726,9 @@ func TestSearchPageLeadingContentMatchesGrouped(t *testing.T) {
 					_, _, err = s.ReplaceContent(ctx, node.ID, node.Revision, storetest.FakeHash("f9"), 7, "text/plain")
 				default:
 					eligible = append(eligible, node.ID)
+					if name != "short.txt" {
+						storetest.MustAssignTag(t, s, tag.ID, node.ID, node.Revision)
+					}
 				}
 				require.NoError(t, err)
 			}
@@ -3777,6 +3781,25 @@ func TestSearchPageLeadingContentMatchesGrouped(t *testing.T) {
 			}
 			require.Equal(t, expected[:7], ids)
 			require.True(t, truncated)
+
+			// The tag excludes the top content hit and the MIME type excludes
+			// the last. Both paths must resolve ties after filtering.
+			opts := querystore.SearchOptions{TagID: tag.ID, MIMEType: "text/plain"}
+			want := append([]int64{expected[0]}, expected[2:8]...)
+			for _, limit := range []int{1, 4, len(want)} {
+				page, more, err := s.SearchPageWithOptions(ctx, "mercury", limit, opts)
+				require.NoError(t, err)
+				explained, moreExplained, err := s.SearchExplainedLexicalCandidates(ctx, "mercury", limit, opts, false)
+				require.NoError(t, err)
+				require.Len(t, page, limit)
+				require.Len(t, explained, limit)
+				require.Equal(t, limit < len(want), more)
+				require.Equal(t, more, moreExplained)
+				for i, id := range want[:limit] {
+					require.Equal(t, id, page[i].Node.ID)
+					require.Equal(t, id, explained[i].Node.ID)
+				}
+			}
 		})
 	}
 }

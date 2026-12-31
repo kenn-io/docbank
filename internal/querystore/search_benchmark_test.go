@@ -160,6 +160,33 @@ func BenchmarkExplainedLexicalSearch(b *testing.B) {
 	}
 }
 
+// Vary tag coverage independently of rank. Include a page large enough
+// to exhaust a narrow tag and one that ends inside a rank tie.
+func BenchmarkFilteredLexicalSearch(b *testing.B) {
+	const docs = 10000
+	s, _ := benchmarkLexicalDocuments(b, docs, func(i int) string {
+		return fmt.Sprintf("invoice %05d", i) + strings.Repeat(" item", i%127)
+	})
+	for _, percent := range []int{1, 10, 50} {
+		tag := storetest.MustTag(b, s, fmt.Sprintf("project-%d", percent))
+		_, err := s.DB.ExecContext(b.Context(), `INSERT INTO node_tags(node_id,tag_id)
+			SELECT id,? FROM nodes WHERE kind='file' AND id%100 < ?`, tag.ID, percent)
+		require.NoError(b, err)
+		opts := querystore.SearchOptions{TagID: tag.ID}
+		for _, limit := range []int{20, 1000} {
+			b.Run(fmt.Sprintf("tag=%d/limit=%d", percent, limit), func(b *testing.B) {
+				matches := docs * percent / 100
+				for b.Loop() {
+					hits, truncated, err := s.SearchPageWithOptions(b.Context(), "invoice", limit, opts)
+					if err != nil || len(hits) != min(limit, matches) || truncated != (matches > limit) {
+						b.Fatalf("hits=%d truncated=%t err=%v", len(hits), truncated, err)
+					}
+				}
+			})
+		}
+	}
+}
+
 // BenchmarkFencedLexicalSearch measures explained published-rendition lexical
 // search with an explicit ContentVersionIDs fence as the fence grows up to
 // MaxSearchSourceFenceIDs.

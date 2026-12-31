@@ -197,10 +197,14 @@ func (s *Query) searchExplainedLexicalCandidates(ctx context.Context, query stri
 		if len(opts.SelectedBuilds) != 0 && generationID == "" {
 			return errors.New("selected media builds have no lexical generation")
 		}
-		// Stream FTS5 rank order only when unfiltered. With a narrow filter,
-		// scanning every match in rank order scatters table reads and is slower
-		// than letting SQLite filter before sorting.
-		streamed := s.PostgresSchema == "" && filterSQL == "" && (generationID == "" || len(opts.SelectedBuilds) == 0)
+		streamed := false
+		if s.PostgresSchema == "" {
+			var err error
+			streamed, err = streamContentRanks(ctx, queryer, fq, generationID, opts, filterSQL, filterArgs, remaining)
+			if err != nil {
+				return err
+			}
+		}
 		args := []any{fq}
 		var contentQuery string
 		if generationID == "" {
@@ -3074,8 +3078,12 @@ func (s *Query) SearchPageWithOptions(
 	remaining := limit - len(nameHits)
 	var contentHits []SearchHit
 	queryContent := func(queryer corestore.MetadataQuerier, generationID string) error {
-		if filterSQL == "" {
-			contentHits, err = LeadingContentHits(ctx, queryer, query, fq, generationID, seen, remaining+1)
+		streamed, err := streamContentRanks(ctx, queryer, fq, generationID, opts, filterSQL, filterArgs, remaining)
+		if err != nil {
+			return err
+		}
+		if streamed {
+			contentHits, err = LeadingContentHits(ctx, queryer, query, fq, generationID, seen, remaining+1, filterSQL, filterArgs)
 			return err
 		}
 		// Over-fetch by the name set so overlap cannot conceal truncation.
@@ -3088,6 +3096,10 @@ func (s *Query) SearchPageWithOptions(
 			return fmt.Errorf("searching extracted content for %q: %w", query, err)
 		}
 		contentHits, err = ScanSearchRows(rows, SearchMatchContent, query)
+		contentHits = slices.DeleteFunc(contentHits, func(hit SearchHit) bool {
+			_, duplicate := seen[hit.Node.ID]
+			return duplicate
+		})
 		return err
 	}
 	err = s.WithLexicalGenerationRead(ctx, func(
@@ -3098,23 +3110,13 @@ func (s *Query) SearchPageWithOptions(
 	if err != nil {
 		return nil, false, err
 	}
-	filtered := contentHits
-	if filterSQL != "" {
-		filtered = contentHits[:0]
-		for _, hit := range contentHits {
-			if _, exists := seen[hit.Node.ID]; exists {
-				continue
-			}
-			filtered = append(filtered, hit)
-		}
-	}
-	truncated := len(filtered) > remaining
+	truncated := len(contentHits) > remaining
 	if truncated {
-		filtered = filtered[:remaining]
+		contentHits = contentHits[:remaining]
 	}
-	hits := make([]SearchHit, 0, len(nameHits)+len(filtered))
+	hits := make([]SearchHit, 0, len(nameHits)+len(contentHits))
 	hits = append(hits, nameHits...)
-	hits = append(hits, filtered...)
+	hits = append(hits, contentHits...)
 	if err := s.AddSearchPaths(ctx, hits); err != nil {
 		return nil, false, err
 	}
@@ -3609,9 +3611,46 @@ func (h *contentHitHeap) Pop() any {
 	return x
 }
 
-func LeadingContentHits(ctx context.Context, queryer corestore.MetadataQuerier, query, match, generation string, seen map[int64]struct{}, n int) ([]SearchHit, error) {
-	from, where, args := photostore.ContentSearchSource(match, generation, nil, "CROSS JOIN")
-	rank, version := `rendition_lexical_fts.rank`, `a.content_version_id`
+// Rank order scatters catalog reads when most matches fail the filter. Probe
+// matches in index order before paying for a rank sort. Keep the predicate
+// inside the projection so LIMIT bounds the sample, not the qualifying rows.
+// The sample only chooses a plan; both queries apply the full filter.
+func streamContentRanks(ctx context.Context, q corestore.MetadataQuerier, match, generation string, opts SearchOptions, filter string, filterArgs []any, remaining int) (bool, error) {
+	if filter == "" {
+		return true, nil
+	}
+	if (opts.TagID == "" && opts.MIMEType == "") || len(opts.SelectedBuilds) != 0 || len(opts.ContentVersionIDs) != 0 {
+		return false, nil
+	}
+	// A tag that fits on the page cannot benefit from stopping early,
+	// even if its assignments are clustered at the start of the index.
+	if opts.TagID != "" {
+		var more bool
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM node_tags WHERE tag_id=? LIMIT 1 OFFSET ?)`, opts.TagID, remaining).Scan(&more); err != nil {
+			return false, fmt.Errorf("checking search tag size: %w", err)
+		}
+		if !more {
+			return false, nil
+		}
+	}
+	from, where, _, args := contentRankSource(match, generation)
+	var sampled, eligible int
+	err := q.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER (WHERE eligible) FROM (
+		SELECT (n.trashed_at IS NULL `+filter+`) AS eligible FROM `+from+`
+		WHERE `+where+` LIMIT 128
+	)`, slices.Concat(filterArgs, args)...).Scan(&sampled, &eligible)
+	if err != nil {
+		return false, fmt.Errorf("sampling filtered content matches: %w", err)
+	}
+	// Stream when at least one in sixteen matches survives the filter.
+	// If the probe exhausted the matches, require more than a full page.
+	return eligible >= 8 && (sampled == 128 || eligible > remaining), nil
+}
+
+func contentRankSource(match, generation string) (from, where, rank string, args []any) {
+	from, where, args = photostore.ContentSearchSource(match, generation, nil, "CROSS JOIN")
+	var version string
+	rank, version = `rendition_lexical_fts.rank`, `a.content_version_id`
 	if generation == "" {
 		rank, version = `content_fts.rank`, `cv.version_id`
 		from += ` CROSS JOIN content_versions cv ON cv.blob_hash=content_fts.blob_hash`
@@ -3622,7 +3661,13 @@ func LeadingContentHits(ctx context.Context, queryer corestore.MetadataQuerier, 
 	if generation == "" {
 		from += ` CROSS JOIN text_searchable_versions tsv ON tsv.version_id=cv.version_id`
 	}
-	streamRows, err := queryer.QueryContext(ctx, `SELECT n.id,n.name,`+rank+` FROM `+from+` WHERE `+where+` AND n.trashed_at IS NULL ORDER BY `+rank, args...)
+	return from, where, rank, args
+}
+
+func LeadingContentHits(ctx context.Context, queryer corestore.MetadataQuerier, query, match, generation string, seen map[int64]struct{}, n int, filter string, filterArgs []any) ([]SearchHit, error) {
+	from, where, rank, args := contentRankSource(match, generation)
+	args = append(args, filterArgs...)
+	streamRows, err := queryer.QueryContext(ctx, `SELECT n.id,n.name,`+rank+` FROM `+from+` WHERE `+where+` AND n.trashed_at IS NULL `+filter+` ORDER BY `+rank, args...)
 	if err != nil {
 		return nil, fmt.Errorf("streaming content hits: %w", err)
 	}
