@@ -161,10 +161,15 @@ type renditionListItem struct {
 }
 
 type renditionListFrame struct {
+	listCounter
+
 	list      *renditionList
 	itemIndex int
-	// next is the number an ordered list's following item gets by default.
-	next string
+}
+
+type listCounter struct {
+	next     string
+	reversed bool
 }
 
 // renditionHTMLWriter builds the safe rendition's semantic blocks before any
@@ -199,7 +204,7 @@ type renditionHTMLWriter struct {
 	inCell           bool
 	nestedTableDepth int
 	web              bool
-	tableLists       []string // Next number, or empty for unordered lists.
+	tableLists       []listCounter // Next number, or empty for unordered lists.
 	table            [][][]renditionInline
 	tableRow         [][]renditionInline
 	tableCell        []renditionInline
@@ -549,23 +554,17 @@ func (w *renditionHTMLWriter) startTag(token html.Token, tokenOffset int, suppre
 	}
 	switch tag {
 	case "ul", "ol":
-		start := "1"
-		if tag == "ol" {
-			for _, attribute := range token.Attr {
-				if attribute.Key == "start" {
-					if parsed, ok := canonicalNonnegativeDecimal(attribute.Val); ok {
-						start = parsed
-					}
-				}
-			}
+		counter := newListCounter(token, w.web)
+		if counter.next == "" {
+			counter.next = "1"
 		}
 		if w.inTable {
 			w.pendingSpace = true
 			if w.web {
 				if tag == "ul" {
-					start = ""
+					counter.next = ""
 				}
-				w.tableLists = append(w.tableLists, start)
+				w.tableLists = append(w.tableLists, counter)
 			}
 			return
 		}
@@ -577,9 +576,9 @@ func (w *renditionHTMLWriter) startTag(token html.Token, tokenOffset int, suppre
 		if !w.charge(2*int64(unsafe.Sizeof(renditionList{})) + 2*int64(unsafe.Sizeof(renditionListFrame{}))) {
 			return
 		}
-		list := &renditionList{ordered: tag == "ol", start: start, tight: tight}
+		list := &renditionList{ordered: tag == "ol", start: counter.next, tight: tight}
 		w.appendBlock(renditionBlock{kind: renditionListBlock, list: list})
-		w.lists = append(w.lists, renditionListFrame{list: list, itemIndex: -1, next: start})
+		w.lists = append(w.lists, renditionListFrame{list: list, itemIndex: -1, listCounter: counter})
 	case "table":
 		if w.inTable {
 			w.nestedTableDepth = 1
@@ -617,21 +616,14 @@ func (w *renditionHTMLWriter) startTag(token html.Token, tokenOffset int, suppre
 	case "li":
 		if w.inTable {
 			w.pendingSpace = true
-			if i := len(w.tableLists) - 1; i >= 0 && w.tableLists[i] != "" {
-				number := w.tableLists[i]
-				for _, attr := range token.Attr {
-					if attr.Key == "value" {
-						if value, ok := canonicalNonnegativeDecimal(attr.Val); ok {
-							number = value
-						}
-						break
-					}
-				}
+			if i := len(w.tableLists) - 1; i >= 0 && w.tableLists[i].next != "" {
+				counter := &w.tableLists[i]
+				number := counter.ordinal(token.Attr)
 				if !w.charge(int64(len(number))) {
 					return
 				}
 				w.writeText(number + ". ")
-				w.tableLists[i] = incrementNonnegativeDecimal(number)
+				counter.advance(number)
 			}
 			return
 		}
@@ -939,41 +931,105 @@ func (w *renditionHTMLWriter) startListItem(attributes []html.Attribute) {
 	frame := &w.lists[len(w.lists)-1]
 	if frame.list.ordered {
 		// Counting on copies every digit, and a book may start at a huge number.
-		if !w.charge(int64(len(frame.next))) {
+		number := frame.ordinal(attributes)
+		if !w.charge(int64(len(number))) {
 			return
 		}
-		w.numberListItem(frame, attributes)
-		frame.next = incrementNonnegativeDecimal(frame.next)
+		w.numberListItem(frame, number)
+		frame.advance(number)
 	}
 	frame.list.items = append(frame.list.items, renditionListItem{present: true})
 	frame.itemIndex = len(frame.list.items) - 1
 	w.currentKind = renditionParagraph
 }
 
-// numberListItem honors an ordered item's own value attribute. Markdown numbers
-// only the first item of a list, so a jump in numbering starts a new list.
-func (w *renditionHTMLWriter) numberListItem(frame *renditionListFrame, attributes []html.Attribute) {
-	for _, attribute := range attributes {
-		if attribute.Key != "value" {
-			continue
-		}
-		value, ok := canonicalNonnegativeDecimal(attribute.Val)
-		if ok && len(frame.list.items) == 0 {
-			frame.list.start, frame.next = value, value
-		} else if ok && value != frame.next {
-			if !w.charge(2 * int64(unsafe.Sizeof(renditionList{}))) {
-				return
+func newListCounter(token html.Token, web bool) listCounter {
+	var counter listCounter
+	if token.Data != "ol" {
+		return counter
+	}
+	if web {
+		for _, attr := range token.Attr {
+			if attr.Key == "reversed" {
+				counter.reversed = true
+				break
 			}
-			list := &renditionList{ordered: true, start: value, tight: frame.list.tight}
-			// Drop this frame while appending, so the new list lands beside the
-			// old one in the enclosing item.
-			depth := len(w.lists) - 1
-			w.lists = w.lists[:depth]
-			w.appendBlock(renditionBlock{kind: renditionListBlock, list: list})
-			w.lists = w.lists[:depth+1]
-			frame.list, frame.next = list, value
 		}
-		break
+	}
+	for _, attr := range token.Attr {
+		if attr.Key == "start" {
+			if value, ok := listOrdinal(attr.Val, counter.reversed); ok {
+				counter.next = value
+			}
+		}
+	}
+	return counter
+}
+
+func listOrdinal(value string, reversed bool) (string, bool) {
+	digits, negative := strings.CutPrefix(strings.TrimSpace(value), "-")
+	if !negative {
+		return canonicalNonnegativeDecimal(value)
+	}
+	if !reversed || digits == "" || digits[0] < '0' || digits[0] > '9' {
+		return "", false
+	}
+	n, ok := canonicalNonnegativeDecimal(digits)
+	if !ok || n == "0" {
+		return n, ok
+	}
+	return "-" + n, true
+}
+
+func (c *listCounter) ordinal(attributes []html.Attribute) string {
+	for _, attr := range attributes {
+		if attr.Key == "value" {
+			if value, ok := listOrdinal(attr.Val, c.reversed); ok {
+				return value
+			}
+			break
+		}
+	}
+	return c.next
+}
+
+func (c *listCounter) advance(number string) {
+	if !c.reversed {
+		c.next = incrementNonnegativeDecimal(number)
+	} else if number == "0" || number[0] == '-' {
+		c.next = "-" + incrementNonnegativeDecimal(strings.TrimPrefix(number, "-"))
+	} else {
+		digits := []byte(number)
+		i := len(digits) - 1
+		for digits[i] == '0' {
+			digits[i] = '9'
+			i--
+		}
+		digits[i]--
+		if len(digits) > 1 && digits[0] == '0' {
+			digits = digits[1:]
+		}
+		c.next = string(digits)
+	}
+}
+
+// Markdown counts up from the first item, so each descending ordinal or
+// explicit jump starts a new list.
+func (w *renditionHTMLWriter) numberListItem(frame *renditionListFrame, value string) {
+	if len(frame.list.items) == 0 {
+		frame.list.start = value
+	} else if frame.reversed || value != frame.next {
+		if !w.charge(2 * int64(unsafe.Sizeof(renditionList{}))) {
+			return
+		}
+		list := &renditionList{ordered: true, start: value, tight: frame.list.tight}
+		// Drop this frame while appending, so the new list lands beside the
+		// old one in the enclosing item.
+		depth := len(w.lists) - 1
+		w.lists = w.lists[:depth]
+		w.appendBlock(renditionBlock{kind: renditionListBlock, list: list})
+		w.lists = w.lists[:depth+1]
+		frame.list = list
 	}
 }
 

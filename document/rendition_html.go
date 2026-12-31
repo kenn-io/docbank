@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"unicode/utf8"
 
 	"golang.org/x/net/html"
@@ -108,6 +109,7 @@ func webHTMLForParsing(ctx context.Context, source []byte, limit int) ([]byte, e
 			if isHTMLFormattingTag(token.Data) && !hidden[token.Data] {
 				continue
 			}
+			var reversed bool
 			for more {
 				var key, val []byte
 				key, val, more = z.TagAttr()
@@ -116,9 +118,14 @@ func webHTMLForParsing(ctx context.Context, source []byte, limit int) ([]byte, e
 					// No other attribute matters on a hidden element.
 					break
 				}
-				if webAttribute(token.Data, string(key)) && len(token.Attr) == 0 {
+				if token.Data == "ol" && string(key) == "reversed" {
+					reversed = true
+				} else if len(token.Attr) == 0 && webAttribute(token.Data, string(key)) {
 					token.Attr = append(token.Attr, html.Attribute{Key: string(key), Val: string(val)})
 				}
+			}
+			if reversed {
+				token.Attr = append(token.Attr, html.Attribute{Key: "reversed"})
 			}
 			page.WriteString(token.String())
 		}
@@ -126,7 +133,13 @@ func webHTMLForParsing(ctx context.Context, source []byte, limit int) ([]byte, e
 }
 
 func webAttribute(tag, key string) bool {
-	return tag == "ol" && key == "start" || tag == "li" && key == "value" || tag == "template" && key == "shadowmode"
+	return tag == "ol" && (key == "start" || key == "reversed") || tag == "li" && key == "value" || tag == "template" && key == "shadowmode"
+}
+
+// A reversed list defaults to the number of its own items, excluding nested lists.
+func needsListCount(token html.Token) bool {
+	counter := newListCounter(token, true)
+	return counter.reversed && counter.next == ""
 }
 
 // isHTMLFormattingTag matches the HTML5 active formatting elements that
@@ -185,7 +198,17 @@ func (w *renditionHTMLWriter) walkWebHTML(ctx context.Context, node *html.Node) 
 				return nil
 			}
 		}
-		w.startTag(html.Token{Data: tag, Attr: node.Attr}, 0, false)
+		token := html.Token{Data: tag, Attr: node.Attr}
+		if needsListCount(token) {
+			count := 0
+			for child := node.FirstChild; child != nil; child = child.NextSibling {
+				if child.Type == html.ElementNode && child.Data == "li" {
+					count++
+				}
+			}
+			token.Attr = append(token.Attr, html.Attribute{Key: "start", Val: strconv.Itoa(count)})
+		}
+		w.startTag(token, 0, false)
 		if len(w.lists)+len(w.tableLists) > maxRenditionInlineDepth {
 			return ErrRenditionXHTMLBudget
 		}

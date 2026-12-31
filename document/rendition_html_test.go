@@ -91,3 +91,20 @@ func TestWebHTMLSelfClosingSVG(t *testing.T) {
 		require.Equal(t, "banner\n\norchard", got)
 	}
 }
+
+func TestWebHTMLDescendingListCounts(t *testing.T) {
+	t.Parallel()
+	for _, xhtml := range []bool{false, true} {
+		page := []byte("<html><body><ol reversed=''><li>a<ol reversed=''><li>b</li></ol></li><li>c</li></ol></body></html>")
+		text, err := RenditionMarkdownFromHTML(t.Context(), page, xhtml, 1000)
+		require.NoError(t, err)
+		require.Contains(t, text, "2. a")
+		require.Contains(t, text, "1. b")
+		require.Contains(t, text, "1) c")
+	}
+	text, err := RenditionMarkdownFromHTML(t.Context(), []byte("<ol start=0 reversed><li>a<li>b<li>c</ol>"), false, 1000)
+	require.NoError(t, err)
+	require.Contains(t, text, "0. a")
+	require.Contains(t, text, "-1\\. b")
+	require.Contains(t, text, "-2\\. c")
+}

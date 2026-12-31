@@ -170,7 +170,7 @@ func appendRenditionList(
 ) renditionListResult {
 	start := output.checkpoint()
 	var result renditionListResult
-	if list.ordered && len(list.start) <= maxOrderedListMarkerDigits {
+	if list.ordered && len(list.start) <= maxOrderedListMarkerDigits && !strings.HasPrefix(list.start, "-") {
 		result = appendRepresentableOrderedListItems(output, list, limit, indent, alternate)
 	} else {
 		result = appendRenditionListItems(output, list, limit, indent, alternate, list.ordered)

@@ -175,6 +175,24 @@ func TestMHTMLPageLists(t *testing.T) {
 	}
 }
 
+func TestMHTMLDescendingLists(t *testing.T) {
+	t.Parallel()
+	provider, err := mhtml.New(mhtml.Profile{MaxDocumentBytes: 1 << 20})
+	require.NoError(t, err)
+	for _, typ := range []string{"text/html", "application/xhtml+xml"} {
+		t.Run(typ, func(t *testing.T) {
+			const body = "<html><body><ol reversed='reversed' start='7'><li>a</li><li>b</li><li value='10'>c</li><li>d</li></ol>" +
+				"<table><tr><td><ol reversed='reversed'><li>e</li><li>f</li></ol></td></tr></table></body></html>"
+			upload := pageUpload([]byte("Content-Type: multipart/related; boundary=x\r\n\r\n--x\r\nContent-Type: " + typ + "\r\n\r\n" + body + "\r\n--x--\r\n"))
+			result, err := document.RenderRendition(t.Context(), provider, upload, mediatest.Authorization(provider.Descriptor(), upload.Metadata()))
+			require.NoError(t, err)
+			text := result.Evidence.Units[0].Text
+			require.Contains(t, text, "7. a\n6) b\n10. c\n9) d")
+			require.Contains(t, text, "2\\. e 1\\. f")
+		})
+	}
+}
+
 func TestMHTMLRejectsMultipleXHTMLRoots(t *testing.T) {
 	t.Parallel()
 	_, err := document.RenditionMarkdownFromHTML(t.Context(), []byte("<html>first</html><html>second</html>"), true, 100)
