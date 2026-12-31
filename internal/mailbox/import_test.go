@@ -432,7 +432,7 @@ func claimMailboxArchive(t *testing.T, f *Service, raw []byte, resume bool) prod
 
 func TestMailboxContinuesPastMalformedMessage(t *testing.T) {
 	const badDate = "Date: 1 Jan 2026 12:00:00 \xff\n\nBody\n"
-	longLine := "Content-Transfer-Encoding: quoted-printable\n\n" + strings.Repeat("x", 5000) + "\n"
+	longLine := "Content-Transfer-Encoding: quoted-printable\n\n" + strings.Repeat("x", (1<<20)+1) + "\n"
 	related := "Content-Type: multipart/related; boundary=r\n" + strings.Repeat("bad header\n", 4093) + "\n--r\nContent-Type: text/html\n\nBody\n" + strings.Repeat("--r\nContent-Type: image/png\n\nimage\n", 4)
 	for _, tc := range []struct {
 		name, message string
@@ -467,6 +467,9 @@ func TestMailboxContinuesPastMalformedMessage(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, occurrences, 3)
 			middle := occurrences[1]
+			require.NotEmpty(t, middle.Reason)
+			require.Empty(t, occurrences[0].Reason)
+			require.Empty(t, occurrences[2].Reason)
 			require.NotNil(t, middle.Target)
 			require.Equal(t, hashBytes([]byte(tc.message)), middle.Target.SHA256)
 			view, err := f.Store.EmailMetadata(ctx, middle.Target.VersionID)
@@ -491,6 +494,36 @@ func TestMailboxContinuesPastMalformedMessage(t *testing.T) {
 				require.Contains(t, codes, tc.code)
 			}
 			require.NoError(t, f.Store.ValidateMetadata(ctx))
+		})
+	}
+}
+
+func TestMailboxKeepsLongQuotedPrintableLines(t *testing.T) {
+	for _, kind := range []string{"body", "attachment"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx := t.Context()
+			f := mailboxFixture(t)
+			content := strings.Repeat("x", 5000) + "\nafter the long line\n"
+			message := "Content-Transfer-Encoding: quoted-printable\n\n" + content
+			if kind == "attachment" {
+				message = "Content-Type: application/octet-stream\nContent-Disposition: attachment; filename=data.bin\n" + message
+			}
+			job := claimMailboxArchive(t, f, []byte(separator+message), false)
+			require.NoError(t, f.RunJob(ctx, job))
+			items, err := f.Store.MailboxOccurrences(ctx, job.Owner, job.ID, 0, 1)
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			require.NotNil(t, items[0].Target)
+			view, err := f.Store.EmailMetadata(ctx, items[0].Target.VersionID)
+			require.NoError(t, err)
+			part := view.Evidence.Inventory.Parts[0]
+			artifact := part.BodyUTF8
+			if kind == "attachment" {
+				artifact = part.Payload
+			}
+			require.NotNil(t, artifact)
+			require.Equal(t, hashBytes([]byte(content)), artifact.SHA256)
+			require.Empty(t, items[0].Reason)
 		})
 	}
 }

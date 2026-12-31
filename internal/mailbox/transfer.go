@@ -91,7 +91,7 @@ func (s *Service) transferSource(ctx context.Context, owner string, run photosto
 		location.Labels = labels
 		if commit != nil {
 			commit.occurrence.Location = *location
-			commit.occurrence.Reason = occurrenceReason(inventory.Termination, commit.occurrence.Reason, note)
+			commit.occurrence.Reason = occurrenceReason(inventory, commit.occurrence.Reason, note)
 		}
 	}
 	canonical, _, err := document.MarshalEmailV1(decoded.Evidence)
@@ -186,10 +186,12 @@ func (s *Service) recordBlob(ctx context.Context, wr blob.WriteReceipt, hash str
 	return nil
 }
 
-func occurrenceReason(termination *document.EmailTerminationV1, separatorNote, labelNote string) string {
+func occurrenceReason(inventory *document.EmailInventoryV1, separatorNote, labelNote string) string {
 	var notes []string
-	if termination != nil && termination.Code == document.EmailDiagnosticDepthLimit {
+	if termination := inventory.Termination; termination != nil && termination.Code == document.EmailDiagnosticDepthLimit {
 		notes = append(notes, "message nested too deep to open fully, so parts from that point on, including ordinary attachments, may not be saved separately (the original message is kept whole)")
+	} else if note := messageDamageNote(inventory); note != "" {
+		notes = append(notes, note)
 	}
 	if separatorNote != "" {
 		notes = append(notes, separatorNote)
@@ -198,6 +200,30 @@ func occurrenceReason(termination *document.EmailTerminationV1, separatorNote, l
 		notes = append(notes, labelNote)
 	}
 	return strings.Join(notes, "; ")
+}
+
+func messageDamageNote(inventory *document.EmailInventoryV1) string {
+	if inventory.Termination != nil && inventory.Termination.Code == document.EmailDiagnosticBoundaryUnclosed {
+		return "message ends before its closing boundary; some parts may be incomplete"
+	}
+	invalidHeader := func(d document.EmailDiagnosticV1) bool { return d.Code == document.EmailDiagnosticInvalidHeader }
+	for _, part := range inventory.Parts {
+		if slices.ContainsFunc(part.Diagnostics, func(d document.EmailDiagnosticV1) bool { return d.Code == document.EmailDiagnosticTransferInvalid }) {
+			return "could not decode a message part fully; the original message is kept whole"
+		}
+		if slices.ContainsFunc(part.Diagnostics, invalidHeader) || slices.ContainsFunc(part.Media.Diagnostics, invalidHeader) {
+			return "could not read a message header"
+		}
+	}
+	for _, message := range inventory.Messages {
+		if message.Date.State == document.EmailDateInvalid {
+			return "could not read the message date"
+		}
+		if slices.ContainsFunc(message.Diagnostics, invalidHeader) {
+			return "could not read a message header"
+		}
+	}
+	return ""
 }
 
 // messageLabels returns the Gmail labels to keep, and a note for the receipt

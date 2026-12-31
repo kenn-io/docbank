@@ -38,7 +38,8 @@ func transferDecodedReader(reader io.Reader, encoding string) (io.Reader, error)
 	case "base64":
 		return base64.NewDecoder(base64.StdEncoding, marked), nil
 	case "quoted-printable":
-		return quotedprintable.NewReader(marked), nil
+		// Reuse a larger line buffer for mail that exceeds the default 4 KiB.
+		return quotedprintable.NewReader(bufio.NewReaderSize(marked, 1<<20)), nil
 	default:
 		return nil, errTransferUnsupported
 	}
