@@ -72,13 +72,17 @@ func (s *Service) transferSource(ctx context.Context, owner string, run photosto
 	if err != nil {
 		return productionstore.MailboxTransferReceipt{}, err
 	}
-	// Mailbox jobs can retain a deep forward with the parts decoded before
-	// the depth limit. Direct transfers still reject over-limit messages.
 	inventory := decoded.Evidence.Inventory
 	usable := inventory != nil && inventory.State == document.EmailInventoryComplete
-	if inventory != nil && inventory.Termination != nil && len(inventory.Parts) >= 2 {
-		code := inventory.Termination.Code
-		usable = code == document.EmailDiagnosticBoundaryUnclosed || commit != nil && code == document.EmailDiagnosticDepthLimit
+	if inventory != nil && inventory.Termination != nil {
+		// Mailbox jobs keep the original even when a broken part stops decoding.
+		switch inventory.Termination.Code {
+		case document.EmailDiagnosticBoundaryUnclosed:
+			usable = commit != nil || len(inventory.Parts) >= 2
+		case document.EmailDiagnosticBoundaryMissing, document.EmailDiagnosticBoundaryInvalid,
+			document.EmailDiagnosticTransferInvalid, document.EmailDiagnosticTransferUnsupported, document.EmailDiagnosticDepthLimit:
+			usable = commit != nil
+		}
 	}
 	if !usable {
 		return productionstore.MailboxTransferReceipt{}, fmt.Errorf("%w: malformed or over-limit MIME inventory", ErrRejected)
@@ -190,8 +194,8 @@ func occurrenceReason(inventory *document.EmailInventoryV1, separatorNote, label
 	var notes []string
 	if termination := inventory.Termination; termination != nil && termination.Code == document.EmailDiagnosticDepthLimit {
 		notes = append(notes, "message nested too deep to open fully, so parts from that point on, including ordinary attachments, may not be saved separately (the original message is kept whole)")
-	} else if note := messageDamageNote(inventory); note != "" {
-		notes = append(notes, note)
+	} else if messageDamaged(inventory) {
+		notes = append(notes, "message is malformed, so some details or parts may be missing (the original message is kept whole)")
 	}
 	if separatorNote != "" {
 		notes = append(notes, separatorNote)
@@ -202,28 +206,29 @@ func occurrenceReason(inventory *document.EmailInventoryV1, separatorNote, label
 	return strings.Join(notes, "; ")
 }
 
-func messageDamageNote(inventory *document.EmailInventoryV1) string {
-	if inventory.Termination != nil && inventory.Termination.Code == document.EmailDiagnosticBoundaryUnclosed {
-		return "message ends before its closing boundary; some parts may be incomplete"
+func messageDamaged(inventory *document.EmailInventoryV1) bool {
+	if inventory.Termination != nil {
+		return true
 	}
-	invalidHeader := func(d document.EmailDiagnosticV1) bool { return d.Code == document.EmailDiagnosticInvalidHeader }
-	for _, part := range inventory.Parts {
-		if slices.ContainsFunc(part.Diagnostics, func(d document.EmailDiagnosticV1) bool { return d.Code == document.EmailDiagnosticTransferInvalid }) {
-			return "could not decode a message part fully; the original message is kept whole"
+	damaged := func(d document.EmailDiagnosticV1) bool {
+		switch d.Code {
+		case document.EmailDiagnosticMalformedHeader, document.EmailDiagnosticInvalidHeader,
+			document.EmailDiagnosticTransferInvalid, document.EmailDiagnosticTransferUnsupported:
+			return true
 		}
-		if slices.ContainsFunc(part.Diagnostics, invalidHeader) || slices.ContainsFunc(part.Media.Diagnostics, invalidHeader) {
-			return "could not read a message header"
+		return false
+	}
+	for _, part := range inventory.Parts {
+		if slices.ContainsFunc(part.Diagnostics, damaged) || slices.ContainsFunc(part.Media.Diagnostics, damaged) {
+			return true
 		}
 	}
 	for _, message := range inventory.Messages {
-		if message.Date.State == document.EmailDateInvalid {
-			return "could not read the message date"
-		}
-		if slices.ContainsFunc(message.Diagnostics, invalidHeader) {
-			return "could not read a message header"
+		if message.Date.State == document.EmailDateInvalid || slices.ContainsFunc(message.Diagnostics, damaged) {
+			return true
 		}
 	}
-	return ""
+	return false
 }
 
 // messageLabels returns the Gmail labels to keep, and a note for the receipt

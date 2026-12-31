@@ -431,6 +431,8 @@ func claimMailboxArchive(t *testing.T, f *Service, raw []byte, resume bool) prod
 }
 
 func TestMailboxContinuesPastMalformedMessage(t *testing.T) {
+	const nested = "Content-Type: multipart/mixed; boundary=m\n\n--m\nContent-Type: text/plain\n\nBody\n--m\n"
+	const attached = nested + "Content-Type: message/rfc822\nContent-Disposition: attachment\n"
 	const badDate = "Date: 1 Jan 2026 12:00:00 \xff\n\nBody\n"
 	longLine := "Content-Transfer-Encoding: quoted-printable\n\n" + strings.Repeat("x", (1<<20)+1) + "\n"
 	related := "Content-Type: multipart/related; boundary=r\n" + strings.Repeat("bad header\n", 4093) + "\n--r\nContent-Type: text/html\n\nBody\n" + strings.Repeat("--r\nContent-Type: image/png\n\nimage\n", 4)
@@ -446,6 +448,15 @@ func TestMailboxContinuesPastMalformedMessage(t *testing.T) {
 		{"long quoted-printable body", longLine, document.EmailDiagnosticTransferInvalid, false},
 		{"long quoted-printable attachment", "Content-Type: application/octet-stream\nContent-Disposition: attachment\n" + longLine, document.EmailDiagnosticTransferInvalid, false},
 		{"braces in media type", "Content-Type: text/{x}\n\nBody\n", document.EmailDiagnosticInvalidHeader, false},
+		{"stray header", "Subject: Report\nstray line\n\nBody\n", document.EmailDiagnosticMalformedHeader, false},
+		{"unquoted filename", "Content-Type: application/pdf; name=My File.pdf\n\nPDF\n", document.EmailDiagnosticInvalidHeader, false},
+		{"unsupported PDF encoding", "Content-Type: application/pdf\nContent-Disposition: attachment\nContent-Transfer-Encoding: x-uuencode\n\nPDF\n", document.EmailDiagnosticTransferUnsupported, false},
+		{"unsupported text encoding", "Content-Type: text/plain\nContent-Transfer-Encoding: 8bits\n\nBody\n", document.EmailDiagnosticTransferUnsupported, false},
+		{"missing inner boundary", nested + "Content-Type: multipart/mixed\n\nPart\n--m--\n", document.EmailDiagnosticBoundaryMissing, false},
+		{"unsupported multipart encoding", nested + "Content-Type: multipart/mixed; boundary=b\nContent-Transfer-Encoding: 8bits\n\nPart\n--m--\n", document.EmailDiagnosticTransferUnsupported, false},
+		{"unsupported attached message encoding", attached + "Content-Transfer-Encoding: x-uuencode\n\nPart\n--m--\n", document.EmailDiagnosticTransferUnsupported, false},
+		{"invalid attached message encoding", attached + "Content-Transfer-Encoding: base64\n\n!!!!\n--m--\n", document.EmailDiagnosticTransferInvalid, false},
+		{"missing root boundary", "Content-Type: multipart/mixed\n\nBody\n", document.EmailDiagnosticBoundaryMissing, false},
 		{"unclosed related parts", related, document.EmailDiagnosticBoundaryUnclosed, false},
 		{"unreadable separator", "X-Gmail-Labels: " + strings.Repeat("x", 257) + "\n\nBody\n", "", false},
 	} {
@@ -467,7 +478,9 @@ func TestMailboxContinuesPastMalformedMessage(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, occurrences, 3)
 			middle := occurrences[1]
-			require.NotEmpty(t, middle.Reason)
+			if tc.code != "" {
+				require.Equal(t, "message is malformed, so some details or parts may be missing (the original message is kept whole)", middle.Reason)
+			}
 			require.Empty(t, occurrences[0].Reason)
 			require.Empty(t, occurrences[2].Reason)
 			require.NotNil(t, middle.Target)
@@ -475,13 +488,13 @@ func TestMailboxContinuesPastMalformedMessage(t *testing.T) {
 			view, err := f.Store.EmailMetadata(ctx, middle.Target.VersionID)
 			require.NoError(t, err)
 			inv := view.Evidence.Inventory
-			switch tc.code {
-			case "":
+			switch {
+			case tc.code == "":
 				require.Contains(t, middle.Location.Separator, "send?er")
 				require.Equal(t, hashBytes([]byte(sep+tc.message)), middle.Location.RawSHA256)
 				require.Contains(t, middle.Reason, "unreadable bytes")
 				require.Contains(t, middle.Reason, "source labels not kept: 1")
-			case document.EmailDiagnosticBoundaryUnclosed:
+			case tc.code == document.EmailDiagnosticBoundaryUnclosed, tc.code == document.EmailDiagnosticBoundaryMissing, strings.HasPrefix(tc.message, nested):
 				require.NotNil(t, inv.Termination)
 				require.Equal(t, tc.code, inv.Termination.Code)
 			default:
@@ -499,31 +512,35 @@ func TestMailboxContinuesPastMalformedMessage(t *testing.T) {
 }
 
 func TestMailboxKeepsLongQuotedPrintableLines(t *testing.T) {
-	for _, kind := range []string{"body", "attachment"} {
-		t.Run(kind, func(t *testing.T) {
-			ctx := t.Context()
-			f := mailboxFixture(t)
-			content := strings.Repeat("x", 5000) + "\nafter the long line\n"
-			message := "Content-Transfer-Encoding: quoted-printable\n\n" + content
-			if kind == "attachment" {
-				message = "Content-Type: application/octet-stream\nContent-Disposition: attachment; filename=data.bin\n" + message
-			}
-			job := claimMailboxArchive(t, f, []byte(separator+message), false)
-			require.NoError(t, f.RunJob(ctx, job))
-			items, err := f.Store.MailboxOccurrences(ctx, job.Owner, job.ID, 0, 1)
-			require.NoError(t, err)
-			require.Len(t, items, 1)
-			require.NotNil(t, items[0].Target)
-			view, err := f.Store.EmailMetadata(ctx, items[0].Target.VersionID)
-			require.NoError(t, err)
-			part := view.Evidence.Inventory.Parts[0]
-			artifact := part.BodyUTF8
-			if kind == "attachment" {
-				artifact = part.Payload
-			}
-			require.NotNil(t, artifact)
-			require.Equal(t, hashBytes([]byte(content)), artifact.SHA256)
-			require.Empty(t, items[0].Reason)
-		})
+	for name, content := range map[string]string{
+		"followed by text": strings.Repeat("x", 5000) + "\nafter the long line\n",
+		"1 MiB at EOF":     strings.Repeat("x", 1<<20),
+	} {
+		for _, kind := range []string{"body", "attachment"} {
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				ctx := t.Context()
+				f := mailboxFixture(t)
+				message := "Content-Transfer-Encoding: quoted-printable\n\n" + content
+				if kind == "attachment" {
+					message = "Content-Type: application/octet-stream\nContent-Disposition: attachment; filename=data.bin\n" + message
+				}
+				job := claimMailboxArchive(t, f, []byte(separator+message), false)
+				require.NoError(t, f.RunJob(ctx, job))
+				items, err := f.Store.MailboxOccurrences(ctx, job.Owner, job.ID, 0, 1)
+				require.NoError(t, err)
+				require.Len(t, items, 1)
+				require.NotNil(t, items[0].Target)
+				view, err := f.Store.EmailMetadata(ctx, items[0].Target.VersionID)
+				require.NoError(t, err)
+				part := view.Evidence.Inventory.Parts[0]
+				artifact := part.BodyUTF8
+				if kind == "attachment" {
+					artifact = part.Payload
+				}
+				require.NotNil(t, artifact)
+				require.Equal(t, hashBytes([]byte(content)), artifact.SHA256)
+				require.Empty(t, items[0].Reason)
+			})
+		}
 	}
 }
