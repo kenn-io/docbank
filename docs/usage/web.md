@@ -1073,9 +1073,10 @@ offers **Turn on**. To turn on text search by meaning from Settings:
 3. If this vault's setup also uses other services, such as a hosted converter,
    review the services Docbank names; Docbank asks before sending anything to
    them.
-4. Wait for Docbank to download the model, save your choice, and restart. On
-   Docbank's own computer, a new window opens and signs you in; if it does not
-   open, run `docbank web`. From another computer, reload the page and sign in
+4. Wait for Docbank to download the model, save your choice, and restart. If you
+   use the local address on Docbank's own computer, a new window opens and signs
+   you in; if it does not open, run `docbank web`. From another computer or an
+   HTTPS proxy address, reload the page and sign in
    again, and in a host app that embeds Docbank, the host brings its Docbank
    view back.
 
@@ -1324,7 +1325,8 @@ archived documents in place. A reused
   the restart instead of opening a new window.
 
 Only a browser on Docbank's own computer can change the backup folder, change
-the photo map provider, or manage watched folders. It can create a backup
+the photo map provider, or manage watched folders. Open it with `docbank web`:
+an HTTPS proxy address counts as another computer. This browser can create a backup
 repository at any path the Docbank process can write. Any signed-in browser
 can restart Docbank to apply pending changes to the map, watched folders, or
 Search by meaning. If another window changes the schedule,
@@ -1453,7 +1455,9 @@ Docbank clears that tab's selection and open dialogs and returns it to sign-in.
 2. Keep the daemon on loopback. Terminate HTTPS at a protected reverse proxy
    that preserves the public `Host` and forwards WebSocket upgrades to the API
    port. Docbank takes authority from configuration, never `Forwarded` or
-   `X-Forwarded-*` headers. Every request, including API-key requests, health
+   `X-Forwarded-*` headers, but their presence marks a request as coming from
+   another computer. The proxy must add such a header, or its requests count as
+   local. Every request, including API-key requests, health
    checks, and static pages, must use the public authority, a concrete loopback
    backend authority, or an exact entry in `[web] allowed_hosts`. Docbank also
    admits these authorities through the server Host allowlist. Entries are
@@ -1573,7 +1577,7 @@ credential for these operations:
 | Verify permanent audit history | Does not run general metadata/content verification or backup verification. |
 | Read background jobs and physical storage status | Can pause or resume supported lanes, set visual preview concurrency, and cancel individual storage operations. |
 | List backup snapshots and create a manual backup | Lists snapshots from the configured repository and starts manual snapshots through **Settings → Backups** (**Back up now**). |
-| Read and update Settings (`GET\|PUT /api/v1/settings`, `/settings/watches`, `/settings/restart`, `/backup/schedule`, `/photos/settings`) | Changes date-search time zone, backup schedule, and photo defaults from any signed-in session; changing the backup folder, changing the photo map provider, or changing watched folders requires a loopback browser on Docbank's own computer. Any signed-in session can restart Docbank to apply pending changes. |
+| Read and update Settings (`GET\|PUT /api/v1/settings`, `/settings/watches`, `/settings/restart`, `/backup/schedule`, `/photos/settings`) | Changes date-search time zone, backup schedule, and photo defaults from any signed-in session; changing the backup folder, changing the photo map provider, or changing watched folders requires a browser on Docbank's own computer using the local address. Any signed-in session can restart Docbank to apply pending changes. |
 | Submit empty-search receipts (`POST /api/v1/miss-log`) | Records submitted empty searches (capped at 64 KiB) when `[miss_log]` is enabled. Listing, labeling, deleting, and purging receipts stay master-key only. |
 | Browse, search, preview, verify, download, and upload in hosted vaults | Requires a local `docbank web` session on loopback; API-key browser sign-in sessions are refused with `hosted_browser_disabled`. |
 | List trash | Returns a bounded list of restorable roots. |

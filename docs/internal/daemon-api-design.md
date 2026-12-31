@@ -53,7 +53,8 @@ unauthenticated. Binds default to loopback. An explicit non-loopback IP
 requires a configured key and opts into trusting the selected network with plaintext credentials and
 content. Host validation accepts explicit authorities without treating a
 wildcard
-bind as a wildcard Host. Server-path ingest remains loopback-peer only.
+bind as a wildcard Host. Server-path ingest accepts only loopback
+requests without forwarding headers.
 
 Auth-exempt health, ping, docs, and OpenAPI routes establish discovery and
 contract access only. Every data route and the hidden shutdown route requires
@@ -502,7 +503,7 @@ reads and paged photo-face reads. Edits stay on HTTP and the CLI.
 ## Ingest boundary
 
 `POST /ingest` names absolute paths on the daemon host. Relative paths are
-meaningless to a long-lived process, and non-loopback callers are rejected even
+meaningless to a long-lived process, and non-loopback or forwarded requests are rejected even
 with a valid key because the capability reads daemon-host files. This is not a
 remote upload endpoint. Its optional `include` and `exclude` arrays select
 source files with one compiled `path.Match`-based policy; exclusion wins and

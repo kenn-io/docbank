@@ -452,7 +452,8 @@ host, not on the caller's host. Mapping-file read and parse errors never
 include the file contents.
 
 Because the daemon opens and writes those server-local paths, the restore API
-and explicit `repo` paths accept only loopback clients. A network client of a
+and explicit `repo` paths accept only direct loopback requests, without
+forwarding headers. A network client of a
 daemon bound to a non-loopback address can create, list, and verify snapshots
 in the configured `[backup] repo`; run restores on the daemon host, for
 example with `docker exec`.

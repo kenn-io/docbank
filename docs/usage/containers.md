@@ -32,13 +32,13 @@ though it does not authenticate peers. List the name and port clients use, such
 as `docbank:8485`, in `DOCBANK_ALLOWED_HOSTS`.
 
 Server-path ingest and preflight, backup restore, and explicit backup
-repository paths still require a loopback peer, regardless of its key, Host, or
-forwarding headers. Remote clients send document bytes to
+repository paths still require a loopback peer, regardless of its key or Host. A
+request carrying a forwarding header is refused too. Remote clients send document bytes to
 `POST /api/v1/uploads` and back up only to the configured `[backup] repo`. They
 cannot use the API to read or write other container-local paths. When you need
 local imports or restores, run them with `docker exec`. A proxy on loopback
-makes its upstream requests local, so its own access policy must protect these
-routes.
+that adds no forwarding header makes its upstream requests look local, so its
+own access policy must protect these routes.
 
 ## Build and start
 

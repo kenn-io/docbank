@@ -230,7 +230,7 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `GET /storage` · `POST /storage/pack` · `POST /storage/repack` | inspect usage / pack loose blobs / compact sparse packs | Implemented |
 | `GET /jobs` | inspect daemon-owned background tasks and terminal failures; a `running` job with `busy: false` is waiting for work or its next run (`checking: true` while a watcher waits to open and scan its folder), and clients show it as idle or checking | Implemented |
 | `GET /watches` | inspect effective watched-inbox configuration and runner state | Implemented |
-| `GET\|PUT /settings` · `POST /settings/restart` · `GET\|POST\|PUT\|DELETE /settings/watches` | read or update machine-local settings (backup folder, date-search time zone, photo map provider), restart Docbank after settings changes (returns `202` with `open_window`, which says whether a browser window will open; `{"open_window": false}` in the request prevents one, and a client on another computer never gets one; with `{"when_idle": true}`, a queued or running export or load-file import returns `409` `work_running` instead), or manage saved watched folders (backup folder, map provider, and watched folders are loopback-only; any authenticated client can restart to apply pending map, folder, or search by meaning changes). `map_provider` is `off`, `geoapify`, `usgs`, or `custom` for a hand-written `[web.map_tiles]`; `PUT` accepts `off`, `geoapify` with `map_key`, or `usgs`. The key and tile address are never returned, and `map_restart_required` reports a saved map that differs from the running one | Implemented |
+| `GET\|PUT /settings` · `POST /settings/restart` · `GET\|POST\|PUT\|DELETE /settings/watches` | read or update machine-local settings (backup folder, date-search time zone, photo map provider), restart Docbank after settings changes (returns `202` with `open_window`, which says whether a browser window will open; `{"open_window": false}` in the request prevents one, and a client on another computer or behind a proxy that adds a forwarding header never gets one; with `{"when_idle": true}`, a queued or running export or load-file import returns `409` `work_running` instead), or manage saved watched folders (backup folder, map provider, and watched folders are loopback-only; any authenticated client can restart to apply pending map, folder, or search by meaning changes). `map_provider` is `off`, `geoapify`, `usgs`, or `custom` for a hand-written `[web.map_tiles]`; `PUT` accepts `off`, `geoapify` with `map_key`, or `usgs`. The key and tile address are never returned, and `map_restart_required` reports a saved map that differs from the running one | Implemented |
 | `GET /providers` · `GET /providers/{name}/vaults` · `POST /providers/{name}/vaults/{vault_id}/cancel-upload` | list configured hosted vault providers, discover vaults on demand, or cancel a pending upload-widening approval | Implemented |
 | `GET\|PUT /backup/schedule` | inspect or override the scheduled interval and retention | Implemented |
 | `POST /backup/init` · `POST /backup/claim` · `POST /backup/snapshots` · `POST /backup/snapshots/stream` · `GET /backup/snapshots` | initialize or claim a repository / create with JSON or streamed progress / list snapshots | Implemented |
@@ -323,7 +323,7 @@ readable representation of a document.
 In `POST /processing/local/plans`, `/lanes`, and `/setup`, the optional
 `embedding_api_key_file` names a file on the daemon host that holds the
 embedding server's API key. The path must be absolute or start with `~/`, and
-the request must come from a loopback peer; other clients get `403`
+the request must come directly from a loopback address; others get `403`
 (`loopback_only`). If the daemon can't use the file, it returns `422`
 (`validation`) with the reason. If the embedding server answers the setup
 check with `401` or `403`, setup returns `422` (`embedding_access_refused`). The
@@ -1760,8 +1760,8 @@ pagination can be added later without breaking a top-level array contract. A
 browser session can call this GET only without `repo`, confining the web app to
 the daemon's configured repository. Backup mutations and arbitrary server-path
 selection still require the master API authority. Because explicit `repo`
-values and every restore name daemon-host paths, they also require a loopback
-peer; non-loopback clients get `403` (`loopback_only`) and can create, list,
+values and every restore name daemon-host paths, they also require a direct
+loopback request; other clients get `403` (`loopback_only`) and can create, list,
 and verify snapshots only in the configured repository.
 
 Explicit repository paths are paths on the server's filesystem and must be
@@ -2274,14 +2274,15 @@ an existing folder. The import runs as a durable `photo_import` job.
 `GET /jobs/{operation_id}` returns its group progress and receipt (added,
 skipped, changed, failed, ambiguous, and unsupported counts, plus groups left
 unpaired), and `POST /jobs/{operation_id}/cancel` stops it before the next
-group. Starting an import requires the API key on a loopback connection.
+group. Starting an import requires the API key on a direct loopback
+connection.
 
 `POST /photos/checkouts/estimate` accepts `asset_ids`, `album_ids`, inclusive
 `years: {from, to}`, or `all`; combine asset, album, and year selectors to copy
 their union, or pass `all` alone. `POST /photos/checkouts` accepts
 `{selection, destination, byte_limit}` and returns `202` with
-`{checkout, operation}`. Creation requires a loopback connection and daemon API
-credentials, and all checkout routes refuse browser sessions.
+`{checkout, operation}`. Creation requires a direct loopback connection and daemon
+API credentials, and all checkout routes refuse browser sessions.
 
 `GET /photos/checkouts/{id}` returns
 `{checkout, files, bytes, published_files, published_bytes, entries, next_after}`,
@@ -2953,9 +2954,10 @@ retry also leaves the revision unchanged and does not expose an unused run
 identifier.
 
 Because they grant "read any daemon-readable local path," `POST /ingest` and
-`POST /ingest/stream` check `RemoteAddr` on every request and are **restricted
-to loopback callers** regardless of bind address or API key; non-loopback
-clients receive `403` (`loopback_only`). This route has no remote file-upload
+`POST /ingest/stream` are **restricted to requests that come directly from a
+loopback address**, regardless of bind address or API key. Other requests,
+including any with a forwarding header such as `X-Forwarded-For` or `Via`,
+receive `403` (`loopback_only`). This route has no remote file-upload
 capability: send remote bytes to `POST /uploads`, or tunnel remote access over
 SSH or VPN to a loopback listener.
 
@@ -3435,7 +3437,7 @@ operator must provide a trusted network or encrypted transport (see
 [Configuration](../configuration.md#bind-validation)). Host checks run before
 authentication and accept loopback, the concrete bind IP, the dedicated browser
 origin, and explicit `allowed_hosts`; wildcard listeners never accept arbitrary
-names. Server-path ingest stays loopback-peer only.
+names. Server-path ingest accepts only direct loopback requests.
 
 These routes are auth-exempt: `/health`, `/api/ping`, `/docs`, the OpenAPI
 documents, the `/schemas` documents, `/api/daemon/challenge`,
@@ -3512,7 +3514,7 @@ include a `position` span:
 | `validation` | 400, 415, or 422 | malformed request (bad `If-Match`, paths, media type, multipart envelope, or generated validation) |
 | `precondition_required` | 428 | required `If-Match` header missing |
 | `host_forbidden` | 403 | Host is outside the configured authority allowlist |
-| `loopback_only` | 403 | server-path ingest, preflight, backup restore, explicit backup `repo`, or `embedding_api_key_file` sent by a non-loopback peer |
+| `loopback_only` | 403 | server-path ingest, preflight, backup restore, explicit backup `repo`, or `embedding_api_key_file` sent from a non-loopback address or with a forwarding header |
 | `digest_mismatch` / `size_mismatch` | 422 | uploaded file bytes disagree with the required declaration; no node/blob authority committed |
 | `too_large` | 413 | upload exceeded its declared size plus bounded multipart overhead |
 | `upload_timeout` | 408 | upload stopped sending data for five minutes |

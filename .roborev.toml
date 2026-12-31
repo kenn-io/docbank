@@ -84,12 +84,13 @@ Key assumptions reviewers MUST account for:
    account on the daemon host, which already grants filesystem access
    exceeding anything ingest exposes — do not flag tunneled loopback
    as an ingest capability bypass; there is no principal with the API
-   key and tunnel access but without shell. The same per-request
-   loopback fence covers ingest preflight, backup restore, explicit
-   backup repository paths, and photo checkout folder binding; remote
+   key and tunnel access but without shell. Ingest, ingest preflight,
+   backup restore, explicit backup repository paths, and photo checkout
+   folder binding require a direct request (kit's `localrequest.IsDirect`:
+   loopback peer and no forwarding headers); remote
    clients send document bytes through POST /api/v1/uploads. DO flag a
    route that names daemon-host paths and is reachable from a
-   non-loopback peer.
+   non-loopback or forwarded request.
 
 9. SINGLE-USER SCALE: do not flag O(n) scans, in-memory pagination, or
    missing batching at personal-archive scale unless the code path is
