@@ -15,10 +15,70 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/openaicompat"
+	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/querystore"
 )
+
+func startBuildingLocalText(t *testing.T, setup *LocalTextSetup) func() {
+	t.Helper()
+	setup.Service.profiles[config.LocalTextProfile] = setup.Service.profiles[setup.Selected]
+	setup.Selected = config.LocalTextProfile
+	setup.Service.SetBuilding(true)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- setup.Backfill(ctx, nil) }()
+	synctest.Wait()
+	return func() {
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	}
+}
+
+func publishLocalText(t *testing.T, setup *LocalTextSetup) {
+	t.Helper()
+	space := setup.Service.profiles[setup.Selected].vectorSpaces["chunk"]
+	require.NoError(t, setup.Service.rebuildVectorSpaces(t.Context(), []string{space}))
+	time.Sleep(5 * time.Second)
+	synctest.Wait()
+}
+
+type interruptedLocalReader struct {
+	*workerProvider
+	interrupted bool
+}
+
+func (r *interruptedLocalReader) Render(ctx context.Context, upload document.AuthorizedUpload, auth document.RenditionAuthorization) (document.RenditionResult, error) {
+	if !r.interrupted {
+		r.interrupted = true
+		<-ctx.Done()
+		return document.RenditionResult{}, ctx.Err()
+	}
+	return r.workerProvider.Render(ctx, upload, auth)
+}
+
+func TestLocalTextBackfillResumesInterruptedPlainText(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		reader := &interruptedLocalReader{workerProvider: newWorkerProvider(t)}
+		reader.descriptor.ID = document.PlainTextProviderID
+		reader.descriptor = mustRenditionDescriptor(t, reader.descriptor)
+		fixture, setup := newLocalTextBackfillFixture(t, reader)
+		mustTrash(t, fixture.catalog, mustVersion(t, fixture.catalog, fixture.versionID).NodeID, corestore.UnconditionalRev)
+		storeFile(t, fixture.catalog, fixture.blobs, "one.pdf", mediatest.PDF(), "application/pdf")
+		stop := startBuildingLocalText(t, setup)
+		stop()
+		require.True(t, reader.interrupted)
+
+		require.NoError(t, fixture.catalog.ExpireInterruptedRenditionLeases(t.Context(), time.Now()))
+		defer startBuildingLocalText(t, setup)()
+		require.Equal(t, 1, reader.calls)
+		require.Empty(t, mustTargets(t, setup, 50))
+		publishLocalText(t, setup)
+		require.False(t, setup.Service.Building())
+	})
+}
 
 type retryingLocalReader struct {
 	*workerProvider
