@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { tick } from "svelte";
+import { formatDate } from "./format.js";
 import { APIError } from "./api-transport.js";
 import { PhotoFaces } from "./photoFaces.svelte.js";
 import PhotoLoupe from "./PhotoLoupe.svelte";
@@ -742,7 +743,7 @@ it("shows the capture time and no file modified time for a photo placed by EXIF"
   props.photo.file_modified_time = null;
   render(PhotoLoupe, props);
   expect(screen.getByText("Captured")).toBeTruthy();
-  expect(screen.getByText("2023-11-04T18:22:03")).toBeTruthy();
+  expect(screen.getByText(formatDate("2023-11-04T18:22:00Z", "UTC"))).toBeTruthy();
   expect(screen.queryByText("File modified")).toBeNull();
 });
 
