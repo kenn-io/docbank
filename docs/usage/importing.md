@@ -94,10 +94,11 @@ and grant consent. Mailbox import does not provide PDF email export.
 
 Docbank stores each container as ordered, verified 64 MiB chunks up to 256 GiB,
 with each MBOX or ZIP entry limited to 50 GiB. A ZIP is limited to 1,000
-entries and 200 GiB of expanded data. Docbank rejects empty messages and
-messages over 128 MiB. When a header or part is malformed, Docbank keeps
-the original message and the parts it could read, flags the message in its
-receipt, and continues the import.
+entries and 200 GiB of expanded data. Docbank rejects empty messages, messages
+over 128 MiB, and messages that exceed other size or count limits, such as
+1,000 parts or 8 MiB of headers in total. When a header or part is malformed,
+Docbank keeps the original message and the parts it could read, flags the
+message in its receipt, and continues the import.
 
 There are at most two active uploads per owner and eight globally;
 incomplete uploads expire 24 hours after creation, while sealed sources have no

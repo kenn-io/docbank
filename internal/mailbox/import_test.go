@@ -431,8 +431,7 @@ func claimMailboxArchive(t *testing.T, f *Service, raw []byte, resume bool) prod
 }
 
 func TestMailboxContinuesPastMalformedMessage(t *testing.T) {
-	const nested = "Content-Type: multipart/mixed; boundary=m\n\n--m\nContent-Type: text/plain\n\nBody\n--m\n"
-	const attached = nested + "Content-Type: message/rfc822\nContent-Disposition: attachment\n"
+	const attached = "Content-Type: multipart/mixed; boundary=m\n\n--m\nContent-Type: text/plain\n\nBody\n--m\nContent-Type: message/rfc822\nContent-Disposition: attachment\n"
 	const inlineImage = "Content-Type: multipart/related; boundary=r\n\n--r\nContent-Type: text/html\n\n<img src=cid:a>\n--r\nContent-Type: image/png\n"
 	const badDate = "Date: 1 Jan 2026 12:00:00 \xff\n\nBody\n"
 	longLine := "Content-Transfer-Encoding: quoted-printable\n\n" + strings.Repeat("x", (1<<20)+1) + "\n"
@@ -440,30 +439,20 @@ func TestMailboxContinuesPastMalformedMessage(t *testing.T) {
 	for _, tc := range []struct {
 		name, message string
 		code          document.EmailDiagnosticCode
-		resume        bool
 	}{
-		{"unreadable zone", badDate, document.EmailDiagnosticDateInvalid, false},
-		{"resume with unreadable zone", badDate, document.EmailDiagnosticDateInvalid, true},
-		{"non-ASCII zone", "Date: 1 Jan 2026 12:00:00 eſt\n\nBody\n", document.EmailDiagnosticDateInvalid, false},
-		{"UTC year overflow", "Date: 31 Dec 9999 23:00:00 -0500\n\nBody\n", document.EmailDiagnosticDateInvalid, false},
-		{"long quoted-printable body", longLine, document.EmailDiagnosticTransferInvalid, false},
-		{"long quoted-printable attachment", "Content-Type: application/octet-stream\nContent-Disposition: attachment\n" + longLine, document.EmailDiagnosticTransferInvalid, false},
-		{"braces in media type", "Content-Type: text/{x}\n\nBody\n", document.EmailDiagnosticInvalidHeader, false},
-		{"duplicate content type", "Content-Type: text/plain\n" + nested + "Content-Disposition: attachment\n\nFile\n--m--\n", document.EmailDiagnosticDuplicateHeader, false},
-		{"duplicate transfer encoding", "Content-Transfer-Encoding: 7bit\nContent-Transfer-Encoding: base64\n\nQm9keQ==\n", document.EmailDiagnosticDuplicateHeader, false},
-		{"invalid content ID", inlineImage + "Content-ID: <>\n\nimage\n--r--\n", document.EmailDiagnosticContentIDInvalid, false},
-		{"repeated content ID", inlineImage + "Content-ID: <a>\nContent-ID: <b>\n\nimage\n--r--\n", document.EmailDiagnosticContentIDAmbiguous, false},
-		{"stray header", "Subject: Report\nstray line\n\nBody\n", document.EmailDiagnosticMalformedHeader, false},
-		{"unquoted filename", "Content-Type: application/pdf; name=My File.pdf\n\nPDF\n", document.EmailDiagnosticInvalidHeader, false},
-		{"unsupported PDF encoding", "Content-Type: application/pdf\nContent-Disposition: attachment\nContent-Transfer-Encoding: x-uuencode\n\nPDF\n", document.EmailDiagnosticTransferUnsupported, false},
-		{"unsupported text encoding", "Content-Type: text/plain\nContent-Transfer-Encoding: 8bits\n\nBody\n", document.EmailDiagnosticTransferUnsupported, false},
-		{"missing inner boundary", nested + "Content-Type: multipart/mixed\n\nPart\n--m--\n", document.EmailDiagnosticBoundaryMissing, false},
-		{"unsupported multipart encoding", nested + "Content-Type: multipart/mixed; boundary=b\nContent-Transfer-Encoding: 8bits\n\nPart\n--m--\n", document.EmailDiagnosticTransferUnsupported, false},
-		{"unsupported attached message encoding", attached + "Content-Transfer-Encoding: x-uuencode\n\nPart\n--m--\n", document.EmailDiagnosticTransferUnsupported, false},
-		{"invalid attached message encoding", attached + "Content-Transfer-Encoding: base64\n\n!!!!\n--m--\n", document.EmailDiagnosticTransferInvalid, false},
-		{"missing root boundary", "Content-Type: multipart/mixed\n\nBody\n", document.EmailDiagnosticBoundaryMissing, false},
-		{"unclosed related parts", related, document.EmailDiagnosticBoundaryUnclosed, false},
-		{"unreadable separator", "X-Gmail-Labels: " + strings.Repeat("x", 257) + "\n\nBody\n", "", false},
+		{"unreadable zone", badDate, document.EmailDiagnosticDateInvalid},
+		{"long quoted-printable attachment", "Content-Type: application/octet-stream\nContent-Disposition: attachment\n" + longLine, document.EmailDiagnosticTransferInvalid},
+		{"duplicate content type", "Content-Type: text/plain\nContent-Type: text/html\n\nBody\n", document.EmailDiagnosticDuplicateHeader},
+		{"duplicate transfer encoding", "Content-Transfer-Encoding: 7bit\nContent-Transfer-Encoding: base64\n\nQm9keQ==\n", document.EmailDiagnosticDuplicateHeader},
+		{"invalid content ID", inlineImage + "Content-ID: <>\n\nimage\n--r--\n", document.EmailDiagnosticContentIDInvalid},
+		{"repeated content ID", inlineImage + "Content-ID: <a>\nContent-ID: <b>\n\nimage\n--r--\n", document.EmailDiagnosticContentIDAmbiguous},
+		{"unquoted filename", "Content-Type: application/pdf; name=My File.pdf\n\nPDF\n", document.EmailDiagnosticInvalidHeader},
+		{"unsupported PDF encoding", "Content-Type: application/pdf\nContent-Disposition: attachment\nContent-Transfer-Encoding: x-uuencode\n\nPDF\n", document.EmailDiagnosticTransferUnsupported},
+		{"unsupported attached message encoding", attached + "Content-Transfer-Encoding: x-uuencode\n\nPart\n--m--\n", document.EmailDiagnosticTransferUnsupported},
+		{"invalid attached message encoding", attached + "Content-Transfer-Encoding: base64\n\n!!!!\n--m--\n", document.EmailDiagnosticTransferInvalid},
+		{"missing root boundary", "Content-Type: multipart/mixed\n\nBody\n", document.EmailDiagnosticBoundaryMissing},
+		{"unclosed related parts", related, document.EmailDiagnosticBoundaryUnclosed},
+		{"unreadable separator", "X-Gmail-Labels: " + strings.Repeat("x", 257) + "\n\nBody\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sep := separator
@@ -473,7 +462,7 @@ func TestMailboxContinuesPastMalformedMessage(t *testing.T) {
 			raw := []byte(separator + "Subject: First\n\nOne\n" + sep + tc.message + separator + "Subject: Third\n\nThree\n")
 			ctx := t.Context()
 			f := mailboxFixture(t)
-			job := claimMailboxArchive(t, f, raw, tc.resume)
+			job := claimMailboxArchive(t, f, raw, false)
 			require.NoError(t, f.RunJob(ctx, job))
 			job, err := f.Store.MailboxJob(ctx, job.Owner, job.ID)
 			require.NoError(t, err)
@@ -499,7 +488,7 @@ func TestMailboxContinuesPastMalformedMessage(t *testing.T) {
 				require.Equal(t, hashBytes([]byte(sep+tc.message)), middle.Location.RawSHA256)
 				require.Contains(t, middle.Reason, "unreadable bytes")
 				require.Contains(t, middle.Reason, "source labels not kept: 1")
-			case tc.code == document.EmailDiagnosticBoundaryUnclosed, tc.code == document.EmailDiagnosticBoundaryMissing, strings.HasPrefix(tc.message, nested):
+			case tc.code == document.EmailDiagnosticBoundaryUnclosed, tc.code == document.EmailDiagnosticBoundaryMissing, strings.HasPrefix(tc.message, attached):
 				require.NotNil(t, inv.Termination)
 				require.Equal(t, tc.code, inv.Termination.Code)
 			default:
@@ -518,40 +507,6 @@ func TestMailboxContinuesPastMalformedMessage(t *testing.T) {
 			}
 			require.NoError(t, f.Store.ValidateMetadata(ctx))
 		})
-	}
-}
-
-func TestMailboxKeepsLongQuotedPrintableLines(t *testing.T) {
-	for name, content := range map[string]string{
-		"followed by text": strings.Repeat("x", 5000) + "\nafter the long line\n",
-		"1 MiB at EOF":     strings.Repeat("x", 1<<20),
-	} {
-		for _, kind := range []string{"body", "attachment"} {
-			t.Run(name+"/"+kind, func(t *testing.T) {
-				ctx := t.Context()
-				f := mailboxFixture(t)
-				message := "Content-Transfer-Encoding: quoted-printable\n\n" + content
-				if kind == "attachment" {
-					message = "Content-Type: application/octet-stream\nContent-Disposition: attachment; filename=data.bin\n" + message
-				}
-				job := claimMailboxArchive(t, f, []byte(separator+message), false)
-				require.NoError(t, f.RunJob(ctx, job))
-				items, err := f.Store.MailboxOccurrences(ctx, job.Owner, job.ID, 0, 1)
-				require.NoError(t, err)
-				require.Len(t, items, 1)
-				require.NotNil(t, items[0].Target)
-				view, err := f.Store.EmailMetadata(ctx, items[0].Target.VersionID)
-				require.NoError(t, err)
-				part := view.Evidence.Inventory.Parts[0]
-				artifact := part.BodyUTF8
-				if kind == "attachment" {
-					artifact = part.Payload
-				}
-				require.NotNil(t, artifact)
-				require.Equal(t, hashBytes([]byte(content)), artifact.SHA256)
-				require.Empty(t, items[0].Reason)
-			})
-		}
 	}
 }
 

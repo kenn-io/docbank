@@ -70,6 +70,17 @@ func TestDecodePrefersReadablePlainOverGuessedHTML(t *testing.T) {
 	require.Equal(t, "1.1", *cut.Evidence.Inventory.Messages[0].SelectedBodyPath, "the message ends inside its HTML")
 }
 
+func TestDecodeQuotedPrintableLineLimit(t *testing.T) {
+	const header = "Content-Transfer-Encoding: quoted-printable\n\n"
+	line := strings.Repeat("x", 1<<20)
+	atLimit := decodeFixture(t, header+line)
+	requireArtifact(t, atLimit, "body_utf8", line)
+	require.Zero(t, countDiagnostic(atLimit.Evidence.Inventory.Parts[0], document.EmailDiagnosticTransferInvalid))
+
+	overLimit := decodeFixture(t, header+line+"x\n")
+	require.Equal(t, 1, countDiagnostic(overLimit.Evidence.Inventory.Parts[0], document.EmailDiagnosticTransferInvalid))
+}
+
 // Each row is a header or body that a mail program still reads.
 func TestDecodeRecoversMalformedMail(t *testing.T) {
 	const charsetInvalid = document.EmailDiagnosticCharsetInvalid
@@ -103,6 +114,7 @@ func TestDecodeRecoversMalformedMail(t *testing.T) {
 		{name: "utf-8 byte", raw: text("; charset=utf-8", "valid\xff"), want: "validÿ", code: charsetInvalid},
 		{name: "extra semicolons", raw: typed("text/plain; charset=utf-8;;"), want: "words", code: invalidHeader},
 		{name: "unquoted name", raw: typed("text/plain; charset=utf-8; name=my file.txt"), want: "words", file: "my file.txt", code: invalidHeader},
+		{name: "braces in media type", raw: typed("text/{x}"), want: "words", code: invalidHeader},
 		{name: "no subtype", raw: typed("text"), want: "words", code: invalidHeader},
 		{name: "empty type", raw: typed(""), want: "words", code: invalidHeader},
 		{name: "unquoted boundary", raw: mixed("a=1", "--a=1\r\n\r\nwords\r\n--a=1--\r\n"), want: "words", code: invalidHeader},
