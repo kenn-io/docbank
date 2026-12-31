@@ -2606,8 +2606,9 @@ func validateLexicalPublicationTx(ctx context.Context, tx *sql.Tx, generationID 
 
 // The active generation covers existing heads, and validateRenditionPublicationTx
 // checked every new head against generation. On the same append-only stream,
-// guard against a stale cutoff by looking only for heads in the remaining tail.
-// A staged build or a superseded attachment alone does not make a head.
+// keep a partial corruption check for any current head sitting past generation's
+// cutoff in the remaining tail. A staged build or a superseded attachment alone
+// does not make a head.
 func rejectRenditionHeadsPastCutoffTx(
 	ctx context.Context, tx *sql.Tx, generation processingstore.LexicalGeneration, streamID string,
 ) error {
