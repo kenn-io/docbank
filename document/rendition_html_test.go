@@ -18,14 +18,19 @@ func TestWebHTMLTreeBudget(t *testing.T) {
 
 func TestWebHTMLRejectsActiveFormattingAmplification(t *testing.T) {
 	t.Parallel()
-	var b strings.Builder
+	var small strings.Builder
+	for i := range 16 {
+		fmt.Fprintf(&small, "<b a%d>", i)
+	}
+	small.WriteString(strings.Repeat("<p>x", 20))
+	require.ErrorIs(t, checkHTMLTreeBudget(t.Context(), []byte(small.String()), 500), ErrRenditionXHTMLBudget)
+
+	var full strings.Builder
 	for i := range 480 {
-		fmt.Fprintf(&b, "<b a%d>", i)
+		fmt.Fprintf(&full, "<b a%d>", i)
 	}
-	for range 1000 {
-		b.WriteString("<p>x")
-	}
-	_, err := RenditionMarkdownFromHTML(t.Context(), []byte(b.String()), false, 10_000)
+	full.WriteString(strings.Repeat("<p>x", 600))
+	_, err := RenditionMarkdownFromHTML(t.Context(), []byte(full.String()), false, 10_000)
 	require.ErrorIs(t, err, ErrRenditionXHTMLBudget)
 }
 
