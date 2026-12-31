@@ -72,6 +72,16 @@ func TestWebHTMLKeepsOfficePrefixedTagsInline(t *testing.T) {
 	require.Equal(t, "alpha beta visible kept", got)
 }
 
+func TestWebHTMLPreservesRawText(t *testing.T) {
+	t.Parallel()
+	const literal = "<b>one & two</b> &amp;"
+	for _, page := range []string{"<xmp>" + literal + "</xmp>", "<plaintext>" + literal} {
+		got, err := RenditionMarkdownFromHTML(t.Context(), []byte(page), false, 1000)
+		require.NoError(t, err)
+		require.Contains(t, got, literal)
+	}
+}
+
 func TestWebHTMLMisnestedFormatting(t *testing.T) {
 	t.Parallel()
 	page := strings.Repeat("<b><p>clause</b></p>", 513)

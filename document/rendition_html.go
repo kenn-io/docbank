@@ -127,6 +127,10 @@ func webHTMLForParsing(ctx context.Context, source []byte, limit int) ([]byte, e
 			if reversed {
 				token.Attr = append(token.Attr, html.Attribute{Key: "reversed"})
 			}
+			// Unlike raw text elements, pre decodes the escapes added above.
+			if token.Data == "xmp" || token.Data == "plaintext" {
+				token.Data = "pre"
+			}
 			page.WriteString(token.String())
 		}
 	}
