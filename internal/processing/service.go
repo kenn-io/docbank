@@ -73,6 +73,7 @@ var (
 	ErrRemoteEmbeddingSelected   = errors.New("embedding server is selected; remove local-text.json and restart the daemon before setting up local text search")
 	ErrRenditionFailed           = processingstore.ErrRenditionJobTerminal
 	ErrRenditionOperatorRequired = processingstore.ErrRenditionJobOperatorRequired
+	errRenditionRetryPending     = errors.New("rendition job is waiting to retry")
 	ErrPDFPasswordIncorrect      = errors.New("incorrect PDF password")
 	ErrPDFPasswordsUnreadable    = errors.New("PDF passwords file can't be read; check media.pdf_passwords_file")
 	ErrPurgePlanChanged          = errors.New("derivative purge plan changed after preview")
@@ -1541,11 +1542,10 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 		if err != nil && !overdue {
 			return renditionRun{}, err
 		}
-		// Local-reader backfill yields to the next file while this job waits for
-		// backoff; remote readers and explicit setup keep waiting so a provider
-		// outage or rate limit does not flood every pending file.
+		// Local readers can move on during backoff. Remote and hosted readers
+		// wait so an outage or rate limit doesn't send every pending file.
 		if options.yieldOnRetry && current.State == processingstore.RenditionJobRetryWait {
-			return renditionRun{}, runtimeUnavailable(fmt.Errorf("rendition job %s is waiting to retry", jobID))
+			return renditionRun{}, runtimeUnavailable(errRenditionRetryPending)
 		}
 		if options.noTaskWait && (overdue || current.State == processingstore.RenditionJobRetryWait &&
 			current.FailureCode == processingstore.RenditionFailureAmbiguous) {

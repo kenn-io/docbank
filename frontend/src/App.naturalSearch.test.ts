@@ -1455,6 +1455,7 @@ it.each([
             failure_character_limit: 100000,
           },
           { path: "/Reports/lost.pdf", code: "operator_required" },
+          { path: "/Reports/slow.pdf", code: "retry_wait" },
         ];
         return Promise.resolve(Response.json({ ...localPlan, skipped }));
       },
@@ -1480,6 +1481,11 @@ it.each([
         "/Reports/lost.pdf: Docbank couldn't finish converting this file. " +
           "To try again, select the file, then Extract text. The provider may process it twice. " +
           "If it still isn't converted, check the daemon log and add a re-exported copy.",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(hint).getByText(
+        "/Reports/slow.pdf: Docbank couldn't read this file yet and will keep trying. If it still isn't searchable later, check the daemon log.",
       ),
     ).toBeTruthy();
     await waitFor(() =>

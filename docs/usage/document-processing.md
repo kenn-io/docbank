@@ -1114,8 +1114,11 @@ you raise the limit and restart Docbank. Raising `max_transcript_chars` also
 A rejected API key or an unreadable PDF passwords file stops text search setup.
 For a rejected API key, correct the key, restart Docbank, and run setup again.
 
-Text search setup skips files it couldn't convert and lists each copy. If
-Docbank couldn't finish a conversion because the result never arrived or
+Text search setup skips files it couldn't convert and lists each copy.
+If a reader on this computer fails temporarily, setup lists the file without
+waiting for another attempt. Background indexing keeps trying it.
+
+If Docbank couldn't finish a conversion because the result never arrived or
 couldn't be saved, running setup again doesn't resend the file. Check the
 daemon log, then retry that file by selecting **Extract text** or
 **Transcribe** on it, pressing `b` in the TUI's processing view, or running

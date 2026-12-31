@@ -99,6 +99,8 @@ func CharacterLimitMessage(characters, limit int) string {
 // Reason explains why setup skipped a file and how to retry it.
 func (s LocalTextSkipped) Reason() string {
 	switch s.Code {
+	case string(processingstore.RenditionJobRetryWait):
+		return "Docbank couldn't read this file yet and will keep trying; if it still isn't searchable later, check the daemon log"
 	case "operator_required":
 		return "Docbank couldn't finish converting this file; to try again, run `docbank processing build` on it with `--profile`, `--plan-fingerprint` from `docbank processing plan`, and `--consent`; the provider may process it twice; if it still isn't converted, check the daemon log and add a re-exported copy"
 	case "provider_task_failed":
@@ -1113,7 +1115,7 @@ func (setup *LocalTextSetup) missingPage(ctx context.Context, fingerprint, after
 func (setup *LocalTextSetup) process(ctx context.Context, item processingstore.DocumentSummary) error {
 	selector := Selector{Profile: setup.Selected, NodeID: item.NodeID, ContentVersionID: item.ContentVersionID}
 	profile := setup.Service.profiles[setup.Selected]
-	yieldOnRetry := !setup.retryUnavailable && profile.provider != nil &&
+	yieldOnRetry := profile.provider != nil &&
 		profile.provider.Descriptor().TrustBoundary == document.RenditionTrustLocalProcess
 	options := processingRunOptions{retryUnavailable: setup.retryUnavailable, deferIndex: true, noTaskWait: true, yieldOnRetry: yieldOnRetry}
 	var jobIDs []string
@@ -1258,13 +1260,16 @@ func (setup *LocalTextSetup) rejectedServerInput(ctx context.Context, profile co
 }
 
 // finishesPast reports whether this failure leaves the pass running without the
-// file. A background lane keeps retrying one that waits for an operator.
+// file. Background indexing must revisit pending retries and operator holds.
 func (setup *LocalTextSetup) finishesPast(err error) bool {
 	return errors.Is(err, ErrRenditionFailed) ||
-		setup.retryUnavailable && errors.Is(err, ErrRenditionOperatorRequired)
+		setup.retryUnavailable && (errors.Is(err, ErrRenditionOperatorRequired) || errors.Is(err, errRenditionRetryPending))
 }
 
 func conversionFailure(err error) LocalTextSkipped {
+	if errors.Is(err, errRenditionRetryPending) {
+		return LocalTextSkipped{Code: string(processingstore.RenditionJobRetryWait)}
+	}
 	if failed, ok := errors.AsType[*processingstore.RenditionJobFailedError](err); ok && failed.Code != "" && failed.Code != processingstore.RenditionFailureTerminal {
 		return LocalTextSkipped{Code: string(failed.Code), FailureCharacters: failed.Characters, FailureCharacterLimit: failed.CharacterLimit}
 	}
