@@ -1097,7 +1097,7 @@ func TestExplainedLexicalRankTiesAtPageBoundary(t *testing.T) {
 	}
 	storetest.SeedCachedPlainText(t, s, best.BlobHash, "mercury")
 	storetest.SeedCachedPlainText(t, s, last.BlobHash, "mercury with extra words")
-	// The earlier legacy row wins when two extractors tie for one file.
+	// Record a second extractor row on the same file so deduplication keeps the first match.
 	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: alpha.BlobHash, Extractor: "synthetic", ExtractorVersion: 1,
 		Status: processingstore.ExtractionOK, Text: "mercury second",
@@ -1134,13 +1134,36 @@ func TestExplainedLexicalRankTiesAtPageBoundary(t *testing.T) {
 			require.Equal(t, tc.want, ids, "published=%t contentFirst=%t", published, tc.contentFirst)
 			require.Equal(t, tc.truncated, truncated)
 		}
-		// A filename fills the page. Its own content must not signal another page.
+		// A filename fills the page. Its own content must not signal another page,
+		// while a distinct match behind it must still report truncation.
 		opts := querystore.SearchOptions{ContentVersionIDs: []string{name.CurrentVersionID}}
 		hits, truncated, err := s.SearchExplainedLexicalCandidates(ctx, "mercury", 1, opts, false)
 		require.NoError(t, err)
 		require.Len(t, hits, 1)
 		require.Equal(t, querystore.SearchMatchName, hits[0].Match)
 		require.False(t, truncated)
+		opts.ContentVersionIDs = append(opts.ContentVersionIDs, last.CurrentVersionID)
+		_, truncated, err = s.SearchExplainedLexicalCandidates(ctx, "mercury", 1, opts, false)
+		require.NoError(t, err)
+		require.True(t, truncated)
+	}
+	// Exercise the unfiltered streaming path when a filename fills the page and
+	// its own content is the highest-ranked content row ahead of another file.
+	s2 := storetest.New(t)
+	topName := storetest.MustFile(t, s2, s2.RootID(), "mercury.txt", storetest.FakeHash("61"), 16, "text/plain")
+	other := storetest.MustFile(t, s2, s2.RootID(), "other.txt", storetest.FakeHash("62"), 16, "text/plain")
+	storetest.SeedCachedPlainText(t, s2, topName.BlobHash, "mercury")
+	storetest.SeedCachedPlainText(t, s2, other.BlobHash, "mercury with extra words")
+	for _, published := range []bool{false, true} {
+		if published {
+			_, err := s2.MigrateLegacyPlainText(ctx)
+			require.NoError(t, err)
+		}
+		hits, truncated, err := s2.SearchExplainedLexicalCandidates(ctx, "mercury", 1, querystore.SearchOptions{}, false)
+		require.NoError(t, err)
+		require.Len(t, hits, 1)
+		require.Equal(t, topName.ID, hits[0].Node.ID)
+		require.True(t, truncated, "published=%t", published)
 	}
 }
 

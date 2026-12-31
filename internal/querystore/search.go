@@ -197,21 +197,33 @@ func (s *Query) searchExplainedLexicalCandidates(ctx context.Context, query stri
 		if len(opts.SelectedBuilds) != 0 && generationID == "" {
 			return errors.New("selected media builds have no lexical generation")
 		}
+		// Stream FTS5 rank order only when unfiltered. With a narrow filter,
+		// scanning every match in rank order scatters table reads and is slower
+		// than letting SQLite filter before sorting.
+		streamed := s.PostgresSchema == "" && filterSQL == "" && (generationID == "" || len(opts.SelectedBuilds) == 0)
 		args := []any{fq}
-		contentQuery := `SELECT ` + corestore.NodeCols + `,'' AS build_id,'' AS segment_id,
-			 snippet(content_fts,2,char(1),char(2),' … ',24) AS excerpt,'' AS locator_json,'' AS headings_json,'' AS provider_id,
-			 content_fts.rank,content_fts.rowid
+		var contentQuery string
+		if generationID == "" {
+			extraCols, orderBy := "", "ORDER BY content_fts.rank,n.name,n.id,content_fts.rowid"
+			if streamed {
+				extraCols, orderBy = ",content_fts.rank,content_fts.rowid", "ORDER BY content_fts.rank"
+			}
+			contentQuery = `SELECT ` + corestore.NodeCols + `,'' AS build_id,'' AS segment_id,
+			 snippet(content_fts,2,char(1),char(2),' … ',24) AS excerpt,'' AS locator_json,'' AS headings_json,'' AS provider_id` + extraCols + `
 			FROM content_fts CROSS JOIN content_versions matched_cv ON matched_cv.blob_hash=content_fts.blob_hash
 			CROSS JOIN nodes n ON n.id=matched_cv.node_id AND n.current_version_id=matched_cv.version_id
 			CROSS JOIN content_versions cv ON cv.version_id=matched_cv.version_id
 			CROSS JOIN text_searchable_versions tsv ON tsv.version_id=matched_cv.version_id
 			WHERE content_fts MATCH ? AND n.trashed_at IS NULL ` + filterSQL + `
-			ORDER BY content_fts.rank`
-		if generationID != "" {
+			` + orderBy
+		} else {
+			extraCols, orderBy := "", "ORDER BY rendition_lexical_fts.rank,n.name,n.id,rendition_lexical_fts.build_id,rendition_lexical_fts.segment_id"
+			if streamed {
+				extraCols, orderBy = ",rendition_lexical_fts.rank", "ORDER BY rendition_lexical_fts.rank"
+			}
 			contentQuery = selectedCTE + `SELECT ` + corestore.NodeCols + `,rendition_lexical_fts.build_id,
 				 rendition_lexical_fts.segment_id,snippet(rendition_lexical_fts,2,char(1),char(2),' … ',24),
-				 ru.locator_json,ru.heading_path_json,coalesce(json_extract(rb.provider_receipt_json,'$.provider_id'),''),
-				 rendition_lexical_fts.rank
+				 ru.locator_json,ru.heading_path_json,coalesce(json_extract(rb.provider_receipt_json,'$.provider_id'),'')` + extraCols + `
 				FROM rendition_lexical_fts ` + selectedJoin + `
 				CROSS JOIN rendition_lexical_generation_builds gb
 				 ON gb.build_id=rendition_lexical_fts.build_id
@@ -227,7 +239,7 @@ func (s *Query) searchExplainedLexicalCandidates(ctx context.Context, query stri
 				JOIN nodes n ON n.id=cv.node_id AND n.current_version_id=cv.version_id
 				WHERE rendition_lexical_fts MATCH ? AND gb.generation_id=?
 				 AND n.trashed_at IS NULL ` + renditionFilterSQL + `
-				ORDER BY rendition_lexical_fts.rank`
+				` + orderBy
 			args = slices.Concat(selectedArgs, []any{fq, generationID})
 		}
 		args = append(args, filterArgs...)
@@ -270,11 +282,19 @@ func (s *Query) searchExplainedLexicalCandidates(ctx context.Context, query stri
 			content = append(content, *candidate)
 			return true
 		}
-		if s.PostgresSchema != "" {
+		if streamed {
+			if err := scanSQLiteLexicalRows(rows, generationID == "", remaining, accept); err != nil {
+				return err
+			}
+		} else {
 			for rows.Next() {
 				var candidate ExplainedLexicalCandidate
 				var indexRowID int64
-				node, err := ScanExplainedLexicalRow(rows, &candidate, &indexRowID)
+				var extra []any
+				if s.PostgresSchema != "" {
+					extra = []any{&indexRowID}
+				}
+				node, err := ScanExplainedLexicalRow(rows, &candidate, extra...)
 				if err != nil {
 					return err
 				}
@@ -282,13 +302,13 @@ func (s *Query) searchExplainedLexicalCandidates(ctx context.Context, query stri
 				if !accept(&candidate) {
 					continue
 				}
-				indexRowIDs = append(indexRowIDs, indexRowID)
+				if s.PostgresSchema != "" {
+					indexRowIDs = append(indexRowIDs, indexRowID)
+				}
 				if len(content) == remaining+1 {
 					break
 				}
 			}
-		} else if err := scanSQLiteLexicalRows(rows, generationID == "", remaining, accept); err != nil {
-			return err
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err

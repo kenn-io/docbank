@@ -129,20 +129,33 @@ func benchmarkLexicalDocuments(b *testing.B, docs int, body func(int) string) (*
 	return s, versionIDs
 }
 
-// Every document matches. Vary the length so the first page cuts through a rank tie.
+// Every document matches. Vary the length so the first page cuts through a rank tie
+// and narrow filters expose any rank-order table scatter.
 func BenchmarkExplainedLexicalSearch(b *testing.B) {
 	for _, docs := range []int{2000, 10000} {
 		b.Run(fmt.Sprintf("matches=%d", docs), func(b *testing.B) {
-			s, _ := benchmarkLexicalDocuments(b, docs, func(i int) string {
+			s, versionIDs := benchmarkLexicalDocuments(b, docs, func(i int) string {
 				return fmt.Sprintf("invoice %05d", i) + strings.Repeat(" item", i%128)
 			})
-			b.ReportAllocs()
-			for b.Loop() {
-				hits, truncated, err := s.SearchExplainedLexicalCandidates(b.Context(), "invoice", 50, querystore.SearchOptions{}, false)
-				if err != nil || len(hits) != 50 || !truncated {
-					b.Fatalf("hits=%d truncated=%t err=%v", len(hits), truncated, err)
+			b.Run("filter=none", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					hits, truncated, err := s.SearchExplainedLexicalCandidates(b.Context(), "invoice", 50, querystore.SearchOptions{}, false)
+					if err != nil || len(hits) != 50 || !truncated {
+						b.Fatalf("hits=%d truncated=%t err=%v", len(hits), truncated, err)
+					}
 				}
-			}
+			})
+			b.Run("filter=narrow", func(b *testing.B) {
+				opts := querystore.SearchOptions{ContentVersionIDs: versionIDs[:1]}
+				b.ReportAllocs()
+				for b.Loop() {
+					hits, truncated, err := s.SearchExplainedLexicalCandidates(b.Context(), "invoice", 50, opts, false)
+					if err != nil || len(hits) != 1 || truncated {
+						b.Fatalf("hits=%d truncated=%t err=%v", len(hits), truncated, err)
+					}
+				}
+			})
 		})
 	}
 }
