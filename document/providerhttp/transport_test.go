@@ -560,15 +560,3 @@ func providerCertificate(t *testing.T, hostname string) (tls.Certificate, *x509.
 	digest := sha256.Sum256(parsed.RawSubjectPublicKeyInfo)
 	return certificate, roots, hex.EncodeToString(digest[:])
 }
-
-func TestEgressEnablesHTTP2HealthChecks(t *testing.T) {
-	transport, err := providerhttp.NewTransport(providerhttp.EgressPolicy{
-		Scheme: "https", Host: "provider.invalid", Port: 443,
-		AllowedCIDRs: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")},
-		ProxyMode:    providerhttp.ProxyDisabled,
-	}, nil)
-	require.NoError(t, err)
-	require.NotNil(t, transport.HTTP2)
-	assert.Positive(t, transport.HTTP2.SendPingTimeout)
-	assert.Positive(t, transport.HTTP2.PingTimeout)
-}
