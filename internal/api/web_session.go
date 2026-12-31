@@ -528,7 +528,7 @@ func webSessionRequestAllowed(r *http.Request) bool {
 			}
 		}
 	}
-	if method == http.MethodPost && path == telemetryEventsPath && r.URL.RawQuery == "" {
+	if method == http.MethodPost && (path == telemetryEventsPath || path == promoClaimPath) && r.URL.RawQuery == "" {
 		return true
 	}
 	if method == http.MethodDelete && path == webSessionPath {

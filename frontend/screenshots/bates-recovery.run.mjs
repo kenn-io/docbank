@@ -50,6 +50,7 @@ try {
       ...process.env,
       CGO_ENABLED: cgo,
       DOCBANK_TELEMETRY_ENABLED: "0",
+      KENN_NO_PROMO: "1",
       DOCBANK_SCREENSHOT_BINARY: binary,
       DOCBANK_BATES_RECOVERY_INSPECTOR: inspector,
       DOCBANK_BATES_RECOVERY_WORKSPACE: workspace,

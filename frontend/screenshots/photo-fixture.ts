@@ -19,6 +19,7 @@ export function photoFixture(workspace: string, binaryOverride?: string) {
     DOCBANK_HOME: vault,
     DOCBANK_LOCK_DIR: path.join(workspace, "locks"),
     DOCBANK_TELEMETRY_ENABLED: "0",
+    KENN_NO_PROMO: "1",
   };
   const run = async (...args: string[]) => {
     const result = await exec(binary, args, { cwd: repository, env, timeout: 60_000 });

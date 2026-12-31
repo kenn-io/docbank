@@ -389,6 +389,7 @@ func NewServer(d Deps) *Server {
 	registerWebSignInOpenAPI(humaAPI)
 	registerPhotoImportCheckpoint(mux, humaAPI, d)
 	registerTelemetryEvents(mux, d.TelemetryCapture)
+	registerPromoNotice(mux, d)
 	registerWebUpload(mux, d.Cfg.Web.Enabled, d.WebURL, d, g, s.webSessions)
 	registerOriginalDownload(humaAPI, d, s.webDownloads)
 	registerWebDownload(mux, d.Cfg.Web.Enabled, d, s.webDownloads, s.hostedStaging, s.webSessions, s.termReports, zipEntries)
