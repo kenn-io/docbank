@@ -83,7 +83,7 @@ func (p *Provider) Render(ctx context.Context, upload document.AuthorizedUpload,
 	if errors.Is(err, document.ErrRenditionXHTMLBudget) || len(text) > authorization.MaxTotalResultBytes {
 		return document.RenditionResult{}, rejected("MHTML normalization exceeds its limits")
 	}
-	if err != nil || ctx.Err() != nil {
+	if err != nil || text == "" || ctx.Err() != nil {
 		return document.RenditionResult{}, unsupported(ctx)
 	}
 	evidence := document.SourceEvidenceV1{

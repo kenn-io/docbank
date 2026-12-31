@@ -87,6 +87,7 @@ func TestMHTMLAuthorizationAndOutputBounds(t *testing.T) {
 		{"modified bytes", document.RenditionErrorPolicyRejected},
 		{"plain text", document.RenditionErrorUnsupportedInput},
 		{"missing close", document.RenditionErrorUnsupportedInput},
+		{"script only", document.RenditionErrorUnsupportedInput},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := provider
@@ -98,6 +99,8 @@ func TestMHTMLAuthorizationAndOutputBounds(t *testing.T) {
 				source.MetadataValue.SHA256 = strings.Repeat("1", 64)
 			case "plain text":
 				source = pageUpload([]byte("plain text"))
+			case "script only":
+				source = pageUpload([]byte(strings.Replace(string(data), "<p>visible</p>", "", 1)))
 			case "missing close":
 				source = pageUpload(data[:len(data)-8])
 			}
