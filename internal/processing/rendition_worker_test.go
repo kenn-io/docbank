@@ -650,7 +650,7 @@ func TestRenditionWorkerClassifiesRetainedTaskFailure(t *testing.T) {
 			require.NoError(t, err)
 			providerErr, err := document.NewRenditionProviderError(document.RenditionErrorMalformedEvidence, 0, test.cause)
 			require.NoError(t, err)
-			require.NoError(t, worker.classifyProviderError(t.Context(), claim, work, providerErr, true, 1))
+			require.NoError(t, worker.classifyProviderError(t.Context(), claim, work, provider.Descriptor(), providerErr, true, 1))
 			current := mustRenditionJob(t, fixture.catalog, job.ID)
 			require.Equal(t, test.want, current.FailureCode)
 		})
@@ -713,7 +713,7 @@ func TestRenditionWorkerRetriesUnclassifiedResumeFailure(t *testing.T) {
 	})
 
 	require.NoError(t, worker.classifyProviderError(
-		t.Context(), claim, processingstore.RenditionJobWork{}, errors.New("synthetic resume adapter failure"), true, 1))
+		t.Context(), claim, processingstore.RenditionJobWork{}, provider.Descriptor(), errors.New("synthetic resume adapter failure"), true, 1))
 	assertRenditionOutcome(t, fixture.catalog, job.ID, processingstore.RenditionJobRetryWait, processingstore.RenditionFailureTransient)
 }
 
@@ -725,6 +725,8 @@ func TestRenditionWorkerResubmitsDefinitiveTransientWithFreshSealedAuthority(t *
 func resubmitsDefinitiveTransientWithFreshSealedAuthority(t *testing.T) {
 	fixture := newPublicationFixture(t)
 	provider := newWorkerProvider(t)
+	provider.descriptor.TrustBoundary = document.RenditionTrustHostedProvider
+	provider.descriptor = mustRenditionDescriptor(t, provider.descriptor)
 	providerErr, err := document.NewRenditionProviderError(
 		document.RenditionErrorTransient, time.Nanosecond,
 		errors.New("private cause"),
@@ -737,9 +739,12 @@ func resubmitsDefinitiveTransientWithFreshSealedAuthority(t *testing.T) {
 	runtime := &countingWorkerRuntime{
 		provider: provider, prepareCalls: &prepareCalls, uploadCloseCalls: &uploadCloseCalls,
 	}
-	worker := fixture.worker(t, RenditionWorkerConfig{Runtime: runtime})
+	var logs bytes.Buffer
+	worker := fixture.worker(t, RenditionWorkerConfig{Runtime: runtime, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
 
 	assert.True(t, mustRunRendition(t, worker))
+	assert.Contains(t, logs.String(), "rendition provider failed temporarily")
+	assert.NotContains(t, logs.String(), "private cause")
 	current := mustRenditionJob(t, fixture.catalog, job.ID)
 	assert.Equal(t, processingstore.RenditionJobRetryWait, current.State)
 	assert.Equal(t, 1, current.ProviderAttempts)

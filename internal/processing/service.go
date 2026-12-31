@@ -133,7 +133,7 @@ type ServiceConfig struct {
 	WatchProfiles      []string
 	StartPhotoSetup    func(context.Context) string
 	PhotoSetupStatus   func() string
-	// Logger receives conversion failures; nil uses slog.Default().
+	// Logger receives conversion failures and retries. Nil uses slog.Default().
 	Logger *slog.Logger
 }
 
@@ -1540,6 +1540,11 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 		overdue := errors.Is(err, processingstore.ErrRenditionJobTranscriptionOverdue)
 		if err != nil && !overdue {
 			return renditionRun{}, err
+		}
+		// Backfill retries this document on a later pass. Explicit setup waits
+		// for provider backoff, which can outlast its limited number of passes.
+		if options.noTaskWait && !options.retryUnavailable && current.State == processingstore.RenditionJobRetryWait {
+			return renditionRun{}, runtimeUnavailable(fmt.Errorf("rendition job %s is waiting to retry", jobID))
 		}
 		if options.noTaskWait && (overdue || current.State == processingstore.RenditionJobRetryWait &&
 			current.FailureCode == processingstore.RenditionFailureAmbiguous) {

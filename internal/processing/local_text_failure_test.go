@@ -3,9 +3,11 @@ package processing
 import (
 	"bytes"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -19,6 +21,90 @@ import (
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/querystore"
 )
+
+type retryingLocalReader struct {
+	*workerProvider
+	unreadable string
+	readErr    error
+	recovered  atomic.Bool
+}
+
+func (r *retryingLocalReader) Render(ctx context.Context, upload document.AuthorizedUpload, auth document.RenditionAuthorization) (document.RenditionResult, error) {
+	if auth.SourceSHA256 == r.unreadable && !r.recovered.Load() {
+		return document.RenditionResult{}, r.readErr
+	}
+	return r.workerProvider.Render(ctx, upload, auth)
+}
+
+func TestLocalTextBackfillMovesPastRetryingReader(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		cause := "synthetic read failure: " + strings.Repeat("雪", 180)
+		readErr, err := document.NewRenditionProviderError(document.RenditionErrorTransient, 0, errors.New(cause))
+		require.NoError(t, err)
+		reader := &retryingLocalReader{workerProvider: newWorkerProvider(t), readErr: readErr}
+		reader.descriptor.ID = document.PDFTextProviderID
+		reader.descriptor = mustRenditionDescriptor(t, reader.descriptor)
+		fixture, setup := newLocalTextBackfillFixture(t, reader)
+		mustTrash(t, fixture.catalog, mustVersion(t, fixture.catalog, fixture.versionID).NodeID, corestore.UnconditionalRev)
+		storeFile(t, fixture.catalog, fixture.blobs, "one.pdf", mediatest.PDF(), "application/pdf")
+		storeFile(t, fixture.catalog, fixture.blobs, "two.pdf", append(mediatest.PDF(), "\n% second\n"...), "application/pdf")
+		// The lane orders documents by version ID, independent of import order.
+		targets := mustTargets(t, setup, 50)
+		require.Len(t, targets, 2)
+		reader.unreadable = mustVersion(t, fixture.catalog, targets[0].ContentVersionID).BlobHash
+		var logs bytes.Buffer
+		setup.Service.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- setup.Backfill(ctx, nil) }()
+		defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
+
+		synctest.Wait()
+		profile := setup.Service.profiles[setup.Selected].record.Fingerprint
+		embeddings := mustEmbeddingJobs(t, fixture.catalog, targets[1].ContentVersionID, profile)
+		require.Len(t, embeddings, 1)
+		require.Equal(t, "completed", embeddings[0].State)
+		require.Equal(t, targets[:1], mustTargets(t, setup, 50))
+
+		// Let the reader fail again before inspecting the retry warnings.
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		first, _, _ := bytes.Cut(logs.Bytes(), []byte("\n"))
+		var entry struct {
+			Message string `json:"msg"`
+			Job     string `json:"job"`
+			Stage   string `json:"stage"`
+			Attempt int    `json:"attempt"`
+			Class   string `json:"class"`
+			Delay   int64  `json:"retry_delay"`
+			Cause   string `json:"cause"`
+		}
+		require.NoError(t, json.Unmarshal(first, &entry))
+		require.Equal(t, "rendition job will retry", entry.Message)
+		require.Equal(t, "provider", entry.Stage)
+		require.Equal(t, 1, entry.Attempt)
+		require.Equal(t, "transient", entry.Class)
+		require.Equal(t, time.Second.Nanoseconds(), entry.Delay)
+		// The 512-byte limit falls inside the next three-byte character.
+		require.Equal(t, "synthetic read failure: "+strings.Repeat("雪", 162), entry.Cause)
+
+		job := mustRenditionJob(t, fixture.catalog, entry.Job)
+		require.Equal(t, reader.unreadable, job.SourceSHA256)
+		require.Equal(t, processingstore.RenditionJobRetryWait, job.State)
+		require.Equal(t, processingstore.RenditionFailureTransient, job.FailureCode)
+		require.Equal(t, 2, job.ProviderAttempts)
+		require.Equal(t, targets[:1], mustTargets(t, setup, 50))
+
+		reader.recovered.Store(true)
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		view := mustActiveRendition(t, fixture.catalog, targets[0].ContentVersionID, profile)
+		require.Equal(t, job.ID, view.Build.ID)
+		require.Equal(t, processingstore.RenditionJobCompleted, mustRenditionJob(t, fixture.catalog, job.ID).State)
+		require.Empty(t, mustTargets(t, setup, 50))
+	})
+}
 
 // docbank#2497: one rejected key stops setup before it sends another file.
 func TestLocalTextSetupStopsAtRejectedKey(t *testing.T) {
