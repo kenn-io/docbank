@@ -173,16 +173,35 @@ func CheckBatesSources(ctx context.Context, blobs *blob.Store, catalog *store.St
 
 func inspectBatesSources(ctx context.Context, blobs *blob.Store, catalog *store.Store, pages []productionstore.BatesPageInput) (productionstore.BatesPageInput, error) {
 	groupCtx, stop := context.WithCancel(ctx)
-	defer stop()
 	var group sync.WaitGroup
 	slots := semaphore.NewWeighted(pdfstamp.MaxOutputBytes)
 	checked := make(map[string]bool, len(pages))
+	ahead := make(map[string]context.CancelFunc)
+	// Keep disk reads parallel while large PDFs wait for a worker. Retain
+	// completed entries until admission so repeated pages never restart a read.
+	readAhead := func(pages []productionstore.BatesPageInput) {
+		for _, next := range pages {
+			if len(ahead) == 4 {
+				break
+			}
+			hash := next.UnstampedSHA256
+			if checked[hash] || ahead[hash] != nil {
+				continue
+			}
+			readCtx, cancelRead := context.WithTimeout(groupCtx, batesWorkerTimeout)
+			ahead[hash] = cancelRead
+			group.Go(func() {
+				defer cancelRead()
+				blobs.ReadAhead(readCtx, hash, pdfstamp.MaxOutputBytes)
+			})
+		}
+	}
+
 	results := make([]error, len(pages))
 	for i, page := range pages {
 		if checked[page.UnstampedSHA256] {
 			continue
 		}
-		checked[page.UnstampedSHA256] = true
 		lookupCtx, cancel := context.WithTimeout(groupCtx, batesWorkerTimeout)
 		info, err := catalog.BlobInfo(lookupCtx, page.UnstampedSHA256)
 		cancel()
@@ -194,9 +213,22 @@ func inspectBatesSources(ctx context.Context, blobs *blob.Store, catalog *store.
 		// Clamp oversized weights so opening the source reports the size error
 		// instead of waiting forever for more than the entire budget.
 		weight := min(max(info.Size, pdfstamp.MaxOutputBytes/4), pdfstamp.MaxOutputBytes)
-		if slots.Acquire(groupCtx, weight) != nil {
+		if groupCtx.Err() != nil {
 			break
 		}
+		if !slots.TryAcquire(weight) {
+			if info.Size > pdfstamp.MaxOutputBytes/4 && info.Size <= pdfstamp.MaxOutputBytes && !blobs.UsesObjects() {
+				readAhead(pages[i:])
+			}
+			if slots.Acquire(groupCtx, weight) != nil {
+				break
+			}
+		}
+		if cancelRead := ahead[page.UnstampedSHA256]; cancelRead != nil {
+			cancelRead()
+			delete(ahead, page.UnstampedSHA256)
+		}
+		checked[page.UnstampedSHA256] = true
 		group.Go(func() {
 			defer slots.Release(weight)
 			results[i] = checkBatesSource(ctx, blobs, page.UnstampedSHA256)
@@ -205,6 +237,7 @@ func inspectBatesSources(ctx context.Context, blobs *blob.Store, catalog *store.
 			}
 		})
 	}
+	stop()
 	// Let earlier sources finish so refusals follow page order.
 	group.Wait()
 	for i, page := range pages {

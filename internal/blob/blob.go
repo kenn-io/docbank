@@ -18,6 +18,7 @@ import (
 
 	"github.com/gabriel-vasile/mimetype"
 	"go.kenn.io/kit/backup"
+	"go.kenn.io/kit/fslink"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -834,6 +835,31 @@ func (r *SeekReaderAt) ReadAt(target []byte, offset int64) (int, error) {
 		return 0, err
 	}
 	return io.ReadFull(r.Seeker, target)
+}
+
+// ReadAhead warms the filesystem cache for a local loose blob. It returns
+// no data or errors: the caller must still open and verify the source.
+func (s *Store) ReadAhead(ctx context.Context, hash string, limit int64) {
+	if s.UsesObjects() || ctx.Err() != nil {
+		return
+	}
+	parsed, err := packstore.ParseHash(hash)
+	if err != nil {
+		return
+	}
+	location, err := s.catalog.Resolve(ctx, parsed)
+	if err != nil || !location.Member || location.Pack != nil {
+		return
+	}
+	file, err := fslink.OpenRegular(s.layout.LoosePath(parsed))
+	if errors.Is(err, fs.ErrNotExist) {
+		file, err = fslink.OpenRegular(s.layout.CompressedLoosePath(parsed))
+	}
+	if err != nil {
+		return
+	}
+	defer func() { _ = file.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(ReaderWithContext(ctx, file), limit))
 }
 
 // OpenStreamContext returns catalog-authorized loose or packed content without
