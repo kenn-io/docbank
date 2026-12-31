@@ -109,9 +109,6 @@ func TestValidateComparesPageImagesWithThePageMap(t *testing.T) {
 			[]ImageRef{page("A", "1.PDF", 2)}, []string{}},
 		{"multi-page PDF listed once per page", map[string][]byte{"1.pdf": twoPDF},
 			[]ImageRef{page("A", "1.pdf", 2), page("", "1.pdf", 0)}, []string{}},
-		{"unreadable PDF leaves the total unknown", map[string][]byte{"1.pdf": nil, "2.tif": four},
-			[]ImageRef{page("A", "1.pdf", 9), page("", "2.tif", 0)},
-			[]string{multipage + "VOL001/2.tif has 4 pages, listed 1" + kept}},
 		{"multi-page TIFF beside a PDF", map[string][]byte{"1.pdf": twoPDF, "2.tif": four},
 			[]ImageRef{page("A", "1.pdf", 9), page("", "2.tif", 0)},
 			[]string{mismatch + "row 2 declares 9, has 6.", multipage + "VOL001/2.tif has 4 pages, listed 1" + kept}},
@@ -122,6 +119,63 @@ func TestValidateComparesPageImagesWithThePageMap(t *testing.T) {
 			got := validatePackage(t, tc.files, []Record{{DocID: "A", RowOrdinal: 2}}, tc.images)
 			assert.Equal(t, tc.want, findings(got))
 		})
+	}
+}
+
+func TestPageMapCountsEachFileOncePerDocument(t *testing.T) {
+	t.Parallel()
+	twoTIFF := syntheticTIFF(binary.LittleEndian, 0, 0)
+	for _, file := range []struct {
+		name string
+		data []byte
+	}{
+		{"pages.pdf", mediatest.PDFScanPages(2)},
+		{"pages.tif", twoTIFF},
+	} {
+		for _, tc := range []struct {
+			declared, listed int
+		}{
+			{2, 1}, {2, 2}, {2, 3},
+			{3, 1}, {3, 2}, {3, 3},
+		} {
+			t.Run(fmt.Sprintf("%s/declared%d/listed%d", file.name, tc.declared, tc.listed), func(t *testing.T) {
+				rows := []ImageRef{page("A", file.name, tc.declared)}
+				for len(rows) < tc.listed {
+					rows = append(rows, page("", file.name, 0))
+				}
+				got := validatePackage(t, map[string][]byte{file.name: file.data}, []Record{{DocID: "A", RowOrdinal: 2}}, rows)
+				assert.False(t, Blocking(got))
+				var want []string
+				if tc.declared == 3 {
+					want = append(want, "page_image_count_mismatch")
+					require.NotEmpty(t, got)
+					assert.Contains(t, got[0].Detail, "declares 3, has 2")
+				}
+				if file.name == "pages.tif" && tc.listed == 1 {
+					want = append(want, "multipage_image")
+				}
+				assert.ElementsMatch(t, want, diagnosticCodes(got))
+			})
+		}
+	}
+	t.Run("same file in two documents", func(t *testing.T) {
+		got := validatePackage(t, map[string][]byte{"pages.tif": twoTIFF},
+			[]Record{{DocID: "A", RowOrdinal: 2}, {DocID: "B", RowOrdinal: 3}},
+			[]ImageRef{page("A", "pages.tif", 2), page("", "pages.tif", 0),
+				page("B", "pages.tif", 3), page("", "pages.tif", 0), page("", "pages.tif", 0)})
+		require.Len(t, got, 1)
+		assert.Contains(t, got[0].Detail, "row 3 declares 3, has 2")
+	})
+}
+
+func TestIncompletePageCountsLeaveOtherWarningsIntact(t *testing.T) {
+	t.Parallel()
+	two := syntheticTIFF(binary.LittleEndian, 0, 0)
+	for name, data := range map[string][]byte{"broken.pdf": nil, "truncated.tif": two[:len(two)-1]} {
+		got := validatePackage(t, map[string][]byte{name: data, "extra.tif": two},
+			[]Record{{DocID: "A"}}, []ImageRef{page("A", name, 9), page("", "extra.tif", 0)})
+		assert.Equal(t, []string{"multipage_image"}, diagnosticCodes(got), name)
+		assert.False(t, Blocking(got))
 	}
 }
 

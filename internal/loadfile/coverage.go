@@ -115,22 +115,41 @@ func checkRecordsWithoutFiles(records []Record, documents map[string][]int, bloc
 		len(empty), len(records), rowList(records, empty))))
 }
 
+// A file can appear on several rows of the same document. Only the inspection
+// tells us how many physical pages those rows refer to.
+type pageImage struct {
+	imageFile
+
+	listed   int
+	physical int // Zero means the page count is unknown.
+	pdf      bool
+}
+
+// PDF counts come from the private snapshots taken during validation.
+// TIFF directories can be read directly from the confined file.
+func inspectPageImage(ctx context.Context, in ValidateInput, volumes map[string]Volume, ref FileRef, pdfPages map[imageFile]int) (pageImage, error) {
+	image := pageImage{imageFile: imageFile{ref.Volume, ref.RelPath}}
+	if ref.Status != "available" {
+		return image, ctx.Err()
+	}
+	if strings.EqualFold(path.Ext(ref.RelPath), ".pdf") {
+		image.pdf = true
+		image.physical = pdfPages[image.imageFile]
+		return image, ctx.Err()
+	}
+	source, err := in.Resolver.Open(volumes[ref.Volume], ref.RelPath)
+	if err != nil {
+		return image, err
+	}
+	image.physical, err = tiffPageCount(source)
+	return image, errors.Join(err, source.Close(), ctx.Err())
+}
+
 // warnPageImages compares each page-map document with its declared page count.
 // images[i] is the validated file of in.Images[i].
 func warnPageImages(ctx context.Context, in ValidateInput, volumes map[string]Volume, images []FileRef,
 	documents map[string][]int, pdfPages map[imageFile]int, addDiagnostic func(Diagnostic) error,
 ) error {
-	pagesIn := func(ref FileRef) (int, error) {
-		if ref.Status != "available" {
-			return 1, ctx.Err()
-		}
-		source, err := in.Resolver.Open(volumes[ref.Volume], ref.RelPath)
-		if err != nil {
-			return 0, err
-		}
-		pages, err := tiffPageCount(source)
-		return pages, errors.Join(err, source.Close(), ctx.Err())
-	}
 	var miscounted, uncounted examples
 	var firstMiscounted, firstUncounted Record
 	var end int
@@ -144,46 +163,39 @@ func warnPageImages(ctx context.Context, in ValidateInput, volumes map[string]Vo
 			continue // Already blocking.
 		}
 		record := in.Records[matches[0]]
-		listed := make(map[imageFile]int)
-		var order []FileRef
+		byFile := make(map[imageFile]int)
+		var files []pageImage
 		for _, ref := range images[start:end] {
 			key := imageFile{ref.Volume, ref.RelPath}
-			if listed[key] == 0 {
-				order = append(order, ref)
-			}
-			listed[key]++
-		}
-		pages := 0
-		declared := in.Images[start].DeclaredPageCount
-		compare := declared > 0
-		for _, ref := range order {
-			key := imageFile{ref.Volume, ref.RelPath}
-			if strings.EqualFold(path.Ext(ref.RelPath), ".pdf") {
-				// The document check covers the whole map only if this is its sole file.
-				alreadyChecked := len(order) == 1 && slices.ContainsFunc(record.Files, func(file FileRef) bool {
-					return file.Volume == ref.Volume && file.RelPath == ref.RelPath &&
-						(file.Role == "native" || file.Role == "produced_pdf")
-				})
-				if pdfPages[key] == 0 || alreadyChecked {
-					compare = false
+			index, found := byFile[key]
+			if !found {
+				image, err := inspectPageImage(ctx, in, volumes, ref, pdfPages)
+				if err != nil {
+					return err
 				}
-				pages += pdfPages[key]
-				continue
+				index = len(files)
+				byFile[key] = index
+				files = append(files, image)
 			}
-			rows := listed[key]
-			inFile, err := pagesIn(ref)
-			if err != nil {
-				return err
+			files[index].listed++
+		}
+
+		declared := in.Images[start].DeclaredPageCount
+		pages := 0
+		compare := declared > 0
+		for _, file := range files {
+			pages += file.physical
+			if file.physical == 0 {
+				compare = false
 			}
-			pages += max(rows, inFile)
-			if inFile > rows {
+			if !file.pdf && file.physical > file.listed {
 				if uncounted.total == 0 {
 					firstUncounted = record
 				}
-				uncounted.addf("%s/%s has %d pages, listed %d", ref.Volume, ref.RelPath, inFile, rows)
+				uncounted.addf("%s/%s has %d pages, listed %d", file.volume, file.relPath, file.physical, file.listed)
 			}
 		}
-		if compare && declared != pages {
+		if compare && declared != pages && !alreadyCompared(record, files) {
 			if miscounted.total == 0 {
 				firstMiscounted = record
 			}
@@ -205,6 +217,14 @@ func warnPageImages(ctx context.Context, in ValidateInput, volumes map[string]Vo
 	return nil
 }
 
+// The document-level PDF check covers the map only when it names the same single file.
+func alreadyCompared(record Record, files []pageImage) bool {
+	return len(files) == 1 && files[0].pdf && slices.ContainsFunc(record.Files, func(ref FileRef) bool {
+		return ref.Volume == files[0].volume && ref.RelPath == files[0].relPath &&
+			(ref.Role == "native" || ref.Role == "produced_pdf")
+	})
+}
+
 const (
 	maxTIFFDirectories   = 1 << 16
 	maxTIFFEntries       = 512
@@ -214,8 +234,8 @@ const (
 	tiffDirectoryEntries = 12
 )
 
-// tiffPageCount counts the full-size pages of a TIFF. Any other file, including
-// a BigTIFF or a damaged TIFF, counts as one page.
+// tiffPageCount counts full-size pages. A TIFF directory chain must end
+// normally to establish a total. Other image formats count as one page.
 func tiffPageCount(source io.ReaderAt) (int, error) {
 	read := func(buffer []byte, offset int64) (bool, error) {
 		n, err := source.ReadAt(buffer, offset)
@@ -228,7 +248,7 @@ func tiffPageCount(source io.ReaderAt) (int, error) {
 		return false, err
 	}
 	var header [8]byte
-	if ok, err := read(header[:], 0); !ok {
+	if ok, err := read(header[:4], 0); !ok {
 		return 1, err
 	}
 	var order binary.ByteOrder = binary.LittleEndian
@@ -236,24 +256,32 @@ func tiffPageCount(source io.ReaderAt) (int, error) {
 	case "II*\x00":
 	case "MM\x00*":
 		order = binary.BigEndian
+	case "II+\x00", "MM\x00+": // BigTIFF uses a different directory layout.
+		return 0, nil
 	default:
 		return 1, nil
 	}
+	if ok, err := read(header[4:], 4); !ok {
+		return 0, err
+	}
 	pages := 0
 	seen := make(map[uint32]bool)
-	for offset := order.Uint32(header[4:]); offset != 0 && !seen[offset] && len(seen) < maxTIFFDirectories; {
+	for offset := order.Uint32(header[4:]); offset != 0; {
+		if seen[offset] || len(seen) >= maxTIFFDirectories {
+			return 0, nil
+		}
 		seen[offset] = true
 		var count [2]byte
 		if ok, err := read(count[:], int64(offset)); !ok {
-			return max(pages, 1), err
+			return 0, err
 		}
 		entries := int(order.Uint16(count[:]))
 		if entries > maxTIFFEntries {
-			break
+			return 0, nil
 		}
 		directory := make([]byte, entries*tiffDirectoryEntries+4)
 		if ok, err := read(directory, int64(offset)+2); !ok {
-			return max(pages, 1), err
+			return 0, err
 		}
 		fullSize := true
 		for entry := range slices.Chunk(directory[:len(directory)-4], tiffDirectoryEntries) {
@@ -271,5 +299,5 @@ func tiffPageCount(source io.ReaderAt) (int, error) {
 		}
 		offset = order.Uint32(directory[len(directory)-4:])
 	}
-	return max(pages, 1), nil
+	return pages, nil
 }
