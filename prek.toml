@@ -32,7 +32,7 @@ files = "^(\\.superpowers/|docs/superpowers/)"
 id = "huma-check"
 name = "huma-check"
 language = "system"
-entry = "go run go.kenn.io/kit/cmd/huma-check@v0.82.0 -fix=false -tags fts5 ./..."
+entry = "mise run huma-check"
 pass_filenames = false
 always_run = true
 stages = ["pre-push"]

@@ -103,29 +103,14 @@
     },
     {
       "description": [
-        "Each fastgcl release, pinned in the Makefile, supports one golangci-lint version, pinned in .custom-gcl.yml."
+        "Each fastgcl release, set in mise.toml, supports one golangci-lint version, set in .custom-gcl.yml."
       ],
-      "matchDepNames": ["golangci/golangci-lint", "go.kenn.io/fastgcl"],
+      "matchPackageNames": ["golangci/golangci-lint", "go.kenn.io/fastgcl"],
       "groupName": "golangci-lint",
       "groupSlug": "golangci-lint"
     }
   ],
   "customManagers": [
-    {
-      "description": ["The Node.js version in the docs screenshot image. The rewrite covers the whole address, so the file name changes too."],
-      "customType": "regex",
-      "managerFilePatterns": ["/^frontend/screenshots/Dockerfile$/"],
-      "matchStrings": ["https://nodejs\\.org/dist/v(?<currentValue>\\d+\\.\\d+\\.\\d+)/[^\\s\"]*"],
-      "depNameTemplate": "node",
-      "datasourceTemplate": "node-version"
-    },
-    {
-      "customType": "regex",
-      "managerFilePatterns": ["/^Makefile$/"],
-      "matchStrings": ["FASTGCL_VERSION := (?<currentValue>v\\S+)"],
-      "depNameTemplate": "go.kenn.io/fastgcl",
-      "datasourceTemplate": "go"
-    },
     {
       "customType": "regex",
       "managerFilePatterns": ["/(^|/)\\.custom-gcl\\.yml$/"],

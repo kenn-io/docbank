@@ -39,6 +39,13 @@ on Windows). `make clean` removes those binaries and built frontend assets.
 Documentation builds write to ignored `site/`; scratch documents and captures
 belong in ignored `.superpowers/`.
 
+### Tool versions
+
+[mise](https://mise.jdx.dev/) installs the tools that `make lint`,
+`make generate-api`, and the push checks need. `mise.toml` lists the tools for
+each task and `mise.lock` holds their versions and checksums. After editing the
+tools in `mise.toml`, run `mise lock` and commit both files.
+
 ### Generated API files
 
 Run `make generate-api` from the repository root after changing HTTP contracts.

@@ -40,9 +40,7 @@ gotestsum = mkdir -p gotestsum && scripts/with-test-tmpdir.sh go tool gotestsum 
 BINDIR ?= bin
 
 # fastgcl builds custom-gcl: golangci-lint with the plugins in .custom-gcl.yml and a
-# faster engine. Each fastgcl release supports exactly one golangci-lint version,
-# so update both together.
-FASTGCL_VERSION := v0.0.6
+# faster engine. mise.toml sets the fastgcl version.
 CUSTOM_GCL := $(CURDIR)/.cache/golangci-lint/custom-gcl$(if $(filter Windows_NT,$(OS)),.exe)
 
 # Compile without absolute source paths so every checkout and worktree shares
@@ -140,7 +138,7 @@ openapi:
 	go run -tags "$(BUILD_TAGS)" ./cmd/docbank openapi > internal/api/openapi.yaml
 
 generate-api: openapi generate-photo-policy
-	go run github.com/doordash-oss/oapi-codegen-dd/v3/cmd/oapi-codegen@v3.76.5 --config scripts/oapi-codegen/config.yaml internal/api/openapi.yaml
+	mise run generate-api-client
 	cd frontend && npm run generate:api
 
 generate-photo-policy:
@@ -210,9 +208,8 @@ endif
 fmt:
 	go fmt ./...
 
-# The Makefile pins fastgcl.
-$(CUSTOM_GCL): .custom-gcl.yml Makefile
-	go run go.kenn.io/fastgcl@$(FASTGCL_VERSION) -destination "$(CURDIR)/.cache/golangci-lint" -name custom-gcl
+$(CUSTOM_GCL): .custom-gcl.yml mise.toml
+	GOOS= GOARCH= mise run custom-gcl -- "$(CURDIR)/.cache/golangci-lint"
 
 .PHONY: custom-gcl
 custom-gcl: $(CUSTOM_GCL)
@@ -277,7 +274,7 @@ install-scripts check-install-scripts:
 
 .PHONY: lint-workflow-retries
 lint-workflow-retries:
-	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@v0.47.3 workflow-retries
+	GOOS= GOARCH= mise run lint-workflow-retries
 
 # Workflow actions run at the commits in .github/workflows/actions.lock,
 # including actions that other actions call. The organization requires
