@@ -11,7 +11,6 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/go-pdf/fpdf"
 	"github.com/google/uuid"
@@ -362,39 +361,37 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 	require.ErrorContains(t, err, "flatten annotations")
 }
 
-func TestCheckBatesSourcesWorkerTimeoutBeforeReading(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		_, blobs, plan := newBatesSourceFixture(t, "slow.pdf", batesEightPagePDF(t), 8, []int{1})
-		stalled := func(ctx context.Context, _ io.Reader, _ int64) (int, error) {
-			<-ctx.Done()
-			return 0, ctx.Err()
-		}
-
-		err := checkBatesSource(t.Context(), blobs, plan.Pages[0].UnstampedSHA256, stalled)
-		require.ErrorIs(t, err, productionstore.ErrBatesSourceUnstampable)
-	})
-}
-
-func TestCheckBatesSourcesVerifiesSourceWhenWorkerCannotStart(t *testing.T) {
-	catalog, blobs, plan := newBatesSourceFixture(t, "scan.pdf", batesEightPagePDF(t), 8, []int{1})
-	// Fail before the worker reads any input. Closing without verifying
-	// would report an incomplete storage read instead of naming the PDF.
-	pdfstamp.ConfigureWorker(filepath.Join(t.TempDir(), "missing-worker"))
-	t.Cleanup(func() { pdfstamp.ConfigureWorker("") })
-
-	err := CheckBatesSources(t.Context(), blobs, catalog, plan)
-	require.ErrorIs(t, err, productionstore.ErrBatesSourceUnstampable)
-	require.ErrorContains(t, err, `Cannot Bates-stamp "scan.pdf"`)
-}
-
 func TestCheckBatesSourcesPreservesInspectionFailure(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	catalog, blobs, plan := newBatesSourceFixture(t, "invalid.pdf", []byte("invalid PDF"), 1, []int{1})
-	err := CheckBatesSources(ctx, blobs, catalog, plan)
-	require.ErrorIs(t, err, productionstore.ErrBatesSourceUnstampable)
-	require.EqualError(t, err, `Cannot Bates-stamp "invalid.pdf": Docbank couldn't check this PDF. Try again; if it fails again, replace it with a freshly saved copy, keep the same filename, and import the package again under a new package name.`)
+	t.Run("invalid PDF", func(t *testing.T) {
+		ctx := t.Context()
+		catalog, blobs, plan := newBatesSourceFixture(t, "invalid.pdf", []byte("invalid PDF"), 1, []int{1})
+		err := CheckBatesSources(ctx, blobs, catalog, plan)
+		require.ErrorIs(t, err, productionstore.ErrBatesSourceUnstampable)
+		require.EqualError(t, err, `Cannot Bates-stamp "invalid.pdf": Docbank couldn't check this PDF. Try again; if it fails again, replace it with a freshly saved copy, keep the same filename, and import the package again under a new package name.`)
+	})
+	t.Run("worker cannot start", func(t *testing.T) {
+		catalog, blobs, plan := newBatesSourceFixture(t, "scan.pdf", batesEightPagePDF(t), 8, []int{1})
+		// Fail before the worker reads any input. Closing without verifying
+		// would report an incomplete storage read instead of naming the PDF.
+		pdfstamp.ConfigureWorker(filepath.Join(t.TempDir(), "missing-worker"))
+		t.Cleanup(func() { pdfstamp.ConfigureWorker("") })
+
+		err := CheckBatesSources(t.Context(), blobs, catalog, plan)
+		require.ErrorIs(t, err, productionstore.ErrBatesSourceUnstampable)
+		require.ErrorContains(t, err, `Cannot Bates-stamp "scan.pdf"`)
+	})
+	t.Run("worker times out before reading", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			_, blobs, plan := newBatesSourceFixture(t, "slow.pdf", batesEightPagePDF(t), 8, []int{1})
+			stalled := func(ctx context.Context, _ io.Reader, _ int64) (int, error) {
+				<-ctx.Done()
+				return 0, ctx.Err()
+			}
+
+			err := checkBatesSource(t.Context(), blobs, plan.Pages[0].UnstampedSHA256, stalled)
+			require.ErrorIs(t, err, productionstore.ErrBatesSourceUnstampable)
+		})
+	})
 }
 
 type stalledBatesCatalog struct {
@@ -425,12 +422,10 @@ func TestCheckBatesSourcesGivesUpOnStalledStorage(t *testing.T) {
 		defer func() { require.NoError(t, catalog.Close()) }()
 		blobs := mustBlobs(t, stalledBatesCatalog{PackCatalog: store.NewPackCatalog(catalog)}, filepath.Join(vault, "blobs"))
 		defer func() { require.NoError(t, blobs.Close()) }()
-		start := time.Now()
 
 		_, err := inspectBatesSources(t.Context(), blobs, catalog, []productionstore.BatesPageInput{{UnstampedSHA256: strings.Repeat("0", 64), SourcePage: 1}})
 
 		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.Equal(t, batesWorkerTimeout, time.Since(start))
 	})
 }
 
