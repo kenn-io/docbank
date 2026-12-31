@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -53,6 +54,14 @@ func abPackageWithFaults(t *testing.T) ValidateInput {
 			return 2, nil
 		},
 	}
+}
+
+// rowDiagnostics drops the package summaries that a test triggers only because
+// its records use part of the fixture directory.
+func rowDiagnostics(diagnostics []Diagnostic) []Diagnostic {
+	return slices.DeleteFunc(diagnostics, func(d Diagnostic) bool {
+		return d.Code == "unimported_files" || d.Code == "no_importable_records"
+	})
 }
 
 func diagnosticCodes(diagnostics []Diagnostic) []string {

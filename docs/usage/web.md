@@ -753,8 +753,10 @@ and receipts.
    page map, and the referenced original documents, images, and supplied text.
 4. Pick the metadata profile, page-map profile, and source encoding, then
    choose **Upload and preview**.
-5. Resolve any blocking diagnostics, name the package and sending party, then
-   choose **Import package**.
+5. Resolve any blocking diagnostics and read the warnings. Then name the
+   package and sending party, and choose **Import package**. The
+   [package command reference](../cli-reference.md#docbank-package) lists what
+   the warnings mean.
 
 Docbank finds document IDs and files by the column names in the DAT or CSV.
 Uppercase and lowercase both work:

@@ -197,6 +197,26 @@ and the referenced original documents, images, and supplied text. It reports
 diagnostics and keeps a short-lived preflight ID. Resolve any blocking
 diagnostics before starting an import.
 
+Warnings don't block an import. Read them, because `preflight` warns when:
+
+- Files in the package belong to no record, so the import leaves them out. The
+  warning gives their count and the first ten paths. The load files and hidden
+  system files such as `.DS_Store` and `Thumbs.db` don't count.
+- A document has a different number of image pages than the OPT page map
+  declares. All pages of a multi-page TIFF count.
+- A TIFF has more pages than the page map lists. Docbank keeps the file, but
+  only listed pages get page numbers and count in exports.
+- A row has no file, such as a withheld document. The import keeps the row's
+  metadata as a package record without making a document for it, and finishes
+  as `partial`. `status` names the row and its record ID for
+  `docbank package record`. Exports leave the row out, and its Bates number
+  can't be looked up. A package with no files at all is blocked.
+- Rows share a first Bates number. The import keeps them all.
+
+A name in the page map can be a document ID or a first Bates number, from the
+mapped column or from `BEGBATES`. `preflight` blocks the package when a name
+matches two rows.
+
 Use `--encoding` to specify the encoding of the DAT or CSV load file: `utf-8`,
 `utf-8-bom`, `utf-16le`, `utf-16be`, `windows-1252`, or `iso-8859-1`. `utf-8`
 accepts a file with or without a byte order mark, while `utf-8-bom` requires
@@ -231,9 +251,10 @@ inventory changes, or content does not match. With `--accept-partial`, the job
 retains supported records, reports files that become unavailable as gaps, and
 finishes as `partial` when it commits at least one record and reports gaps. Pass
 `--index-supplied-text` to index the sender's text files for search. A text
-file that is empty, unreadable, or larger than 4 MiB is kept but not indexed.
-The import then finishes as `partial`, even without `--accept-partial`, and
-`status` names the file and reason as a gap.
+file that is empty, unreadable, or larger than 4 MiB is kept but not indexed,
+and so is the text of an original file that is empty. The import then finishes
+as `partial`, even without `--accept-partial`, and `status` names the file and
+reason as a gap.
 
 An original PDF that needs a password to open doesn't block an import. If its
 file name ends in `.pdf`, `preflight` warns with the name. The import keeps the
