@@ -261,6 +261,49 @@ func TestMapEvidenceUsesContiguousPageRegistryAndNeverDropsText(t *testing.T) {
 	}
 }
 
+// Item shapes follow Docling's published DoclingDocument schema: label and
+// marker on a text, and a character span for each page in its provenance.
+func TestMapEvidenceKeepsDoclingTextAsWritten(t *testing.T) {
+	at := func(page, start, end int) map[string]any {
+		return map[string]any{"page_no": page, "charspan": []int{start, end}}
+	}
+	item := func(label, marker, text string, provenance ...any) map[string]any {
+		return map[string]any{"label": label, "marker": marker, "text": text, "prov": provenance}
+	}
+	for _, testCase := range []struct {
+		name  string
+		texts []any
+		want  []string
+	}{
+		{name: "angle brackets and a leading hash", want: []string{`order \<invoice\-1729\>\, if a\<b and c\>d`, `\# 4 pallets`},
+			texts: []any{item("text", "", "order <invoice-1729>, if a<b and c>d", at(1, 0, 37)), item("text", "", "# 4 pallets", at(2, 0, 11))}},
+		{name: "clause numbers but not bullet glyphs", want: []string{"8\\. Payment is due\n\nPets are allowed", `b\. Garden only`},
+			texts: []any{item("list_item", "8.", "Payment is due", at(1, 0, 14)), item("list_item", "•", "Pets are allowed", at(1, 0, 16)),
+				item("list_item", "b.", "Garden only", at(2, 0, 11))}},
+		{name: "checkbox states", want: []string{`\[x\] I accept`, "\\[ \\] Insurance\n\n\\[ \\]"},
+			texts: []any{item("checkbox_selected", "", "I accept", at(1, 0, 8)), item("checkbox_unselected", "", "Insurance", at(2, 0, 9)),
+				item("checkbox_unselected", "", "", at(2, 0, 0))}},
+		{name: "code keeps its lines", want: []string{"```text\na <- 1\n  b <- 2\n```", "after"},
+			texts: []any{item("code", "", "a <- 1\n  b <- 2", at(1, 0, 15)), item("text", "", "after", at(2, 0, 5))}},
+		{name: "paragraph across a page break", want: []string{"starts here and", `ends there\.`},
+			texts: []any{item("text", "", "starts here and ends there.", at(1, 0, 15), at(2, 16, 27))}},
+		// Docling's spans count the hyphen that it removed from "example".
+		{name: "word hyphenated across a page break", want: []string{"an example", "of it"},
+			texts: []any{item("text", "", "an example of it", at(1, 0, 7), at(2, 8, 17))}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			content := rangeContent([]int64{1, 2})
+			content["texts"] = testCase.texts
+			raw, err := json.Marshal(content)
+			require.NoError(t, err)
+			evidence, _, usable := mapEvidence(raw, "pdf", 1, false)
+			require.True(t, usable)
+			require.Len(t, evidence.Units, 2)
+			assert.Equal(t, testCase.want, []string{evidence.Units[0].Text, evidence.Units[1].Text})
+		})
+	}
+}
+
 func TestClientKeepsTableCellLiteralsThroughRendition(t *testing.T) {
 	content := rangeContent([]int64{1})
 	content["tables"] = []any{map[string]any{
@@ -309,7 +352,7 @@ func TestClientMapsDoclingTablesAndPicturesToPages(t *testing.T) {
 	assert.Equal(t, document.EvidenceComplete, result.Evidence.Completeness)
 	assert.Empty(t, result.Evidence.Omissions)
 	require.Len(t, result.Evidence.Units, 4)
-	assert.Contains(t, result.Evidence.Units[0].Text, "Example Trading Co.")
+	assert.Contains(t, result.Evidence.Units[0].Text, `Example Trading Co\.`)
 	assert.Equal(t, int64(2), result.Evidence.Units[1].Locator.Start)
 	assert.Equal(t, int64(2), result.Evidence.Units[1].Locator.End)
 }

@@ -1138,9 +1138,11 @@ PDF results can preserve exact page evidence, including blank pages. Each page
 unit holds that page's text items and tables, and each table becomes a Markdown
 table on the one page named by its provenance. Pages with mapped tables follow
 Docling's reading order through the body and then the furniture, while other
-pages keep text array order. Docbank escapes cell text so every character is
-kept, except that line breaks and repeated spaces in a cell collapse to one
-space. Text inside a picture, such as a letterhead or a scanned page, and
+pages keep text array order. Docbank escapes text so every character is kept.
+In table cells, line breaks and repeated spaces collapse to one space. A list
+item keeps its number, a checkbox reads `[x]` or `[ ]`, and a code block keeps
+its lines. A paragraph that crosses a page break is split between its pages; a
+word at the break stays on the first page. Text inside a picture, such as a letterhead or a scanned page, and
 captions are ordinary text items, so they stay on their pages too. Docbank never
 assigns content to a guessed page. The page evidence is partial, with a field
 omission for each unmapped kind, when:
@@ -1149,6 +1151,9 @@ omission for each unmapped kind, when:
   result, has a missing or ragged grid, or has a cell that holds other items;
 - a table or picture carries a Docling description or classification;
 - the result contains key-value, form, or field items.
+
+If a text's pages can't be told apart, Docbank keeps Docling's Markdown without
+page numbers instead.
 
 A described or classified table keeps its cells on the page when its grid and
 provenance can be mapped. Its description or classification stays an omission.
