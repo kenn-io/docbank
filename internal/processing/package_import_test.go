@@ -817,9 +817,11 @@ func checkPackageImportWorkerFinishesPackagesPreflightAccepts(t *testing.T, open
 					records[index].Fields[0].Raw = "WITHHELD"
 				}
 			}, state: "complete", members: 2, gaps: []string{}},
-		{name: "a row with no file keeps its metadata", records: 2,
-			configure: func(records []loadfile.Record, _ *loadfile.Mapping) { records[1].Files = nil },
-			state:     "partial", members: 1, keptRecord: withheldKey,
+		{name: "a withheld parent keeps its metadata and its child", records: 2,
+			configure: func(records []loadfile.Record, _ *loadfile.Mapping) {
+				records[1].Files = nil
+				records[0].Family.ParentDocID = "DOC-B"
+			}, state: "partial", members: 1, keptRecord: withheldKey,
 			gaps: []string{"VOL001/DATA.DAT row 2: no file; metadata kept as record " + withheldKey}},
 		{name: "an empty original with supplied text", records: 3, indexText: true, native: []byte{},
 			state: "partial", members: 3,
