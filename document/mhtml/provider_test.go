@@ -164,19 +164,22 @@ func TestMHTMLPageLists(t *testing.T) {
 	}
 }
 
-func TestMHTMLDescendingLists(t *testing.T) {
+func TestMHTMLSignedLists(t *testing.T) {
 	t.Parallel()
 	provider, err := mhtml.New(mhtml.Profile{MaxDocumentBytes: 1 << 20})
 	require.NoError(t, err)
 	for _, typ := range []string{"text/html", "application/xhtml+xml"} {
-		t.Run(typ, func(t *testing.T) {
-			const body = "<html><body><ol reversed='reversed' start='7'><li>a</li><li>b</li><li value='10'>c</li><li>d</li></ol></body></html>"
-			upload := pageUpload([]byte("Content-Type: multipart/related; boundary=x\r\n\r\n--x\r\nContent-Type: " + typ + "\r\n\r\n" + body + "\r\n--x--\r\n"))
-			result, err := document.RenderRendition(t.Context(), provider, upload, mediatest.Authorization(provider.Descriptor(), upload.Metadata()))
-			require.NoError(t, err)
-			text := result.Evidence.Units[0].Text
-			require.Contains(t, text, "7. a\n6) b\n10. c\n9) d")
-		})
+		for _, tc := range []struct{ name, list, want string }{
+			{"ascending", "<ol start='-2'><li>a</li><li>b</li><li>c</li><li>d</li><li value='-10'>e</li><li>f</li></ol>", "- -2\\. a\n- -1\\. b\n- 0\\. c\n- 1\\. d\n* -10\\. e\n* -9\\. f"},
+			{"descending", "<ol reversed='reversed' start='7'><li>a</li><li>b</li><li value='10'>c</li><li>d</li></ol>", "7. a\n6) b\n10. c\n9) d"},
+		} {
+			t.Run(typ+"/"+tc.name, func(t *testing.T) {
+				upload := pageUpload([]byte("Content-Type: multipart/related; boundary=x\r\n\r\n--x\r\nContent-Type: " + typ + "\r\n\r\n<html><body>" + tc.list + "</body></html>\r\n--x--\r\n"))
+				result, err := document.RenderRendition(t.Context(), provider, upload, mediatest.Authorization(provider.Descriptor(), upload.Metadata()))
+				require.NoError(t, err)
+				require.Equal(t, tc.want, result.Evidence.Units[0].Text)
+			})
+		}
 	}
 }
 

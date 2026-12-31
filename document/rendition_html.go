@@ -144,6 +144,7 @@ func (w *renditionHTMLWriter) startWebTag(token html.Token) *renditionListFrame 
 		return nil
 	}
 	frame := &w.lists[depth]
+	frame.signed = true
 	var start string
 	for _, attr := range token.Attr {
 		switch attr.Key {
@@ -153,21 +154,20 @@ func (w *renditionHTMLWriter) startWebTag(token html.Token) *renditionListFrame 
 			start, _ = listOrdinal(attr.Val, true)
 		}
 	}
-	if frame.reversed {
-		if start == "" {
-			return frame
-		}
+	if start != "" {
 		frame.next = start
+	} else if frame.reversed {
+		return frame
 	}
 	return nil
 }
 
-func listOrdinal(value string, reversed bool) (string, bool) {
+func listOrdinal(value string, signed bool) (string, bool) {
 	digits, negative := strings.CutPrefix(strings.TrimSpace(value), "-")
 	if !negative {
 		return canonicalNonnegativeDecimal(value)
 	}
-	if !reversed || digits == "" || digits[0] < '0' || digits[0] > '9' {
+	if !signed || digits == "" || digits[0] < '0' || digits[0] > '9' {
 		return "", false
 	}
 	n, ok := canonicalNonnegativeDecimal(digits)
@@ -175,23 +175,6 @@ func listOrdinal(value string, reversed bool) (string, bool) {
 		return n, ok
 	}
 	return "-" + n, true
-}
-
-func decrementListOrdinal(number string) string {
-	if number == "0" || number[0] == '-' {
-		return "-" + incrementNonnegativeDecimal(strings.TrimPrefix(number, "-"))
-	}
-	digits := []byte(number)
-	i := len(digits) - 1
-	for digits[i] == '0' {
-		digits[i] = '9'
-		i--
-	}
-	digits[i]--
-	if len(digits) > 1 && digits[0] == '0' {
-		digits = digits[1:]
-	}
-	return string(digits)
 }
 
 // isHTMLFormattingTag matches the HTML5 active formatting elements that

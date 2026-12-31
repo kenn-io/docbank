@@ -165,6 +165,7 @@ type renditionListFrame struct {
 	itemIndex int
 	// next is the number an ordered list's following item gets by default.
 	next     string
+	signed   bool
 	reversed bool
 }
 
@@ -925,7 +926,7 @@ func (w *renditionHTMLWriter) startListItem(attributes []html.Attribute) {
 		if frame.reversed {
 			frame.next = decrementListOrdinal(frame.next)
 		} else {
-			frame.next = incrementNonnegativeDecimal(frame.next)
+			frame.next = incrementListOrdinal(frame.next)
 		}
 	}
 	frame.list.items = append(frame.list.items, renditionListItem{present: true})
@@ -941,7 +942,7 @@ func (w *renditionHTMLWriter) numberListItem(frame *renditionListFrame, attribut
 		if attribute.Key != "value" {
 			continue
 		}
-		if parsed, ok := listOrdinal(attribute.Val, frame.reversed); ok {
+		if parsed, ok := listOrdinal(attribute.Val, frame.signed); ok {
 			value = parsed
 		}
 		break

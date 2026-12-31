@@ -47,6 +47,7 @@ func TestProcessingServiceMHTML(t *testing.T) {
 			data := []byte("Subject: Exported From Confluence\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related;\r\n boundary=\"----=_Part_123\"\r\n\r\n" +
 				"------=_Part_123\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Location: file:///export.html\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" +
 				"<html><body>banner<svg><title/><style/><script/></svg><p>Orch=\r\nard caf=C3=A9</p><script>secretcode</script>" +
+				"<ol start=3D-4><li>first</li><li>second</li><li value=3D-1>third</li><li>fourth</li></ol>" +
 				"<template shadowmode=3Dinvalid>phantomword</template><template shadowmode=3D''>emptyword</template></body></html>\r\n------=_Part_123--\r\n")
 			node := storeFile(t, fixture.catalog, fixture.blobs, tc.name, data, tc.mediaType)
 			selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "web"}
@@ -62,6 +63,8 @@ func TestProcessingServiceMHTML(t *testing.T) {
 			require.NoError(t, err)
 			require.Contains(t, string(content), "Orchard café")
 			require.NotContains(t, string(content), "secretcode")
+			require.Contains(t, string(content), "-4\\. first")
+			require.Contains(t, string(content), "0\\. fourth")
 			require.Equal(t, tc.mediaType, mustVersion(t, fixture.catalog, node.CurrentVersionID).MimeType)
 			query := SearchRequest{Query: "orchard", Profile: "web", Mode: "lexical", Limit: 10,
 				Fence: SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{node.CurrentVersionID}}}
