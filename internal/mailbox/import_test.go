@@ -380,32 +380,9 @@ func TestMailboxDeeplyForwardedMessage(t *testing.T) {
 			raw := []byte(separator + "Subject: First\n\nOne\n" + separator + message + separator + "Subject: Third\n\nThree\n" + separator + "Subject: Fourth\n\nFour\n")
 			ctx := t.Context()
 			f := mailboxFixture(t)
-			request := queuedArchive(t, f, raw, "mbox")
-			job, err := f.Store.ClaimMailboxJob(ctx)
-			require.NoError(t, err)
-			if mode == "resume" {
-				// Stop with the second message pending, before publication.
-				stop := errors.New("interrupted import")
-				f.Mutate = func(ctx context.Context, fn func() error) error {
-					if err := fn(); err != nil {
-						return err
-					}
-					current, err := f.Store.MailboxJob(ctx, job.Owner, job.ID)
-					if current.Imported == 1 && current.Pending == 1 {
-						f.Mutate = nil
-						return stop
-					}
-					return err
-				}
-				require.ErrorIs(t, f.RunJob(ctx, job), stop)
-				_, err = f.Store.ResumeMailboxJob(ctx, job.Owner, request, true)
-				require.NoError(t, err)
-				job, err = f.Store.ClaimMailboxJob(ctx)
-				require.NoError(t, err)
-				require.Equal(t, int64(1), job.Checkpoint)
-			}
+			job := claimMailboxArchive(t, f, raw, mode == "resume")
 			require.NoError(t, f.RunJob(ctx, job))
-			job, err = f.Store.MailboxJob(ctx, job.Owner, job.ID)
+			job, err := f.Store.MailboxJob(ctx, job.Owner, job.ID)
 			require.NoError(t, err)
 			require.Equal(t, "complete", job.State)
 			require.Equal(t, int64(4), job.Imported)
@@ -419,6 +396,101 @@ func TestMailboxDeeplyForwardedMessage(t *testing.T) {
 			require.NotNil(t, view.Evidence.Inventory.Termination)
 			require.Equal(t, document.EmailDiagnosticDepthLimit, view.Evidence.Inventory.Termination.Code)
 			require.Equal(t, reason, occurrences[1].Reason)
+		})
+	}
+}
+
+func claimMailboxArchive(t *testing.T, f *Service, raw []byte, resume bool) productionstore.MailboxJob {
+	t.Helper()
+	ctx := t.Context()
+	request := queuedArchive(t, f, raw, "mbox")
+	job, err := f.Store.ClaimMailboxJob(ctx)
+	require.NoError(t, err)
+	if resume {
+		// Stop with the second message pending, before publication.
+		stop := errors.New("interrupted import")
+		f.Mutate = func(ctx context.Context, fn func() error) error {
+			if err := fn(); err != nil {
+				return err
+			}
+			current, err := f.Store.MailboxJob(ctx, job.Owner, job.ID)
+			if current.Imported == 1 && current.Pending == 1 {
+				f.Mutate = nil
+				return stop
+			}
+			return err
+		}
+		require.ErrorIs(t, f.RunJob(ctx, job), stop)
+		_, err = f.Store.ResumeMailboxJob(ctx, job.Owner, request, true)
+		require.NoError(t, err)
+		job, err = f.Store.ClaimMailboxJob(ctx)
+		require.NoError(t, err)
+		require.Equal(t, int64(1), job.Checkpoint)
+	}
+	return job
+}
+
+func TestMailboxContinuesPastMalformedMessage(t *testing.T) {
+	const badDate = "Date: 1 Jan 2026 12:00:00 \xff\n\nBody\n"
+	longLine := "Content-Transfer-Encoding: quoted-printable\n\n" + strings.Repeat("x", 5000) + "\n"
+	related := "Content-Type: multipart/related; boundary=r\n" + strings.Repeat("bad header\n", 4093) + "\n--r\nContent-Type: text/html\n\nBody\n" + strings.Repeat("--r\nContent-Type: image/png\n\nimage\n", 4)
+	for _, tc := range []struct {
+		name, message string
+		code          document.EmailDiagnosticCode
+		resume        bool
+	}{
+		{"unreadable zone", badDate, document.EmailDiagnosticDateInvalid, false},
+		{"resume with unreadable zone", badDate, document.EmailDiagnosticDateInvalid, true},
+		{"non-ASCII zone", "Date: 1 Jan 2026 12:00:00 eſt\n\nBody\n", document.EmailDiagnosticDateInvalid, false},
+		{"UTC year overflow", "Date: 31 Dec 9999 23:00:00 -0500\n\nBody\n", document.EmailDiagnosticDateInvalid, false},
+		{"long quoted-printable body", longLine, document.EmailDiagnosticTransferInvalid, false},
+		{"long quoted-printable attachment", "Content-Type: application/octet-stream\nContent-Disposition: attachment\n" + longLine, document.EmailDiagnosticTransferInvalid, false},
+		{"braces in media type", "Content-Type: text/{x}\n\nBody\n", document.EmailDiagnosticInvalidHeader, false},
+		{"unclosed related parts", related, document.EmailDiagnosticBoundaryUnclosed, false},
+		{"unreadable separator", "X-Gmail-Labels: " + strings.Repeat("x", 257) + "\n\nBody\n", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sep := separator
+			if tc.code == "" {
+				sep = strings.Replace(separator, "sender", "send\xffer", 1)
+			}
+			raw := []byte(separator + "Subject: First\n\nOne\n" + sep + tc.message + separator + "Subject: Third\n\nThree\n")
+			ctx := t.Context()
+			f := mailboxFixture(t)
+			job := claimMailboxArchive(t, f, raw, tc.resume)
+			require.NoError(t, f.RunJob(ctx, job))
+			job, err := f.Store.MailboxJob(ctx, job.Owner, job.ID)
+			require.NoError(t, err)
+			require.Equal(t, "complete", job.State)
+			require.Equal(t, int64(3), job.Imported)
+			occurrences, err := f.Store.MailboxOccurrences(ctx, job.Owner, job.ID, 0, 10)
+			require.NoError(t, err)
+			require.Len(t, occurrences, 3)
+			middle := occurrences[1]
+			require.NotNil(t, middle.Target)
+			require.Equal(t, hashBytes([]byte(tc.message)), middle.Target.SHA256)
+			view, err := f.Store.EmailMetadata(ctx, middle.Target.VersionID)
+			require.NoError(t, err)
+			inv := view.Evidence.Inventory
+			switch tc.code {
+			case "":
+				require.Contains(t, middle.Location.Separator, "send?er")
+				require.Equal(t, hashBytes([]byte(sep+tc.message)), middle.Location.RawSHA256)
+				require.Contains(t, middle.Reason, "unreadable bytes")
+				require.Contains(t, middle.Reason, "source labels not kept: 1")
+			case document.EmailDiagnosticBoundaryUnclosed:
+				require.NotNil(t, inv.Termination)
+				require.Equal(t, tc.code, inv.Termination.Code)
+			default:
+				var codes []document.EmailDiagnosticCode
+				for _, diagnostics := range [][]document.EmailDiagnosticV1{inv.Messages[0].Date.Diagnostics, inv.Parts[0].Diagnostics, inv.Parts[0].Media.Diagnostics} {
+					for _, d := range diagnostics {
+						codes = append(codes, d.Code)
+					}
+				}
+				require.Contains(t, codes, tc.code)
+			}
+			require.NoError(t, f.Store.ValidateMetadata(ctx))
 		})
 	}
 }

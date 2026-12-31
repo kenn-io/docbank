@@ -61,8 +61,9 @@ Before publishing any message from a Google Takeout ZIP, the background job
 verifies the entire archive. It refuses unsafe paths, symlinks, bad CRCs, and
 excessive expanded data, never extracts files to a caller-selected directory,
 and skips empty mailbox entries and the `__MACOSX` and `._` files that macOS
-adds to a ZIP. An earlier version stopped at those files; run
-`docbank email mailbox continue <id>` to finish such an import. When you resume
+adds to a ZIP. If an earlier version stopped at one of those files or a
+malformed message, run
+`docbank email mailbox continue <id>` to finish the import. When you resume
 a job, Docbank reuses the verified entry hashes and continues after the last
 committed message, though compressed entries still require decompression through
 that position.

@@ -302,7 +302,6 @@ func validateEmailInventory(inventory *EmailInventoryV1, limits EmailLimitsV1, r
 		}
 	}
 	messages := make(map[string]bool, len(inventory.Messages))
-	diagnosticsComplete := inventory.Termination == nil || inventory.Termination.Code != EmailDiagnosticLimit
 	expectedMessagePaths := make([]string, 0)
 	for _, part := range inventory.Parts {
 		if part.ParentPath == nil {
@@ -317,6 +316,17 @@ func validateEmailInventory(inventory *EmailInventoryV1, limits EmailLimitsV1, r
 	if len(inventory.Messages) != len(expectedMessagePaths) {
 		return errors.New("email messages do not match message roots")
 	}
+	for _, message := range inventory.Messages {
+		diagnostics += len(message.Diagnostics) + len(message.Date.Diagnostics)
+		for _, alternative := range message.Alternatives {
+			diagnostics += len(alternative.Diagnostics)
+		}
+	}
+	if diagnostics > limits.Diagnostics {
+		return errors.New("email diagnostics exceed their limit")
+	}
+	// The decoder keeps the first termination even if it later runs out of diagnostics.
+	diagnosticsComplete := inventory.Termination == nil || (inventory.Termination.Code != EmailDiagnosticLimit && diagnostics < limits.Diagnostics)
 	for index, message := range inventory.Messages {
 		if message.Path != expectedMessagePaths[index] {
 			return fmt.Errorf("email message %d is out of structural order", index)
@@ -329,18 +339,11 @@ func validateEmailInventory(inventory *EmailInventoryV1, limits EmailLimitsV1, r
 			return fmt.Errorf("email message %d: %w", index, err)
 		}
 		headerDisplayBytes += emailMessageDisplayBytes(message)
-		diagnostics += len(message.Diagnostics) + len(message.Date.Diagnostics)
-		for _, alternative := range message.Alternatives {
-			diagnostics += len(alternative.Diagnostics)
-		}
 	}
 	for _, part := range inventory.Parts {
 		if !messages[part.MessagePath] {
 			return fmt.Errorf("email part %q has unknown message owner", part.Path)
 		}
-	}
-	if diagnostics > limits.Diagnostics {
-		return errors.New("email diagnostics exceed their limit")
 	}
 	if headerDisplayBytes > limits.HeaderDisplayBytes {
 		return errors.New("email aggregate header display limit exceeded")

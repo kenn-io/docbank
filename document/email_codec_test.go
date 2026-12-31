@@ -290,3 +290,18 @@ func TestEmailInventorySizeUsesExactCanonicalBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestUnclosedRelatedEmailRequiresMissingIDDiagnostic(t *testing.T) {
+	email := validDecodedEmail()
+	inv := email.Inventory
+	inv.State = EmailInventoryPartial
+	inv.Termination = &EmailTerminationV1{Code: EmailDiagnosticBoundaryUnclosed, Operation: EmailOperationStructure, Path: inv.RootPath}
+	image := inv.Parts[0]
+	image.Path, image.ParentPath, image.Depth = "1.1", inv.RootPath, 2
+	image.Media.Declared = new("image/png")
+	inv.Parts[0].Media.Declared = new("multipart/related")
+	inv.Parts = append(inv.Parts, image)
+	inv.Messages[0].RelatedGroups = []EmailRelatedGroupV1{{RootPath: "1", Resources: []EmailResourceV1{{State: EmailResourceMissing, Candidates: []string{}}}}}
+	_, _, err := MarshalEmailV1(email)
+	require.ErrorContains(t, err, "related missing-ID diagnostics are invalid")
+}

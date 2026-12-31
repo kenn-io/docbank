@@ -91,7 +91,7 @@ func (s *Service) transferSource(ctx context.Context, owner string, run photosto
 		location.Labels = labels
 		if commit != nil {
 			commit.occurrence.Location = *location
-			commit.occurrence.Reason = occurrenceReason(inventory.Termination, note)
+			commit.occurrence.Reason = occurrenceReason(inventory.Termination, commit.occurrence.Reason, note)
 		}
 	}
 	canonical, _, err := document.MarshalEmailV1(decoded.Evidence)
@@ -186,15 +186,18 @@ func (s *Service) recordBlob(ctx context.Context, wr blob.WriteReceipt, hash str
 	return nil
 }
 
-func occurrenceReason(termination *document.EmailTerminationV1, labelNote string) string {
-	if termination == nil || termination.Code != document.EmailDiagnosticDepthLimit {
-		return labelNote
+func occurrenceReason(termination *document.EmailTerminationV1, separatorNote, labelNote string) string {
+	var notes []string
+	if termination != nil && termination.Code == document.EmailDiagnosticDepthLimit {
+		notes = append(notes, "message nested too deep to open fully, so parts from that point on, including ordinary attachments, may not be saved separately (the original message is kept whole)")
 	}
-	const warning = "message nested too deep to open fully, so parts from that point on, including ordinary attachments, may not be saved separately (the original message is kept whole)"
+	if separatorNote != "" {
+		notes = append(notes, separatorNote)
+	}
 	if labelNote != "" {
-		return warning + "; " + labelNote
+		notes = append(notes, labelNote)
 	}
-	return warning
+	return strings.Join(notes, "; ")
 }
 
 // messageLabels returns the Gmail labels to keep, and a note for the receipt
