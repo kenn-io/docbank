@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/go-pdf/fpdf"
 	"github.com/google/uuid"
@@ -419,9 +420,12 @@ func TestCheckBatesSourcesGivesUpOnStalledStorage(t *testing.T) {
 		blobs := mustBlobs(t, stalledBatesCatalog{PackCatalog: store.NewPackCatalog(catalog)}, filepath.Join(vault, "blobs"))
 		defer func() { require.NoError(t, blobs.Close()) }()
 
-		_, err := inspectBatesSources(t.Context(), blobs, catalog, []productionstore.BatesPageInput{{UnstampedSHA256: strings.Repeat("0", 64), SourcePage: 1}})
+		ctx, cancel := context.WithTimeout(t.Context(), batesWorkerTimeout+time.Second)
+		defer cancel()
+		_, err := inspectBatesSources(ctx, blobs, catalog, []productionstore.BatesPageInput{{UnstampedSHA256: strings.Repeat("0", 64), SourcePage: 1}})
 
 		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.NoError(t, ctx.Err())
 	})
 }
 
