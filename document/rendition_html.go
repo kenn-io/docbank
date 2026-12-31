@@ -219,7 +219,8 @@ func hiddenWebTag(tag string, attrs []html.Attribute) bool {
 		// Chromium saves rendered shadow roots as otherwise inert templates.
 		for _, attr := range attrs {
 			if attr.Key == "shadowmode" {
-				return false
+				mode := strings.ToLower(attr.Val)
+				return mode != "open" && mode != "closed"
 			}
 		}
 		return true

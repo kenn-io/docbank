@@ -46,7 +46,8 @@ func TestProcessingServiceMHTML(t *testing.T) {
 			})
 			data := []byte("Subject: Exported From Confluence\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related;\r\n boundary=\"----=_Part_123\"\r\n\r\n" +
 				"------=_Part_123\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Location: file:///export.html\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" +
-				"<html><body>banner<svg><title/><style/><script/></svg><p>Orch=\r\nard caf=C3=A9</p><script>secretcode</script></body></html>\r\n------=_Part_123--\r\n")
+				"<html><body>banner<svg><title/><style/><script/></svg><p>Orch=\r\nard caf=C3=A9</p><script>secretcode</script>" +
+				"<template shadowmode=3Dinvalid>phantomword</template><template shadowmode=3D''>emptyword</template></body></html>\r\n------=_Part_123--\r\n")
 			node := storeFile(t, fixture.catalog, fixture.blobs, tc.name, data, tc.mediaType)
 			selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "web"}
 			plan := mustPlan(t, service, selector)
@@ -67,8 +68,10 @@ func TestProcessingServiceMHTML(t *testing.T) {
 			report := mustSearch(t, service, query)
 			require.Len(t, report.Results, 1)
 			require.Equal(t, node.CurrentVersionID, report.Results[0].Document.ContentVersionID)
-			query.Query = "secretcode"
-			require.Empty(t, mustSearch(t, service, query).Results)
+			for _, hidden := range []string{"secretcode", "phantomword", "emptyword"} {
+				query.Query = hidden
+				require.Empty(t, mustSearch(t, service, query).Results, hidden)
+			}
 		})
 	}
 }

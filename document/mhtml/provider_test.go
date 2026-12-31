@@ -131,8 +131,8 @@ func TestMHTMLPageText(t *testing.T) {
 		{"implied paragraph end", "text/html", `<p hidden>omit<p>orchard`},
 		{"implied list item end", "text/html", `<ul><li hidden>omit<li>orchard</ul>`},
 		{"implied table row end", "text/html", `<table><tr hidden><td>omit<tr><td>orchard</table>`},
-		{"saved shadow root", "text/html", `<div><template shadowmode="open"><p>orchard</p><script>omit</script></template><template>omit</template></div>`},
-		{"saved XHTML shadow root", "application/xhtml+xml", `<html><body><div><template shadowmode="closed">orchard</template><template>omit</template></div></body></html>`},
+		{"saved shadow root", "text/html", `<div><template shadowmode="Open"><p>orchard</p><script>omit</script></template><template>omit</template></div>`},
+		{"saved XHTML shadow root", "application/xhtml+xml", `<html><body><div><template shadowmode="CLOSED">orchard</template><template shadowmode="invalid">omit</template><template shadowmode="">omit</template><template>omit</template></div></body></html>`},
 		{"empty SVG", "text/html", `<svg/><p>orchard</p>`},
 		{"CDATA", "application/xhtml+xml", `<html><body><form><p><![CDATA[orchard]]></p><script><![CDATA[omit]]></script><p hidden="hidden">omit</p></form></body></html>`},
 	} {
