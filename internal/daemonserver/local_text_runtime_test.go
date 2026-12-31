@@ -20,12 +20,54 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/localmodels"
 	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/embedlocal"
 )
+
+func TestLocalTextSearchesSavedWebPages(t *testing.T) {
+	modelruntimetest.IsolateUserHome(t)
+	layout := home.Layout{Root: t.TempDir()}
+	require.NoError(t, layout.Ensure())
+	catalog, err := store.Open(t.Context(), layout.DBPath())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
+	blobs, err := blob.New(store.NewPackCatalog(catalog), layout.BlobsDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
+	cfg, err := config.Default().WithLocalText("")
+	require.NoError(t, err)
+	service, err := processing.NewService(t.Context(), processing.ServiceConfig{
+		Catalog: catalog, Blobs: blobs, Gate: api.NewOperationGate(), SpoolDirectory: layout.BlobTmpDir(),
+		Profiles: modelruntimetest.RuntimeProfiles(t, cfg), MeaningOff: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(service.Stop)
+	for _, tc := range []struct{ name, header, word string }{
+		{"chrome.mhtml", "From: <Saved by Blink>", "apricot"},
+		{"word.mht", "Subject: Saved page", "orchard"},
+	} {
+		body := tc.header + "\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=web\r\n\r\n" +
+			"--web\r\nContent-Type: text/html\r\n\r\n<p>" + tc.word + "</p>\r\n--web--\r\n"
+		node := storeFile(t, catalog, blobs, catalog.RootID(), tc.name, body, ingest.DetectMIME(tc.name, []byte(body)))
+		selector := processing.Selector{Profile: config.LocalTextProfile, NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
+		plan, err := service.Plan(t.Context(), selector)
+		require.NoError(t, err)
+		require.Empty(t, plan.RenditionIneligibleReason, tc.name)
+		_, err = service.Start(t.Context(), processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+		require.NoError(t, err)
+		report, err := service.Search(t.Context(), processing.SearchRequest{
+			Profile: config.LocalTextProfile, Query: tc.word, Mode: "lexical", Limit: 10,
+			Fence: processing.SourceFence{VaultUID: catalog.VaultID(), ContentVersionIDs: []string{node.CurrentVersionID}},
+		})
+		require.NoError(t, err)
+		require.Len(t, report.Results, 1)
+		require.Equal(t, node.CurrentVersionID, report.Results[0].Document.ContentVersionID)
+	}
+}
 
 func TestLocalTextStaleSelectionLeavesDaemonAvailable(t *testing.T) {
 	for _, tc := range []struct{ name, data string }{

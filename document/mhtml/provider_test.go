@@ -52,7 +52,7 @@ func TestMHTMLRootPage(t *testing.T) {
 	const want = "# Archive\ncafé notes"
 	require.Equal(t, want, result.Evidence.Units[0].Text)
 	require.Equal(t, document.RenditionUsage{Requests: 1, InputBytes: int64(len(data)), OutputBytes: int64(len(want)), Units: 1}, result.Receipt.Usage)
-	require.Equal(t, []string{"external_references_ignored"}, result.Receipt.Warnings)
+	require.Empty(t, result.Receipt.Warnings)
 	_, ok := canonical.LookupFormatQualification(canonical.FormatQualificationQuery{
 		CatalogID: "mhtml", Capability: canonical.FormatCapabilityText, Evidence: "TestMHTMLRootPage",
 		DescriptorFingerprint: p.Descriptor().Fingerprint, InputKind: canonical.FormatInputOriginalFile,
@@ -113,6 +113,31 @@ func TestMHTMLAuthorizationAndOutputBounds(t *testing.T) {
 			if tc.name == "input limit" {
 				require.Zero(t, source.Reads)
 			}
+		})
+	}
+}
+
+func TestMHTMLPageText(t *testing.T) {
+	t.Parallel()
+	provider, err := mhtml.New(mhtml.Profile{MaxDocumentBytes: 1 << 20})
+	require.NoError(t, err)
+	for _, tc := range []struct{ name, mediaType, body string }{
+		{"form", "text/html", `<p>banner</p><form><p>orchard</p><input value="omit"><button>omit</button><textarea>omit</textarea><select><optgroup><option>omit</option></optgroup></select><datalist><option>omit</option></datalist></form>`},
+		{"implied head end", "text/html", `<html><head><title>omit</title><body><p>orchard</p></body>`},
+		{"implied paragraph end", "text/html", `<p hidden>omit<p>orchard`},
+		{"implied list item end", "text/html", `<ul><li hidden>omit<li>orchard</ul>`},
+		{"implied table row end", "text/html", `<table><tr hidden><td>omit<tr><td>orchard</table>`},
+		{"empty SVG", "text/html", `<svg/><p>orchard</p>`},
+		{"CDATA", "application/xhtml+xml", `<html><body><form><p><![CDATA[orchard]]></p><script><![CDATA[omit]]></script><p hidden="hidden">omit</p></form></body></html>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte("Content-Type: multipart/related; boundary=page\r\n\r\n--page\r\nContent-Type: " + tc.mediaType + "\r\n\r\n" + tc.body + "\r\n--page--\r\n")
+			upload := pageUpload(data)
+			result, err := document.RenderRendition(t.Context(), provider, upload, mediatest.Authorization(provider.Descriptor(), upload.Metadata()))
+			require.NoError(t, err)
+			require.Len(t, result.Evidence.Units, 1)
+			require.Contains(t, result.Evidence.Units[0].Text, "orchard")
+			require.NotContains(t, result.Evidence.Units[0].Text, "omit")
 		})
 	}
 }

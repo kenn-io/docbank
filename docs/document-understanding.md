@@ -161,18 +161,23 @@ Use `mhtml.New(mhtml.Profile{MaxDocumentBytes: 16 << 20})` from
 `multipart/related` web archive. Binary Word documents and email use separate
 formats. The daemon uses the [MHTML adapter](usage/configuration.md#local-mhtml-rendition).
 
+The built-in `local-text` profile can still search the raw UTF-8 text of
+saved pages imported as plain text. Choose the MHTML profile to decode the
+page, including files previously stored as text, mail or Word documents.
+Processing leaves the original file and stored media type unchanged.
+
 The provider returns one section from the HTML or XHTML part named by
 `start`, or the first HTML or XHTML part when `start` is absent. It reads
-static body text, skips scripts, styles, templates and frames, and never
-runs code or loads resources. CSS layout and visibility rules do not apply.
-The receipt warns with `external_references_ignored` when a resource cannot
-be resolved within the archive or a stylesheet cannot be checked.
+static body text, including text inside forms. It skips controls, scripts,
+styles, templates, frames and elements marked `hidden`. It never runs code
+or loads resources. CSS layout and visibility rules do not apply.
 
 The byte limit applies separately to the input and the sum of decoded parts.
 Choose 1 byte through 100 MiB. An archive can contain up to 1,000 parts across
-eight levels, with at most 16 MiB per decoded body. Inspection counts lines
-and characters across all decoded HTML and XHTML parts. Invalid HTML character
-encodings, missing roots and exceeded limits fail the extraction.
+eight levels, with at most 16 MiB per decoded body. Text limits count the
+lines and characters in the extracted root page. Damaged resources still
+count toward byte and part limits. A missing or undecodable root, a broken
+MIME structure or an exceeded limit prevents extraction.
 
 ## Extract EPUB locally
 

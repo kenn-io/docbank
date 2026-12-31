@@ -1,6 +1,31 @@
 const pdfMarker = "%PDF-";
 const mediaTypePattern = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/;
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+const webArchiveExtensions = new Set([".mhtml", ".mht", ".doc"]);
+
+// This is an upload hint. The daemon verifies the complete MIME tree before
+// extracting a page. Addressed messages stay on the mail path.
+function looksLikeWebArchive(head: Uint8Array): boolean {
+  const prefix = new TextDecoder("latin1").decode(head);
+  const end = prefix.search(/\r?\n\r?\n/);
+  if (end < 0) return false;
+  const headers = prefix.slice(0, end).replace(/\r?\n[ \t]+/g, " ");
+  if (/^(?:to|cc|bcc|return-path|received|delivered-to|sender):|^from:.*@/im.test(headers)) {
+    return false;
+  }
+  const type = /^content-type:[ \t]*multipart\/related[ \t]*;(.*)$/im.exec(headers)?.[1];
+  if (!type) return false;
+  const match = /(?:^|;)[ \t]*boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(type);
+  const boundary = match?.[1] ?? match?.[2];
+  return (
+    !!boundary &&
+    boundary.length <= 70 &&
+    prefix
+      .slice(end)
+      .split("\n")
+      .some((line) => line.trimEnd() === "--" + boundary)
+  );
+}
 
 const textExtensions: Readonly<Record<string, string>> = {
   ".css": "text/css",
@@ -314,6 +339,11 @@ export function detectMediaType(
   const binary = sniffBinaryMediaType(head, ext);
   if (binary) return binary;
 
+  if (webArchiveExtensions.has(ext) && looksLikeWebArchive(head)) {
+    // Match file imports so local-text can still search text archives.
+    return ext === ".doc" || head.includes(0) ? "multipart/related" : "text/plain";
+  }
+
   const refined = textExtensions[ext];
   if (refined) {
     const utf16 = (head[0] === 0xff && head[1] === 0xfe) || (head[0] === 0xfe && head[1] === 0xff);
@@ -336,7 +366,11 @@ export function detectMediaType(
 
 export async function detectUploadMediaType(file: File, signal?: AbortSignal): Promise<string> {
   if (signal?.aborted) throw abortError();
-  const length = Math.min(file.size, fileExtension(file.name) === ".pdf" ? 1024 : 512);
+  const ext = fileExtension(file.name);
+  const length = Math.min(
+    file.size,
+    webArchiveExtensions.has(ext) ? 64 * 1024 : ext === ".pdf" ? 1024 : 512,
+  );
   const head =
     length > 0 ? new Uint8Array(await file.slice(0, length).arrayBuffer()) : new Uint8Array(0);
   if (signal?.aborted) throw abortError();

@@ -19,7 +19,7 @@ const (
 	AdapterContract = "docbank-mhtml-rendition/v1"
 	provider        = providerutil.Provider("mhtml")
 	// Bump for changes to admission, decoding, budgets or text normalization.
-	policyVersion = "mhtml/v1:root-html;1000-parts;depth-8;16MiB-part;expanded=input-limit;static-body;section;LF-NFC"
+	policyVersion = "mhtml/v1:root-html5-or-xhtml;1000-parts;depth-8;16MiB-part;expanded=input-limit;static-body;section;LF-NFC"
 )
 
 // Profile limits the original upload and the sum of all decoded parts.
@@ -96,15 +96,10 @@ func (p *Provider) Render(ctx context.Context, upload document.AuthorizedUpload,
 			Kind: document.EvidenceLocatorSection, IndexOrigin: document.EvidenceIndexOriginNone,
 		}}},
 	}
-	var warnings []string
-	if archive.External {
-		warnings = []string{"external_references_ignored"}
-	}
 	receipt, err := providerutil.NewReceipt(provider, providerutil.Receipt{
 		Descriptor: p.descriptor, Authorization: authorization, SourceSHA256: metadata.SHA256,
 		OperationID: "mhtml-" + authorization.RenditionRequestFingerprint, StartedAt: started, CompletedAt: recordtime.Now().UTC(),
-		Usage:    document.RenditionUsage{Requests: 1, InputBytes: metadata.ByteLength, OutputBytes: int64(len(text)), Units: 1},
-		Warnings: warnings,
+		Usage: document.RenditionUsage{Requests: 1, InputBytes: metadata.ByteLength, OutputBytes: int64(len(text)), Units: 1},
 	})
 	if err != nil {
 		return document.RenditionResult{}, err

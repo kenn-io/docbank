@@ -2,6 +2,7 @@ package media_test
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -46,20 +47,20 @@ func TestInspectMHTML(t *testing.T) {
 
 func TestInspectMHTMLBounds(t *testing.T) {
 	t.Parallel()
-	// The two HTML bodies decode to "abc\nd" and "é". Count the UTF-8
-	// expansion, and charge both the unselected page and the binary resource.
+	// The root produces "café\n\nd". Its UTF-8 body takes 20 bytes. The other
+	// frame and binary resource contribute seven bytes but no searchable text.
 	data := []byte("Content-Type: multipart/related; boundary=a\r\n\r\n" +
 		"--a\r\nContent-Type: multipart/alternative; boundary=b\r\n\r\n" +
-		"--b\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n\r\nYWJjCmQ=\r\n" +
-		"--b\r\nContent-Type: text/html; charset=windows-1252\r\n\r\n\xe9\r\n--b--\r\n" +
+		"--b\r\nContent-Type: text/html; charset=windows-1252\r\n\r\n<p>caf\xe9</p><p>d</p>\r\n" +
+		"--b\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n\r\nYWJjCmQ=\r\n--b--\r\n" +
 		"--a\r\nContent-Type: image/png\r\nContent-Transfer-Encoding: binary\r\n\r\n\x00\xff\r\n--a--\r\n")
 	policy := inspectionPolicy(data, "page.mht", "multipart/related")
-	policy.MaxEntries, policy.MaxNestingDepth, policy.MaxEntryBytes, policy.MaxExpandedBytes = 4, 2, 5, 9
-	policy.MaxCharacters, policy.MaxTextLines = 6, 3
+	policy.MaxEntries, policy.MaxNestingDepth, policy.MaxEntryBytes, policy.MaxExpandedBytes = 4, 2, 20, 27
+	policy.MaxCharacters, policy.MaxTextLines = 7, 3
 	got := mustInspect(t, bytes.NewReader(data), policy)
 	require.True(t, got.Eligible, "%s", got.Reason)
 	require.Equal(t, media.CapabilityMeasurements{
-		Entries: 4, NestingDepth: 2, MaxEntryBytes: 5, ExpandedBytes: 9, CompressedBytes: int64(len(data)), Characters: 6, TextLines: 3,
+		Entries: 4, NestingDepth: 2, MaxEntryBytes: 20, ExpandedBytes: 27, CompressedBytes: int64(len(data)), Characters: 7, TextLines: 3,
 	}, got.Measurements)
 	for _, tc := range []struct {
 		change func(*media.InspectionPolicy)
@@ -78,4 +79,17 @@ func TestInspectMHTMLBounds(t *testing.T) {
 		require.False(t, result.Eligible)
 		require.Equal(t, tc.why, result.Reason)
 	}
+}
+
+func TestInspectMHTMLLimitsVisibleText(t *testing.T) {
+	t.Parallel()
+	body := "<script>" + strings.Repeat("noop();\n", 20_000) + "</script><p>visible text</p>"
+	data := []byte("Content-Type: multipart/related; boundary=a\r\n\r\n--a\r\nContent-Type: text/html\r\n\r\n" + body + "\r\n--a--\r\n")
+	policy := inspectionPolicy(data, "page.mhtml", "multipart/related")
+	policy.MaxCharacters, policy.MaxTextLines = 12, 1
+	got := mustInspect(t, bytes.NewReader(data), policy)
+	require.True(t, got.Eligible, "%s", got.Reason)
+	require.Equal(t, int64(12), got.Measurements.Characters)
+	require.Equal(t, int64(1), got.Measurements.TextLines)
+	require.Equal(t, int64(len(body)), got.Measurements.ExpandedBytes)
 }

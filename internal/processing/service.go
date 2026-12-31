@@ -2922,15 +2922,6 @@ func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *
 	if err != nil {
 		return providerExecution{}, err
 	}
-	// The worker reconstructs its policy from the upload type and filename.
-	// Seal that same policy when an archive was stored as a Word document.
-	if capability.Eligible && capability.Format == "mhtml" && capability.MediaType != capability.Policy.DeclaredMediaType {
-		version.MimeType = capability.MediaType
-		capability, err = inspectRenditionSource(ctx, blobs, node, version, profile, false)
-		if err != nil {
-			return providerExecution{}, err
-		}
-	}
 	// A background worker has no request context. Only the approved policy
 	// for this exact execution can reproduce the checksum sealed at admission.
 	if queued != nil && capability.Reason == media.CapabilityReasonOfficeExternalReference {
@@ -2960,7 +2951,7 @@ func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *
 		}
 		return providerExecution{}, fmt.Errorf("%w: %s", ErrSourceIneligible, capability.Reason)
 	}
-	filename := syntheticFilename(node.Name, version.MimeType, profile.portable.Rendition.DiscloseFilename)
+	filename := capability.Policy.Filename
 	metadata := document.AuthorizedUploadMetadata{Filename: filename,
 		MediaFamily: capability.MediaFamily, MediaType: capability.MediaType,
 		ByteLength: version.Size, SHA256: version.BlobHash,
@@ -3150,6 +3141,19 @@ func officeCharacterFailure(capability media.CapabilityRecord, profile configure
 func renditionInspectionPolicy(
 	node corestore.Node, version corestore.ContentVersion, profile configuredProfile,
 ) media.InspectionPolicy {
+	// Select the archive inspector before withholding the source name. It must
+	// prove the MIME tree from bytes, and seal the type and name the worker
+	// will use. Plaintext profiles keep inspecting the original stored type.
+	switch strings.ToLower(filepath.Ext(node.Name)) {
+	case ".mhtml", ".mht", ".doc":
+		base, _, err := mime.ParseMediaType(version.MimeType)
+		if err == nil && (base == "text/plain" || base == "message/rfc822" || base == "application/msword") &&
+			profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
+				MediaFamily: "web", MediaType: "multipart/related", InputKind: document.RenditionInputOriginalFile,
+			}) {
+			version.MimeType = "multipart/related"
+		}
+	}
 	filename := syntheticFilename(node.Name, version.MimeType, profile.portable.Rendition.DiscloseFilename)
 	return inspectionPolicy(filename, version, profile)
 }

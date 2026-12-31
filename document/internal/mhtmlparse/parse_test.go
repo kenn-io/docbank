@@ -28,8 +28,6 @@ func TestRootSelectionAndCharset(t *testing.T) {
 		require.Equal(t, tc.want, string(got.HTML))
 		require.Equal(t, int64(4), got.Parts)
 		require.Equal(t, int64(2), got.Depth)
-		require.Equal(t, int64(23), got.Characters)
-		require.Equal(t, int64(2), got.Lines)
 	}
 	_, err := Parse(t.Context(), archive(`; start="<missing>"`, parts), limits)
 	require.ErrorIs(t, err, ErrMalformed)
@@ -39,17 +37,16 @@ func TestMHTMLRejectsInvalidParts(t *testing.T) {
 	t.Parallel()
 	const html = "Content-Type: text/html\r\n\r\npage"
 	for name, data := range map[string][]byte{
-		"no HTML":                archive("", "Content-Type: text/plain\r\n\r\nplain"),
-		"missing close":          []byte(envelopeHeader + "\r\n\r\n--outer\r\n" + html),
-		"malformed header":       archive("", "not a header\r\n\r\npage"),
-		"unknown charset":        archive("", "Content-Type: text/html; charset=bogus\r\n\r\npage"),
-		"bad UTF-8 outside root": archive("", html+"\r\n--outer\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\xff"),
-		"truncated shift jis":    archive("", "Content-Type: text/html; charset=shift_jis\r\n\r\n\x82"),
-		"bad base64":             archive("", "Content-Transfer-Encoding: base64\r\n"+html+"!"),
-		"bad transfer":           archive("", "Content-Transfer-Encoding: rot13\r\n"+html),
-		"duplicate ID":           archive("", "Content-ID: <p>\r\n"+html+"\r\n--outer\r\nContent-ID: <p>\r\n"+html),
-		"addressed mail":         append([]byte("To: reader@example.test\r\n"), archive("", html)...),
-		"mail sender":            append([]byte("From: sender@example.test\r\n"), archive("", html)...),
+		"no HTML":             archive("", "Content-Type: text/plain\r\n\r\nplain"),
+		"missing close":       []byte(envelopeHeader + "\r\n\r\n--outer\r\n" + html),
+		"malformed header":    archive("", "not a header\r\n\r\npage"),
+		"invalid root UTF-8":  archive("", "Content-Type: text/html; charset=utf-8\r\n\r\n\xff"),
+		"unknown charset":     archive("", "Content-Type: text/html; charset=bogus\r\n\r\npage"),
+		"truncated shift jis": archive("", "Content-Type: text/html; charset=shift_jis\r\n\r\n\x82"),
+		"bad base64":          archive("", "Content-Transfer-Encoding: base64\r\n"+html+"!"),
+		"bad transfer":        archive("", "Content-Transfer-Encoding: rot13\r\n"+html),
+		"addressed mail":      append([]byte("To: reader@example.test\r\n"), archive("", html)...),
+		"mail sender":         append([]byte("From: sender@example.test\r\n"), archive("", html)...),
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Parse(t.Context(), data, Limits{MaxParts: 5, MaxDepth: 2, MaxPartBytes: 100, MaxExpandedBytes: 200})
@@ -58,30 +55,40 @@ func TestMHTMLRejectsInvalidParts(t *testing.T) {
 	}
 }
 
-func TestMHTMLResourceInventory(t *testing.T) {
+func TestMHTMLIgnoresDamagedResourcesWithinBounds(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name, body, css string
-		external        bool
-	}{
-		{"local", `<img src="CID:logo%40test"><img src="img/x.png"><a href="#part">text</a><style>b{background:url(img/x.png)}</style>`, `b{background:url(../img/x.png)}`, false},
-		{"missing ID", `<img src="cid:missing">`, "", true},
-		{"unresolved", `<img src="missing.png">`, "", true},
-		{"absolute", `<iframe src="https://example.invalid/remote"></iframe>`, "", true},
-		{"inline CSS", `<p style="background:url(//example.invalid/a)">`, "", true},
-		{"import", "", `@import "remote.css";`, true},
-		{"escaped CSS", "", `a{background:u\72l(https://example.invalid/x)}`, true},
-		{"broken CSS", "", `a{background:url('missing)`, true},
+	const root = "Content-Type: text/html\r\nContent-ID: <page>\r\n\r\nroot"
+	for name, asset := range map[string]string{
+		"missing type":     "Content-ID: <image>\r\n\r\nasset",
+		"malformed type":   "Content-Type: image/png; broken\r\n\r\nasset",
+		"truncated base64": "Content-Type: image/png\r\nContent-Transfer-Encoding: base64\r\n\r\nYWJjZ",
+		"duplicate ID":     "Content-Type: text/html\r\nContent-ID: <page>\r\n\r\nother",
+		"invalid frame":    "Content-Type: text/html; charset=utf-8\r\n\r\npage\xff",
+		"unknown transfer": "Content-Type: image/png\r\nContent-Transfer-Encoding: invalid\r\n\r\nasset",
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			parts := "Content-Type: text/html\r\nContent-Location: https://example.test/site/index.html\r\n\r\n<body>" + tc.body + "</body>\r\n" +
-				"--outer\r\nContent-Type: image/png\r\nContent-ID: <logo@test>\r\nContent-Location: img/x.png\r\nContent-Transfer-Encoding: binary\r\n\r\n\x00\xff\r\n" +
-				"--outer\r\nContent-Type: text/css\r\nContent-Location: styles/site.css\r\n\r\n" + tc.css
-			got, err := Parse(t.Context(), archive("", parts), Limits{MaxParts: 3, MaxDepth: 1, MaxPartBytes: 512, MaxExpandedBytes: 1024})
+		t.Run(name, func(t *testing.T) {
+			data := archive(`; start="<page>"`, root+"\r\n--outer\r\n"+asset)
+			limits := Limits{MaxParts: 2, MaxDepth: 1, MaxPartBytes: 5, MaxExpandedBytes: 9}
+			got, err := Parse(t.Context(), data, limits)
 			require.NoError(t, err)
-			require.Equal(t, tc.external, got.External)
+			require.Equal(t, "root", string(got.HTML))
+			require.Equal(t, int64(9), got.ExpandedBytes)
+			limits.MaxExpandedBytes--
+			_, err = Parse(t.Context(), data, limits)
+			require.ErrorIs(t, err, ErrExpandedBytes)
+			limits.MaxPartBytes--
+			_, err = Parse(t.Context(), data, limits)
+			require.ErrorIs(t, err, ErrPartBytes)
 		})
 	}
+}
+
+func TestMHTMLIgnoresFrameBeforeSelectedRoot(t *testing.T) {
+	t.Parallel()
+	data := archive(`; start="<page>"`, "Content-Type: text/html; charset=utf-8\r\n\r\n\xff\r\n--outer\r\nContent-Type: text/html\r\nContent-ID: <page>\r\n\r\nroot")
+	got, err := Parse(t.Context(), data, Limits{MaxParts: 2, MaxDepth: 1, MaxPartBytes: 4, MaxExpandedBytes: 5})
+	require.NoError(t, err)
+	require.Equal(t, "root", string(got.HTML))
 }
 
 func TestLooksLikeRequiresArchiveEnvelope(t *testing.T) {

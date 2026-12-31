@@ -21,6 +21,11 @@ func TestProcessingServiceMHTML(t *testing.T) {
 		{"saved.mht", "multipart/related; type=\"text/html\"", true},
 		{"export.doc", "application/msword", true},
 		{"withheld.doc", "application/msword", false},
+		{"existing.mht", "text/plain; charset=utf-8", false},
+		{"existing.mhtml", "message/rfc822", true},
+		{"mail-type.mht", "message/rfc822", false},
+		{"existing.doc", "text/plain", true},
+		{"legacy.doc", "message/rfc822", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newPublicationFixture(t)
