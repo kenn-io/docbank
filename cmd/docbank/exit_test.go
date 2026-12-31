@@ -5,6 +5,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +23,7 @@ import (
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/kataevidence"
 	"go.kenn.io/docbank/internal/querystore"
 )
 
@@ -42,6 +45,32 @@ func TestQueryProblemExitCode(t *testing.T) {
 	missing := queryError(`{"syntax":"advanced","text":"path:/missing"}`, "unknown_query_reference")
 	assert.Equal(t, exitNotFound, commandExitCode(missing, true))
 	assert.Equal(t, "hint: check names with docbank tag list and paths in the document tree", commandErrorHint(searchCmd, missing, exitNotFound, true))
+}
+
+func TestKataProblemExitCodeAndHint(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		status     int
+		exit       int
+		hint       bool
+	}{
+		{"wrong_range", "invalid_kata_evidence", 422, exitUsage, true},
+		{"unreachable", "kata_request_failed", 502, exitGeneral, false},
+		{"timeout", "kata_timeout", 504, exitGeneral, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(tc.status)
+				_, _ = fmt.Fprintf(w, `{"status":%d,"code":%q,"detail":"synthetic"}`, tc.status, tc.code)
+			}))
+			defer server.Close()
+			_, err := daemonconn.New(server.URL, "key").KataContext(t.Context(), kataevidence.ContextRequest{Issue: "docbank#abcd"})
+			require.Error(t, err)
+			assert.Equal(t, tc.exit, commandExitCode(err, true))
+			assert.Equal(t, tc.hint, commandErrorHint(searchCmd, err, tc.exit, true) != "")
+		})
+	}
 }
 
 func TestCommandExitCode(t *testing.T) {

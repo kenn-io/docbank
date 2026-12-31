@@ -220,6 +220,11 @@ func (s Service) append(ctx context.Context, r CiteRequest) (Issue, error) {
 	if err != nil {
 		return Issue{}, err
 	}
+	// The caller's name can predate a move. A retry that has nothing left to
+	// write is refused too, like the first attempt on the moved issue.
+	if err := s.Kata.CheckProject(current.QualifiedRef); err != nil {
+		return Issue{}, err
+	}
 	existing, err := parseEnvelope(current.Metadata[MetadataKey])
 	if err != nil {
 		return Issue{}, err
