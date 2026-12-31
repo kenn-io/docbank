@@ -10,7 +10,7 @@
   }
   let { session, onreport }: Props = $props();
 
-  let notice = $state<{ text: string; url: string }>();
+  let notice = $state<{ text: string; url: string; address: string }>();
 
   async function claim() {
     try {
@@ -21,7 +21,9 @@
         signal: AbortSignal.timeout(3000),
       });
       if (response.status !== 200) return;
-      notice = (await response.json()) as { text: string; url: string };
+      const { text, url } = (await response.json()) as { text: string; url: string };
+      // The visible address leaves out the source tag.
+      notice = { text, url, address: url.replace(/\?[^#]*/, "") };
       onreport("beta_notice_shown");
     } catch {
       // The notice is optional.
@@ -61,7 +63,7 @@
         if (event.button === 1) onreport("beta_notice_clicked");
       }}
     >
-      {notice.url.replace(/\?[^#]*/, "")}
+      {notice.address}
     </a>
   </Notice>
 {/if}
