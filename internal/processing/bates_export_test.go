@@ -362,6 +362,20 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 	require.ErrorContains(t, err, "flatten annotations")
 }
 
+func TestCheckBatesSourcesWorkerTimeoutBeforeReading(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		_, blobs, plan := newBatesSourceFixture(t, "slow.pdf", batesEightPagePDF(t), 8, []int{1})
+		stalled := func(ctx context.Context, _ io.Reader, _ int64) (int, error) {
+			<-ctx.Done()
+			return 0, ctx.Err()
+		}
+
+		err := checkBatesSource(t.Context(), blobs, plan.Pages[0].UnstampedSHA256, stalled)
+		require.ErrorIs(t, err, productionstore.ErrBatesSourceUnstampable)
+	})
+}
+
 func TestCheckBatesSourcesVerifiesSourceWhenWorkerCannotStart(t *testing.T) {
 	catalog, blobs, plan := newBatesSourceFixture(t, "scan.pdf", batesEightPagePDF(t), 8, []int{1})
 	// Fail before the worker reads any input. Closing without verifying
@@ -493,7 +507,7 @@ func TestCheckBatesSourcesRejectsDamagedStorage(t *testing.T) {
 	require.NoError(t, err)
 	data[len(data)-2] = 'b'
 	require.NoError(t, os.WriteFile(layout.LoosePath(hash), data, 0o600))
-	err = checkBatesSource(t.Context(), blobs, written.Hash)
+	err = checkBatesSource(t.Context(), blobs, written.Hash, pdfstamp.InspectSupervised)
 	require.ErrorIs(t, err, packstore.ErrContentMismatch)
 	require.NotErrorIs(t, err, productionstore.ErrBatesSourceUnstampable)
 }

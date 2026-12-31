@@ -217,7 +217,7 @@ func inspectBatesSources(ctx context.Context, blobs *blob.Store, catalog *store.
 			break
 		}
 		if !slots.TryAcquire(weight) {
-			if info.Size > pdfstamp.MaxOutputBytes/4 && info.Size <= pdfstamp.MaxOutputBytes && !blobs.UsesObjects() {
+			if info.Size > pdfstamp.MaxOutputBytes/4 && info.Size <= pdfstamp.MaxOutputBytes {
 				readAhead(pages[i:])
 			}
 			if slots.Acquire(groupCtx, weight) != nil {
@@ -231,7 +231,7 @@ func inspectBatesSources(ctx context.Context, blobs *blob.Store, catalog *store.
 		checked[page.UnstampedSHA256] = true
 		group.Go(func() {
 			defer slots.Release(weight)
-			results[i] = checkBatesSource(ctx, blobs, page.UnstampedSHA256)
+			results[i] = checkBatesSource(ctx, blobs, page.UnstampedSHA256, pdfstamp.InspectSupervised)
 			if results[i] != nil {
 				stop()
 			}
@@ -273,25 +273,24 @@ func (r *BatesRefusalError) Error() string {
 	}
 }
 
-func checkBatesSource(ctx context.Context, blobs *blob.Store, sourceSHA256 string) error {
+func checkBatesSource(ctx context.Context, blobs *blob.Store, sourceSHA256 string, inspect func(context.Context, io.Reader, int64) (int, error)) error {
 	workerContext, cancel := context.WithTimeout(ctx, batesWorkerTimeout)
 	defer cancel()
 	source, size, err := openBatesSource(workerContext, blobs, sourceSHA256)
 	if err != nil {
 		return err
 	}
-	_, err = pdfstamp.InspectSupervised(workerContext, source, size)
-	// A damaged stream can look like a PDF refusal. Verify it first, even
-	// when the worker stopped reading early.
-	if ctx.Err() != nil {
+	_, err = inspect(workerContext, source, size)
+	// Verify even on refusal, unless the stream's deadline has already expired.
+	if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
 		_ = source.Close()
-		return ctx.Err()
-	}
-	if verifyErr := source.Verify(); verifyErr != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	} else if verifyErr := source.Verify(); verifyErr != nil {
 		_ = source.Close()
 		return fmt.Errorf("verifying Bates source %s: %w", sourceSHA256, verifyErr)
-	}
-	if closeErr := source.Close(); closeErr != nil {
+	} else if closeErr := source.Close(); closeErr != nil {
 		return fmt.Errorf("closing Bates source %s: %w", sourceSHA256, closeErr)
 	}
 	if err == nil {
