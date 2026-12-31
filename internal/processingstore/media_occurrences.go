@@ -41,8 +41,9 @@ func (s *Processing) RecordMediaOccurrence(
 	return canonical.Decode[MediaPublicationReceipt]([]byte(receiptRaw))
 }
 
-func (s *Processing) RecordMediaOccurrenceRevocation(
-	ctx context.Context, op MediaOperation, occurrenceID, expectedRevision string,
+// RevokeMediaOccurrence hides one occurrence, then runs revoked in the same transaction.
+func (s *Processing) RevokeMediaOccurrence(
+	ctx context.Context, op MediaOperation, occurrenceID, expectedRevision string, revoked func(*sql.Tx) error,
 ) (MediaPublicationReceipt, error) {
 	// The source binding is immutable. Resolve it for the operation receipt,
 	// then check the caller's revision inside the revocation transaction.
@@ -68,6 +69,9 @@ func (s *Processing) RecordMediaOccurrenceRevocation(
 			return "", ErrMediaOccurrenceConflict
 		}
 		if err := s.revokeMediaOccurrenceTx(ctx, tx, op.Principal, occurrenceID); err != nil {
+			return "", err
+		}
+		if err := revoked(tx); err != nil {
 			return "", err
 		}
 		receipt := MediaPublicationReceipt{VaultUID: s.Vault, SourceID: op.SourceID,
