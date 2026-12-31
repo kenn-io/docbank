@@ -43,7 +43,7 @@ func detectMimeWithExtension(
 		if media.LooksLikeMHTML(head) {
 			// Keep text archives searchable by the built-in plaintext profile.
 			// The web archive profile verifies and decodes the MIME tree itself.
-			if !strings.EqualFold(extension, ".doc") && bytes.IndexByte(head, 0) < 0 {
+			if bytes.IndexByte(head, 0) < 0 {
 				return "text/plain"
 			}
 			return "multipart/related"

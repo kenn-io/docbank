@@ -150,13 +150,13 @@ describe("detectUploadMediaType", () => {
       "\r\nMIME-Version: 1.0\r\n" +
       'Content-Type: multipart/related; type="text/html";\r\n boundary="----=_Part_1"\r\n\r\n' +
       "------=_Part_1\r\nContent-Type: text/html\r\n\r\n<p>page</p>\r\n------=_Part_1--\r\n";
-    for (const name of ["page.mhtml", "page.MHT"]) {
+    for (const name of ["page.mhtml", "page.MHT", "export.DOC"]) {
       await expect(
-        detectUploadMediaType(new File([archive], name, { type: "text/html" })),
+        detectUploadMediaType(new File([archive], name, { type: "application/msword" })),
       ).resolves.toBe("text/plain");
     }
     await expect(
-      detectUploadMediaType(new File([archive], "export.DOC", { type: "application/msword" })),
+      detectUploadMediaType(new File([archive + "\x00"], "export.DOC", { type: "application/msword" })),
     ).resolves.toBe("multipart/related");
     await expect(detectUploadMediaType(new File([archive, "\x00"], "image.mht"))).resolves.toBe(
       "multipart/related",

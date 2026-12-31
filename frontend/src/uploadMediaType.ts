@@ -341,7 +341,7 @@ export function detectMediaType(
 
   if (webArchiveExtensions.has(ext) && looksLikeWebArchive(head)) {
     // Match file imports so local-text can still search text archives.
-    return ext === ".doc" || head.includes(0) ? "multipart/related" : "text/plain";
+    return head.includes(0) ? "multipart/related" : "text/plain";
   }
 
   const refined = textExtensions[ext];

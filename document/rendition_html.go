@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 	"unicode/utf8"
 
 	"golang.org/x/net/html"
@@ -50,7 +49,15 @@ func RenditionMarkdownFromHTML(ctx context.Context, source []byte, xhtml bool, m
 
 // Bound the number of objects a compact page can ask the DOM parser to build.
 // A large script or style body is a single token, regardless of its text.
+// HTML5 reconstructs open active formatting elements on each new block, so
+// charge the current open formatting cost on every token that can trigger it.
 func checkHTMLTreeBudget(ctx context.Context, source []byte, limit int) error {
+	type openFormatting struct {
+		tag  string
+		cost int
+	}
+	var formatting []openFormatting
+	formattingCost := 0
 	z := html.NewTokenizer(bytes.NewReader(source))
 	for left := limit; left >= 0; left-- {
 		if err := ctx.Err(); err != nil {
@@ -62,22 +69,66 @@ func checkHTMLTreeBudget(ctx context.Context, source []byte, limit int) error {
 				return nil
 			}
 			return z.Err()
-		case html.StartTagToken, html.SelfClosingTagToken:
+		case html.StartTagToken:
+			rawTag, more := z.TagName()
+			tag := string(rawTag)
+			attrs := 0
+			for more && left > 0 {
+				_, _, more = z.TagAttr()
+				attrs++
+				left--
+			}
+			left -= formattingCost
+			if left < 0 {
+				return ErrRenditionXHTMLBudget
+			}
+			if isHTMLFormattingTag(tag) {
+				cost := 1 + attrs
+				formatting = append(formatting, openFormatting{tag: tag, cost: cost})
+				formattingCost += cost
+			}
+		case html.SelfClosingTagToken:
 			for _, more := z.TagName(); more && left > 0; left-- {
 				_, _, more = z.TagAttr()
 			}
-		case html.TextToken, html.EndTagToken, html.CommentToken, html.DoctypeToken:
+			left -= formattingCost
+			if left < 0 {
+				return ErrRenditionXHTMLBudget
+			}
+		case html.EndTagToken:
+			rawTag, _ := z.TagName()
+			tag := string(rawTag)
+			for i := len(formatting) - 1; i >= 0; i-- {
+				if formatting[i].tag == tag {
+					formattingCost -= formatting[i].cost
+					formatting = append(formatting[:i], formatting[i+1:]...)
+					break
+				}
+			}
+		case html.TextToken:
+			left -= formattingCost
+			if left < 0 {
+				return ErrRenditionXHTMLBudget
+			}
+		case html.CommentToken, html.DoctypeToken:
 		}
 	}
 	return ErrRenditionXHTMLBudget
 }
 
+// isHTMLFormattingTag matches the HTML5 active formatting elements that
+// html.Parse reconstructs across block boundaries.
+func isHTMLFormattingTag(tag string) bool {
+	switch tag {
+	case "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u":
+		return true
+	}
+	return false
+}
+
 // Forms can wrap the entire page. Treat the wrapper as a block while leaving
 // its controls out. Other Markdown and EPUB inputs retain their own form policy.
 func webTag(tag string) string {
-	if _, local, ok := strings.Cut(tag, ":"); ok {
-		tag = local
-	}
 	if tag == "form" {
 		return "div"
 	}

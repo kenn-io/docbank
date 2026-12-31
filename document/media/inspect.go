@@ -418,6 +418,10 @@ func LooksLikeMHTML(data []byte) bool { return mhtmlparse.LooksLike(data) }
 
 func inspectMHTML(ctx context.Context, data []byte, policy InspectionPolicy) CapabilityRecord {
 	record := CapabilityRecord{MediaFamily: "web", MediaType: mhtmlparse.MediaType, Format: "mhtml"}
+	if !mhtmlparse.LooksLike(data) {
+		record.Reason = CapabilityReasonUnsupported
+		return record
+	}
 	archive, err := mhtmlparse.Parse(ctx, data, mhtmlparse.Limits{
 		MaxParts: policy.MaxEntries, MaxDepth: policy.MaxNestingDepth,
 		MaxPartBytes: policy.MaxEntryBytes, MaxExpandedBytes: policy.MaxExpandedBytes,

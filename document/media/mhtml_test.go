@@ -34,14 +34,18 @@ func TestInspectMHTML(t *testing.T) {
 	for _, tc := range []struct {
 		filename, mime string
 		data           []byte
+		want           media.CapabilityReason
 	}{
-		{"mail.eml", "multipart/related", data},
-		{"word.doc", "application/msword", []byte("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")},
-		{"mail.doc", "application/msword", append([]byte("From: sender@example.test\r\n"), data...)},
-		{"broken.mht", "multipart/related", bytes.TrimSuffix(data, []byte("--web--\r\n"))},
+		{"mail.eml", "multipart/related", data, media.CapabilityReasonMalformed},
+		{"word.doc", "application/msword", []byte("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"), media.CapabilityReasonUnboundedFamily},
+		{"word.doc", "multipart/related", []byte("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"), media.CapabilityReasonUnsupported},
+		{"plain.doc", "multipart/related", []byte("ordinary text saved under .doc"), media.CapabilityReasonUnsupported},
+		{"mail.doc", "application/msword", append([]byte("From: sender@example.test\r\n"), data...), media.CapabilityReasonUnboundedFamily},
+		{"broken.mht", "multipart/related", bytes.TrimSuffix(data, []byte("--web--\r\n")), media.CapabilityReasonMalformed},
 	} {
 		record := mustInspect(t, bytes.NewReader(tc.data), inspectionPolicy(tc.data, tc.filename, tc.mime))
 		require.False(t, record.Eligible)
+		require.Equal(t, tc.want, record.Reason, "%s (%s)", tc.filename, tc.mime)
 	}
 }
 
