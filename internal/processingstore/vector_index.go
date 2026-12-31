@@ -1136,17 +1136,26 @@ func (s *Processing) resumablePartialGenerationTx(ctx context.Context, tx *sql.T
 	return s.unpublishedVectorIndexGenerationTx(ctx, tx, space, head.GenerationID)
 }
 
-// vectorIndexSetCoverageTx maps each vector set of generationID to whether Kit
-// has stamped its rows in that generation.
-func vectorIndexSetCoverageTx(ctx context.Context, q corestore.MetadataQuerier, postgres bool, generationID string) (map[string]bool, error) {
-	join := `LEFT JOIN vector_store_stamps st ON st.ordinal=k.ordinal AND st.doc_key=d.set_key`
+// Kit stores our int64 keys in an untyped SQLite column. Unary + strips
+// set_key's INTEGER affinity so SQLite can seek both (ordinal, doc_key)
+// instead of reading every stamp in the generation for each set.
+const sqliteVectorStampMatch = `st.doc_key=+d.set_key`
+
+func VectorIndexSetCoverageSQL(postgres bool) string {
+	join := `LEFT JOIN vector_store_stamps st ON st.ordinal=k.ordinal AND ` + sqliteVectorStampMatch
 	if postgres {
 		join = `LEFT JOIN vector_store_stamps st ON st.generation_id=k.id AND st.doc_key=d.set_key`
 	}
+	return `SELECT d.vector_set_id, st.doc_key IS NOT NULL FROM vector_index_sets d
+		LEFT JOIN vector_store_generations k ON k.gen_key=d.generation_id ` + join + `
+		WHERE d.generation_id=$1`
+}
+
+// vectorIndexSetCoverageTx maps each vector set of generationID to whether Kit
+// has stamped its rows in that generation.
+func vectorIndexSetCoverageTx(ctx context.Context, q corestore.MetadataQuerier, postgres bool, generationID string) (map[string]bool, error) {
 	coverage := make(map[string]bool)
-	err := corestore.QueryRows(ctx, q, `SELECT d.vector_set_id, st.doc_key IS NOT NULL FROM vector_index_sets d
-		LEFT JOIN vector_store_generations k ON k.gen_key=d.generation_id `+join+`
-		WHERE d.generation_id=$1`, []any{generationID}, func(rows *sql.Rows) error {
+	err := corestore.QueryRows(ctx, q, VectorIndexSetCoverageSQL(postgres), []any{generationID}, func(rows *sql.Rows) error {
 		var setID string
 		var stamped bool
 		if err := rows.Scan(&setID, &stamped); err != nil {
@@ -1455,6 +1464,10 @@ func (s *Processing) vectorGenerationCoverageIntactTx(ctx context.Context, tx *s
 }
 
 func vectorGenerationExpectedRowCountsTx(ctx context.Context, tx *sql.Tx, generationID, stampCol string, stampKey int64, requireAllSetsStamped bool) (map[int64]int, int, bool, error) {
+	stampJoin := `JOIN vector_store_stamps st ON st.generation_id=$1 AND st.doc_key=d.set_key`
+	if stampCol == "ordinal" {
+		stampJoin = `JOIN vector_store_stamps st ON st.ordinal=$1 AND ` + sqliteVectorStampMatch
+	}
 	expected := make(map[int64]int)
 	expectedTotal := 0
 	var query string
@@ -1469,7 +1482,7 @@ func vectorGenerationExpectedRowCountsTx(ctx context.Context, tx *sql.Tx, genera
 		query = `SELECT d.set_key, vs.row_count
 			FROM vector_index_sets d
 			JOIN embedding_vector_sets vs ON vs.vector_set_id=d.vector_set_id
-			JOIN vector_store_stamps st ON st.` + stampCol + `=$1 AND st.doc_key=d.set_key
+			` + stampJoin + `
 			WHERE d.generation_id=$2`
 		args = []any{stampKey, generationID}
 	}
@@ -1492,7 +1505,7 @@ func vectorGenerationExpectedRowCountsTx(ctx context.Context, tx *sql.Tx, genera
 		var stamped int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT d.set_key)
 			FROM vector_index_sets d
-			JOIN vector_store_stamps st ON st.`+stampCol+`=$1 AND st.doc_key=d.set_key
+			`+stampJoin+`
 			WHERE d.generation_id=$2`, stampKey, generationID).Scan(&stamped); err != nil {
 			return nil, 0, false, err
 		}
