@@ -233,15 +233,13 @@ LINT_RUN := $(if $(LINT_GOOS),platforms --goos $(LINT_GOOS) --,run)
 lint-ci: $(CUSTOM_GCL) check-install-scripts lint-workflow-retries check-timing-suppressions
 	"$(CUSTOM_GCL)" $(LINT_RUN) --allow-serial-runners ./...
 
-# The unversioned replace would silently mask an upstream driver update.
+# A driver bump would bypass the temporary backport unless the replace follows it.
 .PHONY: check-sqlite-fork
 lint lint-ci: check-sqlite-fork
 check-sqlite-fork:
-	@driver=$$(go list -m -f '{{if .Replace}}{{.Version}} => {{.Replace.Path}} {{.Replace.Version}}{{end}}' github.com/mattn/go-sqlite3) || exit 1; \
-	case "$$driver" in \
-		""|"v1.14.55 => github.com/rodboev/go-sqlite3 v1.14.56-0.20261230102239-06725bbe2d81") ;; \
-		*) echo "Unexpected SQLite driver: $$driver. Update the fork and check-sqlite-fork together, or drop the replace." >&2; exit 1 ;; \
-	esac
+	@go mod edit -json | jq -e '"github.com/mattn/go-sqlite3" as $$driver | [.Require[] | select(.Path == $$driver) | .Version] as $$required | all(.Replace[]? | select(.Old.Path == $$driver); [.Old.Version] == $$required)' >/dev/null || { \
+		echo "go-sqlite3 replace does not match require: update or drop the fork." >&2; exit 1; \
+	}
 
 # Tests never wait on the real clock, so the timing analyzers allow no suppressions.
 check-timing-suppressions:
