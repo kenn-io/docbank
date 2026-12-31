@@ -843,6 +843,8 @@ jobs:
         uses: jdx/mise-action@v5.6.2
         with:
           cache: true
+          # The Linux jobs run the specification checks, so skip their tool here.
+          install_args: github:mstorsjo/llvm-mingw
 
       - name: Set up ARM64 C compiler
         if: matrix.goarch == 'arm64'

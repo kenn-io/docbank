@@ -7,8 +7,8 @@ lockfile = true
 lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64", "windows-x64", "windows-arm64"]
 
 [tools]
-# It publishes no Windows ARM64 build.
-"github:mattzcarey/everystate" = { version = "0.4.6", os = ["linux", "macos", "windows/x64"] }
+# It publishes no Windows ARM64 build, so that platform runs the x64 one.
+"github:mattzcarey/everystate" = { version = "0.4.6", platforms = { windows-arm64 = { asset_pattern = "everystate-win32-x64.tar.gz" } } }
 # The C compiler for the Windows ARM64 CGO build.
 "github:mstorsjo/llvm-mingw" = { version = "20260602", asset_pattern = "llvm-mingw-*-ucrt-aarch64.zip", os = ["windows/arm64"] }
 

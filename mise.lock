@@ -78,6 +78,20 @@ checksum_source = "mise-versions"
 url = "https://github.com/mattzcarey/everystate/releases/download/v0.4.6/everystate-win32-x64.tar.gz"
 url_api = "https://api.github.com/repos/mattzcarey/everystate/releases/assets/817462279"
 
+[[tools."github:mattzcarey/everystate"]]
+version = "0.4.6"
+backend = "github:mattzcarey/everystate"
+specifiers = ["0.4.6"]
+
+[tools."github:mattzcarey/everystate".options]
+asset_pattern = "everystate-win32-x64.tar.gz"
+
+[tools."github:mattzcarey/everystate"."platforms.windows-arm64"]
+checksum = "sha256:80c88f215cff250434897bce417e899c5f91ba6b7f42641edf9d149d918d2ac3"
+checksum_source = "mise-versions"
+url = "https://github.com/mattzcarey/everystate/releases/download/v0.4.6/everystate-win32-x64.tar.gz"
+url_api = "https://api.github.com/repos/mattzcarey/everystate/releases/assets/817462279"
+
 [[tools."github:mstorsjo/llvm-mingw"]]
 version = "20260602"
 backend = "github:mstorsjo/llvm-mingw"
