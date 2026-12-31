@@ -49,7 +49,8 @@ and mixed recipes keep image and other bindings on their configured providers.
 Restarting the daemon restores the saved profile, including existing watches.
 
 Docbank rebuilds the index in the background, and names and text stay
-searchable until the first pass finishes. During the rebuild, hybrid and
+searchable until the first pass finishes. A file Docbank can't read doesn't
+hold up the rest. During the rebuild, hybrid and
 automatic searches use names and text, and explicit semantic searches report
 that meaning search is unavailable. While Docbank builds the first index,
 hybrid searches return keyword results and say search by meaning isn't ready.

@@ -83,13 +83,13 @@ func TestLocalTextBackfillResumesInterruptedPlainText(t *testing.T) {
 type retryingLocalReader struct {
 	*workerProvider
 
-	unreadable string
+	unreadable map[string]bool
 	readErr    error
 	recovered  atomic.Bool
 }
 
 func (r *retryingLocalReader) Render(ctx context.Context, upload document.AuthorizedUpload, auth document.RenditionAuthorization) (document.RenditionResult, error) {
-	if auth.SourceSHA256 == r.unreadable && !r.recovered.Load() {
+	if r.unreadable[auth.SourceSHA256] && !r.recovered.Load() {
 		return document.RenditionResult{}, r.readErr
 	}
 	return r.workerProvider.Render(ctx, upload, auth)
@@ -107,8 +107,59 @@ func newRetryingLocalReaderFixture(t *testing.T, providers ...document.Embedding
 	// The lane orders documents by version ID, independent of import order.
 	targets := mustTargets(t, setup, 50)
 	require.Len(t, targets, 2)
-	reader.unreadable = mustVersion(t, fixture.catalog, targets[0].ContentVersionID).BlobHash
+	reader.unreadable = map[string]bool{mustVersion(t, fixture.catalog, targets[0].ContentVersionID).BlobHash: true}
 	return fixture, setup, reader, targets
+}
+
+func TestLocalTextBackfillCoverageWithUnreadableFiles(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		failure      document.RenditionErrorCode
+		unread       int
+		embeddingErr error
+	}{
+		{"retrying", document.RenditionErrorTransient, 51, nil},
+		{"operator required", document.RenditionErrorAmbiguousSubmission, 51, nil},
+		{"embedder unavailable", document.RenditionErrorTransient, 1, ErrEmbeddingRuntimeUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				reader := &retryingLocalReader{workerProvider: newWorkerProvider(t), unreadable: make(map[string]bool), readErr: workerProviderError(t, tc.failure)}
+				reader.descriptor.ID = document.PDFTextProviderID
+				reader.descriptor = mustRenditionDescriptor(t, reader.descriptor)
+				embedder := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), embed: func(context.Context) error { return tc.embeddingErr }}
+				fixture, setup := newLocalTextBackfillFixture(t, reader, embedder)
+				mustTrash(t, fixture.catalog, mustVersion(t, fixture.catalog, fixture.versionID).NodeID, corestore.UnconditionalRev)
+				for i := range tc.unread + 1 {
+					name := strconv.Itoa(i) + ".pdf"
+					storeFile(t, fixture.catalog, fixture.blobs, name, append(mediatest.PDF(), "\n% "+name...), "application/pdf")
+				}
+				// Leave the last version readable, beyond the first page of failures.
+				targets := mustTargets(t, setup, 100)
+				require.Len(t, targets, tc.unread+1)
+				for _, target := range targets[:tc.unread] {
+					reader.unreadable[mustVersion(t, fixture.catalog, target.ContentVersionID).BlobHash] = true
+				}
+				covered := 0
+				setup.OnCovered = func(string) error { covered++; return nil }
+				defer startBuildingLocalText(t, setup)()
+				time.Sleep(5 * time.Second)
+				synctest.Wait()
+				require.True(t, setup.Service.Building())
+				require.Zero(t, covered)
+				require.Positive(t, reader.calls)
+				if tc.embeddingErr != nil {
+					require.Equal(t, targets, mustTargets(t, setup, 100))
+					return
+				}
+				publishLocalText(t, setup)
+				require.False(t, setup.Service.Building())
+				require.Equal(t, 1, covered)
+				require.Equal(t, targets[:tc.unread], mustTargets(t, setup, 100))
+			})
+		})
+	}
 }
 
 func TestLocalTextBackfillMovesPastRetryingReader(t *testing.T) {
@@ -134,7 +185,7 @@ func TestLocalTextBackfillMovesPastRetryingReader(t *testing.T) {
 		time.Sleep(5 * time.Second)
 		synctest.Wait()
 		job := mustRenditionJob(t, fixture.catalog, queued.ID)
-		require.Equal(t, reader.unreadable, job.SourceSHA256)
+		require.Equal(t, version.BlobHash, job.SourceSHA256)
 		require.Equal(t, processingstore.RenditionJobRetryWait, job.State)
 		require.Equal(t, processingstore.RenditionFailureTransient, job.FailureCode)
 		require.Equal(t, 2, job.ProviderAttempts)
