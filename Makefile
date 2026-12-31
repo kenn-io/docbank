@@ -233,6 +233,18 @@ LINT_RUN := $(if $(LINT_GOOS),platforms --goos $(LINT_GOOS) --,run)
 lint-ci: $(CUSTOM_GCL) check-install-scripts lint-workflow-retries check-timing-suppressions
 	"$(CUSTOM_GCL)" $(LINT_RUN) --allow-serial-runners ./...
 
+# A driver bump would bypass the temporary backport unless the replace follows it.
+.PHONY: check-sqlite-fork
+lint lint-ci: check-sqlite-fork
+check-sqlite-fork:
+	@driver=github.com/mattn/go-sqlite3; \
+	version=$$(go list -m -f '{{.Version}}' "$$driver") || exit 1; \
+	awk -v driver="$$driver" -v version="$$version" '\
+		{ sub(/^[[:space:]]*replace[[:space:]]+/, "") } \
+		$$1 == driver && ($$2 == "=>" || ($$3 == "=>" && $$2 != version)) { \
+			print "go-sqlite3 replace does not match require: update or drop the fork."; exit 1 \
+		}' go.mod >&2
+
 # Tests never wait on the real clock, so the timing analyzers allow no suppressions.
 check-timing-suppressions:
 	@if git grep -nE 'nolint:.*kennlint.*(sleeptest|deadlinetest)' -- '*.go'; then \
