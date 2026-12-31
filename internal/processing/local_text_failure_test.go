@@ -16,7 +16,6 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/openaicompat"
-	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/querystore"
@@ -45,11 +44,6 @@ func TestLocalTextBackfillMovesPastRetryingReader(t *testing.T) {
 		reader.descriptor.ID = document.PDFTextProviderID
 		reader.descriptor = mustRenditionDescriptor(t, reader.descriptor)
 		fixture, setup := newLocalTextBackfillFixture(t, reader)
-		setup.Service.profiles[config.LocalTextProfile] = setup.Service.profiles["pdf"]
-		setup.Selected = config.LocalTextProfile
-		setup.Service.SetBuilding(true)
-		var covered string
-		setup.OnCovered = func(fingerprint string) error { covered = fingerprint; return nil }
 		mustTrash(t, fixture.catalog, mustVersion(t, fixture.catalog, fixture.versionID).NodeID, corestore.UnconditionalRev)
 		storeFile(t, fixture.catalog, fixture.blobs, "one.pdf", mediatest.PDF(), "application/pdf")
 		storeFile(t, fixture.catalog, fixture.blobs, "two.pdf", append(mediatest.PDF(), "\n% second\n"...), "application/pdf")
@@ -71,15 +65,9 @@ func TestLocalTextBackfillMovesPastRetryingReader(t *testing.T) {
 		require.Equal(t, "completed", embeddings[0].State)
 		require.Equal(t, targets[:1], mustTargets(t, setup, 50))
 
-		require.True(t, setup.Service.Building())
-		space := setup.Service.profiles[setup.Selected].vectorSpaces["chunk"]
-		require.NoError(t, setup.Service.rebuildVectorSpaces(ctx, []string{space}))
-
-		// Let the reader fail again after the healthy file's index is published.
+		// Let the reader fail again before inspecting the retry log.
 		time.Sleep(5 * time.Second)
 		synctest.Wait()
-		require.False(t, setup.Service.Building())
-		require.Equal(t, profile, covered)
 		first, _, _ := bytes.Cut(logs.Bytes(), []byte("\n"))
 		var entry struct {
 			Message string `json:"msg"`

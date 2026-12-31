@@ -1360,31 +1360,15 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 		}
 	}
 	defer release()
-	// A local retry stays pending, but needn't keep the published index offline.
-	retrying := make(map[string]bool)
-	process := func(ctx context.Context, item processingstore.DocumentSummary) error {
-		err := setup.process(ctx, item)
-		if !setup.rendered && setup.Selected == config.LocalTextProfile && setup.Service.Building() && errors.Is(err, errRenditionRetryPending) {
-			retrying[item.ContentVersionID] = true
-		} else {
-			delete(retrying, item.ContentVersionID)
-		}
-		return err
-	}
 	// Publication can finish without a counted write, so poll while holding activity.
 	lane := Backfill[processingstore.DocumentSummary]{Name: cmp.Or(setup.lane, "local-text"), Page: 50, IdleDelay: time.Second, Logger: logger,
 		WriteRevision: setup.Service.catalog.WriteRevision, Busy: func() bool { return holding },
 		List: func(ctx context.Context, after string, limit int) ([]processingstore.DocumentSummary, error) {
 			items, err := setup.startedTargets(ctx, after, limit)
 			pending := len(items) > 0
-			// Only a short first page accounts for every remaining target.
-			if err == nil && after == "" && len(items) < limit && !slices.ContainsFunc(items, func(item processingstore.DocumentSummary) bool {
-				return !retrying[item.ContentVersionID]
-			}) {
-				var publishing bool
-				publishing, err = setup.publicationPending(ctx)
-				pending = pending || publishing
-				if err == nil && !publishing && !setup.rendered && setup.Selected == config.LocalTextProfile {
+			if err == nil && after == "" && !pending {
+				pending, err = setup.publicationPending(ctx)
+				if err == nil && !pending && !setup.rendered && setup.Selected == config.LocalTextProfile {
 					var active bool
 					active, err = setup.Service.ProfileConsentActive(ctx, setup.Selected)
 					if err == nil && active {
@@ -1393,7 +1377,6 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 						}
 						if err == nil {
 							setup.Service.SetBuilding(false)
-							clear(retrying)
 						}
 					}
 				}
@@ -1407,6 +1390,6 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 				release()
 			}
 			return items, err
-		}, Key: func(item processingstore.DocumentSummary) string { return item.ContentVersionID }, Process: process}
+		}, Key: func(item processingstore.DocumentSummary) string { return item.ContentVersionID }, Process: setup.process}
 	return lane.Run(ctx)
 }
