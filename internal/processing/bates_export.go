@@ -281,16 +281,16 @@ func checkBatesSource(ctx context.Context, blobs *blob.Store, sourceSHA256 strin
 		return err
 	}
 	_, err = inspect(workerContext, source, size)
-	// Verify even on refusal, unless the stream's deadline has already expired.
-	if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+	// Verify even on timeout so a stalled read is reported as a storage error.
+	if ctx.Err() != nil {
 		_ = source.Close()
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-	} else if verifyErr := source.Verify(); verifyErr != nil {
+		return ctx.Err()
+	}
+	if verifyErr := source.Verify(); verifyErr != nil {
 		_ = source.Close()
 		return fmt.Errorf("verifying Bates source %s: %w", sourceSHA256, verifyErr)
-	} else if closeErr := source.Close(); closeErr != nil {
+	}
+	if closeErr := source.Close(); closeErr != nil {
 		return fmt.Errorf("closing Bates source %s: %w", sourceSHA256, closeErr)
 	}
 	if err == nil {

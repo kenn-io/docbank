@@ -383,18 +383,35 @@ func TestCheckBatesSourcesPreservesInspectionFailure(t *testing.T) {
 		require.ErrorIs(t, err, productionstore.ErrBatesSourceUnstampable)
 		require.ErrorContains(t, err, `Cannot Bates-stamp "scan.pdf"`)
 	})
-	t.Run("worker times out before reading", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			_, blobs, plan := newBatesSourceFixture(t, "slow.pdf", batesEightPagePDF(t), 8, []int{1})
-			stalled := func(ctx context.Context, _ io.Reader, _ int64) (int, error) {
-				<-ctx.Done()
-				return 0, ctx.Err()
-			}
+	for _, tc := range []struct {
+		name    string
+		partial bool
+		want    error
+	}{
+		{"worker times out after reading", false, productionstore.ErrBatesSourceUnstampable},
+		{"storage stalls during read", true, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				_, blobs, plan := newBatesSourceFixture(t, "slow.pdf", batesEightPagePDF(t), 8, []int{1})
+				stalled := func(ctx context.Context, source io.Reader, size int64) (int, error) {
+					if tc.partial {
+						size /= 2
+					}
+					_, err := io.CopyN(io.Discard, source, size)
+					require.NoError(t, err)
+					<-ctx.Done()
+					return 0, ctx.Err()
+				}
 
-			err := checkBatesSource(t.Context(), blobs, plan.Pages[0].UnstampedSHA256, stalled)
-			require.ErrorIs(t, err, productionstore.ErrBatesSourceUnstampable)
+				err := checkBatesSource(t.Context(), blobs, plan.Pages[0].UnstampedSHA256, stalled)
+				require.ErrorIs(t, err, tc.want)
+				if tc.partial {
+					require.NotErrorIs(t, err, productionstore.ErrBatesSourceUnstampable)
+				}
+			})
 		})
-	})
+	}
 }
 
 type stalledBatesCatalog struct {
