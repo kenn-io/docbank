@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -361,6 +362,7 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 	require.ErrorContains(t, err, "flatten annotations")
 }
 
+//nolint:paralleltest // Changes the process-wide PDF worker executable.
 func TestCheckBatesSourcesPreservesInspectionFailure(t *testing.T) {
 	t.Run("invalid PDF", func(t *testing.T) {
 		ctx := t.Context()
@@ -396,6 +398,7 @@ func TestCheckBatesSourcesPreservesInspectionFailure(t *testing.T) {
 
 type stalledBatesCatalog struct {
 	*store.PackCatalog
+
 	opened chan packstore.Hash
 }
 
@@ -451,7 +454,7 @@ func TestCheckBatesSourcesLimitsConcurrentBytes(t *testing.T) {
 					pages[i] = productionstore.BatesPageInput{UnstampedSHA256: hash, SourcePage: 1}
 				}
 				// Repeat sources on both sides of the admission boundary.
-				inputs := append(pages[:3:3], pages[1:]...)
+				inputs := slices.Concat(pages[:3], pages[1:])
 				ctx, cancel := context.WithCancel(t.Context())
 				done := make(chan error, 1)
 				go func() {

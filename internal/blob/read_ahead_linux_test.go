@@ -14,6 +14,7 @@ import (
 
 type readAheadCatalog struct {
 	primaryLocationCatalog
+
 	encoding packstore.LooseEncoding
 }
 
