@@ -392,6 +392,7 @@ func TestInspectExcelThreadedCommentLinks(t *testing.T) {
 			policy.AllowOfficeExternalReferences = true
 			stillRefused := mustInspect(t, bytes.NewReader(data), policy)
 			assert.Equal(t, media.CapabilityReasonExternalReference, stillRefused.Reason, tc.link)
+		default:
 		}
 	}
 }
