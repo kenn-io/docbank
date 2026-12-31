@@ -82,6 +82,8 @@ func (s *Service) transferSource(ctx context.Context, owner string, run photosto
 		case document.EmailDiagnosticBoundaryMissing, document.EmailDiagnosticBoundaryInvalid,
 			document.EmailDiagnosticTransferInvalid, document.EmailDiagnosticTransferUnsupported, document.EmailDiagnosticDepthLimit:
 			usable = commit != nil
+		default:
+			// Other reasons keep the inventory's own state.
 		}
 	}
 	if !usable {
@@ -216,8 +218,9 @@ func messageDamaged(inventory *document.EmailInventoryV1) bool {
 			document.EmailDiagnosticContentIDInvalid, document.EmailDiagnosticContentIDAmbiguous,
 			document.EmailDiagnosticTransferInvalid, document.EmailDiagnosticTransferUnsupported:
 			return true
+		default:
+			return false
 		}
-		return false
 	}
 	for _, part := range inventory.Parts {
 		if part.Filename.State == document.EmailInterpretationInvalid || part.Filename.State == document.EmailInterpretationUnsupported {
