@@ -3,7 +3,6 @@ package processing
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -784,18 +783,15 @@ func checkCaptureVectorIndexSourceRechecksFaces(t *testing.T, open faceEmbedding
 	source, err := s.CaptureVectorIndexSource(ctx, spaces[0])
 	require.NoError(t, err)
 	require.Len(t, source.Members, 1)
-	checksum := func() error {
-		return s.WithReadTx(ctx, func(tx *sql.Tx) error {
-			_, err := s.VectorIndexSourceChecksumTx(ctx, tx, spaces[0])
-			return err
-		})
-	}
-	require.NoError(t, checksum())
+	checksum, err := s.CaptureVectorIndexSourceChecksum(ctx, spaces[0])
+	require.NoError(t, err)
+	require.Equal(t, source.ManifestChecksum, checksum)
 	_, _, err = s.CreatePhotoFace(ctx, x.f.node.CurrentVersionID, uuid.New().String(), document.FaceBox{X: .1, Y: .6, Width: .2, Height: .2}, "")
 	require.NoError(t, err)
 	_, err = s.CaptureVectorIndexSource(ctx, spaces[0])
 	require.ErrorIs(t, err, corestore.ErrNotFound)
-	require.ErrorIs(t, checksum(), corestore.ErrNotFound)
+	_, err = s.CaptureVectorIndexSourceChecksum(ctx, spaces[0])
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestFaceMatchingInputsRejectTrashedPhoto(t *testing.T) {

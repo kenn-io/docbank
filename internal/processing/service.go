@@ -2457,12 +2457,23 @@ func (service *Service) rebuildVectorSpace(ctx context.Context, indexer *IndexWo
 	}
 	service.vectorBuildMu.Unlock()
 
-	// Each waiter checks its own snapshot: it may have published embeddings
-	// after the previous build captured its members.
-	if err := slot.Acquire(ctx, 1); err != nil {
-		return err
+	waited := !slot.TryAcquire(1)
+	if waited {
+		if err := slot.Acquire(ctx, 1); err != nil {
+			return err
+		}
 	}
 	defer slot.Release(1)
+
+	// A preceding build may already include this request's embeddings.
+	// Leave a changed or unreadable source to the normal sync path.
+	if waited {
+		if checksum, err := service.catalog.CaptureVectorIndexSourceChecksum(ctx, vectorSpace); err == nil {
+			if head, err := service.catalog.ActiveVectorIndexHead(ctx, vectorSpace); err == nil && head.SourceManifestChecksum == checksum {
+				return nil
+			}
+		}
+	}
 	for {
 		_, err := indexer.sync(ctx, vectorSpace)
 		if errors.Is(err, processingstore.ErrVectorIndexBuildInProgress) || errors.Is(err, processingstore.ErrVectorIndexBuildFenced) ||

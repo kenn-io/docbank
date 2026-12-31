@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"go.kenn.io/kit/packstore"
 )
@@ -49,6 +50,10 @@ func TestRequestedDocumentsShareNextVectorBuild(t *testing.T) {
 	spaces, err := fixture.catalog.ListVectorIndexSpaces(t.Context())
 	require.NoError(t, err)
 	require.Len(t, spaces, 1)
+	captures := storetest.CountVectorSourceCaptures(t, fixture.catalog)
+	_, err = fixture.catalog.CaptureVectorIndexSourceChecksum(t.Context(), spaces[0])
+	require.NoError(t, err)
+	captures.Store(0)
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
 		started, release := make(chan struct{}), make(chan struct{})
@@ -83,6 +88,7 @@ func TestRequestedDocumentsShareNextVectorBuild(t *testing.T) {
 		require.NoError(t, <-a)
 		require.NoError(t, <-b)
 		require.Equal(t, 1, vectorBuildToken(t, fixture, spaces[0]))
+		require.EqualValues(t, 2, captures.Load(), "only the failed claim and its replacement need full membership")
 	})
 }
 
@@ -125,6 +131,8 @@ func TestRequestedDocumentAfterVectorPublication(t *testing.T) {
 		done := make(chan error, 2)
 		go func() { done <- service.rebuildVectorSpaces(ctx, spaces) }()
 		<-published
+		_, err := fixture.catalog.CaptureVectorIndexSourceChecksum(ctx, space)
+		require.NoError(t, err)
 		embedSecondDocument(t, fixture, embedding, request)
 		go func() { done <- service.rebuildVectorSpaces(ctx, spaces) }()
 		synctest.Wait()
