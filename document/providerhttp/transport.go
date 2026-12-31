@@ -62,16 +62,10 @@ func NewTransport(policy EgressPolicy, resolver Resolver) (*http.Transport, erro
 	if resolver == nil {
 		resolver = net.DefaultResolver
 	}
-	tcp := &net.Dialer{Timeout: validated.connect, KeepAlive: validated.keepAlive}
 	dialer := &policyDialer{
 		policy: validated, resolver: resolver,
-		dialIP: tcp.DialContext,
+		dialer: net.Dialer{Timeout: validated.connect, KeepAlive: validated.keepAlive},
 	}
-	return dialer.transport()
-}
-
-func (dialer *policyDialer) transport() (*http.Transport, error) {
-	validated := dialer.policy
 	tlsConfig := &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		RootCAs:    validated.rootCAs,
@@ -184,7 +178,7 @@ func parseAuthority(authority, scheme string) (string, uint16, error) {
 type policyDialer struct {
 	policy   validatedPolicy
 	resolver Resolver
-	dialIP   func(context.Context, string, string) (net.Conn, error)
+	dialer   net.Dialer
 }
 
 func (dialer *policyDialer) dial(
@@ -216,7 +210,7 @@ func (dialer *policyDialer) dial(
 		if selected.Is4() {
 			exactNetwork = "tcp4"
 		}
-		connection, dialErr := dialer.dialIP(
+		connection, dialErr := dialer.dialer.DialContext(
 			ctx, exactNetwork, net.JoinHostPort(selected.String(), port),
 		)
 		if dialErr == nil {
