@@ -311,12 +311,13 @@ it.each([
   ["a recording", "supplied-captions.in-process-v1", "audio/mp4"],
 ])("shows %s as its plain text", async (_name, providerID, mimeType) => {
   const text = "Sam: <inaudible> cost\\, \\$7\nnext line";
+  const block = "```\n" + text + "\n```";
   await expect(
-    readArtifact(renditionArtifact("```\n" + text + "\n```\n"), providerID, {
+    readArtifact(renditionArtifact(`${block}\n\n---\n\n${block}\n`), providerID, {
       ...source,
       mimeType,
     }),
-  ).resolves.toBe(text + "\n");
+  ).resolves.toBe(`${text}\n\n---\n\n${text}\n`);
 });
 
 it("shows saved text as the document wrote it and leaves its code alone", async () => {
@@ -325,7 +326,7 @@ it("shows saved text as the document wrote it and leaves its code alone", async 
   // A literal backtick, then an escaped backslash, each right before a code span.
   const adjacent = "\\``x\\.y` QX\\-4471 `z`\n\\\\`x\\.y`";
   const markdown = `Vendor\\: Acme \\$1\\,250\\.00 QX\\-4471 C:\\\\dir\n${fence}\n\\\`not code\\. ${span} end\\.\n${adjacent}\n`;
-  await expect(readArtifact(renditionArtifact(markdown), "mistral.ocr-v1")).resolves.toBe(
+  await expect(readArtifact(renditionArtifact(markdown), "pdftext.in-process-v1")).resolves.toBe(
     `Vendor: Acme $1,250.00 QX-4471 C:\\dir\n${fence}\n\`not code. ${span} end.\n\`\`x\\.y\` QX-4471 \`z\`\n\\\`x\\.y\`\n`,
   );
 });

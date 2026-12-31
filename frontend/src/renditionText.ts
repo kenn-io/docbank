@@ -74,14 +74,7 @@ const configurations = new Set<RenditionObservation["configuration"]>([
   "profile_required",
 ]);
 const maxTextBytes = 16 * 1024 * 1024;
-// Providers whose saved text is plain text in fenced blocks.
-const fencedProviders = new Set([
-  "compatible-vision.understand-v1",
-  "compatible-vision.pdf-pages-v1",
-  "pdftext.in-process-v1",
-  "supplied-text.in-process-v1",
-]);
-const plaintextProvider = "plaintext.in-process-v1";
+const imageUnderstandingProvider = "compatible-vision.understand-v1";
 const punctuationEscape = /\\([!-/:-@[-`{-~])/;
 // One forward pass: a section fenced as F\nText\nF, F longer than any
 // backtick run in Text, yields Text unread; labels outside unescape punctuation.
@@ -373,9 +366,10 @@ function literalPageEnd(markdown: string, start: number) {
   openingFence.lastIndex = start;
   const fence = openingFence.exec(markdown)?.[0].trimEnd();
   if (!fence) return start;
-  const end = markdown.indexOf(fence, start + fence.length) + fence.length;
+  const close = markdown.indexOf(`\n${fence}`, start + fence.length);
+  const end = close + 1 + fence.length;
   const whole = end === markdown.length || markdown.startsWith(separator, end);
-  return end > start + fence.length && whole ? end : start;
+  return close >= 0 && whole ? end : start;
 }
 
 function splitPages(markdown: string) {
@@ -449,19 +443,28 @@ async function readSections(
   const sections = pages ? splitPages(parsed.markdown.replace(/\n$/, "")) : [parsed.markdown];
   if (pages && pages.length !== sections.length) malformed("PDF page count mismatch");
   const provider = headers.get("X-Docbank-Rendition-Provider-ID");
-  // Recording transcripts are plain text, as is every text file except Markdown.
-  const fenced =
-    fencedProviders.has(provider ?? "") ||
-    /^(audio|video)\//.test(source.mimeType) ||
-    (provider === plaintextProvider && !source.mimeType.startsWith("text/markdown"));
   return sections.map((section, i) => ({
     page: pages?.[i] ?? 1,
-    text: unescapeText(section, fenced),
+    text: unescapeText(section, provider === imageUnderstandingProvider),
   }));
 }
 
-function unescapeText(markdown: string, fenced: boolean) {
-  if (!fenced)
+// Reads one block of plain text, or a transcript's blocks. Text saved by an
+// earlier version has no such blocks.
+function literalText(markdown: string) {
+  const end = markdown.endsWith("\n") ? "\n" : "";
+  const blocks = splitPages(markdown.slice(0, markdown.length - end.length));
+  if (blocks.some((block) => literalPageEnd(block, 0) !== block.length || !block)) return undefined;
+  const texts = blocks.map((block) =>
+    block.slice(block.indexOf("\n") + 1, block.lastIndexOf("\n")),
+  );
+  return texts.join(separator) + end;
+}
+
+function unescapeText(markdown: string, imageUnderstanding: boolean) {
+  const literal = literalText(markdown);
+  if (literal !== undefined) return literal;
+  if (!imageUnderstanding)
     return markdown.replace(
       codeOrEscape,
       (match, _ticks: string | undefined, punctuation: string | undefined) => punctuation ?? match,

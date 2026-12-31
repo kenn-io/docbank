@@ -901,16 +901,12 @@ func doclingPageTexts(
 	hasTable := make(map[int64]bool)
 	hasMappedText := false
 	for index, text := range wire.Texts {
-		blank := strings.TrimSpace(text.Text) == ""
 		prefix := text.prefix()
-		if blank && !strings.HasPrefix(prefix, "[") {
+		if strings.TrimSpace(text.Text) == "" && !strings.HasPrefix(prefix, "[") {
 			continue
 		}
 		parts, ok := text.pageParts()
 		if !ok {
-			if blank {
-				continue
-			}
 			return nil, nil, 0, false
 		}
 		for number, part := range parts {

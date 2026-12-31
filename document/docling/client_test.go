@@ -244,6 +244,7 @@ func TestMapEvidenceUsesContiguousPageRegistryAndNeverDropsText(t *testing.T) {
 		{name: "page gap", want: false, raw: map[string]any{"schema_name": "DoclingDocument", "version": "1.7.0", "pages": map[string]any{"1": map[string]any{}, "3": map[string]any{}}, "texts": []any{}}},
 		{name: "aliased page", want: false, raw: map[string]any{"schema_name": "DoclingDocument", "version": "1.7.0", "pages": map[string]any{"1": map[string]any{}, "01": map[string]any{}}, "texts": []any{}}},
 		{name: "unlocated text", want: false, raw: map[string]any{"schema_name": "DoclingDocument", "version": "1.7.0", "pages": map[string]any{"1": map[string]any{}}, "texts": []any{map[string]any{"text": "one"}}}},
+		{name: "unlocated checkbox", want: false, raw: map[string]any{"schema_name": "DoclingDocument", "version": "1.7.0", "pages": map[string]any{"1": map[string]any{}, "2": map[string]any{}}, "texts": []any{map[string]any{"text": "one", "prov": []any{map[string]any{"page_no": 1}}}, map[string]any{"label": "checkbox_selected", "text": ""}}}},
 		{name: "cross page provenance", want: false, raw: map[string]any{"schema_name": "DoclingDocument", "version": "1.7.0", "pages": map[string]any{"1": map[string]any{}, "2": map[string]any{}}, "texts": []any{map[string]any{"text": "one", "prov": []any{map[string]any{"page_no": 1}, map[string]any{"page_no": 2}}}}}},
 		{name: "v2 drift", want: false, raw: map[string]any{"schema_name": "DoclingDocument", "version": "2.0.0", "pages": map[string]any{"1": map[string]any{}}, "texts": []any{}}},
 		{name: "unknown top-level field", want: false, raw: map[string]any{"schema_name": "DoclingDocument", "version": "1.7.0", "pages": map[string]any{"1": map[string]any{}}, "texts": []any{}, "future_content": []any{map[string]any{"text": "not mapped"}}}},
@@ -287,6 +288,8 @@ func TestMapEvidenceKeepsDoclingTextAsWritten(t *testing.T) {
 			texts: []any{item("code", "", "a <- 1\n  b <- 2", at(1, 0, 15)), item("text", "", "after", at(2, 0, 5))}},
 		{name: "paragraph across a page break", want: []string{"starts here and", `ends there\.`},
 			texts: []any{item("text", "", "starts here and ends there.", at(1, 0, 15), at(2, 16, 27))}},
+		{name: "paragraph without spaces across a page break", want: []string{"甲乙", "丙丁"},
+			texts: []any{item("text", "", "甲乙丙丁", at(1, 0, 2), at(2, 2, 4))}},
 		// Docling's spans count the hyphen that it removed from "example".
 		{name: "word hyphenated across a page break", want: []string{"an example", "of it"},
 			texts: []any{item("text", "", "an example of it", at(1, 0, 7), at(2, 8, 17))}},
