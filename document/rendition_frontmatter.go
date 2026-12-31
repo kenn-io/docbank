@@ -249,11 +249,11 @@ func renditionNavigation(rendition RenditionV1) (RenditionMarkdownNavigationV1, 
 		if unit.Text == "" {
 			continue
 		}
-		// An image unit is found by its whole fenced block, which its escaped
+		// A literal unit is found by its whole fenced block, which escaped
 		// labels cannot contain; its entry starts after the opening fence.
 		needle, opening := unit.Text, 0
-		if rendition.imageUnderstanding && isImageUnderstandingUnit(unit.HeadingPath) {
-			needle, opening = imageRenditionBlock(unit.Text)
+		if unit.literal {
+			needle, opening = literalRenditionBlock(unit.Text)
 		}
 		relative := bytes.Index(rendition.Markdown[cursor:], []byte(needle))
 		if relative < 0 {

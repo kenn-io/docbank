@@ -507,7 +507,7 @@ func evidenceFromResponse(wire response) document.SourceEvidenceV1 {
 				Kind: document.EvidenceOmissionField, Field: "natural_structure",
 				Reason: "All supplied text is extracted but natural HTML section boundaries are not proven",
 			}},
-			Units: []document.SourceEvidenceUnitV1{{Order: 0, Text: strings.Join(parts, "\n\n"),
+			Units: []document.SourceEvidenceUnitV1{{Order: 0, Text: document.LiteralMarkdown(strings.Join(parts, "\n\n")),
 				Locator: document.SourceEvidenceLocatorV1{Kind: document.EvidenceLocatorGeneric,
 					IndexOrigin: document.EvidenceIndexOriginNone}}},
 		}
@@ -515,7 +515,7 @@ func evidenceFromResponse(wire response) document.SourceEvidenceV1 {
 	units := make([]document.SourceEvidenceUnitV1, len(wire.Units))
 	for index, unit := range wire.Units {
 		units[index] = document.SourceEvidenceUnitV1{
-			Order: index, ProviderID: fmt.Sprintf("trafilatura-section-%d", index+1), Text: unit.Text,
+			Order: index, ProviderID: fmt.Sprintf("trafilatura-section-%d", index+1), Text: document.LiteralMarkdown(unit.Text),
 			Locator: document.SourceEvidenceLocatorV1{Kind: document.EvidenceLocatorSection,
 				IndexOrigin: document.EvidenceIndexOriginNone, Name: unit.SourcePath},
 		}

@@ -37,7 +37,7 @@ func TestProviderRendersExactSuppliedHTMLWithoutFetchingRemoteReferences(t *test
 	assert.Equal(t, "text", result.Evidence.Family)
 	assert.Equal(t, document.EvidenceUnitGeneric, result.Evidence.UnitKind)
 	require.Len(t, result.Evidence.Units, 1)
-	assert.Equal(t, "Local title Local body link", result.Evidence.Units[0].Text)
+	assert.Equal(t, document.LiteralMarkdown("Local title Local body link"), result.Evidence.Units[0].Text)
 	assert.NotContains(t, result.Evidence.Units[0].Text, "private.example")
 	assert.Equal(t, int64(len(source)), result.Receipt.Usage.InputBytes)
 	assert.Equal(t, upload.metadata.SHA256, result.Receipt.SourceSHA256)
@@ -53,7 +53,7 @@ func TestProviderDeclaresDegradedEvidenceWithoutCompleteSourceProof(t *testing.T
 	assert.Equal(t, document.EvidenceDegradedProvenance, result.Evidence.Completeness)
 	assert.Equal(t, document.EvidenceUnitGeneric, result.Evidence.UnitKind)
 	require.Len(t, result.Evidence.Units, 1)
-	assert.Equal(t, "Local title\n\nLocal body", result.Evidence.Units[0].Text)
+	assert.Equal(t, document.LiteralMarkdown("Local title\n\nLocal body"), result.Evidence.Units[0].Text)
 	assert.Equal(t, []string{"degraded_provenance"}, result.Receipt.Warnings)
 }
 

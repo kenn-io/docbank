@@ -74,8 +74,8 @@ func TestProviderRendersExactPDFPagesThroughFixedProtocol(t *testing.T) {
 	assert.Equal(t, "pdf", result.Evidence.Family)
 	assert.Equal(t, document.EvidenceUnitPage, result.Evidence.UnitKind)
 	require.Len(t, result.Evidence.Units, 2)
-	assert.Equal(t, "first page", result.Evidence.Units[0].Text)
-	assert.Equal(t, "second page", result.Evidence.Units[1].Text)
+	assert.Equal(t, document.LiteralMarkdown("first page"), result.Evidence.Units[0].Text)
+	assert.Equal(t, document.LiteralMarkdown("second page"), result.Evidence.Units[1].Text)
 	assert.Equal(t, document.SourceEvidenceLocatorV1{
 		Kind: document.EvidenceLocatorPage, IndexOrigin: document.EvidenceIndexOriginOne,
 		Start: 1, End: 1,

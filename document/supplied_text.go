@@ -52,7 +52,7 @@ func BuildSuppliedTextSourceEvidenceV1(
 		}},
 		UnitKind: EvidenceUnitGeneric,
 		Units: []SourceEvidenceUnitV1{{
-			Order: 0, Text: text.Text,
+			Order: 0, Text: LiteralMarkdown(text.Text),
 			Locator: SourceEvidenceLocatorV1{
 				Kind: EvidenceLocatorGeneric, IndexOrigin: EvidenceIndexOriginNone,
 			},

@@ -25,8 +25,6 @@ func BuildRenditionV1(evidence NormalizedEvidenceV1, policy RenditionPolicy) (Re
 		ContractVersion:  RenditionContractV1,
 		EvidenceChecksum: evidenceChecksum,
 		Units:            make([]NormalizedUnitV1, 0, len(evidence.Units)),
-
-		imageUnderstanding: policy.imageUnderstanding,
 	}
 	if evidence.Completeness == EvidenceDegradedProvenance {
 		result.Warnings = []RenditionWarningV1{{Code: "degraded_provenance"}}
@@ -39,24 +37,25 @@ func BuildRenditionV1(evidence NormalizedEvidenceV1, policy RenditionPolicy) (Re
 		presentation := renditionPresentation(evidenceUnit, policy.imageUnderstanding, len(markdownUnits) == 0)
 		overhead := utf8.RuneCountInString(presentation + strings.Repeat("\n\n---\n\n", min(len(markdownUnits), 1)))
 		unitBudget := min(policy.maxUnitRunes, max(remaining-overhead, 0))
-		text, sourceTruncated, renditionTruncated, err := sanitizeRenditionUnit(
-			evidenceUnit, policy.imageUnderstanding, policy.maxLinkChars, policy.maxSourceUnitBytes, unitBudget,
+		text, literal, sourceTruncated, renditionTruncated, err := sanitizeRenditionUnit(
+			evidenceUnit, evidence.Family, policy.imageUnderstanding, policy.maxLinkChars, policy.maxSourceUnitBytes, unitBudget,
 		)
 		if err != nil {
 			return RenditionV1{}, fmt.Errorf("render evidence unit %d: %w", evidenceUnit.Order, err)
 		}
-		if policy.imageUnderstanding && isImageUnderstandingUnit(evidenceUnit.HeadingPath) {
-			prefix := imageRenditionPrefix(text, max(remaining-overhead-1, 0))
+		if literal {
+			prefix := literalRenditionPrefix(text, max(remaining-overhead-1, 0))
 			renditionTruncated = renditionTruncated || len(prefix) != len(text)
 			text = prefix
 		}
 		truncated = truncated || sourceTruncated || renditionTruncated
 		unit := normalizedRenditionUnit(evidenceUnit, text)
+		unit.literal = literal
 		result.Units = append(result.Units, unit)
 		if text != "" {
 			projected := text
-			if policy.imageUnderstanding && isImageUnderstandingUnit(evidenceUnit.HeadingPath) {
-				projected, _ = imageRenditionBlock(text)
+			if literal {
+				projected, _ = literalRenditionBlock(text)
 			}
 			remaining = max(0, remaining-overhead-utf8.RuneCountInString(projected))
 			markdownUnits = append(markdownUnits, presentation+projected)

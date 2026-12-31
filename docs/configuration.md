@@ -1575,6 +1575,10 @@ processes supplied SubRip captions for WAV, MP3, M4A, and MP4 originals as
 timed evidence. Both names are reserved for these built-in profiles, and
 configuring a profile with either name prevents startup.
 
+Both keep transcript text as written, including words such as `<inaudible>`.
+Captions lose only the SubRip formatting tags `<i>`, `<b>`, `<u>`, and `<font>`.
+The retained caption artifact keeps them.
+
 The daemon reads the credential from the named environment binding when
 the adapter sends a provider request. A missing secret fails that processing
 attempt while leaving supplied-media retention, plaintext processing, and the

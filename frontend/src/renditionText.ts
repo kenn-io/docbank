@@ -74,14 +74,19 @@ const configurations = new Set<RenditionObservation["configuration"]>([
   "profile_required",
 ]);
 const maxTextBytes = 16 * 1024 * 1024;
-const imageUnderstandingProvider = "compatible-vision.understand-v1";
+// Providers whose saved text is plain text in fenced blocks.
+const fencedProviders = new Set([
+  "compatible-vision.understand-v1",
+  "compatible-vision.pdf-pages-v1",
+  "pdftext.in-process-v1",
+  "supplied-text.in-process-v1",
+]);
+const plaintextProvider = "plaintext.in-process-v1";
 const punctuationEscape = /\\([!-/:-@[-`{-~])/;
 // One forward pass: a section fenced as F\nText\nF, F longer than any
 // backtick run in Text, yields Text unread; labels outside unescape punctuation.
-const literalBlocks = new RegExp(
-  `${/^(`{3,})\n([\s\S]*?)\n\1$/.source}|${punctuationEscape.source}`,
-  "gm",
-);
+const literalBlock = /^(`{3,})\n([\s\S]*?)\n\1$/;
+const literalBlocks = new RegExp(`${literalBlock.source}|${punctuationEscape.source}`, "gm");
 // Other providers' text: code blocks and spans stay as written, the rest unescapes.
 // An unclosed backtick run is consumed whole, so no span opens inside it.
 const codeOrEscape = new RegExp(
@@ -358,6 +363,19 @@ export async function readVerifiedRenditionText(
 }
 
 const separator = "\n\n---\n\n";
+// A fenced page may hold the separator, so blocks are matched whole.
+const blockOrSeparator = new RegExp(`${literalBlock.source}|${separator}`, "gm");
+
+function splitPages(markdown: string) {
+  const pages: string[] = [];
+  let start = 0;
+  for (const match of markdown.matchAll(blockOrSeparator)) {
+    if (match[1] !== undefined) continue;
+    pages.push(markdown.slice(start, match.index));
+    start = match.index + match[0].length;
+  }
+  return [...pages, markdown.slice(start)];
+}
 
 async function readSections(
   session: string,
@@ -416,11 +434,14 @@ async function readSections(
     throw new Error("The received text disagreed with the selected rendition.");
   }
   const pages = ready.artifact.pages;
-  const sections = pages ? parsed.markdown.replace(/\n$/, "").split(separator) : [parsed.markdown];
+  const sections = pages ? splitPages(parsed.markdown.replace(/\n$/, "")) : [parsed.markdown];
   if (pages && pages.length !== sections.length) malformed("PDF page count mismatch");
   const provider = headers.get("X-Docbank-Rendition-Provider-ID");
+  // Recording transcripts are plain text, as is every text file except Markdown.
   const fenced =
-    provider === imageUnderstandingProvider || provider === "supplied-text.in-process-v1";
+    fencedProviders.has(provider ?? "") ||
+    /^(audio|video)\//.test(source.mimeType) ||
+    (provider === plaintextProvider && !source.mimeType.startsWith("text/markdown"));
   return sections.map((section, i) => ({
     page: pages?.[i] ?? 1,
     text: unescapeText(section, fenced),
