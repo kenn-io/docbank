@@ -531,7 +531,8 @@ loaded prefix of N photos takes at most max(1, ceil(N / 250)) list requests per
 pass. Map uses 1,000-photo pages and caps its prefix at 20,000 photos. Each tab
 runs one pass at a time; changes during a pass queue one further pass. The rest
 after a successful pass starts at one second and doubles up to ten seconds while
-changes keep coming. After ten seconds without a change, it starts over.
+changes keep coming. After ten seconds without a change, the doubling restarts
+at one second for later rests; a rest already scheduled still runs to its end.
 Every rest lasts at least twice the previous pass's duration.
 Each pass and its required rest spend at most one third of their
 combined time refreshing, including the other workspace reads in the pass.

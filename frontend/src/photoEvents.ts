@@ -74,8 +74,9 @@ const maxPassSpacing = 10_000;
 /**
  * Runs one refresh at a time and queues another if anything changes meanwhile.
  * After each success the rest doubles from one second up to ten while changes keep
- * coming. It starts over after ten quiet seconds and always lasts at least twice
- * the last pass's duration. `refresh` returns false to ask for the pass again later.
+ * coming. After ten seconds without a change, the doubling restarts at one second for
+ * later rests; a rest already scheduled still runs to its end. Every rest lasts at least
+ * twice the last pass's duration. `refresh` returns false to ask for the pass again later.
  */
 export function watchPhotoEvents(
   session: string,
