@@ -237,9 +237,13 @@ lint-ci: $(CUSTOM_GCL) check-install-scripts lint-workflow-retries check-timing-
 .PHONY: check-sqlite-fork
 lint lint-ci: check-sqlite-fork
 check-sqlite-fork:
-	@go mod edit -json | jq -e '"github.com/mattn/go-sqlite3" as $$driver | [.Require[] | select(.Path == $$driver) | .Version] as $$required | all(.Replace[]? | select(.Old.Path == $$driver); [.Old.Version] == $$required)' >/dev/null || { \
-		echo "go-sqlite3 replace does not match require: update or drop the fork." >&2; exit 1; \
-	}
+	@driver=github.com/mattn/go-sqlite3; \
+	version=$$(go list -m -f '{{.Version}}' "$$driver") || exit 1; \
+	awk -v driver="$$driver" -v version="$$version" '\
+		{ sub(/^[[:space:]]*replace[[:space:]]+/, "") } \
+		$$1 == driver && ($$2 == "=>" || ($$3 == "=>" && $$2 != version)) { \
+			print "go-sqlite3 replace does not match require: update or drop the fork."; exit 1 \
+		}' go.mod >&2
 
 # Tests never wait on the real clock, so the timing analyzers allow no suppressions.
 check-timing-suppressions:
