@@ -24,7 +24,7 @@ func TestProviderRendersExactUTF8AsOneGenericUnit(t *testing.T) {
 	result, err := document.RenderRendition(t.Context(), provider, upload, authorization)
 	require.NoError(t, err)
 	require.Len(t, result.Evidence.Units, 1)
-	assert.Equal(t, string(source), result.Evidence.Units[0].Text)
+	assert.Equal(t, document.LiteralMarkdown(string(source)), result.Evidence.Units[0].Text)
 	assert.Equal(t, document.EvidenceUnitGeneric, result.Evidence.UnitKind)
 	assert.Equal(t, document.EvidenceLocatorGeneric, result.Evidence.Units[0].Locator.Kind)
 	assert.Equal(t, document.EvidenceDegradedProvenance, result.Evidence.Completeness)
@@ -37,9 +37,19 @@ func TestProviderRendersExactUTF8AsOneGenericUnit(t *testing.T) {
 	require.NoError(t, err)
 	_, checksum, err := document.MarshalNormalizedEvidenceV1(normalized)
 	require.NoError(t, err)
-	assert.Equal(t, "unit_2bd7c59368d78ac033cd5ca2b3cf879c4023c4564f5b4f3b05548f3414e4271f",
+	assert.Equal(t, "unit_4fa39183a36de6da76f2365ece074bbc275b208c784ba3ca1c346b22afa4f185",
 		normalized.Units[0].ID)
-	assert.Equal(t, "a7242bb9ba14c427bfafabdc43e8171ea58c839d7bfec2f26ec802c7406939c7", checksum)
+	assert.Equal(t, "43cbbd6f2222e326952288b6af8a70779e8aa919a6b8a2cfcec83172e0244b46", checksum)
+}
+
+func TestProviderKeepsMarkdownFilesAsMarkdown(t *testing.T) {
+	provider, err := New(Profile{MaxDocumentBytes: 1024})
+	require.NoError(t, err)
+	source := []byte("# Title\n")
+	upload := mediatest.NewUpload(source, document.AuthorizedUploadMetadata{Filename: "notes.md", MediaFamily: "text", MediaType: "text/markdown"})
+	result, err := document.RenderRendition(t.Context(), provider, upload, mediatest.Authorization(provider.Descriptor(), upload.Metadata()))
+	require.NoError(t, err)
+	assert.Equal(t, string(source), result.Evidence.Units[0].Text)
 }
 
 func TestProviderRejectsInvalidUTF8AndNUL(t *testing.T) {

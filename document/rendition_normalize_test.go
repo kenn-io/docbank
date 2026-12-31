@@ -86,6 +86,39 @@ func TestBuildRenditionV1(t *testing.T) {
 	assert.Contains(t, renderUnsafeMarkdown(t, rendered.Markdown), "<table>")
 }
 
+func TestBuildRenditionV1KeepsPlainText(t *testing.T) {
+	const literal = "Sam: <inaudible> so we agreed\nif a<beta and c>d, then &amp; `stop`.\n\n  # 1\\2\n---"
+	for _, tc := range []struct {
+		name, family, text, want, markdown string
+		kind                               EvidenceUnitKind
+		locator                            SourceEvidenceLocatorV1
+		limit                              int
+	}{
+		{name: "speech", family: "audio", text: literal, want: literal, markdown: "```\n" + literal + "\n```\n",
+			kind: EvidenceUnitSegment, locator: SourceEvidenceLocatorV1{Kind: EvidenceLocatorSegment, IndexOrigin: EvidenceIndexOriginZero, End: 1}, limit: 1000},
+		{name: "literal block", family: "pdf", text: LiteralMarkdown("```\n<x> a\n```"), want: "```\n<x> a\n```",
+			markdown: "````\n```\n<x> a\n```\n````\n", kind: EvidenceUnitPage,
+			locator: SourceEvidenceLocatorV1{Kind: EvidenceLocatorPage, IndexOrigin: EvidenceIndexOriginOne, Start: 1, End: 1}, limit: 1000},
+		{name: "literal block over the limit is cut, not dropped", family: "pdf", text: LiteralMarkdown("one\ntwo\nthree"),
+			want: "one\ntwo", markdown: "```\none\ntwo\n```\n", kind: EvidenceUnitPage,
+			locator: SourceEvidenceLocatorV1{Kind: EvidenceLocatorPage, IndexOrigin: EvidenceIndexOriginOne, Start: 1, End: 1}, limit: 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			evidence := normalizeRenditionEvidence(t, SourceEvidenceV1{
+				ContractVersion: SourceEvidenceContractV1, Completeness: EvidenceComplete, Family: tc.family, UnitKind: tc.kind,
+				Units: []SourceEvidenceUnitV1{{Order: 0, Text: tc.text, Locator: tc.locator}},
+			})
+			policy, err := NewRenditionPolicy(RenditionLimits{MaxDocumentChars: 1000, MaxUnitRunes: tc.limit, MaxSegmentRunes: 1000})
+			require.NoError(t, err)
+			rendered, err := BuildRenditionV1(evidence, policy)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, rendered.Units[0].Text)
+			assert.Equal(t, tc.want, rendered.LexicalSegments[0].Text)
+			assert.Equal(t, tc.markdown, string(rendered.Markdown))
+		})
+	}
+}
+
 func TestImageUnderstandingReaderFixture(t *testing.T) {
 	model := "synthetic<&>" + strings.Repeat("m", 243)
 	evidence := normalizeRenditionEvidence(t, SourceEvidenceV1{

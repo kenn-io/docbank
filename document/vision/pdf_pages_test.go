@@ -91,7 +91,7 @@ func TestPDFPagesGLMOCR(t *testing.T) {
 				return
 			}
 			require.Len(t, result.Evidence.Units, 1)
-			require.Equal(t, document.EscapeRenditionText(tc.want), result.Evidence.Units[0].Text)
+			require.Equal(t, document.LiteralMarkdown(tc.want), result.Evidence.Units[0].Text)
 		})
 	}
 }
@@ -124,7 +124,7 @@ func TestPDFPagesMixed(t *testing.T) {
 			require.Len(t, result.Evidence.Units, tc.units)
 			if tc.units > 0 {
 				require.Equal(t, int64(2), result.Evidence.Units[0].Locator.Start)
-				require.Equal(t, "scanned words", result.Evidence.Units[0].Text)
+				require.Equal(t, document.LiteralMarkdown("scanned words"), result.Evidence.Units[0].Text)
 			}
 			require.Len(t, result.Evidence.Omissions, tc.omissions)
 			require.Equal(t, "not_scanned", result.Evidence.Omissions[0].Reason)
@@ -266,8 +266,8 @@ func TestPDFPagesRetryLaterPage(t *testing.T) {
 				require.Equal(t, int64(3), result.Receipt.Usage.Requests)
 				require.Equal(t, int64(1), result.Receipt.Usage.Retries)
 				require.Len(t, result.Evidence.Units, 2)
-				require.Equal(t, "page 1", result.Evidence.Units[0].Text)
-				require.Equal(t, "page 3", result.Evidence.Units[1].Text)
+				require.Equal(t, document.LiteralMarkdown("page 1"), result.Evidence.Units[0].Text)
+				require.Equal(t, document.LiteralMarkdown("page 3"), result.Evidence.Units[1].Text)
 			})
 		})
 	}
@@ -304,7 +304,7 @@ func TestPDFPagesEmptyTranscriptions(t *testing.T) {
 				require.Len(t, result.Evidence.Omissions, 2)
 			} else {
 				require.Len(t, result.Evidence.Units, 1)
-				require.Equal(t, "words", result.Evidence.Units[0].Text)
+				require.Equal(t, document.LiteralMarkdown("words"), result.Evidence.Units[0].Text)
 				require.Len(t, result.Evidence.Omissions, 1)
 			}
 			require.Equal(t, "no_readable_text", result.Evidence.Omissions[0].Reason)

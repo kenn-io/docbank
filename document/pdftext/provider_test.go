@@ -81,8 +81,7 @@ func TestPDFTextPreservesLiteralMarkup(t *testing.T) {
 	upload := newTestUpload(data)
 	result, err := p.Render(t.Context(), upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
 	require.NoError(t, err)
-	require.Contains(t, result.Evidence.Units[0].Text, `part\-time`)
-	require.Contains(t, result.Evidence.Units[0].Text, `Order \<invoice\-1729\> \\ \*item\* \[ref\]\(https\:\/\/example\.org\) \# Title`)
+	require.Equal(t, document.LiteralMarkdown("part-time\r\n"+literal), result.Evidence.Units[0].Text)
 }
 
 func TestPDFTextLimitsAndCancellation(t *testing.T) {
@@ -184,7 +183,7 @@ func TestPDFTextRenderResumesAfterHandoff(t *testing.T) {
 	require.Equal(t, []int{0, 1}, starts)
 	require.Len(t, result.Evidence.Units, len(pages))
 	for i, unit := range result.Evidence.Units {
-		require.Equal(t, pages[i], unit.Text)
+		require.Equal(t, document.LiteralMarkdown(pages[i]), unit.Text)
 		require.Equal(t, int64(i+1), unit.Locator.Start)
 	}
 }

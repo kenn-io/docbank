@@ -252,8 +252,12 @@ func (provider *Provider) Render(
 		Units: make([]document.SourceEvidenceUnitV1, len(wire.Pages)),
 	}
 	for index, page := range wire.Pages {
+		text := page.Text
+		if strings.TrimSpace(text) != "" {
+			text = document.LiteralMarkdown(text)
+		}
 		evidence.Units[index] = document.SourceEvidenceUnitV1{
-			Order: index, ProviderID: fmt.Sprintf("pymupdf-page-%d", page.Number), Text: page.Text,
+			Order: index, ProviderID: fmt.Sprintf("pymupdf-page-%d", page.Number), Text: text,
 			Locator: document.SourceEvidenceLocatorV1{
 				Kind: document.EvidenceLocatorPage, IndexOrigin: document.EvidenceIndexOriginOne,
 				Start: int64(page.Number), End: int64(page.Number),

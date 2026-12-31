@@ -120,8 +120,9 @@ holds no image, so a scanned page under a form is still reported as omitted.
 Docbank also joins words hyphenated with U+2010 at a line end, joins evenly
 letter-spaced capitals, and restores the order of Arabic lam ligatures.
 
-Present units keep one-based page locations, and any omission makes the
-evidence partial. A page with zero native text-layer characters produces a
+Each page keeps its characters and line breaks. In the Markdown it sits in a
+code block. Present units keep one-based page locations, and any omission makes
+the evidence partial. A page with zero native text-layer characters produces a
 `no_text_layer` unit omission, while a page whose native characters extract to
 empty text or only whitespace and control characters records a
 `no_readable_text` omission. An entirely image-only PDF publishes its page
@@ -210,6 +211,11 @@ lexical segments from that evidence. Lexical segments are model-independent
 text spans for keyword search, while embedding chunks are built separately with
 the selected model's tokenizer. Call `MarshalNormalizedEvidenceV1` to produce
 the canonical retained evidence bytes and checksum.
+
+`BuildRenditionV1` reads a unit's evidence text as Markdown. For plain text, set
+`Text` to `document.LiteralMarkdown(text)`. Every character and line break is
+then kept, and the unit's text and lexical segments hold the plain text. Audio
+and video evidence is a transcript and is always read as plain text.
 
 For the owning contracts, see
 [evidence](https://github.com/kenn-io/docbank/blob/main/document/evidence.go),
