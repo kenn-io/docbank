@@ -2342,7 +2342,7 @@ func validXMLDocument(content []byte) bool {
 func isTextCandidate(candidate CandidateFormat) bool {
 	switch candidate.Family {
 	case "text", "structured", "source", "mail", "spreadsheet":
-		return candidate.ID != "msg" && candidate.ID != "xls" && candidate.ID != "xlsx" && candidate.ID != "ods" && candidate.ID != "numbers"
+		return candidate.ID != "mhtml" && candidate.ID != "msg" && candidate.ID != "xls" && candidate.ID != "xlsx" && candidate.ID != "ods" && candidate.ID != "numbers"
 	default:
 		return false
 	}

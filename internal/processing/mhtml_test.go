@@ -17,6 +17,7 @@ func TestProcessingServiceMHTML(t *testing.T) {
 		name, mediaType string
 		disclose        bool
 	}{
+		{"binary.mhtml", "application/x-mimearchive", false},
 		{"page.mhtml", "multipart/related", false},
 		{"saved.mht", "multipart/related; type=\"text/html\"", true},
 		{"export.doc", "application/msword", true},
@@ -45,7 +46,7 @@ func TestProcessingServiceMHTML(t *testing.T) {
 			})
 			data := []byte("Subject: Exported From Confluence\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related;\r\n boundary=\"----=_Part_123\"\r\n\r\n" +
 				"------=_Part_123\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Location: file:///export.html\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" +
-				"<html><body><p>Orchard caf=C3=A9</p><script>secretcode</script></body></html>\r\n------=_Part_123--\r\n")
+				"<html><body><p>Orch=\r\nard caf=C3=A9</p><script>secretcode</script></body></html>\r\n------=_Part_123--\r\n")
 			node := storeFile(t, fixture.catalog, fixture.blobs, tc.name, data, tc.mediaType)
 			selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "web"}
 			plan := mustPlan(t, service, selector)

@@ -107,12 +107,10 @@ For saved web pages and Confluence Word exports, use the
 `mhtml`, adapter `docbank-mhtml-rendition/v1` and descriptor ID
 `mhtml.in-process-v1`. Set `max_units = 1` for the single root page.
 For `max_document_bytes = 16777216`, the qualified descriptor fingerprint is
-`a398ed07c8ea10e73debc2699cb98dc0fec18001372b38d993247e4e02dcbfc2`.
+`8c354e1782f71076bec88b0e36d26d11e82867fa1c34e3553c3c0bf34885ebec`.
 Changing the byte limit changes the fingerprint. See
 [local web archive extraction](../document-understanding.md#extract-saved-web-pages-locally)
-for supported inputs and limits. The built-in `local-text` profile can
-search raw text in UTF-8 archives imported as plain text. Only the MHTML
-profile decodes the root page.
+for supported inputs and limits.
 
 ## Local PDF text rendition
 

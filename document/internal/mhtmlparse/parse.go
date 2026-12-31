@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/xml"
 	"errors"
 	"io"
 	"mime"
@@ -16,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/net/html/charset"
+	"golang.org/x/text/encoding/charmap"
 )
 
 const (
@@ -28,6 +30,7 @@ const (
 )
 
 var (
+	ErrNotArchive    = errors.New("not a web archive")
 	ErrParts         = errors.New("MHTML part count exceeds limit")
 	ErrDepth         = errors.New("MHTML nesting exceeds limit")
 	ErrPartBytes     = errors.New("MHTML part exceeds byte limit")
@@ -75,7 +78,7 @@ func envelope(data []byte) (map[string]string, []byte, bool) {
 		return nil, nil, false
 	}
 	typ, params, err := mime.ParseMediaType(headers.Get("Content-Type"))
-	if err != nil || typ != MediaType || !validBoundary(params["boundary"]) || !identityEncoding(headers) {
+	if err != nil || typ != MediaType || multipart.NewWriter(io.Discard).SetBoundary(params["boundary"]) != nil || !identityEncoding(headers) {
 		return nil, nil, false
 	}
 	switch strings.ToLower(params["type"]) {
@@ -93,20 +96,6 @@ func envelope(data []byte) (map[string]string, []byte, bool) {
 	return nil, nil, false
 }
 
-func validBoundary(value string) bool {
-	if len(value) == 0 || len(value) > 70 || strings.HasSuffix(value, " ") {
-		return false
-	}
-	for _, ch := range value {
-		switch {
-		case ch >= 'a' && ch <= 'z', ch >= 'A' && ch <= 'Z', ch >= '0' && ch <= '9', strings.ContainsRune("'()+_,-./:=? ", ch):
-		default:
-			return false
-		}
-	}
-	return true
-}
-
 type parser struct {
 	limits  Limits
 	archive Archive
@@ -117,7 +106,10 @@ func Parse(ctx context.Context, data []byte, limits Limits) (Archive, error) {
 		return Archive{}, err
 	}
 	params, body, ok := envelope(data)
-	if !ok || len(data) > MaxDocumentBytes {
+	if !ok {
+		return Archive{}, ErrNotArchive
+	}
+	if len(data) > MaxDocumentBytes {
 		return Archive{}, ErrMalformed
 	}
 	p := parser{limits: Limits{
@@ -148,7 +140,7 @@ func (p *parser) multipart(ctx context.Context, body io.Reader, params map[strin
 	p.archive.Depth = max(p.archive.Depth, depth)
 	rawStart, hasStart := params["start"]
 	start := contentID(rawStart)
-	if !validBoundary(params["boundary"]) || (selectRoot && hasStart && start == "") {
+	if (depth > 1 && multipart.NewWriter(io.Discard).SetBoundary(params["boundary"]) != nil) || (selectRoot && hasStart && start == "") {
 		return ErrMalformed
 	}
 	reader := multipart.NewReader(body, params["boundary"])
@@ -227,7 +219,7 @@ func (p *parser) leaf(part *multipart.Part, root bool, typ, label string) error 
 		}
 		size = int64(len(data))
 		if size <= limit {
-			data, err = decodeText(data, label, limit)
+			data, err = decodeText(data, label, limit, typ == "application/xhtml+xml")
 			if err != nil {
 				return err
 			}
@@ -262,12 +254,26 @@ func (p *parser) leaf(part *multipart.Part, root bool, typ, label string) error 
 	return nil
 }
 
-func decodeText(data []byte, label string, limit int64) ([]byte, error) {
+func decodeText(data []byte, label string, limit int64, xhtml bool) ([]byte, error) {
+	if label == "" && xhtml && bytes.HasPrefix(data, []byte("<?xml")) {
+		decoder := xml.NewDecoder(bytes.NewReader(data))
+		decoder.CharsetReader = func(encoding string, body io.Reader) (io.Reader, error) {
+			label = encoding
+			return body, nil
+		}
+		if _, err := decoder.Token(); err != nil {
+			return nil, ErrMalformed
+		}
+		// encoding/xml doesn't call CharsetReader for UTF-8.
+		if label == "" {
+			label = "utf-8"
+		}
+	}
 	if label == "" {
-		_, name, certain := charset.DetermineEncoding(data, "")
-		if certain || name != "windows-1252" || !utf8.Valid(data) {
-			label = name
-		} else {
+		enc, name, _ := charset.DetermineEncoding(data, "")
+		label = name
+		// An explicit Windows-1252 label uses charset.Lookup's wrapper.
+		if enc == charmap.Windows1252 && utf8.Valid(data) {
 			label = "utf-8"
 		}
 	}

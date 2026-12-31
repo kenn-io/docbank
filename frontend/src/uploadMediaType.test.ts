@@ -143,37 +143,6 @@ describe("detectMediaType", () => {
 });
 
 describe("detectUploadMediaType", () => {
-  it("keeps text web archives searchable and recognizes Confluence Word uploads", async () => {
-    const archive =
-      "Subject: " +
-      "page ".repeat(120) +
-      "\r\nMIME-Version: 1.0\r\n" +
-      'Content-Type: multipart/related; type="text/html";\r\n boundary="----=_Part_1"\r\n\r\n' +
-      "------=_Part_1\r\nContent-Type: text/html\r\n\r\n<p>page</p>\r\n------=_Part_1--\r\n";
-    for (const name of ["page.mhtml", "page.MHT", "export.DOC"]) {
-      await expect(
-        detectUploadMediaType(new File([archive], name, { type: "application/msword" })),
-      ).resolves.toBe("text/plain");
-    }
-    await expect(
-      detectUploadMediaType(new File([archive + "\x00"], "export.DOC", { type: "application/msword" })),
-    ).resolves.toBe("multipart/related");
-    await expect(detectUploadMediaType(new File([archive, "\x00"], "image.mht"))).resolves.toBe(
-      "multipart/related",
-    );
-    await expect(detectUploadMediaType(new File([archive], "mail.eml"))).resolves.toBe(
-      "message/rfc822",
-    );
-    expect(detectMediaType("mail.doc", encode("From: sender@example.test\r\n" + archive))).not.toBe(
-      "multipart/related",
-    );
-    expect(
-      detectMediaType("plain.doc", encode(archive.split("\r\n\r\n")[0]! + "\r\n\r\nplain")),
-    ).not.toBe("multipart/related");
-    const word = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
-    expect(detectMediaType("word.doc", word)).toBe("application/msword");
-  });
-
   it("keeps extensionless logs searchable with a late control byte", async () => {
     const log = new File(["a".repeat(700) + "\x00"], "log");
     await expect(detectUploadMediaType(log)).resolves.toBe("text/plain");

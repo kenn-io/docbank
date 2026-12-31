@@ -198,7 +198,8 @@ type renditionHTMLWriter struct {
 	inRow            bool
 	inCell           bool
 	nestedTableDepth int
-	tableListDepth   int
+	web              bool
+	tableLists       []string // Next number, or empty for unordered lists.
 	table            [][][]renditionInline
 	tableRow         [][]renditionInline
 	tableCell        []renditionInline
@@ -548,17 +549,7 @@ func (w *renditionHTMLWriter) startTag(token html.Token, tokenOffset int, suppre
 	}
 	switch tag {
 	case "ul", "ol":
-		if w.inTable {
-			w.pendingSpace = true
-			w.tableListDepth++
-			return
-		}
-		w.startBlockBoundary()
 		start := "1"
-		tight := true
-		if parserTightness, ok := w.listTightness[tokenOffset]; ok {
-			tight = parserTightness
-		}
 		if tag == "ol" {
 			for _, attribute := range token.Attr {
 				if attribute.Key == "start" {
@@ -567,6 +558,21 @@ func (w *renditionHTMLWriter) startTag(token html.Token, tokenOffset int, suppre
 					}
 				}
 			}
+		}
+		if w.inTable {
+			w.pendingSpace = true
+			if w.web {
+				if tag == "ul" {
+					start = ""
+				}
+				w.tableLists = append(w.tableLists, start)
+			}
+			return
+		}
+		w.startBlockBoundary()
+		tight := true
+		if parserTightness, ok := w.listTightness[tokenOffset]; ok {
+			tight = parserTightness
 		}
 		if !w.charge(2*int64(unsafe.Sizeof(renditionList{})) + 2*int64(unsafe.Sizeof(renditionListFrame{}))) {
 			return
@@ -611,6 +617,22 @@ func (w *renditionHTMLWriter) startTag(token html.Token, tokenOffset int, suppre
 	case "li":
 		if w.inTable {
 			w.pendingSpace = true
+			if i := len(w.tableLists) - 1; i >= 0 && w.tableLists[i] != "" {
+				number := w.tableLists[i]
+				for _, attr := range token.Attr {
+					if attr.Key == "value" {
+						if value, ok := canonicalNonnegativeDecimal(attr.Val); ok {
+							number = value
+						}
+						break
+					}
+				}
+				if !w.charge(int64(len(number))) {
+					return
+				}
+				w.writeText(number + ". ")
+				w.tableLists[i] = incrementNonnegativeDecimal(number)
+			}
 			return
 		}
 		w.startListItem(token.Attr)
@@ -729,8 +751,8 @@ func (w *renditionHTMLWriter) endTag(tag string) {
 	switch tag {
 	case "ul", "ol":
 		if w.inTable {
-			if w.tableListDepth > 0 {
-				w.tableListDepth--
+			if len(w.tableLists) > 0 {
+				w.tableLists = w.tableLists[:len(w.tableLists)-1]
 			}
 			return
 		}
@@ -780,7 +802,7 @@ func (w *renditionHTMLWriter) endTag(tag string) {
 			w.inTable = false
 			w.inRow = false
 			w.nestedTableDepth = 0
-			w.tableListDepth = 0
+			w.tableLists = nil
 			if len(w.table) > 0 {
 				w.appendBlock(renditionBlock{kind: renditionTable, rows: w.table})
 			}

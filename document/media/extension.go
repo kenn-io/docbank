@@ -16,8 +16,8 @@ func ExtensionForMediaType(value string) string {
 	// Use the spellings accepted by capability inspection, independent of the
 	// host MIME database's aliases. Sealed identities withhold the source name.
 	if extension := map[string]string{
-		"multipart/related": extensionMHTML, "application/msword": ".doc",
-		"text/plain": ".txt", "text/markdown": ".md", "text/x-rst": ".rst",
+		"multipart/related": extensionMHTML,
+		"text/plain":        ".txt", "text/markdown": ".md", "text/x-rst": ".rst",
 		"application/x-tex": ".tex", "application/x-ndjson": ".jsonl",
 		"application/xml": ".xml", "application/yaml": ".yaml",
 		"text/x-go": ".go", "text/x-python": ".py", "text/javascript": ".js",

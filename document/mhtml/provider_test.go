@@ -18,7 +18,7 @@ import (
 
 func pageUpload(data []byte) *mediatest.Upload {
 	return mediatest.NewUpload(data, document.AuthorizedUploadMetadata{
-		Filename: "page.mhtml", MediaFamily: "web", MediaType: "multipart/related",
+		Filename: "page.mhtml", MediaFamily: "text", MediaType: "multipart/related",
 	})
 }
 
@@ -123,6 +123,7 @@ func TestMHTMLPageText(t *testing.T) {
 	require.NoError(t, err)
 	for _, tc := range []struct{ name, mediaType, body string }{
 		{"form", "text/html", `<p>banner</p><form><p>orchard</p><input value="omit"><button>omit</button><textarea>omit</textarea><select><optgroup><option>omit</option></optgroup></select><datalist><option>omit</option></datalist></form>`},
+		{"hidden formatting", "text/html", "<p><b hidden>omit<p>omit again</b> orchard"},
 		{"implied head end", "text/html", `<html><head><title>omit</title><body><p>orchard</p></body>`},
 		{"implied paragraph end", "text/html", `<p hidden>omit<p>orchard`},
 		{"implied list item end", "text/html", `<ul><li hidden>omit<li>orchard</ul>`},
@@ -140,4 +141,37 @@ func TestMHTMLPageText(t *testing.T) {
 			require.NotContains(t, result.Evidence.Units[0].Text, "omit")
 		})
 	}
+}
+
+func TestMHTMLPageLists(t *testing.T) {
+	t.Parallel()
+	provider, err := mhtml.New(mhtml.Profile{MaxDocumentBytes: 1 << 20})
+	require.NoError(t, err)
+	for _, tc := range []struct{ mediaType, list string }{
+		{"text/html", `<ol start="7"><li>a<li value="12">b</ol>`},
+		{"application/xhtml+xml", `<ol start="7"><li>a</li><li value="12">b</li></ol>`},
+	} {
+		for _, table := range []bool{false, true} {
+			body := tc.list
+			if table {
+				body = "<table><tr><td>" + body + "</td></tr></table>"
+			}
+			data := []byte("Content-Type: multipart/related; boundary=x\r\n\r\n--x\r\nContent-Type: " + tc.mediaType + "\r\n\r\n<html><body>" + body + "</body></html>\r\n--x--\r\n")
+			upload := pageUpload(data)
+			result, err := document.RenderRendition(t.Context(), provider, upload, mediatest.Authorization(provider.Descriptor(), upload.Metadata()))
+			require.NoError(t, err)
+			text := result.Evidence.Units[0].Text
+			if table {
+				require.Contains(t, text, "7\\. a 12\\. b")
+			} else {
+				require.Equal(t, "7. a\n12) b", text)
+			}
+		}
+	}
+}
+
+func TestMHTMLRejectsMultipleXHTMLRoots(t *testing.T) {
+	t.Parallel()
+	_, err := document.RenditionMarkdownFromHTML(t.Context(), []byte("<html>first</html><html>second</html>"), true, 100)
+	require.Error(t, err)
 }

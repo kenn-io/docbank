@@ -3140,11 +3140,9 @@ func renditionInspectionPolicy(
 	// will use. Plaintext profiles keep inspecting the original stored type.
 	switch strings.ToLower(filepath.Ext(node.Name)) {
 	case ".mhtml", ".mht", ".doc":
-		base, _, err := mime.ParseMediaType(version.MimeType)
-		if err == nil && (base == "text/plain" || base == "message/rfc822" || base == "application/msword") &&
-			profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
-				MediaFamily: "web", MediaType: "multipart/related", InputKind: document.RenditionInputOriginalFile,
-			}) {
+		if profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
+			MediaFamily: "text", MediaType: "multipart/related", InputKind: document.RenditionInputOriginalFile,
+		}) {
 			version.MimeType = "multipart/related"
 		}
 	}
@@ -3181,7 +3179,7 @@ func inspectionPolicy(filename string, version corestore.ContentVersion, profile
 	}
 	maxDepth := int64(1)
 	maxCharacters := int64(1_000_000_000)
-	if declaredMediaType == "multipart/related" || (declaredMediaType == "application/msword" && strings.EqualFold(filepath.Ext(filename), ".doc")) {
+	if declaredMediaType == "multipart/related" {
 		maxDepth = media.MHTMLMaxDepth
 		maxCharacters = int64(profile.portable.EvidenceLexical.MaxDocumentChars)
 	}

@@ -50,7 +50,11 @@ func TestMHTMLRejectsInvalidParts(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Parse(t.Context(), data, Limits{MaxParts: 5, MaxDepth: 2, MaxPartBytes: 100, MaxExpandedBytes: 200})
-			require.ErrorIs(t, err, ErrMalformed)
+			if name == "addressed mail" || name == "mail sender" {
+				require.ErrorIs(t, err, ErrNotArchive)
+			} else {
+				require.ErrorIs(t, err, ErrMalformed)
+			}
 		})
 	}
 }
@@ -102,5 +106,19 @@ func TestLooksLikeRequiresArchiveEnvelope(t *testing.T) {
 		[]byte("Subject: " + strings.Repeat("x", MaxHeaderBytes) + "\r\n" + string(page)),
 	} {
 		require.False(t, LooksLike(data))
+	}
+}
+
+func TestMHTMLDeclaredEncoding(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ typ, prefix, want string }{
+		{"text/html", "", "é"},
+		{"text/html", "<meta charset=\"windows-1252\">", "Ã©"},
+		{"application/xhtml+xml", "<?xml version=\"1.0\" encoding=\"windows-1252\"?>", "Ã©"},
+	} {
+		page := archive("", "Content-Type: "+tc.typ+"\r\n\r\n"+tc.prefix+"<html>\xc3\xa9</html>")
+		got, err := Parse(t.Context(), page, Limits{MaxParts: 1, MaxDepth: 1, MaxPartBytes: 100, MaxExpandedBytes: 100})
+		require.NoError(t, err)
+		require.Equal(t, tc.prefix+"<html>"+tc.want+"</html>", string(got.HTML))
 	}
 }

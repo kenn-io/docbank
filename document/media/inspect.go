@@ -206,9 +206,11 @@ func InspectCapability(ctx context.Context, reader io.Reader, policy InspectionP
 
 	record := CapabilityRecord{Eligible: false, Reason: CapabilityReasonUnsupported}
 	switch {
-	case baseType == mhtmlparse.MediaType || (ext == ".doc" && baseType == "application/msword" && LooksLikeMHTML(data)):
-		baseType = mhtmlparse.MediaType
+	case baseType == mhtmlparse.MediaType:
 		record = inspectMHTML(ctx, data, policy)
+		if record.Eligible && !filenameAllowsFormat(ext, record.Format) {
+			record.Eligible, record.Reason = false, CapabilityReasonMalformed
+		}
 	case isTextFamily(ext, baseType):
 		record = inspectText(data, ext, baseType, policy)
 	case isZIPFamily(ext, baseType, data):
@@ -229,7 +231,7 @@ func InspectCapability(ctx context.Context, reader io.Reader, policy InspectionP
 		record = CapabilityRecord{Eligible: false, Reason: CapabilityReasonUnboundedFamily,
 			MediaFamily: "document", MediaType: baseType, Format: strings.TrimPrefix(ext, ".")}
 	}
-	if (record.Eligible || record.Reason == CapabilityReasonOfficeExternalReference) && requiresDocumentFormatDetection(record.MediaFamily) {
+	if (record.Eligible || record.Reason == CapabilityReasonOfficeExternalReference) && baseType != mhtmlparse.MediaType && requiresDocumentFormatDetection(record.MediaFamily) {
 		detected, detectErr := formatdetect.DetectFormat(
 			bytes.NewReader(data), int64(len(data)), baseType)
 		if detectErr != nil || !filenameAllowsFormat(ext, detected.ID) {
@@ -396,8 +398,7 @@ func validateInspectionPolicy(policy InspectionPolicy) error {
 			return errors.New("media: every finite inspection limit must be positive")
 		}
 	}
-	webArchive := baseType == mhtmlparse.MediaType || (baseType == "application/msword" && strings.EqualFold(filepath.Ext(policy.Filename), ".doc"))
-	if !webArchive && policy.MaxNestingDepth != 1 {
+	if baseType != mhtmlparse.MediaType && policy.MaxNestingDepth != 1 {
 		return errors.New("media: the registered container inspector requires max nesting depth one")
 	}
 	if policy.MaxDurationMS < 0 || policy.MaxFrames < 0 || policy.MaxPixels < 0 || policy.MaxRecords < 0 {
@@ -406,22 +407,11 @@ func validateInspectionPolicy(policy InspectionPolicy) error {
 	return nil
 }
 
-// MHTMLSniffBytes bounds the header and opening delimiter checked by LooksLikeMHTML.
-const MHTMLSniffBytes = mhtmlparse.MaxHeaderBytes
-
 // MHTMLMaxDepth bounds MIME nesting independently of other container formats.
 const MHTMLMaxDepth = mhtmlparse.MaxDepth
 
-// LooksLikeMHTML recognizes a saved web page prefix for ingestion. Inspection
-// still requires a complete MIME tree with a decodable HTML root.
-func LooksLikeMHTML(data []byte) bool { return mhtmlparse.LooksLike(data) }
-
 func inspectMHTML(ctx context.Context, data []byte, policy InspectionPolicy) CapabilityRecord {
-	record := CapabilityRecord{MediaFamily: "web", MediaType: mhtmlparse.MediaType, Format: "mhtml"}
-	if !mhtmlparse.LooksLike(data) {
-		record.Reason = CapabilityReasonUnsupported
-		return record
-	}
+	record := CapabilityRecord{MediaFamily: "text", MediaType: mhtmlparse.MediaType, Format: "mhtml"}
 	archive, err := mhtmlparse.Parse(ctx, data, mhtmlparse.Limits{
 		MaxParts: policy.MaxEntries, MaxDepth: policy.MaxNestingDepth,
 		MaxPartBytes: policy.MaxEntryBytes, MaxExpandedBytes: policy.MaxExpandedBytes,
@@ -431,6 +421,8 @@ func inspectMHTML(ctx context.Context, data []byte, policy InspectionPolicy) Cap
 		Entries: archive.Parts, MaxEntryBytes: archive.LargestPart, NestingDepth: archive.Depth,
 	}
 	switch {
+	case errors.Is(err, mhtmlparse.ErrNotArchive):
+		record.Reason = CapabilityReasonUnsupported
 	case errors.Is(err, mhtmlparse.ErrParts):
 		record.Reason = CapabilityReasonEntryCount
 	case errors.Is(err, mhtmlparse.ErrDepth):
@@ -2467,7 +2459,7 @@ func looksNestedContainer(name string) bool {
 }
 
 func requiresDocumentFormatDetection(family string) bool {
-	return slices.Contains([]string{"text", "structured", "source", "mail", "pdf", "word", "presentation", "spreadsheet", "ebook", "web"}, family)
+	return slices.Contains([]string{"text", "structured", "source", "mail", "pdf", "word", "presentation", "spreadsheet", "ebook"}, family)
 }
 
 func filenameAllowsFormat(extension, format string) bool {

@@ -17,11 +17,11 @@ func TestInspectMHTML(t *testing.T) {
 	data := []byte("Subject: Exported From Confluence\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related;\r\n boundary=web\r\n\r\n" +
 		"--web\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n<p>static</p><img src='https://example.invalid/x'>\r\n--web--\r\n")
 	for _, tc := range []struct{ filename, mime string }{
-		{"page.mhtml", "multipart/related"}, {"page.MHT", "multipart/related"}, {"report.doc", "application/msword"}, {"report.doc", "multipart/related"},
+		{"page.mhtml", "multipart/related"}, {"page.MHT", "multipart/related"}, {"report.doc", "multipart/related"},
 	} {
 		result := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, tc.filename, tc.mime))
 		require.True(t, result.Eligible, "%s: %s", tc.filename, result.Reason)
-		require.Equal(t, "web", result.MediaFamily)
+		require.Equal(t, "text", result.MediaFamily)
 		require.Equal(t, "multipart/related", result.MediaType)
 		require.Equal(t, "mhtml", result.Format)
 		require.NoError(t, media.ValidateCapabilityRecord(result))

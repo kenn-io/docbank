@@ -1,23 +1,17 @@
 package ingest
 
 import (
-	"bytes"
 	"mime"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/gabriel-vasile/mimetype"
-
-	"go.kenn.io/docbank/document/media"
 )
 
-// MIMESniffBytes allows space for a PDF marker or a folded web archive header.
+// MIMESniffBytes extends the usual prefix only for PDF filenames.
 func MIMESniffBytes(path string) int {
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".mhtml", ".mht", ".doc":
-		return media.MHTMLSniffBytes
-	case ".pdf":
+	if strings.EqualFold(filepath.Ext(path), ".pdf") {
 		return 1024
 	}
 	return 512
@@ -38,17 +32,7 @@ func detectMimeWithExtension(
 	byExtension func(string) string,
 ) string {
 	extension := filepath.Ext(path)
-	switch strings.ToLower(extension) {
-	case ".mhtml", ".mht", ".doc":
-		if media.LooksLikeMHTML(head) {
-			// Keep text archives searchable by the built-in plaintext profile.
-			// The web archive profile verifies and decodes the MIME tree itself.
-			if bytes.IndexByte(head, 0) < 0 {
-				return "text/plain"
-			}
-			return "multipart/related"
-		}
-	case ".eml":
+	if strings.EqualFold(extension, ".eml") {
 		return "message/rfc822"
 	}
 

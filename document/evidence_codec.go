@@ -524,8 +524,6 @@ func validateFamilyUnitKind(family string, unitKind EvidenceUnitKind) error {
 		allowed = unitKind == EvidenceUnitSpine
 	case "structured":
 		allowed = unitKind == EvidenceUnitRecord
-	case "web":
-		allowed = unitKind == EvidenceUnitSection
 	case "source", "text":
 		allowed = unitKind == EvidenceUnitSection || unitKind == EvidenceUnitLine
 	case "mail":
@@ -542,7 +540,7 @@ func validateFamilyUnitKind(family string, unitKind EvidenceUnitKind) error {
 // ValidEvidenceFamily reports whether evidence can identify this document family.
 func ValidEvidenceFamily(family string) bool {
 	switch family {
-	case "audio", "image", "video", "pdf", "word", "presentation", "spreadsheet", "ebook", "structured", "source", "text", "mail", "web":
+	case "audio", "image", "video", "pdf", "word", "presentation", "spreadsheet", "ebook", "structured", "source", "text", "mail":
 		return true
 	default:
 		return false

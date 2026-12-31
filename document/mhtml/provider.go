@@ -2,7 +2,6 @@
 package mhtml
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -41,7 +40,7 @@ func New(profile Profile) (*Provider, error) {
 	descriptor, err := document.NewRenditionDescriptor(document.RenditionDescriptor{
 		ID: "mhtml.in-process-v1", ContractVersion: document.RenditionProviderContractVersion,
 		PolicyFingerprint: providerutil.SHA256Hex([]byte(identity)), TrustBoundary: document.RenditionTrustLocalProcess,
-		SupportedFormats:  []document.RenditionFormatCapability{{MediaFamily: "web", MediaType: mhtmlparse.MediaType, InputKind: document.RenditionInputOriginalFile}},
+		SupportedFormats:  []document.RenditionFormatCapability{{MediaFamily: "text", MediaType: mhtmlparse.MediaType, InputKind: document.RenditionInputOriginalFile}},
 		ReturnsStructured: true, ArtifactRoles: []document.EvidenceArtifactRole{document.EvidenceArtifactStructured},
 	})
 	if err != nil {
@@ -70,15 +69,12 @@ func (p *Provider) Render(ctx context.Context, upload document.AuthorizedUpload,
 	if err != nil {
 		return document.RenditionResult{}, err
 	}
-	if _, err := formatdetect.DetectFormatContext(ctx, bytes.NewReader(data), int64(len(data)), mhtmlparse.MediaType); err != nil {
-		return document.RenditionResult{}, unsupported(ctx)
-	}
 	archive, err := mhtmlparse.Parse(ctx, data, mhtmlparse.Limits{
 		MaxParts: mhtmlparse.MaxParts, MaxDepth: mhtmlparse.MaxDepth,
 		MaxPartBytes: mhtmlparse.MaxPartBytes, MaxExpandedBytes: p.profile.MaxDocumentBytes,
 	})
 	if err != nil {
-		if errors.Is(err, mhtmlparse.ErrMalformed) || ctx.Err() != nil {
+		if errors.Is(err, mhtmlparse.ErrNotArchive) || errors.Is(err, mhtmlparse.ErrMalformed) || ctx.Err() != nil {
 			return document.RenditionResult{}, unsupported(ctx)
 		}
 		return document.RenditionResult{}, rejected("MHTML archive exceeds its limits")
@@ -91,7 +87,7 @@ func (p *Provider) Render(ctx context.Context, upload document.AuthorizedUpload,
 		return document.RenditionResult{}, unsupported(ctx)
 	}
 	evidence := document.SourceEvidenceV1{
-		ContractVersion: document.SourceEvidenceContractV1, Family: "web", UnitKind: document.EvidenceUnitSection, Completeness: document.EvidenceComplete,
+		ContractVersion: document.SourceEvidenceContractV1, Family: "text", UnitKind: document.EvidenceUnitSection, Completeness: document.EvidenceComplete,
 		Units: []document.SourceEvidenceUnitV1{{Text: text, Locator: document.SourceEvidenceLocatorV1{
 			Kind: document.EvidenceLocatorSection, IndexOrigin: document.EvidenceIndexOriginNone,
 		}}},

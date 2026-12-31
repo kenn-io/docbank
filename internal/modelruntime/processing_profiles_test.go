@@ -433,7 +433,7 @@ func TestMHTMLRuntimeBindsDocumentLimit(t *testing.T) {
 	descriptor := profiles["mhtml"].RenditionProvider.Descriptor()
 	require.Equal(t, "mhtml.in-process-v1", descriptor.ID)
 	require.Equal(t, document.RenditionTrustLocalProcess, descriptor.TrustBoundary)
-	require.True(t, descriptor.Supports(document.RenditionFormatCapability{MediaFamily: "web", MediaType: "multipart/related", InputKind: document.RenditionInputOriginalFile}))
+	require.True(t, descriptor.Supports(document.RenditionFormatCapability{MediaFamily: "text", MediaType: "multipart/related", InputKind: document.RenditionInputOriginalFile}))
 	binding := cfg.RenditionProfiles["mhtml"]
 	binding.MaxDocumentBytes--
 	cfg.RenditionProfiles["mhtml"] = binding

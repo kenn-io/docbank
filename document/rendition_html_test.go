@@ -1,37 +1,67 @@
 package document
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/html"
 )
 
 func TestWebHTMLTreeBudget(t *testing.T) {
 	t.Parallel()
-	const page = `<p class="block" hidden>abc</p>`
-	// Opening tag, two attributes, text and closing tag.
-	require.NoError(t, checkHTMLTreeBudget(t.Context(), []byte(page), 5))
-	require.ErrorIs(t, checkHTMLTreeBudget(t.Context(), []byte(page), 4), ErrRenditionXHTMLBudget)
+	for _, tc := range []struct {
+		page  string
+		limit int
+	}{
+		{"<p class=block hidden>abc</p>", 5},
+		{"<b hidden>abc</b>", 4 * 7},
+	} {
+		_, err := webHTMLForParsing(t.Context(), []byte(tc.page), tc.limit)
+		require.NoError(t, err)
+		_, err = webHTMLForParsing(t.Context(), []byte(tc.page), tc.limit-1)
+		require.ErrorIs(t, err, ErrRenditionXHTMLBudget)
+	}
 }
 
-func TestWebHTMLRejectsActiveFormattingAmplification(t *testing.T) {
+func TestWebHTMLBoundsFormattingCopies(t *testing.T) {
 	t.Parallel()
-	var small strings.Builder
-	for i := range 16 {
-		fmt.Fprintf(&small, "<b a%d>", i)
+	for _, tc := range []struct {
+		name, open, tag, close string
+		factor                 int
+	}{
+		{"plain", "", "<b a%d>", "", 1},
+		{"self closing", "", "<b a%d />", "", 1},
+		{"foreign style", "<svg><style>", "<b a%d>", "</style></svg>", 1},
+		{"table cell", "", "<b a%d><table><tbody><tr><td></b></td></tr></tbody></table>", "", 1},
+		{"hidden", "", "<b hidden a%d>", "", 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var page strings.Builder
+			page.WriteString(tc.open)
+			for i := range 16 {
+				fmt.Fprintf(&page, tc.tag, i)
+			}
+			page.WriteString(tc.close)
+			page.WriteString(strings.Repeat("<p>x", 20))
+			z := html.NewTokenizer(strings.NewReader(page.String()))
+			tokens := 0
+			for z.Next() != html.ErrorToken {
+				tokens++
+			}
+			data, err := webHTMLForParsing(t.Context(), []byte(page.String()), 1000)
+			require.NoError(t, err)
+			root, err := html.Parse(bytes.NewReader(data))
+			require.NoError(t, err)
+			nodes := 0
+			for range root.Descendants() {
+				nodes++
+			}
+			require.LessOrEqual(t, nodes, tokens*tc.factor+3)
+		})
 	}
-	small.WriteString(strings.Repeat("<p>x", 20))
-	require.ErrorIs(t, checkHTMLTreeBudget(t.Context(), []byte(small.String()), 500), ErrRenditionXHTMLBudget)
-
-	var full strings.Builder
-	for i := range 480 {
-		fmt.Fprintf(&full, "<b a%d>", i)
-	}
-	full.WriteString(strings.Repeat("<p>x", 600))
-	_, err := RenditionMarkdownFromHTML(t.Context(), []byte(full.String()), false, 10_000)
-	require.ErrorIs(t, err, ErrRenditionXHTMLBudget)
 }
 
 func TestWebHTMLKeepsOfficePrefixedTagsInline(t *testing.T) {

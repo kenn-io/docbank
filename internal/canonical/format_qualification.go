@@ -76,7 +76,7 @@ var baseQualifications = []FormatQualification{
 	{CatalogID: "latex", Capability: FormatCapabilityDetect, Evidence: documentDetectionEvidence, ImplementationID: documentDetectionID, InputKind: FormatInputOriginalFile},
 	{CatalogID: "m4a", Capability: FormatCapabilityMetadata, Evidence: "TestExtractSourceMetadataReadsMP4CreationTime", ImplementationID: sourceMetadataExtractorID, InputKind: FormatInputOriginalFile},
 	{CatalogID: "mhtml", Capability: FormatCapabilityDetect, Evidence: "TestInspectMHTML", ImplementationID: "docbank-document-format-detection:mhtml:v1", InputKind: FormatInputOriginalFile},
-	{CatalogID: "mhtml", Capability: FormatCapabilityText, Evidence: "TestMHTMLRootPage", DescriptorFingerprint: "a398ed07c8ea10e73debc2699cb98dc0fec18001372b38d993247e4e02dcbfc2", InputKind: FormatInputOriginalFile},
+	{CatalogID: "mhtml", Capability: FormatCapabilityText, Evidence: "TestMHTMLRootPage", DescriptorFingerprint: "8c354e1782f71076bec88b0e36d26d11e82867fa1c34e3553c3c0bf34885ebec", InputKind: FormatInputOriginalFile},
 	{CatalogID: "mp3", Capability: FormatCapabilityMetadata, Evidence: "TestExtractID3TextEncodingsAndFrameBoundary", ImplementationID: sourceMetadataExtractorID, InputKind: FormatInputOriginalFile},
 	{CatalogID: "mp4", Capability: FormatCapabilityDetect, Evidence: "TestDetectBytesRecognizesSupportedContainers", ImplementationID: mediaDetectionID, InputKind: FormatInputOriginalFile},
 	{CatalogID: "mp4", Capability: FormatCapabilityMetadata, Evidence: "TestExtractSourceMetadataReadsMP4CreationTime", ImplementationID: sourceMetadataExtractorID, InputKind: FormatInputOriginalFile},

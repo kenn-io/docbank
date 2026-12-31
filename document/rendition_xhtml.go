@@ -2,6 +2,7 @@ package document
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"errors"
 	"io"
@@ -21,6 +22,11 @@ func RenditionMarkdownFromXHTML(source []byte, maxRunes int) (string, error) {
 }
 
 func renditionMarkdownFromXHTMLWithAttrLimit(source []byte, maxRunes, maxAttributes int) (string, error) {
+	// The public EPUB converter has no caller context.
+	return renditionMarkdownFromXHTML(context.Background(), source, maxRunes, maxAttributes, false)
+}
+
+func renditionMarkdownFromXHTML(ctx context.Context, source []byte, maxRunes, maxAttributes int, web bool) (string, error) {
 	if maxRunes < 0 || len(source) > 100<<20 {
 		return "", ErrRenditionXHTMLBudget
 	}
@@ -34,8 +40,16 @@ func renditionMarkdownFromXHTMLWithAttrLimit(source []byte, maxRunes, maxAttribu
 	writer, budget := boundedRenditionWriter(len(source), maxRunes)
 	decoder := xml.NewDecoder(bytes.NewReader(bytes.TrimPrefix(source, []byte{0xef, 0xbb, 0xbf})))
 	decoder.Entity = xml.HTMLEntity
-	depth, roots, head := 0, 0, 0
+	writer.web = web
+	if web {
+		// The archive reader already decoded the page to UTF-8.
+		decoder.CharsetReader = func(_ string, body io.Reader) (io.Reader, error) { return body, nil }
+	}
+	depth, roots, skipped := 0, 0, 0
 	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		token, err := decoder.Token()
 		if errors.Is(err, io.EOF) {
 			break
@@ -50,7 +64,7 @@ func renditionMarkdownFromXHTMLWithAttrLimit(source []byte, maxRunes, maxAttribu
 		case xml.StartElement:
 			if depth == 0 {
 				roots++
-				if roots != 1 || token.Name.Local != "html" || token.Name.Space != "http://www.w3.org/1999/xhtml" {
+				if roots != 1 || token.Name.Local != "html" || (token.Name.Space != "http://www.w3.org/1999/xhtml" && !(web && token.Name.Space == "")) {
 					return "", errors.New("XHTML requires one XHTML html root")
 				}
 			}
@@ -58,30 +72,48 @@ func renditionMarkdownFromXHTMLWithAttrLimit(source []byte, maxRunes, maxAttribu
 			if depth > maxRenditionInlineDepth {
 				return "", ErrRenditionXHTMLBudget
 			}
-			if head > 0 || token.Name.Local == "head" {
-				head++
+			if skipped > 0 || token.Name.Local == "head" || web && hiddenWebTag(webTag(token.Name.Local)) {
+				skipped++
 				continue
 			}
 			converted := html.Token{Data: token.Name.Local}
+			if web {
+				converted.Data = webTag(converted.Data)
+			}
 			for _, attr := range token.Attr {
+				if web {
+					if attr.Name.Local == "hidden" {
+						skipped++
+						break
+					}
+					if !webListAttribute(converted.Data, attr.Name.Local) {
+						continue
+					}
+				}
 				if !writer.charge(int64(len(attr.Name.Local)) + int64(len(attr.Value)) + 2*int64(unsafe.Sizeof(html.Attribute{}))) {
 					return "", ErrRenditionXHTMLBudget
 				}
 				converted.Attr = append(converted.Attr, html.Attribute{Key: attr.Name.Local, Val: attr.Value})
 			}
-			writer.startTag(converted, 0, false)
+			if skipped == 0 {
+				writer.startTag(converted, 0, false)
+			}
 		case xml.EndElement:
 			depth--
-			if head > 0 {
-				head--
+			if skipped > 0 {
+				skipped--
 				continue
 			}
-			writer.endTag(token.Name.Local)
+			tag := token.Name.Local
+			if web {
+				tag = webTag(tag)
+			}
+			writer.endTag(tag)
 		case xml.CharData:
 			if depth == 0 && len(bytes.TrimSpace(token)) > 0 {
 				return "", errors.New("XHTML has text outside its root")
 			}
-			if head == 0 && writer.skipDepth == 0 {
+			if skipped == 0 && writer.skipDepth == 0 {
 				if !writer.charge(int64(len(token))) {
 					return "", ErrRenditionXHTMLBudget
 				}

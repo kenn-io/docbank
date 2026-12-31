@@ -162,9 +162,8 @@ Use `mhtml.New(mhtml.Profile{MaxDocumentBytes: 16 << 20})` from
 `multipart/related` web archive. Binary Word documents and email use separate
 formats. The daemon uses the [MHTML adapter](usage/configuration.md#local-mhtml-rendition).
 
-The built-in `local-text` profile can still search the raw UTF-8 text of
-saved pages imported as plain text. Choose the MHTML profile to decode the
-page, including files previously stored as text, mail or Word documents.
+Choose the MHTML profile to decode the page, including files previously
+stored as text, mail, or Word documents.
 Processing leaves the original file and stored media type unchanged.
 
 The provider returns one section from the HTML or XHTML part named by
@@ -179,6 +178,14 @@ eight levels, with at most 16 MiB per decoded body. Text limits count the
 lines and characters in the extracted root page. Damaged resources still
 count toward byte and part limits. A missing or undecodable root, a broken
 MIME structure or an exceeded limit prevents extraction.
+
+The HTML reader counts tags, attributes, and text runs, up to 1,048,576 in
+total. For each distinct inline formatting tag name used with the hidden
+attribute, add six to the cost of every item. For example, a page with
+hidden bold text can contain up to 149,796 items. This bounds the number
+of formatting elements the parser can copy across paragraph breaks.
+HTML nesting is limited to 512 levels, XHTML and list nesting to 64.
+The XHTML reader allows up to 262,144 attributes per element.
 
 ## Extract EPUB locally
 

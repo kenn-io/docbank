@@ -3,21 +3,24 @@ package document
 import (
 	"bytes"
 	"context"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"unicode/utf8"
 
 	"golang.org/x/net/html"
 )
 
 // RenditionMarkdownFromHTML extracts static body text from a decoded web page.
-// Only tag names and text reach the bounded Markdown writer. In particular,
+// Only tag names, list numbering, and text reach the bounded Markdown writer. In particular,
 // event handlers, resource URLs and link destinations never enter evidence.
 func RenditionMarkdownFromHTML(ctx context.Context, source []byte, xhtml bool, maxRunes int) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
+	}
+	if xhtml {
+		return renditionMarkdownFromXHTML(ctx, source, maxRunes, maxRenditionXHTMLAttributes, true)
 	}
 	if maxRunes < 0 || len(source) > 100<<20 {
 		return "", ErrRenditionXHTMLBudget
@@ -27,93 +30,102 @@ func RenditionMarkdownFromHTML(ctx context.Context, source []byte, xhtml bool, m
 	}
 	maxRunes = min(maxRunes, maxEvidenceTextBytes)
 	writer, budget := boundedRenditionWriter(len(source), maxRunes)
-	if xhtml {
-		if err := writer.readWebXHTML(ctx, source); err != nil {
-			return "", err
-		}
-	} else {
-		if err := checkHTMLTreeBudget(ctx, source, 1<<18); err != nil {
-			return "", err
-		}
-		// The browser's implied end tags decide where a hidden subtree ends.
-		root, err := html.Parse(bytes.NewReader(source))
-		if err != nil {
-			return "", fmt.Errorf("parse web page: %w", err)
-		}
-		if err := writer.walkWebHTML(ctx, root); err != nil {
-			return "", err
-		}
+	writer.web = true
+	page, err := webHTMLForParsing(ctx, source, 1<<20)
+	if err != nil {
+		return "", err
+	}
+	root, err := html.Parse(bytes.NewReader(page))
+	if err != nil {
+		return "", fmt.Errorf("parse web page: %w", err)
+	}
+	if err := writer.walkWebHTML(ctx, root); err != nil {
+		return "", err
 	}
 	return writer.boundedMarkdown(budget, maxRunes)
 }
 
-// Bound the number of objects a compact page can ask the DOM parser to build.
-// A large script or style body is a single token, regardless of its text.
-// HTML5 reconstructs open active formatting elements on each new block, so
-// charge the current open formatting cost on every token that can trigger it.
-func checkHTMLTreeBudget(ctx context.Context, source []byte, limit int) error {
-	type openFormatting struct {
-		tag  string
-		cost int
-	}
-	var formatting []openFormatting
-	formattingCost := 0
+const formattingPrefix = "web-inline-"
+
+// html.Parse reconstructs open formatting elements across implied block ends.
+// Only keep that behavior for names that can carry hidden across a boundary.
+// With only hidden retained, the parser keeps at most three identical entries
+// per name and visibility in the active formatting list between markers.
+func webHTMLForParsing(ctx context.Context, source []byte, limit int) ([]byte, error) {
+	hidden := make(map[string]bool)
 	z := html.NewTokenizer(bytes.NewReader(source))
-	for left := limit; left >= 0; left-- {
+	cost := 0
+	for z.Next() != html.ErrorToken {
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, err
 		}
-		switch z.Next() {
+		tag, more := z.TagName()
+		cost++
+		for more {
+			var key []byte
+			key, _, more = z.TagAttr()
+			cost++
+			if string(key) == "hidden" && isHTMLFormattingTag(string(tag)) {
+				hidden[string(tag)] = true
+			}
+		}
+		if cost > limit/(1+6*len(hidden)) {
+			return nil, ErrRenditionXHTMLBudget
+		}
+	}
+	if !errors.Is(z.Err(), io.EOF) {
+		return nil, z.Err()
+	}
+
+	var page bytes.Buffer
+	page.Grow(len(source))
+	z = html.NewTokenizer(bytes.NewReader(source))
+	anchor := false
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		switch kind := z.Next(); kind {
 		case html.ErrorToken:
 			if errors.Is(z.Err(), io.EOF) {
-				return nil
+				return page.Bytes(), nil
 			}
-			return z.Err()
-		case html.StartTagToken:
-			rawTag, more := z.TagName()
-			tag := string(rawTag)
-			attrs := 0
-			for more && left > 0 {
-				_, _, more = z.TagAttr()
-				attrs++
-				left--
-			}
-			left -= formattingCost
-			if left < 0 {
-				return ErrRenditionXHTMLBudget
-			}
-			if isHTMLFormattingTag(tag) {
-				cost := 1 + attrs
-				formatting = append(formatting, openFormatting{tag: tag, cost: cost})
-				formattingCost += cost
-			}
-		case html.SelfClosingTagToken:
-			for _, more := z.TagName(); more && left > 0; left-- {
-				_, _, more = z.TagAttr()
-			}
-			left -= formattingCost
-			if left < 0 {
-				return ErrRenditionXHTMLBudget
-			}
-		case html.EndTagToken:
-			rawTag, _ := z.TagName()
-			tag := string(rawTag)
-			for i := len(formatting) - 1; i >= 0; i-- {
-				if formatting[i].tag == tag {
-					formattingCost -= formatting[i].cost
-					formatting = append(formatting[:i], formatting[i+1:]...)
+			return nil, z.Err()
+		case html.CommentToken, html.DoctypeToken:
+			continue
+		case html.TextToken:
+			page.WriteString(html.EscapeString(string(z.Text())))
+		case html.StartTagToken, html.SelfClosingTagToken, html.EndTagToken:
+			name, more := z.TagName()
+			token := html.Token{Type: kind, Data: string(name)}
+			for more {
+				var key, val []byte
+				key, val, more = z.TagAttr()
+				if string(key) == "hidden" {
+					token.Attr = append(token.Attr, html.Attribute{Key: "hidden"})
+					// No other attribute matters on a hidden element.
 					break
 				}
+				if webListAttribute(token.Data, string(key)) && len(token.Attr) == 0 {
+					token.Attr = append(token.Attr, html.Attribute{Key: string(key), Val: string(val)})
+				}
 			}
-		case html.TextToken:
-			left -= formattingCost
-			if left < 0 {
-				return ErrRenditionXHTMLBudget
+			if token.Data == "a" && !hidden["a"] {
+				if anchor && token.Type != html.EndTagToken {
+					page.WriteString("</" + formattingPrefix + "a>")
+				}
+				anchor = token.Type != html.EndTagToken
 			}
-		case html.CommentToken, html.DoctypeToken:
+			if isHTMLFormattingTag(token.Data) && !hidden[token.Data] || strings.HasPrefix(token.Data, formattingPrefix) {
+				token.Data = formattingPrefix + token.Data
+			}
+			page.WriteString(token.String())
 		}
 	}
-	return ErrRenditionXHTMLBudget
+}
+
+func webListAttribute(tag, key string) bool {
+	return tag == "ol" && key == "start" || tag == "li" && key == "value"
 }
 
 // isHTMLFormattingTag matches the HTML5 active formatting elements that
@@ -147,7 +159,7 @@ func (w *renditionHTMLWriter) walkWebHTML(ctx context.Context, node *html.Node) 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !w.charge(1) || w.work.exceeded || len(w.lists) > maxRenditionInlineDepth || w.linkDepthTruncated {
+	if !w.charge(1) || w.work.exceeded || w.linkDepthTruncated {
 		return ErrRenditionXHTMLBudget
 	}
 	switch node.Type {
@@ -155,7 +167,7 @@ func (w *renditionHTMLWriter) walkWebHTML(ctx context.Context, node *html.Node) 
 		w.writeText(node.Data)
 		return nil
 	case html.ElementNode:
-		tag := webTag(node.Data)
+		tag := webTag(strings.TrimPrefix(node.Data, formattingPrefix))
 		if hiddenWebTag(tag) {
 			return nil
 		}
@@ -164,7 +176,10 @@ func (w *renditionHTMLWriter) walkWebHTML(ctx context.Context, node *html.Node) 
 				return nil
 			}
 		}
-		w.startTag(html.Token{Data: tag}, 0, false)
+		w.startTag(html.Token{Data: tag, Attr: node.Attr}, 0, false)
+		if len(w.lists)+len(w.tableLists) > maxRenditionInlineDepth {
+			return ErrRenditionXHTMLBudget
+		}
 		defer w.endTag(tag)
 	case html.DocumentNode:
 	default:
@@ -176,64 +191,4 @@ func (w *renditionHTMLWriter) walkWebHTML(ctx context.Context, node *html.Node) 
 		}
 	}
 	return nil
-}
-
-// XML tokenization preserves CDATA and respects self-closing tags such as
-// <script/>. HTML treats the same spelling as the start of a script.
-func (w *renditionHTMLWriter) readWebXHTML(ctx context.Context, source []byte) error {
-	if err := checkRenditionXHTMLAttributeBoundWithLimit(source, maxRenditionXHTMLAttributes); err != nil {
-		return err
-	}
-	decoder := xml.NewDecoder(bytes.NewReader(source))
-	decoder.Entity = xml.HTMLEntity
-	// The MIME decoder has already converted the body to UTF-8.
-	decoder.CharsetReader = func(_ string, body io.Reader) (io.Reader, error) { return body, nil }
-	depth, hidden := 0, 0
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		token, err := decoder.Token()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("parse XHTML page: %w", err)
-		}
-		if !w.charge(1) || w.work.exceeded || w.linkDepthTruncated {
-			return ErrRenditionXHTMLBudget
-		}
-		switch t := token.(type) {
-		case xml.StartElement:
-			depth++
-			if depth > maxRenditionInlineDepth {
-				return ErrRenditionXHTMLBudget
-			}
-			tag := webTag(t.Name.Local)
-			if hidden != 0 || hiddenWebTag(tag) {
-				hidden++
-				continue
-			}
-			for _, attr := range t.Attr {
-				if attr.Name.Local == "hidden" {
-					hidden = 1
-					break
-				}
-			}
-			if hidden == 0 {
-				w.startTag(html.Token{Data: tag}, 0, false)
-			}
-		case xml.EndElement:
-			depth--
-			if hidden > 0 {
-				hidden--
-			} else {
-				w.endTag(webTag(t.Name.Local))
-			}
-		case xml.CharData:
-			if hidden == 0 {
-				w.writeText(string(t))
-			}
-		}
-	}
 }
