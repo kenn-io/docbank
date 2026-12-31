@@ -255,7 +255,8 @@
     />
   {/if}
   {#if extraActions}{@render extraActions()}{/if}
-  {#if canRedact && source && session && onauthfailure}<AppTooltip text={redactionDisabled}>
+  {#if canRedact && source && session && onauthfailure}
+    <AppTooltip text={redactionDisabled}>
       <Button
         size="sm"
         disabled={!!redactionDisabled}
@@ -263,37 +264,40 @@
       >
         Redact PDF
       </Button>
-    </AppTooltip>{/if}
+    </AppTooltip>
+  {/if}
   {#if onopen}<Button size="sm" tone="info" surface="solid" onclick={onopen}>Open</Button>{/if}
-  {#if onprocess && profiles.length > 0}<AppTooltip
-      text={actionsDisabled ? "Refresh this view first" : ""}
-    >
+  {#if onprocess && profiles.length > 0}
+    <AppTooltip text={actionsDisabled ? "Refresh this view first" : ""}>
       <Button size="sm" surface="soft" disabled={actionsDisabled} onclick={onprocess}>
         {canExtract ? "Extract text" : "Index for search"}
       </Button>
-    </AppTooltip>{/if}
-  {#if !hosted && kind === "dir" && node && !protectedItem}<Menu align="end">
+    </AppTooltip>
+  {/if}
+  {#if !hosted && kind === "dir" && node && !protectedItem}
+    <Menu align="end">
       <AppTooltip text="Folder actions">
         <MenuTrigger ariaLabel="Document actions" title=""><EllipsisIcon size={16} /></MenuTrigger>
       </AppTooltip>
       <MenuContent ariaLabel="Document actions">
         <MenuItem onselect={() => (protect = true)}>Protect permanently…</MenuItem>
-        {#if ontrash}<MenuItem
-            tone="danger"
-            disabled={actionsDisabled || trashing}
-            onselect={ontrash}
-          >
+        {#if ontrash}
+          <MenuItem tone="danger" disabled={actionsDisabled || trashing} onselect={ontrash}>
             Move to trash
-          </MenuItem>{/if}
+          </MenuItem>
+        {/if}
       </MenuContent>
-    </Menu>{:else if ontrash}<IconAction
+    </Menu>
+  {:else if ontrash}
+    <IconAction
       ariaLabel="Move to trash"
       tip={actionsDisabled ? "Refresh this view first" : "Move to trash"}
       disabled={actionsDisabled || trashing}
       onclick={ontrash}
     >
       <Trash2Icon size={16} aria-hidden="true" />
-    </IconAction>{/if}
+    </IconAction>
+  {/if}
 {/snippet}
 
 <section
@@ -302,9 +306,9 @@
 >
   <InspectorHeader {name} {kind} {mime} {size} protected={protectedItem} {onhistory} {actions} />
   {#if previewAvailable && preview}{@render preview(showSource)}{/if}
-  {#if actionsDisabled && !snapshot}<p role="status">
-      Refresh the current view before using document actions.
-    </p>{/if}
+  {#if actionsDisabled && !snapshot}
+    <p role="status">Refresh the current view before using document actions.</p>
+  {/if}
   <div class="detail-rows">
     <InspectorDetails
       facts={[
@@ -331,23 +335,27 @@
         <section class="tags-row" aria-label="Saved tags">
           <span>Saved tags</span>
           <div class="tag-values">
-            {#each snapshot.tags as tag (tag.id)}<Chip size="sm" uppercase={false}>
+            {#each snapshot.tags as tag (tag.id)}
+              <Chip size="sm" uppercase={false}>
                 {tag.name}
-              </Chip>{:else}<span class="muted">None</span>{/each}
+              </Chip>
+            {:else}
+              <span class="muted">None</span>
+            {/each}
           </div>
         </section>
-        {#if overlay}<section class="tags-row" aria-label="Tag changes">
+        {#if overlay}
+          <section class="tags-row" aria-label="Tag changes">
             <span>Tag changes</span>
             <div class="tag-values">
-              {#each Object.entries(overlay.assignments) as [tagID, assignment] (tagID)}<Chip
-                  size="sm"
-                  tone={assignment.assign ? "success" : "muted"}
-                  uppercase={false}
-                >
+              {#each Object.entries(overlay.assignments) as [tagID, assignment] (tagID)}
+                <Chip size="sm" tone={assignment.assign ? "success" : "muted"} uppercase={false}>
                   {assignment.assign ? "Added" : "Removed"}: {assignment.label}
-                </Chip>{/each}
+                </Chip>
+              {/each}
             </div>
-          </section>{/if}
+          </section>
+        {/if}
       {:else}
         {@render currentTags()}
       {/if}
@@ -381,13 +389,15 @@
   {#if snapshot && diverged}
     <section class="current-details" aria-label="Current details">
       <h3>Current details</h3>
-      {#if node}<InspectorDetails
+      {#if node}
+        <InspectorDetails
           label="Current file"
           facts={[
             { label: "Path", value: node.path, copy: true },
             { label: "Name", value: node.name },
           ]}
-        />{/if}
+        />
+      {/if}
       {@render currentTags()}
     </section>
   {/if}
@@ -408,9 +418,13 @@
   <div class="tags-row">
     <span>Tags</span>
     <div class="tag-values">
-      {#if tagsLoading}<Spinner size={13} />{:else if tagsError}<span role="status">
+      {#if tagsLoading}
+        <Spinner size={13} />
+      {:else if tagsError}
+        <span role="status">
           {tagsError}
-        </span>{:else if tags.length}
+        </span>
+      {:else if tags.length}
         <ChipStack
           items={tags}
           key={(tag) => tag.id}
@@ -421,7 +435,8 @@
           {#snippet chip(tag)}
             <span class="assigned-tag">
               <TagLabel {tag} size="sm" />
-              {#if onremovetag}<button
+              {#if onremovetag}
+                <button
                   type="button"
                   class="remove-tag"
                   aria-label={`Remove tag ${tag.name}`}
@@ -429,18 +444,21 @@
                   onclick={() => onremovetag?.(tag)}
                 >
                   <XIcon size={12} aria-hidden="true" />
-                </button>{/if}
+                </button>
+              {/if}
             </span>
           {/snippet}
         </ChipStack>
       {/if}
-      {#if ontags}<AppTooltip text={tagsDisabled ? tagsDisabledReason : ""}>
+      {#if ontags}
+        <AppTooltip text={tagsDisabled ? tagsDisabledReason : ""}>
           <Button size="sm" surface="soft" disabled={tagsDisabled} onclick={ontags}>
             {tags.length ? "Manage" : "Add tag"}
           </Button>
-        </AppTooltip>{:else if !tagsLoading && !tagsError && !tags.length}<span class="muted">
-          None
-        </span>{/if}
+        </AppTooltip>
+      {:else if !tagsLoading && !tagsError && !tags.length}
+        <span class="muted">None</span>
+      {/if}
     </div>
   </div>
 {/snippet}
@@ -464,7 +482,9 @@
   </Modal>
 {/if}
 
-{#if redacting && session && onauthfailure}{#key redacting.source.key}<DocumentReader
+{#if redacting && session && onauthfailure}
+  {#key redacting.source.key}
+    <DocumentReader
       startReview
       {redactionAvailable}
       {node}
@@ -475,7 +495,9 @@
       {onpublished}
       {onproductions}
       onclose={() => (redacting = undefined)}
-    />{/key}{/if}
+    />
+  {/key}
+{/if}
 
 <style>
   .assigned-tag {

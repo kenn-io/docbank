@@ -278,10 +278,12 @@
             ? [{ name: "\0more", label: searchState.status === "error" ? "Retry" : "Load more" }]
             : []),
         ]}
-        allowCustom={searchState.face === face.face_id &&
+        allowCustom={
+          searchState.face === face.face_id &&
           !!searchState.query.trim() &&
           searchState.status === "ready" &&
-          !searchState.nextCursor}
+          !searchState.nextCursor
+        }
         customLabel={'Create person "{query}"'}
         loading={searchState.face === face.face_id && searchState.status === "loading"}
         error={searchState.face === face.face_id ? searchState.error : ""}
@@ -290,14 +292,17 @@
         disabled={choosing || faces.busy || faces.loading}
         onquery={(value) => search(face.face_id, value)}
         onselect={(value) =>
-          person && !sharedName && value === key(person.person_id) ? true : choose(face, value)}
+          person && !sharedName && value === key(person.person_id) ? true : choose(face, value)
+        }
       />
-      {#if person && onperson && faces.personActive(person.person_id)}<Button
+      {#if person && onperson && faces.personActive(person.person_id)}
+        <Button
           size="sm"
           onclick={() => onperson?.(person.person_id, faces.personLabel(person.person_id))}
         >
           {faces.personLabel(person.person_id)}
-        </Button>{/if}
+        </Button>
+      {/if}
       <Button size="sm" disabled={faces.busy || faces.loading} onclick={() => remove(face)}>
         Remove face
       </Button>
@@ -309,15 +314,22 @@
       merge them after unlock.
     </p>
   {/if}
-  {#each faces.assertions.filter((row) => row.photo_mark && row.action === "assert") as person (person.assertion_id)}
+  {#each
+    faces.assertions.filter(
+      (row) => row.photo_mark && row.action === "assert",
+    ) as person (person.assertion_id)
+  }
     <div class="person-row">
-      {#if onperson && faces.personActive(person.person_id)}<Button
+      {#if onperson && faces.personActive(person.person_id)}
+        <Button
           size="sm"
           onclick={() => onperson?.(person.person_id, faces.personLabel(person.person_id))}
         >
           {faces.personLabel(person.person_id)}
         </Button>
-      {:else}<span>{faces.personLabel(person.person_id)}</span>{/if}
+      {:else}
+        <span>{faces.personLabel(person.person_id)}</span>
+      {/if}
       <Button size="sm" disabled={faces.busy || faces.loading} onclick={() => clearMark(person)}>
         Clear whole-photo mark
       </Button>
@@ -333,7 +345,8 @@
         ariaLabel={`Add whole-photo mark for ${name}`}
         disabled={choosing || faces.busy || faces.loading}
         onclick={() =>
-          namesakes.length > 1 ? chooseEarlier(namesakes) : faces.mark(namesakes[0]!.person_id)}
+          namesakes.length > 1 ? chooseEarlier(namesakes) : faces.mark(namesakes[0]!.person_id)
+        }
       >
         Add whole-photo mark
       </Button>
@@ -346,20 +359,29 @@
       placeholder="Mark person in photo"
       fallbackLabel="Mark person in photo"
       value=""
-      options={searchState.face === "mark"
-        ? [
-            ...groups,
-            ...(searchState.status !== "loading" &&
-            (searchState.status === "error" || searchState.nextCursor)
-              ? [{ name: "\0more", label: searchState.status === "error" ? "Retry" : "Load more" }]
-              : []),
-          ]
-        : []}
+      options={
+        searchState.face === "mark"
+          ? [
+              ...groups,
+              ...(searchState.status !== "loading" &&
+              (searchState.status === "error" || searchState.nextCursor)
+                ? [
+                    {
+                      name: "\0more",
+                      label: searchState.status === "error" ? "Retry" : "Load more",
+                    },
+                  ]
+                : []),
+            ]
+          : []
+      }
       loading={searchState.face === "mark" && searchState.status === "loading"}
-      allowCustom={searchState.face === "mark" &&
+      allowCustom={
+        searchState.face === "mark" &&
         !!searchState.query.trim() &&
         searchState.status === "ready" &&
-        !searchState.nextCursor}
+        !searchState.nextCursor
+      }
       customLabel={'Create person "{query}"'}
       error={searchState.face === "mark" ? searchState.error : ""}
       disabled={choosing || faces.busy || faces.loading}
@@ -367,19 +389,22 @@
       onselect={(value) => choose(undefined, value)}
     />
   </div>
-  {#if faces.error}<Button
+  {#if faces.error}
+    <Button
       size="sm"
       disabled={faces.loading || faces.busy}
       onclick={() => faces.load(faces.version)}
     >
       Retry
-    </Button>{/if}
+    </Button>
+  {/if}
   {#if faces.error}<Notice tone="error" message={faces.error} />{/if}
 </section>
 
 <PhotoCullConfirmation bind:this={confirmation} />
 {#if duplicate}
-  {#key duplicate}<PersonNamesakes
+  {#key duplicate}
+    <PersonNamesakes
       name={duplicate.name}
       people={duplicate.people}
       newName={duplicate.face ? duplicate.newName : undefined}
@@ -392,7 +417,8 @@
       onfailure={previewFailure}
       onclose={closeChooser}
       onconfirm={assignSelection}
-    />{/key}
+    />
+  {/key}
 {/if}
 
 <style>

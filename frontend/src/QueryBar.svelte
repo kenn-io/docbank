@@ -274,38 +274,40 @@
             oninput={(event) => {
               draft = { ...draft, text: event.currentTarget.value };
               validate(true);
-            }}></textarea>
-          {#if expressionError}<p id="query-expression-error" class="error" role="alert">
+            }}
+          ></textarea>
+          {#if expressionError}
+            <p id="query-expression-error" class="error" role="alert">
               {expressionError}
-            </p>{/if}
+            </p>
+          {/if}
           {#if selection}<Button size="sm" onclick={focusError}>Focus query error</Button>{/if}
-          {#if draft.syntax === "advanced"}<Disclosure
-              variant="plain"
-              class="syntax-help"
-              title="Syntax help"
-            >
+          {#if draft.syntax === "advanced"}
+            <Disclosure variant="plain" class="syntax-help" title="Syntax help">
               <p>Phrases, AND, OR, NOT, parentheses, suffix *, and NEAR/5.</p>
               <code>name:manual OR collection:archive</code>
               <p>
                 PDF evidence: <code>pdf_embedded_file_count_min:1 OR pdf_has_javascript:true</code>.
               </p>
               <p>
-                Documents: <code>id:12 OR id:13</code>. Each <code>id:</code> takes one node ID or the
-                current version’s lowercase UUIDv4.
+                Documents: <code>id:12 OR id:13</code>. Each <code>id:</code> takes one node ID or
+                the current version’s lowercase UUIDv4.
               </p>
               <p>References: <code>tag:</code>, <code>collection:</code>, <code>saved:</code>.</p>
               <p>
                 People by role: <code>author:</code>, <code>from:</code>, <code>to:</code>,
                 <code>cc:</code>, <code>custodian:</code>, <code>participant:</code>,
-                <code>organizer:</code>, <code>attendee:</code>, and <code>person:</code> for any role.
+                <code>organizer:</code>, <code>attendee:</code>, and <code>person:</code> for any
+                role.
               </p>
               <code>between:("Mara Okonkwo-Fell", "Ines Albarrán")</code>
-              <p>
-                <code>mentions:</code> searches the text for a person's names.
-              </p>
-            </Disclosure>{/if}
+              <p><code>mentions:</code> searches the text for a person's names.</p>
+            </Disclosure>
+          {/if}
         </div>
-      {:else if expressionError}<p class="error" role="alert">{expressionError}</p>{/if}
+      {:else if expressionError}
+        <p class="error" role="alert">{expressionError}</p>
+      {/if}
       <div class="fields">
         <div class="field">
           <span class="field-label">Sort by</span>
@@ -337,9 +339,11 @@
               }}
             />
           </div>
-          {#if executionError}<p class="error" role="alert">
+          {#if executionError}
+            <p class="error" role="alert">
               {executionError}
-            </p>{/if}
+            </p>
+          {/if}
         </div>
         <div class="field">
           <span class="field-label">Documents per page</span>
@@ -380,7 +384,8 @@
               oninput={(event) => {
                 facets = event.currentTarget.value;
                 validate(true);
-              }}></textarea>
+              }}
+            ></textarea>
             {#if filtersError}<p class="error" role="alert">{filtersError}</p>{/if}
           </div>
           {#if profileError}<p class="error" role="alert">{profileError}</p>{/if}
@@ -390,9 +395,11 @@
     </div>
     {#snippet footer()}
       <div class="validation" aria-live="polite">
-        {#if pending}<span role="status" aria-label="Checking query"><Spinner size={14} /></span>
-        {:else if preview}<span role="status" aria-label="Query valid" class="kit-sr-only"
-          ></span>{/if}
+        {#if pending}
+          <span role="status" aria-label="Checking query"><Spinner size={14} /></span>
+        {:else if preview}
+          <span role="status" aria-label="Query valid" class="kit-sr-only"></span>
+        {/if}
       </div>
       {#if changed}<Button onclick={discard}>Discard</Button>{/if}
       <Button onclick={close}>Cancel</Button>

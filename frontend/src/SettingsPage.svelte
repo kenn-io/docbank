@@ -160,12 +160,14 @@
       {:else if id === "protected-folders"}
         <SettingsProtectedFolders {session} {onauthfailure} />
       {:else}
-        {#key `${id}:${restart.notRequired}`}<SettingsDefaults
+        {#key `${id}:${restart.notRequired}`}
+          <SettingsDefaults
             section={id === "photos" ? "photos" : "date-search"}
             {session}
             {onauthfailure}
             restart={restartControl}
-          />{/key}
+          />
+        {/key}
       {/if}
     {/snippet}
   </SettingsLayout>
@@ -179,21 +181,23 @@
           <SearchByMeaningRow
             state={meaningRow}
             itemNoun="documents"
-            labels={meaning?.restart_required
-              ? { name: "", on: restart.underway ? "Restarting" : "Restart required" }
-              : {
-                  name: "",
-                  keepsIndex: "",
-                  download: `Downloads {size} once, shared by all Kenn apps. ${setupRestarts}`,
-                  downloaded: `${meaning?.provider === "configured" ? "No download needed" : "Already on this computer"}. ${setupRestarts}`,
-                  turningOn: meaning?.rebuilding ? "Rebuilding" : "Turning on",
-                  ...(meaning?.server && { on: `On · ${meaning.server}` }),
-                  // Turn off shows beside Turn on here, so the chip says why both do.
-                  ...(meaning?.state === "failed" && {
-                    off: "Setup failed",
-                    downloaded: setupRestarts,
-                  }),
-                }}
+            labels={
+              meaning?.restart_required
+                ? { name: "", on: restart.underway ? "Restarting" : "Restart required" }
+                : {
+                    name: "",
+                    keepsIndex: "",
+                    download: `Downloads {size} once, shared by all Kenn apps. ${setupRestarts}`,
+                    downloaded: `${meaning?.provider === "configured" ? "No download needed" : "Already on this computer"}. ${setupRestarts}`,
+                    turningOn: meaning?.rebuilding ? "Rebuilding" : "Turning on",
+                    ...(meaning?.server && { on: `On · ${meaning.server}` }),
+                    // Turn off shows beside Turn on here, so the chip says why both do.
+                    ...(meaning?.state === "failed" && {
+                      off: "Setup failed",
+                      downloaded: setupRestarts,
+                    }),
+                  }
+            }
             readonly={meaningRow.kind === "ollama" || searchByMeaning.turningOff}
             onturnon={onturnonsearchbymeaning}
             onusebuiltin={() => {}}

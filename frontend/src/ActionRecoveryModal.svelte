@@ -190,9 +190,8 @@
       </p>
     {:else if action.state === "paused" || doneDocuments > 0}
       <p class="status" role="status">
-        {action.state === "paused" ? "Paused · " : ""}{doneDocuments.toLocaleString()} of {documentCount(
-          action.total,
-        )} done
+        {action.state === "paused" ? "Paused · " : ""}{doneDocuments.toLocaleString()} of
+        {documentCount(action.total)} done
       </p>
     {/if}
 
@@ -266,16 +265,22 @@
           scroll="page"
         >
           {#snippet header()}
-            <th scope="col">ID</th><th scope="col">Content version</th><th scope="col">
-              SHA-256
-            </th><th scope="col">Bytes</th><th scope="col">Revision</th>
+            <th scope="col">ID</th>
+            <th scope="col">Content version</th>
+            <th scope="col">SHA-256</th>
+            <th scope="col">Bytes</th>
+            <th scope="col">Revision</th>
           {/snippet}
           {#snippet children()}
             {#each visibleTargets as member (member.node_id)}
               <tr>
-                <td>{member.node_id}</td><td><code>{member.content_version_id}</code></td><td>
+                <td>{member.node_id}</td>
+                <td><code>{member.content_version_id}</code></td>
+                <td>
                   <code>{member.blob_hash}</code>
-                </td><td>{member.size}</td><td>{member.revision}</td>
+                </td>
+                <td>{member.size}</td>
+                <td>{member.revision}</td>
               </tr>
             {/each}
           {/snippet}

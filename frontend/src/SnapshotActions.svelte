@@ -276,11 +276,15 @@
       <Disclosure variant="plain" title="Review documents">
         <div class="target-list" {@attach overlayScrollbars({ axis: "both" })}>
           <Table unsorted aria-label="Tag results" class="target-table" zebra={false} scroll="page">
-            {#snippet header()}<th scope="col">Document</th><th scope="col">Status</th>{/snippet}
+            {#snippet header()}
+              <th scope="col">Document</th>
+              <th scope="col">Status</th>
+            {/snippet}
             {#snippet children()}
               {#each (results ?? []).slice(offset, offset + 50) as row (row.node_id)}
                 <tr>
-                  <td>{row.name}</td><td>
+                  <td>{row.name}</td>
+                  <td>
                     {row.status === "unavailable"
                       ? "Couldn't check"
                       : (row.status === "matched") === assign
@@ -331,11 +335,13 @@
     {#if receipt && !recovering}
       <Button tone="info" surface="solid" onclick={close}>Done</Button>
     {:else if recovering && request}
-      {#if results}<span class="footer-start">
+      {#if results}
+        <span class="footer-start">
           <Button size="sm" surface="soft" disabled={recoveryBusy} onclick={() => void check()}>
             Check again
           </Button>
-        </span>{/if}
+        </span>
+      {/if}
       <Button surface="soft" disabled={applying} onclick={close}>
         {results && !remaining.length && !unavailable ? "Done" : "Close"}
       </Button>

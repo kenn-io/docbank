@@ -709,10 +709,13 @@
 {/snippet}
 
 {#snippet addActions()}
-  {#if running}<Button disabled={stopping || !remaining} onclick={() => (stopping = true)}>
+  {#if running}
+    <Button disabled={stopping || !remaining} onclick={() => (stopping = true)}>
       {stopping ? "Stopping after this group" : "Stop after this group"}
-    </Button>{/if}
-  {#if pending}<Button
+    </Button>
+  {/if}
+  {#if pending}
+    <Button
       size={recovering ? "sm" : undefined}
       tone="info"
       surface="solid"
@@ -722,11 +725,13 @@
       }}
     >
       Add {pending}{recovering ? " remaining" : ""} group{pending === 1 ? "" : "s"}
-    </Button>{/if}
+    </Button>
+  {/if}
 {/snippet}
 
 {#snippet selection()}
-  {#if totals.length || unsupported.length}<div class="totals" aria-live="polite">
+  {#if totals.length || unsupported.length}
+    <div class="totals" aria-live="polite">
       {#each totals as state, index}
         {#if index}<span aria-hidden="true">·</span>{/if}<span>
           {labels[state]}: {counts[state]}
@@ -736,7 +741,8 @@
         {#if totals.length}<span aria-hidden="true">·</span>{/if}
         <span>Skipped: {unsupported.length}</span>
       {/if}
-    </div>{/if}
+    </div>
+  {/if}
   <div class="selection-list-frame" bind:this={selectionListFrame}>
     <ul
       class:photo-import-recovery-list={recovering}
@@ -746,17 +752,19 @@
         <li>
           <strong>{item.files.map(localFilePath).join(", ")}</strong>
           {#if item.state !== "ready"}<span>{labels[item.state]}</span>{/if}
-          {#if item.state === "hashing" || item.state === "uploading"}<progress
+          {#if item.state === "hashing" || item.state === "uploading"}
+            <progress
               max={item.progress.total || 1}
               value={item.progress.processed}
               aria-label={labels[item.state]}
-            ></progress>{/if}
+            ></progress>
+          {/if}
           {#if item.error}<p role="alert">{item.error}</p>{/if}
         </li>
       {/each}
-      {#each unsupported as { file, reason }}<li>
-          <strong>{localFilePath(file)}</strong><span>{reason}</span>
-        </li>{/each}
+      {#each unsupported as { file, reason }}
+        <li><strong>{localFilePath(file)}</strong><span>{reason}</span></li>
+      {/each}
     </ul>
   </div>
 {/snippet}
@@ -813,29 +821,28 @@
                 size="sm"
                 tone="info"
                 surface="solid"
-                disabled={!checkpointReady ||
+                disabled={
+                  !checkpointReady ||
                   running ||
                   planning ||
                   dismissing ||
                   needsDestination ||
-                  !!disabledReason}
+                  !!disabledReason
+                }
                 onclick={recover}
               >
                 Choose the same {recovery.pickerKind === "folder" ? "folder" : "files"}…
               </Button>
             {/if}
-            {#if !running}<Button
-                size="sm"
-                surface="soft"
-                disabled={planning}
-                onclick={() => void dismiss()}
-              >
+            {#if !running}
+              <Button size="sm" surface="soft" disabled={planning} onclick={() => void dismiss()}>
                 Dismiss
-              </Button>{/if}
+              </Button>
+            {/if}
           </div>
-          {#if recovering && running}<p class="tool-muted">
-              Keep this tab open until the import finishes.
-            </p>{/if}
+          {#if recovering && running}
+            <p class="tool-muted">Keep this tab open until the import finishes.</p>
+          {/if}
         </section>
       {/if}
       <section
@@ -857,21 +864,25 @@
         {#if storageNotice}<p role="status">{storageNotice}</p>{/if}
         {#if planning}
           <p role="status">{hashProgress ? "Hashing" : "Planning"}</p>
-          {#if hashProgress}<progress
+          {#if hashProgress}
+            <progress
               max={hashProgress.total || 1}
               value={hashProgress.processed}
               aria-label="Hashing"
-            ></progress>{/if}
+            ></progress>
+          {/if}
         {/if}
         <div class="controls">
           <LocalFilePicker
             bind:this={picker}
-            disabled={!checkpointReady ||
+            disabled={
+              !checkpointReady ||
               running ||
               planning ||
               dismissing ||
               needsDestination ||
-              !!disabledReason}
+              !!disabledReason
+            }
             filesLabel="Choose photo files"
             folderLabel="Choose photo folder"
             onchoose={choose}
@@ -879,16 +890,18 @@
           />
         </div>
         <p class="tool-muted">Google Takeout JSON files are read for dates, not stored.</p>
-        {#if !recovery && !disabledReason && !error && running}<p class="tool-muted">
-            Keep this tab open until the import finishes.
-          </p>{/if}
+        {#if !recovery && !disabledReason && !error && running}
+          <p class="tool-muted">Keep this tab open until the import finishes.</p>
+        {/if}
       </section>
       {#if !recovering && (items.length || unsupported.length)}
         <section class="tool-section" aria-label="Selected photos">
           {@render selection()}
-          {#if pending || running}<div class="tool-actions">
+          {#if pending || running}
+            <div class="tool-actions">
               {@render addActions()}
-            </div>{/if}
+            </div>
+          {/if}
         </section>
       {/if}
     {/if}

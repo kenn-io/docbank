@@ -215,9 +215,8 @@
       <strong>Frozen results</strong>
       <span>
         {frozen.run.total.toLocaleString()}
-        {frozen.run.total === 1 ? "photo" : "photos"} · Expires {new Date(
-          frozen.run.expires_at,
-        ).toLocaleTimeString()}
+        {frozen.run.total === 1 ? "photo" : "photos"} · Expires
+        {new Date(frozen.run.expires_at).toLocaleTimeString()}
       </span>
     </div>
     <Button size="sm" disabled={busy || photos.blocking} onclick={() => void freeze()}>
@@ -231,9 +230,11 @@
     </Button>
   {:else if photos.frozenExpired && !dialog}
     <span role="alert">Frozen results expired.</span>
-    {#if saved}<Button size="sm" disabled={busy || photos.blocking} onclick={() => void freeze()}>
+    {#if saved}
+      <Button size="sm" disabled={busy || photos.blocking} onclick={() => void freeze()}>
         Refresh results
-      </Button>{/if}
+      </Button>
+    {/if}
   {:else if saved}
     <span class="smart-set-summary">
       <strong class="smart-set-name">{saved.name}</strong>
@@ -243,12 +244,11 @@
       {busy ? "Freezing…" : "Freeze results"}
     </Button>
   {:else}
-    {#if photos.smartSet}<span
-        class="smart-set-name"
-        title={`Changes from ${photos.smartSet.name}`}
-      >
+    {#if photos.smartSet}
+      <span class="smart-set-name" title={`Changes from ${photos.smartSet.name}`}>
         Changes from {photos.smartSet.name}
-      </span>{/if}
+      </span>
+    {/if}
     <Button
       size="sm"
       tone="info"
@@ -282,28 +282,31 @@
         oninput={(value) => nameDrafts.set(nameKey, value)}
       />
       {#if error}<p role="alert">{error}</p>{/if}
-      {#if dialog === "album" && photos.frozenExpired}<p role="alert">
-          Frozen results expired. Refresh results to save this album.
-        </p>{/if}
-      {#if dialog === "album" && !frozen}<Button
-          disabled={busy || !saved}
-          onclick={() => void freeze()}
-        >
+      {#if dialog === "album" && photos.frozenExpired}
+        <p role="alert">Frozen results expired. Refresh results to save this album.</p>
+      {/if}
+      {#if dialog === "album" && !frozen}
+        <Button disabled={busy || !saved} onclick={() => void freeze()}>
           {photos.frozenExpired ? "Refresh results" : "Freeze again"}
-        </Button>{/if}
-      {#if dialog === "album"}<PhotoAlbumPending
+        </Button>
+      {/if}
+      {#if dialog === "album"}
+        <PhotoAlbumPending
           {albums}
           onnavigate={(path) => {
             dialog = undefined;
             onnavigate(path);
           }}
-        />{/if}
+        />
+      {/if}
       <div class="modal-actions">
         <Button disabled={busy} onclick={() => (dialog = undefined)}>Cancel</Button><Button
           type="submit"
-          disabled={busy ||
+          disabled={
+            busy ||
             !name.trim() ||
-            (dialog === "album" && (!frozen || albums.busy || !!albums.unconfirmed))}
+            (dialog === "album" && (!frozen || albums.busy || !!albums.unconfirmed))
+          }
         >
           Save
         </Button>

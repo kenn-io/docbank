@@ -275,11 +275,14 @@
       {#if error}<p role="alert" class="tool-error">{error}</p>{/if}
       {#if !job}
         <div class="tool-actions">
-          {#if busy}<span class="tool-muted" role="status">
+          {#if busy}
+            <span class="tool-muted" role="status">
               <Spinner size={14} />
               {stage}{#if total}
-                · {formatBytes(processed)} of {formatBytes(total)}{/if}
-            </span>{/if}
+                · {formatBytes(processed)} of {formatBytes(total)}
+              {/if}
+            </span>
+          {/if}
           <Button
             tone="info"
             surface="solid"
@@ -317,11 +320,11 @@
         </dl>
         {#if currentPreview.diagnostics.length}
           <ul class="tool-list">
-            {#each currentPreview.diagnostics as diagnostic}<li
-                class:tool-error={diagnostic.severity === "blocking"}
-              >
+            {#each currentPreview.diagnostics as diagnostic}
+              <li class:tool-error={diagnostic.severity === "blocking"}>
                 <span><strong>{diagnostic.code}</strong> {diagnostic.detail}</span>
-              </li>{/each}
+              </li>
+            {/each}
           </ul>
         {/if}
         {#if !job}
@@ -360,23 +363,29 @@
               />
             </div>
           </div>
-          {#if name.length > 128 || party.length > 64}<p class="tool-error">
+          {#if name.length > 128 || party.length > 64}
+            <p class="tool-error">
               Use at most 128 characters for the name and 64 for the sending party.
-            </p>{/if}
+            </p>
+          {/if}
           <div class="tool-actions">
-            {#if busy}<span class="tool-muted" role="status">
+            {#if busy}
+              <span class="tool-muted" role="status">
                 <Spinner size={14} />
                 {stage}
-              </span>{/if}
+              </span>
+            {/if}
             <Button
               tone="info"
               surface="solid"
-              disabled={busy ||
+              disabled={
+                busy ||
                 currentPreview.blocking ||
                 !name ||
                 !nameAllowed ||
                 name.length > 128 ||
-                party.length > 64}
+                party.length > 64
+              }
               onclick={() => void start()}
             >
               Import package
@@ -385,17 +394,20 @@
         {/if}
       </section>
     {/if}
-    {#if job}{@const currentJob = job}
+    {#if job}
+      {@const currentJob = job}
       <section class="tool-section" aria-label="Import report">
         <div class="tool-heading">
           <h3>{currentJob.state === "complete" ? "Import complete" : "Package import"}</h3>
           <Chip
             size="xs"
-            tone={currentJob.state === "complete"
-              ? "success"
-              : currentJob.state === "failed"
-                ? "danger"
-                : "info"}
+            tone={
+              currentJob.state === "complete"
+                ? "success"
+                : currentJob.state === "failed"
+                  ? "danger"
+                  : "info"
+            }
           >
             {currentJob.state}
           </Chip>

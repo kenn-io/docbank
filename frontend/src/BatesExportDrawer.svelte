@@ -584,10 +584,12 @@
 
 {#snippet exportCard(item: BatesExport, title: string, onhide?: () => void)}
   <section class="tool-section" aria-label={title}>
-    {#if title}<div class="tool-heading">
+    {#if title}
+      <div class="tool-heading">
         <h3>{title}</h3>
         <Chip size="xs" tone="success">verified</Chip>
-      </div>{/if}
+      </div>
+    {/if}
     <dl class="tool-stats">
       <div>
         <dt>Pages</dt>
@@ -632,10 +634,12 @@
   {onclose}
 >
   <div class="tool-body">
-    {#if loading && !recoveryActive}<p class="tool-muted" role="status">
-        <Spinner size={14} /> Loading…
-      </p>{/if}
-    {#if task}<p class="tool-muted" role="status"><Spinner size={14} /> {task}</p>{/if}
+    {#if loading && !recoveryActive}
+      <p class="tool-muted" role="status"><Spinner size={14} /> Loading…</p>
+    {/if}
+    {#if task}
+      <p class="tool-muted" role="status"><Spinner size={14} /> {task}</p>
+    {/if}
     {#if error}<p class="tool-error" role="alert">{error}</p>{/if}
 
     {#if mode === "productions"}
@@ -724,9 +728,9 @@
             {/each}
           </ul>
         {/if}
-        {#if historyError}<p class="tool-error" role="alert">
-            Publication history is unavailable: {historyError}
-          </p>{/if}
+        {#if historyError}
+          <p class="tool-error" role="alert">Publication history is unavailable: {historyError}</p>
+        {/if}
       {/if}
     {:else}
       {#if !loading && sources.length === 0}
@@ -891,16 +895,18 @@
               {allocation ? "Reserved" : pending ? "Reservation pending" : "Not reserved"}
             </Chip>
           </div>
-          {#if !activeExport && allocation}<p class="tool-muted">
-              Reserved below. Not stamped yet.
-            </p>
-          {:else if !activeExport && restored}<p class="tool-muted">
+          {#if !activeExport && allocation}
+            <p class="tool-muted">Reserved below. Not stamped yet.</p>
+          {:else if !activeExport && restored}
+            <p class="tool-muted">
               This tab didn't finish this export. Resume reserves the same range and stamps it.
             </p>
-          {:else if !activeExport && pending}<p class="tool-muted">
+          {:else if !activeExport && pending}
+            <p class="tool-muted">
               The reservation didn't finish. Retry sends the same request, so it can't reserve a
               second range.
-            </p>{/if}
+            </p>
+          {/if}
           <div class="label-list-frame" bind:this={labelListFrame}>
             <div
               class="label-list"
@@ -928,43 +934,36 @@
               {/each}
             </div>
           </div>
-          {#if unsaved}<p class="tool-error">
+          {#if unsaved}
+            <p class="tool-error">
               This browser can't remember the reservation. Keep this drawer open until the export
               finishes.
-            </p>{/if}
-          {#if pending && allocation}<p class="tool-muted">
+            </p>
+          {/if}
+          {#if pending && allocation}
+            <p class="tool-muted">
               Discarding forgets this review here. Reserved numbers stay reserved and are never
               reused.
-            </p>{/if}
+            </p>
+          {/if}
           <div class="tool-actions">
             {#if pending}<Button disabled={busy} onclick={discard}>Discard review</Button>{/if}
-            {#if !pending}<Button disabled={busy} onclick={resetReview}>
-                Change settings
-              </Button>{/if}
-            {#if !pending && !activeExport}<Button
-                tone="info"
-                surface="solid"
-                disabled={busy}
-                onclick={() => void reserve()}
-              >
+            {#if !pending}
+              <Button disabled={busy} onclick={resetReview}>Change settings</Button>
+            {/if}
+            {#if !pending && !activeExport}
+              <Button tone="info" surface="solid" disabled={busy} onclick={() => void reserve()}>
                 Reserve {plan.labels[0]?.label}–{plan.labels.at(-1)?.label}
               </Button>
-            {:else if !allocation && restored}<Button
-                tone="info"
-                surface="solid"
-                disabled={busy}
-                onclick={() => void resume()}
-              >
+            {:else if !allocation && restored}
+              <Button tone="info" surface="solid" disabled={busy} onclick={() => void resume()}>
                 Resume Bates export
               </Button>
-            {:else if !allocation}<Button
-                tone="info"
-                surface="solid"
-                disabled={busy}
-                onclick={() => void reserve()}
-              >
+            {:else if !allocation}
+              <Button tone="info" surface="solid" disabled={busy} onclick={() => void reserve()}>
                 Retry reserve
-              </Button>{/if}
+              </Button>
+            {/if}
           </div>
         </section>
       {/if}
@@ -993,30 +992,31 @@
               </dd>
             </div>
           </dl>
-          {#if !activeExport}<div class="tool-actions">
+          {#if !activeExport}
+            <div class="tool-actions">
               <Button tone="info" surface="solid" disabled={busy} onclick={() => void start()}>
                 Start Bates export
               </Button>
-            </div>{/if}
+            </div>
+          {/if}
         </section>
       {/if}
 
       {#if activeExport}{@render exportCard(activeExport, "Stamped PDF ready")}{/if}
     {/if}
-    {#if mode === "create" && viewedExport}{@render exportCard(
-        viewedExport,
-        "Earlier Bates export",
-        () => (viewedExport = null),
-      )}{/if}
+    {#if mode === "create" && viewedExport}
+      {@render exportCard(viewedExport, "Earlier Bates export", () => (viewedExport = null))}
+    {/if}
 
     {#if mode === "create" && (history.length || historyError)}
       <section class="tool-section" aria-labelledby="bates-history-heading">
         <h3 id="bates-history-heading">Recent exports</h3>
-        {#if historyError}<p class="tool-error" role="alert">
-            Publication history is unavailable: {historyError}
-          </p>
-        {:else}<ul class="tool-list">
-            {#each history as item (item.allocation_id)}<li class="history-item">
+        {#if historyError}
+          <p class="tool-error" role="alert">Publication history is unavailable: {historyError}</p>
+        {:else}
+          <ul class="tool-list">
+            {#each history as item (item.allocation_id)}
+              <li class="history-item">
                 <button
                   type="button"
                   class="history-row"
@@ -1030,8 +1030,10 @@
                     {item.page_count} pages
                   </span><Chip size="xs" tone="success">{item.state}</Chip>
                 </button>
-              </li>{/each}
-          </ul>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
       </section>
     {/if}
   </div>

@@ -95,12 +95,11 @@
           eyebrow="Completeness"
           title={titleCase(rendition.completeness)}
         >
-          {#snippet actions()}<Chip
-              size="xs"
-              tone={rendition?.completeness === "complete" ? "success" : "warning"}
-            >
+          {#snippet actions()}
+            <Chip size="xs" tone={rendition?.completeness === "complete" ? "success" : "warning"}>
               {titleCase(rendition?.completeness ?? "")}
-            </Chip>{/snippet}
+            </Chip>
+          {/snippet}
           <p>Docbank checked the document metadata and left it out of the text below.</p>
         </Card>
         <Card
@@ -146,10 +145,13 @@
         </section>
       {/if}
       <article class="rendition-document" aria-label="Sanitized Markdown document">
-        {#if rendition.markdown}<pre class="rendition-body">{rendition.markdown}</pre>
-        {:else}<p class="rendition-empty">
+        {#if rendition.markdown}
+          <pre class="rendition-body">{rendition.markdown}</pre>
+        {:else}
+          <p class="rendition-empty">
             Processing verified that this document has no readable text.
-          </p>{/if}
+          </p>
+        {/if}
       </article>
     {/if}
   </div>

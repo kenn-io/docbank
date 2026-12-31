@@ -71,16 +71,20 @@
 </script>
 
 <section class="photo-details" aria-label="Photo file details">
-  {#if !compact}<InspectorHeader
+  {#if !compact}
+    <InspectorHeader
       name={photo.name}
       mime={photo.media_type}
       size={node?.size}
       protected={protectedItem && !!node}
       onhistory={() => (historyOpen = true)}
-    />{/if}
-  {#if error}<div class="details-error" role="status">
+    />
+  {/if}
+  {#if error}
+    <div class="details-error" role="status">
       {error}<Button size="sm" onclick={() => retry++}>Retry details</Button>
-    </div>{/if}
+    </div>
+  {/if}
   <InspectorDetails
     facts={[
       { label: "Path", value: node?.path, copy: true },
@@ -105,7 +109,8 @@
     />
   {/if}
 </section>
-{#if historyOpen && node}<div
+{#if historyOpen && node}
+  <div
     role="presentation"
     onkeydown={(event) => {
       if (event.key !== "Escape") return;
@@ -121,7 +126,8 @@
       {onauthfailure}
       onclose={() => (historyOpen = false)}
     />
-  </div>{/if}
+  </div>
+{/if}
 
 <style>
   .photo-details {

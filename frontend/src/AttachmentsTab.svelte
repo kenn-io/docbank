@@ -21,7 +21,9 @@
 </script>
 
 <div class="attachments-tab">
-  {#if outgoingBusy || incomingBusy}<p role="status"><Spinner size={14} /> Loading…</p>{/if}
+  {#if outgoingBusy || incomingBusy}
+    <p role="status"><Spinner size={14} /> Loading…</p>
+  {/if}
   <AttachmentRelations
     {session}
     {source}

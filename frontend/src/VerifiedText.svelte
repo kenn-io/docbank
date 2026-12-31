@@ -436,9 +436,11 @@
     </div>
   {/if}
   {#if meaningSkipsPDFs && isPDF && !searchContext}<p class="setup">{meaningSkipsPDFsNote}</p>{/if}
-  {#if queryHighlightError}<p class="notice" class:search-note={searchContext} role="status">
+  {#if queryHighlightError}
+    <p class="notice" class:search-note={searchContext} role="status">
       Query highlights unavailable: {queryHighlightError}
-    </p>{/if}
+    </p>
+  {/if}
   {#if loading}
     <div class="loading" role="status"><Spinner size={14} /> Loading text…</div>
   {:else if error}
@@ -449,19 +451,32 @@
         Text supplied by {resolution.suppliedBy}
       </p>
     {/if}
-    {#if searchContext && !find && !searchMatches.length && !queryHighlightError && !queryHighlightsPending && queryTerms.length}
+    {#if
+      searchContext &&
+      !find &&
+      !searchMatches.length &&
+      !queryHighlightError &&
+      !queryHighlightsPending &&
+      queryTerms.length
+    }
       <p class="search-note" role="status">
         No literal matches in this text. Result may match metadata or another word form.
       </p>
     {/if}
-    {#if originalFallback && resolution && ["failed", "historical_unavailable"].includes(resolution.state)}
+    {#if
+      originalFallback &&
+      resolution &&
+      ["failed", "historical_unavailable"].includes(resolution.state)
+    }
       <p class="notice" class:search-note={searchContext} role="status">
         {stateMessage(resolution.state as Exclude<RenditionTextResolution["state"], "ready">)}
       </p>
     {/if}
-    {#if scanFailed}<p class="notice" class:search-note={searchContext} role="status">
+    {#if scanFailed}
+      <p class="notice" class:search-note={searchContext} role="status">
         Text from scanned pages couldn't be loaded, so some pages are missing.
-      </p>{/if}
+      </p>
+    {/if}
     <div class="verified-text-frame" bind:this={textFrame}>
       <pre
         bind:this={textBox}
@@ -469,16 +484,17 @@
         {@attach overlayScrollbars({
           axis: "both",
           host: textFrame,
-        })}>{#each marked.segments as segment}{#if segment.match}<mark
+        })}
+      >{#each marked.segments as segment}{#if segment.match}<mark
               class:active={(!!find || searchContext) && segment.match.index === activeMatch}
               data-match-index={segment.match.index}
               data-source={segment.match.source}
               style={`--mark-color:${segment.match.color}`}>{segment.text}</mark
             >{:else}{segment.text}{/if}{/each}</pre>
     </div>
-    {#if marked.truncated}<p class="notice" role="status">
-        Showing the first 5,000 non-overlapping matches.
-      </p>{/if}
+    {#if marked.truncated}
+      <p class="notice" role="status">Showing the first 5,000 non-overlapping matches.</p>
+    {/if}
   {:else if resolution?.state === "unconfigured"}
     <p class="setup">
       <span>Text extraction isn't set up.</span>
@@ -487,22 +503,28 @@
       </a>
     </p>
   {:else if resolution?.state === "unprocessed" || resolution?.state === "profile_required"}
-    {#if resolution.state === "profile_required"}<p class="setup">
+    {#if resolution.state === "profile_required"}
+      <p class="setup">
         {stateMessage(resolution.state)}
-      </p>{/if}
-    {#if resolution.state === "unprocessed" && (!onprocess || searchContext)}<p class="setup">
-        This version hasn't been processed.
-      </p>{/if}
-    {#if onprocess}<div>
+      </p>
+    {/if}
+    {#if resolution.state === "unprocessed" && (!onprocess || searchContext)}
+      <p class="setup">This version hasn't been processed.</p>
+    {/if}
+    {#if onprocess}
+      <div>
         <Button size="sm" surface="soft" onclick={onprocess}>Process…</Button>
-      </div>{/if}
+      </div>
+    {/if}
   {:else if resolution && resolution.state !== "ready"}
     <p class="notice" role="status">{stateMessage(resolution.state)}</p>
     {#if resolution.state === "failed" && onprocess}
       <div><Button size="sm" surface="soft" onclick={onprocess}>Process…</Button></div>
     {/if}
   {/if}
-  {#if !loading && !text && fallback && searchContext && (resolution || error)}{@render fallback()}{/if}
+  {#if !loading && !text && fallback && searchContext && (resolution || error)}
+    {@render fallback()}
+  {/if}
 </div>
 
 <style>
