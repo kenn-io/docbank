@@ -168,9 +168,11 @@ Processing leaves the original file and stored media type unchanged.
 
 The provider returns one section from the HTML or XHTML part named by
 `start`, or the first HTML or XHTML part when `start` is absent. It reads
-static body text, including text inside forms. It skips controls, scripts,
-styles, templates, frames and elements marked `hidden`. It never runs code
-or loads resources. CSS layout and visibility rules do not apply.
+static body text, including text inside forms and saved shadow roots
+(`<template shadowmode="open">` or `<template shadowmode="closed">`).
+It skips other templates, controls, scripts, styles, frames, and elements
+marked `hidden`. It never runs code or loads resources. CSS layout and
+visibility rules do not apply.
 
 The byte limit applies separately to the input and the sum of decoded parts.
 Choose 1 byte through 100 MiB. An archive can contain up to 1,000 parts across

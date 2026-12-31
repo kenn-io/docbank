@@ -116,7 +116,7 @@ func webHTMLForParsing(ctx context.Context, source []byte, limit int) ([]byte, e
 					// No other attribute matters on a hidden element.
 					break
 				}
-				if webListAttribute(token.Data, string(key)) && len(token.Attr) == 0 {
+				if webAttribute(token.Data, string(key)) && len(token.Attr) == 0 {
 					token.Attr = append(token.Attr, html.Attribute{Key: string(key), Val: string(val)})
 				}
 			}
@@ -125,8 +125,8 @@ func webHTMLForParsing(ctx context.Context, source []byte, limit int) ([]byte, e
 	}
 }
 
-func webListAttribute(tag, key string) bool {
-	return tag == "ol" && key == "start" || tag == "li" && key == "value"
+func webAttribute(tag, key string) bool {
+	return tag == "ol" && key == "start" || tag == "li" && key == "value" || tag == "template" && key == "shadowmode"
 }
 
 // isHTMLFormattingTag matches the HTML5 active formatting elements that
@@ -148,9 +148,17 @@ func webTag(tag string) string {
 	return tag
 }
 
-func hiddenWebTag(tag string) bool {
+func hiddenWebTag(tag string, attrs []html.Attribute) bool {
 	switch tag {
-	case "head", "title", "template", "noscript", "option", "optgroup", "datalist":
+	case "template":
+		// Chromium saves rendered shadow roots as otherwise inert templates.
+		for _, attr := range attrs {
+			if attr.Key == "shadowmode" {
+				return false
+			}
+		}
+		return true
+	case "head", "title", "noscript", "option", "optgroup", "datalist":
 		return true
 	}
 	return isRenditionActiveHTML(tag)
@@ -169,7 +177,7 @@ func (w *renditionHTMLWriter) walkWebHTML(ctx context.Context, node *html.Node) 
 		return nil
 	case html.ElementNode:
 		tag := webTag(node.Data)
-		if hiddenWebTag(tag) {
+		if hiddenWebTag(tag, node.Attr) {
 			return nil
 		}
 		for _, attr := range node.Attr {

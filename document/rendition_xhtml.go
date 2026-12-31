@@ -72,7 +72,7 @@ func renditionMarkdownFromXHTML(ctx context.Context, source []byte, maxRunes, ma
 			if depth > maxRenditionInlineDepth {
 				return "", ErrRenditionXHTMLBudget
 			}
-			if skipped > 0 || token.Name.Local == "head" || web && hiddenWebTag(webTag(token.Name.Local)) {
+			if skipped > 0 || token.Name.Local == "head" {
 				skipped++
 				continue
 			}
@@ -86,7 +86,7 @@ func renditionMarkdownFromXHTML(ctx context.Context, source []byte, maxRunes, ma
 						skipped++
 						break
 					}
-					if !webListAttribute(converted.Data, attr.Name.Local) {
+					if (attr.Name.Local == "shadowmode" && attr.Name.Space != "") || !webAttribute(converted.Data, attr.Name.Local) {
 						continue
 					}
 				}
@@ -94,6 +94,9 @@ func renditionMarkdownFromXHTML(ctx context.Context, source []byte, maxRunes, ma
 					return "", ErrRenditionXHTMLBudget
 				}
 				converted.Attr = append(converted.Attr, html.Attribute{Key: attr.Name.Local, Val: attr.Value})
+			}
+			if web && hiddenWebTag(converted.Data, converted.Attr) {
+				skipped = 1
 			}
 			if skipped == 0 {
 				writer.startTag(converted, 0, false)
