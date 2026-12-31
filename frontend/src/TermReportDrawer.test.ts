@@ -5,6 +5,7 @@ import { drawerPage } from "./drawerNavigation.js";
 import { problem } from "./test-response.js";
 import { formatDate } from "./format.js";
 import { readFileSync } from "node:fs";
+import { settle } from "./test-settle.js";
 
 beforeEach(() => {
   localStorage.clear();
@@ -1115,8 +1116,7 @@ it("keeps terms typed after an earlier report started", async () => {
   first.unmount();
   openReport("alpha");
   await fireEvent.input(term2(), { target: { value: "gamma" } });
-  finish();
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await settle(finish);
   cleanup();
   openReport("alpha");
   expect(term2()).toHaveProperty("value", "gamma");

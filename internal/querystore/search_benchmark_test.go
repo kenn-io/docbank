@@ -3,6 +3,7 @@ package querystore_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"runtime"
@@ -101,6 +102,17 @@ func BenchmarkNameSearch(b *testing.B) {
 	}
 }
 
+func seedLexicalBenchmark(b *testing.B, docs int) (*store.Store, []string) {
+	b.Helper()
+	return benchmarkLexicalDocuments(b, docs, func(i int) string {
+		text := fmt.Sprintf("common invoice summary document %05d", i)
+		if i == 0 {
+			text += " rareneedle"
+		}
+		return text
+	})
+}
+
 func benchmarkLexicalDocuments(b *testing.B, docs int, body func(int) string) (*store.Store, []string) {
 	b.Helper()
 	ctx := b.Context()
@@ -124,9 +136,42 @@ func benchmarkLexicalDocuments(b *testing.B, docs int, body func(int) string) (*
 		}
 		return nil
 	}))
-	_, err := s.MigrateLegacyPlainText(ctx)
+	report, err := s.MigrateLegacyPlainText(ctx)
 	require.NoError(b, err)
+	require.Equal(b, docs, report.MigratedAttachments)
 	return s, versionIDs
+}
+
+// BenchmarkPublishRendition measures one append and publication under the
+// writer lock. Roll back each sample to keep the number of heads fixed.
+func BenchmarkPublishRendition(b *testing.B) {
+	for _, heads := range []int{1000, 10000} {
+		b.Run(fmt.Sprintf("heads=%d", heads), func(b *testing.B) {
+			ctx := b.Context()
+			s, _ := seedLexicalBenchmark(b, heads)
+			versions := storetest.SeedRenditionCatalogVersions(b, s)
+			profile := storetest.CatalogProcessingProfile(b, false)
+			build := storetest.CatalogRenditionBuild(s, profile)
+			require.NoError(b, s.StageRenditionBuild(ctx, build))
+			pair := lexicalPublicationPair(versions[0], storetest.CatalogAttachmentFirst, profile, build)
+			rollback := errors.New("roll back benchmark publication")
+			b.ReportAllocs()
+			for b.Loop() {
+				err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+					generation, err := querystore.ExtendLexicalHeadTx(ctx, tx, []string{build.ID}, false)
+					if err != nil {
+						return err
+					}
+					if err := s.PublishRenditionAttachmentsAndLexicalHeadsTx(ctx, tx,
+						[]querystore.RenditionPublicationPair{pair}, generation.ID, nil); err != nil {
+						return err
+					}
+					return rollback
+				})
+				require.ErrorIs(b, err, rollback)
+			}
+		})
+	}
 }
 
 // Every document matches. Vary the length so the first page cuts through a rank tie
@@ -206,13 +251,7 @@ func benchmarkFilteredLexicalSearch(b *testing.B, tied bool) {
 // MaxSearchSourceFenceIDs.
 func BenchmarkFencedLexicalSearch(b *testing.B) {
 	ctx := b.Context()
-	s, versionIDs := benchmarkLexicalDocuments(b, 5000, func(i int) string {
-		text := fmt.Sprintf("common invoice summary document %05d", i)
-		if i == 0 {
-			text += " rareneedle"
-		}
-		return text
-	})
+	s, versionIDs := seedLexicalBenchmark(b, 5000)
 
 	sparseFence := make([]string, processingstore.MaxSearchSourceFenceIDs)
 	sparseFence[0] = versionIDs[0]

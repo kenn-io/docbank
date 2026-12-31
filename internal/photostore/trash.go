@@ -85,6 +85,16 @@ func (s *Photos) TrashSubtreeTx(ctx context.Context, tx *sql.Tx, n corestore.Nod
 	return corestore.BumpRevisionTx(ctx, tx, *n.ParentID, now)
 }
 
+// TrashNodeTx trashes a live node n (pre-checked by the caller) and its live
+// subtree within the caller's transaction, along with the imported text of the
+// recordings in it.
+func (s *Photos) TrashNodeTx(ctx context.Context, tx *sql.Tx, n corestore.Node, now string, wholePhoto bool) error {
+	if err := s.TrashSubtreeTx(ctx, tx, n, now, wholePhoto); err != nil {
+		return err
+	}
+	return s.trashRecordingTextTx(ctx, tx, `recording.trashed_at=$1`, now)
+}
+
 // The mutation returns the names and parents needed for sidecar pairing, so a
 // subtree needs no node-by-node metadata reload. Close its result set first.
 func (s *Photos) refreshTrashedNodeWorkTx(ctx context.Context, tx *sql.Tx, nodes map[int64]corestore.Node, prior corestore.Node) error {

@@ -821,7 +821,7 @@ func TestBrowserPhotoImportTakeoutDate(t *testing.T) {
 	ts, catalog := newTestServer(t, nil)
 	conn := browserUploadSocket(t, ts)
 	names := []string{"Trip/chat.jpg.supplemental-metadata.json", "Trip/chat.jpg", "Trip/metadata.json", "Trip/chat.jpg.json", "Trip/chat.png", "Trip/chat.png.json", "Trip/chat-edited.jpg"}
-	contents := [][]byte{[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), mediatest.JPEG(2, 2, color.RGBA{R: 255, A: 255}), []byte(`{}`), []byte(`{"title":"chat.jpg"}`), []byte("another picture"), []byte(`{"photoTakenTime":{"timestamp":"1700505000"}}`), mediatest.JPEG(2, 2, color.RGBA{B: 255, A: 255})}
+	contents := [][]byte{[]byte(`{"description":"Low tide","photoTakenTime":{"timestamp":"1436011200"}}`), mediatest.JPEG(2, 2, color.RGBA{R: 255, A: 255}), []byte(`{}`), []byte(`{"title":"chat.jpg"}`), []byte("another picture"), []byte(`{"photoTakenTime":{"timestamp":"1700505000"}}`), mediatest.JPEG(2, 2, color.RGBA{B: 255, A: 255})}
 	files := make([]map[string]any, len(names))
 	hashes := make([]string, len(names))
 	for i, name := range names {
@@ -870,6 +870,14 @@ func TestBrowserPhotoImportTakeoutDate(t *testing.T) {
 			day := time.Unix(1436011200, 0).Local().Format(time.DateOnly)
 			assert.True(t, strings.HasPrefix(*row.Fields.CaptureTime, day), *row.Fields.CaptureTime)
 		}
+		asset, err := catalog.PhotoAssetForNode(t.Context(), row.NodeID)
+		require.NoError(t, err)
+		require.Len(t, asset.Files, 1)
+		want := "Low tide"
+		if row.Name == "chat.png" {
+			want = ""
+		}
+		assert.Equal(t, want, asset.Files[0].Caption, row.Name)
 	}
 	_, err = catalog.NodeByPath(t.Context(), "/photos/chat.jpg.supplemental-metadata.json")
 	require.ErrorIs(t, err, corestore.ErrNotFound)

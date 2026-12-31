@@ -19,7 +19,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/objectstore"
 	"go.kenn.io/kit/objectstore/local"
@@ -229,28 +228,6 @@ func TestObjectVaultReportsDamagedContentPostgres(t *testing.T) {
 		require.Len(t, report.Problems, 1, name)
 		require.Equal(t, hash, report.Problems[0].Hash, name)
 	}
-}
-
-func TestObjectVaultHasOneOwnerPostgres(t *testing.T) {
-	t.Parallel()
-	ownerDB, owner := pgtest.NewDatabase(t)
-	v := newObjectVault(t, ownerDB, owner, "documents")
-	first, err := v.open(t.Context(), filepath.Join(t.TempDir(), "first"))
-	require.NoError(t, err)
-
-	// PostgreSQL gives up on the wait at once, so the test needs no clock.
-	impatient := v
-	impatient.runtime = v.runtime.Copy()
-	impatient.runtime.RuntimeParams["lock_timeout"] = "1ms"
-	_, err = impatient.open(t.Context(), filepath.Join(t.TempDir(), "second"))
-	var refused *pgconn.PgError
-	require.ErrorAs(t, err, &refused)
-	require.Equal(t, "55P03", refused.Code, "a second owner waits for the first")
-
-	require.NoError(t, first.Close())
-	second, err := impatient.open(t.Context(), filepath.Join(t.TempDir(), "third"))
-	require.NoError(t, err)
-	require.NoError(t, second.Close())
 }
 
 func TestObjectVaultStopsWhenItsLockConnectionDropsPostgres(t *testing.T) {

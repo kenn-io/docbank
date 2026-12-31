@@ -14,7 +14,8 @@ type Processing struct {
 	*corestore.Core
 
 	VaultDir                string
-	ProviderEgressMu        corestore.WaitRWMutex // Revocation waits here durably blocked, so synctest can observe it.
+	ProviderEgressMu        corestore.WaitRWMutex // Orders call registration against revocation.
+	providerCalls           sync.Map              // *ProviderEgressFence -> ProcessingConsentRevocationRequest
 	laneControlsMu          sync.Mutex
 	vectorSourceMu          sync.Mutex
 	VectorSourceMemos       map[string]vectorSourceMemo

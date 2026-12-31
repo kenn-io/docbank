@@ -42,6 +42,9 @@ func fetchURL(ctx context.Context, client http.Client, raw string, allowHTTP boo
 		return nil, usageError(fmt.Errorf("--max-bytes must be between 1 and %d", blob.MaxIngestBytes))
 	}
 	validate := func(u *url.URL) error {
+		if u.User != nil {
+			return errors.New("URL credentials are not supported")
+		}
 		if u.Host == "" || (u.Scheme != "https" && (!allowHTTP || u.Scheme != "http")) {
 			return errors.New("URL requires HTTPS; use --allow-http to allow HTTP")
 		}
@@ -127,7 +130,7 @@ func fetchURL(ctx context.Context, client http.Client, raw string, allowHTTP boo
 	if size > maxBytes {
 		return nil, fmt.Errorf("download exceeds %d bytes", maxBytes)
 	}
-	fetch := ingest.URLFetch{Version: 1, RequestedURL: raw, FinalURL: resp.Request.URL.String(), FetchedAt: time.Now().UTC().Format(time.RFC3339Nano), ETag: []byte(resp.Header.Get("ETag")), LastModified: []byte(resp.Header.Get("Last-Modified"))}
+	fetch := ingest.URLFetch{Version: 1, RequestedURL: vaultrecord.SourceURL(*u), FinalURL: vaultrecord.SourceURL(*resp.Request.URL), FetchedAt: time.Now().UTC().Format(time.RFC3339Nano), ETag: []byte(resp.Header.Get("ETag")), LastModified: []byte(resp.Header.Get("Last-Modified"))}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}

@@ -270,7 +270,7 @@ func TestFindConflictsSkipsTruncatedRendition(t *testing.T) {
 	require.NoError(t, err)
 	profile := resolved.Document
 	profile.Embeddings = nil
-	profile.EvidenceLexical.MaxUnitRunes = len(`The service fee is \$7\.`)
+	profile.EvidenceLexical.MaxUnitRunes = len(`The service fee is $7.`)
 	profile.EvidenceLexical.MaxSegmentRunes = profile.EvidenceLexical.MaxUnitRunes
 	provider, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 16 << 20})
 	require.NoError(t, err)
@@ -295,7 +295,7 @@ func TestFindConflictsSkipsTruncatedRendition(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, search.report.Results, 2)
 	for _, hit := range search.report.Results {
-		require.Equal(t, `The service fee is \$7\.`, hit.Excerpt)
+		require.Equal(t, `The service fee is $7.`, hit.Excerpt)
 	}
 	out := exportCall(t, daemon, "find_conflicts", map[string]any{"query": "service fee", "profile": "text", "filters": map[string]any{}})
 	require.Equal(t, "NOT_COMPARABLE", out["status"])

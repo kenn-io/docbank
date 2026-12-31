@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -101,10 +102,12 @@ func handleUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate) {
 	raw := r.Header.Get("X-Docbank-Url-Fetch")
 	if raw != "" {
 		fetch = ingest.ParseURLFetch("url", raw)
-		if fetch == nil {
+		evidence, err := json.Marshal(fetch)
+		if fetch == nil || err != nil {
 			rejectUpload(w, NewError(http.StatusUnprocessableEntity, "validation", "invalid URL fetch evidence"))
 			return
 		}
+		raw = string(evidence)
 	}
 	var result ingest.UploadResult
 	received := receiveUpload(w, r, d, g, uploadPayload{
