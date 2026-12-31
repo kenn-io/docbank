@@ -640,6 +640,19 @@ func TestPutAutomaticMIMEUsesTheHashedSourceBytes(t *testing.T) {
 	assert.Equal(t, string(jpeg), out)
 }
 
+func TestVersionsPruneShowsCleanupWhenExtractedTextRetainsBlobs(t *testing.T) {
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	// Extracted text can keep the releasable blob count at zero until GC runs.
+	writeVersionPruneReport(cmd, api.VersionPruneReport{
+		Run: true, Changed: true, DeletedVersions: 1,
+		Candidates: []api.ContentVersion{{}}, UniqueBlobs: 1,
+	})
+	assert.Contains(t, out.String(), "leaves files on disk")
+	assert.Contains(t, out.String(), "docbank vault gc --run")
+}
+
 func TestVersionsPruneIsPreviewFirstAndKeepsCurrentContent(t *testing.T) {
 	_ = setupVaultHome(t)
 	// Use NUL-prefixed .bin files so text extraction does not retain the blobs.
