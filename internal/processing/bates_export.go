@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/docbank/internal/pdfstamp"
 	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/packstore"
 )
 
 // batesWorkerTimeout bounds each supervised PDF worker call, not the whole export.
@@ -158,7 +159,7 @@ func stampBatesGroup(ctx context.Context, blobs *blob.Store, sourceSHA256 string
 // watermarked PDF is refused here instead of after its numbers are consumed.
 // Sealed sources are content-addressed, so the result stays valid.
 func CheckBatesSources(ctx context.Context, blobs *blob.Store, catalog *store.Store, request productionstore.BatesPlanRequest) error {
-	page, err := inspectBatesSources(ctx, blobs, request.Pages)
+	page, err := inspectBatesSources(ctx, blobs, catalog, request.Pages)
 	if !errors.Is(err, productionstore.ErrBatesSourceUnstampable) {
 		return err
 	}
@@ -170,11 +171,11 @@ func CheckBatesSources(ctx context.Context, blobs *blob.Store, catalog *store.St
 	return &BatesRefusalError{Name: name, Source: refusal}
 }
 
-func inspectBatesSources(ctx context.Context, blobs *blob.Store, pages []productionstore.BatesPageInput) (productionstore.BatesPageInput, error) {
+func inspectBatesSources(ctx context.Context, blobs *blob.Store, catalog *store.Store, pages []productionstore.BatesPageInput) (productionstore.BatesPageInput, error) {
 	groupCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	var group sync.WaitGroup
-	slots := semaphore.NewWeighted(4)
+	slots := semaphore.NewWeighted(pdfstamp.MaxOutputBytes)
 	checked := make(map[string]bool, len(pages))
 	results := make([]error, len(pages))
 	for i, page := range pages {
@@ -182,11 +183,21 @@ func inspectBatesSources(ctx context.Context, blobs *blob.Store, pages []product
 			continue
 		}
 		checked[page.UnstampedSHA256] = true
-		if slots.Acquire(groupCtx, 1) != nil {
+		lookupCtx, cancel := context.WithTimeout(groupCtx, batesWorkerTimeout)
+		info, err := catalog.BlobInfo(lookupCtx, page.UnstampedSHA256)
+		cancel()
+		if err != nil && !errors.Is(err, corestore.ErrNotFound) {
+			results[i] = err
+			break
+		}
+		// Keep at most four checks in flight. Let oversized sources through
+		// alone so opening them reports the size error instead of waiting forever.
+		weight := min(max(info.Size, pdfstamp.MaxOutputBytes/4), pdfstamp.MaxOutputBytes)
+		if slots.Acquire(groupCtx, weight) != nil {
 			break
 		}
 		group.Go(func() {
-			defer slots.Release(1)
+			defer slots.Release(weight)
 			results[i] = checkBatesSource(ctx, blobs, page.UnstampedSHA256)
 			if results[i] != nil {
 				stop()
@@ -231,16 +242,26 @@ func (r *BatesRefusalError) Error() string {
 func checkBatesSource(ctx context.Context, blobs *blob.Store, sourceSHA256 string) error {
 	workerContext, cancel := context.WithTimeout(ctx, batesWorkerTimeout)
 	defer cancel()
-	source, err := readVerifiedBatesSource(workerContext, blobs, sourceSHA256)
+	source, size, err := openBatesSource(workerContext, blobs, sourceSHA256)
 	if err != nil {
 		return err
 	}
-	_, err = pdfstamp.InspectSupervised(workerContext, bytes.NewReader(source))
+	_, err = pdfstamp.InspectSupervised(workerContext, source, size)
+	// A damaged stream can look like a PDF refusal. Verify it first, even
+	// when the worker stopped reading early.
+	if ctx.Err() != nil {
+		_ = source.Close()
+		return ctx.Err()
+	}
+	if verifyErr := source.Verify(); verifyErr != nil {
+		_ = source.Close()
+		return fmt.Errorf("verifying Bates source %s: %w", sourceSHA256, verifyErr)
+	}
+	if closeErr := source.Close(); closeErr != nil {
+		return fmt.Errorf("closing Bates source %s: %w", sourceSHA256, closeErr)
+	}
 	if err == nil {
 		return nil
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
 	}
 	if _, ok := errors.AsType[*pdfstamp.SourceRefusalError](err); ok {
 		return errors.Join(productionstore.ErrBatesSourceUnstampable, err)
@@ -249,17 +270,24 @@ func checkBatesSource(ctx context.Context, blobs *blob.Store, sourceSHA256 strin
 	return productionstore.ErrBatesSourceUnstampable
 }
 
-// readVerifiedBatesSource reads a sealed source PDF through the hash-checking
-// stream, so damaged stored bytes can never be stamped under the sealed hash.
-// The worker buffers the whole source anyway, so this costs no extra copy.
-func readVerifiedBatesSource(ctx context.Context, blobs *blob.Store, sourceSHA256 string) ([]byte, error) {
+func openBatesSource(ctx context.Context, blobs *blob.Store, sourceSHA256 string) (packstore.VerifiedReadCloser, int64, error) {
 	reader, size, err := blobs.OpenStreamContext(ctx, sourceSHA256)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if size < 1 || size > pdfstamp.MaxOutputBytes {
-		return nil, errors.Join(fmt.Errorf("Bates source %s is %d bytes; the limit is %d", //nolint:staticcheck // Bates is a proper name.
+		return nil, 0, errors.Join(fmt.Errorf("Bates source %s is %d bytes; the limit is %d", //nolint:staticcheck // Bates is a proper name.
 			sourceSHA256, size, pdfstamp.MaxOutputBytes), reader.Close())
+	}
+	return reader, size, nil
+}
+
+// readVerifiedBatesSource reads a sealed source PDF through the hash-checking
+// stream, so damaged stored bytes can never be stamped under the sealed hash.
+func readVerifiedBatesSource(ctx context.Context, blobs *blob.Store, sourceSHA256 string) ([]byte, error) {
+	reader, size, err := openBatesSource(ctx, blobs, sourceSHA256)
+	if err != nil {
+		return nil, err
 	}
 	data, readErr := io.ReadAll(io.LimitReader(reader, size+1))
 	closeErr := reader.Close()

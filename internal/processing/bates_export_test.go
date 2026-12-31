@@ -323,7 +323,7 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 	require.NoError(t, err)
 	inputs := []productionstore.BatesPageInput{{OccurrenceID: pages[0].OccurrenceID, UnstampedSHA256: pages[0].SourceBlobSHA256,
 		SourcePage: pages[0].SourcePage}}
-	_, err = inspectBatesSources(t.Context(), env.blobs, inputs)
+	_, err = inspectBatesSources(t.Context(), env.blobs, env.catalog, inputs)
 	require.NoError(t, err)
 
 	// Queue the annotated PDF behind a full set of valid sources.
@@ -334,7 +334,7 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 			written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
 		inputs = append(inputs, productionstore.BatesPageInput{UnstampedSHA256: written.Hash, SourcePage: 1})
 	}
-	_, err = inspectBatesSources(t.Context(), env.blobs, inputs)
+	_, err = inspectBatesSources(t.Context(), env.blobs, env.catalog, inputs)
 	require.NoError(t, err)
 
 	annotated := fpdf.NewCustom(&fpdf.InitType{UnitStr: "pt", Size: fpdf.SizeType{Wd: 612, Ht: 792}})
@@ -347,7 +347,7 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 		"application/pdf", processingBlobPhysical(t, written))
 	inputs = append(inputs, productionstore.BatesPageInput{UnstampedSHA256: written.Hash, SourcePage: 1})
 
-	failed, err := inspectBatesSources(t.Context(), env.blobs, inputs)
+	failed, err := inspectBatesSources(t.Context(), env.blobs, env.catalog, inputs)
 
 	var refusal *pdfstamp.SourceRefusalError
 	require.ErrorAs(t, err, &refusal)
@@ -355,7 +355,7 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 	require.ErrorContains(t, err, "flatten annotations")
 
 	// The missing blob fails on open while the annotated PDF needs a worker.
-	_, err = inspectBatesSources(t.Context(), env.blobs, []productionstore.BatesPageInput{
+	_, err = inspectBatesSources(t.Context(), env.blobs, env.catalog, []productionstore.BatesPageInput{
 		{UnstampedSHA256: written.Hash, SourcePage: 1},
 		{UnstampedSHA256: strings.Repeat("0", 64), SourcePage: 1},
 	})
@@ -371,9 +371,15 @@ func TestCheckBatesSourcesPreservesInspectionFailure(t *testing.T) {
 	require.EqualError(t, err, `Cannot Bates-stamp "invalid.pdf": Docbank couldn't check this PDF. Try again; if it fails again, replace it with a freshly saved copy, keep the same filename, and import the package again under a new package name.`)
 }
 
-type stalledBatesCatalog struct{ *store.PackCatalog }
+type stalledBatesCatalog struct {
+	*store.PackCatalog
+	opened chan struct{}
+}
 
-func (stalledBatesCatalog) ResolveLocations(ctx context.Context, _ packstore.Hash) (packstore.Resolution, error) {
+func (s stalledBatesCatalog) ResolveLocations(ctx context.Context, _ packstore.Hash) (packstore.Resolution, error) {
+	if s.opened != nil {
+		s.opened <- struct{}{}
+	}
 	<-ctx.Done()
 	return packstore.Resolution{}, ctx.Err()
 }
@@ -384,13 +390,78 @@ func TestCheckBatesSourcesGivesUpOnStalledStorage(t *testing.T) {
 		vault := t.TempDir()
 		catalog := mustOpenStore(t, filepath.Join(vault, "docbank.db"))
 		defer func() { require.NoError(t, catalog.Close()) }()
-		blobs := mustBlobs(t, stalledBatesCatalog{store.NewPackCatalog(catalog)}, filepath.Join(vault, "blobs"))
+		blobs := mustBlobs(t, stalledBatesCatalog{PackCatalog: store.NewPackCatalog(catalog)}, filepath.Join(vault, "blobs"))
 		defer func() { require.NoError(t, blobs.Close()) }()
 		start := time.Now()
 
-		_, err := inspectBatesSources(t.Context(), blobs, []productionstore.BatesPageInput{{UnstampedSHA256: strings.Repeat("0", 64), SourcePage: 1}})
+		_, err := inspectBatesSources(t.Context(), blobs, catalog, []productionstore.BatesPageInput{{UnstampedSHA256: strings.Repeat("0", 64), SourcePage: 1}})
 
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.Equal(t, batesWorkerTimeout, time.Since(start))
 	})
+}
+
+func TestCheckBatesSourcesLimitsConcurrentBytes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		size int64
+		want int
+	}{
+		{"large", pdfstamp.MaxOutputBytes, 1},
+		{"medium", pdfstamp.MaxOutputBytes / 2, 2},
+		{"tiny", 1, 4},
+		{"small", pdfstamp.MaxOutputBytes / 4, 4},
+		{"oversized", pdfstamp.MaxOutputBytes + 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				vault := t.TempDir()
+				catalog := mustOpenStore(t, filepath.Join(vault, "docbank.db"))
+				defer func() { require.NoError(t, catalog.Close()) }()
+				pages := make([]productionstore.BatesPageInput, 5)
+				opened := make(chan struct{}, len(pages))
+				blobs := mustBlobs(t, stalledBatesCatalog{store.NewPackCatalog(catalog), opened}, filepath.Join(vault, "blobs"))
+				defer func() { require.NoError(t, blobs.Close()) }()
+				for i := range pages {
+					hash := fmt.Sprintf("%064x", i+1)
+					mustFile(t, catalog, catalog.RootID(), fmt.Sprintf("%d.pdf", i), hash, tc.size, "application/pdf")
+					pages[i] = productionstore.BatesPageInput{UnstampedSHA256: hash, SourcePage: 1}
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				done := make(chan error, 1)
+				go func() {
+					_, err := inspectBatesSources(ctx, blobs, catalog, pages)
+					done <- err
+				}()
+				synctest.Wait()
+				count := len(opened)
+				cancel()
+				require.ErrorIs(t, <-done, context.Canceled)
+				require.Equal(t, tc.want, count)
+			})
+		})
+	}
+}
+
+func TestCheckBatesSourcesRejectsDamagedStorage(t *testing.T) {
+	t.Parallel()
+	vault := t.TempDir()
+	catalog := mustOpenStore(t, filepath.Join(vault, "docbank.db"))
+	defer func() { require.NoError(t, catalog.Close()) }()
+	dir := filepath.Join(vault, "blobs")
+	blobs := mustBlobs(t, store.NewPackCatalog(catalog), dir)
+	defer func() { require.NoError(t, blobs.Close()) }()
+	data := append(batesEightPagePDF(t), "\n% a\n"...)
+	written := mustWriteBlob(t, blobs, bytes.NewReader(data))
+	mustFile(t, catalog, catalog.RootID(), "source.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+	layout, err := packstore.NewLayout(dir, packstore.LayoutOptions{Staging: packstore.StagingStoreDirectory, StagingDir: "tmp"})
+	require.NoError(t, err)
+	hash, err := packstore.ParseHash(written.Hash)
+	require.NoError(t, err)
+	data[len(data)-2] = 'b'
+	require.NoError(t, os.WriteFile(layout.LoosePath(hash), data, 0o600))
+	err = checkBatesSource(t.Context(), blobs, written.Hash)
+	require.ErrorIs(t, err, packstore.ErrContentMismatch)
+	require.NotErrorIs(t, err, productionstore.ErrBatesSourceUnstampable)
 }

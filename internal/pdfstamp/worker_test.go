@@ -50,11 +50,13 @@ func TestSupervisedInspectReportsWhatStampingWouldRefuse(t *testing.T) {
 	ConfigureWorker(executable)
 	t.Cleanup(func() { ConfigureWorker("") })
 
-	pages, err := InspectSupervised(t.Context(), bytes.NewReader(syntheticNumberedPDF(t)))
+	source := syntheticNumberedPDF(t)
+	pages, err := InspectSupervised(t.Context(), bytes.NewReader(source), int64(len(source)))
 	require.NoError(t, err)
 	assert.Equal(t, 8, pages)
 
-	_, err = InspectSupervised(t.Context(), bytes.NewReader(syntheticAnnotated(t)))
+	source = syntheticAnnotated(t)
+	_, err = InspectSupervised(t.Context(), bytes.NewReader(source), int64(len(source)))
 	require.ErrorIs(t, err, ErrStampEngineFailure)
 	require.ErrorContains(t, err, "flatten annotations before stamping")
 	var refusal *SourceRefusalError
