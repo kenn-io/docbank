@@ -222,13 +222,16 @@ func benchmarkFilteredLexicalSearch(b *testing.B, tied bool) {
 		if tied {
 			return text
 		}
+		if i%10 == 0 {
+			text += " quarterly"
+		}
 		return text + strings.Repeat(" item", i%127)
 	})
-	run := func(name string, opts querystore.SearchOptions, matches int) {
+	run := func(name, word string, opts querystore.SearchOptions, matches int) {
 		for _, limit := range []int{20, 1000} {
 			b.Run(fmt.Sprintf("%s/limit=%d", name, limit), func(b *testing.B) {
 				for b.Loop() {
-					hits, truncated, err := s.SearchPageWithOptions(b.Context(), "invoice", limit, opts)
+					hits, truncated, err := s.SearchPageWithOptions(b.Context(), word, limit, opts)
 					if err != nil || len(hits) != min(limit, matches) || truncated != (matches > limit) {
 						b.Fatalf("hits=%d truncated=%t err=%v", len(hits), truncated, err)
 					}
@@ -241,9 +244,13 @@ func benchmarkFilteredLexicalSearch(b *testing.B, tied bool) {
 		_, err := s.DB.ExecContext(b.Context(), `INSERT INTO node_tags(node_id,tag_id)
 			SELECT id,? FROM nodes WHERE kind='file' AND id%100 < ?`, tag.ID, percent)
 		require.NoError(b, err)
-		run(fmt.Sprintf("tag=%d", percent), querystore.SearchOptions{TagID: tag.ID}, docs*percent/100)
+		run(fmt.Sprintf("tag=%d", percent), "invoice", querystore.SearchOptions{TagID: tag.ID}, docs*percent/100)
 	}
-	run("mime", querystore.SearchOptions{MIMEType: "text/plain"}, docs)
+	mime := querystore.SearchOptions{MIMEType: "text/plain"}
+	run("mime", "invoice", mime, docs)
+	if !tied {
+		run("mime-rare", "quarterly", mime, docs/10)
+	}
 }
 
 // BenchmarkFencedLexicalSearch measures explained published-rendition lexical

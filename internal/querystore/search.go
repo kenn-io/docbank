@@ -3626,17 +3626,34 @@ func streamContentRanks(ctx context.Context, q corestore.MetadataQuerier, match,
 		return false, nil
 	}
 	from, where, rank, args := contentRankSource(match, generation)
-	var sampled, eligible, ranks int
-	err := q.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER (WHERE eligible),count(DISTINCT score) FILTER (WHERE eligible) FROM (
-		SELECT (n.trashed_at IS NULL `+filter+`) AS eligible, `+rank+` AS score FROM `+from+`
-		WHERE `+where+` LIMIT 128
-	)`, slices.Concat(filterArgs, args)...).Scan(&sampled, &eligible, &ranks)
+	const sampleSize = 128
+	var eligible, files, largestTie int
+	err := q.QueryRowContext(ctx, `SELECT count(*),count(DISTINCT id),coalesce(max(tied),0) FROM (
+		SELECT id,count(*) OVER (PARTITION BY score) AS tied FROM (
+			SELECT n.id, (n.trashed_at IS NULL `+filter+`) AS eligible, `+rank+` AS score FROM `+from+`
+			WHERE `+where+` LIMIT ?
+		) WHERE eligible
+	)`, slices.Concat(filterArgs, args, []any{sampleSize})...).Scan(&eligible, &files, &largestTie)
 	if err != nil {
 		return false, fmt.Errorf("sampling filtered content matches: %w", err)
 	}
-	// Streaming cannot stop early if every eligible match ties. Require
-	// varied scores, at least eight hits, and room to skip a page tail.
-	return ranks > 1 && eligible >= 8 && (sampled == 128 || eligible > remaining), nil
+	// A dominant tie can force even a short page to read most matches.
+	if eligible < 8 || largestTie*2 >= eligible {
+		return false, nil
+	}
+	// Estimate how many index rows yield two pages of distinct files.
+	// If the word has fewer matches, sorting avoids scattered reads over
+	// most of the index. Probe only the posting list, without catalog joins.
+	index := "content_fts"
+	if generation != "" {
+		index = "rendition_lexical_fts"
+	}
+	var enough bool
+	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+index+` WHERE `+index+` MATCH ? LIMIT 1 OFFSET ?)`, match, 2*remaining*sampleSize/files).Scan(&enough)
+	if err != nil {
+		return false, fmt.Errorf("checking content match count: %w", err)
+	}
+	return enough, nil
 }
 
 func contentRankSource(match, generation string) (from, where, rank string, args []any) {
