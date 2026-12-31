@@ -365,6 +365,8 @@ func (s *Query) searchExplainedLexicalCandidates(ctx context.Context, query stri
 
 // FTS5 supplies rank order only when rank is the sole ORDER BY term. Resolve
 // each complete tie before deduplication, even when it straddles the page.
+// This retains the full rows and excerpts for the largest tie, which can
+// include every match when documents have identical text.
 func scanSQLiteLexicalRows(rows *sql.Rows, legacy bool, remaining int, accept func(*ExplainedLexicalCandidate) bool) error {
 	type hit struct {
 		ExplainedLexicalCandidate
@@ -376,8 +378,7 @@ func scanSQLiteLexicalRows(rows *sql.Rows, legacy bool, remaining int, accept fu
 	flush := func() bool {
 		slices.SortFunc(group, func(a, b *hit) int {
 			return cmp.Or(
-				cmp.Compare(a.Node.Name, b.Node.Name),
-				cmp.Compare(a.Node.ID, b.Node.ID),
+				compareContentHit(contentHitKey{name: a.Node.Name, id: a.Node.ID}, contentHitKey{name: b.Node.Name, id: b.Node.ID}),
 				cmp.Compare(a.BuildID, b.BuildID),
 				cmp.Compare(a.SegmentID, b.SegmentID),
 				cmp.Compare(a.legacyRowID, b.legacyRowID),
@@ -3622,29 +3623,18 @@ func streamContentRanks(ctx context.Context, q corestore.MetadataQuerier, match,
 	if (opts.TagID == "" && opts.MIMEType == "") || len(opts.SelectedBuilds) != 0 || len(opts.ContentVersionIDs) != 0 {
 		return false, nil
 	}
-	// A tag that fits on the page cannot benefit from stopping early,
-	// even if its assignments are clustered at the start of the index.
-	if opts.TagID != "" {
-		var more bool
-		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM node_tags WHERE tag_id=? LIMIT 1 OFFSET ?)`, opts.TagID, remaining).Scan(&more); err != nil {
-			return false, fmt.Errorf("checking search tag size: %w", err)
-		}
-		if !more {
-			return false, nil
-		}
-	}
-	from, where, _, args := contentRankSource(match, generation)
-	var sampled, eligible int
-	err := q.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER (WHERE eligible) FROM (
-		SELECT (n.trashed_at IS NULL `+filter+`) AS eligible FROM `+from+`
+	from, where, rank, args := contentRankSource(match, generation)
+	var sampled, eligible, ranks int
+	err := q.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER (WHERE eligible),count(DISTINCT score) FILTER (WHERE eligible) FROM (
+		SELECT (n.trashed_at IS NULL `+filter+`) AS eligible, `+rank+` AS score FROM `+from+`
 		WHERE `+where+` LIMIT 128
-	)`, slices.Concat(filterArgs, args)...).Scan(&sampled, &eligible)
+	)`, slices.Concat(filterArgs, args)...).Scan(&sampled, &eligible, &ranks)
 	if err != nil {
 		return false, fmt.Errorf("sampling filtered content matches: %w", err)
 	}
-	// Stream when at least one in sixteen matches survives the filter.
-	// If the probe exhausted the matches, require more than a full page.
-	return eligible >= 8 && (sampled == 128 || eligible > remaining), nil
+	// Streaming cannot stop early if every eligible match ties. Require
+	// varied scores, at least eight hits, and room to skip a page tail.
+	return ranks > 1 && eligible >= 8 && (sampled == 128 || eligible > remaining), nil
 }
 
 func contentRankSource(match, generation string) (from, where, rank string, args []any) {

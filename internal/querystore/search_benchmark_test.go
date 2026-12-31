@@ -163,19 +163,25 @@ func BenchmarkExplainedLexicalSearch(b *testing.B) {
 // Vary tag coverage independently of rank. Include a page large enough
 // to exhaust a narrow tag and one that ends inside a rank tie.
 func BenchmarkFilteredLexicalSearch(b *testing.B) {
+	for _, tied := range []bool{false, true} {
+		b.Run(fmt.Sprintf("tied=%t", tied), func(b *testing.B) {
+			benchmarkFilteredLexicalSearch(b, tied)
+		})
+	}
+}
+
+func benchmarkFilteredLexicalSearch(b *testing.B, tied bool) {
 	const docs = 10000
 	s, _ := benchmarkLexicalDocuments(b, docs, func(i int) string {
-		return fmt.Sprintf("invoice %05d", i) + strings.Repeat(" item", i%127)
+		text := fmt.Sprintf("invoice %05d", i)
+		if tied {
+			return text
+		}
+		return text + strings.Repeat(" item", i%127)
 	})
-	for _, percent := range []int{1, 10, 50} {
-		tag := storetest.MustTag(b, s, fmt.Sprintf("project-%d", percent))
-		_, err := s.DB.ExecContext(b.Context(), `INSERT INTO node_tags(node_id,tag_id)
-			SELECT id,? FROM nodes WHERE kind='file' AND id%100 < ?`, tag.ID, percent)
-		require.NoError(b, err)
-		opts := querystore.SearchOptions{TagID: tag.ID}
+	run := func(name string, opts querystore.SearchOptions, matches int) {
 		for _, limit := range []int{20, 1000} {
-			b.Run(fmt.Sprintf("tag=%d/limit=%d", percent, limit), func(b *testing.B) {
-				matches := docs * percent / 100
+			b.Run(fmt.Sprintf("%s/limit=%d", name, limit), func(b *testing.B) {
 				for b.Loop() {
 					hits, truncated, err := s.SearchPageWithOptions(b.Context(), "invoice", limit, opts)
 					if err != nil || len(hits) != min(limit, matches) || truncated != (matches > limit) {
@@ -185,6 +191,14 @@ func BenchmarkFilteredLexicalSearch(b *testing.B) {
 			})
 		}
 	}
+	for _, percent := range []int{1, 10, 50} {
+		tag := storetest.MustTag(b, s, fmt.Sprintf("project-%d", percent))
+		_, err := s.DB.ExecContext(b.Context(), `INSERT INTO node_tags(node_id,tag_id)
+			SELECT id,? FROM nodes WHERE kind='file' AND id%100 < ?`, tag.ID, percent)
+		require.NoError(b, err)
+		run(fmt.Sprintf("tag=%d", percent), querystore.SearchOptions{TagID: tag.ID}, docs*percent/100)
+	}
+	run("mime", querystore.SearchOptions{MIMEType: "text/plain"}, docs)
 }
 
 // BenchmarkFencedLexicalSearch measures explained published-rendition lexical
