@@ -1136,17 +1136,26 @@ func (s *Processing) resumablePartialGenerationTx(ctx context.Context, tx *sql.T
 	return s.unpublishedVectorIndexGenerationTx(ctx, tx, space, head.GenerationID)
 }
 
-// vectorIndexSetCoverageTx maps each vector set of generationID to whether Kit
-// has stamped its rows in that generation.
-func vectorIndexSetCoverageTx(ctx context.Context, q corestore.MetadataQuerier, postgres bool, generationID string) (map[string]bool, error) {
-	join := `LEFT JOIN vector_store_stamps st ON st.ordinal=k.ordinal AND st.doc_key=d.set_key`
+// VectorIndexSetCoverageSQL builds the query that checks which vector sets of
+// a generation Kit has stamped. Kit stores our int64 keys in an untyped SQLite
+// column, so unary + strips set_key's INTEGER affinity on SQLite and lets the
+// LEFT JOIN seek both (ordinal, doc_key) instead of scanning every stamp in
+// the generation for each set.
+func VectorIndexSetCoverageSQL(postgres bool) string {
+	join := `LEFT JOIN vector_store_stamps st ON st.ordinal=k.ordinal AND st.doc_key=+d.set_key`
 	if postgres {
 		join = `LEFT JOIN vector_store_stamps st ON st.generation_id=k.id AND st.doc_key=d.set_key`
 	}
+	return `SELECT d.vector_set_id, st.doc_key IS NOT NULL FROM vector_index_sets d
+		LEFT JOIN vector_store_generations k ON k.gen_key=d.generation_id ` + join + `
+		WHERE d.generation_id=$1`
+}
+
+// vectorIndexSetCoverageTx maps each vector set of generationID to whether Kit
+// has stamped its rows in that generation.
+func vectorIndexSetCoverageTx(ctx context.Context, q corestore.MetadataQuerier, postgres bool, generationID string) (map[string]bool, error) {
 	coverage := make(map[string]bool)
-	err := corestore.QueryRows(ctx, q, `SELECT d.vector_set_id, st.doc_key IS NOT NULL FROM vector_index_sets d
-		LEFT JOIN vector_store_generations k ON k.gen_key=d.generation_id `+join+`
-		WHERE d.generation_id=$1`, []any{generationID}, func(rows *sql.Rows) error {
+	err := corestore.QueryRows(ctx, q, VectorIndexSetCoverageSQL(postgres), []any{generationID}, func(rows *sql.Rows) error {
 		var setID string
 		var stamped bool
 		if err := rows.Scan(&setID, &stamped); err != nil {

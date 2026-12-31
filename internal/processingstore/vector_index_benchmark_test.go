@@ -14,6 +14,25 @@ import (
 	"go.kenn.io/docbank/internal/vectorindex"
 )
 
+// Refresh an unchanged generation so preparation and publication both check
+// every stamp without having to write new vectors.
+func BenchmarkVectorIndexRefresh(b *testing.B) {
+	for _, members := range []int{1000, 5000} {
+		b.Run(fmt.Sprintf("members=%d", members), func(b *testing.B) {
+			s, first, _ := storetest.NewPublishedVectorIndexFixture(b)
+			storetest.PublishVectorIndexMembersForTest(b, s, first, members)
+			space := first.VectorSpace.ID
+			now := time.Now().UTC()
+			head := storetest.PublishVectorIndexForTest(b, s, space, now, storetest.VectorIndexPublish{})
+			require.Equal(b, members, head.RowCount)
+			for b.Loop() {
+				refreshed := storetest.PublishVectorIndexForTest(b, s, space, now, storetest.VectorIndexPublish{})
+				require.Equal(b, head.ID, refreshed.ID)
+			}
+		})
+	}
+}
+
 // Measure file ingestion while searches acquire, resolve, and release a generation.
 func BenchmarkSemanticSearchIngestLatency(b *testing.B) {
 	for _, members := range []int{1000, 4000, 16000} {
