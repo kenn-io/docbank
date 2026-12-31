@@ -438,16 +438,24 @@
                     class:selected={selected(facet.dimension, value)}
                     aria-pressed={selected(facet.dimension, value)}
                     {disabled}
-                    aria-label={facet.selectedOnly
-                      ? `${valueLabel}, selected`
-                      : `${valueLabel}${roles ? `, ${roles}` : ""}, ${value.count} ${unit}${selected(facet.dimension, value) ? ", selected" : ""}`}
+                    aria-label={
+                      facet.selectedOnly
+                        ? `${valueLabel}, selected`
+                        : `${valueLabel}${roles ? `, ${roles}` : ""}, ${value.count} ${unit}${selected(facet.dimension, value) ? ", selected" : ""}`
+                    }
                     onclick={() => apply(facet.dimension, value)}
                   >
-                    {#if roles}<span class="value-text">
+                    {#if roles}
+                      <span class="value-text">
                         <span>{valueLabel}</span><span class="roles">{roles}</span>
-                      </span>{:else}<span>{valueLabel}</span>{/if}{#if !facet.selectedOnly}<strong>
+                      </span>
+                    {:else}
+                      <span>{valueLabel}</span>
+                    {/if}{#if !facet.selectedOnly}
+                      <strong>
                         {value.count}
-                      </strong>{/if}
+                      </strong>
+                    {/if}
                   </button>
                 {:else}
                   <span class="informational">{valueLabel} · {value.count} · informational</span>
@@ -458,9 +466,17 @@
             {@const missing =
               wording && (facet.missing ?? 0) > 0 ? `${facet.missing} ${wording.missing}` : ""}
             {@const other = (facet.other ?? 0) > 0 ? wording?.other?.(facet.other!) : ""}
-            {#if missing || other || (facet.dimension === "tags" && (query.filters.no_tags || query.filters.tag_ids?.length))}
+            {#if
+              missing ||
+              other ||
+              (facet.dimension === "tags" &&
+                (query.filters.no_tags || query.filters.tag_ids?.length))
+            }
               <div class="summary">
-                {#if facet.dimension === "tags" && (missing || query.filters.no_tags || query.filters.tag_ids?.length)}
+                {#if
+                  facet.dimension === "tags" &&
+                  (missing || query.filters.no_tags || query.filters.tag_ids?.length)
+                }
                   <button
                     type="button"
                     class:selected={query.filters.no_tags === true}
@@ -470,7 +486,9 @@
                   >
                     {missing || "No tags"}
                   </button>
-                {:else if missing}<span>{missing}</span>{/if}
+                {:else if missing}
+                  <span>{missing}</span>
+                {/if}
                 {#if other}<span>{other}</span>{/if}
               </div>
             {/if}

@@ -162,9 +162,11 @@
           Previous
         </Button><Button
           size="sm"
-          disabled={moving ||
+          disabled={
+            moving ||
             photos.blocking ||
-            (!photos.cursor && selected.some((id) => id === photos.items.at(-1)?.asset_id))}
+            (!photos.cursor && selected.some((id) => id === photos.items.at(-1)?.asset_id))
+          }
           onclick={() => void move(1)}
         >
           Next
@@ -181,18 +183,18 @@
           }}
         >
           Manual closeup
-        </Button>{#if photos.compareCrop}<Button
-            size="sm"
-            onclick={() => (photos.compareCrop = undefined)}
-          >
-            Clear closeup
-          </Button>{/if}
+        </Button>{#if photos.compareCrop}
+          <Button size="sm" onclick={() => (photos.compareCrop = undefined)}>Clear closeup</Button>
+        {/if}
       </header>
-      {#if regionMode}<p role="status">
+      {#if regionMode}
+        <p role="status">
           Click or draw on a frame, or focus it and use arrow keys to position a closeup. Press
           Enter to use that area. Matching closeups appear below.
-        </p>{/if}
-      {#if navigationError}<p role="alert">
+        </p>
+      {/if}
+      {#if navigationError}
+        <p role="alert">
           {navigationError}<Button
             size="sm"
             disabled={moving || photos.blocking}
@@ -200,20 +202,20 @@
           >
             Retry {retryDirection > 0 ? "next" : "previous"} photo
           </Button>
-        </p>{/if}
+        </p>
+      {/if}
       {#each errors as error}<p role="alert">{error}</p>{/each}
-      {#if unavailable}<p role="status">
+      {#if unavailable}
+        <p role="status">
           {unavailable} selected {unavailable === 1 ? "photo is" : "photos are"} unavailable.
-        </p>{/if}
-      {#if errors.length || unavailable}<Button
-          size="sm"
-          disabled={loading}
-          onclick={() => (target = [...target])}
-        >
-          Retry
-        </Button>{/if}
+        </p>
+      {/if}
+      {#if errors.length || unavailable}
+        <Button size="sm" disabled={loading} onclick={() => (target = [...target])}>Retry</Button>
+      {/if}
       <div class="frames" style={`--columns: ${Math.min(4, rows.length)}`}>
-        {#each rows as photo (photo.asset_id)}<section aria-label={photo.name}>
+        {#each rows as photo (photo.asset_id)}
+          <section aria-label={photo.name}>
             <h2>{photo.name}</h2>
             <PhotoStage
               {photo}
@@ -229,14 +231,17 @@
               onregion={region}
               oncancelregion={cancelRegion}
             />
-          </section>{/each}
+          </section>
+        {/each}
       </div>
-      {#if photos.compareCrop}<div
+      {#if photos.compareCrop}
+        <div
           class="closeups"
           aria-label="Matching closeups"
           style={`--columns: ${Math.min(4, rows.length)}`}
         >
-          {#each rows as photo (photo.asset_id)}<section aria-label={`Closeup of ${photo.name}`}>
+          {#each rows as photo (photo.asset_id)}
+            <section aria-label={`Closeup of ${photo.name}`}>
               <h2>{photo.name}</h2>
               <PhotoStage
                 {photo}
@@ -248,8 +253,10 @@
                 onreload={reload}
                 onunavailable={(message) => remove(photo.asset_id, message)}
               />
-            </section>{/each}
-        </div>{/if}
+            </section>
+          {/each}
+        </div>
+      {/if}
     </div>
   </Modal>
 </div>

@@ -443,13 +443,8 @@
       <div><Button size="sm" onclick={() => void load()}>Try again</Button></div>
     {:else if options.length === 0}
       <p>
-        No processing profile handles this file type. <a
-          href={processingSetupURL}
-          target="_blank"
-          rel="noreferrer"
-        >
-          Set one up
-        </a>
+        No processing profile handles this file type.
+        <a href={processingSetupURL} target="_blank" rel="noreferrer">Set one up</a>
       </p>
     {:else if plan}
       {#if options.length > 1}
@@ -470,10 +465,11 @@
       <ul class="summary">
         {#each whereSentences(plan) as sentence (sentence)}
           <li class:external={sentence.startsWith("Sends")}>
-            {#if sentence.startsWith("Sends")}<SendIcon
-                size={15}
-                aria-hidden="true"
-              />{:else}<HardDriveIcon size={15} aria-hidden="true" />{/if}
+            {#if sentence.startsWith("Sends")}
+              <SendIcon size={15} aria-hidden="true" />
+            {:else}
+              <HardDriveIcon size={15} aria-hidden="true" />
+            {/if}
             <span>{sentence}</span>
           </li>
         {/each}
@@ -527,7 +523,10 @@
           />
         </form>
       {/if}
-      {#if (!plan.rendition_ineligible_reason || askPassword || officeReferences) && plan.consent_required}
+      {#if
+        (!plan.rendition_ineligible_reason || askPassword || officeReferences) &&
+        plan.consent_required
+      }
         <Checkbox
           bind:checked={consented}
           disabled={running}
@@ -542,7 +541,8 @@
         {:else if failed}
           {#if status?.failure_character_limit}
             <p class="error">
-              Failed: {characterLimitSentence(
+              Failed:
+              {characterLimitSentence(
                 status.failure_characters ?? 0,
                 status.failure_character_limit,
               )}

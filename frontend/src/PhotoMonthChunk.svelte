@@ -70,9 +70,11 @@
   aria-label={group.label}
 >
   {#if inWindow}
-    {#if group.key !== "relevance"}<h2 style:height={`${STICKY_HEADER_HEIGHT}px`}>
+    {#if group.key !== "relevance"}
+      <h2 style:height={`${STICKY_HEADER_HEIGHT}px`}>
         {group.label}
-      </h2>{/if}
+      </h2>
+    {/if}
     <div
       class="cells"
       style:top={`${layout.contentOffset}px`}

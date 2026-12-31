@@ -26,7 +26,8 @@
 </script>
 
 <div class="album-cover">
-  {#if url}<img
+  {#if url}
+    <img
       src={url}
       alt=""
       style:transform={`rotate(${album.cover_rotation ?? 0}deg)`}
@@ -35,13 +36,15 @@
         failed = true;
       }}
     />
-  {:else}<ImageIcon size="28" /><span>
+  {:else}
+    <ImageIcon size="28" /><span>
       {failed || unavailable
         ? "Cover unavailable"
         : album.cover_generation_id
           ? "Loading cover…"
           : "No cover yet"}
-    </span>{/if}
+    </span>
+  {/if}
 </div>
 
 <style>

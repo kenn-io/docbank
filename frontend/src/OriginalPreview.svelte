@@ -134,9 +134,8 @@
     <div class="preview-loading" role="status">
       <Spinner size={14} />
       <span>
-        Verifying {formatBytes(progress?.received ?? 0)} / {formatBytes(
-          progress?.total ?? shownSize,
-        )}
+        Verifying {formatBytes(progress?.received ?? 0)} /
+        {formatBytes(progress?.total ?? shownSize)}
       </span>
     </div>
   {:else if preview?.kind === "text"}
@@ -148,8 +147,9 @@
       {:catch}
         {@render readerUnavailable()}
       {/await}
-    {:else}<pre
-        {@attach overlayScrollbars({ axis: "both", host: previewEl })}>{preview.text}</pre>{/if}
+    {:else}
+      <pre {@attach overlayScrollbars({ axis: "both", host: previewEl })}>{preview.text}</pre>
+    {/if}
   {:else if preview?.kind === "pdf"}
     {#await import("./PDFReader.svelte")}
       {@render loadingReader()}
@@ -165,11 +165,13 @@
   {:else if error}
     <p class="preview-unavailable" role="status">{error}</p>
   {/if}
-  {#if preview && preview.kind !== "pdf"}<div class="verified">
+  {#if preview && preview.kind !== "pdf"}
+    <div class="verified">
       <AppTooltip text="Matches the stored SHA-256" focusable align="end">
         <ShieldCheckIcon size={14} aria-label="Verified" />
       </AppTooltip>
-    </div>{/if}
+    </div>
+  {/if}
 </div>
 
 {#snippet loadingReader()}

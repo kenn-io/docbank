@@ -222,10 +222,12 @@
 
 <SettingsSection title="Watched folders">
   <div class="watches">
-    {#if loading}<p class="progress">
+    {#if loading}
+      <p class="progress">
         <span aria-hidden="true"><Spinner size={16} /></span> Loading…
       </p>
-    {:else if !saved}<p class="error" role="alert">{error}</p>
+    {:else if !saved}
+      <p class="error" role="alert">{error}</p>
       <Button size="sm" onclick={() => void load()}>Try again</Button>
     {:else if form}
       <form
@@ -237,9 +239,11 @@
         <SettingsField
           label="Name"
           id="watch-name"
-          hint={adding
-            ? "Example: my-documents. Use lowercase letters, numbers, hyphens, underscores, or periods. Reusing a name can update documents with matching paths. Use a new name for an unrelated folder."
-            : ""}
+          hint={
+            adding
+              ? "Example: my-documents. Use lowercase letters, numbers, hyphens, underscores, or periods. Reusing a name can update documents with matching paths. Use a new name for an unrelated folder."
+              : ""
+          }
           error={nameError}
         >
           <TextInput
@@ -255,9 +259,11 @@
         <SettingsField
           label="Source"
           id="watch-source"
-          hint={adding
-            ? ""
-            : "Keeping the name preserves document identity when you move the same folder. Add an unrelated folder under a new name."}
+          hint={
+            adding
+              ? ""
+              : "Keeping the name preserves document identity when you move the same folder. Add an unrelated folder under a new name."
+          }
         >
           <TextInput id="watch-source" bind:value={form.source} disabled={busy} required block />
         </SettingsField>
@@ -273,7 +279,8 @@
         </SettingsField>
         <SettingsField label="Tags">
           <div class="tags">
-            {#each form.tags as tag}<span class="assigned-tag">
+            {#each form.tags as tag}
+              <span class="assigned-tag">
                 <TagLabel tag={tagFor(tag)} size="sm" /><button
                   type="button"
                   class="remove-tag"
@@ -285,7 +292,8 @@
                 >
                   <XIcon size={12} aria-hidden="true" />
                 </button>
-              </span>{/each}
+              </span>
+            {/each}
           </div>
           <div class="tag-add" class:pending={tagPending}>
             <TagPicker
@@ -306,14 +314,18 @@
                 if (form && !form.tags.includes(tag.name)) form.tags = [...form.tags, tag.name];
               }}
             />
-            {#if tagPending}<p class="progress" role="status">
+            {#if tagPending}
+              <p class="progress" role="status">
                 <span aria-hidden="true"><Spinner size={14} /></span> Adding tag…
-              </p>{/if}
+              </p>
+            {/if}
           </div>
-          {#if tags.error}<div class="tags-error">
+          {#if tags.error}
+            <div class="tags-error">
               <p role="status">Couldn't load tags</p>
               <Button size="sm" type="button" onclick={() => void tags.onload()}>Try again</Button>
-            </div>{/if}
+            </div>
+          {/if}
         </SettingsField>
         <SettingsField label="Literal exclusions" id="watch-exclude" hint="One path per line.">
           <textarea id="watch-exclude" bind:value={exclusions} disabled={busy}></textarea>
@@ -329,11 +341,13 @@
           />
         </SettingsField>
         {#if error}<p class="error" role="alert">{error}</p>{/if}
-        {#if staleDraft}<Notice
+        {#if staleDraft}
+          <Notice
             tone="warning"
             title="Newer version saved"
             message="This edit was typed against an older version. Saving replaces the newer one."
-          />{/if}
+          />
+        {/if}
         <div class="actions">
           <Button size="sm" type="submit" tone="info" surface="solid" {busy} disabled={tagPending}>
             Save
@@ -341,7 +355,8 @@
           <Button size="sm" type="button" disabled={busy} onclick={() => (form = undefined)}>
             Cancel
           </Button>
-          {#if changed}<Button
+          {#if changed}
+            <Button
               size="sm"
               type="button"
               disabled={busy}
@@ -351,9 +366,11 @@
               }}
             >
               Discard
-            </Button>{/if}
+            </Button>
+          {/if}
         </div>
-        {#if !adding}<div class="remove">
+        {#if !adding}
+          <div class="remove">
             <Button
               size="sm"
               type="button"
@@ -365,7 +382,8 @@
               Remove folder
             </Button>
             <p class="hint" id="watch-remove-hint">Archived documents stay in Docbank.</p>
-          </div>{/if}
+          </div>
+        {/if}
       </form>
     {:else}
       {#if notice}<p class="secondary" role="status">{notice}</p>{/if}
@@ -376,11 +394,11 @@
             <strong>{watch.name}</strong>
             <Button size="sm" onclick={() => edit(watch)}>Edit</Button>
           </div>
-          <span><span>{watch.source}</span> → {watch.destination}</span>{#if watch.tags.length}<div
-              class="tags"
-            >
+          <span><span>{watch.source}</span> → {watch.destination}</span>{#if watch.tags.length}
+            <div class="tags">
               {#each watch.tags as tag}<TagLabel tag={tagFor(tag)} size="sm" />{/each}
-            </div>{/if}
+            </div>
+          {/if}
           {#if watch.exclude.length || watch.exclude_patterns.length}
             <span class="secondary">
               Exclusions: {[...watch.exclude, ...watch.exclude_patterns].join(", ")}
@@ -389,10 +407,12 @@
         </div>
       {/each}
       <Button size="sm" onclick={() => edit(blank(), true)}>Add folder</Button>
-      {#if saved.restart_required}<div class="restart">
+      {#if saved.restart_required}
+        <div class="restart">
           <Chip size="xs" uppercase={false} tone="warning">Restart required</Chip>
           <RestartDocbank {restart} size="sm" />
-        </div>{/if}
+        </div>
+      {/if}
     {/if}
   </div>
 </SettingsSection>

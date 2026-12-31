@@ -189,14 +189,18 @@
 
       <SettingsField
         label="Manual backup"
-        hint={!folder
-          ? "Set up a folder first"
-          : draft.trim() === folder
-            ? `Backs up to ${folder}`
-            : `Backs up to ${folder} until you set up the new folder`}
-        status={backup.folder === folder && backup.at
-          ? `Backed up ${backup.at} to ${backup.folder}${backup.warning ? `. Warning: ${backup.warning}` : ""}`
-          : ""}
+        hint={
+          !folder
+            ? "Set up a folder first"
+            : draft.trim() === folder
+              ? `Backs up to ${folder}`
+              : `Backs up to ${folder} until you set up the new folder`
+        }
+        status={
+          backup.folder === folder && backup.at
+            ? `Backed up ${backup.at} to ${backup.folder}${backup.warning ? `. Warning: ${backup.warning}` : ""}`
+            : ""
+        }
         error={backup.folder === folder ? backupError : ""}
       >
         <Button

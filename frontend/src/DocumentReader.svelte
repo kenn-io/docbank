@@ -93,7 +93,8 @@
               void tick().then(() => reviewTrigger?.querySelector("button")?.focus());
             }}
           />
-        {:else}<OriginalPreview
+        {:else}
+          <OriginalPreview
             {session}
             {hosted}
             {source}
@@ -101,7 +102,8 @@
             {onauthfailure}
             {onhostederror}
             expanded
-          />{/if}
+          />
+        {/if}
       </div>
     {/key}
   </Modal>
@@ -130,9 +132,11 @@
             Next
           </Button>
         </nav>
-        {#if navigation.expired}<p class="expired" role="status">
+        {#if navigation.expired}
+          <p class="expired" role="status">
             These results expired. Run the query again to continue.
-          </p>{/if}
+          </p>
+        {/if}
         {#if navigation.error}<p class="expired" role="alert">{navigation.error}</p>{/if}
       </div>
     {/if}

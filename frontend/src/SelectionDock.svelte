@@ -82,8 +82,10 @@
   <div class="selection-actions">
     <Button
       size="sm"
-      disabled={(context === "photos" && retainOpen && selectedCount === 0) ||
-        (visibleSelected && selectedCount === visibleDocumentCount && !allResults)}
+      disabled={
+        (context === "photos" && retainOpen && selectedCount === 0) ||
+        (visibleSelected && selectedCount === visibleDocumentCount && !allResults)
+      }
       onclick={onselectvisible}
     >
       {context === "photos"
@@ -95,33 +97,33 @@
     <Button size="sm" disabled={context === "photos" && selectedCount === 0} onclick={onclear}>
       Clear selection
     </Button>
-    {#if context === "photos" && onallresults && !allResults && visibleSelected && wholeQueryCount > 0}<Button
-        size="sm"
-        tone="info"
-        onclick={onallresults}
-      >
+    {#if
+      context === "photos" && onallresults && !allResults && visibleSelected && wholeQueryCount > 0
+    }
+      <Button size="sm" tone="info" onclick={onallresults}>
         Select all {wholeQueryCount.toLocaleString()} photos
-      </Button>{/if}
+      </Button>
+    {/if}
     {#if photoActions}{@render photoActions()}{/if}
     {#if ontags}
       <Button size="sm" disabled={tagsDisabled || selectedCount === 0} onclick={ontags}>
         Tag selected…
       </Button>
     {/if}
-    {#if ontrash}<Button size="sm" tone="danger" disabled={trashDisabled} onclick={ontrash}>
+    {#if ontrash}
+      <Button size="sm" tone="danger" disabled={trashDisabled} onclick={ontrash}>
         Move to trash
-      </Button>{/if}
+      </Button>
+    {/if}
     {#if oncsv}<Button size="sm" onclick={oncsv}>Export page CSV</Button>{/if}
-    {#if onreport && selectedCount > 0}<Button size="sm" onclick={onreport}>
-        Report selected documents
-      </Button>{/if}
-    {#if onexport}<Button
-        size="sm"
-        disabled={exportDisabled || selectedCount === 0}
-        onclick={onexport}
-      >
+    {#if onreport && selectedCount > 0}
+      <Button size="sm" onclick={onreport}>Report selected documents</Button>
+    {/if}
+    {#if onexport}
+      <Button size="sm" disabled={exportDisabled || selectedCount === 0} onclick={onexport}>
         Export selection
-      </Button>{/if}
+      </Button>
+    {/if}
     {#if exportHelp}<span>{exportHelp}</span>{/if}
   </div>
 </BottomDock>

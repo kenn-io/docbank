@@ -260,9 +260,9 @@
   <header class="loupe-toolbar">
     <IconAction ariaLabel="Close photo viewer" onclick={onclose}><X size={18} /></IconAction>
     <div class="caption">
-      <strong>{photo?.name ?? "Photo"}</strong>{#if index >= 0}<span>
-          {index + 1} of {photos.total.toLocaleString()}
-        </span>{/if}
+      <strong>{photo?.name ?? "Photo"}</strong>{#if index >= 0}
+        <span>{index + 1} of {photos.total.toLocaleString()}</span>
+      {/if}
     </div>
     <div class="mobile-navigation">
       <IconAction ariaLabel="Previous photo" disabled={!previous} onclick={() => move(-1)}>
@@ -278,7 +278,8 @@
       children={busy ? spinner : undefined}
       onclick={original}
     />
-    {#if photo?.kind === "photo"}<Button
+    {#if photo?.kind === "photo"}
+      <Button
         size="sm"
         disabled={faces.loading || faces.busy || !imageReady}
         onclick={(event) => {
@@ -289,17 +290,21 @@
         }}
       >
         {addingFace ? "Cancel face" : "Add face"}
-      </Button>{/if}
-    {#if faces.pending}<Button
+      </Button>
+    {/if}
+    {#if faces.pending}
+      <Button
         size="sm"
         disabled={faces.busy || faces.loading}
         onclick={() =>
           void faces.retryAdd().then((saved) => {
             if (saved) addingFace = false;
-          })}
+          })
+        }
       >
         Retry face
-      </Button>{/if}
+      </Button>
+    {/if}
     <IconAction ariaLabel="Reset zoom" onclick={() => image?.reset()}>
       <RotateCcw size={18} />
     </IconAction>
@@ -312,7 +317,8 @@
     </IconAction>
   </header>
   {#if addingFace}<span>Arrow keys to position. Enter to save. Escape to cancel.</span>{/if}
-  {#if (items.length || canLoadMore) && photos.error}<div class="loupe-error" role="alert">
+  {#if (items.length || canLoadMore) && photos.error}
+    <div class="loupe-error" role="alert">
       <span>{photos.error}</span><Button
         size="sm"
         disabled={photos.blocking}
@@ -323,13 +329,20 @@
       >
         Retry navigation
       </Button>
-    </div>{/if}
-  {#if note || error || loader.failure}<div class="loupe-error" role="alert">
-      {#if note}<span>{note}</span>{/if}{#if error}<span>
+    </div>
+  {/if}
+  {#if note || error || loader.failure}
+    <div class="loupe-error" role="alert">
+      {#if note}<span>{note}</span>{/if}{#if error}
+        <span>
           {error}
-        </span>{/if}{#if loader.failure}<span>
+        </span>
+      {/if}{#if loader.failure}
+        <span>
           {loader.failure.message}
-        </span>{/if}{#if note || error || loader.failure?.action === "reload"}<Button
+        </span>
+      {/if}{#if note || error || loader.failure?.action === "reload"}
+        <Button
           size="sm"
           disabled={reloading}
           onclick={() => {
@@ -338,22 +351,24 @@
           }}
         >
           Reload photo
-        </Button>{/if}{#if (loader.failure?.action === "fit" || loader.failure?.action === "large") && photo}<Button
-          size="sm"
-          disabled={loader.retrying || reloading}
-          onclick={retry}
-        >
+        </Button>
+      {/if}{#if (loader.failure?.action === "fit" || loader.failure?.action === "large") && photo}
+        <Button size="sm" disabled={loader.retrying || reloading} onclick={retry}>
           Retry preview
-        </Button>{/if}
-    </div>{/if}
+        </Button>
+      {/if}
+    </div>
+  {/if}
   {#if faces.error}<Notice tone="error" message={faces.error} />{/if}
   {#if editor?.error}<Notice tone="error" message={editor.error} />{/if}
-  {#if editor?.receiptID}<Notice
+  {#if editor?.receiptID}
+    <Notice
       tone="success"
       message={editor.undoState.summary}
       actionLabel="Undo last photo edit"
       onaction={onundo}
-    />{/if}
+    />
+  {/if}
   {#if editor?.notice}<Notice tone={editor.noticeTone} message={editor.notice} />{/if}
   <div class="loupe-body">
     <div class="stage">
@@ -362,7 +377,8 @@
           <ChevronLeft size={24} />
         </IconAction>
       </div>
-      {#key identity}<PhotoLoupeImage
+      {#key identity}
+        <PhotoLoupeImage
           {view}
           onready={(ready) => (imageReady = ready)}
           onview={(value) => (view = value)}
@@ -375,12 +391,14 @@
           regionMode={photo?.kind === "photo" && addingFace}
           regionLabel={`Position face on ${photo?.name ?? "Photo"}`}
           minimumRegionDrag
-          onconfirmregion={faces.pending
-            ? () =>
-                void faces.retryAdd().then((saved) => {
-                  if (saved) addingFace = false;
-                })
-            : undefined}
+          onconfirmregion={
+            faces.pending
+              ? () =>
+                  void faces.retryAdd().then((saved) => {
+                    if (saved) addingFace = false;
+                  })
+              : undefined
+          }
           oncancelregion={cancelFace}
           onregion={(region) => {
             if (!imageReady) return;
@@ -394,19 +412,23 @@
           name={photo?.name ?? "Photo"}
           onzoom={() => loader.zoom()}
           onmove={move}
-        />{/key}
+        />
+      {/key}
       <div class="edge next">
         <IconAction ariaLabel="Next photo" disabled={!next} onclick={() => move(1)}>
           <ChevronRight size={24} />
         </IconAction>
       </div>
-      {#if loader.quality}<span class="quality" aria-live="polite">
+      {#if loader.quality}
+        <span class="quality" aria-live="polite">
           {loader.quality === "original"
             ? "Original"
             : `${loader.quality[0]!.toUpperCase()}${loader.quality.slice(1)} preview`}
-        </span>{/if}
+        </span>
+      {/if}
     </div>
-    {#if metadataOpen}<PanelResizer
+    {#if metadataOpen}
+      <PanelResizer
         name="photos"
         label="Resize photo details"
         bind:width={detailsWidth}
@@ -416,17 +438,16 @@
       <aside
         class="photo-info"
         aria-label="Photo details"
-        style:--details-width={detailsWidth === undefined
-          ? undefined
-          : `min(${detailsWidth}px, 50vw)`}
+        style:--details-width={
+          detailsWidth === undefined ? undefined : `min(${detailsWidth}px, 50vw)`
+        }
         {@attach overlayScrollbars({ axis: "y" })}
       >
-        {#if photo}<PhotoDetails
-            {photo}
-            session={photos.session}
-            onauthfailure={photos.onauthfailure}
-          />{/if}
-        {#if editor && onedit}<PhotoInspector
+        {#if photo}
+          <PhotoDetails {photo} session={photos.session} onauthfailure={photos.onauthfailure} />
+        {/if}
+        {#if editor && onedit}
+          <PhotoInspector
             {cache}
             onauthfailure={photos.onauthfailure}
             {editor}
@@ -436,11 +457,15 @@
             {faces}
             session={photos.session}
             {onperson}
-          />{/if}
-      </aside>{/if}
+          />
+        {/if}
+      </aside>
+    {/if}
   </div>
-  {#if rail.length}<nav class="filmstrip" aria-label="Photos in current result">
-      {#each rail as item (item.asset_id)}<div class="thumb">
+  {#if rail.length}
+    <nav class="filmstrip" aria-label="Photos in current result">
+      {#each rail as item (item.asset_id)}
+        <div class="thumb">
           <PhotoCell
             compact
             photo={item}
@@ -448,8 +473,10 @@
             selected={item.asset_id === photo?.asset_id}
             onclick={() => onchoose(item.asset_id)}
           />
-        </div>{/each}
-    </nav>{/if}
+        </div>
+      {/each}
+    </nav>
+  {/if}
 </div>
 
 {#snippet spinner()}<Spinner size={14} />{/snippet}

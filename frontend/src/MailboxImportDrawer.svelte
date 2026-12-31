@@ -367,18 +367,22 @@
           />
         </div>
       </div>
-      {#if error || refreshError}<p role="alert" class="tool-error">
+      {#if error || refreshError}
+        <p role="alert" class="tool-error">
           {shownError || refreshError}
-        </p>{/if}
+        </p>
+      {/if}
       {#if busy}
         <progress aria-label="Mailbox source upload" value={processed} max={total || 1}></progress>
       {/if}
       {#if !job && !(preview && container)}
         <div class="tool-actions">
-          {#if busy}<span class="tool-muted" aria-live="polite">
+          {#if busy}
+            <span class="tool-muted" aria-live="polite">
               <Spinner size={14} />
               {stage} · {formatBytes(processed)} of {formatBytes(total)}
-            </span><Button onclick={() => void cancel()}>Cancel upload</Button>{/if}
+            </span><Button onclick={() => void cancel()}>Cancel upload</Button>
+          {/if}
           <Button
             tone="info"
             surface="solid"
@@ -399,9 +403,11 @@
             {preview.entry_count === 1 ? "mailbox file" : "mailbox files"} · {preview.dialect}
           </span>
         </div>
-        {#if preview.samples.some((sample) => sample.rejection)}<p class="tool-error">
+        {#if preview.samples.some((sample) => sample.rejection)}
+          <p class="tool-error">
             Some messages exceed the import limits and will be reported as rejected.
-          </p>{/if}
+          </p>
+        {/if}
         <div class="tool-actions">
           <Button disabled={busy || Boolean(disabledReason)} onclick={() => void upload()}>
             Refresh preview
@@ -445,28 +451,24 @@
         {#if job.reason}<p>{job.reason}</p>{/if}
         <p class="tool-muted">Import {job.id}</p>
         <div class="tool-actions">
-          {#if ["queued", "running"].includes(job.state)}<Button onclick={() => void cancel()}>
-              Cancel import
-            </Button>{/if}
-          {#if job.state === "complete" && job.imported > 0 && onexport}<Button
-              onclick={() => onexport?.(job!.collection_id, job!.imported)}
-            >
+          {#if ["queued", "running"].includes(job.state)}
+            <Button onclick={() => void cancel()}>Cancel import</Button>
+          {/if}
+          {#if job.state === "complete" && job.imported > 0 && onexport}
+            <Button onclick={() => onexport?.(job!.collection_id, job!.imported)}>
               Export these messages
-            </Button>{/if}
-          {#if job.state === "partial" && !job.scanned_tail}<Button
-              tone="info"
-              surface="solid"
-              onclick={() => void resume(true)}
-            >
+            </Button>
+          {/if}
+          {#if job.state === "partial" && !job.scanned_tail}
+            <Button tone="info" surface="solid" onclick={() => void resume(true)}>
               Continue import
-            </Button>{/if}
-          {#if ["failed", "canceled"].includes(job.state) && !job.scanned_tail}<Button
-              tone="info"
-              surface="solid"
-              onclick={() => void resume(false)}
-            >
+            </Button>
+          {/if}
+          {#if ["failed", "canceled"].includes(job.state) && !job.scanned_tail}
+            <Button tone="info" surface="solid" onclick={() => void resume(false)}>
               Resume import
-            </Button>{/if}
+            </Button>
+          {/if}
         </div>
       </section>
     {/if}

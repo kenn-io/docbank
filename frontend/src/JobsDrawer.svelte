@@ -217,14 +217,17 @@
 
 {#snippet processingStatus(status: WatchProcessingStatus)}
   <p class="operation processing">
-    {#if status.media_family}{status.media_family.replaceAll("_", " ")}:
+    {#if status.media_family}
+      {status.media_family.replaceAll("_", " ")}:
     {/if}
     {#if status.error}
       {status.media_family ? "" : "Processing profile: "}{status.profile}. {status.error}
     {:else if status.consent_state === "active"}
       {status.media_family ? "" : "Processing profile: "}{status.profile}
     {:else}
-      {status.media_family ? "waiting" : "Waiting"} on consent for {status.profile} ({status.consent_state})
+      {status.media_family ? "waiting" : "Waiting"} on consent for {status.profile} ({
+        status.consent_state
+      })
     {/if}
   </p>
 {/snippet}
@@ -298,8 +301,22 @@
                 </div>
               </div>
             {/if}
-            {#each lane.members.filter((member) => member.busy || member.status === "queued" || member.status === "failed" || member.error) as member (member.name)}
-              {#if member.error || member.total_bytes || member.checkout_results || (member.kind && member.kind !== lane.lane) || lane.members.filter((member) => member.can_cancel).length > 1}
+            {#each
+              lane.members.filter(
+                (member) =>
+                  member.busy ||
+                  member.status === "queued" ||
+                  member.status === "failed" ||
+                  member.error,
+              ) as member (member.name)
+            }
+              {#if
+                member.error ||
+                member.total_bytes ||
+                member.checkout_results ||
+                (member.kind && member.kind !== lane.lane) ||
+                lane.members.filter((member) => member.can_cancel).length > 1
+              }
                 <div class="operation">
                   {#if member.operation_id}
                     <div class="operation-row">
@@ -311,9 +328,8 @@
                       {/if}
                       {#if member.total_bytes}
                         <span>
-                          Verified {formatBytes(member.processed_bytes ?? 0)} of {formatBytes(
-                            member.total_bytes,
-                          )}
+                          Verified {formatBytes(member.processed_bytes ?? 0)} of
+                          {formatBytes(member.total_bytes)}
                         </span>
                       {/if}
                       {#if member.checkout_results}
@@ -339,7 +355,9 @@
         <Table bare unsorted aria-label="All workers" class="workers">
           <thead>
             <tr>
-              <th scope="col">Worker</th><th scope="col">Status</th><th scope="col">
+              <th scope="col">Worker</th>
+              <th scope="col">Status</th>
+              <th scope="col">
                 <span class="kit-sr-only">Controls</span>
               </th>
             </tr>
@@ -370,7 +388,8 @@
                     <p class="operation processing">
                       Tags: {watch.tags?.join(", ")}
                       {#if watch.tag_error && !tagShown}
-                        ({watch.tag_error}){/if}
+                        ({watch.tag_error})
+                      {/if}
                     </p>
                   {/if}
                 </th>
@@ -386,7 +405,9 @@
                   <td class="actions">
                     <div class="controls">
                       {@render laneControls(lane)}
-                      {#each lane.members.filter((member) => member.can_cancel) as member (member.name)}
+                      {#each
+                        lane.members.filter((member) => member.can_cancel) as member (member.name)
+                      }
                         {@render cancellation(member, lane.title)}
                       {/each}
                     </div>

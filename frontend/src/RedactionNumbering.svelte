@@ -249,18 +249,17 @@
 </script>
 
 <section class="numbering" aria-label="Numbered PDF">
-  {#if !opened}<Button onclick={() => void open()}>Number and keep PDF</Button>
+  {#if !opened}
+    <Button onclick={() => void open()}>Number and keep PDF</Button>
   {:else}
     {#if artifact}
       <div class="delivery-heading">
         <h3>{artifact.pages[0]?.label}–{artifact.pages.at(-1)?.label}</h3>
-        {#if onproductions}<IconAction
-            size="sm"
-            ariaLabel="Open Productions"
-            onclick={onproductions}
-          >
+        {#if onproductions}
+          <IconAction size="sm" ariaLabel="Open Productions" onclick={onproductions}>
             <ExternalLinkIcon size={16} aria-hidden="true" />
-          </IconAction>{/if}
+          </IconAction>
+        {/if}
       </div>
       <p class="muted">Kept in Productions</p>
       <div class="delivery-actions">
@@ -268,43 +267,44 @@
         <Button size="sm" ariaLabel="Download numbered PDF" onclick={() => void download()}>
           PDF
         </Button>
-        {#if packageController && frozen}<RecipientPackageAction
-            controller={packageController}
-            inputs={frozen}
-            {artifact}
-          />{/if}
-        {#if deliveryNotice}<p class="delivery-status muted" role="status">
+        {#if packageController && frozen}
+          <RecipientPackageAction controller={packageController} inputs={frozen} {artifact} />
+        {/if}
+        {#if deliveryNotice}
+          <p class="delivery-status muted" role="status">
             {deliveryNotice}
-          </p>{/if}
+          </p>
+        {/if}
       </div>
     {:else if frozen}
       <h3>Keep a numbered PDF</h3>
       <p>
         <strong>
-          {numberedLabels(
-            frozen.namespace,
-            frozen.start,
-            frozen.review.resolved.page_count,
-          )[0]}–{numberedLabels(
-            frozen.namespace,
-            frozen.start,
-            frozen.review.resolved.page_count,
-          ).at(-1)}
+          {
+            numberedLabels(frozen.namespace, frozen.start, frozen.review.resolved.page_count)[0]
+          }–{numberedLabels(frozen.namespace, frozen.start, frozen.review.resolved.page_count).at(
+            -1,
+          )}
         </strong>
       </p>
-      {#if busy}<p role="status">
+      {#if busy}
+        <p role="status">
           <Spinner size={16} />{phase === "reserving"
             ? "Reserving numbers…"
             : "Rendering and keeping PDF…"}
         </p>
         <Button onclick={cancel}>Cancel request</Button>
-      {:else}<Button onclick={() => void run()}>
+      {:else}
+        <Button onclick={() => void run()}>
           {reservation ? "Retry publication" : "Retry reservation"}
-        </Button>{/if}
+        </Button>
+      {/if}
       {#if reservation}<p class="muted">Allocation: {reservation.allocation_id}</p>{/if}
     {:else}
       <h3>Keep a numbered PDF</h3>
-      {#if loading}<p role="status"><Spinner size={16} />Loading namespace…</p>{/if}
+      {#if loading}
+        <p role="status"><Spinner size={16} />Loading namespace…</p>
+      {/if}
       {#if namespaces.length}
         <SelectDropdown
           title="Numbering namespace"
@@ -335,17 +335,22 @@
           </IconAction>
         </div>
         {#if cursorReady}
-          {#if !hasRoom}<p class="error">
+          {#if !hasRoom}
+            <p class="error">
               This namespace cannot fit {inputs.review.resolved.page_count}
               {inputs.review.resolved.page_count === 1 ? "page" : "pages"}. Choose another
               namespace.
             </p>
-          {:else if belowNext}<p class="error">Use {nextSequence} or higher.</p>
-          {:else if labels.length}<p><strong>{labels[0]}–{labels.at(-1)}</strong></p>
-          {:else}<p class="error">
-              Use a whole number from {nextSequence} to {10 ** namespace!.padding -
-                inputs.review.resolved.page_count}.
-            </p>{/if}
+          {:else if belowNext}
+            <p class="error">Use {nextSequence} or higher.</p>
+          {:else if labels.length}
+            <p><strong>{labels[0]}–{labels.at(-1)}</strong></p>
+          {:else}
+            <p class="error">
+              Use a whole number from {nextSequence} to
+              {10 ** namespace!.padding - inputs.review.resolved.page_count}.
+            </p>
+          {/if}
         {/if}
       {/if}
       {#if listing && !loading}<Button onclick={() => void open()}>Retry namespaces</Button>{/if}

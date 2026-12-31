@@ -4,7 +4,8 @@
     $props();
 </script>
 
-{#if proposal}<span
+{#if proposal}
+  <span
     class="proposal"
     class:compact
     class:keep={proposal.flag === "pick"}
@@ -13,7 +14,8 @@
     aria-label={proposal.flag === "pick" ? "Suggested keep" : "Suggested cut"}
   >
     {proposal.flag === "pick" ? "KEEP" : "CUT"}
-  </span>{/if}
+  </span>
+{/if}
 
 <style>
   .proposal {

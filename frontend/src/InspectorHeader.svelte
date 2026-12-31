@@ -28,7 +28,8 @@
   <div class="heading">
     <div class="title">
       <h2>{name}</h2>
-      {#if protectedItem && onhistory}<Chip
+      {#if protectedItem && onhistory}
+        <Chip
           size="xs"
           tone="success"
           uppercase={false}
@@ -37,12 +38,13 @@
           onclick={onhistory}
         >
           Protected
-        </Chip>{/if}
+        </Chip>
+      {/if}
     </div>
     <p>
-      {fileTypeLabel(kind, mime)}{#if kind !== "dir" && size !== undefined}{" · "}{formatBytes(
-          size,
-        )}{/if}
+      {fileTypeLabel(kind, mime)}{#if kind !== "dir" && size !== undefined}
+        {" · "}{formatBytes(size)}
+      {/if}
     </p>
   </div>
   {#if actions}<div class="inspector-actions">{@render actions()}</div>{/if}

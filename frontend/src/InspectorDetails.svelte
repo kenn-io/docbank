@@ -14,16 +14,24 @@
 </script>
 
 <dl aria-label={label} class="inspector-details">
-  {#each facts.filter((fact) => fact.value !== undefined && fact.value !== null && fact.value !== "") as fact (fact.label)}
+  {#each
+    facts.filter(
+      (fact) => fact.value !== undefined && fact.value !== null && fact.value !== "",
+    ) as fact (fact.label)
+  }
     <div>
       <dt>{fact.label}</dt>
       <dd>
-        {#if fact.copy}<CopyValue
+        {#if fact.copy}
+          <CopyValue
             label={fact.label}
             value={String(fact.value)}
             mono={fact.mono ?? true}
             wrap={fact.wrap ?? false}
-          />{:else}{fact.value}{/if}
+          />
+        {:else}
+          {fact.value}
+        {/if}
       </dd>
     </div>
   {/each}
