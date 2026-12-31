@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 	"unicode/utf8"
 
 	"golang.org/x/net/html"
@@ -45,7 +44,16 @@ func RenditionMarkdownFromHTML(ctx context.Context, source []byte, xhtml bool, m
 	return writer.boundedMarkdown(budget, maxRunes)
 }
 
-const formattingPrefix = "web-inline-"
+// Standalone tokenizers don't know when a self-closing script, style, or
+// title belongs to SVG. Leave raw text handling to html.Parse in both passes
+// so the budget counts the same tokens the second pass writes.
+func nextWebToken(z *html.Tokenizer) html.TokenType {
+	kind := z.Next()
+	if kind == html.SelfClosingTagToken {
+		z.NextIsNotRawText()
+	}
+	return kind
+}
 
 // html.Parse reconstructs open formatting elements across implied block ends.
 // Only keep that behavior for names that can carry hidden across a boundary.
@@ -55,7 +63,7 @@ func webHTMLForParsing(ctx context.Context, source []byte, limit int) ([]byte, e
 	hidden := make(map[string]bool)
 	z := html.NewTokenizer(bytes.NewReader(source))
 	cost := 0
-	for z.Next() != html.ErrorToken {
+	for nextWebToken(z) != html.ErrorToken {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -80,12 +88,11 @@ func webHTMLForParsing(ctx context.Context, source []byte, limit int) ([]byte, e
 	var page bytes.Buffer
 	page.Grow(len(source))
 	z = html.NewTokenizer(bytes.NewReader(source))
-	anchor := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		switch kind := z.Next(); kind {
+		switch kind := nextWebToken(z); kind {
 		case html.ErrorToken:
 			if errors.Is(z.Err(), io.EOF) {
 				return page.Bytes(), nil
@@ -98,6 +105,9 @@ func webHTMLForParsing(ctx context.Context, source []byte, limit int) ([]byte, e
 		case html.StartTagToken, html.SelfClosingTagToken, html.EndTagToken:
 			name, more := z.TagName()
 			token := html.Token{Type: kind, Data: string(name)}
+			if isHTMLFormattingTag(token.Data) && !hidden[token.Data] {
+				continue
+			}
 			for more {
 				var key, val []byte
 				key, val, more = z.TagAttr()
@@ -109,15 +119,6 @@ func webHTMLForParsing(ctx context.Context, source []byte, limit int) ([]byte, e
 				if webListAttribute(token.Data, string(key)) && len(token.Attr) == 0 {
 					token.Attr = append(token.Attr, html.Attribute{Key: string(key), Val: string(val)})
 				}
-			}
-			if token.Data == "a" && !hidden["a"] {
-				if anchor && token.Type != html.EndTagToken {
-					page.WriteString("</" + formattingPrefix + "a>")
-				}
-				anchor = token.Type != html.EndTagToken
-			}
-			if isHTMLFormattingTag(token.Data) && !hidden[token.Data] || strings.HasPrefix(token.Data, formattingPrefix) {
-				token.Data = formattingPrefix + token.Data
 			}
 			page.WriteString(token.String())
 		}
@@ -167,7 +168,7 @@ func (w *renditionHTMLWriter) walkWebHTML(ctx context.Context, node *html.Node) 
 		w.writeText(node.Data)
 		return nil
 	case html.ElementNode:
-		tag := webTag(strings.TrimPrefix(node.Data, formattingPrefix))
+		tag := webTag(node.Data)
 		if hiddenWebTag(tag) {
 			return nil
 		}

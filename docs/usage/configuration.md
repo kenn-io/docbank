@@ -106,6 +106,10 @@ For saved web pages and Confluence Word exports, use the
 [EPUB configuration steps](#local-epub-rendition) with the profile name
 `mhtml`, adapter `docbank-mhtml-rendition/v1` and descriptor ID
 `mhtml.in-process-v1`. Set `max_units = 1` for the single root page.
+In the processing profile that uses this adapter, set `max_unit_runes` equal
+to `max_document_chars`. The whole page counts as one unit, so a lower unit
+limit can cut off long text or drop a large table and everything after it.
+
 For `max_document_bytes = 16777216`, the qualified descriptor fingerprint is
 `8c354e1782f71076bec88b0e36d26d11e82867fa1c34e3553c3c0bf34885ebec`.
 Changing the byte limit changes the fingerprint. See

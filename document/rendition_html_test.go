@@ -71,3 +71,23 @@ func TestWebHTMLKeepsOfficePrefixedTagsInline(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "alpha beta visible kept", got)
 }
+
+func TestWebHTMLMisnestedFormatting(t *testing.T) {
+	t.Parallel()
+	page := strings.Repeat("<b><p>clause</b></p>", 513)
+	got, err := RenditionMarkdownFromHTML(t.Context(), []byte(page), false, 10000)
+	require.NoError(t, err)
+	require.Equal(t, 513, strings.Count(got, "clause"))
+}
+
+func TestWebHTMLSelfClosingSVG(t *testing.T) {
+	t.Parallel()
+	for _, tag := range []string{"title", "style", "script"} {
+		page := []byte("banner<svg><" + tag + "/></svg><p>orchard</p>")
+		_, err := webHTMLForParsing(t.Context(), page, 6)
+		require.ErrorIs(t, err, ErrRenditionXHTMLBudget)
+		got, err := RenditionMarkdownFromHTML(t.Context(), page, false, 100)
+		require.NoError(t, err)
+		require.Equal(t, "banner\n\norchard", got)
+	}
+}
