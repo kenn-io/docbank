@@ -571,7 +571,7 @@ func checkLiveTaggedNodesMemoFeed(t *testing.T, newStore func(*testing.T) *store
 		if err != nil {
 			return err
 		}
-		if err := s.TrashNodeTx(ctx, tx, current, corestore.NowRFC3339()); err != nil {
+		if err := s.TrashNodeTx(ctx, tx, current, corestore.NowRFC3339(), false); err != nil {
 			return err
 		}
 		return rolledBack

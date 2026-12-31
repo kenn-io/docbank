@@ -74,7 +74,7 @@ func (service *Service) searchMediaSources(
 	if len(plan.builds) != 0 {
 		execution := prepared
 		execution.mode = mode
-		closeEgress, err := service.beginSearchEgress(ctx, profile, execution)
+		searchCtx, closeEgress, err := service.beginSearchEgress(ctx, profile, execution)
 		if err != nil {
 			return retrieval.Report{}, err
 		}
@@ -84,7 +84,7 @@ func (service *Service) searchMediaSources(
 			ProcessingProfileFingerprint: profile.record.Fingerprint, BindingID: prepared.bindingID, Authorization: prepared.authorization}
 		func() {
 			defer closeEgress()
-			report, err = prepared.searcher.Search(ctx, query)
+			report, err = prepared.searcher.Search(searchCtx, query)
 		}()
 		if errors.Is(err, retrieval.ErrSelectedEmbeddingsUnavailable) {
 			query.Mode = retrieval.ModeLexical

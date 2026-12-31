@@ -184,10 +184,10 @@ type Service struct {
 	embeddings          *EmbeddingRuntimeRegistry
 	embeddingEndpoints  map[string]string
 	mediaEvidence       *retrieval.MediaEvidenceResolver
+	vectorBuildMu       sync.Mutex
+	vectorBuilds        map[string]*semaphore.Weighted
 	runsMu              sync.Mutex
 	runs                int
-	vectorRefreshMu     sync.Mutex
-	vectorRefreshes     map[string]*vectorRefresh
 	pdfPasswordsMu      sync.Mutex
 	pdfPasswords        map[string]map[*string]struct{}
 	nativePDFOperation  string
@@ -2021,7 +2021,7 @@ func (service *Service) Search(ctx context.Context, request SearchRequest) (retr
 			return retrieval.Report{}, processingstore.ErrVectorIndexBackendUnavailable
 		}
 	}
-	closeEgress, err := service.beginSearchEgress(ctx, profile, prepared)
+	searchCtx, closeEgress, err := service.beginSearchEgress(ctx, profile, prepared)
 	if err != nil {
 		return retrieval.Report{}, err
 	}
@@ -2032,7 +2032,7 @@ func (service *Service) Search(ctx context.Context, request SearchRequest) (retr
 		searchScope.VectorSpaceID = profile.vectorSpaces[prepared.bindingID]
 	}
 	candidateLimit := min(profile.portable.Retrieval.LexicalLimit+profile.portable.Retrieval.VectorLimit, document.MaxRetrievalCandidateLimit)
-	report, err := prepared.searcher.Search(ctx, retrieval.Query{Text: request.Query, Mode: prepared.mode,
+	report, err := prepared.searcher.Search(searchCtx, retrieval.Query{Text: request.Query, Mode: prepared.mode,
 		LexicalLimit: profile.portable.Retrieval.LexicalLimit, VectorLimit: profile.portable.Retrieval.VectorLimit,
 		Limit: candidateLimit, Scope: searchScope, ContentFirst: request.ContentFirst,
 		ProcessingProfileFingerprint: profile.record.Fingerprint, BindingID: prepared.bindingID,
@@ -2072,32 +2072,29 @@ func (service *Service) ValidateSearch(ctx context.Context, request SearchReques
 
 // beginSearchEgress is shared by ordinary and selected-media retrieval. The
 // selected lane calls it only after it has eligible vector candidates.
-func (service *Service) beginSearchEgress(ctx context.Context, profile configuredProfile, prepared preparedSearch) (func(), error) {
+func (service *Service) beginSearchEgress(ctx context.Context, profile configuredProfile, prepared preparedSearch) (context.Context, func(), error) {
 	if prepared.authorization.ProviderID == "" || (prepared.mode != retrieval.ModeSemantic && prepared.mode != retrieval.ModeHybrid) {
-		return func() {}, nil
+		return ctx, func() {}, nil
 	}
 	available, err := service.catalog.VectorIndexAvailable(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !available {
-		return nil, processingstore.ErrVectorIndexBackendUnavailable
+		return nil, nil, processingstore.ErrVectorIndexBackendUnavailable
 	}
 	binding, err := selectDocumentSearchBinding(profile.portable, prepared.bindingID, prepared.mode)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	_, fence, err := service.catalog.BeginProviderEgress(ctx, processingstore.ProviderOperationAuthorizationRequest{
 		Principal: service.principal, Scope: service.scope, ProfileFingerprint: profile.record.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
 		InputClasses: []string{"query_text"}, RetainedArtifactClasses: []string{},
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if prepared.rerankingAuthorizer != nil {
-		prepared.rerankingAuthorizer.queryFenceHeld = true
-	}
-	return fence.Close, nil
+	return fence.ProviderContext(ctx), fence.Close, nil
 }
 
 type preparedSearch struct {
@@ -2108,7 +2105,6 @@ type preparedSearch struct {
 	limit               int
 	bindingID           string
 	authorization       document.EmbeddingAuthorization
-	rerankingAuthorizer *rerankingAuthorizer
 }
 
 func (service *Service) prepareSearch(
@@ -2201,9 +2197,8 @@ func (service *Service) prepareSearch(
 		}
 		mode = retrieval.ModeLexical
 	}
-	var rerankingAuth *rerankingAuthorizer
 	if request.Rerank {
-		rerankingAuth = &rerankingAuthorizer{catalog: service.catalog, principal: service.principal,
+		rerankingAuth := &rerankingAuthorizer{catalog: service.catalog, principal: service.principal,
 			scope: service.scope, profileFingerprint: profile.record.Fingerprint,
 			disclosureFingerprint: profile.rerankingDisclosure.Deployment}
 		searcherConfig.Reranking = retrieval.RerankingConfig{Enabled: true,
@@ -2216,8 +2211,7 @@ func (service *Service) prepareSearch(
 		return preparedSearch{}, err
 	}
 	return preparedSearch{hybridWhileBuilding: building && requestedMode == retrieval.ModeHybrid, searcher: searcher, mode: mode, requestedMode: requestedMode, limit: limit,
-		bindingID: request.BindingID, authorization: authorization,
-		rerankingAuthorizer: rerankingAuth}, nil
+		bindingID: request.BindingID, authorization: authorization}, nil
 }
 
 func (service *Service) runEmbeddings(ctx context.Context, version corestore.ContentVersion,
@@ -2437,112 +2431,53 @@ func (service *Service) newVectorIndexWorker(readVectorSet func(context.Context,
 }
 
 func (service *Service) rebuildVectorSpaces(ctx context.Context, vectorSpaces []string) error {
-	for _, vectorSpace := range sortedUnique(vectorSpaces) {
-		if err := service.refreshVectorSpace(ctx, vectorSpace); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-type vectorRefresh struct {
-	callers int
-	running chan struct{}
-	next    *vectorRefreshTicket
-}
-
-type vectorRefreshTicket struct {
-	finished bool
-	retry    *vectorRefreshTicket
-	err      error
-}
-
-// A running build may already have captured its source before this caller
-// published its embeddings. All arrivals during it share the next ticket.
-func (service *Service) refreshVectorSpace(ctx context.Context, space string) error {
-	service.vectorRefreshMu.Lock()
-	if service.vectorRefreshes == nil {
-		service.vectorRefreshes = make(map[string]*vectorRefresh)
-	}
-	refresh := service.vectorRefreshes[space]
-	if refresh == nil {
-		refresh = &vectorRefresh{next: &vectorRefreshTicket{}}
-		service.vectorRefreshes[space] = refresh
-	}
-	refresh.callers++
-	defer func() {
-		refresh.callers--
-		if refresh.callers == 0 {
-			delete(service.vectorRefreshes, space)
-		}
-		service.vectorRefreshMu.Unlock()
-	}()
-	ticket := refresh.next
-	for ctx.Err() == nil {
-		if ticket.finished {
-			return ticket.err
-		}
-		if ticket.retry != nil {
-			ticket = ticket.retry
-			continue
-		}
-		if running := refresh.running; running != nil {
-			service.vectorRefreshMu.Unlock()
-			select {
-			case <-ctx.Done():
-			case <-running:
-			}
-			service.vectorRefreshMu.Lock()
-			continue
-		}
-		refresh.next = &vectorRefreshTicket{}
-		refresh.running = make(chan struct{})
-		return service.runVectorRefresh(ctx, space, refresh, ticket)
-	}
-	return ctx.Err()
-}
-
-// runVectorRefresh executes one build unlocked while guaranteeing that even a
-// panic re-acquires vectorRefreshMu, hands waiting callers to the next ticket,
-// and closes refresh.running before unwinding.
-func (service *Service) runVectorRefresh(ctx context.Context, space string, refresh *vectorRefresh, ticket *vectorRefreshTicket) (err error) {
-	completed := false
-	defer func() {
-		service.vectorRefreshMu.Lock()
-		if !completed || (err != nil && ctx.Err() != nil) {
-			// Other callers keep their place even if this caller canceled or panicked.
-			ticket.retry = refresh.next
-		} else {
-			ticket.finished, ticket.err = true, err
-		}
-		close(refresh.running)
-		refresh.running = nil
-	}()
-	service.vectorRefreshMu.Unlock()
-	err = service.syncVectorSpace(ctx, space)
-	completed = true
-	return err
-}
-
-func (service *Service) syncVectorSpace(ctx context.Context, space string) error {
 	indexer, err := service.newVectorIndexWorker(func(ctx context.Context, member processingstore.VectorIndexMember) ([]byte, error) {
 		return service.catalog.ReadVectorIndexVectorSet(ctx, service.blobs, member)
 	})
 	if err != nil {
 		return err
 	}
+	for _, vectorSpace := range sortedUnique(vectorSpaces) {
+		if err := service.rebuildVectorSpace(ctx, indexer, vectorSpace); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (service *Service) rebuildVectorSpace(ctx context.Context, indexer *IndexWorker, vectorSpace string) error {
+	service.vectorBuildMu.Lock()
+	if service.vectorBuilds == nil {
+		service.vectorBuilds = make(map[string]*semaphore.Weighted)
+	}
+	slot := service.vectorBuilds[vectorSpace]
+	if slot == nil {
+		slot = semaphore.NewWeighted(1)
+		service.vectorBuilds[vectorSpace] = slot
+	}
+	service.vectorBuildMu.Unlock()
+
+	// Each waiter checks its own snapshot: it may have published embeddings
+	// after the previous build captured its members.
+	if err := slot.Acquire(ctx, 1); err != nil {
+		return err
+	}
+	defer slot.Release(1)
 	for {
-		_, err := indexer.sync(ctx, space)
-		if !lostBuildRace(err) {
-			// Without pgvector, semantic search is off for this vault.
-			if errors.Is(err, corestore.ErrNotFound) || errors.Is(err, processingstore.ErrVectorIndexBackendUnavailable) {
-				return nil
+		_, err := indexer.sync(ctx, vectorSpace)
+		if errors.Is(err, processingstore.ErrVectorIndexBuildInProgress) || errors.Is(err, processingstore.ErrVectorIndexBuildFenced) ||
+			errors.Is(err, processingstore.ErrVectorIndexSourceStale) {
+			// Another request can publish embeddings while this index builds.
+			if err := jobs.Wait(ctx, 100*time.Millisecond); err != nil {
+				return err
 			}
+			continue
+		}
+		// Without pgvector, semantic search is off for this vault.
+		if err != nil && !errors.Is(err, corestore.ErrNotFound) && !errors.Is(err, processingstore.ErrVectorIndexBackendUnavailable) {
 			return err
 		}
-		if err := jobs.Wait(ctx, 100*time.Millisecond); err != nil {
-			return err
-		}
+		return nil
 	}
 }
 

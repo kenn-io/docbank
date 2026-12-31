@@ -44,6 +44,7 @@ type VectorIndexSource struct {
 	VectorSpaceID    string
 	ManifestChecksum string
 	Members          []VectorIndexMember
+	hasFaces         bool
 }
 
 type VectorIndexBuildClaim struct {
@@ -92,19 +93,9 @@ func (s *Processing) CaptureVectorIndexSource(ctx context.Context, vectorSpaceID
 	}
 	var source VectorIndexSource
 	err := s.WithReadTx(ctx, func(tx *sql.Tx) error {
-		var revision int64
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT revision FROM vector_membership_epochs WHERE vector_space_id=$1),0)`, vectorSpaceID).Scan(&revision); err != nil {
-			return err
-		}
-		scanned, err := s.scanVectorSourceTx(ctx, tx, vectorSpaceID)
-		if err != nil {
-			return err
-		}
-		if !scanned.hasFaces {
-			s.storeVectorSourceMemo(vectorSpaceID, revision, scanned.ManifestChecksum)
-		}
-		source = scanned.VectorIndexSource
-		return nil
+		var err error
+		source, err = s.CaptureVectorIndexSourceTx(ctx, tx, vectorSpaceID)
+		return err
 	})
 	return source, err
 }
@@ -125,27 +116,15 @@ func (s *Processing) CaptureVectorIndexSourceChecksum(ctx context.Context, vecto
 	return checksum, err
 }
 
-// CaptureVectorIndexSourceTx always rechecks membership for claims, publication and retirement.
-func (s *Processing) CaptureVectorIndexSourceTx(ctx context.Context, tx *sql.Tx, vectorSpaceID string) (VectorIndexSource, error) {
-	source, err := s.scanVectorSourceTx(ctx, tx, vectorSpaceID)
-	return source.VectorIndexSource, err
-}
-
-type vectorSourceScan struct {
-	VectorIndexSource
-
-	hasFaces bool
-}
-
-func (s *Processing) scanVectorSourceTx(ctx context.Context, tx *sql.Tx, vectorSpaceID string) (_ vectorSourceScan, retErr error) {
+func (s *Processing) CaptureVectorIndexSourceTx(ctx context.Context, tx *sql.Tx, vectorSpaceID string) (_ VectorIndexSource, retErr error) {
 	if _, err := LoadVectorSpaceTx(ctx, tx, vectorSpaceID); err != nil {
-		return vectorSourceScan{}, err
+		return VectorIndexSource{}, err
 	}
 	fingerprints, err := document.CurrentPhotoQualityFingerprints()
 	if err != nil {
-		return vectorSourceScan{}, err
+		return VectorIndexSource{}, err
 	}
-	source := vectorSourceScan{VectorSpaceID: vectorSpaceID}
+	source := VectorIndexSource{VectorSpaceID: vectorSpaceID}
 	var faceMembers []VectorIndexMember
 	rows, err := tx.QueryContext(ctx, `SELECT es.embedding_set_id,vs.vector_set_id,vs.payload_blob_hash,vs.payload_size,
 		es.input_kind,es.binding_id,g.generation_id,g.source_version_id,g.profile_fingerprint,g.evidence_fingerprint,g.chunk_policy_fingerprint,
@@ -161,7 +140,7 @@ func (s *Processing) scanVectorSourceTx(ctx context.Context, tx *sql.Tx, vectorS
 		JOIN nodes n ON n.id=v.node_id AND n.current_version_id=v.version_id AND n.trashed_at IS NULL
 		WHERE h.vector_space_id=$2`, fingerprints.GridRecipe, vectorSpaceID)
 	if err != nil {
-		return vectorSourceScan{}, fmt.Errorf("listing vector index logical membership: %w", err)
+		return VectorIndexSource{}, fmt.Errorf("listing vector index logical membership: %w", err)
 	}
 	defer func() { retErr = errors.Join(retErr, rows.Close()) }()
 	for rows.Next() {
@@ -173,16 +152,15 @@ func (s *Processing) scanVectorSourceTx(ctx context.Context, tx *sql.Tx, vectorS
 		if err := rows.Scan(&member.EmbeddingSetID, &member.VectorSetID, &member.PayloadBlobHash, &member.PayloadSize,
 			&kind, &binding, &generation.ID, &generation.SourceVersionID, &generation.ProcessingProfileFingerprint,
 			&generation.EvidenceFingerprint, &generation.ChunkPolicyFingerprint, &eligible); err != nil {
-			return vectorSourceScan{}, err
+			return VectorIndexSource{}, err
 		}
 		if kind == document.EmbeddingInputFace {
-			source.hasFaces = true
 			faceMembers = append(faceMembers, member)
 			continue
 		}
 		if kind == document.EmbeddingInputImage {
 			if err := ValidateImageEmbeddingGeneration(generation, binding); err != nil {
-				return vectorSourceScan{}, err
+				return VectorIndexSource{}, err
 			}
 		}
 		if eligible {
@@ -190,27 +168,28 @@ func (s *Processing) scanVectorSourceTx(ctx context.Context, tx *sql.Tx, vectorS
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return vectorSourceScan{}, err
+		return VectorIndexSource{}, err
 	}
 	// PostgreSQL cannot issue a face lookup while capture rows remain open.
 	if err := rows.Close(); err != nil {
-		return vectorSourceScan{}, err
+		return VectorIndexSource{}, err
 	}
+	source.hasFaces = len(faceMembers) > 0
 	for _, member := range faceMembers {
 		set, err := LoadEmbeddingSetTx(ctx, tx, member.EmbeddingSetID)
 		if err != nil {
-			return vectorSourceScan{}, err
+			return VectorIndexSource{}, err
 		}
 		eligible, err := embeddingSetEligibleTx(ctx, tx, set)
 		if err != nil {
-			return vectorSourceScan{}, err
+			return VectorIndexSource{}, err
 		}
 		if eligible {
 			source.Members = append(source.Members, member)
 		}
 	}
 	if len(source.Members) == 0 {
-		return vectorSourceScan{}, corestore.ErrNotFound
+		return VectorIndexSource{}, corestore.ErrNotFound
 	}
 	slices.SortFunc(source.Members, func(a, b VectorIndexMember) int { return cmp.Compare(a.EmbeddingSetID, b.EmbeddingSetID) })
 	source.ManifestChecksum = VectorIndexSourceChecksum(source.Members)
@@ -228,39 +207,35 @@ func (s *Processing) VectorIndexSourceChecksumTx(ctx context.Context, tx *sql.Tx
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT revision FROM vector_membership_epochs WHERE vector_space_id=$1),0)`, space).Scan(&revision); err != nil {
 		return "", err
 	}
-	// Cached revisions come only from committed read snapshots, so even an active
-	// writer can safely read the cache; only storing skips uncommitted writer txs.
 	s.vectorSourceMu.Lock()
 	memo, ok := s.VectorSourceMemos[space]
 	s.vectorSourceMu.Unlock()
 	if ok && memo.revision == revision {
 		return memo.checksum, nil
 	}
-	source, err := s.scanVectorSourceTx(ctx, tx, space)
-	// Even a currently ineligible face can become eligible without an epoch change.
-	if err != nil || source.hasFaces || s.IsStorageWriterTx(tx) {
-		return source.ManifestChecksum, err
+	source, err := s.CaptureVectorIndexSourceTx(ctx, tx, space)
+	if err != nil {
+		return "", err
 	}
-	s.storeVectorSourceMemo(space, revision, source.ManifestChecksum)
-	return source.ManifestChecksum, nil
-}
-
-func (s *Processing) storeVectorSourceMemo(space string, revision int64, checksum string) {
+	// Face edits can change eligibility without advancing the revision.
+	if source.hasFaces {
+		return source.ManifestChecksum, nil
+	}
 	s.vectorSourceMu.Lock()
 	defer s.vectorSourceMu.Unlock()
 	if s.VectorSourceMemos == nil {
 		s.VectorSourceMemos = make(map[string]vectorSourceMemo)
 	}
-	if prior, ok := s.VectorSourceMemos[space]; ok && prior.revision > revision {
-		return
-	}
-	if _, ok := s.VectorSourceMemos[space]; !ok && len(s.VectorSourceMemos) >= 64 {
-		for key := range s.VectorSourceMemos {
-			delete(s.VectorSourceMemos, key)
-			break
+	if prior, ok := s.VectorSourceMemos[space]; !ok || prior.revision <= revision {
+		if !ok && len(s.VectorSourceMemos) >= 64 {
+			for key := range s.VectorSourceMemos {
+				delete(s.VectorSourceMemos, key)
+				break
+			}
 		}
+		s.VectorSourceMemos[space] = vectorSourceMemo{revision: revision, checksum: source.ManifestChecksum}
 	}
-	s.VectorSourceMemos[space] = vectorSourceMemo{revision: revision, checksum: checksum}
+	return source.ManifestChecksum, nil
 }
 
 func VectorIndexSourceChecksum(members []VectorIndexMember) string {
@@ -1183,17 +1158,26 @@ func (s *Processing) resumablePartialGenerationTx(ctx context.Context, tx *sql.T
 	return s.unpublishedVectorIndexGenerationTx(ctx, tx, space, head.GenerationID)
 }
 
-// vectorIndexSetCoverageTx maps each vector set of generationID to whether Kit
-// has stamped its rows in that generation.
-func vectorIndexSetCoverageTx(ctx context.Context, q corestore.MetadataQuerier, postgres bool, generationID string) (map[string]bool, error) {
-	join := `LEFT JOIN vector_store_stamps st ON st.ordinal=k.ordinal AND st.doc_key=d.set_key`
+// VectorIndexSetCoverageSQL builds the query that checks which vector sets of
+// a generation Kit has stamped. Kit stores our int64 keys in an untyped SQLite
+// column, so unary + strips set_key's INTEGER affinity on SQLite and lets the
+// LEFT JOIN seek both (ordinal, doc_key) instead of scanning every stamp in
+// the generation for each set.
+func VectorIndexSetCoverageSQL(postgres bool) string {
+	join := `LEFT JOIN vector_store_stamps st ON st.ordinal=k.ordinal AND st.doc_key=+d.set_key`
 	if postgres {
 		join = `LEFT JOIN vector_store_stamps st ON st.generation_id=k.id AND st.doc_key=d.set_key`
 	}
+	return `SELECT d.vector_set_id, st.doc_key IS NOT NULL FROM vector_index_sets d
+		LEFT JOIN vector_store_generations k ON k.gen_key=d.generation_id ` + join + `
+		WHERE d.generation_id=$1`
+}
+
+// vectorIndexSetCoverageTx maps each vector set of generationID to whether Kit
+// has stamped its rows in that generation.
+func vectorIndexSetCoverageTx(ctx context.Context, q corestore.MetadataQuerier, postgres bool, generationID string) (map[string]bool, error) {
 	coverage := make(map[string]bool)
-	err := corestore.QueryRows(ctx, q, `SELECT d.vector_set_id, st.doc_key IS NOT NULL FROM vector_index_sets d
-		LEFT JOIN vector_store_generations k ON k.gen_key=d.generation_id `+join+`
-		WHERE d.generation_id=$1`, []any{generationID}, func(rows *sql.Rows) error {
+	err := corestore.QueryRows(ctx, q, VectorIndexSetCoverageSQL(postgres), []any{generationID}, func(rows *sql.Rows) error {
 		var setID string
 		var stamped bool
 		if err := rows.Scan(&setID, &stamped); err != nil {

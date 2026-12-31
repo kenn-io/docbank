@@ -1561,11 +1561,12 @@ transaction operations run directly on that driver's `database/sql` pool.
 Standalone backup and restore paths use the same adapter boundary rather than
 silently switching SQLite implementations.
 
-If you use the CGO adapter, copy the `github.com/mattn/go-sqlite3` `replace`
-line from Docbank's `go.mod` into your own. The line overrides every go-sqlite3
-version your build requires, including newer ones. Without it, you get stock
-v1.14.55, whose writes are slow with foreign keys on. Remove it once a
-go-sqlite3 release includes https://github.com/mattn/go-sqlite3/pull/1520.
+If you use the CGO adapter with `github.com/mattn/go-sqlite3` v1.14.55,
+copy the `replace` line from Docbank's `go.mod` into your own to avoid slow
+writes with foreign keys enabled. The replacement applies only to v1.14.55.
+If Go selects a newer version, it ignores the replacement. Remove the line
+when you upgrade to a release that includes the
+[write performance fix](https://github.com/mattn/go-sqlite3/pull/1520).
 
 Docbank's adapters register their own `database/sql` drivers. Connection hooks
 your application registers with `modernc.org/sqlite`, such as with its

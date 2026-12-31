@@ -485,7 +485,6 @@ export function validateDocumentSearchReport(
       if (
         cause !== "" ||
         Number(receipt.candidate_count) !== 0 ||
-        resultValues.length !== 0 ||
         degradations.includes("reranking_degraded")
       )
         invalid();
@@ -539,6 +538,7 @@ export function validateDocumentSearchReport(
   const rerankingApplied =
     request.rerank === true && isRecord(reranking) && reranking.outcome === "applied";
 
+  let hasNameMatch = false;
   const documents = new Set<string>();
   const lexicalRanks = new Set<number>();
   const semanticRanks = new Set<number>();
@@ -599,6 +599,7 @@ export function validateDocumentSearchReport(
     for (const evidence of evidenceItems) {
       if (!isRecord(evidence) || !validateDocumentEvidenceIdentity(evidence)) invalid();
       const evidenceItem = evidence as UnknownRecord;
+      if (evidenceItem.kind === "node_name") hasNameMatch = true;
       const identity = JSON.stringify([
         evidenceItem.kind,
         evidenceItem.build_id ?? "",
@@ -616,6 +617,15 @@ export function validateDocumentSearchReport(
       evidenceIdentities.add(identity);
     }
   }
+  // Validity ordering and truncation can move local matches out of the returned page.
+  if (
+    isRecord(reranking) &&
+    reranking.outcome === "skipped" &&
+    !report.truncated &&
+    resultValues.length > 0 &&
+    !hasNameMatch
+  )
+    invalid();
   return value as unknown as DocumentSearchReport;
 }
 

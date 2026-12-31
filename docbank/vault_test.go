@@ -719,6 +719,33 @@ func TestEmbeddedCreateRecordsGenericProvenance(t *testing.T) {
 	}
 }
 
+func TestEmbeddedProvenanceRedactsOnlyNativeURLs(t *testing.T) {
+	t.Parallel()
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
+	ctx := t.Context()
+	const reference = "https://name:synthetic@example.org/report?part=2#row"
+	const description = `{"version":1,"requested_url":"` + reference + `","final_url":"https://example.org/file?part=2","fetched_at":"2026-10-01T12:34:56Z"}`
+	run, err := vault.metadata.BeginIngest(ctx, "url", description)
+	require.NoError(t, err)
+	id := contentIdentity([]byte("report"))
+	node, _, err := vault.metadata.IngestFile(ctx, run, vault.metadata.RootID(), "report.txt", id.SHA256, id.Size, "text/plain", reference, "")
+	require.NoError(t, err)
+	page, err := vault.Provenance(ctx, node.ID, ProvenanceOptions{})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	native := page.Items[0]
+	assert.Equal(t, "https://example.org/report", native.SourceReference)
+	assert.JSONEq(t, `{"version":1,"requested_url":"https://example.org/report","final_url":"https://example.org/file","fetched_at":"2026-10-01T12:34:56Z"}`, native.SourceDescription)
+	source := ProvenanceSource{Kind: "url", Description: description, Reference: reference}
+	receipt, err := vault.AppendProvenance(ctx, node.ID, ProvenanceAppendOptions{IfRevision: node.Revision, Source: source})
+	require.NoError(t, err)
+	require.Equal(t, source.Reference, receipt.Fact.SourceReference)
+	require.Equal(t, source.Description, receipt.Fact.SourceDescription)
+	page, err = vault.Provenance(ctx, node.ID, ProvenanceOptions{})
+	require.NoError(t, err)
+	require.Contains(t, page.Items, receipt.Fact)
+}
+
 func TestEmbeddedAppendProvenanceReturnsRevisionBoundReceipt(t *testing.T) {
 	t.Parallel()
 	vault := OpenTestVault(t, Config{Root: t.TempDir()})

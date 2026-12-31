@@ -914,13 +914,20 @@ func (setup *LocalTextSetup) InitializeInherited(ctx context.Context, managed bo
 		if undecided {
 			grants := setup.Service.profileConsentGrants(setup.Service.profiles[setup.Selected], nil)
 			if setup.PhotoTextConsent != nil {
+				// Keep withdrawal from landing between the final text grant
+				// lookup and the photo grant. Model startup has already finished.
+				catalog := setup.Service.catalog
+				if err := catalog.ProviderEgressMu.RLock(ctx); err != nil {
+					return err
+				}
+				defer catalog.ProviderEgressMu.RUnlock()
 				var consented bool
 				var expiresAt *time.Time
 				consented, expiresAt, err = setup.PhotoTextConsent(ctx)
 				if err != nil || !consented {
 					return err
 				}
-				_, err = setup.Service.catalog.GrantConsentSet(ctx, setup.Service.profileConsentGrants(setup.Service.profiles[setup.Selected], expiresAt))
+				_, err = catalog.GrantConsentSet(ctx, setup.Service.profileConsentGrants(setup.Service.profiles[setup.Selected], expiresAt))
 				active = err == nil
 			} else if setup.Previous != nil {
 				old := setup.Previous

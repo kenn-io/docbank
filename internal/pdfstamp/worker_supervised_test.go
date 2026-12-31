@@ -19,8 +19,15 @@ func TestSupervisedWorkerCancellationKillsStalledProcess(t *testing.T) {
 	dir := t.TempDir()
 	started := filepath.Join(dir, "started")
 	require.NoError(t, syscall.Mkfifo(started, 0o600))
+	// The worker reads a FIFO that this test holds open and never writes, so it
+	// stalls until it's killed, or until the test process ends.
+	stall := filepath.Join(dir, "stall")
+	require.NoError(t, syscall.Mkfifo(stall, 0o600))
+	held, err := os.OpenFile(stall, os.O_RDWR, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = held.Close() })
 	worker := filepath.Join(dir, "stalled-worker")
-	script := "#!/bin/sh\necho $$ > '" + started + "'\nexec sleep 30\n"
+	script := "#!/bin/sh\necho $$ > '" + started + "'\nexec cat '" + stall + "'\n"
 	require.NoError(t, os.WriteFile(worker, []byte(script), 0o700))
 	ConfigureWorker(worker)
 	t.Cleanup(func() { ConfigureWorker("") })

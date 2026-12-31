@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/config"
@@ -36,6 +37,8 @@ type testKata struct {
 	conflictOnce       bool
 	concurrentEntry    jsontext.Value
 	concurrentMetadata jsontext.Value
+	// Each runs once, around the next metadata write.
+	beforeMetadata, afterMetadata func()
 }
 
 func newTestKata(t *testing.T, metadata map[string]jsontext.Value, body string) *testKata {
@@ -92,7 +95,18 @@ func newTestKata(t *testing.T, metadata map[string]jsontext.Value, body string) 
 				return
 			}
 		}
+		var after func()
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/metadata") {
+			if before := k.beforeMetadata; before != nil {
+				k.beforeMetadata = nil
+				before()
+			}
+			after, k.afterMetadata = k.afterMetadata, nil
+		}
 		backend.Service.Handler().ServeHTTP(w, r)
+		if after != nil {
+			after()
+		}
 	}))
 	t.Cleanup(server.Close)
 	k.Client = NewClient(config.KataConnection{Endpoint: server.URL, APIKey: "synthetic-key", Project: "docbank"})
@@ -433,5 +447,87 @@ func TestCiteContainsEveryQuoteLineEnding(t *testing.T) {
 				require.Equal(t, words, saved.Entries[0].Quote)
 			})
 		}
+	}
+}
+
+// move takes the seeded issue to another project, as a teammate would.
+func (k *testKata) move(name string) error {
+	target, err := k.api.InitProject(k.t.Context(), &generated.InitProjectRequestOptions{Body: &generated.InitProjectBody{Name: &name, Actor: new("teammate")}})
+	if err != nil {
+		return fmt.Errorf("creating project: %w", err)
+	}
+	shown, err := k.api.ShowIssue(k.t.Context(), &generated.ShowIssueRequestOptions{PathParams: &generated.ShowIssuePath{ProjectID: k.projectID, Ref: k.ref}})
+	if err != nil {
+		return fmt.Errorf("reading issue: %w", err)
+	}
+	_, err = k.api.MoveIssue(k.t.Context(), &generated.MoveIssueRequestOptions{PathParams: &generated.MoveIssuePath{ProjectID: k.projectID, Ref: k.ref},
+		Body:   &generated.MoveIssueBody{Actor: new("teammate"), ToProjectUID: target.Project.UID},
+		Header: &generated.MoveIssueHeaders{IfMatch: new(fmt.Sprintf(`"rev-%d"`, shown.Issue.Revision))}})
+	if err != nil {
+		return fmt.Errorf("moving issue: %w", err)
+	}
+	return nil
+}
+
+func TestAppendChecksTheProjectTheIssueIsInNow(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// arrange leaves the issue moved, or about to move during the append.
+		arrange  func(t *testing.T, k *testKata, s Service, r CiteRequest)
+		allowed  bool
+		entries  int
+		comments int
+	}{
+		{name: "moved_outside", arrange: func(t *testing.T, k *testKata, _ Service, _ CiteRequest) {
+			t.Helper()
+			require.NoError(t, k.move("outside"))
+		}},
+		{name: "repeated_append", entries: 1, comments: 1, arrange: func(t *testing.T, k *testKata, s Service, r CiteRequest) {
+			t.Helper()
+			_, err := s.Cite(t.Context(), r)
+			require.NoError(t, err)
+			require.NoError(t, k.move("outside"))
+		}},
+		{name: "unfinished_append", entries: 1, arrange: func(t *testing.T, k *testKata, s Service, r CiteRequest) {
+			t.Helper()
+			k.commentFails = true
+			_, err := s.Cite(t.Context(), r)
+			require.ErrorContains(t, err, "status 503")
+			k.commentFails = false
+			require.NoError(t, k.move("outside"))
+		}},
+		{name: "moved_before_quote_is_saved", arrange: func(t *testing.T, k *testKata, _ Service, _ CiteRequest) {
+			t.Helper()
+			k.beforeMetadata = func() { assert.NoError(t, k.move("outside")) }
+		}},
+		{name: "moved_before_comment", entries: 1, arrange: func(t *testing.T, k *testKata, _ Service, _ CiteRequest) {
+			t.Helper()
+			k.afterMetadata = func() { assert.NoError(t, k.move("outside")) }
+		}},
+		{name: "moved_to_allowed_project", allowed: true, entries: 1, comments: 1, arrange: func(t *testing.T, k *testKata, _ Service, _ CiteRequest) {
+			t.Helper()
+			require.NoError(t, k.move("ops"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := newTestKata(t, map[string]jsontext.Value{"unrelated": jsontext.Value(`true`)}, "")
+			k.allowedProjects = []string{"ops"}
+			s := Service{Kata: k, Archive: &memoryArchive{}}
+			r := CiteRequest{Issue: k.ref, Selector: Selector{NodeID: 2, EndRune: 5, ExpectedVersion: nativeReference().Docbank.ContentVersionID}}
+			tc.arrange(t, k, s, r)
+			issue, err := s.Cite(t.Context(), r)
+			if tc.allowed {
+				require.NoError(t, err)
+				require.True(t, strings.HasPrefix(issue.QualifiedRef, "ops#"), issue.QualifiedRef)
+			} else {
+				failure, ok := errors.AsType[*ClientError](err)
+				require.True(t, ok, "%v", err)
+				require.Equal(t, "wrong_project", failure.Code)
+			}
+			env, err := parseEnvelope(k.snapshot().Metadata[MetadataKey])
+			require.NoError(t, err)
+			require.Len(t, env.entries, tc.entries)
+			require.Equal(t, tc.comments, k.commentCount())
+		})
 	}
 }

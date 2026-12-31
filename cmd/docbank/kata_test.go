@@ -107,3 +107,17 @@ func TestKataContextPrintsPassagesAndPropagatesWriteErrors(t *testing.T) {
 		})
 	}
 }
+
+// Titles and quotes come from other people; the terminal must not obey them.
+func TestKataContextEscapesControlCharacters(t *testing.T) {
+	result := kataevidence.Context{
+		Issue: kataevidence.Issue{QualifiedRef: "docbank#abcd", Title: "Build\x1b[2J\nlog"},
+		Passages: []kataevidence.Resolution{{State: "unsupported", SavedQuote: "\x1b[H\u202eone\r\ntwo\rthree",
+			Evidence: kataevidence.Evidence{Reference: kataevidence.Reference{Docbank: &kataevidence.DocumentReference{NodeID: 2, ContentVersionID: "\x1b[2J"}}}}},
+	}
+	var out bytes.Buffer
+	require.NoError(t, writeKataContext(&out, result))
+	require.Equal(t, "docbank#abcd Build\\x1b[2J\\nlog\n"+
+		"unsupported id:2 [0,0) version \\x1b[2J\n"+
+		"\\x1b[H\\u202eone\ntwo\\rthree\n", out.String())
+}

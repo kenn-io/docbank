@@ -483,7 +483,7 @@ func BenchmarkTrashEmptyLarge(b *testing.B) {
 						if err != nil {
 							return err
 						}
-						if err := s.TrashNodeTx(b.Context(), tx, node, corestore.NowRFC3339()); err != nil {
+						if err := s.TrashNodeTx(b.Context(), tx, node, corestore.NowRFC3339(), false); err != nil {
 							return err
 						}
 					}

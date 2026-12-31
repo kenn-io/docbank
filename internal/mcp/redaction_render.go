@@ -58,7 +58,7 @@ func renderNativePDF(ctx context.Context, lease *daemonLease, raw []byte, logger
 			return output, invalidToolArgumentsError()
 		}
 	}
-	if err := validateExportDestination(input.DestinationPath, false); err != nil {
+	if err := validateExportDestination(input.DestinationPath, ".zip", false); err != nil {
 		var invalid *jsonrpc.Error
 		if errors.As(err, &invalid) && invalid.Code == jsonrpc.CodeInvalidParams {
 			return output, invalidToolArgumentsError()

@@ -566,6 +566,42 @@ func checkEnqueueRenditionJobRejectsNewWaiterForTerminalBuild(t *testing.T, open
 	}
 }
 
+func TestRenditionRetryAfterConsentWithdrawal(t *testing.T) {
+	t.Parallel()
+	for _, id := range []string{document.PDFTextProviderID, document.PDFPagesProviderID, document.MistralOCRProviderID} {
+		t.Run(id, func(t *testing.T) {
+			s := storetest.New(t)
+			versions := storetest.SeedRenditionCatalogVersions(t, s)
+			profile := storetest.CatalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
+				profile.Rendition.Descriptor.ID = id
+				if id == document.PDFPagesProviderID {
+					profile.Rendition.AdapterContract = document.PDFPagesAdapterContract
+				}
+			})
+			request := storetest.RenditionJobTestRequest(versions[0], profile)
+			request.ExecutionIdentity.Authorization.ProviderID = id
+			job, waiter := storetest.QueueRendition(t, s, request)
+			claim, now := storetest.ClaimRendition(t, s, job.ID, "worker")
+			storetest.BeginRendition(t, s, claim, waiter.ID, request, now)
+			storetest.RevokeConsentFor(t, s, request.Authorization)
+			require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, processingstore.RenditionFailureConsent, now.Add(2*time.Second)))
+			_, _, err := s.EnqueueRenditionJob(t.Context(), request)
+			require.ErrorIs(t, err, processingstore.ErrProcessingConsentRevoked)
+			storetest.GrantRenditionJobConsent(t, s, request)
+			if id == document.MistralOCRProviderID {
+				request.ExplicitStart = true
+				_, _, err = s.EnqueueRenditionJob(t.Context(), request)
+				require.ErrorIs(t, err, processingstore.ErrRenditionJobTerminal)
+				request.RetryUnknownOutcome = true
+			}
+			reopened, _ := storetest.MustEnqueueRendition(t, s, request)
+			require.Equal(t, job.ID, reopened.ID)
+			require.Equal(t, processingstore.RenditionJobQueued, reopened.State)
+			require.Equal(t, processingstore.RenditionPhaseQueued, reopened.Phase)
+		})
+	}
+}
+
 func checkEnqueueRenditionJobReopensFailedScannedPDF(t *testing.T, open func(*testing.T) *store.Store) {
 	t.Helper()
 	t.Parallel()

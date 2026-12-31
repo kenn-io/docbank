@@ -2,6 +2,7 @@ package processingstore_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"sync/atomic"
@@ -13,6 +14,25 @@ import (
 	"go.kenn.io/docbank/internal/storetest"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
+
+// Refresh an unchanged generation so preparation and publication both check
+// every stamp without having to write new vectors.
+func BenchmarkVectorIndexRefresh(b *testing.B) {
+	for _, members := range []int{1000, 5000} {
+		b.Run(fmt.Sprintf("members=%d", members), func(b *testing.B) {
+			s, first, _ := storetest.NewPublishedVectorIndexFixture(b)
+			storetest.PublishVectorIndexMembersForTest(b, s, first, members)
+			space := first.VectorSpace.ID
+			now := time.Now().UTC()
+			head := storetest.PublishVectorIndexForTest(b, s, space, now, storetest.VectorIndexPublish{})
+			require.Equal(b, members, head.RowCount)
+			for b.Loop() {
+				refreshed := storetest.PublishVectorIndexForTest(b, s, space, now, storetest.VectorIndexPublish{})
+				require.Equal(b, head.ID, refreshed.ID)
+			}
+		})
+	}
+}
 
 // Measure file ingestion while searches acquire, resolve, and release a generation.
 func BenchmarkSemanticSearchIngestLatency(b *testing.B) {
@@ -117,12 +137,23 @@ func BenchmarkVectorIndexIdleCheck(b *testing.B) {
 			storetest.PublishVectorIndexMembersForTest(b, s, first, members)
 			space := first.VectorSpace.ID
 			storetest.PublishVectorIndexForTest(b, s, space, time.Now().UTC(), storetest.VectorIndexPublish{})
-			_, err := s.CaptureVectorIndexSource(b.Context(), space)
-			require.NoError(b, err)
-			for b.Loop() {
-				pending, err := s.VectorIndexPublicationPending(b.Context(), space)
-				require.NoError(b, err)
-				require.False(b, pending)
+			for _, warm := range []bool{false, true} {
+				b.Run(fmt.Sprintf("warm=%t", warm), func(b *testing.B) {
+					if warm {
+						require.NoError(b, s.WithStorageTx(b.Context(), func(tx *sql.Tx) error {
+							_, err := s.VectorIndexSourceChecksumTx(b.Context(), tx, space)
+							return err
+						}))
+					}
+					for b.Loop() {
+						if !warm {
+							clear(s.VectorSourceMemos)
+						}
+						pending, err := s.VectorIndexPublicationPending(b.Context(), space)
+						require.NoError(b, err)
+						require.False(b, pending)
+					}
+				})
 			}
 		})
 	}
@@ -138,18 +169,17 @@ func BenchmarkVectorIndexReclaimPartial(b *testing.B) {
 			storetest.PublishVectorIndexMembersForTest(b, s, first, members)
 			space := first.VectorSpace.ID
 			now := time.Now().UTC()
-			storetest.PublishVectorIndexForTest(b, s, space, now, storetest.VectorIndexPublish{})
 			source, err := s.CaptureVectorIndexSource(b.Context(), space)
 			require.NoError(b, err)
 			claim, claimed, err := s.ClaimVectorIndexBuild(b.Context(), space, source.ManifestChecksum, "bench", now, time.Hour)
 			require.NoError(b, err)
 			require.True(b, claimed)
-			_, err = s.PrepareVectorIndexUpdate(b.Context(), claim, source, true, now)
-			require.NoError(b, err)
+			storetest.StageVectorIndexForTest(b, s, claim, source, now, storetest.VectorIndexPublish{})
 			require.NoError(b, s.AbandonVectorIndexBuild(b.Context(), claim, now))
 			for b.Loop() {
-				_, err := s.ReclaimVectorIndexGenerations(b.Context(), now.Add(time.Minute))
+				removed, err := s.ReclaimVectorIndexGenerations(b.Context(), now.Add(time.Minute))
 				require.NoError(b, err)
+				require.Zero(b, removed)
 			}
 		})
 	}

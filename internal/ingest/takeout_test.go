@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestTakeoutDateFiles(t *testing.T) {
@@ -87,6 +88,22 @@ func TestTakeoutCaptureTime(t *testing.T) {
 		`{"photoTakenTime":{"timestamp":"999999999999"}}`: "",
 		`{"title":"a.jpg"}`:                               "",
 	} {
-		assert.Equal(t, want, takeoutCaptureTime([]byte(data)), data)
+		assert.Equal(t, want, parseTakeout([]byte(data)).CaptureTime, data)
+	}
+}
+
+func TestTakeoutDescription(t *testing.T) {
+	t.Parallel()
+	const date = `"photoTakenTime":{"timestamp":"1436025600"}`
+	for description, want := range map[string]string{
+		`" Grandma's 80th\nbirthday "`: "Grandma's 80th\nbirthday",
+		`""`:                           "",
+		`"a\u0001"`:                    "",
+		`42`:                           "",
+		`"` + strings.Repeat("a", vaultrecord.MaxPhotoAuthoredTextBytes+1) + `"`: "",
+	} {
+		info := parseTakeout([]byte(`{"description":` + description + `,` + date + `}`))
+		assert.Equal(t, want, info.Description)
+		assert.Equal(t, "2015-07-04T16:00:00Z", info.CaptureTime, "an unusable description keeps the date")
 	}
 }

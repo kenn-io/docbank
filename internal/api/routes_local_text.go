@@ -87,11 +87,17 @@ func fromLocalTextPlan(p processing.LocalTextPlan) LocalTextPlan {
 		Retained: p.Retained, Target: p.Target, Profiles: p.Profiles, RetainedClasses: p.RetainedClasses, Scope: p.Scope, Managed: p.Managed, Flow: fromProcessingPlan(processing.Plan{Flow: p.Flow}).Flow}
 }
 
+func customEmbeddingSettings(endpoint, model string, dimensions int, keyFile string) bool {
+	return endpoint != "" || model != "" || dimensions != 0 || keyFile != ""
+}
+
 func localTextTarget(ctx context.Context, server, endpoint, model string, dimensions int, keyFile string) (processing.LocalTextTarget, error) {
-	if keyFile != "" {
-		if err := requireLoopbackPeer(ctx, "Embedding key files require a loopback connection."); err != nil {
+	if customEmbeddingSettings(endpoint, model, dimensions, keyFile) {
+		if err := requireLoopbackPeer(ctx, "Embedding server settings require a loopback connection."); err != nil {
 			return processing.LocalTextTarget{}, err
 		}
+	}
+	if keyFile != "" {
 		if !filepath.IsAbs(keyFile) && !strings.HasPrefix(keyFile, "~/") {
 			return processing.LocalTextTarget{}, NewError(http.StatusUnprocessableEntity, "validation", "Embedding key file must be an absolute server path or start with ~/.")
 		}
@@ -138,7 +144,7 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 	huma.Register(api, huma.Operation{OperationID: "planLocalText", Method: http.MethodPost,
 		Path: "/api/v1/processing/local/plans", Summary: "Preview vault-wide text indexing"},
 		func(ctx context.Context, input *planInput) (*output, error) {
-			if browserSessionRequest(ctx) && input.Body.EmbeddingServer != "" {
+			if browserSessionRequest(ctx) && customEmbeddingSettings(input.Body.EmbeddingServer, input.Body.EmbeddingModel, input.Body.EmbeddingDimensions, input.Body.EmbeddingAPIKeyFile) {
 				return nil, NewError(http.StatusForbidden, "web_session_read_only", "Browser sessions cannot select an embedding server.")
 			}
 			if d.LocalText == nil {
@@ -193,7 +199,7 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 	huma.Register(api, huma.Operation{OperationID: "applyLocalText", Method: http.MethodPost,
 		Path: "/api/v1/processing/local/setup", Summary: "Approve vault-wide and ongoing text indexing"},
 		func(ctx context.Context, input *applyInput) (*applyOutput, error) {
-			if browserSessionRequest(ctx) && input.Body.EmbeddingServer != "" {
+			if browserSessionRequest(ctx) && customEmbeddingSettings(input.Body.EmbeddingServer, input.Body.EmbeddingModel, input.Body.EmbeddingDimensions, input.Body.EmbeddingAPIKeyFile) {
 				return nil, NewError(http.StatusForbidden, "web_session_read_only", "Browser sessions cannot select an embedding server.")
 			}
 			if d.LocalText == nil {

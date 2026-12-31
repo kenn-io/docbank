@@ -1,4 +1,4 @@
-import { expect, type Locator } from "./fixed-inputs";
+import { expect, type Locator, type Page } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { rm } from "node:fs/promises";
 import path from "node:path";
@@ -54,6 +54,15 @@ export function photoFixture(workspace: string, binaryOverride?: string) {
     }
   };
   return { run, seed, dispose };
+}
+
+/** Waits until every preview has downloaded and every image on the page has loaded. */
+export async function waitForImages(page: Page) {
+  // A preview has no img element until its download ends.
+  await expect(page.getByText(/^Loading (preview|cover…)$/)).toHaveCount(0, { timeout: 60_000 });
+  await expect
+    .poll(() => page.evaluate(() => [...document.images].every((image) => image.complete)))
+    .toBe(true);
 }
 
 // A grid thumbnail can appear before the larger fit preview is ready.

@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/plaintext"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestSelectedMediaPublicSuppliedEmbeddingComposition(t *testing.T) {
@@ -51,13 +52,38 @@ func TestSelectedMediaPublicSuppliedEmbeddingComposition(t *testing.T) {
 			status, e := vault.MediaStatus(t.Context(), receipt.SourceID)
 			return e == nil && status.OperationState == "succeeded"
 		}, time.Minute, time.Millisecond)
-		report, err := vault.SearchDocuments(t.Context(), docbank.DocumentSearchRequest{Query: "telescope", Mode: docbank.DocumentSearchSemantic, Profile: "supplied-transcript", Fence: docbank.DocumentSourceFence{VaultUID: vault.ID(), ContentVersionIDs: []string{receipt.ContentVersionID}}, MediaSources: []docbank.DocumentMediaSourceSelector{{SourceID: receipt.SourceID, SourceVersionID: receipt.SourceVersionID, ContentVersionID: receipt.ContentVersionID, SuppliedInputIDs: []string{artifact.SuppliedInputID}}}})
+		search := docbank.DocumentSearchRequest{Query: "telescope", Mode: docbank.DocumentSearchSemantic, Profile: "supplied-transcript", Fence: docbank.DocumentSourceFence{VaultUID: vault.ID(), ContentVersionIDs: []string{receipt.ContentVersionID}}, MediaSources: []docbank.DocumentMediaSourceSelector{{SourceID: receipt.SourceID, SourceVersionID: receipt.SourceVersionID, ContentVersionID: receipt.ContentVersionID, SuppliedInputIDs: []string{artifact.SuppliedInputID}}}}
+		report, err := vault.SearchDocuments(t.Context(), search)
 		require.NoError(t, err)
 		require.Equal(t, docbank.DocumentSearchSemantic, report.ActualMode)
 		require.NotContains(t, report.Degradations, "semantic_unavailable")
 		require.Len(t, report.Results, 1)
 		require.Equal(t, "supplied", report.MediaSelections[0].Origin)
 		require.Equal(t, artifact.SuppliedInputID, report.MediaSelections[0].SuppliedInputID)
+
+		// Withdraw while the selected transcript query is being encoded.
+		embedder.calls.Store(0)
+		embedder.started, embedder.release = make(chan struct{}), make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			_, searchErr := vault.SearchDocuments(t.Context(), search)
+			done <- searchErr
+		}()
+		select {
+		case <-embedder.started:
+		case err := <-done:
+			t.Fatalf("query encoder did not start: %v", err)
+		}
+		_, err = vault.RevokeProcessingPlanConsent(t.Context())
+		require.NoError(t, err)
+		close(embedder.release)
+		require.ErrorIs(t, <-done, processingstore.ErrProcessingConsentRevoked)
+
+		// Renew the original grant before testing the changed donor.
+		plan, err = vault.PlanProcessing(t.Context(), request)
+		require.NoError(t, err)
+		_, err = vault.GrantProcessingPlanConsent(t.Context(), docbank.ProcessingConsentGrantRequest{PlanRequest: request, PlanFingerprint: plan.Fingerprint})
+		require.NoError(t, err)
 		require.NoError(t, vault.Close())
 		donor := cfg.Processing.Profiles["donor"]
 		binding := donor.Profile.Embeddings[0]

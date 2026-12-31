@@ -65,29 +65,6 @@ func TestIndexWorkerFailedUpdateLeavesPriorGenerationActive(t *testing.T) {
 	}
 }
 
-func TestLostVectorBuildRaceWithFailedAbandon(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		cause error
-		retry bool
-	}{
-		{processingstore.ErrVectorIndexBuildInProgress, true},
-		{processingstore.ErrVectorIndexBuildFenced, true},
-		{processingstore.ErrVectorIndexSourceStale, true},
-		{ErrVectorIndexCandidateInvalid, false},
-	} {
-		t.Run(tc.cause.Error(), func(t *testing.T) {
-			catalog, space := newIndexCatalogFixture(t)
-			catalog.publishErr = fmt.Errorf("publishing: %w", tc.cause)
-			catalog.abandonErr = errors.New("synthetic cleanup failure")
-			_, err := newIndexWorkerForTest(t, catalog).Rebuild(t.Context(), space)
-			require.ErrorIs(t, err, catalog.abandonErr)
-			require.NotErrorIs(t, err, tc.cause)
-			require.Equal(t, tc.retry, lostBuildRace(fmt.Errorf("rebuilding: %w", err)))
-		})
-	}
-}
-
 func TestIndexWorkerConcurrentRebuildSharesOneBuild(t *testing.T) {
 	t.Parallel()
 	catalog, space := newIndexCatalogFixture(t)

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -21,7 +22,7 @@ func TestKataProblemClassifiesPermanentReferenceFailures(t *testing.T) {
 		detail string
 	}{
 		{"invalid_reference", &kataevidence.ClientError{Code: "invalid_reference"}, 422, "invalid_kata_evidence", ""},
-		{"wrong_project", &kataevidence.ClientError{Code: "wrong_project"}, 422, "invalid_kata_evidence", "not allowed for writes"},
+		{"wrong_project", &kataevidence.ClientError{Code: "wrong_project", Ref: "outside#abcd"}, 422, "invalid_kata_evidence", "outside#abcd is in a project that is not allowed for writes"},
 		{"project_unavailable", &kataevidence.ClientError{Code: "project_unavailable"}, 422, "invalid_kata_evidence", ""},
 		{"incompatible_schema", &kataevidence.ClientError{Code: "incompatible_api"}, 503, "kata_incompatible", "unsupported Kata API schema"},
 		{"unsupported", kataevidence.ErrUnsupported, 409, "kata_evidence_unsupported", ""},
@@ -37,7 +38,7 @@ func TestKataProblemClassifiesPermanentReferenceFailures(t *testing.T) {
 		{"unprocessable", &kataevidence.ClientError{Status: 422, Code: "request_failed"}, 422, "invalid_kata_evidence", "Kata rejected"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			problem, ok := errors.AsType[*Error](kataProblem(tc.err))
+			problem, ok := errors.AsType[*Error](kataProblem(tc.err, true))
 			require.True(t, ok)
 			require.Equal(t, tc.status, problem.Status)
 			require.Equal(t, tc.code, problem.Code)
@@ -50,22 +51,37 @@ func TestKataProblemClassifiesPermanentReferenceFailures(t *testing.T) {
 	}
 }
 
-func TestKataProblemKeepsTransientFailuresRetryable(t *testing.T) {
+func TestKataProblemAdvisesRetryOnlyForWrites(t *testing.T) {
 	t.Parallel()
-	problem, ok := errors.AsType[*Error](kataProblem(&kataevidence.ClientError{Status: 502, Code: "request_failed"}))
-	require.True(t, ok)
-	require.Equal(t, 502, problem.Status)
-	require.Equal(t, "kata_request_failed", problem.Code)
-	require.Contains(t, problem.Detail, "retry")
+	for _, tc := range []struct {
+		name   string
+		err    error
+		code   string
+		detail string
+	}{
+		{"failed", &kataevidence.ClientError{Status: 502, Code: "request_failed"}, "kata_request_failed", "operation failed"},
+		{"unreachable", &kataevidence.ClientError{Code: "unreachable"}, "kata_request_failed", "could not be reached"},
+		{"timeout", context.DeadlineExceeded, "kata_timeout", "timed out"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, writes := range []bool{true, false} {
+				problem, ok := errors.AsType[*Error](kataProblem(tc.err, writes))
+				require.True(t, ok)
+				require.Equal(t, tc.code, problem.Code)
+				require.Contains(t, problem.Detail, tc.detail)
+				require.Equal(t, writes, strings.Contains(problem.Detail, "retry"), problem.Detail)
+			}
+		})
+	}
 }
 
 func TestKataProblemKeepsLocalFailuresOutOfKata(t *testing.T) {
 	t.Parallel()
-	problem, ok := errors.AsType[*Error](kataProblem(errors.New("database is locked")))
+	problem, ok := errors.AsType[*Error](kataProblem(errors.New("database is locked"), true))
 	require.True(t, ok)
 	require.Equal(t, 500, problem.Status)
 	require.Equal(t, "internal", problem.Code)
-	problem, ok = errors.AsType[*Error](kataProblem(packstore.ErrPhysicalMissing))
+	problem, ok = errors.AsType[*Error](kataProblem(packstore.ErrPhysicalMissing, true))
 	require.True(t, ok)
 	require.Equal(t, "content_missing", problem.Code)
 }
