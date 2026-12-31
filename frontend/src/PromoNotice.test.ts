@@ -27,9 +27,7 @@ afterEach(() => {
 
 it("shows the claimed notice until it is dismissed", async () => {
   const link = await renderClaimed();
-  expect(link.getAttribute("href")).toBe(
-    "https://example.com/?utm_source=app#beta",
-  );
+  expect(link.getAttribute("href")).toBe("https://example.com/?utm_source=app#beta");
   expect(link.textContent?.trim()).toBe("https://example.com/#beta");
   expect(onreport.mock.calls).toEqual([["beta_notice_shown"]]);
 
