@@ -100,7 +100,7 @@ var packagePreflightCmd = &cobra.Command{
 		}
 		for _, diagnostic := range result.Diagnostics {
 			if diagnostic.Severity == "warning" {
-				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "warning: %s\n", diagnostic.Detail); err != nil {
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "warning: %s\n", displayName(diagnostic.Detail)); err != nil {
 					return fmt.Errorf("writing package warning: %w", err)
 				}
 			}
