@@ -466,7 +466,16 @@ func buildPackagePreflightFromRoot(ctx context.Context, d Deps, g PackageMutatio
 	if err := memoryBudget.add(packageManifestFilesMemory(records, images, loadFileCount)); err != nil {
 		return PackagePreflight{}, err
 	}
-	files, validated, err := loadfile.Validate(ctx, loadfile.ValidateInput{Records: records, Images: images, Volumes: volumes, Resolver: resolver, PageCount: func(file io.ReadSeeker) (int, error) {
+	datVolume, datRel, err = packagePathReference(resolver.Root, datPath, volumes, mapping.VolumeRoots)
+	if err != nil {
+		return PackagePreflight{}, err
+	}
+	loadFiles := []loadfile.FileRef{{Role: "raw_load_file", Volume: datVolume.Name, RelPath: datRel, Declared: datRel,
+		SHA256: hex.EncodeToString(datDigest.Sum(nil)), Size: datSize, Status: "available"}}
+	if pageMapPath != "" {
+		loadFiles = append(loadFiles, pageMapFile)
+	}
+	files, validated, err := loadfile.Validate(ctx, loadfile.ValidateInput{Records: records, Images: images, Volumes: volumes, LoadFiles: loadFiles, Resolver: resolver, PageCount: func(file io.ReadSeeker) (int, error) {
 		// A nil configuration makes pdfcpu create and read config.yml in the
 		// user's config directory, which panics when another process races it.
 		return pdfapi.PageCount(ctx, file, model.NewStatelessConfiguration())
@@ -479,15 +488,7 @@ func buildPackagePreflightFromRoot(ctx context.Context, d Deps, g PackageMutatio
 	if err != nil {
 		return PackagePreflight{}, err
 	}
-	datVolume, datRel, err = packagePathReference(resolver.Root, datPath, volumes, mapping.VolumeRoots)
-	if err != nil {
-		return PackagePreflight{}, err
-	}
-	files = append(files, loadfile.FileRef{Role: "raw_load_file", Volume: datVolume.Name, RelPath: datRel, Declared: datRel,
-		SHA256: hex.EncodeToString(datDigest.Sum(nil)), Size: datSize, Status: "available"})
-	if pageMapPath != "" {
-		files = append(files, pageMapFile)
-	}
+	files = append(files, loadFiles...)
 	manifest := loadfile.Manifest{ProfileSHA256: profileSHA, MappingSHA256: mappingSHA, Mapping: mapping, Volumes: volumes, Records: records, Images: images, Files: files}
 	manifestSHA, err := manifest.SHA256()
 	if err != nil {

@@ -316,7 +316,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job productionst
 	}
 	var stager *packageStager
 	var inputs [][]packageFileInput
-	committed, rejected, gaps := 0, 0, 0
+	committed, gaps := 0, 0
 	committedDocuments := make(map[string]bool, len(manifest.Records))
 	for index, record := range manifest.Records {
 		if err := ctx.Err(); err != nil {
@@ -378,16 +378,14 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job productionst
 			}
 			committed++
 			committedDocuments[record.DocID] = true
-		} else {
-			rejected++
-			if len(data.Gaps) == 0 {
-				gaps++
-			}
+		} else if len(data.Gaps) == 0 {
+			gaps++
 		}
 	}
-	// Only a partial import may drop a record. A strict import refuses missing
-	// files before commit but keeps locked PDFs and text it cannot index.
-	if committed == 0 || rejected > 0 && !work.AcceptPartial {
+	// A record without a document is one whose row declares no file, or, in a
+	// partial import, one whose files are gone. A strict import has already
+	// refused a missing declared file.
+	if committed == 0 {
 		return querystore.ErrPackageConflict
 	}
 	familyIDs, err = packageFamilyIDs(pkg.PackageID, manifest.Records, keys, committedDocuments)
@@ -550,7 +548,6 @@ func packageImageFiles(manifest loadfile.Manifest) (map[string][]packageImageFil
 			verified[key] = ref
 		}
 	}
-	documentByKey := make(map[string]string, len(manifest.Records)*2)
 	producedByDocument := make(map[string]map[fileKey]loadfile.FileRef, len(manifest.Records))
 	for _, record := range manifest.Records {
 		produced := make(map[fileKey]loadfile.FileRef)
@@ -560,18 +557,16 @@ func packageImageFiles(manifest loadfile.Manifest) (map[string][]packageImageFil
 			}
 		}
 		producedByDocument[record.DocID] = produced
-		for _, key := range append([]string{record.DocID}, packageBeginLabels(record)...) {
-			if key == "" || documentByKey[key] != "" && documentByKey[key] != record.DocID {
-				return nil, querystore.ErrPackageConflict
-			}
-			documentByKey[key] = record.DocID
-		}
 	}
+	documents := loadfile.PageMapDocuments(manifest.Records, manifest.Images)
 	pages := make(map[string][]packageImageFile)
 	document := ""
 	for _, image := range manifest.Images {
 		if image.DocumentBreak {
-			document = documentByKey[image.ImageKey]
+			document = ""
+			if matches := documents[image.ImageKey]; len(matches) == 1 {
+				document = manifest.Records[matches[0]].DocID
+			}
 		}
 		if document == "" || image.PageOrdinal < 1 {
 			return nil, querystore.ErrPackageConflict
@@ -587,16 +582,6 @@ func packageImageFiles(manifest loadfile.Manifest) (map[string][]packageImageFil
 		pages[document] = append(pages[document], packageImageFile{Image: image, File: ref})
 	}
 	return pages, nil
-}
-
-func packageBeginLabels(record loadfile.Record) []string {
-	var labels []string
-	for _, field := range record.Fields {
-		if (field.Canonical == "loadfile.label.begin" || field.Canonical == "loadfile.label.assigned.begin") && field.Raw != "" {
-			labels = append(labels, field.Raw)
-		}
-	}
-	return labels
 }
 
 // packageFamilyIDs joins parent trees named by the same group without adding
@@ -887,6 +872,10 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job productionst
 		frozen = &member
 	} else {
 		state = "rejected"
+		if len(gaps) == 0 {
+			gaps = []string{fmt.Sprintf("%s row %d: no file; metadata kept as record %s",
+				record.LoadFile, record.RowOrdinal, key)}
+		}
 	}
 	receiptJSON, err := canonical.Marshal(packageImportReceiptData{Member: frozen, Gaps: gaps})
 	if err != nil {

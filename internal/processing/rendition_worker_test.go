@@ -766,12 +766,8 @@ func TestRenditionWorkerFailsScanOutlastingItsAuthorization(t *testing.T) {
 		descriptor := provider.descriptor
 		descriptor.ID = document.PDFPagesProviderID
 		provider.descriptor = mustRenditionDescriptor(t, descriptor)
-		release := make(chan struct{})
-		provider.renderRelease = release
-		go func() {
-			time.Sleep(time.Hour)
-			close(release)
-		}()
+		// Keep the provider blocked until its authorization deadline cancels the call.
+		provider.renderRelease = make(chan struct{})
 		profile := workerProcessingProfile(t, provider.Descriptor(), func(p *document.ProcessingProfileV1) {
 			p.Rendition.AdapterContract = document.PDFPagesAdapterContract
 		})
@@ -780,7 +776,8 @@ func TestRenditionWorkerFailsScanOutlastingItsAuthorization(t *testing.T) {
 		job, _ := mustEnqueueRendition(t, fixture.catalog, request)
 		worker := fixture.worker(t, RenditionWorkerConfig{Runtime: workerRuntime{provider: provider}})
 		require.True(t, mustRunRendition(t, worker))
-		assert.Equal(t, processingstore.RenditionJobFailed, mustRenditionJob(t, fixture.catalog, job.ID).State)
+		require.Equal(t, 1, provider.calls)
+		assertRenditionOutcome(t, fixture.catalog, job.ID, processingstore.RenditionJobFailed, processingstore.RenditionFailureTerminal)
 	})
 }
 
