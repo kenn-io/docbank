@@ -3,7 +3,6 @@ package processing
 import (
 	"bytes"
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"log/slog"
 	"strconv"
@@ -39,8 +38,7 @@ func (r *retryingLocalReader) Render(ctx context.Context, upload document.Author
 func TestLocalTextBackfillMovesPastRetryingReader(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		readErr := workerProviderError(t, document.RenditionErrorTransient)
-		reader := &retryingLocalReader{workerProvider: newWorkerProvider(t), readErr: readErr}
+		reader := &retryingLocalReader{workerProvider: newWorkerProvider(t), readErr: workerProviderError(t, document.RenditionErrorTransient)}
 		reader.descriptor.ID = document.PDFTextProviderID
 		reader.descriptor = mustRenditionDescriptor(t, reader.descriptor)
 		fixture, setup := newLocalTextBackfillFixture(t, reader)
@@ -50,44 +48,26 @@ func TestLocalTextBackfillMovesPastRetryingReader(t *testing.T) {
 		// The lane orders documents by version ID, independent of import order.
 		targets := mustTargets(t, setup, 50)
 		require.Len(t, targets, 2)
-		reader.unreadable = mustVersion(t, fixture.catalog, targets[0].ContentVersionID).BlobHash
-		var logs bytes.Buffer
-		setup.Service.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+		version := mustVersion(t, fixture.catalog, targets[0].ContentVersionID)
+		reader.unreadable = version.BlobHash
+		node := mustNode(t, fixture.catalog, targets[0].NodeID)
+		profile := setup.Service.profiles[setup.Selected]
+		queued, _, err := setup.Service.enqueueRendition(t.Context(), node, version, profile, setup.Service.renditionConsentRequest(profile), "")
+		require.NoError(t, err)
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() { done <- setup.Backfill(ctx, nil) }()
 		defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
 
 		synctest.Wait()
-		profile := setup.Service.profiles[setup.Selected].record.Fingerprint
-		embeddings := mustEmbeddingJobs(t, fixture.catalog, targets[1].ContentVersionID, profile)
+		embeddings := mustEmbeddingJobs(t, fixture.catalog, targets[1].ContentVersionID, profile.record.Fingerprint)
 		require.Len(t, embeddings, 1)
 		require.Equal(t, "completed", embeddings[0].State)
 		require.Equal(t, targets[:1], mustTargets(t, setup, 50))
 
-		// Let the reader fail again before inspecting the retry log.
 		time.Sleep(5 * time.Second)
 		synctest.Wait()
-		first, _, _ := bytes.Cut(logs.Bytes(), []byte("\n"))
-		var entry struct {
-			Message string `json:"msg"`
-			Job     string `json:"job"`
-			Stage   string `json:"stage"`
-			Claim   int    `json:"claim"`
-			Class   string `json:"class"`
-			Delay   int64  `json:"retry_delay"`
-			Cause   string `json:"cause"`
-		}
-		require.NoError(t, json.Unmarshal(first, &entry))
-		require.Equal(t, "rendition job will retry", entry.Message)
-		require.Equal(t, "provider", entry.Stage)
-		require.Equal(t, 1, entry.Claim)
-		require.Equal(t, "transient", entry.Class)
-		require.Equal(t, time.Second.Nanoseconds(), entry.Delay)
-		require.Equal(t, readErr.Error(), entry.Cause)
-		require.NotContains(t, logs.String(), "private cause")
-
-		job := mustRenditionJob(t, fixture.catalog, entry.Job)
+		job := mustRenditionJob(t, fixture.catalog, queued.ID)
 		require.Equal(t, reader.unreadable, job.SourceSHA256)
 		require.Equal(t, processingstore.RenditionJobRetryWait, job.State)
 		require.Equal(t, processingstore.RenditionFailureTransient, job.FailureCode)
@@ -97,7 +77,7 @@ func TestLocalTextBackfillMovesPastRetryingReader(t *testing.T) {
 		reader.recovered.Store(true)
 		time.Sleep(10 * time.Second)
 		synctest.Wait()
-		view := mustActiveRendition(t, fixture.catalog, targets[0].ContentVersionID, profile)
+		view := mustActiveRendition(t, fixture.catalog, targets[0].ContentVersionID, profile.record.Fingerprint)
 		require.Equal(t, job.ID, view.Build.ID)
 		require.Equal(t, processingstore.RenditionJobCompleted, mustRenditionJob(t, fixture.catalog, job.ID).State)
 		require.Empty(t, mustTargets(t, setup, 50))

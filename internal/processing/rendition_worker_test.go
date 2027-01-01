@@ -737,12 +737,9 @@ func resubmitsDefinitiveTransientWithFreshSealedAuthority(t *testing.T) {
 	runtime := &countingWorkerRuntime{
 		provider: provider, prepareCalls: &prepareCalls, uploadCloseCalls: &uploadCloseCalls,
 	}
-	var logs bytes.Buffer
-	worker := fixture.worker(t, RenditionWorkerConfig{Runtime: runtime, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	worker := fixture.worker(t, RenditionWorkerConfig{Runtime: runtime})
 
 	assert.True(t, mustRunRendition(t, worker))
-	assert.Contains(t, logs.String(), "rendition provider failed temporarily")
-	assert.NotContains(t, logs.String(), "private cause")
 	current := mustRenditionJob(t, fixture.catalog, job.ID)
 	assert.Equal(t, processingstore.RenditionJobRetryWait, current.State)
 	assert.Equal(t, 1, current.ProviderAttempts)

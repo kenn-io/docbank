@@ -134,7 +134,7 @@ type ServiceConfig struct {
 	WatchProfiles      []string
 	StartPhotoSetup    func(context.Context) string
 	PhotoSetupStatus   func() string
-	// Logger receives conversion failures and retries. Nil uses slog.Default().
+	// Logger receives conversion failures; nil uses slog.Default().
 	Logger *slog.Logger
 }
 

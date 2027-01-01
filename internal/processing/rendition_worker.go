@@ -276,7 +276,7 @@ type RenditionWorkerConfig struct {
 	IdleDelay      time.Duration
 	Wake           <-chan struct{}
 	Clock          func() time.Time
-	// Logger receives warnings for failed conversions and scheduled retries.
+	// Logger receives one warning for each conversion that fails for good.
 	Logger *slog.Logger
 }
 
@@ -554,12 +554,12 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 		}
 		resumeRuntime, ok := worker.runtime.(RenditionResumeRuntime)
 		if !ok || renditionInterfaceNil(resumeRuntime) {
-			return true, worker.markSafeTransient(ctx, claim, "resume", "runtime cannot resume the provider")
+			return true, worker.markSafeTransient(ctx, claim)
 		}
 		resumeWork, resumeSnapshot := renditionResumeRuntimeInputs(work, snapshot)
 		provider, err := resumeRuntime.ResumeProvider(ctx, resumeWork, resumeSnapshot)
 		if err != nil || renditionInterfaceNil(provider) {
-			return true, worker.classifyRuntimeError(ctx, claim, "resume", err)
+			return true, worker.classifyRuntimeError(ctx, claim, err)
 		}
 		evidencePolicy, renditionPolicy, err := snapshot.Policies()
 		if err != nil {
@@ -576,13 +576,13 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 		prepareWork := renditionProviderRuntimeWork(work)
 		execution, err = worker.runtime.Prepare(ctx, prepareWork, worker.clock().UTC())
 		if err != nil {
-			return true, worker.classifyRuntimeError(ctx, claim, "prepare", err)
+			return true, worker.classifyRuntimeError(ctx, claim, err)
 		}
 		if renditionInterfaceNil(execution.Upload) || renditionInterfaceNil(execution.Provider) {
 			if !renditionInterfaceNil(execution.Upload) {
 				_ = execution.Upload.Close()
 			}
-			return true, worker.markSafeTransient(ctx, claim, "prepare", "missing upload or provider")
+			return true, worker.markSafeTransient(ctx, claim)
 		}
 		workerOwnsUpload = true
 		defer func() {
@@ -606,7 +606,7 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 				return true, worker.markFailed(
 					ctx, claim, processingstore.RenditionFailureTerminal, worker.clock().UTC())
 			}
-			return true, worker.markSafeTransient(ctx, claim, "seal", "could not seal the authorized upload")
+			return true, worker.markSafeTransient(ctx, claim)
 		}
 		snapshot, err = renditionExecutionSnapshotForWork(work, sealedSnapshot)
 		if err != nil {
@@ -702,7 +702,7 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 			worker.logFailure(claim, work, string(processingstore.RenditionJobOperatorRequired), string(processingstore.RenditionFailureAmbiguous), err)
 			return true, worker.markOperatorRequired(ctx, claim, worker.clock().UTC())
 		}
-		return true, worker.markSafeTransient(ctx, claim, "artifacts", "could not save rendition artifacts")
+		return true, worker.markSafeTransient(ctx, claim)
 	}
 	return true, worker.stageGenerationAndPublish(ctx, claim)
 }
@@ -921,8 +921,8 @@ func renditionExecutionSnapshotForWork(
 }
 
 func (worker *RenditionWorker) classifyProviderError(
-	ctx context.Context, claim processingstore.RenditionJobClaim, work processingstore.RenditionJobWork,
-	err error, durableResume bool, providerAttempt int,
+	ctx context.Context, claim processingstore.RenditionJobClaim, work processingstore.RenditionJobWork, err error,
+	durableResume bool, providerAttempt int,
 ) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -936,7 +936,7 @@ func (worker *RenditionWorker) classifyProviderError(
 	// Expiry can precede the first issued-handle checkpoint. Only this exact
 	// durable protocol may reprepare current authority and reconcile its key.
 	if errors.Is(err, document.ErrRenditionAuthorizationExpired) && work.ExecutionIdentity.Authorization.ProviderID == document.WorkerProviderID {
-		return worker.markSafeTransient(ctx, claim, "provider", document.ErrRenditionAuthorizationExpired.Error())
+		return worker.markSafeTransient(ctx, claim)
 	}
 	// A scan that outlasts its authorization ends failed, so building again retries it.
 	if errors.Is(err, document.ErrRenditionAuthorizationExpired) && work.ExecutionIdentity.Authorization.ProviderID == document.PDFPagesProviderID {
@@ -950,11 +950,11 @@ func (worker *RenditionWorker) classifyProviderError(
 		// A saved Docling task is checked again only when the upload
 		// authorization expired; its other unclassified errors end the job.
 		if durableResume && work.ExecutionIdentity.Authorization.ProviderID != document.DoclingProviderID {
-			return worker.markSafeTransient(ctx, claim, "provider", "unclassified provider failure")
+			return worker.markSafeTransient(ctx, claim)
 		}
 		if durableResume && errors.Is(err, document.ErrRenditionAuthorizationExpired) {
-			return worker.markRetry(ctx, claim, processingstore.RenditionFailureAmbiguous,
-				30*time.Second, "provider", document.ErrRenditionAuthorizationExpired.Error())
+			now := worker.clock().UTC()
+			return worker.markRetry(ctx, claim, processingstore.RenditionFailureAmbiguous, now, now.Add(30*time.Second))
 		}
 		return worker.endProvider(ctx, claim, work, err, true)
 	}
@@ -968,6 +968,7 @@ func (worker *RenditionWorker) classifyProviderError(
 	}
 	if providerError.Code() == document.RenditionErrorAmbiguousSubmission {
 		if durableResume {
+			now := worker.clock().UTC()
 			delay := providerError.RetryAfter()
 			if delay <= 0 {
 				delay = 30 * time.Second
@@ -981,7 +982,7 @@ func (worker *RenditionWorker) classifyProviderError(
 			if work.ExecutionIdentity.Authorization.ProviderID == document.DoclingProviderID {
 				code = processingstore.RenditionFailureAmbiguous
 			}
-			return worker.markRetry(ctx, claim, code, delay, "provider", providerError.Error())
+			return worker.markRetry(ctx, claim, code, now, now.Add(delay))
 		}
 		return worker.endProvider(ctx, claim, work, err, true)
 	}
@@ -991,12 +992,13 @@ func (worker *RenditionWorker) classifyProviderError(
 			providerError.Code() == document.RenditionErrorTransient && providerAttempt >= processingstore.RenditionProviderAttemptLimit {
 			return worker.endProvider(ctx, claim, work, err, false)
 		}
+		now := worker.clock().UTC()
 		delay := providerError.RetryAfter()
 		if delay <= 0 {
 			delay = renditionProviderRetryDelay(providerAttempt)
 		}
-		return worker.markRetry(ctx, claim, processingstore.RenditionFailureTransient,
-			delay, "provider", providerError.Error())
+		return worker.markRetry(
+			ctx, claim, processingstore.RenditionFailureTransient, now, now.Add(delay))
 	}
 	return worker.endProvider(ctx, claim, work, err, false)
 }
@@ -1089,7 +1091,7 @@ func (worker *RenditionWorker) classifyPublicationError(
 		return nil
 	}
 	if errors.Is(err, photostore.ErrLexicalGenerationStale) {
-		return worker.markSafeTransient(ctx, claim, "publish", photostore.ErrLexicalGenerationStale.Error())
+		return worker.markSafeTransient(ctx, claim)
 	}
 	if errors.Is(err, photostore.ErrInvalidPhotoDescriptionResult) || errors.Is(err, photostore.ErrPhotoFaceLimit) || errors.Is(err, corestore.ErrAuditMutationUnsupported) {
 		return worker.markFailed(ctx, claim, processingstore.RenditionFailureTerminal, worker.clock().UTC())
@@ -1129,7 +1131,7 @@ func (worker *RenditionWorker) classifyAuthorityError(
 	return err
 }
 
-func (worker *RenditionWorker) classifyRuntimeError(ctx context.Context, claim processingstore.RenditionJobClaim, stage string, err error) error {
+func (worker *RenditionWorker) classifyRuntimeError(ctx context.Context, claim processingstore.RenditionJobClaim, err error) error {
 	// Stale authority and a missing PDF password stop retries, yet a new plan
 	// re-admits the same job once the limits or password file allow the source again.
 	if errors.Is(err, corestore.ErrAuditMutationUnsupported) {
@@ -1145,30 +1147,26 @@ func (worker *RenditionWorker) classifyRuntimeError(ctx context.Context, claim p
 		errors.Is(err, processingstore.ErrProcessingConsentRevoked) {
 		return worker.classifyAuthorityError(ctx, claim, err)
 	}
-	return worker.markSafeTransient(ctx, claim, stage, ErrRenditionRuntimeUnavailable.Error())
+	return worker.markSafeTransient(ctx, claim)
 }
 
 func (worker *RenditionWorker) markSafeTransient(
-	ctx context.Context, claim processingstore.RenditionJobClaim, stage, cause string,
+	ctx context.Context, claim processingstore.RenditionJobClaim,
 ) error {
-	return worker.markRetry(ctx, claim, processingstore.RenditionFailureTransient, 30*time.Second, stage, cause)
+	now := worker.clock().UTC()
+	return worker.markRetry(
+		ctx, claim, processingstore.RenditionFailureTransient, now, now.Add(30*time.Second))
 }
 
 func (worker *RenditionWorker) markRetry(
 	ctx context.Context, claim processingstore.RenditionJobClaim, code processingstore.RenditionFailureCode,
-	delay time.Duration, stage, cause string,
+	at, availableAt time.Time,
 ) error {
-	at := worker.clock().UTC()
-	err := worker.mutate(ctx, func() error {
+	return worker.mutate(ctx, func() error {
 		return worker.retryCatalog(ctx, func() error {
-			return worker.catalog.MarkRenditionJobRetry(ctx, claim, code, at, at.Add(delay))
+			return worker.catalog.MarkRenditionJobRetry(ctx, claim, code, at, availableAt)
 		})
 	})
-	if err == nil && code == processingstore.RenditionFailureTransient {
-		cmp.Or(worker.logger, slog.Default()).InfoContext(ctx, "rendition job will retry",
-			"job", claim.JobID, "stage", stage, "claim", claim.Epoch, "class", code, "retry_delay", delay, "cause", cause)
-	}
-	return err
 }
 
 func (worker *RenditionWorker) markOperatorRequired(
