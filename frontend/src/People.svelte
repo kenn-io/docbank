@@ -878,6 +878,11 @@
     display: flex;
     gap: var(--space-2);
   }
+  p[role="alert"] {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+  }
   .modal-actions {
     justify-content: flex-end;
     margin-top: var(--space-4);
