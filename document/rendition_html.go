@@ -222,6 +222,14 @@ func hiddenWebTag(tag string, attrs []html.Attribute) bool {
 	return isRenditionActiveHTML(tag)
 }
 
+// Separate trailing text from a block, even when a table cell flattens it.
+func (w *renditionHTMLWriter) endWebTag(tag string) {
+	w.endTag(tag)
+	if isHTMLBlockElement(tag) || tag == "li" || len(tag) == 2 && tag[0] == 'h' && tag[1] >= '1' && tag[1] <= '6' {
+		w.startBlock(renditionParagraph, 0)
+	}
+}
+
 func (w *renditionHTMLWriter) walkWebHTML(ctx context.Context, node *html.Node) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -247,7 +255,7 @@ func (w *renditionHTMLWriter) walkWebHTML(ctx context.Context, node *html.Node) 
 			}
 			frame.next = strconv.Itoa(count)
 		}
-		defer w.endTag(tag)
+		defer w.endWebTag(tag)
 	case html.DocumentNode:
 	default:
 		return nil

@@ -108,11 +108,11 @@ func renditionMarkdownFromXHTML(ctx context.Context, source []byte, maxRunes, ma
 				skipped--
 				continue
 			}
-			tag := token.Name.Local
 			if web {
-				tag = webTag(tag)
+				writer.endWebTag(webTag(token.Name.Local))
+			} else {
+				writer.endTag(token.Name.Local)
 			}
-			writer.endTag(tag)
 		case xml.CharData:
 			if depth == 0 && len(bytes.TrimSpace(token)) > 0 {
 				return "", errors.New("XHTML has text outside its root")

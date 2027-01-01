@@ -119,3 +119,14 @@ func TestWebHTMLDescendingListCounts(t *testing.T) {
 	require.Contains(t, text, "-1\\. b")
 	require.Contains(t, text, "-2\\. c")
 }
+
+func TestWebHTMLSeparatesTextAfterBlocks(t *testing.T) {
+	t.Parallel()
+	const page = "<html><body><address>Contact</address>Details<table><tr><td><h2>Title</h2>Notes<ul><li>Item</li></ul>Price</td></tr></table></body></html>"
+	for _, xhtml := range []bool{false, true} {
+		text, err := RenditionMarkdownFromHTML(t.Context(), []byte(page), xhtml, 1000)
+		require.NoError(t, err)
+		require.Contains(t, text, "Contact\n\nDetails")
+		require.Contains(t, text, "Title Notes Item Price")
+	}
+}
