@@ -58,8 +58,6 @@ type Backfill[T any] struct {
 	Key func(T) string
 	// Process handles one target; its error schedules a retry.
 	Process func(ctx context.Context, target T) error
-	// OnRetryDropped releases per-target state when a failed target leaves the listing.
-	OnRetryDropped func(key string)
 	// Mutate runs fn on the shared side of the maintenance gate. It may be
 	// nil when no gate applies.
 	Mutate func(ctx context.Context, fn func() error) error
@@ -126,7 +124,7 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 		if len(targets) == 0 {
 			cursor = ""
 			if !settled {
-				retries.retainSeen(b.OnRetryDropped)
+				retries.retainSeen()
 			}
 			if b.DrainOnce && len(retries) == 0 {
 				return nil
@@ -371,13 +369,10 @@ func (retries backfillRetrySet) succeeded(key string) {
 
 // retainSeen drops retries for targets the completed scan no longer listed
 // and resets the marks for the next scan.
-func (retries backfillRetrySet) retainSeen(onDrop func(string)) {
+func (retries backfillRetrySet) retainSeen() {
 	for key, state := range retries {
 		if !state.seenThisScan {
 			delete(retries, key)
-			if onDrop != nil {
-				onDrop(key)
-			}
 			continue
 		}
 		state.seenThisScan = false

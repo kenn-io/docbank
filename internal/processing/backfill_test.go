@@ -558,12 +558,9 @@ func TestBackfillRetrySetDropsTargetsAbsentFromCompletedScan(t *testing.T) {
 	retries := newBackfillRetrySet()
 	retries.failed("gone", now)
 	retries.failed("present", now)
-	var dropped []string
-	onDrop := func(key string) { dropped = append(dropped, key) }
-	retries.retainSeen(onDrop)
+	retries.retainSeen()
 	retries.seen("present")
-	retries.retainSeen(onDrop)
-	assert.Equal(t, []string{"gone"}, dropped)
+	retries.retainSeen()
 	assert.Equal(t, []string{"present"}, retryKeys(retries))
 }
 

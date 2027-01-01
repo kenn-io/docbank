@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -27,6 +28,7 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/retrieval"
+	"go.kenn.io/kit/packstore"
 )
 
 // ErrEmbeddingAccessRefused means the setup probe received HTTP 401 or 403.
@@ -1133,8 +1135,8 @@ func (setup *LocalTextSetup) process(ctx context.Context, item processingstore.D
 	} else {
 		plan, planErr := setup.Service.Plan(ctx, selector)
 		if planErr != nil {
-			// Planning reads the original before there is a rendition job to retry.
-			if !setup.retryUnavailable {
+			if !setup.retryUnavailable && (errors.Is(planErr, packstore.ErrPhysicalMissing) ||
+				errors.Is(planErr, packstore.ErrPhysicalCorrupt) || errors.Is(planErr, fs.ErrPermission)) {
 				return fmt.Errorf("%w: %w", errRenditionRetryPending, planErr)
 			}
 			return planErr
@@ -1354,6 +1356,35 @@ func (setup *LocalTextSetup) publicationPending(ctx context.Context) (bool, erro
 	return false, nil
 }
 
+// Keep keyword fallback when every read failed and there is no index to search.
+func (setup *LocalTextSetup) finishCoverage(ctx context.Context, hasUnread bool) error {
+	profile := setup.Service.profiles[setup.Selected]
+	if hasUnread {
+		binding, err := selectDocumentSearchBinding(profile.portable, "", retrieval.ModeHybrid)
+		if err != nil {
+			return err
+		}
+		_, err = setup.Service.catalog.ActiveVectorIndexHead(ctx, profile.vectorSpaces[binding.Name])
+		if errors.Is(err, corestore.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+	active, err := setup.Service.ProfileConsentActive(ctx, setup.Selected)
+	if err != nil || !active {
+		return err
+	}
+	if setup.OnCovered != nil && setup.Service.Building() {
+		if err := setup.OnCovered(profile.record.Fingerprint); err != nil {
+			return err
+		}
+	}
+	setup.Service.SetBuilding(false)
+	return nil
+}
+
 func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) error {
 	setup.logger = logger
 	holding := false
@@ -1379,28 +1410,16 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 		List: func(ctx context.Context, after string, limit int) ([]processingstore.DocumentSummary, error) {
 			items, err := setup.startedTargets(ctx, after, limit)
 			pending := len(items) > 0
-			if after == "" {
-				onlyUnread = true
-			}
+			onlyUnread = after == "" || onlyUnread
 			for _, item := range items {
-				if !unread[item.ContentVersionID] {
-					onlyUnread = false
-					break
-				}
+				onlyUnread = onlyUnread && unread[item.ContentVersionID]
 			}
 			if err == nil && !pending && onlyUnread && (after == "" || setup.Service.Building()) {
 				pending, err = setup.publicationPending(ctx)
 				if err == nil && !pending && !setup.rendered && setup.Selected == config.LocalTextProfile {
-					var active bool
-					active, err = setup.Service.ProfileConsentActive(ctx, setup.Selected)
-					if err == nil && active {
-						if setup.OnCovered != nil && setup.Service.Building() {
-							err = setup.OnCovered(setup.Service.profiles[setup.Selected].record.Fingerprint)
-						}
-						if err == nil {
-							setup.Service.SetBuilding(false)
-							unread = nil
-						}
+					err = setup.finishCoverage(ctx, after != "")
+					if !setup.Service.Building() {
+						unread = nil
 					}
 				}
 			}
@@ -1414,14 +1433,10 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 			}
 			return items, err
 		},
-		Key:            func(item processingstore.DocumentSummary) string { return item.ContentVersionID },
-		OnRetryDropped: func(key string) { delete(unread, key) },
+		Key: func(item processingstore.DocumentSummary) string { return item.ContentVersionID },
 		Process: func(ctx context.Context, item processingstore.DocumentSummary) error {
 			err := setup.process(ctx, item)
-			if unread == nil {
-				return err
-			}
-			if errors.Is(err, errRenditionRetryPending) || errors.Is(err, ErrRenditionOperatorRequired) {
+			if unread != nil && (errors.Is(err, errRenditionRetryPending) || errors.Is(err, ErrRenditionOperatorRequired)) {
 				unread[item.ContentVersionID] = true
 			} else {
 				delete(unread, item.ContentVersionID)

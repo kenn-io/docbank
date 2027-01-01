@@ -59,8 +59,10 @@ While local indexing is on, Docbank retries a failed download or server start
 every minute.
 
 If an earlier version of Docbank stopped while reading a plain-text file,
-upgrading may leave that file out of meaning search. [Rebuild the file](#process-documents-with-another-profile)
-with `--profile local-text`.
+upgrading may leave that file out of meaning search. For a file missing from
+results, [check its processing coverage](#inspect-evidence-before-reporting)
+with `--profile local-text`. If the file has no rendition, [rebuild it](#process-documents-with-another-profile)
+with the same profile.
 
 To use a Kit embedding server instead, pass its URL, model, and vector width
 without `--server`:

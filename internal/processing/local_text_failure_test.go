@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/querystore"
+	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -113,6 +114,37 @@ func newRetryingLocalReaderFixture(t *testing.T, providers ...document.Embedding
 	require.Len(t, targets, 2)
 	reader.unreadable = map[string]bool{mustVersion(t, fixture.catalog, targets[0].ContentVersionID).BlobHash: true}
 	return fixture, setup, reader, targets
+}
+
+func TestLocalTextBackfillKeepsKeywordsWithoutIndex(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		reader := newWorkerProvider(t)
+		reader.renderErr = workerProviderError(t, document.RenditionErrorTransient)
+		f, setup := newLocalTextBackfillFixture(t, reader)
+		mustTrash(t, f.catalog, mustVersion(t, f.catalog, f.versionID).NodeID, corestore.UnconditionalRev)
+		storeFile(t, f.catalog, f.blobs, "note.pdf", mediatest.PDF(), "application/pdf")
+		covered := 0
+		setup.OnCovered = func(string) error { covered++; return nil }
+		defer startBuildingLocalText(t, setup)()
+		publishLocalText(t, setup)
+		require.Positive(t, reader.calls)
+		report := mustSearch(t, setup.Service, SearchRequest{Profile: setup.Selected, Query: "note", Mode: "hybrid", AllLive: &querystore.SearchOptions{}})
+		require.Equal(t, retrieval.ModeLexical, report.ActualMode)
+		require.Zero(t, covered)
+		require.True(t, setup.Service.Building())
+	})
+}
+
+func TestLocalTextBackfillDoesNotTreatStaleTargetAsUnreadable(t *testing.T) {
+	t.Parallel()
+	f, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+	targets := mustTargets(t, setup, 50)
+	require.Len(t, targets, 1)
+	mustTrash(t, f.catalog, targets[0].NodeID, corestore.UnconditionalRev)
+	err := setup.process(t.Context(), targets[0])
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	require.NotErrorIs(t, err, errRenditionRetryPending)
 }
 
 func TestLocalTextBackfillUnreadableOriginal(t *testing.T) {
