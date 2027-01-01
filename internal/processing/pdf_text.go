@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"math"
 	"os"
 	"sync"
 	"time"
@@ -268,12 +267,12 @@ func (r *PDFTextRunner) listTargets(ctx context.Context, after string, limit int
 	r.checkPasswordFile()
 	p := r.Service.profiles[r.profileName()]
 	var out []processingstore.DocumentSummary
-	list, pageSize := r.Service.catalog.PDFTextTargetsAfter, 1000
+	list := r.Service.catalog.PDFTextTargetsAfter
 	if r.profileName() == WebPageTextProfileName {
-		// Skipped Word files stay listed, so read them in one scan.
-		list, pageSize = r.Service.catalog.WebPageTargetsAfter, math.MaxInt32
+		list = r.Service.catalog.WebPageTargetsAfter
 	}
 	for len(out) < limit {
+		const pageSize = 1000
 		items, err := list(ctx, p.record.Fingerprint, after, p.portable.Rendition.MaxDocumentBytes, pageSize, includeWaiting)
 		if err != nil {
 			return nil, err

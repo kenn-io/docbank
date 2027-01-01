@@ -789,10 +789,9 @@ Password fields and hidden fields are not. A scanned page under a form still
 counts as having no text, so it needs OCR.
 
 Docbank also indexes [saved web pages](../document-understanding.md#extract-saved-web-pages-locally)
-in new and existing `.mhtml`, `.mht`, and `.doc` files. For example, you can
-search for a word split across encoded lines in a Confluence Word export.
-The **Text** tab shows the decoded page. If the vault also indexed the file as
-plain text, words in the encoded source still match. Each file appears once.
+in new and existing `.mhtml`, `.mht`, and `.doc` files. The **Text** tab shows
+the decoded page. If the vault also indexed the file as plain text, words in
+the encoded source still match.
 
 Office-document text, unpublished email attachments, and text from images
 through optical character recognition (OCR) require explicit processing. You
