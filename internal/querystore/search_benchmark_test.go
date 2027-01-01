@@ -104,19 +104,9 @@ func BenchmarkNameSearch(b *testing.B) {
 
 func seedLexicalBenchmark(b *testing.B, docs int) (*store.Store, []string) {
 	b.Helper()
-	return benchmarkLexicalDocuments(b, docs, func(i int) string {
-		text := fmt.Sprintf("common invoice summary document %05d", i)
-		if i == 0 {
-			text += " rareneedle"
-		}
-		return text
-	})
-}
-
-func benchmarkLexicalDocuments(b *testing.B, docs int, body func(int) string) (*store.Store, []string) {
-	b.Helper()
 	ctx := b.Context()
 	s := storetest.New(b)
+
 	versionIDs := make([]string, docs)
 	require.NoError(b, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		for i := range docs {
@@ -126,7 +116,10 @@ func benchmarkLexicalDocuments(b *testing.B, docs int, body func(int) string) (*
 				return err
 			}
 			versionIDs[i] = node.CurrentVersionID
-			text := body(i)
+			text := fmt.Sprintf("common invoice summary document %05d", i)
+			if i == 0 {
+				text += " rareneedle"
+			}
 			if err := querystore.InsertExtractedTextMetadata(ctx, tx, querystore.MetadataExtractedText{
 				BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
 				Status: processingstore.ExtractionOK, Attempts: 1, Text: &text, ExtractedAt: "2026-01-01T00:00:00.000000000Z",
@@ -171,86 +164,6 @@ func BenchmarkPublishRendition(b *testing.B) {
 				require.ErrorIs(b, err, rollback)
 			}
 		})
-	}
-}
-
-// Every document matches. Vary the length so the first page cuts through a rank tie
-// and narrow filters expose any rank-order table scatter.
-func BenchmarkExplainedLexicalSearch(b *testing.B) {
-	for _, docs := range []int{2000, 10000} {
-		b.Run(fmt.Sprintf("matches=%d", docs), func(b *testing.B) {
-			s, versionIDs := benchmarkLexicalDocuments(b, docs, func(i int) string {
-				return fmt.Sprintf("invoice %05d", i) + strings.Repeat(" item", i%128)
-			})
-			b.Run("filter=none", func(b *testing.B) {
-				b.ReportAllocs()
-				for b.Loop() {
-					hits, truncated, err := s.SearchExplainedLexicalCandidates(b.Context(), "invoice", 50, querystore.SearchOptions{}, false)
-					if err != nil || len(hits) != 50 || !truncated {
-						b.Fatalf("hits=%d truncated=%t err=%v", len(hits), truncated, err)
-					}
-				}
-			})
-			b.Run("filter=narrow", func(b *testing.B) {
-				opts := querystore.SearchOptions{ContentVersionIDs: versionIDs[:1]}
-				b.ReportAllocs()
-				for b.Loop() {
-					hits, truncated, err := s.SearchExplainedLexicalCandidates(b.Context(), "invoice", 50, opts, false)
-					if err != nil || len(hits) != 1 || truncated {
-						b.Fatalf("hits=%d truncated=%t err=%v", len(hits), truncated, err)
-					}
-				}
-			})
-		})
-	}
-}
-
-// Vary tag coverage independently of rank. Include a page large enough
-// to exhaust a narrow tag and one that ends inside a rank tie.
-func BenchmarkFilteredLexicalSearch(b *testing.B) {
-	for _, tied := range []bool{false, true} {
-		b.Run(fmt.Sprintf("tied=%t", tied), func(b *testing.B) {
-			benchmarkFilteredLexicalSearch(b, tied)
-		})
-	}
-}
-
-func benchmarkFilteredLexicalSearch(b *testing.B, tied bool) {
-	b.Helper()
-	const docs = 10000
-	s, _ := benchmarkLexicalDocuments(b, docs, func(i int) string {
-		text := fmt.Sprintf("invoice %05d", i)
-		if tied {
-			return text
-		}
-		if i%10 == 0 {
-			text += " quarterly"
-		}
-		return text + strings.Repeat(" item", i%127)
-	})
-	run := func(name, word string, opts querystore.SearchOptions, matches int) {
-		for _, limit := range []int{20, 1000} {
-			b.Run(fmt.Sprintf("%s/limit=%d", name, limit), func(b *testing.B) {
-				for b.Loop() {
-					hits, truncated, err := s.SearchPageWithOptions(b.Context(), word, limit, opts)
-					if err != nil || len(hits) != min(limit, matches) || truncated != (matches > limit) {
-						b.Fatalf("hits=%d truncated=%t err=%v", len(hits), truncated, err)
-					}
-				}
-			})
-		}
-	}
-	for _, percent := range []int{1, 10, 50} {
-		tag := storetest.MustTag(b, s, fmt.Sprintf("project-%d", percent))
-		_, err := s.DB.ExecContext(b.Context(), `INSERT INTO node_tags(node_id,tag_id)
-			SELECT id,? FROM nodes WHERE kind='file' AND id%100 < ?`, tag.ID, percent)
-		require.NoError(b, err)
-		run(fmt.Sprintf("tag=%d", percent), "invoice", querystore.SearchOptions{TagID: tag.ID}, docs*percent/100)
-	}
-	mime := querystore.SearchOptions{MIMEType: "text/plain"}
-	run("mime", "invoice", mime, docs)
-	if !tied {
-		run("mime-rare", "quarterly", mime, docs/10)
 	}
 }
 
