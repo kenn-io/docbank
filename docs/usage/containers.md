@@ -218,7 +218,8 @@ If a shell script starts Docbank, use `exec docbank daemon run` in the script.
 A container on the same network can check liveness without a credential:
 
 ```bash
-docker run --rm --network docbank-private curlimages/curl:latest \
+docker run --rm --network docbank-private \
+  curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c \
   --fail http://docbank:8485/health
 ```
 
@@ -227,7 +228,8 @@ secret. This example lets curl read the header from standard input:
 
 ```bash
 { printf 'Authorization: Bearer '; sudo cat secrets/api-key; } | \
-  docker run --rm -i --network docbank-private curlimages/curl:latest \
+  docker run --rm -i --network docbank-private \
+    curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c \
     --fail --header @- http://docbank:8485/api/v1/info
 ```
 
