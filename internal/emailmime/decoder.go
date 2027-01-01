@@ -37,7 +37,6 @@ type Result struct {
 }
 
 type decoder struct {
-	sourceSize         int64
 	ctx                context.Context
 	limits             document.EmailLimitsV1
 	spool              *ownedSpool
@@ -105,7 +104,7 @@ func decodeWithLimits(ctx context.Context, sourceSHA256 string, sourceSize int64
 	if err = copyVerifiedSource(ctx, source, spool, "source.eml", sourceSHA256, sourceSize, limits.SourceBytes); err != nil {
 		return nil, err
 	}
-	d := &decoder{ctx: ctx, sourceSize: sourceSize, limits: limits, spool: spool, artifacts: []storedArtifact{}, parts: []document.EmailPartV1{}, messages: []document.EmailMessageV1{}, messageIndex: make(map[string]int)}
+	d := &decoder{ctx: ctx, limits: limits, spool: spool, artifacts: []storedArtifact{}, parts: []document.EmailPartV1{}, messages: []document.EmailMessageV1{}, messageIndex: make(map[string]int)}
 	file, err := spool.openRegular("source.eml")
 	if err != nil {
 		return nil, err
@@ -309,11 +308,11 @@ func (d *decoder) parseEntity(path string, parent *string, sibling, depth int, m
 	bodyEligible := d.bodyEligible(partIndex)
 	readAsText := bodyEligible && (mediaType == "text/plain" || mediaType == "text/html")
 	encoding := transferEncodingName(transfer)
-	decodedReader, transferErr := transferDecodedReader(body, encoding, d.sourceSize)
+	decodedReader, transferErr := transferDecodedReader(body, encoding)
 	if transferErr != nil && readAsText {
 		d.parts[partIndex].Diagnostics = append(d.parts[partIndex].Diagnostics, d.diagnostic(document.EmailDiagnosticTransferUnsupported, document.EmailOperationTransfer, path, nil, "Content-Transfer-Encoding is unsupported")...)
 		encoding = ""
-		decodedReader, transferErr = transferDecodedReader(body, encoding, d.sourceSize)
+		decodedReader, transferErr = transferDecodedReader(body, encoding)
 	}
 	var skipped *base64Text
 	if readAsText && encoding == "base64" {

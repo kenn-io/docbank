@@ -70,15 +70,15 @@ func TestDecodePrefersReadablePlainOverGuessedHTML(t *testing.T) {
 	require.Equal(t, "1.1", *cut.Evidence.Inventory.Messages[0].SelectedBodyPath, "the message ends inside its HTML")
 }
 
-func TestDecodeQuotedPrintableLineLimit(t *testing.T) {
+func TestDecodeQuotedPrintableSplitEscape(t *testing.T) {
+	// Version 7 stored a damaged part when byte 4096 was the '=' in an escape.
 	const header = "Content-Transfer-Encoding: quoted-printable\n\n"
-	line := strings.Repeat("x", 1<<20)
-	atLimit := decodeFixture(t, header+line)
-	requireArtifact(t, atLimit, "body_utf8", line)
-	require.Zero(t, countDiagnostic(atLimit.Evidence.Inventory.Parts[0], document.EmailDiagnosticTransferInvalid))
-
-	overLimit := decodeFixture(t, header+line+"x\n")
-	require.Equal(t, 1, countDiagnostic(overLimit.Evidence.Inventory.Parts[0], document.EmailDiagnosticTransferInvalid))
+	for _, media := range []string{"text/plain", "application/octet-stream"} {
+		t.Run(media, func(t *testing.T) {
+			result := decodeFixture(t, "Content-Type: "+media+"\n"+header+strings.Repeat("=41", 2000)+"\n")
+			require.Equal(t, 1, countDiagnostic(result.Evidence.Inventory.Parts[0], document.EmailDiagnosticTransferInvalid))
+		})
+	}
 }
 
 // Each row is a header or body that a mail program still reads.

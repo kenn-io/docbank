@@ -226,7 +226,7 @@ func messageDamaged(inventory *document.EmailInventoryV1) bool {
 		if part.Filename.State == document.EmailInterpretationInvalid || part.Filename.State == document.EmailInterpretationUnsupported {
 			return true
 		}
-		if slices.ContainsFunc(part.Diagnostics, damaged) || slices.ContainsFunc(part.Media.Diagnostics, damaged) {
+		if part.DispositionCount() > 1 || slices.ContainsFunc(part.Diagnostics, damaged) || slices.ContainsFunc(part.Media.Diagnostics, damaged) {
 			return true
 		}
 	}
@@ -240,7 +240,7 @@ func messageDamaged(inventory *document.EmailInventoryV1) bool {
 
 // A failed encoded word can still leave readable text in the original header.
 func textUnread(fields document.EmailFieldsV1) bool {
-	for _, values := range [][]document.EmailDecodedFieldV1{fields.Subject, fields.From, fields.To, fields.Cc, fields.Bcc, fields.ReplyTo} {
+	for _, values := range [][]document.EmailDecodedFieldV1{fields.Subject, fields.From, fields.To, fields.Cc, fields.Bcc, fields.ReplyTo, fields.MessageID, fields.InReplyTo, fields.References} {
 		for _, value := range values {
 			if value.Text == nil {
 				return true

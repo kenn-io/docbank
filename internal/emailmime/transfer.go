@@ -30,7 +30,7 @@ func (r infrastructureMarkingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func transferDecodedReader(reader io.Reader, encoding string, sourceSize int64) (io.Reader, error) {
+func transferDecodedReader(reader io.Reader, encoding string) (io.Reader, error) {
 	marked := infrastructureMarkingReader{reader: reader}
 	switch strings.ToLower(strings.TrimSpace(encoding)) {
 	case "", "7bit", "8bit", "binary":
@@ -38,8 +38,7 @@ func transferDecodedReader(reader io.Reader, encoding string, sourceSize int64) 
 	case "base64":
 		return base64.NewDecoder(base64.StdEncoding, marked), nil
 	case "quoted-printable":
-		// Leave room to detect EOF after a final line of exactly 1 MiB.
-		return quotedprintable.NewReader(bufio.NewReaderSize(marked, int(min(sourceSize, 1<<20))+1)), nil
+		return quotedprintable.NewReader(marked), nil
 	default:
 		return nil, errTransferUnsupported
 	}
