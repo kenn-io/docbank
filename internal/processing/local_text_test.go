@@ -367,7 +367,7 @@ func TestSavedRecipeBackfillRetriesHelperWhileProcessingFiles(t *testing.T) {
 			if startups.Add(1) == 1 {
 				select {
 				case <-release:
-					return errors.New("helper needs replacement")
+					return fmt.Errorf("install: %w", ErrBuiltInModelUnsupported)
 				case <-ctx.Done():
 					return ctx.Err()
 				}
@@ -389,6 +389,10 @@ func TestSavedRecipeBackfillRetriesHelperWhileProcessingFiles(t *testing.T) {
 		close(release)
 		synctest.Wait()
 		require.True(t, setup.SavedStartupFailed())
+		snapshot := supervisor.Snapshot()
+		model := slices.IndexFunc(snapshot, func(job jobs.Snapshot) bool { return job.Name == "model:local-text" })
+		require.NotEqual(t, -1, model)
+		require.Equal(t, ErrBuiltInModelUnsupported.Error(), snapshot[model].ErrorSummary)
 		time.Sleep(time.Minute - time.Second)
 		synctest.Wait()
 		require.Equal(t, int64(1), startups.Load())

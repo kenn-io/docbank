@@ -49,13 +49,20 @@ func ModelErrorCause(root error) error {
 }
 
 func (e *LocalTextStartupError) Summary() string {
-	failure, _ := errors.AsType[*url.Error](e.Cause)
-	failure = cmp.Or(failure, &url.Error{Err: e.Cause})
+	if errors.Is(e.Cause, ErrBuiltInModelUnsupported) {
+		return ErrBuiltInModelUnsupported.Error()
+	}
+	return modelDownloadSummary(e.Cause)
+}
+
+func modelDownloadSummary(cause error) string {
+	failure, _ := errors.AsType[*url.Error](cause)
+	failure = cmp.Or(failure, &url.Error{Err: cause})
 	root := ModelErrorCause(failure.Err)
 	if target, err := url.Parse(failure.URL); err == nil && target.Scheme == "https" && target.Hostname() != "" {
 		return fmt.Sprintf("The model download from %s failed (%s)", target.Hostname(), root)
 	}
-	if errno, ok := errors.AsType[syscall.Errno](e.Cause); ok || strings.Contains(strings.ToLower(e.Cause.Error()), syscall.ENOSPC.Error()) {
+	if errno, ok := errors.AsType[syscall.Errno](cause); ok || strings.Contains(strings.ToLower(cause.Error()), syscall.ENOSPC.Error()) {
 		root = cmp.Or(errno, syscall.ENOSPC)
 	} else if !strings.HasPrefix(root.Error(), "HTTP ") {
 		return "Docbank couldn't download or start the model."
