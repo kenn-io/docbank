@@ -32,11 +32,11 @@ func TestWebHTMLBoundsFormattingCopies(t *testing.T) {
 		name, open, tag, close string
 		factor                 int
 	}{
-		{"plain", "", "<b a%d>", "", 1},
-		{"self closing", "", "<b a%d />", "", 1},
+		{"plain", "<p>", "<b a%d>", "", 1},
+		{"self closing", "<p>", "<b a%d />", "", 1},
 		{"foreign style", "<svg><style>", "<b a%d>", "</style></svg>", 1},
 		{"table cell", "", "<b a%d><table><tbody><tr><td></b></td></tr></tbody></table>", "", 1},
-		{"hidden", "", "<b hidden a%d>", "", 7},
+		{"hidden", "<p>", "<b hidden a%d>", "", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var page strings.Builder
