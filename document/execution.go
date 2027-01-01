@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"go.kenn.io/docbank/internal/canonical"
 )
@@ -538,7 +539,7 @@ func evidencePolicyFromIdentity(identity EvidencePolicyIdentity) (EvidencePolicy
 // Configured readers keep the byte limit sealed into their existing jobs.
 func keepWholePage(p *RenditionPolicy, providerID string, enabled bool) {
 	if enabled && providerID == MHTMLProviderID {
-		p.maxSourceUnitBytes = max(p.maxSourceUnitBytes, p.maxUnitRunes)
+		p.maxSourceUnitBytes = max(p.maxSourceUnitBytes, utf8.UTFMax*p.maxUnitRunes)
 	}
 }
 
@@ -549,7 +550,7 @@ func renditionPolicyFromIdentity(identity RenditionPolicyIdentity, providerID st
 	if err != nil {
 		return RenditionPolicy{}, err
 	}
-	keepWholePage(&policy, providerID, identity.MaxSourceUnitBytes == policy.maxUnitRunes)
+	keepWholePage(&policy, providerID, identity.MaxSourceUnitBytes == utf8.UTFMax*policy.maxUnitRunes)
 	if policy.Identity() != identity {
 		return RenditionPolicy{}, errors.New("rendition policy identity is unsupported")
 	}

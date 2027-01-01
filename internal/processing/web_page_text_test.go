@@ -132,10 +132,11 @@ func TestWebPageTextKeepsLongCodeBlock(t *testing.T) {
 	require.NoError(t, err)
 	service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: profile}})
 	t.Cleanup(service.Stop)
-	// Pass the 4,000,000 bytes other readers keep per unit, with HTML shown as text throughout.
-	line := []byte("&lt;div&gt;large archive&lt;/div&gt;\n")
-	data := []byte("Content-Type: multipart/related; boundary=b\r\n\r\n--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<html><body><pre>")
-	data = append(data, bytes.Repeat(line, 4_000_000/len("<div>large archive</div>\n"))...)
+	// Escaping the periods pushes Markdown past 16 MiB but well under 16 Mi runes.
+	data := []byte("Content-Type: multipart/related; boundary=b\r\n\r\n--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<html><body><p>")
+	data = append(data, bytes.Repeat([]byte("東京. "), 1_000_000)...)
+	data = append(data, "</p><pre>"...)
+	data = append(data, bytes.Repeat([]byte("東京\n"), 1_150_000)...)
 	data = append(data, "&lt;zebrafish&gt;</pre><p>orchard</p></body></html>\r\n--b--\r\n"...)
 	node := storeFile(t, fixture.catalog, fixture.blobs, "page.mht", data, "text/plain")
 	selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name}

@@ -367,7 +367,7 @@ func TestRenditionExecutionKeepsWholeSavedPage(t *testing.T) {
 	profile.Rendition.AdapterContract = document.WebPageTextAdapterContract
 	_, policy, err = document.RenditionExecutionPoliciesForProfileV1(profile)
 	require.NoError(t, err)
-	require.Equal(t, 16<<20, policy.Identity().MaxSourceUnitBytes)
+	require.Equal(t, utf8.UTFMax*16<<20, policy.Identity().MaxSourceUnitBytes)
 }
 
 func TestRenditionExecutionPoliciesTruncateUnitsAtProfileLimit(t *testing.T) {
