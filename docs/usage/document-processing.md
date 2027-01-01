@@ -21,7 +21,7 @@ docbank processing profiles
 
 ## Set up local text search
 
-The built-in model doesn't run on Intel Macs. To search documents by meaning on one, [configure an embedding server](../configuration.md#text-service-configuration) in `config.toml`.
+The built-in model doesn't run on Intel Macs.
 
 To turn on local text search from the CLI, run:
 

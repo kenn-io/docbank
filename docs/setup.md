@@ -14,7 +14,6 @@ Windows on amd64 and arm64 processors.
 - Linux, macOS, or 64-bit Windows on amd64 or arm64.
 
 Docbank's built-in models for search by meaning and face suggestions don't run on Intel Macs.
-To search documents by meaning on an Intel Mac, [configure an embedding server](configuration.md#text-service-configuration) in `config.toml`.
 
 If you install a release archive, you do not need a build toolchain. To build
 from source, you also need:

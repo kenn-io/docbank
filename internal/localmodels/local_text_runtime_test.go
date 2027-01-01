@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -222,6 +223,17 @@ func TestLocalTextCandidateRejections(t *testing.T) {
 	require.ErrorIs(t, err, processing.ErrProfileNotConfigured)
 }
 
+const intelMac = runtime.GOOS == "darwin" && runtime.GOARCH == "amd64"
+
+func requireTextStatusError(t *testing.T, err error, needsEstimate bool) {
+	t.Helper()
+	if intelMac && needsEstimate {
+		require.ErrorIs(t, err, processing.ErrBuiltInModelUnsupported)
+	} else {
+		require.NoError(t, err)
+	}
+}
+
 func TestLocalTextStatusProvider(t *testing.T) {
 	modelruntimetest.IsolateUserHome(t)
 	for _, tc := range []struct {
@@ -370,7 +382,7 @@ func TestLocalTextStatusProvider(t *testing.T) {
 					require.NoError(t, err)
 					service.SetBuilding(true)
 					status, err := TextStatus(t.Context(), profiles, service, &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile}, layout.Root, config.LocalTextConfig{}, false, tc.provider != "", true, PhaseStarting)
-					require.NoError(t, err)
+					requireTextStatusError(t, err, true)
 					require.False(t, status.Active, "revoked consent stays off")
 					service.SetBuilding(false)
 				}
@@ -380,7 +392,7 @@ func TestLocalTextStatusProvider(t *testing.T) {
 
 			setup := &processing.LocalTextSetup{Service: service}
 			status, err := TextStatus(t.Context(), profiles, service, setup, layout.Root, config.LocalTextConfig{}, restartPending.Load(), tc.provider != "", tc.inherited, phase)
-			require.NoError(t, err)
+			requireTextStatusError(t, err, tc.provider == "" && !tc.pending)
 			require.False(t, status.Rebuilding)
 			require.Equal(t, tc.provider, status.Provider)
 			require.Equal(t, tc.shown, status.Server)
@@ -392,7 +404,7 @@ func TestLocalTextStatusProvider(t *testing.T) {
 				require.Equal(t, "off", status.State)
 				require.Equal(t, "consent_withdrawn", status.Reason)
 			}
-			if tc.provider == "" {
+			if tc.provider == "" && !intelMac {
 				require.Positive(t, status.DownloadBytes)
 			}
 		})
@@ -570,7 +582,7 @@ func TestLocalTextStatusSavedApproval(t *testing.T) {
 				startupChoice, err = ReadTextChoice(layout.Root)
 				require.NoError(t, err)
 				_, err = TextStatus(t.Context(), profiles, service, setup, layout.Root, config.LocalTextConfig{}, false, tc.configured, false, phaseNone)
-				require.NoError(t, err)
+				requireTextStatusError(t, err, true)
 				require.Equal(t, 1, calls)
 			case "withdrawn", "restored":
 				require.NoError(t, SaveTextChoice(layout.Root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
@@ -584,7 +596,7 @@ func TestLocalTextStatusSavedApproval(t *testing.T) {
 				}
 			}
 			status, err := TextStatus(t.Context(), profiles, service, setup, layout.Root, startupChoice, false, tc.configured, false, phaseNone)
-			require.NoError(t, err)
+			requireTextStatusError(t, err, !(startupChoice.Off && tc.configured))
 			require.Equal(t, tc.wantState, status.State)
 			require.Equal(t, tc.wantReason, status.Reason)
 			require.Equal(t, tc.wantRestart, status.RestartRequired)
