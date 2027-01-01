@@ -124,3 +124,27 @@ func TestWebPageTextResponseBudget(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
 }
+
+func TestWebPageTextKeepsLongCodeBlock(t *testing.T) {
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	name, profile, err := NewWebPageTextProfile()
+	require.NoError(t, err)
+	service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: profile}})
+	t.Cleanup(service.Stop)
+	// Pass the 4,000,000 bytes other readers keep per unit, with HTML shown as text throughout.
+	line := []byte("&lt;div&gt;large archive&lt;/div&gt;\n")
+	data := []byte("Content-Type: multipart/related; boundary=b\r\n\r\n--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<html><body><pre>")
+	data = append(data, bytes.Repeat(line, 4_000_000/len("<div>large archive</div>\n"))...)
+	data = append(data, "&lt;zebrafish&gt;</pre><p>orchard</p></body></html>\r\n--b--\r\n"...)
+	node := storeFile(t, fixture.catalog, fixture.blobs, "page.mht", data, "text/plain")
+	selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name}
+	plan := mustPlan(t, service, selector)
+	job := mustStart(t, service, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+	require.Equal(t, "completed", mustStatus(t, service, job.ID).State)
+	for _, word := range []string{"zebrafish", "orchard"} {
+		hits, _, err := fixture.catalog.SearchExplainedLexicalCandidates(t.Context(), word, 10, querystore.SearchOptions{}, false)
+		require.NoError(t, err)
+		require.Len(t, hits, 1, word)
+	}
+}

@@ -108,7 +108,7 @@ For saved web pages and Confluence Word exports, use the
 `mhtml.in-process-v1`. Set `max_units = 1`. A configured reader returns a single
 section. Set `max_unit_runes` equal to `max_document_chars` to avoid a lower
 character limit. For pages with more than 4,000,000 bytes of text, use the
-built-in reader, which splits the text into sections before indexing it.
+built-in reader, which keeps the whole page in one section.
 
 For `max_document_bytes = 16777216`, the qualified descriptor fingerprint is
 `af38f519a8ca408a756793a17c6832e970554ce89fa1d2fbd8f3ddf8c2bc7525`.

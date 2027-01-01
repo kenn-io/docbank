@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
-	"unicode/utf8"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/mhtmlparse"
@@ -18,7 +16,6 @@ import (
 const (
 	AdapterContract = "docbank-mhtml-rendition/v1"
 	provider        = providerutil.Provider("mhtml")
-	maxSectionBytes = 1 << 20
 	// Bump for changes to admission, decoding, budgets or text normalization.
 	policyVersion = "mhtml/v1:root-html5-or-xhtml;depth-8;16MiB-page;static-body;section;LF-NFC"
 )
@@ -26,19 +23,9 @@ const (
 // Profile limits the original upload and the decoded root page.
 type Profile struct {
 	MaxDocumentBytes int64
-	// SplitSections keeps long pages searchable. Leave it off for single-unit readers.
-	SplitSections bool
 }
 
-func (p Profile) policyFingerprint() string {
-	identity := policyVersion + "\x00" + strconv.FormatInt(p.MaxDocumentBytes, 10)
-	if p.SplitSections {
-		identity += "\x00sections:" + strconv.Itoa(maxSectionBytes)
-	}
-	return providerutil.SHA256Hex([]byte(identity))
-}
-
-// Provider emits sections from the root page and skips other resources.
+// Provider emits one section for the root page, regardless of resource count.
 type Provider struct {
 	descriptor document.RenditionDescriptor
 	profile    Profile
@@ -48,9 +35,10 @@ func New(profile Profile) (*Provider, error) {
 	if profile.MaxDocumentBytes < 1 || profile.MaxDocumentBytes > mhtmlparse.MaxDocumentBytes {
 		return nil, fmt.Errorf("mhtml: max document bytes must be between 1 and %d", mhtmlparse.MaxDocumentBytes)
 	}
+	identity := policyVersion + "\x00" + strconv.FormatInt(profile.MaxDocumentBytes, 10)
 	descriptor, err := document.NewRenditionDescriptor(document.RenditionDescriptor{
 		ID: document.MHTMLProviderID, ContractVersion: document.RenditionProviderContractVersion,
-		PolicyFingerprint: profile.policyFingerprint(), TrustBoundary: document.RenditionTrustLocalProcess,
+		PolicyFingerprint: providerutil.SHA256Hex([]byte(identity)), TrustBoundary: document.RenditionTrustLocalProcess,
 		SupportedFormats:  []document.RenditionFormatCapability{{MediaFamily: "text", MediaType: mhtmlparse.MediaType, InputKind: document.RenditionInputOriginalFile}},
 		ReturnsStructured: true, ArtifactRoles: []document.EvidenceArtifactRole{document.EvidenceArtifactStructured},
 	})
@@ -98,12 +86,14 @@ func (p *Provider) Render(ctx context.Context, upload document.AuthorizedUpload,
 	}
 	evidence := document.SourceEvidenceV1{
 		ContractVersion: document.SourceEvidenceContractV1, Family: "text", UnitKind: document.EvidenceUnitSection, Completeness: document.EvidenceComplete,
-		Units: p.pageSections(text),
+		Units: []document.SourceEvidenceUnitV1{{Text: text, Locator: document.SourceEvidenceLocatorV1{
+			Kind: document.EvidenceLocatorSection, IndexOrigin: document.EvidenceIndexOriginNone,
+		}}},
 	}
 	receipt, err := providerutil.NewReceipt(provider, providerutil.Receipt{
 		Descriptor: p.descriptor, Authorization: authorization, SourceSHA256: metadata.SHA256,
 		OperationID: "mhtml-" + authorization.RenditionRequestFingerprint, StartedAt: started, CompletedAt: recordtime.Now().UTC(),
-		Usage: document.RenditionUsage{Requests: 1, InputBytes: metadata.ByteLength, OutputBytes: int64(len(text)), Units: int64(len(evidence.Units))},
+		Usage: document.RenditionUsage{Requests: 1, InputBytes: metadata.ByteLength, OutputBytes: int64(len(text)), Units: 1},
 	})
 	if err != nil {
 		return document.RenditionResult{}, err
@@ -113,32 +103,6 @@ func (p *Provider) Render(ctx context.Context, upload document.AuthorizedUpload,
 		return document.RenditionResult{}, rejected("MHTML result exceeds its authorization")
 	}
 	return result, nil
-}
-
-// pageSections cuts long text between lines, or else words, because a rendition
-// keeps only the start of an oversized section.
-func (p *Provider) pageSections(text string) []document.SourceEvidenceUnitV1 {
-	var units []document.SourceEvidenceUnitV1
-	for text != "" {
-		end := len(text)
-		if p.profile.SplitSections && end > maxSectionBytes {
-			head := text[:maxSectionBytes]
-			if end = strings.LastIndexByte(head, '\n'); end <= 0 {
-				end = strings.LastIndexByte(head, ' ')
-			}
-			if end <= 0 {
-				end = maxSectionBytes
-				for !utf8.RuneStart(text[end]) {
-					end--
-				}
-			}
-		}
-		units = append(units, document.SourceEvidenceUnitV1{Order: len(units), Text: text[:end], Locator: document.SourceEvidenceLocatorV1{
-			Kind: document.EvidenceLocatorSection, IndexOrigin: document.EvidenceIndexOriginNone,
-		}})
-		text = strings.TrimLeft(text[end:], "\n")
-	}
-	return units
 }
 
 func rejected(message string) error {

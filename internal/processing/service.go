@@ -35,6 +35,7 @@ import (
 	"go.kenn.io/docbank/document/docling"
 	"go.kenn.io/docbank/document/embedding"
 	"go.kenn.io/docbank/document/media"
+	"go.kenn.io/docbank/document/mhtml"
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/document/pdftext"
 	"go.kenn.io/docbank/document/upload"
@@ -3395,15 +3396,13 @@ func planFingerprint(plan Plan) (string, error) {
 	return hex.EncodeToString(digest[:]), nil
 }
 
-// sameProvider reports whether two profiles supplied the identical provider
-// value. Runtimes are keyed by descriptor fingerprint, which excludes
-// endpoints and credentials, so a second distinct provider with the same
-// descriptor would silently execute through the first one.
+// Callers already matched descriptor fingerprints. That fully identifies
+// the in-process MHTML reader; other providers may vary by endpoint or credential.
 func sameProvider(existing, candidate any) bool {
-	if !reflect.ValueOf(existing).Comparable() || !reflect.ValueOf(candidate).Comparable() {
-		return false
-	}
-	return existing == candidate
+	_, existingPage := existing.(*mhtml.Provider)
+	_, candidatePage := candidate.(*mhtml.Provider)
+	return existingPage && candidatePage ||
+		reflect.ValueOf(existing).Comparable() && reflect.ValueOf(candidate).Comparable() && existing == candidate
 }
 
 func renditionRuntimeDisclosure(supplied RuntimeDisclosure, binding document.RenditionBindingV1,

@@ -76,7 +76,7 @@ var baseQualifications = []FormatQualification{
 	{CatalogID: "latex", Capability: FormatCapabilityDetect, Evidence: documentDetectionEvidence, ImplementationID: documentDetectionID, InputKind: FormatInputOriginalFile},
 	{CatalogID: "m4a", Capability: FormatCapabilityMetadata, Evidence: "TestExtractSourceMetadataReadsMP4CreationTime", ImplementationID: sourceMetadataExtractorID, InputKind: FormatInputOriginalFile},
 	{CatalogID: "mhtml", Capability: FormatCapabilityText, Evidence: "TestMHTMLRootPage", DescriptorFingerprint: "af38f519a8ca408a756793a17c6832e970554ce89fa1d2fbd8f3ddf8c2bc7525", InputKind: FormatInputOriginalFile},
-	{CatalogID: "mhtml", Capability: FormatCapabilityText, Evidence: "TestWebPageTextBackfill", DescriptorFingerprint: "1b7484c6ebce358a5fdf9acb33b7703cb351a424260168f681e6748fdc2eccc1", InputKind: FormatInputOriginalFile},
+	{CatalogID: "mhtml", Capability: FormatCapabilityText, Evidence: "TestWebPageTextBackfill", DescriptorFingerprint: "31cb0cb6d4db0e4c5a00b2fc43b9ba6bbe8f2f6bf898be6a8ee5761a79457804", InputKind: FormatInputOriginalFile},
 	{CatalogID: "mp3", Capability: FormatCapabilityMetadata, Evidence: "TestExtractID3TextEncodingsAndFrameBoundary", ImplementationID: sourceMetadataExtractorID, InputKind: FormatInputOriginalFile},
 	{CatalogID: "mp4", Capability: FormatCapabilityDetect, Evidence: "TestDetectBytesRecognizesSupportedContainers", ImplementationID: mediaDetectionID, InputKind: FormatInputOriginalFile},
 	{CatalogID: "mp4", Capability: FormatCapabilityMetadata, Evidence: "TestExtractSourceMetadataReadsMP4CreationTime", ImplementationID: sourceMetadataExtractorID, InputKind: FormatInputOriginalFile},

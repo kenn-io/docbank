@@ -84,14 +84,14 @@ func NewPDFTextProfile() (string, ProfileConfig, error) {
 }
 
 // NewWebPageTextProfile constructs the daemon's local saved web page profile.
-// Leave room for text that grows when a section is sanitized.
+// Keep the whole page in one unit so code blocks retain their fences.
 func NewWebPageTextProfile() (string, ProfileConfig, error) {
-	provider, err := mhtml.New(mhtml.Profile{MaxDocumentBytes: webPageMaxDocumentBytes, SplitSections: true})
+	provider, err := mhtml.New(mhtml.Profile{MaxDocumentBytes: webPageMaxDocumentBytes})
 	if err != nil {
 		return "", ProfileConfig{}, err
 	}
 	// Allow for JSON escaping in both evidence copies plus retained Markdown.
-	return WebPageTextProfileName, builtinTextProfile("web-page-text", mhtml.AdapterContract, provider, webPageMaxDocumentBytes, 256<<20, 64, 16<<20), nil
+	return WebPageTextProfileName, builtinTextProfile("web-page-text", document.WebPageTextAdapterContract, provider, webPageMaxDocumentBytes, 256<<20, 1, 16<<20), nil
 }
 
 func builtinTextProfile(name, adapter string, provider document.RenditionProvider, maxBytes, maxResponseBytes int64, maxUnits, maxUnitRunes int) ProfileConfig {

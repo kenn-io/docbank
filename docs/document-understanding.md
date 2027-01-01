@@ -169,7 +169,7 @@ To set a smaller archive limit, configure the [MHTML adapter](usage/configuratio
 for a separate profile or use `mhtml.New(mhtml.Profile{MaxDocumentBytes: 16 << 20})`
 from `document/mhtml` in Go.
 
-The built-in reader splits long text into sections of up to 1 MiB. It uses the HTML or XHTML part named by
+The reader uses the HTML or XHTML part named by
 `start`, or the first HTML or XHTML part when `start` is absent. It reads
 static body text, including text inside forms and saved shadow roots
 (`<template shadowmode="open">` or `<template shadowmode="closed">`).

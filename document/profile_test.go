@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/mhtml"
 	"go.kenn.io/docbank/document/vision"
 )
 
@@ -348,6 +349,25 @@ func TestCanonicalProfileEnforcesPortableBounds(t *testing.T) {
 	aboveMaximum.Rendition.RequestedArtifacts = append(aboveMaximum.Rendition.RequestedArtifacts, document.EvidenceArtifactImage)
 	_, _, err = document.CanonicalProfile(aboveMaximum)
 	require.ErrorContains(t, err, "too many requested artifacts")
+}
+
+func TestRenditionExecutionKeepsWholeSavedPage(t *testing.T) {
+	t.Parallel()
+	profile := syntheticProcessingProfileV1()
+	profile.EvidenceLexical.MaxDocumentChars, profile.EvidenceLexical.MaxUnitRunes = 16<<20, 16<<20
+	_, policy, err := document.RenditionExecutionPoliciesForProfileV1(profile)
+	require.NoError(t, err)
+	// A change would invalidate other readers' jobs sealed with this limit.
+	require.Equal(t, 4_000_000, policy.Identity().MaxSourceUnitBytes)
+	profile.Rendition.Descriptor.ID = document.MHTMLProviderID
+	profile.Rendition.AdapterContract = mhtml.AdapterContract
+	_, policy, err = document.RenditionExecutionPoliciesForProfileV1(profile)
+	require.NoError(t, err)
+	require.Equal(t, 4_000_000, policy.Identity().MaxSourceUnitBytes)
+	profile.Rendition.AdapterContract = document.WebPageTextAdapterContract
+	_, policy, err = document.RenditionExecutionPoliciesForProfileV1(profile)
+	require.NoError(t, err)
+	require.Equal(t, 16<<20, policy.Identity().MaxSourceUnitBytes)
 }
 
 func TestRenditionExecutionPoliciesTruncateUnitsAtProfileLimit(t *testing.T) {
