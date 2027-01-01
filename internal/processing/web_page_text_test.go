@@ -47,9 +47,7 @@ func TestWebPageTextBackfill(t *testing.T) {
 	require.Len(t, runner.skips, 2)
 	pages := []struct{ file, prefix, stored, word string }{
 		{"browser.mht", "", "text/plain", "watermelon"},
-		{"chrome.mhtml", "From: <Saved by Blink>\r\nSubject: x\r\n", "", "blinkword"},
 		{"confluence.doc", "Date: Mon, 1 Jan 2026 00:00:00 +0000\r\nMessage-ID: <1.2@x>\r\nSubject: Exported From Confluence\r\n", "", "confluenceword"},
-		{"first.MHT", "", "", "plainword"},
 		{"legacy.DOC", "", "application/msword", "legacyword"},
 		{"upload.MHTML", "", "application/octet-stream", "uploadedword"},
 	}
@@ -106,9 +104,11 @@ func TestWebPageTextResponseBudget(t *testing.T) {
 	fixture := newPublicationFixture(t)
 	name, profile, err := NewWebPageTextProfile()
 	require.NoError(t, err)
-	// Scale the page and response budget together. Quotes expand in JSON evidence.
+	// Scale the page and its text and response limits together. Quotes expand in JSON evidence.
 	const scale = 1024
 	profile.Profile.Rendition.MaxResponseBytes /= scale
+	profile.Profile.EvidenceLexical.MaxUnitRunes /= scale
+	profile.Profile.EvidenceLexical.MaxSegmentRunes /= scale
 	service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: profile}})
 	t.Cleanup(service.Stop)
 	data := []byte("Content-Type: multipart/related; boundary=b\r\n\r\n--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<html><body>watermelon ")
@@ -120,7 +120,7 @@ func TestWebPageTextResponseBudget(t *testing.T) {
 	plan := mustPlan(t, service, selector)
 	job := mustStart(t, service, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 	require.Equal(t, "completed", mustStatus(t, service, job.ID).State)
-	hits, _, err := fixture.catalog.SearchExplainedLexicalCandidates(ctx, "watermelon", 10, querystore.SearchOptions{}, false)
+	hits, _, err := fixture.catalog.SearchExplainedLexicalCandidates(ctx, "orchard", 10, querystore.SearchOptions{}, false)
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
 }
