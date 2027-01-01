@@ -375,8 +375,12 @@ If Docbank can't tell whether the provider accepted an earlier upload and has
 no saved provider task, set `retry_unknown_outcome` to `true` only when a person
 asks to upload again. The provider may process the file twice. This field
 doesn't grant consent, and `consent` alone never retries the upload.
-Without `retry_unknown_outcome`, or if a provider task was saved, the start
-fails with `rendition_operator_required`.
+Without `retry_unknown_outcome`, an ambiguous submission stays
+`rendition_operator_required`. An original file upload interrupted by withdrawal stays
+`rendition_failed` after consent is renewed unless the user confirms a retry
+or Docbank can resume a saved provider task. With renewed consent, Docbank can
+restart local PDF text extraction, repeat a canceled page scan, or generate
+a fresh photo description if it discarded the previous result.
 
 For locked PDFs, the built-in PDF text extractor, Docling, and Mistral start a job that ends `failed` with `failure_code=pdf_password_required` when no configured password opens the PDF. A start request may include `pdf_password` for that run; an incorrect password returns 422 `pdf_password_incorrect` before consent or a job is created. With a conversion worker profile, a job ends `failed` with `failure_code=provider_task_failed` when the worker accepted the file and then reported a retryable failure. The worker keeps the input, and starting the plan again resubmits it under the same request key; see [Recover a failed conversion](../usage/conversion-worker.md#recover-a-failed-conversion).
 If the daemon refuses the configured password file, planning or starting
@@ -625,13 +629,15 @@ explicit processing as described above.
 
 `POST /processing/consent/revocations` takes no body, returns `revoked_at`, and
 revokes this operator's processing grants across all profiles, including any
-watch grants. Any new grant
-must come from a reviewed plan, and revocation does not delete existing
-derivatives.
+watch grants. Withdrawal cancels active provider requests and stops further
+pages of a scan. It leaves existing derivatives in place. A restored withdrawal
+also blocks automatic grants. A new grant requires a reviewed plan.
 
 Semantic and hybrid searches require active `query_text` consent for the
 selected binding's provider disclosure. When `rerank` is true, every mode also
 requires a separate `query_text_and_excerpt` grant for the reranking provider.
+Filename-only hits stay local. Reranking can return `skipped` with results
+when none of the leading hits have eligible excerpts.
 Lexical and auto searches read retained local text without query embedding or
 query-text consent. Provider work checks consent before egress and before
 publication, and stored vectors alone do not authorize a query disclosure.
@@ -3128,10 +3134,10 @@ URL imports can include `X-Docbank-URL-Fetch`, a version-1 JSON descriptor with
 versions, unknown fields, and invalid descriptors fail before content
 preparation. The daemon consumes the supplied bytes and evidence without
 fetching the URL; content, missing directories, the ingest run, and its URL
-origin publish together after envelope verification. URL retries match the
-exact requested URL and equal current bytes within the destination, even after
-a rename, while distinct requested URLs keep separate documents even when their
-bytes match. A skip adds no ingest record or provenance. Readers expose
+origin publish together after envelope verification. The daemon rejects URL
+userinfo and removes queries and fragments from both URLs before saving.
+Retries match the saved requested URL and equal current bytes within the
+destination, even after a rename. A skip adds no ingest record or provenance. Readers expose
 supported evidence as `url_fetch` on provenance and collections while keeping
 the raw source description for metadata export and unsupported stored formats.
 

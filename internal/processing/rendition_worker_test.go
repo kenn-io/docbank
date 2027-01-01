@@ -203,17 +203,17 @@ func TestRenditionWorkerFencesConsentRevocationThroughProviderExecution(t *testi
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			// The fence's waiters block on channels, so synctest.Wait
-			// returns while a revocation waits for the provider call.
-			synctest.Test(t, func(t *testing.T) {
-				testRenditionWorkerFencesConsentRevocationThroughProviderExecution(t, resumable)
-			})
+			for _, inFlight := range []bool{false, true} {
+				synctest.Test(t, func(t *testing.T) {
+					testRenditionWorkerFencesConsentRevocationThroughProviderExecution(t, resumable, inFlight)
+				})
+			}
 		})
 	}
 }
 
 func testRenditionWorkerFencesConsentRevocationThroughProviderExecution(
-	t *testing.T, resumable bool,
+	t *testing.T, resumable, inFlight bool,
 ) {
 	t.Helper()
 	fixture := newPublicationFixture(t)
@@ -259,6 +259,10 @@ func testRenditionWorkerFencesConsentRevocationThroughProviderExecution(
 	case runErr := <-workerDone:
 		require.FailNow(t, "provider authority did not commit", "worker returned: %v", runErr)
 	}
+	if inFlight {
+		allow()
+		<-provider.renderStarted
+	}
 	revoked := make(chan error, 1)
 	go func() {
 		_, revokeErr := fixture.catalog.RevokeConsent(
@@ -269,29 +273,34 @@ func testRenditionWorkerFencesConsentRevocationThroughProviderExecution(
 		revoked <- revokeErr
 	}()
 	synctest.Wait()
-	requireStillWaiting(t, revoked, "consent revocation crossed an unstarted provider fence")
-
+	assert.Len(t, revoked, 1)
 	allow()
-	select {
-	case <-provider.renderStarted:
-	case runErr := <-workerDone:
-		require.FailNow(t, "provider invocation did not start", "worker returned: %v", runErr)
-	}
 	synctest.Wait()
-	requireStillWaiting(t, revoked, "consent revocation crossed an active provider fence")
+	assert.Len(t, workerDone, 1, "withdrawal should interrupt the provider")
 	close(provider.renderRelease)
 	require.NoError(t, <-revoked)
 	require.NoError(t, <-workerDone)
-}
-
-// requireStillWaiting fails if done has delivered. Call it after
-// synctest.Wait, when every goroutine in the bubble is blocked.
-func requireStillWaiting(t *testing.T, done <-chan error, crossed string) {
-	t.Helper()
-	select {
-	case err := <-done:
-		require.FailNow(t, crossed, "returned: %v", err)
-	default:
+	if inFlight {
+		require.Equal(t, 1, provider.calls)
+	} else {
+		require.Zero(t, provider.calls)
+	}
+	if inFlight && !resumable {
+		// A canceled upload may have reached the provider. Require a fresh
+		// grant and explicit confirmation before sending it again.
+		request.ExplicitStart, request.RetryUnknownOutcome = true, true
+		_, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
+		require.ErrorIs(t, err, processingstore.ErrProcessingConsentRevoked)
+		grantWorkerConsent(t, fixture.catalog, request)
+		request.RetryUnknownOutcome = false
+		_, _, err = fixture.catalog.EnqueueRenditionJob(t.Context(), request)
+		require.ErrorIs(t, err, processingstore.ErrRenditionJobTerminal)
+		request.RetryUnknownOutcome = true
+		job, _ := mustEnqueueRendition(t, fixture.catalog, request)
+		provider.renderStarted = nil
+		require.True(t, mustRunRendition(t, worker))
+		require.Equal(t, 2, provider.calls)
+		assertRenditionOutcome(t, fixture.catalog, job.ID, processingstore.RenditionJobCompleted, "")
 	}
 }
 
@@ -757,12 +766,8 @@ func TestRenditionWorkerFailsScanOutlastingItsAuthorization(t *testing.T) {
 		descriptor := provider.descriptor
 		descriptor.ID = document.PDFPagesProviderID
 		provider.descriptor = mustRenditionDescriptor(t, descriptor)
-		release := make(chan struct{})
-		provider.renderRelease = release
-		go func() {
-			time.Sleep(time.Hour)
-			close(release)
-		}()
+		// Keep the provider blocked until its authorization deadline cancels the call.
+		provider.renderRelease = make(chan struct{})
 		profile := workerProcessingProfile(t, provider.Descriptor(), func(p *document.ProcessingProfileV1) {
 			p.Rendition.AdapterContract = document.PDFPagesAdapterContract
 		})
@@ -771,7 +776,8 @@ func TestRenditionWorkerFailsScanOutlastingItsAuthorization(t *testing.T) {
 		job, _ := mustEnqueueRendition(t, fixture.catalog, request)
 		worker := fixture.worker(t, RenditionWorkerConfig{Runtime: workerRuntime{provider: provider}})
 		require.True(t, mustRunRendition(t, worker))
-		assert.Equal(t, processingstore.RenditionJobFailed, mustRenditionJob(t, fixture.catalog, job.ID).State)
+		require.Equal(t, 1, provider.calls)
+		assertRenditionOutcome(t, fixture.catalog, job.ID, processingstore.RenditionJobFailed, processingstore.RenditionFailureTerminal)
 	})
 }
 
@@ -932,6 +938,29 @@ func checkRenditionWorkerRetainsProviderCheckpointAcrossLocalStagingFailure(t *t
 	assert.True(t, mustRunRendition(t, worker))
 	assert.Equal(t, 1, baseProvider.calls)
 	assertRenditionOutcome(t, fixture.catalog, job.ID, processingstore.RenditionJobRetryWait, processingstore.RenditionFailureTransient)
+}
+
+func TestRenditionWorkerWithdrawalBeforeDurableResume(t *testing.T) {
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	provider := &resumableWorkerProvider{workerProvider: newWorkerProvider(t)}
+	request := fixture.consentedRequest(t, provider.Descriptor())
+	job, _ := mustEnqueueRendition(t, fixture.catalog, request)
+	now := time.Now().UTC()
+	provider.renderErr = workerProviderError(t, document.RenditionErrorAmbiguousSubmission)
+	worker := fixture.worker(t, RenditionWorkerConfig{Runtime: resumableWorkerRuntime{provider: provider}, Clock: func() time.Time { return now }})
+	require.True(t, mustRunRendition(t, worker))
+	assertRenditionOutcome(t, fixture.catalog, job.ID, processingstore.RenditionJobRetryWait, processingstore.RenditionFailureTransient)
+	provider.renderErr = nil
+	now = now.Add(20 * time.Minute)
+	worker.catalog = &transientRenditionCatalog{Store: fixture.catalog, afterBegin: func() {
+		_, err := fixture.catalog.RevokeConsent(t.Context(), processingstore.ProcessingConsentRevocationRequest{Principal: request.Authorization.Principal, Scope: request.Authorization.Scope})
+		require.NoError(t, err)
+	}}
+	require.True(t, mustRunRendition(t, worker))
+	assertRenditionOutcome(t, fixture.catalog, job.ID, processingstore.RenditionJobFailed, processingstore.RenditionFailureConsent)
+	require.Empty(t, provider.resumes)
+	require.Equal(t, 1, provider.sourceUploads)
 }
 
 func TestRenditionWorkerResumesAmbiguousProviderOutcomeWithDurableHandle(t *testing.T) {
@@ -1600,7 +1629,7 @@ func (provider *workerProvider) Descriptor() document.RenditionDescriptor {
 }
 
 func (provider *workerProvider) Render(
-	_ context.Context, _ document.AuthorizedUpload, authorization document.RenditionAuthorization,
+	ctx context.Context, _ document.AuthorizedUpload, authorization document.RenditionAuthorization,
 ) (document.RenditionResult, error) {
 	provider.calls++
 	provider.authorizations = append(provider.authorizations, authorization)
@@ -1608,7 +1637,11 @@ func (provider *workerProvider) Render(
 		close(provider.renderStarted)
 	}
 	if provider.renderRelease != nil {
-		<-provider.renderRelease
+		select {
+		case <-provider.renderRelease:
+		case <-ctx.Done():
+			return document.RenditionResult{}, ctx.Err()
+		}
 	}
 	if provider.renderErr != nil {
 		return document.RenditionResult{}, provider.renderErr

@@ -1452,6 +1452,28 @@ func TestProvenanceAppendRoundTrip(t *testing.T) {
 	assert.ErrorContains(t, err, "revision must be positive")
 }
 
+func TestProvenanceAppendKeepsCallerURLExact(t *testing.T) {
+	c, s := newClient(t, serverKey)
+	ctx := t.Context()
+	node, err := s.CreateFile(ctx, s.RootID(), "report.txt", fmt.Sprintf("%x", sha256.Sum256([]byte("report"))), 6, "text/plain")
+	require.NoError(t, err)
+	request := api.ProvenanceAppendRequest{
+		SourceKind: "url", OriginalPath: "https://example.org/report?part=2#row",
+		SourceDescription: `{"version":1, "requested_url":"https://example.org/report?part=2","final_url":"https://example.org/file","fetched_at":"2026-10-01T12:34:56Z"}`,
+	}
+	receipt, err := c.AppendProvenance(ctx, node.ID, node.Revision, request)
+	require.NoError(t, err)
+	page, err := c.Provenance(ctx, node.ID, 10, 0)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, node.Revision+1, page.Node.Revision)
+	assert.Equal(t, receipt.Fact, page.Items[0])
+	assert.Equal(t, request.SourceKind, page.Items[0].SourceKind)
+	assert.Equal(t, request.OriginalPath, page.Items[0].OriginalPath)
+	assert.Equal(t, request.SourceDescription, page.Items[0].SourceDescription)
+	assert.Nil(t, page.Items[0].URLFetch)
+}
+
 func TestProvenanceAppendMapsInvalidTimeError(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/problem+json")

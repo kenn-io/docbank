@@ -238,6 +238,7 @@ func TestValidateVendorFileColumns(t *testing.T) {
 		require.Len(t, files, 3)
 		assert.Equal(t, "native", files[0].Role)
 		assert.Equal(t, "supplied_text", files[1].Role)
+		diagnostics = rowDiagnostics(diagnostics)
 		require.Len(t, diagnostics, 1)
 		assert.Equal(t, "OTHER", diagnostics[0].Column)
 		assert.Equal(t, "warning", diagnostics[0].Severity)
@@ -252,7 +253,7 @@ func TestValidateVendorFileColumns(t *testing.T) {
 		)
 		files, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: volumes, Records: records})
 		require.NoError(t, err)
-		require.Empty(t, diagnostics)
+		require.Empty(t, rowDiagnostics(diagnostics))
 		require.Len(t, files, 2)
 		assert.Equal(t, `\VOL001\NATIVES\DOC-A.pdf`, files[0].Declared)
 		assert.Equal(t, "NATIVES/DOC-A.pdf", files[0].RelPath)
@@ -269,7 +270,7 @@ func TestValidateVendorFileColumns(t *testing.T) {
 		for format, images := range map[string][]ImageRef{"OPT": opt, "LFP": lfp} {
 			files, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: volumes, Records: records, Images: images})
 			require.NoError(t, err, format)
-			require.Empty(t, diagnostics, format)
+			require.Empty(t, rowDiagnostics(diagnostics), format)
 			require.Len(t, files, 3, format)
 			assert.Equal(t, "IMAGES/001/DOC-A-1.tif", files[2].RelPath, format)
 		}
@@ -285,7 +286,7 @@ func TestValidateRootedPathsWithColonInVolumeName(t *testing.T) {
 	images := []ImageRef{{ImageKey: "DOC-A", Volume: "Case:1", DocumentBreak: true, RelPath: "/Case:1/IMAGES/001/DOC-A-1.tif"}}
 	files, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: volumes, Records: records, Images: images})
 	require.NoError(t, err)
-	require.Empty(t, diagnostics)
+	require.Empty(t, rowDiagnostics(diagnostics))
 	require.Len(t, files, 2)
 }
 
@@ -299,7 +300,7 @@ func TestValidateRejectsRootedPathsWithInvalidPrefix(t *testing.T) {
 		images := []ImageRef{{ImageKey: "DOC-A", Volume: volume, DocumentBreak: true, RelPath: prefix + "IMAGES/001/DOC-A-1.tif"}}
 		_, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: volumes, Records: records, Images: images})
 		require.NoError(t, err)
-		assert.Equal(t, []string{"file_missing", "image_missing"}, diagnosticCodes(diagnostics), prefix)
+		assert.Equal(t, []string{"file_missing", "image_missing"}, diagnosticCodes(rowDiagnostics(diagnostics)), prefix)
 	}
 }
 
@@ -314,7 +315,7 @@ func TestValidateHashesFilesAndRejectsCancellation(t *testing.T) {
 	}
 	files, diagnostics, err := Validate(t.Context(), input)
 	require.NoError(t, err)
-	require.Empty(t, diagnostics)
+	require.Empty(t, rowDiagnostics(diagnostics))
 	require.Len(t, files, 1)
 	assert.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte("synthetic text A"))), files[0].SHA256)
 	assert.Equal(t, int64(len("synthetic text A")), files[0].Size)
@@ -339,7 +340,7 @@ func TestValidateRejectsUnsafeImageVolumePrefixes(t *testing.T) {
 			Images:   []ImageRef{{ImageKey: "DOC-A", Volume: volume, RelPath: volume + "/IMAGES/001/DOC-A-1.tif", DocumentBreak: true}},
 		})
 		require.NoError(t, err)
-		assert.Equal(t, []string{"image_missing"}, diagnosticCodes(diagnostics), volume)
+		assert.Equal(t, []string{"image_missing"}, diagnosticCodes(rowDiagnostics(diagnostics)), volume)
 	}
 }
 
@@ -367,6 +368,7 @@ func TestValidateBlocksReferencesRemovedBeforeCapture(t *testing.T) {
 	assert.Equal(t, "missing", files[1].Status)
 	assert.Equal(t, "missing", files[2].Status)
 	assert.Equal(t, files[1], input.Records[0].Files[1])
+	diagnostics = rowDiagnostics(diagnostics)
 	require.Len(t, diagnostics, 2)
 	assert.True(t, Blocking(diagnostics))
 	assert.Equal(t, []string{"file_missing", "image_missing"}, diagnosticCodes(diagnostics))
@@ -468,6 +470,7 @@ func TestValidateUnmappedFilePaths(t *testing.T) {
 				Records:  []Record{{DocID: "A", Fields: []Field{{Column: "OTHER", Raw: raw}}}},
 			})
 			require.NoError(t, err)
+			diagnostics = rowDiagnostics(diagnostics)
 			require.Len(t, diagnostics, 1)
 			assert.Equal(t, "unmapped_file", diagnostics[0].Code)
 		})
@@ -483,6 +486,7 @@ func TestValidateExplicitMappingWarning(t *testing.T) {
 	require.NoError(t, err)
 	_, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: []Volume{{Name: "VOL001", DeclaredRoot: "VOL001"}}, Records: records})
 	require.NoError(t, err)
+	diagnostics = rowDiagnostics(diagnostics)
 	require.NotEmpty(t, diagnostics)
 	assert.Contains(t, diagnostics[0].Detail, "--map")
 	assert.Contains(t, diagnostics[0].Detail, "NATIVELINK")

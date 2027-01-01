@@ -3,13 +3,15 @@ package retrieval
 import (
 	"context"
 	"errors"
-	"go.kenn.io/docbank/internal/querystore"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 const (
@@ -133,10 +135,9 @@ type RerankingProvider interface {
 	Rerank(ctx context.Context, request RerankingRequest) ([]RerankScore, error)
 }
 
-// ProviderEgressLease keeps authorization valid until the provider returns.
-// Revocation must acquire the corresponding exclusive fence. Close only releases
-// the lease and must not fail.
+// ProviderEgressLease supplies the stage context canceled on withdrawal.
 type ProviderEgressLease interface {
+	ProviderContext(ctx context.Context) context.Context
 	Close()
 }
 
@@ -225,6 +226,7 @@ func (searcher *Searcher) expand(ctx context.Context, query Query) ([]string, *P
 		return searcher.expandFailure(config, ProviderOutcomeAuthorizationDenied)
 	}
 	defer lease.Close()
+	stageCtx = lease.ProviderContext(stageCtx)
 	if err := stageCtx.Err(); err != nil {
 		if ctx.Err() != nil {
 			return nil, nil, DegradationNone, ctx.Err()
@@ -266,15 +268,15 @@ func (searcher *Searcher) rerank(ctx context.Context, query Query, report Report
 	if !config.Enabled {
 		return report, nil, DegradationNone, nil
 	}
-	if len(report.Results) == 0 {
-		return report, &ProviderReceipt{Stage: ProviderStageReranking,
-			Outcome: ProviderOutcomeSkipped, CandidateCount: 0}, DegradationNone, nil
-	}
 	maxExcerptBytes := config.Profile.MaxExcerptBytes
 	if maxExcerptBytes == 0 {
 		maxExcerptBytes = maxRerankingExcerptBytes
 	}
-	candidates := rerankingCandidates(report.Results, config.Profile.MaxCandidates, maxExcerptBytes)
+	candidates, positions := rerankingCandidates(report.Results, config.Profile.MaxCandidates, maxExcerptBytes)
+	if len(candidates) == 0 {
+		return report, &ProviderReceipt{Stage: ProviderStageReranking,
+			Outcome: ProviderOutcomeSkipped, CandidateCount: 0}, DegradationNone, nil
+	}
 	for _, candidate := range candidates {
 		if strings.TrimSpace(candidate.Excerpt) == "" {
 			return searcher.rerankFailure(config, report, ProviderOutcomeMalformed, len(candidates))
@@ -307,6 +309,7 @@ func (searcher *Searcher) rerank(ctx context.Context, query Query, report Report
 		return searcher.rerankFailure(config, report, ProviderOutcomeAuthorizationDenied, len(candidates))
 	}
 	defer lease.Close()
+	stageCtx = lease.ProviderContext(stageCtx)
 	if err := stageCtx.Err(); err != nil {
 		if ctx.Err() != nil {
 			return Report{}, nil, DegradationNone, ctx.Err()
@@ -334,11 +337,17 @@ func (searcher *Searcher) rerank(ctx context.Context, query Query, report Report
 	for _, score := range scores {
 		byDocument[score.Document] = score.Score
 	}
-	for index, result := range report.Results[:len(candidates)] {
-		report.Results[index].Score, report.Results[index].RerankRelevance = byDocument[result.Document], new(byDocument[result.Document])
+	// Keep local-only matches in their original positions.
+	ranked := make([]Result, len(positions))
+	for i, index := range positions {
+		result := report.Results[index]
+		result.Score = byDocument[result.Document]
+		result.RerankRelevance = new(result.Score)
+		ranked[i] = result
 	}
-	slices.SortFunc(report.Results[:len(candidates)], compareResults)
-	for index := range report.Results {
+	slices.SortFunc(ranked, compareResults)
+	for i, index := range positions {
+		report.Results[index] = ranked[i]
 		report.Results[index].Rank = index + 1
 	}
 	report.Trace = append(report.Trace, TraceEvent{Code: TraceRerankedCandidates, Count: len(candidates)})
@@ -346,19 +355,19 @@ func (searcher *Searcher) rerank(ctx context.Context, query Query, report Report
 		Outcome: ProviderOutcomeApplied, ProfileID: config.Profile.ID, CandidateCount: len(candidates)}, DegradationNone, nil
 }
 
-func rerankingCandidates(results []Result, limit, maxExcerptBytes int) []RerankingCandidate {
+func rerankingCandidates(results []Result, limit, maxExcerptBytes int) ([]RerankingCandidate, []int) {
 	count := min(len(results), limit)
-	candidates := make([]RerankingCandidate, count)
+	candidates := make([]RerankingCandidate, 0, count)
+	positions := make([]int, 0, count)
 	for index, result := range results[:count] {
-		evidence := boundedRerankingEvidence(result.Evidence)
-		excerpt := result.Excerpt
-		if result.rerankExcerpt != "" {
-			excerpt = result.rerankExcerpt
+		if strings.TrimSpace(result.rerankExcerpt) == "" && slices.ContainsFunc(result.Evidence, func(e EvidenceReference) bool { return e.Kind == "node_name" }) {
+			continue
 		}
-		candidates[index] = RerankingCandidate{Document: result.Document,
-			Excerpt: boundedRerankingExcerpt(excerpt, maxExcerptBytes), Evidence: evidence}
+		positions = append(positions, index)
+		candidates = append(candidates, RerankingCandidate{Document: result.Document,
+			Excerpt: boundedRerankingExcerpt(result.rerankExcerpt, maxExcerptBytes), Evidence: boundedRerankingEvidence(result.Evidence)})
 	}
-	return candidates
+	return candidates, positions
 }
 
 func rerankingPayloadBounds(candidates []RerankingCandidate) (int, int, int) {
@@ -444,6 +453,9 @@ func (searcher *Searcher) rerankFailure(config RerankingConfig, report Report, o
 }
 
 func stageOutcome(ctx context.Context) ProviderOutcome {
+	if errors.Is(context.Cause(ctx), processingstore.ErrProcessingConsentRevoked) {
+		return ProviderOutcomeAuthorizationDenied
+	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return ProviderOutcomeTimedOut
 	}
