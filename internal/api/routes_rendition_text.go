@@ -15,6 +15,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
@@ -214,7 +215,7 @@ func renditionTextPages(build processingstore.RenditionBuildRecord) []int {
 
 // Prefer the decoded page over a default reader's raw source. A named reader
 // or a saved attachment or build keeps its own reading.
-func fallbackTextSelection(ctx context.Context, d Deps, request renditionTextRequest, mediaType string, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, error) {
+func fallbackTextSelection(ctx context.Context, d Deps, request renditionTextRequest, source corestore.ContentVersionView, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, error) {
 	if observed := request.Observed; observed != nil && (observed.AttachmentID != "" || observed.BuildID != "") {
 		return request, selection, nil
 	}
@@ -224,7 +225,7 @@ func fallbackTextSelection(ctx context.Context, d Deps, request renditionTextReq
 	}
 	if request.Profile == "" {
 		add(processing.WebPageTextProfileName)
-		if photostore.EmailMIME(mediaType) {
+		if media.IsMHTMLFilename(source.Node.Name) && photostore.EmailMIME(source.Version.MimeType) {
 			fingerprint, err := processing.EmailBodyProfileFingerprint()
 			if err != nil {
 				return request, selection, FromStoreError(err)
@@ -301,7 +302,7 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		} else if d.Processing != nil {
 			request, selection, scanned, err = pdfTextSelection(ctx, d, request, sourceView.Version, selection)
 			if err == nil {
-				request, selection, err = fallbackTextSelection(ctx, d, request, sourceView.Version.MimeType, selection)
+				request, selection, err = fallbackTextSelection(ctx, d, request, sourceView, selection)
 			}
 			if err != nil {
 				return renditionTextReceipt{}, err

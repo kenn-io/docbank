@@ -847,6 +847,13 @@ func TestRenditionTextHTTPWebPage(t *testing.T) {
 	mail := createStoredFile(t, s, s.RootID(), "export.doc", "Subject: Exported From Confluence\r\n"+page, "message/rfc822")
 	resp, body := do(t, ts, http.MethodPost, "/api/v1/versions/"+mail.CurrentVersionID+"/email", nil, struct{}{})
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	// Ordinary email search results still use the email viewer with decoded headers.
+	message := createStoredFile(t, s, s.RootID(), "message.eml", "Subject: Meeting\r\n\r\nMinutes", "message/rfc822")
+	resp, body = do(t, ts, http.MethodPost, "/api/v1/versions/"+message.CurrentVersionID+"/email", nil, struct{}{})
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	resp, body = do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, map[string]any{"node_id": message.ID, "revision": message.Revision, "version_id": message.CurrentVersionID, "blob_hash": message.BlobHash, "size": message.Size})
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	require.Contains(t, body, `"state":"unprocessed"`)
 	fingerprint, err := processing.EmailBodyProfileFingerprint()
 	require.NoError(t, err)
 	for _, tc := range []struct {
