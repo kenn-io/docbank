@@ -138,6 +138,10 @@ it("accepts built-in PDF and web page text for a saved result that recorded no r
     resolveRenditionText("session", page, 9, profile, selection, signal);
   await expect(read("", unrecorded)).resolves.toMatchObject({ profile: { name } });
   await expect(read("archive", unrecorded)).rejects.toThrow("profile does not match");
+  // A reader the search picked itself may be answered with the built-in text.
+  await expect(
+    resolveRenditionText("session", page, 9, "archive", undefined, signal, true),
+  ).resolves.toMatchObject({ profile: { name } });
   await expect(read("", { ...unrecorded, attachmentID: observation.attachmentID })).rejects.toThrow(
     "profile does not match",
   );

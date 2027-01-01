@@ -35,6 +35,7 @@
     active = true,
     processingRevision = 0,
     profileName = "",
+    automaticProfile = false,
     observed,
     textSkipsPDFs = false,
     meaningSkipsPDFs = false,
@@ -55,6 +56,7 @@
     active?: boolean;
     processingRevision?: number;
     profileName?: string;
+    automaticProfile?: boolean;
     observed?: RenditionObservation;
     textSkipsPDFs?: boolean;
     meaningSkipsPDFs?: boolean;
@@ -112,6 +114,18 @@
   let completedKey = "";
   let completedResolution = "";
 
+  function requestText(signal: AbortSignal) {
+    return resolveRenditionText(
+      session,
+      source,
+      authorizationRevision,
+      requestProfile,
+      observed,
+      signal,
+      automaticProfile,
+    );
+  }
+
   $effect(() => {
     const key = loadKey;
     void refreshKey;
@@ -120,8 +134,6 @@
       session,
       source,
       authorizationRevision,
-      requestProfile,
-      observed,
     }));
     if (!inputs.active) return;
     const controller = new AbortController();
@@ -134,14 +146,7 @@
       activeMatch = 0;
     }
     error = "";
-    void resolveRenditionText(
-      inputs.session,
-      inputs.source,
-      inputs.authorizationRevision,
-      inputs.requestProfile,
-      inputs.observed,
-      controller.signal,
-    )
+    void untrack(() => requestText(controller.signal))
       .then(async (next) => {
         if (!current) return;
         const fingerprint = JSON.stringify(next);

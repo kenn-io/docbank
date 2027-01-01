@@ -127,6 +127,22 @@ function string(value: unknown, field: string): string {
 
 const suppliedProfiles = new Set(["supplied-transcript", "supplied-captions"]);
 
+// A named request gets that reader, or the text that stands in for it.
+function acceptedName(
+  name: string,
+  requested: string,
+  suppliedBy: string | undefined,
+  webPageFallback: boolean,
+): boolean {
+  return (
+    !requested ||
+    name === requested ||
+    suppliedBy !== undefined ||
+    suppliedProfiles.has(name) ||
+    (webPageFallback && name === "docbank-web-page-text")
+  );
+}
+
 // A saved result that recorded no rendition may get supplied recording text or built-in text.
 function pinnedObservation(
   observed: RenditionObservation | undefined,
@@ -158,6 +174,7 @@ export async function resolveRenditionText(
   profileName: string,
   observed: RenditionObservation | undefined,
   signal: AbortSignal,
+  webPageFallback = false,
 ): Promise<RenditionTextResolution> {
   const raw = object(
     await generated.resolveRenditionText(
@@ -168,6 +185,7 @@ export async function resolveRenditionText(
         blob_hash: source.blobHash,
         size: source.size,
         ...(profileName ? { profile: profileName } : {}),
+        ...(profileName && webPageFallback ? { allow_web_page_fallback: true } : {}),
         ...(observed
           ? {
               observed: {
@@ -236,10 +254,7 @@ export async function resolveRenditionText(
   const pinned = pinnedObservation(observed, name, substituted, suppliedBy !== undefined);
   if (
     !configurations.has(configuration) ||
-    (profileName &&
-      name !== profileName &&
-      suppliedBy === undefined &&
-      !suppliedProfiles.has(name)) ||
+    !acceptedName(name, profileName, suppliedBy, webPageFallback) ||
     (fingerprint !== "" && !sha.test(fingerprint)) ||
     changedProfile(pinned, configuration, fingerprint)
   ) {

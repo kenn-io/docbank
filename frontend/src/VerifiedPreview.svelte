@@ -32,6 +32,7 @@
     authorizationRevision,
     processingRevision = 0,
     profileName = "",
+    automaticProfile = false,
     observed,
     textSkipsPDFs = false,
     meaningSkipsPDFs = false,
@@ -60,6 +61,7 @@
     authorizationRevision: number;
     processingRevision?: number;
     profileName?: string;
+    automaticProfile?: boolean;
     activeTab?: "preview" | "text" | "duplicates" | "attachments" | "email";
     observed?: RenditionObservation;
     textSkipsPDFs?: boolean;
@@ -374,6 +376,7 @@
                       source={displayedSource}
                       authorizationRevision={displayedRevision}
                       {profileName}
+                      {automaticProfile}
                       observed={displayedObservation}
                       {textSkipsPDFs}
                       {meaningSkipsPDFs}
@@ -435,6 +438,7 @@
                       source={displayedSource}
                       authorizationRevision={displayedRevision}
                       {profileName}
+                      {automaticProfile}
                       observed={displayedObservation}
                       {textSkipsPDFs}
                       {meaningSkipsPDFs}
