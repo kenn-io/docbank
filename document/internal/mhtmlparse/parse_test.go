@@ -53,6 +53,7 @@ func TestMHTMLRejectsInvalidParts(t *testing.T) {
 		"no HTML":             archive("", "Content-Type: text/plain\r\n\r\nplain"),
 		"missing close":       []byte(envelopeHeader + "\r\n\r\n--outer\r\n" + html),
 		"malformed header":    archive("", "not a header\r\n\r\npage"),
+		"unlabeled XHTML":     archive("", "Content-Type: application/xhtml+xml\r\n\r\n<html><body>caf\xe9</body></html>"),
 		"invalid root UTF-8":  archive("", "Content-Type: text/html; charset=utf-8\r\n\r\n\xff"),
 		"unknown charset":     archive("", "Content-Type: text/html; charset=bogus\r\n\r\npage"),
 		"truncated shift jis": archive("", "Content-Type: text/html; charset=shift_jis\r\n\r\n\x82"),

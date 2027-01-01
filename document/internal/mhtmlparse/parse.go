@@ -216,7 +216,7 @@ func decodeText(data []byte, label string, limit int64, xhtml bool) ([]byte, err
 		enc, name, _ := charset.DetermineEncoding(data, "")
 		label = name
 		// An explicit Windows-1252 label uses charset.Lookup's wrapper.
-		if enc == charmap.Windows1252 && utf8.Valid(data) {
+		if enc == charmap.Windows1252 && (xhtml || utf8.Valid(data)) {
 			label = "utf-8"
 		}
 	}
