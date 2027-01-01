@@ -44,12 +44,11 @@ func publishLocalText(t *testing.T, setup *LocalTextSetup) {
 	t.Helper()
 	space := setup.Service.profiles[setup.Selected].vectorSpaces["chunk"]
 	require.NoError(t, setup.Service.rebuildVectorSpaces(t.Context(), []string{space}))
-	time.Sleep(5 * time.Second)
-	synctest.Wait()
 }
 
 type interruptedLocalReader struct {
 	*workerProvider
+
 	interrupted bool
 }
 
@@ -80,6 +79,8 @@ func TestLocalTextBackfillResumesInterruptedPlainText(t *testing.T) {
 		require.Equal(t, 1, reader.calls)
 		require.Empty(t, mustTargets(t, setup, 50))
 		publishLocalText(t, setup)
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
 		require.False(t, setup.Service.Building())
 	})
 }
@@ -152,6 +153,8 @@ func TestLocalTextBackfillUnreadableOriginal(t *testing.T) {
 				}
 				defer startBuildingLocalText(t, setup)()
 				publishLocalText(t, setup)
+				time.Sleep(5 * time.Second)
+				synctest.Wait()
 				require.False(t, setup.Service.Building())
 				pending := mustTargets(t, setup, 50)
 				require.Len(t, pending, 1)
@@ -191,6 +194,8 @@ func TestLocalTextBackfillWaitsAfterLastIndexedFileIsTrashed(t *testing.T) {
 		time.Sleep(10 * time.Second)
 		synctest.Wait()
 		publishLocalText(t, setup)
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
 		require.False(t, setup.Service.Building())
 		require.Equal(t, 1, covered)
 	})
@@ -248,6 +253,8 @@ func TestLocalTextBackfillCoverageWithUnreadableFiles(t *testing.T) {
 				require.True(t, setup.Service.Building())
 				require.Zero(t, covered)
 				publishLocalText(t, setup)
+				time.Sleep(5 * time.Second)
+				synctest.Wait()
 				if tc.embeddingErr != nil {
 					// Let foreground retries finish so the backfill can scan both pages again.
 					time.Sleep(4 * time.Minute)
