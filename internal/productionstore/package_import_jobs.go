@@ -236,8 +236,8 @@ type unsavedImportFailure struct {
 // RememberPackageImportFailure keeps status useful when the vault cannot
 // commit even the update that claims or releases an attempt.
 func (s *Productions) RememberPackageImportFailure(job PackageImportJob, code string) {
-	if code != "" {
-		s.unsavedImportFailures.Store(job.ID, unsavedImportFailure{job.Epoch, code})
+	if job.ID != "" && code != "" {
+		s.unsavedImportFailures.LoadOrStore(job.ID, unsavedImportFailure{job.Epoch, code})
 	}
 }
 
@@ -357,11 +357,9 @@ func (s *Productions) ClaimPackageImportJob(ctx context.Context, worker string, 
 		if err != nil {
 			return err
 		}
-		changed, err := update.RowsAffected()
-		if err != nil {
+		if changed, err := update.RowsAffected(); err != nil {
 			return err
-		}
-		if changed != 1 {
+		} else if changed != 1 {
 			return querystore.ErrPackageConflict
 		}
 		result, err = loadPackageImportJobTx(ctx, tx, id)
@@ -370,6 +368,7 @@ func (s *Productions) ClaimPackageImportJob(ctx context.Context, worker string, 
 	if err != nil {
 		return selected, err
 	}
+	s.unsavedImportFailures.Delete(result.ID)
 	return result, nil
 }
 

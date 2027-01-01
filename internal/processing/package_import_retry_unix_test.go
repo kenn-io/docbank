@@ -52,6 +52,21 @@ func TestPackageImportWorkerRetryReason(t *testing.T) {
 			require.Equal(t, tc.state, job.State)
 			require.Equal(t, tc.code, job.FailureCode)
 
+			if tc.failRelease {
+				// Reject the next claim after the worker has selected the same job.
+				db := env.Catalog.WriteDB
+				_, err = db.ExecContext(t.Context(), `CREATE TRIGGER reject_claim BEFORE UPDATE OF state ON package_import_jobs
+					WHEN NEW.state = 'running' BEGIN SELECT RAISE(ABORT, 'claim write failed'); END`)
+				require.NoError(t, err)
+				_, err = worker.ProcessOnce(t.Context())
+				require.ErrorContains(t, err, "claim write failed")
+				job, err = env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
+				require.NoError(t, err)
+				require.Equal(t, tc.code, job.FailureCode)
+				_, err = db.ExecContext(t.Context(), "DROP TRIGGER reject_claim")
+				require.NoError(t, err)
+			}
+
 			_, err = worker.ProcessOnce(t.Context())
 			require.NoError(t, err)
 			job, err = env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
