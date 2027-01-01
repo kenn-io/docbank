@@ -1219,3 +1219,50 @@ func TestPackageImportSharesCreatedWriteAcrossDuplicates(t *testing.T) {
 		})
 	}
 }
+
+func TestPackageImportWorkerCannotWriteClaim(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"queued", "running"} {
+		t.Run(state, func(t *testing.T) {
+			env := newPackageImportTestEnv(t, 2, false)
+			ctx := t.Context()
+			cfg := env.config()
+			if state == "running" {
+				_, err := env.Catalog.ClaimPackageImportJob(ctx, cfg.Owner, cfg.LeaseDuration)
+				require.NoError(t, err)
+			}
+
+			// Force the claim UPDATE to allocate pages after selecting the job.
+			db := env.Catalog.WriteDB
+			_, err := db.ExecContext(ctx, "CREATE TABLE claim_space (data BLOB)")
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, `CREATE TRIGGER fill_claim BEFORE UPDATE OF state ON package_import_jobs
+				WHEN NEW.state = 'running' BEGIN INSERT INTO claim_space VALUES (zeroblob(1048576)); END`)
+			require.NoError(t, err)
+			var pages int
+			require.NoError(t, db.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pages))
+			_, err = db.ExecContext(ctx, fmt.Sprintf("PRAGMA max_page_count = %d", pages))
+			require.NoError(t, err)
+
+			worker, err := NewPackageImportWorker(cfg)
+			require.NoError(t, err)
+			_, err = worker.ProcessOnce(ctx)
+			require.ErrorContains(t, err, "database or disk is full")
+			job, err := env.Catalog.PackageImportJob(ctx, env.Owner, env.OperationID)
+			require.NoError(t, err)
+			require.Equal(t, state, job.State)
+			require.Equal(t, productionstore.PackageImportAttemptFailed, job.FailureCode)
+
+			_, err = db.ExecContext(ctx, "DROP TRIGGER fill_claim")
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, fmt.Sprintf("PRAGMA max_page_count = %d", pages+1024))
+			require.NoError(t, err)
+			_, err = worker.ProcessOnce(ctx)
+			require.NoError(t, err)
+			job, err = env.Catalog.PackageImportJob(ctx, env.Owner, env.OperationID)
+			require.NoError(t, err)
+			require.Equal(t, "complete", job.State)
+			require.Empty(t, job.FailureCode)
+		})
+	}
+}
