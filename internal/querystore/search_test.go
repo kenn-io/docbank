@@ -1167,6 +1167,64 @@ func TestExplainedLexicalRankTiesAtPageBoundary(t *testing.T) {
 	}
 }
 
+func TestFilteredLexicalStreamMatchesSQLOrder(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := storetest.New(t)
+	tag := storetest.MustTag(t, s, "project")
+	var versions []string
+	// Exclude the two strongest hits. Insert the next three in reverse
+	// name order at the same rank, with two competing excerpts per file.
+	for i := range 40 {
+		mime := "text/plain"
+		if i == 0 {
+			mime = "text/markdown"
+		}
+		node := storetest.MustFile(t, s, s.RootID(), fmt.Sprintf("report-%02d.txt", 40-i), fmt.Sprintf("%064x", i+1), 16, mime)
+		versions = append(versions, node.CurrentVersionID)
+		if i != 1 {
+			storetest.MustAssignTag(t, s, tag.ID, node.ID, node.Revision)
+		}
+		length := i
+		if i >= 2 && i <= 4 {
+			length = 2
+		}
+		body := strings.Repeat(" item", length)
+		storetest.SeedCachedPlainText(t, s, node.BlobHash, "mercury first"+body)
+		require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
+			BlobHash: node.BlobHash, Extractor: "synthetic", ExtractorVersion: 1,
+			Status: processingstore.ExtractionOK, Text: "mercury second" + body,
+		}))
+	}
+	opts := querystore.SearchOptions{TagID: tag.ID, MIMEType: "text/plain"}
+	// A fence containing every version forces SQL sorting without changing eligibility.
+	fenced := opts
+	fenced.ContentVersionIDs = versions
+	for _, published := range []bool{false, true} {
+		if published {
+			_, err := s.MigrateLegacyPlainText(ctx)
+			require.NoError(t, err)
+		}
+		for _, limit := range []int{1, 3, 5} {
+			want, more, err := s.SearchExplainedLexicalCandidates(ctx, "mercury", limit, fenced, false)
+			require.NoError(t, err)
+			require.Len(t, want, limit)
+			require.True(t, more)
+			page, truncated, err := s.SearchPageWithOptions(ctx, "mercury", limit, opts)
+			require.NoError(t, err)
+			require.Len(t, page, limit)
+			require.Equal(t, more, truncated)
+			hits, truncated, err := s.SearchExplainedLexicalCandidates(ctx, "mercury", limit, opts, false)
+			require.NoError(t, err)
+			require.Equal(t, more, truncated)
+			require.Equal(t, want, hits)
+			for i, hit := range page {
+				require.Equal(t, want[i].Node.ID, hit.Node.ID)
+			}
+		}
+	}
+}
+
 func TestExplainedLexicalLargeTieKeepsDistinctFiles(t *testing.T) {
 	t.Parallel()
 	s := storetest.New(t)
