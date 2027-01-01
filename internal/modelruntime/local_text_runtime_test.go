@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -21,6 +23,12 @@ func TestBuiltInModelError(t *testing.T) {
 	wrapped := fmt.Errorf("install: %w", err)
 	require.ErrorIs(t, modelruntime.BuiltInModelError(wrapped), processing.ErrBuiltInModelUnsupported)
 	require.Same(t, context.Canceled, modelruntime.BuiltInModelError(context.Canceled))
+
+	file := filepath.Join(t.TempDir(), err.Error())
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	_, pathErr := os.Stat(filepath.Join(file, "models"))
+	require.Error(t, pathErr)
+	require.Same(t, pathErr, modelruntime.BuiltInModelError(pathErr))
 }
 
 func TestLocalEmbeddingOriginWithRuntime(t *testing.T) {

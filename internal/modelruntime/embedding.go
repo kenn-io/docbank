@@ -486,7 +486,7 @@ func classifyVoyageEmbeddingError(err error) (processing.EmbeddingProviderFailur
 // Kit has no model server for Intel Macs. It returns any other err unchanged.
 func BuiltInModelError(err error) error {
 	// Kit returns a fresh error for each lookup, so errors.Is can't match it.
-	if _, missing := embedassets.PinnedBundle("darwin", "amd64"); err != nil && missing != nil && strings.Contains(err.Error(), missing.Error()) {
+	if _, missing := embedassets.PinnedBundle("darwin", "amd64"); err != nil && missing != nil && processing.ModelErrorCause(err).Error() == missing.Error() {
 		return processing.ErrBuiltInModelUnsupported
 	}
 	return err
