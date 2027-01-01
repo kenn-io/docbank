@@ -34,7 +34,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.82.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
       - uses: jdx/mise-action@v5.6.2
         with:
           install: false
@@ -111,7 +111,7 @@ jobs:
           node-version: 26.13.0
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.82.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Install Poppler and Chromium
         run: |
@@ -152,7 +152,7 @@ jobs:
           node-version: 26.13.0
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.82.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Install Poppler and Chromium
         run: |

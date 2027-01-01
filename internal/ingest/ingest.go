@@ -295,9 +295,14 @@ type PreparedUpload struct {
 	push          *store.PushContent
 	name          string
 	mimeType      string
+	originalMtime string
 	staged        *blob.Staged
 	result        UploadResult
 }
+
+// SetOriginalMtime records the source file's modified time when the upload
+// commits, as canonical UTC RFC3339Nano. Empty records none.
+func (p *PreparedUpload) SetOriginalMtime(mtime string) { p.originalMtime = mtime }
 
 // publish makes the verified bytes durable. Every commit calls it before it
 // records them.
@@ -419,9 +424,9 @@ func (p *PreparedUpload) CommitSource(ctx context.Context, kind, description, or
 		return result, err
 	}
 	if p.directoryPlan != nil {
-		result.Node, result.Added, err = p.ing.Store.IngestFilePlanned(ctx, ingestID, *p.directoryPlan, p.name, result.ComputedHash, result.ComputedSize, p.mimeType, origin, "", physical)
+		result.Node, result.Added, err = p.ing.Store.IngestFilePlanned(ctx, ingestID, *p.directoryPlan, p.name, result.ComputedHash, result.ComputedSize, p.mimeType, origin, p.originalMtime, physical)
 	} else {
-		result.Node, result.Added, err = p.ing.Store.IngestFile(ctx, ingestID, p.parentID, p.name, result.ComputedHash, result.ComputedSize, p.mimeType, origin, "", physical)
+		result.Node, result.Added, err = p.ing.Store.IngestFile(ctx, ingestID, p.parentID, p.name, result.ComputedHash, result.ComputedSize, p.mimeType, origin, p.originalMtime, physical)
 	}
 	if err != nil {
 		return result, err

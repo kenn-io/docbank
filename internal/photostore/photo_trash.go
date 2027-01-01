@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/vaultrecord"
@@ -50,9 +51,11 @@ func (s *Photos) TrashPhotoAsset(ctx context.Context, assetID string, revision i
 func (s *Photos) trashPhotoAssetTx(
 	ctx context.Context, tx *sql.Tx, asset PhotoAsset, nodes []corestore.Node, audited bool,
 ) (PhotoAsset, int, error) {
-	var err error
 	trashed := 0
-	now := corestore.NowRFC3339()
+	now, err := corestore.NextTrashTimestampTx(ctx, tx, corestore.NowRFC3339())
+	if err != nil {
+		return PhotoAsset{}, 0, err
+	}
 	for _, n := range nodes {
 		if n.TrashedAt != nil {
 			continue
@@ -60,7 +63,7 @@ func (s *Photos) trashPhotoAssetTx(
 		if audited {
 			_, _, err = s.TrashAuditedTx(ctx, tx, n, n.Revision, true)
 		} else {
-			err = s.TrashSubtreeTx(ctx, tx, n, now, true)
+			err = s.TrashNodeTx(ctx, tx, n, now, true)
 		}
 		if err != nil {
 			err = fmt.Errorf("photo %s, file %q: %w", asset.ID, n.Name, err)
@@ -170,7 +173,31 @@ func photoTrashGroupTx(ctx context.Context, tx *sql.Tx, root corestore.Node) (ph
 	return group, nil
 }
 
+// restoreRootTx restores one trash root and the imported text that was trashed
+// with the recordings in it.
 func restoreRootTx(ctx context.Context, s *Photos, tx *sql.Tx, node corestore.Node, active bool) (corestore.Node, error) {
+	if node.TrashedAt == nil {
+		return corestore.Node{}, fmt.Errorf("node %d: %w", node.ID, corestore.ErrNotTrashed)
+	}
+	texts, err := trashedRecordingTextTx(ctx, tx, *node.TrashedAt)
+	if err != nil {
+		return corestore.Node{}, err
+	}
+	restored, err := restoreSubtreeTx(ctx, s, tx, node, active)
+	if err != nil {
+		return corestore.Node{}, err
+	}
+	for _, text := range texts {
+		// In an audited vault, text whose folder is gone stays in the trash.
+		if _, err := restoreSubtreeTx(ctx, s, tx, text, active); err != nil &&
+			!errors.Is(err, corestore.ErrAuditMutationUnsupported) {
+			return corestore.Node{}, fmt.Errorf("restoring recording text %q: %w", text.Name, err)
+		}
+	}
+	return restored, nil
+}
+
+func restoreSubtreeTx(ctx context.Context, s *Photos, tx *sql.Tx, node corestore.Node, active bool) (corestore.Node, error) {
 	if active {
 		return s.restoreAuditedTx(ctx, tx, node, node.Revision)
 	}

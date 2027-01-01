@@ -140,6 +140,9 @@ func containsFileIdentity(rootInfo os.FileInfo, dir string, allowMissing bool) (
 	}
 }
 
+// ErrConfigFile distinguishes config failures from directory and database errors.
+var ErrConfigFile = errors.New("checking config.toml")
+
 // Ensure creates the directory layout if missing and enforces owner-private
 // storage: Unix uses 0700 directories and a 0600 database; Windows applies an
 // owner-restricted DACL. MkdirAll alone would trust a pre-existing public root.
@@ -157,7 +160,10 @@ func (l Layout) Ensure() error {
 	if err := enforceMode(l.DBPath(), 0o600); err != nil {
 		return err
 	}
-	return secureOptionalConfig(filepath.Join(l.Root, "config.toml"))
+	if err := secureOptionalConfig(filepath.Join(l.Root, "config.toml")); err != nil {
+		return fmt.Errorf("%w: %w", ErrConfigFile, err)
+	}
+	return nil
 }
 
 // EnsureDirectories creates the owner-private vault and working directories.

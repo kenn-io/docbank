@@ -148,6 +148,10 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 			}
 			if attempt < 2 {
 				delay := classified.RetryAfter()
+				// Leave longer backoffs to the job queue.
+				if delay > time.Second {
+					return "", err
+				}
 				if delay <= 0 {
 					delay = 100 * time.Millisecond
 				}
@@ -168,7 +172,10 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 	} else if decoder := firstObjectDecoder(raw); decoder == nil || json.UnmarshalDecode(decoder, &reply) != nil || reply.Text == nil {
 		return "", provider.Classified(document.RenditionErrorMalformedEvidence, "invalid PDF page response", errPageUnreadable)
 	}
-	text := document.EscapeRenditionText(document.StripUnsafeControlCharacters(strings.TrimSpace(*reply.Text)))
+	text := document.StripUnsafeControlCharacters(strings.TrimSpace(*reply.Text))
+	if text != "" {
+		text = document.LiteralMarkdown(text)
+	}
 	if len(text) > 16<<10 {
 		return "", provider.Classified(document.RenditionErrorMalformedEvidence, "PDF page response exceeds limit", errPageUnreadable)
 	}

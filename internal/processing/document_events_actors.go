@@ -17,9 +17,11 @@ type metadataActorClaim struct {
 
 func metadataActorsForField(field document.SourceMetadataFieldV1) ([]metadataActorClaim, error) {
 	actors := make([]metadataActorClaim, 0)
-	if field.Key == "creators" && field.Value.Kind == document.SourceMetadataStringList {
+	if isActorList(field) {
 		role := document.EventRole("author")
-		if field.Namespace == "calendar" {
+		if field.Key == "calendar.attendees" {
+			role = "attendee"
+		} else if field.Namespace == "calendar" {
 			role = "organizer"
 		}
 		for index, value := range field.Value.Strings {
@@ -27,12 +29,19 @@ func metadataActorsForField(field document.SourceMetadataFieldV1) ([]metadataAct
 				return nil, fmt.Errorf("metadata actor claim exceeds %d bytes: %w",
 					document.MaxDocumentEventActorClaimBytes, peoplestore.ErrDocumentEventEvidenceUnavailable)
 			}
-			key, err := document.ActorKeyV1("name_alias", value)
+			kind, keyed, name, address := "name_alias", value, value, ""
+			// Only the calendar reader writes addresses into these lists.
+			if field.Namespace == "calendar" {
+				if parsed, err := mail.ParseAddress(value); err == nil {
+					kind, keyed, name, address = "email", parsed.Address, parsed.Name, parsed.Address
+				}
+			}
+			key, err := document.ActorKeyV1(kind, keyed)
 			if err != nil {
 				continue
 			}
 			actors = append(actors, metadataActorClaim{fieldKey: field.Key, actor: document.DocumentEventActorV1{
-				ActorKey: key, Claim: value, DisplayName: value, Ordinal: index,
+				ActorKey: key, Address: address, Claim: value, DisplayName: name, Ordinal: index,
 				Role: role, Sensitive: field.Sensitive,
 			}})
 		}
@@ -58,6 +67,11 @@ func metadataActorsForField(field document.SourceMetadataFieldV1) ([]metadataAct
 		}})
 	}
 	return actors, nil
+}
+
+func isActorList(field document.SourceMetadataFieldV1) bool {
+	return (field.Key == "creators" || field.Key == "calendar.attendees") &&
+		field.Value.Kind == document.SourceMetadataStringList
 }
 
 // metadataAddresses reads an address header. Older mail programs and company

@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-24
+last_edited: 2026-12-31
 title: Document processing
 description: Preview, consent to, and run document processing. The original version is never changed.
 ---
@@ -1114,8 +1114,11 @@ you raise the limit and restart Docbank. Raising `max_transcript_chars` also
 A rejected API key or an unreadable PDF passwords file stops text search setup.
 For a rejected API key, correct the key, restart Docbank, and run setup again.
 
-Text search setup skips files it couldn't convert and lists each copy. If
-Docbank couldn't finish a conversion because the result never arrived or
+Text search setup skips files it couldn't convert and lists each copy.
+If a reader on this computer fails temporarily, setup lists the file without
+waiting for another attempt. Background indexing keeps trying it.
+
+If Docbank couldn't finish a conversion because the result never arrived or
 couldn't be saved, running setup again doesn't resend the file. Check the
 daemon log, then retry that file by selecting **Extract text** or
 **Transcribe** on it, pressing `b` in the TUI's processing view, or running
@@ -1331,7 +1334,10 @@ useful:
   Its plan reports `local_process`
   and the `in-process` destination before consent; see
   [local EPUB extraction](../document-understanding.md#extract-epub-locally) for
-  limits and counting rules. The `docbank-pdftext-rendition/v1` adapter reads
+  limits and counting rules. For saved web pages and Confluence `.doc` web
+  archives, select the [local MHTML adapter](configuration.md#local-mhtml-rendition).
+  It extracts the root page without contacting the original site.
+  The `docbank-pdftext-rendition/v1` adapter reads
   existing PDF text locally and records exact page omissions for pages with no
   text layer. An image-only PDF completes with those omissions and an empty text
   body. See
@@ -1446,8 +1452,14 @@ you can pass the listed `--attachment` to select it. Passing `--version` pins
 the current version, which must remain current and live. By default, the command
 returns at most 8,000 characters. Use `--max-chars` for 1 to 16,000 characters,
 and pass `--json` to get the text, full rendition identity, offsets, and EOF
-flag. The returned text is stored Markdown, including its metadata envelope and
-escaped punctuation; it is not rendered or unescaped.
+flag. The returned text is stored Markdown, including its metadata envelope; it
+is not rendered or unescaped. Plain text, such as a PDF page, a transcript, or a
+`.txt` file, sits in a code block and reads as written. Other text has a
+backslash before its punctuation.
+
+Text saved by an earlier version stays as it was, and Docbank does not convert
+those documents again. Bracketed words or line breaks that it lost stay missing
+there.
 
 Human output prints a continuation command that you can run to keep reading the
 same attachment:

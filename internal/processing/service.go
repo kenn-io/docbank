@@ -73,6 +73,7 @@ var (
 	ErrRemoteEmbeddingSelected   = errors.New("embedding server is selected; remove local-text.json and restart the daemon before setting up local text search")
 	ErrRenditionFailed           = processingstore.ErrRenditionJobTerminal
 	ErrRenditionOperatorRequired = processingstore.ErrRenditionJobOperatorRequired
+	errRenditionRetryPending     = errors.New("rendition job is waiting to retry")
 	ErrPDFPasswordIncorrect      = errors.New("incorrect PDF password")
 	ErrPDFPasswordsUnreadable    = errors.New("PDF passwords file can't be read; check media.pdf_passwords_file")
 	ErrPurgePlanChanged          = errors.New("derivative purge plan changed after preview")
@@ -184,6 +185,8 @@ type Service struct {
 	embeddings          *EmbeddingRuntimeRegistry
 	embeddingEndpoints  map[string]string
 	mediaEvidence       *retrieval.MediaEvidenceResolver
+	vectorBuildMu       sync.Mutex
+	vectorBuilds        map[string]*semaphore.Weighted
 	runsMu              sync.Mutex
 	runs                int
 	pdfPasswordsMu      sync.Mutex
@@ -317,7 +320,7 @@ type WatchEmbeddingConsentPlan struct {
 	Scope       string
 }
 
-type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait, retryUnknown bool }
+type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait, yieldOnRetry, retryUnknown bool }
 
 type pdfPasswordKey struct{}
 type officeExternalReferencesKey struct{}
@@ -1541,6 +1544,11 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 		if err != nil && !overdue {
 			return renditionRun{}, err
 		}
+		// Local readers can move on during backoff. Remote and hosted readers
+		// wait so an outage or rate limit doesn't send every pending file.
+		if options.yieldOnRetry && current.State == processingstore.RenditionJobRetryWait {
+			return renditionRun{}, runtimeUnavailable(errRenditionRetryPending)
+		}
 		if options.noTaskWait && (overdue || current.State == processingstore.RenditionJobRetryWait &&
 			current.FailureCode == processingstore.RenditionFailureAmbiguous) {
 			return renditionRun{}, runtimeUnavailable(errors.New("a file is still converting; run setup again later"))
@@ -2019,7 +2027,7 @@ func (service *Service) Search(ctx context.Context, request SearchRequest) (retr
 			return retrieval.Report{}, processingstore.ErrVectorIndexBackendUnavailable
 		}
 	}
-	closeEgress, err := service.beginSearchEgress(ctx, profile, prepared)
+	searchCtx, closeEgress, err := service.beginSearchEgress(ctx, profile, prepared)
 	if err != nil {
 		return retrieval.Report{}, err
 	}
@@ -2030,7 +2038,7 @@ func (service *Service) Search(ctx context.Context, request SearchRequest) (retr
 		searchScope.VectorSpaceID = profile.vectorSpaces[prepared.bindingID]
 	}
 	candidateLimit := min(profile.portable.Retrieval.LexicalLimit+profile.portable.Retrieval.VectorLimit, document.MaxRetrievalCandidateLimit)
-	report, err := prepared.searcher.Search(ctx, retrieval.Query{Text: request.Query, Mode: prepared.mode,
+	report, err := prepared.searcher.Search(searchCtx, retrieval.Query{Text: request.Query, Mode: prepared.mode,
 		LexicalLimit: profile.portable.Retrieval.LexicalLimit, VectorLimit: profile.portable.Retrieval.VectorLimit,
 		Limit: candidateLimit, Scope: searchScope, ContentFirst: request.ContentFirst,
 		ProcessingProfileFingerprint: profile.record.Fingerprint, BindingID: prepared.bindingID,
@@ -2070,32 +2078,29 @@ func (service *Service) ValidateSearch(ctx context.Context, request SearchReques
 
 // beginSearchEgress is shared by ordinary and selected-media retrieval. The
 // selected lane calls it only after it has eligible vector candidates.
-func (service *Service) beginSearchEgress(ctx context.Context, profile configuredProfile, prepared preparedSearch) (func(), error) {
+func (service *Service) beginSearchEgress(ctx context.Context, profile configuredProfile, prepared preparedSearch) (context.Context, func(), error) {
 	if prepared.authorization.ProviderID == "" || (prepared.mode != retrieval.ModeSemantic && prepared.mode != retrieval.ModeHybrid) {
-		return func() {}, nil
+		return ctx, func() {}, nil
 	}
 	available, err := service.catalog.VectorIndexAvailable(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !available {
-		return nil, processingstore.ErrVectorIndexBackendUnavailable
+		return nil, nil, processingstore.ErrVectorIndexBackendUnavailable
 	}
 	binding, err := selectDocumentSearchBinding(profile.portable, prepared.bindingID, prepared.mode)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	_, fence, err := service.catalog.BeginProviderEgress(ctx, processingstore.ProviderOperationAuthorizationRequest{
 		Principal: service.principal, Scope: service.scope, ProfileFingerprint: profile.record.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
 		InputClasses: []string{"query_text"}, RetainedArtifactClasses: []string{},
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if prepared.rerankingAuthorizer != nil {
-		prepared.rerankingAuthorizer.queryFenceHeld = true
-	}
-	return fence.Close, nil
+	return fence.ProviderContext(ctx), fence.Close, nil
 }
 
 type preparedSearch struct {
@@ -2106,7 +2111,6 @@ type preparedSearch struct {
 	limit               int
 	bindingID           string
 	authorization       document.EmbeddingAuthorization
-	rerankingAuthorizer *rerankingAuthorizer
 }
 
 func (service *Service) prepareSearch(
@@ -2199,9 +2203,8 @@ func (service *Service) prepareSearch(
 		}
 		mode = retrieval.ModeLexical
 	}
-	var rerankingAuth *rerankingAuthorizer
 	if request.Rerank {
-		rerankingAuth = &rerankingAuthorizer{catalog: service.catalog, principal: service.principal,
+		rerankingAuth := &rerankingAuthorizer{catalog: service.catalog, principal: service.principal,
 			scope: service.scope, profileFingerprint: profile.record.Fingerprint,
 			disclosureFingerprint: profile.rerankingDisclosure.Deployment}
 		searcherConfig.Reranking = retrieval.RerankingConfig{Enabled: true,
@@ -2214,8 +2217,7 @@ func (service *Service) prepareSearch(
 		return preparedSearch{}, err
 	}
 	return preparedSearch{hybridWhileBuilding: building && requestedMode == retrieval.ModeHybrid, searcher: searcher, mode: mode, requestedMode: requestedMode, limit: limit,
-		bindingID: request.BindingID, authorization: authorization,
-		rerankingAuthorizer: rerankingAuth}, nil
+		bindingID: request.BindingID, authorization: authorization}, nil
 }
 
 func (service *Service) runEmbeddings(ctx context.Context, version corestore.ContentVersion,
@@ -2442,24 +2444,58 @@ func (service *Service) rebuildVectorSpaces(ctx context.Context, vectorSpaces []
 		return err
 	}
 	for _, vectorSpace := range sortedUnique(vectorSpaces) {
-		for {
-			_, err := indexer.sync(ctx, vectorSpace)
-			if errors.Is(err, processingstore.ErrVectorIndexBuildInProgress) || errors.Is(err, processingstore.ErrVectorIndexBuildFenced) ||
-				errors.Is(err, processingstore.ErrVectorIndexSourceStale) {
-				// Another request can publish embeddings while this index builds.
-				if err := jobs.Wait(ctx, 100*time.Millisecond); err != nil {
-					return err
-				}
-				continue
-			}
-			// Without pgvector, semantic search is off for this vault.
-			if err != nil && !errors.Is(err, corestore.ErrNotFound) && !errors.Is(err, processingstore.ErrVectorIndexBackendUnavailable) {
-				return err
-			}
-			break
+		if err := service.rebuildVectorSpace(ctx, indexer, vectorSpace); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func (service *Service) rebuildVectorSpace(ctx context.Context, indexer *IndexWorker, vectorSpace string) error {
+	service.vectorBuildMu.Lock()
+	if service.vectorBuilds == nil {
+		service.vectorBuilds = make(map[string]*semaphore.Weighted)
+	}
+	slot := service.vectorBuilds[vectorSpace]
+	if slot == nil {
+		slot = semaphore.NewWeighted(1)
+		service.vectorBuilds[vectorSpace] = slot
+	}
+	service.vectorBuildMu.Unlock()
+
+	waited := !slot.TryAcquire(1)
+	if waited {
+		if err := slot.Acquire(ctx, 1); err != nil {
+			return fmt.Errorf("waiting for vector index build: %w", err)
+		}
+	}
+	defer slot.Release(1)
+
+	// A preceding build may already include this request's embeddings.
+	// Leave a changed or unreadable source to the normal sync path.
+	if waited {
+		if checksum, err := service.catalog.CaptureVectorIndexSourceChecksum(ctx, vectorSpace); err == nil {
+			if head, err := service.catalog.ActiveVectorIndexHead(ctx, vectorSpace); err == nil && head.SourceManifestChecksum == checksum {
+				return nil
+			}
+		}
+	}
+	for {
+		_, err := indexer.sync(ctx, vectorSpace)
+		if errors.Is(err, processingstore.ErrVectorIndexBuildInProgress) || errors.Is(err, processingstore.ErrVectorIndexBuildFenced) ||
+			errors.Is(err, processingstore.ErrVectorIndexSourceStale) {
+			// Another request can publish embeddings while this index builds.
+			if err := jobs.Wait(ctx, 100*time.Millisecond); err != nil {
+				return err
+			}
+			continue
+		}
+		// Without pgvector, semantic search is off for this vault.
+		if err != nil && !errors.Is(err, corestore.ErrNotFound) && !errors.Is(err, processingstore.ErrVectorIndexBackendUnavailable) {
+			return err
+		}
+		return nil
+	}
 }
 
 // readRenditionArtifact reads and verifies the declared bytes of a retained artifact.
@@ -2951,7 +2987,7 @@ func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *
 		}
 		return providerExecution{}, fmt.Errorf("%w: %s", ErrSourceIneligible, capability.Reason)
 	}
-	filename := syntheticFilename(node.Name, version.MimeType, profile.portable.Rendition.DiscloseFilename)
+	filename := capability.Policy.Filename
 	metadata := document.AuthorizedUploadMetadata{Filename: filename,
 		MediaFamily: capability.MediaFamily, MediaType: capability.MediaType,
 		ByteLength: version.Size, SHA256: version.BlobHash,
@@ -3055,6 +3091,10 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node coresto
 		return media.CapabilityRecord{Reason: media.CapabilityReasonEmptySource}, nil
 	case version.Size > admittedSourceBytes(policy, profile):
 		return media.CapabilityRecord{Reason: media.CapabilityReasonSourceBytes}, nil
+	case policy.DeclaredMediaType == "multipart/related" && node.Name != "" && !media.IsMHTMLFilename(node.Name):
+		// Check the original name at admission. The worker receives an empty
+		// name when disclosure is off and reinspects the sealed media type.
+		return media.CapabilityRecord{Reason: media.CapabilityReasonMalformed}, nil
 	}
 	reader, size, err := blobs.OpenStreamContext(ctx, version.BlobHash)
 	if err != nil {
@@ -3117,9 +3157,11 @@ inspected:
 		capability.MediaFamily == "audio" && capability.Measurements.DurationMS > time.Hour.Milliseconds() {
 		capability.Eligible, capability.Reason = false, "worker_audio_duration_exceeded"
 	}
-	if (capability.Eligible || capability.Reason == media.CapabilityReasonOfficeExternalReference || capability.Reason == media.CapabilityReasonSemanticUnits) && !profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
-		MediaFamily: capability.MediaFamily, MediaType: capability.MediaType, InputKind: policy.InputKind,
-	}) {
+	if (capability.Eligible || capability.Reason == media.CapabilityReasonOfficeExternalReference ||
+		capability.Reason == media.CapabilityReasonSemanticUnits || capability.Reason == media.CapabilityReasonNoReadableText) &&
+		!profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
+			MediaFamily: capability.MediaFamily, MediaType: capability.MediaType, InputKind: policy.InputKind,
+		}) {
 		capability.Eligible, capability.Reason = false, media.CapabilityReasonUnsupported
 	}
 	return capability, nil
@@ -3141,6 +3183,14 @@ func officeCharacterFailure(capability media.CapabilityRecord, profile configure
 func renditionInspectionPolicy(
 	node corestore.Node, version corestore.ContentVersion, profile configuredProfile,
 ) media.InspectionPolicy {
+	// Select the archive inspector before withholding the source name. It must
+	// prove the MIME tree from bytes, and seal the type and name the worker
+	// will use. Plaintext profiles keep inspecting the original stored type.
+	if media.IsMHTMLFilename(node.Name) && profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
+		MediaFamily: "text", MediaType: "multipart/related", InputKind: document.RenditionInputOriginalFile,
+	}) {
+		version.MimeType = "multipart/related"
+	}
 	filename := syntheticFilename(node.Name, version.MimeType, profile.portable.Rendition.DiscloseFilename)
 	return inspectionPolicy(filename, version, profile)
 }
@@ -3172,7 +3222,11 @@ func inspectionPolicy(filename string, version corestore.ContentVersion, profile
 		// Runtime inspects the upload's canonical type, which must yield the same policy fingerprint.
 		declaredMediaType = canonicalMediaType(baseType)
 	}
+	maxDepth := int64(1)
 	maxCharacters := int64(1_000_000_000)
+	if declaredMediaType == "multipart/related" {
+		maxDepth = media.MHTMLMaxDepth
+	}
 	if ext := filepath.Ext(filename); strings.EqualFold(ext, ".docx") || strings.EqualFold(ext, ".odt") {
 		maxCharacters = int64(profile.portable.EvidenceLexical.MaxDocumentChars)
 	}
@@ -3188,7 +3242,7 @@ func inspectionPolicy(filename string, version corestore.ContentVersion, profile
 		DisclosureFingerprint: profile.portable.Rendition.DisclosureFingerprint,
 		InputKind:             document.RenditionInputOriginalFile, MaxSourceBytes: maximum,
 		MaxExpandedBytes: maximum, MaxEntryBytes: maximum, MaxEntries: 100_000,
-		MaxNestingDepth: 1, MaxTextLines: 10_000_000, MaxCharacters: maxCharacters,
+		MaxNestingDepth: maxDepth, MaxTextLines: 10_000_000, MaxCharacters: maxCharacters,
 		MaxRecords: 10_000_000, MaxPages: maxUnits, MaxSlides: maxUnits,
 		MaxSheets: maxUnits, MaxCells: 100_000_000, MaxSpineItems: 1_000_000,
 		MaxResources: 1_000_000, MaxPixels: 1_000_000_000, MaxFrames: 1_000_000,

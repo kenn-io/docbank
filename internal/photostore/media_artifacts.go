@@ -41,6 +41,11 @@ func (s *Photos) ImportMediaInputArtifact(
 		if err != nil {
 			return "", err
 		}
+		// A trashed recording can still receive text, which belongs in the trash with it.
+		if err := s.trashRecordingTextTx(ctx, tx, `input.input_id=$1`,
+			corestore.StoredString(s.PostgresSchema != "", request.InputID)); err != nil {
+			return "", err
+		}
 		receipt := processingstore.MediaPublicationReceipt{VaultUID: s.Vault, SourceID: sourceID,
 			SourceVersionID: sourceVersionID, ContentVersionID: versionID,
 			OccurrenceID: request.OccurrenceID, OperationID: request.Operation.ID,
@@ -52,6 +57,17 @@ func (s *Photos) ImportMediaInputArtifact(
 		return processingstore.MediaPublicationReceipt{}, err
 	}
 	return canonical.Decode[processingstore.MediaPublicationReceipt]([]byte(receiptRaw))
+}
+
+// RecordMediaOccurrenceRevocation hides one occurrence and trashes the
+// transcripts and captions that no other live recording uses.
+func (s *Photos) RecordMediaOccurrenceRevocation(
+	ctx context.Context, op processingstore.MediaOperation, occurrenceID, expectedRevision string,
+) (processingstore.MediaPublicationReceipt, error) {
+	return s.RevokeMediaOccurrence(ctx, op, occurrenceID, expectedRevision, func(tx *sql.Tx) error {
+		return s.trashRecordingTextTx(ctx, tx, `input.occurrence_id=$1`,
+			corestore.StoredString(s.PostgresSchema != "", occurrenceID))
+	})
 }
 
 // RetainRemoteRecordingMedia binds one inspected original to a caller-visible

@@ -50,7 +50,9 @@ func (v *Vault) StartProcessing(ctx context.Context, request StartProcessingRequ
 	defer v.lifecycle.RUnlock()
 	job, err := v.processing.Start(ctx, internalprocessing.StartRequest{
 		Selector:        toProcessingSelector(request.PlanRequest.Selector),
-		PlanFingerprint: request.PlanFingerprint, Consent: request.Consent})
+		PlanFingerprint: request.PlanFingerprint, Consent: request.Consent,
+		RetryUnknownOutcome: request.RetryUnknownOutcome,
+	})
 	if err != nil {
 		return ProcessingJob{}, err
 	}
@@ -228,7 +230,7 @@ func fromProcessingPlan(plan internalprocessing.Plan) ProcessingPlan {
 		BackupConsequence:         plan.BackupConsequence,
 		RenditionIneligibleReason: plan.RenditionIneligibleReason,
 		FailureCharacters:         plan.FailureCharacters, FailureCharacterLimit: plan.FailureCharacterLimit,
-		Estimate: ProcessingEstimate{SourceBytes: plan.Estimate.SourceBytes,
+		Estimate: ProcessingEstimate{Scope: plan.Estimate.Scope, SourceBytes: plan.Estimate.SourceBytes,
 			ProviderCalls: plan.Estimate.ProviderCalls, VectorSpaces: plan.Estimate.VectorSpaces},
 		Flow: make([]ProcessingFlowHop, len(plan.Flow))}
 	for index, hop := range plan.Flow {

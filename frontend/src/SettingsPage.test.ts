@@ -31,7 +31,10 @@ const schedule = (fields: Record<string, unknown> = {}) => ({
 function serve(routes: Record<string, Handler>) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const key = `${init?.method ?? "GET"} ${String(input)}`;
-    const handler = routes[key];
+    // Watched folders also reads the job list; a test without watch jobs need not say so.
+    const handler =
+      routes[key] ??
+      (key === "GET /api/v1/jobs" ? () => Response.json({ items: [], lanes: [] }) : undefined);
     if (!handler) throw new Error(`unexpected ${key}`);
     return handler(
       init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {},
@@ -280,6 +283,10 @@ it("renders Protected folders and scrolls its category into view", async () => {
   expect(location.hash).toBe("#protected-folders");
 });
 
+function expectRestartStatus(message: string) {
+  expect(screen.getAllByRole("status").map((item) => item.textContent?.trim())).toContain(message);
+}
+
 it.each([
   [
     "accepted",
@@ -294,9 +301,7 @@ it.each([
       await vi.advanceTimersByTimeAsync(15_000);
       await tick();
       expect(screen.queryByText("Continuing in a new window")).toBeNull();
-      expect(screen.getByRole("status").textContent?.trim()).toBe(
-        "If a new window didn't open, run docbank web.",
-      );
+      expectRestartStatus("If a new window didn't open, run docbank web.");
       expect(screen.getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
     },
     () => Response.json({ open_window: true }, { status: 202 }),
@@ -331,9 +336,7 @@ it.each([
       expect(screen.getByText("Reload this page and sign in again.")).toBeTruthy();
       await vi.advanceTimersByTimeAsync(15_000);
       await tick();
-      expect(screen.getByRole("status").textContent?.trim()).toBe(
-        "If Docbank isn't back yet, wait a moment, then reload this page.",
-      );
+      expectRestartStatus("If Docbank isn't back yet, wait a moment, then reload this page.");
     },
     () => Response.json({ open_window: false }, { status: 202 }),
   ],
@@ -373,7 +376,7 @@ it.each([
   vi.useFakeTimers();
   await fireEvent.click(restart);
   await vi.advanceTimersByTimeAsync(0);
-  expect(screen.getByRole("status").textContent?.trim()).toBe("Docbank is restarting");
+  expectRestartStatus("Docbank is restarting");
   if (section === "search-by-meaning") {
     expect(screen.getByText("Restarting")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull();
@@ -562,65 +565,33 @@ it("shows a conflict when the backup folder changed", async () => {
   expect(screen.queryByText(/^Backed up /)).toBeNull();
 });
 
-it("keeps 14 scheduled backups when turning on a schedule with none set", async () => {
-  const fetch = serve({
-    "GET /api/v1/settings": () =>
-      Response.json({ backup_folder: "/srv/backups", date_search_timezone: "" }),
-    "GET /api/v1/backup/schedule": () => Response.json(schedule()),
-    "PUT /api/v1/backup/schedule": (body) =>
-      Response.json(
-        schedule({
-          effective_interval_seconds: body.interval_seconds,
-          effective_keep_last: body.keep_last,
-          revision: 4,
-        }),
-      ),
-  });
-  open();
-  const keep = (await screen.findByLabelText("Scheduled backups kept")) as HTMLInputElement;
-  expect(keep.value).toBe("");
-  expect(keep.placeholder).toBe("14");
-  expect(
-    screen.getByText(
-      "A schedule keeps 14 unless you set another number. Manual backups stay until you delete them.",
-    ),
-  ).toBeTruthy();
-  await choose("Schedule", "Every day");
-  await waitFor(() =>
-    expect((screen.getByLabelText("Scheduled backups kept") as HTMLInputElement).value).toBe("14"),
-  );
-  const put = fetch.mock.calls.find(([, init]) => init?.method === "PUT")!;
-  expect(JSON.parse(String(put[1]?.body))).toEqual({ interval_seconds: 86400, keep_last: 14 });
-  expect(new Headers(put[1]?.headers).get("If-Match")).toBe('"3"');
-});
-
-it("reloads the schedule after a change in another window", async () => {
-  let revision = 3;
-  serve({
-    "GET /api/v1/settings": () =>
-      Response.json({ backup_folder: "/srv/backups", date_search_timezone: "" }),
-    "GET /api/v1/backup/schedule": () =>
-      Response.json(
-        schedule({
-          effective_interval_seconds: revision === 3 ? 0 : 7200,
-          effective_keep_last: revision === 3 ? 0 : 14,
-          revision,
-        }),
-      ),
-    "PUT /api/v1/backup/schedule": () => {
-      revision = 5;
-      return Response.json({ code: "stale_revision", detail: "stale" }, { status: 412 });
-    },
-  });
-  open();
-  await choose("Schedule", "Every hour");
-  expect(await screen.findByText("Changed in another window.")).toBeTruthy();
-  await waitFor(() =>
-    expect(
-      within(screen.getByRole("group", { name: "Schedule" })).getByRole("combobox").textContent,
-    ).toContain("Every 2 hours"),
-  );
-});
+it.each([
+  [0, 0, "Off", "Not set"],
+  [7200, 5, "Every 2 hours", "5"],
+] as const)(
+  "shows the backup schedule (%s seconds) without offering edits",
+  async (seconds, count, interval, kept) => {
+    const fetch = serve({
+      "GET /api/v1/settings": () =>
+        Response.json({ backup_folder: "/srv/backups", date_search_timezone: "" }),
+      "GET /api/v1/backup/schedule": () =>
+        Response.json(
+          schedule({ effective_interval_seconds: seconds, effective_keep_last: count }),
+        ),
+    });
+    open();
+    const scheduleRow = within(await screen.findByRole("group", { name: "Schedule" }));
+    expect(scheduleRow.getByText(interval)).toBeTruthy();
+    expect(scheduleRow.queryByRole("combobox")).toBeNull();
+    const retention = within(screen.getByRole("group", { name: "Scheduled backups kept" }));
+    expect(retention.getByText(kept)).toBeTruthy();
+    expect(screen.queryByLabelText("Scheduled backups kept", { selector: "input" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Back up now" }).hasAttribute("disabled")).toBe(
+      false,
+    );
+    expect(fetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
+  },
+);
 
 function serveZone(current: string) {
   return serve({
@@ -1143,6 +1114,37 @@ it("shows saved watch tags as tags beside one Edit action", async () => {
   const remove = screen.getByRole("button", { name: "Remove Receipts" });
   await fireEvent.click(remove);
   expect(screen.queryByRole("button", { name: "Remove Receipts" })).toBeNull();
+});
+
+it("shows each watched folder's state and error", async () => {
+  const job = (name: string, fields: object) => ({
+    name: `watch:${name}`,
+    status: "running",
+    busy: false,
+    ...fields,
+  });
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({
+        items: [inbox, { ...inbox, name: "scans" }],
+        revision: "one",
+        restart_required: false,
+      }),
+    "GET /api/v1/jobs": () =>
+      Response.json({
+        items: [
+          job("inbox", {}),
+          job("scans", { status: "failed", error: "Source folder not found." }),
+        ],
+        lanes: [],
+      }),
+  });
+  open("watched-folders");
+  const state = async (name: string) =>
+    (await screen.findByText(name)).closest(".watch")?.textContent;
+  expect(await state("inbox")).toContain("Idle");
+  expect(await state("scans")).toContain("Failed");
+  expect(await state("scans")).toContain("Source folder not found.");
 });
 
 it("reloads watched folders changed in another window", async () => {

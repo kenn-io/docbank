@@ -387,8 +387,8 @@ func (s *Photos) persistPhotoAuthoredReceiptTx(ctx context.Context, tx *sql.Tx, 
 	return s.writePhotoReceiptTx(ctx, tx, photoReceipt{ReceiptID: result.ReceiptID, Operation: operation, BeforeRevision: 0, AfterRevision: 1, Before: result.Before, After: result.AfterState()})
 }
 
-// inheritPhotoAuthoredTx gives a RAW or image that joined a photo the source
-// file's decisions for the fields it has none of.
+// inheritPhotoAuthoredTx gives target the source's decisions for the fields it
+// has none of. A RAW or image yields them to its first XMP sidecar.
 func (s *Photos) inheritPhotoAuthoredTx(ctx context.Context, tx *sql.Tx, source, target PhotoFile) error {
 	missing := source.Confirmed &^ target.Confirmed
 	if missing == 0 {
@@ -406,6 +406,9 @@ func (s *Photos) inheritPhotoAuthoredTx(ctx context.Context, tx *sql.Tx, source,
 	if _, err := s.applyPhotoAuthoredValuesTx(ctx, tx, []PhotoAuthoredTarget{{FileID: target.ID, Revision: target.Revision, restore: &values}},
 		photoAuthoredApply{loaded: map[string]PhotoAuthoredLoaded{target.ID: {target, node}}}); err != nil {
 		return err
+	}
+	if !PhotoSidecarTargetRole(target.Role) {
+		return nil
 	}
 	return s.recordPhotoXMPInheritedTx(ctx, tx, target, missing)
 }

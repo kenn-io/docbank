@@ -35,7 +35,7 @@ it("ignores delivery errors", async () => {
     vi.stubGlobal("fetch", fetcher);
     reportAction("session", "document_opened");
     await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(unhandled).not.toHaveBeenCalled();
   } finally {
     process.off("unhandledRejection", unhandled);

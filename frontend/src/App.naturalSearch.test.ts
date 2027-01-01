@@ -9,6 +9,7 @@ import { VerifiedUploadChannel } from "./upload.js";
 import * as rendition from "./renditionText.js";
 import type { SnapshotRow } from "./snapshots.js";
 import type { Node } from "./generated/docbank.js";
+import { settle } from "./test-settle.js";
 
 vi.mock("./renditionText.js", () => ({
   resolveRenditionText: vi.fn(),
@@ -1038,7 +1039,7 @@ it("does not rerun the accepted query after a pending legacy search fails", asyn
   harness.resolveProfiles(Response.json([embeddingProfile]));
   harness.resolveLegacyFailure(new Response("legacy search failure", { status: 500 }));
   await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("HTTP 500"));
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await settle();
   expect(harness.legacyCalls()).toBe(2);
   expect(screen.getByRole("combobox", { name: "Search syntax: Plain words" })).toBeTruthy();
 });
@@ -1065,8 +1066,7 @@ it("does not rerun an old query while folder navigation is pending", async () =>
   await screen.findAllByText("/folder");
   await waitFor(() => expect(document.querySelector('tr[data-node-id="3"]')).not.toBeNull());
   await fireEvent.dblClick(document.querySelector('tr[data-node-id="3"]')!);
-  harness.resolveProfiles(Response.json([embeddingProfile]));
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await settle(() => harness.resolveProfiles(Response.json([embeddingProfile])));
   expect(harness.postBodies).toHaveLength(0);
   harness.resolveChildren(
     Response.json({
@@ -1455,6 +1455,7 @@ it.each([
             failure_character_limit: 100000,
           },
           { path: "/Reports/lost.pdf", code: "operator_required" },
+          { path: "/Reports/slow.pdf", code: "retry_wait" },
         ];
         return Promise.resolve(Response.json({ ...localPlan, skipped }));
       },
@@ -1480,6 +1481,11 @@ it.each([
         "/Reports/lost.pdf: Docbank couldn't finish converting this file. " +
           "To try again, select the file, then Extract text. The provider may process it twice. " +
           "If it still isn't converted, check the daemon log and add a re-exported copy.",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(hint).getByText(
+        "/Reports/slow.pdf: Docbank hasn't finished processing this file and will keep trying.",
       ),
     ).toBeTruthy();
     await waitFor(() =>

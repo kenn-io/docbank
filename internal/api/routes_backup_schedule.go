@@ -72,6 +72,9 @@ func registerBackupScheduleRoutes(api huma.API, d Deps, g *gate) {
 		IfMatch string `header:"If-Match"`
 		Body    SetBackupScheduleRequest
 	}) (*backupScheduleOutput, error) {
+		if err := requireLoopbackPeer(ctx, "Backup schedule changes require a loopback connection."); err != nil {
+			return nil, err
+		}
 		revision, err := parseIfMatch(in.IfMatch)
 		if err != nil {
 			return nil, err

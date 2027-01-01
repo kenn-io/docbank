@@ -178,6 +178,37 @@ func TestEmbeddingContractEnforcesResultFootprint(t *testing.T) {
 	require.Zero(t, calls)
 }
 
+type cancelOnMetadataUpload struct {
+	*trackingEmbeddingUpload
+
+	cancel context.CancelFunc
+}
+
+func (u *cancelOnMetadataUpload) Metadata() document.AuthorizedUploadMetadata {
+	u.cancel()
+	return u.metadata
+}
+
+func TestExecuteEmbeddingCanceledDuringValidation(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	descriptor := testEmbeddingDescriptor(t)
+	descriptor.InputKinds = []document.EmbeddingInputKind{document.EmbeddingInputOriginalFile}
+	descriptor.Fingerprint = ""
+	descriptor = mustEmbeddingDescriptor(t, descriptor)
+	upload := &cancelOnMetadataUpload{&trackingEmbeddingUpload{Reader: bytes.NewReader([]byte("source")), metadata: testEmbeddingUploadMetadata(6)}, cancel}
+	called := false
+	provider := embeddingProviderFunc{descriptor: descriptor, embed: func(context.Context, []document.EmbeddingInput, document.EmbeddingAuthorization) (document.EmbeddingResult, error) {
+		called = true
+		return document.EmbeddingResult{}, ctx.Err()
+	}}
+	_, err := document.ExecuteEmbedding(ctx, provider, []document.EmbeddingInput{{Key: "source", Role: document.EmbeddingRoleDocument, Kind: document.EmbeddingInputOriginalFile, Source: upload}}, testEmbeddingAuthorization(descriptor))
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 1, upload.closes)
+	require.False(t, called)
+}
+
 // This test fails if original-file bytes can escape the validated upload
 // length or if a successful provider result can survive a source-integrity
 // failure.

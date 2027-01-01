@@ -676,6 +676,9 @@ drawer shows the destination path once in its heading.
 3. Select files or a folder from this device, then choose **Upload** in the drawer.
 4. Check each file's result in the upload drawer.
 
+Each new document keeps the file's modified date, as `docbank document add`
+does. A file that is already in the folder keeps the date it was added with.
+
 For a local vault, the browser uploads files of 256 KiB or less first, up to
 four at a time. Each uses a separate connection that the daemon proves before
 the browser sends any bytes. Larger files follow one at a time on the main
@@ -753,8 +756,10 @@ and receipts.
    page map, and the referenced original documents, images, and supplied text.
 4. Pick the metadata profile, page-map profile, and source encoding, then
    choose **Upload and preview**.
-5. Resolve any blocking diagnostics, name the package and sending party, then
-   choose **Import package**.
+5. Resolve any blocking diagnostics and read the warnings. Then name the
+   package and sending party, and choose **Import package**. The
+   [package command reference](../cli-reference.md#docbank-package) lists what
+   the warnings mean.
 
 Docbank finds document IDs and files by the column names in the DAT or CSV.
 Uppercase and lowercase both work:
@@ -1287,9 +1292,10 @@ load-file import is running. Other changes take effect immediately.
   folder as `[backup] repo` in `config.toml`. The folder must be empty or hold
   a Docbank backup repository, and it must be outside the vault. A `~/...` path
   expands against the home directory of the user running Docbank. **Back up
-  now** captures a manual snapshot. **Schedule** sets how often scheduled
-  backups run, and **Scheduled backups kept** sets how many retention keeps.
-  Turning on a schedule with no retention count set keeps 14.
+  now** captures a manual snapshot. **Schedule** and **Scheduled backups kept**
+  show the current interval and retention count. To change either value,
+  run [the backup schedule commands](backup.md#schedule-backups) on the
+  computer running Docbank.
 - **Date search.** **Time zone** sets the zone for document date searches that
   name none, saved as `[web] timeline_timezone`. Saved searches keep their own
   zone.
@@ -1316,10 +1322,12 @@ load-file import is running. Other changes take effect immediately.
   and [OCR](document-processing.md#ocr).
 - **Watched folders.** Add, edit, or remove local import folders without editing
   `[[watch]]` in `config.toml` by hand, then choose **Restart Docbank** to apply
-  the change. **Cancel** keeps unsaved changes for the next time you open that
-folder's form; choose **Discard** to drop them. Removing a folder leaves its
-archived documents in place. A reused
-  watch name keeps adding versions to its archived documents, as
+  the change. Each running folder shows its state, such as **Idle** or
+  **Failed**, and what went wrong, as of when you opened the section. A folder
+  you just added shows none until you restart. **Cancel** keeps unsaved changes
+  for the next time you open that folder's form; choose **Discard** to drop them.
+  Removing a folder leaves its archived documents in place. A reused watch name
+  keeps adding versions to its archived documents, as
   [Watched inboxes](../configuration.md#watched-inboxes) explains. As with
   search by meaning, a host app that embeds Docbank brings its view back after
   the restart instead of opening a new window.
@@ -1329,8 +1337,8 @@ the photo map provider, or manage watched folders. Open it with `docbank web`:
 an HTTPS proxy address counts as another computer. This browser can create a backup
 repository at any path the Docbank process can write. Any signed-in browser
 can restart Docbank to apply pending changes to the map, watched folders, or
-Search by meaning. If another window changes the schedule,
-photo settings, or watched folders first, the section reloads and shows
+Search by meaning. If another window changes photo settings or watched
+folders first, the section reloads and shows
 **Changed in another window.**
 
 ## Inspect backup snapshots
@@ -1577,7 +1585,8 @@ credential for these operations:
 | Verify permanent audit history | Does not run general metadata/content verification or backup verification. |
 | Read background jobs and physical storage status | Can pause or resume supported lanes, set visual preview concurrency, and cancel individual storage operations. |
 | List backup snapshots and create a manual backup | Lists snapshots from the configured repository and starts manual snapshots through **Settings → Backups** (**Back up now**). |
-| Read and update Settings (`GET\|PUT /api/v1/settings`, `/settings/watches`, `/settings/restart`, `/backup/schedule`, `/photos/settings`) | Changes date-search time zone, backup schedule, and photo defaults from any signed-in session; changing the backup folder, changing the photo map provider, or changing watched folders requires a browser on Docbank's own computer using the local address. Any signed-in session can restart Docbank to apply pending changes. |
+| Read the backup schedule (`GET /api/v1/backup/schedule`) | Any signed-in session can see the interval and retention count. Browser sessions cannot change them. |
+| Read and update Settings (`GET\|PUT /api/v1/settings`, `/settings/watches`, `/settings/restart`, `/photos/settings`) | Any signed-in session can change the date-search time zone and photo defaults or restart Docbank to apply pending changes. Changing the backup folder, photo map provider, or watched folders requires a browser on Docbank's own computer using the local address. |
 | Submit empty-search receipts (`POST /api/v1/miss-log`) | Records submitted empty searches (capped at 64 KiB) when `[miss_log]` is enabled. Listing, labeling, deleting, and purging receipts stay master-key only. |
 | Browse, search, preview, verify, download, and upload in hosted vaults | Requires a local `docbank web` session on loopback; API-key browser sign-in sessions are refused with `hosted_browser_disabled`. |
 | List trash | Returns a bounded list of restorable roots. |

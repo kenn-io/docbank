@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-23
+last_edited: 2026-12-31
 title: Document understanding in Go
 description: Choose Go packages for document extraction, canonical evidence, renditions, and embeddings without opening a Docbank vault.
 ---
@@ -50,6 +50,7 @@ renditions; for the optional pinned local page runtime, see
 | Provider package | Where it runs | Contract and scope |
 |------------------|---------------|--------------------|
 | `document/pdftext` | In process | PDF text-layer pages and exact `no_text_layer` omissions |
+| `document/mhtml` | In process | Root page text from saved web archives and Confluence Word exports |
 | `document/epub` | In process | EPUB XHTML spine text and virtual usage |
 | [`document/plaintext`](https://github.com/kenn-io/docbank/tree/main/document/plaintext) | In process | UTF-8 text, including declared source, structured-text, CSV, and mail formats; one generic unit with degraded provenance |
 | [`document/suppliedtranscript`](https://github.com/kenn-io/docbank/tree/main/document/suppliedtranscript) | In process | Caller-held transcript text for bounded WAV, MP3, and M4A, plus supplied SubRip captions for WAV, MP3, M4A, and MP4 originals; captions produce timed segment units with supplied provenance |
@@ -120,8 +121,9 @@ holds no image, so a scanned page under a form is still reported as omitted.
 Docbank also joins words hyphenated with U+2010 at a line end, joins evenly
 letter-spaced capitals, and restores the order of Arabic lam ligatures.
 
-Present units keep one-based page locations, and any omission makes the
-evidence partial. A page with zero native text-layer characters produces a
+Each page keeps its characters and line breaks. In the Markdown it sits in a
+code block. Present units keep one-based page locations, and any omission makes
+the evidence partial. A page with zero native text-layer characters produces a
 `no_text_layer` unit omission, while a page whose native characters extract to
 empty text or only whitespace and control characters records a
 `no_readable_text` omission. An entirely image-only PDF publishes its page
@@ -151,6 +153,44 @@ execution deadline per page, and the existing process RSS watchdog. Waiting for
 the shared engine uses the job context and authorization expiry. The provider
 releases the engine after about a second, or after the page in progress if that
 takes longer, so a waiting redaction job can acquire it.
+
+## Extract saved web pages locally
+
+Use `mhtml.New(mhtml.Profile{MaxDocumentBytes: 16 << 20})` from
+`document/mhtml` to read a saved web page (`.mhtml` or `.mht`). Confluence
+**Export to Word** files also work when the `.doc` contains a
+`multipart/related` web archive. Binary Word documents and email use separate
+formats. The daemon uses the [MHTML adapter](usage/configuration.md#local-mhtml-rendition).
+
+Choose the MHTML profile to decode the page, including files previously
+stored as text, mail, or Word documents.
+Processing leaves the original file and stored media type unchanged.
+
+The provider returns one section from the HTML or XHTML part named by
+`start`, or the first HTML or XHTML part when `start` is absent. It reads
+static body text, including text inside forms and saved shadow roots
+(`<template shadowmode="open">` or `<template shadowmode="closed">`).
+It skips other templates, controls, scripts, styles, frames, and elements
+marked `hidden`. It never runs code or loads resources. CSS layout and
+visibility rules do not apply.
+
+The reader counts up from nonnegative list starts and item values. It ignores
+negative numbers and the `reversed` attribute.
+Inside table cells, it keeps the list text without the numbers.
+
+Set the archive size limit from 1 byte through 100 MiB. The decoded page can
+be up to 16 MiB or the archive limit, whichever is lower. The reader follows
+up to eight levels of MIME nesting and skips images and other resources.
+Text limits count the lines and characters in the extracted page. A missing
+or undecodable page, a page without readable text, a broken MIME structure,
+or an exceeded limit prevents extraction.
+
+The HTML reader counts tags, attributes, and text runs, up to 1,048,576 in
+total. Marking an inline formatting element such as `<a>`, `<b>` or `<font>` as
+`hidden` lowers this limit: one such element name leaves room for at most about
+149,000 tags and text runs, and each additional name lowers it further.
+HTML nesting is limited to 512 levels and XHTML nesting to 64.
+The XHTML reader allows up to 262,144 attributes per element.
 
 ## Extract EPUB locally
 
@@ -210,6 +250,11 @@ lexical segments from that evidence. Lexical segments are model-independent
 text spans for keyword search, while embedding chunks are built separately with
 the selected model's tokenizer. Call `MarshalNormalizedEvidenceV1` to produce
 the canonical retained evidence bytes and checksum.
+
+`BuildRenditionV1` reads a unit's evidence text as Markdown. For plain text, set
+`Text` to `document.LiteralMarkdown(text)`. Every character and line break is
+then kept, and the unit's text and lexical segments hold the plain text. Audio
+and video evidence is a transcript and is always read as plain text.
 
 For the owning contracts, see
 [evidence](https://github.com/kenn-io/docbank/blob/main/document/evidence.go),

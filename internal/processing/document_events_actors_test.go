@@ -7,23 +7,36 @@ import (
 	"go.kenn.io/docbank/document"
 )
 
-func TestCalendarOrganizerParametersKeepActor(t *testing.T) {
+// An organizer or attendee is keyed by address, as a mail sender is, so both
+// find the same person. An attendee never becomes an organizer.
+func TestCalendarPeople(t *testing.T) {
 	t.Parallel()
-	for _, sourceField := range []string{"ORGANIZER", "ORGANIZER;CN=Alice", "organizer;cn=Alice"} {
-		t.Run(sourceField, func(t *testing.T) {
-			payload := []byte("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n" + sourceField +
-				":mailto:alice@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR")
-			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), payload)
+	for _, tc := range []struct {
+		name, lines string
+		want        []string
+	}{
+		{"name and address", `ORGANIZER;CN="Okonkwo-Fell, Mara":MAILTO:mara@x.test`,
+			[]string{"organizer|email:mara@x.test|Okonkwo-Fell, Mara"}},
+		{"address only", "organizer;cn=mara@x.test:mailto:mara@x.test", []string{"organizer|email:mara@x.test|"}},
+		{"name only", "ORGANIZER;CN=Mara Okonkwo:urn:uuid:1", []string{"organizer|name_alias:mara okonkwo|Mara Okonkwo"}},
+		{"attendees", "ATTENDEE;ROLE=REQ-PARTICIPANT;CN=Ines:mailto:ines@x.test\r\n" +
+			"ATTENDEE;CN=Bo ^'B^' Lee;EMAIL=bo@x.test:/principals/bo\r\n" +
+			"BEGIN:VALARM\r\nATTENDEE:mailto:alarm@x.test\r\nEND:VALARM",
+			[]string{"attendee|email:ines@x.test|Ines", `attendee|email:bo@x.test|Bo "B" Lee`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The same lines in a second event add nobody.
+			event := "BEGIN:VEVENT\r\n" + tc.lines + "\r\nEND:VEVENT\r\n"
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t),
+				[]byte("BEGIN:VCALENDAR\r\n"+event+event+"END:VCALENDAR"))
 			require.NoError(t, err)
-			require.Len(t, metadata.Fields, 1)
-			require.Equal(t, sourceField, metadata.Fields[0].SourceField)
-
 			record, _, err := DeriveDocumentEvents(documentEventInput("text/calendar", metadata.Fields))
 			require.NoError(t, err)
-			actors := requireEventKind(t, record.Events, "vault_recorded").Actors
-			require.Len(t, actors, 1)
-			require.Equal(t, document.EventRole("organizer"), actors[0].Role)
-			require.Equal(t, "mailto:alice@example.test", actors[0].Claim)
+			var got []string
+			for _, actor := range requireEventKind(t, record.Events, "vault_recorded").Actors {
+				got = append(got, string(actor.Role)+"|"+actor.ActorKey+"|"+actor.DisplayName)
+			}
+			require.ElementsMatch(t, tc.want, got)
 		})
 	}
 }

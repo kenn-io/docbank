@@ -55,7 +55,7 @@ const (
 	mediaDetectionID          = "docbank-media-detection:jpeg+png+webp+gif+iso-bmff:v1"
 	originalRetentionID       = "docbank-original-retention:verified-blob+ingest-authority:v1"
 	// Independently pin the parser implementation, excluding its Go toolchain.
-	sourceMetadataExtractorID = "0785e62103d76eb64fd8ad388d66965d0813ddc89e776abd11893c2d2f1e3322"
+	sourceMetadataExtractorID = "42f82a87ef83a85bdf0ed2931b51386a81b6ffb23f4b9a3e67a382b79e834527"
 )
 
 var baseQualifications = []FormatQualification{
@@ -75,6 +75,7 @@ var baseQualifications = []FormatQualification{
 	{CatalogID: "jsonl", Capability: FormatCapabilityDetect, Evidence: documentDetectionEvidence, ImplementationID: documentDetectionID, InputKind: FormatInputOriginalFile},
 	{CatalogID: "latex", Capability: FormatCapabilityDetect, Evidence: documentDetectionEvidence, ImplementationID: documentDetectionID, InputKind: FormatInputOriginalFile},
 	{CatalogID: "m4a", Capability: FormatCapabilityMetadata, Evidence: "TestExtractSourceMetadataReadsMP4CreationTime", ImplementationID: sourceMetadataExtractorID, InputKind: FormatInputOriginalFile},
+	{CatalogID: "mhtml", Capability: FormatCapabilityText, Evidence: "TestMHTMLRootPage", DescriptorFingerprint: "af38f519a8ca408a756793a17c6832e970554ce89fa1d2fbd8f3ddf8c2bc7525", InputKind: FormatInputOriginalFile},
 	{CatalogID: "mp3", Capability: FormatCapabilityMetadata, Evidence: "TestExtractID3TextEncodingsAndFrameBoundary", ImplementationID: sourceMetadataExtractorID, InputKind: FormatInputOriginalFile},
 	{CatalogID: "mp4", Capability: FormatCapabilityDetect, Evidence: "TestDetectBytesRecognizesSupportedContainers", ImplementationID: mediaDetectionID, InputKind: FormatInputOriginalFile},
 	{CatalogID: "mp4", Capability: FormatCapabilityMetadata, Evidence: "TestExtractSourceMetadataReadsMP4CreationTime", ImplementationID: sourceMetadataExtractorID, InputKind: FormatInputOriginalFile},
@@ -96,7 +97,7 @@ var baseQualifications = []FormatQualification{
 
 var retainedCatalogIDs = []string{
 	"7z", "calendar", "csv", "doc", "docx", "dwf", "dwg", "dxf", "eml", "epub", "flac", "gif", "go",
-	"gzip", "html", "javascript", "jpeg", "json", "jsonl", "jsonl-alias", "latex", "m4a", "markdown", "mov",
+	"gzip", "html", "javascript", "jpeg", "json", "jsonl", "jsonl-alias", "latex", "m4a", "markdown", "mhtml", "mov",
 	"mp3", "mp4", "msg", "numbers", "odp", "ods", "odt", "ogg", "pdf", "png", "ppt", "pptx", "python", "rar",
 	"rst", "rtf", "svg", "tar", "tiff", "txt", "wav", "webm", "webp", "xhtml", "xls", "xlsx", "xml",
 	"yaml", "zip",

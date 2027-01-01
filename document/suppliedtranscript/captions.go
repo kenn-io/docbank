@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
+	"strings"
 	"time"
 
 	"go.kenn.io/docbank/document"
@@ -20,6 +22,9 @@ const (
 	captionProfileVersion = "docbank-supplied-captions-profile/v2"
 	captionProvider       = providerutil.Provider("supplied-captions")
 )
+
+// captionTags matches SubRip formatting. Other angle brackets are caption text.
+var captionTags = regexp.MustCompile(`(?i)</?[ibu]>|</font>|<font(\s[^<>]*)?>`)
 
 // Caption is one exact caller-held SubRip file selected before provider
 // admission. Provider and Language are caller claims.
@@ -165,6 +170,12 @@ func (provider *CaptionProvider) Render(
 	if err != nil {
 		return document.RenditionResult{}, captionProvider.Classified(
 			document.RenditionErrorMalformedEvidence, "supplied caption evidence is invalid", err)
+	}
+	// The retained artifact keeps the exact cue; its text drops the formatting tags.
+	for i := range evidence.Units {
+		if text := captionTags.ReplaceAllString(evidence.Units[i].Text, ""); strings.TrimSpace(text) != "" {
+			evidence.Units[i].Text = text
+		}
 	}
 	if len(retained.Payload) > authorization.MaxArtifactBytes {
 		return document.RenditionResult{}, captionProvider.Classified(

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"go.kenn.io/docbank/document"
@@ -104,8 +105,13 @@ func (plaintext *Provider) Render(
 	if err != nil {
 		return document.RenditionResult{}, err
 	}
+	// Only Markdown files are Markdown; every other text format is literal.
+	text := string(data)
+	if authorization.MediaType != "text/markdown" && strings.TrimSpace(text) != "" {
+		text = document.LiteralMarkdown(text)
+	}
 	return document.RenditionResult{
-		Evidence: providerutil.DegradedEvidence(authorization.MediaFamily, string(data),
+		Evidence: providerutil.DegradedEvidence(authorization.MediaFamily, text,
 			"plain-text provider emits one generic unit"),
 		Receipt: receipt,
 	}, nil

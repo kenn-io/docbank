@@ -550,6 +550,12 @@ tr:focus-visible {
   font-weight: var(--font-weight-medium);
 }
 
+/* A name joined by underscores must wrap too, or it widens the whole table. */
+.document-name > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .numeric {
   text-align: right;
   font-variant-numeric: tabular-nums;

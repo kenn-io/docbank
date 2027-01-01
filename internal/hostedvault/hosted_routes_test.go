@@ -1081,6 +1081,7 @@ func TestHostedWebUploadLifecycleAndIsolation(t *testing.T) {
 			"mime_type":       "text/plain",
 			"expected_hash":   hash,
 			"expected_size":   len(content),
+			"modified_time":   int64(1580637600000),
 		}))
 		require.NoError(t, wsjson.Read(t.Context(), conn, &msg))
 		require.Equal(t, "ready", msg.Type)
@@ -1092,6 +1093,11 @@ func TestHostedWebUploadLifecycleAndIsolation(t *testing.T) {
 		assert.Equal(t, wantStatus, msg.Receipt.Status)
 		assert.Equal(t, hash, msg.Receipt.ComputedHash)
 		assert.Equal(t, "plan.txt", msg.Receipt.Node.Name)
+		// The hosted vault keeps the file's own date.
+		page, err := f.hostedStore.NodeProvenance(t.Context(), msg.Receipt.Node.ID, 1, 0)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
+		assert.Equal(t, new("2020-02-02T10:00:00Z"), page.Items[0].OriginalMTime)
 	}
 
 	// 5. Nested folder upload via parent_path creates missing directories on hosted vault.
@@ -1109,6 +1115,7 @@ func TestHostedWebUploadLifecycleAndIsolation(t *testing.T) {
 		"mime_type":       "text/markdown",
 		"expected_hash":   nestedHash,
 		"expected_size":   len(nestedContent),
+		"modified_time":   int64(1580637600000),
 	}))
 	require.NoError(t, wsjson.Read(t.Context(), conn, &msg))
 	require.Equal(t, "ready", msg.Type)
@@ -1122,6 +1129,10 @@ func TestHostedWebUploadLifecycleAndIsolation(t *testing.T) {
 	resolved, err := f.hostedStore.NodeByPath(t.Context(), "/Projects/Q4/summary.md")
 	require.NoError(t, err)
 	assert.Equal(t, msg.Receipt.Node.ID, resolved.ID)
+	nested, err := f.hostedStore.NodeProvenance(t.Context(), resolved.ID, 1, 0)
+	require.NoError(t, err)
+	require.Len(t, nested.Items, 1)
+	assert.Equal(t, new("2020-02-02T10:00:00Z"), nested.Items[0].OriginalMTime)
 
 	// 6. Config revision mismatch fails closed with 409 provider_reconfigured before ready.
 	require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{

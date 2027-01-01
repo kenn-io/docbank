@@ -224,6 +224,10 @@ func validateEmailV1(value EmailV1) error {
 // Stored evidence from earlier revisions is checked against their rules.
 const emailRecoveryRevision = 7
 
+// emailSignedDataRevision is the first decoder revision that reports S/MIME
+// signed-data as signed and reads the message inside it.
+const emailSignedDataRevision = 8
+
 func validateEmailInventory(inventory *EmailInventoryV1, limits EmailLimitsV1, revision int) error {
 	if inventory.Parts == nil || inventory.Messages == nil || inventory.Diagnostics == nil {
 		return errors.New("email inventory lists must not be null")
@@ -302,7 +306,6 @@ func validateEmailInventory(inventory *EmailInventoryV1, limits EmailLimitsV1, r
 		}
 	}
 	messages := make(map[string]bool, len(inventory.Messages))
-	diagnosticsComplete := inventory.Termination == nil || inventory.Termination.Code != EmailDiagnosticLimit
 	expectedMessagePaths := make([]string, 0)
 	for _, part := range inventory.Parts {
 		if part.ParentPath == nil {
@@ -317,6 +320,17 @@ func validateEmailInventory(inventory *EmailInventoryV1, limits EmailLimitsV1, r
 	if len(inventory.Messages) != len(expectedMessagePaths) {
 		return errors.New("email messages do not match message roots")
 	}
+	for _, message := range inventory.Messages {
+		diagnostics += len(message.Diagnostics) + len(message.Date.Diagnostics)
+		for _, alternative := range message.Alternatives {
+			diagnostics += len(alternative.Diagnostics)
+		}
+	}
+	if diagnostics > limits.Diagnostics {
+		return errors.New("email diagnostics exceed their limit")
+	}
+	// The decoder keeps the first termination even if it later runs out of diagnostics.
+	diagnosticsComplete := inventory.Termination == nil || (inventory.Termination.Code != EmailDiagnosticLimit && diagnostics < limits.Diagnostics)
 	for index, message := range inventory.Messages {
 		if message.Path != expectedMessagePaths[index] {
 			return fmt.Errorf("email message %d is out of structural order", index)
@@ -329,18 +343,11 @@ func validateEmailInventory(inventory *EmailInventoryV1, limits EmailLimitsV1, r
 			return fmt.Errorf("email message %d: %w", index, err)
 		}
 		headerDisplayBytes += emailMessageDisplayBytes(message)
-		diagnostics += len(message.Diagnostics) + len(message.Date.Diagnostics)
-		for _, alternative := range message.Alternatives {
-			diagnostics += len(alternative.Diagnostics)
-		}
 	}
 	for _, part := range inventory.Parts {
 		if !messages[part.MessagePath] {
 			return fmt.Errorf("email part %q has unknown message owner", part.Path)
 		}
-	}
-	if diagnostics > limits.Diagnostics {
-		return errors.New("email diagnostics exceed their limit")
 	}
 	if headerDisplayBytes > limits.HeaderDisplayBytes {
 		return errors.New("email aggregate header display limit exceeded")
@@ -395,6 +402,10 @@ func validateEmailPart(part EmailPartV1, inventory *EmailInventoryV1, prior map[
 		case parentMedia == "message/rfc822":
 			if parent.DecodeState != EmailDecodeDecoded || part.SiblingOrder != 1 || part.MessagePath != part.Path {
 				return errors.New("enclosed message root is invalid")
+			}
+		case parent.IsSignedWrapper() && revision >= emailSignedDataRevision:
+			if parent.DecodeState != EmailDecodeDecoded || part.SiblingOrder != 1 || part.MessagePath != parent.MessagePath {
+				return errors.New("signed content root is invalid")
 			}
 		default:
 			return errors.New("email leaf part cannot have children")
@@ -510,6 +521,9 @@ func validateEmailPart(part EmailPartV1, inventory *EmailInventoryV1, prior map[
 		wantProtection = EmailProtectionSignedUnverified
 	case "multipart/encrypted", "application/pkcs7-mime", "application/x-pkcs7-mime":
 		wantProtection = EmailProtectionEncrypted
+	}
+	if revision >= emailSignedDataRevision && isPKCS7MediaType(declared) && part.Protection == EmailProtectionSignedUnverified {
+		wantProtection = EmailProtectionSignedUnverified
 	}
 	if part.Protection != wantProtection {
 		return errors.New("email protection does not match declared media")

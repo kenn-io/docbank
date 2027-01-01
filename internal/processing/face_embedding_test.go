@@ -766,6 +766,34 @@ func checkFaceSetupDisclosesScopeAndRequiresCurrentConsent(t *testing.T, open fa
 	require.Equal(t, 1, x.calls)
 }
 
+func TestCaptureVectorIndexSourceRechecksFaces(t *testing.T) {
+	t.Parallel()
+	checkCaptureVectorIndexSourceRechecksFaces(t, newFaceEmbeddingFixture)
+}
+
+func checkCaptureVectorIndexSourceRechecksFaces(t *testing.T, open faceEmbeddingFixtureFactory) {
+	t.Helper()
+	x := open(t, false)
+	x.enable(t)
+	require.Equal(t, 1, mustScanOnce(t, x.worker))
+	ctx, s := t.Context(), x.f.catalog
+	spaces, err := s.ListVectorIndexSpaces(ctx)
+	require.NoError(t, err)
+	require.Len(t, spaces, 1)
+	source, err := s.CaptureVectorIndexSource(ctx, spaces[0])
+	require.NoError(t, err)
+	require.Len(t, source.Members, 1)
+	checksum, err := s.CaptureVectorIndexSourceChecksum(ctx, spaces[0])
+	require.NoError(t, err)
+	require.Equal(t, source.ManifestChecksum, checksum)
+	_, _, err = s.CreatePhotoFace(ctx, x.f.node.CurrentVersionID, uuid.New().String(), document.FaceBox{X: .1, Y: .6, Width: .2, Height: .2}, "")
+	require.NoError(t, err)
+	_, err = s.CaptureVectorIndexSource(ctx, spaces[0])
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	_, err = s.CaptureVectorIndexSourceChecksum(ctx, spaces[0])
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+}
+
 func TestFaceMatchingInputsRejectTrashedPhoto(t *testing.T) {
 	t.Parallel()
 	checkFaceMatchingInputsRejectTrashedPhoto(t, newFaceEmbeddingFixture)

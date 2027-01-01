@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
@@ -39,6 +40,7 @@ type uploadRequest struct {
 	runID        string
 	parentPath   string
 	cursor       string
+	modifiedAt   string
 }
 
 func sendUpload(
@@ -66,6 +68,9 @@ func sendUpload(
 	if in.parentPath != "" {
 		query.Del("parent_id")
 		query.Set("parent_path", in.parentPath)
+	}
+	if in.modifiedAt != "" {
+		query.Set("modified_at", in.modifiedAt)
 	}
 	route := "/api/v1/uploads"
 	if in.pushName != "" {
@@ -147,6 +152,33 @@ func TestUploadCreatesReceiptAndIdempotentRetry(t *testing.T) {
 	var suffixed api.UploadReceipt
 	require.NoError(t, json.Unmarshal([]byte(body), &suffixed))
 	assert.Equal(t, "report (2).txt", suffixed.Node.Name)
+}
+
+func TestUploadRecordsModifiedAt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, modifiedAt string
+		want             *string
+	}{
+		{"offset is stored as UTC", "2020-02-02T12:00:00+02:00", new("2020-02-02T10:00:00Z")},
+		{"unreadable value does not refuse the upload", "yesterday", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ts, s := newTestServer(t, nil)
+			content := []byte("scan")
+			resp, body := sendUpload(t, ts.URL, ts.Client(), s.RootID(), uploadRequest{
+				name: "scan.txt", content: content, modifiedAt: tc.modifiedAt,
+				expectedHash: uploadIdentity(content), expectedSize: int64(len(content)),
+			})
+			require.Equal(t, http.StatusCreated, resp.StatusCode, body)
+			var receipt api.UploadReceipt
+			require.NoError(t, json.Unmarshal([]byte(body), &receipt))
+			page := getJSON[api.ProvenancePage](t, ts, fmt.Sprintf("/api/v1/nodes/%d/provenance?limit=1&offset=0", receipt.Node.ID))
+			require.Len(t, page.Items, 1)
+			assert.Equal(t, tc.want, page.Items[0].OriginalMTime)
+		})
+	}
 }
 
 func TestUploadAcceptsEmptyFile(t *testing.T) {
@@ -466,8 +498,9 @@ func TestUploadURLMapsFetchEvidence(t *testing.T) {
 	var page api.ProvenancePage
 	require.NoError(t, json.Unmarshal([]byte(body), &page))
 	require.Len(t, page.Items, 1)
-	assert.Equal(t, fetch, page.Items[0].SourceDescription)
-	expected := &ingest.URLFetch{Version: 1, RequestedURL: "https://example.com/download?q=1", FinalURL: "https://example.com/filing.txt", FetchedAt: "2026-10-01T12:34:56.123Z", ETag: []byte{'W', 0xff}, LastModified: []byte("server supplied text")}
+	safe := strings.Replace(fetch, "?q=1", "", 1)
+	assert.JSONEq(t, safe, page.Items[0].SourceDescription)
+	expected := &ingest.URLFetch{Version: 1, RequestedURL: "https://example.com/download", FinalURL: "https://example.com/filing.txt", FetchedAt: "2026-10-01T12:34:56.123Z", ETag: []byte{'W', 0xff}, LastModified: []byte("server supplied text")}
 	assert.Equal(t, expected.RequestedURL, page.Items[0].OriginalPath)
 	assert.Equal(t, expected, page.Items[0].URLFetch)
 	resp, body = get(t, ts, "/api/v1/collections", nil)
@@ -475,9 +508,112 @@ func TestUploadURLMapsFetchEvidence(t *testing.T) {
 	var collections api.CollectionPage
 	require.NoError(t, json.Unmarshal([]byte(body), &collections))
 	require.Len(t, collections.Items, 1)
-	assert.Equal(t, fetch, collections.Items[0].SourceDescription)
+	assert.JSONEq(t, safe, collections.Items[0].SourceDescription)
 	assert.Equal(t, expected, collections.Items[0].URLFetch)
 	assert.Equal(t, receipt.IngestID, collections.Items[0].ID)
+}
+
+func TestHistoricalURLFetchRedactsCredentials(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, nil)
+	const original = "https://name:synthetic@example.com/download?token=first#section"
+	const fetch = `{"version":1,"requested_url":"` + original + `","final_url":"https://name:synthetic@example.com/report.txt?token=second","fetched_at":"2026-10-01T12:34:56Z"}`
+	content := []byte("earlier URL import")
+	run, err := s.BeginIngest(t.Context(), "url", fetch)
+	require.NoError(t, err)
+	node, _, err := s.IngestFile(t.Context(), run, s.RootID(), "earlier.txt", uploadIdentity(content), int64(len(content)), "text/plain", original, "")
+	require.NoError(t, err)
+	resp, body := sendUpload(t, ts.URL, ts.Client(), s.RootID(), uploadRequest{name: "new.txt", content: content, expectedHash: uploadIdentity(content), expectedSize: int64(len(content)), urlFetch: fetch})
+	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
+	facts := getJSON[api.ProvenancePage](t, ts, fmt.Sprintf("/api/v1/nodes/%d/provenance", node.ID))
+	collections := getJSON[api.CollectionPage](t, ts, "/api/v1/collections")
+	require.Len(t, facts.Items, 1)
+	require.Len(t, collections.Items, 1)
+	for _, evidence := range []*ingest.URLFetch{facts.Items[0].URLFetch, collections.Items[0].URLFetch} {
+		require.NotNil(t, evidence)
+		require.Equal(t, "https://example.com/download", evidence.RequestedURL)
+		require.Equal(t, "https://example.com/report.txt", evidence.FinalURL)
+	}
+	require.Equal(t, "https://example.com/download", facts.Items[0].OriginalPath)
+	for _, desc := range []string{facts.Items[0].SourceDescription, collections.Items[0].SourceDescription} {
+		require.NotContains(t, desc, "synthetic")
+		require.NotContains(t, desc, "token=")
+	}
+	stored, err := s.NodeProvenance(t.Context(), node.ID, 1, 0)
+	require.NoError(t, err)
+	require.Equal(t, original, stored.Items[0].OriginalPath)
+	require.JSONEq(t, fetch, stored.Items[0].SourceDescription)
+
+	canonical, _, err := document.MarshalSourceMetadataV1(document.SourceMetadataV1{ContractVersion: document.SourceMetadataContractV1})
+	require.NoError(t, err)
+	_, err = s.PublishSourceMetadata(t.Context(), node.BlobHash, testHash("extractor"), canonical)
+	require.NoError(t, err)
+	checkAttachment := func(node corestore.Node, want string) {
+		t.Helper()
+		detail := getJSON[api.Node](t, ts, fmt.Sprintf("/api/v1/nodes/%d", node.ID))
+		version := getJSON[api.ContentVersion](t, ts, "/api/v1/versions/"+node.CurrentVersionID)
+		require.NotNil(t, detail.SourceMetadata)
+		require.NotNil(t, version.SourceMetadata)
+		assert.Equal(t, want, detail.SourceMetadata.Attachment.SourcePath)
+		assert.Equal(t, want, version.SourceMetadata.Attachment.SourcePath)
+	}
+	checkAttachment(node, "https://example.com/download")
+	caller, err := s.CreateFile(t.Context(), s.RootID(), "caller.txt", node.BlobHash, node.Size, node.MimeType)
+	require.NoError(t, err)
+	_, err = s.AppendNodeProvenance(t.Context(), corestore.ProvenanceAppendInput{
+		NodeID: caller.ID, IfRevision: caller.Revision,
+		SourceKind: "url", SourceDescription: "opaque", OriginalPath: original,
+	})
+	require.NoError(t, err)
+	checkAttachment(caller, original)
+}
+
+func TestUploadURLRetryMatchesEarlierProvenance(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	ts, s := newTestServer(t, nil)
+	content := []byte("synthetic URL import")
+	const original = "https://example.com/download?signature=first#page"
+	const fetch = `{"version":1,"requested_url":"` + original + `","final_url":"https://example.com/report.txt","fetched_at":"2026-10-01T12:34:56Z"}`
+	// Earlier imports stored the entire requested URL.
+	run, err := s.BeginIngest(ctx, "url", fetch)
+	require.NoError(t, err)
+	node, added, err := s.IngestFile(ctx, run, s.RootID(), "earlier.txt", uploadIdentity(content), int64(len(content)), "text/plain", original, "")
+	require.NoError(t, err)
+	require.True(t, added)
+	before, err := s.NodeProvenance(ctx, node.ID, 100, 0)
+	require.NoError(t, err)
+	require.Len(t, before.Items, 1)
+	require.Equal(t, original, before.Items[0].OriginalPath)
+
+	upload := func(requested string, data []byte, status int) api.UploadReceipt {
+		t.Helper()
+		resp, body := sendUpload(t, ts.URL, ts.Client(), s.RootID(), uploadRequest{
+			name: "report.txt", content: data, expectedHash: uploadIdentity(data), expectedSize: int64(len(data)),
+			urlFetch: strings.Replace(fetch, original, requested, 1),
+		})
+		require.Equal(t, status, resp.StatusCode, body)
+		var receipt api.UploadReceipt
+		require.NoError(t, json.Unmarshal([]byte(body), &receipt))
+		return receipt
+	}
+	for _, requested := range []string{original, "https://example.com/download?signature=second", "https://example.com/download"} {
+		skipped := upload(requested, content, http.StatusOK)
+		require.Empty(t, skipped.IngestID)
+		require.Equal(t, node.ID, skipped.Node.ID)
+		require.Equal(t, node.Revision, skipped.Node.Revision)
+	}
+	after, err := s.NodeProvenance(ctx, node.ID, 100, 0)
+	require.NoError(t, err)
+	require.Equal(t, before.Items, after.Items)
+
+	other := upload("https://example.com/other?signature=third", content, http.StatusCreated)
+	page := getJSON[api.ProvenancePage](t, ts, fmt.Sprintf("/api/v1/nodes/%d/provenance", other.Node.ID))
+	require.Len(t, page.Items, 1)
+	require.Equal(t, "https://example.com/other", page.Items[0].OriginalPath)
+	require.NotContains(t, page.Items[0].SourceDescription, "signature")
+	require.Equal(t, other.Node.ID, upload("https://example.com/other#fragment", content, http.StatusOK).Node.ID)
+	upload(original, []byte("changed content"), http.StatusCreated)
 }
 
 func TestUploadRequiresOneDestination(t *testing.T) {

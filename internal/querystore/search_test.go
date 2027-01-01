@@ -38,7 +38,7 @@ func TestSearchContentHydrationCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	queryer := &searchHydrationCancelQuerier{MetadataQuerier: s.DB, cancel: cancel}
-	hits, err := querystore.LeadingContentHits(ctx, queryer, "mercury", querystore.FTSQuery("mercury"), "", nil, 2)
+	hits, err := querystore.LeadingContentHits(ctx, queryer, "mercury", querystore.FTSQuery("mercury"), "", nil, 2, "", nil)
 	require.ErrorIs(t, err, context.Canceled)
 	require.ErrorContains(t, err, "loading content hits")
 	require.Nil(t, hits)
@@ -1075,6 +1075,230 @@ func checkSearchExplainedLexicalCandidatesIncludesNamePath(t *testing.T, open fu
 	assert.False(t, truncated)
 	require.Len(t, candidates, 1)
 	assert.Equal(t, "/docs/alpha.pdf", candidates[0].Path)
+}
+
+func TestExplainedLexicalRankTiesAtPageBoundary(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := storetest.New(t)
+	dir := storetest.MustDir(t, s, s.RootID(), "folder")
+	file := func(parent int64, name, hash string) corestore.Node {
+		return storetest.MustFile(t, s, parent, name, storetest.FakeHash(hash), 16, "text/plain")
+	}
+	first := file(dir.ID, "same.txt", "01")
+	second := file(s.RootID(), "same.txt", "02")
+	name := file(s.RootID(), "mercury.txt", "03")
+	alpha := file(s.RootID(), "alpha.txt", "04")
+	best := file(s.RootID(), "zulu.txt", "05")
+	last := file(s.RootID(), "aardvark.txt", "06")
+	// Insert the tied rows in reverse order by name, then by node ID.
+	for _, node := range []corestore.Node{second, first, name, alpha} {
+		storetest.SeedCachedPlainText(t, s, node.BlobHash, "mercury first")
+	}
+	storetest.SeedCachedPlainText(t, s, best.BlobHash, "mercury")
+	storetest.SeedCachedPlainText(t, s, last.BlobHash, "mercury with extra words")
+	// Record a second extractor row on the same file so deduplication keeps the first match.
+	require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
+		BlobHash: alpha.BlobHash, Extractor: "synthetic", ExtractorVersion: 1,
+		Status: processingstore.ExtractionOK, Text: "mercury second",
+	}))
+	for _, published := range []bool{false, true} {
+		if published {
+			_, err := s.MigrateLegacyPlainText(ctx)
+			require.NoError(t, err)
+		}
+		for _, tc := range []struct {
+			contentFirst bool
+			limit        int
+			want         []int64
+			truncated    bool
+		}{
+			{false, 1, []int64{name.ID}, true},
+			{false, 4, []int64{name.ID, best.ID, alpha.ID, first.ID}, true},
+			{true, 4, []int64{best.ID, alpha.ID, name.ID, first.ID}, true},
+			{true, 5, []int64{best.ID, alpha.ID, name.ID, first.ID, second.ID}, true},
+			{false, 6, []int64{name.ID, best.ID, alpha.ID, first.ID, second.ID, last.ID}, false},
+		} {
+			hits, truncated, err := s.SearchExplainedLexicalCandidates(ctx, "mercury", tc.limit, querystore.SearchOptions{}, tc.contentFirst)
+			require.NoError(t, err)
+			var ids []int64
+			for _, hit := range hits {
+				ids = append(ids, hit.Node.ID)
+				switch hit.Node.ID {
+				case alpha.ID:
+					require.Equal(t, "mercury first", hit.Excerpt)
+				case name.ID:
+					require.Equal(t, tc.contentFirst, hit.Match == querystore.SearchMatchContent)
+				}
+			}
+			require.Equal(t, tc.want, ids, "published=%t contentFirst=%t", published, tc.contentFirst)
+			require.Equal(t, tc.truncated, truncated)
+		}
+		// A filename fills the page. Its own content must not signal another page,
+		// while a distinct match behind it must still report truncation.
+		opts := querystore.SearchOptions{ContentVersionIDs: []string{name.CurrentVersionID}}
+		hits, truncated, err := s.SearchExplainedLexicalCandidates(ctx, "mercury", 1, opts, false)
+		require.NoError(t, err)
+		require.Len(t, hits, 1)
+		require.Equal(t, querystore.SearchMatchName, hits[0].Match)
+		require.False(t, truncated)
+		opts.ContentVersionIDs = append(opts.ContentVersionIDs, last.CurrentVersionID)
+		_, truncated, err = s.SearchExplainedLexicalCandidates(ctx, "mercury", 1, opts, false)
+		require.NoError(t, err)
+		require.True(t, truncated)
+	}
+	// Exercise the unfiltered streaming path when a filename fills the page and
+	// its own content is the highest-ranked content row ahead of another file.
+	s2 := storetest.New(t)
+	topName := storetest.MustFile(t, s2, s2.RootID(), "mercury.txt", storetest.FakeHash("61"), 16, "text/plain")
+	other := storetest.MustFile(t, s2, s2.RootID(), "other.txt", storetest.FakeHash("62"), 16, "text/plain")
+	storetest.SeedCachedPlainText(t, s2, topName.BlobHash, "mercury")
+	storetest.SeedCachedPlainText(t, s2, other.BlobHash, "mercury with extra words")
+	for _, published := range []bool{false, true} {
+		if published {
+			_, err := s2.MigrateLegacyPlainText(ctx)
+			require.NoError(t, err)
+		}
+		hits, truncated, err := s2.SearchExplainedLexicalCandidates(ctx, "mercury", 1, querystore.SearchOptions{}, false)
+		require.NoError(t, err)
+		require.Len(t, hits, 1)
+		require.Equal(t, topName.ID, hits[0].Node.ID)
+		require.True(t, truncated, "published=%t", published)
+	}
+}
+
+func TestFilteredLexicalStreamMatchesSQLOrder(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := storetest.New(t)
+	tag := storetest.MustTag(t, s, "project")
+	var versions []string
+	// Exclude the two strongest hits. Insert the next three in reverse
+	// name order at the same rank, with two competing excerpts per file.
+	for i := range 40 {
+		mime := "text/plain"
+		if i == 0 {
+			mime = "text/markdown"
+		}
+		node := storetest.MustFile(t, s, s.RootID(), fmt.Sprintf("report-%02d.txt", 40-i), fmt.Sprintf("%064x", i+1), 16, mime)
+		versions = append(versions, node.CurrentVersionID)
+		if i != 1 {
+			storetest.MustAssignTag(t, s, tag.ID, node.ID, node.Revision)
+		}
+		length := i
+		if i >= 2 && i <= 4 {
+			length = 2
+		}
+		body := strings.Repeat(" item", length)
+		storetest.SeedCachedPlainText(t, s, node.BlobHash, "mercury first"+body)
+		require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
+			BlobHash: node.BlobHash, Extractor: "synthetic", ExtractorVersion: 1,
+			Status: processingstore.ExtractionOK, Text: "mercury second" + body,
+		}))
+	}
+	opts := querystore.SearchOptions{TagID: tag.ID, MIMEType: "text/plain"}
+	// A fence containing every version forces SQL sorting without changing eligibility.
+	fenced := opts
+	fenced.ContentVersionIDs = versions
+	for _, published := range []bool{false, true} {
+		if published {
+			_, err := s.MigrateLegacyPlainText(ctx)
+			require.NoError(t, err)
+		}
+		for _, limit := range []int{1, 3, 5} {
+			want, more, err := s.SearchExplainedLexicalCandidates(ctx, "mercury", limit, fenced, false)
+			require.NoError(t, err)
+			require.Len(t, want, limit)
+			require.True(t, more)
+			page, truncated, err := s.SearchPageWithOptions(ctx, "mercury", limit, opts)
+			require.NoError(t, err)
+			require.Len(t, page, limit)
+			require.Equal(t, more, truncated)
+			hits, truncated, err := s.SearchExplainedLexicalCandidates(ctx, "mercury", limit, opts, false)
+			require.NoError(t, err)
+			require.Equal(t, more, truncated)
+			require.Equal(t, want, hits)
+			for i, hit := range page {
+				require.Equal(t, want[i].Node.ID, hit.Node.ID)
+			}
+		}
+	}
+}
+
+func TestExplainedLexicalLargeTieKeepsDistinctFiles(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	ctx := t.Context()
+	// Insert the winners last. The first file by name also matches by
+	// filename, and each file has two equally ranked excerpts.
+	for i := 20; i >= 0; i-- {
+		name := fmt.Sprintf("report-%02d.txt", i)
+		if i == 0 {
+			name = "mercury.txt"
+		}
+		node := storetest.MustFile(t, s, s.RootID(), name, fmt.Sprintf("%064x", i+1), 16, "text/plain")
+		storetest.SeedCachedPlainText(t, s, node.BlobHash, "mercury first")
+		require.NoError(t, s.RecordExtraction(ctx, peoplestore.ExtractionResult{
+			BlobHash: node.BlobHash, Extractor: "synthetic", ExtractorVersion: 1,
+			Status: processingstore.ExtractionOK, Text: "mercury second",
+		}))
+	}
+	hits, truncated, err := s.SearchExplainedLexicalCandidates(ctx, "mercury", 3, querystore.SearchOptions{}, false)
+	require.NoError(t, err)
+	require.True(t, truncated)
+	require.Len(t, hits, 3)
+	require.Equal(t, "mercury.txt", hits[0].Node.Name)
+	require.Equal(t, "report-01.txt", hits[1].Node.Name)
+	require.Equal(t, "report-02.txt", hits[2].Node.Name)
+	require.Equal(t, "mercury first", hits[1].Excerpt)
+}
+
+func TestExplainedLexicalTiedBuildsAndSegments(t *testing.T) {
+	t.Parallel()
+	s, versions := storetest.NewRenditionCatalogFixture(t)
+	ctx := t.Context()
+	var selected []querystore.SearchSelectedBuild
+	// Publish the greater build ID first. Within each build the smaller
+	// segment ID also comes second, followed by a lower-ranked duplicate.
+	winningSegment := "lexical_segment_" + storetest.FakeHash("40")
+	for i, id := range []string{storetest.CatalogBuildReplacement, storetest.CatalogBuildID} {
+		profile := storetest.CatalogProcessingProfile(t, i == 0)
+		build := storetest.LexicalSearchBuild(s, profile, id, "mercury second")
+		winner := build.LexicalSegments[0]
+		winner.ID, winner.Order, winner.Text = winningSegment, 1, "mercury first"
+		winner.CharEnd, winner.Checksum = len(winner.Text), storetest.TestSHA256([]byte(winner.Text))
+		later := winner
+		later.ID, later.Order, later.Text = "lexical_segment_"+storetest.FakeHash("39"), 2, "mercury with more text"
+		later.CharEnd, later.Checksum = len(later.Text), storetest.TestSHA256([]byte(later.Text))
+		build.LexicalSegments = append(build.LexicalSegments, winner, later)
+		require.NoError(t, s.StageRenditionBuild(ctx, build))
+		require.NoError(t, storetest.PublishAttachmentForTest(t, s, processingstore.RenditionAttachmentRecord{
+			ID: storetest.TestSHA256([]byte(id)), VaultID: s.VaultID(), ContentVersionID: versions[0],
+			BuildID: id, Profile: profile, AttachedAt: storetest.EmbeddingCatalogTime,
+		}))
+		selected = append(selected, querystore.SearchSelectedBuild{ContentVersionID: versions[0], BuildID: id})
+	}
+	for _, tc := range []struct {
+		builds    []querystore.SearchSelectedBuild
+		limit     int
+		want      []string
+		truncated bool
+	}{
+		{nil, 1, []string{storetest.CatalogBuildID}, false},
+		{selected, 1, []string{storetest.CatalogBuildID}, true},
+		{selected, 2, []string{storetest.CatalogBuildID, storetest.CatalogBuildReplacement}, false},
+	} {
+		opts := querystore.SearchOptions{SelectedBuilds: tc.builds}
+		hits, truncated, err := s.SearchExplainedLexicalCandidates(ctx, "mercury", tc.limit, opts, true)
+		require.NoError(t, err)
+		require.Equal(t, tc.truncated, truncated)
+		require.Len(t, hits, len(tc.want))
+		for i, hit := range hits {
+			require.Equal(t, tc.want[i], hit.BuildID)
+			require.Equal(t, winningSegment, hit.SegmentID)
+			require.Equal(t, "mercury first", hit.Excerpt)
+		}
+	}
 }
 
 func checkSearchExplainedContentPathsFollowRankAndMoves(t *testing.T, open func(*testing.T) *store.Store) {
@@ -2161,6 +2385,83 @@ func TestLexicalGenerationPublicationRejectsGenerationMissingPublishedBuild(t *t
 	assert.Equal(t, currentGeneration, active)
 	_, err = s.ActiveRendition(ctx, versions[0], profile.Fingerprint)
 	require.ErrorIs(t, err, corestore.ErrNotFound)
+}
+
+func lexicalPublicationPair(
+	version, attachmentID string, profile processingstore.ProcessingProfileRecord, build processingstore.RenditionBuildRecord,
+) querystore.RenditionPublicationPair {
+	return querystore.RenditionPublicationPair{
+		Attachment: processingstore.RenditionAttachmentRecord{
+			ID: attachmentID, VaultID: build.VaultID, ContentVersionID: version,
+			BuildID: build.ID, Profile: profile, AttachedAt: build.CompletedAt,
+		},
+		Head: corestore.RenditionHeadRecord{
+			ContentVersionID: version, ProcessingProfileFingerprint: profile.Fingerprint,
+			AttachmentID: attachmentID, PublishedAt: build.CompletedAt,
+		},
+	}
+}
+
+func TestLexicalExtensionRejectsCurrentHeadPastCutoff(t *testing.T) {
+	t.Parallel()
+	s, versions := storetest.NewRenditionCatalogFixture(t)
+	ctx := t.Context()
+	profile := storetest.CatalogProcessingProfile(t, false)
+	publish := func(word, attachmentID string) (processingstore.RenditionBuildRecord, processingstore.LexicalGeneration) {
+		t.Helper()
+		build := storetest.LexicalSearchBuild(s, profile, storetest.TestSHA256([]byte(word)), word)
+		require.NoError(t, s.StageRenditionBuild(ctx, build))
+		pair := lexicalPublicationPair(versions[0], attachmentID, profile, build)
+		generation, err := s.PublishRendition(ctx, pair.Attachment, pair.Head)
+		require.NoError(t, err)
+		lease, err := s.AcquireLexicalGeneration(ctx)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, lease.Release()) })
+		return build, generation
+	}
+	_, base := publish("mercury", storetest.FakeHash("50"))
+	middle, candidate := publish("venus", storetest.CatalogAttachmentFirst)
+	latest, _ := publish("mars", storetest.FakeHash("53"))
+
+	// Simulate a lagging lexical pointer. The candidate extends the base,
+	// but the first version still serves the build at ordinal three.
+	storetest.MustExec(t, s.DB, `UPDATE rendition_lexical_heads SET generation_id=$1`, base.ID)
+	other := lexicalPublicationPair(versions[1], storetest.CatalogAttachmentSecond, profile, middle)
+	err := s.PublishRenditionAndLexicalHeads(ctx, other.Attachment, other.Head, candidate.ID)
+	require.ErrorIs(t, err, photostore.ErrLexicalGenerationStale)
+	require.ErrorContains(t, err, latest.ID)
+	_, err = s.ActiveRendition(ctx, versions[1], profile.Fingerprint)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	active, err := s.ActiveLexicalGeneration(ctx)
+	require.NoError(t, err)
+	require.Equal(t, base, active)
+
+	// Replacing the offending head leaves its attachment at the same
+	// version and profile. Only the exact current attachment counts.
+	replacement := lexicalPublicationPair(versions[0], storetest.CatalogAttachmentFirst, profile, middle)
+	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, replacement.Attachment, replacement.Head, candidate.ID))
+	active, err = s.ActiveLexicalGeneration(ctx)
+	require.NoError(t, err)
+	require.Equal(t, candidate, active)
+}
+
+func TestEmailPDFOutsideLexicalStreamDoesNotCreateRenditionHead(t *testing.T) {
+	t.Parallel()
+	s, versions := storetest.NewRenditionCatalogFixture(t)
+	ctx := t.Context()
+	profile := storetest.CatalogProcessingProfile(t, false)
+	build, base := storetest.PublishCatalogHead(t, s, versions[0], profile, storetest.FakeHash("99"))
+
+	// The PDF gets a separate staged generation and a retained attachment.
+	pdf := storetest.StageEmailPDFFixture(t, s)
+	require.NoError(t, storetest.PublishAttachmentForTest(t, s, pdf))
+	_, err := s.ActiveRendition(ctx, pdf.ContentVersionID, pdf.Profile.Fingerprint)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+
+	other := lexicalPublicationPair(versions[1], storetest.CatalogAttachmentSecond, profile, build)
+	generation, err := s.PublishRendition(ctx, other.Attachment, other.Head)
+	require.NoError(t, err)
+	require.Equal(t, base, generation)
 }
 
 func TestLexicalGenerationRejectsOutOfOrderStagedSnapshot(t *testing.T) {
@@ -3540,6 +3841,7 @@ func TestSearchPageLeadingContentMatchesGrouped(t *testing.T) {
 			s, _ := storetest.NewRenditionCatalogFixture(t)
 			ctx := t.Context()
 			profile := storetest.CatalogProcessingProfile(t, false)
+			tag := storetest.MustTag(t, s, "project")
 			var eligible []int64
 			for i, name := range []string{"z.txt", "y.txt", "x.txt", "a.txt", "same.txt", "same.txt", "mercury.txt", "short.txt", "long.txt", "trashed.txt", "replaced.txt"} {
 				parent, err := s.Mkdir(ctx, s.RootID(), fmt.Sprintf("folder-%d", i))
@@ -3587,6 +3889,9 @@ func TestSearchPageLeadingContentMatchesGrouped(t *testing.T) {
 					_, _, err = s.ReplaceContent(ctx, node.ID, node.Revision, storetest.FakeHash("f9"), 7, "text/plain")
 				default:
 					eligible = append(eligible, node.ID)
+					if name != "short.txt" {
+						storetest.MustAssignTag(t, s, tag.ID, node.ID, node.Revision)
+					}
 				}
 				require.NoError(t, err)
 			}
@@ -3639,6 +3944,25 @@ func TestSearchPageLeadingContentMatchesGrouped(t *testing.T) {
 			}
 			require.Equal(t, expected[:7], ids)
 			require.True(t, truncated)
+
+			// The tag excludes the top content hit and the MIME type excludes
+			// the last. Both paths must resolve ties after filtering.
+			opts := querystore.SearchOptions{TagID: tag.ID, MIMEType: "text/plain"}
+			want := append([]int64{expected[0]}, expected[2:8]...)
+			for _, limit := range []int{1, 4, len(want)} {
+				page, more, err := s.SearchPageWithOptions(ctx, "mercury", limit, opts)
+				require.NoError(t, err)
+				explained, moreExplained, err := s.SearchExplainedLexicalCandidates(ctx, "mercury", limit, opts, false)
+				require.NoError(t, err)
+				require.Len(t, page, limit)
+				require.Len(t, explained, limit)
+				require.Equal(t, limit < len(want), more)
+				require.Equal(t, more, moreExplained)
+				for i, id := range want[:limit] {
+					require.Equal(t, id, page[i].Node.ID)
+					require.Equal(t, id, explained[i].Node.ID)
+				}
+			}
 		})
 	}
 }

@@ -363,7 +363,7 @@ func TestAuditTrashOriginTopologyMatchesFullReplay(t *testing.T) {
 				case "outside scope":
 					outside, lookupErr := s.NodeByPathIn(ctx, tx, "/Empty/outside.txt")
 					require.NoError(t, lookupErr)
-					err = s.TrashNodeTx(ctx, tx, outside, corestore.NowRFC3339())
+					err = s.TrashNodeTx(ctx, tx, outside, corestore.NowRFC3339(), false)
 				case "unknown origin":
 					_, err = tx.ExecContext(ctx, `UPDATE nodes SET trash_parent=NULL WHERE id=$1`, child.ID)
 				case "unknown ancestor":

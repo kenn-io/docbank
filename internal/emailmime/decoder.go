@@ -2,6 +2,7 @@ package emailmime
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -18,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/pkcs7"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/canonical"
@@ -58,7 +61,7 @@ func Recipe() document.EmailRecipeV1 {
 }
 
 func recipeWithLimits(limits document.EmailLimitsV1) document.EmailRecipeV1 {
-	return document.EmailRecipeV1{ContractVersion: document.EmailRecipeContractV1, ImplementationRevision: 7, GoVersion: runtime.Version(), CharsetProfile: "docbank-email-charset/v1", HeaderProfile: "docbank-email-header/v1", FilenameProfile: "docbank-email-filename/v1", BodyProfile: "docbank-email-body-selection/v1", Limits: limits}
+	return document.EmailRecipeV1{ContractVersion: document.EmailRecipeContractV1, ImplementationRevision: 8, GoVersion: runtime.Version(), CharsetProfile: "docbank-email-charset/v1", HeaderProfile: "docbank-email-header/v1", FilenameProfile: "docbank-email-filename/v1", BodyProfile: "docbank-email-body-selection/v1", Limits: limits}
 }
 
 func Decode(ctx context.Context, sourceSHA256 string, sourceSize int64, source io.Reader, spoolParent string) (*Result, error) {
@@ -286,9 +289,15 @@ func (d *decoder) parseEntity(path string, parent *string, sibling, depth int, m
 	case "multipart/signed":
 		d.parts[partIndex].Protection = document.EmailProtectionSignedUnverified
 		d.parts[partIndex].Diagnostics = append(d.parts[partIndex].Diagnostics, d.diagnostic(document.EmailDiagnosticSignatureUnverified, document.EmailOperationStructure, path, nil, "signed MIME is not cryptographically verified")...)
-	case "multipart/encrypted", "application/pkcs7-mime", "application/x-pkcs7-mime":
-		d.parts[partIndex].Protection = document.EmailProtectionEncrypted
-		d.parts[partIndex].Diagnostics = append(d.parts[partIndex].Diagnostics, d.diagnostic(document.EmailDiagnosticEncryptedUnavailable, document.EmailOperationStructure, path, nil, "encrypted MIME plaintext is unavailable")...)
+	case "multipart/encrypted":
+		d.protect(partIndex, document.EmailProtectionEncrypted)
+	case "application/pkcs7-mime", "application/x-pkcs7-mime":
+		// The label settles it if reading the payload below does not.
+		fallback := document.EmailProtectionEncrypted
+		if strings.EqualFold(params["smime-type"], "signed-data") {
+			fallback = document.EmailProtectionSignedUnverified
+		}
+		defer d.protect(partIndex, fallback)
 	}
 	transfer := ""
 	if fields := headerValues(block, "content-transfer-encoding"); len(fields) > 0 {
@@ -435,7 +444,24 @@ func (d *decoder) parseEntity(path string, parent *string, sibling, depth int, m
 		return errors.Join(nestedErr, closeErr)
 	}
 	if mediaType == "application/pkcs7-mime" || mediaType == "application/x-pkcs7-mime" {
-		return nil
+		if kind := params["smime-type"]; kind != "" && !strings.EqualFold(kind, "signed-data") {
+			return nil
+		}
+		content, contentErr := d.signedContent(payloadName, payloadRef.Size)
+		if contentErr != nil || content == nil {
+			return contentErr
+		}
+		d.protect(partIndex, document.EmailProtectionSignedUnverified)
+		// A signed file attached to a message stays a file: it need not hold MIME.
+		if path != messagePath {
+			return nil
+		}
+		if depth >= d.limits.Depth {
+			d.stop(document.EmailDiagnosticDepthLimit, document.EmailOperationStructure, path, int64(d.limits.Depth), int64(depth+1))
+			return nil
+		}
+		parentPath := path
+		return d.parseEntity(path+".1", &parentPath, 1, depth+1, messagePath, bytes.NewReader(content), nil)
 	}
 	if (mediaType == "text/plain" || mediaType == "text/html") && d.bodyEligible(partIndex) {
 		bodyRef, state, diagnostics, bodyErr := d.deriveBody(path, mediaType, params["charset"], payloadName)
@@ -452,6 +478,51 @@ func (d *decoder) parseEntity(path string, parent *string, sibling, depth int, m
 		message.Alternatives = append(message.Alternatives, document.EmailAlternativeV1{PartPath: path, Kind: kind, DisplayState: state, Display: bodyRef, Diagnostics: []document.EmailDiagnosticV1{}})
 	}
 	return nil
+}
+
+// protect records how a part is protected, unless that is already settled.
+// Signatures are never checked.
+func (d *decoder) protect(partIndex int, protection document.EmailProtection) {
+	part := &d.parts[partIndex]
+	if part.Protection != document.EmailProtectionNone {
+		return
+	}
+	part.Protection = protection
+	code, detail := document.EmailDiagnosticEncryptedUnavailable, "encrypted MIME plaintext is unavailable"
+	if protection == document.EmailProtectionSignedUnverified {
+		code, detail = document.EmailDiagnosticSignatureUnverified, "signed MIME is not cryptographically verified"
+	}
+	part.Diagnostics = append(part.Diagnostics, d.diagnostic(code, document.EmailOperationStructure, part.Path, nil, detail)...)
+}
+
+// maxSignedDataBytes is the largest payload the PKCS#7 reader accepts.
+const maxSignedDataBytes = 64 << 20
+
+// signedContent returns what an S/MIME signed-data payload carries. It returns
+// nil for any other, oversized or unreadable payload.
+func (d *decoder) signedContent(name string, size int64) (content []byte, resultErr error) {
+	if size > maxSignedDataBytes {
+		return nil, nil
+	}
+	file, err := d.spool.openRegular(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := file.Close(); closeErr != nil {
+			resultErr = errors.Join(resultErr, &spoolIOError{err: closeErr})
+		}
+	}()
+	data, err := io.ReadAll(io.LimitReader(file, size))
+	if err != nil {
+		return nil, err
+	}
+	// Parse bounds the nesting and object count, and checks no signature.
+	signed, err := pkcs7.Parse(data)
+	if err != nil {
+		return nil, nil
+	}
+	return signed.Content, nil
 }
 
 func (d *decoder) addUnavailableAlternative(partIndex int, mediaType string, state document.EmailDisplayState) {
@@ -556,8 +627,7 @@ func (d *decoder) interpretMedia(path string, block parsedHeaderBlock, part *doc
 	fields := headerValues(block, "content-type")
 	if len(fields) > 0 {
 		parsed, parsedParams, err := mime.ParseMediaType(fields[0].value)
-		// ParseMediaType also accepts bare tokens for Content-Disposition.
-		if err != nil || !strings.Contains(parsed, "/") {
+		if err != nil || !usableMediaType(parsed) {
 			part.Media.Diagnostics = append(part.Media.Diagnostics, d.essentialDiagnosticAt(&part.Diagnostics, document.EmailDiagnosticInvalidHeader, document.EmailOperationHeaders, path, fields[0].index, "Content-Type header is invalid")...)
 			mediaType, params = readContentType(fields[0].value)
 			if mediaType != "" {
@@ -590,6 +660,12 @@ func (d *decoder) interpretMedia(path string, block parsedHeaderBlock, part *doc
 	return mediaType, params
 }
 
+// ParseMediaType accepts bare disposition tokens and braces, which the
+// email inventory cannot store as media types.
+func usableMediaType(value string) bool {
+	return strings.Contains(value, "/") && !strings.ContainsAny(value, "{}")
+}
+
 // readContentType reads what it can from a Content-Type the strict parser
 // refuses: the type at the start, empty when unusable, and each parameter,
 // quoted or not. The first semicolon may be missing.
@@ -599,7 +675,7 @@ func readContentType(value string) (string, map[string]string) {
 	if words := strings.Fields(head); err != nil && len(words) > 1 {
 		mediaType, _, err = mime.ParseMediaType(words[0])
 	}
-	if err != nil || !strings.Contains(mediaType, "/") {
+	if err != nil || !usableMediaType(mediaType) {
 		mediaType = ""
 	}
 	params := map[string]string{}

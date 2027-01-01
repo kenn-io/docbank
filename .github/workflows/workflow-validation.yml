@@ -30,7 +30,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.82.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
       - uses: jdx/mise-action@v5.6.2
         with:
           install: false

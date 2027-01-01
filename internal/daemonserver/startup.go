@@ -112,6 +112,7 @@ type daemonVaultParams struct {
 	startedAt         time.Time
 	shutdownToken     string
 	stop              func(bool)
+	stopping          <-chan struct{}
 	webURL            string
 	webLoginEnabled   bool
 	apiAddr           string
@@ -707,6 +708,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		EmailPDFStatus:     emailPDF.status,
 		StartedAt:          p.startedAt,
 		ShutdownToken:      p.shutdownToken,
+		Stopping:           p.stopping,
 		Shutdown:           p.stop,
 		Tracker:            tracker,
 		BackupScheduleWake: backupScheduleWake,

@@ -17,7 +17,7 @@ func TestBuildSuppliedTextSourceEvidenceV1(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, document.EvidenceDegradedProvenance, source.Completeness)
 	require.Equal(t, document.EvidenceUnitGeneric, source.UnitKind)
-	require.Equal(t, input.Text, source.Units[0].Text)
+	require.Equal(t, document.LiteralMarkdown(input.Text), source.Units[0].Text)
 	require.Equal(t, document.EvidenceArtifactStructured, artifact.Role)
 	require.Equal(t, artifact.SHA256, source.Artifacts[0].SHA256)
 	digest := sha256.Sum256(artifact.Payload)

@@ -158,7 +158,7 @@ func (source *consumerSource) SearchExplainedLexicalCandidates(_ context.Context
 		source.lexicalCandidates = append(source.lexicalCandidates, candidate.document)
 		candidates = append(candidates, querystore.ExplainedLexicalCandidate{Node: corestore.Node{ID: candidate.document.NodeID,
 			CurrentVersionID: candidate.document.ContentVersionID, Name: candidate.name, Revision: 1},
-			Path: "/" + candidate.name, EvidenceKind: "node_name", Excerpt: "synthetic evidence"})
+			Path: "/" + candidate.name, EvidenceKind: "rendition_segment", Excerpt: "synthetic evidence"})
 	}
 	return candidates, false, nil
 }
@@ -271,7 +271,8 @@ func (source *consumerSource) AuthorizeReranking(_ context.Context, operation re
 	return source, nil
 }
 
-func (source *consumerSource) Close() {}
+func (*consumerSource) ProviderContext(ctx context.Context) context.Context { return ctx }
+func (source *consumerSource) Close()                                       {}
 
 func (source *consumerSource) requireFence(scope querystore.SearchOptions) error {
 	if !slices.Equal(scope.ContentVersionIDs, source.consumer.fence.ContentVersionIDs) {

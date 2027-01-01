@@ -150,6 +150,7 @@ func checkMailboxMalformedHeadersRetainDecoderEvidenceAndLabels(t *testing.T, f 
 	require.NoError(t, err)
 	require.Len(t, occurrences, 1)
 	require.Equal(t, "imported", occurrences[0].Outcome)
+	require.Equal(t, "message is malformed, so some details or parts may be missing (the original message is kept whole)", occurrences[0].Reason)
 	require.Equal(t, []string{"Inbox", "Project"}, occurrences[0].Location.Labels)
 	files, err := os.ReadDir(f.Spool)
 	require.NoError(t, err)

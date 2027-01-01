@@ -786,17 +786,12 @@ type doclingDocument struct {
 }
 
 type doclingProvenance struct {
-	PageNo int64 `json:"page_no"`
+	PageNo   int64 `json:"page_no"`
+	Charspan []int `json:"charspan"`
 }
 
 type doclingRef struct {
 	Ref string `json:"$ref"`
-}
-
-type doclingText struct {
-	Text     string              `json:"text"`
-	Prov     []doclingProvenance `json:"prov"`
-	Children []doclingRef        `json:"children"`
 }
 
 // doclingItem is any node whose own content is not text: the body and
@@ -876,8 +871,8 @@ func (table doclingTable) markdown() (string, bool) {
 }
 
 // doclingPageTexts builds the page registry contiguous from first and assigns
-// every non-blank text to the single page its provenance names. Blank pages
-// are usable only inside an explicit page range. A table joins its page as
+// every non-blank text, and every checkbox, to the pages its provenance names.
+// Blank pages are usable only inside an explicit page range. A table joins its page as
 // Markdown, after the text that Docling's reading order puts before it, when
 // its provenance names one registered page; other tables with content are
 // counted as unmapped instead of being attached to a guessed page.
@@ -906,18 +901,28 @@ func doclingPageTexts(
 	hasTable := make(map[int64]bool)
 	hasMappedText := false
 	for index, text := range wire.Texts {
-		if strings.TrimSpace(text.Text) == "" {
+		prefix := text.prefix()
+		if strings.TrimSpace(text.Text) == "" && !strings.HasPrefix(prefix, "[") {
 			continue
 		}
-		page, ok := singlePage(text.Prov)
+		parts, ok := text.pageParts()
 		if !ok {
 			return nil, nil, 0, false
 		}
-		if _, ok := pages[page]; !ok {
-			return nil, nil, 0, false
+		for number, part := range parts {
+			if _, ok := pages[part.page]; !ok {
+				return nil, nil, 0, false
+			}
+			content := part.text
+			if number == 0 {
+				content = prefix + content
+			}
+			if strings.TrimSpace(content) == "" {
+				continue
+			}
+			pages[part.page] = append(pages[part.page], pageItem{text: text.markdown(content), rank: ranks["#/texts/"+strconv.Itoa(index)], order: index})
+			hasMappedText = true
 		}
-		pages[page] = append(pages[page], pageItem{text: text.Text, rank: ranks["#/texts/"+strconv.Itoa(index)], order: index})
-		hasMappedText = true
 	}
 	unmappedTables := 0
 	for index, table := range wire.Tables {

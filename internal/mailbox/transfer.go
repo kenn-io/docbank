@@ -72,13 +72,19 @@ func (s *Service) transferSource(ctx context.Context, owner string, run photosto
 	if err != nil {
 		return productionstore.MailboxTransferReceipt{}, err
 	}
-	// Mailbox jobs can retain a deep forward with the parts decoded before
-	// the depth limit. Direct transfers still reject over-limit messages.
 	inventory := decoded.Evidence.Inventory
 	usable := inventory != nil && inventory.State == document.EmailInventoryComplete
-	if inventory != nil && inventory.Termination != nil && len(inventory.Parts) >= 2 {
-		code := inventory.Termination.Code
-		usable = code == document.EmailDiagnosticBoundaryUnclosed || commit != nil && code == document.EmailDiagnosticDepthLimit
+	if inventory != nil && inventory.Termination != nil {
+		// Mailbox jobs keep the original even when a broken part stops decoding.
+		switch inventory.Termination.Code {
+		case document.EmailDiagnosticBoundaryUnclosed:
+			usable = commit != nil || len(inventory.Parts) >= 2
+		case document.EmailDiagnosticBoundaryMissing, document.EmailDiagnosticBoundaryInvalid,
+			document.EmailDiagnosticTransferInvalid, document.EmailDiagnosticTransferUnsupported, document.EmailDiagnosticDepthLimit:
+			usable = commit != nil
+		default:
+			// Other reasons keep the inventory's own state.
+		}
 	}
 	if !usable {
 		return productionstore.MailboxTransferReceipt{}, fmt.Errorf("%w: malformed or over-limit MIME inventory", ErrRejected)
@@ -91,7 +97,7 @@ func (s *Service) transferSource(ctx context.Context, owner string, run photosto
 		location.Labels = labels
 		if commit != nil {
 			commit.occurrence.Location = *location
-			commit.occurrence.Reason = occurrenceReason(inventory.Termination, note)
+			commit.occurrence.Reason = occurrenceReason(inventory, commit.occurrence.Reason, note)
 		}
 	}
 	canonical, _, err := document.MarshalEmailV1(decoded.Evidence)
@@ -186,15 +192,62 @@ func (s *Service) recordBlob(ctx context.Context, wr blob.WriteReceipt, hash str
 	return nil
 }
 
-func occurrenceReason(termination *document.EmailTerminationV1, labelNote string) string {
-	if termination == nil || termination.Code != document.EmailDiagnosticDepthLimit {
-		return labelNote
+func occurrenceReason(inventory *document.EmailInventoryV1, separatorNote, labelNote string) string {
+	var notes []string
+	if termination := inventory.Termination; termination != nil && termination.Code == document.EmailDiagnosticDepthLimit {
+		notes = append(notes, "message nested too deep to open fully, so parts from that point on, including ordinary attachments, may not be saved separately (the original message is kept whole)")
+	} else if messageDamaged(inventory) {
+		notes = append(notes, "message is malformed, so some details or parts may be missing (the original message is kept whole)")
 	}
-	const warning = "message nested too deep to open fully, so parts from that point on, including ordinary attachments, may not be saved separately (the original message is kept whole)"
+	if separatorNote != "" {
+		notes = append(notes, separatorNote)
+	}
 	if labelNote != "" {
-		return warning + "; " + labelNote
+		notes = append(notes, labelNote)
 	}
-	return warning
+	return strings.Join(notes, "; ")
+}
+
+func messageDamaged(inventory *document.EmailInventoryV1) bool {
+	if inventory.Termination != nil {
+		return true
+	}
+	damaged := func(d document.EmailDiagnosticV1) bool {
+		switch d.Code {
+		case document.EmailDiagnosticMalformedHeader, document.EmailDiagnosticInvalidHeader, document.EmailDiagnosticDuplicateHeader,
+			document.EmailDiagnosticContentIDInvalid, document.EmailDiagnosticContentIDAmbiguous,
+			document.EmailDiagnosticTransferInvalid, document.EmailDiagnosticTransferUnsupported:
+			return true
+		default:
+			return false
+		}
+	}
+	for _, part := range inventory.Parts {
+		if part.Filename.State == document.EmailInterpretationInvalid || part.Filename.State == document.EmailInterpretationUnsupported {
+			return true
+		}
+		if part.DispositionCount() > 1 || slices.ContainsFunc(part.Diagnostics, damaged) || slices.ContainsFunc(part.Media.Diagnostics, damaged) {
+			return true
+		}
+	}
+	for _, message := range inventory.Messages {
+		if message.Date.State == document.EmailDateInvalid || slices.ContainsFunc(message.Diagnostics, damaged) || textUnread(message.Fields) {
+			return true
+		}
+	}
+	return false
+}
+
+// A failed encoded word can still leave readable text in the original header.
+func textUnread(fields document.EmailFieldsV1) bool {
+	for _, values := range [][]document.EmailDecodedFieldV1{fields.Subject, fields.From, fields.To, fields.Cc, fields.Bcc, fields.ReplyTo, fields.MessageID, fields.InReplyTo, fields.References} {
+		for _, value := range values {
+			if value.Text == nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // messageLabels returns the Gmail labels to keep, and a note for the receipt

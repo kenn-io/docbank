@@ -229,7 +229,8 @@ func (stub *authorizerStub) AuthorizeQMDQuery(_ context.Context, operation Opera
 	return stub, nil
 }
 
-func (*authorizerStub) Close() {}
+func (*authorizerStub) ProviderContext(ctx context.Context) context.Context { return ctx }
+func (*authorizerStub) Close()                                              {}
 
 type authorityStub struct {
 	got          []processingstore.QMDExportSource
@@ -342,10 +343,8 @@ func TestSearchAcceptsDistinctActiveProfiles(t *testing.T) {
 }
 
 func TestSearchHoldsConsentThroughEgress(t *testing.T) {
-	for _, outcome := range []string{"success", "invalid response", "canceled"} {
+	for _, outcome := range []string{"success", "invalid response", "canceled", "revoked"} {
 		t.Run(outcome, func(t *testing.T) {
-			// The fence's waiters block on channels and the endpoint uses the
-			// in-memory network, so synctest.Wait returns while a revocation waits.
 			synctest.Test(t, func(t *testing.T) {
 				root, _, _ := exportFixture(t)
 				catalog, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "consent.db"))
@@ -385,21 +384,23 @@ func TestSearchHoldsConsentThroughEgress(t *testing.T) {
 				query := Request{Searches: []Search{{Type: SearchLexical, Query: "private"}}, Limit: 5}
 				go func() { _, err := client.Search(ctx, query); done <- err }()
 				<-authorizer.authorized
+				close(authorizer.proceed)
+				<-started
+				if outcome == "canceled" {
+					cancel()
+				} else if outcome != "revoked" {
+					close(finish)
+				}
+				synctest.Wait()
 				revoked := make(chan error, 1)
 				go func() {
 					_, err := catalog.RevokeConsent(t.Context(), processingstore.ProcessingConsentRevocationRequest{Principal: "search-user", Scope: "search"})
 					revoked <- err
 				}()
 				synctest.Wait()
-				requireStillWaiting(t, revoked, "revocation completed before the authorized HTTP request")
-				close(authorizer.proceed)
-				<-started
-				synctest.Wait()
-				requireStillWaiting(t, revoked, "revocation completed while reading the response")
-				if outcome == "canceled" {
+				if len(done) == 0 {
 					cancel()
-				} else {
-					close(finish)
+					t.Error("withdrawal did not interrupt the provider")
 				}
 				searchErr := <-done
 				switch outcome {
@@ -407,6 +408,8 @@ func TestSearchHoldsConsentThroughEgress(t *testing.T) {
 					require.NoError(t, searchErr)
 				case "invalid response":
 					require.ErrorIs(t, searchErr, ErrInvalidResponse)
+				case "revoked":
+					require.ErrorIs(t, searchErr, processingstore.ErrProcessingConsentRevoked)
 				case "canceled":
 					require.ErrorIs(t, searchErr, context.Canceled)
 				}
@@ -542,16 +545,5 @@ func TestSearchRejectsNonJSONOrFailedResponses(t *testing.T) {
 			_, err := client.Search(t.Context(), Request{Searches: []Search{{Type: SearchLexical, Query: "private"}}, Limit: 1})
 			require.ErrorIs(t, err, ErrInvalidResponse)
 		})
-	}
-}
-
-// requireStillWaiting fails if done has delivered. Call it after
-// synctest.Wait, when every goroutine in the bubble is blocked.
-func requireStillWaiting(t *testing.T, done <-chan error, crossed string) {
-	t.Helper()
-	select {
-	case err := <-done:
-		require.FailNow(t, crossed, "returned: %v", err)
-	default:
 	}
 }

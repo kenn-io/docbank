@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-23
+last_edited: 2026-12-31
 title: Document processing configuration
 description: Configure processing profiles the daemon can run, with credentials kept outside the portable policy.
 ---
@@ -22,7 +22,8 @@ A processing setup connects four named layers:
 - `[rendition_profiles.<name>]` binds a rendition adapter, its descriptor,
   document, response, and unit limits, requested artifact roles, disclosure
   settings, and a trust boundary. The daemon's local adapters are
-  `docbank-plaintext-rendition/v1`, `docbank-epub-rendition/v1`, and
+  `docbank-plaintext-rendition/v1`, `docbank-epub-rendition/v1`,
+  `docbank-mhtml-rendition/v1`, and
   `docbank-pdftext-rendition/v1`. Each must agree with the configured descriptor
   and `local_process` trust boundary.
 - `[embedding_profiles.<name>]` binds an embedding descriptor, input kind,
@@ -98,6 +99,22 @@ profile name and these values:
 | --- | --- | --- | --- |
 | PDF text | `docbank-pdftext-rendition/v1` | `pdftext.in-process-v1` | `max_units` is the page limit, from 1 through 100000 |
 | Plain text | `docbank-plaintext-rendition/v1` | `plaintext.in-process-v1` | `max_document_bytes` is at most 16777216; `max_units` does not affect the fingerprint |
+
+## Local MHTML rendition
+
+For saved web pages and Confluence Word exports, use the
+[EPUB configuration steps](#local-epub-rendition) with the profile name
+`mhtml`, adapter `docbank-mhtml-rendition/v1` and descriptor ID
+`mhtml.in-process-v1`. Set `max_units = 1` for the single root page.
+In the processing profile that uses this adapter, set `max_unit_runes` equal
+to `max_document_chars`. The whole page counts as one unit, so a lower unit
+limit can cut off long text or drop a large table and everything after it.
+
+For `max_document_bytes = 16777216`, the qualified descriptor fingerprint is
+`af38f519a8ca408a756793a17c6832e970554ce89fa1d2fbd8f3ddf8c2bc7525`.
+Changing the byte limit changes the fingerprint. See
+[local web archive extraction](../document-understanding.md#extract-saved-web-pages-locally)
+for supported inputs and limits.
 
 ## Local PDF text rendition
 

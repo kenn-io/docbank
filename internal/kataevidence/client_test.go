@@ -376,3 +376,13 @@ func TestFindMarkerSearchesVisibleProjectsWhenGlobalDenied(t *testing.T) {
 	require.Equal(t, issue.UID, found.UID)
 	require.Equal(t, issue.QualifiedRef, found.QualifiedRef)
 }
+
+func TestClientReportsUnreachableKata(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	c := NewClient(config.KataConnection{Endpoint: server.URL, APIKey: "synthetic-key", Project: "docbank"})
+	_, err := c.Get(t.Context(), "abcd")
+	failure, ok := errors.AsType[*ClientError](err)
+	require.True(t, ok, "%v", err)
+	require.Equal(t, "unreachable", failure.Code)
+}

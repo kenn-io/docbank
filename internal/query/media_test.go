@@ -57,6 +57,8 @@ func TestClassifyMediaUsesDeclaredMIMEBeforeExtension(t *testing.T) {
 	}
 	assert.Equal(t, "image", ClassifyMedia(" IMAGE/PNG ; name=synthetic ", "message.eml"))
 	assert.Equal(t, "unknown", ClassifyMedia("application/vnd.synthetic-unknown", "report.pdf"))
+	assert.Equal(t, "web", ClassifyMedia("multipart/related; boundary=page", "saved.bin"))
+	assert.Equal(t, "web", ClassifyMedia("application/octet-stream", "saved.MHT"))
 	assert.Equal(t, "document", ClassifyMedia("application/octet-stream", "REPORT.PDF"))
 	assert.Equal(t, "image", ClassifyMedia("application/octet-stream", "scan.PNG"))
 	assert.Equal(t, "audio_video", ClassifyMedia("application/octet-stream", "recording.MP3"))

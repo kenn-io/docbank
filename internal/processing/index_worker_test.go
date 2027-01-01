@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -20,9 +22,149 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"go.kenn.io/kit/packstore"
 )
+
+type vectorClaimGate struct {
+	processingOperationGate
+
+	mutate func(func() error) error
+}
+
+func (g vectorClaimGate) MutateContext(_ context.Context, fn func() error) error {
+	return g.mutate(fn)
+}
+
+func vectorBuildToken(t *testing.T, fixture publicationFixture, space string) int {
+	t.Helper()
+	var token int
+	require.NoError(t, fixture.catalog.DB.QueryRowContext(t.Context(), `SELECT fencing_token FROM vector_index_build_jobs WHERE vector_space_id=?`, space).Scan(&token))
+	return token
+}
+
+func TestRequestedDocumentsShareNextVectorBuild(t *testing.T) {
+	t.Parallel()
+	fixture, _, embedding, _ := newRealEmbeddingWorker(t, document.EmbeddingInputOriginalFile)
+	mustScanOnce(t, embedding)
+	spaces, err := fixture.catalog.ListVectorIndexSpaces(t.Context())
+	require.NoError(t, err)
+	require.Len(t, spaces, 1)
+	captures := storetest.CountVectorSourceCaptures(t, fixture.catalog)
+	_, err = fixture.catalog.CaptureVectorIndexSourceChecksum(t.Context(), spaces[0])
+	require.NoError(t, err)
+	captures.Store(0)
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		started, release := make(chan struct{}), make(chan struct{})
+		firstErr := errors.New("first claim failed")
+		gate := vectorClaimGate{mutate: func(fn func() error) error {
+			if calls.Add(1) == 1 {
+				close(started)
+				<-release
+				return firstErr
+			}
+			return fn()
+		}}
+		service := &Service{catalog: fixture.catalog, blobs: fixture.blobs, gate: gate}
+		start := func(ctx context.Context) <-chan error {
+			done := make(chan error, 1)
+			go func() { done <- service.rebuildVectorSpaces(ctx, spaces) }()
+			return done
+		}
+		first := start(t.Context())
+		<-started
+		a, b := start(t.Context()), start(t.Context())
+		ctx, cancel := context.WithCancel(t.Context())
+		waiter := start(ctx)
+		synctest.Wait()
+		beforeRelease := calls.Load()
+		cancel()
+		waitErr := <-waiter
+		close(release)
+		require.EqualValues(t, 1, beforeRelease, "overlapping requests must not compete for claims")
+		require.ErrorIs(t, waitErr, context.Canceled)
+		require.ErrorIs(t, <-first, firstErr)
+		require.NoError(t, <-a)
+		require.NoError(t, <-b)
+		require.Equal(t, 1, vectorBuildToken(t, fixture, spaces[0]))
+		require.EqualValues(t, 2, captures.Load(), "only the failed claim and its replacement need full membership")
+	})
+}
+
+func embedSecondDocument(t *testing.T, fixture publicationFixture, embedding *EmbeddingWorker, sibling processingstore.EmbeddingJobRequest) {
+	t.Helper()
+	receipt := mustWriteBlob(t, fixture.blobs, bytes.NewReader([]byte("second document for incremental rebuild")))
+	secondNode := mustFile(t, fixture.catalog, fixture.catalog.RootID(), "second.txt", receipt.Hash, receipt.Size, "text/plain", processingBlobPhysical(t, receipt))
+	sibling.ContentVersionID = secondNode.CurrentVersionID
+	sibling.InputGeneration.ID = workerHash("second-incremental-generation")
+	sibling.InputGeneration.SourceVersionID = secondNode.CurrentVersionID
+	sibling.InputGeneration.GenerationChecksum = receipt.Hash
+	sibling.InputGeneration.Inputs = []processingstore.EmbeddingInputReference{{ID: secondNode.CurrentVersionID, RenderedChecksum: receipt.Hash}}
+	mustEnqueueEmbedding(t, fixture.catalog, sibling)
+	require.Equal(t, 1, mustScanOnce(t, embedding))
+}
+
+func TestRequestedDocumentAfterVectorPublication(t *testing.T) {
+	t.Parallel()
+	fixture, _, embedding, request := newRealEmbeddingWorker(t, document.EmbeddingInputOriginalFile)
+	mustScanOnce(t, embedding)
+	spaces, err := fixture.catalog.ListVectorIndexSpaces(t.Context())
+	require.NoError(t, err)
+	require.Len(t, spaces, 1)
+	space := spaces[0]
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		published, release := make(chan struct{}), make(chan struct{})
+		var paused atomic.Bool
+		gate := vectorClaimGate{mutate: func(fn func() error) error {
+			if err := fn(); err != nil {
+				return err
+			}
+			if _, err := fixture.catalog.ActiveVectorIndexHead(ctx, space); err == nil && paused.CompareAndSwap(false, true) {
+				close(published)
+				<-release
+			}
+			return nil
+		}}
+		service := &Service{catalog: fixture.catalog, blobs: fixture.blobs, gate: gate}
+		done := make(chan error, 2)
+		go func() { done <- service.rebuildVectorSpaces(ctx, spaces) }()
+		<-published
+		_, err := fixture.catalog.CaptureVectorIndexSourceChecksum(ctx, space)
+		require.NoError(t, err)
+		embedSecondDocument(t, fixture, embedding, request)
+		go func() { done <- service.rebuildVectorSpaces(ctx, spaces) }()
+		synctest.Wait()
+		token := vectorBuildToken(t, fixture, space)
+		close(release)
+		require.Equal(t, 1, token)
+		require.NoError(t, <-done)
+		require.NoError(t, <-done)
+		require.Equal(t, 2, vectorBuildToken(t, fixture, space))
+
+		source, err := fixture.catalog.CaptureVectorIndexSource(ctx, space)
+		require.NoError(t, err)
+		require.Len(t, source.Members, 2)
+		read := func(ctx context.Context, member processingstore.VectorIndexMember) ([]byte, error) {
+			return fixture.catalog.ReadVectorIndexVectorSet(ctx, fixture.blobs, member)
+		}
+		payload, err := read(ctx, source.Members[0])
+		require.NoError(t, err)
+		set, _, err := document.DecodeVectorSetV1(payload, document.VectorBounds{MaxRows: 100_000, MaxDimension: 1_048_576, MaxBytes: len(payload)})
+		require.NoError(t, err)
+		worker, err := service.newVectorIndexWorker(read)
+		require.NoError(t, err)
+		lease, err := worker.Acquire(ctx, space, "after-publication")
+		require.NoError(t, err)
+		hits, err := lease.Search(ctx, set.Vectors[0], 2)
+		require.NoError(t, lease.Release(ctx))
+		require.NoError(t, err)
+		require.Len(t, hits, 2)
+		require.ElementsMatch(t, []string{source.Members[0].VectorSetID, source.Members[1].VectorSetID}, []string{hits[0].SetID, hits[1].SetID})
+	})
+}
 
 func TestVectorIndexFailedReadReleasesBuildClaim(t *testing.T) {
 	t.Parallel()
@@ -405,22 +547,7 @@ func TestServiceRebuildVectorSpacesPreservesGenerationOnTransientFailure(t *test
 	firstSetID := firstSource.Members[0].VectorSetID
 	require.Equal(t, 1, readCounts[firstSetID])
 
-	// Add a second document and publish its embeddings so the space has a small incremental update.
-	receipt, err := fixture.blobs.WriteDetailedContext(ctx, bytes.NewReader([]byte("second document for incremental rebuild")))
-	require.NoError(t, err)
-	secondNode, err := fixture.catalog.CreateFile(ctx, fixture.catalog.RootID(), "second.txt", receipt.Hash, receipt.Size, "text/plain", processingBlobPhysical(t, receipt))
-	require.NoError(t, err)
-	sibling := request
-	sibling.ContentVersionID = secondNode.CurrentVersionID
-	sibling.InputGeneration.ID = workerHash("second-incremental-generation")
-	sibling.InputGeneration.SourceVersionID = secondNode.CurrentVersionID
-	sibling.InputGeneration.GenerationChecksum = receipt.Hash
-	sibling.InputGeneration.Inputs = []processingstore.EmbeddingInputReference{{ID: secondNode.CurrentVersionID, RenderedChecksum: receipt.Hash}}
-	_, err = fixture.catalog.EnqueueEmbeddingJob(ctx, sibling)
-	require.NoError(t, err)
-	count, err = embedding.ScanOnce(ctx)
-	require.NoError(t, err)
-	require.Equal(t, 1, count)
+	embedSecondDocument(t, fixture, embedding, request)
 	secondSource, err := fixture.catalog.CaptureVectorIndexSource(ctx, space)
 	require.NoError(t, err)
 	require.Len(t, secondSource.Members, 2)

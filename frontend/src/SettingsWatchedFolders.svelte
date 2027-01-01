@@ -1,7 +1,19 @@
 <script lang="ts" module>
   import { Drafts, draftKey } from "@kenn-io/kit-ui";
-  import type { Tag } from "./generated/docbank.js";
+  import type { Job, Tag } from "./generated/docbank.js";
   import type { TagChoices } from "./settingsOptions.js";
+
+  function watchState(job: Job): string {
+    const state =
+      job.status === "running" && !job.busy ? (job.checking ? "checking" : "idle") : job.status;
+    return state.charAt(0).toUpperCase() + state.slice(1);
+  }
+
+  // The watcher's error can already name the unavailable tag.
+  function watchErrors(job: Job): string[] {
+    const tagError = job.tag_error && !job.error?.includes(job.tag_error) ? job.tag_error : "";
+    return [job.error ?? "", tagError].filter(Boolean);
+  }
 
   function ruleText(rules: string[]): string {
     return rules.filter((rule) => !/[\r\n]/.test(rule)).join("\n");
@@ -48,6 +60,9 @@
     restart: DocbankRestart;
   } = $props();
   let saved = $state<api.SavedWatches>();
+  // Each running folder's job, keyed "watch:<name>". A folder added since the last restart has none.
+  let jobs = $state<Record<string, api.Job>>({});
+  let statusError = $state("");
   let form = $state<api.WatchSettings>();
   // The revision the form was opened from, so a later reload cannot hide a conflict.
   let revision = "";
@@ -105,12 +120,25 @@
   async function load() {
     loading = true;
     error = "";
+    const status = loadStatus();
     try {
       saved = await api.getSettingsWatches({ session });
+      await status;
     } catch (cause) {
       failure(cause);
     } finally {
       loading = false;
+    }
+  }
+  async function loadStatus() {
+    statusError = "";
+    try {
+      const { items } = await api.listJobs({ session });
+      jobs = Object.fromEntries(items.map((job) => [job.name, job]));
+    } catch (cause) {
+      if (cause instanceof APIError && cause.status === 401) onauthfailure(cause);
+      jobs = {};
+      statusError = errorText(cause);
     }
   }
   function edit(watch: api.WatchSettings, isNew = false) {
@@ -388,13 +416,28 @@
     {:else}
       {#if notice}<p class="secondary" role="status">{notice}</p>{/if}
       {#if saved.items.length === 0}<p>No watched folders</p>{/if}
+      {#if statusError}<p class="error" role="alert">{statusError}</p>{/if}
       {#each saved.items as watch (watch.name)}
+        {@const job = jobs[`watch:${watch.name}`]}
         <div class="watch">
           <div class="watch-head">
-            <strong>{watch.name}</strong>
+            <span class="watch-title">
+              <strong>{watch.name}</strong>
+              {#if job}
+                <Chip
+                  size="xs"
+                  uppercase={false}
+                  tone={job.status === "failed" ? "danger" : "neutral"}
+                >
+                  {watchState(job)}
+                </Chip>
+              {/if}
+            </span>
             <Button size="sm" onclick={() => edit(watch)}>Edit</Button>
           </div>
-          <span><span>{watch.source}</span> → {watch.destination}</span>{#if watch.tags.length}
+          <span><span>{watch.source}</span> → {watch.destination}</span>{#if job}
+            {#each watchErrors(job) as problem}<p class="error">{problem}</p>{/each}
+          {/if}{#if watch.tags.length}
             <div class="tags">
               {#each watch.tags as tag}<TagLabel tag={tagFor(tag)} size="sm" />{/each}
             </div>
@@ -440,11 +483,14 @@
     border-bottom: 1px solid var(--border-muted);
     padding-bottom: var(--space-4);
   }
-  .watch-head {
+  .watch-head,
+  .watch-title {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: var(--space-3);
+  }
+  .watch-head {
+    justify-content: space-between;
   }
   /* Name and the tag search share the width of a Settings select. */
   form :global(.tag-picker),

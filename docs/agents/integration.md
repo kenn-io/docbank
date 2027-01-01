@@ -1014,6 +1014,9 @@ named `file`, and its multipart filename must match `name`. The hash and size
 headers describe that file payload. A top-level `Content-Digest` would describe
 the multipart envelope, so it is not the write precondition.
 
+To keep the file's own date, add `modified_at` in RFC 3339, such as
+`&modified_at=2020-02-02T10:00:00Z`.
+
 To retain URL fetch evidence, send `X-Docbank-URL-Fetch` as described in the
 [upload contract](../architecture/http-api.md#addendum-post-uploads). The CLI's
 [URL import](../usage/importing.md#import-from-a-url) downloads and sends this
