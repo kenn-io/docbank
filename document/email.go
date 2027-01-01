@@ -254,7 +254,34 @@ func (part EmailPartV1) ExcludedFromBody() bool {
 		!slices.ContainsFunc(part.Headers, func(header EmailHeaderV1) bool {
 			return header.Name != nil && *header.Name == "content-disposition"
 		})
-	return part.IsAttachmentLike() && !ownText
+	return part.IsAttachmentLike() && !ownText && !part.IsSignedWrapper()
+}
+
+// IsSignedWrapper reports a message that is itself an S/MIME signed-data file,
+// usually named smime.p7m. Its content, when readable, is the message.
+func (part EmailPartV1) IsSignedWrapper() bool {
+	return part.Path == part.MessagePath && part.Protection == EmailProtectionSignedUnverified &&
+		part.Media.Declared != nil && isPKCS7MediaType(*part.Media.Declared)
+}
+
+// UnwrappedSignedParts names the signed wrappers whose content was read. They
+// are containers of the message, not attachments of it.
+func UnwrappedSignedParts(parts []EmailPartV1) map[string]bool {
+	wrappers, unwrapped := map[string]bool{}, map[string]bool{}
+	// Validated inventories put parents before their descendants.
+	for _, part := range parts {
+		if part.IsSignedWrapper() {
+			wrappers[part.Path] = true
+		}
+		if part.ParentPath != nil && wrappers[*part.ParentPath] {
+			unwrapped[*part.ParentPath] = true
+		}
+	}
+	return unwrapped
+}
+
+func isPKCS7MediaType(media string) bool {
+	return media == "application/pkcs7-mime" || media == "application/x-pkcs7-mime"
 }
 
 type EmailMediaV1 struct {

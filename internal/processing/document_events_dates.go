@@ -17,7 +17,9 @@ import (
 var (
 	calendarComponentDate = regexp.MustCompile(`^calendar\.event\.e[0-9]{6}\.(start|end)(?:\.raw)?$`)
 	metadataOffset        = regexp.MustCompile(`^[+-](0[0-9]|1[0-4]):[0-5][0-9]$`)
-	emailDate             = regexp.MustCompile(`^(?:[A-Za-z]{3},\s*)?([0-9]{1,2})\s+([A-Za-z]{3})\s+([0-9]{2}|[0-9]{4})\s+([0-9]{2}):([0-9]{2})(?::([0-9]{2})(\.[0-9]{1,9})?)?(?:\s+([+-][0-9]{4}|[A-Za-z]{1,10}))?(?:\s*\([^\r\n]*\))?$`)
+	// emailFraction is the one form kept that the email decoder refuses.
+	emailFraction = regexp.MustCompile(`([0-9]:[0-9]{2}:[0-9]{2})(\.[0-9]{1,9})`)
+	emailSeconds  = regexp.MustCompile(`[0-9]:[0-9]{2}:[0-9]{2}`)
 )
 
 func metadataDateEvent(field document.SourceMetadataFieldV1) (document.DocumentEventV1, error) {
@@ -143,67 +145,34 @@ func metadataTimestampEvent(stamp document.SourceMetadataTimestampV1) (document.
 }
 
 func rawEmailDateEvent(raw string) (document.DocumentEventV1, bool) {
-	match := emailDate.FindStringSubmatch(strings.TrimSpace(raw))
-	if match == nil {
-		return document.DocumentEventV1{}, false
+	fraction := ""
+	if match := emailFraction.FindStringSubmatch(raw); match != nil {
+		fraction = match[2]
+		raw = strings.Replace(raw, match[0], match[1], 1)
 	}
 	decoded := emailmime.InterpretDate(raw)
-	legacy := len(match[3]) == 2 || match[7] != "" || strings.HasSuffix(strings.TrimSpace(raw), ")")
-	if decoded.State != document.EmailDateParsed && !legacy {
+	if decoded.State != document.EmailDateParsed {
 		return document.DocumentEventV1{}, false
 	}
-	monthTime, err := time.Parse("Jan", canonicalRFCMonth(match[2]))
+	// A leap second has no place on the timeline, so it does not parse here.
+	calendar, err := time.Parse("2006-01-02T15:04:05", *decoded.Civil)
 	if err != nil {
 		return document.DocumentEventV1{}, false
 	}
-	day, _ := strconv.Atoi(match[1])
-	year, _ := strconv.Atoi(match[3])
-	if len(match[3]) == 2 {
-		// RFC 5322 section 4.3 uses 1950–2049 for two-digit years.
-		if year < 50 {
-			year += 2000
-		} else {
-			year += 1900
-		}
-	}
-	hour, _ := strconv.Atoi(match[4])
-	minute, _ := strconv.Atoi(match[5])
-	second := 0
-	if match[6] != "" {
-		second, _ = strconv.Atoi(match[6])
-	}
-	calendar := time.Date(year, monthTime.Month(), day, hour, minute, second, 0, time.UTC)
-	if year < 1 || year > 9999 || calendar.Year() != year || calendar.Month() != monthTime.Month() ||
-		calendar.Day() != day || calendar.Hour() != hour || calendar.Minute() != minute || calendar.Second() != second {
-		return document.DocumentEventV1{}, false
-	}
-	if decoded.State != document.EmailDateParsed {
-		// Normalize only previously accepted legacy syntax before applying the
-		// decoder's calendar and timezone validation.
-		normalized := calendar.Format("02 Jan 2006 15:04:05")
-		trimmed := strings.TrimSpace(raw)
-		if len(trimmed) >= 4 && trimmed[3] == ',' {
-			normalized = trimmed[:4] + " " + normalized
-		}
-		if match[8] != "" {
-			normalized += " " + match[8]
-		}
-		decoded = emailmime.InterpretDate(normalized)
-		if decoded.State != document.EmailDateParsed {
-			return document.DocumentEventV1{}, false
-		}
-	}
-	base := fmt.Sprintf("%04d-%02d-%02dT%02d:%02d", year, int(monthTime.Month()), day, hour, minute)
+	base := calendar.Format("2006-01-02T15:04")
 	precision := document.EventPrecision("minute")
-	if match[6] != "" {
-		base += fmt.Sprintf(":%02d", second)
+	if emailSeconds.MatchString(raw) {
+		base = *decoded.Civil
 		precision = "second"
 	}
-	if match[7] != "" {
-		base += match[7]
+	if fraction != "" {
+		base += fraction
 		precision = "fraction"
 	}
-	zoneToken := match[8]
+	zoneToken := ""
+	if decoded.TimezoneText != nil {
+		zoneToken = *decoded.TimezoneText
+	}
 	zone := document.EventTimezoneKind("omitted")
 	var zoneText string
 	var offset *int
@@ -256,17 +225,9 @@ func rawEmailDateEvent(raw string) (document.DocumentEventV1, bool) {
 		ZoneText: zoneText, OffsetSeconds: offset,
 	}
 	if precision == "fraction" {
-		event.FractionDigits = len(match[7]) - 1
+		event.FractionDigits = len(fraction) - 1
 	}
 	return event, true
-}
-
-func canonicalRFCMonth(value string) string {
-	lower := strings.ToLower(value)
-	if len(lower) != 3 {
-		return value
-	}
-	return strings.ToUpper(lower[:1]) + lower[1:]
 }
 
 func rfc3339Event(value string) (document.DocumentEventV1, error) {
