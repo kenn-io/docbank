@@ -596,7 +596,7 @@ func TestLocalTextStatusSavedApproval(t *testing.T) {
 				}
 			}
 			status, err := TextStatus(t.Context(), profiles, service, setup, layout.Root, startupChoice, false, tc.configured, false, phaseNone)
-			requireTextStatusError(t, err, !(startupChoice.Off && tc.configured))
+			requireTextStatusError(t, err, !startupChoice.Off || !tc.configured)
 			require.Equal(t, tc.wantState, status.State)
 			require.Equal(t, tc.wantReason, status.Reason)
 			require.Equal(t, tc.wantRestart, status.RestartRequired)

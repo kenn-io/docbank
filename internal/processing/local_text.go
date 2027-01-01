@@ -30,7 +30,7 @@ import (
 )
 
 // ErrBuiltInModelUnsupported means there's no built-in model server for this platform.
-var ErrBuiltInModelUnsupported = errors.New("Docbank's built-in models don't run on Intel Macs.")
+var ErrBuiltInModelUnsupported = errors.New("Docbank's built-in models don't run on Intel Macs.") //nolint:revive,staticcheck // Shown verbatim in the CLI and web app.
 
 // ErrEmbeddingAccessRefused means the setup probe received HTTP 401 or 403.
 var ErrEmbeddingAccessRefused = errors.New("the embedding server refused access")
