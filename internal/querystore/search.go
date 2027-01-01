@@ -3625,38 +3625,38 @@ func (h *contentHitHeap) Pop() any {
 	return x
 }
 
+// A single import can fill the start of the index but rank behind later
+// files. Compare both ends in score order without ranking the entire index.
 // Project eligibility so LIMIT bounds the sample, not the qualifying rows.
-// Check index order for ties and selectivity before paying for rank order.
-// The sample only chooses a plan; both queries apply the full filter.
 func streamContentRanks(ctx context.Context, q corestore.MetadataQuerier, match, generation string, opts SearchOptions, filter string, filterArgs []any, remaining int) (bool, error) {
 	if (filter != "" && opts.TagID == "" && opts.MIMEType == "") || len(opts.SelectedBuilds) != 0 || len(opts.ContentVersionIDs) != 0 {
 		return false, nil
 	}
 	from, where, index, args := contentRankSource(match, generation)
 	const sampleSize = 128
-	probe := `SELECT n.id, (n.trashed_at IS NULL ` + filter + `) AS eligible, ` + index + `.rank AS score FROM ` + from + ` WHERE ` + where
-	args = slices.Concat(filterArgs, args, []any{sampleSize})
-	var eligible, files, largestTie int
-	err := q.QueryRowContext(ctx, `SELECT count(*),count(DISTINCT id),coalesce(max(tied),0) FROM (
-		SELECT id,count(*) OVER (PARTITION BY score) AS tied FROM (`+probe+` LIMIT ?) WHERE eligible
-	)`, args...).Scan(&eligible, &files, &largestTie)
+	probe := `SELECT n.id, (1 ` + filter + `) AS eligible, ` + index + `.rank AS score FROM ` + from + ` WHERE ` + where + ` AND n.trashed_at IS NULL ORDER BY ` + index + `.rowid`
+	args = slices.Concat(filterArgs, args, []any{sampleSize / 2})
+	var eligible, files, largestTie, leading int
+	err := q.QueryRowContext(ctx, `WITH sample AS (
+		SELECT * FROM (`+probe+` LIMIT ?)
+		UNION ALL SELECT * FROM (`+probe+` DESC LIMIT ?)
+	), ranked AS (SELECT *,ntile(2) OVER (ORDER BY score) AS half,
+		count(*) FILTER (WHERE eligible) OVER (PARTITION BY score) AS tied FROM sample)
+	SELECT count(*),count(DISTINCT id),coalesce(max(tied),0),count(*) FILTER (WHERE half=1) FROM ranked WHERE eligible`, slices.Concat(args, args)...).Scan(&eligible, &files, &largestTie, &leading)
 	if err != nil {
 		return false, fmt.Errorf("sampling content matches: %w", err)
 	}
 	if filter == "" {
 		return eligible < sampleSize || largestTie*2 < eligible, nil
 	}
-	if eligible < 8 || largestTie*2 >= eligible {
+	if eligible < 8 || largestTie*2 >= eligible || leading*4 < eligible {
 		return false, nil
 	}
-	// A tagged batch can fill the index sample but rank last. Only probe
-	// the leading ranks if the tag and posting list can supply two pages.
 	var enough bool
-	err = q.QueryRowContext(ctx, `SELECT CASE WHEN
+	err = q.QueryRowContext(ctx, `SELECT
 		(?='' OR EXISTS(SELECT 1 FROM node_tags WHERE tag_id=? LIMIT 1 OFFSET ?))
-		AND EXISTS(SELECT 1 FROM `+index+` WHERE `+index+` MATCH ? LIMIT 1 OFFSET ?)
-		THEN EXISTS(SELECT 1 FROM (`+probe+` ORDER BY score LIMIT ?) WHERE eligible) ELSE 0 END`,
-		append([]any{opts.TagID, opts.TagID, 2 * remaining, match, 2 * remaining * sampleSize / files}, args...)...).Scan(&enough)
+		AND EXISTS(SELECT 1 FROM `+index+` WHERE `+index+` MATCH ? LIMIT 1 OFFSET ?)`,
+		opts.TagID, opts.TagID, 2*remaining, match, 2*remaining*sampleSize/files).Scan(&enough)
 	if err != nil {
 		return false, fmt.Errorf("checking content match count: %w", err)
 	}
