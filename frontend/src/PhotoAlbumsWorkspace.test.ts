@@ -382,6 +382,24 @@ it.each(["uuid", "prefixed", "Unicode after deletion", "delayed create", "exact 
   },
 );
 
+it("does not add photos by a hidden album key after an unconfirmed creation", async () => {
+  const fetcher = vi
+    .fn()
+    .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockResolvedValue(albumResponse([album]));
+  vi.stubGlobal("fetch", fetcher);
+  const { albums } = setup();
+  await albums.create("Summer");
+  expect(albums.unconfirmed).toBeTruthy();
+  await fireEvent.click(await screen.findByRole("button", { name: "Select Photo 1.jpg" }));
+  await fireEvent.click(screen.getByRole("button", { name: /Add to album/ }));
+  const input = screen.getByRole("combobox", { name: "Find or create an album" });
+  await fireEvent.input(input, { target: { value: "Trip \ue031" } });
+  await fireEvent.keyDown(input, { key: "Enter" });
+  expect(albums.targetID).toBe("");
+  expect(fetcher.mock.calls.some(([url]) => url.endsWith("/members/add"))).toBe(false);
+});
+
 it("waits for album initialization and delete completion before showing not found", async () => {
   const { albums } = setup(true);
   albums.items = [];

@@ -6,6 +6,7 @@
     autoReposition,
     dismissable,
     floatingPopoverStyle,
+    foldText,
     isComposingKey,
     matchesWords,
     overlayScrollbars,
@@ -186,10 +187,18 @@
     open = false;
   }
 
-  async function show(): Promise<void> {
+  function queryHighlight(): number {
+    const phrase = foldText(typedName);
+    const match = options.findIndex(
+      (option) => option.tag && foldText(option.fullName).includes(phrase),
+    );
+    return match >= 0 ? match : (optionIndexes.get("__create") ?? 0);
+  }
+
+  async function show(defaultIndex = optionIndexes.get(value) ?? 0): Promise<void> {
     if (trulyDisabled) return;
     open = true;
-    highlightedIndex = Math.max(0, optionIndexes.get(value) ?? 0);
+    highlightedIndex = typedName ? queryHighlight() : defaultIndex;
     await tick();
     positionList();
     document.getElementById(optionID(highlightedIndex))?.scrollIntoView({ block: "nearest" });
@@ -236,12 +245,11 @@
     }
   }
 
-  function onInput(value: string, show = true): void {
+  function onInput(value: string, reveal = true): void {
     query = value;
     failure = "";
-    highlightedIndex = 0;
-    open = show;
-    void tick().then(positionList);
+    if (reveal) void show(0);
+    else close();
   }
 
   function onInputKeydown(event: KeyboardEvent): void {

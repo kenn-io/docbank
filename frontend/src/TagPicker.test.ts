@@ -206,6 +206,34 @@ it("offers accented tags to a name typed without its marks", async () => {
   expect(screen.queryByRole("option", { name: "Зайка (2)" })).toBeNull();
 });
 
+it.each([true, false])(
+  "prefers a phrase over separate words on Enter (phrase: %s)",
+  async (hasPhrase) => {
+    const phrase = { ...tags[0]!, name: "Zeta Café invoice" };
+    const reversed = { ...tags[1]!, name: "Invoice, Cafe" };
+    const created = { ...tags[2]!, name: "cafe invoice", assignment_count: 0 };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(created)));
+    const onpick = vi.fn();
+    mountTagPicker({
+      tags: hasPhrase ? [reversed, phrase] : [reversed],
+      placeholder: "Tag name",
+      session: "session",
+      onpick,
+    });
+    const input = screen.getByRole("combobox");
+    await fireEvent.input(input, { target: { value: created.name } });
+    expect(screen.getByRole("option", { name: "Invoice, Cafe (7)" })).toBeTruthy();
+    if (!hasPhrase) {
+      await fireEvent.keyDown(input, { key: "Escape" });
+      await fireEvent.keyDown(input, { key: "ArrowDown" });
+    }
+    await fireEvent.keyDown(input, { key: "Enter" });
+    await vi.waitFor(() =>
+      expect(onpick).toHaveBeenCalledWith(hasPhrase ? phrase : created, !hasPhrase),
+    );
+  },
+);
+
 it("creates from an empty catalog, then hands the new tag to assignment", async () => {
   const tag = { ...tags[2], name: "Review", revision: 1, assignment_count: 0 };
   const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(tag));
