@@ -458,8 +458,6 @@ too.
 
 ## Turn on face suggestions
 
-The built-in face model doesn't run on Intel Macs, so you can't turn on face suggestions there.
-
 In **Photos → People**, review the download and processing scope, then choose
 **Turn on**. You can also run `docbank processing faces` in a terminal to review
 the plan and download size before installing anything. The face model runs locally on photo previews and on

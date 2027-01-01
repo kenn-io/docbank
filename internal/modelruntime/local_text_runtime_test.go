@@ -19,11 +19,9 @@ func TestBuiltInModelError(t *testing.T) {
 	_, err := embedassets.PinnedBundle("darwin", "amd64")
 	require.Error(t, err)
 	wrapped := fmt.Errorf("install: %w", err)
-	require.ErrorIs(t, modelruntime.BuiltInModelError("darwin", "amd64", wrapped), processing.ErrBuiltInModelUnsupported)
-	require.Same(t, wrapped, modelruntime.BuiltInModelError("darwin", "arm64", wrapped))
-	require.Same(t, wrapped, modelruntime.BuiltInModelError("linux", "amd64", wrapped))
-	require.Same(t, context.Canceled, modelruntime.BuiltInModelError("darwin", "amd64", context.Canceled))
-	require.NoError(t, modelruntime.BuiltInModelError("darwin", "amd64", nil))
+	require.ErrorIs(t, modelruntime.BuiltInModelError(wrapped), processing.ErrBuiltInModelUnsupported)
+	require.Same(t, context.Canceled, modelruntime.BuiltInModelError(context.Canceled))
+	require.NoError(t, modelruntime.BuiltInModelError(nil))
 }
 
 func TestLocalEmbeddingOriginWithRuntime(t *testing.T) {

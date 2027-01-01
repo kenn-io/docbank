@@ -11,7 +11,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -485,12 +484,10 @@ func classifyVoyageEmbeddingError(err error) (processing.EmbeddingProviderFailur
 
 // BuiltInModelError returns processing.ErrBuiltInModelUnsupported when err says
 // Kit has no model server for Intel Macs. It returns any other err unchanged.
-func BuiltInModelError(goos, goarch string, err error) error {
-	if err != nil && goos == "darwin" && goarch == "amd64" {
-		// Kit returns a fresh error for each lookup, so errors.Is can't match it.
-		if _, missing := embedassets.PinnedBundle(goos, goarch); missing != nil && strings.Contains(err.Error(), missing.Error()) {
-			return processing.ErrBuiltInModelUnsupported
-		}
+func BuiltInModelError(err error) error {
+	// Kit returns a fresh error for each lookup, so errors.Is can't match it.
+	if _, missing := embedassets.PinnedBundle("darwin", "amd64"); err != nil && missing != nil && strings.Contains(err.Error(), missing.Error()) {
+		return processing.ErrBuiltInModelUnsupported
 	}
 	return err
 }
@@ -519,7 +516,7 @@ func LocalEmbeddingOriginWithRuntime(ctx context.Context, model string, confirm 
 	// A nil Confirm allows installed-file reuse without approving a download.
 	installation, err := install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model, Confirm: confirm})
 	if err != nil {
-		return "", fmt.Errorf("reuse local embeddings installation: %w", BuiltInModelError(runtime.GOOS, runtime.GOARCH, err))
+		return "", fmt.Errorf("reuse local embeddings installation: %w", BuiltInModelError(err))
 	}
 	if restart != nil {
 		return "", restart

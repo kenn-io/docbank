@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -817,7 +816,7 @@ func TextDownloadBytes(ctx context.Context, models ...string) (int64, error) {
 		}
 		files, err := embedlocal.Inspect(ctx, embedlocal.Options{SkipOllama: true, Model: model})
 		if err != nil {
-			return 0, fmt.Errorf("inspect local embeddings: %w", modelruntime.BuiltInModelError(runtime.GOOS, runtime.GOARCH, err))
+			return 0, fmt.Errorf("inspect local embeddings: %w", modelruntime.BuiltInModelError(err))
 		}
 		total += files.DownloadBytes
 	}

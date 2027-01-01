@@ -329,7 +329,8 @@ the request must come directly from a loopback address; others get `403`
 check with `401` or `403`, setup returns `422` (`embedding_access_refused`). The
 server may require a different key, or may not allow requests from the daemon
 host. An unavailable server returns `503` (`embedding_runtime_unavailable`).
-Setup returns the same code, with the cause, when the built-in model can't be downloaded or started.
+Setup returns the same code, with the cause, when the built-in model can't be
+downloaded or started.
 Intel Macs can't run the built-in models, so previewing or setting up a built-in model for search by meaning or face suggestions returns this code there.
 If the vault already has consent for face suggestions, the preview skips the download estimate and succeeds.
 `GET /processing/local/status` can also return it on Intel Macs, because it looks up the built-in model's download size.
