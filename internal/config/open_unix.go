@@ -2,8 +2,12 @@
 
 package config
 
-import "os"
+import (
+	"os"
+
+	"go.kenn.io/docbank/internal/home"
+)
 
 func openConfig(path string) (*os.File, error) {
-	return os.Open(path)
+	return home.OpenConfig(path)
 }

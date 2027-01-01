@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"sync/atomic"
 
@@ -251,7 +252,16 @@ func FindIngestMatchTx(ctx context.Context, tx *sql.Tx, parentID int64, name, bl
 			}
 			match := false
 			if sourceKind == "url" {
-				match = storedSourceKind.String == "url" && originalPath.String == sourceRef
+				if storedSourceKind.String != "url" {
+					continue
+				}
+				match = originalPath.String == sourceRef
+				if !match {
+					// Earlier imports kept the full request URL. Compare its
+					// current form without rewriting the original provenance.
+					u, err := url.Parse(originalPath.String)
+					match = err == nil && vaultrecord.SourceURL(*u) == sourceRef
+				}
 			} else if !originalPath.Valid {
 				// Without provenance, only a name in the incoming suffix family
 				// identifies a prior import of this content.

@@ -246,7 +246,9 @@ check-sqlite-fork:
 		}' go.mod >&2
 
 # Tests never wait on the real clock, so the timing analyzers allow no suppressions.
+# The analyzers read only Go calls, so check-real-sleeps.sh covers the rest.
 check-timing-suppressions:
+	@scripts/check-real-sleeps.sh
 	@if git grep -nE 'nolint:.*kennlint.*(sleeptest|deadlinetest)' -- '*.go'; then \
 		echo "Do not suppress sleeptest or deadlinetest. See docs/internal/development.md#timing-checks." >&2; \
 		exit 1; \
@@ -289,7 +291,7 @@ install-scripts check-install-scripts:
 
 .PHONY: lint-workflow-retries
 lint-workflow-retries:
-	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@v0.82.0 workflow-retries
+	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@v0.86.0 workflow-retries
 
 # Workflow actions run at the commits in .github/workflows/actions.lock,
 # including actions that other actions call. The organization requires

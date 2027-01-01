@@ -422,3 +422,21 @@ func TestExecutableProcessingProfilesRegistersDoclingVideo(t *testing.T) {
 	cfg.RenditionProfiles["asr"] = invalid
 	require.ErrorContains(t, cfg.Validate(), "max_transcript_chars")
 }
+
+func TestMHTMLRuntimeBindsDocumentLimit(t *testing.T) {
+	t.Parallel()
+	cfg := modelruntimetest.MHTMLRuntimeConfig(t, 16<<20)
+	require.NoError(t, cfg.Validate())
+	profiles, err := modelruntime.ExecutableProcessingProfiles(cfg, modelruntime.EmbeddingRuntimeBundle{})
+	require.NoError(t, err)
+	require.Contains(t, profiles, "mhtml")
+	descriptor := profiles["mhtml"].RenditionProvider.Descriptor()
+	require.Equal(t, "mhtml.in-process-v1", descriptor.ID)
+	require.Equal(t, document.RenditionTrustLocalProcess, descriptor.TrustBoundary)
+	require.True(t, descriptor.Supports(document.RenditionFormatCapability{MediaFamily: "text", MediaType: "multipart/related", InputKind: document.RenditionInputOriginalFile}))
+	binding := cfg.RenditionProfiles["mhtml"]
+	binding.MaxDocumentBytes--
+	cfg.RenditionProfiles["mhtml"] = binding
+	_, err = modelruntime.ExecutableProcessingProfiles(cfg, modelruntime.EmbeddingRuntimeBundle{})
+	require.ErrorContains(t, err, "descriptor differs")
+}

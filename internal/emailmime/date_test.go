@@ -70,7 +70,7 @@ func TestInterpretDateForms(t *testing.T) {
 
 func TestInterpretDateRejectsAmbiguityCalendarAndWeekday(t *testing.T) {
 	d := &decoder{limits: Recipe().Limits}
-	for _, raw := range []string{"09 Sep 2026 12:34:56 +1260", "31 Sep 2026 12:34:56 +0000", "Tue, 09 Sep 2026 12:34:56 +0000"} {
+	for _, raw := range []string{"09 Sep 2026 12:34:56 +1260", "31 Sep 2026 12:34:56 +0000", "Tue, 09 Sep 2026 12:34:56 +0000", "1 Jan 2026 12:00:00 eſt", "31 Dec 9999 23:00:00 -0500"} {
 		date := d.interpretDate("1", []parsedHeader{{index: 0, value: raw}})
 		assert.Equal(t, document.EmailDateInvalid, date.State)
 		assert.Nil(t, date.UTC)

@@ -197,19 +197,37 @@ func (s *Query) searchExplainedLexicalCandidates(ctx context.Context, query stri
 		if len(opts.SelectedBuilds) != 0 && generationID == "" {
 			return errors.New("selected media builds have no lexical generation")
 		}
+		streamed := false
+		if s.PostgresSchema == "" {
+			var err error
+			streamed, err = streamContentRanks(ctx, queryer, fq, generationID, opts, filterSQL, filterArgs, remaining)
+			if err != nil {
+				return err
+			}
+		}
 		args := []any{fq}
-		contentQuery := `SELECT ` + corestore.NodeCols + `,'' AS build_id,'' AS segment_id,
-			 snippet(content_fts,2,char(1),char(2),' … ',24) AS excerpt,'' AS locator_json,'' AS headings_json,'' AS provider_id
+		var contentQuery string
+		if generationID == "" {
+			extraCols, orderBy := "", "ORDER BY content_fts.rank,n.name,n.id,content_fts.rowid"
+			if streamed {
+				extraCols, orderBy = ",content_fts.rank,content_fts.rowid", "ORDER BY content_fts.rank"
+			}
+			contentQuery = `SELECT ` + corestore.NodeCols + `,'' AS build_id,'' AS segment_id,
+			 snippet(content_fts,2,char(1),char(2),' … ',24) AS excerpt,'' AS locator_json,'' AS headings_json,'' AS provider_id` + extraCols + `
 			FROM content_fts CROSS JOIN content_versions matched_cv ON matched_cv.blob_hash=content_fts.blob_hash
 			CROSS JOIN nodes n ON n.id=matched_cv.node_id AND n.current_version_id=matched_cv.version_id
 			CROSS JOIN content_versions cv ON cv.version_id=matched_cv.version_id
 			CROSS JOIN text_searchable_versions tsv ON tsv.version_id=matched_cv.version_id
 			WHERE content_fts MATCH ? AND n.trashed_at IS NULL ` + filterSQL + `
-			ORDER BY content_fts.rank,n.name,n.id,content_fts.rowid`
-		if generationID != "" {
+			` + orderBy
+		} else {
+			extraCols, orderBy := "", "ORDER BY rendition_lexical_fts.rank,n.name,n.id,rendition_lexical_fts.build_id,rendition_lexical_fts.segment_id"
+			if streamed {
+				extraCols, orderBy = ",rendition_lexical_fts.rank", "ORDER BY rendition_lexical_fts.rank"
+			}
 			contentQuery = selectedCTE + `SELECT ` + corestore.NodeCols + `,rendition_lexical_fts.build_id,
 				 rendition_lexical_fts.segment_id,snippet(rendition_lexical_fts,2,char(1),char(2),' … ',24),
-				 ru.locator_json,ru.heading_path_json,coalesce(json_extract(rb.provider_receipt_json,'$.provider_id'),'')
+				 ru.locator_json,ru.heading_path_json,coalesce(json_extract(rb.provider_receipt_json,'$.provider_id'),'')` + extraCols + `
 				FROM rendition_lexical_fts ` + selectedJoin + `
 				CROSS JOIN rendition_lexical_generation_builds gb
 				 ON gb.build_id=rendition_lexical_fts.build_id
@@ -225,8 +243,7 @@ func (s *Query) searchExplainedLexicalCandidates(ctx context.Context, query stri
 				JOIN nodes n ON n.id=cv.node_id AND n.current_version_id=cv.version_id
 				WHERE rendition_lexical_fts MATCH ? AND gb.generation_id=?
 				 AND n.trashed_at IS NULL ` + renditionFilterSQL + `
-				ORDER BY rendition_lexical_fts.rank,n.name,n.id,
-				 rendition_lexical_fts.build_id,rendition_lexical_fts.segment_id`
+				` + orderBy
 			args = slices.Concat(selectedArgs, []any{fq, generationID})
 		}
 		args = append(args, filterArgs...)
@@ -247,41 +264,54 @@ func (s *Query) searchExplainedLexicalCandidates(ctx context.Context, query stri
 			buildID string
 		}
 		seenContent := make(map[candidateKey]struct{}, remaining+1)
-		for rows.Next() {
-			var candidate ExplainedLexicalCandidate
-			var indexRowID int64
-			var extra []any
-			if s.PostgresSchema != "" {
-				extra = []any{&indexRowID}
+		accept := func(candidate *ExplainedLexicalCandidate) bool {
+			if _, duplicate := nameSeen[candidate.Node.ID]; duplicate && !contentFirst {
+				return false
 			}
-			node, err := ScanExplainedLexicalRow(rows, &candidate, extra...)
-			if err != nil {
-				return err
-			}
-			candidate.Node, candidate.Match = node, SearchMatchContent
-			if _, duplicate := nameSeen[node.ID]; duplicate && !contentFirst {
-				continue
-			}
-			key := candidateKey{nodeID: node.ID}
+			key := candidateKey{nodeID: candidate.Node.ID}
 			if len(opts.SelectedBuilds) != 0 {
 				key.buildID = candidate.BuildID
 			}
 			if _, duplicate := seenContent[key]; duplicate {
-				continue
+				return false
 			}
 			seenContent[key] = struct{}{}
+			candidate.Match = SearchMatchContent
 			if generationID == "" {
 				candidate.EvidenceKind = "content_blob"
-				candidate.BlobHash = node.BlobHash
+				candidate.BlobHash = candidate.Node.BlobHash
 			} else {
 				candidate.EvidenceKind = "rendition_segment"
 			}
-			content = append(content, candidate)
-			if s.PostgresSchema != "" {
-				indexRowIDs = append(indexRowIDs, indexRowID)
+			content = append(content, *candidate)
+			return true
+		}
+		if streamed {
+			if err := scanSQLiteLexicalRows(rows, generationID == "", limit, remaining, accept); err != nil {
+				return err
 			}
-			if len(content) == remaining+1 {
-				break
+		} else {
+			for rows.Next() {
+				var candidate ExplainedLexicalCandidate
+				var indexRowID int64
+				var extra []any
+				if s.PostgresSchema != "" {
+					extra = []any{&indexRowID}
+				}
+				node, err := ScanExplainedLexicalRow(rows, &candidate, extra...)
+				if err != nil {
+					return err
+				}
+				candidate.Node = node
+				if !accept(&candidate) {
+					continue
+				}
+				if s.PostgresSchema != "" {
+					indexRowIDs = append(indexRowIDs, indexRowID)
+				}
+				if len(content) == remaining+1 {
+					break
+				}
 			}
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
@@ -331,6 +361,80 @@ func (s *Query) searchExplainedLexicalCandidates(ctx context.Context, query stri
 	result := explainedNameCandidates(nameHits)
 	result = append(result, content...)
 	return result, truncated, nil
+}
+
+// FTS5 supplies rank order only when rank is the sole ORDER BY term. Resolve
+// each complete tie before deduplication, even when it straddles the page.
+func scanSQLiteLexicalRows(rows *sql.Rows, legacy bool, limit, remaining int, accept func(*ExplainedLexicalCandidate) bool) error {
+	type hit struct {
+		ExplainedLexicalCandidate
+
+		legacyRowID int64
+	}
+	var group []*hit
+	var groupRank float64
+	compare := func(a, b *hit) int {
+		return cmp.Or(
+			compareContentHit(contentHitKey{name: a.Node.Name, id: a.Node.ID}, contentHitKey{name: b.Node.Name, id: b.Node.ID}),
+			cmp.Compare(a.BuildID, b.BuildID),
+			cmp.Compare(a.SegmentID, b.SegmentID),
+			cmp.Compare(a.legacyRowID, b.legacyRowID),
+		)
+	}
+	flush := func() bool {
+		slices.SortFunc(group, compare)
+		for _, h := range group {
+			if !accept(&h.ExplainedLexicalCandidate) {
+				continue
+			}
+			remaining--
+			if remaining < 0 {
+				return true
+			}
+		}
+		clear(group)
+		group = group[:0]
+		return false
+	}
+	for rows.Next() {
+		var h hit
+		var rank float64
+		extra := []any{&rank}
+		if legacy {
+			extra = append(extra, &h.legacyRowID)
+		}
+		node, err := ScanExplainedLexicalRow(rows, &h.ExplainedLexicalCandidate, extra...)
+		if err != nil {
+			return err
+		}
+		h.Node = node
+		if len(group) > 0 && rank != groupRank && flush() {
+			return nil
+		}
+		// Once the page is full (possibly from filenames alone), any
+		// distinct match proves truncation without sorting another tie.
+		if remaining == 0 {
+			if accept(&h.ExplainedLexicalCandidate) {
+				return nil
+			}
+			continue
+		}
+		groupRank = rank
+		group = append(group, &h)
+		// A tie missed by the sample can span the whole index. Keep the
+		// best evidence per node and enough distinct nodes for a full page
+		// plus truncation, including any already seen at higher ranks or by name.
+		if len(group) == 2*(limit+1) {
+			slices.SortFunc(group, compare)
+			group = slices.CompactFunc(group, func(a, b *hit) bool { return a.Node.ID == b.Node.ID })
+			group = slices.Delete(group, min(len(group), limit+1), len(group))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	flush()
+	return nil
 }
 
 func appendNameTail(content []ExplainedLexicalCandidate, nameHits []SearchHit, limit int) ([]ExplainedLexicalCandidate, bool) {
@@ -2571,10 +2675,7 @@ func (s *Query) PublishRenditionAttachmentsAndLexicalHeadsTx(
 // so doing it on every publication makes each one slower as the vault grows.
 // A generation that extends the current head on the head's stream shares the
 // builds the head was validated with. Only the builds after the head's cutoff
-// are read again, and current rendition heads are checked by membership.
-// validateRenditionPublicationTx has already checked the exact text of the
-// builds this publication makes current. Any other generation is validated
-// in full.
+// need validation. Any other generation is validated in full.
 func validateLexicalPublicationTx(ctx context.Context, tx *sql.Tx, generationID string) error {
 	generation, streamID, err := readLexicalGenerationTx(ctx, tx, generationID)
 	if errors.Is(err, corestore.ErrNotFound) {
@@ -2598,7 +2699,7 @@ func validateLexicalPublicationTx(ctx context.Context, tx *sql.Tx, generationID 
 			if err := validateLexicalStreamTx(ctx, tx, generation, streamID, head); err != nil {
 				return err
 			}
-			return validateLexicalStreamCoversCurrentHeadsTx(ctx, tx, generation, streamID)
+			return rejectRenditionHeadsPastCutoffTx(ctx, tx, generation, streamID)
 		}
 	}
 	if err := validateLexicalStreamTx(ctx, tx, generation, streamID, processingstore.LexicalGeneration{}); err != nil {
@@ -2607,18 +2708,23 @@ func validateLexicalPublicationTx(ctx context.Context, tx *sql.Tx, generationID 
 	return photostore.ValidateLexicalGenerationCoversCurrentHeadsTx(ctx, tx, generationID)
 }
 
-// validateLexicalStreamCoversCurrentHeadsTx proves that every current
-// rendition head's build is a member of generation, without reading text.
-func validateLexicalStreamCoversCurrentHeadsTx(
+// The active generation covers existing heads, and validateRenditionPublicationTx
+// checked every new head against generation. On the same append-only stream,
+// keep a partial corruption check for any current head sitting past generation's
+// cutoff in the remaining tail. A staged build or a superseded attachment alone
+// does not make a head.
+func rejectRenditionHeadsPastCutoffTx(
 	ctx context.Context, tx *sql.Tx, generation processingstore.LexicalGeneration, streamID string,
 ) error {
 	var missing string
 	err := tx.QueryRowContext(ctx, `
-		SELECT a.build_id FROM rendition_heads h
-		JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
-		WHERE NOT EXISTS (SELECT 1 FROM rendition_lexical_stream_builds b
-		                  WHERE b.stream_id=$1 AND b.build_id=a.build_id AND b.ordinal<=$2)
-		ORDER BY a.build_id LIMIT 1`, streamID, generation.BuildCount).Scan(&missing)
+		SELECT b.build_id FROM rendition_lexical_stream_builds b
+		WHERE b.stream_id=$1 AND b.ordinal>$2 AND EXISTS (
+			SELECT 1 FROM rendition_attachments a
+			JOIN rendition_heads h ON h.content_version_id=a.content_version_id
+			  AND h.profile_fingerprint=a.profile_fingerprint AND h.attachment_id=a.attachment_id
+			WHERE a.build_id=b.build_id)
+		ORDER BY b.ordinal LIMIT 1`, streamID, generation.BuildCount).Scan(&missing)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -2982,8 +3088,16 @@ func (s *Query) SearchPageWithOptions(
 	remaining := limit - len(nameHits)
 	var contentHits []SearchHit
 	queryContent := func(queryer corestore.MetadataQuerier, generationID string) error {
-		if filterSQL == "" {
-			contentHits, err = LeadingContentHits(ctx, queryer, query, fq, generationID, seen, remaining+1)
+		streamed := filterSQL == ""
+		if !streamed {
+			var err error
+			streamed, err = streamContentRanks(ctx, queryer, fq, generationID, opts, filterSQL, filterArgs, remaining)
+			if err != nil {
+				return err
+			}
+		}
+		if streamed {
+			contentHits, err = LeadingContentHits(ctx, queryer, query, fq, generationID, seen, remaining+1, filterSQL, filterArgs)
 			return err
 		}
 		// Over-fetch by the name set so overlap cannot conceal truncation.
@@ -2996,6 +3110,10 @@ func (s *Query) SearchPageWithOptions(
 			return fmt.Errorf("searching extracted content for %q: %w", query, err)
 		}
 		contentHits, err = ScanSearchRows(rows, SearchMatchContent, query)
+		contentHits = slices.DeleteFunc(contentHits, func(hit SearchHit) bool {
+			_, duplicate := seen[hit.Node.ID]
+			return duplicate
+		})
 		return err
 	}
 	err = s.WithLexicalGenerationRead(ctx, func(
@@ -3006,23 +3124,13 @@ func (s *Query) SearchPageWithOptions(
 	if err != nil {
 		return nil, false, err
 	}
-	filtered := contentHits
-	if filterSQL != "" {
-		filtered = contentHits[:0]
-		for _, hit := range contentHits {
-			if _, exists := seen[hit.Node.ID]; exists {
-				continue
-			}
-			filtered = append(filtered, hit)
-		}
-	}
-	truncated := len(filtered) > remaining
+	truncated := len(contentHits) > remaining
 	if truncated {
-		filtered = filtered[:remaining]
+		contentHits = contentHits[:remaining]
 	}
-	hits := make([]SearchHit, 0, len(nameHits)+len(filtered))
+	hits := make([]SearchHit, 0, len(nameHits)+len(contentHits))
 	hits = append(hits, nameHits...)
-	hits = append(hits, filtered...)
+	hits = append(hits, contentHits...)
 	if err := s.AddSearchPaths(ctx, hits); err != nil {
 		return nil, false, err
 	}
@@ -3517,11 +3625,50 @@ func (h *contentHitHeap) Pop() any {
 	return x
 }
 
-func LeadingContentHits(ctx context.Context, queryer corestore.MetadataQuerier, query, match, generation string, seen map[int64]struct{}, n int) ([]SearchHit, error) {
-	from, where, args := photostore.ContentSearchSource(match, generation, nil, "CROSS JOIN")
-	rank, version := `rendition_lexical_fts.rank`, `a.content_version_id`
+// A single import can fill the start of the index but rank behind later
+// files. Compare both ends in score order without ranking the entire index.
+// Project eligibility so LIMIT bounds the sample, not the qualifying rows.
+func streamContentRanks(ctx context.Context, q corestore.MetadataQuerier, match, generation string, opts SearchOptions, filter string, filterArgs []any, remaining int) (bool, error) {
+	if (filter != "" && opts.TagID == "" && opts.MIMEType == "") || len(opts.SelectedBuilds) != 0 || len(opts.ContentVersionIDs) != 0 {
+		return false, nil
+	}
+	from, where, index, args := contentRankSource(match, generation)
+	const sampleSize = 128
+	probe := `SELECT n.id, (1 ` + filter + `) AS eligible, ` + index + `.rank AS score FROM ` + from + ` WHERE ` + where + ` AND n.trashed_at IS NULL ORDER BY ` + index + `.rowid`
+	args = slices.Concat(filterArgs, args, []any{sampleSize / 2})
+	var eligible, files, largestTie, leading int
+	err := q.QueryRowContext(ctx, `WITH sample AS (
+		SELECT * FROM (`+probe+` LIMIT ?)
+		UNION ALL SELECT * FROM (`+probe+` DESC LIMIT ?)
+	), ranked AS (SELECT *,ntile(2) OVER (ORDER BY score) AS half,
+		count(*) FILTER (WHERE eligible) OVER (PARTITION BY score) AS tied FROM sample)
+	SELECT count(*),count(DISTINCT id),coalesce(max(tied),0),count(*) FILTER (WHERE half=1) FROM ranked WHERE eligible`, slices.Concat(args, args)...).Scan(&eligible, &files, &largestTie, &leading)
+	if err != nil {
+		return false, fmt.Errorf("sampling content matches: %w", err)
+	}
+	if filter == "" {
+		return eligible < sampleSize || largestTie*2 < eligible, nil
+	}
+	if eligible < 8 || largestTie*2 >= eligible || leading*4 < eligible {
+		return false, nil
+	}
+	var enough bool
+	err = q.QueryRowContext(ctx, `SELECT
+		(?='' OR EXISTS(SELECT 1 FROM node_tags WHERE tag_id=? LIMIT 1 OFFSET ?))
+		AND EXISTS(SELECT 1 FROM `+index+` WHERE `+index+` MATCH ? LIMIT 1 OFFSET ?)`,
+		opts.TagID, opts.TagID, 2*remaining, match, 2*remaining*sampleSize/files).Scan(&enough)
+	if err != nil {
+		return false, fmt.Errorf("checking content match count: %w", err)
+	}
+	return enough, nil
+}
+
+func contentRankSource(match, generation string) (from, where, index string, args []any) {
+	from, where, args = photostore.ContentSearchSource(match, generation, nil, "CROSS JOIN")
+	var version string
+	index, version = `rendition_lexical_fts`, `a.content_version_id`
 	if generation == "" {
-		rank, version = `content_fts.rank`, `cv.version_id`
+		index, version = `content_fts`, `cv.version_id`
 		from += ` CROSS JOIN content_versions cv ON cv.blob_hash=content_fts.blob_hash`
 	} else {
 		from += ` CROSS JOIN content_versions cv ON cv.version_id=a.content_version_id`
@@ -3530,7 +3677,13 @@ func LeadingContentHits(ctx context.Context, queryer corestore.MetadataQuerier, 
 	if generation == "" {
 		from += ` CROSS JOIN text_searchable_versions tsv ON tsv.version_id=cv.version_id`
 	}
-	streamRows, err := queryer.QueryContext(ctx, `SELECT n.id,n.name,`+rank+` FROM `+from+` WHERE `+where+` AND n.trashed_at IS NULL ORDER BY `+rank, args...)
+	return from, where, index, args
+}
+
+func LeadingContentHits(ctx context.Context, queryer corestore.MetadataQuerier, query, match, generation string, seen map[int64]struct{}, n int, filter string, filterArgs []any) ([]SearchHit, error) {
+	from, where, index, args := contentRankSource(match, generation)
+	args = append(args, filterArgs...)
+	streamRows, err := queryer.QueryContext(ctx, `SELECT n.id,n.name,`+index+`.rank FROM `+from+` WHERE `+where+` AND n.trashed_at IS NULL `+filter+` ORDER BY `+index+`.rank`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("streaming content hits: %w", err)
 	}

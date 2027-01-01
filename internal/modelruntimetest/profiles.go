@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/docling"
 	"go.kenn.io/docbank/document/epub"
+	"go.kenn.io/docbank/document/mhtml"
 	"go.kenn.io/docbank/document/mistral"
 	"go.kenn.io/docbank/document/mistral/mistraltest"
 	"go.kenn.io/docbank/document/openaicompat"
@@ -334,17 +335,28 @@ func EPUBRuntimeConfig(t *testing.T, maxBytes int64, maxUnits int) config.Config
 	t.Helper()
 	provider, err := epub.New(epub.Profile{MaxDocumentBytes: maxBytes, MaxUnits: int64(maxUnits)})
 	require.NoError(t, err)
-	cfg := PlaintextProcessingConfig(provider.Descriptor().Fingerprint)
+	return localRenditionConfig("epub", modelruntime.EPUBRenditionAdapter, provider.Descriptor(), maxBytes, maxUnits)
+}
+
+func MHTMLRuntimeConfig(t *testing.T, maxBytes int64) config.Config {
+	t.Helper()
+	provider, err := mhtml.New(mhtml.Profile{MaxDocumentBytes: maxBytes})
+	require.NoError(t, err)
+	return localRenditionConfig("mhtml", mhtml.AdapterContract, provider.Descriptor(), maxBytes, 1)
+}
+
+func localRenditionConfig(name, adapter string, descriptor document.RenditionDescriptor, maxBytes int64, maxUnits int) config.Config {
+	cfg := PlaintextProcessingConfig(descriptor.Fingerprint)
 	profile := cfg.RenditionProfiles["plaintext"]
-	profile.AdapterContract = modelruntime.EPUBRenditionAdapter
-	profile.DescriptorID = provider.Descriptor().ID
+	profile.AdapterContract = adapter
+	profile.DescriptorID = descriptor.ID
 	profile.MaxDocumentBytes, profile.MaxUnits = maxBytes, maxUnits
 	delete(cfg.RenditionProfiles, "plaintext")
-	cfg.RenditionProfiles["epub"] = profile
+	cfg.RenditionProfiles[name] = profile
 	processingProfile := cfg.ProcessingProfiles["private-text"]
-	processingProfile.Rendition = "epub"
+	processingProfile.Rendition = name
 	delete(cfg.ProcessingProfiles, "private-text")
-	cfg.ProcessingProfiles["epub"] = processingProfile
+	cfg.ProcessingProfiles[name] = processingProfile
 	return cfg
 }
 

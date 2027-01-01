@@ -96,6 +96,9 @@ func (s *Processing) RevokeMediaAcquisitionConsent(
 	if err != nil {
 		return MediaConsentReceipt{}, fmt.Errorf("revoking media acquisition consent: %w", err)
 	}
+	if revocation.Fence != 0 {
+		s.cancelProviderCalls(request)
+	}
 	return decodeMediaConsentReceipt(receiptRaw)
 }
 

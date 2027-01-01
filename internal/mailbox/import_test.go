@@ -380,32 +380,9 @@ func TestMailboxDeeplyForwardedMessage(t *testing.T) {
 			raw := []byte(separator + "Subject: First\n\nOne\n" + separator + message + separator + "Subject: Third\n\nThree\n" + separator + "Subject: Fourth\n\nFour\n")
 			ctx := t.Context()
 			f := mailboxFixture(t)
-			request := queuedArchive(t, f, raw, "mbox")
-			job, err := f.Store.ClaimMailboxJob(ctx)
-			require.NoError(t, err)
-			if mode == "resume" {
-				// Stop with the second message pending, before publication.
-				stop := errors.New("interrupted import")
-				f.Mutate = func(ctx context.Context, fn func() error) error {
-					if err := fn(); err != nil {
-						return err
-					}
-					current, err := f.Store.MailboxJob(ctx, job.Owner, job.ID)
-					if current.Imported == 1 && current.Pending == 1 {
-						f.Mutate = nil
-						return stop
-					}
-					return err
-				}
-				require.ErrorIs(t, f.RunJob(ctx, job), stop)
-				_, err = f.Store.ResumeMailboxJob(ctx, job.Owner, request, true)
-				require.NoError(t, err)
-				job, err = f.Store.ClaimMailboxJob(ctx)
-				require.NoError(t, err)
-				require.Equal(t, int64(1), job.Checkpoint)
-			}
+			job := claimMailboxArchive(t, f, raw, mode == "resume")
 			require.NoError(t, f.RunJob(ctx, job))
-			job, err = f.Store.MailboxJob(ctx, job.Owner, job.ID)
+			job, err := f.Store.MailboxJob(ctx, job.Owner, job.ID)
 			require.NoError(t, err)
 			require.Equal(t, "complete", job.State)
 			require.Equal(t, int64(4), job.Imported)
@@ -419,6 +396,144 @@ func TestMailboxDeeplyForwardedMessage(t *testing.T) {
 			require.NotNil(t, view.Evidence.Inventory.Termination)
 			require.Equal(t, document.EmailDiagnosticDepthLimit, view.Evidence.Inventory.Termination.Code)
 			require.Equal(t, reason, occurrences[1].Reason)
+		})
+	}
+}
+
+func claimMailboxArchive(t *testing.T, f *Service, raw []byte, resume bool) productionstore.MailboxJob {
+	t.Helper()
+	ctx := t.Context()
+	request := queuedArchive(t, f, raw, "mbox")
+	job, err := f.Store.ClaimMailboxJob(ctx)
+	require.NoError(t, err)
+	if resume {
+		// Stop with the second message pending, before publication.
+		stop := errors.New("interrupted import")
+		f.Mutate = func(ctx context.Context, fn func() error) error {
+			if err := fn(); err != nil {
+				return err
+			}
+			current, err := f.Store.MailboxJob(ctx, job.Owner, job.ID)
+			if current.Imported == 1 && current.Pending == 1 {
+				f.Mutate = nil
+				return stop
+			}
+			return err
+		}
+		require.ErrorIs(t, f.RunJob(ctx, job), stop)
+		_, err = f.Store.ResumeMailboxJob(ctx, job.Owner, request, true)
+		require.NoError(t, err)
+		job, err = f.Store.ClaimMailboxJob(ctx)
+		require.NoError(t, err)
+		require.Equal(t, int64(1), job.Checkpoint)
+	}
+	return job
+}
+
+func TestMailboxContinuesPastMalformedMessage(t *testing.T) {
+	const attached = "Content-Type: multipart/mixed; boundary=m\n\n--m\nContent-Type: text/plain\n\nBody\n--m\nContent-Type: message/rfc822\nContent-Disposition: attachment\n"
+	const inlineImage = "Content-Type: multipart/related; boundary=r\n\n--r\nContent-Type: text/html\n\n<img src=cid:a>\n--r\nContent-Type: image/png\n"
+	const badDate = "Date: 1 Jan 2026 12:00:00 \xff\n\nBody\n"
+	longLine := "Content-Transfer-Encoding: quoted-printable\n\n" + strings.Repeat("x", (1<<20)+1) + "\n"
+	related := "Content-Type: multipart/related; boundary=r\n" + strings.Repeat("bad header\n", 4093) + "\n--r\nContent-Type: text/html\n\nBody\n" + strings.Repeat("--r\nContent-Type: image/png\n\nimage\n", 4)
+	for _, tc := range []struct {
+		name, message string
+		code          document.EmailDiagnosticCode
+	}{
+		{"unreadable zone", badDate, document.EmailDiagnosticDateInvalid},
+		{"long quoted-printable attachment", "Content-Type: application/octet-stream\nContent-Disposition: attachment\n" + longLine, document.EmailDiagnosticTransferInvalid},
+		{"duplicate content type", "Content-Type: text/plain\nContent-Type: text/html\n\nBody\n", document.EmailDiagnosticDuplicateHeader},
+		{"duplicate transfer encoding", "Content-Transfer-Encoding: 7bit\nContent-Transfer-Encoding: base64\n\nQm9keQ==\n", document.EmailDiagnosticDuplicateHeader},
+		{"invalid content ID", inlineImage + "Content-ID: <>\n\nimage\n--r--\n", document.EmailDiagnosticContentIDInvalid},
+		{"repeated content ID", inlineImage + "Content-ID: <a>\nContent-ID: <b>\n\nimage\n--r--\n", document.EmailDiagnosticContentIDAmbiguous},
+		{"unquoted filename", "Content-Type: application/pdf; name=My File.pdf\n\nPDF\n", document.EmailDiagnosticInvalidHeader},
+		{"unsupported PDF encoding", "Content-Type: application/pdf\nContent-Disposition: attachment\nContent-Transfer-Encoding: x-uuencode\n\nPDF\n", document.EmailDiagnosticTransferUnsupported},
+		{"unsupported attached message encoding", attached + "Content-Transfer-Encoding: x-uuencode\n\nPart\n--m--\n", document.EmailDiagnosticTransferUnsupported},
+		{"invalid attached message encoding", attached + "Content-Transfer-Encoding: base64\n\n!!!!\n--m--\n", document.EmailDiagnosticTransferInvalid},
+		{"missing root boundary", "Content-Type: multipart/mixed\n\nBody\n", document.EmailDiagnosticBoundaryMissing},
+		{"unclosed related parts", related, document.EmailDiagnosticBoundaryUnclosed},
+		{"unreadable separator", "X-Gmail-Labels: " + strings.Repeat("x", 257) + "\n\nBody\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sep := separator
+			if tc.code == "" {
+				sep = strings.Replace(separator, "sender", "send\xffer", 1)
+			}
+			raw := []byte(separator + "Subject: First\n\nOne\n" + sep + tc.message + separator + "Subject: Third\n\nThree\n")
+			ctx := t.Context()
+			f := mailboxFixture(t)
+			job := claimMailboxArchive(t, f, raw, false)
+			require.NoError(t, f.RunJob(ctx, job))
+			job, err := f.Store.MailboxJob(ctx, job.Owner, job.ID)
+			require.NoError(t, err)
+			require.Equal(t, "complete", job.State)
+			require.Equal(t, int64(3), job.Imported)
+			occurrences, err := f.Store.MailboxOccurrences(ctx, job.Owner, job.ID, 0, 10)
+			require.NoError(t, err)
+			require.Len(t, occurrences, 3)
+			middle := occurrences[1]
+			if tc.code != "" {
+				require.Equal(t, "message is malformed, so some details or parts may be missing (the original message is kept whole)", middle.Reason)
+			}
+			require.Empty(t, occurrences[0].Reason)
+			require.Empty(t, occurrences[2].Reason)
+			require.NotNil(t, middle.Target)
+			require.Equal(t, hashBytes([]byte(tc.message)), middle.Target.SHA256)
+			view, err := f.Store.EmailMetadata(ctx, middle.Target.VersionID)
+			require.NoError(t, err)
+			inv := view.Evidence.Inventory
+			switch {
+			case tc.code == "":
+				require.Contains(t, middle.Location.Separator, "send?er")
+				require.Equal(t, hashBytes([]byte(sep+tc.message)), middle.Location.RawSHA256)
+				require.Contains(t, middle.Reason, "unreadable bytes")
+				require.Contains(t, middle.Reason, "source labels not kept: 1")
+			case tc.code == document.EmailDiagnosticBoundaryUnclosed, tc.code == document.EmailDiagnosticBoundaryMissing, strings.HasPrefix(tc.message, attached):
+				require.NotNil(t, inv.Termination)
+				require.Equal(t, tc.code, inv.Termination.Code)
+			default:
+				var codes []document.EmailDiagnosticCode
+				part := inv.Parts[0]
+				if strings.HasPrefix(tc.message, inlineImage) {
+					require.Len(t, inv.Parts, 3)
+					part = inv.Parts[2]
+				}
+				for _, diagnostics := range [][]document.EmailDiagnosticV1{inv.Messages[0].Date.Diagnostics, part.Diagnostics, part.Media.Diagnostics} {
+					for _, d := range diagnostics {
+						codes = append(codes, d.Code)
+					}
+				}
+				require.Contains(t, codes, tc.code)
+			}
+			require.NoError(t, f.Store.ValidateMetadata(ctx))
+		})
+	}
+}
+
+func TestMailboxReportsHeaderDamage(t *testing.T) {
+	raw := separator + "Subject: =?x-nope?q?hello?=\n\nBody\n" +
+		separator + "Subject: Caf\xe9\n\nBody\n" +
+		separator + "From: Andr\xe9 <sender@example.test>\n\nBody\n" +
+		separator + "Message-ID: <caf\xe9@example.test>\n\nBody\n" +
+		separator + "In-Reply-To: <caf\xe9@example.test>\n\nBody\n" +
+		separator + "Content-Disposition: inline\nContent-Disposition: attachment\n\nBody\n" +
+		separator + "References: <caf\xe9@example.test>\n\nBody\n" +
+		separator + "Content-Type: application/pdf\nContent-Disposition: attachment; filename*=x-nope''a.pdf\n\nPDF\n"
+	ctx := t.Context()
+	f := mailboxFixture(t)
+	job := claimMailboxArchive(t, f, []byte(raw), false)
+	require.NoError(t, f.RunJob(ctx, job))
+	items, err := f.Store.MailboxOccurrences(ctx, job.Owner, job.ID, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 8)
+	for i, name := range []string{"readable fallback", "subject", "sender", "Message-ID", "In-Reply-To", "conflicting dispositions", "References", "attachment filename"} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, "imported", items[i].Outcome)
+			if i == 0 {
+				require.Empty(t, items[i].Reason)
+			} else {
+				require.NotEmpty(t, items[i].Reason)
+			}
 		})
 	}
 }

@@ -103,6 +103,7 @@ type StartupDeps struct {
 	StartedAt       time.Time
 	ShutdownToken   string
 	Shutdown        func(bool)
+	Stopping        <-chan struct{}
 	Tracker         *ActivityTracker
 	Jobs            *jobs.Supervisor
 	WebURL          string
@@ -135,6 +136,7 @@ func NewStartupServer(d StartupDeps) *Server {
 		StartedAt:       d.StartedAt,
 		ShutdownToken:   d.ShutdownToken,
 		Shutdown:        d.Shutdown,
+		Stopping:        d.Stopping,
 		Tracker:         d.Tracker,
 		Jobs:            d.Jobs,
 		WebURL:          d.WebURL,

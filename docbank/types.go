@@ -8,6 +8,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/photostore"
 	internalprocessing "go.kenn.io/docbank/internal/processing"
@@ -304,9 +305,10 @@ type ProcessingRuntimeDisclosure struct {
 }
 
 type ProcessingEstimate struct {
-	SourceBytes   int64 `json:"source_bytes"`
-	ProviderCalls int   `json:"provider_calls"`
-	VectorSpaces  int   `json:"vector_spaces"`
+	Scope         string `json:"scope,omitzero"`
+	SourceBytes   int64  `json:"source_bytes"`
+	ProviderCalls int    `json:"provider_calls"`
+	VectorSpaces  int    `json:"vector_spaces"`
 }
 
 // ProcessingPlan is the complete bounded disclosure reviewed before work is
@@ -334,6 +336,9 @@ type StartProcessingRequest struct {
 	PlanRequest     ProcessingPlanRequest `json:"plan_request"`
 	PlanFingerprint string                `json:"plan_fingerprint"`
 	Consent         bool                  `json:"consent"`
+	// RetryUnknownOutcome confirms a new upload when the provider may have
+	// received the previous one. It does not grant consent.
+	RetryUnknownOutcome bool `json:"retry_unknown_outcome,omitzero"`
 }
 
 type ProcessingConsentGrantRequest struct {
@@ -974,6 +979,7 @@ func fromStoreVisualPreview(view photostore.VisualPreviewView) VisualPreview {
 }
 
 func fromStoreProvenance(fact corestore.ProvenanceFact) ProvenanceFact {
+	fact, _ = ingest.PublicProvenance(fact)
 	return ProvenanceFact{
 		Identity: fact.Identity, NodeID: fact.NodeID, IngestID: fact.IngestID,
 		RecordedAt: fact.IngestStartedAt, SourceKind: fact.SourceKind,

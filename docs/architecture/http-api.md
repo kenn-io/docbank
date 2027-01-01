@@ -364,6 +364,12 @@ before answering. If inspection refuses the source,
 `unsupported_media_type`, and starting the plan fails with
 `rendition_source_ineligible`.
 
+A zero-byte file returns `empty_source`. Blank JSON, XML, YAML, LaTeX, and email files, and CSV files holding only line breaks, return `malformed_input`.
+
+Docbank returns `no_readable_text` and skips the rendition job for plain text, reStructuredText, source code, CSV, JSONL, and Markdown files that contain only white space. It also skips plain text, reStructuredText, source code, and CSV files when normalization removes every character.
+
+For Markdown up to 64 KiB, Docbank also skips files that leave no text after formatting, comments, empty tags, and control characters are removed. A single `text` code block keeps the spaces inside it. For larger Markdown files, inspection checks only for white space. A file containing only comments, for example, can still be queued and fail.
+
 For `office_external_reference`, a client can ask the user to approve
 processing a DOCX, PPTX, XLSX, ODT, ODS, or ODP file whose converter may contact
 external sites or read linked files. Send `allow_office_external_references: true` in the start
@@ -375,8 +381,12 @@ If Docbank can't tell whether the provider accepted an earlier upload and has
 no saved provider task, set `retry_unknown_outcome` to `true` only when a person
 asks to upload again. The provider may process the file twice. This field
 doesn't grant consent, and `consent` alone never retries the upload.
-Without `retry_unknown_outcome`, or if a provider task was saved, the start
-fails with `rendition_operator_required`.
+Without `retry_unknown_outcome`, an ambiguous submission stays
+`rendition_operator_required`. An original file upload interrupted by withdrawal stays
+`rendition_failed` after consent is renewed unless the user confirms a retry
+or Docbank can resume a saved provider task. With renewed consent, Docbank can
+restart local PDF text extraction, repeat a canceled page scan, or generate
+a fresh photo description if it discarded the previous result.
 
 For locked PDFs, the built-in PDF text extractor, Docling, and Mistral start a job that ends `failed` with `failure_code=pdf_password_required` when no configured password opens the PDF. A start request may include `pdf_password` for that run; an incorrect password returns 422 `pdf_password_incorrect` before consent or a job is created. With a conversion worker profile, a job ends `failed` with `failure_code=provider_task_failed` when the worker accepted the file and then reported a retryable failure. The worker keeps the input, and starting the plan again resubmits it under the same request key; see [Recover a failed conversion](../usage/conversion-worker.md#recover-a-failed-conversion).
 If the daemon refuses the configured password file, planning or starting
@@ -625,13 +635,15 @@ explicit processing as described above.
 
 `POST /processing/consent/revocations` takes no body, returns `revoked_at`, and
 revokes this operator's processing grants across all profiles, including any
-watch grants. Any new grant
-must come from a reviewed plan, and revocation does not delete existing
-derivatives.
+watch grants. Withdrawal cancels active provider requests and stops further
+pages of a scan. It leaves existing derivatives in place. A restored withdrawal
+also blocks automatic grants. A new grant requires a reviewed plan.
 
 Semantic and hybrid searches require active `query_text` consent for the
 selected binding's provider disclosure. When `rerank` is true, every mode also
 requires a separate `query_text_and_excerpt` grant for the reranking provider.
+Filename-only hits stay local. Reranking can return `skipped` with results
+when none of the leading hits have eligible excerpts.
 Lexical and auto searches read retained local text without query embedding or
 query-text consent. Provider work checks consent before egress and before
 publication, and stored vectors alone do not authorize a query disclosure.
@@ -3128,10 +3140,10 @@ URL imports can include `X-Docbank-URL-Fetch`, a version-1 JSON descriptor with
 versions, unknown fields, and invalid descriptors fail before content
 preparation. The daemon consumes the supplied bytes and evidence without
 fetching the URL; content, missing directories, the ingest run, and its URL
-origin publish together after envelope verification. URL retries match the
-exact requested URL and equal current bytes within the destination, even after
-a rename, while distinct requested URLs keep separate documents even when their
-bytes match. A skip adds no ingest record or provenance. Readers expose
+origin publish together after envelope verification. The daemon rejects URL
+userinfo and removes queries and fragments from both URLs before saving.
+Retries match the saved requested URL and equal current bytes within the
+destination, even after a rename. A skip adds no ingest record or provenance. Readers expose
 supported evidence as `url_fetch` on provenance and collections while keeping
 the raw source description for metadata export and unsupported stored formats.
 
@@ -3393,19 +3405,22 @@ publishing a snapshot manifest.
 `docbank mcp` runs as a separate process and listener rather than a second path
 into the vault. It uses the same daemon discovery and authenticated HTTP client
 as the CLI, so the daemon stays the sole standalone owner of SQLite, blob,
-pack, rendition, processing, and lock authority. MCP has no direct-vault or
-remote-daemon mode.
+pack, rendition, processing, and lock authority. The daemon can also host the
+same read-only MCP HTTP tools at `/mcp` (or on a separate loopback
+`[mcp.http] port`), routing reads through its own HTTP API under the same
+separate MCP bearer boundary; stdio and opt-in write flags stay in standalone
+`docbank mcp`. MCP has no direct-vault or remote-daemon mode.
 
 The MCP boundary supports protocol `2026-07-28` (`server/discover`) alongside
 the legacy `initialize` handshake (`2025-11-25`, `2025-06-18`, `2025-03-26`,
-and `2024-11-05`) through the official Go SDK v1.8.0. Stdio is newline framed,
+and `2024-11-05`) through the official Go SDK v1.9.1. Stdio is newline framed,
 and its optional HTTP transport is stateless, POST-only, and separately
 authenticated, with loopback as the usual listen address. The MCP bearer
 resolves from a named credential binding and cannot equal the daemon's
 configured, ephemeral, or runtime-discovered API key; the daemon API key is
 never accepted as an inbound MCP credential.
 
-MCP exposes 43 bounded read tools, including photo inspection, plus opt-in
+MCP exposes 56 bounded read tools by default, including photo inspection, plus opt-in
 write tools for processing enqueue, package and Bates work, photo mutation,
 exports, reports, and kata citations. Enqueue keeps the daemon's existing consent and
 plan-fingerprint checks and cannot grant consent or replay an ambiguous start.
@@ -3537,6 +3552,10 @@ include a `position` span:
 - **No multi-user model.** One vault has one master authority. Browser sessions
   are attenuated local capabilities, not accounts, and sharing is out of scope
   for v1.
-- **No MCP endpoint inside `docbank daemon run`.** `docbank mcp` stays a
-  bounded client process with its own transport and credential boundary.
+- **No daemon-hosted MCP write tools or shared API key.** `docbank daemon run`
+  can host read-only MCP HTTP at `/mcp` (or on a separate loopback
+  `[mcp.http] port`), routing reads through its own HTTP API under a separate
+  MCP bearer. Stdio transport and opt-in write tools stay in standalone
+  `docbank mcp`, which runs as a separate client process with no direct path
+  into the vault.
 - **No remote-daemon mode or `[remote]` configuration.**

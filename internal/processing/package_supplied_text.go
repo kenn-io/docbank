@@ -105,6 +105,8 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 		return "", fmt.Errorf("%w: text is larger than 4 MiB", errSuppliedTextUnindexed)
 	case bytes.IndexByte(decoded, 0) >= 0:
 		return "", fmt.Errorf("%w: file holds NUL bytes, so it is not plain text", errSuppliedTextUnindexed)
+	case sealedSource.Size == 0:
+		return "", fmt.Errorf("%w: the original file is empty", errSuppliedTextUnindexed)
 	}
 	evidencePolicy, err := document.NewEvidencePolicy(packageSuppliedTextMaxBytes)
 	if err != nil {

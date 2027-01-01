@@ -1515,7 +1515,7 @@ func TestTruncatedAuditJSONLRestoreLeavesNoPublishedDatabase(t *testing.T) {
 	require.ErrorIs(t, statErr, os.ErrNotExist)
 }
 
-func TestRestoreSupportsLegacySQLitePageSnapshots(t *testing.T) {
+func TestRestoreRejectsLegacySQLitePageSnapshots(t *testing.T) {
 	fixture := newArchiveFixture(t)
 	repo := newBackupRepo(t)
 	app := backupapp.New("legacy-version")
@@ -1530,28 +1530,9 @@ func TestRestoreSupportsLegacySQLitePageSnapshots(t *testing.T) {
 	assert.NotEmpty(t, manifest.DB.Engine)
 
 	target := filepath.Join(t.TempDir(), "restored")
-	result := mustRestoreBackup(t, repo, "current-version", backup.RestoreOptions{
-		TargetDir: target,
-		Jobs:      2,
-	})
-	assert.Equal(t, int64(2), result.AttachmentBlobs)
-
-	restoredStore := mustOpenStore(t, filepath.Join(target, "docbank.db"))
-	restoredBlobs := mustBlobs(t, store.NewPackCatalog(restoredStore), filepath.Join(target, "blobs"))
-	for name, want := range fixture.content {
-		node, nodeErr := restoredStore.NodeByPath(t.Context(), "/"+name)
-		require.NoError(t, nodeErr)
-		reader, openErr := restoredBlobs.OpenContext(t.Context(), node.BlobHash)
-		require.NoError(t, openErr)
-		got, readErr := io.ReadAll(reader)
-		require.NoError(t, readErr)
-		require.NoError(t, reader.Close())
-		assert.Equal(t, want, string(got))
-		_, versionErr := restoredStore.ContentVersionByID(t.Context(), node.CurrentVersionID)
-		require.NoError(t, versionErr)
-	}
-	require.NoError(t, restoredBlobs.Close())
-	require.NoError(t, restoredStore.Close())
+	_, err = backupapp.Restore(t.Context(), repo, "current-version", backup.RestoreOptions{TargetDir: target})
+	require.ErrorContains(t, err, "page")
+	require.NoDirExists(t, target)
 }
 
 func TestJSONLSnapshotRemainsStableAfterFreezeEnds(t *testing.T) {

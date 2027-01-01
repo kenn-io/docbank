@@ -627,8 +627,7 @@ func (d *decoder) interpretMedia(path string, block parsedHeaderBlock, part *doc
 	fields := headerValues(block, "content-type")
 	if len(fields) > 0 {
 		parsed, parsedParams, err := mime.ParseMediaType(fields[0].value)
-		// ParseMediaType also accepts bare tokens for Content-Disposition.
-		if err != nil || !strings.Contains(parsed, "/") {
+		if err != nil || !usableMediaType(parsed) {
 			part.Media.Diagnostics = append(part.Media.Diagnostics, d.essentialDiagnosticAt(&part.Diagnostics, document.EmailDiagnosticInvalidHeader, document.EmailOperationHeaders, path, fields[0].index, "Content-Type header is invalid")...)
 			mediaType, params = readContentType(fields[0].value)
 			if mediaType != "" {
@@ -661,6 +660,12 @@ func (d *decoder) interpretMedia(path string, block parsedHeaderBlock, part *doc
 	return mediaType, params
 }
 
+// ParseMediaType accepts bare disposition tokens and braces, which the
+// email inventory cannot store as media types.
+func usableMediaType(value string) bool {
+	return strings.Contains(value, "/") && !strings.ContainsAny(value, "{}")
+}
+
 // readContentType reads what it can from a Content-Type the strict parser
 // refuses: the type at the start, empty when unusable, and each parameter,
 // quoted or not. The first semicolon may be missing.
@@ -670,7 +675,7 @@ func readContentType(value string) (string, map[string]string) {
 	if words := strings.Fields(head); err != nil && len(words) > 1 {
 		mediaType, _, err = mime.ParseMediaType(words[0])
 	}
-	if err != nil || !strings.Contains(mediaType, "/") {
+	if err != nil || !usableMediaType(mediaType) {
 		mediaType = ""
 	}
 	params := map[string]string{}

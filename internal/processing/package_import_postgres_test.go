@@ -28,6 +28,10 @@ func TestPackageImportWorkerPostgres(t *testing.T) {
 		t.Parallel()
 		checkPackageImportWorkerRecoversStagedNodeWithoutRecordReceipt(t, openCatalog)
 	})
+	t.Run("FinishesPackagesPreflightAccepts", func(t *testing.T) {
+		t.Parallel()
+		checkPackageImportWorkerFinishesPackagesPreflightAccepts(t, openCatalog)
+	})
 	t.Run("AcceptsMissingPostPreflightFileAsPartial", func(t *testing.T) {
 		t.Parallel()
 		checkPackageImportWorkerAcceptsMissingPostPreflightFileAsPartial(t, openCatalog)

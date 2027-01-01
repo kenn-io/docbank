@@ -13,10 +13,11 @@ import (
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 )
 
 func TestRerankingOnlyRevalidatesCurrentCandidates(t *testing.T) {
-	for _, change := range []string{"unchanged", "ancestor moved", "moved outside scope", "trashed", "content changed"} {
+	for _, change := range []string{"filename only", "unchanged", "ancestor moved", "moved outside scope", "trashed", "content changed"} {
 		t.Run(change, func(t *testing.T) {
 			catalog, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "search.db"))
 			require.NoError(t, err)
@@ -25,6 +26,9 @@ func TestRerankingOnlyRevalidatesCurrentCandidates(t *testing.T) {
 			require.NoError(t, err)
 			file, err := catalog.CreateFile(t.Context(), ancestor.ID, "needle.txt", strings.Repeat("a", 64), 1, "text/plain")
 			require.NoError(t, err)
+			if change != "filename only" {
+				storetest.SeedCachedPlainText(t, catalog, file.BlobHash, "indexed passage")
+			}
 			backend := &changingSearchBackend{Store: catalog, afterSearch: func() {
 				switch change {
 				case "ancestor moved":
@@ -44,18 +48,27 @@ func TestRerankingOnlyRevalidatesCurrentCandidates(t *testing.T) {
 			searcher := mustSearcher(t, SearcherConfig{Backend: backend, Owner: "search-test", LeaseDuration: time.Minute,
 				Reranking: RerankingConfig{Enabled: true, Profile: RerankingProfile{ID: "reranking", MaxCandidates: 10},
 					Provider: provider, Authorizer: &stageAuthorizer{}, Deadline: time.Second, FailurePolicy: ProviderFailureFailClosed}})
-			report := mustSearch(t, searcher, Query{Text: "needle", Mode: ModeLexical,
+			text := "indexed"
+			if change == "filename only" {
+				text = "needle"
+			}
+			report := mustSearch(t, searcher, Query{Text: text, Mode: ModeLexical,
 				Scope: querystore.SearchOptions{UnderNodeID: ancestor.ID}})
-			if change == "unchanged" || change == "ancestor moved" {
+			switch change {
+			case "filename only":
+				require.Len(t, report.Results, 1)
+				require.Zero(t, provider.calls)
+			case "unchanged", "ancestor moved":
 				require.Len(t, report.Results, 1)
 				require.Len(t, provider.candidates, 1)
-				assert.Equal(t, file.ID, provider.candidates[0].Document.NodeID)
+				require.Equal(t, file.ID, provider.candidates[0].Document.NodeID)
+				require.Contains(t, provider.candidates[0].Excerpt, "passage")
 				wantPath := "/before/needle.txt"
 				if change == "ancestor moved" {
 					wantPath = "/after/needle.txt"
 				}
 				assert.Equal(t, wantPath, report.Results[0].Path)
-			} else {
+			default:
 				assert.Empty(t, provider.candidates)
 				assert.Empty(t, report.Results)
 				assert.True(t, report.Truncated)

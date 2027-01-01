@@ -17,6 +17,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // TakeoutDateLimit bounds a Takeout date file, which is read whole into memory.
@@ -33,6 +34,21 @@ var (
 	takeoutNumber       = regexp.MustCompile(`\(\d+\)$`)
 	takeoutEditedName   = regexp.MustCompile(`^(.*)-edited((?:\(\d+\))?\.[^./]*)$`)
 )
+
+// TakeoutInfo is what a Google Takeout .json file says about its picture.
+type TakeoutInfo struct {
+	// CaptureTime is a UTC RFC 3339 time, or "".
+	CaptureTime string
+	Description string
+}
+
+// Or fills the fields that info lacks from other.
+func (info TakeoutInfo) Or(other TakeoutInfo) TakeoutInfo {
+	return TakeoutInfo{
+		CaptureTime: cmp.Or(info.CaptureTime, other.CaptureTime),
+		Description: cmp.Or(info.Description, other.Description),
+	}
+}
 
 type takeoutKey struct{ folder, name, number string }
 
@@ -116,18 +132,38 @@ func addTakeoutDateFile(dates map[string][]string, wholeNames map[string]int, ph
 	dates[photo] = slices.Insert(dates[photo], at, file)
 }
 
-// takeoutCaptureTime returns photoTakenTime from a Takeout .json file as a UTC
-// RFC 3339 time, or "" when it holds no usable one.
-func takeoutCaptureTime(data []byte) string {
+// parseTakeout reads a Takeout .json file, leaving out what it can't use.
+func parseTakeout(data []byte) TakeoutInfo {
 	var file struct {
+		// Any type, so an odd description doesn't cost the picture its date.
+		Description    any `json:"description"`
 		PhotoTakenTime struct {
 			Timestamp string `json:"timestamp"`
 		} `json:"photoTakenTime"`
 	}
 	if err := json.Unmarshal(data, &file); err != nil {
+		return TakeoutInfo{}
+	}
+	description, _ := file.Description.(string)
+	return TakeoutInfo{
+		CaptureTime: takeoutCaptureTime(file.PhotoTakenTime.Timestamp),
+		Description: takeoutDescription(description),
+	}
+}
+
+// takeoutDescription returns a description that can be saved as a caption, or "".
+func takeoutDescription(text string) string {
+	text = strings.TrimSpace(text)
+	if len(text) > vaultrecord.MaxPhotoAuthoredTextBytes || vaultrecord.ValidatePhotoXMPText("description", text) != nil {
 		return ""
 	}
-	seconds, err := strconv.ParseInt(file.PhotoTakenTime.Timestamp, 10, 64)
+	return text
+}
+
+// takeoutCaptureTime returns a photoTakenTime timestamp as a UTC RFC 3339 time,
+// or "" when it isn't usable.
+func takeoutCaptureTime(timestamp string) string {
+	seconds, err := strconv.ParseInt(timestamp, 10, 64)
 	if err != nil {
 		return ""
 	}
@@ -139,49 +175,40 @@ func takeoutCaptureTime(data []byte) string {
 	return taken.Format(time.RFC3339)
 }
 
-// ReadTakeoutUpload reads the date of an uploaded .json file, checking the
+// ReadTakeoutUpload reads an uploaded Takeout .json file, checking the
 // bytes as PrepareUpload checks a stored member.
-func ReadTakeoutUpload(r io.Reader, size int64, expectedHash string) (string, error) {
+func ReadTakeoutUpload(r io.Reader, size int64, expectedHash string) (TakeoutInfo, error) {
 	data, err := io.ReadAll(&io.LimitedReader{R: r, N: size + 1})
 	if err != nil {
-		return "", err
+		return TakeoutInfo{}, err
 	}
 	digest := sha256.Sum256(data)
 	if err := checkUploadContent(int64(len(data)), size, hex.EncodeToString(digest[:]), expectedHash); err != nil {
-		return "", err
+		return TakeoutInfo{}, err
 	}
-	return takeoutCaptureTime(data), nil
+	return parseTakeout(data), nil
 }
 
-// keepTakeoutDate records the date of a .json file by its path.
-func keepTakeoutDate(dates map[string]string, file string) {
-	if !strings.EqualFold(filepath.Ext(file), ".json") {
-		return
-	}
-	dates[file] = readTakeoutDate(file)
-}
-
-// readTakeoutDate reads the date of a .json file. One that can't be read, or is
-// past the limit, gives none.
-func readTakeoutDate(file string) string {
+// readTakeoutFile reads a Takeout .json file. One that can't be read, or is past
+// the limit, gives nothing.
+func readTakeoutFile(file string) TakeoutInfo {
 	f, err := blob.OpenNoFollow(file)
 	if err != nil {
-		return ""
+		return TakeoutInfo{}
 	}
 	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, TakeoutDateLimit+1))
 	if err != nil || len(data) > TakeoutDateLimit {
-		return ""
+		return TakeoutInfo{}
 	}
-	return takeoutCaptureTime(data)
+	return parseTakeout(data)
 }
 
-// currentTakeoutDate returns the current Takeout date from the discovered .json files.
-func currentTakeoutDate(discovered []string) string {
+// currentTakeoutInfo reads a picture's discovered .json files again.
+func currentTakeoutInfo(discovered []string) TakeoutInfo {
+	var info TakeoutInfo
 	for _, file := range discovered {
-		if date := readTakeoutDate(file); date != "" {
-			return date
-		}
+		info = info.Or(readTakeoutFile(file))
 	}
-	return ""
+	return info
 }

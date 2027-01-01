@@ -222,6 +222,11 @@ func TestDecodeClassifiesTransferFailuresWithoutPublishingPrefixes(t *testing.T)
 			assert.Equal(t, tc.code, part.Diagnostics[len(part.Diagnostics)-1].Code)
 		})
 	}
+	t.Run("unsupported multipart encoding", func(t *testing.T) {
+		result := decodeFixture(t, "Content-Type: multipart/mixed; boundary=b\nContent-Transfer-Encoding: 8bits\n\nPart\n")
+		require.NotNil(t, result.Evidence.Inventory.Termination)
+		require.Equal(t, document.EmailDiagnosticTransferUnsupported, result.Evidence.Inventory.Termination.Code)
+	})
 }
 
 func TestDecodeReportsUnclosedBoundaryAsPartial(t *testing.T) {

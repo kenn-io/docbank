@@ -59,7 +59,7 @@ func (r *reportTools) download(
 	if err := decodeReadArguments(raw, &input); err != nil {
 		return output, err
 	}
-	if err := validateExportDestination(input.DestinationPath, input.Overwrite); err != nil {
+	if err := validateExportDestination(input.DestinationPath, ".zip", input.Overwrite); err != nil {
 		if invalid, ok := errors.AsType[*jsonrpc.Error](err); ok {
 			return output, invalid
 		}

@@ -8,10 +8,12 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/url"
 
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/docbank/report"
 )
 
@@ -83,6 +85,10 @@ func ReportCollectionWitnesses(ctx context.Context, q corestore.MetadataQuerier,
 		if _, err := budget.Reserve(ctx, int64(512+len(path)+len(mtime))); err != nil {
 			_ = rows.Close()
 			return nil, err
+		}
+		// Older imports may have retained the full download URL.
+		if u, err := url.Parse(path); err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
+			path = vaultrecord.SourceURL(*u)
 		}
 		witness := report.CollectionWitness{
 			CollectionID: id, MembershipID: identity, OriginalPath: path,

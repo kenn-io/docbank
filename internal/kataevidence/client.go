@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -32,6 +33,9 @@ type Issue struct {
 	Body         string                    `json:"body"`
 	Metadata     map[string]jsontext.Value `json:"metadata"`
 	QualifiedRef string                    `json:"qualified_ref"`
+
+	// Set by reads; writes use them to address the issue that was checked.
+	projectID, revision int64
 }
 
 // ClientError exposes only an HTTP status and a recognized machine code. Remote
@@ -39,7 +43,9 @@ type Issue struct {
 type ClientError struct {
 	Status int
 	Code   string
-	cause  error
+	// Ref names the issue a wrong_project refusal is about.
+	Ref   string
+	cause error
 }
 
 // SupportedSchemaRange describes the Kata API schemas accepted by this client.
@@ -56,9 +62,11 @@ func (e *ClientError) Error() string {
 
 func (e *ClientError) Unwrap() error { return e.cause }
 
+// IsGuardConflict reports a write refused because the issue changed after it was read.
 func IsGuardConflict(err error) bool {
 	var target *ClientError
-	return errors.As(err, &target) && target.Status == http.StatusConflict && target.Code == "metadata_guard_failed"
+	return errors.As(err, &target) && (target.Status == http.StatusConflict && target.Code == "metadata_guard_failed" ||
+		target.Status == http.StatusPreconditionFailed && target.Code == "revision_conflict")
 }
 
 // Client uses only the explicitly resolved Docbank connection.
@@ -99,16 +107,20 @@ func requestError(ctx context.Context, err error) error {
 	if status, ok := errors.AsType[*runtime.ClientAPIError](err); ok {
 		failure.Status = status.StatusCode()
 	}
+	if network, ok := errors.AsType[*net.OpError](err); ok && network.Op == "dial" {
+		failure.Code = "unreachable"
+	}
 	if envelope, ok := errors.AsType[wire.ErrorEnvelope](err); ok {
 		switch envelope.ErrorData.Code {
-		case "metadata_guard_failed", "token_invalid", "idempotency_deleted":
+		case "metadata_guard_failed", "revision_conflict", "token_invalid", "idempotency_deleted":
 			failure.Code = envelope.ErrorData.Code
 		}
 	}
 	return failure
 }
 
-// CheckProject applies the configured write scope before replay reconciliation.
+// CheckProject applies the configured write scope to a reference. An old name
+// still resolves after a move, so writes also check the issue's current name.
 func (c *Client) CheckProject(ref string) error {
 	_, _, err := c.splitRef(ref, true)
 	return err
@@ -188,7 +200,28 @@ func (c *Client) get(ctx context.Context, project, id string) (Issue, error) {
 		return Issue{}, &ClientError{Code: "invalid_response"}
 	}
 	node := response.Nodes[0]
-	return fromIssue(wire.ShowIssueOut{UID: node.UID, ShortID: node.ShortID, Title: node.Title, Body: node.Body, Metadata: node.Metadata}, project)
+	// Kata finds a moved issue under its old name, so report the current one.
+	current, ok := strings.CutSuffix(node.QualifiedID, "#"+node.ShortID)
+	if !ok || current == "" || node.ProjectID <= 0 {
+		return Issue{}, &ClientError{Code: "invalid_response"}
+	}
+	issue, err := fromIssue(wire.ShowIssueOut{UID: node.UID, ShortID: node.ShortID, Title: node.Title, Body: node.Body, Metadata: node.Metadata}, current)
+	issue.projectID, issue.revision = node.ProjectID, node.Revision
+	return issue, err
+}
+
+// writeTarget reads an issue just before a write and checks the project it is
+// in now. The write addresses it by UID, so it reaches the issue checked here.
+func (c *Client) writeTarget(ctx context.Context, ref string) (Issue, error) {
+	project, id, err := c.splitRef(ref, true)
+	if err != nil {
+		return Issue{}, err
+	}
+	issue, err := c.get(ctx, project, id)
+	if err != nil {
+		return Issue{}, err
+	}
+	return issue, c.CheckProject(issue.QualifiedRef)
 }
 
 func fromIssue(source wire.ShowIssueOut, project string) (Issue, error) {
@@ -301,8 +334,7 @@ func (c *Client) FindMarker(ctx context.Context, marker string) (*Issue, error) 
 func (c *Client) Patch(ctx context.Context, ref, key string, previous, value jsontext.Value) (Issue, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	project, id, err := c.splitRef(ref, true)
-	if err != nil {
+	if err := c.CheckProject(ref); err != nil {
 		return Issue{}, err
 	}
 	if key == "" || !value.IsValid() || previous != nil && (!previous.IsValid() || string(bytes.TrimSpace(previous)) == "null") {
@@ -314,12 +346,14 @@ func (c *Client) Patch(ctx context.Context, ref, key string, previous, value jso
 	} else {
 		guard.N, guard.A = 1, wire.MetadataPatchGuard_OneOf_0{Key: key, IfValue: string(previous)}
 	}
-	projectID, err := c.projectID(ctx, project)
+	current, err := c.writeTarget(ctx, ref)
 	if err != nil {
 		return Issue{}, err
 	}
 	var response wire.PatchIssueMetadataResponseBody
-	raw, err := c.api.PatchIssueMetadataWithResponse(ctx, &wire.PatchIssueMetadataRequestOptions{PathParams: &wire.PatchIssueMetadataPath{ProjectID: projectID, Ref: id}, Body: &wire.PatchIssueMetadataBody{Actor: new("docbank"), Patch: map[string]any{key: value}, Guard: &wire.MetadataPatchGuard{MetadataPatchGuard_OneOf: guard}}})
+	raw, err := c.api.PatchIssueMetadataWithResponse(ctx, &wire.PatchIssueMetadataRequestOptions{PathParams: &wire.PatchIssueMetadataPath{ProjectID: current.projectID, Ref: current.UID},
+		// A move raises the revision, so it cannot slip in after the check.
+		Header: &wire.PatchIssueMetadataHeaders{IfMatch: new(fmt.Sprintf(`"rev-%d"`, current.revision))}, Body: &wire.PatchIssueMetadataBody{Actor: new("docbank"), Patch: map[string]any{key: value}, Guard: &wire.MetadataPatchGuard{MetadataPatchGuard_OneOf: guard}}})
 	if err != nil {
 		return Issue{}, requestError(ctx, err)
 	}
@@ -327,24 +361,27 @@ func (c *Client) Patch(ctx context.Context, ref, key string, previous, value jso
 		return Issue{}, err
 	}
 	saved := response.Issue
-	return fromIssue(wire.ShowIssueOut{UID: saved.UID, ShortID: saved.ShortID, Title: saved.Title, Body: saved.Body, Metadata: saved.Metadata}, project)
+	issue, err := fromIssue(wire.ShowIssueOut{UID: saved.UID, ShortID: saved.ShortID, Title: saved.Title, Body: saved.Body, Metadata: saved.Metadata}, "")
+	issue.QualifiedRef = current.QualifiedRef
+	return issue, err
 }
 
 func (c *Client) Comment(ctx context.Context, ref, key, body string) error {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	project, id, err := c.splitRef(ref, true)
-	if err != nil {
+	if err := c.CheckProject(ref); err != nil {
 		return err
 	}
 	if !validKey(key) {
 		return &ClientError{Code: "invalid_request"}
 	}
-	projectID, err := c.projectID(ctx, project)
+	// Kata has no precondition for comments: a move between this read and the
+	// post is not detected, so keep them adjacent.
+	current, err := c.writeTarget(ctx, ref)
 	if err != nil {
 		return err
 	}
-	_, err = c.api.CreateCommentWithResponse(ctx, &wire.CreateCommentRequestOptions{PathParams: &wire.CreateCommentPath{ProjectID: strconv.FormatInt(projectID, 10), Ref: id}, Header: &wire.CreateCommentHeaders{IdempotencyKey: &key}, Body: &wire.CreateCommentBody{Actor: new("docbank"), Body: body}})
+	_, err = c.api.CreateCommentWithResponse(ctx, &wire.CreateCommentRequestOptions{PathParams: &wire.CreateCommentPath{ProjectID: strconv.FormatInt(current.projectID, 10), Ref: current.UID}, Header: &wire.CreateCommentHeaders{IdempotencyKey: &key}, Body: &wire.CreateCommentBody{Actor: new("docbank"), Body: body}})
 	if err != nil {
 		return requestError(ctx, err)
 	}
@@ -427,7 +464,7 @@ func (c *Client) splitRef(ref string, write bool) (string, string, error) {
 		return "", "", &ClientError{Code: "invalid_reference"}
 	}
 	if write && project != c.project && !slices.Contains(c.allowedProjects, project) {
-		return "", "", &ClientError{Code: "wrong_project"}
+		return "", "", &ClientError{Code: "wrong_project", Ref: project + "#" + id}
 	}
 	return project, id, nil
 }

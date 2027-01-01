@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/docling"
 	"go.kenn.io/docbank/document/epub"
+	"go.kenn.io/docbank/document/mhtml"
 	"go.kenn.io/docbank/document/mistral"
 	"go.kenn.io/docbank/document/pdftext"
 	"go.kenn.io/docbank/document/plaintext"
@@ -158,6 +159,8 @@ func ConfigureRenditionProviders(cfg config.Config) (
 		switch configured.AdapterContract {
 		case PlaintextRenditionAdapter:
 			provider, err = plaintext.New(plaintext.Profile{MaxDocumentBytes: configured.MaxDocumentBytes})
+		case mhtml.AdapterContract:
+			provider, err = mhtml.New(mhtml.Profile{MaxDocumentBytes: configured.MaxDocumentBytes})
 		case pdftext.AdapterContract:
 			provider, err = pdftext.New(pdftext.Profile{MaxDocumentBytes: configured.MaxDocumentBytes, MaxPages: int64(configured.MaxUnits)})
 		case EPUBRenditionAdapter:
@@ -181,7 +184,8 @@ func ConfigureRenditionProviders(cfg config.Config) (
 		if outdatedPDFText(configured, provider.Descriptor()) {
 			continue
 		}
-		if configured.AdapterContract == PlaintextRenditionAdapter || configured.AdapterContract == EPUBRenditionAdapter || configured.AdapterContract == pdftext.AdapterContract {
+		switch configured.AdapterContract {
+		case PlaintextRenditionAdapter, EPUBRenditionAdapter, mhtml.AdapterContract, pdftext.AdapterContract:
 			if err := validateRenditionBinding(configured, provider.Descriptor()); err != nil {
 				return nil, nil, fmt.Errorf("configuring rendition runtime %q: %w", name, err)
 			}

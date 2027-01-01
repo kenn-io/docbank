@@ -51,7 +51,7 @@ func exportLoadFilePackage(ctx context.Context, lease *daemonLease, raw []byte) 
 		(input.BatesAllocationID != "" && !validToolUUID(input.BatesAllocationID)) {
 		return exportLoadFilePackageOutput{}, invalidToolArgumentsError()
 	}
-	if err := validateExportDestination(input.DestinationPath, input.Overwrite); err != nil {
+	if err := validateExportDestination(input.DestinationPath, ".zip", input.Overwrite); err != nil {
 		return exportLoadFilePackageOutput{}, err
 	}
 	parent := filepath.Dir(input.DestinationPath)

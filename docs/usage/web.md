@@ -753,8 +753,10 @@ and receipts.
    page map, and the referenced original documents, images, and supplied text.
 4. Pick the metadata profile, page-map profile, and source encoding, then
    choose **Upload and preview**.
-5. Resolve any blocking diagnostics, name the package and sending party, then
-   choose **Import package**.
+5. Resolve any blocking diagnostics and read the warnings. Then name the
+   package and sending party, and choose **Import package**. The
+   [package command reference](../cli-reference.md#docbank-package) lists what
+   the warnings mean.
 
 Docbank finds document IDs and files by the column names in the DAT or CSV.
 Uppercase and lowercase both work:
@@ -1287,9 +1289,10 @@ load-file import is running. Other changes take effect immediately.
   folder as `[backup] repo` in `config.toml`. The folder must be empty or hold
   a Docbank backup repository, and it must be outside the vault. A `~/...` path
   expands against the home directory of the user running Docbank. **Back up
-  now** captures a manual snapshot. **Schedule** sets how often scheduled
-  backups run, and **Scheduled backups kept** sets how many retention keeps.
-  Turning on a schedule with no retention count set keeps 14.
+  now** captures a manual snapshot. **Schedule** and **Scheduled backups kept**
+  show the current interval and retention count. To change either value,
+  run [the backup schedule commands](backup.md#schedule-backups) on the
+  computer running Docbank.
 - **Date search.** **Time zone** sets the zone for document date searches that
   name none, saved as `[web] timeline_timezone`. Saved searches keep their own
   zone.
@@ -1329,8 +1332,8 @@ the photo map provider, or manage watched folders. Open it with `docbank web`:
 an HTTPS proxy address counts as another computer. This browser can create a backup
 repository at any path the Docbank process can write. Any signed-in browser
 can restart Docbank to apply pending changes to the map, watched folders, or
-Search by meaning. If another window changes the schedule,
-photo settings, or watched folders first, the section reloads and shows
+Search by meaning. If another window changes photo settings or watched
+folders first, the section reloads and shows
 **Changed in another window.**
 
 ## Inspect backup snapshots
@@ -1577,7 +1580,8 @@ credential for these operations:
 | Verify permanent audit history | Does not run general metadata/content verification or backup verification. |
 | Read background jobs and physical storage status | Can pause or resume supported lanes, set visual preview concurrency, and cancel individual storage operations. |
 | List backup snapshots and create a manual backup | Lists snapshots from the configured repository and starts manual snapshots through **Settings → Backups** (**Back up now**). |
-| Read and update Settings (`GET\|PUT /api/v1/settings`, `/settings/watches`, `/settings/restart`, `/backup/schedule`, `/photos/settings`) | Changes date-search time zone, backup schedule, and photo defaults from any signed-in session; changing the backup folder, changing the photo map provider, or changing watched folders requires a browser on Docbank's own computer using the local address. Any signed-in session can restart Docbank to apply pending changes. |
+| Read the backup schedule (`GET /api/v1/backup/schedule`) | Any signed-in session can see the interval and retention count. Browser sessions cannot change them. |
+| Read and update Settings (`GET\|PUT /api/v1/settings`, `/settings/watches`, `/settings/restart`, `/photos/settings`) | Any signed-in session can change the date-search time zone and photo defaults or restart Docbank to apply pending changes. Changing the backup folder, photo map provider, or watched folders requires a browser on Docbank's own computer using the local address. |
 | Submit empty-search receipts (`POST /api/v1/miss-log`) | Records submitted empty searches (capped at 64 KiB) when `[miss_log]` is enabled. Listing, labeling, deleting, and purging receipts stay master-key only. |
 | Browse, search, preview, verify, download, and upload in hosted vaults | Requires a local `docbank web` session on loopback; API-key browser sign-in sessions are refused with `hosted_browser_disabled`. |
 | List trash | Returns a bounded list of restorable roots. |

@@ -111,7 +111,7 @@ func checkVectorReaderMemoReusesUnchangedMembership(t *testing.T, open func(*tes
 	require.NoError(t, err)
 	now := time.Now().UTC()
 	storetest.PublishVectorIndexForTest(t, s, source.VectorSpaceID, now, storetest.VectorIndexPublish{})
-	captures := countVectorSourceCaptures(t, s)
+	captures := storetest.CountVectorSourceCaptures(t, s)
 	acquire := func() {
 		t.Helper()
 		lease, err := s.AcquireVectorIndexGeneration(t.Context(), source.VectorSpaceID, "reader", now, time.Minute)
@@ -164,7 +164,7 @@ func checkVectorReaderMemoUsesConsumerSnapshot(t *testing.T, open func(*testing.
 		old, err := s.VectorIndexSourceChecksumTx(t.Context(), tx, source.VectorSpaceID)
 		require.NoError(t, err)
 		require.Equal(t, source.ManifestChecksum, old)
-		captures := countVectorSourceCaptures(t, s)
+		captures := storetest.CountVectorSourceCaptures(t, s)
 		require.Equal(t, after, memoVectorSourceChecksum(t, s, source.VectorSpaceID))
 		require.Zero(t, captures.Load(), "an old snapshot cannot overwrite the newer memo")
 		return nil

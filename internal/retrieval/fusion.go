@@ -137,7 +137,9 @@ func addCandidateContribution(result *Result, candidate Candidate, lane Lane) {
 	if lane == LaneLexical {
 		result.LexicalRank = cmp.Or(result.LexicalRank, candidate.Rank) // Lanes list copies best first.
 		result.Excerpt = cmp.Or(result.Excerpt, candidate.Excerpt)
-		result.rerankExcerpt = cmp.Or(result.rerankExcerpt, candidate.Excerpt)
+		if !candidate.nameMatch() {
+			result.rerankExcerpt = candidate.Excerpt
+		}
 	} else {
 		result.SemanticRank = cmp.Or(result.SemanticRank, candidate.Rank)
 		result.Excerpt = cmp.Or(result.Excerpt, candidate.Excerpt)
@@ -149,4 +151,9 @@ func addCandidateContribution(result *Result, candidate Candidate, lane Lane) {
 			result.rerankExcerpt = candidate.Excerpt
 		}
 	}
+}
+
+// A filename match is local display evidence, never an authorized excerpt.
+func (candidate Candidate) nameMatch() bool {
+	return len(candidate.Evidence) == 1 && candidate.Evidence[0].Kind == "node_name"
 }
