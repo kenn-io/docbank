@@ -429,6 +429,11 @@ func (c *fakeIndexCatalog) CaptureVectorIndexSource(_ context.Context, space str
 	return source, nil
 }
 
+func (c *fakeIndexCatalog) CaptureVectorIndexSourceChecksum(ctx context.Context, space string) (string, error) {
+	source, err := c.CaptureVectorIndexSource(ctx, space)
+	return source.ManifestChecksum, err
+}
+
 func (c *fakeIndexCatalog) ListVectorIndexSpaces(context.Context) ([]string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

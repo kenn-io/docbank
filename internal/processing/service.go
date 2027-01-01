@@ -184,6 +184,8 @@ type Service struct {
 	embeddings          *EmbeddingRuntimeRegistry
 	embeddingEndpoints  map[string]string
 	mediaEvidence       *retrieval.MediaEvidenceResolver
+	vectorBuildMu       sync.Mutex
+	vectorBuilds        map[string]*semaphore.Weighted
 	runsMu              sync.Mutex
 	runs                int
 	pdfPasswordsMu      sync.Mutex
@@ -2436,24 +2438,58 @@ func (service *Service) rebuildVectorSpaces(ctx context.Context, vectorSpaces []
 		return err
 	}
 	for _, vectorSpace := range sortedUnique(vectorSpaces) {
-		for {
-			_, err := indexer.sync(ctx, vectorSpace)
-			if errors.Is(err, processingstore.ErrVectorIndexBuildInProgress) || errors.Is(err, processingstore.ErrVectorIndexBuildFenced) ||
-				errors.Is(err, processingstore.ErrVectorIndexSourceStale) {
-				// Another request can publish embeddings while this index builds.
-				if err := jobs.Wait(ctx, 100*time.Millisecond); err != nil {
-					return err
-				}
-				continue
-			}
-			// Without pgvector, semantic search is off for this vault.
-			if err != nil && !errors.Is(err, corestore.ErrNotFound) && !errors.Is(err, processingstore.ErrVectorIndexBackendUnavailable) {
-				return err
-			}
-			break
+		if err := service.rebuildVectorSpace(ctx, indexer, vectorSpace); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func (service *Service) rebuildVectorSpace(ctx context.Context, indexer *IndexWorker, vectorSpace string) error {
+	service.vectorBuildMu.Lock()
+	if service.vectorBuilds == nil {
+		service.vectorBuilds = make(map[string]*semaphore.Weighted)
+	}
+	slot := service.vectorBuilds[vectorSpace]
+	if slot == nil {
+		slot = semaphore.NewWeighted(1)
+		service.vectorBuilds[vectorSpace] = slot
+	}
+	service.vectorBuildMu.Unlock()
+
+	waited := !slot.TryAcquire(1)
+	if waited {
+		if err := slot.Acquire(ctx, 1); err != nil {
+			return fmt.Errorf("waiting for vector index build: %w", err)
+		}
+	}
+	defer slot.Release(1)
+
+	// A preceding build may already include this request's embeddings.
+	// Leave a changed or unreadable source to the normal sync path.
+	if waited {
+		if checksum, err := service.catalog.CaptureVectorIndexSourceChecksum(ctx, vectorSpace); err == nil {
+			if head, err := service.catalog.ActiveVectorIndexHead(ctx, vectorSpace); err == nil && head.SourceManifestChecksum == checksum {
+				return nil
+			}
+		}
+	}
+	for {
+		_, err := indexer.sync(ctx, vectorSpace)
+		if errors.Is(err, processingstore.ErrVectorIndexBuildInProgress) || errors.Is(err, processingstore.ErrVectorIndexBuildFenced) ||
+			errors.Is(err, processingstore.ErrVectorIndexSourceStale) {
+			// Another request can publish embeddings while this index builds.
+			if err := jobs.Wait(ctx, 100*time.Millisecond); err != nil {
+				return err
+			}
+			continue
+		}
+		// Without pgvector, semantic search is off for this vault.
+		if err != nil && !errors.Is(err, corestore.ErrNotFound) && !errors.Is(err, processingstore.ErrVectorIndexBackendUnavailable) {
+			return err
+		}
+		return nil
+	}
 }
 
 // readRenditionArtifact reads and verifies the declared bytes of a retained artifact.
