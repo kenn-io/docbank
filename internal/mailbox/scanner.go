@@ -52,6 +52,7 @@ type Message struct {
 	RawSHA256 string                 `json:"raw_sha256"`
 	EMLSHA256 string                 `json:"eml_sha256"`
 	EMLSize   int64                  `json:"eml_size"`
+	Note      string                 `json:"-"`
 	Rejection string                 `json:"rejection,omitempty"`
 	EML       *emailmime.SourceSpool `json:"-"`
 }
@@ -107,7 +108,10 @@ func (s *Scanner) Next(ctx context.Context) (_ *Message, retErr error) {
 		sep = bytes.Clone(line)
 	}
 	s.sequence++
-	m := &Message{Sequence: s.sequence, Start: start, Separator: string(sep)}
+	m := &Message{Sequence: s.sequence, Start: start, Separator: strings.ToValidUTF8(string(sep), "?")}
+	if m.Separator != string(sep) {
+		m.Note = "the From line before this message has unreadable bytes, shown as ?"
+	}
 	var err error
 	m.EML, err = emailmime.NewSourceSpool(s.spool)
 	if err != nil {

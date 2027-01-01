@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"sync/atomic"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -82,6 +83,7 @@ type Deps struct {
 	StartedAt             time.Time
 	ShutdownToken         string // "" disables the shutdown route
 	Shutdown              func(restart bool)
+	Stopping              <-chan struct{}  // closed before the daemon drains hosted MCP
 	Tracker               *ActivityTracker // nil → no idle tracking
 	BackupScheduleWake    chan struct{}    // shared one-slot signal for committed schedule changes
 	Jobs                  *jobs.Supervisor // nil → no registered background jobs
@@ -158,6 +160,7 @@ func (d Deps) emailPDFSubmitter() (func(context.Context, document.EmailPDFReques
 // handful of plain http.Handler routes (health, ping, shutdown, web).
 type Server struct {
 	deps          Deps
+	stopping      atomic.Bool
 	handler       http.Handler
 	api           huma.API
 	auditPreviews *auditPreviewRegistry
@@ -389,6 +392,7 @@ func NewServer(d Deps) *Server {
 	registerWebSignInOpenAPI(humaAPI)
 	registerPhotoImportCheckpoint(mux, humaAPI, d)
 	registerTelemetryEvents(mux, d.TelemetryCapture)
+	registerPromoNotice(mux, d)
 	registerWebUpload(mux, d.Cfg.Web.Enabled, d.WebURL, d, g, s.webSessions)
 	registerOriginalDownload(humaAPI, d, s.webDownloads)
 	registerWebDownload(mux, d.Cfg.Web.Enabled, d, s.webDownloads, s.hostedStaging, s.webSessions, s.termReports, zipEntries)
@@ -462,6 +466,7 @@ func (s *Server) Close() {
 // Shutdown revokes browser credentials, closes every accepted upload
 // connection, cancels processing, and waits for their executions to return.
 func (s *Server) Shutdown(ctx context.Context) error {
+	s.stopping.Store(true)
 	if s.stopMissLog != nil {
 		s.stopMissLog()
 	}
@@ -597,6 +602,19 @@ func (s *Server) registerChallenge(mux *http.ServeMux) {
 		return
 	}
 	mux.HandleFunc("GET "+config.DaemonChallengePath, func(w http.ResponseWriter, r *http.Request) {
+		if isLocalWebListener(r.Context()) {
+			http.NotFound(w, r)
+			return
+		}
+		select {
+		case <-s.deps.Stopping:
+			s.stopping.Store(true)
+		default:
+		}
+		if s.stopping.Load() {
+			http.Error(w, "daemon stopping", http.StatusServiceUnavailable)
+			return
+		}
 		nonce, err := hex.DecodeString(r.URL.Query().Get("nonce"))
 		if err != nil || len(nonce) != config.DaemonAuthNonceBytes {
 			writeError(w, NewError(http.StatusBadRequest, "invalid_challenge",
@@ -638,6 +656,7 @@ func (s *Server) registerShutdown(mux *http.ServeMux) {
 			writeError(w, NewError(http.StatusUnauthorized, "unauthorized", "bad shutdown token"))
 			return
 		}
+		s.stopping.Store(true)
 		w.WriteHeader(http.StatusAccepted)
 		if s.deps.Shutdown != nil {
 			go s.deps.Shutdown(r.URL.Query().Get("restart") == "true")

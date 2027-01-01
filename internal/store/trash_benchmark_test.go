@@ -93,7 +93,7 @@ func BenchmarkTrashEmptyVaultSize(b *testing.B) {
 						if err != nil {
 							return err
 						}
-						if err := s.TrashNodeTx(ctx, tx, node, stamp); err != nil {
+						if err := s.TrashNodeTx(ctx, tx, node, stamp, false); err != nil {
 							return err
 						}
 					}
@@ -136,7 +136,7 @@ func BenchmarkTrashedRootsPage(b *testing.B) {
 							if err != nil {
 								return err
 							}
-							if err := s.TrashNodeTx(ctx, tx, node, stamp); err != nil {
+							if err := s.TrashNodeTx(ctx, tx, node, stamp, false); err != nil {
 								return err
 							}
 							if member == 0 {
@@ -253,7 +253,7 @@ func BenchmarkVersionDeletionLinkedRecords(b *testing.B) {
 							if err != nil {
 								return err
 							}
-							if err := s.TrashNodeTx(ctx, tx, node, corestore.NowRFC3339()); err != nil {
+							if err := s.TrashNodeTx(ctx, tx, node, corestore.NowRFC3339(), false); err != nil {
 								return err
 							}
 						}

@@ -1056,8 +1056,9 @@ and visibility. Deletion captures the affected spaces before removing their
 last heads. Failed writes roll back the membership revisions too. Identical
 publication, an unchanged photo display, and writes to another vector space
 reuse the warm cache. A reader holding an older snapshot cannot replace a newer
-cached checksum. These revisions are local derived state, outside portable
-metadata; a fresh Store starts with an empty cache.
+cached checksum. Indexes that hold faces skip the cache, because a face edit
+can change membership without advancing the revision. These revisions are local
+derived state, outside portable metadata; a fresh Store starts with an empty cache.
 
 SQLite keeps its released membership triggers and receives no additional
 maintenance queries. The shared reader scenarios cover native original/chunk
@@ -1692,8 +1693,11 @@ appending their build to the current head's stream inside the publication
 transaction. A complete generation on a new stream is staged only when no head
 exists or another generation already extends the head's stream. When the new
 generation extends the head, publication validates only the builds after the
-head's cutoff and checks current rendition heads by membership. Any other
-generation is validated in full, which reads every segment it serves.
+head's cutoff and rejects any current rendition head sitting past the new
+cutoff on that stream; existing heads are already covered because every
+publication, restore, and purge leaves each current head inside the active
+generation. Any other generation is validated in full, which reads every
+segment it serves.
 
 Build reads, active rendition views and exact text resolution use repeatable-read
 snapshots. A purge committed during a read affects the next request. PostgreSQL
@@ -2857,8 +2861,16 @@ the context instead of letting a deadline expire. Make a fake block until the
 test releases it. To show that something does not happen, check the condition
 that prevents it, or advance fake time past the deadline inside a bubble.
 
+The analyzers see only Go calls. `scripts/check-real-sleeps.sh`, which `make lint`
+also runs, rejects `pg_sleep` and shell `sleep` in Go tests and in test scripts.
+In `frontend/`, the `docbank/no-real-waits` lint rule rejects `setTimeout` with a
+delay, Playwright's `waitForTimeout`, and `networkidle`. Before checking that
+something did not happen, call `settle` from `frontend/src/test-settle.ts`. Use
+`fakeDelay` from the same file for a delay on a fake clock. In screenshot
+scripts, wait for the state with `expect` or `expect.poll`.
+
 The analyzers cannot read durations in configuration text, such as an
-`idle_timeout` written to `config.toml`. The same rule applies to them. A
+`idle_timeout` written to `config.toml` or PostgreSQL's `lock_timeout`. The same rule applies to them. A
 budget of one second or more may bound a hung test, but the test must never
 wait for it to expire.
 
@@ -2879,7 +2891,10 @@ Build large inputs with `slices.Repeat`, `bytes.Repeat`, `strings.Repeat`, or
 Outside the merge queue, repository workflows use GitHub-hosted runners. The
 main CI workflow uses Ubuntu 26.04 for Linux jobs and Windows Server 2025 for
 Windows amd64. Windows arm64 uses `windows-11-vs2026-arm`. Each Windows architecture runs four package
-shards. Pull requests and merge groups call `ci.yml` from `main`, so changes to
+shards. Linux, pure-Go and macOS tests run in three shards each:
+`scripts/test-go-ci.sh` lists the slowest packages of each shard and deals out
+the rest. Shard 1 also runs the one-off checks, the S3 test service, and the
+daily cache save. Pull requests and merge groups call `ci.yml` from `main`, so changes to
 that workflow take effect for pull requests and merge groups after merge.
 Workflow validation runs against the proposed workflow changes.
 
@@ -3003,7 +3018,8 @@ The GHCR package must be public so fork pull requests can reuse the image.
 Go jobs restore build and module caches through `.github/actions/go-cache-restore`
 by group: Linux CGO, Linux pure-Go, Linux with the race detector (PostgreSQL jobs), macOS, lint (with the golangci-lint analysis
 cache), and each Windows architecture. Only `main` pushes save, once per group
-per day (the lint group: per hour), from the job that builds the most of that group; pull requests restore
+per day (the lint group: per hour), from one job per group; before it saves, a sharded job
+compiles the other shards' tests. Pull requests restore
 without saving so they cannot evict `main`'s caches from the repository quota.
 Before each save, the owning job retains the build action records it used and
 their referenced outputs, including executable directories. It does not trim the

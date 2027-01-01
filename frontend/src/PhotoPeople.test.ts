@@ -786,8 +786,8 @@ it.each(["exact", "absent", "broad", "case"])(
     });
     const grouped = result === "broad" || result === "case";
     const query = result === "broad" ? "Al" : "Alex";
-    const people = Array.from({ length: 300 }, (_, index) =>
-      personSummary(`00000000-0000-4000-8000-${String(index + 100).padStart(12, "0")}`, {
+    const people = Array.from({ length: 6 }, (_, index) =>
+      personSummary(`00000000-0000-4000-8000-${String(index + 10).padStart(12, "0")}`, {
         display_name: "Alex",
         display_name_folded: "alex",
         revision: 1,
@@ -803,7 +803,7 @@ it.each(["exact", "absent", "broad", "case"])(
         if (!query) return { items: [] };
         if (!cursor)
           return {
-            items: Array.from({ length: 100 }, (_, index) => ({
+            items: Array.from({ length: 2 }, (_, index) => ({
               ...people[index]!,
               ...(grouped
                 ? {}
@@ -826,7 +826,7 @@ it.each(["exact", "absent", "broad", "case"])(
     const write = vi.spyOn(api, "decidePhotoFace").mockResolvedValue({ receipt_id: "receipt" });
     const faces = new PhotoFaces("session", lost);
     await faces.load("version-a");
-    render(PhotoPeople, { faces, session: "session" });
+    render(PhotoPeople, { faces, session: "session", searchPageLimit: 2 });
     await fireEvent.click(screen.getByRole("button", { name: "Find or create a person: Face 1" }));
     await fireEvent.input(screen.getByRole("combobox"), { target: { value: query } });
     const more = await screen.findByRole("option", { name: "Load more" });
@@ -846,7 +846,7 @@ it.each(["exact", "absent", "broad", "case"])(
     if (result === "case") {
       await act(() =>
         finish({
-          items: Array.from({ length: 100 }, (_, i) => people[100 + i]!),
+          items: Array.from({ length: 2 }, (_, i) => people[2 + i]!),
           next_cursor: "last",
           same_name_continues: true,
         }),
@@ -854,7 +854,7 @@ it.each(["exact", "absent", "broad", "case"])(
       await fireEvent.mouseDown(await screen.findByRole("option", { name: "Load more" }));
       await waitFor(() =>
         expect(search).toHaveBeenCalledWith(
-          expect.objectContaining({ query, limit: 100, cursor: "last" }),
+          expect.objectContaining({ query, limit: 2, cursor: "last" }),
           expect.anything(),
         ),
       );
@@ -866,16 +866,16 @@ it.each(["exact", "absent", "broad", "case"])(
           result === "absent"
             ? []
             : result === "exact"
-              ? [people[100]!]
+              ? [people[2]!]
               : [
                   ...(result === "case"
-                    ? Array.from({ length: 100 }, (_, i) => ({
-                        ...people[200 + i]!,
+                    ? Array.from({ length: 2 }, (_, i) => ({
+                        ...people[4 + i]!,
                         display_name: "ALEX",
                       }))
-                    : [people[100]!]),
+                    : [people[2]!]),
                   ...(result === "broad"
-                    ? [{ ...people[101]!, display_name: "Alice", display_name_folded: "alice" }]
+                    ? [{ ...people[3]!, display_name: "Alice", display_name_folded: "alice" }]
                     : []),
                 ],
         next_cursor: result === "broad" ? "more" : undefined,
@@ -884,11 +884,11 @@ it.each(["exact", "absent", "broad", "case"])(
     if (grouped) {
       await fireEvent.mouseDown(
         await screen.findByRole("option", {
-          name: `Alex · ${result === "case" ? 300 : 101} people`,
+          name: `Alex · ${result === "case" ? 6 : 3} people`,
         }),
       );
       const dialog = await screen.findByRole("dialog", { name: "Choose Alex" });
-      const selectedID = result === "case" ? people[299]!.person_id : people[100]!.person_id;
+      const selectedID = result === "case" ? people[5]!.person_id : people[2]!.person_id;
       await fireEvent.click(dialog.querySelector(`input[value="${selectedID}"]`)!);
       await fireEvent.click(screen.getByRole("button", { name: "Name face" }));
       await waitFor(() =>
@@ -914,14 +914,14 @@ it.each(["exact", "absent", "broad", "case"])(
         expect(write).toHaveBeenCalledWith(
           "version-a",
           expect.objectContaining(
-            result === "exact" ? { person_id: people[100]!.person_id } : { person_name: "Alex" },
+            result === "exact" ? { person_id: people[2]!.person_id } : { person_name: "Alex" },
           ),
           expect.anything(),
         ),
       );
     }
     expect(search).toHaveBeenCalledWith(
-      expect.objectContaining({ query, limit: 100, cursor: "tail" }),
+      expect.objectContaining({ query, limit: 2, cursor: "tail" }),
       expect.anything(),
     );
     expect(search.mock.calls.filter(([params]) => params?.query === query)).toHaveLength(

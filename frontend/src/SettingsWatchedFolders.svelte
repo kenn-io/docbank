@@ -1,7 +1,19 @@
 <script lang="ts" module>
   import { Drafts, draftKey } from "@kenn-io/kit-ui";
-  import type { Tag } from "./generated/docbank.js";
+  import type { Job, Tag } from "./generated/docbank.js";
   import type { TagChoices } from "./settingsOptions.js";
+
+  function watchState(job: Job): string {
+    const state =
+      job.status === "running" && !job.busy ? (job.checking ? "checking" : "idle") : job.status;
+    return state.charAt(0).toUpperCase() + state.slice(1);
+  }
+
+  // The watcher's error can already name the unavailable tag.
+  function watchErrors(job: Job): string[] {
+    const tagError = job.tag_error && !job.error?.includes(job.tag_error) ? job.tag_error : "";
+    return [job.error ?? "", tagError].filter(Boolean);
+  }
 
   function ruleText(rules: string[]): string {
     return rules.filter((rule) => !/[\r\n]/.test(rule)).join("\n");
@@ -48,6 +60,9 @@
     restart: DocbankRestart;
   } = $props();
   let saved = $state<api.SavedWatches>();
+  // Each running folder's job, keyed "watch:<name>". A folder added since the last restart has none.
+  let jobs = $state<Record<string, api.Job>>({});
+  let statusError = $state("");
   let form = $state<api.WatchSettings>();
   // The revision the form was opened from, so a later reload cannot hide a conflict.
   let revision = "";
@@ -105,12 +120,25 @@
   async function load() {
     loading = true;
     error = "";
+    const status = loadStatus();
     try {
       saved = await api.getSettingsWatches({ session });
+      await status;
     } catch (cause) {
       failure(cause);
     } finally {
       loading = false;
+    }
+  }
+  async function loadStatus() {
+    statusError = "";
+    try {
+      const { items } = await api.listJobs({ session });
+      jobs = Object.fromEntries(items.map((job) => [job.name, job]));
+    } catch (cause) {
+      if (cause instanceof APIError && cause.status === 401) onauthfailure(cause);
+      jobs = {};
+      statusError = errorText(cause);
     }
   }
   function edit(watch: api.WatchSettings, isNew = false) {
@@ -222,10 +250,12 @@
 
 <SettingsSection title="Watched folders">
   <div class="watches">
-    {#if loading}<p class="progress">
+    {#if loading}
+      <p class="progress">
         <span aria-hidden="true"><Spinner size={16} /></span> Loading…
       </p>
-    {:else if !saved}<p class="error" role="alert">{error}</p>
+    {:else if !saved}
+      <p class="error" role="alert">{error}</p>
       <Button size="sm" onclick={() => void load()}>Try again</Button>
     {:else if form}
       <form
@@ -237,9 +267,11 @@
         <SettingsField
           label="Name"
           id="watch-name"
-          hint={adding
-            ? "Example: my-documents. Use lowercase letters, numbers, hyphens, underscores, or periods. Reusing a name can update documents with matching paths. Use a new name for an unrelated folder."
-            : ""}
+          hint={
+            adding
+              ? "Example: my-documents. Use lowercase letters, numbers, hyphens, underscores, or periods. Reusing a name can update documents with matching paths. Use a new name for an unrelated folder."
+              : ""
+          }
           error={nameError}
         >
           <TextInput
@@ -255,9 +287,11 @@
         <SettingsField
           label="Source"
           id="watch-source"
-          hint={adding
-            ? ""
-            : "Keeping the name preserves document identity when you move the same folder. Add an unrelated folder under a new name."}
+          hint={
+            adding
+              ? ""
+              : "Keeping the name preserves document identity when you move the same folder. Add an unrelated folder under a new name."
+          }
         >
           <TextInput id="watch-source" bind:value={form.source} disabled={busy} required block />
         </SettingsField>
@@ -273,7 +307,8 @@
         </SettingsField>
         <SettingsField label="Tags">
           <div class="tags">
-            {#each form.tags as tag}<span class="assigned-tag">
+            {#each form.tags as tag}
+              <span class="assigned-tag">
                 <TagLabel tag={tagFor(tag)} size="sm" /><button
                   type="button"
                   class="remove-tag"
@@ -285,7 +320,8 @@
                 >
                   <XIcon size={12} aria-hidden="true" />
                 </button>
-              </span>{/each}
+              </span>
+            {/each}
           </div>
           <div class="tag-add" class:pending={tagPending}>
             <TagPicker
@@ -306,14 +342,18 @@
                 if (form && !form.tags.includes(tag.name)) form.tags = [...form.tags, tag.name];
               }}
             />
-            {#if tagPending}<p class="progress" role="status">
+            {#if tagPending}
+              <p class="progress" role="status">
                 <span aria-hidden="true"><Spinner size={14} /></span> Adding tag…
-              </p>{/if}
+              </p>
+            {/if}
           </div>
-          {#if tags.error}<div class="tags-error">
+          {#if tags.error}
+            <div class="tags-error">
               <p role="status">Couldn't load tags</p>
               <Button size="sm" type="button" onclick={() => void tags.onload()}>Try again</Button>
-            </div>{/if}
+            </div>
+          {/if}
         </SettingsField>
         <SettingsField label="Literal exclusions" id="watch-exclude" hint="One path per line.">
           <textarea id="watch-exclude" bind:value={exclusions} disabled={busy}></textarea>
@@ -329,11 +369,13 @@
           />
         </SettingsField>
         {#if error}<p class="error" role="alert">{error}</p>{/if}
-        {#if staleDraft}<Notice
+        {#if staleDraft}
+          <Notice
             tone="warning"
             title="Newer version saved"
             message="This edit was typed against an older version. Saving replaces the newer one."
-          />{/if}
+          />
+        {/if}
         <div class="actions">
           <Button size="sm" type="submit" tone="info" surface="solid" {busy} disabled={tagPending}>
             Save
@@ -341,7 +383,8 @@
           <Button size="sm" type="button" disabled={busy} onclick={() => (form = undefined)}>
             Cancel
           </Button>
-          {#if changed}<Button
+          {#if changed}
+            <Button
               size="sm"
               type="button"
               disabled={busy}
@@ -351,9 +394,11 @@
               }}
             >
               Discard
-            </Button>{/if}
+            </Button>
+          {/if}
         </div>
-        {#if !adding}<div class="remove">
+        {#if !adding}
+          <div class="remove">
             <Button
               size="sm"
               type="button"
@@ -365,22 +410,38 @@
               Remove folder
             </Button>
             <p class="hint" id="watch-remove-hint">Archived documents stay in Docbank.</p>
-          </div>{/if}
+          </div>
+        {/if}
       </form>
     {:else}
       {#if notice}<p class="secondary" role="status">{notice}</p>{/if}
       {#if saved.items.length === 0}<p>No watched folders</p>{/if}
+      {#if statusError}<p class="error" role="alert">{statusError}</p>{/if}
       {#each saved.items as watch (watch.name)}
+        {@const job = jobs[`watch:${watch.name}`]}
         <div class="watch">
           <div class="watch-head">
-            <strong>{watch.name}</strong>
+            <span class="watch-title">
+              <strong>{watch.name}</strong>
+              {#if job}
+                <Chip
+                  size="xs"
+                  uppercase={false}
+                  tone={job.status === "failed" ? "danger" : "neutral"}
+                >
+                  {watchState(job)}
+                </Chip>
+              {/if}
+            </span>
             <Button size="sm" onclick={() => edit(watch)}>Edit</Button>
           </div>
-          <span><span>{watch.source}</span> → {watch.destination}</span>{#if watch.tags.length}<div
-              class="tags"
-            >
+          <span><span>{watch.source}</span> → {watch.destination}</span>{#if job}
+            {#each watchErrors(job) as problem}<p class="error">{problem}</p>{/each}
+          {/if}{#if watch.tags.length}
+            <div class="tags">
               {#each watch.tags as tag}<TagLabel tag={tagFor(tag)} size="sm" />{/each}
-            </div>{/if}
+            </div>
+          {/if}
           {#if watch.exclude.length || watch.exclude_patterns.length}
             <span class="secondary">
               Exclusions: {[...watch.exclude, ...watch.exclude_patterns].join(", ")}
@@ -389,10 +450,12 @@
         </div>
       {/each}
       <Button size="sm" onclick={() => edit(blank(), true)}>Add folder</Button>
-      {#if saved.restart_required}<div class="restart">
+      {#if saved.restart_required}
+        <div class="restart">
           <Chip size="xs" uppercase={false} tone="warning">Restart required</Chip>
           <RestartDocbank {restart} size="sm" />
-        </div>{/if}
+        </div>
+      {/if}
     {/if}
   </div>
 </SettingsSection>
@@ -420,11 +483,14 @@
     border-bottom: 1px solid var(--border-muted);
     padding-bottom: var(--space-4);
   }
-  .watch-head {
+  .watch-head,
+  .watch-title {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: var(--space-3);
+  }
+  .watch-head {
+    justify-content: space-between;
   }
   /* Name and the tag search share the width of a Settings select. */
   form :global(.tag-picker),

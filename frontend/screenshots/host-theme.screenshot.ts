@@ -3,18 +3,57 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { photoFixture, repository } from "./photo-fixture.js";
 
-test("paints the saved dark theme before the app loads on a light system", async ({ page }) => {
+for (const source of ["localStorage", "cookie"]) {
+  test(`paints dark from ${source} before the app loads on a light system`, async ({ page }) => {
+    await mkdir(path.join(repository, ".superpowers"), { recursive: true });
+    const fixture = photoFixture(
+      await fixedTempDir(path.join(repository, ".superpowers", "first-paint-")),
+    );
+    try {
+      await page.emulateMedia({ colorScheme: "light" });
+      if (source === "cookie") {
+        await page
+          .context()
+          .addCookies([
+            { name: "docbank-theme", value: "dark", domain: ".docbank.localhost", path: "/" },
+          ]);
+      } else {
+        await page.addInitScript(() => localStorage.setItem("docbank-theme", "dark"));
+      }
+      await page.route("**/assets/index-*.js", (route) => route.abort());
+      const url = await fixture.run("web", "--no-browser");
+      const [script] = await Promise.all([
+        source === "cookie" ? page.waitForResponse("**/assets/restore-theme.js") : null,
+        page.goto(url),
+      ]);
+      if (script) {
+        expect(await script.headerValue("cache-control")).toBe("no-store");
+      }
+      await expect(page.locator("#app")).toBeEmpty();
+      await expect(page.locator("body")).toHaveCSS("background-color", "rgb(12, 13, 16)");
+    } finally {
+      await fixture.dispose();
+    }
+  });
+}
+
+test("keeps the saved dark theme when the early script fails to load", async ({ page }) => {
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
   const fixture = photoFixture(
-    await fixedTempDir(path.join(repository, ".superpowers", "first-paint-")),
+    await fixedTempDir(path.join(repository, ".superpowers", "theme-fallback-")),
   );
   try {
     await page.emulateMedia({ colorScheme: "light" });
-    await page.addInitScript(() => localStorage.setItem("docbank-theme", "dark"));
-    await page.route("**/assets/index-*.js", (route) => route.abort());
+    await page
+      .context()
+      .addCookies([
+        { name: "docbank-theme", value: "dark", domain: ".docbank.localhost", path: "/" },
+      ]);
+    await page.route("**/assets/restore-theme.js", (route) => route.abort());
     await page.goto(await fixture.run("web", "--no-browser"));
-    await expect(page.locator("#app")).toBeEmpty();
-    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(12, 13, 16)");
+    await expect(page.locator("#app")).not.toBeEmpty();
+    await expect.soft(page.locator("body")).toHaveCSS("background-color", "rgb(12, 13, 16)");
+    expect(await page.evaluate(() => document.cookie)).toContain("docbank-theme=dark");
   } finally {
     await fixture.dispose();
   }

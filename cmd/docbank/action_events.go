@@ -31,7 +31,8 @@ func reportAction(cmd *cobra.Command, c *daemonconn.Connection, event, searchTyp
 			break
 		}
 	}
-	if !actionReportingAllowed(terminal, agent) {
+	// A hosted vault's service has no part in this computer's usage reports.
+	if c.Hosted() || !actionReportingAllowed(terminal, agent) {
 		return
 	}
 	ctx, cancel := actionReportContext(cmd.Context())

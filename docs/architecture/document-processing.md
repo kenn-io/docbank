@@ -247,8 +247,8 @@ an email attachment, or a media submit or retry) reopens it. Background lanes
 can finish an interrupted media request. If Docling no longer has
 that task, the worker requests fresh authorization and uploads the file again
 only if it has made fewer than three provider attempts. Without a saved task,
-photo descriptions, PDF text extraction, and conversion-worker jobs run again
-when their claim expires. Docling, Mistral OCR, and scanned-page or image
+photo descriptions, plain-text reading, PDF text extraction, and conversion-worker
+jobs run again when their claim expires. Docling, Mistral OCR, and scanned-page or image
 reading retry at startup only if the daemon stopped during the call and the
 job has made fewer than three provider attempts. After three attempts or if
 the claim expires while the daemon stays up, automatic uploads stop.
@@ -259,8 +259,13 @@ run `docbank processing build` on the file with `--profile`,
 `--plan-fingerprint` from `docbank processing plan`, and `--consent`. Every
 run of that command counts, including from a script or agent, and the provider
 may process the file again each time. API clients must set
-`retry_unknown_outcome` to `true`. Consent alone, sent through the API, never
-retries the upload.
+`retry_unknown_outcome` to `true`. Embedded applications set
+`StartProcessingRequest.RetryUnknownOutcome` only when the user confirms
+another upload. If withdrawal interrupted an original file upload before
+Docbank saved a provider task, renewing consent alone won't resend the file.
+Renewed consent lets Docbank restart local PDF text extraction, repeat a
+canceled page scan, or request a new photo description after discarding
+the previous result.
 MCP `start_processing` doesn't request retries.
 At startup, the daemon expires
 all leftover leases so these checks run at once. It never queues an audio or

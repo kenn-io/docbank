@@ -105,11 +105,14 @@
     <h3>History</h3>
     {#if onversions}<Button size="sm" surface="soft" onclick={onversions}>All versions</Button>{/if}
   </header>
-  {#if loading}<span role="status"><Spinner size={13} /> Loading history…</span>
+  {#if loading}
+    <span role="status"><Spinner size={13} /> Loading history…</span>
   {:else}
-    {#if error}<div class="history-error" role="status">
+    {#if error}
+      <div class="history-error" role="status">
         {error}<Button size="sm" surface="soft" onclick={() => retry++}>Retry history</Button>
-      </div>{/if}
+      </div>
+    {/if}
     <ol>
       {#each entries as entry (entry.id)}
         <li>
@@ -127,11 +130,15 @@
           </div>
           {#if entry.path}<CopyValue value={entry.path} label="source path" />{/if}
         </li>
-      {:else}{#if !error}<li class="muted">No history recorded</li>{/if}{/each}
+      {:else}
+        {#if !error}<li class="muted">No history recorded</li>{/if}
+      {/each}
     </ol>
-    {#if imports.length && onprovenance}<div>
+    {#if imports.length && onprovenance}
+      <div>
         <Button size="sm" surface="soft" onclick={onprovenance}>All imports</Button>
-      </div>{/if}
+      </div>
+    {/if}
   {/if}
 </section>
 

@@ -2,6 +2,7 @@ package daemonserver_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json/v2"
 	"image/png"
@@ -60,6 +61,34 @@ func postDaemonMCP(t *testing.T, url, host, bearer, method string) (int, string)
 	data, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
 	return response.StatusCode, string(data)
+}
+
+func TestDaemonMCPHTTPReadsWithoutNetworkAccessToAPI(t *testing.T) {
+	daemonservertest.MCPEnvironment(t)
+	address := unusedMCPAddress(t)
+	_, port, err := net.SplitHostPort(address)
+	require.NoError(t, err)
+	t.Setenv("DOCBANK_MCP_HTTP_ENABLED", "true")
+	t.Setenv("DOCBANK_MCP_HTTP_PORT", port)
+	t.Setenv("DOCBANK_MCP_HTTP_TOKEN", "synthetic-mcp-bearer")
+
+	// Only the test client's request to MCP may use the network.
+	old := http.DefaultTransport
+	transport := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != address {
+			return nil, net.ErrClosed
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}}
+	http.DefaultTransport = transport
+	t.Cleanup(func() {
+		transport.CloseIdleConnections()
+		http.DefaultTransport = old
+	})
+	daemonservertest.StartReady(t)
+	status, data := postDaemonMCP(t, "http://"+address+"/mcp", address, "synthetic-mcp-bearer", "tools/call")
+	require.Equal(t, http.StatusOK, status, data)
+	require.Contains(t, data, `"vault_id"`)
 }
 
 func TestDaemonMCPHTTPReadsSameVaultAndShutsDown(t *testing.T) {

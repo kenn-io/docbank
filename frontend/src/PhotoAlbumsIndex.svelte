@@ -118,9 +118,11 @@
     <Button size="sm" tone="info" onclick={beginCreate}>New album</Button>
   </div>
   <section class="smart-sets" aria-label="Smart sets">
-    {#if smartSets.length}<h2>Smart sets</h2>
+    {#if smartSets.length}
+      <h2>Smart sets</h2>
       <ul>
-        {#each smartSets as saved (saved.id)}<li>
+        {#each smartSets as saved (saved.id)}
+          <li>
             <Button
               disabled={smartDisabled}
               onclick={() => {
@@ -129,27 +131,32 @@
             >
               {saved.name}
             </Button>
-          </li>{/each}
-      </ul>{/if}
-    {#if smartError}<p role="alert">
+          </li>
+        {/each}
+      </ul>
+    {/if}
+    {#if smartError}
+      <p role="alert">
         {smartError}<Button onclick={() => void loadSmartSets()}>Retry smart sets</Button>
-      </p>{/if}
-    {#if smartOffset < smartTotal}<Button
-        disabled={smartLoading}
-        onclick={() => void loadSmartSets()}
-      >
+      </p>
+    {/if}
+    {#if smartOffset < smartTotal}
+      <Button disabled={smartLoading} onclick={() => void loadSmartSets()}>
         Load more smart sets
-      </Button>{/if}
+      </Button>
+    {/if}
   </section>
   {#if !creating}<PhotoAlbumPending {albums} {onnavigate} />{/if}
   {#if albums.error}<div class="album-error" role="alert">{albums.error}</div>{/if}
-  {#if albums.loadError}<div class="album-error" role="alert">
+  {#if albums.loadError}
+    <div class="album-error" role="alert">
       {albums.loadError}<Button size="sm" onclick={() => void albums.load()}>Retry</Button>
-    </div>{/if}
-  {#if albums.loading && !albums.items.length}<div class="album-loading" role="status">
-      <Spinner />Loading albums…
     </div>
-  {:else if !albums.items.length && !albums.loadError}<EmptyState title="No albums yet">
+  {/if}
+  {#if albums.loading && !albums.items.length}
+    <div class="album-loading" role="status"><Spinner />Loading albums…</div>
+  {:else if !albums.items.length && !albums.loadError}
+    <EmptyState title="No albums yet">
       {#snippet icon()}<ImageIcon size="24" />{/snippet}
     </EmptyState>
   {:else}

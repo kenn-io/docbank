@@ -44,6 +44,7 @@ type VectorIndexSource struct {
 	VectorSpaceID    string
 	ManifestChecksum string
 	Members          []VectorIndexMember
+	hasFaces         bool
 }
 
 type VectorIndexBuildClaim struct {
@@ -91,12 +92,28 @@ func (s *Processing) CaptureVectorIndexSource(ctx context.Context, vectorSpaceID
 		return VectorIndexSource{}, err
 	}
 	var source VectorIndexSource
-	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.WithReadTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		source, err = s.CaptureVectorIndexSourceTx(ctx, tx, vectorSpaceID)
 		return err
 	})
 	return source, err
+}
+
+// CaptureVectorIndexSourceChecksum returns the current manifest checksum for
+// vectorSpaceID on a read snapshot, reusing the warm checksum cache when the
+// space's membership revision has not changed.
+func (s *Processing) CaptureVectorIndexSourceChecksum(ctx context.Context, vectorSpaceID string) (string, error) {
+	if err := ValidateCatalogSHA256(vectorSpaceID, "vector index vector-space ID"); err != nil {
+		return "", err
+	}
+	var checksum string
+	err := s.WithReadTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		checksum, err = s.VectorIndexSourceChecksumTx(ctx, tx, vectorSpaceID)
+		return err
+	})
+	return checksum, err
 }
 
 func (s *Processing) CaptureVectorIndexSourceTx(ctx context.Context, tx *sql.Tx, vectorSpaceID string) (_ VectorIndexSource, retErr error) {
@@ -157,6 +174,7 @@ func (s *Processing) CaptureVectorIndexSourceTx(ctx context.Context, tx *sql.Tx,
 	if err := rows.Close(); err != nil {
 		return VectorIndexSource{}, err
 	}
+	source.hasFaces = len(faceMembers) > 0
 	for _, member := range faceMembers {
 		set, err := LoadEmbeddingSetTx(ctx, tx, member.EmbeddingSetID)
 		if err != nil {
@@ -198,6 +216,10 @@ func (s *Processing) VectorIndexSourceChecksumTx(ctx context.Context, tx *sql.Tx
 	source, err := s.CaptureVectorIndexSourceTx(ctx, tx, space)
 	if err != nil {
 		return "", err
+	}
+	// Face edits can change eligibility without advancing the revision.
+	if source.hasFaces {
+		return source.ManifestChecksum, nil
 	}
 	s.vectorSourceMu.Lock()
 	defer s.vectorSourceMu.Unlock()
@@ -1136,17 +1158,26 @@ func (s *Processing) resumablePartialGenerationTx(ctx context.Context, tx *sql.T
 	return s.unpublishedVectorIndexGenerationTx(ctx, tx, space, head.GenerationID)
 }
 
-// vectorIndexSetCoverageTx maps each vector set of generationID to whether Kit
-// has stamped its rows in that generation.
-func vectorIndexSetCoverageTx(ctx context.Context, q corestore.MetadataQuerier, postgres bool, generationID string) (map[string]bool, error) {
-	join := `LEFT JOIN vector_store_stamps st ON st.ordinal=k.ordinal AND st.doc_key=d.set_key`
+// VectorIndexSetCoverageSQL builds the query that checks which vector sets of
+// a generation Kit has stamped. Kit stores our int64 keys in an untyped SQLite
+// column, so unary + strips set_key's INTEGER affinity on SQLite and lets the
+// LEFT JOIN seek both (ordinal, doc_key) instead of scanning every stamp in
+// the generation for each set.
+func VectorIndexSetCoverageSQL(postgres bool) string {
+	join := `LEFT JOIN vector_store_stamps st ON st.ordinal=k.ordinal AND st.doc_key=+d.set_key`
 	if postgres {
 		join = `LEFT JOIN vector_store_stamps st ON st.generation_id=k.id AND st.doc_key=d.set_key`
 	}
+	return `SELECT d.vector_set_id, st.doc_key IS NOT NULL FROM vector_index_sets d
+		LEFT JOIN vector_store_generations k ON k.gen_key=d.generation_id ` + join + `
+		WHERE d.generation_id=$1`
+}
+
+// vectorIndexSetCoverageTx maps each vector set of generationID to whether Kit
+// has stamped its rows in that generation.
+func vectorIndexSetCoverageTx(ctx context.Context, q corestore.MetadataQuerier, postgres bool, generationID string) (map[string]bool, error) {
 	coverage := make(map[string]bool)
-	err := corestore.QueryRows(ctx, q, `SELECT d.vector_set_id, st.doc_key IS NOT NULL FROM vector_index_sets d
-		LEFT JOIN vector_store_generations k ON k.gen_key=d.generation_id `+join+`
-		WHERE d.generation_id=$1`, []any{generationID}, func(rows *sql.Rows) error {
+	err := corestore.QueryRows(ctx, q, VectorIndexSetCoverageSQL(postgres), []any{generationID}, func(rows *sql.Rows) error {
 		var setID string
 		var stamped bool
 		if err := rows.Scan(&setID, &stamped); err != nil {
@@ -1225,47 +1256,54 @@ func (s *Processing) RecordVectorIndexUnsupportedSpace(ctx context.Context, clai
 // re-embedding, and spaces whose shape or recorded membership cannot be
 // indexed by this backend do not keep background work active indefinitely.
 func (s *Processing) VectorIndexPublicationPending(ctx context.Context, space string) (bool, error) {
+	pending, _, err := s.VectorIndexPublication(ctx, space)
+	return pending, err
+}
+
+// VectorIndexPublication distinguishes a published current manifest from one
+// the publisher cannot build. Neither has work pending.
+func (s *Processing) VectorIndexPublication(ctx context.Context, space string) (pending, published bool, err error) {
 	backend, err := s.VectorStore(ctx)
 	if errors.Is(err, ErrVectorIndexBackendUnavailable) {
-		return false, nil
+		return false, false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	vecSpace, err := LoadVectorSpaceTx(ctx, s.DB, space)
 	if errors.Is(err, corestore.ErrNotFound) {
-		return false, nil
+		return false, false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	model, err := vectorStoreModel(vecSpace)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if err := backend.validateSpaceShape(model); errors.Is(err, ErrVectorIndexSpaceUnsupported) {
-		return false, nil
+		return false, false, nil
 	} else if err != nil {
-		return false, err
+		return false, false, err
 	}
-	source, err := s.CaptureVectorIndexSource(ctx, space)
+	checksum, err := s.CaptureVectorIndexSourceChecksum(ctx, space)
 	if errors.Is(err, corestore.ErrNotFound) {
-		return false, nil
+		return false, false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	var pending bool
-	err = s.DB.QueryRowContext(ctx, `SELECT NOT EXISTS (
+	var blocked bool
+	err = s.DB.QueryRowContext(ctx, `SELECT EXISTS (
  SELECT 1 FROM vector_index_heads WHERE vector_space_id=$1 AND source_manifest_checksum=$2
- ) AND NOT EXISTS (
+ ), EXISTS (
  SELECT 1 FROM vector_index_unavailable_coverage
  WHERE vector_space_id=$3 AND source_manifest_checksum=$4 AND external_reembedding_required=1
- ) AND NOT EXISTS (
+ ) OR EXISTS (
  SELECT 1 FROM vector_index_unsupported_spaces
  WHERE vector_space_id=$5 AND source_manifest_checksum=$6
- )`, space, source.ManifestChecksum, space, source.ManifestChecksum, space, source.ManifestChecksum).Scan(&pending)
-	return pending, err
+ )`, space, checksum, space, checksum, space, checksum).Scan(&published, &blocked)
+	return err == nil && !published && !blocked, published, err
 }
 
 // RenewVectorIndexBuild extends a valid build claim so a long update keeps

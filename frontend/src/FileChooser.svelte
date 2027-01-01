@@ -26,9 +26,11 @@
   <Button {disabled} label={file ? "Choose another" : label} onclick={() => input?.click()}>
     <Icon size="14" aria-hidden="true" />
   </Button>
-  {#if file}<span class="file">
+  {#if file}
+    <span class="file">
       <strong title={file.name}>{file.name}</strong><span>{formatBytes(file.size)}</span>
-    </span>{/if}
+    </span>
+  {/if}
 </div>
 
 <style>

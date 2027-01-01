@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/kenn-io/kennembed/embedserver"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
@@ -22,6 +21,7 @@ import (
 	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/localmodels"
 	"go.kenn.io/docbank/internal/modelruntimetest"
+	"go.kenn.io/kennembed/embedserver"
 	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"

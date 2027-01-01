@@ -73,7 +73,11 @@ tree in your shell, regenerate installed completion scripts with
 ## Vault selection and execution
 
 Vault commands use `~/.docbank` unless `DOCBANK_HOME` selects another location.
-See [Configuration](configuration.md). Virtual paths are absolute, separated by
+See [Configuration](configuration.md). `document list`, `document tree`,
+`document stat`, `document cat`, `document get`, and `search` can also read a
+hosted vault with `--provider` and `--vault`; see
+[Read a hosted vault from the command line](usage/providers.md#read-a-hosted-vault-from-the-command-line).
+Virtual paths are absolute, separated by
 `/`, and case-sensitive. Errors go to stderr and return a nonzero exit code.
 Parsing errors, such as unknown commands or flags, wrong argument counts, or
 missing required flags, include usage or a help command. An unknown child of a
@@ -193,14 +197,38 @@ and the referenced original documents, images, and supplied text. It reports
 diagnostics and keeps a short-lived preflight ID. Resolve any blocking
 diagnostics before starting an import.
 
-`--encoding` names the encoding of the DAT or CSV load file: `utf-8`,
+Warnings don't block an import. Read them, because `preflight` warns when:
+
+- Files in the package belong to no record, so the import leaves them out. The
+  warning gives their count and the first ten paths. The load files and hidden
+  system files such as `.DS_Store` and `Thumbs.db` don't count.
+- A document has a different number of image pages than the OPT page map
+  declares. All pages of a multi-page TIFF count.
+- A TIFF has more pages than the page map lists. Docbank keeps the file, but
+  only listed pages get page numbers and count in exports.
+- A row has no file, such as a withheld document. The import keeps the row's
+  metadata as a package record without making a document for it, and finishes
+  as `partial`. `status` names the row and its record ID for
+  `docbank package record`. Exports leave the row out, and its Bates number
+  can't be looked up. A package with no files at all is blocked.
+- Rows share a first Bates number. The import keeps them all.
+
+A name in the page map can be a document ID or a first Bates number, from the
+mapped column or from `BEGBATES`. `preflight` blocks the package when a name
+matches two rows.
+
+Use `--encoding` to specify the encoding of the DAT or CSV load file: `utf-8`,
 `utf-8-bom`, `utf-16le`, `utf-16be`, `windows-1252`, or `iso-8859-1`. `utf-8`
-accepts a file with or without a byte order mark, and `utf-8-bom` requires one.
-The page map and each supplied text file can use another encoding. A byte order
-mark decides. Without one, Docbank uses the first of these that reads the whole
-file: the `--encoding` value, UTF-8, then Windows-1252. With a UTF-16
-value, a file that starts without NUL bytes is tried as UTF-8 first. With
-`--encoding windows-1252`, a UTF-8 file without a mark is read as Windows-1252.
+accepts a file with or without a byte order mark, while `utf-8-bom` requires
+one.
+
+The page map and each supplied text file can use a different encoding from the
+load file. If one of these files has a byte order mark, that mark decides its
+encoding. Without a byte order mark, Docbank uses the first encoding that reads
+the whole file, trying the `--encoding` value, then UTF-8, then Windows-1252.
+If `--encoding` is a UTF-16 value and a file starts without NUL bytes, Docbank
+tries UTF-8 first. If `--encoding` is `windows-1252`, Docbank reads a UTF-8
+file without a byte order mark as Windows-1252.
 
 Paths in the load files can start with `.\` or `./`, or with a single `\` or `/`
 before the volume's name. Docbank refuses other absolute paths, drive
@@ -223,9 +251,10 @@ inventory changes, or content does not match. With `--accept-partial`, the job
 retains supported records, reports files that become unavailable as gaps, and
 finishes as `partial` when it commits at least one record and reports gaps. Pass
 `--index-supplied-text` to index the sender's text files for search. A text
-file that is empty, unreadable, or larger than 4 MiB is kept but not indexed.
-The import then finishes as `partial`, even without `--accept-partial`, and
-`status` names the file and reason as a gap.
+file that is empty, unreadable, or larger than 4 MiB is kept but not indexed,
+and so is the text of an original file that is empty. The import then finishes
+as `partial`, even without `--accept-partial`, and `status` names the file and
+reason as a gap.
 
 An original PDF that needs a password to open doesn't block an import. If its
 file name ends in `.pdf`, `preflight` warns with the name. The import keeps the
@@ -268,13 +297,13 @@ other profiles leave `NATIVE` empty.
 docbank package receipts <package-id> [--after-row-id ID] [--limit 50|100|250] [--json]
 ```
 
-`receipts` lists committed rows in row ID order, including those retained after
-a failed or cancelled import. Each line gives the source row number, row ID,
-retained content version ID, and quoted load file name. The default page size
-is 100. Pass `next_after_row_id` as `--after-row-id` to continue; a malformed
-cursor returns 422. Page after the import stops, since rows committed during it
-can sort before the cursor. `members` lists only the sealed snapshot and is
-empty without one.
+Use `receipts` to list committed rows in row ID order, including rows retained
+after a failed or cancelled import. Each line shows the source row number, row
+ID, retained content version ID, and quoted load file name. Pages default to
+100 rows; to fetch the next page, pass `next_after_row_id` to `--after-row-id`
+(a malformed cursor returns 422). Wait until the import stops before paging,
+because rows committed during the import can sort before your cursor. Unlike
+`receipts`, `members` lists only the sealed snapshot and is empty without one.
 
 In the web application, you can import a ZIP of the same layout through
 **Import load files**. See the
@@ -553,20 +582,27 @@ A locked Hidden photo returns HTTP 404; these commands do not unlock Hidden.
 docbank cards check [--root /answer-cards] [--deep] [--run] [--json]
 ```
 
-Reports answer cards in the selected folder and its descendants. Files with
-other media types or without the card marker are reported as `not_a_card`.
-Malformed cards are `invalid`. An approved card whose content has changed is
-`draft`; a card whose source is no longer current is `stale`. `--deep` also
-resolves each quotation and reports citation issues separately from the card
-state, including for drafts and latched stale cards. Read or
-transport failures stop the report. `--run` records newly observed stale states
-in the card, guarded by the revision read. Concurrent edits are reported as
-`stale_revision` and skipped. Cards with YAML aliases or merges cannot be
-rewritten safely; they are reported as `rewrite_unsupported` and skipped. A
-card that recording staleness would push past 64 KiB is reported as
-`rewrite_too_large` and left unchanged. Already stale cards are not rewritten.
-Discovery is limited to 2,000 files and 32 MiB of downloaded card candidates.
-Oversized text candidates are reported as invalid without reading their marker.
+Check answer cards in the selected folder and its descendants. Docbank reports
+files with other media types or without the card marker as `not_a_card`, and
+malformed cards as `invalid`. An approved card whose content has changed is
+reported as `draft`, and a card whose source is no longer current is reported
+as `stale`.
+
+Pass `--deep` to also resolve each quotation and report citation issues
+separately from the card state, including for drafts and latched stale cards.
+Discovery is limited to 2,000 files and 32 MiB of downloaded card candidates,
+and oversized text candidates are reported as `invalid` without reading their
+marker. Read or transport failures stop the report.
+
+Only `--run` writes to cards. With `--run`, Docbank records newly observed
+stale states in the card, guarded by the revision read. Already stale cards are
+not rewritten. When a card can't be rewritten, Docbank skips it, leaves it
+unchanged, and reports why:
+
+- `stale_revision`: the card was edited concurrently.
+- `rewrite_unsupported`: the card uses YAML aliases or merges and cannot be
+  rewritten safely.
+- `rewrite_too_large`: recording staleness would push the card past 64 KiB.
 
 A card is a UTF-8 Markdown or plain-text file of at most 64 KiB, with YAML
 frontmatter and an answer body. Set `docbank_answer_card: 1`, `question`, an
@@ -622,10 +658,11 @@ newline:
 {"alternates":[],"answer":"Test answer.","citations":[{"build_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","content_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","content_version_id":"00000000-0000-4000-8000-000000000002","end":4,"node_id":42,"quote":"test","rendition_attachment_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","rendition_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","start":0,"vault_uid":"00000000-0000-4000-8000-000000000001","version":1}],"question":"When is renewal?"}
 ```
 
-Approval fields are a writer-trust convention: anyone who can edit a card can
-forge them. A report observes source state while it runs, not as an atomic
-snapshot; a source can change after the final read. Card text is indexed
-like ordinary documents and is not independent evidence for its own answer.
+Approval fields are a writer-trust convention, meaning anyone who can edit a
+card can forge them. A check report reads source state as it runs rather than
+taking an atomic snapshot, and a source can change after the final read.
+Docbank indexes card text like ordinary documents, and a card is not
+independent evidence for its own answer.
 
 ## docbank cards approve
 
@@ -662,34 +699,51 @@ card revision checks pass. A refusal leaves the card unchanged.
 docbank cards match <question...> [--root /answer-cards] [--limit 3] [--json]
 ```
 
-Finds approved answers whose question or alternate phrasing matches the query.
-The limit is 1–10. Matching uses Unicode-normalized token overlap, a fixed
-stopword list, and a minimum Dice score of 0.75. Numeric expressions must agree,
-including decimal and date order. A question and a phrasing also don't match if
-only one has a negation such as "not" or "can't", or if a name in one is missing
-from the other. A name is any capitalized word after the first. Negations are
-recognized in English only. Empty searchable token sets never match.
-Each phrasing is scored separately; the highest score wins. Ties use the number
-of phrasings above the threshold, then the card path.
+Find approved answer cards whose question or alternate phrasing matches your
+query. You can return between 1 and 10 matches with `--limit`.
 
-The command checks each candidate's current sources and resolves its exact
-quotations. It rechecks the card's current version and location before returning
-it. Changed, trashed, moved, or edited cards cannot supply an answer. Reads are
-sequential observations; a change after the final read remains possible.
+Docbank scores each phrasing separately using Unicode-normalized token overlap,
+a fixed stopword list, and a minimum Dice score of 0.75. Empty searchable token
+sets never match. A query and a phrasing also don't match in these cases:
 
-JSON returns `status` (`matched` or `no_match`), `matches`, `excluded` counts for
-stale, draft, invalid, and non-card files, and up to ten matching `stale_cards`
-with reasons. Matching candidates that disappear, move, become trashed, or
-change version during the final card check are omitted. Each match includes its
-card identity, question, matched phrasing, score, answer, and citations with
-quotes. Discovery scans at most 2,000 files and 32 MiB of text candidates.
-Exceeding a bound fails with `card_limit`, without partial answers. Operational
-errors also fail the command. Matching never writes lifecycle fields.
+- Numeric expressions disagree, including decimal and date order.
+- Only one side has a negation, such as "not" or "can't". Negations are
+  recognized in English only.
+- A name in one side is missing from the other. A name is any capitalized word
+  after the first, except that common small words such as "Is", "Your", or
+  "The" don't count as names unless they are written in all capitals, such as
+  "US" or "IT".
+
+A card takes the highest score among its phrasings. Ties break first by the
+number of phrasings above the 0.75 threshold, then by card path.
+
+Before returning a match, Docbank checks each candidate's current sources,
+resolves its exact quotations, and rechecks the card's current version and
+location. Changed, trashed, moved, or edited cards cannot supply an answer.
+Reads happen sequentially, and a change after the final read remains possible.
+Matching never writes lifecycle fields.
+
+Discovery scans at most 2,000 files and 32 MiB of text candidates. Exceeding
+either limit fails with `card_limit` and returns no partial answers. Operational
+errors also fail the command.
+
+With `--json`, the output includes `status` (`matched` or `no_match`),
+`matches`, `excluded` counts for stale, draft, invalid, and non-card files, and
+up to ten matching `stale_cards` with reasons. Each entry in `matches` includes
+its card identity, question, matched phrasing, score, answer, and citations with
+quotes; matching candidates that disappear, move, become trashed, or change
+version during the final card check are omitted.
 
 ## docbank document stat
 
 ```
 docbank document stat <path-or-id> [--json]
+```
+
+Not in the latest release yet
+
+```
+docbank document stat <path-or-id> --provider <name> [--vault <name-or-id>] [--json]
 ```
 
 Inspect one document or directory. Human output shows its stable `id:N`
@@ -901,24 +955,26 @@ docbank document effective <path-or-id> [--from YYYY-MM-DD] [--to YYYY-MM-DD] [-
 docbank document validity <path-or-id> [--as-of YYYY-MM-DD] [--json]
 ```
 
-Declare or remove a replacement, set or clear an inclusive effective window,
-and inspect a document's standing on a date. Select nodes by absolute virtual
-path or `id:<positive-decimal>`. The CLI resolves paths to stable node IDs before
-sending an edit. Use IDs to remove a link or clear a window on a trashed file.
-Declaring a link requires both files to be live. `supersede` checks the
-predecessor's revision and names the predecessor in its receipt.
+Declare or remove a document replacement, set or clear an inclusive effective
+window, and inspect a document's standing on a given date. Select nodes by
+absolute virtual path or `id:<positive-decimal>`. The CLI resolves paths to
+stable node IDs before sending an edit; to remove a link or clear a window on a
+trashed file, use its node ID.
 
-Omit `--note` to keep an existing note, or pass `--note ""` to clear it.
-`--remove` cannot be combined with `--note`. When setting a window, supply at
-least one date. The CLI keeps the current value of any omitted end. To reopen
-one end, use `--clear` and then set the date for the other end. `--clear` cannot
-be combined with either date flag.
+`supersede` requires both files to be live when you declare a link. It checks
+the predecessor's revision and names the predecessor in its receipt. To keep an
+existing note, omit `--note`; to clear it, pass `--note ""`. You cannot combine
+`--remove` with `--note`.
 
-A blank `--as-of` is refused. Leave it out to use today.
+`effective` requires at least one date flag (`--from`, `--to`, or both) or
+`--clear`. You cannot combine `--clear` with either date flag. When you set a
+window, the CLI keeps the current value of any omitted end. To reopen one end,
+clear the window with `--clear` and then set the date for the other end.
 
-Plain `validity` output includes each link's nonempty note after its node ID.
-`validity --json` prints the full validity response.
-See [Document validity](usage/organizing.md#document-validity).
+`validity` defaults to today when you omit `--as-of`, and refuses a blank
+`--as-of`. Plain output prints each link's nonempty note after its node ID,
+while `--json` prints the full validity response. See
+[Document validity](usage/organizing.md#document-validity).
 
 ## docbank document provenance
 
@@ -961,6 +1017,12 @@ returns the complete directory node.
 docbank document list [path-or-id] [--json]
 ```
 
+Not in the latest release yet
+
+```
+docbank document list [path-or-id] --provider <name> [--vault <name-or-id>] [--json]
+```
+
 List a virtual directory, defaulting to `/`. Columns are `SELECTOR`, `KIND`
 for `dir` or `file`, `SIZE` in bytes with 0 for directories, `MODIFIED` in UTC
 RFC 3339 at second precision, and `NAME`. The command fails with
@@ -974,6 +1036,12 @@ JSON preserves full-precision timestamps.
 
 ```
 docbank document tree [path-or-id] [-L <depth>] [--max-entries <count>] [--all] [--json]
+```
+
+Not in the latest release yet
+
+```
+docbank document tree [path-or-id] --provider <name> [--vault <name-or-id>] [-L <depth>] [--max-entries <count>] [--all] [--json]
 ```
 
 Print the subtree rooted at the path or stable node selector, defaulting to `/`,
@@ -1001,6 +1069,12 @@ returned at that boundary.
 docbank document cat <path-or-id>
 ```
 
+Not in the latest release yet
+
+```
+docbank document cat <path-or-id> --provider <name> [--vault <name-or-id>]
+```
+
 Stream the file's stored bytes to stdout. If the target is a directory, the
 command fails with `not a file`.
 
@@ -1008,6 +1082,12 @@ command fails with `not a file`.
 
 ```text
 docbank document get <path-or-id> <local-file> [--overwrite] [--progress auto|bar|plain] [--json]
+```
+
+Not in the latest release yet
+
+```
+docbank document get <path-or-id> <local-file> --provider <name> [--vault <name-or-id>] [--overwrite] [--progress auto|bar|plain] [--json]
 ```
 
 Download one current document version to a local file. Docbank writes into an
@@ -1464,6 +1544,12 @@ photos, while output reports the selected node's path.
 docbank search [<query>...] [--tag <name-or-id>] [--mime-type <type/subtype>] [--under <path-or-id>] [--modified-since <timestamp>] [--modified-before <timestamp>] [--source-present] [--pdf-filter <expression>] [--fuzzy] [--limit <n>] [--agent | --json]
 ```
 
+Not in the latest release yet
+
+```
+docbank search [<query>...] --provider <name> [--vault <name-or-id>] [--mime-type <type/subtype>] [--under <path-or-id>] [--modified-since <timestamp>] [--modified-before <timestamp>] [--source-present] [--pdf-filter <expression>] [--fuzzy] [--limit <n>] [--agent | --json]
+```
+
 A filter given a blank value, such as `--tag ""`, is refused. This also applies
 to `--as-of` and `--version`. Leave the option out to search without it.
 
@@ -1540,7 +1626,7 @@ bounds when supplied. An empty result uses `"hits": []`.
 The daemon indexes current `text/*`, JSON, JSONL, Ruby, shell script, and
 SubRip subtitle blobs up to 16 MiB in
 [UTF-8, marked UTF-16, or Windows-1252](usage/searching.md#text-extraction)
-after a complete verified read, and also indexes PDF text locally in the
+after a complete verified read, and also indexes PDFs and saved web pages locally in the
 background. Office extraction and OCR require configured profiles. Ordinary
 search uses words in names and indexed text, while explicit processing search
 uses the form below. Saved queries and highlight sets use a separate
@@ -1729,20 +1815,28 @@ the selected profile and server outside `config.toml`, then restarts and
 reconnects the daemon. Both `auto` and `local` select Kit's shared per-user
 server. See [Local text search](usage/document-processing.md#set-up-local-text-search).
 
-Pass `--dry-run --json` together to preview setup without running it. The
-output is `{"available":true,"lanes":[...]}`, with one entry per current or
-newly selected lane: `profile`, `binding`, `input_kind`,
-`provider`, `model`, `endpoint` (without credentials), `dimensions`,
-`existing`, `moves`, and `reason`. A managed local endpoint uses the running server address, or `managed://kit-embed/<mode>` when no server can be discovered.
-`existing` is `true` for a saved binding and `false` for a proposed binding.
-`moves` is `true` when setup changes the binding or moves part of its content to
-a new binding. An unchanged binding has `moves: false` and a
-reason; setup may still rebuild its vectors. A partly moving lane has
-`moves: true` and names what its provider keeps, such as the GIFs Voyage keeps.
-The report also lists the new binding. When setup would refuse, the report
-includes a top-level `reason`. Without a running
-daemon this CLI can use, the output is
-`{"available":false,"reason":"daemon_unavailable"}`. The report leaves the saved processing choice unchanged and starts no daemon. Start or restart the daemon to use the current CLI.
+To preview setup without running it, pass `--dry-run --json` together. The
+report leaves your saved processing choice unchanged and never starts a daemon.
+
+The output is `{"available":true,"lanes":[...]}`, with one entry per current or
+newly selected lane containing `profile`, `binding`, `input_kind`, `provider`,
+`model`, `endpoint` (without credentials), `dimensions`, `existing`, `moves`,
+and `reason`:
+
+- A managed local lane sets `endpoint` to the running server address, or to
+  `managed://kit-embed/<mode>` when no server can be discovered.
+- `existing` is `true` for a saved binding and `false` for a proposed binding.
+- `moves` is `true` when setup changes a binding or moves part of its content
+  to a new binding. A partly moving lane has `moves: true` and names what its
+  provider keeps, such as the GIFs Voyage keeps, and the report also lists the
+  new binding.
+- An unchanged binding has `moves: false` and a `reason`, though setup may
+  still rebuild its vectors.
+
+When setup would refuse, the report includes a top-level `reason`. Without a
+running daemon this CLI can use, the output is
+`{"available":false,"reason":"daemon_unavailable"}`. Start or restart the
+daemon to use the current CLI.
 
 To switch consented processing profiles to an embedding server instead, pass
 its URL, model, and vector width without `--server`:
@@ -1877,7 +1971,8 @@ exit nonzero. The output includes the
 [Markdown envelope and body-relative navigation](architecture/document-derivatives.md#sanitized-markdown-contract).
 
 `window` reads bounded Markdown from the current version. It prefers supplied scan or photo text.
-Otherwise, it asks you to choose when several renditions have text.
+It uses built-in saved page text only when no other rendition has text.
+Otherwise, it asks you to choose between multiple remaining readings.
 You can pin the selection with `--version`, `--profile`, and
 `--attachment`. A rendition whose profile is no longer configured is identified
 by fingerprint. `window` prints a pinned continuation command and does not
@@ -2433,6 +2528,7 @@ lanes with concurrency 1. Cancellation stays available while settings are
 unreadable.
 
 Every daemon registers `text:pdf` for automatic local PDF text,
+`text:web-page` for saved web pages and Confluence Word exports,
 `extract:plain-text`, `extract:source-metadata`, `extract:photo-sidecars`,
 `derive:photo-quality`, and `maintenance:auxiliary-checksums`.
 `process:renditions` appears only when a rendition provider is bound, and
@@ -2449,9 +2545,10 @@ Not in the latest release yet
 docbank media import-text /Leases/scan.pdf --file lease.txt --provider claude
 ```
 
-Use a vault path or `id:N`. Both flags are required. The command prints
-`version_id` and `attachment_id`. See [Supply text for a scan or photo](usage/document-processing.md#supply-text-for-a-scan-or-photo)
-for file limits and replacement behavior.
+Identify the file with a vault path or `id:N`, and pass both required flags
+(`--file` and `--provider`). `media import-text` prints `version_id` and
+`attachment_id`. For file limits and replacement behavior, see
+[Supply text for a scan or photo](usage/document-processing.md#supply-text-for-a-scan-or-photo).
 
 ```
 docbank media submit --file CALL.wav --operation-id UUID \
@@ -2492,6 +2589,8 @@ call by its operation ID, which helps recover after a lost reply.
 
 You cannot permanently delete a retained recording. `document remove` moves it to
 the trash, and [`trash empty` keeps it there](usage/trash-and-gc.md#what-emptying-trash-keeps).
+Its imported transcripts and captions
+[go to the trash with it](usage/trash-and-gc.md#stage-1-trash-document-remove-document-restore-trash-list).
 
 `media submit` accepts bounded WAV, MP3, and M4A files. It verifies the
 declared size and SHA-256 computed by the CLI, retains the original bytes, and
@@ -2571,21 +2670,28 @@ occurrence makes its coverage `stale`. Before any successful processing,
 coverage describes the current attempt. Media processing requires a profile
 with a rendition provider; profiles that only produce embeddings are rejected.
 
-`media transcript` reads one retained transcript through the daemon. Both
-version flags are required so a newer recording cannot be accepted by accident.
-The JSON result keeps `evidence_state`, `coverage_state`, and `operation_state`
-separate, and only a `ready` evidence state includes transcript units. Units
-keep an optional `time_span` and speaker, and the origin identifies supplied
-versus generated evidence. Ready transcripts include `build_id`,
-`profile_fingerprint`, `evidence_checksum`, and a retained `artifact_sha256`
-when available. The `media-transcript-read/v1` envelope also binds `node_id`
-and original `source_sha256`. Generated timed speech can report
-`speech_state: "complete"` while overall evidence is partial because it omits
-non-speech sounds. Supplied transcripts, including timed captions, always report
-`speech_state: "partial"` as provenance; this does not assert missing speech. A
-provider-reported partial-success build also reports partial speech. Empty or
-failed speech recognition is never empty success. Supplied transcripts also
-include `supplied_input_id`. See
+`media transcript` reads one retained transcript through the daemon. You must
+pass both `--source-version-id` and `--content-version-id` so Docbank cannot
+accept a newer recording by accident.
+
+The `media-transcript-read/v1` JSON envelope binds `node_id` and the original
+`source_sha256`, and keeps `evidence_state`, `coverage_state`, and
+`operation_state` separate. Only a `ready` evidence state includes transcript
+units, each with an optional `time_span` and speaker, and the origin
+distinguishes supplied from generated evidence. Ready transcripts also include
+`build_id`, `profile_fingerprint`, `evidence_checksum`, and a retained
+`artifact_sha256` when available. Supplied transcripts include
+`supplied_input_id` as well.
+
+`speech_state` follows these rules:
+
+- Generated timed speech can report `speech_state: "complete"` while overall
+  evidence is partial, because timed speech omits non-speech sounds.
+- Supplied transcripts, including timed captions, always report
+  `speech_state: "partial"` as provenance, which does not assert missing speech.
+- A provider-reported partial-success build also reports partial speech.
+
+Empty or failed speech recognition is never reported as empty success. See
 [how to verify search attribution](agents/integration.md#read-an-exact-media-transcript).
 
 The CLI reads remote references from `--reference-file PATH`, or from stdin

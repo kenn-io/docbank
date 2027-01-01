@@ -110,10 +110,13 @@
         </div>
         {#if !plan.enabled}
           <p class="note">
-            {#if hideReaderNote}{plan.scope} Pages go to {plan.provider} as images.
-            {:else}Turning this on sends photos already in your vault, and new ones, to {plan.provider}
+            {#if hideReaderNote}
+              {plan.scope} Pages go to {plan.provider} as images.
+            {:else}
+              Turning this on sends photos already in your vault, and new ones, to {plan.provider}
               as
-              <span class="nowrap">512-pixel</span> copies.{/if}
+              <span class="nowrap">512-pixel</span> copies.
+            {/if}
           </p>
         {/if}
       {/if}

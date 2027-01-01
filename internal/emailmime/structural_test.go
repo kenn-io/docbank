@@ -222,6 +222,11 @@ func TestDecodeClassifiesTransferFailuresWithoutPublishingPrefixes(t *testing.T)
 			assert.Equal(t, tc.code, part.Diagnostics[len(part.Diagnostics)-1].Code)
 		})
 	}
+	t.Run("unsupported multipart encoding", func(t *testing.T) {
+		result := decodeFixture(t, "Content-Type: multipart/mixed; boundary=b\nContent-Transfer-Encoding: 8bits\n\nPart\n")
+		require.NotNil(t, result.Evidence.Inventory.Termination)
+		require.Equal(t, document.EmailDiagnosticTransferUnsupported, result.Evidence.Inventory.Termination.Code)
+	})
 }
 
 func TestDecodeReportsUnclosedBoundaryAsPartial(t *testing.T) {
@@ -232,11 +237,73 @@ func TestDecodeReportsUnclosedBoundaryAsPartial(t *testing.T) {
 	assert.Equal(t, document.EmailDiagnosticBoundaryUnclosed, result.Evidence.Inventory.Termination.Code)
 }
 
+// The DER structures below were made by openssl smime from synthetic text with a
+// throwaway certificate. opaqueSigned uses the streaming encoding that mail
+// programs write, and holds a text body and one CSV attachment.
+const (
+	opaqueSigned = "MIAGCSqGSIb3DQEHAqCAMIACAQExDzANBglghkgBZQMEAgEFADCABgkqhkiG9w0BBwGggCSABIHN" +
+		"Q29udGVudC1UeXBlOiBtdWx0aXBhcnQvbWl4ZWQ7IGJvdW5kYXJ5PWluDQoNCi0taW4NCkNvbnRl" +
+		"bnQtVHlwZTogdGV4dC9wbGFpbg0KDQpTaWduZWQgb3JjaGFyZCB0ZXh0DQotLWluDQpDb250ZW50" +
+		"LVR5cGU6IHRleHQvY3N2DQpDb250ZW50LURpc3Bvc2l0aW9uOiBhdHRhY2htZW50OyBmaWxlbmFt" +
+		"ZT1saXN0LmNzdg0KDQppdGVtLGNvdW50DQotLWluLS0NCgAAAAAAADGBoDCBnQIBATAzMBsxGTAX" +
+		"BgNVBAMMEFN5bnRoZXRpYyBTaWduZXICFEqMpfpOpStFCrbOxz84BQonTckIMA0GCWCGSAFlAwQC" +
+		"AQUAMAoGCCqGSM49BAMCBEgwRgIhAOtKefX2gV/potZfuMbycLSEnKau0HGcHwnYa8wfHR0hAiEA" +
+		"vteIRl8LSx70DMoASUVdivWDPMxUE+5OP0HgR5vq7YcAAAAAAAA="
+	envelopedData = "MIAGCSqGSIb3DQEHA6CAMIACAQAxggFPMIIBSwIBADAzMBsxGTAXBgNVBAMMEFN5bnRoZXRpYyBS" +
+		"ZWFkZXICFAT93AGEU6eX167ikP0QSSKjGeQHMA0GCSqGSIb3DQEBAQUABIIBACXYNQTh/ehYHAEO" +
+		"tzP1rIPyAp3ikC+biFvxAjG1UjD3o0OAuCFl/L25VePuaDafBldtGJE7vDeq0T75bu41enzOyt5d" +
+		"rjF9/m59/qgUdd92lUwnqk1yQqsoBs5wHlUobjzbQUFyQcWw82MkG1iZDfeGB1fAA+uOp4CReUKU" +
+		"hLaFpLIQla3JjHwQfXY7r69Ymb+n8V3Ms5s1VtrETQ/mZMD0OKUoOEpr/LcmzrtL5GwOOK74mkB5" +
+		"2ZuTpDZTbJNUlVTkvHjnLy7WZ43uMrlrksU7U0klTQcrZzwWZvgZVqvatjQ/b9wEnqqoAEXwukWe" +
+		"zBFB0lQp976qjz2mc2QyHcswgAYJKoZIhvcNAQcBMB0GCWCGSAFlAwQBAgQQCoK94y6LRl2UM4C7" +
+		"IpEK9qCABBB4j2JUvJ75UMH0W+ItBLN1AAAAAAAAAAAAAA=="
+)
+
 func TestDecodeMarksSignedAndEncryptedProtection(t *testing.T) {
-	signed := decodeFixture(t, "Content-Type: multipart/signed; boundary=s\r\n\r\n--s\r\n\r\ndata\r\n--s--\r\n")
-	assert.Equal(t, document.EmailProtectionSignedUnverified, signed.Evidence.Inventory.Parts[0].Protection)
-	encrypted := decodeFixture(t, "Content-Type: application/pkcs7-mime\r\n\r\ncipher")
-	assert.Equal(t, document.EmailProtectionEncrypted, encrypted.Evidence.Inventory.Parts[0].Protection)
+	smime := func(params, payload string) string {
+		return "Content-Type: application/pkcs7-mime" + params + "; name=smime.p7m\r\n" +
+			"Content-Disposition: attachment; filename=smime.p7m\r\n" +
+			"Content-Transfer-Encoding: base64\r\n\r\n" + payload
+	}
+	const signed, encrypted = document.EmailProtectionSignedUnverified, document.EmailProtectionEncrypted
+	read := []string{"Signed orchard text"}
+	for _, tc := range []struct {
+		name, raw   string
+		protection  document.EmailProtection
+		bodies      []string
+		attachments []string
+	}{
+		{"clear signed", "Content-Type: multipart/signed; boundary=s\r\n\r\n--s\r\n\r\ndata\r\n--s--\r\n", signed, []string{"data"}, nil},
+		{"opaque signed", smime("; smime-type=signed-data", opaqueSigned), signed, read, []string{"list.csv"}},
+		{"unlabeled signed", smime("", opaqueSigned), signed, read, []string{"list.csv"}},
+		{"enveloped", smime("; smime-type=enveloped-data", envelopedData), encrypted, nil, []string{"smime.p7m"}},
+		{"unlabeled enveloped", smime("", envelopedData), encrypted, nil, []string{"smime.p7m"}},
+		{"unreadable signed", smime("; smime-type=signed-data", "AAAA"), signed, nil, []string{"smime.p7m"}},
+		{"unreadable unlabeled", smime("", "AAAA"), encrypted, nil, []string{"smime.p7m"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := decodeFixture(t, tc.raw)
+			inventory := result.Evidence.Inventory
+			require.Equal(t, document.EmailInventoryComplete, inventory.State)
+			assert.Equal(t, tc.protection, inventory.Parts[0].Protection)
+			var bodies, attachments []string
+			for _, alternative := range inventory.Messages[0].Alternatives {
+				require.NotNil(t, alternative.Display, alternative.PartPath)
+				reader, err := result.OpenArtifact(t.Context(), alternative.PartPath, string(alternative.Display.Role))
+				require.NoError(t, err)
+				text, err := io.ReadAll(reader)
+				require.NoError(t, err)
+				require.NoError(t, reader.Close())
+				bodies = append(bodies, string(text))
+			}
+			assert.Equal(t, tc.bodies, bodies)
+			for _, part := range document.EmailAttachmentParts(result.Evidence) {
+				require.NotNil(t, part.Filename.Decoded)
+				attachments = append(attachments, *part.Filename.Decoded)
+			}
+			assert.Equal(t, tc.attachments, attachments)
+		})
+	}
 }
 
 func TestDecodeInterpretsEncodedHeaderAndRFC2231Filename(t *testing.T) {

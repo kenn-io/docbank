@@ -1,19 +1,12 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import {
-    Button,
-    NumberInput,
-    SelectDropdown,
-    SettingsSection,
-    Spinner,
-    TextInput,
-  } from "@kenn-io/kit-ui";
+  import { Button, SettingsSection, Spinner, TextInput } from "@kenn-io/kit-ui";
   import * as generated from "./generated/docbank.js";
   import { createBackupSnapshot } from "./generated/docbank.js";
   import { APIError } from "./api-transport.js";
   import { formatDate } from "./format.js";
   import SettingsField from "./SettingsField.svelte";
-  import { errorText, formatSeconds, isStale, staleWrite, withCurrent } from "./settingsOptions.js";
+  import { errorText, formatSeconds } from "./settingsOptions.js";
 
   let { session, onauthfailure }: { session: string; onauthfailure: (cause: unknown) => void } =
     $props();
@@ -22,31 +15,12 @@
   let folder = $state<string | null>(null);
   let draft = $state("");
   let schedule = $state<generated.BackupSchedule | null>(null);
-  let keepDraft = $state<number | null>(null);
   let folderSaving = $state(false);
   let folderError = $state("");
   let folderSaved = $state(false);
   let backingUp = $state(false);
   let backupError = $state("");
   let backup = $state({ folder: "", at: "", warning: "" });
-  let scheduleSaving = $state(false);
-  let scheduleError = $state("");
-  let keepError = $state("");
-  let notice = $state("");
-
-  const intervalOptions = $derived.by(() => {
-    const seconds = schedule?.effective_interval_seconds ?? 0;
-    return withCurrent(
-      [
-        { value: "0", label: "Off" },
-        { value: "3600", label: "Every hour" },
-        { value: "86400", label: "Every day" },
-        { value: "604800", label: "Every week" },
-      ],
-      String(seconds),
-      `Every ${formatSeconds(seconds)}`,
-    );
-  });
 
   onMount(() => void load());
 
@@ -63,15 +37,10 @@
         generated.getBackupSchedule({ session }),
       ]);
       folder = draft = settings.backup_folder;
-      showSchedule(current);
+      schedule = current;
     } catch (cause) {
       loadError = failure(cause);
     }
-  }
-
-  function showSchedule(next: generated.BackupSchedule): void {
-    schedule = next;
-    keepDraft = next.effective_keep_last || null;
   }
 
   async function saveFolder(): Promise<void> {
@@ -106,47 +75,6 @@
     } finally {
       backingUp = false;
     }
-  }
-
-  async function saveSchedule(
-    change: generated.SetBackupScheduleRequest,
-    keep = false,
-  ): Promise<void> {
-    if (!schedule) return;
-    scheduleSaving = true;
-    scheduleError = keepError = "";
-    notice = "";
-    try {
-      showSchedule(
-        await generated.setBackupSchedule(
-          change,
-          { "If-Match": `"${schedule.revision}"` },
-          { session },
-        ),
-      );
-    } catch (cause) {
-      if (isStale(cause)) {
-        notice = staleWrite;
-        await load();
-      } else if (keep) keepError = failure(cause);
-      else scheduleError = failure(cause);
-    } finally {
-      scheduleSaving = false;
-    }
-  }
-
-  function changeInterval(value: string): void {
-    const seconds = Number(value);
-    void saveSchedule(
-      seconds > 0 && !schedule?.effective_keep_last
-        ? { interval_seconds: seconds, keep_last: 14 }
-        : { interval_seconds: seconds },
-    );
-  }
-
-  function changeKeep(value: number | null): void {
-    if (value === null || value < 1) keepDraft = schedule?.effective_keep_last || null;
-    else if (value !== schedule?.effective_keep_last) void saveSchedule({ keep_last: value }, true);
   }
 </script>
 
@@ -189,14 +117,18 @@
 
       <SettingsField
         label="Manual backup"
-        hint={!folder
-          ? "Set up a folder first"
-          : draft.trim() === folder
-            ? `Backs up to ${folder}`
-            : `Backs up to ${folder} until you set up the new folder`}
-        status={backup.folder === folder && backup.at
-          ? `Backed up ${backup.at} to ${backup.folder}${backup.warning ? `. Warning: ${backup.warning}` : ""}`
-          : ""}
+        hint={
+          !folder
+            ? "Set up a folder first"
+            : draft.trim() === folder
+              ? `Backs up to ${folder}`
+              : `Backs up to ${folder} until you set up the new folder`
+        }
+        status={
+          backup.folder === folder && backup.at
+            ? `Backed up ${backup.at} to ${backup.folder}${backup.warning ? `. Warning: ${backup.warning}` : ""}`
+            : ""
+        }
         error={backup.folder === folder ? backupError : ""}
       >
         <Button
@@ -209,30 +141,22 @@
         </Button>
       </SettingsField>
 
-      <SettingsField label="Schedule" status={notice} error={scheduleError}>
-        <SelectDropdown
-          title="Schedule"
-          value={String(schedule.effective_interval_seconds)}
-          options={intervalOptions}
-          disabled={scheduleSaving}
-          onchange={changeInterval}
-        />
+      <SettingsField
+        label="Schedule"
+        hint="Change the schedule and retention with docbank backup schedule set on the computer running Docbank."
+      >
+        <span class="value">
+          {schedule.effective_interval_seconds
+            ? `Every ${formatSeconds(schedule.effective_interval_seconds).replace(/^1 /, "")}`
+            : "Off"}
+        </span>
       </SettingsField>
 
       <SettingsField
         label="Scheduled backups kept"
-        id="settings-backup-keep"
-        hint="A schedule keeps 14 unless you set another number. Manual backups stay until you delete them."
-        error={keepError}
+        hint="Manual backups stay until you delete them."
       >
-        <NumberInput
-          id="settings-backup-keep"
-          min={1}
-          bind:value={keepDraft}
-          placeholder="14"
-          disabled={scheduleSaving}
-          onchange={changeKeep}
-        />
+        <span class="value">{schedule.effective_keep_last || "Not set"}</span>
       </SettingsField>
     </div>
   {/if}
@@ -261,9 +185,9 @@
     display: contents;
   }
 
-  .fields :global(.kit-number-input) {
-    width: 8rem;
-    max-width: 100%;
+  .value {
+    padding-top: var(--space-2);
+    font-size: var(--font-size-sm);
   }
 
   .row {

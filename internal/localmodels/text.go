@@ -572,6 +572,9 @@ func RestoreTextTargets(cfg config.Config, profiles map[string]processing.Profil
 		server := choice.Targets[name].Target
 		target := savedLocalTextTarget(server)
 		selected, projected, _, err := candidate(target, name)
+		if _, executable := selected[name]; err == nil && !executable {
+			err = processing.ErrProfileNotConfigured
+		}
 		if err == nil {
 			cfg, err = ProjectTextProfile(cfg, profiles, projected, name, selected[name])
 		}
@@ -796,6 +799,10 @@ func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfi
 		return status, nil
 	}
 	status.DownloadBytes, err = TextDownloadBytes(ctx, embedlocal.Granite30MModel)
+	if status.RestartRequired {
+		// Failing to size the built-in model mustn't block a pending restart.
+		return status, nil
+	}
 	return status, err
 }
 
@@ -809,7 +816,7 @@ func TextDownloadBytes(ctx context.Context, models ...string) (int64, error) {
 		}
 		files, err := embedlocal.Inspect(ctx, embedlocal.Options{SkipOllama: true, Model: model})
 		if err != nil {
-			return 0, fmt.Errorf("inspect local embeddings: %w", err)
+			return 0, fmt.Errorf("inspect local embeddings: %w", modelruntime.BuiltInModelError(err))
 		}
 		total += files.DownloadBytes
 	}

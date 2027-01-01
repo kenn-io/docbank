@@ -123,8 +123,9 @@
         <span>
           Download retained PDF <span class="separator">·</span>
           <span class="facts">
-            {renderable ? "" : `${receipt.binding.recipe.paper} · `}{receipt.output
-              .pages}&nbsp;pages&nbsp;·&nbsp;{receipt.profile_fingerprint.slice(0, 8)}
+            {renderable ? "" : `${receipt.binding.recipe.paper} · `}{
+              receipt.output.pages
+            }&nbsp;pages&nbsp;·&nbsp;{receipt.profile_fingerprint.slice(0, 8)}
           </span>
         </span>
       </Button>

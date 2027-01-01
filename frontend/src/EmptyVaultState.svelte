@@ -115,9 +115,15 @@
         <span class="kit-sr-only" role="status">{promptFeedback}</span>
       {/snippet}
       <p class="prompt-text">
-        {#each promptParts as part, index (index)}{#if index % 2 === 1}<code>
+        {#each promptParts as part, index (index)}
+          {#if index % 2 === 1}
+            <code>
               {part}
-            </code>{:else}{part}{/if}{/each}
+            </code>
+          {:else}
+            {part}
+          {/if}
+        {/each}
       </p>
     </Card>
 

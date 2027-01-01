@@ -27,7 +27,11 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/retrieval"
+	"go.kenn.io/kit/packstore"
 )
+
+// ErrBuiltInModelUnsupported means there's no built-in model server for this platform.
+var ErrBuiltInModelUnsupported = errors.New("Docbank's built-in models don't run on Intel Macs.") //nolint:revive,staticcheck // Shown verbatim in the CLI and web app.
 
 // ErrEmbeddingAccessRefused means the setup probe received HTTP 401 or 403.
 var ErrEmbeddingAccessRefused = errors.New("the embedding server refused access")
@@ -37,17 +41,29 @@ type LocalTextStartupError struct{ Cause error }
 func (e *LocalTextStartupError) Error() string { return e.Cause.Error() }
 func (e *LocalTextStartupError) Unwrap() error { return e.Cause }
 
-func (e *LocalTextStartupError) Summary() string {
-	failure, _ := errors.AsType[*url.Error](e.Cause)
-	failure = cmp.Or(failure, &url.Error{Err: e.Cause})
-	root := failure.Err
+// ModelErrorCause removes wrappers such as file paths and download URLs.
+func ModelErrorCause(root error) error {
 	for next := errors.Unwrap(root); next != nil; next = errors.Unwrap(root) {
 		root = next
 	}
+	return root
+}
+
+func (e *LocalTextStartupError) Summary() string {
+	if errors.Is(e.Cause, ErrBuiltInModelUnsupported) {
+		return ErrBuiltInModelUnsupported.Error()
+	}
+	return modelDownloadSummary(e.Cause)
+}
+
+func modelDownloadSummary(cause error) string {
+	failure, _ := errors.AsType[*url.Error](cause)
+	failure = cmp.Or(failure, &url.Error{Err: cause})
+	root := ModelErrorCause(failure.Err)
 	if target, err := url.Parse(failure.URL); err == nil && target.Scheme == "https" && target.Hostname() != "" {
 		return fmt.Sprintf("The model download from %s failed (%s)", target.Hostname(), root)
 	}
-	if errno, ok := errors.AsType[syscall.Errno](e.Cause); ok || strings.Contains(strings.ToLower(e.Cause.Error()), syscall.ENOSPC.Error()) {
+	if errno, ok := errors.AsType[syscall.Errno](cause); ok || strings.Contains(strings.ToLower(cause.Error()), syscall.ENOSPC.Error()) {
 		root = cmp.Or(errno, syscall.ENOSPC)
 	} else if !strings.HasPrefix(root.Error(), "HTTP ") {
 		return "Docbank couldn't download or start the model."
@@ -99,6 +115,8 @@ func CharacterLimitMessage(characters, limit int) string {
 // Reason explains why setup skipped a file and how to retry it.
 func (s LocalTextSkipped) Reason() string {
 	switch s.Code {
+	case string(processingstore.RenditionJobRetryWait):
+		return "Docbank hasn't finished processing this file and will keep trying"
 	case "operator_required":
 		return "Docbank couldn't finish converting this file; to try again, run `docbank processing build` on it with `--profile`, `--plan-fingerprint` from `docbank processing plan`, and `--consent`; the provider may process it twice; if it still isn't converted, check the daemon log and add a re-exported copy"
 	case "provider_task_failed":
@@ -914,13 +932,20 @@ func (setup *LocalTextSetup) InitializeInherited(ctx context.Context, managed bo
 		if undecided {
 			grants := setup.Service.profileConsentGrants(setup.Service.profiles[setup.Selected], nil)
 			if setup.PhotoTextConsent != nil {
+				// Keep withdrawal from landing between the final text grant
+				// lookup and the photo grant. Model startup has already finished.
+				catalog := setup.Service.catalog
+				if err := catalog.ProviderEgressMu.RLock(ctx); err != nil {
+					return err
+				}
+				defer catalog.ProviderEgressMu.RUnlock()
 				var consented bool
 				var expiresAt *time.Time
 				consented, expiresAt, err = setup.PhotoTextConsent(ctx)
 				if err != nil || !consented {
 					return err
 				}
-				_, err = setup.Service.catalog.GrantConsentSet(ctx, setup.Service.profileConsentGrants(setup.Service.profiles[setup.Selected], expiresAt))
+				_, err = catalog.GrantConsentSet(ctx, setup.Service.profileConsentGrants(setup.Service.profiles[setup.Selected], expiresAt))
 				active = err == nil
 			} else if setup.Previous != nil {
 				old := setup.Previous
@@ -1103,10 +1128,14 @@ func (setup *LocalTextSetup) missingPage(ctx context.Context, fingerprint, after
 	}
 }
 
+var errUnreadableOriginal = errors.New("cannot read original")
+
 func (setup *LocalTextSetup) process(ctx context.Context, item processingstore.DocumentSummary) error {
 	selector := Selector{Profile: setup.Selected, NodeID: item.NodeID, ContentVersionID: item.ContentVersionID}
 	profile := setup.Service.profiles[setup.Selected]
-	options := processingRunOptions{retryUnavailable: setup.retryUnavailable, deferIndex: true, noTaskWait: true}
+	yieldOnRetry := profile.provider != nil &&
+		profile.provider.Descriptor().TrustBoundary == document.RenditionTrustLocalProcess
+	options := processingRunOptions{retryUnavailable: setup.retryUnavailable, deferIndex: true, noTaskWait: true, yieldOnRetry: yieldOnRetry}
 	var jobIDs []string
 	var err error
 	directOnly := false
@@ -1122,6 +1151,10 @@ func (setup *LocalTextSetup) process(ctx context.Context, item processingstore.D
 	} else {
 		plan, planErr := setup.Service.Plan(ctx, selector)
 		if planErr != nil {
+			if !setup.retryUnavailable && (errors.Is(planErr, packstore.ErrPhysicalMissing) || errors.Is(planErr, packstore.ErrPhysicalAuthorityMissing) ||
+				errors.Is(planErr, packstore.ErrPhysicalCorrupt) || errors.Is(planErr, packstore.ErrStoreUnavailable)) {
+				return fmt.Errorf("%w: %w", errUnreadableOriginal, planErr)
+			}
 			return planErr
 		}
 		if plan.RenditionIneligibleReason != "" {
@@ -1156,6 +1189,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item processingstore.D
 	}
 	// An explicit setup finishes and lists what it could not convert.
 	if setup.finishesPast(err) {
+		code := "rendition_failed"
 		if setup.retryUnavailable {
 			failure := conversionFailure(err)
 			if pathErr := setup.recordFailure(ctx, item, failure); pathErr != nil {
@@ -1164,8 +1198,9 @@ func (setup *LocalTextSetup) process(ctx context.Context, item processingstore.D
 			if failure.Code == string(processingstore.RenditionFailureProviderAuthentication) {
 				return fmt.Errorf("%w: %w", ErrConversionKeyRejected, err)
 			}
+			code = failure.Code
 		}
-		setup.skip(item, "rendition_failed")
+		setup.skip(item, code)
 		return nil
 	}
 	if errors.Is(err, corestore.ErrNotFound) || errors.Is(err, ErrPlanChanged) {
@@ -1249,13 +1284,16 @@ func (setup *LocalTextSetup) rejectedServerInput(ctx context.Context, profile co
 }
 
 // finishesPast reports whether this failure leaves the pass running without the
-// file. A background lane keeps retrying one that waits for an operator.
+// file. Background indexing must revisit pending retries and operator holds.
 func (setup *LocalTextSetup) finishesPast(err error) bool {
 	return errors.Is(err, ErrRenditionFailed) ||
-		setup.retryUnavailable && errors.Is(err, ErrRenditionOperatorRequired)
+		setup.retryUnavailable && (errors.Is(err, ErrRenditionOperatorRequired) || errors.Is(err, errRenditionRetryPending))
 }
 
 func conversionFailure(err error) LocalTextSkipped {
+	if errors.Is(err, errRenditionRetryPending) {
+		return LocalTextSkipped{Code: string(processingstore.RenditionJobRetryWait)}
+	}
 	if failed, ok := errors.AsType[*processingstore.RenditionJobFailedError](err); ok && failed.Code != "" && failed.Code != processingstore.RenditionFailureTerminal {
 		return LocalTextSkipped{Code: string(failed.Code), FailureCharacters: failed.Characters, FailureCharacterLimit: failed.CharacterLimit}
 	}
@@ -1334,6 +1372,35 @@ func (setup *LocalTextSetup) publicationPending(ctx context.Context) (bool, erro
 	return false, nil
 }
 
+// If only unread files remain, require a published index for the current
+// search space. An empty or unavailable index has no pending work either.
+func (setup *LocalTextSetup) finishCoverage(ctx context.Context, hasUnread bool) (bool, error) {
+	profile := setup.Service.profiles[setup.Selected]
+	if hasUnread {
+		binding, err := selectDocumentSearchBinding(profile.portable, "", retrieval.ModeHybrid)
+		if err != nil {
+			return false, err
+		}
+		pending, published, err := setup.Service.catalog.VectorIndexPublication(ctx, profile.vectorSpaces[binding.Name])
+		if err != nil || !published {
+			return pending, err
+		}
+	} else if pending, err := setup.publicationPending(ctx); err != nil || pending || setup.rendered || setup.Selected != config.LocalTextProfile {
+		return pending, err
+	}
+	active, err := setup.Service.ProfileConsentActive(ctx, setup.Selected)
+	if err != nil || !active {
+		return false, err
+	}
+	if setup.OnCovered != nil && setup.Service.Building() {
+		if err := setup.OnCovered(profile.record.Fingerprint); err != nil {
+			return false, err
+		}
+	}
+	setup.Service.SetBuilding(false)
+	return false, nil
+}
+
 func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) error {
 	setup.logger = logger
 	holding := false
@@ -1346,25 +1413,29 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 		}
 	}
 	defer release()
+	// A retry can be deferred for several scans. Count it as unread only
+	// while its last attempt failed at the reader, never at the embedder.
+	var unread map[string]bool
+	if !setup.rendered && setup.Selected == config.LocalTextProfile && setup.Service.Building() {
+		unread = make(map[string]bool)
+	}
+	onlyUnread := false
 	// Publication can finish without a counted write, so poll while holding activity.
 	lane := Backfill[processingstore.DocumentSummary]{Name: cmp.Or(setup.lane, "local-text"), Page: 50, IdleDelay: time.Second, Logger: logger,
 		WriteRevision: setup.Service.catalog.WriteRevision, Busy: func() bool { return holding },
 		List: func(ctx context.Context, after string, limit int) ([]processingstore.DocumentSummary, error) {
 			items, err := setup.startedTargets(ctx, after, limit)
 			pending := len(items) > 0
-			if err == nil && after == "" && !pending {
-				pending, err = setup.publicationPending(ctx)
-				if err == nil && !pending && !setup.rendered && setup.Selected == config.LocalTextProfile {
-					var active bool
-					active, err = setup.Service.ProfileConsentActive(ctx, setup.Selected)
-					if err == nil && active {
-						if setup.OnCovered != nil && setup.Service.Building() {
-							err = setup.OnCovered(setup.Service.profiles[setup.Selected].record.Fingerprint)
-						}
-						if err == nil {
-							setup.Service.SetBuilding(false)
-						}
-					}
+			onlyUnread = after == "" || onlyUnread
+			for _, item := range items {
+				onlyUnread = onlyUnread && unread[item.ContentVersionID]
+			}
+			if err == nil && !pending && onlyUnread {
+				// On error Backfill repeats the final page. Let it drain so earlier files retry.
+				onlyUnread = false
+				pending, err = setup.finishCoverage(ctx, after != "")
+				if !setup.Service.Building() {
+					unread = nil
 				}
 			}
 			if pending && !holding {
@@ -1376,6 +1447,18 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 				release()
 			}
 			return items, err
-		}, Key: func(item processingstore.DocumentSummary) string { return item.ContentVersionID }, Process: setup.process}
+		},
+		Key: func(item processingstore.DocumentSummary) string { return item.ContentVersionID },
+		Process: func(ctx context.Context, item processingstore.DocumentSummary) error {
+			err := setup.process(ctx, item)
+			if unread != nil && (errors.Is(err, errUnreadableOriginal) || errors.Is(err, errRenditionRetryPending) || errors.Is(err, ErrRenditionOperatorRequired)) {
+				unread[item.ContentVersionID] = true
+			} else {
+				delete(unread, item.ContentVersionID)
+				onlyUnread = false
+			}
+			return err
+		},
+	}
 	return lane.Run(ctx)
 }

@@ -76,9 +76,9 @@
 {:else}
   <section class="page-viewer" aria-label={`Pages of ${source.name}`}>
     <div class="heading">
-      <strong>Verified page</strong>{#if shown.url}<Chip size="xs" tone="success" dot>
-          SHA-256 verified
-        </Chip>{/if}
+      <strong>Verified page</strong>{#if shown.url}
+        <Chip size="xs" tone="success" dot>SHA-256 verified</Chip>
+      {/if}
     </div>
     {#if count > 0}
       <nav class="page-controls" aria-label="Page navigation">
@@ -122,12 +122,16 @@
           }}
         />
       </div>
-      {#if available < count}<p class="notice">
-          Partial image inventory · {available} of {count} pages rendered
-        </p>{/if}
+      {#if available < count}
+        <p class="notice">Partial image inventory · {available} of {count} pages rendered</p>
+      {/if}
     {/if}
     {#if shown.url && shown.frame}
-      {#if source.mimeType === "application/pdf" && shown.dpi !== pdfPageDPI && shown.inventory?.runtime_available}
+      {#if
+        source.mimeType === "application/pdf" &&
+        shown.dpi !== pdfPageDPI &&
+        shown.inventory?.runtime_available
+      }
         <Button size="sm" tone="info" onclick={() => void viewer?.render()}>
           Render page {shown.page} at {pdfPageDPI} DPI
         </Button>
@@ -171,9 +175,15 @@
         <Button size="sm" tone="info" onclick={() => void viewer?.render()}>
           Render page {shown.page}
         </Button>
-      {:else}<p class="notice" role="status">{pageFailureMessages.unavailable}</p>{/if}
+      {:else}
+        <p class="notice" role="status">{pageFailureMessages.unavailable}</p>
+      {/if}
     {/if}
-    {#if (shown.status === "rendering" || shown.status === "error") && shown.job && (shown.job.state === "queued" || shown.job.state === "running")}
+    {#if
+      (shown.status === "rendering" || shown.status === "error") &&
+      shown.job &&
+      (shown.job.state === "queued" || shown.job.state === "running")
+    }
       <Button size="sm" onclick={() => void viewer?.cancel()}>Cancel render</Button>
     {/if}
   </section>

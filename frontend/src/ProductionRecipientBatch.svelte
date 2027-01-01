@@ -207,8 +207,8 @@
         <p class="tool-muted">Need at least two completed numbered redactions.</p>
       {:else}
         <p class="tool-muted">
-          Up to {maxRecipientPackageDocuments} documents and {maxRecipientPackagePages} pages. Private
-          review files stay out of the ZIP.
+          Up to {maxRecipientPackageDocuments} documents and {maxRecipientPackagePages} pages.
+          Private review files stay out of the ZIP.
         </p>
         <ul class="batch-picker" aria-label="Numbered redactions">
           {#each items as item (item.allocation_id)}

@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -67,17 +66,27 @@ type webPhotoFile struct {
 	ModifiedTime *int64 `json:"modified_time,omitzero"`
 }
 
-// originalMtime canonicalizes a browser-supplied modified_time into the
-// canonical UTC RFC3339Nano string store.PhotoImportMember.OriginalMtime
-// requires, the same format the CLI importer derives from the filesystem's
-// own mtime. A nil value means the browser didn't report one, so provenance
-// records no original modified time for it; zero and negative values are
-// genuine timestamps and are preserved.
+// originalMtime renders a browser-supplied modified_time as provenance stores
+// it. A nil value means the browser didn't report one, so provenance records
+// no original modified time for it; zero and negative values are genuine
+// timestamps and are preserved.
 func originalMtime(modifiedTimeMillis *int64) string {
 	if modifiedTimeMillis == nil {
 		return ""
 	}
-	return time.UnixMilli(*modifiedTimeMillis).UTC().Format(time.RFC3339Nano)
+	return canonicalMtime(time.UnixMilli(*modifiedTimeMillis))
+}
+
+// canonicalMtime writes a source file's modified time as the canonical UTC
+// RFC3339Nano provenance requires, the format the CLI importer derives from
+// the filesystem. RFC 3339 cannot write years outside 0 to 9999, so such a
+// time is recorded as no date rather than failing the upload.
+func canonicalMtime(modified time.Time) string {
+	modified = modified.UTC()
+	if year := modified.Year(); year < 0 || year > 9999 {
+		return ""
+	}
+	return modified.Format(time.RFC3339Nano)
 }
 
 type webPhotoReceipt struct {
@@ -116,6 +125,7 @@ type webUploadMessage struct {
 	MIMEType       string                        `json:"mime_type,omitzero"`
 	ExpectedHash   string                        `json:"expected_hash,omitzero"`
 	ExpectedSize   int64                         `json:"expected_size,omitzero"`
+	ModifiedTime   *int64                        `json:"modified_time,omitzero"`
 	CheckExisting  bool                          `json:"check_existing,omitzero"`
 	Recovering     bool                          `json:"recovering,omitzero"`
 	Checkpointed   bool                          `json:"checkpointed,omitzero"`
@@ -136,6 +146,7 @@ type webUploadRequest struct {
 	expectedHash  string
 	expectedSize  int64
 	checkExisting bool
+	originalMtime string
 }
 
 func registerWebUpload(
@@ -561,7 +572,7 @@ func validateWebUploadBegin(begin webUploadMessage) (webUploadRequest, *Error) {
 	return webUploadRequest{
 		requestID: begin.RequestID, parentID: begin.ParentID, name: name,
 		mimeType: mimeType, expectedHash: begin.ExpectedHash, expectedSize: begin.ExpectedSize,
-		checkExisting: begin.CheckExisting,
+		checkExisting: begin.CheckExisting, originalMtime: originalMtime(begin.ModifiedTime),
 	}, nil
 }
 
@@ -677,6 +688,7 @@ func executeWebUpload(
 		if err != nil {
 			return err
 		}
+		prepared.SetOriginalMtime(request.originalMtime)
 		result, err = prepared.Commit(ctx)
 		return err
 	})
@@ -1157,9 +1169,9 @@ func handleWebPhotoGroup(
 					retErr = errors.Join(retErr, member.Discard(ctx))
 				}
 			}()
-			// Date files are read, never stored: taken holds each one's date
-			// by its file index.
-			taken := make(map[int]string)
+			// Takeout files are read, never stored: takeout holds what each one
+			// says by its file index.
+			takeout := make(map[int]ingest.TakeoutInfo)
 			for i, member := range files {
 				index := photoImport.groups[begin.Group][i]
 				err := wsjson.Write(ctx, conn, webUploadMessage{
@@ -1173,7 +1185,7 @@ func handleWebPhotoGroup(
 					inactivity: webUploadInactivity,
 				}
 				if photoImport.dateFiles[index] {
-					if taken[index], err = ingest.ReadTakeoutUpload(reader, member.Size, begin.Hashes[i]); err != nil {
+					if takeout[index], err = ingest.ReadTakeoutUpload(reader, member.Size, begin.Hashes[i]); err != nil {
 						return err
 					}
 					continue
@@ -1187,7 +1199,8 @@ func handleWebPhotoGroup(
 				}
 				prepared = append(prepared, upload)
 			}
-			var paths, mtimes, captureTimes []string
+			var paths, mtimes []string
+			var infos []ingest.TakeoutInfo
 			for i, member := range files {
 				index := photoImport.groups[begin.Group][i]
 				if photoImport.dateFiles[index] {
@@ -1195,11 +1208,11 @@ func handleWebPhotoGroup(
 				}
 				paths = append(paths, photoImport.paths[index])
 				mtimes = append(mtimes, originalMtime(member.ModifiedTime))
-				date := ""
+				var info ingest.TakeoutInfo
 				for _, file := range photoImport.dates[index] {
-					date = cmp.Or(date, taken[file])
+					info = info.Or(takeout[file])
 				}
-				captureTimes = append(captureTimes, date)
+				infos = append(infos, info)
 			}
 			var err error
 			if photoImport.run.ID() == "" {
@@ -1215,7 +1228,7 @@ func handleWebPhotoGroup(
 			result, err = ing.CommitPhotoGroup(ctx, ingest.PhotoGroupCommit{
 				Run:         photoImport.run,
 				Destination: &photoImport.destination, Paths: paths, Mtimes: mtimes,
-				CaptureTimes: captureTimes,
+				Takeout: infos,
 			}, prepared)
 			prepared = nil
 			return err

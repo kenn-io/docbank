@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"io/fs"
 	"mime"
 	"os"
 	"path/filepath"
@@ -26,11 +27,13 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/objectstore/local"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 	"golang.org/x/image/tiff"
@@ -260,6 +263,53 @@ func checkPackageImportWorkerCommitsOneVerifiedRootRecord(t *testing.T, openCata
 	require.NoError(t, err)
 	require.Len(t, custodians, 1)
 	require.Equal(t, "Doe, Jane", custodians[0].RawLabel)
+}
+
+// useObjectStore moves e's content into an object store kept in folder.
+func (e *packageImportTestEnv) useObjectStore(t *testing.T) (stored *blob.Store, folder string) {
+	t.Helper()
+	ctx := t.Context()
+	folder = t.TempDir()
+	catalog := store.NewPackCatalog(e.Catalog)
+	objects, err := local.New(folder)
+	require.NoError(t, err)
+	require.NoError(t, blob.ClaimObjects(ctx, objects, catalog.PrimaryOwnership()))
+	scratch := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(scratch, "tmp"), 0o700))
+	stored, err = blob.NewWithObjects(ctx, catalog, scratch, objects, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, stored.Close()) })
+	pkg, err := e.Catalog.Package(ctx, e.PackageID)
+	require.NoError(t, err)
+	manifest, err := e.Blobs.OpenContext(ctx, pkg.ManifestBlobSHA256)
+	require.NoError(t, err)
+	_, err = stored.WriteDetailedContext(ctx, manifest)
+	require.NoError(t, errors.Join(err, manifest.Close()))
+	e.Blobs = stored
+	return stored, folder
+}
+
+func TestPackageImportWorkerSavesDocumentsInAnObjectStore(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := newPackageImportTestEnv(t, 2, false)
+	stored, _ := env.useObjectStore(t)
+
+	worker, err := NewPackageImportWorker(env.config())
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(ctx)
+	require.NoError(t, err)
+	pkg, err := env.Catalog.Package(ctx, env.PackageID)
+	require.NoError(t, err)
+	require.Equal(t, "complete", pkg.State)
+	require.Equal(t, 2, pkg.MemberCount)
+	for _, want := range env.Contents {
+		reader, err := stored.OpenContext(ctx, packageImportTestHash(want))
+		require.NoError(t, err)
+		got, err := io.ReadAll(reader)
+		require.NoError(t, errors.Join(err, reader.Close()))
+		require.Equal(t, want, got)
+	}
 }
 
 func TestPackageImportDetectsMIMEFromVerifiedBytes(t *testing.T) {
@@ -587,16 +637,23 @@ func TestPackageImportWorkerStrictModeRejectsDriftedRootBeforePublishing(t *test
 
 func TestPackageImportWorkerReportsUnavailableRoot(t *testing.T) {
 	t.Parallel()
-	env := newPackageImportTestEnv(t, 2, false)
-	require.NoError(t, os.Rename(env.Root, env.Root+"-moved"))
-	worker, err := NewPackageImportWorker(env.config())
-	require.NoError(t, err)
-	_, err = worker.ProcessOnce(t.Context())
-	require.ErrorIs(t, err, loadfile.ErrUnsafeReference)
-	job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
-	require.NoError(t, err)
-	require.Equal(t, "failed", job.State)
-	require.Equal(t, productionstore.PackageImportSourceChanged, job.FailureCode)
+	synctest.Test(t, func(t *testing.T) {
+		env := newPackageImportTestEnv(t, 2, false)
+		require.NoError(t, os.Rename(env.Root, env.Root+"-moved"))
+		worker, err := NewPackageImportWorker(env.config())
+		require.NoError(t, err)
+		supervisor := jobs.New(t.Context(), nil)
+		defer supervisor.Stop()
+		require.NoError(t, supervisor.StartWorker("import", worker.Run))
+		synctest.Wait()
+		job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
+		require.NoError(t, err)
+		require.Equal(t, "failed", job.State)
+		require.Equal(t, productionstore.PackageImportSourceChanged, job.FailureCode)
+		status := supervisor.Snapshot()[0]
+		require.Contains(t, status.Error, loadfile.ErrUnsafeReference.Error())
+		require.Equal(t, "Last package import attempt failed.", status.ErrorSummary)
+	})
 }
 
 func TestPackageImportWorkerFileDisappearsDuringStaging(t *testing.T) {
@@ -704,10 +761,105 @@ func TestPackageImportWorkerDetectsChangedBytesInPartialMode(t *testing.T) {
 	require.Equal(t, "source_changed", job.FailureCode)
 }
 
+func TestPackageImportWorkerPublishesNoChangedBytes(t *testing.T) {
+	t.Parallel()
+	env := newPackageImportTestEnv(t, 1, true)
+	_, folder := env.useObjectStore(t)
+	count := func() (files int) {
+		require.NoError(t, filepath.WalkDir(folder, func(_ string, entry fs.DirEntry, err error) error {
+			if err == nil && entry.Type().IsRegular() {
+				files++
+			}
+			return err
+		}))
+		return files
+	}
+	before := count()
+	require.NoError(t, os.WriteFile(filepath.Join(env.Root, "VOL001", "A.txt"), []byte("changed"), 0o600))
+	worker, err := NewPackageImportWorker(env.config())
+	require.NoError(t, err)
+
+	_, err = worker.ProcessOnce(t.Context())
+
+	require.ErrorIs(t, err, querystore.ErrPackageConflict)
+	assert.Equal(t, before, count(), "an object store cannot give the space back")
+}
+
 func TestPackageImportWorkerTreatsInvalidDestinationsAsTerminal(t *testing.T) {
 	t.Parallel()
 	require.True(t, terminalPackageImportError(corestore.ErrNotFound))
 	require.True(t, terminalPackageImportError(corestore.ErrNotDir))
+}
+
+// These packages pass preflight, so their strict imports must finish.
+func TestPackageImportWorkerFinishesPackagesPreflightAccepts(t *testing.T) {
+	t.Parallel()
+	checkPackageImportWorkerFinishesPackagesPreflightAccepts(t, sqlitePackageImportCatalog)
+}
+
+func checkPackageImportWorkerFinishesPackagesPreflightAccepts(t *testing.T, openCatalog openPackageImportCatalog) {
+	t.Helper()
+	withheldKey, err := productionstore.PackageRecordKey("VOL001/DATA.DAT", 2, "DOC-B")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name           string
+		records, pages int
+		indexText      bool
+		native         []byte // content of the first record's A.txt when set
+		configure      func([]loadfile.Record, *loadfile.Mapping)
+		state          string
+		members        int
+		memberPages    int
+		gaps           []string
+		keptRecord     string
+	}{
+		{name: "unmapped BEGBATES names the pages beside document IDs", records: 2, pages: 2,
+			configure: func(records []loadfile.Record, _ *loadfile.Mapping) {
+				for index := range records {
+					records[index].Fields[0].Canonical = ""
+				}
+			}, state: "complete", members: 2, memberPages: 3, gaps: []string{}},
+		{name: "two rows share a first number that no page uses", records: 2,
+			configure: func(records []loadfile.Record, _ *loadfile.Mapping) {
+				for index := range records {
+					records[index].Fields[0].Raw = "WITHHELD"
+				}
+			}, state: "complete", members: 2, gaps: []string{}},
+		{name: "a withheld parent keeps its metadata and its child", records: 2,
+			configure: func(records []loadfile.Record, _ *loadfile.Mapping) {
+				records[1].Files = nil
+				records[0].Family.ParentDocID = "DOC-B"
+			}, state: "partial", members: 1, keptRecord: withheldKey,
+			gaps: []string{"VOL001/DATA.DAT row 2: no file; metadata kept as record " + withheldKey}},
+		{name: "an empty original with supplied text", records: 3, indexText: true, native: []byte{},
+			state: "partial", members: 3,
+			gaps: []string{"VOL001/A-supplied.txt: text not indexed: the original file is empty"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nativeName := ""
+			if tc.native != nil {
+				nativeName = "A.txt"
+			}
+			env := buildPackageImportPages(t, openCatalog, tc.records, false, tc.pages, tc.indexText,
+				nativeName, tc.native, tc.configure)
+			worker, err := NewPackageImportWorker(env.config())
+			require.NoError(t, err)
+			_, err = worker.ProcessOnce(t.Context())
+			require.NoError(t, err)
+			pkg := mustPackage(t, env)
+			assert.Equal(t, tc.state, pkg.State)
+			assert.Equal(t, tc.members, pkg.MemberCount)
+			assert.Equal(t, tc.memberPages, pkg.PageCount)
+			progress, err := env.Catalog.PackageImportProgress(t.Context(), env.PackageID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.gaps, progress.Gaps)
+			if tc.keptRecord != "" {
+				row, err := env.Catalog.PackageRecord(t.Context(), env.PackageID, tc.keptRecord)
+				require.NoError(t, err)
+				assert.Contains(t, string(row.RawJSON), `"doc_id":"DOC-B"`)
+			}
+		})
+	}
 }
 
 func TestPackageImportWorkerRetainsFamilyAndMissingDeclaredPage(t *testing.T) {
@@ -1052,6 +1204,53 @@ func TestPackageImportSharesCreatedWriteAcrossDuplicates(t *testing.T) {
 			require.NoError(t, err)
 			_, err = env.Catalog.PackageImportHead(ctx, env.PackageID, key)
 			require.NoError(t, err)
+		})
+	}
+}
+
+func TestPackageImportWorkerCannotWriteClaim(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"queued", "running"} {
+		t.Run(state, func(t *testing.T) {
+			env := newPackageImportTestEnv(t, 2, false)
+			ctx := t.Context()
+			cfg := env.config()
+			if state == "running" {
+				_, err := env.Catalog.ClaimPackageImportJob(ctx, cfg.Owner, cfg.LeaseDuration)
+				require.NoError(t, err)
+			}
+
+			// Force the claim UPDATE to allocate pages after selecting the job.
+			db := env.Catalog.WriteDB
+			_, err := db.ExecContext(ctx, "CREATE TABLE claim_space (data BLOB)")
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, `CREATE TRIGGER fill_claim BEFORE UPDATE OF state ON package_import_jobs
+				WHEN NEW.state = 'running' BEGIN INSERT INTO claim_space VALUES (zeroblob(1048576)); END`)
+			require.NoError(t, err)
+			var pages int
+			require.NoError(t, db.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pages))
+			_, err = db.ExecContext(ctx, fmt.Sprintf("PRAGMA max_page_count = %d", pages))
+			require.NoError(t, err)
+
+			worker, err := NewPackageImportWorker(cfg)
+			require.NoError(t, err)
+			_, err = worker.ProcessOnce(ctx)
+			require.ErrorContains(t, err, "database or disk is full")
+			job, err := env.Catalog.PackageImportJob(ctx, env.Owner, env.OperationID)
+			require.NoError(t, err)
+			require.Equal(t, state, job.State)
+			require.Equal(t, productionstore.PackageImportAttemptFailed, job.FailureCode)
+
+			_, err = db.ExecContext(ctx, "DROP TRIGGER fill_claim")
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, fmt.Sprintf("PRAGMA max_page_count = %d", pages+1024))
+			require.NoError(t, err)
+			_, err = worker.ProcessOnce(ctx)
+			require.NoError(t, err)
+			job, err = env.Catalog.PackageImportJob(ctx, env.Owner, env.OperationID)
+			require.NoError(t, err)
+			require.Equal(t, "complete", job.State)
+			require.Empty(t, job.FailureCode)
 		})
 	}
 }

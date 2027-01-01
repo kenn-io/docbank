@@ -168,7 +168,7 @@ func RunForeground(ctx context.Context, ready func(Ready), inPlace bool) error {
 				cancel()
 			}
 		}
-		err := serveOnce(ctx, ready, inPlace, &recPath, shutdown)
+		err := serveOnce(ctx, ready, inPlace, &recPath, shutdown, config.Load)
 		if !restart.Load() {
 			return err
 		}
@@ -179,7 +179,9 @@ func RunForeground(ctx context.Context, ready func(Ready), inPlace bool) error {
 	return nil
 }
 
-func serveOnce(ctx context.Context, ready func(Ready), inPlace bool, recPath *string, shutdown func(bool)) (retErr error) {
+func serveOnce(ctx context.Context, ready func(Ready), inPlace bool, recPath *string, shutdown func(bool),
+	loadConfig func(string) (config.Config, error),
+) (retErr error) {
 	fixedEpoch, err := recordtime.StartFixedEpochFromEnv()
 	if err != nil {
 		return err
@@ -205,9 +207,12 @@ func serveOnce(ctx context.Context, ready func(Ready), inPlace bool, recPath *st
 		return err
 	}
 	if err := layout.Ensure(); err != nil {
+		if errors.Is(err, home.ErrConfigFile) {
+			return fmt.Errorf("%w: %w", daemonconn.ErrDaemonConfigInvalid, err)
+		}
 		return err
 	}
-	cfg, err := config.Load(layout.Root)
+	cfg, err := loadConfig(layout.Root)
 	if err != nil {
 		return fmt.Errorf("%w: %w", daemonconn.ErrDaemonConfigInvalid, err)
 	}
@@ -347,6 +352,7 @@ func serveOnce(ctx context.Context, ready func(Ready), inPlace bool, recPath *st
 	// listener when [mcp.http] port differs from the API port.
 	var mcpHTTP *http.Server
 	var mcpListener net.Listener
+	var internalAPI *memListener
 	var mcpHandler http.Handler
 	var drainMCP func(context.Context) error
 	mcpURL := ""
@@ -358,7 +364,8 @@ func serveOnce(ctx context.Context, ready func(Ready), inPlace bool, recPath *st
 		}
 	}
 	if mcpToken != "" {
-		connection := daemonconn.New("http://"+addr, apiKey)
+		internalAPI = newMemListener()
+		connection := daemonconn.NewInProcess("http://"+addr, apiKey, internalAPI.DialContext)
 		defer func() { _ = connection.Close() }()
 		mcpListenHost := cfg.Server.BindAddr
 		if !cfg.MCPHTTPSharesAPIListener() {
@@ -418,6 +425,7 @@ func serveOnce(ctx context.Context, ready func(Ready), inPlace bool, recPath *st
 		startedAt:         startedAt,
 		shutdownToken:     shutdownToken,
 		stop:              requestStop,
+		stopping:          stopCh,
 		webURL:            webURL,
 		webLoginEnabled:   webLoginEnabled,
 		apiAddr:           addr,
@@ -456,6 +464,7 @@ func serveOnce(ctx context.Context, ready func(Ready), inPlace bool, recPath *st
 			StartedAt:       startedAt,
 			ShutdownToken:   shutdownToken,
 			Shutdown:        requestStop,
+			Stopping:        stopCh,
 			Tracker:         tracker,
 			Jobs:            jobSupervisor,
 			WebURL:          webURL,
@@ -464,7 +473,7 @@ func serveOnce(ctx context.Context, ready func(Ready), inPlace bool, recPath *st
 			Status:          upgradeState.State,
 		})
 		apiHandler.Store(startupSrv.Handler())
-		webHandler.Store(startupSrv.Handler())
+		webHandler.Store(startupSrv.LocalWebHandler())
 		if err := jobSupervisor.StartWorker("maintenance:schema-upgrade", func(upgradeCtx context.Context) error {
 			logger.Info("starting background released-schema database upgrade",
 				"source_version", upgradeStatus.SourceVersion,
@@ -610,7 +619,17 @@ func serveOnce(ctx context.Context, ready func(Ready), inPlace bool, recPath *st
 		ready(Ready{Tracker: tracker, Jobs: jobSupervisor, Listeners: listeners})
 	}
 
+	if internalAPI != nil {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// The in-process client has the same authority as a direct local peer.
+			r.RemoteAddr = addr
+			apiHandler.ServeHTTP(w, r)
+		})
+		servers = append(servers, servingHTTP{name: "MCP API", server: newHTTPServer(handler), listener: internalAPI, internal: true})
+	}
+
 	serveErr := serveDaemonHTTP(sigCtx, stopCh, servers, drainMCP, func() {
+		stop()
 		logger.Info("docbank daemon shutting down")
 		jobSupervisor.Stop()
 	}, func(drainCtx context.Context) error {
@@ -638,6 +657,7 @@ type servingHTTP struct {
 	listener net.Listener
 	// drainedFirst marks the dedicated MCP server, which drainMCP shuts down.
 	drainedFirst bool
+	internal     bool // only hosted MCP can reach this listener
 }
 
 const MCPHTTPPath = "/mcp"
@@ -647,6 +667,9 @@ const MCPHTTPPath = "/mcp"
 func drainHTTPServer(server *http.Server) func(context.Context) error {
 	return func(ctx context.Context) error {
 		err := server.Shutdown(ctx)
+		if errors.Is(err, net.ErrClosed) {
+			return nil
+		}
 		if err != nil {
 			_ = server.Close()
 		}
@@ -671,7 +694,7 @@ func withMCPRoute(api, mcp http.Handler) http.Handler {
 // shared drain deadline for processing, sessions, and its own listeners.
 const mcpDrainTimeout = daemonconn.HTTPDrainTimeout / 2
 
-// serveDaemonHTTP keeps the local API available until MCP reads have drained
+// serveDaemonHTTP keeps the in-process API available until MCP reads have drained
 // or their share of the drain deadline expires. drainMCP is nil when the
 // daemon does not host MCP. All listeners share one deadline, including
 // session cleanup and forced closes.
@@ -699,6 +722,12 @@ func serveDaemonHTTP(ctx context.Context, stopCh <-chan struct{}, servers []serv
 	case <-stopCh:
 	}
 	stopJobs()
+	// Stop accepting external connections before draining any one server.
+	for _, running := range servers {
+		if !running.internal {
+			_ = running.listener.Close()
+		}
+	}
 	// The bounded drain runs after ctx ends, so it must not inherit that cancellation.
 	shutdownCtx, cancel := context.WithTimeout(
 		context.WithoutCancel(ctx), daemonconn.HTTPDrainTimeout)
@@ -719,7 +748,7 @@ func serveDaemonHTTP(ctx context.Context, stopCh <-chan struct{}, servers []serv
 		if running.drainedFirst {
 			continue
 		}
-		if err := running.server.Shutdown(shutdownCtx); err != nil {
+		if err := running.server.Shutdown(shutdownCtx); err != nil && !errors.Is(err, net.ErrClosed) {
 			_ = running.server.Close()
 			shutdownErr = errors.Join(shutdownErr,
 				fmt.Errorf("draining daemon %s requests: %w", running.name, err))

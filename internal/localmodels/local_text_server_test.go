@@ -17,7 +17,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/kenn-io/kennembed/embedserver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
@@ -28,6 +27,7 @@ import (
 	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/kennembed/embedserver"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/secretref"
@@ -283,6 +283,28 @@ func TestLocalTextServerFailedRestoreRemovesOriginalProfile(t *testing.T) {
 	}, slog.New(slog.DiscardHandler))
 	require.Empty(t, selected)
 	require.NotContains(t, profiles, "photos")
+}
+
+func TestLocalTextServerRestoreSkipsAnOutdatedPDFProfile(t *testing.T) {
+	cfg := modelruntimetest.LocalTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+	pdf := modelruntimetest.PDFTextRuntimeConfig(t)
+	outdated := pdf.RenditionProfiles["pdf"]
+	outdated.DescriptorFingerprint = strings.Repeat("0", 64)
+	cfg.RenditionProfiles["pdf"] = outdated
+	recipe := cfg.ProcessingProfiles["archive"]
+	recipe.Rendition = "pdf"
+	cfg.ProcessingProfiles["pdf-archive"] = recipe
+	target := config.LocalTextSelection{Target: config.LocalTextServer{Server: "http://server.example/v1", Model: "text-model", Dimensions: 2}}
+	choice := config.LocalTextConfig{Targets: map[string]config.LocalTextSelection{"archive": target, "pdf-archive": target}}
+	profiles := modelruntimetest.RuntimeProfiles(t, cfg)
+	require.NotContains(t, profiles, "pdf-archive")
+	_, selected := RestoreTextTargets(cfg, profiles, choice, func(target processing.LocalTextTarget, name string) (map[string]processing.ProfileConfig, config.Config, []processing.LocalTextRetained, error) {
+		candidate, retained, err := TextServerCandidate(cfg, choice, target, name)
+		require.NoError(t, err)
+		return modelruntimetest.RuntimeProfiles(t, candidate), candidate, retained, nil
+	}, slog.New(slog.DiscardHandler))
+	require.Equal(t, []string{"archive"}, selected, "other selections still apply")
+	require.NotContains(t, profiles, "pdf-archive", "the service rejects a profile without a provider")
 }
 
 func TestLocalTextServerBindingCollision(t *testing.T) {

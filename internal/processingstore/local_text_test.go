@@ -131,3 +131,34 @@ func checkLocalTextEmbeddingHeads(t *testing.T, open func(*testing.T) *store.Sto
 		require.Contains(t, storetest.VersionIDsForLocalText(items), fixture.Node.CurrentVersionID, "an image head does not finish text")
 	})
 }
+
+func TestWebPageTargetsAfter(t *testing.T) {
+	t.Parallel()
+	checkWebPageTargets(t, storetest.New)
+}
+
+func TestWebPageTargetsAfterPostgres(t *testing.T) {
+	t.Parallel()
+	checkWebPageTargets(t, storetest.NewPostgresQueryStore)
+}
+
+func checkWebPageTargets(t *testing.T, open func(*testing.T) *store.Store) {
+	t.Helper()
+	s := open(t)
+	dir := storetest.MustDir(t, s, s.RootID(), "saved")
+	node := storetest.MustFile(t, s, dir.ID, "page.txt", storetest.FakeHash("ab"), 12, "text/plain")
+	storetest.MustFile(t, s, dir.ID, "large.doc", storetest.FakeHash("bc"), 13, "application/msword")
+	list := func(after string) []processingstore.DocumentSummary {
+		t.Helper()
+		items, err := s.WebPageTargetsAfter(t.Context(), storetest.FakeHash("ff"), after, 12, 100, false)
+		require.NoError(t, err)
+		return items
+	}
+	require.Empty(t, list(""))
+	storetest.MustMove(t, s, node.ID, dir.ID, "page.MhT", node.Revision)
+	require.Equal(t, []processingstore.DocumentSummary{{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: "page.MhT"}}, list(""))
+	require.Empty(t, list(node.CurrentVersionID))
+	dir = storetest.MustNode(t, s, dir.ID)
+	storetest.MustTrash(t, s, dir.ID, dir.Revision)
+	require.Empty(t, list(""))
+}

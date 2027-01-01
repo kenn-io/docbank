@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -45,11 +46,20 @@ func TestLocalTextEnabledRoute(t *testing.T) {
 	require.True(t, disabled.Load())
 }
 
+func requireUnsupportedModel(t *testing.T, response *http.Response, body string) {
+	t.Helper()
+	problem := decodeReply[api.Error](t, http.StatusServiceUnavailable, response, body)
+	require.Equal(t, "embedding_runtime_unavailable", problem.Code)
+	require.Equal(t, "Docbank's built-in models don't run on Intel Macs.", problem.Detail)
+}
+
 func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	var startupFailure, restartRequired, saveFailure atomic.Bool
+	var unsupported atomic.Bool
+	modelErr := fmt.Errorf("local embeddings: %w", processing.ErrBuiltInModelUnsupported)
 	startupFailure.Store(true)
 	ts, live := newTestServer(t, func(deps *api.Deps) {
 		renderer, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
@@ -65,6 +75,9 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 		setup := &processing.LocalTextSetup{Service: deps.Processing,
 			Startup: func(_ context.Context, _ bool, model string) error {
 				assert.Equal(t, "synthetic-model", model)
+				if unsupported.Load() {
+					return modelErr
+				}
 				if restartRequired.Load() {
 					return &embedlocal.RestartRequiredError{PID: 42}
 				}
@@ -95,30 +108,79 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 		}
 		deps.TextDownloadBytes = func(_ context.Context, models ...string) (int64, error) {
 			assert.Equal(t, []string{"synthetic-model"}, models)
+			if unsupported.Load() {
+				return 0, modelErr
+			}
 			return 274000000, nil
 		}
 		deps.LocalText = setup
 		deps.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
+			if unsupported.Load() {
+				return api.LocalTextStatus{}, modelErr
+			}
 			return api.LocalTextStatus{DownloadBytes: 295000000}, nil
 		}
 	})
-	t.Run("remote key file", func(t *testing.T) {
-		for _, route := range []string{"plans", "lanes", "setup"} {
-			body := map[string]any{"server": "auto", "embedding_server": "https://example.test/v1", "embedding_model": "model", "embedding_dimensions": 2, "embedding_api_key_file": filepath.Join(t.TempDir(), "key")}
-			if route == "setup" {
-				body["consent"] = true
-				body["plan_fingerprint"] = strings.Repeat("a", 64)
-			}
-			data, err := json.Marshal(body)
-			require.NoError(t, err)
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/processing/local/"+route, bytes.NewReader(data))
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("X-Api-Key", testAPIKey)
-			req.RemoteAddr = "192.0.2.45:12345"
-			rec := httptest.NewRecorder()
-			live.Server.Handler().ServeHTTP(rec, req)
-			assert.Equal(t, http.StatusForbidden, rec.Code, route)
-			assert.Contains(t, rec.Body.String(), `"code":"loopback_only"`, route)
+	t.Run("settings callers", func(t *testing.T) {
+		session := issueWebSession(t, ts)
+		for _, caller := range []struct {
+			name, peer         string
+			browser, forwarded bool
+			want               int
+		}{
+			{"remote key", "192.0.2.45:12345", false, false, http.StatusForbidden},
+			{"forwarded key", "127.0.0.1:12345", false, true, http.StatusForbidden},
+			{"remote browser", "192.0.2.45:12345", true, false, http.StatusForbidden},
+			{"local browser", "127.0.0.1:12345", true, false, http.StatusForbidden},
+			{"local key", "127.0.0.1:12345", false, false, http.StatusOK},
+		} {
+			t.Run(caller.name, func(t *testing.T) {
+				send := func(method, path string, body any) *httptest.ResponseRecorder {
+					t.Helper()
+					data, err := json.Marshal(body)
+					require.NoError(t, err)
+					req := httptest.NewRequestWithContext(t.Context(), method, ts.URL+path, bytes.NewReader(data))
+					req.Header.Set("Content-Type", "application/json")
+					req.Header.Set("If-Match", `"1"`)
+					if caller.browser {
+						req.Header.Set(api.WebSessionHeader, session)
+					} else {
+						req.Header.Set("X-Api-Key", testAPIKey)
+					}
+					if caller.forwarded {
+						req.Header.Set("X-Forwarded-For", "192.0.2.45")
+					}
+					req.RemoteAddr = caller.peer
+					rec := httptest.NewRecorder()
+					live.Server.Handler().ServeHTTP(rec, req)
+					return rec
+				}
+				response := send(http.MethodPut, "/api/v1/backup/schedule", map[string]int{"keep_last": 2})
+				assert.Equal(t, caller.want, response.Code, response.Body.String())
+				target := map[string]any{"server": "auto", "embedding_server": "https://example.test/v1", "embedding_model": "model", "embedding_dimensions": 2}
+				if caller.want == http.StatusOK {
+					response = send(http.MethodPost, "/api/v1/processing/local/lanes", target)
+					assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
+					return
+				}
+				for _, route := range []string{"plans", "lanes", "setup"} {
+					if route == "setup" {
+						target["consent"] = true
+						target["plan_fingerprint"] = strings.Repeat("a", 64)
+					}
+					for _, file := range []string{"", filepath.Join(home, "key")} {
+						if file != "" {
+							target["embedding_api_key_file"] = file
+						}
+						response = send(http.MethodPost, "/api/v1/processing/local/"+route, target)
+						assert.Equal(t, http.StatusForbidden, response.Code, "%s: %s", route, response.Body.String())
+						if !caller.browser {
+							assert.Contains(t, response.Body.String(), `"code":"loopback_only"`, route)
+						}
+						delete(target, "embedding_api_key_file")
+					}
+				}
+			})
 		}
 	})
 	response, body := do(t, ts, http.MethodPost, "/api/v1/processing/local/plans", nil, api.LocalTextPlanRequest{Server: "local"})
@@ -133,6 +195,27 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	server := api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "synthetic-model", EmbeddingDimensions: 2}
 	for _, route := range []string{"plans", "setup"} {
+		t.Run(route+" browser custom settings", func(t *testing.T) {
+			for _, fields := range []map[string]any{
+				{"embedding_model": "synthetic-model"},
+				{"embedding_dimensions": 2},
+				{"embedding_server": "", "embedding_model": "", "embedding_dimensions": 0, "embedding_api_key_file": "~/missing.key"},
+			} {
+				fields["server"] = "auto"
+				if route == "setup" {
+					fields["consent"] = true
+					fields["plan_fingerprint"] = plan.Fingerprint
+				}
+				response, body := do(t, ts, http.MethodPost, "/api/v1/processing/local/"+route, browser, fields)
+				assert.Equal(t, http.StatusForbidden, response.StatusCode, body)
+				assert.Contains(t, body, "web_session_read_only")
+				if fields["embedding_api_key_file"] != nil {
+					response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/"+route, nil, fields)
+					require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
+					require.Contains(t, body, "file is missing")
+				}
+			}
+		})
 		t.Run(route+" key requirements", func(t *testing.T) {
 			request := map[string]any{"server": "auto", "embedding_api_key_file": "~/missing.key"}
 			if route == "setup" {
@@ -187,6 +270,14 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusPreconditionRequired, response.StatusCode, body)
 	request.Consent = true
+	unsupported.Store(true)
+	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/plans", nil, api.LocalTextPlanRequest{Server: "local"})
+	requireUnsupportedModel(t, response, body)
+	response, body = do(t, ts, http.MethodGet, "/api/v1/processing/local/status", nil, nil)
+	requireUnsupportedModel(t, response, body)
+	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
+	requireUnsupportedModel(t, response, body)
+	unsupported.Store(false)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusServiceUnavailable, response.StatusCode, body)
 	require.Contains(t, body, "Docbank couldn't download or start the model ("+syscall.ENOSPC.Error()+").")
@@ -204,6 +295,8 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 		request := server
 		request.EmbeddingAPIKeyFile = "~/api.key"
 		response, body := do(t, ts, http.MethodPost, "/api/v1/processing/local/lanes", nil, request)
+		require.Equal(t, http.StatusOK, response.StatusCode, body)
+		response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/plans", nil, request)
 		require.Equal(t, http.StatusOK, response.StatusCode, body)
 	})
 	response, body = do(t, ts, http.MethodGet, "/api/v1/processing/local/status", nil, nil)

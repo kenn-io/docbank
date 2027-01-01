@@ -580,6 +580,7 @@ var backendSuites = []storetest.BackendSuite{
 		}},
 		{Name: "PhotoBrowseCurrentLiveMembers", SQLite: func(t *testing.T) { t.Helper(); checkPhotoBrowseCurrentLiveMembers(t, storetest.New) }, Postgres: func(t *testing.T) { t.Helper(); checkPhotoBrowseCurrentLiveMembers(t, storetest.NewPostgresQueryStore) }},
 		{Name: "PhotoImportCaptureTime", SQLite: func(t *testing.T) { t.Helper(); checkPhotoImportCaptureTime(t, storetest.New) }, Postgres: func(t *testing.T) { t.Helper(); checkPhotoImportCaptureTime(t, storetest.NewPostgresQueryStore) }},
+		{Name: "PhotoImportDescription", SQLite: func(t *testing.T) { t.Helper(); checkPhotoImportDescription(t, storetest.New) }, Postgres: func(t *testing.T) { t.Helper(); checkPhotoImportDescription(t, storetest.NewPostgresQueryStore) }},
 		{Name: "PhotoBrowsePlacesUndatedPhotosByFileModifiedTime", SQLite: func(t *testing.T) {
 			t.Helper()
 			checkPhotoBrowsePlacesUndatedPhotosByFileModifiedTime(t, storetest.New)

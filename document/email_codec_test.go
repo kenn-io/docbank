@@ -108,7 +108,7 @@ func TestEmailBodyProfileIsCanonicalAndRecipeBound(t *testing.T) {
 	current, err := EmailBodyProfileV1(recipe)
 	require.NoError(t, err)
 	require.Equal(t, 18, current.Rendition.MaxUnits)
-	for _, revision := range []int{-1, 0, 8} {
+	for _, revision := range []int{-1, 0, 9} {
 		recipe.ImplementationRevision = revision
 		_, err = EmailBodyProfileV1(recipe)
 		require.ErrorContains(t, err, "unsupported")
@@ -289,4 +289,19 @@ func TestEmailInventorySizeUsesExactCanonicalBoundary(t *testing.T) {
 			assert.Equal(t, int64(len(inventory)), observed)
 		}
 	}
+}
+
+func TestUnclosedRelatedEmailRequiresMissingIDDiagnostic(t *testing.T) {
+	email := validDecodedEmail()
+	inv := email.Inventory
+	inv.State = EmailInventoryPartial
+	inv.Termination = &EmailTerminationV1{Code: EmailDiagnosticBoundaryUnclosed, Operation: EmailOperationStructure, Path: inv.RootPath}
+	image := inv.Parts[0]
+	image.Path, image.ParentPath, image.Depth = "1.1", inv.RootPath, 2
+	image.Media.Declared = new("image/png")
+	inv.Parts[0].Media.Declared = new("multipart/related")
+	inv.Parts = append(inv.Parts, image)
+	inv.Messages[0].RelatedGroups = []EmailRelatedGroupV1{{RootPath: "1", Resources: []EmailResourceV1{{State: EmailResourceMissing, Candidates: []string{}}}}}
+	_, _, err := MarshalEmailV1(email)
+	require.ErrorContains(t, err, "related missing-ID diagnostics are invalid")
 }

@@ -529,9 +529,12 @@ Live refresh rereads the complete loaded prefix because a change can insert,
 remove, or reorder photos anywhere in it. Library uses 250-photo pages, so a
 loaded prefix of N photos takes at most max(1, ceil(N / 250)) list requests per
 pass. Map uses 1,000-photo pages and caps its prefix at 20,000 photos. Each tab
-runs one pass at a time; changes during a pass queue one further pass. The next
-pass waits at least one second or twice the previous pass's duration, whichever
-is longer. Each pass and its required rest spend at most one third of their
+runs one pass at a time; changes during a pass queue one further pass. The rest
+after a successful pass starts at one second and doubles up to ten seconds while
+changes keep coming. After ten seconds without a change, the doubling restarts
+at one second for later rests; a rest already scheduled still runs to its end.
+Every rest lasts at least twice the previous pass's duration.
+Each pass and its required rest spend at most one third of their
 combined time refreshing, including the other workspace reads in the pass.
 
 Events carry no photo, so every pass rereads what the tab shows: loaded lists,
@@ -756,14 +759,22 @@ corrupted coordinates. Every trashed node must belong to exactly one such root,
 and every member of that subtree must be trashed under the root's exact
 operation timestamp. This mirrors restore's timestamp-scoped update and rejects
 both permanently hidden orphans and live nodes nested beneath trash.
+Trash operations choose a timestamp later than every currently trashed node
+inside the single-writer transaction, advancing by one nanosecond when the
+clock repeats or moves backward. Recording restore compares these timestamps
+to keep text the owner deleted earlier in the trash; automatic text deletion
+uses the same ordering rule, including text imported after a recording was
+trashed. Audited operations record that chosen timestamp in both the audit
+history and the node rows.
 Explicit node IDs advance SQLite's `AUTOINCREMENT` sequence, preserving the
 invariant that a deleted historical ID is never silently reused.
 
 The Kit v0.9.0 backup adapter now uses this boundary for every new snapshot:
 export → verified metadata artifact → construct a fresh current-schema
 database → import → checkpoint → publish verified content and fresh pack
-authority → prove fidelity → atomic replacement. Historical SQLite page-map
-snapshots remain restorable, but new captures cannot select that legacy path.
+authority → prove fidelity → atomic replacement. Restore rejects SQLite page-map
+snapshots without logical metadata because copying the database would preserve
+the old processing identity and grants.
 Physical pack authority must always travel through Kit's separately verified
 publication path.
 

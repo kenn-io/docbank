@@ -854,6 +854,9 @@ func fromProcessingError(err error) error {
 	if restart, ok := errors.AsType[*embedlocal.RestartRequiredError](err); ok {
 		return NewError(http.StatusConflict, "embedding_restart_required", restart.Error())
 	}
+	if errors.Is(err, processing.ErrBuiltInModelUnsupported) {
+		return NewError(http.StatusServiceUnavailable, "embedding_runtime_unavailable", processing.ErrBuiltInModelUnsupported.Error())
+	}
 	if failure, ok := errors.AsType[*processing.LocalTextStartupError](err); ok {
 		return NewError(http.StatusServiceUnavailable, "embedding_runtime_unavailable", failure.Summary())
 	}

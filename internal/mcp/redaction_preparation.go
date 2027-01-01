@@ -95,7 +95,7 @@ func prepareNativePDF(ctx context.Context, lease *daemonLease, raw []byte, logge
 	if len(input.DestinationPath) > maxPathBytes {
 		return prepareNativePDFOutput{}, invalidToolArgumentsError()
 	}
-	if err := validateExportDestination(input.DestinationPath, false); err != nil {
+	if err := validateExportDestination(input.DestinationPath, ".json", false); err != nil {
 		return prepareNativePDFOutput{}, preparationDestinationError(err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)

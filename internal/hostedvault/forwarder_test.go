@@ -942,3 +942,16 @@ func TestForwarderEndsAnOpenTheProviderRefusesToContinue(t *testing.T) {
 		require.Empty(t, service.opens)
 	})
 }
+
+func TestForwarderRejectsAmbiguousPathsBeforeOpening(t *testing.T) {
+	service := newHostingService(t)
+	service.approved = true
+	forwarder := service.forwarder(t)
+	for _, path := range []string{"./path", "../path", "%2e%2E/path", "nodes%2f1", "nodes%2F1"} {
+		t.Run(path, func(t *testing.T) {
+			response := serve(t, forwarder, http.MethodGet, service.path("/api/v1/"+path), "")
+			requireRefused(t, response, http.StatusNotFound, "not_found")
+		})
+	}
+	require.Empty(t, service.operations())
+}

@@ -28,7 +28,7 @@ type SearchTextCoverage struct {
 	TextUnreadable             int
 }
 
-func (s *Query) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfProfile, scannedProfile string, noTextLayer func(context.Context, string) ([]int, error), unqueuedPDF, unqueuedScanned func(string, int64) bool) (out SearchTextCoverage, err error) {
+func (s *Query) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfProfile, scannedProfile, webProfile string, noTextLayer func(context.Context, string) ([]int, error), unqueuedPDF, unqueuedScanned func(string, int64) bool) (out SearchTextCoverage, err error) {
 	opts, err = s.NormalizeSearchOptions(ctx, opts)
 	if err != nil {
 		return out, err
@@ -50,19 +50,19 @@ func (s *Query) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfP
 	families := make(map[string]bool)
 	err = s.WithLexicalGenerationRead(ctx, func(q corestore.MetadataQuerier, generation processingstore.LexicalGeneration) (retErr error) {
 		d := corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}
-		scope, args := liveSearchScopeSQL(SearchFilterSQL(opts, d.Postgres, 11))
-		args = append([]any{pdfProfile, scannedProfile, pdfProfile, generation.ID, generation.ID, unqueuedPDF != nil, pdfProfile, pdfProfile, unqueuedScanned != nil && scannedProfile != "", scannedProfile, scannedProfile}, args...)
+		scope, args := liveSearchScopeSQL(SearchFilterSQL(opts, d.Postgres, 12))
+		args = append([]any{pdfProfile, scannedProfile, webProfile, pdfProfile, generation.ID, generation.ID, unqueuedPDF != nil, pdfProfile, pdfProfile, unqueuedScanned != nil && scannedProfile != "", scannedProfile, scannedProfile}, args...)
 		mediaType := "COALESCE(cv.mime_type, '')"
 		if d.Postgres {
 			mediaType = "COALESCE(" + processingstore.MimeBaseSQL(true, "cv.mime_type") + ",'')"
 		}
 		rows, err := q.QueryContext(ctx, `WITH coverage AS (
 		 SELECT `+mediaType+` AS mime_type,
- `+processingstore.PDFWaitingSQL("cv.version_id", "$1", "$2")+` pdf_waiting,
+ `+processingstore.PDFWaitingSQL("cv.version_id", "$1", "$2", "$3")+` reader_waiting,
  COALESCE((SELECT b.build_id FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
  JOIN rendition_builds b ON b.build_id=a.build_id
  JOIN rendition_lexical_generation_builds gb ON gb.build_id=b.build_id
- WHERE h.content_version_id=cv.version_id AND h.profile_fingerprint=$3 AND gb.generation_id=$4
+ WHERE h.content_version_id=cv.version_id AND h.profile_fingerprint=$4 AND gb.generation_id=$5
  AND `+processingstore.PDFOmissionCandidateSQL(d, "b")+`
  LIMIT 1),'') pdf_evidence,
 		 EXISTS(SELECT 1 FROM text_searchable_versions sv WHERE sv.version_id=cv.version_id) native,
@@ -73,13 +73,13 @@ func (s *Query) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfP
 		 JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
 		  AND a.content_version_id=h.content_version_id AND a.profile_fingerprint=h.profile_fingerprint
 		 JOIN rendition_lexical_generation_builds gb ON gb.build_id=a.build_id
-		 WHERE h.content_version_id=cv.version_id AND gb.generation_id=$5 AND `+photostore.RenditionHasSearchableTextSQL("a.build_id", d.Postgres)+`) serving,
-		 `+pdfUnqueuedSQL(mediaType, 6, 7, 8)+` pdf_unqueued, `+pdfUnqueuedSQL(mediaType, 9, 10, 11)+` pdf_scanned_unqueued,
+		 WHERE h.content_version_id=cv.version_id AND gb.generation_id=$6 AND `+photostore.RenditionHasSearchableTextSQL("a.build_id", d.Postgres)+`) serving,
+		 `+pdfUnqueuedSQL(mediaType, 7, 8, 9)+` pdf_unqueued, `+pdfUnqueuedSQL(mediaType, 10, 11, 12)+` pdf_scanned_unqueued,
 		 cv.size source_size
 
 		 `+scope+`)
-		 SELECT mime_type,native,pending,extracted,text_failure,serving,pdf_evidence,pdf_waiting,pdf_unqueued,pdf_scanned_unqueued,MAX(source_size),COUNT(*) FROM coverage
-		 GROUP BY mime_type,native,pending,extracted,text_failure,serving,pdf_evidence,pdf_waiting,pdf_unqueued,pdf_scanned_unqueued
+		 SELECT mime_type,native,pending,extracted,text_failure,serving,pdf_evidence,reader_waiting,pdf_unqueued,pdf_scanned_unqueued,MAX(source_size),COUNT(*) FROM coverage
+		 GROUP BY mime_type,native,pending,extracted,text_failure,serving,pdf_evidence,reader_waiting,pdf_unqueued,pdf_scanned_unqueued
 		 ORDER BY pdf_evidence`, args...)
 		if err != nil {
 			return fmt.Errorf("counting search text coverage: %w", err)
@@ -99,6 +99,11 @@ func (s *Query) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfP
 			if err := rows.Scan(&mediaType, &native, &pending, &extracted, &textFailure, &serving, &pdfEvidence, &waiting, &pdfUnqueued, &scannedUnqueued, &sourceSize, &count); err != nil {
 				return err
 			}
+			mediaType, _, parseErr := mime.ParseMediaType(mediaType)
+			if waiting && !serving && mediaType != "application/pdf" {
+				out.Pending += count
+				continue
+			}
 			if native && pending && !serving && (generation.ID != "" || !extracted) {
 				out.Pending += count
 			}
@@ -111,8 +116,7 @@ func (s *Query) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfP
 					out.TextUnreadable += count
 				}
 			}
-			mediaType, _, err = mime.ParseMediaType(mediaType)
-			if err != nil {
+			if parseErr != nil {
 				continue
 			}
 			if mediaType == "application/pdf" {

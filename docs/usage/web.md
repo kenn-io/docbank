@@ -676,6 +676,9 @@ drawer shows the destination path once in its heading.
 3. Select files or a folder from this device, then choose **Upload** in the drawer.
 4. Check each file's result in the upload drawer.
 
+Each new document keeps the file's modified date, as `docbank document add`
+does. A file that is already in the folder keeps the date it was added with.
+
 For a local vault, the browser uploads files of 256 KiB or less first, up to
 four at a time. Each uses a separate connection that the daemon proves before
 the browser sends any bytes. Larger files follow one at a time on the main
@@ -753,8 +756,10 @@ and receipts.
    page map, and the referenced original documents, images, and supplied text.
 4. Pick the metadata profile, page-map profile, and source encoding, then
    choose **Upload and preview**.
-5. Resolve any blocking diagnostics, name the package and sending party, then
-   choose **Import package**.
+5. Resolve any blocking diagnostics and read the warnings. Then name the
+   package and sending party, and choose **Import package**. The
+   [package command reference](../cli-reference.md#docbank-package) lists what
+   the warnings mean.
 
 Docbank finds document IDs and files by the column names in the DAT or CSV.
 Uppercase and lowercase both work:
@@ -767,7 +772,10 @@ Uppercase and lowercase both work:
 
 The ZIP travels over the authenticated upload channel and is stored as a sealed
 container before preflight reads it. As the job runs, the drawer shows
-imported, gap, and total counts along with the operation ID.
+imported, gap, and total counts along with the operation ID. If an attempt
+fails, the drawer shows a reason while the import waits to retry. If disk space
+runs out, free space on the vault drive and the drive holding the system
+temporary folder, where Docbank unpacks the ZIP. Docbank retries automatically.
 
 **Keep supported records and report gaps** lets an import keep records when
 referenced files become unavailable after preflight, though blocking preflight
@@ -1062,42 +1070,55 @@ external-content pinning are not browser workflows.
 
 ## Browse tags and search text
 
-To enable text search by meaning, open **Settings → Search by meaning**, review
-the download size, and choose **Turn on** to approve setup. If the download has
-grown since the page loaded, Docbank shows the new size and waits for you to
-choose **Turn on** again. If this vault's setup also uses other services, such
-as a hosted converter, Docbank names them and asks before it sends them
-anything. Then it downloads the model, saves your choice, and restarts itself.
-On Docbank's own computer, a new window opens and signs you in. If it doesn't
-open, run `docbank web`. From another computer, reload the page and sign in
-again. In a host app that embeds Docbank, the host brings its Docbank view
-back. **Restart Docbank** appears if the automatic restart fails or takes
-longer than 15 seconds. If an upload or import drawer is open when setup
-finishes, Docbank restarts when you close it. If an export or [load-file
-import](#import-load-files) is still running anywhere, Docbank doesn't restart.
-Choose **Restart Docbank** when it finishes, because restarting sooner cancels
-it. Records already imported stay in the vault, but you must import the ZIP
-again to get the rest. The restart also cuts off uploads in other tabs and
-browsers, and removes finished browser exports. Indexing starts after the
-restart and covers existing documents and new imports. Matches by meaning
-appear as documents are indexed, so early searches may match only names and
-text. The built-in setup doesn't cover PDFs: search results, a PDF's Text tab,
-and **Similar documents** say so, and the Text tab keeps showing the PDF's page
-text. When search by meaning is off, the hint above search results shows the
-download size (or "Already on this computer"), a note that setup restarts
-Docbank, and **Turn on**. A successful built-in Turn on records the choice for
-other tools on this computer that share the built-in server. If another tool
-records it while Docbank is running, Search by meaning stays off here until you
-choose **Turn on** or Docbank next starts. If another tool recorded a shared
-embedding server and listed Docbank, Docbank indexes through that server at its
-next launch instead and shows its address here. If setup fails, the page
-summarizes the error. Choose **Turn on** to try again. Configured providers
-keep their settings and take precedence over shared choices.
+When search by meaning is off, the hint above search results shows the download
+size (or "Already on this computer"), notes that setup restarts Docbank, and
+offers **Turn on**. To turn on text search by meaning from Settings:
 
-To stop searching by meaning, choose **Turn off** in the same section. Docbank
-restarts as it does for **Turn on**. Searches then match names and text, and
-indexing by meaning stops. **Turn on** uses your saved provider or the current shared choice.
-See [Turn off search by meaning](document-processing.md#turn-off-search-by-meaning).
+1. Open **Settings → Search by meaning**.
+2. Review the download size and choose **Turn on** to approve setup. If the
+   download has grown since the page loaded, Docbank shows the new size and
+   waits for you to choose **Turn on** again.
+3. If this vault's setup also uses other services, such as a hosted converter,
+   review the services Docbank names; Docbank asks before sending anything to
+   them.
+4. Wait for Docbank to download the model, save your choice, and restart. If you
+   use the local address on Docbank's own computer, a new window opens and signs
+   you in; if it does not open, run `docbank web`. From another computer or an
+   HTTPS proxy address, reload the page and sign in
+   again, and in a host app that embeds Docbank, the host brings its Docbank
+   view back.
+
+Indexing starts after the restart and covers existing documents and new
+imports. Matches by meaning appear as documents are indexed, so early searches
+may match only names and text. The built-in setup does not cover PDFs: search
+results, a PDF's **Text** tab, and **Similar documents** say so, and the
+**Text** tab keeps showing the PDF's page text.
+
+If an upload or import drawer is open when setup finishes, Docbank restarts
+after you close it. If an export or [load-file import](#import-load-files) is
+still running anywhere, Docbank does not restart; wait for it to finish and
+then choose **Restart Docbank**, because restarting sooner cancels it. Records
+already imported stay in the vault, but you must import the ZIP again to get
+the rest. The restart also cuts off uploads in other tabs and browsers and
+removes finished browser exports. If the automatic restart fails or takes
+longer than 15 seconds, Docbank shows **Restart Docbank**.
+
+When turning on the built-in setup succeeds, Docbank records that choice for
+other tools on this computer that share the built-in server. If another tool
+records that choice while Docbank is running, **Search by meaning** stays off
+in Docbank until you choose **Turn on** or Docbank next starts. If another tool
+recorded a shared embedding server and listed Docbank, Docbank indexes through
+that server at its next launch instead and shows its address in this section.
+Configured providers keep their settings and take precedence over shared
+choices.
+
+If setup fails, the page summarizes the error. Choose **Turn on** to try again.
+
+To stop searching by meaning, choose **Turn off** in **Settings → Search by
+meaning**. Docbank restarts the same way it does for **Turn on**, indexing by
+meaning stops, and searches then match names and text. If you choose **Turn
+on** later, Docbank uses your saved provider or the current shared choice. See
+[Turn off search by meaning](document-processing.md#turn-off-search-by-meaning).
 
 To search, enter a word or phrase in the search box and press **Enter**.
 Results can match a live document name or verified extracted text. When search
@@ -1274,9 +1295,10 @@ load-file import is running. Other changes take effect immediately.
   folder as `[backup] repo` in `config.toml`. The folder must be empty or hold
   a Docbank backup repository, and it must be outside the vault. A `~/...` path
   expands against the home directory of the user running Docbank. **Back up
-  now** captures a manual snapshot. **Schedule** sets how often scheduled
-  backups run, and **Scheduled backups kept** sets how many retention keeps.
-  Turning on a schedule with no retention count set keeps 14.
+  now** captures a manual snapshot. **Schedule** and **Scheduled backups kept**
+  show the current interval and retention count. To change either value,
+  run [the backup schedule commands](backup.md#schedule-backups) on the
+  computer running Docbank.
 - **Date search.** **Time zone** sets the zone for document date searches that
   name none, saved as `[web] timeline_timezone`. Saved searches keep their own
   zone.
@@ -1303,20 +1325,23 @@ load-file import is running. Other changes take effect immediately.
   and [OCR](document-processing.md#ocr).
 - **Watched folders.** Add, edit, or remove local import folders without editing
   `[[watch]]` in `config.toml` by hand, then choose **Restart Docbank** to apply
-  the change. **Cancel** keeps unsaved changes for the next time you open that
-folder's form; choose **Discard** to drop them. Removing a folder leaves its
-archived documents in place. A reused
-  watch name keeps adding versions to its archived documents, as
+  the change. Each running folder shows its state, such as **Idle** or
+  **Failed**, and what went wrong, as of when you opened the section. A folder
+  you just added shows none until you restart. **Cancel** keeps unsaved changes
+  for the next time you open that folder's form; choose **Discard** to drop them.
+  Removing a folder leaves its archived documents in place. A reused watch name
+  keeps adding versions to its archived documents, as
   [Watched inboxes](../configuration.md#watched-inboxes) explains. As with
   search by meaning, a host app that embeds Docbank brings its view back after
   the restart instead of opening a new window.
 
 Only a browser on Docbank's own computer can change the backup folder, change
-the photo map provider, or manage watched folders. It can create a backup
+the photo map provider, or manage watched folders. Open it with `docbank web`:
+an HTTPS proxy address counts as another computer. This browser can create a backup
 repository at any path the Docbank process can write. Any signed-in browser
 can restart Docbank to apply pending changes to the map, watched folders, or
-Search by meaning. If another window changes the schedule,
-photo settings, or watched folders first, the section reloads and shows
+Search by meaning. If another window changes photo settings or watched
+folders first, the section reloads and shows
 **Changed in another window.**
 
 ## Inspect backup snapshots
@@ -1441,7 +1466,9 @@ Docbank clears that tab's selection and open dialogs and returns it to sign-in.
 2. Keep the daemon on loopback. Terminate HTTPS at a protected reverse proxy
    that preserves the public `Host` and forwards WebSocket upgrades to the API
    port. Docbank takes authority from configuration, never `Forwarded` or
-   `X-Forwarded-*` headers. Every request, including API-key requests, health
+   `X-Forwarded-*` headers, but their presence marks a request as coming from
+   another computer. The proxy must add such a header, or its requests count as
+   local. Every request, including API-key requests, health
    checks, and static pages, must use the public authority, a concrete loopback
    backend authority, or an exact entry in `[web] allowed_hosts`. Docbank also
    admits these authorities through the server Host allowlist. Entries are
@@ -1561,7 +1588,8 @@ credential for these operations:
 | Verify permanent audit history | Does not run general metadata/content verification or backup verification. |
 | Read background jobs and physical storage status | Can pause or resume supported lanes, set visual preview concurrency, and cancel individual storage operations. |
 | List backup snapshots and create a manual backup | Lists snapshots from the configured repository and starts manual snapshots through **Settings → Backups** (**Back up now**). |
-| Read and update Settings (`GET\|PUT /api/v1/settings`, `/settings/watches`, `/settings/restart`, `/backup/schedule`, `/photos/settings`) | Changes date-search time zone, backup schedule, and photo defaults from any signed-in session; changing the backup folder, changing the photo map provider, or changing watched folders requires a loopback browser on Docbank's own computer. Any signed-in session can restart Docbank to apply pending changes. |
+| Read the backup schedule (`GET /api/v1/backup/schedule`) | Any signed-in session can see the interval and retention count. Browser sessions cannot change them. |
+| Read and update Settings (`GET\|PUT /api/v1/settings`, `/settings/watches`, `/settings/restart`, `/photos/settings`) | Any signed-in session can change the date-search time zone and photo defaults or restart Docbank to apply pending changes. Changing the backup folder, photo map provider, or watched folders requires a browser on Docbank's own computer using the local address. |
 | Submit empty-search receipts (`POST /api/v1/miss-log`) | Records submitted empty searches (capped at 64 KiB) when `[miss_log]` is enabled. Listing, labeling, deleting, and purging receipts stay master-key only. |
 | Browse, search, preview, verify, download, and upload in hosted vaults | Requires a local `docbank web` session on loopback; API-key browser sign-in sessions are refused with `hosted_browser_disabled`. |
 | List trash | Returns a bounded list of restorable roots. |

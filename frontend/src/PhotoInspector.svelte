@@ -126,13 +126,23 @@
 </script>
 
 <section class="photo-inspector inspector-sections" aria-label="Photo metadata">
-  {#if count === 1 && name}<InspectorHeader {name} {mime} />{:else}<h2>
+  {#if count === 1 && name}
+    <InspectorHeader {name} {mime} />
+  {:else}
+    <h2>
       {count === 1 ? "Metadata" : `${count.toLocaleString()} photos`}
-    </h2>{/if}
-  {#if editor.concealed}{#if editor.validating}<span role="status">
-        <Spinner size={14} />Loading metadata…
-      </span>{:else}<span role="status">Metadata unavailable</span>{/if}{:else}
-    {#if editor.loading}<span role="status"><Spinner size={14} />Loading metadata…</span>{/if}
+    </h2>
+  {/if}
+  {#if editor.concealed}
+    {#if editor.validating}
+      <span role="status"><Spinner size={14} />Loading metadata…</span>
+    {:else}
+      <span role="status">Metadata unavailable</span>
+    {/if}
+  {:else}
+    {#if editor.loading}
+      <span role="status"><Spinner size={14} />Loading metadata…</span>
+    {/if}
     {#if editor.asset && editor.asset.files.filter((file) => file.role !== "sidecar").length > 1}
       <SelectDropdown
         title="Edit members"
@@ -162,7 +172,11 @@
       <section class="suggestions" aria-label="Suggested photo metadata">
         <header class="suggestion-heading">
           <h3>Suggested</h3>
-          {#if source && editor.asset && editor.asset.files.filter((file) => file.role !== "sidecar").length > 1}
+          {#if
+            source &&
+            editor.asset &&
+            editor.asset.files.filter((file) => file.role !== "sidecar").length > 1
+          }
             <p class="suggestion-target" title={source.file_name}>
               {#if member}<span class="suggestion-role">{member.role.toUpperCase()} ·</span>{/if}
               <span class="suggestion-filename">{source.file_name}</span>
@@ -180,9 +194,9 @@
               disabled={disabled || editor.dirty}
               onchange={() => toggleSuggestion(suggestion.suggestion_id)}
             />
-            {#if replaces}<p id={replacementID} class="suggestion-note">
-                Replaces current caption
-              </p>{/if}
+            {#if replaces}
+              <p id={replacementID} class="suggestion-note">Replaces current caption</p>
+            {/if}
           </div>
         {/if}
         {#if suggestion.value.tags.length}
@@ -208,10 +222,9 @@
           </div>
         {/if}
         {#if editor.dirty}<p class="suggestion-note">Apply or clear your edits first.</p>{/if}
-        {#if editor.suggestionsError}<Notice
-            tone="warning"
-            message={editor.suggestionsError}
-          />{/if}
+        {#if editor.suggestionsError}
+          <Notice tone="warning" message={editor.suggestionsError} />
+        {/if}
         <div class="suggestion-actions">
           {#if suggestion.value.caption || suggestion.value.tags.length}
             <Button
@@ -220,7 +233,8 @@
               surface="solid"
               disabled={disabled || editor.dirty || (!caption && !tags.length)}
               onclick={() =>
-                void editor.respondSuggestion(suggestion, caption, tags, false, onresponse)}
+                void editor.respondSuggestion(suggestion, caption, tags, false, onresponse)
+              }
             >
               Accept selected
             </Button>
@@ -234,10 +248,9 @@
           </Button>
         </div>
       </section>
-    {:else if editor.suggestionsError}<Notice
-        tone="warning"
-        message={editor.suggestionsError}
-      />{/if}
+    {:else if editor.suggestionsError}
+      <Notice tone="warning" message={editor.suggestionsError} />
+    {/if}
     <div class="decisions">
       {#each choices as choice}
         {@const value = editor.value(choice.field)}
@@ -289,29 +302,27 @@
           {disabled}
           rows="2"
           oninput={(event) => editor.stage({ [field]: event.currentTarget.value })}
-        ></textarea>{#if value === undefined}<Button
-            size="sm"
-            {disabled}
-            onclick={() => editor.stage({ [field]: "" })}
-          >
+        ></textarea>{#if value === undefined}
+          <Button size="sm" {disabled} onclick={() => editor.stage({ [field]: "" })}>
             Clear {field}
-          </Button>{/if}
+          </Button>
+        {/if}
       </div>
     {/each}
-    {#if editor.tagsError}<Notice tone="error" message={editor.tagsError} /><Button
+    {#if editor.tagsError}
+      <Notice tone="error" message={editor.tagsError} /><Button
         size="sm"
         disabled={editor.tagsLoading}
         onclick={() => void editor.loadTags?.()}
       >
         Retry keywords
-      </Button>{/if}
-    {#if editor.tagsTotal > editor.tags.length}<Button
-        size="sm"
-        disabled={editor.tagsLoading}
-        onclick={() => void editor.loadMoreTags?.()}
-      >
+      </Button>
+    {/if}
+    {#if editor.tagsTotal > editor.tags.length}
+      <Button size="sm" disabled={editor.tagsLoading} onclick={() => void editor.loadMoreTags?.()}>
         Load more keywords
-      </Button>{/if}
+      </Button>
+    {/if}
     <div class="field">
       <span>Keywords</span><TagPicker
         {session}
@@ -340,7 +351,8 @@
         }}
       />
     </div>
-    {#if keyword}<div class="keyword-actions">
+    {#if keyword}
+      <div class="keyword-actions">
         <Button
           size="sm"
           {disabled}
@@ -353,15 +365,20 @@
           onclick={() => editor.stage({}, [{ tag_id: keyword, assign: false }])}
         >
           Remove keyword
-        </Button>{#if editor.keywordState(keyword)}<span>
+        </Button>{#if editor.keywordState(keyword)}
+          <span>
             {editor.keywordState(keyword) === "mixed" ? "Mixed" : "Assigned"}
-          </span>{/if}
-      </div>{/if}
-    {#if editor.files.length}<ul aria-label="Assigned keywords">
-        {#each editor.tags.filter((tag) => editor.keywordState(tag.id)) as tag}<li>
-            {tag.name}{editor.keywordState(tag.id) === "mixed" ? " · Mixed" : ""}
-          </li>{/each}
-      </ul>{/if}
+          </span>
+        {/if}
+      </div>
+    {/if}
+    {#if editor.files.length}
+      <ul aria-label="Assigned keywords">
+        {#each editor.tags.filter((tag) => editor.keywordState(tag.id)) as tag}
+          <li>{tag.name}{editor.keywordState(tag.id) === "mixed" ? " · Mixed" : ""}</li>
+        {/each}
+      </ul>
+    {/if}
     {#each xmpTargets as target}
       {@const xmp = target.xmp}
       <section class="xmp-state" aria-label={`XMP for ${target.file_name}`}>
@@ -370,13 +387,11 @@
           {#if xmp}<span>XMP: {xmpLabels[xmp.state]}</span>{/if}
           {#if xmp?.reason}<p>{xmp.reason}</p>{/if}
         </div>
-        {#if xmp?.state === "pending" && xmp.reason}<Button
-            size="sm"
-            {disabled}
-            onclick={() => void editor.refreshXMP()}
-          >
+        {#if xmp?.state === "pending" && xmp.reason}
+          <Button size="sm" {disabled} onclick={() => void editor.refreshXMP()}>
             Refresh XMP status
-          </Button>{/if}
+          </Button>
+        {/if}
         {#if xmp?.conflict_id}
           <Table aria-label="XMP conflicts" bare unsorted>
             <thead>
@@ -385,12 +400,17 @@
                   label="Sidecar"
                 />
               </tr>
-            </thead><tbody>
-              {#each xmp.rows as row}<tr>
-                  <td>{row.field}</td><td>{row.catalog || "Empty"}</td><td>
+            </thead>
+            <tbody>
+              {#each xmp.rows as row}
+                <tr>
+                  <td>{row.field}</td>
+                  <td>{row.catalog || "Empty"}</td>
+                  <td>
                     {row.sidecar || "Empty"}
                   </td>
-                </tr>{/each}
+                </tr>
+              {/each}
             </tbody>
           </Table>
           <div class="keyword-actions">
@@ -409,21 +429,27 @@
             </Button>
           </div>
         {/if}
-        {#if xmp?.import_receipt_id}<Button
+        {#if xmp?.import_receipt_id}
+          <Button
             size="sm"
             disabled={disabled || editor.dirty}
             onclick={() => void editor.undoSidecarImport(target.file_id)}
           >
             Undo sidecar import
-          </Button>{/if}
+          </Button>
+        {/if}
       </section>
     {/each}
-    {#if editor.conflict && (!editor.membershipChanged || !editor.targets.length)}<Notice
+    {#if editor.conflict && (!editor.membershipChanged || !editor.targets.length)}
+      <Notice
         tone="warning"
-        message={editor.targets.length
-          ? "Review the current photos before applying these edits."
-          : "No photos are available to review. Clear edits to discard this draft."}
-      />{/if}
+        message={
+          editor.targets.length
+            ? "Review the current photos before applying these edits."
+            : "No photos are available to review. Clear edits to discard this draft."
+        }
+      />
+    {/if}
     {#if editor.membershipChanged && editor.targets.length}
       <Notice
         tone="warning"
@@ -435,28 +461,23 @@
       <Button disabled={editor.busy || editor.loading} onclick={() => editor.reviewMembers()}>
         Use reviewed members
       </Button>
-    {:else if editor.conflict && editor.targets.length}<Button
-        disabled={editor.busy || editor.loading}
-        onclick={() => void editor.reload()}
-      >
+    {:else if editor.conflict && editor.targets.length}
+      <Button disabled={editor.busy || editor.loading} onclick={() => void editor.reload()}>
         Reload metadata
-      </Button>{/if}
+      </Button>
+    {/if}
     <Button disabled={disabled || editor.conflict || !editor.dirty} onclick={() => onedit({})}>
       Apply
     </Button>
   {/if}
-  {#if editor.dirty}<Button
-      disabled={editor.busy || editor.loading}
-      onclick={() => editor.clearDraft()}
-    >
+  {#if editor.dirty}
+    <Button disabled={editor.busy || editor.loading} onclick={() => editor.clearDraft()}>
       Clear edits
-    </Button>{/if}
-  {#if count === 1 && faces?.version && !faces.concealed}<PhotoPeople
-      {faces}
-      session={session ?? ""}
-      {onperson}
-      {cache}
-    />{/if}
+    </Button>
+  {/if}
+  {#if count === 1 && faces?.version && !faces.concealed}
+    <PhotoPeople {faces} session={session ?? ""} {onperson} {cache} />
+  {/if}
 </section>
 
 <style>

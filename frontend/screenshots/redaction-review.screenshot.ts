@@ -42,6 +42,7 @@ test("reviews masks and downloads the exact verified PDF in the browser", async 
     ...process.env,
     DOCBANK_HOME: path.join(scratch, "vault"),
     DOCBANK_TELEMETRY_ENABLED: "0",
+    KENN_NO_PROMO: "1",
   };
   const run = async (...args: string[]) =>
     (
@@ -1240,6 +1241,7 @@ test("waits for live details before offering redaction", async ({ page }) => {
     ...process.env,
     DOCBANK_HOME: path.join(scratch, "vault"),
     DOCBANK_TELEMETRY_ENABLED: "0",
+    KENN_NO_PROMO: "1",
   };
   const run = async (...args: string[]) =>
     (await exec(binary, args, { cwd: repository, env, timeout: 60_000 })).stdout.trim();

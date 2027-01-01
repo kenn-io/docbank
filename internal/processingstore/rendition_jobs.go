@@ -422,7 +422,7 @@ func (s *Processing) ClaimRenditionJob(
 			if renditionJobProviderBoundaryAmbiguous(phase, providerStarted, resume.Valid) {
 				// Photo descriptions, local text, and durable worker jobs can safely run again.
 				var repeatable bool
-				if err := tx.QueryRowContext(ctx, `SELECT `+corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}.Text("execution_identity_json", "upload.input_kind")+`='derived_upload' OR `+corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}.Text("execution_identity_json", "authorization.provider_id")+` IN ('`+document.PDFTextProviderID+`','`+document.WorkerProviderID+`') FROM rendition_jobs WHERE job_id=$1`, jobID).Scan(&repeatable); err != nil {
+				if err := tx.QueryRowContext(ctx, `SELECT `+corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}.Text("execution_identity_json", "upload.input_kind")+`='derived_upload' OR `+corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}.Text("execution_identity_json", "authorization.provider_id")+` IN ('`+document.PlainTextProviderID+`','`+document.PDFTextProviderID+`','`+document.MHTMLProviderID+`','`+document.WorkerProviderID+`') FROM rendition_jobs WHERE job_id=$1`, jobID).Scan(&repeatable); err != nil {
 					return fmt.Errorf("reading rendition job input kind: %w", err)
 				}
 				if repeatable {
@@ -872,13 +872,12 @@ func (s *Processing) BeginRenditionProviderEgress(
 	if err := s.ProviderEgressMu.RLock(ctx); err != nil {
 		return ProviderOperationAuthorization{}, nil, err
 	}
-	fence := &ProviderEgressFence{release: s.ProviderEgressMu.RUnlock}
+	defer s.ProviderEgressMu.RUnlock()
 	authorization, err := s.BeginRenditionProvider(ctx, claim, waiterID, at, snapshots...)
 	if err != nil {
-		fence.Close()
 		return ProviderOperationAuthorization{}, nil, err
 	}
-	return authorization, fence, nil
+	return authorization, s.registerProviderCall(ctx, authorization), nil
 }
 
 func nullableBytes(value []byte) any {
@@ -1123,14 +1122,18 @@ func (s *Processing) finishRenditionJobClaim(
 		reopenableStaged := state == RenditionJobFailed &&
 			(code == RenditionFailureConsent || code == RenditionFailureStaleAuthority) &&
 			(job.Phase == RenditionPhaseBuildStaged || job.Phase == RenditionPhaseGenerationStaged)
-		// A description answer discarded at publication asks again, because
-		// nothing was staged and the provider holds no resumable work.
-		var discardedPhoto bool
+		// Discarded photo descriptions, local PDF extraction and canceled
+		// page scans can start fresh after consent is renewed.
+		var discardedResult bool
 		if state == RenditionJobFailed && (code == RenditionFailureConsent || code == RenditionFailureStaleAuthority) {
+			dialect := corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}
 			if err := tx.QueryRowContext(ctx, `SELECT provider_resume_handle IS NULL AND
-				`+corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}.Text("execution_identity_json", "upload.input_kind")+`=$1 FROM rendition_jobs WHERE job_id=$2`,
-				document.RenditionInputDerivedUpload, claim.JobID).Scan(&discardedPhoto); err != nil {
-				return fmt.Errorf("checking discarded photo description: %w", err)
+				(`+dialect.Text("execution_identity_json", "upload.input_kind")+`=$1 OR
+				($2 AND `+dialect.Text("execution_identity_json", "authorization.provider_id")+` IN ($3,$4,$5)))
+				FROM rendition_jobs WHERE job_id=$6`,
+				document.RenditionInputDerivedUpload, code == RenditionFailureConsent && !reopenableStaged,
+				document.PDFPagesProviderID, document.PDFTextProviderID, document.MHTMLProviderID, claim.JobID).Scan(&discardedResult); err != nil {
+				return fmt.Errorf("checking discarded rendition: %w", err)
 			}
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET state=$1,
@@ -1147,10 +1150,10 @@ func (s *Processing) finishRenditionJobClaim(
 		if changed != 1 {
 			return ErrRenditionJobFenced
 		}
-		if reopenableStaged && hasWaiting && !discardedPhoto {
+		if reopenableStaged && hasWaiting && !discardedResult {
 			return nil
 		}
-		if reopenableStaged || discardedPhoto {
+		if reopenableStaged || discardedResult {
 			if _, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET
 				phase='queued',provider_started=0,provider_resume_handle=NULL,
 				execution_snapshot_json=NULL,selected_waiter_id=NULL,

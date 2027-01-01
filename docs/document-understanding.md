@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-23
+last_edited: 2026-12-31
 title: Document understanding in Go
 description: Choose Go packages for document extraction, canonical evidence, renditions, and embeddings without opening a Docbank vault.
 ---
@@ -50,6 +50,7 @@ renditions; for the optional pinned local page runtime, see
 | Provider package | Where it runs | Contract and scope |
 |------------------|---------------|--------------------|
 | `document/pdftext` | In process | PDF text-layer pages and exact `no_text_layer` omissions |
+| `document/mhtml` | In process | Root page text from saved web archives and Confluence Word exports |
 | `document/epub` | In process | EPUB XHTML spine text and virtual usage |
 | [`document/plaintext`](https://github.com/kenn-io/docbank/tree/main/document/plaintext) | In process | UTF-8 text, including declared source, structured-text, CSV, and mail formats; one generic unit with degraded provenance |
 | [`document/suppliedtranscript`](https://github.com/kenn-io/docbank/tree/main/document/suppliedtranscript) | In process | Caller-held transcript text for bounded WAV, MP3, and M4A, plus supplied SubRip captions for WAV, MP3, M4A, and MP4 originals; captions produce timed segment units with supplied provenance |
@@ -114,8 +115,15 @@ as `pdftext.in-process-v1`. Construct it with
 In the daemon, select this provider with `docbank-pdftext-rendition/v1`; see
 [configuration](usage/configuration.md#local-pdf-text-rendition).
 
-Present units keep one-based page locations, and any omission makes the
-evidence partial. A page with zero native text-layer characters produces a
+Each page also gains the values of its filled text and choice fields, except
+password and hidden fields. A page with no text layer gains them only when it
+holds no image, so a scanned page under a form is still reported as omitted.
+Docbank also joins words hyphenated with U+2010 at a line end, joins evenly
+letter-spaced capitals, and restores the order of Arabic lam ligatures.
+
+Each page keeps its characters and line breaks. In the Markdown it sits in a
+code block. Present units keep one-based page locations, and any omission makes
+the evidence partial. A page with zero native text-layer characters produces a
 `no_text_layer` unit omission, while a page whose native characters extract to
 empty text or only whitespace and control characters records a
 `no_readable_text` omission. An entirely image-only PDF publishes its page
@@ -145,6 +153,50 @@ execution deadline per page, and the existing process RSS watchdog. Waiting for
 the shared engine uses the job context and authorization expiry. The provider
 releases the engine after about a second, or after the page in progress if that
 takes longer, so a waiting redaction job can acquire it.
+
+## Extract saved web pages locally
+
+The daemon reads new and existing `.mhtml`, `.mht`, and `.doc` files that contain
+a `multipart/related` web archive, including Confluence **Export to Word** files.
+The built-in `docbank-web-page-text` profile reads archives up to 100 MiB
+regardless of the stored media type. It leaves the file and type unchanged.
+
+The daemon skips damaged archives and binary Word documents until it restarts.
+It remembers up to 262,144 skipped versions. Beyond that it logs a warning
+and checks additional skipped files on every pass, which can keep it busy.
+
+You can't lower the built-in profile's limit. A separate profile that uses the
+[MHTML adapter](usage/configuration.md#local-mhtml-rendition) has its own limit
+and adds a second reading; the daemon still reads the file with the built-in
+profile. In Go, use `mhtml.New(mhtml.Profile{MaxDocumentBytes: 16 << 20})` from
+`document/mhtml`.
+
+The reader uses the HTML or XHTML part named by
+`start`, or the first HTML or XHTML part when `start` is absent. It reads
+static body text, including text inside forms and saved shadow roots
+(`<template shadowmode="open">` or `<template shadowmode="closed">`).
+It skips other templates, controls, scripts, styles, frames, and elements
+marked `hidden`. It never runs code or loads resources. CSS layout and
+visibility rules do not apply.
+
+The reader counts up from nonnegative list starts and item values. It ignores
+negative numbers and the `reversed` attribute.
+Inside table cells, it keeps the list text without the numbers.
+
+In a separate profile or in Go, set the archive size limit from 1 byte through
+100 MiB. With any reader, the decoded page can be up to 16 MiB or the archive
+limit, whichever is lower. The reader follows
+up to eight levels of MIME nesting and skips images and other resources.
+Text limits count the lines and characters in the extracted page. A missing
+or undecodable page, a page without readable text, a broken MIME structure,
+or an exceeded limit prevents extraction.
+
+The HTML reader counts tags, attributes, and text runs, up to 1,048,576 in
+total. Marking an inline formatting element such as `<a>`, `<b>` or `<font>` as
+`hidden` lowers this limit: one such element name leaves room for at most about
+149,000 tags and text runs, and each additional name lowers it further.
+HTML nesting is limited to 512 levels and XHTML nesting to 64.
+The XHTML reader allows up to 262,144 attributes per element.
 
 ## Extract EPUB locally
 
@@ -204,6 +256,11 @@ lexical segments from that evidence. Lexical segments are model-independent
 text spans for keyword search, while embedding chunks are built separately with
 the selected model's tokenizer. Call `MarshalNormalizedEvidenceV1` to produce
 the canonical retained evidence bytes and checksum.
+
+`BuildRenditionV1` reads a unit's evidence text as Markdown. For plain text, set
+`Text` to `document.LiteralMarkdown(text)`. Every character and line break is
+then kept, and the unit's text and lexical segments hold the plain text. Audio
+and video evidence is a transcript and is always read as plain text.
 
 For the owning contracts, see
 [evidence](https://github.com/kenn-io/docbank/blob/main/document/evidence.go),
@@ -309,28 +366,31 @@ preserves the v1 WAV/MP3 consent boundary. See
 for service and decoder requirements. Gemini audio qualification remains
 limited to WAV and MP3.
 
-The opt-in Docling ASR v3 contract adds `video/mp4` with `.mp4`. Its sealed
-`video_audio_track` inspection policy streams the original, proves exactly
-one qualified AAC/ALAC sound track (movies with more than one sound track are
-refused) and local sound-sample ranges, and admits non-visual metadata and
-timecode tracks. It keeps the 16 MiB movie-metadata bound and 1 GiB source
-ceiling while avoiding the visual 20 MiB and 10,000-frame limits. It rejects
-fragmented containers, videos without qualified sound, and sound tracks whose
-edit list would shift transcript times: an empty edit, several edits, or a
-media start beyond ordinary AAC encoder priming. The flag is omitted from
-existing policies, preserving their bytes and checksums; supplied captions keep
-visual inspection. Provider-host FFmpeg demuxes the audio. Timed text becomes
-video-family transcript evidence; embedded frame images remain subject to the
-existing response bound.
+The opt-in Docling ASR v3 contract adds support for `video/mp4` files with a
+`.mp4` extension. Its sealed `video_audio_track` inspection policy streams the
+original file to verify that it has exactly one qualified AAC/ALAC sound track
+(refusing movies with more than one sound track) and local sound-sample ranges,
+while admitting non-visual metadata and timecode tracks. It keeps the 16 MiB
+movie-metadata bound and 1 GiB source ceiling while avoiding the visual 20 MiB
+and 10,000-frame limits. It rejects fragmented containers, videos without
+qualified sound, and sound tracks whose edit list would shift transcript times:
+an empty edit, several edits, or a media start beyond ordinary AAC encoder
+priming.
+
+Existing inspection policies omit the `video_audio_track` flag, preserving
+their bytes and checksums, and supplied captions keep visual inspection. On the
+provider host, FFmpeg demuxes the audio. Timed text becomes video-family
+transcript evidence, and embedded frame images remain subject to the existing
+response bound.
 
 The v4 contract adds a separate sealed `quicktime_audio_track` policy for
-`video/quicktime` whose provider filename ends in `.mov`, which is
-`document.mov` when the name is withheld. It requires the QuickTime
-major brand, a picture track, qualified AAC configuration, local sound
-ranges, and one-frame AAC packet timing. It applies the same sound-timeline
-refusal as v3. The provider receives the original bytes after v4 consent and
-returns timed video transcript evidence. Supplied captions and existing ASR
-profiles keep their prior inspection policies.
+`video/quicktime` files whose provider filename ends in `.mov` (`document.mov`
+when the name is withheld). It requires the QuickTime major brand, a picture
+track, qualified AAC configuration, local sound ranges, and one-frame AAC
+packet timing, and it applies the same sound-timeline refusal as v3. After v4
+consent, the provider receives the original bytes and returns timed video
+transcript evidence. Supplied captions and existing ASR profiles keep their
+prior inspection policies.
 
 When the source supplies segment timing, use `document/mediatranscript`. Its
 `media-transcript/v1` artifact retains ordered text, start and end

@@ -56,6 +56,7 @@
     acceptPartial = $state(false),
     indexText = $state(true);
   let busy = $state(false),
+    importing = $state(false),
     error = $state(""),
     stage = $state(""),
     processed = $state(0),
@@ -145,6 +146,8 @@
         sourceSealed = true;
       }
       stage = "Checking package";
+      // The upload's byte counts do not describe the check that follows it.
+      total = 0;
       preview = await preflightPackageZIP(
         session,
         containerID,
@@ -153,7 +156,6 @@
         encoding,
         controller.signal,
       );
-      stage = "Preview ready";
     } catch (cause) {
       fail(cause);
     } finally {
@@ -162,7 +164,7 @@
   }
   async function start(): Promise<void> {
     if (!preview || busy) return;
-    busy = true;
+    busy = importing = true;
     error = "";
     if (!operationID) operationID = randomUUID();
     const submitted = details();
@@ -186,7 +188,7 @@
     } catch (cause) {
       fail(cause);
     } finally {
-      busy = false;
+      busy = importing = false;
     }
   }
   async function refresh(id: string, signal: AbortSignal): Promise<void> {
@@ -275,14 +277,19 @@
       {#if error}<p role="alert" class="tool-error">{error}</p>{/if}
       {#if !job}
         <div class="tool-actions">
-          {#if busy}<span class="tool-muted" role="status">
+          {#if busy && !preview}
+            <span class="tool-muted" role="status">
               <Spinner size={14} />
               {stage}{#if total}
-                · {formatBytes(processed)} of {formatBytes(total)}{/if}
-            </span>{/if}
+                · {formatBytes(processed)} of {formatBytes(total)}
+              {/if}
+            </span>
+          {/if}
           <Button
             tone="info"
             surface="solid"
+            busy={busy && !importing && preview !== null}
+            busyLabel="Checking package"
             disabled={busy || !file || Boolean(disabledReason)}
             onclick={() => void previewPackage()}
           >
@@ -317,11 +324,11 @@
         </dl>
         {#if currentPreview.diagnostics.length}
           <ul class="tool-list">
-            {#each currentPreview.diagnostics as diagnostic}<li
-                class:tool-error={diagnostic.severity === "blocking"}
-              >
+            {#each currentPreview.diagnostics as diagnostic}
+              <li class:tool-error={diagnostic.severity === "blocking"}>
                 <span><strong>{diagnostic.code}</strong> {diagnostic.detail}</span>
-              </li>{/each}
+              </li>
+            {/each}
           </ul>
         {/if}
         {#if !job}
@@ -360,23 +367,24 @@
               />
             </div>
           </div>
-          {#if name.length > 128 || party.length > 64}<p class="tool-error">
+          {#if name.length > 128 || party.length > 64}
+            <p class="tool-error">
               Use at most 128 characters for the name and 64 for the sending party.
-            </p>{/if}
+            </p>
+          {/if}
           <div class="tool-actions">
-            {#if busy}<span class="tool-muted" role="status">
-                <Spinner size={14} />
-                {stage}
-              </span>{/if}
             <Button
               tone="info"
               surface="solid"
-              disabled={busy ||
+              busy={importing}
+              disabled={
+                busy ||
                 currentPreview.blocking ||
                 !name ||
                 !nameAllowed ||
                 name.length > 128 ||
-                party.length > 64}
+                party.length > 64
+              }
               onclick={() => void start()}
             >
               Import package
@@ -385,17 +393,20 @@
         {/if}
       </section>
     {/if}
-    {#if job}{@const currentJob = job}
+    {#if job}
+      {@const currentJob = job}
       <section class="tool-section" aria-label="Import report">
         <div class="tool-heading">
           <h3>{currentJob.state === "complete" ? "Import complete" : "Package import"}</h3>
           <Chip
             size="xs"
-            tone={currentJob.state === "complete"
-              ? "success"
-              : currentJob.state === "failed"
-                ? "danger"
-                : "info"}
+            tone={
+              currentJob.state === "complete"
+                ? "success"
+                : currentJob.state === "failed"
+                  ? "danger"
+                  : "info"
+            }
           >
             {currentJob.state}
           </Chip>
@@ -414,6 +425,7 @@
             <dd>{currentJob.total}</dd>
           </div>
         </dl>
+        <p class="tool-error hint" role="status">{currentJob.failure_hint}</p>
         <p class="tool-muted">Operation <code>{currentJob.operation_id}</code></p>
       </section>
     {/if}
@@ -421,6 +433,10 @@
 </DrawerShell>
 
 <style>
+  /* Stays mounted so screen readers hear the hint arrive; takes no row while empty. */
+  .hint:empty {
+    position: absolute;
+  }
   .checks {
     display: flex;
     flex-wrap: wrap;

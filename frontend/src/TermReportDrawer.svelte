@@ -660,11 +660,17 @@
 </script>
 
 {#snippet reportBody()}
-  {#snippet errorText()}{#each error.split(/(\d{4}-\d{2}-\d{2})/) as part, index}{#if index % 2}<span
-          class="tool-row-date"
-        >
+  {#snippet errorText()}
+    {#each error.split(/(\d{4}-\d{2}-\d{2})/) as part, index}
+      {#if index % 2}
+        <span class="tool-row-date">
           {part}
-        </span>{:else}{part}{/if}{/each}{/snippet}
+        </span>
+      {:else}
+        {part}
+      {/if}
+    {/each}
+  {/snippet}
   {#snippet reportForm()}
     <section class="tool-section" aria-label="Report terms">
       <div class="terms" role="table" aria-label="Terms">
@@ -706,14 +712,16 @@
               />
             </span>
             <span role="cell">
-              {#if draft.terms.length > 1}<IconButton
+              {#if draft.terms.length > 1}
+                <IconButton
                   size="sm"
                   ariaLabel={`Remove term ${term.number}`}
                   title="Remove term"
                   onclick={() => (draft.terms = draft.terms.filter((_, at) => at !== index))}
                 >
                   <XIcon size="14" aria-hidden="true" />
-                </IconButton>{/if}
+                </IconButton>
+              {/if}
             </span>
           </div>
         {/each}
@@ -726,11 +734,11 @@
     </section>
 
     <Disclosure variant="plain" class="tool-disclosure" bind:open={optionsOpen}>
-      {#snippet summary()}<span class="tool-label">Options</span><span
-          class="tool-disclosure-value"
-        >
+      {#snippet summary()}
+        <span class="tool-label">Options</span><span class="tool-disclosure-value">
           {optionSummary}
-        </span>{/snippet}
+        </span>
+      {/snippet}
       <div class="tool-grid">
         <div class="tool-field tool-span-all">
           <span class="tool-label">Sources</span>
@@ -758,15 +766,14 @@
                     label={`${displayName(collection)} · ${collection.file_count} files`}
                   />
                 {/each}
-                {#if !collectionItems.length && collectionLoading}<span>
-                    <Spinner size={14} /> Loading…
-                  </span>{/if}
-                {#if !collectionItems.length && !collectionLoading}<span class="tool-muted">
-                    No imports yet.
-                  </span>{/if}
-                {#if collectionItems.length < collectionTotal}<div
-                    class="tool-actions tool-actions--start"
-                  >
+                {#if !collectionItems.length && collectionLoading}
+                  <span><Spinner size={14} /> Loading…</span>
+                {/if}
+                {#if !collectionItems.length && !collectionLoading}
+                  <span class="tool-muted">No imports yet.</span>
+                {/if}
+                {#if collectionItems.length < collectionTotal}
+                  <div class="tool-actions tool-actions--start">
                     <Button
                       size="sm"
                       disabled={collectionLoading}
@@ -774,7 +781,8 @@
                     >
                       {collectionLoading ? "Loading…" : "Show more"}
                     </Button>
-                  </div>{/if}
+                  </div>
+                {/if}
               </div>
             {/if}
           {/if}
@@ -849,7 +857,10 @@
               class="tool-list selection-list"
               {@attach overlayScrollbars({ axis: "both", host: selectionListFrame })}
             >
-              {#each selectionResult.filter((item) => item.status !== "current") as item (item.selected.node_id)}
+              {#each
+                selectionResult.filter((item) => item.status !== "current") as item (item.selected
+                  .node_id)
+              }
                 <li>
                   <div class="tool-row-main">
                     <strong title={item.path || item.name}>
@@ -865,11 +876,15 @@
                     </span>
                   </div>
                   <div class="tool-row-actions">
-                    {#if item.status === "changed"}<Checkbox
+                    {#if item.status === "changed"}
+                      <Checkbox
                         label="Include current version"
                         checked={!!selectionAccepted[item.selected.node_id]}
                         onchange={(checked) => (selectionAccepted[item.selected.node_id] = checked)}
-                      />{:else}<span class="tool-muted">Will be left out</span>{/if}
+                      />
+                    {:else}
+                      <span class="tool-muted">Will be left out</span>
+                    {/if}
                   </div>
                 </li>
               {/each}
@@ -896,37 +911,48 @@
           </div>
         {/if}
       </section>
-    {:else if error}<p class="tool-error" role="alert">{@render errorText()}</p>{/if}
-    {#if notice?.title}<Notice tone="success" title={notice.title} message={notice.message} />
-    {:else if notice}<p role="status">{notice.message}</p>{/if}
+    {:else if error}
+      <p class="tool-error" role="alert">{@render errorText()}</p>
+    {/if}
+    {#if notice?.title}
+      <Notice tone="success" title={notice.title} message={notice.message} />
+    {:else if notice}
+      <p role="status">{notice.message}</p>
+    {/if}
 
     {#if editing}{@render reportForm()}{/if}
 
     {#if active}
       <Card level="default" padding="sm" title={draftChanged ? "Previous report" : "Report"}>
-        {#snippet actions()}<span class="tool-muted">
-            {active?.state === "complete" ? "Counts ready" : "Dates need review"} · {formatDate(
-              active?.observed_at ?? "",
-            )}
-          </span>{/snippet}
+        {#snippet actions()}
+          <span class="tool-muted">
+            {active?.state === "complete" ? "Counts ready" : "Dates need review"} ·
+            {formatDate(active?.observed_at ?? "")}
+          </span>
+        {/snippet}
         <div class="result">
           {#if draftChanged}<p role="status">These counts use your previous search.</p>{/if}
-          {#if active.state === "needs_review"}<p>
+          {#if active.state === "needs_review"}
+            <p>
               Review {active.unresolved_dates} document date{active.unresolved_dates === 1
                 ? ""
                 : "s"}
               before counts are shown.
             </p>
-          {:else}<p class="tool-muted">
-              {active.coverage.scoped} in date ranges · {active.coverage.searchable} searchable · {active
-                .coverage.missing_text} missing text · {active.coverage.incomplete_families} with incomplete
-              relationships · {active.coverage.fallback_dates} dated from vault records · expires {formatDate(
-                active.expires_at,
-              )}
-            </p>{/if}
-          {#if active.coverage.warnings?.length}<ul>
+          {:else}
+            <p class="tool-muted">
+              {active.coverage.scoped} in date ranges · {active.coverage.searchable} searchable ·
+              {active.coverage.missing_text} missing text ·
+              {active.coverage.incomplete_families} with incomplete relationships ·
+              {active.coverage.fallback_dates} dated from vault records · expires
+              {formatDate(active.expires_at)}
+            </p>
+          {/if}
+          {#if active.coverage.warnings?.length}
+            <ul>
               {#each active.coverage.warnings as warning}<li>{warning}</li>{/each}
-            </ul>{/if}
+            </ul>
+          {/if}
           {#if active.state === "complete" && active.counts}
             <div class="count-table-frame" bind:this={countTableFrame}>
               <div
@@ -946,7 +972,8 @@
                     Documents in unique families
                   </span><span role="columnheader">Unique hits plus family</span>
                 </div>
-                {#each active.counts as count, index}<div class="count-row" role="row">
+                {#each active.counts as count, index}
+                  <div class="count-row" role="row">
                     <span role="cell">{active.terms[index]?.number}</span><span role="cell">
                       {active.terms[index]?.expression}
                     </span><span role="cell">
@@ -956,7 +983,8 @@
                     </span><span role="cell">{count.unique_hits}</span><span role="cell">
                       {count.unique_families}
                     </span><span role="cell">{count.unique_hits_plus_family}</span>
-                  </div>{/each}
+                  </div>
+                {/each}
               </div>
             </div>
           {/if}
@@ -1025,12 +1053,14 @@
                         <SelectDropdown
                           title="Action"
                           value={choice.action}
-                          options={candidate && canInterpret(candidate)
-                            ? [{ value: "interpret", label: "Interpret source date" }]
-                            : [
-                                { value: "select", label: "Select source date" },
-                                { value: "reclassify", label: "Reclassify role" },
-                              ]}
+                          options={
+                            candidate && canInterpret(candidate)
+                              ? [{ value: "interpret", label: "Interpret source date" }]
+                              : [
+                                  { value: "select", label: "Select source date" },
+                                  { value: "reclassify", label: "Reclassify role" },
+                                ]
+                          }
                           onchange={(value) => updateChoice(member, "action", value)}
                         />
                       </div>
@@ -1081,9 +1111,9 @@
                 </div>
               {/each}
               <div class="tool-actions">
-                {#if reviewCursor}<Button disabled={busy} onclick={() => void loadDates()}>
-                    Load more dates
-                  </Button>{/if}
+                {#if reviewCursor}
+                  <Button disabled={busy} onclick={() => void loadDates()}>Load more dates</Button>
+                {/if}
                 <Button
                   tone="info"
                   surface="solid"
@@ -1101,9 +1131,9 @@
 
     <section class="tool-section" aria-labelledby="report-history-heading">
       <h3 id="report-history-heading">Recent reports</h3>
-      {#if !history.length && historyLoading}<p class="tool-muted">
-          <Spinner size={14} /> Loading…
-        </p>{/if}
+      {#if !history.length && historyLoading}
+        <p class="tool-muted"><Spinner size={14} /> Loading…</p>
+      {/if}
       {#if !history.length && !historyLoading}<p class="tool-muted">No reports yet.</p>{/if}
       {#if history.length}
         <ul class="tool-list">
@@ -1112,13 +1142,14 @@
               <div class="tool-row-main">
                 <strong>{item.request.terms.map((term) => term.expression).join(" · ")}</strong>
                 <span class="tool-row-wrap">
-                  {#each uniqueRanges(item.request.terms) as dates}<span class="tool-row-date">
+                  {#each uniqueRanges(item.request.terms) as dates}
+                    <span class="tool-row-date">
                       {dates.start}
                     </span>
                     to
-                    <span class="tool-row-date">{dates.end}</span>&nbsp;·&nbsp;{/each}{formatDate(
-                    item.summary.observed_at,
-                  )}&nbsp;·&nbsp;{item.summary.state === "complete"
+                    <span class="tool-row-date">{dates.end}</span>&nbsp;·&nbsp;
+                  {/each}{formatDate(item.summary.observed_at)}&nbsp;·&nbsp;{item.summary.state ===
+                  "complete"
                     ? "Counts ready"
                     : "Dates need review"}&nbsp;·&nbsp;{item.request.selected_documents
                     ? `Selected documents (${item.request.selected_documents.documents?.length ?? 0})`
@@ -1134,11 +1165,13 @@
           {/each}
         </ul>
       {/if}
-      {#if history.length < historyTotal}<div class="tool-actions tool-actions--start">
+      {#if history.length < historyTotal}
+        <div class="tool-actions tool-actions--start">
           <Button size="sm" disabled={historyLoading} onclick={() => void loadHistory()}>
             {historyLoading ? "Loading…" : "Show more"}
           </Button>
-        </div>{/if}
+        </div>
+      {/if}
     </section>
   </div>
 {/snippet}
@@ -1150,9 +1183,9 @@
   onclose={() => void close()}
 >
   {#snippet actions()}
-    {#if page && !editing}<Button size="sm" disabled={busy} onclick={openDraft}>
-        Run report
-      </Button>{/if}
+    {#if page && !editing}
+      <Button size="sm" disabled={busy} onclick={openDraft}>Run report</Button>
+    {/if}
   {/snippet}
   {@render reportBody()}
 </DrawerShell>

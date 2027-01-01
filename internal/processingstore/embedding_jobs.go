@@ -809,7 +809,7 @@ func (s *Processing) BeginEmbeddingProviderEgress(ctx context.Context, claim Emb
 	if err := s.ProviderEgressMu.RLock(ctx); err != nil {
 		return ProviderOperationAuthorization{}, nil, err
 	}
-	fence := &ProviderEgressFence{release: s.ProviderEgressMu.RUnlock}
+	defer s.ProviderEgressMu.RUnlock()
 	var auth ProviderOperationAuthorization
 	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		if err := ValidateEmbeddingWorkTx(ctx, tx, s.Vault, claim, work, at, s.PostgresSchema != ""); err != nil {
@@ -827,10 +827,9 @@ func (s *Processing) BeginEmbeddingProviderEgress(ctx context.Context, claim Emb
 		return err
 	})
 	if err != nil {
-		fence.Close()
 		return ProviderOperationAuthorization{}, nil, err
 	}
-	return auth, fence, nil
+	return auth, s.registerProviderCall(ctx, auth), nil
 }
 
 // ReleaseEmbeddingWork makes a stopped attempt immediately claimable again.

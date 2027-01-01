@@ -9,11 +9,12 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/kit/tui/termtext"
 )
 
 var statJSON bool
+
+var statVault vaultFlags
 
 var statCmd = &cobra.Command{
 	Example: `  docbank document stat /cases/acme/invoice.pdf
@@ -30,7 +31,7 @@ commands ask for (JSON field current_version_id).`,
 		if err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
+		c, err := statVault.connect(cmd.Context())
 		if err != nil {
 			return err
 		}
@@ -146,5 +147,6 @@ func nodeState(node api.Node) string {
 
 func init() {
 	statCmd.Flags().BoolVar(&statJSON, "json", false, "print JSON to stdout")
+	statVault.register(statCmd)
 	registerGroupedCommand(documentCmd, statCmd, "stat")
 }

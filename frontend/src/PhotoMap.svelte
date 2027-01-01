@@ -326,11 +326,15 @@
 </script>
 
 <div class="photo-map-frame">
-  {#if tileError}<div class="photo-error" role="alert">
-      Map tiles from {tiles.host} couldn't load. {tiles.provider !== "custom"
-        ? "Check Maps in Settings."
-        : "Check tile_url in config.toml, then restart Docbank."}
-    </div>{/if}
+  {#if tileError}
+    <div class="photo-error" role="alert">
+      {`Map tiles from ${tiles.host} couldn't load. ${
+        tiles.provider !== "custom"
+          ? "Check Maps in Settings."
+          : "Check tile_url in config.toml, then restart Docbank."
+      }`}
+    </div>
+  {/if}
   <div bind:this={container} class="photo-map" aria-label="Photo map"></div>
 </div>
 

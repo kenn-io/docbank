@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/querystore"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -278,13 +279,17 @@ func sourceMetadataViewForVersion(
 				return SourceMetadataView{}, err
 			}
 		}
-		err = q.QueryRowContext(ctx, `SELECT p.original_path,COALESCE(p.original_mtime,''),i.started_at
+		var sourceKind string
+		err = q.QueryRowContext(ctx, `SELECT p.original_path,COALESCE(p.original_mtime,''),i.started_at,i.source_kind
 			FROM provenance p JOIN ingests i ON i.id=p.ingest_id WHERE p.node_id=$1
 			AND NOT EXISTS(SELECT 1 FROM provenance successor WHERE successor.supersedes=p.identity)
 			ORDER BY `+corestore.LatestProvenanceOrderSQL+` LIMIT 1`, node.ID).Scan(
-			&facts.SourcePath, &facts.FilesystemMTime, &facts.IngestedAt)
+			&facts.SourcePath, &facts.FilesystemMTime, &facts.IngestedAt, &sourceKind)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return SourceMetadataView{}, fmt.Errorf("reading source-metadata provenance: %w", err)
+		}
+		if sourceKind == "url" {
+			facts.SourcePath = vaultrecord.SourceURLPath(facts.SourcePath)
 		}
 	}
 	return SourceMetadataView{

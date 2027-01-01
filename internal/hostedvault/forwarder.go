@@ -212,6 +212,11 @@ func splitPath(requestPath string) (name string, vault uuid.UUID, rest string, o
 	if !found {
 		return "", uuid.Nil(), "", false
 	}
+	for segment := range strings.SplitSeq(below, "/") {
+		if segment == "." || segment == ".." {
+			return "", uuid.Nil(), "", false
+		}
+	}
 	name, below, found = strings.Cut(below, "/")
 	if !found || name == "" {
 		return "", uuid.Nil(), "", false
@@ -241,8 +246,9 @@ func refuse(status int, code, format string, args ...any) *RefusalError {
 
 // ServeHTTP forwards one admitted request to the vault its path names.
 func (f *Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	escaped := strings.ToLower(r.URL.EscapedPath())
 	name, vault, rest, ok := splitPath(r.URL.Path)
-	if !ok {
+	if !ok || strings.Contains(escaped, "%2e") || strings.Contains(escaped, "%2f") {
 		writeRefusal(w, refuse(http.StatusNotFound, "not_found", "There is no hosted vault route at this address"))
 		return
 	}

@@ -72,9 +72,10 @@ only at daemon startup.
 
 ## Schedule backups
 
-In the web app, choose a **Schedule** in **Settings → Backups**. Turning on a
-schedule with no retention count set keeps 14 scheduled backups. Or initialize
-the repository, then add a schedule in `config.toml`:
+**Settings → Backups** shows the current schedule and retention count.
+To change them, use the CLI on the computer running Docbank or edit
+`config.toml` there. Initialize the backup repository before enabling a
+schedule. For example, to keep the last 14 daily backups, use these settings:
 
 ```toml
 [backup]
@@ -452,7 +453,8 @@ host, not on the caller's host. Mapping-file read and parse errors never
 include the file contents.
 
 Because the daemon opens and writes those server-local paths, the restore API
-and explicit `repo` paths accept only loopback clients. A network client of a
+and explicit `repo` paths accept only direct loopback requests, without
+forwarding headers. A network client of a
 daemon bound to a non-loopback address can create, list, and verify snapshots
 in the configured `[backup] repo`; run restores on the daemon host, for
 example with `docker exec`.

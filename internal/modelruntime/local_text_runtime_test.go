@@ -3,14 +3,33 @@ package modelruntime_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/modelruntimetest"
+	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/kit/embedlocal/embedassets"
 )
+
+func TestBuiltInModelError(t *testing.T) {
+	_, err := embedassets.PinnedBundle("darwin", "amd64")
+	require.Error(t, err)
+	wrapped := fmt.Errorf("install: %w", err)
+	require.ErrorIs(t, modelruntime.BuiltInModelError(wrapped), processing.ErrBuiltInModelUnsupported)
+	require.Same(t, context.Canceled, modelruntime.BuiltInModelError(context.Canceled))
+
+	file := filepath.Join(t.TempDir(), err.Error())
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	_, pathErr := os.Stat(filepath.Join(file, "models"))
+	require.Error(t, pathErr)
+	require.Same(t, pathErr, modelruntime.BuiltInModelError(pathErr))
+}
 
 func TestLocalEmbeddingOriginWithRuntime(t *testing.T) {
 	modelruntimetest.IsolateUserHome(t)

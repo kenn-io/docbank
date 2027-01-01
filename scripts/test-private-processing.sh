@@ -41,6 +41,8 @@ temp_root=""
 binary=""
 worker_pid=""
 worker_pid_file=""
+worker_pid_fd=""
+grace_fd=""
 worker_launching=0
 
 cleanup() {
@@ -48,26 +50,18 @@ cleanup() {
   local cleanup_failed=0
   trap - EXIT INT TERM HUP
   if [[ -z $worker_pid && $worker_launching == 1 && -n $worker_pid_file ]]; then
-    for _ in $(seq 1 50); do
-      if [[ -s $worker_pid_file ]]; then
-        worker_pid=$(<"$worker_pid_file")
-        break
-      fi
-      sleep 0.1
-    done
+    # The worker writes its PID to this FIFO once it leads its own session.
+    read -r -t 5 worker_pid <&"$worker_pid_fd" || true
   fi
   if [[ -n $worker_pid ]]; then
     kill -TERM -- "-${worker_pid}" 2>/dev/null || true
-    for _ in $(seq 1 50); do
-      if ! kill -0 -- "-${worker_pid}" 2>/dev/null; then
-        break
-      fi
-      sleep 0.1
-    done
-    if kill -0 -- "-${worker_pid}" 2>/dev/null; then
-      kill -KILL -- "-${worker_pid}" 2>/dev/null || true
-    fi
+    # Nothing writes to the grace FIFO, so the read ends only at its limit.
+    { read -r -t 5 <&"$grace_fd" || kill -KILL -- "-${worker_pid}"; } 2>/dev/null &
+    local watchdog=$!
     wait "$worker_pid" 2>/dev/null || true
+    kill "$watchdog" 2>/dev/null || true
+    wait "$watchdog" 2>/dev/null || true
+    kill -KILL -- "-${worker_pid}" 2>/dev/null || true
   fi
   if [[ -n $temp_root && -e $temp_root ]] && ! find "$temp_root" -depth -delete; then
     cleanup_failed=1
@@ -83,6 +77,8 @@ trap cleanup EXIT INT TERM HUP
 temp_root=$(mktemp -d "${TMPDIR:-/tmp}/docbank-private-processing.XXXXXXXX")
 binary=${temp_root}/private-processing
 worker_pid_file=${temp_root}/worker.pid
+mkfifo "$worker_pid_file" "${temp_root}/grace"
+exec {worker_pid_fd}<>"$worker_pid_file" {grace_fd}<>"${temp_root}/grace"
 mkdir -p "${temp_root}/go-tmp"
 
 cat >"${temp_root}/main.go" <<'HARNESS'

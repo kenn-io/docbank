@@ -118,6 +118,10 @@ func TestEmailDocumentsAttachmentMediaTypes(t *testing.T) {
 		"--mixed\nContent-Type: text/csv\nContent-Disposition: attachment; filename=table.csv\n\n" + pdf +
 		"--mixed\nContent-Type: application/vnd.ms-excel\nContent-Disposition: attachment; filename=report.CSV\n\nitem,count\nsynthetic,2\n" +
 		"--mixed\nContent-Type: application/vnd.ms-excel\nContent-Disposition: attachment; filename=book.xls\n\nSynthetic workbook\n" +
+		"--mixed\nContent-Type: application/csv\nContent-Disposition: attachment; filename=orders.csv\n\nitem,count\npear,3\n" +
+		"--mixed\nContent-Type: application/x-msexcel\nContent-Disposition: attachment; filename=orders.tsv\n\nitem\tcount\nplum\t4\n" +
+		// A real workbook under a .csv name keeps its type.
+		"--mixed\nContent-Type: application/excel\nContent-Disposition: attachment; filename=renamed.csv\nContent-Transfer-Encoding: base64\n\n0M8R4KGxGuEAAAAAAAAAAA==\n" +
 		"--mixed--\n"
 	s := storetest.New(t)
 	f := storetest.NewEmailSourceFixture(t, s, "generic.eml", strings.ReplaceAll(raw, "\n", "\r\n"))
@@ -136,6 +140,9 @@ func TestEmailDocumentsAttachmentMediaTypes(t *testing.T) {
 		"table.csv":   "text/csv",
 		"report.CSV":  "text/csv",
 		"book.xls":    "application/vnd.ms-excel",
+		"orders.csv":  "text/csv",
+		"orders.tsv":  "text/tab-separated-values",
+		"renamed.csv": "application/excel",
 	}, media)
 }
 

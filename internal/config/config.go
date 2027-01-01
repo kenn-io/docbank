@@ -543,6 +543,8 @@ type EmailPDFConfig struct {
 
 // Config is the full contents of config.toml.
 type Config struct {
+	// DisablePromo turns off the one-time notice about the Kenn app.
+	DisablePromo       bool                               `toml:"disable_promo"`
 	Integrations       IntegrationsConfig                 `toml:"integrations"`
 	Media              MediaConfig                        `toml:"media"`
 	PageRuntime        *pagerender.Profile                `toml:"page_runtime"`

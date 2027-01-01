@@ -57,7 +57,7 @@ const (
 // vault then re-extracts every original, so the bump must be deliberate. The
 // shared email decoder recipe contributes its own identity to the fingerprint.
 const sourceMetadataExtractorDescriptor = "docbank-source-metadata:pdfcpu-info+xmp+pages," +
-	"ooxml-core+custom,emailmime,ical,visual-container+jpeg-tiff-raf-cr3-exif+mp4-created,media-id3+authored-xmp:v28"
+	"ooxml-core+custom,emailmime,ical,visual-container+jpeg-tiff-raf-cr3-exif+mp4-created,media-id3+authored-xmp:v29"
 
 var (
 	// SourceMetadataImplementationID identifies the parsers qualified by fixtures,
@@ -1533,6 +1533,7 @@ func (c *metadataCollector) extractEmail(ctx context.Context, spoolParent string
 		}
 	}
 	var count int64
+	unwrapped := document.UnwrappedSignedParts(inventory.Parts)
 	verified := inventory.State == document.EmailInventoryComplete
 	for _, part := range inventory.Parts {
 		verified = verified && len(part.Media.Diagnostics) == 0
@@ -1541,7 +1542,7 @@ func (c *metadataCollector) extractEmail(ctx context.Context, spoolParent string
 				verified = false
 			}
 		}
-		if part.Disposition != nil && *part.Disposition == "attachment" {
+		if part.Disposition != nil && *part.Disposition == "attachment" && !unwrapped[part.Path] {
 			count++
 		}
 	}
@@ -1638,6 +1639,9 @@ func (c *metadataCollector) extractCalendar(data []byte) {
 	// stack cannot prove which event owns a field, so retain flat facts instead.
 	validComponents := true
 	var components []string
+	var events []*calendarEvent
+	var organizers, attendees calendarPeople
+	omittedRepeats := false
 	for _, line := range lines {
 		// Preserve the calendar's descriptive fields before event dates can
 		// exhaust the shared source-metadata field budget.
@@ -1650,7 +1654,18 @@ func (c *metadataCollector) extractCalendar(data []byte) {
 			case "DESCRIPTION":
 				c.string("description", "calendar", name, calendarText.Replace(value), false)
 			case "ORGANIZER":
-				c.strings("creators", "calendar", name, []string{value})
+				organizers.add(name, value)
+			case "ATTENDEE":
+				attendees.add(name, value)
+			}
+			if len(components) > 0 {
+				switch component := components[len(components)-1]; {
+				case component == "VEVENT" && len(events) > 0:
+					events[len(events)-1].read(strings.ToUpper(base), name, value)
+				case (component == "VTODO" || component == "VJOURNAL") &&
+					(strings.EqualFold(base, "RRULE") || strings.EqualFold(base, "RDATE")):
+					omittedRepeats = true
+				}
 			}
 		}
 		name, value, found := strings.Cut(strings.TrimSpace(line), ":")
@@ -1663,6 +1678,9 @@ func (c *metadataCollector) extractCalendar(data []byte) {
 			if value == "VEVENT" && slices.Contains(components, "VEVENT") {
 				validComponents = false
 			}
+			if value == "VEVENT" {
+				events = append(events, &calendarEvent{})
+			}
 			components = append(components, value)
 		case "END":
 			if len(components) == 0 || components[len(components)-1] != value {
@@ -1673,6 +1691,9 @@ func (c *metadataCollector) extractCalendar(data []byte) {
 		}
 	}
 	validComponents = validComponents && len(components) == 0
+	c.people("creators", "ORGANIZER", organizers)
+	c.people("calendar.attendees", "ATTENDEE", attendees)
+	omittedRepeats = planCalendarRepeats(events, validComponents) || omittedRepeats
 	type calendarComponent struct {
 		name    string
 		ordinal int
@@ -1728,7 +1749,7 @@ func (c *metadataCollector) extractCalendar(data []byte) {
 					if !validComponents {
 						break
 					}
-					if frame.ordinal > 999999 {
+					if frame.ordinal > 999999 || events[frame.ordinal-1].startExcluded {
 						continue
 					}
 					key = fmt.Sprintf("calendar.event.e%06d.", frame.ordinal)
@@ -1754,9 +1775,15 @@ func (c *metadataCollector) extractCalendar(data []byte) {
 			}
 		}
 	}
-	if datesOmitted {
+	// Repeats take what room is left after every written date.
+	omittedDetail := "additional calendar dates exceeded the metadata field limit"
+	repeatsOverflowed := c.calendarRepeats(events)
+	if !datesOmitted && (omittedRepeats || repeatsOverflowed) {
+		omittedDetail = "some repeats of repeating events are not stored"
+	}
+	if datesOmitted || omittedRepeats || repeatsOverflowed {
 		c.record.Warnings = c.record.Warnings[:min(len(c.record.Warnings), document.MaxSourceMetadataWarnings-1)]
-		c.warn("calendar_dates_omitted", "calendar", "VEVENT", "additional calendar dates exceeded the metadata field limit")
+		c.warn("calendar_dates_omitted", "calendar", "VEVENT", omittedDetail)
 	}
 }
 

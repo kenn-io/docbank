@@ -48,13 +48,13 @@ func BenchmarkAuditedMove(b *testing.B) {
 								return err
 							}
 							if trash == "roots" {
-								if err := s.TrashNodeTx(ctx, tx, file, "2026-01-01T00:00:00.000000000Z"); err != nil {
+								if err := s.TrashNodeTx(ctx, tx, file, "2026-01-01T00:00:00.000000000Z", false); err != nil {
 									return err
 								}
 							}
 						}
 						if trash == "folder" {
-							return s.TrashNodeTx(ctx, tx, kept, "2026-01-01T00:00:00.000000000Z")
+							return s.TrashNodeTx(ctx, tx, kept, "2026-01-01T00:00:00.000000000Z", false)
 						}
 					}
 					return nil

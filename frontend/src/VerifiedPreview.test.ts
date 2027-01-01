@@ -375,6 +375,7 @@ it("loads one exact rendition only while Text is active and keeps hostile markup
 });
 
 it.each([
+  ["rendition_text_too_large", "text"],
   ["unprocessed", "text"],
   ["unconfigured", "text"],
   ["unprocessed", "preview"],
@@ -384,6 +385,11 @@ it.each([
   const selected = source(bytes, "66666666-6666-4666-8666-666666666666");
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
+    if (path === "/api/v1/renditions/text" && state === "rendition_text_too_large")
+      return Response.json(
+        { code: state, detail: "Text exceeds the browser limit." },
+        { status: 413 },
+      );
     if (path === "/api/v1/renditions/text")
       return new Response(
         JSON.stringify({
@@ -434,6 +440,42 @@ it.each([
     await fireEvent.click(screen.getByRole("button", { name: "Find in document" }));
   }
   expect(screen.getByRole("textbox", { name: "Find in verified text" })).toBeTruthy();
+});
+
+it.each([
+  ["explicit reader", "text/plain", { profileName: "archive" }],
+  [
+    "pinned reading",
+    "text/plain",
+    {
+      observed: {
+        configuration: "configured",
+        buildID: "a".repeat(64),
+        attachmentID: "b".repeat(64),
+      },
+    },
+  ],
+  ["non-text original", "application/msword", {}],
+] as const)("keeps the rendition size error for a %s", async (_, mimeType, props) => {
+  const selected = source(new Uint8Array([65]), "66666666-6666-4666-8666-666666666666", mimeType);
+  const fetcher = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(
+      Response.json(
+        { code: "rendition_text_too_large", detail: "Text exceeds the browser limit." },
+        { status: 413 },
+      ),
+    );
+  render(VerifiedPreview, {
+    session: "session",
+    source: selected,
+    authorizationRevision: 8,
+    activeTab: "text",
+    onauthfailure: vi.fn(),
+    ...props,
+  });
+  expect(await screen.findByText("Text exceeds the browser limit.")).toBeTruthy();
+  expect(fetcher).toHaveBeenCalledOnce();
 });
 
 it.each([0, 64 * 1024 * 1024 + 1])(

@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-24
+last_edited: 2026-12-31
 title: Document processing
 description: Preview, consent to, and run document processing. The original version is never changed.
 ---
@@ -21,130 +21,142 @@ docbank processing profiles
 
 ## Set up local text search
 
+The built-in model doesn't run on Intel Macs.
+
 To turn on local text search from the CLI, run:
 
 ```bash
 docbank processing local --server local
 ```
 
-The command previews the profile, model, server, and provider disclosures, then
-enables indexing without a prompt. Running the command grants approval. Setup
-keeps an approved configured recipe or picks the first indexed compatible recipe
-in name order, then moves it to the shared server with its extractor, chunks,
-comparison metric, normalization setting, and existing vectors. Only new or
-changed content needs embedding.
+This command previews the profile, model, server, and provider disclosures,
+then enables indexing without a prompt because running it grants approval.
+Setup keeps an approved configured recipe or picks the first indexed compatible
+recipe in name order, then moves that recipe to the shared server along with
+its extractor, chunks, comparison metric, normalization setting, and existing
+vectors. Only new or changed content needs embedding.
 
 If another model, text format, or input limit requires a separate built-in
-index, the preview tells you before downloading or starting work, and your
-original index stays intact. Vaults without compatible indexed recipes use the
-built-in `local-text` profile with Granite 30M and the plaintext extractor. Its
-chunks contain up to 510 characters. Saved and inherited built-in Nomic setups
-move automatically on the next daemon start. Configured profiles and
-`--embedding-server` selections keep their model. Docbank rebuilds the index
-in the background; names and text remain searchable until the first pass
-finishes. During the rebuild, hybrid and automatic searches use
-names and text, and explicit semantic searches report that meaning search is
-unavailable. Documents that cannot be indexed by meaning remain searchable by
-name and text. The previous Nomic vectors remain stored but unused. A moved
-recipe replaces the built-in selection for new imports. Mixed recipes keep image and other bindings
-on their configured providers. Local setup moves one profile; other configured
-profiles still need their providers. Restarting the daemon restores the saved
-profile, including existing watches.
+index, the preview tells you before downloading anything or starting work, and
+your original index stays intact. Vaults without compatible indexed recipes use
+the built-in `local-text` profile with Granite 30M, the plaintext extractor,
+and chunks of up to 510 characters. Saved and inherited built-in Nomic setups
+move automatically on the next daemon start. The previous Nomic vectors stay
+stored but unused. Configured profiles and `--embedding-server` selections keep
+their model.
 
-Docbank retries a failed download or server start every minute while local
-indexing is on. While Docbank builds the first index, hybrid searches return
-keyword results and say search by meaning isn't ready.
+A moved recipe replaces the built-in selection for new imports. Local setup
+moves one profile, while other configured profiles still need their providers,
+and mixed recipes keep image and other bindings on their configured providers.
+Restarting the daemon restores the saved profile, including existing watches.
+
+Docbank rebuilds the index in the background, and names and text stay
+searchable until the first pass finishes. A file Docbank can't read doesn't
+hold up the rest. During the rebuild, hybrid and automatic searches use names
+and text, and explicit semantic searches report that meaning search is
+unavailable. While Docbank builds the first index,
+hybrid searches return keyword results and say search by meaning isn't ready.
+Documents that can't be indexed by meaning stay searchable by name and text.
+While local indexing is on, Docbank retries a failed download or server start
+every minute.
+
+If an earlier version of Docbank stopped while reading a plain-text file,
+upgrading may leave that file out of meaning search. For a file missing from
+results, [check its processing coverage](#inspect-evidence-before-reporting)
+with `--profile local-text`. If the file has no rendition, [rebuild it](#process-documents-with-another-profile)
+with the same profile.
 
 To use a Kit embedding server instead, pass its URL, model, and vector width
-without `--server`.
+without `--server`:
 
 ```bash
 docbank processing local --embedding-server https://embedding.example.com/api/v1/servers/example --embedding-model gemini-embedding-2 --embedding-dimensions 3072
 ```
 
-This moves every profile with active processing consent; others keep their
-providers. Text moves except Voyage contextual text. With a `gemini-embedding-2`
-model, Kit media moves, and Voyage media moves file by file: PNG, JPEG, and
-WebP images, PDFs up to six pages, and MP4 videos up to two minutes, each up to
-20 MiB. Files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay
-with Voyage. The default semantic search uses the Kit binding. Semantic search
-can't reach files that stay with Voyage. A text-only model leaves
-media unchanged. The preview lists each moved profile and the providers retained
-within consented profiles, with reasons.
-If nothing can move, the command saves nothing and exits with an error. On a
-new vault, turn on Search by meaning first, in **Settings** or with
-`docbank processing local --server local`.
+This moves every profile with active processing consent, while other profiles
+keep their providers:
 
-If the server requires an API key, save the key in a
-[secret file](../configuration.md#secret-files) and pass its path, absolute or
-starting with `~/`:
+- **Text.** Text moves except Voyage contextual text.
+- **Media with `gemini-embedding-2`.** Kit media moves, and Voyage media moves
+  file by file for PNG, JPEG, and WebP images, PDFs up to six pages, and MP4
+  videos up to two minutes, each up to 20 MiB. Files over 20 MiB, PDFs over six
+  pages, and MP4s over two minutes stay with Voyage. The default semantic
+  search uses the Kit binding, and semantic search can't reach files that stay
+  with Voyage.
+- **Text-only models.** A text-only model leaves media unchanged.
+
+The preview lists each moved profile and the providers retained within
+consented profiles, with reasons. If nothing can move, the command saves
+nothing and exits with an error. On a new vault, turn on **Search by meaning**
+in **Settings** first, or run `docbank processing local --server local`.
+
+If the server requires an API key, save it in a
+[secret file](../configuration.md#secret-files) and pass its path, either
+absolute or starting with `~/`:
 
 ```bash
 docbank processing local --embedding-server https://embedding.example.com/v1 --embedding-model gemini-embedding-2 --embedding-dimensions 3072 --embedding-api-key-file ~/.config/embedding/api.key
 ```
 
-Docbank saves the file's path, not the key, and reads the file for each request,
-so keep it in place. You can replace the key in the file without running setup
-again. If you add a key file to a server you already use, or move the file, run
-setup again; it reuses stored vectors. Pass the flag every time you run setup
-for a server that requires a key.
+Docbank saves the file's path rather than the key and reads the file for each
+request, so keep the file in place. You can replace the key inside the file
+without running setup again. If you add a key file to a server you already use
+or move the file, run setup again; setup reuses stored vectors. Pass the flag
+every time you run setup for a server that requires a key.
 
-When you switch from a Gemini model to a text-only model, Docbank keeps using the
-earlier server for photos and media, and rerunning setup with a key file updates
-that server's key file too if both use the same URL. If the URLs differ, set up
-the media model again with the new key file, then the text model with
-its own key file if it needs one.
+When you switch from a Gemini model to a text-only model, Docbank keeps using
+the earlier server for photos and media. If both use the same URL, rerunning
+setup with a key file updates that server's key file too. If the URLs differ,
+set up the media model again with the new key file, then set up the text model
+with its own key file if it needs one.
 
-For opt-in Nemotron 3.5 Embed 8B on a shared Kennembed server, select the Q4_K_M
-text model and its native vector width:
+For opt-in Nemotron 3.5 Embed 8B on a shared Kennembed server, select the
+Q4_K_M text model and its native vector width:
 
 ```bash
 docbank processing local --embedding-server http://127.0.0.1:8080/v1 --embedding-model maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M --embedding-dimensions 4096
 ```
 
-The server must already serve that model. Docbank applies `passage: ` to extracted
-text chunks and `query: ` to searches. Eligible rendition bindings keep their
-chunking settings and use a new vector space. Try a small vault first: a
-4,096-value float32 vector takes 16 KiB per chunk before index overhead. PDFs, Office files and
-scans need a processing profile that already extracts or OCRs their text; this
-setting does not add an extractor or send original files to Nemotron.
+The server must already serve that model. Docbank applies `passage: ` to
+extracted text chunks and `query: ` to searches, and eligible rendition
+bindings keep their chunking settings and use a new vector space. Try a small
+vault first: a 4,096-value float32 vector takes 16 KiB per chunk before index
+overhead. PDFs, Office files, and scans need a processing profile that already
+extracts or OCRs their text; this setting doesn't add an extractor or send
+original files to Nemotron.
 
 To see what setup would do before you run it, add `--dry-run --json` to either
-command. It lists each current or newly selected embedding lane, with its
-provider, model, endpoint without credentials, and dimensions. A managed local
-endpoint uses the running server address, or `managed://kit-embed/<mode>` when
-no server can be discovered. A lane is
-one binding of a profile, such as text chunks or original media. `existing` is
-`true` for a saved binding and `false` for a proposed binding. `moves` is `true`
-when setup changes the binding or moves part of its content to a new binding.
-A lane that keeps its binding has `moves: false` and
-a reason, such as missing consent or an input kind the server doesn't serve.
-Setup may still rebuild vectors for an unchanged binding. A partly moving Voyage
-media lane has `moves: true` and names the files Voyage keeps. The report also
-lists the new Kit binding. If setup would refuse, the report gives a top-level
-reason. With `--server local`, the chosen profile can move even after consent was revoked because setup grants it
-again. Invalid server settings return the same error as setup. The report leaves the saved processing choice unchanged and starts no daemon. Without a running daemon this CLI can use, it prints
-`{"available":false,"reason":"daemon_unavailable"}`; start or restart the daemon
-and run it again.
+command. The report leaves your saved processing choice unchanged and never
+starts a daemon. It lists each current or newly selected embedding lane (one
+binding of a profile, such as text chunks or original media), with its
+provider, model, endpoint without credentials, and dimensions:
+
+- A managed local endpoint uses the running server address, or
+  `managed://kit-embed/<mode>` when no server can be discovered.
+- `existing` is `true` for a saved binding and `false` for a proposed binding.
+- `moves` is `true` when setup changes the binding or moves part of its content
+  to a new binding. A partly moving Voyage media lane has `moves: true` and
+  names the files Voyage keeps, and the report also lists the new Kit binding.
+- A lane that keeps its binding has `moves: false` and a reason, such as
+  missing consent or an input kind the server doesn't serve. Setup can still
+  rebuild vectors for an unchanged binding.
+
+If setup would refuse, the report gives a top-level reason. With
+`--server local`, the chosen profile can move even after consent was revoked
+because setup grants consent again. Invalid server settings return the same
+error as setup. Without a running daemon this CLI can use, the command prints
+`{"available":false,"reason":"daemon_unavailable"}`; start or restart the
+daemon and run it again.
 
 Use HTTPS for public servers. HTTP supports loopback, private, and shared
 network addresses, and sends the API key unencrypted.
 
-Setup checks the server, grants consent, rebuilds each profile, saves the choice,
-and restarts the daemon. If the check fails, the previous consent and choice stay
-unchanged. If rebuilding fails, the previous choice stays active.
-Restarts restore saved profiles; profiles added later keep their providers.
-
-To switch to local text search, delete `local-text.json` beside the vault's
-`config.toml` and restart the daemon. Then run
-`docbank processing local --server local`. To return to configured providers,
-delete the same file and restart the daemon. Any documents added or changed
-while local indexing was selected need processing under the configured
-profile.
-
-Moving a recipe processes the previewed document count before setup succeeds, and
-restarting resumes background indexing for each saved profile. Revoking
-processing consent stops provider calls.
+Setup checks the server, grants consent, rebuilds each profile, saves the
+choice, and restarts the daemon. Moving a recipe processes the previewed
+document count before setup succeeds, and restarting resumes background
+indexing for each saved profile. Restarts restore saved profiles, while
+profiles added later keep their providers. Revoking processing consent stops
+provider calls.
 
 Both `--server auto` and `--server local` use the shared per-user `kennembed`
 server, which Docbank discovers through its per-user runtime record. When the
@@ -153,40 +165,52 @@ downloads them from Kit's shared installation. An already installed server
 downloads nothing, and the daemon's changing loopback port keeps the same
 consent grant.
 
-If you cancel before apply or the server fails to start, your saved choice stays
-unchanged. New imports keep the same ongoing approval. The CLI installs and
-starts the shared server before apply, whereas API apply installs a missing
-server after consent and plan verification and then starts it. Docbank grants
-consent before saving the selection. If a failure happens before file
-publication, the previous selection stays in place and Docbank reports that
-consent was saved. A later durability failure reports that the new selection was
-published. In a container, the daemon restarts without stopping the container;
-see [Run in a container](containers.md#restart-docbank). The CLI restarts and
-reconnects the daemon before reporting that indexing is enabled. If restart
-fails, the choice stays saved, and you can run `docbank daemon start` to
-activate it.
+If you cancel before apply or the server fails to start, your saved choice
+stays unchanged. If the server check fails, the previous consent and choice
+stay unchanged, and if rebuilding fails, the previous choice stays active.
+
+The CLI installs and starts the shared server before apply, whereas API apply
+installs a missing server after consent and plan verification and then starts
+it. Docbank grants consent before saving the selection, and new imports keep
+that same ongoing approval. If a failure happens before file publication, the
+previous selection stays in place and Docbank reports that consent was saved; a
+later durability failure reports that the new selection was published.
+
+The CLI restarts and reconnects the daemon before reporting that indexing is
+enabled. If restart fails, the choice stays saved, and you can run
+`docbank daemon start` to activate it. In a container, the daemon restarts
+without stopping the container; see
+[Run in a container](containers.md#restart-docbank).
+
+To switch to local text search, delete `local-text.json` beside the vault's
+`config.toml`, restart the daemon, and run
+`docbank processing local --server local`. To return to configured providers,
+delete the same file and restart the daemon; any documents added or changed
+while local indexing was selected need processing under the configured profile.
 
 To set up local text search in the web app:
 
 1. Open **Settings → Search by meaning** (from **Settings** in the sidebar) and
    review the download size.
-2. Choose **Turn on** to approve setup. Setup downloads any missing files, starts
-   the server, saves the indexing choice for this vault and new imports, and
-   restarts Docbank. Indexing starts after the restart.
+2. Choose **Turn on** to approve setup. Setup downloads any missing files,
+   starts the server, saves the indexing choice for this vault and new imports,
+   and restarts Docbank. Indexing starts after the restart.
 3. On the computer running Docbank, continue in the new window. From another
    computer, reload the page and sign in again.
 
 A successful built-in setup in the web app or CLI records the choice for other
 tools on this computer that share the built-in server. If another tool recorded
-that choice while Docbank is running, **Search by meaning** shows **Turn on**.
-Choose it to start now. Otherwise, Docbank installs any missing shared files and
-starts indexing at its next launch without saving a vault setup. If another tool
-recorded an embedding server and listed Docbank among the apps that use it,
-Docbank indexes through that server at its next launch instead, and **Search by
-meaning** shows the server's address. If setup fails, choose **Turn on** to try
-again. Existing configured providers keep their settings and win over both
-shared choices.
-`docbank daemon status --json` reports whether search by meaning is on, off, awaiting a restart, starting, failed, or unreadable.
+that choice while Docbank is running, **Search by meaning** shows **Turn on**;
+choose it to start now. Otherwise, Docbank installs any missing shared files
+and starts indexing at its next launch without saving a vault setup. If another
+tool recorded an embedding server and listed Docbank among the apps that use
+it, Docbank indexes through that server at its next launch instead, and
+**Search by meaning** shows the server's address. If setup fails, choose
+**Turn on** to try again. Existing configured providers keep their settings and
+win over both shared choices.
+
+Run `docbank daemon status --json` to check whether search by meaning is on,
+off, awaiting a restart, starting, failed, or unreadable.
 
 ### Turn off search by meaning
 
@@ -367,36 +391,41 @@ output PDF. Keep the complete envelope with its evidence and frames; the map
 alone is not an execution authorization. This command applies no masks and
 creates no retained job or output PDF.
 
-PDFs printed from a browser no longer report a
-gap at every space whose box catches ink from the letter beside it, so you can
-mask a single word. Ligatures such as "ffi" that a browser draws as one glyph
-are accepted when the font's own text for the glyph spells the same letters.
-Font-mapped ligatures (`ff`, `fi`, `fl`, `ffi`, `ffl`, `st`) in LaTeX and
-LibreOffice PDFs are also accepted without `/ActualText`, and page boxes with
-extra decimal precision (such as LibreOffice A4 exports) pass admission.
-Table borders, underlines, horizontal rules (including browser `<hr>` inset
-bevels and mitered multi-color CSS borders), and thin stroked rectangular or
-rounded rectangular frames (at least 24 pt on their longer side, up to 1 pt
-stroke) no longer need
-a whole-page mask, so you can mask single words in LibreOffice and LaTeX
-documents with tables, in browser PDFs with tables, rounded cards, pills, or
-bordered callouts, and in
-email PDFs that Docbank renders (including warning banners, horizontal
-rules, and bulleted lists/attachment inventories). Opaque-white
-paths that change zero rendered pixels (such as browser table cells, rounded
-cards, pills, or white borders printed without background graphics, and white
-page fills) also no longer
-need a whole-page mask; standalone bevels, circles, ovals, small stroked
-squares (such as
-checkboxes), thicker borders, and visible shaded cells still do.
+In PDFs printed from a browser, a space whose box catches ink from the letter
+beside it doesn't trigger a gap, so you can mask a single word. Browser
+ligatures drawn as one glyph (such as "ffi") are accepted when the font's own
+text for the glyph spells the same letters. Font-mapped ligatures (`ff`, `fi`,
+`fl`, `ffi`, `ffl`, `st`) in LaTeX and LibreOffice PDFs are also accepted
+without `/ActualText`, and page boxes with extra decimal precision (such as
+LibreOffice A4 exports) pass admission.
 
-The entire PDF must fit within 64 MiB and 16 pages. Retained evidence is capped
-at 8 MiB and the full result at 15 MiB. Preparation work has a 60-second request
-deadline. Limits or failures never return a partial preparation. Prepare, resolve, and
-render share one slot with no queue. Busy or memory refusals exit with code 5;
-wait for active work to finish, or retry when daemon memory use is lower.
-Because the renderer's 1 GiB RSS ceiling counts the whole daemon, even a small
-PDF can be refused on a busy process.
+These elements need no whole-page mask, so you can mask single words in
+LibreOffice and LaTeX documents with tables, in browser PDFs with tables,
+rounded cards, pills, or bordered callouts, and in email PDFs that Docbank
+renders (including warning banners, horizontal rules, and bulleted
+lists/attachment inventories):
+
+- Table borders, underlines, and horizontal rules (including browser `<hr>`
+  inset bevels and mitered multi-color CSS borders).
+- Thin stroked rectangular or rounded rectangular frames that are at least
+  24 pt on their longer side with up to a 1 pt stroke.
+- Opaque-white paths that change zero rendered pixels, such as browser table
+  cells, rounded cards, pills, or white borders printed without background
+  graphics, and white page fills.
+
+These shapes still need a whole-page mask:
+
+- Standalone bevels, circles, and ovals.
+- Small stroked squares, such as checkboxes.
+- Thicker borders and visible shaded cells.
+
+The entire PDF must fit within 64 MiB and 16 pages, with retained evidence
+capped at 8 MiB, the full result capped at 15 MiB, and a 60-second request
+deadline for preparation. Limits or failures never return a partial
+preparation. Prepare, resolve, and render share one slot with no queue, and
+busy or memory refusals exit with code 5. Wait for active work to finish, or
+retry when daemon memory use is lower: because the renderer's 1 GiB RSS ceiling
+counts the whole daemon, even a small PDF can be refused on a busy process.
 
 Exit codes distinguish failure types: malformed selections exit 2, unavailable
 documents exit 3, changed selections exit 4, and failed integrity checks exit 6.
@@ -541,12 +570,12 @@ I/O failures exit 1. Docbank never retries a write automatically. If you see an
 output or cleanup error after a reported save, inspect the named archive before
 retrying.
 
-The daemon verifies the fresh PDF before building the ZIP. After download, the
-CLI checks the archive, file hashes, receipt, and sanitized text. It then checks
-the masks, text, and structure of the PDF inside the staged ZIP against the
-review before saving. This local check can take up to 60 seconds per page and
-uses a 1 GiB memory ceiling for the whole CLI process. For comparison against
-the original page pixels, the CLI relies on the daemon.
+The daemon verifies the fresh PDF before building the ZIP. Once the download
+finishes, the CLI checks the archive, file hashes, receipt, and sanitized text,
+then checks the masks, text, and structure of the PDF inside the staged ZIP
+against the review before saving. This local check can take up to 60 seconds
+per page under a 1 GiB memory ceiling for the whole CLI process. The CLI relies
+on the daemon to compare the result against the original page pixels.
 
 Plain rendering retains no job, attachment, or output for later download. A
 killed daemon may leave private files in its spool. See the
@@ -933,6 +962,17 @@ docbank package import <preflight-id> --name "Received delivery" \
 docbank package import status <operation-id> --json
 ```
 
+After a failed attempt, status shows a `failure_code` and a `failure_hint`.
+The import waits to retry as `queued`. If Docbank can't save the update, it
+still shows the hint alongside `running` until the worker claims a job
+or the daemon restarts. A queued import waiting behind another import has
+no failure reason of its own until an attempt fails.
+
+For `storage_full`, free space on the vault drive and the drive holding the
+system temporary folder, where Docbank unpacks ZIPs. For `attempt_failed`,
+`docbank jobs` shows the import worker's latest error, which may come from
+another import. Docbank retries automatically.
+
 If the source or its accessibility changed after preflight, status reports `failure_code` as
 `source_changed` and a `failure_hint` to check the source and run a fresh preflight.
 
@@ -1022,20 +1062,22 @@ written.
 
 ## OCR
 
-OCR can read text from pages with fewer than 20 readable characters or any image. If an image reader is available, turn on Scanned PDFs in Settings to read
-scanned pages among the first 20 pages of PDFs, including existing
-PDFs in the vault. This sends those pages as images to the reader and requires
-consent separate from photo descriptions.
+OCR can read text from pages that have fewer than 20 readable characters or
+contain an image. If an image reader is available, turn on **Scanned PDFs** in
+**Settings** to read scanned pages among the first 20 pages of PDFs, including
+existing PDFs in the vault. Turning this on sends those pages as images to the
+reader and requires consent separate from photo descriptions.
 
 You can [use GLM-OCR locally](../configuration.md#read-scanned-pdfs-with-glm-ocr)
-and keep your photo reader. GLM-OCR returns plain text. Each scan has
+while keeping your photo reader. GLM-OCR returns plain text, and each scan has
 up to 200 minutes per attempt.
 
 Docbank skips a scanned page if the reader filters it, answers outside the
-requested format or with more than 16 KiB, or cuts its answer off on all three
-tries. The other pages become searchable. Running `processing build` again reads
-all the scanned pages again and keeps the current text until it succeeds. The job
-fails only if no scanned page gets a usable answer.
+requested format, or returns more than 16 KiB. Docbank also skips the page if
+the reader cuts off its answer on all three tries. The other pages still become
+searchable, and the job fails only if no scanned page gets a usable answer.
+Running `processing build` again reads all the scanned pages again and keeps
+the current text until the build succeeds.
 
 Alternatively, configure a
 [Docling profile](../configuration.md#document-conversion-with-docling) or a
@@ -1044,75 +1086,76 @@ Alternatively, configure a
 automatically.
 
 If the daemon is killed, stopped, or restarted while Docling, Mistral, Scanned
-PDFs, or an image reader is reading a document or image, the daemon retries
-the job at startup if it has made fewer than three attempts. A retry may send
-the file or its pages again, so a hosted service may bill you again. After
-three attempts, you must resolve the interrupted job. A Docling job with a
-saved task handle resumes instead, without sending the file again.
+PDFs, or an image reader is reading a document or image, the daemon retries the
+job at startup if it has made fewer than three attempts. A retry can send the
+file or its pages again, so a hosted service can bill you again. After three
+attempts, you must resolve the interrupted job. A Docling job with a saved task
+handle resumes instead, without sending the file again.
 
-Docbank waits for a Docling conversion, including audio and video
-transcription, until `total_timeout` or 10 minutes, whichever is shorter, after
-Docling accepted it. If the conversion takes longer,
-the job shows `retry_wait`. Docbank then checks about every 30 seconds until
-Docling finishes, fails, or no longer has the task. `processing build` stays
-open until the job ends, which can take hours. Background indexing moves on to
-other files and comes back to this one.
+After Docling accepts a conversion (including audio and video transcription),
+Docbank waits until `total_timeout` or 10 minutes, whichever is shorter. If the
+conversion takes longer, the job shows `retry_wait`, and Docbank checks about
+every 30 seconds until Docling finishes, fails, or no longer has the task.
+`processing build` stays open until the job ends, which can take hours.
+Background indexing moves on to other files and comes back to this one.
 
-Docbank sends Docling one audio or video recording at a time. A
-waiting recording shows `queued`. Documents wait while Docbank waits on a
-transcription, up to the limit above, then keep converting.
-
-Deleting a recording, revoking processing consent, or changing or removing the
-Docling profile while it's transcribing doesn't stop Docling. Docbank can then
-send the next recording while Docling is still busy, and Docling can fail one of
-them.
-
-A transcription that never finishes holds back every other recording in the
-vault, including recordings for other Docling servers.
+Docbank sends Docling one audio or video recording at a time, and any waiting
+recording shows `queued`. Documents wait while Docbank waits on a
+transcription, up to that same limit, then keep converting. A transcription that
+never finishes holds back every other recording in the vault, including
+recordings for other Docling servers. Deleting a recording, revoking processing
+consent, or changing or removing the Docling profile while Docling is
+transcribing doesn't stop Docling; Docbank can then send the next recording
+while Docling is still busy, and Docling can fail one of them.
 
 Local text search setup for that Docling profile waits for the same limit. If a
-file is still converting, setup sends the other documents and then stops with an
-error, and recordings that haven't been sent stay `queued`. Your previous choice
-stays active. Those recordings are transcribed in the background. Run setup
-again once they finish. It doesn't send a file a second time.
+file is still converting, setup sends the other documents and then stops with
+an error, leaving unsent recordings `queued` and your previous choice active.
+Docbank transcribes those recordings in the background. Once they finish, run
+setup again; setup doesn't send a file a second time.
 
 If Docling no longer has the task, Docbank sends the file again only if it has
-made fewer than three attempts. Revoking processing consent stops the checks. A missing or rejected
-Docling credential, or another permanent error, ends the job. Correct the cause,
-then build again: `processing build`, a text search setup that converts files,
-a request to process an email attachment, `media submit`, and `media retry`
-send a failed file once more. Background indexing doesn't start a retry,
-but it finishes an interrupted media submit or retry. Text search setup lists
-each copy it couldn't convert. Docbank uploads the file again, even if Docling
-had already accepted it.
+made fewer than three attempts. Revoking processing consent stops the checks. A
+missing or rejected Docling credential, or another permanent error, ends the
+job. The failure names a rejected API key, a file type the provider doesn't
+accept, or text longer than the profile's `max_document_chars` (audio and video
+must also fit `max_transcript_chars`).
 
-A file with more text than `max_document_chars` (audio and video must also
-fit `max_transcript_chars`) is sent again only after you raise the limit and
-restart Docbank. Raising `max_transcript_chars` also
+After you fix the cause, these actions send a failed file once more, and
+Docbank uploads the file again even if Docling had already accepted it:
+`processing build`, a text search setup that converts files, a request to
+process an email attachment, `media submit`, and `media retry`. Background
+indexing doesn't start a retry, though it finishes an interrupted `media submit`
+or `media retry`. If a file has more text than `max_document_chars` (audio and
+video must also fit `max_transcript_chars`), Docbank sends it again only after
+you raise the limit and restart Docbank. Raising `max_transcript_chars` also
 [changes two fingerprints](../configuration.md#supplied-audio-transcription).
 
-The failure names a rejected API key, a file type the provider doesn't accept,
-or text longer than the profile's `max_document_chars` (audio and video must
-also fit `max_transcript_chars`). Text search setup skips files it couldn't convert and lists them.
-If Docbank couldn't finish a conversion, because the result never arrived or
-couldn't be saved, running setup again won't resend the file. Check the daemon
-log, then select **Extract text** or **Transcribe** on it, press `b` in the
-TUI's processing view, or run `docbank processing build` on this file with
-`--profile`, `--plan-fingerprint` from `docbank processing plan`, and
-`--consent`. Docbank uploads the file again only if it has no saved provider
-task, and the provider may then process it twice. If it still isn't converted, add a re-exported copy.
-A rejected API key stops setup instead: correct the key, restart
-Docbank, and run setup again. An unreadable PDF passwords file also stops it.
+A rejected API key or an unreadable PDF passwords file stops text search setup.
+For a rejected API key, correct the key, restart Docbank, and run setup again.
 
-A finished result must download within `request_timeout`. If it takes longer,
-Docbank keeps trying the download again.
+Text search setup skips files it couldn't convert and lists each copy.
+If a reader on this computer fails temporarily, setup lists the file without
+waiting for another attempt. Background indexing keeps trying it.
+
+If Docbank couldn't finish a conversion because the result never arrived or
+couldn't be saved, running setup again doesn't resend the file. Check the
+daemon log, then retry that file by selecting **Extract text** or
+**Transcribe** on it, pressing `b` in the TUI's processing view, or running
+`docbank processing build` on it with `--profile`, `--plan-fingerprint` from
+`docbank processing plan`, and `--consent`. Docbank uploads the file again only
+if Docbank has no saved provider task, and the provider can then process the
+file twice. If the file still isn't converted, add a re-exported copy.
+
+A finished result must download within `request_timeout`. If downloading takes
+longer, Docbank keeps retrying the download.
 
 Processing coverage for `docbank-pdf-text` lists the source PDF pages that have
 no text layer.
 
-Both profiles admit PDFs whose page images are JPEG (`DCTDecode`), JBIG2
-(`JBIG2Decode`), or JPEG 2000 (`JPXDecode`) streams. Local inspection reads
-each image's header without decoding pixels:
+Both Docling and Mistral OCR profiles admit PDFs whose page images are JPEG
+(`DCTDecode`), JBIG2 (`JBIG2Decode`), or JPEG 2000 (`JPXDecode`) streams. Local
+inspection reads each image's header without decoding pixels:
 
 - Each image's decoded size must fit the profile's `max_document_bytes`. For
   JPEG, that size is width × height × color components. A 2480×3508 RGB image,
@@ -1139,11 +1182,11 @@ Inspection still refuses these images with `unbounded_media_family`:
   than 16 bits per sample.
 - An image stream that is not an image, or that another filter follows.
 
-These limits bound the image sizes a PDF declares. They do not bound the memory
+These limits bound the image sizes a PDF declares. They don't bound the memory
 Docling or Mistral uses to render a page, including JBIG2 symbol and pattern
-dictionaries, which inspection does not decode. Because the allowance covers the whole
-document, one page of a long PDF can still carry many large images. Admission
-measures a PDF; it does not decide whether the PDF is a scan.
+dictionaries, which inspection doesn't decode. Because the allowance covers the
+whole document, one page of a long PDF can still carry many large images.
+Admission measures a PDF and doesn't decide whether the PDF is a scan.
 
 ## Convert documents with Docling
 
@@ -1238,31 +1281,36 @@ contains only blank lines, so owner-only PDFs open. The built-in extractor also 
 
 ## Embed MP4s automatically
 
-Enable [automatic MP4 discovery](../configuration.md#automatic-mp4-embeddings)
-on a Voyage original-file embedding binding in a processing profile. Preview
-a current MP4 with `docbank processing plan /archive/clip.mp4 --profile video`
-and approve that plan with `docbank processing build`, its
-`--plan-fingerprint`, and `--consent`. The grant authorizes this binding to
-send every eligible MP4 original in the vault: files already archived, manual
-imports, and new or updated watch imports. A grant from before you enabled
-discovery does not cover this.
+To embed eligible MP4 videos in your vault automatically:
 
-Discovery uses current display versions of visible, included video assets.
-Docbank verifies the MP4 and its size before upload. A file that exceeds the
+1. Enable [automatic MP4 discovery](../configuration.md#automatic-mp4-embeddings)
+   on a Voyage original-file embedding binding in a processing profile.
+2. Preview a current MP4 with
+   `docbank processing plan /archive/clip.mp4 --profile video`.
+3. Approve that plan with `docbank processing build`, passing its
+   `--plan-fingerprint` and `--consent`.
+
+That grant authorizes this binding to send every eligible MP4 original in the
+vault: files already archived, manual imports, and new or updated watch
+imports. A grant from before you enabled discovery doesn't cover automatic
+discovery.
+
+Discovery uses current display versions of visible, included video assets, and
+Docbank verifies each MP4 and its size before upload. A file that exceeds the
 binding or inspection limit stays archived without an automatic vector.
 
 Turning off discovery stops new automatic jobs and fences automatic jobs that
-have yet to send, including after a restore. Existing vectors stay searchable
-under the same profile. Re-enabling discovery uses its existing grant while
-that grant is unexpired and unrevoked. Revoking consent stops admitted work
-from sending. Requests already sent stay sent.
+haven't sent yet, including after a restore, while existing vectors stay
+searchable under the same profile. Re-enabling discovery uses the existing
+grant while that grant is unexpired and unrevoked. Revoking consent stops
+admitted work from sending, though requests already sent stay sent.
 
 An explicit build and discovery share the same generation and vector for a
 source version and binding. Once either publishes the vector, the other is
 already satisfied without uploading the file a second time.
 
-Use the stored vectors to compare selected files locally. Supply the current
-version IDs for the source and each candidate.
+To compare selected files locally using the stored vectors, supply the current
+version IDs for the source and each candidate:
 
 ```bash
 docbank search --similar-to /archive/clip.mp4 --profile video \
@@ -1306,7 +1354,10 @@ useful:
   Its plan reports `local_process`
   and the `in-process` destination before consent; see
   [local EPUB extraction](../document-understanding.md#extract-epub-locally) for
-  limits and counting rules. The `docbank-pdftext-rendition/v1` adapter reads
+  limits and counting rules. For saved web pages and Confluence `.doc` web
+  archives, select the [local MHTML adapter](configuration.md#local-mhtml-rendition).
+  It extracts the root page without contacting the original site.
+  The `docbank-pdftext-rendition/v1` adapter reads
   existing PDF text locally and records exact page omissions for pages with no
   text layer. An image-only PDF completes with those omissions and an empty text
   body. See
@@ -1414,15 +1465,22 @@ families, and they do not promise a successful
 
 `rendition window` reads the current version. It prefers text you imported for
 a scan or photo. You can also select it with `--profile supplied.text`.
-Without an import, if several renditions have text, it lists their names and
+It uses built-in saved page text only when no other rendition has text.
+If several other renditions have text and none is supplied, it lists their names and
 exits with a usage error; pass `--profile` to choose one. When a profile was
 removed or edited, Docbank identifies its retained rendition by fingerprint, and
 you can pass the listed `--attachment` to select it. Passing `--version` pins
 the current version, which must remain current and live. By default, the command
 returns at most 8,000 characters. Use `--max-chars` for 1 to 16,000 characters,
 and pass `--json` to get the text, full rendition identity, offsets, and EOF
-flag. The returned text is stored Markdown, including its metadata envelope and
-escaped punctuation; it is not rendered or unescaped.
+flag. The returned text is stored Markdown, including its metadata envelope; it
+is not rendered or unescaped. Plain text, such as a PDF page, a transcript, or a
+`.txt` file, sits in a code block and reads as written. Other text has a
+backslash before its punctuation.
+
+Text saved by an earlier version stays as it was, and Docbank does not convert
+those documents again. Bracketed words or line breaks that it lost stay missing
+there.
 
 Human output prints a continuation command that you can run to keep reading the
 same attachment:

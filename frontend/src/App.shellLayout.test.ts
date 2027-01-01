@@ -8,6 +8,9 @@ import { VerifiedUploadChannel } from "./upload.js";
 import * as loadfile from "./loadfile.js";
 import * as bates from "./bates.js";
 
+// These stubs answer every request, which would show the notice and its Dismiss button.
+vi.mock("./PromoNotice.svelte", () => ({ default: () => {} }));
+
 beforeEach(() => localStorage.clear());
 afterEach(() => {
   cleanup();

@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-23
+last_edited: 2026-12-31
 title: Document processing configuration
 description: Configure processing profiles the daemon can run, with credentials kept outside the portable policy.
 ---
@@ -22,7 +22,8 @@ A processing setup connects four named layers:
 - `[rendition_profiles.<name>]` binds a rendition adapter, its descriptor,
   document, response, and unit limits, requested artifact roles, disclosure
   settings, and a trust boundary. The daemon's local adapters are
-  `docbank-plaintext-rendition/v1`, `docbank-epub-rendition/v1`, and
+  `docbank-plaintext-rendition/v1`, `docbank-epub-rendition/v1`,
+  `docbank-mhtml-rendition/v1`, and
   `docbank-pdftext-rendition/v1`. Each must agree with the configured descriptor
   and `local_process` trust boundary.
 - `[embedding_profiles.<name>]` binds an embedding descriptor, input kind,
@@ -99,13 +100,30 @@ profile name and these values:
 | PDF text | `docbank-pdftext-rendition/v1` | `pdftext.in-process-v1` | `max_units` is the page limit, from 1 through 100000 |
 | Plain text | `docbank-plaintext-rendition/v1` | `plaintext.in-process-v1` | `max_document_bytes` is at most 16777216; `max_units` does not affect the fingerprint |
 
+## Local MHTML rendition
+
+For saved web pages and Confluence Word exports, use the
+[EPUB configuration steps](#local-epub-rendition) with the profile name
+`mhtml`, adapter `docbank-mhtml-rendition/v1` and descriptor ID
+`mhtml.in-process-v1`. Set `max_units = 1`. A configured reader returns a single
+section. Set `max_unit_runes` equal to `max_document_chars` to avoid a lower
+character limit. For pages with more than 4,000,000 bytes of text, use the
+built-in reader, which keeps the whole page in one section.
+
+For `max_document_bytes = 16777216`, the qualified descriptor fingerprint is
+`af38f519a8ca408a756793a17c6832e970554ce89fa1d2fbd8f3ddf8c2bc7525`.
+Changing the byte limit changes the fingerprint. See
+[local web archive extraction](../document-understanding.md#extract-saved-web-pages-locally)
+for supported inputs and limits.
+
 ## Local PDF text rendition
 
 To read PDF text locally, use `docbank-pdftext-rendition/v1` with descriptor ID
 `pdftext.in-process-v1` and trust boundary `local_process`. Set
 `max_document_bytes` from 1 through 524288000 and `max_units`, the page limit,
 from 1 through 100000. To find `descriptor_fingerprint`, follow the
-[steps for EPUB](#local-epub-rendition). Request the `structured_evidence`
+[steps for EPUB](#local-epub-rendition), but take the value from the daemon log,
+because the daemon starts with this profile off instead of refusing to start. Request the `structured_evidence`
 artifact role and select this rendition from a processing profile, as you do for
 EPUB.
 
@@ -113,7 +131,14 @@ The Linux qualification processes a 500-page, 31 MiB scan in about a minute.
 Daemon authorizations expire after ten minutes, so a job can run out of time
 below the configured page limit.
 
-This provider reads the existing text layer. Each page with zero native
+This provider reads the existing text layer and the values of filled text and
+choice fields, except password and hidden fields. An upgrade that changes how
+text is read also changes the descriptor fingerprint. The daemon then turns the
+profile off, warns in its log with the expected `descriptor_fingerprint`, and
+starts without it. Watched folders keep importing, but files that arrive
+meanwhile are not processed with this profile. Copy the value into your
+configuration and restart to turn the profile on again. The built-in PDF text
+profile is not affected. Each page with zero native
 characters records a `no_text_layer` omission, and pages whose extracted text is
 empty or contains only whitespace and control characters record a
 `no_readable_text` omission. An entirely image-only PDF completes with an empty

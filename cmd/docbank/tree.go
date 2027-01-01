@@ -56,6 +56,8 @@ type treeWalker struct {
 	omissions  []treeOmission
 }
 
+var treeVault vaultFlags
+
 var treeCmd = &cobra.Command{
 	Example: `  docbank document tree
   docbank document tree /cases --depth 2
@@ -82,7 +84,7 @@ var treeCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
+		c, err := treeVault.connect(cmd.Context())
 		if err != nil {
 			return err
 		}
@@ -228,5 +230,6 @@ func init() {
 		"maximum nodes to print")
 	treeCmd.Flags().BoolVar(&treeAll, "all", false,
 		"print the complete subtree without depth or entry limits")
+	treeVault.register(treeCmd)
 	registerGroupedCommand(documentCmd, treeCmd, "tree")
 }

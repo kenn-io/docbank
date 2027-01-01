@@ -226,6 +226,17 @@ func newProvenClientForDial(
 // pinnedDaemon is the runtime record whose ownership a connection proved.
 type pinnedDaemon struct{ record kitdaemon.RuntimeRecord }
 
+// NewInProcess keeps API requests and independent transfers on the daemon's
+// in-memory listener. The URL supplies the HTTP authority only.
+func NewInProcess(baseURL, apiKey string, dial func(context.Context, string, string) (net.Conn, error)) *Connection {
+	c := New(baseURL, apiKey)
+	c.hc.Transport = &inProcessTransport{&http.Transport{DialContext: dial}}
+	c.hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return c
+}
+
+type inProcessTransport struct{ *http.Transport }
+
 // errTransferTransport reports a process whose default HTTP transport was replaced.
 var errTransferTransport = errors.New("default HTTP transport cannot be cloned")
 
@@ -237,6 +248,9 @@ var errTransferTransport = errors.New("default HTTP transport cannot be cloned")
 func (c *Connection) TransferConnection(ctx context.Context) (*Connection, error) {
 	if c.pinned != nil {
 		return NewProvenClientFor(ctx, c.pinned.record)
+	}
+	if transport, ok := c.hc.Transport.(*inProcessTransport); ok {
+		return NewInProcess(c.base, c.key, transport.DialContext), nil
 	}
 	transport, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {

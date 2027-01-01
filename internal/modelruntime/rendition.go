@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/docling"
 	"go.kenn.io/docbank/document/epub"
+	"go.kenn.io/docbank/document/mhtml"
 	"go.kenn.io/docbank/document/mistral"
 	"go.kenn.io/docbank/document/pdftext"
 	"go.kenn.io/docbank/document/plaintext"
@@ -158,6 +159,8 @@ func ConfigureRenditionProviders(cfg config.Config) (
 		switch configured.AdapterContract {
 		case PlaintextRenditionAdapter:
 			provider, err = plaintext.New(plaintext.Profile{MaxDocumentBytes: configured.MaxDocumentBytes})
+		case mhtml.AdapterContract:
+			provider, err = mhtml.New(mhtml.Profile{MaxDocumentBytes: configured.MaxDocumentBytes})
 		case pdftext.AdapterContract:
 			provider, err = pdftext.New(pdftext.Profile{MaxDocumentBytes: configured.MaxDocumentBytes, MaxPages: int64(configured.MaxUnits)})
 		case EPUBRenditionAdapter:
@@ -178,7 +181,11 @@ func ConfigureRenditionProviders(cfg config.Config) (
 		if configured.AdapterContract == pdftext.AdapterContract || configured.AdapterContract == document.PDFPagesAdapterContract {
 			provider = &PDFTextPasswordsProvider{RenditionProvider: provider, PasswordFile: cfg.Media.PDFPasswordsFile}
 		}
-		if configured.AdapterContract == PlaintextRenditionAdapter || configured.AdapterContract == EPUBRenditionAdapter || configured.AdapterContract == pdftext.AdapterContract {
+		if outdatedPDFText(configured, provider.Descriptor()) {
+			continue
+		}
+		switch configured.AdapterContract {
+		case PlaintextRenditionAdapter, EPUBRenditionAdapter, mhtml.AdapterContract, pdftext.AdapterContract:
 			if err := validateRenditionBinding(configured, provider.Descriptor()); err != nil {
 				return nil, nil, fmt.Errorf("configuring rendition runtime %q: %w", name, err)
 			}
@@ -186,6 +193,34 @@ func ConfigureRenditionProviders(cfg config.Config) (
 		providers[name] = provider
 	}
 	return providers, disclosures, nil
+}
+
+// outdatedPDFText reports a PDF text profile that differs only in its
+// fingerprint, as after an upgrade that reads PDFs in a new way.
+func outdatedPDFText(configured config.RenditionProfileConfig, descriptor document.RenditionDescriptor) bool {
+	return configured.AdapterContract == pdftext.AdapterContract && configured.DescriptorID == descriptor.ID &&
+		configured.TrustBoundary == string(descriptor.TrustBoundary) &&
+		configured.DescriptorFingerprint != descriptor.Fingerprint
+}
+
+// OutdatedPDFTextProfiles returns the fingerprint that this version expects for
+// each PDF text rendition profile that has another one. Such a profile gets no
+// provider, so its processing profiles are not executable.
+func OutdatedPDFTextProfiles(cfg config.Config) (map[string]string, error) {
+	outdated := make(map[string]string)
+	for name, configured := range cfg.RenditionProfiles {
+		if configured.AdapterContract != pdftext.AdapterContract {
+			continue
+		}
+		provider, err := pdftext.New(pdftext.Profile{MaxDocumentBytes: configured.MaxDocumentBytes, MaxPages: int64(configured.MaxUnits)})
+		if err != nil {
+			return nil, fmt.Errorf("configuring rendition runtime %q: %w", name, err)
+		}
+		if descriptor := provider.Descriptor(); outdatedPDFText(configured, descriptor) {
+			outdated[name] = descriptor.Fingerprint
+		}
+	}
+	return outdated, nil
 }
 
 func validateRenditionBinding(configured config.RenditionProfileConfig, descriptor document.RenditionDescriptor) error {

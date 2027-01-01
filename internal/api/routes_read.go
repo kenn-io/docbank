@@ -57,6 +57,7 @@ func contentDigest(hash []byte) string {
 
 func isContentCorruption(err error) bool {
 	return errors.Is(err, packstore.ErrContentMismatch) ||
+		errors.Is(err, packstore.ErrPhysicalCorrupt) ||
 		errors.Is(err, pack.ErrTruncated) ||
 		errors.Is(err, pack.ErrChecksum) ||
 		errors.Is(err, pack.ErrCorrupt) ||
@@ -158,16 +159,8 @@ func streamContentVersionRange(ctx context.Context, d Deps, version corestore.Co
 	if err != nil {
 		return nil, NewError(http.StatusRequestedRangeNotSatisfiable, "invalid_content_range", "content byte range is invalid or unsatisfiable")
 	}
-	// Streaming to the offset reads each blob once without materializing it.
-	// Seekable opens copy and verify the whole decoded blob first.
-	reader, size, err := d.Blobs.OpenStreamContext(ctx, version.BlobHash)
-	if err == nil && size == version.Size {
-		_, err = io.CopyN(io.Discard, reader, start)
-	}
-	if err != nil || size != version.Size {
-		if reader != nil {
-			_ = reader.Close()
-		}
+	reader, err := openContentRange(ctx, d, version, start, end-start)
+	if err != nil {
 		return nil, blobOpenError(err, "internal", "opening content byte range failed (run docbank verify)")
 	}
 	return &huma.StreamResponse{Body: func(hctx huma.Context) {
@@ -177,10 +170,33 @@ func streamContentVersionRange(ctx context.Context, d Deps, version corestore.Co
 		hctx.SetHeader("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end-1, version.Size))
 		hctx.SetStatus(http.StatusPartialContent)
 		digest := sha256.New()
-		if n, err := io.Copy(io.MultiWriter(hctx.BodyWriter(), digest), io.LimitReader(reader, end-start)); err == nil && n == end-start {
+		if n, err := io.Copy(io.MultiWriter(hctx.BodyWriter(), digest), reader); err == nil && n == end-start {
 			hctx.SetHeader("Content-Digest", contentDigest(digest.Sum(nil)))
 		}
 	}}, nil
+}
+
+// openContentRange opens length bytes of the version's content at start.
+func openContentRange(ctx context.Context, d Deps, version corestore.ContentVersion, start, length int64) (io.ReadCloser, error) {
+	if reader, ok := d.Blobs.OpenObjectRange(ctx, version.BlobHash, start, length); ok {
+		return reader, nil
+	}
+	// Streaming to the offset reads each blob once without materializing it.
+	// Seekable opens copy and verify the whole decoded blob first.
+	reader, size, err := d.Blobs.OpenStreamContext(ctx, version.BlobHash)
+	if err != nil {
+		return nil, err
+	}
+	if size != version.Size {
+		return nil, errors.Join(fmt.Errorf("blob has %d bytes, expected %d", size, version.Size), reader.Close())
+	}
+	if _, err := io.CopyN(io.Discard, reader, start); err != nil {
+		return nil, errors.Join(err, reader.Close())
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.LimitReader(reader, length), reader}, nil
 }
 
 func registerReadRoutes(api huma.API, d Deps) {
@@ -425,7 +441,11 @@ func registerReadRoutes(api huma.API, d Deps) {
 			NodeID: n.ID, VersionID: n.CurrentVersionID, Revision: n.Revision,
 			BlobHash: n.BlobHash, Size: n.Size,
 		}
-		f, _, openErr := d.Blobs.OpenStreamContext(ctx, n.BlobHash)
+		var f packstore.VerifiedReadCloser
+		openErr := d.Blobs.CheckObjectSize(ctx, n.BlobHash, n.Size)
+		if openErr == nil {
+			f, _, openErr = d.Blobs.OpenStreamContext(ctx, n.BlobHash)
+		}
 		if openErr != nil {
 			// A store that cannot be reached says nothing about the content.
 			if errors.Is(openErr, packstore.ErrStoreUnavailable) || errors.Is(openErr, packstore.ErrStoreFenced) {
@@ -433,6 +453,8 @@ func registerReadRoutes(api huma.API, d Deps) {
 			}
 			if errors.Is(openErr, fs.ErrNotExist) {
 				report.Problem = "missing"
+			} else if errors.Is(openErr, packstore.ErrPhysicalCorrupt) {
+				report.Problem = "corrupt"
 			} else {
 				report.Problem = "unreadable"
 			}
@@ -495,12 +517,12 @@ func registerReadRoutes(api huma.API, d Deps) {
 		opts := searchFilterOptions(&DocumentSourceFenceFilters{SourcePresent: in.SourcePresent, TagID: in.TagID,
 			MIMEType: mimeType, UnderNodeID: in.UnderNodeID, UnderPath: in.UnderPath, ModifiedSince: since, ModifiedBefore: before})
 		opts.PDFFilter = in.PDFFilter
-		profile, scannedProfile, noTextLayer := pdfSearchTextCoverage(d)
+		profile, scannedProfile, webProfile, noTextLayer := searchTextProfiles(d)
 		unqueuedPDF, unqueuedScanned, err := pdfUnqueuedPending(ctx, d)
 		if err != nil {
 			return nil, FromStoreError(err)
 		}
-		coverage, err := d.Store.SearchTextCoverage(ctx, opts, profile, scannedProfile, noTextLayer, unqueuedPDF, unqueuedScanned)
+		coverage, err := d.Store.SearchTextCoverage(ctx, opts, profile, scannedProfile, webProfile, noTextLayer, unqueuedPDF, unqueuedScanned)
 		if err != nil {
 			if _, ok := errors.AsType[*query.ExpressionError](err); ok {
 				return nil, NewError(http.StatusUnprocessableEntity, "validation", err.Error())

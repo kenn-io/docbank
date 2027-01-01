@@ -100,7 +100,7 @@ it("resolves an exact snapshot rendition and submits every observed authority", 
   });
 });
 
-it("accepts PDF text for a saved result that recorded no rendition", async () => {
+it("accepts built-in PDF and web page text for a saved result that recorded no rendition", async () => {
   const pdf = { ...source, mimeType: "application/pdf; version=1.7" };
   const reply = receipt({
     source: { ...(receipt().source as object), media_type: pdf.mimeType },
@@ -127,6 +127,25 @@ it("accepts PDF text for a saved result that recorded no rendition", async () =>
     fingerprint: "9".repeat(64),
   };
   await expect(resolveRenditionText("session", pdf, 9, "", unrecorded, signal)).rejects.toThrow(
+    "profile does not match",
+  );
+
+  const page = { ...source, name: "page.mht" };
+  const name = "docbank-web-page-text";
+  reply.source = receipt().source;
+  reply.profile = { name, configuration: "configured", fingerprint: "9".repeat(64) };
+  const read = (profile: string, selection: RenditionObservation) =>
+    resolveRenditionText("session", page, 9, profile, selection, signal);
+  await expect(read("", unrecorded)).resolves.toMatchObject({ profile: { name } });
+  await expect(read("archive", unrecorded)).rejects.toThrow("profile does not match");
+  // A reader the search picked itself may be answered with the built-in text.
+  await expect(
+    resolveRenditionText("session", page, 9, "archive", undefined, signal, true),
+  ).resolves.toMatchObject({ profile: { name } });
+  await expect(read("", { ...unrecorded, attachmentID: observation.attachmentID })).rejects.toThrow(
+    "profile does not match",
+  );
+  await expect(read("", { ...unrecorded, buildID: observation.buildID })).rejects.toThrow(
     "profile does not match",
   );
 });
@@ -305,6 +324,21 @@ it("unfences supplied scan text without interpreting its markup", async () => {
   ).resolves.toBe(text);
 });
 
+it.each([
+  ["a PDF page", "pdftext.in-process-v1", "application/pdf"],
+  ["a text file", "plaintext.in-process-v1", "text/plain; charset=utf-8"],
+  ["a recording", "supplied-captions.in-process-v1", "audio/mp4"],
+])("shows %s as its plain text", async (_name, providerID, mimeType) => {
+  const text = "Sam: <inaudible> cost\\, \\$7\nnext line";
+  const block = "```\n" + text + "\n```";
+  await expect(
+    readArtifact(renditionArtifact(`${block}\n\n---\n\n${block}\n`), providerID, {
+      ...source,
+      mimeType,
+    }),
+  ).resolves.toBe(`${text}\n\n---\n\n${text}\n`);
+});
+
 it("shows saved text as the document wrote it and leaves its code alone", async () => {
   const fence = '```py\nre.compile(r"\\d+\\.\\d+")\n\\\\server\\share\n```';
   const span = "`find . -name \\*.go`";
@@ -377,9 +411,13 @@ function renditionHeaders(
 it("interleaves verified PDF sections and keeps only typed text on shared pages", async () => {
   const pdf = { ...source, mimeType: "application/pdf" };
   const signal = new AbortController().signal;
-  const typed = renditionArtifact("Start\n\n\\-\\-\\-\n\ncontinued\n\n---\n\nFooter\n");
+  // A page's own rule stays inside its block and does not end the page.
+  const typed = renditionArtifact("```\nStart\n\n---\n\ncontinued\n```\n\n---\n\nFooter\n");
   const scanBuild = "3".repeat(64);
-  const scan = renditionArtifact("Signature\n\n---\n\nTerms\n", "complete", false, scanBuild);
+  // Code blocks that are only part of a page do not join two pages.
+  const signature = "Signature\n\n```text\nA\n```";
+  const scanText = `${signature}\n\n---\n\n\`\`\`text\nTerms\n\`\`\`\n`;
+  const scan = renditionArtifact(scanText, "complete", false, scanBuild);
   const file = (bytes: Uint8Array, pages: number[]) => ({
     ...artifact,
     pages,
@@ -401,14 +439,15 @@ it("interleaves verified PDF sections and keeps only typed text on shared pages"
   const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(reply));
   const ready = await resolveRenditionText("session", pdf, 9, "", undefined, signal);
   if (ready.state !== "ready" || !ready.scanned) throw new Error("expected both readings");
-  const first = () =>
-    new Response(typed, { headers: renditionHeaders(ready, ready.artifact.sha256, typed) });
+  const typedHeaders = renditionHeaders(ready, ready.artifact.sha256, typed);
+  typedHeaders.set("X-Docbank-Rendition-Provider-ID", "pdftext.in-process-v1");
+  const first = () => new Response(typed, { headers: typedHeaders });
   const headers = renditionHeaders(ready.scanned, ready.scanned.artifact.sha256, scan);
   const lost = vi.fn();
   const read = () => readVerifiedRenditionText("session", pdf, 9, ready, signal, lost);
   fetch.mockResolvedValueOnce(first()).mockResolvedValueOnce(new Response(scan, { headers }));
   await expect(read()).resolves.toBe(
-    "Start\n\n---\n\ncontinued\n\n---\n\nSignature\n\n---\n\nFooter\n",
+    `Start\n\n---\n\ncontinued\n\n---\n\n${signature}\n\n---\n\nFooter\n`,
   );
 
   fetch.mockResolvedValueOnce(first()).mockRejectedValueOnce(new Error("missing scan"));

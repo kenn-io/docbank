@@ -93,9 +93,7 @@
       <div class="loading" role="status"><Spinner size={16} /> Loading provenance…</div>
     {:else if error !== null}
       <div class="error-block">
-        <p class="error" role="alert">
-          Couldn't load source history{#if error}: {error}{/if}
-        </p>
+        <p class="error" role="alert">Couldn't load source history{#if error}: {error}{/if}</p>
         {#if retryable}<Button size="sm" onclick={() => void load(false)}>Try again</Button>{/if}
       </div>
     {:else if !page?.items.length}
@@ -118,14 +116,18 @@
                     <dt>Final URL</dt>
                     <dd><CopyValue value={fact.url_fetch.final_url} label="final URL" /></dd>
                   </div>
-                  {#if fact.url_fetch.etag}<div>
+                  {#if fact.url_fetch.etag}
+                    <div>
                       <dt>ETag</dt>
                       <dd>{urlFetchHeader(fact.url_fetch.etag)}</dd>
-                    </div>{/if}
-                  {#if fact.url_fetch.last_modified}<div>
+                    </div>
+                  {/if}
+                  {#if fact.url_fetch.last_modified}
+                    <div>
                       <dt>Last-Modified</dt>
                       <dd>{urlFetchHeader(fact.url_fetch.last_modified)}</dd>
-                    </div>{/if}
+                    </div>
+                  {/if}
                 {/if}
                 <div>
                   <dt>Import ID</dt>
@@ -143,31 +145,39 @@
                   <dt>Source type</dt>
                   <dd>{fact.source_kind}</dd>
                 </div>
-                {#if !fact.url_fetch && fact.source_description !== fact.original_path}<div>
+                {#if !fact.url_fetch && fact.source_description !== fact.original_path}
+                  <div>
                     <dt>Source</dt>
                     <dd>{fact.source_description}</dd>
-                  </div>{/if}
-                {#if fact.original_mtime}<div>
+                  </div>
+                {/if}
+                {#if fact.original_mtime}
+                  <div>
                     <dt>Source modified</dt>
                     <dd>
                       <time datetime={fact.original_mtime} title={fact.original_mtime}>
                         {formatDate(fact.original_mtime)}
                       </time>
                     </dd>
-                  </div>{/if}
-                {#if fact.supersedes}<div>
+                  </div>
+                {/if}
+                {#if fact.supersedes}
+                  <div>
                     <dt>Replaces</dt>
                     <dd><CopyValue value={fact.supersedes} wrap label="replaced record hash" /></dd>
-                  </div>{/if}
+                  </div>
+                {/if}
               </dl>
             </Disclosure>
           </li>
         {/each}
       </ol>
-      {#if page.total > page.items.length}<p class="limit-note">
-          Showing the newest {page.items.length} of {page.total} imports. Older history is available through
-          the CLI or API.
-        </p>{/if}
+      {#if page.total > page.items.length}
+        <p class="limit-note">
+          Showing the newest {page.items.length} of {page.total} imports. Older history is available
+          through the CLI or API.
+        </p>
+      {/if}
     {/if}
   </div>
 </DrawerShell>

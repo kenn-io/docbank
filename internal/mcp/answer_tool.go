@@ -134,7 +134,7 @@ var answerErrorMessages = map[string]string{
 
 func selectAnswerSearch(profiles []api.ProcessingProfileSummary, input answerInput) (api.ProcessingProfileSummary, []daemonconn.SearchCandidate, error) {
 	if input.Profile == "" && len(profiles) > 1 {
-		configured := slices.DeleteFunc(slices.Clone(profiles), func(p api.ProcessingProfileSummary) bool { return p.Name == processing.PDFTextProfileName })
+		configured := slices.DeleteFunc(slices.Clone(profiles), func(p api.ProcessingProfileSummary) bool { return processing.BuiltinTextProfile(p.Name) })
 		if len(configured) > 0 {
 			profiles = configured
 		}

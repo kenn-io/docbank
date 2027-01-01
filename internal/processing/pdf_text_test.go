@@ -16,10 +16,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/document/pdftext"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/querystore"
+	"go.kenn.io/docbank/internal/storetest"
 	"go.kenn.io/kit/safefileio"
 )
 
@@ -246,7 +248,49 @@ func runPDFTextWorker(t *testing.T, service *Service) {
 	mustRunRendition(t, worker)
 }
 
-func TestPDFTextInitializePreservesRevokedConsent(t *testing.T) {
+func TestPDFTextInitializeAfterRestoredWithdrawal(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	fixture := newPublicationFixture(t)
+	name, profile := mustPDFTextProfile(t)
+	original := newPDFTextService(t, fixture, profile)
+	require.NoError(t, (&PDFTextRunner{Service: original}).Initialize(ctx))
+	mustServiceRevoke(t, original)
+	fixture.catalog = storetest.RestoreMetadata(t, storetest.ExportMetadata(t, fixture.catalog))
+	service := newPDFTextService(t, fixture, profile)
+	runner := &PDFTextRunner{Service: service}
+	require.NoError(t, runner.Initialize(ctx))
+	active, err := service.ProfileConsentActive(ctx, name)
+	require.NoError(t, err)
+	require.False(t, active)
+	require.NoError(t, service.grantProfileConsent(ctx, service.profiles[name], nil))
+	require.NoError(t, runner.Initialize(ctx))
+	active, err = service.ProfileConsentActive(ctx, name)
+	require.NoError(t, err)
+	require.True(t, active)
+}
+
+func TestPDFTextInitializeWithdrawalDuringUpgrade(t *testing.T) {
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	name, profile := mustPDFTextProfile(t)
+	original := newPDFTextService(t, fixture, profile)
+	require.NoError(t, (&PDFTextRunner{Service: original}).Initialize(t.Context()))
+	provider, err := pdftext.New(pdftext.Profile{MaxDocumentBytes: PDFTextMaxDocumentBytes, MaxPages: 4_999})
+	require.NoError(t, err)
+	profile.Profile.Rendition.Descriptor.Fingerprint = provider.Descriptor().Fingerprint
+	profile.RenditionProvider = provider
+	upgraded := newPDFTextService(t, fixture, profile)
+	upgraded.gate = beforeScanEnqueue{processingOperationGate: upgraded.gate, before: func() {
+		mustServiceRevoke(t, original)
+	}}
+	require.NoError(t, (&PDFTextRunner{Service: upgraded}).Initialize(t.Context()))
+	active, err := upgraded.ProfileConsentActive(t.Context(), name)
+	require.NoError(t, err)
+	require.False(t, active)
+}
+
+func TestPDFTextInitializeKeepsEarlierDecision(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)
 	name, profile := mustPDFTextProfile(t)
@@ -261,6 +305,37 @@ func TestPDFTextInitializePreservesRevokedConsent(t *testing.T) {
 	active, err = service.ProfileConsentActive(t.Context(), name)
 	require.NoError(t, err)
 	require.False(t, active)
+
+	// An upgrade can change the built-in profile, but not the user's decision.
+	provider, err := pdftext.New(pdftext.Profile{MaxDocumentBytes: PDFTextMaxDocumentBytes, MaxPages: 4_999})
+	require.NoError(t, err)
+	profile.Profile.Rendition.Descriptor.Fingerprint = provider.Descriptor().Fingerprint
+	profile.RenditionProvider = provider
+	upgraded := newPDFTextService(t, fixture, profile)
+	request := upgraded.profileConsentRequests(upgraded.profiles[name])[0]
+	initialize := func() processingstore.DisclosureDecision {
+		require.NoError(t, (&PDFTextRunner{Service: upgraded}).Initialize(t.Context()))
+		decision, err := fixture.catalog.LastDisclosureDecision(t.Context(), request.Principal, request.Scope, request.DisclosureFingerprint)
+		require.NoError(t, err)
+		active, err := upgraded.ProfileConsentActive(t.Context(), name)
+		require.NoError(t, err)
+		require.Equal(t, decision.Allowed, active)
+		return decision
+	}
+	require.False(t, initialize().Allowed, "revoked")
+	past, later := time.Now().Add(-time.Hour), time.Now().Add(time.Hour).UTC().Truncate(time.Millisecond)
+	require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles[name], &past))
+	require.False(t, initialize().Allowed, "expired")
+	require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles[name], &later))
+	// A newer, shorter grant must not replace the selected disclosure decision.
+	shorter := later.Add(-time.Minute)
+	require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles[name], &shorter))
+	decision := initialize()
+	require.True(t, decision.Allowed)
+	require.Equal(t, &later, decision.ExpiresAt)
+	inherited, err := fixture.catalog.AuthorizeProviderOperation(t.Context(), request)
+	require.NoError(t, err)
+	require.Equal(t, later, inherited.Expiry)
 }
 
 //nolint:paralleltest // Qualified PDFium accounts for process-wide RSS.

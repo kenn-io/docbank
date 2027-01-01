@@ -8704,6 +8704,8 @@ export interface RenditionTextReceipt {
 export interface RenditionTextRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
+  /** Prefer decoded web page text over the automatically selected search profile */
+  allow_web_page_fallback?: boolean;
   /** @pattern ^[0-9a-f]{64}$ */
   blob_hash: string;
   /** Resolve the exact observed active rendition independently of the current default profile */
@@ -11648,6 +11650,10 @@ parent_id?: number;
  * @minLength 1
  */
 name: string;
+/**
+ * Source file's modified time, RFC 3339; recorded as its original modified time. An unreadable value records none.
+ */
+modified_at?: string;
 };
 
 export type UploadFileHeaders = {

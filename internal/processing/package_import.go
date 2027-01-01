@@ -104,12 +104,14 @@ func (w *PackageImportWorker) Run(ctx context.Context) error {
 			return ctx.Err()
 		}
 		if err == nil {
+			jobs.ReportError(ctx, nil)
 			delay = w.cfg.IdleDelay
 			found = found || more
 		}
 		if err != nil || !more {
 			var waitErr error
 			if err != nil {
+				jobs.ReportErrorSummary(ctx, err, "Last package import attempt failed.")
 				waitErr = jobs.Wait(ctx, delay)
 			} else {
 				waitErr = jobs.Idle(ctx, delay, found)
@@ -140,19 +142,25 @@ func (w *PackageImportWorker) ProcessOnce(ctx context.Context) (more bool, err e
 		return false, nil
 	}
 	if err != nil {
+		w.cfg.Catalog.RememberPackageImportFailure(job, packageImportFailureCode(err))
 		return false, err
 	}
 	jobs.ReportBusy(ctx, true)
 	defer jobs.ReportBusy(ctx, false)
 	defer func() {
 		if err != nil {
+			failureCode := packageImportFailureCode(err)
+			if ctx.Err() != nil {
+				failureCode = ""
+			}
 			releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 			releaseErr := w.cfg.Mutate(releaseCtx, func() error {
-				_, releaseErr := w.cfg.Catalog.ReleasePackageImportJob(releaseCtx, job.ID, job.Epoch, job.Token)
+				_, releaseErr := w.cfg.Catalog.ReleasePackageImportJob(releaseCtx, job.ID, job.Epoch, job.Token, failureCode)
 				return releaseErr
 			})
 			if releaseErr != nil && !errors.Is(releaseErr, querystore.ErrPackageConflict) {
+				w.cfg.Catalog.RememberPackageImportFailure(job, failureCode)
 				err = errors.Join(err, releaseErr)
 			}
 		}
@@ -183,6 +191,13 @@ func (w *PackageImportWorker) ProcessOnce(ctx context.Context) (more bool, err e
 		}
 	}
 	return true, err
+}
+
+func packageImportFailureCode(err error) string {
+	if mediaDiskFull(err) {
+		return productionstore.PackageImportStorageFull
+	}
+	return productionstore.PackageImportAttemptFailed
 }
 
 func terminalPackageImportError(err error) bool {
@@ -316,7 +331,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job productionst
 	}
 	var stager *packageStager
 	var inputs [][]packageFileInput
-	committed, rejected, gaps := 0, 0, 0
+	committed, gaps := 0, 0
 	committedDocuments := make(map[string]bool, len(manifest.Records))
 	for index, record := range manifest.Records {
 		if err := ctx.Err(); err != nil {
@@ -378,16 +393,14 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job productionst
 			}
 			committed++
 			committedDocuments[record.DocID] = true
-		} else {
-			rejected++
-			if len(data.Gaps) == 0 {
-				gaps++
-			}
+		} else if len(data.Gaps) == 0 {
+			gaps++
 		}
 	}
-	// Only a partial import may drop a record. A strict import refuses missing
-	// files before commit but keeps locked PDFs and text it cannot index.
-	if committed == 0 || rejected > 0 && !work.AcceptPartial {
+	// A record without a document is one whose row declares no file, or, in a
+	// partial import, one whose files are gone. A strict import has already
+	// refused a missing declared file.
+	if committed == 0 {
 		return querystore.ErrPackageConflict
 	}
 	familyIDs, err = packageFamilyIDs(pkg.PackageID, manifest.Records, keys, committedDocuments)
@@ -550,7 +563,6 @@ func packageImageFiles(manifest loadfile.Manifest) (map[string][]packageImageFil
 			verified[key] = ref
 		}
 	}
-	documentByKey := make(map[string]string, len(manifest.Records)*2)
 	producedByDocument := make(map[string]map[fileKey]loadfile.FileRef, len(manifest.Records))
 	for _, record := range manifest.Records {
 		produced := make(map[fileKey]loadfile.FileRef)
@@ -560,18 +572,16 @@ func packageImageFiles(manifest loadfile.Manifest) (map[string][]packageImageFil
 			}
 		}
 		producedByDocument[record.DocID] = produced
-		for _, key := range append([]string{record.DocID}, packageBeginLabels(record)...) {
-			if key == "" || documentByKey[key] != "" && documentByKey[key] != record.DocID {
-				return nil, querystore.ErrPackageConflict
-			}
-			documentByKey[key] = record.DocID
-		}
 	}
+	documents := loadfile.PageMapDocuments(manifest.Records, manifest.Images)
 	pages := make(map[string][]packageImageFile)
 	document := ""
 	for _, image := range manifest.Images {
 		if image.DocumentBreak {
-			document = documentByKey[image.ImageKey]
+			document = ""
+			if matches := documents[image.ImageKey]; len(matches) == 1 {
+				document = manifest.Records[matches[0]].DocID
+			}
 		}
 		if document == "" || image.PageOrdinal < 1 {
 			return nil, querystore.ErrPackageConflict
@@ -587,16 +597,6 @@ func packageImageFiles(manifest loadfile.Manifest) (map[string][]packageImageFil
 		pages[document] = append(pages[document], packageImageFile{Image: image, File: ref})
 	}
 	return pages, nil
-}
-
-func packageBeginLabels(record loadfile.Record) []string {
-	var labels []string
-	for _, field := range record.Fields {
-		if (field.Canonical == "loadfile.label.begin" || field.Canonical == "loadfile.label.assigned.begin") && field.Raw != "" {
-			labels = append(labels, field.Raw)
-		}
-	}
-	return labels
 }
 
 // packageFamilyIDs joins parent trees named by the same group without adding
@@ -887,6 +887,10 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job productionst
 		frozen = &member
 	} else {
 		state = "rejected"
+		if len(gaps) == 0 {
+			gaps = []string{fmt.Sprintf("%s row %d: no file; metadata kept as record %s",
+				record.LoadFile, record.RowOrdinal, key)}
+		}
 	}
 	receiptJSON, err := canonical.Marshal(packageImportReceiptData{Member: frozen, Gaps: gaps})
 	if err != nil {
@@ -1115,7 +1119,13 @@ func shareCreatedWrites(files []stagedPackageFile) {
 
 func (s *packageStager) save(ctx context.Context, f *stagedPackageFile, source *loadfile.PackageFile) (err error) {
 	ref := f.ref
-	defer func() { err = errors.Join(err, packageSizeChanged(source.Close())) }()
+	// Closing also checks that the file kept its size.
+	closeSource := sync.OnceValue(func() error { return packageSizeChanged(source.Close()) })
+	defer func() {
+		if closeErr := closeSource(); !errors.Is(err, closeErr) {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	if ref.SHA256 == "" || ref.Size < 0 {
 		return querystore.ErrPackageConflict
 	}
@@ -1129,15 +1139,24 @@ func (s *packageStager) save(ctx context.Context, f *stagedPackageFile, source *
 		return fmt.Errorf("rewinding package source %s after MIME detection: %w", original, seekErr)
 	}
 	f.mediaType = ingest.DetectMIME(ref.RelPath, head[:n])
-	written, err := s.worker.cfg.Blobs.WriteDetailedContext(ctx, source)
+	// Check the content before it is published: an object store does not get
+	// back the space of a file that no document uses.
+	staged, err := s.worker.cfg.Blobs.Stage(ctx, source)
 	if err != nil {
 		return err
 	}
-	f.written = written
-	if written.Hash != ref.SHA256 || written.Size != ref.Size {
+	defer func() { err = errors.Join(err, staged.Discard()) }()
+	if written, ok := staged.InPlace(); ok {
+		f.written = written // also when it is refused; see shareCreatedWrites
+	}
+	if hash, size := staged.Identity(); hash != ref.SHA256 || size != ref.Size {
 		return fmt.Errorf("package source %s: %w", original, errPackageSourceChanged)
 	}
-	return nil
+	if err := closeSource(); err != nil {
+		return err
+	}
+	f.written, err = staged.Publish(ctx)
+	return err
 }
 
 func (s *packageStager) catalog(ctx context.Context, f *stagedPackageFile) error {

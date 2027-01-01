@@ -69,12 +69,14 @@ async function openPhotoEvents(session: string, signal: AbortSignal) {
 }
 
 const passSpacing = 1000;
+const maxPassSpacing = 10_000;
 
 /**
- * Keeps open photo views current. Events only mark the watcher dirty; one pass at a time
- * runs `refresh` to completion and runs again, at least a second (or twice the pass's duration) later,
- * if anything changed meanwhile. A read that finished is never thrown away, so every pass progresses
- * however fast changes arrive. `refresh` returns false to ask for the pass again later.
+ * Runs one refresh at a time and queues another if anything changes meanwhile.
+ * After each success the rest doubles from one second up to ten while changes keep
+ * coming. After ten seconds without a change, the doubling restarts at one second for
+ * later rests; a rest already scheduled still runs to its end. Every rest lasts at least
+ * twice the last pass's duration. `refresh` returns false to ask for the pass again later.
  */
 export function watchPhotoEvents(
   session: string,
@@ -89,6 +91,8 @@ export function watchPhotoEvents(
     connections = 0,
     resumable = false,
     newer = false,
+    spacing = passSpacing,
+    changedAt = 0,
     notBefore = 0;
   let controller = new AbortController();
   let pass: ReturnType<typeof setTimeout> | undefined,
@@ -99,6 +103,9 @@ export function watchPhotoEvents(
     pass = setTimeout(() => void run(), Math.max(0, notBefore - Date.now()));
   };
   const mark = () => {
+    const now = Date.now();
+    if (now - changedAt > maxPassSpacing) spacing = passSpacing;
+    changedAt = now;
     newer = true;
     resumable = false;
     dirty = true;
@@ -123,6 +130,8 @@ export function watchPhotoEvents(
         dirty = true;
         resumable = false;
       } else {
+        delay = spacing;
+        spacing = Math.min(maxPassSpacing, spacing * 2);
         failures = 0;
         resumable = false;
       }

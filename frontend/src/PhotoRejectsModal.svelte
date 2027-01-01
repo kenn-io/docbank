@@ -34,10 +34,12 @@
     disabled={photos.trashing || photos.rejectsLoading}
     onchange={(value) => void photos.previewRejects(value === "selected")}
   />
-  {#if photos.rejectsSelectionLimit && photos.selectedIDs.size > photos.rejectsSelectionLimit}<p>
-      Close this dialog and select up to {photos.rejectsSelectionLimit} photos.
-    </p>{/if}
-  {#if photos.rejectsLoading}<p role="status"><Spinner size={14} /> Counting rejects…</p>{/if}
+  {#if photos.rejectsSelectionLimit && photos.selectedIDs.size > photos.rejectsSelectionLimit}
+    <p>Close this dialog and select up to {photos.rejectsSelectionLimit} photos.</p>
+  {/if}
+  {#if photos.rejectsLoading}
+    <p role="status"><Spinner size={14} /> Counting rejects…</p>
+  {/if}
   {#if photos.rejects}
     <p>
       {photos.rejects.photos.toLocaleString()}
@@ -49,27 +51,30 @@
       <h3>Mixed flags ({photos.rejects.mixed_count.toLocaleString()})</h3>
       <div class="mixed-list-frame" bind:this={mixedFrame}>
         <ul {@attach overlayScrollbars({ axis: "both", host: mixedFrame })}>
-          {#each photos.rejects.mixed as pair}<li>
+          {#each photos.rejects.mixed as pair}
+            <li>
               {pair.members
                 .map(
                   (member) =>
                     `${member.name}: ${member.flag || "undecided"}${member.in_trash ? " (in Trash)" : ""}`,
                 )
                 .join(" · ")}
-            </li>{/each}
+            </li>
+          {/each}
         </ul>
       </div>
-      {#if photos.rejects.mixed_count > photos.rejects.mixed.length}<p>
-          And {(photos.rejects.mixed_count - photos.rejects.mixed.length).toLocaleString()} more mixed
-          pairs.
-        </p>{/if}
+      {#if photos.rejects.mixed_count > photos.rejects.mixed.length}
+        <p>
+          And {(photos.rejects.mixed_count - photos.rejects.mixed.length).toLocaleString()} more
+          mixed pairs.
+        </p>
+      {/if}
     {/if}
     {#if photos.rejects.photos > photos.rejects.targets.length}
       <p>
-        This moves {photos.rejects.targets.length.toLocaleString()} now. Choose Trash rejected photos
-        again for the remaining {(
-          photos.rejects.photos - photos.rejects.targets.length
-        ).toLocaleString()}.
+        This moves {photos.rejects.targets.length.toLocaleString()} now. Choose Trash rejected
+        photos again for the remaining
+        {(photos.rejects.photos - photos.rejects.targets.length).toLocaleString()}.
       </p>
     {/if}
     <p>You can restore these photos from Trash.</p>
@@ -77,11 +82,11 @@
   {#if photos.rejectsError}<p role="alert">{photos.rejectsError}</p>{/if}
   {#snippet footer()}
     <Button disabled={photos.trashing} onclick={onclose}>Keep in Docbank</Button>
-    {#if !photos.rejects && !photos.rejectsLoading}<Button
-        onclick={() => void photos.previewRejects(photos.rejectsSelected)}
-      >
+    {#if !photos.rejects && !photos.rejectsLoading}
+      <Button onclick={() => void photos.previewRejects(photos.rejectsSelected)}>
         Preview again
-      </Button>{/if}
+      </Button>
+    {/if}
     <Button
       tone="danger"
       disabled={photos.trashing || photos.rejectsLoading || !photos.rejects?.targets.length}

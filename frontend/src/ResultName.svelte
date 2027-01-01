@@ -29,23 +29,35 @@
 <span class="result-name">
   <FileTypeIcon kind="file" {mime} />
   <span class="text">
-    {#if roles.length}<span class="title-line">
+    {#if roles.length}
+      <span class="title-line">
         <span class="title">{name}</span><span class="roles">
-          {#each roles as role (role)}<Chip size="xs" tone="neutral" uppercase={false}>
+          {#each roles as role (role)}
+            <Chip size="xs" tone="neutral" uppercase={false}>
               {roleChipLabel(role)}
-            </Chip>{/each}
+            </Chip>
+          {/each}
         </span>
-      </span>{:else}<span class="title">{name}</span>{/if}
-    {#if folder}<span class="folder"><bdi>{folder}</bdi></span>{/if}
+      </span>
+    {:else}
+      <span class="title">{name}</span>
+    {/if}
+    {#if folder}
+      <span class="folder"><bdi>{folder}</bdi></span>
+    {/if}
     {#if excerpt}<span class="excerpt">{excerpt}</span>{/if}
-    {#if validityReason}<span
+    {#if validityReason}
+      <span
         class="validity-reason"
-        title={validityReasonTitle && validityReasonTitle !== validityReason
-          ? validityReasonTitle
-          : undefined}
+        title={
+          validityReasonTitle && validityReasonTitle !== validityReason
+            ? validityReasonTitle
+            : undefined
+        }
       >
         {validityReason}
-      </span>{/if}
+      </span>
+    {/if}
   </span>
 </span>
 

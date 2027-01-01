@@ -158,8 +158,8 @@ func TestDaemonStartsConfiguredRenditionWorker(t *testing.T) {
 	c := daemonconn.New("http://"+runtime.Address, cfg.Server.APIKey)
 	t.Cleanup(func() { require.NoError(t, c.Close()) })
 	coverage := cliJSON[api.FormatCoverageResponse](t, "formats", "--json")
-	// The daemon also registers PDF text and two supplied media providers.
-	assert.Len(t, coverage.GeneratedBy.BoundProviders, 4)
+	// The daemon also registers PDF text, saved web page text, and two supplied media providers.
+	assert.Len(t, coverage.GeneratedBy.BoundProviders, 5)
 	assert.Contains(t, coverage.GeneratedBy.BoundProviders, provider.Descriptor().Fingerprint)
 
 	jobs, err := c.API().ListJobs(t.Context())

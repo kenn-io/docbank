@@ -62,17 +62,18 @@ a vault switcher under the Docbank header in the sidebar. Without configured
 providers, Docbank hides the switcher and leaves the web application unchanged.
 You can also [launch the web app directly onto a provider or vault](web.md#open-a-hosted-vault).
 
-Opening the switcher asks each configured provider's helper for your vaults on
-demand. Docbank runs no provider helpers at startup. Each provider section
-includes a refresh button to reload its vault list. Selecting a hosted vault
-navigates to `/vaults/<provider>/<vault ID>`, under `base_path` when
-configured. Choosing **This computer** returns to your local vault. The vault
-switcher shows each provider's `label` (or `name`) as the heading of its
-vaults, with its host, such as `vaults.example.org`, below it. The host also
-appears beside the folder path and under the open vault's name. When a
-provider's `origin` is on this computer (`127.0.0.1`, `[::1]`, or `localhost`),
-the switcher shows no host, and the `label` (or `name`) appears beside the
-folder path and under the open vault's name instead.
+Docbank does not run provider helpers at startup. Opening the switcher asks
+each configured provider's helper for your vaults on demand, and each provider
+section has a refresh button to reload its vault list. Choose a hosted vault to
+navigate to `/vaults/<provider>/<vault ID>` (under `base_path` when
+configured), or choose **This computer** to return to your local vault.
+
+In the switcher, each provider's `label` (or `name`) heads its vault list, with
+its host (such as `vaults.example.org`) underneath. That host also appears
+beside the folder path and under the open vault's name. When a provider's
+`origin` is on this computer (`127.0.0.1`, `[::1]`, or `localhost`), the
+switcher shows no host, and the `label` (or `name`) appears beside the folder
+path and under the open vault's name instead.
 
 If the provider requires approval for this computer, Docbank shows an approval
 screen with an **Open approval page** link and a **Check approval** button.
@@ -117,6 +118,39 @@ browser session on loopback. Browser sessions signed in with an API key on a
 server or container cannot open hosted vaults, and the daemon refuses those
 requests with `hosted_browser_disabled`. See [Use a hosted vault](#use-a-hosted-vault)
 for the complete list of daemon refusal codes.
+
+## Read a hosted vault from the command line
+
+Not in the latest release yet
+
+```sh
+docbank search invoice --provider work --vault "Studio documents"
+docbank document get /inbox/invoice.pdf ./invoice.pdf --provider work --vault "Studio documents"
+```
+
+Add `--provider <name>` and `--vault <name-or-id>` to read a hosted vault
+instead of the vault on this computer. Six commands accept them:
+`docbank document list`, `docbank document tree`, `docbank document stat`,
+`docbank document cat`, `docbank document get`, and `docbank search`.
+Commands that change a vault, such as `docbank document add`, still use only
+the vault on this computer.
+
+- `--provider` is a name from `docbank provider list`.
+- `--vault` is the vault's exact name or its ID from
+  `docbank provider vaults <name>`. You can leave `--vault` out when the
+  provider hosts one vault; when it hosts several, the error lists them.
+  Passing `--vault` without `--provider` is a usage error.
+- A path or `id:N` belongs to the vault it came from, so pass the same
+  `--provider` and `--vault` to later commands.
+- When the provider needs your approval, the command fails and its hint gives
+  the page where you approve. Approve there, then run the command again. With
+  `--json`, the hint is in `error.hint`.
+
+A hosted search looks at names and text. It refuses `--tag`, `--mode`,
+`--profile`, `--binding`, `--source-version`, `--explain`, `--rerank`,
+`--similar-to`, `--version`, and `--as-of`, which need the vault on this
+computer. Other filters work. A hosted search that finds nothing is not added
+to this computer's private miss log.
 
 ## Use a hosted vault
 

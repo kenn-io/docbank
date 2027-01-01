@@ -271,7 +271,9 @@ func webSessionRequestAllowed(r *http.Request) bool {
 			return r.Method == http.MethodGet || r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete
 		case "/api/v1/settings/restart":
 			return r.Method == http.MethodPost
-		case "/api/v1/settings", "/api/v1/backup/schedule":
+		case "/api/v1/backup/schedule":
+			return r.Method == http.MethodGet
+		case "/api/v1/settings":
 			return r.Method == http.MethodGet || r.Method == http.MethodPut
 		case "/api/v1/backup/snapshots":
 			if r.Method == http.MethodPost {
@@ -528,7 +530,7 @@ func webSessionRequestAllowed(r *http.Request) bool {
 			}
 		}
 	}
-	if method == http.MethodPost && path == telemetryEventsPath && r.URL.RawQuery == "" {
+	if method == http.MethodPost && (path == telemetryEventsPath || path == promoClaimPath) && r.URL.RawQuery == "" {
 		return true
 	}
 	if method == http.MethodDelete && path == webSessionPath {

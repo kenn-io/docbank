@@ -70,10 +70,14 @@ const (
 	PackageJobRunning = "running"
 
 	PackageImportSourceChanged = "source_changed"
+	PackageImportStorageFull   = "storage_full"
+	PackageImportAttemptFailed = "attempt_failed"
 )
 
 func validPackageImportFailureCode(state, code string) bool {
-	return code == "" || state == packageStateFailed && code == PackageImportSourceChanged
+	return code == "" ||
+		state == packageStateFailed && code == PackageImportSourceChanged ||
+		state == PackageJobQueued && (code == PackageImportStorageFull || code == PackageImportAttemptFailed)
 }
 
 func validatePackageImportJobRequest(request PackageImportJobRequest) error {
@@ -224,11 +228,32 @@ func (s *Productions) AdmitPackageImport(ctx context.Context, run photostore.Ing
 	return result, err
 }
 
+type unsavedImportFailure struct {
+	epoch int64
+	code  string
+}
+
+// RememberPackageImportFailure keeps status useful when the vault cannot
+// commit even the update that claims or releases an attempt.
+func (s *Productions) RememberPackageImportFailure(job PackageImportJob, code string) {
+	if job.ID != "" && code != "" {
+		s.unsavedImportFailures.LoadOrStore(job.ID, unsavedImportFailure{job.Epoch, code})
+	}
+}
+
 func (s *Productions) PackageImportJob(ctx context.Context, owner, operationID string) (PackageImportJob, error) {
 	if owner == "" || corestore.ValidateUUIDv4(operationID) != nil {
 		return PackageImportJob{}, querystore.ErrPackageConflict
 	}
-	return packageImportJobByOperationTx(ctx, s.DB, owner, operationID, s.PostgresSchema != "")
+	job, err := packageImportJobByOperationTx(ctx, s.DB, owner, operationID, s.PostgresSchema != "")
+	if err != nil || job.FailureCode != "" {
+		return job, err
+	}
+	value, _ := s.unsavedImportFailures.Load(job.ID)
+	if failure, ok := value.(unsavedImportFailure); ok && failure.epoch == job.Epoch {
+		job.FailureCode = failure.code
+	}
+	return job, nil
 }
 
 // PackageImportProgress reports import receipts without exposing private source
@@ -299,11 +324,12 @@ func (s *Productions) PackageImportProgress(ctx context.Context, packageID strin
 }
 
 // ClaimPackageImportJob claims queued jobs, jobs with expired leases, and the worker's own running jobs.
+// If claiming the selected job fails, it returns that job as it was with the error.
 func (s *Productions) ClaimPackageImportJob(ctx context.Context, worker string, lease time.Duration) (PackageImportJob, error) {
 	if worker == "" || len(worker) > 256 || lease < time.Second || lease > time.Hour {
 		return PackageImportJob{}, querystore.ErrPackageConflict
 	}
-	var result PackageImportJob
+	var selected, result PackageImportJob
 	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		now := corestore.NowRFC3339()
 		var id string
@@ -316,7 +342,7 @@ func (s *Productions) ClaimPackageImportJob(ctx context.Context, worker string, 
 		if err != nil {
 			return err
 		}
-		previous, err := loadPackageImportJobTx(ctx, tx, id)
+		selected, err = loadPackageImportJobTx(ctx, tx, id)
 		if err != nil {
 			return err
 		}
@@ -325,23 +351,25 @@ func (s *Productions) ClaimPackageImportJob(ctx context.Context, worker string, 
 			return err
 		}
 		until := corestore.Now().UTC().Add(lease).Format(corestore.TimestampLayout)
-		update, err := tx.ExecContext(ctx, `UPDATE package_import_jobs SET state='running',
+		update, err := tx.ExecContext(ctx, `UPDATE package_import_jobs SET state='running',failure_code='',
 			claim_owner=$1,lease_expires_at=$2,epoch=epoch+1,token=$3,updated_at=$4
-			WHERE id=$5 AND state=$6 AND epoch=$7`, corestore.StoredString(s.PostgresSchema != "", worker), until, token, now, id, previous.State, previous.Epoch)
+			WHERE id=$5 AND state=$6 AND epoch=$7`, corestore.StoredString(s.PostgresSchema != "", worker), until, token, now, id, selected.State, selected.Epoch)
 		if err != nil {
 			return err
 		}
-		changed, err := update.RowsAffected()
-		if err != nil {
+		if changed, err := update.RowsAffected(); err != nil {
 			return err
-		}
-		if changed != 1 {
+		} else if changed != 1 {
 			return querystore.ErrPackageConflict
 		}
 		result, err = loadPackageImportJobTx(ctx, tx, id)
 		return err
 	})
-	return result, err
+	if err != nil {
+		return selected, err
+	}
+	s.unsavedImportFailures.Delete(result.ID)
+	return result, nil
 }
 
 func packageImportLeaseHeld(ctx context.Context, tx *sql.Tx, id string, epoch int64, token string) (PackageImportJob, error) {
@@ -378,7 +406,7 @@ func (s *Productions) RenewPackageImportJob(ctx context.Context, id string, epoc
 
 // ReleasePackageImportJob makes a failed attempt immediately claimable. The
 // epoch change fences the abandoned worker even if its old token was retained.
-func (s *Productions) ReleasePackageImportJob(ctx context.Context, id string, epoch int64, token string) (PackageImportJob, error) {
+func (s *Productions) ReleasePackageImportJob(ctx context.Context, id string, epoch int64, token, failureCode string) (PackageImportJob, error) {
 	if corestore.ValidateUUIDv4(id) != nil {
 		return PackageImportJob{}, querystore.ErrPackageConflict
 	}
@@ -388,8 +416,8 @@ func (s *Productions) ReleasePackageImportJob(ctx context.Context, id string, ep
 			return err
 		}
 		update, err := tx.ExecContext(ctx, `UPDATE package_import_jobs SET state='queued',epoch=epoch+1,
-			claim_owner=NULL,lease_expires_at=NULL,token='',updated_at=$1
-			WHERE id=$2 AND state='running' AND epoch=$3 AND token=$4`, corestore.NowRFC3339(), id, epoch, token)
+			claim_owner=NULL,lease_expires_at=NULL,token='',updated_at=$1,failure_code=$2
+			WHERE id=$3 AND state='running' AND epoch=$4 AND token=$5`, corestore.NowRFC3339(), failureCode, id, epoch, token)
 		if err != nil {
 			return err
 		}
@@ -507,7 +535,7 @@ func (s *Productions) CancelPackageImportJob(ctx context.Context, owner, operati
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE package_import_jobs SET state='cancelled',epoch=epoch+1,
+		_, err = tx.ExecContext(ctx, `UPDATE package_import_jobs SET state='cancelled',failure_code='',epoch=epoch+1,
 			claim_owner=NULL,lease_expires_at=NULL,token='',updated_at=$1 WHERE id=$2`, now, result.ID)
 		if err != nil {
 			return err

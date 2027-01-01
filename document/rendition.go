@@ -8,8 +8,14 @@ import (
 // RenditionContractV1 identifies the durable, sanitized rendition contract.
 const RenditionContractV1 = "rendition/v1"
 
+// PlainTextProviderID identifies the local plain-text reader for safe crash recovery.
+const PlainTextProviderID = "plaintext.in-process-v1"
+
 // PDFTextProviderID identifies the local PDF text extractor for safe crash recovery.
 const PDFTextProviderID = "pdftext.in-process-v1"
+
+// MHTMLProviderID identifies the local saved page reader for safe crash recovery.
+const MHTMLProviderID = "mhtml.in-process-v1"
 
 // Sanitizer bounds fixed for rendition/v1. They are part of the policy
 // identity so a future change splits shared builds instead of reusing them.
@@ -93,6 +99,8 @@ type NormalizedUnitV1 struct {
 	Locator        EvidenceLocatorV1
 	Order          int
 	Text           string
+
+	literal bool // Text is plain text, shown in a code block in the Markdown.
 }
 
 // LexicalSegmentV1 is one model-independent, half-open rune span in a
@@ -120,8 +128,6 @@ type RenditionV1 struct {
 	MarkdownChecksum string
 	Units            []NormalizedUnitV1
 	Warnings         []RenditionWarningV1
-
-	imageUnderstanding bool
 }
 
 func invalidRenditionError(reason string) error {

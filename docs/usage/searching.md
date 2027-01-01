@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-24
+last_edited: 2026-12-31
 title: Searching
 description: Ranked, prefix-matching search over document names and verified text content.
 ---
@@ -123,11 +123,15 @@ highlight sets ignore case, but their accents must match.
 People search matches the start of any word in a name. If you type Chinese,
 Japanese, or Korean, it matches anywhere in the name.
 
-Each prepared word matches the start of a word along with its regular forms.
-For example, `insur` finds `insurance-renewal.pdf`, and `invoices` finds
-`invoice`. Docbank drops common words, and question words such as `when` or
-`what`, when other words remain. Every remaining word and quoted phrase must
-match in the same name or text segment. Quoted phrases require adjacent words in order.
+Without quotes, Docbank matches prefixes and regular word forms. For example,
+`insur` finds `insurance-renewal.pdf`, and `invoices` finds `invoice`. To match
+only the exact word, put it in quotes: `"invoices"` does not find `invoice`. In
+the CLI, `docbank search --mode lexical '"invoices"'` also keeps semantic
+matches out. Quoted phrases require adjacent words in order.
+
+Docbank drops common words, and question words such as `when` or `what`, when
+other words remain. Every remaining word and quoted phrase must match in the
+same name or text segment.
 
 Docbank does not interpret unquoted `AND`, `OR`, `NOT`, or parentheses as
 Boolean operators. To search for a phrase, put it between opening and closing
@@ -317,6 +321,10 @@ depicted people instead.
 | `custodian:`, `participant:`, `organizer:`, `attendee:` | The named role |
 | `between:(A, B)` | Both people have a non-custodian role on the same version |
 | `mentions:` | Text contains the person's display name or a name alias |
+
+A calendar event's organizer and attendees are matched to people by email
+address. `from:` finds the organizer's events. It does not find events where the
+person only attends; use `attendee:` or `to:` for those.
 
 For example, `from:"Mara Okonkwo-Fell"`, `custodian:"Mara Okonkwo-Fell"`, and
 `between:("Mara Okonkwo-Fell", "Ines Albarrán")` are ordinary queries that you
@@ -716,34 +724,48 @@ Neither upgrading nor renaming a file, such as `page.dat` to `page.html`,
 reindexes HTML that already has search text.
 
 A separate `extract:email` job handles files imported as `message/rfc822`. It
-preserves the raw message and canonical MIME inventory, then indexes the outer
-`From` and `Subject` fields next to the outer body text. Fields with no
-stored text, such as invalid UTF-8 or over-limit headers, aren't indexed. A
-short email can match a query combining header and body words. Longer emails
+keeps the raw message and canonical MIME inventory, then indexes the outer
+`From` and `Subject` fields next to the outer body text while skipping fields
+with no stored text, such as invalid UTF-8 or over-limit headers. A short email
+can match a query that combines header and body words, while longer emails
 match words within the same 4096-character segment, which can split a word.
 
-The body text is each inline text part in order, so text after a picture or in
-a mailing list footer is found. Of two versions of the same text, Docbank
-indexes the selected body, or the plain text when the HTML version has no text.
-The web reader and PDF export show only the selected body. Other headers,
-including `Sender`, nested messages, and attachments stay out of ordinary
-search. Docbank converts HTML to bounded visible text before publication. A
-message whose body can't be indexed can still be found by its sender and
-subject. If HTML elements nest more than 512 deep, Docbank indexes only the
-sender and subject and can't export the message to PDF. Meaning-only search
-doesn't cover email. Previously imported email is reindexed in the background.
+Docbank builds body text from each inline text part in order, so search can
+find text after a picture or in a mailing list footer. When a message includes
+two versions of the same text, Docbank indexes the selected body, or falls back
+to the plain text when the HTML version has no text; the web reader and PDF
+export show only the selected body. Ordinary search leaves out attachments,
+nested messages, and other headers (including `Sender`).
 
-Docbank reads text and attachment names despite common MIME mistakes, such as a
-malformed `Content-Type`, an unquoted file name, stray characters in base64, or
-a missing closing boundary. It keeps the original bytes and a diagnostic. An
-HTML body with no charset in its header is read with the charset in its `meta`
-tag.
+Before publishing an HTML body, Docbank converts it to bounded visible text. If
+Docbank cannot index a message's body, you can still find the message by its
+sender and subject. When HTML elements nest more than 512 levels deep, Docbank
+indexes only the sender and subject and cannot export the message to PDF.
+Meaning-only search does not cover email. Docbank reindexes previously imported
+email in the background.
 
-For email bodies labeled UTF-8 or US-ASCII, or with a missing or unknown
+Docbank reads an S/MIME message that is signed but not encrypted, including a
+signed-data `smime.p7m` message, so its text and attachments can be found. It
+does not check the signature. Encrypted messages stay unreadable. A signed
+message above 64 MiB is kept but its content is not read.
+
+The sent date is read from a `Date` header with one meaning. Besides the standard
+form, Docbank accepts full day and month names, hyphens (`01-Jan-2024`), a
+one-digit hour, a zone such as `+00:00`, the form `Mon Jan  1 10:00:00 2024`,
+and two- or three-digit years as RFC 5322 defines them. A date without a time,
+or with a numeric month, gives no sent date.
+
+Docbank still reads text and attachment names when a message has common MIME
+mistakes, such as a malformed `Content-Type`, an unquoted file name, stray
+characters in base64, or a missing closing boundary, while keeping the original
+bytes and a diagnostic. If an HTML body has no charset in its header, Docbank
+reads it using the charset from its `meta` tag.
+
+When an email body is labeled UTF-8 or US-ASCII, or has a missing or unknown
 charset, Docbank keeps valid UTF-8 and reads each remaining byte as
-Windows-1252. Search, the web reader, and PDF export use the recovered
-text. PDF export rejects bodies with replacement characters reported by
-the decoder. Docbank keeps the original bytes and any charset warnings.
+Windows-1252, while preserving the original bytes and any charset warnings.
+Search, the web reader, and PDF export use the recovered text. If the decoder
+reports replacement characters in a body, PDF export rejects that body.
 
 At new import, Docbank declares `.eml`, `.EML`, and mixed-case variants as
 `message/rfc822` regardless of the host MIME registry. Existing content with
@@ -754,9 +776,11 @@ bytes. It receives searchable headers on its next explicit decode.
 
 Applications can
 [publish email attachments as ordinary documents](../embedding.md#publish-email-attachment-documents).
-Each attachment keeps a relation to its parent version and MIME part. Published
-CSV and other supported text files enter normal text extraction, while other
-formats require a configured processing provider and consent. Attachment text
+Each attachment keeps a relation to its parent version and MIME part. A `.csv`
+or `.tsv` attachment that contains plain text is saved as CSV or TSV, whatever
+type the mail program gave it. This applies to attachments published from now
+on. Published CSV and other supported text files enter normal text extraction,
+while other formats require a configured processing provider and consent. Attachment text
 matches the child document rather than the parent email's body.
 
 Extraction is capped at 16 MiB per blob, both as stored and after conversion to
@@ -776,6 +800,16 @@ restart for existing files. The built-in `docbank-pdf-text` profile accepts
 PDFs up to 500 MiB and 5,000 pages. When no profile is configured, the **Text**
 tab selects the built-in profile and shows its retained page text, while a
 configured profile keeps its own text and processing state.
+
+Values typed into a PDF form's text and drop-down fields are searched too.
+Password fields and hidden fields are not. A scanned page under a form still
+counts as having no text, so it needs OCR.
+
+Docbank also indexes [saved web pages](../document-understanding.md#extract-saved-web-pages-locally)
+in new and existing `.mhtml`, `.mht`, and `.doc` files. The **Text** tab shows
+the decoded page by default, even when the match or excerpt comes from the
+encoded source. If you choose a reader or open a pinned reading, the tab
+shows that text instead.
 
 Office-document text, unpublished email attachments, and text from images
 through optical character recognition (OCR) require explicit processing. You
@@ -816,6 +850,14 @@ email was sent, rather than by when the file changed. For example,
 primary date, or `date_precision:day` to match date-only values. The precision
 values are `exact`, `day`, and `coarse`; coarse covers month and year values.
 A multi-day all-day calendar event matches each of its days.
+
+A repeating calendar event matches each of its repeats if its rule has an end
+date or a count and repeats daily, weekly, monthly, or yearly. Removed and moved
+repeats are left out. Docbank does not store the later dates of a rule that
+never ends, or repeats that it cannot work out for certain. For example, if a
+file names a time zone such as `Eastern Standard Time`, the last repeat can be
+missing. `docbank document dates` then reports that some calendar dates are not
+stored.
 Date, kind, and precision terms joined by AND must match the same date, and
 several kinds in that group are alternatives. Each OR branch and NOT term is
 matched separately. `NOT date:` does not match a document whose dates are not

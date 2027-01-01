@@ -206,16 +206,22 @@
         </Button>
         {#if expanded === person.person_id}
           <div class="candidate-previews">
-            {#each preview?.images ?? [] as image}<span class="person-preview">
+            {#each preview?.images ?? [] as image}
+              <span class="person-preview">
                 <img
                   src={image.url}
                   alt={`Photos of ${person.display_name}`}
                   style={image.style}
                 />{#if image.wholePhoto}<small class="whole-photo">Whole photo</small>{/if}
-              </span>{/each}
-            {#if preview?.loading}<span>Loading photos…</span>
-            {:else if preview?.failed}<span>Preview unavailable</span>
-            {:else if !preview?.images.length}<span>No photos you can see.</span>{/if}
+              </span>
+            {/each}
+            {#if preview?.loading}
+              <span>Loading photos…</span>
+            {:else if preview?.failed}
+              <span>Preview unavailable</span>
+            {:else if !preview?.images.length}
+              <span>No photos you can see.</span>
+            {/if}
           </div>
         {/if}
       </div>

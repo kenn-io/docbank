@@ -121,7 +121,7 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.76.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
       - uses: $/.github/actions/docker-mirror
       - uses: $/.github/actions/start-postgres
         with:
@@ -137,7 +137,7 @@ jobs:
           group: linux-race
           save-owner: ${{ matrix.version == 18 && matrix.suite == 'other' }}
       - name: Install mise tools
-        uses: jdx/mise-action@v5.2.6
+        uses: jdx/mise-action@v5.6.2
         with:
           cache: true
           install: true
@@ -177,7 +177,7 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.76.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
       - uses: $/.github/actions/docker-mirror
       - uses: $/.github/actions/start-postgres
         with:
@@ -231,7 +231,7 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.76.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: astral-sh/setup-uv@v10.3.3
 
@@ -321,7 +321,7 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.76.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Check and build web application
         run: make frontend-test
@@ -386,7 +386,7 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.76.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Install pinned Chromium
         run: |
@@ -465,7 +465,12 @@ jobs:
   test:
     needs: changes
     if: &go-changed ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'go')) }}
-    name: Linux tests
+    name: Linux tests shard ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # scripts/test-go-ci.sh assigns packages to shards.
+        shard: [1, 2, 3]
     runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-8cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 38
     env:
@@ -488,28 +493,32 @@ jobs:
         uses: $/.github/actions/go-cache-restore
         with:
           group: linux-cgo
-          save-owner: "true"
+          save-owner: ${{ matrix.shard == 1 }}
 
       - name: Check Unix installer
+        if: matrix.shard == 1
         run: sh -n scripts/install.sh
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.76.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Check Huma API contract
+        if: matrix.shard == 1
         run: |
-          huma=go.kenn.io/kit/cmd/huma-check@3e1f59e9011e878ec595aa04aebc8a77c5292c4d
+          huma=go.kenn.io/kit/cmd/huma-check@v0.86.0
           kit-retry 3 5 go run -n "$huma"
           go run "$huma" -fix=false -tags fts5 ./...
 
       - name: Vet
         # Pull requests skip this step: lint runs govet for each system, and go
         # test compiles every package. On main it also fills the Go caches.
-        if: &main-only ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
+        if: &main-shard-1 ${{ matrix.shard == 1 && github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
         run: go vet -tags fts5 ./...
 
       - uses: $/.github/actions/docker-mirror
+        if: matrix.shard == 1
 
       - name: Start S3-compatible test service
+        if: matrix.shard == 1
         env:
           RUSTFS_ACCESS_KEY: docbank-test
           RUSTFS_SECRET_KEY: docbank-test-secret
@@ -517,7 +526,7 @@ jobs:
           set -eu
           name="docbank-s3-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           # MinIO no longer publishes images, so tests run against RustFS 1.0.0.
-          image="docker.io/rustfs/rustfs@sha256:8cc9801755448b71a786705ce76692c77e14936cccd87cf2fc31842e58f4d1ff"
+          image="docker.io/rustfs/rustfs:1.0.0@sha256:8cc9801755448b71a786705ce76692c77e14936cccd87cf2fc31842e58f4d1ff"
           if ! docker image inspect "$image" >/dev/null 2>&1; then
             kit-retry 3 5 docker pull "$image"
           fi
@@ -544,7 +553,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Install mise tools
-        uses: jdx/mise-action@v5.2.6
+        uses: jdx/mise-action@v5.6.2
         with:
           cache: true
           install: true
@@ -552,9 +561,11 @@ jobs:
       - name: Test
         env:
           DOCBANK_REQUIRE_EVERYSTATE: "1"
+          DOCBANK_TEST_SHARD: ${{ matrix.shard }}
         run: bash scripts/test-go-ci.sh
 
       - name: Embedded modernc restore without FTS5 build tags
+        if: matrix.shard == 1
         env:
           CGO_ENABLED: "1"
         run: >-
@@ -567,7 +578,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: gotestsum-linux-amd64-cgo-attempt-${{ github.run_attempt }}
+          name: gotestsum-linux-amd64-cgo-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: gotestsum/*.json
           retention-days: 14
           if-no-files-found: ignore
@@ -594,13 +605,22 @@ jobs:
             docker rm -f "$DOCBANK_S3_CONTAINER" >/dev/null 2>&1 || true
           fi
 
+      - name: Compile the other shards' tests for the Go cache
+        if: &fill-cache ${{ matrix.shard == 1 && github.event_name == 'push' && env.GO_CACHE_HIT != 'true' }}
+        run: go test -tags fts5 -exec true ./...
+
       - name: Save Go caches
+        if: matrix.shard == 1
         uses: $/.github/actions/go-cache-save
 
   purego:
     needs: changes
     if: *go-changed-outside-queue
-    name: Pure-Go SQLite
+    name: Pure-Go SQLite shard ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: ubuntu-26.04
     timeout-minutes: 36
     env:
@@ -621,14 +641,14 @@ jobs:
         uses: $/.github/actions/go-cache-restore
         with:
           group: linux-purego
-          save-owner: "true"
+          save-owner: ${{ matrix.shard == 1 }}
 
       - name: Vet
-        if: *main-only
+        if: *main-shard-1
         run: go vet -tags fts5 ./...
 
       - name: Install mise tools
-        uses: jdx/mise-action@v5.2.6
+        uses: jdx/mise-action@v5.6.2
         with:
           cache: true
           install: true
@@ -636,27 +656,37 @@ jobs:
       - name: Test
         env:
           DOCBANK_REQUIRE_EVERYSTATE: "1"
+          DOCBANK_TEST_SHARD: ${{ matrix.shard }}
         run: bash scripts/test-go-ci.sh
 
       - name: Upload Go test results
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: gotestsum-linux-amd64-purego-attempt-${{ github.run_attempt }}
+          name: gotestsum-linux-amd64-purego-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: gotestsum/*.json
           retention-days: 14
           if-no-files-found: ignore
 
       - *slowest-tests
 
+      - name: Compile the other shards' tests for the Go cache
+        if: *fill-cache
+        run: go test -tags fts5 -exec true ./...
+
       - name: Save Go caches
+        if: matrix.shard == 1
         uses: $/.github/actions/go-cache-save
 
   macos:
     needs: changes
     if: *go-changed-outside-queue
     # Exercises the kqueue watch backend and other darwin-only code paths.
-    name: macOS tests
+    name: macOS tests shard ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -675,13 +705,15 @@ jobs:
         uses: $/.github/actions/go-cache-restore
         with:
           group: macos-arm64
-          save-owner: "true"
+          save-owner: ${{ matrix.shard == 1 }}
 
       - name: Vet
-        if: *main-only
+        if: *main-shard-1
         run: go vet -tags fts5 ./...
 
       - name: Test
+        env:
+          DOCBANK_TEST_SHARD: ${{ matrix.shard }}
         run: bash scripts/test-go-ci.sh
 
       - name: Upload Go test results
@@ -689,14 +721,19 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: gotestsum-darwin-arm64-cgo-attempt-${{ github.run_attempt }}
+          name: gotestsum-darwin-arm64-cgo-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: gotestsum/*.json
           retention-days: 14
           if-no-files-found: ignore
 
       - *slowest-tests
 
+      - name: Compile the other shards' tests for the Go cache
+        if: *fill-cache
+        run: go test -tags fts5 -exec true ./...
+
       - name: Save Go caches
+        if: matrix.shard == 1
         uses: $/.github/actions/go-cache-save
 
   lint:
@@ -728,12 +765,14 @@ jobs:
           save-owner: "true"
           extra-path: ~/.cache/golangci-lint
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.76.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
+
+      - uses: jdx/mise-action@v5.6.2
+        with:
+          install: false
 
       - name: Build golangci-lint
-        run: |
-          GOFLAGS="${GOFLAGS:+$GOFLAGS }-n" kit-retry 3 5 make lint-workflow-retries
-          kit-retry 3 5 make custom-gcl
+        run: kit-retry 3 5 make custom-gcl lint-workflow-retries
 
       - name: Run golangci-lint for Linux, Windows, and macOS
         run: make lint-ci LINT_GOOS=linux,windows,darwin
@@ -745,6 +784,8 @@ jobs:
     needs: changes
     if: *go-changed-outside-queue
     env:
+      # After an update, change the name and the checksum below too.
+      # renovate: datasource=github-releases depName=mstorsjo/llvm-mingw versioning=loose
       LLVM_MINGW_VERSION: "20260602"
       LLVM_MINGW_NAME: llvm-mingw-20260602-ucrt-aarch64
       LLVM_MINGW_SHA256: cb5c20fbe1808e31ada5cbe4efd9daa2fee19c91dac6ec5ca1ac46a9c7247e37
@@ -809,7 +850,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           [scriptblock]::Create((Get-Content -Raw scripts/install.ps1)) | Out-Null
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.76.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
         if: matrix.goarch == 'arm64'
 
       - name: Restore pinned ARM64 compiler archive

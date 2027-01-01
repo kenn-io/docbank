@@ -32173,6 +32173,9 @@ type UploadFileQuery struct {
 
 	// Name Virtual filename; must equal the multipart filename, where CR and LF are written %0D and %0A
 	Name string `json:"name"`
+
+	// ModifiedAt Source file's modified time, RFC 3339; recorded as its original modified time. An unreadable value records none.
+	ModifiedAt *string `json:"modified_at,omitempty"`
 }
 
 type GetVersionDatesQuery struct {
@@ -35489,8 +35492,11 @@ type RenditionTextReceipt struct {
 
 type RenditionTextRequest struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema   *string `json:"$schema,omitempty"`
-	BlobHash string  `json:"blob_hash"`
+	Schema *string `json:"$schema,omitempty"`
+
+	// AllowWebPageFallback Prefer decoded web page text over the automatically selected search profile
+	AllowWebPageFallback *bool  `json:"allow_web_page_fallback,omitempty"`
+	BlobHash             string `json:"blob_hash"`
 
 	// ExactRendition Resolve the exact observed active rendition independently of the current default profile
 	ExactRendition *bool                  `json:"exact_rendition,omitempty"`

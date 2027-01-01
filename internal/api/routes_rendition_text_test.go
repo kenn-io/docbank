@@ -436,8 +436,11 @@ func TestRenditionTextHTTPRejectsChangedNamedAndImplicitProfiles(t *testing.T) {
 
 func TestRenditionTextHTTPReportsFailedLiveProcessing(t *testing.T) {
 	t.Parallel()
-	provider, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
+	plain, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
 	require.NoError(t, err)
+	failure, err := document.NewRenditionProviderError(document.RenditionErrorMalformedEvidence, 0, nil)
+	require.NoError(t, err)
+	provider := &uncertainUploadProvider{RenditionProvider: plain, firstErr: failure}
 	ts, s := newTestServer(t, func(d *api.Deps) {
 		renditionTextConfig(d)
 		binding := d.Cfg.RenditionProfiles["primary"]
@@ -458,8 +461,7 @@ func TestRenditionTextHTTPReportsFailedLiveProcessing(t *testing.T) {
 		})
 		require.NoError(t, err)
 	})
-	// Blank evidence is rejected by the real rendition worker.
-	node := createFileWithContent(t, ts, s, "/blank.txt", "   \n")
+	node := createFileWithContent(t, ts, s, "/notes.txt", "Meeting notes")
 	selector := map[string]any{"node_id": node.ID, "content_version_id": node.CurrentVersionID, "profile": "archive"}
 	resp, body := do(t, ts, http.MethodPost, "/api/v1/processing/plans", nil, map[string]any{"selector": selector})
 	plan := decodeReply[api.ProcessingPlan](t, http.StatusOK, resp, body)
@@ -468,6 +470,7 @@ func TestRenditionTextHTTPReportsFailedLiveProcessing(t *testing.T) {
 	})
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	require.Contains(t, body, `"failure_code":"rendition_failed"`)
+	require.EqualValues(t, 1, provider.calls.Load())
 	request := map[string]any{"node_id": node.ID, "revision": node.Revision,
 		"version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size}
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
@@ -813,4 +816,57 @@ func configureAutomaticPDFText(t *testing.T, d *api.Deps) *processing.PDFTextRun
 	d.PDFText = runner
 	require.NoError(t, runner.Initialize(t.Context()))
 	return runner
+}
+
+func TestRenditionTextHTTPWebPage(t *testing.T) {
+	t.Parallel()
+	var service *processing.Service
+	var cfg config.Config
+	name, profile, err := processing.NewWebPageTextProfile()
+	require.NoError(t, err)
+	ts, s := newTestServer(t, func(d *api.Deps) {
+		renditionTextConfig(d)
+		cfg = d.Cfg
+		d.Gate = api.NewOperationGate()
+		service, err = processing.NewService(t.Context(), processing.ServiceConfig{Catalog: d.Store, Blobs: d.Blobs, Gate: d.Gate, SpoolDirectory: filepath.Join(d.VaultRoot, "blobs", "tmp"), Profiles: map[string]processing.ProfileConfig{name: profile}})
+		require.NoError(t, err)
+		t.Cleanup(service.Stop)
+		d.Processing = service
+		runner := &processing.PDFTextRunner{Service: service, Profile: name}
+		require.NoError(t, runner.Initialize(t.Context()))
+	})
+	node := createStoredFile(t, s, s.RootID(), "saved.mht", "MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=b\r\n\r\n--b\r\nContent-Type: text/html\r\n\r\n<html><body>watermelon</body></html>\r\n--b--\r\n", "text/plain")
+	selector := processing.Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name}
+	plan, err := service.Plan(t.Context(), selector)
+	require.NoError(t, err)
+	_, err = service.Start(t.Context(), processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
+	require.NoError(t, err)
+	request := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size}
+	checkReader := func(want, state string) {
+		t.Helper()
+		resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		require.Contains(t, body, `"name":"`+want+`"`)
+		require.Contains(t, body, `"state":"`+state+`"`)
+	}
+	checkReader(name, "ready")
+	request["profile"] = "archive"
+	checkReader("archive", "unprocessed")
+	request["allow_web_page_fallback"] = true
+	checkReader(name, "ready")
+	fixture := publishRenditionTextSourceFixture(t, s, cfg, node, "MIME-Version: 1.0")
+	checkReader(name, "ready")
+	request["observed"] = map[string]any{
+		"configuration": "configured", "profile_fingerprint": fixture.profile.Fingerprint,
+		"generation_id": fixture.generation, "coverage_state": "complete",
+		"attachment_id": fixture.attachment, "build_id": fixture.build,
+	}
+	checkReader("archive", "ready")
+	delete(request, "observed")
+	delete(request, "allow_web_page_fallback")
+	checkReader("archive", "ready")
+	delete(request, "profile")
+	checkReader(name, "ready")
+	request["observed"] = map[string]any{"configuration": "profile_required"}
+	checkReader(name, "ready")
 }

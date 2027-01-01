@@ -100,6 +100,7 @@ it.each(["application/pdf", "message/rfc822; charset=utf-8"])(
       "",
       undefined,
       expect.any(AbortSignal),
+      false,
     );
     expect(globalThis.fetch).not.toHaveBeenCalled();
   },

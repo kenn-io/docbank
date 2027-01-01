@@ -10,6 +10,12 @@ By default, Docbank stores its vault in `~/.docbank/` and runs with default
 settings. To pick another directory, set `DOCBANK_HOME`. To change how the
 daemon runs, add a `config.toml` file inside the vault directory.
 
+On Unix, `config.toml` must be a regular file owned by the user running
+Docbank. Docbank refuses to start if the file is a symbolic link or if the
+group or other users can write to it. At startup, Docbank keeps only the
+owner's existing read and write permissions. If you mount the file read-only,
+set its mode to `0400` or `0600` before mounting it.
+
 In `config.toml`, you can configure the listening address, authentication, idle
 timeout, backup repository, watched inboxes, the optional daemon MCP HTTP
 listener and credential binding, and secondary-store connections. If your vault
@@ -571,58 +577,60 @@ Watches queue renditions only at import. If you grant consent or add a profile
 later, use explicit processing for earlier imports that lack a rendition.
 Unchanged rescans add no work.
 
-You can also let a routed profile embed published text, including ASR
-transcripts. Run `docbank processing plan <path-or-id> --profile <name>` to
-review the embedding providers and the watch scope. Use the displayed watch
-embedding fingerprint to opt in:
+To let a routed profile embed published text, including ASR transcripts, run
+`docbank processing plan <path-or-id> --profile <name>` to review the embedding
+providers and watch scope. Then opt in with the watch embedding fingerprint from
+the plan output:
 
 ```bash
 docbank processing consent-watch-embeddings <path-or-id> --profile <name> \
   --plan-fingerprint <watch-embedding-fingerprint> --consent
 ```
 
-Build consent still controls rendition admission. The watch grant permits the
-`embed:watch:<profile>` worker to send text chunks to the configured embedding
+Build consent still controls rendition admission, while the watch grant lets the
+`embed:watch:<profile>` worker send text chunks to the configured embedding
 providers for current and future matching files. The worker runs
-`rendition_chunk` bindings only. A document qualifies when all of these hold.
+`rendition_chunk` bindings only. A document qualifies when all of these
+conditions hold:
 
-- A configured watch imported it, and that watch's current route sends the
-  file to the profile. The worker evaluates the route as configured now, not
-  as it was at import. When the media family comes from the file suffix, it
-  uses the source file name the watch recorded, so renaming the document in
-  the vault doesn't change it.
-- The document's current version has the bytes the watch last recorded for
-  its source. After a manual edit, the document waits until it matches again.
+- A configured watch imported the document, and that watch's current route sends
+  the file to the profile. The worker evaluates the route as it is configured
+  now, not as it was at import. When the media family comes from the file
+  suffix, the worker uses the source filename the watch recorded, so renaming
+  the document in the vault doesn't change its media family.
+- The document's current version has the bytes the watch last recorded for its
+  source. After a manual edit, the document waits until its current version
+  matches those recorded bytes again.
 - That version has a published rendition for the profile.
 
-The watch worker picks up existing qualifying renditions when you grant
-consent or add a route, including renditions created by an explicit build.
-Files added by hand to a watch destination and files routed elsewhere fall
-outside this worker's scope. Vault-wide local text search has its own scope
-and consent. Revoking processing consent through the web app or API stops
-future watch embedding calls. Published embeddings remain available subject
-to the usual search consent. After restoring a vault, renew watch consent to
-resume automatic watch embedding.
+When you grant consent or add a route, the watch worker picks up existing
+qualifying renditions, including renditions from an explicit build. Files added
+by hand to a watch destination and files routed elsewhere fall outside this
+worker's scope, and vault-wide local text search keeps its own scope and
+consent. If you revoke processing consent in the web app or API, future watch
+embedding calls stop, while published embeddings remain available subject to the
+usual search consent. After you restore a vault, renew watch consent to resume
+automatic watch embedding.
 
-Watchers run as jobs named `watch:<name>`. `docbank watch list` and
-`GET /api/v1/watches` pair each runner's state with its effective source,
-destination, tags, capture mode (`settled` or `prompt`), settle window, minimum
-source age, scan interval, and exclusion policy. JSON output reports
-`capture_on_change` as a boolean. `docbank watch list` shows a waiting watcher
-as `idle` and an ingesting watcher as `running`. While a watcher waits to read
-its folder, it shows `checking`. If access to a folder is refused, the failure
-explains how to allow access and restart Docbank. If the folder is missing at
-startup, the failure says to check the path or reconnect the drive, then restart
-Docbank.
-`EXCLUDES` counts both literal
-and glob rules, including the default patterns unless `default_excludes = false`.
-When an agent needs the separate `exclude` and `exclude_patterns` lists, pass
-`--json`. `docbank jobs` and `GET /api/v1/jobs` remain the all-task view. A
-permanent source, destination, or read failure puts the named job in the failed
-state and records the reason; restart the daemon after correcting the problem.
-A file Docbank isn't allowed to read, or a name that isn't valid UTF-8, doesn't
-stop the job or need a restart.
-Per-file successes are written to the daemon log.
+Watchers run as jobs named `watch:<name>`. To inspect them, run
+`docbank watch list` or call `GET /api/v1/watches`. Both pair each watcher's
+state with its effective source, destination, tags, capture mode (`settled` or
+`prompt`), settle window, minimum source age, scan interval, and exclusion
+policy. `EXCLUDES` counts both literal and glob rules, including the default
+patterns unless `default_excludes = false`. When an agent needs the separate
+`exclude` and `exclude_patterns` lists, pass `--json`; JSON output also reports
+`capture_on_change` as a boolean. For the all-task view, use `docbank jobs` or
+`GET /api/v1/jobs`.
+
+In `docbank watch list`, a watcher shows as `idle` while waiting, `checking`
+while waiting to read its folder, and `running` while ingesting. If access to a
+folder is refused, the failure explains how to allow access and restart Docbank;
+if the folder is missing at startup, the failure says to check the path or
+reconnect the drive, then restart Docbank. A permanent source, destination, or
+read failure puts the named job in the failed state and records the reason;
+after you correct the problem, restart the daemon. A file Docbank isn't allowed
+to read, or a name that isn't valid UTF-8, doesn't stop the job or need a
+restart. Docbank writes per-file successes to the daemon log.
 
 Prompt notifications are best effort: coalesced events and slow ingestion can
 miss intervening writes, and the watcher may capture readable intermediate
@@ -746,8 +754,9 @@ leaves settled descriptions alone.
 #### Image reader from a managing app
 
 An app that manages Docbank can supply one image model without a terminal setup.
-It writes an `[image_reader]` table and supplies the credential in an environment
-variable or a private file, then restarts Docbank:
+To configure it, the app writes an `[image_reader]` table with either
+`credential_env` or `credential_file` (never both), supplies the credential in
+that environment variable or private file, and restarts Docbank:
 
 ```toml
 [image_reader]
@@ -758,31 +767,37 @@ endpoint = "http://127.0.0.1:4100"
 credential_env = "DOCBANK_IMAGE_READER_KEY"
 ```
 
-Alternatively, replace `credential_env` with `credential_file = "/absolute/path/to/token"`.
-The file must be owner-only, its parent directories must meet the secret file rules,
-and it must contain one bearer token on one line. Docbank
-reads it for each request, so the app can rotate the token. The file can appear
-after Docbank starts; requests fail until a valid token is available.
+To pass the credential in a file instead of an environment variable, replace
+`credential_env` with `credential_file = "/absolute/path/to/token"`. The file
+must be owner-only, its parent directories must meet the secret file rules, and
+it must hold one bearer token on one line. Docbank reads the file on each
+request, so the app can rotate the token. The file can appear after Docbank
+starts, and requests fail until a valid token is available.
 
 The endpoint is the app's forwarder on this computer: `http` on `localhost`, in
-`127.0.0.0/8`, or `::1`. The variable holds the app's own access, never the
-provider's key. Docbank leaves the reader out, and logs why, when the environment
-credential is unavailable, a photo description profile exists, or a profile or credential
-binding named `docbank-image-reader` exists in `config.toml`. Settings, Photo
-descriptions shows the reader and asks once before photos go to it. Consent
-requires the same endpoint, so changing it, including its port, asks for consent
-again. The managing app should keep the forwarder's port fixed across restarts.
+`127.0.0.0/8`, or `::1`. The credential carries the app's own access token,
+never the provider's key. Docbank uses a managing app's reader only when no
+photo description profile is configured. It skips the reader and logs the reason
+if the environment credential is unavailable, the endpoint is rejected, or
+`config.toml` already defines a profile or credential binding named
+`docbank-image-reader`.
 
-Settings also offers Scanned PDFs when an image reader is available. Its consent
-is separate from photo descriptions and includes existing PDFs in the vault.
-Changing the scan reader asks for consent again and reprocesses every PDF.
-Docbank sends pages with fewer than 20 readable characters or any image among the first 20 pages as images.
+**Settings → Photo descriptions** shows the reader and asks once before Docbank
+sends photos to it. Consent requires the same endpoint, so changing the
+endpoint, including its port, asks for consent again. The managing app should
+keep the forwarder's port fixed across restarts.
 
-A consented explicit build under another provider fingerprint can refresh
-rotation even when the photo already has a description. Pending and accepted
-caption and tag decisions stay settled. After a dismissal, an explicit build
-with a different provider fingerprint can offer replacement text along with the
-new rotation answer.
+When an image reader is available, **Settings** also offers **Scanned PDFs**.
+Its consent is separate from photo descriptions and covers existing PDFs in the
+vault. Changing the scan reader asks for consent again and reprocesses every
+PDF. Among the first 20 pages of a PDF, Docbank sends as images any page with
+fewer than 20 readable characters or any image.
+
+Even when a photo already has a description, a consented explicit build under
+another provider fingerprint can refresh rotation. Pending and accepted caption
+and tag decisions stay settled. After a dismissal, an explicit build with a
+different provider fingerprint can offer replacement text along with the new
+rotation answer.
 
 ### Read scanned PDFs with GLM-OCR
 
@@ -1129,9 +1144,11 @@ PDF results can preserve exact page evidence, including blank pages. Each page
 unit holds that page's text items and tables, and each table becomes a Markdown
 table on the one page named by its provenance. Pages with mapped tables follow
 Docling's reading order through the body and then the furniture, while other
-pages keep text array order. Docbank escapes cell text so every character is
-kept, except that line breaks and repeated spaces in a cell collapse to one
-space. Text inside a picture, such as a letterhead or a scanned page, and
+pages keep text array order. Docbank escapes text so every character is kept.
+In table cells, line breaks and repeated spaces collapse to one space. A list
+item keeps its number, a checkbox reads `[x]` or `[ ]`, and a code block keeps
+its lines. A paragraph that crosses a page break is split between its pages; a
+word at the break stays on the first page. Text inside a picture, such as a letterhead or a scanned page, and
 captions are ordinary text items, so they stay on their pages too. Docbank never
 assigns content to a guessed page. The page evidence is partial, with a field
 omission for each unmapped kind, when:
@@ -1140,6 +1157,9 @@ omission for each unmapped kind, when:
   result, has a missing or ragged grid, or has a cell that holds other items;
 - a table or picture carries a Docling description or classification;
 - the result contains key-value, form, or field items.
+
+If a text's pages can't be told apart, Docbank keeps Docling's Markdown without
+page numbers instead.
 
 A described or classified table keeps its cells on the page when its grid and
 provenance can be mapped. Its description or classification stays an omission.
@@ -1323,86 +1343,93 @@ and
 [ALAC/M4A](https://github.com/kenn-io/docbank/blob/main/document/docling/testdata/asr-m4a-alac-qualification.json)
 speech.
 
-The adapter requests `from_formats=audio`, JSON output, and in-body results. It
-accepts only timed tracks in document schema 1.10.0, 1.11.0, 1.12.0, or 1.13.0,
-and refuses cues without times or with no duration. Accepting a newer schema
-leaves profile fingerprints and consent unchanged. It does not select or claim
-a particular model. The M4A path inspects audio-only AAC/ALAC containers.
-Transcript artifacts from a v2 profile omit `provider_version` because the
-response does not identify the deployment's installed version. A v1 profile also
-omits it for schema 1.11.0 or later, which the qualified 1.32.0 release does not
-return.
+Choose the `adapter_contract` that matches the formats you want to transcribe:
 
-Use `adapter_contract = "docbank-docling-asr/v3"` to add original MP4 video
-with an AAC or ALAC sound track. This contract also accepts every v2 audio
-format, so one profile can serve audio and video. To route `audio_video` files
-from a watch, use the watch's per-family `profiles` map (see
+| Contract | Formats admitted |
+| --- | --- |
+| `docbank-docling-asr/v2` | WAV, MP3, and audio-only M4A (AAC or ALAC) |
+| `docbank-docling-asr/v3` | Every v2 audio format, plus original MP4 video with an AAC or ALAC sound track |
+| `docbank-docling-asr/v4` | Every v3 format, plus QuickTime (`.mov`) movies with a picture track and local AAC samples |
+
+Because v3 accepts every v2 audio format, one profile can serve both audio and
+video. To route `audio_video` files from a watch, including MP4 and MOV files,
+use the watch's per-family `profiles` map (see
 [Watched inboxes](#watched-inboxes)). The worker uses the selected profile's
-consent; v1 and v2 grants never authorize an MP4 upload. MP4s without qualified
-sound, fragmented containers, MKV, and WebM are not admitted, and v3 does not admit
-MOV. Non-visual metadata and timecode tracks are allowed.
+consent: v1 and v2 grants never authorize an MP4 upload, and a v3 grant never
+authorizes a MOV upload. Before importing MOV files for automatic
+transcription, grant consent to the v4 profile.
 
-Use `adapter_contract = "docbank-docling-asr/v4"` to add QuickTime movies
-alongside the v3 formats. A v3 grant never authorizes a MOV upload; grant
-consent to the v4 profile before importing MOV files for automatic
-transcription. Watches route MOV files through the same per-family `profiles`
-map as v3. An eligible original has QuickTime MIME and `qt  ` brand, a picture
-track, and local AAC samples. As with MP4, the suffix check applies to the
-name the provider receives. With `disclose_filename = true`, a QuickTime file
-whose name does not end in `.mov` (in any letter case) is refused as
-`malformed_input`. With the name withheld, the provider receives
-`document.mov`, so the retained name does not affect eligibility. Unlike v3
-MP4, v4 requires a picture track and refuses audio-only QuickTime files; store
-audio-only recordings as M4A. The adapter admits the FFmpeg
-version-1 AAC sound description with `wave`/`esds` and the version-zero AAC
-description with one `esds`, each optionally followed by one `chan` channel
-layout without channel descriptions. Each AAC packet must be timed as one frame:
-the legacy one-unit sample timing is refused because the provider would size
-packets differently. The adapter uploads the original bytes as
-`video/quicktime`.
-Fragmented, externally referenced, encrypted, and non-AAC MOV files are not
-admitted.
+The adapter requests JSON output and in-body results for both audio and video.
+It sends `from_formats=audio` for audio, and for MP4 and MOV it sends
+`from_formats=video` and maps only timed transcript text. Across these
+contracts, it accepts only timed tracks in document schema 1.10.0, 1.11.0,
+1.12.0, or 1.13.0, refuses cues without times or with no duration, and neither
+selects nor claims a particular model. Accepting a newer schema leaves profile
+fingerprints and consent unchanged. Transcript artifacts from v2, v3, and v4
+profiles omit `provider_version` because the response does not identify the
+deployment's installed version; a v1 profile also omits `provider_version` for
+schema 1.11.0 or later, which the qualified 1.32.0 release does not return.
 
-The provider extracts the sound track to audio that starts at zero, so
-transcript times are only correct when the sound starts at the start of the
-movie. Inspection applies one rule to v3 MP4 and v4 MOV sound tracks: it
-refuses the file, before any upload, when a sound track's edit list has an
-empty edit, more than one edit, or a media start beyond ordinary AAC encoder
-priming (three AAC frames, which covers the common 1024- and 2112-sample
-delays). ALAC has no priming, so an ALAC edit must start at zero. A sound
-track without an edit list, or with one edit that starts at zero, is admitted.
+Each format has specific admission checks before upload:
 
-The v3 and v4 deployments require Docling Serve 1.32.0, `docling-slim` 2.124.0,
-`docling-core` 2.105.0, `docling-jobkit` 3.5.0, and ASR dependencies such as
-`openai-whisper` 20250625. FFmpeg must be on the provider host's `PATH`;
-Docbank hosts need no FFmpeg. The adapter sends `from_formats=video` for MP4
-and MOV and maps only timed transcript text. The response must name the exact upload:
-its `origin.binary_hash` must equal the low 64 bits of the upload's SHA-256, as
-Docling's video pipeline records it. A missing or different hash refuses the
-result as a policy rejection, and no transcript is kept. Filenames are not
-enough, because they can repeat. Like v2, the v3 and v4 artifacts omit
-`provider_version` because the response does not identify the deployment's
-installed version.
+- **M4A (v2 and later).** The M4A path inspects audio-only AAC or ALAC
+  containers.
+- **MP4 (v3 and later).** Admits original MP4 video with an AAC or ALAC sound
+  track, and allows non-visual metadata and timecode tracks. MP4s without
+  qualified sound, fragmented containers, MKV, and WebM are not admitted, and
+  v3 does not admit MOV.
+- **QuickTime MOV (v4).** Requires QuickTime MIME, the `qt  ` brand, a picture
+  track, and local AAC samples, and uploads the original bytes as
+  `video/quicktime`. Unlike v3 MP4, v4 refuses audio-only QuickTime files;
+  store audio-only recordings as M4A. As with MP4, the suffix check applies to
+  the name the provider receives. With `disclose_filename = true`, a QuickTime
+  file whose name does not end in `.mov` (in any letter case) is refused as
+  `malformed_input`; with the filename withheld, the provider receives
+  `document.mov`, so the retained name does not affect eligibility. The adapter
+  admits the FFmpeg version-1 AAC sound description with `wave`/`esds` and the
+  version-zero AAC description with one `esds`, each optionally followed by one
+  `chan` channel layout without channel descriptions. Each AAC packet must be
+  timed as one frame: the legacy one-unit sample timing is refused because the
+  provider would size packets differently. Fragmented, externally referenced,
+  encrypted, and non-AAC MOV files are not admitted.
 
-The pinned provider embeds one PNG frame per ten seconds of video. No request
-option disables those frames. The response carries each frame base64-encoded,
-about 4/3 of the PNG's size. Size `max_response_bytes` for approximately
+For v3 MP4 and v4 MOV sound tracks, the provider extracts the sound track to
+audio starting at zero, so transcript times are correct only when the sound
+begins at the start of the movie. Before any upload, Docbank inspects the sound
+track and refuses the file if its edit list has an empty edit, more than one
+edit, or a media start beyond ordinary AAC encoder priming (three AAC frames,
+which covers the common 1024- and 2112-sample delays). ALAC has no priming, so
+an ALAC edit must start at zero. Docbank admits a sound track without an edit
+list, or with one edit that starts at zero.
+
+Deployments running v3 or v4 require Docling Serve 1.32.0, `docling-slim`
+2.124.0, `docling-core` 2.105.0, `docling-jobkit` 3.5.0, and ASR dependencies
+such as `openai-whisper` 20250625. FFmpeg must be on the provider host's
+`PATH`; Docbank hosts need no FFmpeg. The video response must name the exact
+upload: its `origin.binary_hash` must equal the low 64 bits of the upload's
+SHA-256, as Docling's video pipeline records it. If the hash is missing or
+differs, Docbank refuses the result as a policy rejection and keeps no
+transcript. Filenames are not enough because they can repeat.
+
+The pinned provider embeds one PNG frame per ten seconds of video, and no
+request option disables those frames. The response carries each frame
+base64-encoded, at about 4/3 of the PNG's size. Size `max_response_bytes` for
+approximately
 `(duration_seconds / 10 + 1) × frame_PNG_bytes × 4/3 + transcript_bytes`, up to
-**512 MiB**. This cap sets a maximum video duration for a given frame size;
-1080p/4K frame sizes depend on content and need deployment qualification. A
-response beyond the bound fails without retaining a partial transcript.
-Set `max_document_bytes` for the largest movie (default 64 MiB, at most 1 GiB);
-the client buffers uploads in memory. A transcription that outlasts
-`total_timeout` or `max_poll_attempts` is
-[checked again](usage/document-processing.md#ocr) until it finishes. Recognition
-accuracy depends on the deployment. Qualify it with synthetic speech before
-authorizing real recordings.
+**512 MiB**. That cap sets a maximum video duration for a given frame size;
+1080p/4K frame sizes depend on content and need deployment qualification. Any
+response over the limit fails without retaining a partial transcript. Set
+`max_document_bytes` for your largest movie (default 64 MiB, at most 1 GiB);
+the client buffers uploads in memory. If a transcription outlasts
+`total_timeout` or `max_poll_attempts`, Docbank
+[checks it again](usage/document-processing.md#ocr) until it finishes.
+Recognition accuracy depends on the deployment. Qualify your deployment with
+synthetic speech before authorizing real recordings.
 
-Docbank sends Docling one recording at a time.
-Two Docling servers in one vault also take turns.
-Docling can fail a recording when another arrives while it's transcribing, so if
-other programs send recordings to the same Docling, set
-`DOCLING_SERVE_ENG_LOC_NUM_WORKERS=1` on it.
+Docbank sends Docling one recording at a time, and two Docling servers in one
+vault also take turns. Docling can fail a recording when another arrives while
+Docling is transcribing, so if other programs send recordings to the same
+Docling server, set `DOCLING_SERVE_ENG_LOC_NUM_WORKERS=1` on it.
 
 For Go configuration builders, use `docling.ASRM4APolicyFingerprint` for v2 and
 include `audio/mp4` in the descriptor alongside `audio/wav` and `audio/mpeg`,
@@ -1558,6 +1585,10 @@ requires audio-only AAC or ALAC, as described in the
 processes supplied SubRip captions for WAV, MP3, M4A, and MP4 originals as
 timed evidence. Both names are reserved for these built-in profiles, and
 configuring a profile with either name prevents startup.
+
+Both keep transcript text as written, including words such as `<inaudible>`.
+Captions lose only the SubRip formatting tags `<i>`, `<b>`, `<u>`, and `<font>`.
+The retained caption artifact keeps them.
 
 The daemon reads the credential from the named environment binding when
 the adapter sends a provider request. A missing secret fails that processing
@@ -1846,19 +1877,21 @@ configuration, or mismatched descriptor.
 
 #### Automatic MP4 embeddings
 
-Set `auto_discover_video = true` in an `[embedding_profiles.<name>]` binding
-with `input_kind = "original_file"` and the Voyage runtime. The capability
-manifest must record a passing `video_mp4` probe. Configuration rejects a
-`max_input_bytes` above 20,000,000 bytes, [Voyage's per-video limit](https://docs.voyageai.com/reference/multimodal-embeddings-api),
-and discovery skips larger files. Allow for request encoding in the runtime's
-`max_request_bytes`.
+To embed MP4 videos automatically, set `auto_discover_video = true` in an
+`[embedding_profiles.<name>]` binding that uses `input_kind = "original_file"`
+and the Voyage runtime. The capability manifest must record a passing
+`video_mp4` probe. At configuration load, Docbank refuses any `max_input_bytes`
+value above 20,000,000 bytes ([Voyage's per-video limit](https://docs.voyageai.com/reference/multimodal-embeddings-api)),
+and discovery skips larger files. Leave room for request encoding in the
+runtime's `max_request_bytes`.
 
-Docbank's MP4 byte inspection caps input at 20 MiB. The daemon wires Voyage
-for automatic video uploads. Gemini's adapter is available to Go applications.
+Docbank's MP4 byte inspection caps input at 20 MiB. The daemon uses Voyage for
+automatic video uploads, while Gemini's adapter is available to Go applications.
 
-Vault-wide discovery requires its own consent for the binding. A grant for
-explicit builds covers only the files the operator selects. Follow the
-[automatic MP4 setup](usage/document-processing.md#embed-mp4s-automatically) to review it.
+Vault-wide discovery requires its own consent for the binding; a grant for
+explicit builds covers only the files you select. To review that consent,
+follow the
+[automatic MP4 setup](usage/document-processing.md#embed-mp4s-automatically).
 
 #### Local text indexing
 
@@ -2187,8 +2220,11 @@ makes `docbank daemon run` fail immediately:
   fail startup.
 
 Server-path ingest and preflight, backup restore, and explicit backup `repo`
-paths remain restricted to a loopback `RemoteAddr`. Host allowlists and
-forwarding headers do not change that peer check.
+paths, along with other changes that name folders on the daemon's computer,
+require a request that comes straight from a loopback address. A request that a
+proxy marked as forwarded, for example with `X-Forwarded-For` or `Via`, is
+refused. A proxy that adds no forwarding header still counts as local. Host
+allowlists do not change that check.
 
 ## Environment variables
 
@@ -2208,14 +2244,16 @@ forwarding headers do not change that peer check.
 | `DOCBANK_CONFIG_HOME` | Absolute folder for `providers.toml`, the saved [hosted vault provider](usage/providers.md) connections. Defaults to a `docbank` folder in the user configuration directory. |
 | `DOCBANK_HOME` | Vault location; see [Vault location](#vault-location) above. |
 | `DOCBANK_LOCK_DIR` | Absolute lock-registry directory for an isolated environment whose account home is unwritable. Defaults to the operating-system account home's `.local/state/docbank/target-locks`, independent of `HOME` and XDG settings. If the system has no account for the user ID, as in some containers, Docbank uses `HOME` instead. All processes sharing or restoring overlapping vault trees must use the same directory; stop them before changing this setting. Keep it outside vaults and restore targets. Never delete it while any participating process runs. |
+| `KENN_NO_PROMO` | Set to `1` to never show the one-time [Kenn app notice](#kenn-app-notice). |
 | `DOCBANK_LOG_LEVEL` | Log level (`debug`, `info`, `warn`, `error`) for `docbank daemon run` and `docbank mcp`, foreground or background. Invalid values are ignored and fall back to `info`. |
 
 Nonempty startup overrides take precedence over TOML, while empty variables
 keep the TOML values. `DOCBANK_API_KEY` and `DOCBANK_API_KEY_FILE` cannot both
-be nonempty. A selected file must be a [secret file](#secret-files) that
-contains a valid nonempty key. Missing, unreadable, empty, or oversized files
-fail startup instead of falling back. Docbank strips trailing CR and LF bytes.
-Secrets are resolved once per process; restart the process to rotate them.
+be nonempty. Any selected file must be a [secret file](#secret-files) that
+contains a valid, nonempty key, and Docbank strips trailing CR and LF bytes. If
+the file is missing, unreadable, empty, or oversized, startup fails instead of
+falling back. Docbank resolves secrets once per process. To rotate a secret,
+restart the process.
 
 ## Secret files
 
@@ -2255,6 +2293,24 @@ Any of these settings turns it off, even after you opt in:
 
 The daemon reads these variables at startup; run `docbank daemon restart` after
 changing them. Development builds never send telemetry.
+
+## Kenn app notice
+
+Docbank mentions the Kenn app private beta once per vault. The notice appears as
+a line on stderr after `docbank daemon start` or `docbank daemon restart`
+succeeds in a terminal, or as a banner in the web app, whichever comes first. The
+banner appears only in your own browser on the vault's computer. People who
+already have the Kenn app never see it: Docbank checks for the `Kenn` folder that
+the app creates in your user config directory. The file `kenn-app-notice-seen` in
+the vault folder records that it was shown.
+
+If you turned on [usage reporting](#usage-reporting), Docbank reports that the
+banner was shown and that its link was clicked, with no other details about the
+notice. Otherwise it reports nothing. The terminal line never reports anything.
+The signup link itself tells kenn.io that the visitor came from Docbank.
+
+To never show it, set `disable_promo = true` at the top of `config.toml` or
+`KENN_NO_PROMO=1` in the environment of the daemon and your shell.
 
 ## Photo map tiles
 
@@ -2308,10 +2364,10 @@ and is incompatible with this policy.
 
 ## Private search miss log
 
-The operator can enable a local log of searches that return no hits. It is off
-by default. On a shared daemon, enabling it lets the operator read every
-caller's recorded queries. Records live as owner-private files in the vault's
-`miss-log/` directory.
+You can turn on a local log to record searches that return no results. It is
+off by default (`enabled = false`), and Docbank stores its records as
+owner-private files in the vault's `miss-log/` directory. On a shared daemon,
+enabling the log lets the operator read every caller's recorded queries.
 
 ```toml
 [miss_log]
@@ -2320,31 +2376,34 @@ retention_days = 90
 max_records = 5000
 ```
 
-The daemon reads `[miss_log]` at startup; run `docbank daemon restart` after
-changing it. `retention_days` accepts 1–365 days and `max_records` accepts
-1–100000 unlabeled records (0 selects the default). Operator-labeled receipts
-are exempt from count pruning but still expire after `retention_days`.
+The daemon reads `[miss_log]` at startup. After changing these settings, run
+`docbank daemon restart`. `retention_days` accepts 1–365 days (0 selects the
+90-day default), and `max_records` accepts 1–100000 unlabeled records (0
+selects the 5000-record default). Docbank prunes unlabeled records over
+`max_records`. Labeled receipts are exempt from count pruning, though labeling
+never extends retention and they still expire after `retention_days`.
 
 The CLI, web app, TUI, and daemon-backed MCP (`search_documents`,
 `find_conflicts`, and `answer_question`) report submitted searches that show no
-results. Name and folder matches count as results. Errors, refreshes, saved
+results, and name and folder matches count as results. Errors, refreshes, saved
 searches, hidden photo searches, bare API calls, and embedded library calls
 create no record.
 
-Manage and export retained receipts with
-`docbank miss-log list`, `label <id>`, `export <file>`, `delete <id>`, and
-`purge`. Management requires the master API credential and stays available when
+Manage and export retained receipts with `docbank miss-log list`, `label <id>`,
+or `export <file>`, and remove receipts with either `delete <id>` or `purge`.
+Management requires the master API credential and stays available even when
 recording is disabled. Browser sessions can only submit misses, and MCP has no
 miss-log management tools.
 
-Labeling marks a retained miss as `missing` (requiring a live `--expected` node
-ID whose current version the daemon pins) or `none_in_vault`. `export` writes
-labeled misses as JSONL (`source_record_id`, `question`, `verdict`, and
-optional `expected`) to a new owner-only local file and prints only counts.
+Labeling marks a retained miss as `missing` (which requires a live `--expected`
+node ID whose current version the daemon pins) or `none_in_vault`. Running
+`export` writes labeled misses as JSONL (`source_record_id`, `question`,
+`verdict`, and optional `expected`) to a new owner-only local file, never
+overwriting an existing file, and prints only counts.
 
-The log stays out of telemetry, logical backups, and portable bundles. An
+The log stays out of telemetry, logical backups, and portable bundles, and an
 overwrite restore leaves the target's own miss records in place. Filesystem
 snapshots and copies of the vault directory can still retain deleted records.
-Purging retains an opaque ordering value without query text so existing list
+Purging keeps an opaque ordering value without query text so existing list
 cursors remain valid. Older records with identical timestamps may still appear
 in either order.

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"go.kenn.io/docbank/document"
@@ -17,7 +18,6 @@ import (
 )
 
 const (
-	providerID     = "plaintext.in-process-v1"
 	profileVersion = "docbank-plaintext-profile/v1"
 	provider       = providerutil.Provider("plain-text")
 
@@ -44,7 +44,7 @@ func New(profile Profile) (*Provider, error) {
 	policyDigest := sha256.Sum256([]byte(profileVersion + "\x00" +
 		strconv.FormatInt(profile.MaxDocumentBytes, 10)))
 	descriptor, err := document.NewRenditionDescriptor(document.RenditionDescriptor{
-		ID:                providerID,
+		ID:                document.PlainTextProviderID,
 		ContractVersion:   document.RenditionProviderContractVersion,
 		PolicyFingerprint: hex.EncodeToString(policyDigest[:]),
 		TrustBoundary:     document.RenditionTrustLocalProcess,
@@ -104,8 +104,13 @@ func (plaintext *Provider) Render(
 	if err != nil {
 		return document.RenditionResult{}, err
 	}
+	// Only Markdown files are Markdown; every other text format is literal.
+	text := string(data)
+	if authorization.MediaType != "text/markdown" && strings.TrimSpace(text) != "" {
+		text = document.LiteralMarkdown(text)
+	}
 	return document.RenditionResult{
-		Evidence: providerutil.DegradedEvidence(authorization.MediaFamily, string(data),
+		Evidence: providerutil.DegradedEvidence(authorization.MediaFamily, text,
 			"plain-text provider emits one generic unit"),
 		Receipt: receipt,
 	}, nil

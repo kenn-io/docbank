@@ -2,6 +2,7 @@ package processingstore
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"go.kenn.io/docbank/internal/corestore"
@@ -44,6 +45,30 @@ func (s *Processing) PDFTextTargetsAfter(ctx context.Context, profile, after str
 	if err != nil {
 		return nil, err
 	}
+	return scanDocumentSummaries(rows)
+}
+
+// WebPageTargetsAfter lists live files named like saved web pages without the
+// profile's text. The stored type does not mark these files; inspection proves
+// each one from its bytes.
+func (s *Processing) WebPageTargetsAfter(ctx context.Context, profile, after string, maxBytes int64, limit int, includeWaiting bool) ([]DocumentSummary, error) {
+	waiting := ""
+	if !includeWaiting {
+		waiting = ` AND NOT ` + PDFWaitingSQL("v.version_id", "$2")
+	}
+	// Trashing marks every descendant, so this scan skips the live-tree walk.
+	rows, err := s.DB.QueryContext(ctx, `SELECT n.id,v.version_id,n.name FROM nodes n JOIN content_versions v ON v.version_id=n.current_version_id
+ WHERE n.trashed_at IS NULL AND n.kind='file' AND v.version_id>$1
+ AND (lower(n.name) LIKE '%.mhtml' OR lower(n.name) LIKE '%.mht' OR lower(n.name) LIKE '%.doc')
+ AND NOT EXISTS(SELECT 1 FROM rendition_heads h WHERE h.content_version_id=v.version_id AND h.profile_fingerprint=$2)`+waiting+`
+ AND v.size>0 AND v.size<=$3 ORDER BY v.version_id LIMIT $4`, after, profile, maxBytes, limit)
+	if err != nil {
+		return nil, err
+	}
+	return scanDocumentSummaries(rows)
+}
+
+func scanDocumentSummaries(rows *sql.Rows) ([]DocumentSummary, error) {
 	defer func() { _ = rows.Close() }()
 	var out []DocumentSummary
 	for rows.Next() {

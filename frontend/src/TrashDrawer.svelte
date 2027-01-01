@@ -156,11 +156,13 @@
                 <div class="tool-row-main">
                   <strong title={node.name}>{node.name}</strong>
                   <span>
-                    Trashed {formatDate(
-                      node.trashed_at ?? "",
-                    )}{#if node.kind === "file"}{` · ${formatBytes(node.size)}`}{/if}{#if node.photo_asset_id}{" · "}<span>
+                    Trashed {formatDate(node.trashed_at ?? "")}{#if node.kind === "file"}
+                      {` · ${formatBytes(node.size)}`}
+                    {/if}{#if node.photo_asset_id}
+                      {" · "}<span>
                         {`Photo · ${node.photo_file_count} trashed file${node.photo_file_count === 1 ? "" : "s"}`}
-                      </span>{/if}
+                      </span>
+                    {/if}
                   </span>
                 </div>
               </div>

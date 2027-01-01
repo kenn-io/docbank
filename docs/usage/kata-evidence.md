@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-14
+last_edited: 2026-12-31
 title: Cite documents in Kata
 description: Quote verified document passages into Kata issues and reopen their evidence with current source status.
 ---
@@ -76,6 +76,11 @@ docbank kata cite /notes/meeting.txt --start 0 --end 28 \
   --idempotency-key pricing-review-1
 ```
 
+The issue keeps the quoted words twice. One copy is in its description or
+comment, where people read it. The other is in its `docbank.evidence` data,
+which Docbank reads back. Editing the description or comment does not change the
+second copy. See [Remove a saved quotation](#remove-a-saved-quotation).
+
 Offsets count Unicode code points starting at zero, with the start included and
 the end excluded, up to 1,000 code points per passage. `--quote` checks that the
 selected words still match. To bind an earlier version, pass
@@ -103,8 +108,12 @@ docbank kata cite id:12 --start 28 --end 45 --issue docbank#abcd
 ```
 
 Appends can write to `default_project` and any project listed in the optional
-`allowed_projects`. New issues always use `default_project`. Context reads can
-access any project visible to the Kata credential. Appends preserve other
+`allowed_projects`. New issues always use `default_project`. Docbank checks the
+project the issue is in now, so it refuses an issue that was moved outside these
+projects, even under its old name. Results and refusals show the current name.
+Kata cannot make a new comment depend on this check: a move made in the instant
+between the check and the comment can still receive the quotation. Context reads
+can access any project visible to the Kata credential. Appends preserve other
 metadata and existing citations. Docbank saves the pending quotation and its
 local save time together before posting its comment, so retrying the same pinned
 selection can finish an interrupted append. Each append delivers only the
@@ -127,7 +136,10 @@ Error responses:
   connection, permissions, or issue reference before trying again.
 - A `403 token_invalid` response says the Kata token was rejected and asks you
   to configure Kata with that token.
-- Upstream outages return `502` with retry guidance.
+- If Docbank cannot reach Kata, or Kata fails, the daemon returns
+  `502 kata_request_failed`. Only citing adds advice about retrying.
+- `docbank kata cite` exits `2` for a wrong range, quote, title or issue
+  reference, and for an issue in a project that is not allowed.
 - Appending to a project outside `default_project` and `allowed_projects`
   returns `422 invalid_kata_evidence`.
 - Kata request rejections return `400`, `413`, or `422` without retry advice.
@@ -154,12 +166,54 @@ build and rendition hash, and the exact Unicode range. Citing never starts
 document processing. A reference does not retain the source; trash, pruning, and
 garbage collection can make it unavailable.
 
+## Remove a saved quotation
+
+To take back one quotation, change both copies with Kata's own commands. You
+need permission to edit the issue. The second step also uses `jq`.
+
+First replace the visible copy. A new issue holds the words in its description,
+and an appended passage holds them in a comment. `kata show` prints each
+comment's ID in parentheses. Run the command that applies:
+
+```bash
+kata show docbank#abcd
+kata edit docbank#abcd --body "Quotation removed."
+kata comment edit docbank#abcd <comment-id> --body "Quotation removed."
+```
+
+Replacing the description also replaces the `--brief` text, so repeat anything
+you want to keep.
+
+Then remove the saved entry and keep the others. Each entry has an `id` and a
+`quote`. A comment also names its entry in its last line,
+`<!-- docbank-evidence:<entry-id> -->`.
+
+```bash
+kata meta get docbank#abcd docbank.evidence --json > evidence.json
+jq -c '.value | .entries |= map(select(.id != "<entry-id>"))' evidence.json > kept.json
+kata meta set docbank#abcd docbank.evidence "$(cat kept.json)" --json-value \
+  --if-match "$(jq .revision evidence.json)"
+rm evidence.json kept.json
+```
+
+Kata refuses the change if the issue was changed after you read it. Start this
+step again in that case.
+
+**The words stay in Kata's history.** `kata events` still shows the earlier
+description, comment and evidence data to anyone who can read them, and these
+steps do not erase copies already shared with other servers. Citing the same
+passage with `--issue` again adds it back.
+
 ## Reopen issue evidence
 
 ```bash
 docbank kata context docbank#abcd
 docbank kata context docbank#abcd --json
 ```
+
+The terminal output shows control characters in titles and quotes as escapes
+such as `\x1b`, and keeps the line breaks in quotes. `--json` keeps the exact
+text.
 
 Each page returns at most ten Docbank evidence entries; pass `next_offset` as
 `--offset` to continue. Quotes from the issue remain available separately from

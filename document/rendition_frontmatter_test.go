@@ -108,10 +108,10 @@ func TestEnvelopeRenditionV1AcceptsTimedNavigation(t *testing.T) {
 
 	frontmatter, body, err := ParseRenditionFrontMatterV1(rendered.Markdown)
 	require.NoError(t, err)
-	require.Equal(t, "synthetic cue\n", string(body))
+	require.Equal(t, "```\nsynthetic cue\n```\n", string(body))
 	require.Equal(t, EvidenceUnitSegment, frontmatter.Document.UnitKind)
 	require.Equal(t, []RenditionNavigationEntryV1{{
-		Key: evidence.Units[0].ID, Kind: EvidenceLocatorSegment, Line: 1, Byte: 0,
+		Key: evidence.Units[0].ID, Kind: EvidenceLocatorSegment, Line: 2, Byte: 4,
 	}}, frontmatter.Navigation.Entries)
 }
 

@@ -929,7 +929,7 @@ Do not treat a `409 exists` response as automatic success. Resolve the existing
 name and verify that it is the directory your workflow intended.
 
 `POST /api/v1/ingest` reads absolute paths on the daemon host and is restricted
-to loopback callers. It is not a file-upload endpoint.
+to direct loopback requests, without forwarding headers. It is not a file-upload endpoint.
 
 Before ingesting a large tree, inventory the selection first. This request
 reads filesystem metadata without opening file content or mutating the vault:
@@ -1013,6 +1013,9 @@ Percent-encode any nontrivial `name` query value. The request carries exactly on
 named `file`, and its multipart filename must match `name`. The hash and size
 headers describe that file payload. A top-level `Content-Digest` would describe
 the multipart envelope, so it is not the write precondition.
+
+To keep the file's own date, add `modified_at` in RFC 3339, such as
+`&modified_at=2020-02-02T10:00:00Z`.
 
 To retain URL fetch evidence, send `X-Docbank-URL-Fetch` as described in the
 [upload contract](../architecture/http-api.md#addendum-post-uploads). The CLI's

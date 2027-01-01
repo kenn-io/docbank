@@ -11,16 +11,18 @@ import (
 
 const (
 	// EnabledEnv set to "0" turns off docbank's anonymous usage telemetry.
-	EnabledEnv          = "DOCBANK_TELEMETRY_ENABLED"
-	EventDaemonActive   = posthog.EventDaemonActive
-	EventAppOpened      = "app_opened"
-	EventScreenViewed   = "screen_viewed"
-	EventSessionEnded   = "session_ended"
-	EventDocumentAdded  = "document_added"
-	EventSearchRun      = "search_run"
-	EventSearchEmpty    = "search_empty"
-	EventErrorShown     = "error_shown"
-	EventDocumentOpened = "document_opened"
+	EnabledEnv             = "DOCBANK_TELEMETRY_ENABLED"
+	EventDaemonActive      = posthog.EventDaemonActive
+	EventAppOpened         = "app_opened"
+	EventScreenViewed      = "screen_viewed"
+	EventSessionEnded      = "session_ended"
+	EventBetaNoticeShown   = "beta_notice_shown"
+	EventBetaNoticeClicked = "beta_notice_clicked"
+	EventDocumentAdded     = "document_added"
+	EventSearchRun         = "search_run"
+	EventSearchEmpty       = "search_empty"
+	EventErrorShown        = "error_shown"
+	EventDocumentOpened    = "document_opened"
 	// HeartbeatJobName is the supervised job that sends daemon_active.
 	HeartbeatJobName = "telemetry:heartbeat"
 
@@ -77,6 +79,8 @@ func New(opts Options) *Reporter {
 	},
 		posthog.WithAllowedEvent(EventDaemonActive),
 		posthog.WithAllowedEvent(EventAppOpened),
+		posthog.WithAllowedEvent(EventBetaNoticeShown),
+		posthog.WithAllowedEvent(EventBetaNoticeClicked),
 		posthog.WithAllowedEvent(EventDocumentAdded, surface),
 		posthog.WithAllowedEvent(EventDocumentOpened, surface),
 		posthog.WithAllowedEvent(EventSearchRun, surface, searchType),

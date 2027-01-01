@@ -7,8 +7,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/corestore"
-	"go.kenn.io/docbank/internal/daemonconn"
 )
+
+var catVault vaultFlags
 
 var catCmd = &cobra.Command{
 	Aliases: []string{"show"},
@@ -27,7 +28,7 @@ Office files use "docbank rendition window"; for an older version use
 		if err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
+		c, err := catVault.connect(cmd.Context())
 		if err != nil {
 			return err
 		}
@@ -74,4 +75,7 @@ func (w *catOutput) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func init() { registerGroupedCommand(documentCmd, catCmd, "cat") }
+func init() {
+	catVault.register(catCmd)
+	registerGroupedCommand(documentCmd, catCmd, "cat")
+}

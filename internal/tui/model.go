@@ -2335,7 +2335,7 @@ func (m Model) selectedNaturalProfile() *api.ProcessingProfileSummary {
 		return nil
 	}
 	for index := range profiles {
-		if profiles[index].Name != processing.PDFTextProfileName {
+		if !processing.BuiltinTextProfile(profiles[index].Name) {
 			return &profiles[index]
 		}
 	}

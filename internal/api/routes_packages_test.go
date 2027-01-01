@@ -207,7 +207,7 @@ func TestPackageImportCancellationAroundSnapshotPublication(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 2, progress.Committed, "committed receipts survive either outcome")
 			var snapshots, members, representations int
-			require.NoError(t, db.QueryRow(`SELECT (SELECT COUNT(*) FROM collection_snapshots),
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT (SELECT COUNT(*) FROM collection_snapshots),
 				(SELECT COUNT(*) FROM collection_snapshot_members),
 				(SELECT COUNT(*) FROM collection_snapshot_representations)`).Scan(&snapshots, &members, &representations))
 			wantMembers := 0
@@ -649,7 +649,7 @@ func TestPreflightPersistsOneExpiringRowAndMutatesNothingElse(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	var locator, profileJSON, mappingJSON string
-	require.NoError(t, db.QueryRow(`SELECT source_locator,profile_json,mapping_json FROM package_preflights WHERE preflight_id=?`, out.PreflightID).Scan(&locator, &profileJSON, &mappingJSON))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT source_locator,profile_json,mapping_json FROM package_preflights WHERE preflight_id=?`, out.PreflightID).Scan(&locator, &profileJSON, &mappingJSON))
 	assert.Equal(t, root, locator)
 	assert.NotEmpty(t, profileJSON)
 	assert.NotEmpty(t, mappingJSON)
@@ -760,14 +760,15 @@ func TestPreflightDiagnosticsAreCountedAndPaged(t *testing.T) {
 	require.Equal(t, 200, response.Code, response.Body.String())
 	var out api.PackagePreflight
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
-	assert.Equal(t, 300, out.DiagnosticCount)
+	// 300 missing pages, and one warning for the images the page map no longer lists.
+	assert.Equal(t, 301, out.DiagnosticCount)
 	assert.Len(t, out.Diagnostics, 250)
 
 	first := srv.get(t, "/api/v1/packages/preflights/"+out.PreflightID+"/diagnostics?limit=100")
 	require.Equal(t, 200, first.Code, first.Body.String())
 	var page api.PackageDiagnosticPage
 	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &page))
-	assert.Equal(t, 300, page.Total)
+	assert.Equal(t, 301, page.Total)
 	assert.Len(t, page.Diagnostics, 100)
 	require.NotEmpty(t, page.NextCursor)
 	for _, cursor := range []string{"!invalid", "b3RoZXI6MA"} {
@@ -868,8 +869,9 @@ func TestPreflightRejectsTraversalBehindVolumePrefix(t *testing.T) {
 	var out api.PackagePreflight
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
 	require.True(t, out.Blocking)
-	require.Len(t, out.Diagnostics, 1)
+	require.Len(t, out.Diagnostics, 2)
 	assert.Equal(t, "image_missing", out.Diagnostics[0].Code)
+	assert.Equal(t, "unimported_files", out.Diagnostics[1].Code)
 }
 
 func TestPreflightReportsCorrectableInputErrors(t *testing.T) {
@@ -967,7 +969,8 @@ func TestPreflightRequiresFirstPageDocumentBoundary(t *testing.T) {
 			var out api.PackagePreflight
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
 			assert.True(t, out.Blocking)
-			require.Len(t, out.Diagnostics, 1)
+			require.Len(t, out.Diagnostics, 2)
+			assert.Equal(t, "unimported_files", out.Diagnostics[1].Code)
 			assert.Equal(t, "image_boundary_missing", out.Diagnostics[0].Code)
 			assert.Equal(t, "blocking", out.Diagnostics[0].Severity)
 			assert.Equal(t, "DOC-A", out.Diagnostics[0].RowID)
@@ -1092,7 +1095,9 @@ func TestPreflightUsesCSVNormalizationForQuotedMultilineFields(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var out api.PackagePreflight
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
-	require.False(t, out.Blocking, "%+v", out.Diagnostics)
+	// The rows have no files, which is all that stops this package.
+	require.Len(t, out.Diagnostics, 1, "%+v", out.Diagnostics)
+	require.Equal(t, "no_importable_records", out.Diagnostics[0].Code)
 	require.Equal(t, 2, out.Records)
 	manifest, err := catalog.Blobs.OpenContext(t.Context(), out.ManifestSHA256)
 	require.NoError(t, err)

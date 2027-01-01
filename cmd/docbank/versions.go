@@ -268,6 +268,7 @@ func writeVersionPruneReport(cmd *cobra.Command, report api.VersionPruneReport) 
 	if report.Changed {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "pruned %d version(s); node revision is now %d\n",
 			report.DeletedVersions, report.Node.Revision)
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "pruning leaves files on disk; run 'docbank vault gc --run' to remove unused loose files")
 		return
 	}
 	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "pruned 0 version(s); nothing to do")

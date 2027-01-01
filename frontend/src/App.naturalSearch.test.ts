@@ -9,6 +9,7 @@ import { VerifiedUploadChannel } from "./upload.js";
 import * as rendition from "./renditionText.js";
 import type { SnapshotRow } from "./snapshots.js";
 import type { Node } from "./generated/docbank.js";
+import { settle } from "./test-settle.js";
 
 vi.mock("./renditionText.js", () => ({
   resolveRenditionText: vi.fn(),
@@ -498,12 +499,61 @@ it("opens verified text context for a selected result from a plain top-bar searc
     "private",
     undefined,
     expect.any(AbortSignal),
+    true,
   );
 
   // A quoted phrase reaches the marks as one term, not split on whitespace.
   await submitSearch('"tax return"');
   await waitFor(() => expect(queryMarks()).toEqual(["tax return"]));
   expect(harness.searchHighlightQueries).toEqual(["needle", '"tax return"']);
+});
+
+it("reads a saved web page's decoded text from a meaning search", async () => {
+  const file = { ...node(2, "page.mht", baseVersion), mime_type: "multipart/related" };
+  const harness = installHarness({
+    profiles: [rerankingProfile],
+    files: [file],
+    baseReport: report("hybrid", [result(file, 1, "needle excerpt")]),
+  });
+  const actual = await vi.importActual<typeof rendition>("./renditionText.js");
+  vi.mocked(rendition.resolveRenditionText).mockImplementation(actual.resolveRenditionText);
+  vi.mocked(rendition.readVerifiedRenditionText).mockResolvedValue("A decoded needle.");
+  const requests: Record<string, unknown>[] = [];
+  const serve = harness.fetchMock.getMockImplementation()!;
+  harness.fetchMock.mockImplementation(async (input, init) => {
+    if (String(input) !== "/api/v1/renditions/text") return serve(input, init);
+    const body = JSON.parse(String(init?.body));
+    requests.push(body);
+    const { node_id, revision, version_id, blob_hash, size } = body;
+    return Response.json({
+      state: "ready",
+      source: { node_id, revision, version_id, blob_hash, size, media_type: file.mime_type },
+      profile: {
+        name: "docbank-web-page-text",
+        configuration: "configured",
+        fingerprint: "9".repeat(64),
+      },
+      generation_id: "",
+      attachment_id: "d".repeat(64),
+      build_id: "e".repeat(64),
+      artifact: {
+        id: "synthetic-text",
+        sha256: "f".repeat(64),
+        size: 100,
+        media_type: "text/markdown; charset=utf-8",
+      },
+    });
+  });
+
+  render(App);
+  await screen.findByRole("checkbox", { name: "Rerank results" });
+  await submitSearch("needle");
+  await fireEvent.click((await screen.findByText("needle excerpt")).closest("tr")!);
+  await fireEvent.click(await screen.findByRole("tab", { name: "Text" }));
+
+  const text = await screen.findByLabelText("Verified text of page.mht");
+  await waitFor(() => expect(text.textContent).toBe("A decoded needle."));
+  expect(requests.at(-1)).toMatchObject({ profile: "private", allow_web_page_fallback: true });
 });
 
 it.each([
@@ -1038,7 +1088,7 @@ it("does not rerun the accepted query after a pending legacy search fails", asyn
   harness.resolveProfiles(Response.json([embeddingProfile]));
   harness.resolveLegacyFailure(new Response("legacy search failure", { status: 500 }));
   await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("HTTP 500"));
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await settle();
   expect(harness.legacyCalls()).toBe(2);
   expect(screen.getByRole("combobox", { name: "Search syntax: Plain words" })).toBeTruthy();
 });
@@ -1065,8 +1115,7 @@ it("does not rerun an old query while folder navigation is pending", async () =>
   await screen.findAllByText("/folder");
   await waitFor(() => expect(document.querySelector('tr[data-node-id="3"]')).not.toBeNull());
   await fireEvent.dblClick(document.querySelector('tr[data-node-id="3"]')!);
-  harness.resolveProfiles(Response.json([embeddingProfile]));
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await settle(() => harness.resolveProfiles(Response.json([embeddingProfile])));
   expect(harness.postBodies).toHaveLength(0);
   harness.resolveChildren(
     Response.json({
@@ -1455,6 +1504,7 @@ it.each([
             failure_character_limit: 100000,
           },
           { path: "/Reports/lost.pdf", code: "operator_required" },
+          { path: "/Reports/slow.pdf", code: "retry_wait" },
         ];
         return Promise.resolve(Response.json({ ...localPlan, skipped }));
       },
@@ -1480,6 +1530,11 @@ it.each([
         "/Reports/lost.pdf: Docbank couldn't finish converting this file. " +
           "To try again, select the file, then Extract text. The provider may process it twice. " +
           "If it still isn't converted, check the daemon log and add a re-exported copy.",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(hint).getByText(
+        "/Reports/slow.pdf: Docbank hasn't finished processing this file and will keep trying.",
       ),
     ).toBeTruthy();
     await waitFor(() =>

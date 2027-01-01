@@ -485,6 +485,36 @@ func TestCaptureDayCountsPreservePageableSnapshots(t *testing.T) {
 	}
 }
 
+func TestCreateFacetsCaptureDayDeadline(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	storetest.MustFile(t, s, s.RootID(), "photo.jpg", storetest.FakeHash("counts-deadline"), 1, "image/jpeg")
+	ready := make(chan struct{})
+	close(ready)
+	var deadline time.Time
+	db := s.DB
+	s.DB = sql.OpenDB(storetest.PhotoSearchBeginConnector{
+		Db: db, Start: func() {}, Release: ready,
+		Query: func(ctx context.Context, query string) {
+			if strings.Contains(query, "GROUP BY COALESCE(pl.day") {
+				deadline, _ = ctx.Deadline()
+			}
+		},
+	})
+	t.Cleanup(func() {
+		require.NoError(t, s.DB.Close())
+		s.DB = db
+	})
+	service := querystore.NewQuerySnapshotServiceWith(s.Query, querystore.QuerySnapshotServiceOptions{})
+	t.Cleanup(func() { require.NoError(t, service.Close()) })
+	request := querystore.SnapshotRequest{Query: storetest.SnapshotTestQuery(t, `{}`), FacetsOnly: true, Facets: []string{"capture_day"}}
+
+	start := time.Now()
+	_, err := service.CreateFacets(t.Context(), "photos", request)
+	require.NoError(t, err)
+	require.WithinRange(t, deadline, start.Add(25*time.Second), time.Now().Add(25*time.Second))
+}
+
 func TestCaptureDayCountsEvictIdleSnapshotsWhenBytesAreFull(t *testing.T) {
 	t.Parallel()
 	s := storetest.New(t)

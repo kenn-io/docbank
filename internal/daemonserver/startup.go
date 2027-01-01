@@ -112,6 +112,7 @@ type daemonVaultParams struct {
 	startedAt         time.Time
 	shutdownToken     string
 	stop              func(bool)
+	stopping          <-chan struct{}
 	webURL            string
 	webLoginEnabled   bool
 	apiAddr           string
@@ -348,6 +349,10 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			}
 		}
 	}
+	cfg, embeddingsOff, err := turnOffOutdatedPDFText(cfg, logger)
+	if err != nil {
+		return nil, err
+	}
 	processingProfiles, err := modelruntime.ExecutableProcessingProfiles(cfg, embeddingRuntimes)
 	if err != nil {
 		return nil, fmt.Errorf("configuring executable processing profiles: %w", err)
@@ -364,7 +369,8 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 	startupChoice := choice
 	inherited, inheritedServer := false, false
-	if err == nil && choice.Profile == "" && choice.Targets == nil {
+	// A profile that is off for now must not hand its text to another provider.
+	if err == nil && choice.Profile == "" && choice.Targets == nil && !embeddingsOff {
 		choice, err = localmodels.InheritedTextChoice(processingProfiles)
 		if err != nil {
 			logger.Warn("read shared search by meaning choice; indexing remains inactive", "error", err)
@@ -439,6 +445,14 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 	pdfProfile.RenditionProvider = &modelruntime.PDFTextPasswordsProvider{RenditionProvider: pdfProfile.RenditionProvider, PasswordFile: cfg.Media.PDFPasswordsFile}
 	processingProfiles[pdfName] = pdfProfile
+	webName, webProfile, err := processing.NewWebPageTextProfile()
+	if err != nil {
+		return nil, fmt.Errorf("configuring web page text profile: %w", err)
+	}
+	if _, exists := processingProfiles[webName]; exists {
+		return nil, fmt.Errorf("configured processing profile %q conflicts with the built-in web page text profile", webName)
+	}
+	processingProfiles[webName] = webProfile
 	suppliedName, suppliedProfile, err := processing.NewSuppliedMediaProfile(s, blobs, "daemon:operator")
 	if err != nil {
 		return nil, fmt.Errorf("configuring supplied media profile: %w", err)
@@ -599,6 +613,11 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		return nil, fmt.Errorf("initializing automatic PDF text: %w", err)
 	}
 
+	webText := &processing.PDFTextRunner{Service: processingService, Profile: webName}
+	if err := webText.Initialize(sigCtx); err != nil {
+		return nil, fmt.Errorf("initializing automatic web page text: %w", err)
+	}
+
 	faces := &processing.FaceSetup{Service: processingService,
 		Startup: localmodels.FaceStartup(modelruntime.LocalEmbeddingOrigin, localmodels.StopOldEmbeddingServer),
 		OnEnabled: func() error {
@@ -702,6 +721,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		EmailPDFStatus:     emailPDF.status,
 		StartedAt:          p.startedAt,
 		ShutdownToken:      p.shutdownToken,
+		Stopping:           p.stopping,
 		Shutdown:           p.stop,
 		Tracker:            tracker,
 		BackupScheduleWake: backupScheduleWake,
@@ -737,6 +757,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 				if pending || err != nil {
 					return pending, err
 				}
+			}
+			if pending, err := webText.Pending(ctx); pending || err != nil {
+				return pending, err
 			}
 			pending, err := pdfText.Pending(ctx)
 			if pending || err != nil {
@@ -776,6 +799,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		return nil, err
 	}
 	if err := startMailboxJobs(sigCtx, jobSupervisor, s, blobs, layout.BlobTmpDir(), operationGate, logger); err != nil {
+		return nil, err
+	}
+	if err := jobSupervisor.StartWorker("text:web-page", func(ctx context.Context) error { return webText.Backfill(ctx, logger) }); err != nil {
 		return nil, err
 	}
 	if err := jobSupervisor.StartWorker("text:pdf", func(ctx context.Context) error { return pdfText.Backfill(ctx, logger) }); err != nil {
@@ -1019,6 +1045,41 @@ func startRenditionWorker(
 }
 
 // watchProfileNames returns the effective routed profiles once, in stable order.
+// turnOffOutdatedPDFText warns about PDF text profiles from an earlier version
+// and removes the watch and media settings that need them, so the rest of the
+// daemon can start. It reports whether such a profile also has embeddings.
+func turnOffOutdatedPDFText(cfg config.Config, logger *slog.Logger) (config.Config, bool, error) {
+	outdated, err := modelruntime.OutdatedPDFTextProfiles(cfg)
+	if err != nil {
+		return cfg, false, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(outdated)) {
+		logger.Warn("PDF text profile is off because this version reads PDFs differently; set its descriptor_fingerprint to the value here and restart",
+			"rendition_profile", name, "descriptor_fingerprint", outdated[name])
+	}
+	embeddings := false
+	off := make(map[string]bool)
+	for name, profile := range cfg.ProcessingProfiles {
+		if _, ok := outdated[profile.Rendition]; ok {
+			off[name] = true
+			embeddings = embeddings || len(profile.Embeddings) != 0
+		}
+	}
+	cfg.Watches = slices.Clone(cfg.Watches)
+	for i := range cfg.Watches {
+		watch := &cfg.Watches[i]
+		if off[watch.Profile] {
+			watch.Profile = ""
+		}
+		watch.Profiles = maps.Clone(watch.Profiles)
+		maps.DeleteFunc(watch.Profiles, func(_, name string) bool { return off[name] })
+	}
+	if off[cfg.SuppliedMediaEmbeddingProfile] {
+		cfg.SuppliedMediaEmbeddingProfile = ""
+	}
+	return cfg, embeddings, nil
+}
+
 func watchProfileNames(watches []config.WatchConfig) []string {
 	names := make(map[string]bool)
 	for _, watch := range watches {

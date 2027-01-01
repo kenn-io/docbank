@@ -127,7 +127,23 @@ function string(value: unknown, field: string): string {
 
 const suppliedProfiles = new Set(["supplied-transcript", "supplied-captions"]);
 
-// A saved result that recorded no rendition may get supplied recording text or unnamed PDF text.
+// A named request gets that reader, or the text that stands in for it.
+function acceptedName(
+  name: string,
+  requested: string,
+  suppliedBy: string | undefined,
+  webPageFallback: boolean,
+): boolean {
+  return (
+    !requested ||
+    name === requested ||
+    suppliedBy !== undefined ||
+    suppliedProfiles.has(name) ||
+    (webPageFallback && name === "docbank-web-page-text")
+  );
+}
+
+// A saved result that recorded no rendition may get supplied recording text or built-in text.
 function pinnedObservation(
   observed: RenditionObservation | undefined,
   profileName: string,
@@ -158,6 +174,7 @@ export async function resolveRenditionText(
   profileName: string,
   observed: RenditionObservation | undefined,
   signal: AbortSignal,
+  webPageFallback = false,
 ): Promise<RenditionTextResolution> {
   const raw = object(
     await generated.resolveRenditionText(
@@ -168,6 +185,7 @@ export async function resolveRenditionText(
         blob_hash: source.blobHash,
         size: source.size,
         ...(profileName ? { profile: profileName } : {}),
+        ...(profileName && webPageFallback ? { allow_web_page_fallback: true } : {}),
         ...(observed
           ? {
               observed: {
@@ -225,10 +243,10 @@ export async function resolveRenditionText(
     "profile.configuration",
   ) as RenditionObservation["configuration"];
   const fingerprint = string(receivedProfile.fingerprint, "profile.fingerprint");
-  // PDF text in place of a saved result's reader always has its own fingerprint.
+  // Built-in text in place of a saved result's reader always has its own fingerprint.
   const substituted =
     !profileName &&
-    parseMediaType(source.mimeType) === "application/pdf" &&
+    (parseMediaType(source.mimeType) === "application/pdf" || name === "docbank-web-page-text") &&
     configuration === "configured" &&
     fingerprint !== observed?.profileFingerprint;
   const suppliedBy =
@@ -236,10 +254,7 @@ export async function resolveRenditionText(
   const pinned = pinnedObservation(observed, name, substituted, suppliedBy !== undefined);
   if (
     !configurations.has(configuration) ||
-    (profileName &&
-      name !== profileName &&
-      suppliedBy === undefined &&
-      !suppliedProfiles.has(name)) ||
+    !acceptedName(name, profileName, suppliedBy, webPageFallback) ||
     (fingerprint !== "" && !sha.test(fingerprint)) ||
     changedProfile(pinned, configuration, fingerprint)
   ) {
@@ -358,6 +373,30 @@ export async function readVerifiedRenditionText(
 }
 
 const separator = "\n\n---\n\n";
+const openingFence = /`{3,}\n/y;
+
+// A page saved as plain text is one block, whose fence is longer than any
+// backtick run in it. Only such a page can hold the separator itself.
+function literalPageEnd(markdown: string, start: number) {
+  openingFence.lastIndex = start;
+  const fence = openingFence.exec(markdown)?.[0].trimEnd();
+  if (!fence) return start;
+  const close = markdown.indexOf(`\n${fence}`, start + fence.length);
+  const end = close + 1 + fence.length;
+  const whole = end === markdown.length || markdown.startsWith(separator, end);
+  return close >= 0 && whole ? end : start;
+}
+
+function splitPages(markdown: string) {
+  const pages: string[] = [];
+  let start = 0;
+  for (;;) {
+    const end = markdown.indexOf(separator, literalPageEnd(markdown, start));
+    if (end < 0) return [...pages, markdown.slice(start)];
+    pages.push(markdown.slice(start, end));
+    start = end + separator.length;
+  }
+}
 
 async function readSections(
   session: string,
@@ -416,19 +455,31 @@ async function readSections(
     throw new Error("The received text disagreed with the selected rendition.");
   }
   const pages = ready.artifact.pages;
-  const sections = pages ? parsed.markdown.replace(/\n$/, "").split(separator) : [parsed.markdown];
+  const sections = pages ? splitPages(parsed.markdown.replace(/\n$/, "")) : [parsed.markdown];
   if (pages && pages.length !== sections.length) malformed("PDF page count mismatch");
   const provider = headers.get("X-Docbank-Rendition-Provider-ID");
-  const fenced =
-    provider === imageUnderstandingProvider || provider === "supplied-text.in-process-v1";
   return sections.map((section, i) => ({
     page: pages?.[i] ?? 1,
-    text: unescapeText(section, fenced),
+    text: unescapeText(section, provider === imageUnderstandingProvider),
   }));
 }
 
-function unescapeText(markdown: string, fenced: boolean) {
-  if (!fenced)
+// Reads one block of plain text, or a transcript's blocks. Text saved by an
+// earlier version has no such blocks.
+function literalText(markdown: string) {
+  const end = markdown.endsWith("\n") ? "\n" : "";
+  const blocks = splitPages(markdown.slice(0, markdown.length - end.length));
+  if (blocks.some((block) => literalPageEnd(block, 0) !== block.length || !block)) return undefined;
+  const texts = blocks.map((block) =>
+    block.slice(block.indexOf("\n") + 1, block.lastIndexOf("\n")),
+  );
+  return texts.join(separator) + end;
+}
+
+function unescapeText(markdown: string, imageUnderstanding: boolean) {
+  const literal = literalText(markdown);
+  if (literal !== undefined) return literal;
+  if (!imageUnderstanding)
     return markdown.replace(
       codeOrEscape,
       (match, _ticks: string | undefined, punctuation: string | undefined) => punctuation ?? match,

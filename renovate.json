@@ -82,8 +82,7 @@
       "description": [
         "GLM-OCR freezes the vLLM base image, vLLM version, Dockerfile hash, and deployment fingerprint together across deploy/glmocr and document/glmocr. Update them manually after requalification."
       ],
-      "matchManagers": ["dockerfile"],
-      "matchFileNames": ["deploy/glmocr/Dockerfile"],
+      "matchFileNames": ["deploy/glmocr/Dockerfile", "document/glmocr/policy.go"],
       "enabled": false
     },
     {
@@ -112,6 +111,14 @@
     }
   ],
   "customManagers": [
+    {
+      "description": ["The Node.js version in the docs screenshot image. The rewrite covers the whole address, so the file name changes too."],
+      "customType": "regex",
+      "managerFilePatterns": ["/^frontend/screenshots/Dockerfile$/"],
+      "matchStrings": ["https://nodejs\\.org/dist/v(?<currentValue>\\d+\\.\\d+\\.\\d+)/[^\\s\"]*"],
+      "depNameTemplate": "node",
+      "datasourceTemplate": "node-version"
+    },
     {
       "customType": "regex",
       "managerFilePatterns": ["/^Makefile$/"],

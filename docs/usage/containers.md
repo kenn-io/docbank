@@ -29,16 +29,18 @@ authority over one vault, and Docbank remains a single-owner service.
 
 The Host allowlist rejects unconfigured names, including on wildcard binds,
 though it does not authenticate peers. List the name and port clients use, such
-as `docbank:8485`, in `DOCBANK_ALLOWED_HOSTS`.
+as `docbank:8485`, in `DOCBANK_ALLOWED_HOSTS`. An unconfigured Host returns
+`403`, with or without a valid key. With an allowed Host, a vault request without
+the key returns `401`.
 
 Server-path ingest and preflight, backup restore, and explicit backup
-repository paths still require a loopback peer, regardless of its key, Host, or
-forwarding headers. Remote clients send document bytes to
+repository paths still require a loopback peer, regardless of its key or Host. A
+request carrying a forwarding header is refused too. Remote clients send document bytes to
 `POST /api/v1/uploads` and back up only to the configured `[backup] repo`. They
 cannot use the API to read or write other container-local paths. When you need
 local imports or restores, run them with `docker exec`. A proxy on loopback
-makes its upstream requests local, so its own access policy must protect these
-routes.
+that adds no forwarding header makes its upstream requests look local, so its
+own access policy must protect these routes.
 
 ## Build and start
 
@@ -212,28 +214,6 @@ docker exec docbank docbank daemon restart
 
 Run Docbank in the foreground with `docbank daemon run` and use the matching CLI version.
 If a shell script starts Docbank, use `exec docbank daemon run` in the script.
-
-## Check from a second container
-
-A container on the same network can check liveness without a credential:
-
-```bash
-docker run --rm --network docbank-private curlimages/curl:latest \
-  --fail http://docbank:8485/health
-```
-
-To access the vault, supply the same key through an owner-controlled client
-secret. This example lets curl read the header from standard input:
-
-```bash
-{ printf 'Authorization: Bearer '; sudo cat secrets/api-key; } | \
-  docker run --rm -i --network docbank-private curlimages/curl:latest \
-    --fail --header @- http://docbank:8485/api/v1/info
-```
-
-The URL sends `Host: docbank:8485`. Without the key, the info request returns
-`401`. An unconfigured Host returns `403`, even with a valid key. `/health`
-checks liveness; see [Probe liveness and readiness](#probe-liveness-and-readiness).
 
 ## Probe liveness and readiness
 

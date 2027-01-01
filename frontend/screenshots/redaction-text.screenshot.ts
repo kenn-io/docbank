@@ -76,6 +76,7 @@ test("masks selected PDF text using native spans and verified delivery", async (
     ...process.env,
     DOCBANK_HOME: path.join(workspace, "vault"),
     DOCBANK_TELEMETRY_ENABLED: "0",
+    KENN_NO_PROMO: "1",
   };
   const run = async (...args: string[]) =>
     (

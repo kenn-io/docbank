@@ -93,6 +93,7 @@ type ProviderOperationAuthorizationRequest struct {
 // ProviderOperationAuthorization is an immutable receipt. It is evidence of a
 // successful check, not a bearer capability: publication must authorize again.
 type ProviderOperationAuthorization struct {
+	subject                 ProcessingConsentRevocationRequest // runtime only, never persisted with the receipt
 	GrantID                 string
 	ProcessingIncarnationID string
 	RevocationFence         int64
@@ -270,6 +271,9 @@ func (s *Processing) grantConsentSet(ctx context.Context, requests []ProcessingC
 				}
 				authorization, err := s.AuthorizeProviderOperationTx(ctx, tx, request, issuedAt)
 				if errors.Is(err, ErrProcessingConsentRequired) {
+					if request.PriorAuthorization != nil {
+						return errConsentNotUndecided
+					}
 					required++
 					continue
 				}
@@ -325,20 +329,16 @@ func (s *Processing) grantConsentSet(ctx context.Context, requests []ProcessingC
 }
 
 func (s *Processing) checkConsentUndecidedTx(ctx context.Context, tx *sql.Tx, requests []ProcessingConsentGrantRequest, now time.Time) error {
-	incarnation, err := currentProcessingIncarnationIDTx(ctx, tx)
-	if err != nil {
-		return err
-	}
 	for _, request := range requests {
 		authority, err := NormalizeConsentAuthority(ProviderOperationAuthorizationRequest{Principal: request.Principal, Scope: request.Scope, ProfileFingerprint: request.ProfileFingerprint, DisclosureFingerprint: request.DisclosureFingerprint, InputClasses: request.InputClasses, RetainedArtifactClasses: request.RetainedArtifactClasses})
 		if err != nil {
 			return err
 		}
-		fence, err := consentRevocationFenceTx(ctx, tx, s.Vault, incarnation, authority.Principal, authority.Scope, s.PostgresSchema != "")
+		revoked, err := s.hasConsentRevocationTx(ctx, tx, authority.Principal, authority.Scope)
 		if err != nil {
 			return err
 		}
-		if fence != 0 {
+		if revoked {
 			return errConsentNotUndecided
 		}
 		_, err = AuthorizeProviderOperationTx(ctx, tx, s.Vault, ProviderOperationAuthorizationRequest{Principal: request.Principal, Scope: request.Scope, ProfileFingerprint: request.ProfileFingerprint, DisclosureFingerprint: request.DisclosureFingerprint, InputClasses: request.InputClasses, RetainedArtifactClasses: request.RetainedArtifactClasses}, now, s.PostgresSchema != "")
@@ -416,16 +416,19 @@ func (s *Processing) RevokeConsent(
 	result := ProcessingConsentRevocation{
 		ID: id, VaultID: s.Vault, Principal: principal, Scope: scope, RevokedAt: revokedAt,
 	}
+	// Order withdrawal against call registration and consent inheritance,
+	// never provider execution.
+	if err := s.ProviderEgressMu.Lock(ctx); err != nil {
+		return ProcessingConsentRevocation{}, err
+	}
+	defer s.ProviderEgressMu.Unlock()
 	err = s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		return s.revokeConsentTx(ctx, tx, principal, scope, &result)
 	})
 	if err != nil {
 		return ProcessingConsentRevocation{}, fmt.Errorf("revoking processing consent: %w", err)
 	}
-	// The revocation is durable even if the request ends while providers finish.
-	if err := s.ProviderEgressMu.Lock(ctx); err == nil {
-		s.ProviderEgressMu.Unlock()
-	}
+	s.cancelProviderCalls(request)
 	return result, nil
 }
 
@@ -453,19 +456,18 @@ func (s *Processing) revokeConsentTx(
 	return err
 }
 
-// BeginProviderEgress checks durable consent while holding the shared revocation
-// fence. The caller must close the returned fence after provider execution.
+// BeginProviderEgress checks consent and registers the call before a
+// revocation can commit. The caller closes the fence after execution.
 func (s *Processing) BeginProviderEgress(ctx context.Context, request ProviderOperationAuthorizationRequest) (ProviderOperationAuthorization, *ProviderEgressFence, error) {
 	if err := s.ProviderEgressMu.RLock(ctx); err != nil {
 		return ProviderOperationAuthorization{}, nil, err
 	}
-	fence := &ProviderEgressFence{release: s.ProviderEgressMu.RUnlock}
+	defer s.ProviderEgressMu.RUnlock()
 	authorization, err := s.AuthorizeProviderOperation(ctx, request)
 	if err != nil {
-		fence.Close()
 		return ProviderOperationAuthorization{}, nil, err
 	}
-	return authorization, fence, nil
+	return authorization, s.registerProviderCall(ctx, authorization), nil
 }
 
 func (s *Processing) AuthorizeProviderOperation(
@@ -608,6 +610,7 @@ func authorizeProviderOperationInConsentSetTx(
 			}
 		}
 		return ProviderOperationAuthorization{
+			subject: ProcessingConsentRevocationRequest{Principal: authority.Principal, Scope: authority.Scope},
 			GrantID: grantID, ProcessingIncarnationID: incarnationID,
 			RevocationFence: fence, AuthorizedAt: now, Expiry: expiry,
 		}, nil
@@ -653,7 +656,8 @@ func consentRevocationFenceTx(
 	return fence, nil
 }
 
-// HasConsentRevocation reports whether the current vault incarnation has a fence.
+// HasConsentRevocation includes withdrawals made before a restore. Only an
+// explicit grant in the new incarnation can authorize that scope again.
 func (s *Processing) HasConsentRevocation(ctx context.Context, principal, scope string) (bool, error) {
 	principal, err := normalizeConsentLabel("principal", principal)
 	if err != nil {
@@ -663,16 +667,87 @@ func (s *Processing) HasConsentRevocation(ctx context.Context, principal, scope 
 	if err != nil {
 		return false, err
 	}
-	var fence int64
+	var revoked bool
 	err = s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		revoked, err = s.hasConsentRevocationTx(ctx, tx, principal, scope)
+		return err
+	})
+	return revoked, err
+}
+
+func (s *Processing) hasConsentRevocationTx(ctx context.Context, tx *sql.Tx, principal, scope string) (bool, error) {
+	postgres := s.PostgresSchema != ""
+	var revoked bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM processing_consent_revocations
+		WHERE vault_uid=$1 AND principal=$2 AND scope=$3)`, s.Vault,
+		corestore.StoredString(postgres, principal), corestore.StoredString(postgres, scope)).Scan(&revoked)
+	return revoked, err
+}
+
+// DisclosureDecision is what a person last decided about a disclosure under any
+// version of its profile.
+type DisclosureDecision struct {
+	Decided bool
+	// Allowed is false after a revocation or when every grant has expired.
+	Allowed bool
+	// Recheck the exact grant selected for inheritance, even if the
+	// source profile has a newer grant with a different expiry.
+	ActiveProfileFingerprint string
+	ActiveGrant              *ProviderOperationAuthorization
+	// ExpiresAt is nil when a grant has no end date.
+	ExpiresAt *time.Time
+}
+
+// LastDisclosureDecision reads the decision that a new version of a profile
+// must keep.
+func (s *Processing) LastDisclosureDecision(ctx context.Context, principal, scope, disclosure string) (DisclosureDecision, error) {
+	var decision DisclosureDecision
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		decision = DisclosureDecision{}
 		incarnation, err := currentProcessingIncarnationIDTx(ctx, tx)
 		if err != nil {
 			return err
 		}
-		fence, err = consentRevocationFenceTx(ctx, tx, s.Vault, incarnation, principal, scope, s.PostgresSchema != "")
-		return err
+		postgres := s.PostgresSchema != ""
+		fence, err := consentRevocationFenceTx(ctx, tx, s.Vault, incarnation, principal, scope, postgres)
+		if err != nil {
+			return err
+		}
+		// A grant without an end date sorts first, then the latest end date.
+		var grantFence int64
+		var profile, grantID string
+		var expires sql.NullString
+		err = tx.QueryRowContext(ctx, `
+			SELECT revocation_fence,expires_at,profile_fingerprint,grant_id FROM processing_consent_grants
+			WHERE vault_uid=$1 AND incarnation_id=$2 AND principal=$3 AND scope=$4 AND disclosure_fingerprint=$5
+			ORDER BY revocation_fence DESC,CASE WHEN expires_at IS NULL THEN 0 ELSE 1 END,expires_at DESC
+			LIMIT 1`,
+			s.Vault, incarnation, corestore.StoredString(postgres, principal), corestore.StoredString(postgres, scope), disclosure).Scan(&grantFence, &expires, &profile, &grantID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("reading earlier processing consent: %w", err)
+		}
+		decision.Decided = true
+		decision.Allowed = grantFence == fence
+		if expires.Valid {
+			expiry, err := time.Parse(corestore.TimestampLayout, expires.String)
+			if err != nil {
+				return fmt.Errorf("reading earlier processing consent: invalid grant expiry: %w", err)
+			}
+			decision.ExpiresAt = &expiry
+			decision.Allowed = decision.Allowed && expiry.After(corestore.Now())
+		}
+		if decision.Allowed {
+			decision.ActiveProfileFingerprint = profile
+			decision.ActiveGrant = &ProviderOperationAuthorization{
+				GrantID: grantID, ProcessingIncarnationID: incarnation, RevocationFence: grantFence,
+			}
+		}
+		return nil
 	})
-	return fence != 0, err
+	return decision, err
 }
 
 func NormalizeConsentAuthority(
@@ -736,17 +811,41 @@ func normalizeConsentClasses(subject string, values []string, required bool) ([]
 	return result, string(encoded), nil
 }
 
-// ProviderEgressFence orders consent revocation against provider
-// execution. Close releases the fence after the provider call finishes or
-// when an invocation never reaches the provider boundary.
+// ProviderEgressFence carries cancellation for a single authorized operation.
 type ProviderEgressFence struct {
-	once    sync.Once
-	release func()
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	calls  *sync.Map
 }
 
-// Close releases a provider-egress fence.
+// registerProviderCall runs under ProviderEgressMu's read lock.
+func (s *Processing) registerProviderCall(ctx context.Context, auth ProviderOperationAuthorization) *ProviderEgressFence {
+	ctx, cancel := context.WithCancelCause(ctx)
+	fence := &ProviderEgressFence{ctx: ctx, cancel: cancel, calls: &s.providerCalls}
+	s.providerCalls.Store(fence, auth.subject)
+	return fence
+}
+
+// cancelProviderCalls runs under the write lock after the withdrawal commits.
+func (s *Processing) cancelProviderCalls(subject ProcessingConsentRevocationRequest) {
+	s.providerCalls.Range(func(key, value any) bool {
+		if fence, ok := key.(*ProviderEgressFence); ok && value == subject {
+			fence.cancel(ErrProcessingConsentRevoked)
+		}
+		return true
+	})
+}
+
+func (fence *ProviderEgressFence) ProviderContext(ctx context.Context) context.Context {
+	if fence == nil {
+		return ctx
+	}
+	return fence.ctx
+}
+
 func (fence *ProviderEgressFence) Close() {
 	if fence != nil {
-		fence.once.Do(fence.release)
+		fence.calls.Delete(fence)
+		fence.cancel(nil)
 	}
 }

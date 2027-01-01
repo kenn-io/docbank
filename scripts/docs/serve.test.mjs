@@ -216,6 +216,7 @@ test("ignores the docs build's own temporary entries", async (t) => {
   t.after(() => server.close());
   assert.equal(builds, 1);
 
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const docs = listeners.get("docs");
   for (const generated of [
     "zensical-site.Ab12Cd/index.html",
@@ -226,11 +227,11 @@ test("ignores the docs build's own temporary entries", async (t) => {
   ]) {
     docs("rename", generated);
   }
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  t.mock.timers.tick(1000);
   assert.equal(builds, 1);
 
   docs("change", "tour.md");
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  t.mock.timers.tick(1000);
   assert.equal(builds, 2);
 });
 

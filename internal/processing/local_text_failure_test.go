@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -15,10 +17,348 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/openaicompat"
+	"go.kenn.io/docbank/document/plaintext"
+	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/querystore"
+	"go.kenn.io/docbank/internal/storetest"
+	"go.kenn.io/kit/packstore"
 )
+
+func startBuildingLocalText(t *testing.T, setup *LocalTextSetup) func() {
+	t.Helper()
+	setup.Service.profiles[config.LocalTextProfile] = setup.Service.profiles[setup.Selected]
+	setup.Selected = config.LocalTextProfile
+	setup.Service.SetBuilding(true)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- setup.Backfill(ctx, nil) }()
+	synctest.Wait()
+	return func() {
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	}
+}
+
+func publishLocalText(t *testing.T, setup *LocalTextSetup) {
+	t.Helper()
+	space := setup.Service.profiles[setup.Selected].vectorSpaces["chunk"]
+	require.NoError(t, setup.Service.rebuildVectorSpaces(t.Context(), []string{space}))
+}
+
+type interruptedLocalReader struct {
+	*plaintext.Provider
+
+	calls int
+}
+
+func (r *interruptedLocalReader) Render(ctx context.Context, upload document.AuthorizedUpload, auth document.RenditionAuthorization) (document.RenditionResult, error) {
+	r.calls++
+	if r.calls == 1 {
+		<-ctx.Done()
+		return document.RenditionResult{}, ctx.Err()
+	}
+	return r.Provider.Render(ctx, upload, auth)
+}
+
+func TestLocalTextBackfillResumesInterruptedPlainText(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		provider, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: plaintext.MaxDocumentBytes})
+		require.NoError(t, err)
+		reader := &interruptedLocalReader{Provider: provider}
+		fixture, setup := newLocalTextBackfillFixture(t, reader)
+		mustTrash(t, fixture.catalog, mustVersion(t, fixture.catalog, fixture.versionID).NodeID, corestore.UnconditionalRev)
+		storeFile(t, fixture.catalog, fixture.blobs, "note.txt", []byte("interrupted note"), "text/plain")
+		stop := startBuildingLocalText(t, setup)
+		stop()
+		require.Equal(t, 1, reader.calls)
+
+		require.NoError(t, fixture.catalog.ExpireInterruptedRenditionLeases(t.Context(), time.Now()))
+		defer startBuildingLocalText(t, setup)()
+		require.Equal(t, 2, reader.calls)
+		require.Empty(t, mustTargets(t, setup, 50))
+		publishLocalText(t, setup)
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		require.False(t, setup.Service.Building())
+	})
+}
+
+type retryingLocalReader struct {
+	*workerProvider
+
+	unreadable map[string]bool
+	readErr    error
+	recovered  atomic.Bool
+}
+
+func (r *retryingLocalReader) Render(ctx context.Context, upload document.AuthorizedUpload, auth document.RenditionAuthorization) (document.RenditionResult, error) {
+	if r.unreadable[auth.SourceSHA256] && !r.recovered.Load() {
+		return document.RenditionResult{}, r.readErr
+	}
+	return r.workerProvider.Render(ctx, upload, auth)
+}
+
+func newRetryingLocalReaderFixture(t *testing.T, providers ...document.EmbeddingProvider) (publicationFixture, *LocalTextSetup, *retryingLocalReader, []processingstore.DocumentSummary) {
+	t.Helper()
+	reader := &retryingLocalReader{workerProvider: newWorkerProvider(t), readErr: workerProviderError(t, document.RenditionErrorTransient)}
+	reader.descriptor.ID = document.PDFTextProviderID
+	reader.descriptor = mustRenditionDescriptor(t, reader.descriptor)
+	fixture, setup := newLocalTextBackfillFixture(t, reader, providers...)
+	mustTrash(t, fixture.catalog, mustVersion(t, fixture.catalog, fixture.versionID).NodeID, corestore.UnconditionalRev)
+	storeFile(t, fixture.catalog, fixture.blobs, "one.pdf", mediatest.PDF(), "application/pdf")
+	storeFile(t, fixture.catalog, fixture.blobs, "two.pdf", append(mediatest.PDF(), "\n% second\n"...), "application/pdf")
+	// The lane orders documents by version ID, independent of import order.
+	targets := mustTargets(t, setup, 50)
+	require.Len(t, targets, 2)
+	reader.unreadable = map[string]bool{mustVersion(t, fixture.catalog, targets[0].ContentVersionID).BlobHash: true}
+	return fixture, setup, reader, targets
+}
+
+func TestLocalTextBackfillUnreadableOriginal(t *testing.T) {
+	t.Parallel()
+	for _, failure := range []string{"missing", "corrupt", "unavailable", "no location"} {
+		t.Run(failure, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				reader, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: plaintext.MaxDocumentBytes})
+				require.NoError(t, err)
+				f, setup := newLocalTextBackfillFixture(t, reader)
+				mustTrash(t, f.catalog, mustVersion(t, f.catalog, f.versionID).NodeID, corestore.UnconditionalRev)
+				bad := storeFile(t, f.catalog, f.blobs, "bad.txt", []byte("first note"), "text/plain")
+				storeFile(t, f.catalog, f.blobs, "good.txt", []byte("second note"), "text/plain")
+				layout, err := packstore.NewLayout(filepath.Join(filepath.Dir(f.databasePath), "blobs"),
+					packstore.LayoutOptions{Staging: packstore.StagingStoreDirectory, StagingDir: "tmp"})
+				require.NoError(t, err)
+				hash := mustVersion(t, f.catalog, bad.CurrentVersionID).BlobHash
+				path := layout.LoosePath(packstore.Hash(hash))
+				switch failure {
+				case "missing":
+					require.NoError(t, os.Remove(path))
+				case "no location":
+					storetest.MustExec(t, f.catalog.DB, `DELETE FROM blob_locations WHERE blob_hash=$1`, hash)
+					_, err := setup.Service.Plan(t.Context(), Selector{Profile: setup.Selected, NodeID: bad.ID, ContentVersionID: bad.CurrentVersionID})
+					require.ErrorIs(t, err, packstore.ErrPhysicalAuthorityMissing)
+				case "unavailable":
+					// Only this file lives on a store with no connected backend.
+					offline, err := f.catalog.PrepareSecondaryBlobStore("offline", "filesystem", "offline")
+					require.NoError(t, err)
+					require.NoError(t, f.catalog.RegisterBlobStore(t.Context(), offline))
+					storetest.MustExec(t, f.catalog.DB, `UPDATE blob_locations SET store_id=$1 WHERE blob_hash=$2`, offline.ID, hash)
+					_, err = setup.Service.Plan(t.Context(), Selector{Profile: setup.Selected, NodeID: bad.ID, ContentVersionID: bad.CurrentVersionID})
+					require.ErrorIs(t, err, packstore.ErrStoreUnavailable)
+				case "corrupt":
+					require.NoError(t, os.WriteFile(path, []byte("wrong note"), 0o600))
+				}
+				defer startBuildingLocalText(t, setup)()
+				publishLocalText(t, setup)
+				time.Sleep(5 * time.Second)
+				synctest.Wait()
+				require.False(t, setup.Service.Building())
+				pending := mustTargets(t, setup, 50)
+				require.Len(t, pending, 1)
+				require.Equal(t, bad.CurrentVersionID, pending[0].ContentVersionID)
+			})
+		})
+	}
+}
+
+func TestLocalTextBackfillWaitsAfterLastIndexedFileIsTrashed(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		reader, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: plaintext.MaxDocumentBytes})
+		require.NoError(t, err)
+		f, setup := newLocalTextBackfillFixture(t, reader)
+		mustTrash(t, f.catalog, mustVersion(t, f.catalog, f.versionID).NodeID, corestore.UnconditionalRev)
+		indexed := storeFile(t, f.catalog, f.blobs, "indexed.txt", []byte("indexed note"), "text/plain")
+		require.NoError(t, setup.process(t.Context(), mustTargets(t, setup, 1)[0]))
+		publishLocalText(t, setup)
+
+		// The publisher has not retired the old head yet.
+		mustTrash(t, f.catalog, indexed.ID, corestore.UnconditionalRev)
+		space := setup.Service.profiles[setup.Selected].vectorSpaces["chunk"]
+		_, err = f.catalog.ActiveVectorIndexHead(t.Context(), space)
+		require.NoError(t, err)
+		missing := storeFile(t, f.catalog, f.blobs, "missing.txt", []byte("missing note"), "text/plain")
+		require.NoError(t, f.blobs.Remove(mustVersion(t, f.catalog, missing.CurrentVersionID).BlobHash))
+		covered := 0
+		setup.OnCovered = func(string) error { covered++; return nil }
+		defer startBuildingLocalText(t, setup)()
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		require.True(t, setup.Service.Building())
+		require.Zero(t, covered)
+
+		storeFile(t, f.catalog, f.blobs, "new.txt", []byte("new note"), "text/plain")
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		publishLocalText(t, setup)
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		require.False(t, setup.Service.Building())
+		require.Equal(t, 1, covered)
+	})
+}
+
+func TestLocalTextBackfillCoverageWithUnreadableFiles(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		failure      document.RenditionErrorCode
+		files        int
+		embeddingErr error
+	}{
+		{"operator required", document.RenditionErrorAmbiguousSubmission, 2, nil},
+		{"embedder unavailable", document.RenditionErrorTransient, 51, ErrEmbeddingRuntimeUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				reader := &retryingLocalReader{workerProvider: newWorkerProvider(t), unreadable: make(map[string]bool), readErr: workerProviderError(t, tc.failure)}
+				reader.descriptor.ID = document.PDFTextProviderID
+				reader.descriptor = mustRenditionDescriptor(t, reader.descriptor)
+				reader.textForSource = true
+				var embeddingErr error
+				embedder := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), embed: func(context.Context) error { return embeddingErr }}
+				fixture, setup := newLocalTextBackfillFixture(t, reader, embedder)
+				mustTrash(t, fixture.catalog, mustVersion(t, fixture.catalog, fixture.versionID).NodeID, corestore.UnconditionalRev)
+				if tc.embeddingErr != nil {
+					// Without a published index, keyword fallback would hide a misclassified embedding failure.
+					indexed := storeFile(t, fixture.catalog, fixture.blobs, "indexed.pdf", mediatest.PDF(), "application/pdf")
+					selector := Selector{Profile: setup.Selected, NodeID: indexed.ID, ContentVersionID: indexed.CurrentVersionID}
+					plan := mustPlan(t, setup.Service, selector)
+					mustStart(t, setup.Service, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+					_, err := fixture.catalog.ActiveVectorIndexHead(t.Context(), setup.Service.profiles[setup.Selected].vectorSpaces["chunk"])
+					require.NoError(t, err)
+					embeddingErr = tc.embeddingErr
+				}
+				for i := range tc.files {
+					name := strconv.Itoa(i) + ".pdf"
+					storeFile(t, fixture.catalog, fixture.blobs, name, append(mediatest.PDF(), "\n% "+name...), "application/pdf")
+				}
+				// Put the embedding failure on page one and only reader failures on page two.
+				targets := mustTargets(t, setup, 100)
+				require.Len(t, targets, tc.files)
+				unread := targets[1:]
+				for _, target := range unread {
+					reader.unreadable[mustVersion(t, fixture.catalog, target.ContentVersionID).BlobHash] = true
+				}
+				covered := 0
+				setup.OnCovered = func(string) error { covered++; return nil }
+				defer startBuildingLocalText(t, setup)()
+				time.Sleep(5 * time.Second)
+				synctest.Wait()
+				require.True(t, setup.Service.Building())
+				require.Zero(t, covered)
+				publishLocalText(t, setup)
+				time.Sleep(5 * time.Second)
+				synctest.Wait()
+				if tc.embeddingErr != nil {
+					// Let foreground retries finish so the backfill can scan both pages again.
+					time.Sleep(4 * time.Minute)
+					synctest.Wait()
+					jobs := mustEmbeddingJobs(t, fixture.catalog, targets[0].ContentVersionID, setup.Service.profiles[setup.Selected].record.Fingerprint)
+					require.Len(t, jobs, 1)
+					require.Equal(t, processingstore.EmbeddingFailureProviderUnavailable, jobs[0].FailureCode)
+					require.GreaterOrEqual(t, jobs[0].ClaimCount, processingstore.EmbeddingJobMaxClaims)
+					require.True(t, setup.Service.Building())
+					require.Zero(t, covered)
+					require.Equal(t, targets, mustTargets(t, setup, 100))
+					return
+				}
+				require.False(t, setup.Service.Building())
+				require.Equal(t, 1, covered)
+				require.Equal(t, unread, mustTargets(t, setup, 100))
+			})
+		})
+	}
+}
+
+func TestLocalTextBackfillRetriesWhileSavingCoverageFails(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		_, setup, reader, _ := newRetryingLocalReaderFixture(t)
+		attempts := 0
+		setup.OnCovered = func(string) error {
+			attempts++
+			return errors.New("cannot save coverage")
+		}
+		defer startBuildingLocalText(t, setup)()
+		publishLocalText(t, setup)
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		require.Positive(t, attempts)
+		reader.recovered.Store(true)
+		time.Sleep(20 * time.Second)
+		synctest.Wait()
+		require.Empty(t, mustTargets(t, setup, 50))
+		require.True(t, setup.Service.Building())
+	})
+}
+
+func TestLocalTextBackfillWaitsForUnavailableIndex(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f, setup, _, _ := newRetryingLocalReaderFixture(t)
+		defer startBuildingLocalText(t, setup)()
+		space := setup.Service.profiles[setup.Selected].vectorSpaces["chunk"]
+		source, err := f.catalog.CaptureVectorIndexSource(t.Context(), space)
+		require.NoError(t, err)
+		require.Len(t, source.Members, 1)
+		require.NoError(t, f.blobs.Remove(source.Members[0].PayloadBlobHash))
+		indexer, err := setup.Service.newVectorIndexWorker(func(ctx context.Context, member processingstore.VectorIndexMember) ([]byte, error) {
+			return f.catalog.ReadVectorIndexVectorSet(ctx, f.blobs, member)
+		})
+		require.NoError(t, err)
+		report, err := indexer.Restore(t.Context())
+		require.NoError(t, err)
+		require.Len(t, report.Unavailable, 1)
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		require.True(t, setup.Service.Building())
+	})
+}
+
+func TestLocalTextBackfillMovesPastRetryingReader(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		fixture, setup, reader, targets := newRetryingLocalReaderFixture(t)
+		version := mustVersion(t, fixture.catalog, targets[0].ContentVersionID)
+		node := mustNode(t, fixture.catalog, targets[0].NodeID)
+		profile := setup.Service.profiles[setup.Selected]
+		queued, _, err := setup.Service.enqueueRendition(t.Context(), node, version, profile, setup.Service.renditionConsentRequest(profile), "")
+		require.NoError(t, err)
+		covered := 0
+		setup.OnCovered = func(string) error { covered++; return nil }
+		defer startBuildingLocalText(t, setup)()
+		embeddings := mustEmbeddingJobs(t, fixture.catalog, targets[1].ContentVersionID, profile.record.Fingerprint)
+		require.Len(t, embeddings, 1)
+		require.Equal(t, "completed", embeddings[0].State)
+		require.Equal(t, targets[:1], mustTargets(t, setup, 50))
+
+		require.True(t, setup.Service.Building())
+		publishLocalText(t, setup)
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		require.False(t, setup.Service.Building())
+		require.Equal(t, 1, covered)
+		job := mustRenditionJob(t, fixture.catalog, queued.ID)
+		require.Equal(t, version.BlobHash, job.SourceSHA256)
+		require.Equal(t, processingstore.RenditionJobRetryWait, job.State)
+		require.Equal(t, processingstore.RenditionFailureTransient, job.FailureCode)
+		require.Equal(t, 2, job.ProviderAttempts)
+		require.Equal(t, targets[:1], mustTargets(t, setup, 50))
+
+		reader.recovered.Store(true)
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		view := mustActiveRendition(t, fixture.catalog, targets[0].ContentVersionID, profile.record.Fingerprint)
+		require.Equal(t, job.ID, view.Build.ID)
+		require.Equal(t, processingstore.RenditionJobCompleted, mustRenditionJob(t, fixture.catalog, job.ID).State)
+		require.Empty(t, mustTargets(t, setup, 50))
+		require.Equal(t, 1, covered)
+	})
+}
 
 // docbank#2497: one rejected key stops setup before it sends another file.
 func TestLocalTextSetupStopsAtRejectedKey(t *testing.T) {
@@ -253,6 +593,86 @@ func NewLocalTextLimitFixture(t *testing.T, saved *string, output string, format
 	}
 }
 
+func setLocalTextCandidateTarget(t *testing.T, setup *LocalTextSetup) {
+	t.Helper()
+	source := setup.Service
+	setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
+		profile := source.profiles[name]
+		portable := profile.portable
+		portable.Embeddings = append(portable.Embeddings[:0:0], portable.Embeddings...)
+		portable.Embeddings[0].AuthorizationFingerprint = processingstore.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
+		service, err := NewService(t.Context(), ServiceConfig{Catalog: source.catalog, Blobs: source.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: {Profile: portable, RenditionProvider: profile.provider, EmbeddingProviders: profile.embedders, Tokenizers: profile.tokenizers}}})
+		return service, nil, err
+	}
+}
+
+func TestLocalTextSetupMovesPastRetryingReader(t *testing.T) {
+	t.Parallel()
+	for _, server := range []bool{false, true} {
+		t.Run("server="+strconv.FormatBool(server), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				descriptor := embeddingWorkerDescriptor(t)
+				descriptor.ID, descriptor.Model, descriptor.Fingerprint = openaicompat.ProviderID, "model", ""
+				fixture, original, reader, targets := newRetryingLocalReaderFixture(t, localTextEmbeddingProvider{descriptor: mustEmbeddingDescriptor(t, descriptor)})
+				first, second := targets[0], targets[1]
+
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+				defer cancel()
+				var saved string
+				setup := newLocalTextMoveSetup(t, original.Service, &saved)
+				var logs bytes.Buffer
+				setup.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+				var applied LocalTextPlan
+				var switched *Service
+				if server {
+					setLocalTextCandidateTarget(t, setup)
+					setup.SaveTarget = func([]string, LocalTextTarget) error { saved = "server"; return nil }
+					target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
+					plan, err := setup.PlanTarget(ctx, target)
+					require.NoError(t, err)
+					applied, err = setup.ApplyTarget(ctx, target, plan.Fingerprint)
+					require.NoError(t, err)
+					require.Equal(t, "server", saved)
+					switched, _, err = setup.CandidateTarget(target, "pdf")
+					require.NoError(t, err)
+					t.Cleanup(switched.Stop)
+				} else {
+					plan, err := setup.Plan(ctx, "local")
+					require.NoError(t, err)
+					applied, err = setup.Apply(ctx, "local", plan.Fingerprint)
+					require.NoError(t, err)
+					require.Equal(t, "pdf", saved)
+					switched, err = setup.Candidate("local", saved)
+					require.NoError(t, err)
+				}
+				require.Equal(t, []LocalTextSkipped{{Path: "/" + first.Name, Code: "retry_wait"}}, applied.Skipped)
+				require.Contains(t, logs.String(), `"code":"retry_wait"`)
+				items, err := fixture.catalog.ResolveDocumentSummaries(ctx, []querystore.DocumentCatalogIdentity{{NodeID: first.NodeID, ContentVersionID: first.ContentVersionID, Path: "/" + first.Name}})
+				require.NoError(t, err)
+				require.Len(t, items, 1)
+				require.Equal(t, string(processingstore.RenditionJobRetryWait), items[0].LatestProcessingState)
+				requireEmbedded := func(version string) {
+					t.Helper()
+					jobs := mustEmbeddingJobs(t, fixture.catalog, version, switched.profiles["pdf"].record.Fingerprint)
+					require.Len(t, jobs, 1)
+					require.Equal(t, "completed", jobs[0].State)
+				}
+				requireEmbedded(second.ContentVersionID)
+
+				reader.recovered.Store(true)
+				restarted := &LocalTextSetup{Service: switched, Selected: "pdf"}
+				done := make(chan error, 1)
+				go func() { done <- restarted.Backfill(ctx, nil) }()
+				time.Sleep(10 * time.Second)
+				synctest.Wait()
+				cancel()
+				require.ErrorIs(t, <-done, context.Canceled)
+				requireEmbedded(first.ContentVersionID)
+			})
+		})
+	}
+}
+
 // A file the provider refuses is listed, and setup still finishes.
 func TestLocalTextSetupListsRefusedFile(t *testing.T) {
 	t.Parallel()
@@ -279,14 +699,7 @@ func TestLocalTextSetupListsRefusedFile(t *testing.T) {
 				if server {
 					// Both profiles move to the new server and share one conversion.
 					source.profiles["other"] = source.profiles["pdf"]
-					setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
-						profile := source.profiles[name]
-						portable := profile.portable
-						portable.Embeddings = append(portable.Embeddings[:0:0], portable.Embeddings...)
-						portable.Embeddings[0].AuthorizationFingerprint = processingstore.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
-						service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: {Profile: portable, RenditionProvider: profile.provider, EmbeddingProviders: profile.embedders, Tokenizers: profile.tokenizers}}})
-						return service, nil, err
-					}
+					setLocalTextCandidateTarget(t, setup)
 					setup.SaveTarget = func([]string, LocalTextTarget) error { saved = "server"; return nil }
 				}
 				callsPerRun := 2
