@@ -1138,7 +1138,7 @@ func (v *Vault) EmptyTrash(
 	// Removing text rebuilds the search index, so batches share one removal.
 	if !opts.DryRun && !result.More {
 		// The deletion stands even when this fails; the next pass tries again.
-		_, err = maintenance.CollectUnattachedText(ctx, v.metadata, v.blobs)
+		err = maintenance.ForgetUnattachedText(ctx, v.metadata, v.blobs)
 	}
 	return report, err
 }

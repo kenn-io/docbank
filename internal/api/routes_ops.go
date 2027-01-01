@@ -292,7 +292,7 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 			if in.Body.Run {
 				// Text left for garbage collection would carry the deleted
 				// document into every backup until then.
-				if _, err := maintenance.CollectUnattachedText(ctx, d.Store, d.Blobs); err != nil {
+				if err := maintenance.ForgetUnattachedText(ctx, d.Store, d.Blobs); err != nil {
 					return FromStoreError(err)
 				}
 			}

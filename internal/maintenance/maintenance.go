@@ -408,29 +408,34 @@ func PurgeDerivatives(
 	return report, nil
 }
 
-// CollectUnattachedText removes the extracted text that no document uses, so
-// that neither it nor its document's bytes reach another backup. It also
-// finishes a removal that stopped before its files were deleted.
-func CollectUnattachedText(
-	ctx context.Context, metadata *store.Store, blobs *blob.Store,
-) (GCReport, error) {
-	request := processingstore.PurgeRequest{Operator: true}
-	var report DerivativePurgeReport
-	var err error
-	if blobs.UsesObjects() {
-		// Nothing deletes from an object store, so only the catalog forgets
-		// the text. Backups read the catalog.
-		err = blobs.WithMaintenance(ctx, func() error {
-			_, err := metadata.PurgeDerivatives(ctx, request)
-			return err
-		})
-	} else {
-		report, err = PurgeDerivatives(ctx, metadata, blobs, request)
-	}
+// ForgetUnattachedText removes the extracted text that no document uses from
+// the catalog. Backups read the catalog, so neither the text nor its document's
+// bytes reach another one. The files stay for garbage collection.
+func ForgetUnattachedText(ctx context.Context, metadata *store.Store, blobs *blob.Store) error {
+	return removeUnattachedText(ctx, metadata, blobs, false)
+}
+
+// CollectUnattachedText does the same and deletes the text's files, including
+// those of text that the catalog forgot earlier.
+func CollectUnattachedText(ctx context.Context, metadata *store.Store, blobs *blob.Store) error {
+	return removeUnattachedText(ctx, metadata, blobs, true)
+}
+
+func removeUnattachedText(
+	ctx context.Context, metadata *store.Store, blobs *blob.Store, deleteFiles bool,
+) error {
+	err := blobs.WithMaintenance(ctx, func() error {
+		purged, err := metadata.PurgeDerivatives(ctx, processingstore.PurgeRequest{Operator: true})
+		if err == nil && deleteFiles {
+			_, err = collectExactUnreachableBlobs(
+				ctx, metadata, blobs, purged.PhysicalDerivativeBlobsPendingGC, false)
+		}
+		return err
+	})
 	if err != nil {
-		return GCReport{}, fmt.Errorf("removing text of deleted documents: %w", err)
+		return fmt.Errorf("removing text of deleted documents: %w", err)
 	}
-	return report.Physical, nil
+	return nil
 }
 
 func retireDerivativePurgePacks(

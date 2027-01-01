@@ -1378,3 +1378,28 @@ func TestMaintenanceRemovesDeletedDocumentsText(t *testing.T) {
 		})
 	}
 }
+
+// A file that garbage collection could not delete must neither stop later
+// deletions nor be counted against them.
+func TestEmptyTrashLeavesFailedDeletionsToGarbageCollection(t *testing.T) {
+	t.Parallel()
+	vault := newMaintenanceVault(t, modernc.Driver{})
+	created, err := vault.Put(t.Context(), "/stuck.txt", strings.NewReader("stuck"), PutOptions{})
+	require.NoError(t, err)
+	_, err = vault.TrashPath(t.Context(), "/stuck.txt", RevisionOptions{})
+	require.NoError(t, err)
+	_, err = vault.EmptyTrash(t.Context(), TrashEmptyOptions{})
+	require.NoError(t, err)
+	stuck := filepath.Join(vault.root.Name(), "blobs", created.Node.BlobHash[:2], created.Node.BlobHash)
+	require.NoError(t, os.Remove(stuck))
+	require.NoError(t, os.MkdirAll(filepath.Join(stuck, "in the way"), 0o700))
+	_, err = vault.GarbageCollect(t.Context(), GCOptions{})
+	require.Error(t, err)
+
+	trashDocumentWithText(t, vault)
+	_, err = vault.EmptyTrash(t.Context(), TrashEmptyOptions{})
+	require.NoError(t, err)
+	count, err := vault.metadata.UnattachedRenditionBuilds(t.Context())
+	require.NoError(t, err)
+	require.Zero(t, count)
+}

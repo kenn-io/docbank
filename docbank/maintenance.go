@@ -115,7 +115,7 @@ func (v *Vault) GarbageCollect(ctx context.Context, opts GCOptions) (GCReport, e
 		if err := internalBudget(opts.Budget).Validate(); err != nil {
 			return GCReport{}, err
 		}
-		if _, err := maintenance.CollectUnattachedText(ctx, v.metadata, v.blobs); err != nil {
+		if err := maintenance.CollectUnattachedText(ctx, v.metadata, v.blobs); err != nil {
 			return GCReport{}, err
 		}
 	}
